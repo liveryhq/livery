@@ -41,12 +41,109 @@ from livery.workshop._packages import Package, discover_packages
 if TYPE_CHECKING:
     from livery.workshop._registries import RegistryTarget
 
-#: The release set's own record, committed on the release branch by
-#: prepare: every member's directory, name and version. Discovery,
-#: the title check and the recovery read it at the squash, so a
-#: recovery re-prepare whose stamps are already on the base (and so
-#: touch nothing else) still names every member.
+#: The legacy single-file release record at the workspace root.
+#: Historical release squashes committed this path; newer concurrent
+#: waves commit per-wave records under `MANIFESTS_DIR` and embed a
+#: canonical ``Release-Manifest`` trailer in the squash commit message.
 MANIFEST = ".release-manifest.json"
+
+#: Directory holding per-wave release manifests (``<wave-slug>.json``) so
+#: concurrent disjoint release branches never conflict on one root file.
+MANIFESTS_DIR = ".release-manifests"
+
+#: Structured trailer embedding the canonical single-line JSON manifest
+#: payload in a release PR body and its resulting squash commit message.
+MANIFEST_TRAILER = "Release-Manifest"
+
+_MANIFEST_TRAILER_RE = re.compile(r"^Release-Manifest: (\{.*\})\r?$", re.M)
+
+
+def release_manifest_path(members: Sequence[str]) -> str:
+    """Deterministic per-wave manifest path under `MANIFESTS_DIR` for *members*."""
+    ordered = tuple(sorted(dict.fromkeys(m for m in members if m)))
+    if not ordered:
+        return MANIFEST
+    if len(ordered) == 1:
+        slug = git.slug(ordered[0])
+        if len(slug) > 48:
+            digest = hashlib.sha256(ordered[0].encode("utf-8")).hexdigest()[:8]
+            slug = f"{slug[:39].rstrip('-')}-{digest}"
+    else:
+        digest = hashlib.sha256("\0".join(ordered).encode("utf-8")).hexdigest()[:8]
+        lead = "-".join(git.slug(m) for m in ordered[:2])[:39].rstrip("-")
+        slug = f"{lead}-{digest}" if lead else digest
+    return f"{MANIFESTS_DIR}/{slug}.json"
+
+
+def format_manifest_trailer(payload: dict[str, Any]) -> str:
+    """Render *payload* as a canonical single-line ``Release-Manifest`` trailer."""
+    encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+    return f"{MANIFEST_TRAILER}: {encoded}"
+
+
+def manifest_from_message(message: str) -> str:
+    """Extract the JSON payload from a ``Release-Manifest`` trailer, or ``""``."""
+    match = _MANIFEST_TRAILER_RE.search(message)
+    return match.group(1) if match else ""
+
+
+def manifest_paths_in_commit(root: Path, ref: str) -> tuple[str, ...]:
+    """Per-wave manifest files under `MANIFESTS_DIR` added or modified at *ref*."""
+    try:
+        out = git.run(
+            root,
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "--root",
+            "--diff-filter=AM",
+            ref,
+            "--",
+            MANIFESTS_DIR,
+        )
+    except git.GitError:
+        return ()
+    return tuple(
+        sorted(
+            line.strip() for line in out.splitlines() if line.strip().endswith(".json")
+        )
+    )
+
+
+def manifest_at(root: Path, ref: str) -> tuple[str, str]:
+    """Return ``(manifest_json, source)`` committed at *ref*, or ``("", "")``.
+
+    Checks, in order:
+    1. An embedded ``Release-Manifest: {...}`` trailer in *ref*'s commit message.
+    2. A per-wave ``.release-manifests/<wave>.json`` added or modified by *ref*.
+    3. The legacy root ``.release-manifest.json`` file at *ref*.
+    """
+    try:
+        message = git.commit_message(root, ref)
+    except git.GitError:
+        message = ""
+    trailer = manifest_from_message(message)
+    if trailer and read_manifest(trailer) is not None:
+        return trailer, MANIFEST_TRAILER
+    touched = manifest_paths_in_commit(root, ref)
+    if len(touched) == 1:
+        text = git.file_at(root, ref, touched[0])
+        if text:
+            return text, touched[0]
+    elif len(touched) > 1:
+        readable = [
+            (text, path)
+            for path in touched
+            if (text := git.file_at(root, ref, path))
+            and read_manifest(text) is not None
+        ]
+        if len(readable) == 1:
+            return readable[0]
+    legacy = git.file_at(root, ref, MANIFEST)
+    if legacy:
+        return legacy, MANIFEST
+    return "", ""
 
 
 def read_manifest(text: str) -> tuple[tuple[str, str], ...] | None:
@@ -115,23 +212,28 @@ def discover_release(root: Path, ref: str) -> tuple[tuple[Package, str], ...]:
     """
     from livery.workshop._graph import order_topologically
 
-    pairs = read_manifest(git.file_at(root, ref, MANIFEST))
+    text, _source = manifest_at(root, ref)
+    pairs = read_manifest(text) if text else None
     if pairs is None:
         fail(
             f"this commit is not a release squash: it carries no readable"
-            f" {MANIFEST}, the member list a release branch commits. Publish"
-            " runs on the merge commit of a workflow.release PR; pass"
-            " --ref=<squash sha> when HEAD has moved past it."
+            f" {MANIFEST} or {MANIFESTS_DIR}/<wave>.json manifest (or"
+            f" {MANIFEST_TRAILER} trailer), the member list a release branch"
+            " commits. Publish runs on the merge commit of a workflow.release"
+            " PR; pass --ref=<squash sha> when HEAD has moved past it."
         )
-    listed = {p.member: p for p in discover_packages(root)}
+    discovered = discover_packages(root)
+    listed = {p.member: p for p in discovered}
+    by_path = {p.path: p for p in discovered}
     chosen: list[Package] = []
     stated: dict[str, str] = {}
     for name, version in pairs:
-        member = listed.get(name)
+        member = listed.get(name) or by_path.get(name)
         if member is None:
+            display = name if "/" in name else f"packages/{name}"
             fail(
                 f"the release manifest at {ref[:10]} names"
-                f" packages/{name}, which is not a workspace package"
+                f" {display}, which is not a workspace package"
             )
         chosen.append(member)
         stated[member.path] = version
@@ -188,7 +290,7 @@ def movement_check(root: Path, package: Package, ref: str) -> None:
     # The squash's first parent, spelled without a caret, which cmd.exe
     # drops on its way to a git run through a `.cmd` launcher on Windows.
     span = f"{point}..{ref}~1"
-    moved = git.log_paths(root, span, (f"packages/{package.member}",))
+    moved = git.log_paths(root, span, (package.path,))
     if moved:
         listed = "\n".join(f"    {s}" for s in moved)
         fail(
@@ -749,8 +851,19 @@ def publish_release(
 
 #: Relative path under the workspace root where the unprivileged release
 #: ``build`` job records SHA-256 digests of every distribution it built
-#: for the isolated ``publish`` job to verify before uploading.
+#: for the isolated ``publish`` job to verify before uploading (default
+#: single-root ``packages/`` layout).
 DIST_MANIFEST = "packages/.release-dists.json"
+
+
+def dist_manifest_path(root: Path) -> str:
+    """Workspace-relative path of the release distribution digest manifest."""
+    from livery.workshop._packages import PACKAGES_DIR, package_roots
+
+    if package_roots(root) == (PACKAGES_DIR,):
+        return DIST_MANIFEST
+    return ".workshop/release-dists.json"
+
 
 #: Duplicate-upload responses tolerated by idempotent ``uv publish``.
 _DUPLICATE_PHRASES = (
@@ -798,7 +911,8 @@ def build_release_dists(root: Path, *, ref: str = "") -> Path:
             "version": version,
             "files": files,
         }
-    manifest_path = root / DIST_MANIFEST
+    manifest_rel = dist_manifest_path(root)
+    manifest_path = root / manifest_rel
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"ref": resolved_ref, "members": members_data}
     manifest_path.write_text(
@@ -815,36 +929,37 @@ def verify_release_dists(root: Path, ref: str) -> dict[str, dict[str, Any]]:
     missing distribution file, or any digest mismatch before any
     credential is used to upload.
     """
-    manifest_path = root / DIST_MANIFEST
+    manifest_rel = dist_manifest_path(root)
+    manifest_path = root / manifest_rel
     if not manifest_path.is_file():
         fail(
-            f"missing {DIST_MANIFEST}: the unprivileged build job must produce"
+            f"missing {manifest_rel}: the unprivileged build job must produce"
             " release distributions and their digest manifest before isolated"
             " publish runs"
         )
     try:
         data = json.loads(manifest_path.read_text("utf-8"))
     except (OSError, ValueError) as error:
-        fail(f"unreadable {DIST_MANIFEST}: {error}")
+        fail(f"unreadable {manifest_rel}: {error}")
     if not isinstance(data, dict) or not isinstance(data.get("members"), dict):
-        fail(f"malformed {DIST_MANIFEST}: expected object with 'ref' and 'members'")
+        fail(f"malformed {manifest_rel}: expected object with 'ref' and 'members'")
     expected_ref = str(data.get("ref") or "")
     if expected_ref != ref:
         fail(
-            f"{DIST_MANIFEST} was built for {expected_ref[:10]!r}, not"
+            f"{manifest_rel} was built for {expected_ref[:10]!r}, not"
             f" {ref[:10]!r}; refusing mismatched artifacts"
         )
     members = data["members"]
     for rel_path, entry in members.items():
         if not isinstance(entry, dict) or not isinstance(entry.get("files"), dict):
-            fail(f"malformed {DIST_MANIFEST} entry for {rel_path}")
+            fail(f"malformed {manifest_rel} entry for {rel_path}")
         dist_dir = root / rel_path / "dist"
         for filename, expected_digest in entry["files"].items():
             file_path = dist_dir / filename
             if not file_path.is_file():
                 fail(
                     f"missing built distribution {rel_path}/dist/{filename}"
-                    f" listed in {DIST_MANIFEST}"
+                    f" listed in {manifest_rel}"
                 )
             actual = _sha256_file(file_path)
             if actual != str(expected_digest):
@@ -1154,7 +1269,7 @@ def verify_release(
 
     found = release_tag(tag)
     if found is None:
-        fail(f"tag {tag!r} does not match packages/<member>/v<semver>")
+        fail(f"tag {tag!r} does not match <package-path>/v<semver>")
     path, version = found
     packages = {package.path: package for package in discover_packages(root)}
     package = packages.get(path)

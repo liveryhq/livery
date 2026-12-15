@@ -827,6 +827,15 @@ class Fetched(NamedTuple):
     """The refs this fetch added, moved or pruned; zero on a quiet origin."""
 
 
+def _no_filter_flags(root: Path) -> tuple[str, ...]:
+    """Return ``("--no-filter",)`` when *root* is a partial clone, else ``()``."""
+    try:
+        with _objects.opened(root) as repo:
+            return ("--no-filter",) if _objects.is_partial_clone(repo) else ()
+    except _objects.NotGitRepository:
+        return ()
+
+
 def fetch_store(
     store: StateStore,
     *,
@@ -867,21 +876,41 @@ def fetch_store(
             if (raw := item.strip().removeprefix(NAMESPACE))
         }
     )
-    before = _local_refs(store, FETCHED_NAMESPACE) or {}
+    local_before = _local_refs(store, FETCHED_NAMESPACE)
+    before = local_before or {}
     # A pattern anchored on the whole series name, not the bare name:
     # git refuses a fetch that names an exact ref origin does not hold
     # (a series nobody has written yet) and tolerates a pattern that
     # matches nothing. The one ref such a pattern brings beyond its
     # series is one whose name extends the series' name, which the
     # deletion below takes out of the mirror again.
-    refspecs = [f"+{NAMESPACE}{name}*:{FETCHED_NAMESPACE}{name}*" for name in names]
-    refspecs += [
+    store_specs = [
+        f"+{NAMESPACE}{name}*:{FETCHED_NAMESPACE}{name}*" for name in names
+    ] + [
         f"+{NAMESPACE}{prefix}*:{FETCHED_NAMESPACE}{prefix}*" for prefix in mirrored_pfx
     ]
-    if branches:
-        refspecs.insert(0, "+refs/heads/*:refs/remotes/origin/*")
-    if refspecs:
-        fetched = _git(store.root, "fetch", "--quiet", "--prune", "origin", *refspecs)
+    partial = bool(
+        store_specs and local_before is not None and _no_filter_flags(store.root)
+    )
+    if partial:
+        branch_specs = ["+refs/heads/*:refs/remotes/origin/*"] if branches else []
+        batches: tuple[tuple[tuple[str, ...], list[str]], ...] = (
+            ((), branch_specs),
+            (("--no-filter",), store_specs),
+        )
+    else:
+        refspecs = (
+            ["+refs/heads/*:refs/remotes/origin/*", *store_specs]
+            if branches
+            else store_specs
+        )
+        batches = (((), refspecs),)
+    for extra_flags, specs in batches:
+        if not specs:
+            continue
+        fetched = _git(
+            store.root, "fetch", "--quiet", "--prune", *extra_flags, "origin", *specs
+        )
         if fetched.code != 0:
             return Fetched(0, _words(fetched))
     mirrored = _local_refs(store, FETCHED_NAMESPACE)
@@ -1100,7 +1129,14 @@ def _bring(
         to_fetch = sorted(ref for ref, sha in refs.items() if sha in missing)
         if not to_fetch:
             return failed
-        fetched = _git(store.root, "fetch", "--quiet", "origin", *to_fetch)
+        fetched = _git(
+            store.root,
+            "fetch",
+            "--quiet",
+            *_no_filter_flags(store.root),
+            "origin",
+            *to_fetch,
+        )
         if fetched.code != 0:
             return {ref: _words(fetched) for ref in to_fetch}
         still = _missing_locally(store, [refs[ref] for ref in to_fetch])
@@ -1211,7 +1247,9 @@ def _resolve_sha(store: StateStore, ref: str) -> tuple[str | None, bool, str]:
         if why:
             return listed, True, why
         return sha, False, ""
-    fetched = _git(store.root, "fetch", "--quiet", "origin", ref)
+    fetched = _git(
+        store.root, "fetch", "--quiet", *_no_filter_flags(store.root), "origin", ref
+    )
     if fetched.code != 0:
         exists, why = _ref_exists(store, ref)
         if exists is False:
@@ -1524,13 +1562,9 @@ def _resolve_put_shas(
                 by_ref[ref] = snapshot.refs.get(ref)
         else:
             probe = _git(store.root, "ls-remote", "origin", *remote_refs)
-            if probe.code != 0:
+            found = _parse_listing(probe)
+            if found is None:
                 return {}, _words(probe)
-            found: dict[str, str] = {}
-            for line in probe.stdout.splitlines():
-                parts = line.split("\t", 1)
-                if len(parts) == 2:
-                    found[parts[1]] = parts[0]
             for ref in remote_refs:
                 by_ref[ref] = found.get(ref)
     return by_ref, ""
@@ -1582,7 +1616,7 @@ def put_many(
         when = _committer_moment()
         try:
             with _objects.opened(store.root) as repo:
-                last_commit: bytes | None = None
+                commit_bytes = b""
                 for op in pending:
                     commit_bytes = _objects.root_commit_from_entries(
                         repo,
@@ -1592,14 +1626,12 @@ def put_many(
                         identity=store.identity,
                         when=when,
                     )
-                    last_commit = commit_bytes
                     item = (op, commit_bytes.decode(), by_ref.get(op.ref))
                     if op.ref.startswith(LOCAL_NAMESPACE):
                         built_local.append(item)
                     else:
                         built_remote.append(item)
-                if last_commit is not None:
-                    _objects.point(repo, IMPORT_REF.encode(), last_commit)
+                _objects.point(repo, IMPORT_REF.encode(), commit_bytes)
         except (_objects.NotGitRepository, _objects.Unresolved, OSError) as error:
             return f"the commit could not be written: {error}"
 
@@ -1659,7 +1691,8 @@ class RefMerge:
     """One tree-level ref merge for `merge_refs`.
 
     Attributes:
-        source: Ref whose tree entries supply incoming files.
+        source: Ref whose tree entries supply incoming files, or ``""`` when
+            the ``merge`` callback supplies all new files in memory.
         target: Ref whose tree is updated in place (CAS-protected).
         message: Commit message (``[skip ci]`` is appended).
         merge: Callback receiving ``(existing_oids, incoming_oids, read_text)``
@@ -1683,9 +1716,12 @@ def merge_refs(
     """Merge tree entries from each op's ``source`` into its ``target`` in one batch.
 
     Unchanged blobs are carried across by git OID without reading, decoding, or
-    re-hashing their bytes. Remote targets are pushed together in a single
-    compare-and-swap ``git push`` with per-ref ``--force-with-lease``; on a
-    stale lease the batch relists and retries up to *attempts* times.
+    re-hashing their bytes. When an op's ``source`` is empty, ``incoming_oids``
+    is empty and ``op.merge`` supplies new or updated text files directly while
+    untouched target blobs remain linked by OID. Remote targets are pushed
+    together in a single compare-and-swap ``git push`` with per-ref
+    ``--force-with-lease``; on a stale lease the batch relists and retries up
+    to *attempts* times.
     """
     if not ops:
         return ""
@@ -1711,13 +1747,15 @@ def merge_refs(
 
     pending = list(ops)
     for _ in range(attempts):
-        resolved: list[tuple[RefMerge, str, str | None]] = []
+        resolved: list[tuple[RefMerge, str | None, str | None]] = []
         for op in pending:
-            src_sha, src_failed, src_reason = _resolve_sha(store, op.source)
-            if src_failed:
-                return f"could not read {op.source}: {src_reason}"
-            if src_sha is None:
-                continue
+            src_sha: str | None = None
+            if op.source:
+                src_sha, src_failed, src_reason = _resolve_sha(store, op.source)
+                if src_failed:
+                    return f"could not read {op.source}: {src_reason}"
+                if src_sha is None:
+                    continue
             dst_sha, dst_failed, dst_reason = _resolve_sha(store, op.target)
             if dst_failed:
                 return (
@@ -1740,9 +1778,12 @@ def merge_refs(
 
                 last_commit: bytes | None = None
                 for op, src_sha, dst_sha in resolved:
-                    src_entries = _objects.tree_entries(repo, src_sha.encode())
-                    if not src_entries:
-                        continue
+                    if src_sha is not None:
+                        src_entries = _objects.tree_entries(repo, src_sha.encode())
+                        if not src_entries:
+                            continue
+                    else:
+                        src_entries = {}
                     dst_entries = (
                         _objects.tree_entries(repo, dst_sha.encode())
                         if dst_sha is not None

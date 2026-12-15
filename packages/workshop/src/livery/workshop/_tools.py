@@ -155,8 +155,12 @@ def requirements(root: Path) -> tuple[Requirement, ...]:
     """
     from livery.toolroom.env import LockError, Requirement
     from livery.workshop._extensions import extension_tools
+    from livery.workshop._packages import is_sparse_checkout, package_roots
 
-    packages = discover_packages(root) if (root / "packages").is_dir() else ()
+    has_packages = any(
+        (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+    ) or is_sparse_checkout(root)
+    packages = discover_packages(root) if has_packages else ()
     found: list[Requirement] = list(base_requirements())
     # The steps that judge a present package bring their tools, each
     # naming its step: unregistering a step removes its tool.
@@ -265,7 +269,12 @@ def host_allowed(root: Path) -> tuple[str, ...]:
     names = tuple(sorted(set(declared)))
     if not names:
         return ()
-    packages = discover_packages(root) if (root / "packages").is_dir() else ()
+    from livery.workshop._packages import is_sparse_checkout, package_roots
+
+    has_packages = any(
+        (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+    ) or is_sparse_checkout(root)
+    packages = discover_packages(root) if has_packages else ()
     verdicts: dict[str, set[str]] = {}
     for tool, step in tools_for(_held(root, packages)):
         if step_for(step).phase in VERDICT_PHASES:

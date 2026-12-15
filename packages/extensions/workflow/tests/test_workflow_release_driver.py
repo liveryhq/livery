@@ -816,9 +816,12 @@ def test_a_release_already_stamped_on_the_base_reprepares_cleanly(
     # The re-prepared branch touches no changelog (the stamps were on
     # the base), so the manifest is what names the set to the squash's
     # discovery.
-    from livery.workshop._publish import MANIFEST, read_manifest
+    from livery.workshop._publish import read_manifest, release_manifest_path
 
-    recorded = read_manifest(git.file_at(root, f"origin/{driver.branch}", MANIFEST))
+    wave_manifest = release_manifest_path(("core",))
+    recorded = read_manifest(
+        git.file_at(root, f"origin/{driver.branch}", wave_manifest)
+    )
     assert recorded == (("core", "0.3.0"),)
     # The same members at the same versions, and still a commit: the
     # manifest records the point this prepare mined at, so the branch
@@ -827,10 +830,19 @@ def test_a_release_already_stamped_on_the_base_reprepares_cleanly(
     # last commit touching it.
     import json
 
-    branch_manifest = json.loads(git.file_at(root, f"origin/{driver.branch}", MANIFEST))
+    branch_manifest = json.loads(
+        git.file_at(root, f"origin/{driver.branch}", wave_manifest)
+    )
     assert branch_manifest["mined-at"] == sha
     touched = subprocess.run(
-        ["git", "log", "--format=%H", f"{sha}..origin/{driver.branch}", "--", MANIFEST],
+        [
+            "git",
+            "log",
+            "--format=%H",
+            f"{sha}..origin/{driver.branch}",
+            "--",
+            wave_manifest,
+        ],
         cwd=root,
         capture_output=True,
         text=True,

@@ -29,6 +29,7 @@ from livery.workshop import (  # noqa: F401
     _run,
     _security,
     _shell,
+    _sparse,
     _speed_tasks,
     _store_tasks,
     _sync,

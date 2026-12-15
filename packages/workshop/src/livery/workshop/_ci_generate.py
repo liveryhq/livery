@@ -12,7 +12,7 @@ YAML, permissions, and pinned action SHAs.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import livery.footman as footman
@@ -111,7 +111,11 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     from livery.workshop._envfile import parse_env_file
     from livery.workshop._forge_config import CONFIG_REPO, active_forge_config
     from livery.workshop._governance import ci_environments
-    from livery.workshop._packages import discover_packages
+    from livery.workshop._packages import (
+        PACKAGES_DIR,
+        discover_packages,
+        package_roots,
+    )
     from livery.workshop._points import queue_enabled, schedule
     from livery.workshop._queries import CHECKOUT_INPUTS, answer
     from livery.workshop._runners import (
@@ -147,9 +151,14 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     narrowed = pull_request_runners(ci)
     shards, pull_request_shards = _shard_facts(ci, runners, narrowed, opt_runners)
     try:
+        pkg_roots = package_roots(root)
+    except ValueError:
+        pkg_roots = (PACKAGES_DIR,)
+    try:
         packages = discover_packages(root)
     except ValueError:
         packages = ()
+    deep_packages = any(len(PurePosixPath(pkg.path).parts) > 3 for pkg in packages)
     for pkg in packages:
         if pkg.runners:
             effective_package_runners(pkg, ci)
@@ -162,6 +171,8 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     )
     return {
         "root": root,
+        "package_roots": pkg_roots,
+        "deep_packages": deep_packages,
         "forge_kind": forge_kind,
         "ci_host": resolved_host,
         "workshop_config_repo": workshop_config_repo,
@@ -841,6 +852,11 @@ def build_workspace_spec(
                 note=point.note,
             )
         )
+    pkg_roots = tuple(str(r) for r in answers.get("package_roots", ("packages",)))
+    deep_packages = bool(answers.get("deep_packages", False))
+    recipe_globs = CIWorkspaceSpec.default_conan_recipe_globs(
+        pkg_roots, deep=deep_packages
+    )
     return CIWorkspaceSpec(
         prog=prog,
         triggers=tuple(triggers),
@@ -864,6 +880,7 @@ def build_workspace_spec(
         every_runner_label=EVERY_RUNNER_LABEL,
         rung_prefix=RUNG_PREFIX,
         workshop_config_repo=str(answers.get("workshop_config_repo", "")),
+        conan_recipe_globs=recipe_globs,
         header=header,
     )
 

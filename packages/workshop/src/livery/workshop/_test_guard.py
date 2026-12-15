@@ -68,6 +68,25 @@ def _mount_loaded() -> bool:
     return any(name in sys.modules for name in MOUNT_MODULES)
 
 
+def _clear_walk_caches() -> None:
+    """Clear process-wide walk caches for modules already loaded in this process."""
+    entries = sys.modules.get("livery.footman._entries")
+    if entries is not None:
+        clear = getattr(entries, "clear_entry_points_cache", None)
+        if callable(clear):
+            clear()
+    contract = sys.modules.get("livery.workshop._contract")
+    if contract is not None:
+        forget = getattr(contract, "forget_contracts", None)
+        if callable(forget):
+            forget()
+    categories = sys.modules.get("livery.workshop._categories")
+    if categories is not None:
+        clear_cats = getattr(categories, "clear_category_caches", None)
+        if callable(clear_cats):
+            clear_cats()
+
+
 def _mount_reset() -> None:
     """Put the mount's registries back as a process starts with them."""
     from livery.workshop import (
@@ -83,6 +102,7 @@ def _mount_reset() -> None:
     _extensions.restore(_extensions.snapshot(initial=True))
     _registries.restore(_registries.snapshot(initial=True))
     _destinations.restore(_destinations.snapshot(initial=True))
+    _clear_walk_caches()
 
 
 @contextlib.contextmanager
@@ -140,6 +160,7 @@ def mount_state_stays() -> Generator[None, None, None]:
             _registries.restore(regs)
             _destinations.restore(dests)
     finally:
+        _clear_walk_caches()
         for name in trigger_vars:
             if name in saved_triggers:
                 os.environ[name] = saved_triggers[name]

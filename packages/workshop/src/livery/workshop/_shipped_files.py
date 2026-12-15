@@ -205,7 +205,9 @@ def delivery_order(root: Path) -> list[str]:
     return list(stack_names(root))
 
 
-def shipped(root: Path) -> tuple[list[Fragment], list[str]]:
+def shipped(
+    root: Path, *, contributes: dict[str, tuple[str, ...]] | None = None
+) -> tuple[list[Fragment], list[str]]:
     """Every listed extension's shipped files as fragments, and the order they apply.
 
     The order is the delivery's
@@ -215,13 +217,13 @@ def shipped(root: Path) -> tuple[list[Fragment], list[str]]:
     fragments, after its own.
     """
     order = delivery_order(root)
-    contributes = contributing(root)
+    active_contributes = contributes if contributes is not None else contributing(root)
     fragments: list[Fragment] = []
     for extension in order:
         content = extension_content(extension)
         if content is None:
             continue
-        targets = contributes.get(extension, ())
+        targets = active_contributes.get(extension, ())
         overlays = _fragment_overlays(extension, targets)
         trees = [(content, "")] + [
             (content / FOR_CONTENT / target, f"{FOR_CONTENT}/{target}/")
@@ -274,9 +276,10 @@ def _editor_contributions(order: list[str], root: Path) -> list[Fragment]:
     from livery.workshop._queries import EDITOR_EXTENSIONS, answers
     from livery.workshop._steps import steps_by_name
 
+    order_set = frozenset(order)
     found: list[Fragment] = []
     for extension, ids in answers(root, EDITOR_EXTENSIONS).items():
-        if extension in order:
+        if extension in order_set:
             found.append(
                 Fragment(
                     extension,
@@ -287,7 +290,7 @@ def _editor_contributions(order: list[str], root: Path) -> list[Fragment]:
                 )
             )
     for name, record in sorted(steps_by_name().items()):
-        if record.extension not in order:
+        if record.extension not in order_set:
             continue
         for fragment in record.fragments:
             if fragment.file == PROJECT_FILE:
@@ -333,40 +336,44 @@ def _data(root: Path) -> dict[str, Any]:
     return data
 
 
-def package_option_answers(
-    directory: Path,
-    held_extensions: tuple[str, ...],
-    *,
-    within: Iterable[str] | None = None,
-) -> dict[str, Any]:
-    """Option answers for *directory*, combining defaults, file traces and receipts.
-
-    Defaults come from available presets whose extensions are held by
-    *held_extensions*; file-trace answers are read back through each
-    option's ``read`` callable when declared; traceless answers come
-    from the package's `.workshop-rendered` receipt (`$answers`).
-    """
+def _preset_option_specs(
+    within: Iterable[str] | None,
+) -> list[tuple[Any, dict[str, Any], dict[str, Any]]]:
+    """Resolve available preset option tables once across packages."""
     from livery.workshop._seeds import (
         available_templates,
         chain_options,
         template_chain,
     )
 
-    answers: dict[str, Any] = {}
-    held = set(held_extensions)
     try:
         available = available_templates(within=within)
     except Exception:
-        available = {}
+        return []
+    specs: list[tuple[Any, dict[str, Any], dict[str, Any]]] = []
     for name, preset in available.items():
-        exact = (preset.extension != SELF and preset.extension in held) or set(
-            preset.extensions
-        ).issubset(held)
-        if not (exact or bool(set(preset.extensions) & held)):
-            continue
         try:
             options, fixed = chain_options(template_chain(name, available))
         except Exception:
+            continue
+        specs.append((preset, options, fixed))
+    return specs
+
+
+def _package_option_answers_from_presets(
+    directory: Path,
+    held_extensions: tuple[str, ...],
+    specs: Sequence[tuple[Any, dict[str, Any], dict[str, Any]]],
+) -> dict[str, Any]:
+    """Compute option answers for *directory* using pre-resolved preset specs."""
+    answers: dict[str, Any] = {}
+    held = set(held_extensions)
+    for preset, options, fixed in specs:
+        preset_exts = set(preset.extensions)
+        exact = (preset.extension != SELF and preset.extension in held) or (
+            preset_exts.issubset(held)
+        )
+        if not (exact or bool(preset_exts & held)):
             continue
         for option in options.values():
             if option.default is not None:
@@ -387,6 +394,24 @@ def package_option_answers(
     return answers
 
 
+def package_option_answers(
+    directory: Path,
+    held_extensions: tuple[str, ...],
+    *,
+    within: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Option answers for *directory*, combining defaults, file traces and receipts.
+
+    Defaults come from available presets whose extensions are held by
+    *held_extensions*; file-trace answers are read back through each
+    option's ``read`` callable when declared; traceless answers come
+    from the package's `.workshop-rendered` receipt (`$answers`).
+    """
+    return _package_option_answers_from_presets(
+        directory, held_extensions, _preset_option_specs(within)
+    )
+
+
 def _packaged(
     root: Path, order: list[str]
 ) -> tuple[list[Fragment], dict[str, tuple[str, ...]], dict[str, dict[str, Any]]]:
@@ -398,20 +423,31 @@ def _packaged(
     """
     from livery.workshop._composition import extension_set
     from livery.workshop._fragments import package_files, package_fragment
-    from livery.workshop._packages import discover_packages
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
     from livery.workshop._steps import steps_by_name
 
-    packages = discover_packages(root) if (root / "packages").is_dir() else ()
+    has_packages = any(
+        (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+    ) or is_sparse_checkout(root)
+    packages = discover_packages(root) if has_packages else ()
+    order_set = frozenset(order)
+    steps = steps_by_name()
+    pkg_exts = {package.path: extension_set(package) for package in packages}
     fragments: list[Fragment] = []
     files = package_files()
     for package in packages:
+        member_exts = pkg_exts[package.path]
         for file in files:
-            found = package_fragment(extension_set(package), file, owners=order)
+            found = package_fragment(member_exts, file, owners=order)
             if found is None:
                 continue
             text, step = found
-            owner = steps_by_name()[step].extension
-            if owner in order:
+            owner = steps[step].extension
+            if owner in order_set:
                 fragments.append(
                     Fragment(
                         owner,
@@ -439,14 +475,15 @@ def _packaged(
     )
     paths: dict[str, tuple[str, ...]] = {
         package.path: tuple(
-            dict.fromkeys((SELF, *workspace_wide, *extension_set(package)))
+            dict.fromkeys((SELF, *workspace_wide, *pkg_exts[package.path]))
         )
         for package in packages
     }
     injected = package_injections(root) if packages else {}
+    preset_specs = _preset_option_specs(order) if packages else []
     data: dict[str, dict[str, Any]] = {}
     for package in packages:
-        member_exts = extension_set(package)
+        member_exts = pkg_exts[package.path]
         facts = {
             **package_facts(root, package.directory),
             **injected,
@@ -454,33 +491,66 @@ def _packaged(
             "release_baseline": _release_baseline(package.directory),
             "release_exclude": _release_exclude(package.directory),
         }
-        facts.update(derived(facts))
+        default_derived = derived(facts)
         facts.update(
-            package_option_answers(package.directory, member_exts, within=order)
+            _package_option_answers_from_presets(
+                package.directory, member_exts, preset_specs
+            )
         )
+        from livery.workshop._fragment_engine import (
+            RENDERED_MANIFEST,
+            read_receipts,
+            receipts_book_from,
+        )
+
+        if (package.directory / RENDERED_MANIFEST).is_file():
+            once_recorded = read_receipts(package.directory).once
+        elif is_sparse_checkout(root):
+            from livery import git
+
+            blobs = git.tree_glob_blobs(
+                root, roots=(package.path,), filenames=(RENDERED_MANIFEST,)
+            )
+            raw_receipt = blobs.get(f"{package.path}/{RENDERED_MANIFEST}")
+            once_recorded = (
+                receipts_book_from(raw_receipt.decode("utf-8", errors="replace")).once
+                if raw_receipt is not None
+                else set()
+            )
+        else:
+            once_recorded = set()
+        if f"src/{default_derived['source_path']}/py.typed" in once_recorded:
+            facts.update(default_derived)
+        else:
+            facts.update(derived(facts))
         data[package.path] = facts
     return fragments, paths, data
 
 
 def outputs(root: Path) -> tuple[Output, ...]:
     """The shipped files as the listed extensions render them for *root*."""
-    fragments, order = shipped(root)
+    contributes = contributing(root)
+    fragments, order = shipped(root, contributes=contributes)
     per_package, packages, package_data = _packaged(root, order)
+    root_data = _data(root)
+    reqs = _requires_map(order)
     planned = plan(
         root,
         [*fragments, *per_package],
         order,
-        _data(root),
+        root_data,
         packages=packages,
         package_data=package_data,
         overrides=ownership_overrides(order),
-        requires=_requires_map(order),
+        requires=reqs,
     )
     # Every output beside the composed ones: an output the list leaves
     # out is one the delivery withdraws.
     rest = _schema_outputs(root)
     taken = {output.path: output.owners[0] for output in (*planned, *rest)}
-    computed = computed_outputs(root, order, taken)
+    computed = computed_outputs(
+        root, order, taken, data=root_data, contributes=contributes, reqs=reqs
+    )
     overridden = {output.path for output in computed}
     kept_planned = tuple(o for o in planned if o.path not in overridden)
     kept_rest = [o for o in rest if o.path not in overridden]
@@ -513,7 +583,11 @@ def deliver(root: Path, *, local_only: bool = False) -> list[str]:
     ([livery.workshop._fragment_engine.apply_untracked][]): what a
     commit holds is judged by the drift check, never rewritten.
     """
-    from livery.workshop._packages import discover_packages
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
 
     if local_only:
         from livery.workshop._fragment_engine import apply_untracked
@@ -523,10 +597,11 @@ def deliver(root: Path, *, local_only: bool = False) -> list[str]:
             lines += apply_untracked(root, outputs(root))
         return lines
 
+    has_packages = any(
+        (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+    ) or is_sparse_checkout(root)
     homes = (
-        [package.path for package in discover_packages(root)]
-        if (root / "packages").is_dir()
-        else []
+        [package.path for package in discover_packages(root)] if has_packages else []
     )
     lines = apply(root, outputs(root), packages=homes)
     if lines:
@@ -562,12 +637,17 @@ def deliver_project_file(root: Path) -> list[str]:
 
 def shipped_drift(root: Path) -> list[str]:
     """One line per shipped file whose committed bytes are not its render."""
-    from livery.workshop._packages import discover_packages
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
 
+    has_packages = any(
+        (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+    ) or is_sparse_checkout(root)
     homes = (
-        [package.path for package in discover_packages(root)]
-        if (root / "packages").is_dir()
-        else []
+        [package.path for package in discover_packages(root)] if has_packages else []
     )
     from livery.workshop._fragment_engine import tracked_local
 
@@ -694,7 +774,13 @@ def judge_package(member: Path, extensions: tuple[str, ...]) -> list[str]:
 
 
 def computed_outputs(
-    root: Path, order: list[str], taken: dict[str, str] | None = None
+    root: Path,
+    order: list[str],
+    taken: dict[str, str] | None = None,
+    *,
+    data: dict[str, Any] | None = None,
+    contributes: dict[str, tuple[str, ...]] | None = None,
+    reqs: dict[str, tuple[str, ...]] | None = None,
 ) -> list[Output]:
     """The files the listed extensions' code writes, in *order*.
 
@@ -720,9 +806,10 @@ def computed_outputs(
     )
 
     held = dict(taken or {})
-    reqs = _requires_map(order)
+    active_reqs = reqs if reqs is not None else _requires_map(order)
     outputs_by_path: dict[str, Output] = {}
-    contributes = contributing(root)
+    active_contributes = contributes if contributes is not None else contributing(root)
+    cached_data = data
     for extension in order:
         found = (
             None
@@ -736,7 +823,7 @@ def computed_outputs(
         if found is None:
             continue
         renders = [*found.fragments]
-        for target in contributes.get(extension, ()):
+        for target in active_contributes.get(extension, ()):
             renders += found.target_fragments.get(target, ())
         for fragment in renders:
             if fragment.render is None:
@@ -746,8 +833,10 @@ def computed_outputs(
                     _evaluate_when,  # pyright: ignore[reportPrivateUsage]
                 )
 
+                if cached_data is None:
+                    cached_data = _data(root)
                 if not _evaluate_when(
-                    fragment.when, _data(root), f"{extension}:{fragment.target}"
+                    fragment.when, cached_data, f"{extension}:{fragment.target}"
                 ):
                     continue
             owner = f"{extension}:{fragment.target}"
@@ -761,7 +850,7 @@ def computed_outputs(
             for path, value in sorted(written, key=itemgetter(0)):
                 if path in held:
                     prior_ext = held[path].partition(":")[0]
-                    if not _requires_transitive(extension, prior_ext, reqs):
+                    if not _requires_transitive(extension, prior_ext, active_reqs):
                         fail(
                             f"{path} has one writer, and {held[path]} and {owner}"
                             " both write it"

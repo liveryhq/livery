@@ -143,10 +143,18 @@ def _is_prose_or_licence(path: str) -> bool:
     return any(matches(pattern, path) for pattern in _PROSE_OR_LICENCE)
 
 
+def _has_package_roots(root: Path) -> bool:
+    from livery.workshop._packages import is_sparse_checkout, package_roots
+
+    return any(
+        (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+    ) or is_sparse_checkout(root)
+
+
 def _package_dirs(root: Path) -> frozenset[str]:
     from livery.workshop._packages import package_directories
 
-    if not (root / "packages").is_dir():
+    if not _has_package_roots(root):
         return frozenset()
     return frozenset(
         directory.relative_to(root).as_posix()
@@ -179,7 +187,7 @@ def sets_of(
     providers: Sequence[str] | None = None,
 ) -> frozenset[str]:
     """The named sets of `NAMED_SETS` that contain *path* inside *root*."""
-    from livery.workshop._packages import discover_packages
+    from livery.workshop._packages import discover_packages, package_roots
 
     found: set[str] = set()
     not_ignored = not _is_prose_or_licence(path)
@@ -192,7 +200,7 @@ def sets_of(
             pkgs: Sequence[Package] = ()
             if packages is not None:
                 pkgs = packages
-            elif (root / "workshop.toml").is_file() and (root / "packages").is_dir():
+            elif (root / "workshop.toml").is_file() and _has_package_roots(root):
                 try:
                     pkgs = discover_packages(root)
                 except ValueError:
@@ -200,7 +208,10 @@ def sets_of(
             providers = _extension_providers(root, pkgs)
         if any(path.startswith(f"{provider}/src/") for provider in providers):
             found.add("extension-sources")
-    if matches("packages/**/src/**/extension.toml", path):
+    if any(
+        matches(f"{pkg_root}/**/src/**/extension.toml", path)
+        for pkg_root in package_roots(root)
+    ):
         found.add("declarations")
     if path == "tasks.py":
         found.add("tasks")
@@ -233,9 +244,9 @@ class _PathIndex:
         if self._packages is None:
             from livery.workshop._packages import discover_packages
 
-            if (self.root / "workshop.toml").is_file() and (
-                self.root / "packages"
-            ).is_dir():
+            if (self.root / "workshop.toml").is_file() and _has_package_roots(
+                self.root
+            ):
                 try:
                     self._packages = discover_packages(self.root)
                 except ValueError:

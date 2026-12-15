@@ -58,8 +58,7 @@ def sweep_store(root: Path | None, *, dry_run: bool, now: datetime) -> list[str]
         lines = sweep_series(
             state_store(root), declared(root), remote=remote, dry_run=dry_run, now=now
         )
-        if remote:
-            lines += sweep_proved_store(root, dry_run=dry_run, now=now)
+        lines += sweep_proved_store(root, remote=remote, dry_run=dry_run, now=now)
     return [f"state store: {line.strip()}" for line in lines]
 
 

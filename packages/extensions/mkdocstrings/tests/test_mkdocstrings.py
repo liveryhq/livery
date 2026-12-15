@@ -708,3 +708,38 @@ def test_a_build_leaves_a_seeded_git_tree_clean(tmp_path: Path) -> None:
         ["git", "status", "--porcelain"], cwd=root, check=True, capture_output=True
     ).stdout.decode()
     assert status == "", status
+
+
+def test_multi_root_package_sources_and_digests_use_package_path(
+    tmp_path: Path,
+) -> None:
+    from livery.extensions.mkdocstrings._digests import build_digester
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "acme"\n'
+        'package-roots = ["apps", "libs"]\n'
+        'extensions = ["mkdocstrings"]\n',
+        encoding="utf-8",
+    )
+    (root / "pyproject.toml").write_text('[project]\nname = "acme"\n', encoding="utf-8")
+    (root / "docs").mkdir()
+    (root / "docs" / "index.md").write_text("# Home\n", encoding="utf-8")
+    billing = root / "apps" / "billing"
+    (billing / "src" / "acme" / "billing").mkdir(parents=True)
+    (billing / "src" / "acme" / "billing" / "__init__.py").write_text(
+        '"""Billing."""\n', encoding="utf-8"
+    )
+    (billing / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "acme-billing"\n', encoding="utf-8"
+    )
+    (billing / "pyproject.toml").write_text(
+        '[project]\nname = "acme-billing"\n', encoding="utf-8"
+    )
+    packages = discover_packages(root)
+    assert [p.path for p in packages] == ["apps/billing"]
+    assert sources(packages[0]) == ["apps/billing/src"]
+    digester = build_digester(root, packages)
+    assert digester(packages[0], "::: acme.billing\n") != ""

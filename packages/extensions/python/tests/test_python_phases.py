@@ -201,7 +201,7 @@ def test_the_verify_phase_runs_the_tests_once_the_install_is_green(
     assert code == 3
     venv = tmp_path / "scratch" / ".verify"
     assert installs == [(venv, "3.14", "acme-core==1.2.0", "")]
-    assert tested == [(venv, tree, "core", "acme.core")]
+    assert tested == [(venv, tree, "packages/core", "acme.core")]
 
 
 # --- the registry probe -----------------------------------------------------------

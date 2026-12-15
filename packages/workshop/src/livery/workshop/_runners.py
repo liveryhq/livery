@@ -113,41 +113,74 @@ def allowed_runners(ci: Mapping[str, Any]) -> tuple[str, ...]:
     return (*root_runners(ci), *optional_runners(ci))
 
 
+def _parse_platform_runners_table(
+    raw_table: object, *, where: str
+) -> dict[str, tuple[str, ...]]:
+    """Validate one ``platform-runners`` mapping table into logical -> labels."""
+    if raw_table is None:
+        return {}
+    if not isinstance(raw_table, Mapping):
+        fail(
+            f"{where} is {raw_table!r}; it must be a table mapping"
+            " logical runner names to a label string or non-empty list of labels"
+        )
+    parsed: dict[str, tuple[str, ...]] = {}
+    for key, raw in raw_table.items():
+        logical = _validate_label(key, where=where)
+        entry_where = f"{where} {logical}"
+        if isinstance(raw, str):
+            parsed[logical] = (_validate_label(raw, where=entry_where),)
+        elif isinstance(raw, list):
+            if not raw:
+                fail(f"{entry_where}: runner label list must not be empty")
+            parsed[logical] = tuple(
+                _validate_label(item, where=entry_where) for item in raw
+            )
+        else:
+            fail(
+                f"{entry_where}: value {raw!r} must be a non-empty string or non-empty"
+                " list of strings"
+            )
+    return parsed
+
+
 def platform_runners(root_contract: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
     """Resolved logical-to-forge runner label mapping for *root_contract*.
 
-    Merges validated ``[ci.platform-runners]`` entries over
+    Merges validated ``[ci.platform-runners]`` and
+    ``[subtrees."<prefix>".platform-runners]`` entries over
     `DEFAULT_PLATFORM_RUNNERS`. Each entry maps a logical runner name to a
     non-empty tuple of forge runner labels (from either a single string or a
-    non-empty list of strings).
+    non-empty list of strings). Refuses conflicting definitions for the same
+    logical runner name across root and subtree mappings.
     """
     resolved: dict[str, tuple[str, ...]] = dict(DEFAULT_PLATFORM_RUNNERS)
+    explicit: dict[str, tuple[str, tuple[str, ...]]] = {}
     ci = root_contract.get("ci") or {}
-    if not isinstance(ci, Mapping):
-        return resolved
-    raw_table = ci.get("platform-runners")
-    if raw_table is None:
-        return resolved
-    if not isinstance(raw_table, Mapping):
-        fail(
-            f"[ci.platform-runners] is {raw_table!r}; it must be a table mapping"
-            " logical runner names to a label string or non-empty list of labels"
-        )
-    for key, raw in raw_table.items():
-        logical = _validate_label(key, where="[ci.platform-runners]")
-        where = f"[ci.platform-runners] {logical}"
-        if isinstance(raw, str):
-            resolved[logical] = (_validate_label(raw, where=where),)
-        elif isinstance(raw, list):
-            if not raw:
-                fail(f"{where}: runner label list must not be empty")
-            labels = tuple(_validate_label(item, where=where) for item in raw)
+    if isinstance(ci, Mapping):
+        for logical, labels in _parse_platform_runners_table(
+            ci.get("platform-runners"), where="[ci.platform-runners]"
+        ).items():
             resolved[logical] = labels
-        else:
-            fail(
-                f"{where}: value {raw!r} must be a non-empty string or non-empty"
-                " list of strings"
-            )
+            explicit[logical] = ("[ci.platform-runners]", labels)
+    raw_subtrees = root_contract.get("subtrees")
+    if isinstance(raw_subtrees, Mapping):
+        for prefix in sorted(raw_subtrees, key=str):
+            sub_table = raw_subtrees[prefix]
+            if not isinstance(sub_table, Mapping):
+                continue
+            where = f'[subtrees."{prefix}".platform-runners]'
+            for logical, labels in _parse_platform_runners_table(
+                sub_table.get("platform-runners"), where=where
+            ).items():
+                prev = explicit.get(logical)
+                if prev is not None and prev[1] != labels:
+                    fail(
+                        f"{where} {logical}: conflicts with {prev[0]}"
+                        f" ({list(prev[1])} vs {list(labels)})"
+                    )
+                resolved[logical] = labels
+                explicit[logical] = (where, labels)
     return resolved
 
 
@@ -293,29 +326,60 @@ def filter_enforced_job_runners(
     return tuple(kept)
 
 
+def _inherited_subtree_runners(pkg: Package) -> tuple[str, tuple[str, ...]]:
+    """Nearest enclosing ``[subtrees."<prefix>"] runners`` for *pkg*, or empty."""
+    from livery.workshop._packages import enclosing_subtrees, load_subtrees
+
+    try:
+        ws_root = pkg.root
+    except ValueError:
+        return "", ()
+    if not (ws_root / "workshop.toml").is_file():
+        return "", ()
+    try:
+        subtrees = load_subtrees(ws_root)
+    except ValueError as error:
+        fail(str(error))
+    if not subtrees:
+        return "", ()
+    matched = [cfg for cfg in enclosing_subtrees(pkg.path, subtrees) if cfg.runners]
+    if not matched:
+        return "", ()
+    nearest = matched[-1]
+    return nearest.prefix, nearest.runners
+
+
 def effective_package_runners(
     pkg: Package, root_ci: Mapping[str, Any]
 ) -> tuple[str, ...]:
     """The logical runners *pkg* runs on, validated against root ``[ci]``.
 
-    Returns *pkg*'s declared ``[ci] runners`` when set, otherwise root
+    Returns *pkg*'s declared ``[ci] runners`` when set, else the nearest
+    enclosing ``[subtrees."<prefix>"] runners`` when set, otherwise root
     ``[ci] runners``. Refuses any runner not declared in root ``[ci] runners``
-    or ``[ci] optional-runners`` (unless ``[enforced.ci]`` replaces runners).
+    or ``[ci] optional-runners``.
     """
     base = root_runners(root_ci)
     opt = optional_runners(root_ci)
-    if not pkg.runners:
-        return base
+    if pkg.runners:
+        chosen = pkg.runners
+        where = f"{pkg.path}: [ci] runners"
+    else:
+        st_prefix, inherited = _inherited_subtree_runners(pkg)
+        if not inherited:
+            return base
+        chosen = inherited
+        where = f'{pkg.path}: [subtrees."{st_prefix}"] runners'
     allowed = set(base) | set(opt) | _enforced_extra_runners(pkg, root_ci)
-    unknown = [runner for runner in pkg.runners if runner not in allowed]
+    unknown = [runner for runner in chosen if runner not in allowed]
     if unknown:
         opt_shown = ", ".join(opt) if opt else "none"
         fail(
-            f"{pkg.path}: [ci] runners names {', '.join(unknown)}, which is not"
+            f"{where} names {', '.join(unknown)}, which is not"
             f" declared in root [ci] runners ({', '.join(base)}) or"
             f" [ci] optional-runners ({opt_shown})"
         )
-    return pkg.runners
+    return chosen
 
 
 def match_route_path(rel_posix: str, pattern: str) -> bool:
@@ -550,7 +614,7 @@ def test_file_runs_on_leg(
         opt = set(optional_runners(root_ci))
         if all(runner in opt for runner in route.runners):
             return False
-    elif not pkg.runners:
+    elif not pkg.runners and not _inherited_subtree_runners(pkg)[1]:
         return True
 
     families = frozenset(
@@ -688,7 +752,7 @@ def package_runs_on_leg(
             return True
         return _runner_matches(active_runner, effective, runner_mapping)
 
-    if not pkg.runners:
+    if not pkg.runners and not _inherited_subtree_runners(pkg)[1]:
         return True
     families = frozenset(
         runner_os_family(runner, runner_mapping) for runner in effective
@@ -749,7 +813,9 @@ def filter_packages_for_leg(
             families = sorted(
                 f for f in package_os_families(pkg, ci, runner_mapping=mapping) if f
             )
-            needed = ", ".join(families) or ", ".join(pkg.runners)
+            needed = ", ".join(families) or ", ".join(
+                effective_package_runners(pkg, ci)
+            )
             print(f"  skip: {pkg.path} (requires {needed}; host is {host_family})")
     return tuple(kept)
 

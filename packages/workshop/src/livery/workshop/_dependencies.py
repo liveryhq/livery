@@ -87,11 +87,18 @@ def dependencies_exclude_newer_allow(root: Path) -> tuple[str, ...]:
 
 def _member_declared_dists(root: Path) -> set[str]:
     """Distribution names declared by workspace members via ``REQUIREMENTS``."""
-    from livery.workshop._packages import discover_packages
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
     from livery.workshop._queries import REQUIREMENTS, QueryError, answer
 
     found: set[str] = set()
-    if not (root / "packages").is_dir():
+    if not (
+        any((root / pkg_root).is_dir() for pkg_root in package_roots(root))
+        or is_sparse_checkout(root)
+    ):
         return found
     try:
         packages = discover_packages(root)

@@ -812,3 +812,162 @@ def test_actions_windows_bash_path_step() -> None:
         s.get("name") == "Ensure bash on PATH (Windows)"
         for s in str_doc["jobs"]["check"]["steps"]
     )
+
+
+def test_actions_checkout_filter_zensical_fallback_and_skip_native_env() -> None:
+    spec = CIWorkspaceSpec(
+        prog="fm",
+        runners=("ubuntu-latest",),
+        pull_request_runners=("ubuntu-latest",),
+        python_versions=("3.13",),
+        gate_pythons=("3.13",),
+        triggers=(
+            CITriggerSpec(
+                name="pull-request",
+                workflow="ci.yml",
+                events=("pull_request",),
+                trust="untrusted",
+                jobs=(
+                    CIJobSpec(
+                        name="check",
+                        trigger="pull-request",
+                        matrix="legs",
+                        fetch="full",
+                    ),
+                    CIJobSpec(
+                        name="docs",
+                        trigger="pull-request",
+                        fetch="tags",
+                        cache_dir=".workshop/.cache/zensical",
+                    ),
+                    CIJobSpec(
+                        name="gate",
+                        trigger="pull-request",
+                        needs=("check", "docs"),
+                        always=True,
+                        fetch="full",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    gh = ci_host("github-actions")
+    gh_doc = yaml.safe_load(gh.render(spec)[".github/workflows/ci.yml"])
+
+    # Full-fetch checkouts emit filter: blob:none.
+    for job_name in ("check", "gate"):
+        co = next(
+            s
+            for s in gh_doc["jobs"][job_name]["steps"]
+            if str(s.get("uses", "")).startswith("actions/checkout@")
+        )
+        assert co["with"]["fetch-depth"] == 0
+        assert co["with"]["filter"] == "blob:none"
+
+    # Docs cache includes both uv.lock-scoped and OS/arch-only fallback restore keys.
+    docs_steps = gh_doc["jobs"]["docs"]["steps"]
+    zensical_cache = next(
+        s
+        for s in docs_steps
+        if str(s.get("uses", "")).startswith("actions/cache@")
+        and s.get("with", {}).get("path") == ".workshop/.cache/zensical"
+    )
+    restore_lines = [
+        line.strip()
+        for line in zensical_cache["with"]["restore-keys"].splitlines()
+        if line.strip()
+    ]
+    assert restore_lines == [
+        "docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}-",
+        "docs-${{ runner.os }}-${{ runner.arch }}-",
+    ]
+
+    # GitHub jobs keep setup-uv enable-cache: false and do not archive uv-cache.
+    assert not any(
+        str(s.get("uses", "")).startswith("actions/cache@")
+        and "uv-cache" in str(s.get("with", {}).get("path", ""))
+        for s in docs_steps
+    )
+    setup_uv = next(
+        s
+        for s in docs_steps
+        if str(s.get("uses", "")).startswith("astral-sh/setup-uv@")
+    )
+    assert setup_uv["with"]["enable-cache"] is False
+
+    # docs and gate set WORKSHOP_SKIP_NATIVE_SYNC=1; check does not.
+    for no_native in ("docs", "gate"):
+        enter = next(
+            s
+            for s in gh_doc["jobs"][no_native]["steps"]
+            if s.get("name") == "Enter the workspace"
+        )
+        assert enter["env"]["WORKSHOP_SKIP_NATIVE_SYNC"] == "1"
+    check_enter = next(
+        s
+        for s in gh_doc["jobs"]["check"]["steps"]
+        if s.get("name") == "Enter the workspace"
+    )
+    assert "WORKSHOP_SKIP_NATIVE_SYNC" not in check_enter.get("env", {})
+
+    # Explicit checkout_inputs filter is respected without duplicating the YAML key.
+    custom = CIWorkspaceSpec(
+        prog="fm",
+        runners=("ubuntu-latest",),
+        pull_request_runners=("ubuntu-latest",),
+        python_versions=("3.13",),
+        gate_pythons=("3.13",),
+        checkout_inputs={"filter": "tree:0"},
+        triggers=spec.triggers,
+    )
+    custom_doc = yaml.safe_load(gh.render(custom)[".github/workflows/ci.yml"])
+    custom_co = next(
+        s
+        for s in custom_doc["jobs"]["check"]["steps"]
+        if str(s.get("uses", "")).startswith("actions/checkout@")
+    )
+    assert custom_co["with"]["filter"] == "tree:0"
+
+    # Gitea Actions gets filter: blob:none on full fetch and emits no actions/cache.
+    gt_text = ci_host("gitea-actions").render(spec)[".gitea/workflows/ci.yml"]
+    assert "actions/cache@" not in gt_text
+    gt_doc = yaml.safe_load(gt_text)
+    gt_co = next(
+        s
+        for s in gt_doc["jobs"]["check"]["steps"]
+        if str(s.get("uses", "")).startswith("actions/checkout@")
+    )
+    assert gt_co["with"]["filter"] == "blob:none"
+
+
+def test_conan_cache_step_uses_spec_recipe_globs() -> None:
+    assert CIWorkspaceSpec.default_conan_recipe_globs(("packages",)) == (
+        "packages/*/conanfile.py",
+        "packages/*/*/conanfile.py",
+    )
+    assert CIWorkspaceSpec.default_conan_recipe_globs(("packages",), deep=True) == (
+        "packages/**/conanfile.py",
+    )
+    assert CIWorkspaceSpec.default_conan_recipe_globs(("apps", "libs")) == (
+        "apps/**/conanfile.py",
+        "libs/**/conanfile.py",
+    )
+
+    spec = CIWorkspaceSpec(
+        prog="fm",
+        conan_recipe_globs=("apps/**/conanfile.py", "libs/**/conanfile.py"),
+        triggers=(
+            CITriggerSpec(
+                name="scheduled",
+                workflow="scheduled.yml",
+                events=("schedule",),
+                cron="17 4 * * *",
+                jobs=(CIJobSpec(name="suite", trigger="scheduled", conan_cache=True),),
+            ),
+        ),
+    )
+    rendered = ci_host("github-actions").render(spec)[".github/workflows/scheduled.yml"]
+    assert "hashFiles('apps/**/conanfile.py', 'libs/**/conanfile.py')" in rendered
+    parsed = yaml.safe_load(rendered)
+    assert isinstance(parsed, dict)

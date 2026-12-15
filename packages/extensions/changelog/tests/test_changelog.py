@@ -626,6 +626,75 @@ def test_git_cliff_retries_transient_errors_and_fails_fast_on_deterministic(
     assert sleeps == []
 
 
+def test_notes_entry_explicit_offline_flag_forces_offline_even_with_version_and_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit offline=True runs git-cliff --offline even with version and token."""
+    from livery.extensions.changelog import _cliff
+    from livery.toolroom.tools.testing import answers
+
+    root, package = _cliff_workspace(tmp_path, "github")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("FORGE_TOKEN", "live-token")
+
+    with answers({("git-cliff",): "## [1.0.0]\n"}) as calls:
+        _cliff.NOTES.entry(root, package, "1.0.0", offline=True)
+    assert "--offline" in calls[0].argv
+    assert "GITHUB_TOKEN" not in (calls[0].env or {})
+
+    # Default release preparation (with version, offline=None) still looks up authors.
+    with answers({("git-cliff",): "## [1.0.0]\n"}) as calls:
+        _cliff.NOTES.entry(root, package, "1.0.0")
+    assert "--offline" not in calls[0].argv
+    assert (calls[0].env or {}).get("GITHUB_TOKEN") == "live-token"
+
+
+def test_multi_root_package_uses_package_path_in_cliff_config_and_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multi-root packages use <package.path>/v<semver> in cliff.toml and --tag."""
+    from livery.extensions.changelog import _cliff
+    from livery.toolroom.tools.testing import answers
+    from livery.workshop import Package
+    from livery.workshop._shipped_files import deliver
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "acme"\n'
+        'package-roots = ["apps", "libs"]\n'
+        'extensions = ["changelog"]\n'
+        '\n[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+    billing_dir = root / "apps" / "billing"
+    billing_dir.mkdir(parents=True)
+    (billing_dir / "workshop.toml").write_text(
+        'extensions = []\nname = "acme-billing"\n', encoding="utf-8"
+    )
+    written = deliver(root)
+    assert "  wrote apps/billing/cliff.toml" in written
+    body = (billing_dir / "cliff.toml").read_text("utf-8")
+    assert 'initial_tag = "apps/billing/v0.0.0"' in body
+    assert 'tag_pattern = "^apps/billing/v?(.+)$"' in body
+    assert 'include_paths = ["apps/billing/**"]' in body
+
+    pkg = Package(
+        directory=billing_dir,
+        path="apps/billing",
+        name="acme-billing",
+        depends=(),
+    )
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("FORGE_TOKEN", raising=False)
+    with answers({("git-cliff",): "## [0.1.0]\n"}) as calls:
+        _cliff.unreleased_entry(root, pkg, "0.1.0", offline=True)
+    assert "--tag" in calls[0].argv
+    tag_index = calls[0].argv.index("--tag")
+    assert calls[0].argv[tag_index + 1] == "apps/billing/v0.1.0"
+
+
 def test_changelog_record_normalizes_trailing_blank_lines(tmp_path: Path) -> None:
     from livery.extensions.changelog import _cliff
 

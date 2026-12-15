@@ -16,10 +16,11 @@ import json
 import os
 import re
 import tempfile
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Protocol
 
 from livery import git
@@ -424,15 +425,92 @@ def _extract_conflict_paths(output: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(paths))
 
 
+#: Codeowners paths eligible for pure-git deterministic healing.
+_CODEOWNERS_PATHS: frozenset[str] = frozenset(
+    {
+        "CODEOWNERS",
+        ".github/CODEOWNERS",
+        ".gitlab/CODEOWNERS",
+        ".gitea/CODEOWNERS",
+    }
+)
+
+_REGION_OPEN_RE = re.compile(
+    r"^\s*(?:#|//)\s*-- workshop: region ([A-Za-z0-9_-]+), .*--\s*$"
+)
+_REGION_CLOSE_RE = re.compile(
+    r"^\s*(?:#|//)\s*-- workshop: end ([A-Za-z0-9_-]+) --\s*$"
+)
+_TABLE_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+_QUOTED_ITEM_RE = re.compile(r'^(\s*)"([^"\\]+)"(,?)\s*$')
+_REQ_NAME_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)")
+
+
 def _is_workshop_rendered_path(path: str) -> bool:
     """Whether *path* is a ``.workshop-rendered`` receipt file."""
     return path == ".workshop-rendered" or path.endswith("/.workshop-rendered")
+
+
+def _is_codeowners_path(path: str) -> bool:
+    """Whether *path* is a recognized CODEOWNERS file."""
+    return path in _CODEOWNERS_PATHS
+
+
+def _is_healable_generated_path(path: str) -> bool:
+    """Whether *path* is eligible for pure-git generated manifest healing."""
+    return (
+        _is_workshop_rendered_path(path)
+        or _is_codeowners_path(path)
+        or path == "pyproject.toml"
+    )
+
+
+def _three_way_merge_str_map(
+    base: Mapping[str, str],
+    ours: Mapping[str, str],
+    theirs: Mapping[str, str],
+) -> dict[str, str] | None:
+    """Key-level 3-way merge of string maps; ``None`` on same-key conflict."""
+    merged: dict[str, str] = {}
+    for key in sorted(set(base) | set(ours) | set(theirs)):
+        in_base = key in base
+        in_ours = key in ours
+        in_theirs = key in theirs
+        b_val = base.get(key)
+        o_val = ours.get(key)
+        t_val = theirs.get(key)
+        if in_ours and in_theirs and o_val == t_val:
+            assert o_val is not None
+            merged[key] = o_val
+            continue
+        if in_ours and in_base and o_val == b_val:
+            if in_theirs:
+                assert t_val is not None
+                merged[key] = t_val
+            continue
+        if in_theirs and in_base and t_val == b_val:
+            if in_ours:
+                assert o_val is not None
+                merged[key] = o_val
+            continue
+        if not in_base and in_ours and not in_theirs:
+            assert o_val is not None
+            merged[key] = o_val
+            continue
+        if not in_base and in_theirs and not in_ours:
+            assert t_val is not None
+            merged[key] = t_val
+            continue
+        return None
+    return merged
 
 
 def _three_way_merge_json_map(
     base: Mapping[str, Any],
     ours: Mapping[str, Any],
     theirs: Mapping[str, Any],
+    *,
+    overrides: Mapping[str, Any] = {},
 ) -> dict[str, Any] | None:
     """Key-level 3-way merge of JSON dicts; ``None`` on same-key conflict."""
     merged: dict[str, Any] = {}
@@ -444,6 +522,9 @@ def _three_way_merge_json_map(
         b_val = base.get(key)
         o_val = ours.get(key)
         t_val = theirs.get(key)
+        if key in overrides:
+            merged[key] = overrides[key]
+            continue
         if in_ours and in_theirs and o_val == t_val:
             merged[key] = o_val
             continue
@@ -479,6 +560,415 @@ def _three_way_merge_json_map(
     return merged
 
 
+def _parse_codeowners(
+    text: str,
+) -> tuple[tuple[str, ...], dict[str, str]] | None:
+    """Parse a sorted generated CODEOWNERS file into ``(header_lines, entries)``.
+
+    Returns ``None`` when any rule is malformed, duplicated, or unsorted, or
+    when comments appear after rule lines, so hand-ordered files fail closed.
+    """
+    header: list[str] = []
+    entries: dict[str, str] = {}
+    in_header = True
+    for line in text.replace("\r\n", "\n").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if in_header:
+                header.append("")
+            continue
+        if stripped.startswith("#"):
+            if not in_header:
+                return None
+            header.append(line)
+            continue
+        in_header = False
+        parts = stripped.split()
+        if len(parts) < 2 or parts[0].startswith("[") or parts[0] in entries:
+            return None
+        entries[parts[0]] = line
+    keys = list(entries)
+    if keys != sorted(keys):
+        return None
+    return tuple(header), entries
+
+
+def _three_way_merge_codeowners(
+    base_raw: str, ours_raw: str, theirs_raw: str
+) -> str | None:
+    """Three-way merge sorted generated CODEOWNERS files; ``None`` on conflict."""
+    base = _parse_codeowners(base_raw)
+    ours = _parse_codeowners(ours_raw)
+    theirs = _parse_codeowners(theirs_raw)
+    if base is None or ours is None or theirs is None:
+        return None
+    base_hdr, base_entries = base
+    ours_hdr, ours_entries = ours
+    theirs_hdr, theirs_entries = theirs
+    if ours_hdr == theirs_hdr or theirs_hdr == base_hdr:
+        merged_hdr = ours_hdr
+    elif ours_hdr == base_hdr:
+        merged_hdr = theirs_hdr
+    else:
+        return None
+    merged_entries = _three_way_merge_str_map(
+        base_entries, ours_entries, theirs_entries
+    )
+    if merged_entries is None:
+        return None
+    out_lines = [*merged_hdr, *(merged_entries[k] for k in sorted(merged_entries))]
+    return "\n".join(out_lines) + "\n"
+
+
+@dataclass(frozen=True)
+class _ParsedRootPyproject:
+    """Decomposed root ``pyproject.toml`` for deterministic 3-way merging."""
+
+    skeleton: tuple[str, ...]
+    regions: dict[str, str]
+    members: tuple[str, ...]
+    members_multiline: bool
+    sources: dict[str, str]
+    dev_blocks: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]
+
+
+def _norm_requirement_name(requirement: str) -> str | None:
+    """Normalize the distribution name prefix of a PEP 508 requirement string."""
+    match = _REQ_NAME_RE.match(requirement.strip())
+    return re.sub(r"[-_.]+", "-", match.group(1)).lower() if match else None
+
+
+def _parse_root_pyproject(text: str) -> _ParsedRootPyproject | None:
+    """Decompose root ``pyproject.toml`` into skeleton plus deterministic sections."""
+    normalized = text.replace("\r\n", "\n")
+    if not normalized.strip():
+        return None
+    try:
+        tomllib.loads(normalized)
+    except tomllib.TOMLDecodeError:
+        return None
+
+    lines = normalized.splitlines()
+    skeleton: list[str] = []
+    regions: dict[str, str] = {}
+    members: tuple[str, ...] = ()
+    saw_members = False
+    members_multiline = False
+    sources: dict[str, str] = {}
+    saw_sources = False
+    dev_blocks: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+    saw_dev = False
+
+    section = ""
+    index = 0
+    total = len(lines)
+    while index < total:
+        line = lines[index]
+        opened = _REGION_OPEN_RE.match(line)
+        if opened is not None:
+            region_name = opened.group(1)
+            skeleton.append(line)
+            body_lines: list[str] = []
+            index += 1
+            closed_ok = False
+            while index < total:
+                closed = _REGION_CLOSE_RE.match(lines[index])
+                if closed is not None and closed.group(1) == region_name:
+                    regions[region_name] = "".join(f"{item}\n" for item in body_lines)
+                    skeleton.append(f"__WORKSHOP_REGION__:{region_name}")
+                    skeleton.append(lines[index])
+                    closed_ok = True
+                    index += 1
+                    break
+                body_lines.append(lines[index])
+                index += 1
+            if not closed_ok:
+                return None
+            continue
+
+        header_match = _TABLE_HEADER_RE.match(line)
+        if header_match is not None:
+            section = header_match.group(1).strip()
+            skeleton.append(line)
+            index += 1
+            if section == "tool.uv.sources":
+                if saw_sources:
+                    return None
+                saw_sources = True
+                while index < total:
+                    cur = lines[index]
+                    stripped = cur.strip()
+                    if (
+                        not stripped
+                        or _REGION_OPEN_RE.match(cur) is not None
+                        or _TABLE_HEADER_RE.match(cur) is not None
+                    ):
+                        break
+                    if stripped.startswith("#"):
+                        if sources:
+                            return None
+                        skeleton.append(cur)
+                        index += 1
+                        continue
+                    key, sep, _rest = cur.partition("=")
+                    key_name = key.strip()
+                    if not sep or not key_name or key_name in sources:
+                        return None
+                    sources[key_name] = cur
+                    index += 1
+                skeleton.append("__WORKSHOP_SOURCES__")
+            continue
+
+        if section == "tool.uv.workspace" and line.lstrip().startswith("members = ["):
+            if saw_members:
+                return None
+            saw_members = True
+            block_lines = [line]
+            if "]" not in line:
+                members_multiline = True
+                index += 1
+                while index < total:
+                    block_lines.append(lines[index])
+                    if lines[index].strip() == "]":
+                        break
+                    index += 1
+            raw_members = tomllib.loads("\n".join(block_lines)).get("members")
+            if not isinstance(raw_members, list) or not all(
+                isinstance(item, str) for item in raw_members
+            ):
+                return None
+            members = tuple(raw_members)
+            skeleton.append("__WORKSHOP_MEMBERS__")
+            index += 1
+            continue
+
+        if section == "dependency-groups" and line.lstrip().startswith("dev = ["):
+            if saw_dev:
+                return None
+            saw_dev = True
+            if line.strip() == "dev = []":
+                dev_blocks = [((), ())]
+                skeleton.append("__WORKSHOP_DEV_GROUP__")
+                index += 1
+                continue
+            if line.strip() != "dev = [":
+                return None
+            index += 1
+            cur_comments: list[str] = []
+            cur_items: list[str] = []
+            found_close = False
+            while index < total:
+                cur = lines[index]
+                stripped = cur.strip()
+                if stripped == "]":
+                    dev_blocks.append((tuple(cur_comments), tuple(cur_items)))
+                    found_close = True
+                    index += 1
+                    break
+                if stripped.startswith("#"):
+                    if cur_items:
+                        dev_blocks.append((tuple(cur_comments), tuple(cur_items)))
+                        cur_comments = [cur]
+                        cur_items = []
+                    else:
+                        cur_comments.append(cur)
+                    index += 1
+                    continue
+                item_match = _QUOTED_ITEM_RE.match(cur)
+                if item_match is None:
+                    return None
+                cur_items.append(item_match.group(2))
+                index += 1
+            if not found_close:
+                return None
+            skeleton.append("__WORKSHOP_DEV_GROUP__")
+            continue
+
+        skeleton.append(line)
+        index += 1
+
+    return _ParsedRootPyproject(
+        skeleton=tuple(skeleton),
+        regions=regions,
+        members=members,
+        members_multiline=members_multiline,
+        sources=sources,
+        dev_blocks=tuple(dev_blocks),
+    )
+
+
+def _merge_dev_subblock(
+    base_items: tuple[str, ...],
+    ours_items: tuple[str, ...],
+    theirs_items: tuple[str, ...],
+) -> tuple[str, ...] | None:
+    """Merge one requirement sub-block of ``[dependency-groups].dev``."""
+    if ours_items == theirs_items or theirs_items == base_items:
+        return ours_items
+    if ours_items == base_items:
+        return theirs_items
+    if not (
+        list(base_items) == sorted(base_items)
+        and list(ours_items) == sorted(ours_items)
+        and list(theirs_items) == sorted(theirs_items)
+    ):
+        return None
+    maps: list[dict[str, str]] = []
+    for items in (base_items, ours_items, theirs_items):
+        mapped: dict[str, str] = {}
+        for item in items:
+            name = _norm_requirement_name(item)
+            if name is None or name in mapped:
+                return None
+            mapped[name] = item
+        maps.append(mapped)
+    merged_map = _three_way_merge_str_map(maps[0], maps[1], maps[2])
+    return tuple(sorted(merged_map.values())) if merged_map is not None else None
+
+
+def _three_way_merge_root_pyproject(
+    base_raw: str, ours_raw: str, theirs_raw: str
+) -> str | None:
+    """Three-way merge deterministic generated tables in root ``pyproject.toml``."""
+    base = _parse_root_pyproject(base_raw)
+    ours = _parse_root_pyproject(ours_raw)
+    theirs = _parse_root_pyproject(theirs_raw)
+    if base is None or ours is None or theirs is None:
+        return None
+
+    if ours.skeleton == theirs.skeleton or theirs.skeleton == base.skeleton:
+        merged_skeleton = ours.skeleton
+    elif ours.skeleton == base.skeleton:
+        merged_skeleton = theirs.skeleton
+    else:
+        return None
+
+    merged_regions = _three_way_merge_str_map(
+        base.regions, ours.regions, theirs.regions
+    )
+    if merged_regions is None:
+        return None
+
+    base_set, ours_set, theirs_set = (
+        set(base.members),
+        set(ours.members),
+        set(theirs.members),
+    )
+    removed = (base_set - ours_set) | (base_set - theirs_set)
+    added = (ours_set - base_set) | (theirs_set - base_set)
+    merged_members = sorted((base_set - removed) | added)
+    if ours.members_multiline or theirs.members_multiline:
+        merged_members_lines = (
+            ["members = [", *(f'    "{m}",' for m in merged_members), "]"]
+            if merged_members
+            else ["members = []"]
+        )
+    else:
+        joined = ", ".join(f'"{m}"' for m in merged_members)
+        merged_members_lines = [f"members = [{joined}]"]
+
+    merged_sources = _three_way_merge_str_map(
+        base.sources, ours.sources, theirs.sources
+    )
+    if merged_sources is None:
+        return None
+    merged_sources_lines = [merged_sources[key] for key in sorted(merged_sources)]
+
+    merged_dev_lines: list[str] = []
+    if "__WORKSHOP_DEV_GROUP__" in merged_skeleton:
+        base_heads = tuple(c for c, _ in base.dev_blocks)
+        ours_heads = tuple(c for c, _ in ours.dev_blocks)
+        theirs_heads = tuple(c for c, _ in theirs.dev_blocks)
+        if ours_heads != base_heads or theirs_heads != base_heads:
+            if (
+                ours.dev_blocks == theirs.dev_blocks
+                or theirs.dev_blocks == base.dev_blocks
+            ):
+                chosen_blocks = ours.dev_blocks
+            elif ours.dev_blocks == base.dev_blocks:
+                chosen_blocks = theirs.dev_blocks
+            else:
+                return None
+        else:
+            built_blocks: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+            for idx, heading in enumerate(base_heads):
+                merged_items = _merge_dev_subblock(
+                    base.dev_blocks[idx][1],
+                    ours.dev_blocks[idx][1],
+                    theirs.dev_blocks[idx][1],
+                )
+                if merged_items is None:
+                    return None
+                built_blocks.append((heading, merged_items))
+            chosen_blocks = tuple(built_blocks)
+
+        if (
+            len(chosen_blocks) == 1
+            and not chosen_blocks[0][0]
+            and not chosen_blocks[0][1]
+        ):
+            merged_dev_lines = ["dev = []"]
+        else:
+            merged_dev_lines = ["dev = ["]
+            for heading, items in chosen_blocks:
+                merged_dev_lines.extend(heading)
+                merged_dev_lines.extend(f'    "{item}",' for item in items)
+            merged_dev_lines.append("]")
+
+    out_lines: list[str] = []
+    for line in merged_skeleton:
+        if line == "__WORKSHOP_MEMBERS__":
+            out_lines.extend(merged_members_lines)
+        elif line == "__WORKSHOP_SOURCES__":
+            out_lines.extend(merged_sources_lines)
+        elif line == "__WORKSHOP_DEV_GROUP__":
+            out_lines.extend(merged_dev_lines)
+        elif line.startswith("__WORKSHOP_REGION__:"):
+            body = merged_regions.get(line.removeprefix("__WORKSHOP_REGION__:"), "")
+            if body:
+                out_lines.extend(body.split("\n")[:-1])
+        else:
+            out_lines.append(line)
+
+    assembled = "\n".join(out_lines) + "\n"
+    try:
+        tomllib.loads(assembled)
+    except tomllib.TOMLDecodeError:
+        return None
+    return assembled
+
+
+def _hash_blob_bytes(root: Path, data: bytes) -> str:
+    """Write *data* into *root*'s git object store via ``git hash-object -w``."""
+    with tempfile.TemporaryDirectory() as scratch:
+        blob_file = Path(scratch) / "blob"
+        blob_file.write_bytes(data)
+        return git.run(root, "hash-object", "-w", str(blob_file)).strip()
+
+
+def _owned_digest(body: bytes) -> str:
+    """SHA-256 hex digest of *body* excluding lines inside workshop regions."""
+    text = body.replace(b"\r\n", b"\n").decode("utf-8", errors="replace")
+    lines = text.split("\n")
+    inside: set[int] = set()
+    open_name = ""
+    start = 0
+    for number, line in enumerate(lines, start=1):
+        opened = _REGION_OPEN_RE.match(line)
+        closed = _REGION_CLOSE_RE.match(line)
+        if opened is not None and not open_name:
+            open_name = opened.group(1)
+            start = number
+            continue
+        if closed is not None and open_name and closed.group(1) == open_name:
+            inside.update(range(start + 1, number))
+            open_name = ""
+    if not inside:
+        return hashlib.sha256(body.replace(b"\r\n", b"\n")).hexdigest()
+    kept = [line for number, line in enumerate(lines, start=1) if number not in inside]
+    return hashlib.sha256("\n".join(kept).encode("utf-8")).hexdigest()
+
+
 def _heal_rendered_manifest_tree(
     root: Path,
     *,
@@ -488,21 +978,62 @@ def _heal_rendered_manifest_tree(
     conflict_tree: str,
     conflict_paths: Sequence[str],
 ) -> str | None:
-    """Heal conflicts confined strictly to ``.workshop-rendered`` purely in git objects.
+    """Heal conflicts in generated manifest files purely in git objects.
 
-    Never checks out PR files or runs PR code: reads only the 3 JSON blobs
-    from ``.git/objects``, performs a strict key-level 3-way JSON merge,
-    writes healed blobs with ``git hash-object -w``, and produces a clean
-    tree via a scratch ``GIT_INDEX_FILE``. Returns ``None`` if any path is
-    not ``.workshop-rendered`` or if both sides edited the same key to
-    different values.
+    Operates strictly on blobs in ``.git/objects`` and a scratch
+    ``GIT_INDEX_FILE`` without checking out PR files or running PR code.
+    Handles key-disjoint ``.workshop-rendered`` receipt maps, sorted generated
+    ``CODEOWNERS`` files, and deterministic generated sections of root
+    ``pyproject.toml`` (``[tool.uv.workspace].members``, ``[tool.uv.sources]``,
+    and ``[dependency-groups].dev``) while preserving user-owned workshop
+    regions. Returns ``None`` if any conflicting path lies outside these
+    files, if any conflicting hunk lies outside the deterministic sections, or
+    if both sides edited the same key, member, or user region differently.
     """
     if not conflict_paths or not conflict_tree:
         return None
-    if not all(_is_workshop_rendered_path(path) for path in conflict_paths):
+    if not all(_is_healable_generated_path(path) for path in conflict_paths):
         return None
+
     healed_blobs: dict[str, str] = {}
-    for path in conflict_paths:
+    healed_contents: dict[str, bytes] = {}
+
+    non_receipt_paths = [
+        path for path in conflict_paths if not _is_workshop_rendered_path(path)
+    ]
+    receipt_paths = [
+        path for path in conflict_paths if _is_workshop_rendered_path(path)
+    ]
+
+    for path in non_receipt_paths:
+        try:
+            base_raw = git.file_at(root, merge_base_sha, path) if merge_base_sha else ""
+            ours_raw = git.file_at(root, tip_sha, path)
+            theirs_raw = git.file_at(root, head_sha, path)
+        except git.GitError:
+            return None
+        merged_text: str | None
+        if _is_codeowners_path(path):
+            merged_text = _three_way_merge_codeowners(base_raw, ours_raw, theirs_raw)
+        elif path == "pyproject.toml":
+            merged_text = _three_way_merge_root_pyproject(
+                base_raw, ours_raw, theirs_raw
+            )
+        else:
+            return None
+        if merged_text is None:
+            return None
+        raw_bytes = merged_text.encode("utf-8")
+        healed_contents[path] = raw_bytes
+        healed_blobs[path] = _hash_blob_bytes(root, raw_bytes)
+
+    # Recompute owned receipt digests for any healed non-receipt files so
+    # `.workshop-rendered` stays consistent with the healed blobs.
+    recomputed_digests: dict[str, str] = {
+        path: _owned_digest(body) for path, body in healed_contents.items()
+    }
+
+    for path in receipt_paths:
         try:
             base_raw = git.file_at(root, merge_base_sha, path) if merge_base_sha else ""
             ours_raw = git.file_at(root, tip_sha, path)
@@ -518,16 +1049,44 @@ def _heal_rendered_manifest_tree(
             and isinstance(theirs_obj, Mapping)
         ):
             return None
-        merged = _three_way_merge_json_map(base_obj, ours_obj, theirs_obj)
+        parent = PurePosixPath(path).parent.as_posix()
+        prefix = "" if parent in ("", ".") else f"{parent}/"
+        local_overrides = {
+            full.removeprefix(prefix): digest
+            for full, digest in recomputed_digests.items()
+            if (not prefix and "/" not in full) or (prefix and full.startswith(prefix))
+        }
+        merged = _three_way_merge_json_map(
+            base_obj, ours_obj, theirs_obj, overrides=local_overrides
+        )
         if merged is None:
             return None
-        content = json.dumps(merged, indent=2, sort_keys=True) + "\n"
-        with tempfile.TemporaryDirectory() as scratch:
-            blob_file = Path(scratch) / "manifest.json"
-            blob_file.write_text(content, encoding="utf-8", newline="\n")
-            healed_blobs[path] = git.run(
-                root, "hash-object", "-w", str(blob_file)
-            ).strip()
+        content = (json.dumps(merged, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        healed_blobs[path] = _hash_blob_bytes(root, content)
+
+    # If root pyproject.toml or CODEOWNERS was healed while root
+    # `.workshop-rendered` merged cleanly without conflicting, refresh any
+    # tracked receipt entry inside root `.workshop-rendered` so the batch tree
+    # stays drift-free.
+    if recomputed_digests and ".workshop-rendered" not in receipt_paths:
+        res = git.call(root, "cat-file", "-p", f"{conflict_tree}:.workshop-rendered")
+        if res.code == 0 and res.stdout.strip():
+            try:
+                manifest_obj = json.loads(res.stdout)
+            except ValueError:
+                manifest_obj = None
+            if isinstance(manifest_obj, dict):
+                updated = False
+                for rel_path, digest in recomputed_digests.items():
+                    if rel_path in manifest_obj and manifest_obj[rel_path] != digest:
+                        manifest_obj[rel_path] = digest
+                        updated = True
+                if updated:
+                    content = (
+                        json.dumps(manifest_obj, indent=2, sort_keys=True) + "\n"
+                    ).encode("utf-8")
+                    healed_blobs[".workshop-rendered"] = _hash_blob_bytes(root, content)
+
     with tempfile.TemporaryDirectory() as scratch:
         index_path = Path(scratch) / "index"
         env = {**os.environ, "GIT_INDEX_FILE": str(index_path)}

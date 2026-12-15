@@ -89,10 +89,14 @@ def test_the_project_render_wires_only_python_members(tmp_path: Path) -> None:
         (destination / "packages" / member).mkdir(parents=True)
         (destination / "packages" / member / "workshop.toml").write_text(contract)
         (destination / "packages" / member / manifest).write_text("")
+    import tomllib
+
     from workshop_composed import compose_into
 
     pyproject = (compose_into(destination) / "pyproject.toml").read_text()
     assert '"packages/alpha"' in pyproject
-    assert 'members = ["packages/alpha"]' in pyproject
+    parsed = tomllib.loads(pyproject)
+    assert parsed["tool"]["uv"]["workspace"]["members"] == ["packages/alpha"]
+    assert 'members = [\n    "packages/alpha",\n]' in pyproject
     assert "acme-native" not in pyproject
     assert '"packages/native/src"' not in pyproject

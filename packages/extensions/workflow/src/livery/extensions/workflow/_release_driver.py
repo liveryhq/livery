@@ -14,19 +14,24 @@ a failed prepare, leaving ``dist/`` and the report.
 from __future__ import annotations
 
 import contextlib
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import livery.footman as footman
 import livery.workshop as workshop
 from livery import git
 from livery.extensions.workflow._release import prepare_release
 from livery.extensions.workflow._workflow_engine import Submission, run_workflow
-from livery.extensions.workflow._workflow_state import WorkflowKind
+from livery.extensions.workflow._workflow_state import (
+    WorkflowKind,
+    member_path,
+    workspace_package_roots,
+)
 from livery.extensions.workflow._workflow_tasks import workflow
 from livery.footman import doc, fail
 from livery.forge import ForgeError, Repository, Run
@@ -95,15 +100,54 @@ def release_name(members: tuple[str, ...]) -> str:
 
 
 def resolve_set(root: Path, paths: tuple[str, ...]) -> tuple[Package, ...]:
-    """The named packages, in dependency order; every name must exist."""
-    packages = {p.path: p for p in discover_packages(root)}
+    """The named packages or subtrees, in dependency order; every entry must match."""
+    discovered = discover_packages(root)
+    packages = {p.path: p for p in discovered}
+    roots = workspace_package_roots(root)
     chosen: list[Package] = []
-    for path in paths:
-        package = packages.get(path) or packages.get(f"packages/{path}")
-        if package is None:
-            known = ", ".join(sorted(packages))
-            fail(f"{path} is not a workspace package; members: {known}")
-        chosen.append(package)
+    seen_paths: set[str] = set()
+
+    def _add(pkg: Package) -> None:
+        if pkg.path not in seen_paths:
+            seen_paths.add(pkg.path)
+            chosen.append(pkg)
+
+    for raw in paths:
+        norm = raw.strip().replace("\\", "/").strip("/")
+        package = packages.get(norm) or packages.get(f"packages/{norm}")
+        if package is not None:
+            _add(package)
+            continue
+        root_matches = [
+            packages[f"{pkg_root}/{norm}"]
+            for pkg_root in roots
+            if f"{pkg_root}/{norm}" in packages
+        ]
+        if len(root_matches) == 1:
+            _add(root_matches[0])
+            continue
+        if len(root_matches) > 1:
+            ambiguous = ", ".join(p.path for p in root_matches)
+            fail(
+                f"{raw} matches multiple workspace packages ({ambiguous});"
+                " pass the full package path"
+            )
+        prefix_matches = (
+            [p for p in discovered if p.path.startswith(f"{norm}/")] if norm else []
+        )
+        if not prefix_matches and norm:
+            prefix_matches = [
+                p
+                for pkg_root in roots
+                for p in discovered
+                if p.path.startswith(f"{pkg_root}/{norm}/")
+            ]
+        if prefix_matches:
+            for pkg in prefix_matches:
+                _add(pkg)
+            continue
+        known = ", ".join(sorted(packages))
+        fail(f"{raw} is not a workspace package or subtree; members: {known}")
     return order_topologically(tuple(chosen))
 
 
@@ -172,24 +216,43 @@ def derive_plans(root: Path, members: tuple[Package, ...]) -> tuple[MemberPlan, 
     return tuple(plans)
 
 
-def _write_manifest(
-    root: Path, plans: tuple[MemberPlan, ...], *, mined_at: str
-) -> None:
-    """Write the release set's record for the squash's discovery.
+#: Directory holding per-wave release manifests (``<wave-slug>.json``) so
+#: concurrent disjoint release branches never conflict on one root file.
+MANIFESTS_DIR = ".release-manifests"
 
-    The publish wave and the title check read it at the ref, so a
-    recovery re-prepare whose stamps already sit on the base still
-    names every member; see [livery.workshop._publish.MANIFEST][].
-    The record carries *mined_at*, which differs for every prepare,
-    so every release squash touches the file: the dispatch finds the
-    squash as the last commit touching it, and a prepare that takes
-    over an abandoned squash at the same versions still has a commit.
-    """
-    import json
+#: Structured trailer embedding the canonical single-line JSON manifest
+#: payload in a release PR body and its resulting squash commit message.
+MANIFEST_TRAILER = "Release-Manifest"
+
+_MANIFEST_TRAILER_RE = re.compile(r"^Release-Manifest: (\{.*\})\r?$", re.M)
+
+
+def _wave_manifest_path(members: Sequence[str]) -> str:
+    """Deterministic per-wave manifest path under `MANIFESTS_DIR` for *members*."""
+    import hashlib
 
     from livery.workshop import RELEASE_MANIFEST as MANIFEST
 
-    payload = {
+    ordered = tuple(sorted(dict.fromkeys(m for m in members if m)))
+    if not ordered:
+        return MANIFEST
+    if len(ordered) == 1:
+        slug = git.slug(ordered[0])
+        if len(slug) > 48:
+            digest = hashlib.sha256(ordered[0].encode("utf-8")).hexdigest()[:8]
+            slug = f"{slug[:39].rstrip('-')}-{digest}"
+    else:
+        digest = hashlib.sha256("\0".join(ordered).encode("utf-8")).hexdigest()[:8]
+        lead = "-".join(git.slug(m) for m in ordered[:2])[:39].rstrip("-")
+        slug = f"{lead}-{digest}" if lead else digest
+    return f"{MANIFESTS_DIR}/{slug}.json"
+
+
+def _manifest_payload(
+    plans: tuple[MemberPlan, ...], *, mined_at: str
+) -> dict[str, Any]:
+    """Canonical JSON payload for a release wave's manifest."""
+    return {
         "schema": 1,
         "mined-at": mined_at,
         "members": [
@@ -201,7 +264,143 @@ def _write_manifest(
             for plan in plans
         ],
     }
-    (root / MANIFEST).write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8")
+
+
+def _format_manifest_trailer(payload: dict[str, Any]) -> str:
+    """Canonical single-line ``Release-Manifest`` trailer for PR bodies."""
+    import json
+
+    encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+    return f"{MANIFEST_TRAILER}: {encoded}"
+
+
+def _manifest_from_message(message: str) -> str:
+    """Extract the JSON string from a ``Release-Manifest`` trailer, or ``""``."""
+    match = _MANIFEST_TRAILER_RE.search(message)
+    return match.group(1) if match else ""
+
+
+def _manifest_paths_in_commit(root: Path, ref: str) -> tuple[str, ...]:
+    """Per-wave manifest files under `MANIFESTS_DIR` added or modified at *ref*."""
+    try:
+        out = git.run(
+            root,
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "--root",
+            "--diff-filter=AM",
+            ref,
+            "--",
+            MANIFESTS_DIR,
+        )
+    except git.GitError:
+        return ()
+    return tuple(
+        sorted(
+            line.strip() for line in out.splitlines() if line.strip().endswith(".json")
+        )
+    )
+
+
+def _newest_commit(root: Path, candidates: Sequence[str]) -> str:
+    """Return the most recent commit among *candidates* on one linear history."""
+    valid = [sha for sha in candidates if sha]
+    if not valid:
+        return ""
+    best = valid[0]
+    for sha in valid[1:]:
+        if sha == best:
+            continue
+        try:
+            if git.is_ancestor(root, best, sha):
+                best = sha
+        except git.GitError:
+            continue
+    return best
+
+
+def _manifest_at(
+    root: Path,
+    ref: str,
+    *,
+    include_history: bool = False,
+    members: Sequence[str] = (),
+) -> tuple[str, str]:
+    """Return ``(manifest_json, source)`` for *ref*, or ``("", "")``.
+
+    Checks an explicit per-wave path for *members* when provided, then the
+    ``Release-Manifest`` trailer on *ref*, then any ``.release-manifests/*.json``
+    touched by *ref*, then (when *include_history* is true) the newest commit
+    touching `MANIFESTS_DIR` vs legacy `RELEASE_MANIFEST`, and finally legacy
+    root ``.release-manifest.json``.
+    """
+    from livery.workshop import RELEASE_MANIFEST as MANIFEST
+    from livery.workshop import read_manifest
+
+    if members:
+        expected = _wave_manifest_path(members)
+        text = git.file_at(root, ref, expected)
+        if text and read_manifest(text) is not None:
+            return text, expected
+    try:
+        message = git.commit_message(root, ref)
+    except git.GitError:
+        message = ""
+    trailer = _manifest_from_message(message)
+    if trailer and read_manifest(trailer) is not None:
+        return trailer, MANIFEST_TRAILER
+    touched = _manifest_paths_in_commit(root, ref)
+    if len(touched) == 1:
+        text = git.file_at(root, ref, touched[0])
+        if text:
+            return text, touched[0]
+    elif len(touched) > 1:
+        readable = [
+            (text, path)
+            for path in touched
+            if (text := git.file_at(root, ref, path))
+            and read_manifest(text) is not None
+        ]
+        if len(readable) == 1:
+            return readable[0]
+    if include_history:
+        wave_sha = git.last_commit_touching(root, MANIFESTS_DIR, ref=ref)
+        legacy_sha = git.last_commit_touching(root, MANIFEST, ref=ref)
+        newest = _newest_commit(root, (wave_sha, legacy_sha))
+        if newest and newest == wave_sha:
+            wave_paths = _manifest_paths_in_commit(root, wave_sha)
+            if len(wave_paths) == 1:
+                text = git.file_at(root, ref, wave_paths[0]) or git.file_at(
+                    root, wave_sha, wave_paths[0]
+                )
+                if text:
+                    return text, wave_paths[0]
+    legacy = git.file_at(root, ref, MANIFEST)
+    if legacy:
+        return legacy, MANIFEST
+    return "", ""
+
+
+def _write_manifest(
+    root: Path, plans: tuple[MemberPlan, ...], *, mined_at: str
+) -> dict[str, Any]:
+    """Write the release set's per-wave record for the squash's discovery.
+
+    Each wave writes to its own ``.release-manifests/<wave-slug>.json`` file so
+    concurrent disjoint release branches never conflict on one root file. The
+    record carries *mined_at*, which differs for every prepare, so every
+    release squash touches the file. Returns the canonical JSON payload so the
+    caller can also embed it in the PR body's ``Release-Manifest`` trailer.
+    """
+    import json
+
+    payload = _manifest_payload(plans, mined_at=mined_at)
+    target = root / _wave_manifest_path([plan.package.member for plan in plans])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8")
+    return payload
 
 
 def member_pairs_at(root: Path, ref: str) -> list[tuple[str, str]] | None:
@@ -213,18 +412,20 @@ def member_pairs_at(root: Path, ref: str) -> list[tuple[str, str]] | None:
     """
     import tomllib
 
-    from livery.workshop import RELEASE_MANIFEST as MANIFEST
     from livery.workshop import read_manifest
 
-    recorded = read_manifest(git.file_at(root, ref, MANIFEST))
+    text, _source = _manifest_at(root, ref, include_history=True)
+    recorded = read_manifest(text) if text else None
     if recorded is None:
         return None
     pairs: list[tuple[str, str]] = []
     for directory, version in recorded:
+        pkg_path = member_path(root, directory)
         try:
-            contract = tomllib.loads(
-                git.file_at(root, ref, f"packages/{directory}/workshop.toml")
-            )
+            raw_contract = git.file_at(root, ref, f"{pkg_path}/workshop.toml")
+            if not raw_contract and pkg_path != directory:
+                raw_contract = git.file_at(root, ref, f"{directory}/workshop.toml")
+            contract = tomllib.loads(raw_contract)
             name = str(contract.get("name") or directory)
         except tomllib.TOMLDecodeError:
             name = directory
@@ -309,7 +510,9 @@ def _prepare_paths(
             paths.extend(
                 home.relative_to(root).as_posix() for home in version_files(package)
             )
-    paths.extend(("uv.lock", MANIFEST))
+    paths.extend(
+        ("uv.lock", _wave_manifest_path([p.member for p in members]), MANIFEST)
+    )
     return tuple(dict.fromkeys(paths))
 
 
@@ -381,6 +584,10 @@ def _put_back(root: Path, paths: tuple[str, ...]) -> list[tuple[str, str]]:
             refused = git.restore(root, path)
             if refused:
                 failed.append((path, refused))
+    manifests_dir = root / MANIFESTS_DIR
+    if manifests_dir.is_dir():
+        with contextlib.suppress(OSError):
+            manifests_dir.rmdir()
     return failed
 
 
@@ -701,12 +908,13 @@ class ReleaseDriver:
         """
         import json
 
-        from livery.workshop import RELEASE_MANIFEST as MANIFEST
         from livery.workshop import read_manifest
 
         root = self._root
         git.fetch(root)
-        text = git.file_at(root, f"origin/{self.branch}", MANIFEST)
+        text, _source = _manifest_at(
+            root, f"origin/{self.branch}", include_history=True, members=self.members
+        )
         pairs = read_manifest(text) if text else None
         mined = ""
         if pairs:
@@ -782,7 +990,7 @@ class ReleaseDriver:
             floor_changes = bump_set_floors(self._root, plans)
             if floor_changes:
                 print(f"  floors raised within the set: {', '.join(floor_changes)}")
-            _write_manifest(self._root, plans, mined_at=mined_at)
+            manifest_payload = _write_manifest(self._root, plans, mined_at=mined_at)
             for plan in plans:
                 prepare_release(self._root, plan.package.path, plan.version)
                 workshop.build_release(plan.package, self._root)
@@ -828,7 +1036,8 @@ class ReleaseDriver:
         body = (
             "## Release summary\n"
             + "\n".join(f"- **{plan.package.name}** v{plan.version}" for plan in plans)
-            + f"\n\nChangelog-At: {mined_at}"
+            + f"\n\nChangelog-At: {mined_at}\n"
+            + _format_manifest_trailer(manifest_payload)
         )
         return Submission(title=title, body=body)
 
@@ -864,13 +1073,25 @@ class ReleaseDriver:
         part of what was prepared, so the rebuilt title stays
         consistent with the content the squash will carry.
         """
+        import json
+
         root = self._root
         mined_at = git.run(root, "merge-base", "HEAD", f"origin/{self.base}").strip()
         pairs = member_pairs_at(root, "HEAD") or []
+        trailer_line = ""
+        text, _source = _manifest_at(
+            root, "HEAD", include_history=True, members=self.members
+        )
+        if text:
+            with contextlib.suppress(ValueError, TypeError):
+                loaded = json.loads(text)
+                if isinstance(loaded, dict):
+                    trailer_line = "\n" + _format_manifest_trailer(loaded)
         body = (
             "## Release summary\n"
             + "\n".join(f"- **{name}** v{version}" for name, version in pairs)
             + f"\n\nChangelog-At: {mined_at}"
+            + trailer_line
         )
         return Submission(title=release_title(pairs), body=body)
 
@@ -1284,6 +1505,41 @@ def await_wave(
         return None
 
 
+def _pending_manifest_waves(
+    root: Path, base: str, *, cut: set[str]
+) -> list[tuple[str, list[str]]]:
+    """Recent release squashes on *base* whose manifest receipts are not all cut.
+
+    Reads each squash's manifest directly without requiring the workspace's
+    package contracts to be checked out at *root*, oldest first.
+    """
+    from livery.workshop import changelog_at, read_manifest
+
+    where = _base_ref(root, base)
+    pending: list[tuple[str, list[str]]] = []
+    taken: set[str] = set()
+    for sha, subject in git.recent_commits(root, 50, ref=where):
+        if not subject.startswith("chore(release): released"):
+            continue
+        if not changelog_at(git.commit_message(root, sha)):
+            continue
+        text, _source = _manifest_at(root, sha, include_history=False)
+        pairs = read_manifest(text) if text else None
+        if not pairs:
+            continue
+        uncut = [
+            f"{member_path(root, directory)}/v{version}"
+            for directory, version in pairs
+            if f"{member_path(root, directory)}/v{version}" not in cut
+            and directory not in taken
+        ]
+        taken.update(directory for directory, _version in pairs)
+        if uncut:
+            pending.append((sha, uncut))
+    pending.reverse()
+    return pending
+
+
 def dispatch_flow(
     root: Path,
     repo: Repository,
@@ -1325,25 +1581,62 @@ def dispatch_flow(
     from livery.workshop import read_manifest
 
     where = at or _base_ref(root, base)
-    text = git.file_at(root, where, MANIFEST)
-    recorded = read_manifest(text) if text else None
-    if not recorded:
-        return [f"  no release manifest at {where}: nothing to dispatch"]
+    if at:
+        stamping = at
+        text, source = _manifest_at(root, at, include_history=False)
+        recorded = read_manifest(text) if text else None
+        if not recorded:
+            return [f"  no release manifest at {where}: nothing to dispatch"]
+    else:
+        wave_sha = git.last_commit_touching(root, MANIFESTS_DIR, ref=where)
+        legacy_sha = git.last_commit_touching(root, MANIFEST, ref=where)
+        newest_squash, _subject = newest_release_squash(root, base)
+        candidates = [sha for sha in (wave_sha, legacy_sha) if sha]
+        if newest_squash and _manifest_from_message(
+            git.commit_message(root, newest_squash)
+        ):
+            candidates.append(newest_squash)
+        stamping = _newest_commit(root, candidates)
+        if not stamping:
+            text, source = _manifest_at(root, where, include_history=False)
+            recorded = read_manifest(text) if text else None
+            if not recorded:
+                return [f"  no release manifest at {where}: nothing to dispatch"]
+            return [
+                f"  {source or MANIFEST} is at {where} but no commit touches it:"
+                " nothing to dispatch"
+            ]
+        text, source = _manifest_at(root, stamping, include_history=False)
+        recorded = read_manifest(text) if text else None
+        if not recorded:
+            return [f"  no release manifest at {where}: nothing to dispatch"]
     cut = set(git.remote_tags(root))
-    receipts = [f"packages/{directory}/v{version}" for directory, version in recorded]
+    receipts = [
+        f"{member_path(root, directory)}/v{version}" for directory, version in recorded
+    ]
     missing = [tag for tag in receipts if tag not in cut]
     if not missing:
-        return [f"  every receipt is cut ({', '.join(receipts)}): nothing to dispatch"]
+        if not at:
+            # A newer concurrent wave may finish before an older disjoint wave
+            # has cut its receipts; pick up the oldest still-pending wave if any.
+            older = [
+                (sha, tags)
+                for sha, tags in _pending_manifest_waves(root, base, cut=cut)
+                if sha != stamping
+            ]
+            if older:
+                stamping, missing_tags = older[0]
+                missing = list(missing_tags)
+                receipts = list(missing_tags)
+        if not missing:
+            return [
+                f"  every receipt is cut ({', '.join(receipts)}): nothing to dispatch"
+            ]
     live = [run for run in _wave_runs(repo) if run.status != "completed"]
     if live:
         return [
             f"  the wave is already in flight: run {live[0].id};"
             f" uncut so far: {', '.join(missing)}"
-        ]
-    stamping = at or git.last_commit_touching(root, MANIFEST, ref=where)
-    if not stamping:
-        return [
-            f"  {MANIFEST} is at {where} but no commit touches it: nothing to dispatch"
         ]
     _require_release_squash(root, stamping, base)
     if not workshop and not again:
@@ -1621,6 +1914,11 @@ def workflow_release(
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
+    if git.is_sparse_checkout(root):
+        fail(
+            "sparse cone active: cannot run workflow.release from a partial"
+            f" checkout; run '{footman.prog()} sparse.reset' first"
+        )
     if keep_going and not local:
         fail("--keep-going applies only with --local")
     if all_unreleased and paths:
@@ -1784,6 +2082,11 @@ def workflow_release_rehearse(
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
+    if git.is_sparse_checkout(root):
+        fail(
+            "sparse cone active: cannot run workflow.release from a partial"
+            f" checkout; run '{footman.prog()} sparse.reset' first"
+        )
     if paths and unreleased_only:
         fail("pass either package names or --unreleased-only, not both")
     if paths:
@@ -1827,6 +2130,11 @@ def workflow_release_dispatch(
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
+    if git.is_sparse_checkout(root):
+        fail(
+            "sparse cone active: cannot run workflow.release from a partial"
+            f" checkout; run '{footman.prog()} sparse.reset' first"
+        )
     for line in dispatch_flow(
         root, this_repository(root), at=at, workshop=workshop, again=again
     ):
@@ -1854,6 +2162,11 @@ def workflow_release_check_title(
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
+    if git.is_sparse_checkout(root):
+        fail(
+            "sparse cone active: cannot run workflow.release from a partial"
+            f" checkout; run '{footman.prog()} sparse.reset' first"
+        )
     if not title:
         # The shell passes no title: the event payload names it, and
         # names the head branch too. An explicit --title is always
@@ -1911,6 +2224,11 @@ def workflow_release_check_fresh(
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
+    if git.is_sparse_checkout(root):
+        fail(
+            "sparse cone active: cannot run workflow.release from a partial"
+            f" checkout; run '{footman.prog()} sparse.reset' first"
+        )
     if not head:
         from livery.workshop import event_payload
 
@@ -1924,14 +2242,14 @@ def workflow_release_check_fresh(
         print(f"  {head or 'this branch'} is not a release branch: nothing to check")
         return
     base = base or "main"
-    text = git.file_at(root, "HEAD", MANIFEST)
+    text, source = _manifest_at(root, "HEAD", include_history=True)
     pairs = read_manifest(text) if text else None
     mined = ""
     if pairs:
         with contextlib.suppress(ValueError, TypeError, AttributeError):
             mined = str(json.loads(text).get("mined-at") or "")
     if not pairs or not mined:
-        print(f"  {MANIFEST} records no mining point: nothing to check")
+        print(f"  {source or MANIFEST} records no mining point: nothing to check")
         return
     git.fetch(root)
     by_member = {pkg.member: pkg for pkg in discover_packages(root)}
@@ -1941,10 +2259,15 @@ def workflow_release_check_fresh(
         for spec in (
             release_pathspecs(by_member[directory])
             if directory in by_member
-            else (f"packages/{directory}",)
+            else (member_path(root, directory),)
         )
     )
-    paths = tuple(f"packages/{directory}" for directory, _ in pairs)
+    paths = tuple(
+        by_member[directory].path
+        if directory in by_member
+        else member_path(root, directory)
+        for directory, _ in pairs
+    )
     moved = _moved_paths(root, f"{mined}..origin/{base}", pathspecs)
     if moved:
         listed = "\n".join(f"    {subject}" for subject in moved)
@@ -1969,6 +2292,11 @@ def workflow_release_build(
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
+    if git.is_sparse_checkout(root):
+        fail(
+            "sparse cone active: cannot run workflow.release from a partial"
+            f" checkout; run '{footman.prog()} sparse.reset' first"
+        )
     manifest = build_release_dists(root, ref=ref)
     print(f"  built release distributions and wrote {manifest.relative_to(root)}")
 
@@ -2007,6 +2335,11 @@ def workflow_release_publish(
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
+    if git.is_sparse_checkout(root):
+        fail(
+            "sparse cone active: cannot run workflow.release from a partial"
+            f" checkout; run '{footman.prog()} sparse.reset' first"
+        )
     resolved_targets = resolve_registries(root, "python")
     writable = tuple(item for item in resolved_targets if not item.read_only)
     if not writable or not any(item.releases or item.publish_url for item in writable):

@@ -2162,16 +2162,18 @@ def _package_lists(root: Path) -> list[tuple[Path, tuple[str, ...]]]:
     when the package is read, and every command, ``fm sync`` among
     them, still mounts. Each contract is parsed once per content: every
     command's mount asks, and a package's list changes only when its
-    text does.
+    text does. Inside an active sparse checkout, unmaterialized siblings
+    tracked in ``HEAD`` and the index are included so the installed set
+    matches a full checkout.
     """
-    from livery.workshop._packages import package_directories
+    from livery.workshop._packages import (
+        is_sparse_checkout,
+        package_directories,
+        raw_package_roots,
+        sparse_head_snapshot,
+    )
 
-    found: list[tuple[Path, tuple[str, ...]]] = []
-    for directory in package_directories(root):
-        contract = directory / "workshop.toml"
-        if not contract.is_file():
-            continue
-        text = contract.read_text("utf-8")
+    def _parse_listed(contract: Path, text: str) -> tuple[str, ...]:
         listed = _LISTS.get((contract, text))
         if listed is None:
             try:
@@ -2185,8 +2187,27 @@ def _package_lists(root: Path) -> list[tuple[Path, tuple[str, ...]]]:
                 else ()
             )
             _LISTS[(contract, text)] = listed
-        found.append((contract, listed))
-    return found
+        return listed
+
+    found: dict[Path, tuple[str, ...]] = {}
+    for directory in package_directories(root):
+        contract = directory / "workshop.toml"
+        if not contract.is_file():
+            continue
+        found[contract] = _parse_listed(contract, contract.read_text("utf-8"))
+
+    if is_sparse_checkout(root):
+        roots = raw_package_roots(root)
+        sparse_contracts, _manifests, _nested = sparse_head_snapshot(root, roots)
+        for pkg_path, raw_bytes in sparse_contracts.items():
+            contract = root / pkg_path / "workshop.toml"
+            if contract in found:
+                continue
+            found[contract] = _parse_listed(
+                contract, raw_bytes.decode("utf-8", "replace")
+            )
+
+    return sorted(found.items(), key=lambda item: item[0].as_posix())
 
 
 def entry_problems(root: Path) -> list[str]:
@@ -2289,6 +2310,8 @@ def write_extensions(root: Path) -> list[str]:
                 leaving.append(name)
         kept = tuple(name for name in wanted if name not in leaving)
         if kept == listed:
+            continue
+        if not package_contract.is_file():
             continue
         package_text = package_contract.read_text(encoding="utf-8")
         array = _read_array(package_text, None)

@@ -41,13 +41,14 @@ import re
 import shutil
 import statistics
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from livery import git
 from livery.workshop._ci_context import TRIGGER_VARIABLE, RunContext, state_store
+from livery.workshop._pytest_common import raw_package_roots
 from livery.workshop._shard import (
     DURATIONS,
     Shard,
@@ -99,6 +100,15 @@ RUN_ROW = ".workshop/run-row"
 
 #: The slowest tests a leg's row names, by their call phase.
 SLOWEST = 20
+
+#: Maximum non-gate tasks retained per job in a persisted metrics row.
+_MAX_STORED_TASKS = 40
+
+#: Maximum length of a non-gate task key retained in a persisted metrics row.
+_MAX_TASK_KEY_LEN = 80
+
+#: Maximum package entries retained under ``scope.packages`` for narrowed rows.
+_MAX_SCOPE_PACKAGES = 20
 
 #: The gate's steps among a row's tasks: the task ``check`` and the
 #: step's title, ``<phase>.<step>``. A task under ``check/`` spelled
@@ -427,12 +437,18 @@ def _steps_by_task(
     return by_key
 
 
-def _package_of(nodeid: str) -> str:
-    """The member a test node is of: ``forge``, ``extensions/widgets``, or empty."""
-    return package_of(nodeid).removeprefix("packages/")
+def _package_of(nodeid: str, roots: Sequence[str] | None = None) -> str:
+    """The member a test node is of: ``forge``, ``extensions/widgets``, or full path."""
+    pkg = package_of(nodeid, roots)
+    return pkg.removeprefix("packages/") if pkg.startswith("packages/") else pkg
 
 
-def leg_row(trace: Path, *, job: str) -> tuple[dict[str, Any] | None, str]:
+def leg_row(
+    trace: Path,
+    *,
+    job: str,
+    roots: Sequence[str] | None = None,
+) -> tuple[dict[str, Any] | None, str]:
     """The task half of *job*'s row from its trace; ``(row, "")`` or ``(None, reason)``.
 
     The trace is the Chrome trace the profiled gate wrote: every
@@ -505,7 +521,7 @@ def leg_row(trace: Path, *, job: str) -> tuple[dict[str, Any] | None, str]:
             waits[name.removeprefix("lane: ")] += _ms(event)
         elif cat.startswith("test."):
             items[name.split("::", 1)[0]] += _ms(event)
-            package = _package_of(name)
+            package = _package_of(name, roots)
             if package:
                 packages[package]["tests_ms"] = round(
                     packages[package]["tests_ms"] + _ms(event), 1
@@ -562,7 +578,7 @@ def put_leg(
     if not label:
         return lines, "the leg has no label, so its row has no key"
     files: dict[str, Mapping[str, Any]] = {}
-    row, why = leg_row(trace, job=job)
+    row, why = leg_row(trace, job=job, roots=raw_package_roots(root))
     if row is None:
         lines.append(f"  {job}: {why}; the timing row stays unwritten")
     else:
@@ -741,6 +757,124 @@ def _forge_jobs(
     return forge_run, jobs, lines
 
 
+def _compact_tasks(raw: Any) -> dict[str, float]:
+    """Keep top-level and gate tasks from *raw*, bounding per-item sub-tasks."""
+    if not isinstance(raw, Mapping):
+        return {}
+    kept: dict[str, float] = {}
+    extras: list[tuple[float, str]] = []
+    for key, value in raw.items():
+        ms = _number(value)
+        if ms is None:
+            continue
+        name = str(key)
+        if name == "check" or GATE_STEPS.match(name):
+            kept[name] = ms
+        elif len(name) <= _MAX_TASK_KEY_LEN:
+            extras.append((ms, name))
+    extras.sort(key=lambda item: (-item[0], item[1]))
+    for ms, name in extras[:_MAX_STORED_TASKS]:
+        kept[name] = ms
+    return dict(sorted(kept.items()))
+
+
+def _compact_task_steps(raw: Any) -> dict[str, float]:
+    """Keep only gate-step timings from *raw*, dropping verbose subprocess commands."""
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        str(key): ms
+        for key, value in sorted(raw.items())
+        if GATE_STEPS.match(str(key)) and (ms := _number(value)) is not None
+    }
+
+
+def _compact_scope(raw: Any) -> dict[str, Any]:
+    """Keep the fields readers consume from *raw*, bounding ``packages``."""
+    if not isinstance(raw, Mapping):
+        return {"scope": "unknown", "packages": []}
+    kind = str(raw.get("scope", "unknown") or "unknown")
+    compact: dict[str, Any] = {"scope": kind}
+    leg = raw.get("leg")
+    if isinstance(leg, str) and leg:
+        compact["leg"] = leg
+    if raw.get("narrowed"):
+        compact["narrowed"] = True
+    packages = raw.get("packages")
+    if kind == "full" or not isinstance(packages, list):
+        compact["packages"] = []
+    else:
+        compact["packages"] = [str(item) for item in packages[:_MAX_SCOPE_PACKAGES]]
+    return compact
+
+
+def _compact_shard(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep the shard metadata readers consume, dropping unbounded item lists."""
+    listed = raw.get("shards")
+    if isinstance(listed, list):
+        compact_shards: list[dict[str, Any]] = []
+        for item in listed:
+            if not isinstance(item, Mapping):
+                continue
+            sub_ms = tests_ms(item.get("packages"))
+            entry: dict[str, Any] = {
+                "shard": str(item.get("shard", "")),
+                "job": str(item.get("job", "")),
+                "items": int(item.get("items", 0))
+                if isinstance(item.get("items"), int)
+                else 0,
+                "total_ms": item.get("total_ms"),
+                "packages": (
+                    {"_total": {"tests_ms": round(sub_ms, 1)}} if sub_ms > 0.0 else {}
+                ),
+            }
+            if item.get("leg"):
+                entry["leg"] = str(item["leg"])
+            compact_shards.append(entry)
+        return {
+            "count": raw.get("count", len(compact_shards)),
+            "shards": compact_shards,
+        }
+    return {"shard": str(raw.get("shard", ""))}
+
+
+def _compact_slowest(raw: Any) -> list[dict[str, Any]]:
+    """Keep at most `SLOWEST` entries of valid ``{test, s}`` records."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        seconds = _number(item.get("s"))
+        if seconds is None:
+            continue
+        out.append({"test": str(item.get("test", "")), "s": seconds})
+        if len(out) >= SLOWEST:
+            break
+    return out
+
+
+def _compact_job_row(half: Mapping[str, Any]) -> dict[str, Any]:
+    """Build the persisted metrics-series job row from a leg's trace *half*."""
+    row: dict[str, Any] = {
+        "total_ms": half.get("total_ms"),
+        "tasks": _compact_tasks(half.get("tasks")),
+        "task_steps": _compact_task_steps(half.get("task_steps")),
+        "waits_ms": half.get("waits_ms", {}),
+        "packages": half.get("packages", {}),
+        "slowest": _compact_slowest(half.get("slowest")),
+        "scope": _compact_scope(half.get("scope")),
+    }
+    unsplit = _number(half.get("unsplit_ms"))
+    if unsplit is not None and unsplit > 0.0:
+        row["unsplit_ms"] = unsplit
+    shard = half.get("shard")
+    if isinstance(shard, Mapping):
+        row["shard"] = _compact_shard(shard)
+    return row
+
+
 def collect(
     root: Path,
     repo: Repository,
@@ -826,18 +960,8 @@ def collect(
     }
     for name, half in sorted(halves.items()):
         job = jobs.get(name)
-        row: dict[str, Any] = {
-            "total_ms": half.get("total_ms"),
-            "tasks": half.get("tasks", {}),
-            "task_steps": half.get("task_steps", {}),
-            "waits_ms": half.get("waits_ms", {}),
-            "packages": half.get("packages", {}),
-            "slowest": half.get("slowest", []),
-            "scope": half.get("scope", {"scope": "unknown", "packages": []}),
-        }
-        shard = half.get("shard")
-        if isinstance(shard, dict):
-            row["shard"] = shard
+        row = _compact_job_row(half)
+        shard = row.get("shard")
         conclusion: str = job.conclusion if job is not None else ""
         if job is None and isinstance(shard, dict):
             job, conclusion, line = _folded_job(name, shard, jobs)

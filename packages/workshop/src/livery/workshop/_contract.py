@@ -12,6 +12,7 @@ is no rewrite: a wrong spelling is one edit where the refusal points.
 from __future__ import annotations
 
 import json
+import os
 import tomllib
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -113,18 +114,149 @@ def spelled_list(names: tuple[str, ...] | list[str]) -> str:
 #: many times.
 _CONTRACTS: dict[tuple[Any, ...], dict[str, Any]] = {}
 
+#: Parsed TOML contract dicts keyed by ``(path, st_dev, st_ino, st_mtime_ns, st_size)``.
+_PARSED_TOML: dict[tuple[str, int, int, int, int], dict[str, Any]] = {}
 
-def _stamp(path: Path) -> tuple[int, int] | None:
+#: Raw unjudged root TOML tables keyed by path and stat.
+_ROOT_TABLES: dict[tuple[str, int, int, int, int], dict[str, Any]] = {}
+
+#: Discovered contract path strings keyed by root directory, with directory stamps.
+_DirStamp = tuple[str, tuple[int, int] | None]
+_CONTRACT_LISTING: dict[
+    str,
+    tuple[
+        tuple[int, int] | None,
+        tuple[_DirStamp, ...],
+        tuple[object, ...],
+        tuple[str, ...],
+    ],
+] = {}
+
+
+def _clone_toml(value: Any) -> Any:
+    """Deep-copy parsed TOML data (dicts and lists; all TOML scalars are immutable)."""
+    if isinstance(value, dict):
+        return {k: _clone_toml(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clone_toml(v) for v in value]
+    return value
+
+
+def _clone_dict(data: dict[str, Any]) -> dict[str, Any]:
+    """Deep-copy a parsed TOML contract mapping."""
+    return {key: _clone_toml(value) for key, value in data.items()}
+
+
+def _stamp(path: Path | str) -> tuple[int, int] | None:
     """A file's modification time and size, or None when it is not there."""
     try:
-        found = path.stat()
+        found = os.stat(path)
     except OSError:
         return None
     return (found.st_mtime_ns, found.st_size)
 
 
+def _resolved_stamp(path: Path) -> tuple[str, int, int, int, int]:
+    """Return ``(abspath, st_dev, st_ino, st_mtime_ns, st_size)`` for *path*."""
+    abs_path = os.path.abspath(str(path))
+    found = os.stat(abs_path)
+    return (abs_path, found.st_dev, found.st_ino, found.st_mtime_ns, found.st_size)
+
+
+def _load_parsed_toml(
+    path: Path, *, stamp_key: tuple[str, int, int, int, int] | None = None
+) -> dict[str, Any]:
+    """Parse contract TOML at *path* with in-process caching by path and stat."""
+    key = stamp_key if stamp_key is not None else _resolved_stamp(path)
+    cached = _PARSED_TOML.get(key)
+    if cached is not None:
+        return _clone_dict(cached)
+    data = parse_contract(path.read_text("utf-8"), where=str(path))
+    _PARSED_TOML[key] = _clone_dict(data)
+    return data
+
+
+def _contract_path_strings(root_str: str) -> tuple[str, ...]:
+    """Cached sorted contract path strings under *root_str*, checked on dir mtime."""
+    from livery.workshop._packages import (
+        is_sparse_checkout,
+        sparse_head_snapshot,
+        sparse_state_stamp,
+    )
+    from livery.workshop._pytest_common import SKIP_DIRS, raw_package_roots
+
+    root_path = Path(root_str)
+    root_contract = os.path.join(root_str, CONTRACT)
+    root_stamp = _stamp(root_contract)
+    sparse_stamp = sparse_state_stamp(root_path)
+    cached = _CONTRACT_LISTING.get(root_str)
+    if cached is not None:
+        old_root_stamp, old_dir_stamps, old_sparse_stamp, old_paths = cached
+        if (
+            old_root_stamp == root_stamp
+            and old_sparse_stamp == sparse_stamp
+            and all(_stamp(d) == dstamp for d, dstamp in old_dir_stamps)
+        ):
+            return old_paths
+
+    paths: list[str] = []
+    if root_stamp is not None:
+        paths.append(root_contract)
+    dir_stamps: list[_DirStamp] = []
+    found_set: set[str] = set()
+    roots = raw_package_roots(root_path)
+
+    def _walk(directory: str) -> None:
+        dir_stamps.append((directory, _stamp(directory)))
+        try:
+            with os.scandir(directory) as entries:
+                children = sorted(
+                    entry.path
+                    for entry in entries
+                    if entry.is_dir()
+                    and not entry.name.startswith(".")
+                    and entry.name not in SKIP_DIRS
+                )
+        except OSError:
+            return
+        for child in children:
+            direct = os.path.join(child, CONTRACT)
+            if os.path.isfile(direct):
+                dir_stamps.append((child, _stamp(child)))
+                found_set.add(direct)
+                continue
+            _walk(child)
+
+    for pkg_root in roots:
+        base = os.path.join(root_str, *pkg_root.split("/"))
+        base_stamp = _stamp(base)
+        if base_stamp is None:
+            dir_stamps.append((base, None))
+            continue
+        _walk(base)
+
+    if sparse_stamp and is_sparse_checkout(root_path):
+        sparse_contracts, _manifests, _nested = sparse_head_snapshot(root_path, roots)
+        for pkg_path in sparse_contracts:
+            found_set.add(os.path.join(root_str, *pkg_path.split("/"), CONTRACT))
+
+    paths.extend(sorted(found_set))
+    result = tuple(paths)
+    _CONTRACT_LISTING[root_str] = (
+        root_stamp,
+        tuple(dir_stamps),
+        sparse_stamp,
+        result,
+    )
+    return result
+
+
 def _contract_key(
-    path: Path, workspace: Path | None, *, live: bool = False
+    path: Path,
+    workspace: Path | None,
+    *,
+    live: bool = False,
+    stamp_key: tuple[str, int, int, int, int] | None = None,
 ) -> tuple[Any, ...]:
     """What a judgement of *path* depends on: its stamp and its workspace's.
 
@@ -132,21 +264,38 @@ def _contract_key(
     root's stamp is part of the key; a root's against every package's
     set and any active ``workshop-config`` stamp, so theirs are.
     """
+    abs_path, st_dev, st_ino, mtime_ns, size = (
+        stamp_key if stamp_key is not None else _resolved_stamp(path)
+    )
+    own_stamp = (st_dev, st_ino, mtime_ns, size)
     if workspace is not None:
-        return (str(path), _stamp(path), _stamp(workspace / CONTRACT))
+        return (abs_path, own_stamp, _stamp(os.path.join(str(workspace), CONTRACT)))
     from livery.workshop._forge_config import forge_config_stamp
+    from livery.workshop._packages import sparse_state_stamp
 
+    root_dir = path.parent
     return (
-        str(path),
-        _stamp(path),
-        tuple((str(member), _stamp(member)) for member in contract_paths(path.parent)),
-        forge_config_stamp(path.parent, live=live),
+        abs_path,
+        own_stamp,
+        tuple(
+            (member, _stamp(member)) for member in _contract_path_strings(str(root_dir))
+        ),
+        sparse_state_stamp(root_dir),
+        forge_config_stamp(root_dir, live=live),
     )
 
 
 def forget_contracts() -> None:
     """Drop every contract this process loaded, so the next load parses again."""
+    from livery.workshop._pytest_common import (
+        _RAW_PACKAGE_ROOTS_CACHE,  # pyright: ignore[reportPrivateUsage]
+    )
+
     _CONTRACTS.clear()
+    _PARSED_TOML.clear()
+    _ROOT_TABLES.clear()
+    _CONTRACT_LISTING.clear()
+    _RAW_PACKAGE_ROOTS_CACHE.clear()
 
 
 #: How many `unjudged` blocks are open in this process; while one is,
@@ -183,6 +332,68 @@ def unjudged(*, live: bool = False) -> Generator[None]:
             _UNJUDGED[1] -= 1
 
 
+def _sparse_contract_text(path: Path, workspace: Path) -> str | None:
+    """Read an unmaterialized package contract from ``HEAD`` when sparse."""
+    from livery.workshop._packages import is_sparse_checkout, sparse_file_bytes
+
+    if not is_sparse_checkout(workspace):
+        return None
+    try:
+        rel = path.relative_to(workspace).as_posix()
+    except ValueError:
+        return None
+    raw = sparse_file_bytes(workspace, rel)
+    return raw.decode("utf-8") if raw is not None else None
+
+
+def load_contract_text(
+    path: Path,
+    text: str,
+    *,
+    workspace: Path | None = None,
+    raw: bool = False,
+) -> dict[str, Any]:
+    """Parse and judge an in-memory package contract *text* located at *path*."""
+    from livery.workshop._composition import closure
+    from livery.workshop._contract_keys import judge, listed_extensions
+    from livery.workshop._extensions import (
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        listing,
+    )
+
+    if raw or _UNJUDGED[0]:
+        return parse_contract(text, where=str(path))
+    resolved_workspace = (
+        workspace if workspace is not None else _package_workspace(path)
+    )
+    root_stamp = (
+        _stamp(os.path.join(str(resolved_workspace), CONTRACT))
+        if resolved_workspace is not None
+        else None
+    )
+    cache_key = (os.path.abspath(str(path)), "text", text, root_stamp)
+    held = _CONTRACTS.get(cache_key)
+    if held is not None:
+        return _clone_dict(held)
+    data = parse_contract(text, where=str(path))
+    listed = None
+    if resolved_workspace is not None:
+        root = resolved_workspace / CONTRACT
+        if root.is_file():
+            own = data.get("extensions")
+            entries = [str(name) for name in own] if isinstance(own, list) else []
+            names = [
+                *listed_extensions(_root_tables(root)),
+                *(listing(entry).name for entry in entries),
+            ]
+            listed = frozenset(closure(names, _requires_lookup()))
+    problems = judge(data, contract="package", where=str(path), listed=listed)
+    if problems:
+        fail(f"{path}:\n" + "\n".join(f"  {line}" for line in problems))
+    _CONTRACTS[cache_key] = _clone_dict(data)
+    return data
+
+
 def load_contract_unjudged(path: Path, *, live: bool = False) -> dict[str, Any]:
     """Parse *path* and merge active ``workshop-config`` without extension judging.
 
@@ -190,7 +401,13 @@ def load_contract_unjudged(path: Path, *, live: bool = False) -> dict[str, Any]:
     ``queue``) that run without workspace extensions installed beside
     ``livery-workshop``.
     """
-    data = parse_contract(path.read_text("utf-8"), where=str(path))
+    if not path.is_file():
+        workspace = _package_workspace(path)
+        if workspace is not None:
+            sparse_text = _sparse_contract_text(path, workspace)
+            if sparse_text is not None:
+                return parse_contract(sparse_text, where=str(path))
+    data = _load_parsed_toml(path)
     if _package_workspace(path) is None:
         from livery.workshop._forge_config import (
             merge_forge_config,
@@ -217,21 +434,21 @@ def load_contract(
     contract, ``[enforced]`` above it). Pass *live* to ignore any pinned
     SHA in ``.workshop-rendered`` and read HEAD of the cache.
 
-    A contract under ``packages/<name>/`` or ``packages/<group>/<name>/``
-    is a package's, judged against the root's set, the extensions its
-    workspace's root contract lists and those they require, and the
-    package's own set, the extensions it lists and those they require.
-    So a package holds the keys of what the root lists and of what it
-    lists itself, and no other package's. Any other is a root contract,
-    judged against the workspace's installed set
+    A contract under any configured package root is a package's, judged
+    against the root's set, the extensions its workspace's root contract
+    lists and those they require, and the package's own set, the
+    extensions it lists and those they require. So a package holds the
+    keys of what the root lists and of what it lists itself, and no
+    other package's. Any other is a root contract, judged against the
+    workspace's installed set
     (`livery.workshop._extensions.installed_set`): the root's set and
     every package's. Every problem is listed in one refusal
     (`livery.workshop._contract_keys.judge`). Inside an `unjudged`
     block a load parses (and merges ``workshop-config`` when not *raw*)
-    and keeps nothing.
+    and keeps nothing. When a sparse checkout is active and a package
+    contract is unmaterialized on disk, its committed copy in ``HEAD``
+    is read and judged instead.
     """
-    import copy
-
     from livery.workshop._composition import closure
     from livery.workshop._contract_keys import judge, listed_extensions
     from livery.workshop._extensions import (
@@ -240,17 +457,26 @@ def load_contract(
         listing,
     )
 
-    workspace = _package_workspace(path)
+    if not path.is_file():
+        workspace = _package_workspace(path)
+        if workspace is not None:
+            sparse_text = _sparse_contract_text(path, workspace)
+            if sparse_text is not None:
+                return load_contract_text(
+                    path, sparse_text, workspace=workspace, raw=raw
+                )
     if raw:
-        return parse_contract(path.read_text("utf-8"), where=str(path))
+        return _load_parsed_toml(path)
     if _UNJUDGED[0]:
         return load_contract_unjudged(path, live=live or bool(_UNJUDGED[1]))
-    text = path.read_text("utf-8")
-    key = (text, _contract_key(path, workspace, live=live))
+    stamp_key = _resolved_stamp(path)
+    workspace = _package_workspace(path)
+    key = _contract_key(path, workspace, live=live, stamp_key=stamp_key)
     held = _CONTRACTS.get(key)
     if held is not None:
-        return copy.deepcopy(held)
-    data = parse_contract(text, where=str(path))
+        return _clone_dict(held)
+    data = parse_contract(path.read_text("utf-8"), where=str(path))
+    _PARSED_TOML[stamp_key] = _clone_dict(data)
     if workspace is not None:
         root = workspace / CONTRACT
         listed = None
@@ -279,7 +505,7 @@ def load_contract(
             problems = judge(data, contract="root", where=str(path), listed=listed)
     if problems:
         fail(f"{path}:\n" + "\n".join(f"  {line}" for line in problems))
-    _CONTRACTS[key] = copy.deepcopy(data)
+    _CONTRACTS[key] = _clone_dict(data)
     return data
 
 
@@ -301,39 +527,62 @@ def read_contract(directory: Path) -> dict[str, Any]:
     return load_contract(directory / CONTRACT)
 
 
+def _has_intermediate_contract(base: Path, pkg_dir: Path) -> bool:
+    """Whether any directory between *base* and *pkg_dir* holds ``workshop.toml``."""
+    cur = pkg_dir.parent
+    while cur != base and cur != cur.parent:
+        if (cur / CONTRACT).is_file():
+            return True
+        cur = cur.parent
+    return False
+
+
 def _package_workspace(path: Path) -> Path | None:
     """The workspace root of the package contract at *path*; None for a root's.
 
-    A package sits at ``packages/<name>/`` or, in a group directory, at
-    ``packages/<group>/<name>/``; a group has no contract of its own.
+    A package sits at any depth beneath one of its workspace's
+    configured ``[workspace] package-roots`` directories (defaulting to
+    ``packages``), with no enclosing package directory holding a
+    ``workshop.toml`` between the package root and *path*.
     """
-    if path.parent.parent.name == "packages":
-        return path.parent.parent.parent
-    group = path.parent.parent
-    if group.parent.name == "packages" and not (group / CONTRACT).is_file():
-        return group.parent.parent
+    from livery.workshop._pytest_common import PACKAGES_DIR, raw_package_roots
+
+    pkg_dir = path.parent
+    for ancestor in pkg_dir.parents:
+        if not (ancestor / CONTRACT).is_file():
+            continue
+        rel = pkg_dir.relative_to(ancestor).as_posix()
+        for pkg_root in raw_package_roots(ancestor):
+            if rel.startswith(f"{pkg_root}/") and not _has_intermediate_contract(
+                ancestor / pkg_root, pkg_dir
+            ):
+                return ancestor
+    # Fallback for rootless layouts without a root workshop.toml.
+    for ancestor in pkg_dir.parents:
+        if ancestor.name == PACKAGES_DIR and not _has_intermediate_contract(
+            ancestor, pkg_dir
+        ):
+            return ancestor.parent
     return None
 
 
 def _root_tables(path: Path) -> dict[str, Any]:
     """The root contract's tables, unjudged: a package's read needs its list."""
     try:
-        return tomllib.loads(path.read_text("utf-8"))
+        key = _resolved_stamp(path)
+    except OSError:
+        return {}
+    cached = _ROOT_TABLES.get(key)
+    if cached is not None:
+        return cached
+    try:
+        parsed = tomllib.loads(path.read_text("utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
         return {}
+    _ROOT_TABLES[key] = parsed
+    return parsed
 
 
 def contract_paths(root: Path) -> list[Path]:
     """The root contract and every member's, the ones that exist."""
-    paths = [root / CONTRACT]
-    packages = root / "packages"
-    if packages.is_dir():
-        found: list[Path] = []
-        for directory in (p for p in packages.iterdir() if p.is_dir()):
-            if (directory / CONTRACT).is_file():
-                found.append(directory / CONTRACT)
-            else:
-                # A group directory: its packages are one level down.
-                found += (p / CONTRACT for p in directory.iterdir() if p.is_dir())
-        paths += sorted(found)
-    return [path for path in paths if path.is_file()]
+    return [Path(p) for p in _contract_path_strings(str(root))]

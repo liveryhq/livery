@@ -374,19 +374,19 @@ doc = "the forge users who own the root contract and the code owners file"
 # livery.workshop._registries, and a test holds them equal.
 [contract.root.phases]
 types = ["table"]
-doc = "the steps the workspace turns on, by phase and step"
+doc = "workspace defaults for step options and steps the workspace turns on, by phase and step"
 
 [contract.root.phases."*"]
 types = ["table"]
-doc = "a phase, by its name, to the steps the workspace turns on in it"
+doc = "a phase, by its name: a default option value for every step of the phase, or a table per step"
 
 [contract.root.phases."*"."*"]
-types = ["table"]
-doc = "a step the workspace turns on, by its name in its phase"
+types = ["any"]
+doc = "a workspace default option for every step of the phase, or a table of options for one step, which wins over the phase's value key by key"
 
-[contract.root.phases."*"."*".enabled]
-types = ["bool"]
-doc = "whether the step registers, for a step its extension declares enabled = false; false when absent"
+[contract.root.phases."*"."*"."*"]
+types = ["any"]
+doc = "an option of the step, or enabled = true to register a step declared off; the option's default when absent"
 
 [contract.root.registries]
 types = ["table"]
@@ -414,6 +414,46 @@ doc = "the resolutions a release tests each member at, each at most once: floor 
 types = ["str"]
 values = ["none", "ssh", "sigstore", "both"]
 doc = "signing scheme for release manifests attached to store = 'releases' targets: 'none' (default, unsigned integrity-only manifest), 'ssh' (OpenSSH SSHSIG via RELEASE_SIGNING_KEY), 'sigstore' (opt-in keyless OIDC via livery-workshop[sigstore]), or 'both'"
+
+[contract.root.subtrees]
+types = ["table"]
+doc = "inheritable defaults and layering boundaries scoped to package subtrees by root-relative prefix"
+
+[contract.root.subtrees."*"]
+types = ["table"]
+doc = "settings inherited by packages under this root-relative prefix"
+
+[contract.root.subtrees."*".forbid-imports-from]
+types = ["strs"]
+doc = "subtree globs that packages under this prefix may not depend on or import from"
+
+[contract.root.subtrees."*".owners]
+types = ["table"]
+doc = "default code owners inherited by packages under this prefix that declare no [owners]"
+
+[contract.root.subtrees."*".owners.approvals]
+types = ["int"]
+doc = "how many of the owners' approvals a change under this prefix needs; 0 when absent"
+
+[contract.root.subtrees."*".owners.teams]
+types = ["strs"]
+doc = "the forge teams, under the forge's owner, that own packages under this prefix"
+
+[contract.root.subtrees."*".owners.users]
+types = ["strs"]
+doc = "the forge users who own packages under this prefix"
+
+[contract.root.subtrees."*".platform-runners]
+types = ["table"]
+doc = "mapping from logical runner names to forge runner labels inherited under this prefix"
+
+[contract.root.subtrees."*".platform-runners."*"]
+types = ["str", "strs"]
+doc = "single forge runner label or list of forge runner labels for this logical runner"
+
+[contract.root.subtrees."*".runners]
+types = ["strs"]
+doc = "default logical runners inherited by packages under this prefix unless overridden"
 
 [contract.root.tests]
 types = ["table"]
@@ -494,6 +534,10 @@ doc = "the project's name, for its project file, README and links; the workspace
 [contract.root.workspace.namespace]
 types = ["str"]
 doc = "the dotted Python namespace the members import under, which starts each new member's name; the project's name in lower case, with underscores, when absent"
+
+[contract.root.workspace.package-roots]
+types = ["strs"]
+doc = "root-relative directories searched for workspace packages; ['packages'] when absent"
 
 [contract.root.workspace.worktrees-dir]
 types = ["str"]

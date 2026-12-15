@@ -1,9 +1,9 @@
 # The mypy extension: the type checker, once per platform, over the python
-# files it claims. The step is mypy's words: mypy has no all-platforms
-# mode, so the matrix calls it for linux, darwin and win32 in parallel,
-# each with a cache of its own, since mypy's SQLite cache takes one
-# writer. A run that reaches the whole calls mypy with no path, so it
-# reads the files mypy.ini names.
+# files it claims. mypy has no all-platforms mode, so the step runs it for
+# linux, darwin and win32 in parallel, each with a cache of its own, since
+# mypy's SQLite cache takes one writer. On a full checkout, a run that
+# reaches the whole calls mypy with no path so it reads the files mypy.ini
+# names; inside a sparse checkout it narrows to materialized cone paths.
 
 [extension]
 description = "The type checker mypy, run once for each of linux, darwin and win32, over the python files the root mypy.ini names."
@@ -14,6 +14,11 @@ main = ["mypy", "--platform={platform}", "--cache-dir={cache}/{platform}", "{arg
 matrix = { platform = ["linux", "darwin", "win32"] }
 extensions = ["python"]
 tools = ["mypy"]
+
+[phases.typecheck.mypy.options.check-tests]
+type = "bool"
+default = true
+doc = "type-check tests directories as well as src"
 
 [phases.typecheck.mypy.inputs]
 reads = [

@@ -87,17 +87,26 @@ def manifests_digest(root: Path) -> str:
     """A digest of the root ``pyproject.toml`` and every package's ``pyproject.toml``.
 
     Path order, each path and its bytes, so a member added, removed,
-    or edited changes the digest.
+    or edited changes the digest. Inside an active sparse checkout,
+    the sparse state and materialized package directories join the
+    digest so cone changes trigger reconciliation.
     """
     import hashlib
 
+    from livery import git
     from livery.workshop._packages import package_directories
 
     digest = hashlib.sha256()
+    dirs = package_directories(root)
+    if git.is_sparse_checkout(root):
+        digest.update(b"sparse\0")
+        for directory in dirs:
+            digest.update(directory.relative_to(root).as_posix().encode("utf-8"))
+            digest.update(b"\0")
     manifests = sorted(
         [
             root / "pyproject.toml",
-            *(directory / "pyproject.toml" for directory in package_directories(root)),
+            *(directory / "pyproject.toml" for directory in dirs),
         ]
     )
     for path in manifests:

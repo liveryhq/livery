@@ -276,6 +276,7 @@ def test_the_row_reads_back_as_ci_timings_metrics() -> None:
     ]
     members = [("scale-p000", "python-library"), ("scale-c000", "cpp-package")]
     row = _scale.row(timings, members)
+    assert "store" not in row
     assert row["codes"] == {"sync cold": 0, "check warm": 1}
     assert row["members"] == {"cpp-package": 1, "python-library": 1}
     entry: dict[str, Any] = {"jobs": {"scale": row}}
@@ -284,3 +285,132 @@ def test_the_row_reads_back_as_ci_timings_metrics() -> None:
         "task sync cold": 1500.0,
         "task check warm": 500.0,
     }
+
+
+# --- store audit --------------------------------------------------------------
+
+
+def test_audit_store_returns_zeros_for_missing_dir_empty_repo_and_absent_refs(
+    tmp_path: Path,
+) -> None:
+    expected_zero = {
+        "refs/workshop-local/proved-local": {"files": 0, "bytes": 0},
+        "refs/workshop/metrics": {"files": 0, "bytes": 0},
+    }
+    # Non-existent path and non-git directory both fall back cleanly to zeros.
+    assert _scale.audit_store(tmp_path / "missing") == expected_zero
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert _scale.audit_store(plain) == expected_zero
+
+    # Fresh repository with no commits and no state refs falls back to zeros.
+    repo = tmp_path / "empty-repo"
+    repo.mkdir()
+    _git(repo, "init", "--quiet", "--initial-branch=main")
+    assert _scale.audit_store(repo) == expected_zero
+
+
+def test_audit_store_measures_populated_refs_and_row_carries_optional_store(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from datetime import UTC, datetime
+
+    from livery.git import _objects
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    _git(repo_dir, "init", "--quiet", "--initial-branch=main")
+    (repo_dir / "README.md").write_text("seed\n", encoding="utf-8")
+    _git(repo_dir, "add", "README.md")
+    _git(repo_dir, "commit", "-qm", "seed")
+
+    proved_files = {
+        "unit-a.json": b'{"unit":"a"}',
+        "reads/abc123.json": b'{"files":{"x.py":"' + b"0" * 64 + b'"}}',
+    }
+    metrics_files = {
+        "00000000000000000001.json": b'{"run":"1","jobs":{}}',
+        "00000000000000000002.json": b'{"run":"2","jobs":{"gate":{"total_ms":10.0}}}',
+    }
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+    with _objects.opened(repo_dir) as repo:
+        proved_sha = _objects.root_commit(
+            repo,
+            proved_files,
+            "seed proved-local",
+            identity=("scale", "scale@fixture.invalid"),
+            when=now,
+        )
+        _objects.point(repo, b"refs/workshop-local/proved-local", proved_sha)
+        metrics_sha = _objects.root_commit(
+            repo,
+            metrics_files,
+            "seed metrics",
+            identity=("scale", "scale@fixture.invalid"),
+            when=now,
+        )
+        _objects.point(repo, b"refs/workshop/metrics", metrics_sha)
+
+    audited = _scale.audit_store(repo_dir)
+    assert audited == {
+        "refs/workshop-local/proved-local": {
+            "files": 2,
+            "bytes": sum(len(v) for v in proved_files.values()),
+        },
+        "refs/workshop/metrics": {
+            "files": 2,
+            "bytes": sum(len(v) for v in metrics_files.values()),
+        },
+    }
+
+    timings = [_scale.Timing(name="check warm", ms=250.0, code=0)]
+    members = [("scale-p000", "python-library")]
+    with_store = _scale.row(timings, members, store=audited)
+    assert with_store["store"] == audited
+    # Adding store keeps _metrics(entry) readers working identically.
+    assert _metrics({"jobs": {"scale": with_store}})["scale"] == {
+        "total_ms": 250.0,
+        "task check warm": 250.0,
+    }
+
+    # run_fixture prints compact store-size lines and forwards store into row().
+    recorded: list[dict[str, Any]] = []
+    monkeypatch.setattr(_scale, "copy_tree", lambda _src, _dst: None)
+    monkeypatch.setattr(_scale, "strip_own_suites", lambda _dst: [])
+    monkeypatch.setattr(_scale, "generate", lambda _dst, _counts: members)
+    monkeypatch.setattr(_scale, "measure", lambda _dst, _members: timings)
+    monkeypatch.setattr(_scale, "_git", lambda _src, *_args: "a" * 40 + "\n")
+
+    def fake_record(_src: Path, job_row: dict[str, Any], *, sha: str) -> str:
+        assert sha == "a" * 40
+        recorded.append(job_row)
+        return "  recorded"
+
+    monkeypatch.setattr(_scale, "record", fake_record)
+    _scale.run_fixture(repo_dir, repo_dir, {"python-library": 1})
+    out = capsys.readouterr().out
+    assert "refs/workshop-local/proved-local: 2 file(s)," in out
+    assert "refs/workshop/metrics: 2 file(s)," in out
+    assert len(recorded) == 1
+    assert recorded[0]["store"] == audited
+
+
+def test_scale_helpers_respect_configured_package_roots(tmp_path: Path) -> None:
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\npackage-roots = ["apps", "libs"]\n',
+        encoding="utf-8",
+    )
+    assert _scale._default_package_root(tmp_path) == "apps"
+    mod = (
+        tmp_path / "apps" / "scale-p000" / "src" / "acme" / "scale_p000" / "__init__.py"
+    )
+    mod.parent.mkdir(parents=True)
+    mod.write_text('"""Member."""\n', encoding="utf-8")
+    edited = _scale.edit_member(tmp_path, "scale-p000")
+    assert edited == mod
+    assert "SCALE_EDIT = 1" in mod.read_text("utf-8")
+    # Explicit multi-root path also works directly.
+    edited2 = _scale.edit_member(tmp_path, "apps/scale-p000")
+    assert edited2 == mod

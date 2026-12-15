@@ -27,6 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Enter the workspace
+        env:
+          WORKSHOP_SKIP_NATIVE_SYNC: "1"
         run: bash setup.sh github
       - id: due
         name: Check due tasks
@@ -49,6 +51,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          filter: blob:none
           token: ${{ secrets.FORGE_TOKEN }}
       - name: Enter the workspace
         env:
@@ -75,6 +78,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          filter: blob:none
       - name: Ensure bash on PATH (Windows)
         if: runner.os == 'Windows'
         run: |

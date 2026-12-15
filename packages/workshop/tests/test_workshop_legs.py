@@ -615,3 +615,164 @@ def test_plan_legs_accounts_for_extra_items_and_prefetches_proved_parts(
     assert planned == {leg: 4}
     assert "(+7 extra)" in out
     assert "extra-items provider broken failed (transient read error)" in out
+
+
+def test_balance_readings_reads_tail_only_via_only_filter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_balance_readings filters SERIES.rows via only= instead of parsing all rows."""
+    import json
+
+    from livery.workshop import _balance, _metrics
+
+    work, store = _init_multi_package_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+
+    def _row_json(run_id: int, *, full_green: bool) -> str:
+        return json.dumps(
+            {
+                "schema": _metrics.SCHEMA,
+                "run": str(run_id),
+                "verdict": "green" if full_green else "red",
+                "jobs": {
+                    "check (ubuntu-latest, 3.14)": {
+                        "conclusion": "success" if full_green else "failure",
+                        "scope": {
+                            "scope": "full" if full_green else "affected",
+                            "leg": "check-ubuntu-latest-3.14",
+                            "packages": [],
+                        },
+                        "steps": [
+                            {"name": "Setup", "ms": 20_000.0},
+                            {"name": "Check", "ms": 100_000.0},
+                        ],
+                        "task_steps": {
+                            "check/lint.ruff": 5_000.0,
+                            "check/test.pytest": 80_000.0,
+                        },
+                        "packages": {
+                            "alpha": {"tests_ms": 160_000.0, "tests": 10},
+                        },
+                    }
+                },
+            }
+        )
+
+    # 80 full green rows: _balance_readings must read at most _BALANCE_TAIL_BATCH (50).
+    files = {
+        _metrics.run_file(str(i)): _row_json(i, full_green=True) for i in range(1, 81)
+    }
+    assert git.put(store, _metrics.SERIES.ref, files, message="metrics seed") == ""
+
+    read_counts: list[int] = []
+    orig_rows = git.Series.rows
+
+    def _spy_rows(self: git.Series, s: git.StateStore, *, only: Any = None) -> Any:
+        if self is _metrics.SERIES:
+            assert only is not None, "_balance_readings must pass an only= filter"
+        res = orig_rows(self, s, only=only)
+        if self is _metrics.SERIES:
+            read_counts.append(len(res.rows))
+        return res
+
+    monkeypatch.setattr(git.Series, "rows", _spy_rows)
+    got = _legs._balance_readings(
+        work, store=store, platforms=[("ubuntu-latest", "3.14")]
+    )
+    # First call lists names (0 blobs parsed), second reads only the newest tail batch.
+    assert read_counts == [0, _legs._BALANCE_TAIL_BATCH]
+    full_expected = {
+        (r.os, r.python): r
+        for r in _balance.readings(
+            [row.data for row in orig_rows(_metrics.SERIES, store).rows]
+        )
+    }
+    assert got == full_expected
+
+    # Widening fallback: 60 newest rows are narrowed/red; rows 1..15 are full green.
+    sparse_files = {
+        _metrics.run_file(str(i)): _row_json(i, full_green=(i <= 15))
+        for i in range(1, 76)
+    }
+    assert git.put(store, _metrics.SERIES.ref, sparse_files, message="sparse") == ""
+    read_counts.clear()
+    widened = _legs._balance_readings(
+        work, store=store, platforms=[("ubuntu-latest", "3.14")]
+    )
+    assert ("ubuntu-latest", "3.14") in widened
+    assert widened[("ubuntu-latest", "3.14")].seen == _balance.ROWS_READ
+    assert read_counts[0] == 0 and read_counts[1] == _legs._BALANCE_TAIL_BATCH
+
+
+def test_plan_legs_clamps_matrix_to_256_jobs_and_refuses_base_overflow(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """plan_legs refuses >256 base legs and proportionally clamps excess shards."""
+    from livery.footman import Failed
+    from livery.workshop._shard import read_shard_plan
+
+    # Refusal first: (runner x python) itself exceeds 256.
+    too_many_runners = [f"r-{i:03d}" for i in range(65)]
+    with pytest.raises(Failed, match="256"):
+        _legs._clamp_matrix_shards(
+            too_many_runners,
+            ["3.11", "3.12", "3.13", "3.14"],
+            {},
+        )
+
+    # Proportional clamping preserves >=1 shard per leg and hits <=256 exactly.
+    runners = [f"runner-{i:02d}" for i in range(40)]
+    versions = ["3.13", "3.14"]
+    raw_counts = {
+        (r, v): (8 if i < 20 else 2) for i, r in enumerate(runners) for v in versions
+    }
+    assert sum(raw_counts.values()) == 400
+    clamped, changes = _legs._clamp_matrix_shards(runners, versions, raw_counts)
+    assert sum(clamped.values()) == _legs.MAX_GITHUB_MATRIX_JOBS
+    assert all(count >= 1 for count in clamped.values())
+    assert all(clamped[k] <= raw_counts[k] for k in raw_counts)
+    assert changes
+
+    # End-to-end plan_legs: clamps matrix and persists clamped counts to plan/<run_id>.
+    work, store = _init_multi_package_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    runner_list = [f"r-{i:02d}" for i in range(32)]
+    shards_toml = ", ".join(f'"{r}" = 6' for r in runner_list)
+    (work / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        "extensions = []\n\n"
+        "[ci]\n"
+        f"runners = {runner_list!r}\n".replace("'", '"')
+        + 'python-versions = ["3.13", "3.14"]\n'
+        + "shards-max = 6\n"
+        + f"shards = {{ {shards_toml} }}\n",
+        encoding="utf-8",
+    )
+    sha = git.head_sha(work)
+    push_run = RunContext(
+        forge="github",
+        run_id="9001",
+        event="push",
+        ref="refs/heads/main",
+        head_sha=sha,
+    )
+    out_file = tmp_path / "github_output"
+    matrix, planned = _legs.plan_legs(
+        work,
+        run=push_run,
+        output=out_file,
+        store=store,
+        record=True,
+    )
+    printed = capsys.readouterr().out
+    assert "clamped check matrix from 384 to 256 job(s) (limit 256)" in printed
+    assert len(matrix["include"]) == _legs.MAX_GITHUB_MATRIX_JOBS
+    assert sum(planned.values()) == _legs.MAX_GITHUB_MATRIX_JOBS
+    assert all(count >= 1 for count in planned.values())
+
+    recorded_plan, plan_why = read_shard_plan(work, "9001", store=store)
+    assert plan_why == ""
+    assert recorded_plan == planned

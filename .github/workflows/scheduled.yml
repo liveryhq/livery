@@ -36,6 +36,8 @@ jobs:
           key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
           restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-
       - name: Enter the workspace
+        env:
+          WORKSHOP_SKIP_NATIVE_SYNC: "1"
         run: bash setup.sh github
       - id: due
         name: Check due tasks
@@ -61,6 +63,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          filter: blob:none
           token: ${{ secrets.FORGE_TOKEN || github.token }}
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
@@ -107,6 +110,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          filter: blob:none
       - name: Ensure bash on PATH (Windows)
         if: runner.os == 'Windows'
         run: |

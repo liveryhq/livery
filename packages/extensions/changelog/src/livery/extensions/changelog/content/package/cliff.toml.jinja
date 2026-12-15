@@ -2,6 +2,7 @@
 {%- set web_root = forge_url.rstrip('/') if forge_url else public_host[forge_kind] -%}
 {%- set repo_url = web_root ~ '/' ~ forge_owner ~ '/' ~ project_name -%}
 {%- set pr_path = 'pull' if forge_kind == 'github' else ('pulls' if forge_kind == 'gitea' else '-/merge_requests') -%}
+{%- set pkg_path = package_path if package_path is defined and package_path else 'packages/' ~ package_dir -%}
 # Composed by `{{ prog }} sync` from the base's template; the gate keeps
 # it matching. Edit inside the region at the end, which is the
 # package's own; an edit anywhere else is drift.
@@ -20,15 +21,15 @@ breaking_always_bump_major = false
 # A migrated package names the version its line continues from in
 # its contract's [release] baseline; a package born here starts at
 # nothing.
-initial_tag = "packages/{{ package_dir }}/v{{ release_baseline or '0.0.0' }}"
+initial_tag = "{{ pkg_path }}/v{{ release_baseline or '0.0.0' }}"
 
 [git]
 # One package, one tag line: only this package's paths are read, and
 # only its own tags say where the last release ended. A sibling's
 # release moves nothing here.
-tag_pattern = "^packages/{{ package_dir }}/v?(.+)$"
-include_paths = ["packages/{{ package_dir }}/**"]
-{% if release_exclude %}exclude_paths = [{% for path in release_exclude %}"packages/{{ package_dir }}/{{ path }}/**"{% if not loop.last %}, {% endif %}{% endfor %}]
+tag_pattern = "^{{ pkg_path }}/v?(.+)$"
+include_paths = ["{{ pkg_path }}/**"]
+{% if release_exclude %}exclude_paths = [{% for path in release_exclude %}"{{ pkg_path }}/{{ path }}/**"{% if not loop.last %}, {% endif %}{% endfor %}]
 {% endif %}conventional_commits = true
 # An unparsed subject is kept rather than dropped. Main is
 # squash-only and every title is validated, so one that appears

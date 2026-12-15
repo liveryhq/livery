@@ -303,6 +303,22 @@ def test_the_root_tests_directory_is_named_only_while_it_exists(tmp_path: Path) 
     (tested / "tests").mkdir()
     deliver(tested)
     assert "tests" in tomllib.loads((tested / "ruff.toml").read_text())["src"]
+    # Packages use recursive globs and non-Python non-conan packages are excluded.
+    (tested / "packages" / "alpha").mkdir(parents=True)
+    (tested / "packages" / "alpha" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "acme-alpha"\n'
+    )
+    (tested / "packages" / "alpha" / "pyproject.toml").write_text(
+        '[project]\nname = "acme-alpha"\n'
+    )
+    (tested / "packages" / "site").mkdir(parents=True)
+    (tested / "packages" / "site" / "workshop.toml").write_text(
+        'extensions = ["astro"]\nname = "acme-site"\n'
+    )
+    deliver(tested)
+    parsed = tomllib.loads((tested / "ruff.toml").read_text())
+    assert parsed["src"] == ["packages/**/src", "packages/**/tests", "tests"]
+    assert parsed["extend-exclude"] == ["packages/site"]
 
 
 def test_this_repository_s_configuration_is_what_a_bare_ruff_reads() -> None:

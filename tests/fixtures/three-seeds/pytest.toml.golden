@@ -5,9 +5,11 @@
 testpaths = ["packages"]
 # Test modules are named by their path (`--import-mode=importlib`), so
 # two packages may both have a tests/test_lifecycle.py. That leaves the
-# tests directories off sys.path, so they go on pythonpath for the
-# helper modules, which carry their package's name and so never clash.
-pythonpath = ["packages/echo/tests", "packages/native/tests", ]
+# tests directories off sys.path: the layout plugin puts discovered
+# packages' tests directories on sys.path at session configure, and
+# root tests go here. Helper modules carry their package's name and
+# never clash.
+pythonpath = []
 # `-n auto` fans the suite across cores; `worksteal` because durations
 # are uneven (footman measured it; the choice carries until we measure
 # here).

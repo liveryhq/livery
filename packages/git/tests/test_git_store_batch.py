@@ -546,12 +546,33 @@ def test_put_many_refusals_and_failures(
     assert "only a CI run" in git.put_many(
         local_only, [git.RefPut(r1, {"a": "1"}, "ci")], ci_only=True
     )
-    # Offline snapshot refuses remote writes.
+    # Offline snapshot refuses remote writes and allows local writes.
     assert git.fetch_store(store, series=(ROWS.name,))[:2] == (0, "")
     with git.fetched_snapshot(store):
         assert "writes nothing to origin" in git.put_many(
             store, [git.RefPut(r1, {"a": "1"}, "offline")]
         )
+        assert (
+            git.put_many(store, [git.RefPut(local_ref, {"a": "1"}, "local-offline")])
+            == ""
+        )
+
+    # Updating an existing remote ref outside a snapshot + stale retry outside snapshot.
+    assert git.put_many(store, [git.RefPut(r1, {"a": "1"}, "seed")]) == ""
+    assert git.put_many(store, [git.RefPut(r1, {"a": "2"}, "overwrite")]) == ""
+    stale_calls = 0
+    base_git = store_module._git
+
+    def stale_once(root: Path, *args: str) -> Any:
+        nonlocal stale_calls
+        if args and args[0] == "push" and stale_calls == 0:
+            stale_calls += 1
+            return type("R", (), {"code": 1, "stdout": "", "stderr": "stale info"})()
+        return base_git(root, *args)
+
+    monkeypatch.setattr(store_module, "_git", stale_once)
+    assert git.put_many(store, [git.RefPut(r1, {"a": "3"}, "retry-no-snap")]) == ""
+    monkeypatch.undo()
 
     # Commit write OSError.
     monkeypatch.setattr(

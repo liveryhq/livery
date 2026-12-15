@@ -754,7 +754,7 @@ def test_a_module_outside_site_packages_runs_no_test(
 
     monkeypatch.setattr(livery.footman, "run", _run)
     venv = tmp_path / ".verify"
-    code = _verify.run_tests(venv, tmp_path / "tree", "core", "acme.core")
+    code = _verify.run_tests(venv, tmp_path / "tree", "packages/core", "acme.core")
     assert code == 1
     assert len(ran) == 1
     assert ran[0][0][0] == str(venv_python(venv))
@@ -763,7 +763,7 @@ def test_a_module_outside_site_packages_runs_no_test(
     # Imported from site-packages, the member's tests run at the tree.
     ran.clear()
     codes[0] = 0
-    assert _verify.run_tests(venv, tmp_path / "tree", "core", "acme.core") == 0
+    assert _verify.run_tests(venv, tmp_path / "tree", "packages/core", "acme.core") == 0
     assert ran[1][0] == [
         str(venv_python(venv)),
         "-m",
@@ -772,6 +772,12 @@ def test_a_module_outside_site_packages_runs_no_test(
         "-p",
         "no:cacheprovider",
     ]
+    # Multi-root package path resolves directly without prepending packages/.
+    ran.clear()
+    assert (
+        _verify.run_tests(venv, tmp_path / "tree", "apps/billing", "acme.billing") == 0
+    )
+    assert ran[1][0][3] == "apps/billing/tests"
     env = ran[1][1]["env"]
     assert isinstance(env, dict) and env["LIVERY_PYTEST"] == "1"
 
@@ -889,7 +895,7 @@ def test_the_verify_phase_finds_the_interpreter_where_a_windows_venv_keeps_it(
     interpreter = str(venv / "Scripts" / "python.exe")
     assert _verify.install(venv, "3.14", "acme-core==1.2.0", "") == 0
     assert commands[1][:4] == ("pip", "install", "--python", interpreter)
-    assert _verify.run_tests(venv, tmp_path / "tree", "core", "acme.core") == 0
+    assert _verify.run_tests(venv, tmp_path / "tree", "packages/core", "acme.core") == 0
     assert [argv[0] for argv in ran] == [interpreter, interpreter]
 
 
@@ -1428,3 +1434,108 @@ def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
     monkeypatch.setattr("livery.workshop.answer", lambda root, query: None)
     e_out, a_out = _backend._apply_session_config(tmp_path, {"A": "1"}, ("-q",))
     assert e_out == {"A": "1"} and a_out == ("-q",)
+
+
+def test_birth_option_readers_cover_pyproject_and_src_fallbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.extensions.python._answers import (
+        command_option,
+        dist_name_option,
+        module_option,
+    )
+
+    # Missing pyproject.toml and no src/.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert command_option(empty) == ""
+    assert module_option(empty) == ""
+    assert dist_name_option(empty) == ""
+
+    # Invalid TOML in pyproject.toml.
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "pyproject.toml").write_text("not valid = [toml", encoding="utf-8")
+    assert command_option(broken) == ""
+    assert module_option(broken) == ""
+    assert dist_name_option(broken) == ""
+
+    # Explicit module-name, scripts, and project.name in pyproject.toml.
+    explicit = tmp_path / "explicit"
+    explicit.mkdir()
+    (explicit / "pyproject.toml").write_text(
+        '[project]\nname = "acme-checkout"\n'
+        '[project.scripts]\nother = "acme.other:run"\n'
+        'cli = "acme.checkout_api.__main__:main"\n'
+        '[tool.uv.build-backend]\nmodule-name = "acme.checkout_api"\n',
+        encoding="utf-8",
+    )
+    assert command_option(explicit) == "cli"
+    assert module_option(explicit) == "acme.checkout_api"
+    assert dist_name_option(explicit) == "acme-checkout"
+
+    # Scripts table without a __main__:main entry returns empty string.
+    no_cli = tmp_path / "no_cli"
+    no_cli.mkdir()
+    (no_cli / "pyproject.toml").write_text(
+        '[project]\nname = "acme-other"\n[project.scripts]\nother = "acme.other:run"\n',
+        encoding="utf-8",
+    )
+    assert command_option(no_cli) == ""
+
+    # Fallback to src/ discovery when module-name is absent (e.g. scikit-build).
+    src_only = tmp_path / "src_only"
+    (src_only / "src" / "acme" / "fast_kernel").mkdir(parents=True)
+    (src_only / "src" / "acme" / "fast_kernel" / "__init__.py").write_text(
+        "", encoding="utf-8"
+    )
+    (src_only / "pyproject.toml").write_text(
+        '[project]\nname = "acme-fast"\n[tool]\nuv = "not-a-table"\n',
+        encoding="utf-8",
+    )
+    assert module_option(src_only) == "acme.fast_kernel"
+
+    # Empty src/ directory without any __init__.py returns empty string.
+    no_init = tmp_path / "no_init"
+    (no_init / "src").mkdir(parents=True)
+    assert module_option(no_init) == ""
+
+    # Unmaterialized directory inside an active sparse checkout reads HEAD blobs.
+    from livery.workshop import _packages as ws_packages
+
+    ws = tmp_path / "sparse_ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text('[workspace]\nname = "acme"\n', encoding="utf-8")
+    unmat = ws / "packages" / "ghost"
+    monkeypatch.setattr(ws_packages, "is_sparse_checkout", lambda _r: True)
+    monkeypatch.setattr(
+        ws_packages,
+        "sparse_head_blobs",
+        lambda _r, *, roots=(), filenames=(): (
+            {"packages/ghost/pyproject.toml": b'[project]\nname = "acme-ghost"\n'}
+            if "pyproject.toml" in filenames
+            else {"packages/ghost/src/acme_ghost/__init__.py": b""}
+        ),
+    )
+    assert dist_name_option(unmat) == "acme-ghost"
+    assert module_option(unmat) == "acme_ghost"
+
+    # Sparse checkout when HEAD holds neither pyproject.toml nor src/__init__.py
+    # (or src/ root marker with empty relative parts).
+    monkeypatch.setattr(
+        ws_packages,
+        "sparse_head_blobs",
+        lambda _r, *, roots=(), filenames=(): (
+            {}
+            if "pyproject.toml" in filenames
+            else {"packages/ghost/src/py.typed": b""}
+        ),
+    )
+    assert dist_name_option(unmat) == ""
+    assert module_option(unmat) == ""
+    monkeypatch.setattr(
+        ws_packages, "sparse_head_blobs", lambda _r, *, roots=(), filenames=(): {}
+    )
+    assert module_option(unmat) == ""
+    monkeypatch.setattr(ws_packages, "is_sparse_checkout", lambda _r: False)
+    assert module_option(unmat) == ""

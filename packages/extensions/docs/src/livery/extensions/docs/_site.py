@@ -36,11 +36,13 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import json
 import re
 import shutil
 import tomllib
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -48,6 +50,7 @@ import livery.toolroom.tools as tools
 from livery import git
 from livery.extensions.docs._config import PageDigester, Scope, joined, page_digesters
 from livery.extensions.docs._contract import (
+    configured_package_roots,
     docs_table,
     generator_outputs,
     project_name,
@@ -889,6 +892,181 @@ def packages_nav_lines(packages: tuple[Package, ...]) -> list[str]:
 
 RELEASES = "docs/releases"
 
+#: Content-addressed cache of rendered per-package changelog pages, stored
+#: under ``.workshop/.cache`` so unchanged packages spawn zero ``git-cliff``
+#: subprocesses during incremental ``docs.build`` and ``docs.serve``.
+CHANGELOG_CACHE_DIR = ".workshop/.cache/docs/changelogs"
+
+
+@dataclass(frozen=True)
+class _ChangelogGitSnapshot:
+    """Batch git metadata used to key cached per-package changelog pages."""
+
+    latest_tags: Mapping[str, str]
+    package_commits: Mapping[str, str]
+
+
+def _semver_key(version: str) -> tuple[int, ...]:
+    """Numeric sort key for a ``X.Y.Z`` release version string."""
+    parts: list[int] = []
+    for piece in version.split("."):
+        try:
+            parts.append(int(piece))
+        except ValueError:
+            parts.append(0)
+    return tuple(parts)
+
+
+def _latest_release_tags(root: Path) -> dict[str, str]:
+    """Map each package path to ``<tag>@<oid>`` for its newest release tag."""
+    tag_refs = [f"refs/tags/{pkg_root}" for pkg_root in configured_package_roots(root)]
+    try:
+        raw = git.run(
+            root,
+            "for-each-ref",
+            "--format=%(refname:short)\t%(objectname)",
+            *tag_refs,
+        )
+    except git.GitError:
+        return {}
+    best: dict[str, tuple[tuple[int, ...], str, str]] = {}
+    for line in raw.splitlines():
+        if "\t" not in line:
+            continue
+        tag, oid = line.split("\t", 1)
+        parsed = release_tag(tag)
+        if parsed is None:
+            continue
+        pkg_path, version = parsed
+        key = _semver_key(version)
+        prev = best.get(pkg_path)
+        if prev is None or key > prev[0]:
+            best[pkg_path] = (key, tag, oid.strip())
+    return {path: f"{tag}@{oid}" for path, (_key, tag, oid) in best.items()}
+
+
+def _batch_package_commit_digests(
+    root: Path, packages: Sequence[Package]
+) -> dict[str, str]:
+    """Compute a SHA-256 over the ordered commit SHAs touching each package path.
+
+    Uses a single ``git log`` invocation when multiple packages are requested
+    so site builds scale with one subprocess rather than one per package.
+    """
+    if len(packages) == 1:
+        pkg = packages[0]
+        try:
+            shas = git.run(root, "log", "--format=%H", "--", pkg.path)
+        except git.GitError:
+            return {}
+        return {pkg.path: hashlib.sha256(shas.encode("utf-8")).hexdigest()}
+    paths = sorted((pkg.path for pkg in packages), key=len, reverse=True)
+    prefixes = tuple((path, path + "/") for path in paths)
+    digests = {path: hashlib.sha256() for path in paths}
+    top_roots = sorted({path.split("/", 1)[0] for path in paths})
+    try:
+        raw = git.run(
+            root,
+            "log",
+            "--format=%x01%H",
+            "--name-only",
+            "--",
+            *top_roots,
+        )
+    except git.GitError:
+        return {}
+    current_sha = ""
+    touched_in_commit: set[str] = set()
+    for line in raw.split("\n"):
+        if line.startswith("\x01"):
+            current_sha = line[1:].strip()
+            touched_in_commit.clear()
+            continue
+        if not line or not current_sha:
+            continue
+        for pkg_path, prefix in prefixes:
+            if line == pkg_path or line.startswith(prefix):
+                if pkg_path not in touched_in_commit:
+                    touched_in_commit.add(pkg_path)
+                    digests[pkg_path].update(current_sha.encode("ascii") + b"\n")
+                break
+    return {path: hasher.hexdigest() for path, hasher in digests.items()}
+
+
+def _changelog_git_snapshot(
+    root: Path, packages: Sequence[Package]
+) -> _ChangelogGitSnapshot | None:
+    """Snapshot release tags and per-package commit histories, or ``None`` off git."""
+    if not git.has_commits(root):
+        return None
+    commits = _batch_package_commit_digests(root, packages)
+    if not commits:
+        return None
+    return _ChangelogGitSnapshot(
+        latest_tags=_latest_release_tags(root),
+        package_commits=commits,
+    )
+
+
+def _changelog_cache_key(
+    package: Package,
+    changelog_bytes: bytes,
+    snapshot: _ChangelogGitSnapshot,
+) -> str:
+    """Content-addressed cache key for *package*'s rendered changelog page."""
+    changelog_sha = hashlib.sha256(changelog_bytes).hexdigest()
+    cliff_path = package.directory / "cliff.toml"
+    cliff_sha = (
+        hashlib.sha256(cliff_path.read_bytes()).hexdigest()
+        if cliff_path.is_file()
+        else ""
+    )
+    latest_tag = snapshot.latest_tags.get(package.path, "")
+    commits_sha = snapshot.package_commits.get(package.path, "")
+    payload = "\0".join((changelog_sha, cliff_sha, latest_tag, commits_sha))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _changelog_cache_path(root: Path, package: Package) -> Path:
+    return root / CHANGELOG_CACHE_DIR / f"{git.slug(package.path)}.json"
+
+
+def _read_cached_changelog(cache_path: Path, expected_key: str) -> str | None:
+    """Return cached rendered markdown when *cache_path* matches *expected_key*."""
+    if not cache_path.is_file():
+        return None
+    try:
+        loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        isinstance(loaded, dict)
+        and loaded.get("key") == expected_key
+        and isinstance(page := loaded.get("page"), str)
+    ):
+        return page
+    return None
+
+
+def _write_cached_changelog(cache_path: Path, key: str, page: str) -> None:
+    """Persist rendered changelog markdown under *cache_path* (best effort)."""
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(
+            json.dumps({"key": key, "page": page}, sort_keys=True),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _unreleased_entry_offline(notes: Any, root: Path, package: Package) -> str:
+    """Request *package*'s unreleased entry from *notes* in offline mode."""
+    try:
+        return str(notes.entry(root, package, offline=True))
+    except TypeError:
+        return str(notes.entry(root, package))
+
 
 def _insert_after_title(text: str, block: str) -> str:
     """Insert *block* before the first entry heading, after the title."""
@@ -898,42 +1076,80 @@ def _insert_after_title(text: str, block: str) -> str:
     return text[:first] + "\n" + block + "\n" + text[first:]
 
 
-def changelog_page(root: Path, package: Package) -> str | None:
+def changelog_page(
+    root: Path,
+    package: Package,
+    *,
+    full: bool = False,
+    _snapshot: _ChangelogGitSnapshot | None = None,
+) -> str | None:
     """The package's changelog page; None without a changelog.
 
     The committed file, with what is unreleased prepended in memory
-    (the file on disk never changes). When git-cliff cannot answer,
-    an offline checkout or a package without its config, the page is
-    the file alone and the reason is printed, never swallowed into a
-    broken page.
+    (the file on disk never changes). Runs ``git-cliff`` offline and
+    reuses the content-addressed cache under `CHANGELOG_CACHE_DIR` when
+    ``CHANGELOG.md``, ``cliff.toml``, the package's latest release tag,
+    and the commits touching the package are unchanged. When git-cliff
+    cannot answer, an offline checkout or a package without its config,
+    the page is the file alone and the reason is printed, never cached
+    or swallowed into a broken page.
     """
     changelog = package.directory / "CHANGELOG.md"
     if not changelog.is_file():
         return None
     text = changelog.read_text("utf-8")
+    changelog_bytes = text.encode("utf-8")
     from livery.workshop import release_notes
 
     notes = release_notes(root)
+    if notes is None:
+        return text
+    snapshot = (
+        _snapshot
+        if _snapshot is not None
+        else _changelog_git_snapshot(root, (package,))
+    )
+    cache_path: Path | None = None
+    cache_key = ""
+    if snapshot is not None:
+        cache_key = _changelog_cache_key(package, changelog_bytes, snapshot)
+        cache_path = _changelog_cache_path(root, package)
+        if not full:
+            cached = _read_cached_changelog(cache_path, cache_key)
+            if cached is not None:
+                return cached
+    failed = False
     try:
-        unreleased = notes.entry(root, package) if notes is not None else ""
+        unreleased = _unreleased_entry_offline(notes, root, package)
     except BaseException as error:
         print(f"  {package.name}: unreleased section skipped: {error}")
         unreleased = ""
+        failed = True
     if unreleased:
         text = _insert_after_title(text, unreleased)
+    if cache_path is not None and cache_key and not failed:
+        _write_cached_changelog(cache_path, cache_key, text)
     return text
 
 
-def generate_changelog_pages(root: Path) -> list[str]:
+def generate_changelog_pages(root: Path, *, full: bool = False) -> list[str]:
     """Write each package's changelog page into its generated tree; the names.
 
     The mount merges the tree, so the page lands where the nav points.
     """
+    if full:
+        shutil.rmtree(root / CHANGELOG_CACHE_DIR, ignore_errors=True)
+    packages = discover_packages(root)
+    with_changelogs = [
+        pkg for pkg in packages if (pkg.directory / "CHANGELOG.md").is_file()
+    ]
+    snapshot = (
+        _changelog_git_snapshot(root, with_changelogs) if with_changelogs else None
+    )
     generated: list[str] = []
-    for package in discover_packages(root):
-        page = changelog_page(root, package)
-        if page is None:
-            continue
+    for package in with_changelogs:
+        page = changelog_page(root, package, full=full, _snapshot=snapshot)
+        assert page is not None
         target = package.directory / "docs" / GENERATED_DIR / "changelog.md"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(page, encoding="utf-8")
@@ -942,7 +1158,7 @@ def generate_changelog_pages(root: Path) -> list[str]:
 
 
 def _receipt_tags(root: Path) -> list[tuple[str, str, str, str]]:
-    """(date, package dir, dist name, version) per release tag, newest first.
+    """(date, package member, dist name, version) per release tag, newest first.
 
     The receipt tags are the release identity (the train cuts them
     after the index confirms), so the view derives from them and the
@@ -950,8 +1166,10 @@ def _receipt_tags(root: Path) -> list[tuple[str, str, str, str]]:
     """
     import re
 
+    dated: list[tuple[str, str]] = []
     try:
-        dated = git.tag_dates(root, "refs/tags/packages")
+        for pkg_root in configured_package_roots(root):
+            dated.extend(git.tag_dates(root, f"refs/tags/{pkg_root}"))
     except git.GitError:
         return []
     names = {p.member: p.name for p in discover_packages(root)}
@@ -988,12 +1206,18 @@ def _entry_body(changelog: Path, version: str) -> str:
 
 def _release_block(root: Path, tag: tuple[str, str, str, str]) -> str:
     date, directory, dist, version = tag
-    body = _entry_body(root / "packages" / directory / "CHANGELOG.md", version)
+    roots = configured_package_roots(root)
+    pkg_path = (
+        directory
+        if any(directory.startswith(f"{pkg_root}/") for pkg_root in roots)
+        else f"packages/{directory}"
+    )
+    body = _entry_body(root / pkg_path / "CHANGELOG.md", version)
     lines = [f"## {dist} v{version} ({date})", ""]
     if body:
         lines.append(body)
     else:
-        lines.append(f"Released as `packages/{directory}/v{version}`.")
+        lines.append(f"Released as `{pkg_path}/v{version}`.")
     return "\n".join(lines) + "\n"
 
 
@@ -1368,10 +1592,10 @@ PREVIEW_ROOT = "../.."
 
 
 def named_package(root: Path, name: str) -> Package:
-    """The package whose directory is *name*; refuses naming the known."""
+    """The package whose member or path is *name*; refuses naming the known."""
     packages = discover_packages(root)
     for package in packages:
-        if package.member == name:
+        if name in (package.member, package.path):
             return package
     known = ", ".join(sorted(p.member for p in packages)) or "none"
     fail(f"no package {name!r} in this workspace (known: {known})")
@@ -1391,6 +1615,7 @@ def scoped_config(root: Path, package: Package) -> str:
     """
     table = docs_table(root)
     title = str(table.get("title", "")) or project_name(root)
+    preview_root = "/".join([".."] * len(Path(PREVIEW, package.member).parts))
     lines = ["[project]", f'site_name = "{title}"', "nav = ["]
     for page in _root_pages(root):
         label = "Home" if page == "index.md" else _label(page)
@@ -1398,11 +1623,11 @@ def scoped_config(root: Path, package: Package) -> str:
     lines += _package_section(package)
     lines.append("]")
     lines += _theme_lines(theme_values(root))
-    lines += _extension_block(root, relative_to=PREVIEW_ROOT)
+    lines += _extension_block(root, relative_to=preview_root)
     scope = Scope(
         root,
         (package,),
-        anchor=PREVIEW_ROOT + "/",
+        anchor=preview_root + "/",
         published=str(table.get("site-url", "")),
     )
     return joined("\n".join(lines) + "\n", scope)
@@ -1703,7 +1928,7 @@ def _generate_all(root: Path, *, full: bool = False) -> None:
     """
     clear_generated(root)
     run_site_phase(root, DOCS_PHASE)
-    logged = generate_changelog_pages(root)
+    logged = generate_changelog_pages(root, full=full)
     if logged:
         print(f"  changelogs for {', '.join(logged)}")
     covered = generate_coverage_pages(root)
@@ -1843,6 +2068,13 @@ def docs_build(
     """
     root = _root()
     if not package:
+        if git.is_sparse_checkout(root):
+            import livery.footman as footman
+
+            fail(
+                "sparse cone active: cannot build full documentation site from a"
+                f" partial checkout; run '{footman.prog()} sparse.reset' first"
+            )
         from livery.workshop import ci_run, is_superseded_batch_member
 
         active = ci_run()

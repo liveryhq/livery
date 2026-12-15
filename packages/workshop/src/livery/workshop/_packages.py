@@ -15,21 +15,33 @@ distribution of that language, and discovery requires its
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import takewhile
 from pathlib import Path, PurePosixPath
+from typing import Any, cast
 
 from livery.workshop._contract import CONTRACT, load_contract
 from livery.workshop._pytest_common import (
+    PACKAGE_TREES as PACKAGE_TREES,
+)
+from livery.workshop._pytest_common import (
     PACKAGES_DIR as PACKAGES_DIR,
+)
+from livery.workshop._pytest_common import (
+    SKIP_DIRS as SKIP_DIRS,
 )
 from livery.workshop._pytest_common import (
     is_group as is_group,
 )
 from livery.workshop._pytest_common import (
     package_directories as package_directories,
+)
+from livery.workshop._pytest_common import (
+    raw_package_roots as raw_package_roots,
 )
 
 
@@ -135,14 +147,15 @@ class Package:
 
     @property
     def member(self) -> str:
-        """The package's path under ``packages/``: ``forge``, ``extensions/widgets``.
+        """The package's member address: ``forge``, ``extensions/widgets``, or path.
 
-        It names the package in a release tag
-        (``packages/<member>/v<version>``) and everywhere else a
-        package is addressed by its place rather than its
-        distribution name.
+        Strips the leading ``packages/`` prefix for packages under the
+        default ``packages`` root and keeps the full root-relative path
+        for packages under any other root.
         """
-        return self.path.removeprefix(f"{PACKAGES_DIR}/")
+        if self.path.startswith(f"{PACKAGES_DIR}/"):
+            return self.path.removeprefix(f"{PACKAGES_DIR}/")
+        return self.path
 
     @property
     def root(self) -> Path:
@@ -255,30 +268,37 @@ def _no_contract(root: Path, directory: Path) -> str:
     The classification asks git, which costs a process or three, and
     runs only here, on the way to a refusal.
     """
-    member = directory.relative_to(root / PACKAGES_DIR).as_posix()
+    pkg_path = directory.relative_to(root).as_posix()
+    member = (
+        pkg_path.removeprefix(f"{PACKAGES_DIR}/")
+        if pkg_path.startswith(f"{PACKAGES_DIR}/")
+        else pkg_path
+    )
     if leftover(root, directory).state != RESIDUE:
         return f"{member}: no workshop.toml"
     import livery.footman as footman
 
     return (
         f"{member}: no workshop.toml, and git tracks nothing under"
-        f" {PACKAGES_DIR}/{member}: it holds only ignored files, what a removed"
+        f" {pkg_path}: it holds only ignored files, what a removed"
         f" package leaves behind. `{footman.prog()} sync` removes the directory"
     )
 
 
-_RELEASE_TAG = re.compile(rf"({PACKAGES_DIR}(?:/[^/]+)+)/v(\d+\.\d+\.\d+)")
+_RELEASE_TAG = re.compile(r"([^/]+(?:/[^/]+)+)/v(\d+\.\d+\.\d+)")
 
 
 def release_tag(tag: str) -> tuple[str, str] | None:
     """The package path and version a release *tag* names; None for another tag.
 
-    A release tag is ``packages/<member>/v<major>.<minor>.<patch>``, and
-    the member may sit in a group directory:
+    A release tag is ``<package.path>/v<major>.<minor>.<patch>``, where
+    ``<package.path>`` carries at least a root and package name:
     ``packages/extensions/widgets/v1.2.0`` names
-    ``("packages/extensions/widgets", "1.2.0")``. Every reader of
-    release tags parses them here, so a package at any depth under
-    ``packages/`` releases like any other.
+    ``("packages/extensions/widgets", "1.2.0")`` and
+    ``apps/billing/invoices/api/v1.2.3`` names
+    ``("apps/billing/invoices/api", "1.2.3")``. Every reader of release
+    tags parses them here, so a package at any depth under any
+    configured root releases like any other.
     """
     match = _RELEASE_TAG.fullmatch(tag)
     return (match.group(1), match.group(2)) if match else None
@@ -287,41 +307,69 @@ def release_tag(tag: str) -> tuple[str, str] | None:
 def receipt_member(tag: str) -> str:
     """The member a release receipt *tag* names, or ``""`` for another tag.
 
-    ``packages/extensions/widgets/v1.2.0`` names ``extensions/widgets``.
+    ``packages/extensions/widgets/v1.2.0`` names ``extensions/widgets``,
+    and ``apps/billing/invoices/api/v1.2.3`` names
+    ``apps/billing/invoices/api``.
     """
     found = release_tag(tag)
-    return found[0].removeprefix(f"{PACKAGES_DIR}/") if found else ""
+    if not found:
+        return ""
+    path = found[0]
+    return (
+        path.removeprefix(f"{PACKAGES_DIR}/")
+        if path.startswith(f"{PACKAGES_DIR}/")
+        else path
+    )
 
 
 def member_depth(root: Path, relative: Path) -> int:
     """How many leading parts of *relative* name a package's directory.
 
-    2 for ``packages/forge/...``, 3 for ``packages/<group>/<name>/...``
-    in a group directory, 0 for a path outside ``packages/`` or one
-    that is the package directory itself or above it.
+    2 for ``packages/forge/...``, 3 for ``packages/<group>/<name>/...``,
+    4 for ``apps/billing/invoices/api/...``, 0 for a path outside every
+    configured package root or one that is the package directory itself
+    or above it.
     """
     parts = relative.parts
-    if len(parts) <= 2 or parts[0] != PACKAGES_DIR:
+    if not parts:
         return 0
-    group = root / PACKAGES_DIR / parts[1]
-    if group.is_dir() and is_group(group):
-        return 3 if len(parts) > 3 else 0
-    return 2
+    matched_len = 0
+    for pkg_root in raw_package_roots(root):
+        rparts = PurePosixPath(pkg_root).parts
+        if (
+            rparts
+            and len(rparts) > matched_len
+            and len(parts) >= len(rparts)
+            and parts[: len(rparts)] == rparts
+        ):
+            matched_len = len(rparts)
+    if not matched_len or len(parts) <= matched_len + 1:
+        return 0
+    for depth in range(matched_len + 1, len(parts)):
+        candidate = root.joinpath(*parts[:depth])
+        if (candidate / CONTRACT).is_file():
+            return depth
+        if candidate.is_dir() and is_group(candidate):
+            continue
+        return depth
+    return 0
 
 
 def member_of(relative: str, members: Iterable[str]) -> str:
     """The member of *members* whose directory holds *relative*, or ``""``.
 
     *relative* is a posix path from the workspace root
-    (``packages/extensions/widgets/src/x.py``); *members* are package
-    members as [livery.workshop.Package][] names them
-    (``extensions/widgets``). The longest match wins.
+    (``packages/extensions/widgets/src/x.py`` or
+    ``apps/billing/invoices/api/src/x.py``); *members* are package
+    members as [livery.workshop.Package][] names them. The longest match
+    wins.
     """
     found = ""
     for member in members:
-        if relative.startswith(f"{PACKAGES_DIR}/{member}/") and len(member) > len(
-            found
-        ):
+        if (
+            relative.startswith(f"{PACKAGES_DIR}/{member}/")
+            or relative.startswith(f"{member}/")
+        ) and len(member) > len(found):
             found = member
     return found
 
@@ -335,16 +383,14 @@ WORKSPACE_TESTS = "tests"
 
 def _root_tests_table(root: Path) -> dict[str, object]:
     """Return the root ``workshop.toml`` ``[tests]`` table, or empty when absent."""
+    from livery.workshop._contract import (
+        _root_tables,  # pyright: ignore[reportPrivateUsage]
+    )
+
     contract_file = root / CONTRACT
     if not contract_file.is_file():
         return {}
-    import tomllib
-
-    try:
-        contract = tomllib.loads(contract_file.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
-    tests_table = contract.get("tests") or {}
+    tests_table = _root_tables(contract_file).get("tests") or {}
     return tests_table if isinstance(tests_table, dict) else {}
 
 
@@ -381,9 +427,19 @@ def is_workspace_unit(package: Package) -> bool:
 
     The workspace's tests (`workspace_suite`) are its unit, and a root
     without them is its own unit, for the files under no package. A
-    member's path is under ``packages/``, and a unit's is not.
+    member's path lies under one of the workspace's configured package
+    roots, and a unit's does not.
     """
-    return not package.path.startswith(f"{PACKAGES_DIR}/")
+    if package.path in (".", WORKSPACE_TESTS):
+        return True
+    roots: tuple[str, ...] = (PACKAGES_DIR,)
+    try:
+        ws_root = package.root
+    except ValueError:
+        ws_root = None
+    if ws_root is not None and (ws_root / CONTRACT).is_file():
+        roots = raw_package_roots(ws_root)
+    return not any(package.path == r or package.path.startswith(f"{r}/") for r in roots)
 
 
 def is_platform_neutral(package: Package) -> bool:
@@ -443,14 +499,28 @@ def runtime_manifest_version(package: Package) -> str:
     """Read ``[project] version`` from *package*'s runtime manifest, or empty.
 
     Used by Tier-1 isolated release verification where no workspace
-    extensions (including ``python``) are installed in the publish runner.
+    extensions are installed in the publish runner. Falls back to the
+    committed manifest in ``HEAD`` when the package is unmaterialized in
+    a sparse checkout.
     """
     import tomllib
 
     manifest = package.directory / _RUNTIME_MANIFEST
-    if not manifest.is_file():
+    text: str | None = None
+    if manifest.is_file():
+        text = manifest.read_text("utf-8")
+    else:
+        try:
+            ws_root = package.root
+        except ValueError:
+            ws_root = None
+        if ws_root is not None and is_sparse_checkout(ws_root):
+            raw = sparse_file_bytes(ws_root, f"{package.path}/{_RUNTIME_MANIFEST}")
+            if raw is not None:
+                text = raw.decode("utf-8")
+    if text is None:
         return ""
-    data = tomllib.loads(manifest.read_text("utf-8"))
+    data = tomllib.loads(text)
     project = data.get("project")
     if isinstance(project, dict):
         version = project.get("version")
@@ -459,22 +529,727 @@ def runtime_manifest_version(package: Package) -> str:
     return ""
 
 
-def package_paths(packages: tuple[Package, ...]) -> tuple[str, ...]:
-    """The src and tests directories the *packages* own, as they exist.
+#: Reserved top-level directory names refused in ``[workspace] package-roots``.
+RESERVED_PACKAGE_ROOTS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".workshop",
+        ".github",
+        ".gitea",
+        ".claude",
+        ".agents",
+        ".venv",
+        ".toolenv",
+        "tests",
+        "docs",
+        "notes",
+        "typings",
+        "src",
+        "build",
+        "dist",
+    }
+)
 
-    The workspace's own tests, a unit whose directory is the tests
-    themselves, contribute that directory.
+
+def validate_package_roots(raw: object) -> tuple[str, ...]:
+    """Validate and normalize ``[workspace] package-roots`` entries.
+
+    Refuses empty lists, non-string or empty entries, absolute or drive
+    paths, leading or trailing slashes, ``.`` or ``..`` segments, hidden
+    segments, reserved top-level workspace directories, duplicate roots,
+    and overlapping roots where one root is an ancestor prefix of
+    another.
     """
-    paths = []
+    if raw is None:
+        return (PACKAGES_DIR,)
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(
+            "[workspace] package-roots must be a non-empty list of"
+            " relative directory paths"
+        )
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, str) or not entry.strip():
+            raise ValueError(
+                "[workspace] package-roots contains an empty or non-string entry"
+            )
+        norm = entry.strip().replace("\\", "/")
+        if (
+            norm.startswith("/")
+            or norm.endswith("/")
+            or (len(norm) >= 2 and norm[1] == ":" and norm[0].isalpha())
+        ):
+            raise ValueError(
+                f"[workspace] package-roots entry {entry!r} must be a clean"
+                " root-relative path with no leading or trailing '/'"
+            )
+        if "//" in norm:
+            raise ValueError(
+                f"[workspace] package-roots entry {entry!r} must not contain"
+                " empty path segments"
+            )
+        parts = norm.split("/")
+        if not parts or any(part in ("", ".", "..") for part in parts):
+            raise ValueError(
+                f"[workspace] package-roots entry {entry!r} must not contain"
+                " '.' or '..' segments"
+            )
+        if any(part.startswith(".") for part in parts):
+            raise ValueError(
+                f"[workspace] package-roots entry {entry!r} uses a hidden"
+                " directory segment"
+            )
+        if parts[0] in RESERVED_PACKAGE_ROOTS:
+            raise ValueError(
+                f"[workspace] package-roots entry {entry!r} uses reserved workspace"
+                f" directory {parts[0]!r}"
+            )
+        if norm in seen:
+            raise ValueError(f"[workspace] package-roots lists {norm!r} more than once")
+        seen.add(norm)
+        cleaned.append(norm)
+    for idx, left in enumerate(cleaned):
+        for right in cleaned[idx + 1 :]:
+            if left.startswith(f"{right}/") or right.startswith(f"{left}/"):
+                raise ValueError(
+                    f"[workspace] package-roots entries {left!r} and {right!r}"
+                    " overlap: one package root cannot sit inside another"
+                )
+    return tuple(cleaned)
+
+
+def package_roots(root: Path) -> tuple[str, ...]:
+    """The root-relative directories holding workspace packages.
+
+    Reads ``[workspace] package-roots`` from *root*'s ``workshop.toml``
+    and validates it; defaults to ``("packages",)`` when omitted or when
+    *root* carries no root contract.
+    """
+    from livery.workshop._contract import (
+        _root_tables,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    contract_file = root / CONTRACT
+    if not contract_file.is_file():
+        return (PACKAGES_DIR,)
+    data = _root_tables(contract_file)
+    workspace = data.get("workspace")
+    if not isinstance(workspace, dict) or "package-roots" not in workspace:
+        return (PACKAGES_DIR,)
+    return validate_package_roots(workspace["package-roots"])
+
+
+@dataclass(frozen=True)
+class SubtreeConfig:
+    """Validated settings from one ``[subtrees."<prefix>"]`` table.
+
+    Attributes:
+        prefix: Normalized root-relative POSIX prefix (no leading or
+            trailing ``/``).
+        owners: ``(users, teams, approvals)`` parsed from ``owners`` when
+            declared; ``((), (), 0)`` when absent.
+        has_owners: Whether ``owners`` declares at least one user or team.
+        runners: Default logical runners inherited by packages under *prefix*.
+        platform_runners: Logical-to-forge runner label mapping declared under
+            *prefix*.
+        forbid_imports_from: Root-relative POSIX globs forbidden as
+            dependencies or imports for packages under *prefix*.
+    """
+
+    prefix: str
+    owners: tuple[tuple[str, ...], tuple[str, ...], int] = ((), (), 0)
+    has_owners: bool = False
+    runners: tuple[str, ...] = ()
+    platform_runners: dict[str, tuple[str, ...]] = field(
+        default_factory=dict, hash=False
+    )
+    forbid_imports_from: tuple[str, ...] = ()
+
+
+def match_posix_glob(rel_posix: str, pattern: str) -> bool:
+    """Whether POSIX path *rel_posix* matches glob *pattern*.
+
+    Supports ``**`` across zero or more path segments, ``*`` within a single
+    segment, and ``?`` for one non-separator character.
+    """
+    norm_path = rel_posix.strip().replace("\\", "/")
+    while norm_path.startswith("./"):
+        norm_path = norm_path[2:]
+    norm_path = norm_path.strip("/")
+    norm_pattern = pattern.strip().replace("\\", "/")
+    while norm_pattern.startswith("./"):
+        norm_pattern = norm_pattern[2:]
+    norm_pattern = norm_pattern.strip("/")
+    if not norm_path or not norm_pattern:
+        return False
+    if norm_pattern == "**":
+        return True
+    segments = norm_pattern.split("/")
+    parts: list[str] = []
+    for idx, segment in enumerate(segments):
+        is_last = idx == len(segments) - 1
+        if segment == "**":
+            parts.append(".*" if is_last else "(?:.*/)?")
+        else:
+            escaped = re.escape(segment).replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+            parts.append(escaped if is_last else escaped + "/")
+    return re.match("^" + "".join(parts) + "$", norm_path) is not None
+
+
+def _validate_subtree_prefix(raw_prefix: object, roots: tuple[str, ...]) -> str:
+    """Validate and normalize one ``[subtrees."<prefix>"]`` key."""
+    if not isinstance(raw_prefix, str) or not raw_prefix.strip():
+        raise ValueError("[subtrees] prefix key must be a non-empty relative path")
+    stripped = raw_prefix.strip().replace("\\", "/")
+    if stripped.startswith("/") or (
+        len(stripped) >= 2 and stripped[1] == ":" and stripped[0].isalpha()
+    ):
+        raise ValueError(
+            f"[subtrees] prefix {raw_prefix!r} must be a relative path"
+            " (no leading '/' or drive prefix)"
+        )
+    norm = stripped.strip("/")
+    if not norm:
+        raise ValueError(f"[subtrees] prefix {raw_prefix!r} must not be empty")
+    if "//" in norm:
+        raise ValueError(
+            f"[subtrees] prefix {raw_prefix!r} must not contain empty path segments"
+        )
+    if "*" in norm or "?" in norm:
+        raise ValueError(
+            f"[subtrees] prefix {raw_prefix!r} must not contain wildcards ('*' or '?')"
+        )
+    parts = norm.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(
+            f"[subtrees] prefix {raw_prefix!r} must not contain '.' or '..' segments"
+        )
+    if not any(
+        norm == pkg_root or norm.startswith(f"{pkg_root}/") for pkg_root in roots
+    ):
+        listed = ", ".join(roots)
+        raise ValueError(
+            f'[subtrees."{norm}"] must equal or lie beneath one of'
+            f" [workspace] package-roots ({listed})"
+        )
+    return norm
+
+
+def _validate_subtree_owners(
+    where: str, raw: object
+) -> tuple[tuple[tuple[str, ...], tuple[str, ...], int], bool]:
+    """Validate optional ``owners`` table under a ``[subtrees."<prefix>"]`` entry."""
+    if raw is None:
+        return ((), (), 0), False
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{where}.owners must be a table")
+    table = cast("Mapping[str, Any]", raw)
+
+    def _str_list(key: str) -> tuple[str, ...]:
+        val = table.get(key)
+        if val is None:
+            return ()
+        if not isinstance(val, list):
+            raise ValueError(f"{where}.owners.{key} must be a list of strings")
+        cleaned: list[str] = []
+        for item in val:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(
+                    f"{where}.owners.{key} contains an empty or non-string entry"
+                )
+            cleaned.append(item.strip())
+        return tuple(dict.fromkeys(cleaned))
+
+    users = _str_list("users")
+    teams = _str_list("teams")
+    raw_approvals = table.get("approvals", 0)
+    if isinstance(raw_approvals, bool) or not isinstance(raw_approvals, int):
+        raise ValueError(f"{where}.owners.approvals must be a non-negative integer")
+    if raw_approvals < 0:
+        raise ValueError(f"{where}.owners.approvals must be a non-negative integer")
+    return (users, teams, raw_approvals), bool(users or teams)
+
+
+def _validate_subtree_label(value: object, *, where: str) -> str:
+    """Validate one runner label inside a subtree table."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or value != value.strip()
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value)
+    ):
+        raise ValueError(
+            f"{where}: invalid runner label {value!r}; labels must be non-empty"
+            " without whitespace or control characters"
+        )
+    return value
+
+
+def _validate_subtree_platform_runners(
+    where: str, raw: object
+) -> dict[str, tuple[str, ...]]:
+    """Validate optional ``platform-runners`` on a ``[subtrees."<prefix>"]`` table."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{where}.platform-runners must be a table")
+    resolved: dict[str, tuple[str, ...]] = {}
+    for key, val in cast("Mapping[str, Any]", raw).items():
+        logical = _validate_subtree_label(key, where=f"{where}.platform-runners")
+        entry_where = f"{where}.platform-runners.{logical}"
+        if isinstance(val, str):
+            resolved[logical] = (_validate_subtree_label(val, where=entry_where),)
+        elif isinstance(val, list) and val:
+            resolved[logical] = tuple(
+                _validate_subtree_label(item, where=entry_where) for item in val
+            )
+        else:
+            raise ValueError(
+                f"{entry_where}: value {val!r} must be a non-empty string or"
+                " non-empty list of strings"
+            )
+    return resolved
+
+
+def _validate_forbid_imports_from(where: str, raw: object) -> tuple[str, ...]:
+    """Validate optional ``forbid-imports-from`` glob list on a subtree."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError(f"{where}.forbid-imports-from must be a list of path globs")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, str) or not entry.strip():
+            raise ValueError(
+                f"{where}.forbid-imports-from contains an empty or non-string pattern"
+            )
+        norm = entry.strip().replace("\\", "/")
+        if norm.startswith("/") or (
+            len(norm) >= 2 and norm[1] == ":" and norm[0].isalpha()
+        ):
+            raise ValueError(
+                f"{where}.forbid-imports-from pattern {entry!r} must be root-relative"
+                " (no leading '/' or drive prefix)"
+            )
+        norm = norm.strip("/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if not norm or ".." in norm.split("/"):
+            raise ValueError(
+                f"{where}.forbid-imports-from pattern {entry!r} must not be empty"
+                " or traverse with '..'"
+            )
+        if norm not in seen:
+            seen.add(norm)
+            cleaned.append(norm)
+    return tuple(cleaned)
+
+
+def load_subtrees(
+    root: Path, *, contract: Mapping[str, Any] | None = None
+) -> dict[str, SubtreeConfig]:
+    """Parse and validate ``[subtrees."<prefix>"]`` tables from *root*'s contract.
+
+    Each ``<prefix>`` must be a clean relative POSIX path without wildcards or
+    ``..`` segments and must equal or lie beneath one of ``[workspace]
+    package-roots``.
+    """
+    if contract is None:
+        contract_file = root / CONTRACT
+        if not contract_file.is_file():
+            return {}
+        data: Mapping[str, Any] = load_contract(contract_file)
+    else:
+        data = contract
+    raw_subtrees = data.get("subtrees")
+    if raw_subtrees is None:
+        return {}
+    if not isinstance(raw_subtrees, Mapping):
+        raise ValueError("[subtrees] must be a table keyed by subtree prefix")
+    workspace = data.get("workspace")
+    if isinstance(workspace, Mapping) and "package-roots" in workspace:
+        roots = validate_package_roots(workspace["package-roots"])
+    else:
+        roots = package_roots(root)
+    configs: dict[str, SubtreeConfig] = {}
+    for raw_prefix, raw_table in cast("Mapping[str, Any]", raw_subtrees).items():
+        prefix = _validate_subtree_prefix(raw_prefix, roots)
+        if prefix in configs:
+            raise ValueError(f'[subtrees] defines prefix "{prefix}" more than once')
+        where = f'[subtrees."{prefix}"]'
+        if not isinstance(raw_table, Mapping):
+            raise ValueError(f"{where} must be a table")
+        table = cast("Mapping[str, Any]", raw_table)
+        owners, has_owners = _validate_subtree_owners(where, table.get("owners"))
+        raw_runners = table.get("runners")
+        runners = (
+            _validate_runner_names(f"{where} runners", raw_runners)
+            if raw_runners is not None
+            else ()
+        )
+        pr_map = _validate_subtree_platform_runners(
+            where, table.get("platform-runners")
+        )
+        forbidden = _validate_forbid_imports_from(
+            where, table.get("forbid-imports-from")
+        )
+        configs[prefix] = SubtreeConfig(
+            prefix=prefix,
+            owners=owners,
+            has_owners=has_owners,
+            runners=runners,
+            platform_runners=pr_map,
+            forbid_imports_from=forbidden,
+        )
+    return configs
+
+
+def enclosing_subtrees(
+    pkg_path: str, subtrees: Mapping[str, SubtreeConfig]
+) -> tuple[SubtreeConfig, ...]:
+    """All subtree configs enclosing *pkg_path*, ordered shallowest to deepest."""
+    matched = [
+        cfg
+        for cfg in subtrees.values()
+        if pkg_path == cfg.prefix or pkg_path.startswith(f"{cfg.prefix}/")
+    ]
+    matched.sort(key=lambda cfg: (cfg.prefix.count("/"), len(cfg.prefix), cfg.prefix))
+    return tuple(matched)
+
+
+def forbidden_import_match(
+    pkg_path: str,
+    target_path: str,
+    subtrees: Mapping[str, SubtreeConfig],
+) -> tuple[str, str] | None:
+    """First ``(subtree_prefix, pattern)`` forbidding *pkg_path* from *target_path*."""
+    for cfg in enclosing_subtrees(pkg_path, subtrees):
+        for pattern in cfg.forbid_imports_from:
+            if match_posix_glob(target_path, pattern):
+                return cfg.prefix, pattern
+    return None
+
+
+def _worktree_gitdir(root: Path) -> Path | None:
+    """Resolve the git directory for *root*, handling linked worktrees."""
+    dot_git = root / ".git"
+    if dot_git.is_dir():
+        return dot_git
+    if dot_git.is_file():
+        try:
+            text = dot_git.read_text("utf-8").strip()
+        except OSError:
+            return None
+        if text.startswith("gitdir:"):
+            target = text.removeprefix("gitdir:").strip()
+            resolved = Path(target)
+            if not resolved.is_absolute():
+                resolved = (root / resolved).resolve()
+            return resolved if resolved.is_dir() else None
+    return None
+
+
+def _common_gitdir(worktree_gitdir: Path) -> Path:
+    """Resolve the shared common git directory for *worktree_gitdir*."""
+    commondir = worktree_gitdir / "commondir"
+    if commondir.is_file():
+        try:
+            rel = commondir.read_text("utf-8").strip()
+        except OSError:
+            return worktree_gitdir
+        if rel:
+            candidate = Path(rel)
+            if not candidate.is_absolute():
+                candidate = (worktree_gitdir / candidate).resolve()
+            if candidate.is_dir():
+                return candidate
+    return worktree_gitdir
+
+
+def _parse_git_bool(raw: bytes | str) -> bool | None:
+    """Parse a git config boolean value."""
+    text = (
+        raw.decode("utf-8", "replace").strip().lower()
+        if isinstance(raw, bytes)
+        else raw.strip().lower()
+    )
+    if text in ("true", "yes", "on", "1"):
+        return True
+    if text in ("false", "no", "off", "0", ""):
+        return False
+    return None
+
+
+def _read_sparse_config_flag(config_path: Path) -> bool | None:
+    """Read ``core.sparseCheckout`` from one git config file, or ``None``."""
+    if not config_path.is_file():
+        return None
+    try:
+        lines = config_path.read_text("utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    in_core = False
+    found: bool | None = None
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            header = line[1:-1].strip().lower()
+            in_core = header == "core"
+            continue
+        if not in_core or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        if key.strip().lower() == "sparsecheckout":
+            val = value.split("#", 1)[0].split(";", 1)[0].strip().strip('"')
+            parsed = _parse_git_bool(val)
+            if parsed is not None:
+                found = parsed
+    return found
+
+
+def is_sparse_checkout(root: Path) -> bool:
+    """Whether *root* is a git checkout with an active sparse checkout."""
+    from livery import git
+
+    reader = getattr(git, "is_sparse_checkout", None)
+    if callable(reader):
+        return bool(reader(root))
+    wt_gitdir = _worktree_gitdir(root)
+    if wt_gitdir is None:
+        return False
+    flag = _read_sparse_config_flag(wt_gitdir / "config.worktree")
+    if flag is None:
+        flag = _read_sparse_config_flag(_common_gitdir(wt_gitdir) / "config")
+    if not flag:
+        return False
+    sparse_file = wt_gitdir / "info" / "sparse-checkout"
+    if not sparse_file.is_file():
+        sparse_file = _common_gitdir(wt_gitdir) / "info" / "sparse-checkout"
+    try:
+        return sparse_file.is_file() and sparse_file.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def sparse_state_stamp(root: Path) -> tuple[object, ...]:
+    """Cheap stamp identifying sparse git state for in-process cache keys."""
+    if not is_sparse_checkout(root):
+        return ()
+    wt_gitdir = _worktree_gitdir(root)
+    if wt_gitdir is None:
+        return ()
+
+    def _fstamp(path: Path) -> tuple[int, int] | None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    head_path = wt_gitdir / "HEAD"
+    head_text = ""
+    with contextlib.suppress(OSError):
+        head_text = head_path.read_text("utf-8").strip()
+    ref_stamp: tuple[int, int] | None = None
+    if head_text.startswith("ref:"):
+        ref_name = head_text.removeprefix("ref:").strip()
+        common = _common_gitdir(wt_gitdir)
+        ref_stamp = _fstamp(common / ref_name) or _fstamp(common / "packed-refs")
+    return (
+        head_text,
+        ref_stamp,
+        _fstamp(wt_gitdir / "index"),
+        _fstamp(wt_gitdir / "info" / "sparse-checkout"),
+    )
+
+
+def sparse_index_paths(root: Path) -> frozenset[str]:
+    """All file and sparse-directory paths currently present in *root*'s git index."""
+    from livery import git
+
+    reader = getattr(git, "index_paths", None)
+    if callable(reader):
+        return frozenset(cast("Iterable[str]", reader(root)))
+    result = git.call(root, "ls-files", "--cached", "--sparse", "-z")
+    if result.code != 0:
+        return frozenset()
+    return frozenset(entry for entry in result.stdout.split("\0") if entry)
+
+
+def _path_in_index(rel: str, idx_paths: frozenset[str]) -> bool:
+    """Whether *rel* is tracked in *idx_paths* (supporting sparse-index dir entries)."""
+    if rel in idx_paths:
+        return True
+    prefix = rel
+    while "/" in prefix:
+        prefix = prefix.rsplit("/", 1)[0]
+        if f"{prefix}/" in idx_paths:
+            return True
+    return False
+
+
+def sparse_head_blobs(
+    root: Path,
+    *,
+    roots: Sequence[str],
+    filenames: Collection[str],
+) -> dict[str, bytes]:
+    """Read matching blob bytes from ``HEAD``'s git tree under *roots*."""
+    from livery import git
+
+    reader = getattr(git, "tree_glob_blobs", None)
+    if callable(reader):
+        raw_map = cast(
+            "Mapping[str, bytes]",
+            reader(root, "HEAD", roots=roots, filenames=filenames),
+        )
+        return dict(raw_map)
+    cmd = ["ls-tree", "-r", "--name-only", "-z", "HEAD"]
+    if roots:
+        cmd.append("--")
+        cmd.extend(pkg_root.strip("/") for pkg_root in roots if pkg_root.strip("/"))
+    listed = git.call(root, *cmd)
+    if listed.code != 0:
+        return {}
+    want = set(filenames)
+    out: dict[str, bytes] = {}
+    for rel in listed.stdout.split("\0"):
+        if not rel:
+            continue
+        if want and PurePosixPath(rel).name not in want:
+            continue
+        blob = git.file_at(root, "HEAD", rel)
+        out[rel] = blob.encode("utf-8")
+    return out
+
+
+def sparse_file_bytes(root: Path, rel_path: str) -> bytes | None:
+    """Read one committed file's bytes from ``HEAD`` when tracked in the index."""
+    idx_paths = sparse_index_paths(root)
+    if not _path_in_index(rel_path, idx_paths):
+        return None
+    filename = PurePosixPath(rel_path).name
+    parent = PurePosixPath(rel_path).parent.as_posix()
+    blobs = sparse_head_blobs(
+        root,
+        roots=() if parent in ("", ".") else (parent,),
+        filenames=(filename,),
+    )
+    return blobs.get(rel_path)
+
+
+def sparse_head_snapshot(
+    root: Path,
+    roots: tuple[str, ...],
+) -> tuple[dict[str, bytes], dict[str, bytes], tuple[tuple[str, str], ...]]:
+    """Discover stop-at-contract package blobs from ``HEAD`` intersected with the index.
+
+    Returns ``(contracts_by_pkg_path, manifests_by_pkg_path, nested_pairs)``
+    where ``nested_pairs`` holds ``(enclosing_pkg_path, nested_pkg_path)``
+    for any nested ``workshop.toml`` outside ``src/``, ``tests/``, ``docs/``.
+    """
+    raw_blobs = sparse_head_blobs(
+        root, roots=roots, filenames=(CONTRACT, _RUNTIME_MANIFEST)
+    )
+    if not raw_blobs:
+        return {}, {}, ()
+    idx_paths = sparse_index_paths(root)
+    contract_suffix = f"/{CONTRACT}"
+    candidates: list[str] = []
+    for rel in raw_blobs:
+        if not rel.endswith(contract_suffix):
+            continue
+        if not _path_in_index(rel, idx_paths):
+            continue
+        pkg_path = rel[: -len(contract_suffix)]
+        parts = PurePosixPath(pkg_path).parts
+        if any(part.startswith(".") or part in SKIP_DIRS for part in parts):
+            continue
+        candidates.append(pkg_path)
+    candidates.sort(key=lambda path: (path.count("/"), path))
+    accepted: set[str] = set()
+    contracts: dict[str, bytes] = {}
+    manifests: dict[str, bytes] = {}
+    nested: list[tuple[str, str]] = []
+    for pkg_path in candidates:
+        enclosing = ""
+        probe = pkg_path
+        while "/" in probe:
+            probe = probe.rsplit("/", 1)[0]
+            if probe in accepted or (root / probe / CONTRACT).is_file():
+                enclosing = probe
+                break
+        if enclosing:
+            tail = pkg_path[len(enclosing) + 1 :]
+            first_seg = tail.split("/", 1)[0]
+            if first_seg not in PACKAGE_TREES:
+                nested.append((enclosing, pkg_path))
+            continue
+        accepted.add(pkg_path)
+        contracts[pkg_path] = raw_blobs[f"{pkg_path}{contract_suffix}"]
+        manifest_rel = f"{pkg_path}/{_RUNTIME_MANIFEST}"
+        if manifest_rel in raw_blobs and _path_in_index(manifest_rel, idx_paths):
+            manifests[pkg_path] = raw_blobs[manifest_rel]
+    return contracts, manifests, tuple(sorted(nested))
+
+
+def sparse_head_py_dirs(root: Path, pkg_paths: Sequence[str]) -> frozenset[str]:
+    """Return ``<pkg_path>/<area>`` entries holding ``.py``/``.pyi`` in ``HEAD``."""
+    if not pkg_paths:
+        return frozenset()
+    from livery import git
+
+    idx_paths = sparse_index_paths(root)
+    areas = [
+        f"{pkg_path}/{area}" for pkg_path in pkg_paths for area in ("src", "tests")
+    ]
+    listed = git.call(root, "ls-tree", "-r", "--name-only", "-z", "HEAD", "--", *areas)
+    if listed.code != 0:
+        return frozenset()
+    area_set = set(areas)
+    found: set[str] = set()
+    for rel in listed.stdout.split("\0"):
+        if not rel or not rel.endswith((".py", ".pyi")):
+            continue
+        if not _path_in_index(rel, idx_paths):
+            continue
+        for area_rel in area_set:
+            if area_rel not in found and rel.startswith(f"{area_rel}/"):
+                found.add(area_rel)
+                break
+    return frozenset(found)
+
+
+def package_paths(
+    packages: tuple[Package, ...],
+    *,
+    include_source: bool = True,
+    include_tests: bool | Callable[[Package], bool] = True,
+) -> tuple[str, ...]:
+    """The ``src`` and ``tests`` directories the *packages* own, as they exist.
+
+    *include_source* controls whether ``src`` directories are included.
+    *include_tests* (a boolean or per-package predicate) controls whether
+    each package's ``tests`` directory and the workspace's own ``tests``
+    unit are included.
+    """
+    paths: list[str] = []
     for package in packages:
+        wants_tests = (
+            include_tests(package) if callable(include_tests) else include_tests
+        )
         if package.path == WORKSPACE_TESTS:
-            if package.directory.is_dir():
+            if wants_tests and package.directory.is_dir():
                 paths.append(package.path)
             continue
-        for name in ("src", "tests"):
-            directory = package.directory / name
-            if directory.is_dir():
-                paths.append(f"{package.path}/{name}")
+        if include_source and (package.directory / "src").is_dir():
+            paths.append(f"{package.path}/src")
+        if wants_tests and (package.directory / "tests").is_dir():
+            paths.append(f"{package.path}/tests")
     return tuple(paths)
 
 
@@ -608,89 +1383,117 @@ def _validate_test_routes(member: str, value: object) -> tuple[TestRoute, ...]:
     return tuple(routes)
 
 
+def _package_from_contract(
+    directory: Path,
+    pkg_path: str,
+    contract: Mapping[str, Any],
+    *,
+    root_selection: str,
+) -> Package:
+    """Construct a `Package` from its parsed contract mapping."""
+    member = (
+        pkg_path.removeprefix(f"{PACKAGES_DIR}/")
+        if pkg_path.startswith(f"{PACKAGES_DIR}/")
+        else pkg_path
+    )
+    depends = tuple(
+        Edge(
+            path=str(edge.get("path", "")),
+            kind=str(edge.get("kind", "build")),
+            floor=str(edge.get("floor", "")),
+        )
+        for edge in contract.get("depends", [])
+    )
+    release = contract.get("release") or {}
+    reassigned = [
+        (str(category), tuple(patterns))
+        for category, patterns in contract.get("categories", {}).items()
+    ]
+    options: list[tuple[str, tuple[tuple[str, object], ...]]] = []
+    for phase, table in contract.get("phases", {}).items():
+        own = tuple(
+            (str(key), value)
+            for key, value in table.items()
+            if not isinstance(value, dict)
+        )
+        if own or not table:
+            options.append((f"phases.{phase}", own))
+        options.extend(
+            (
+                f"phases.{phase}.{step}",
+                tuple((str(key), value) for key, value in nested.items()),
+            )
+            for step, nested in table.items()
+            if isinstance(nested, dict)
+        )
+    publish = bool(release.get("publish", True))
+    tests_table = contract.get("tests") or {}
+    test_reads = _validate_test_reads(member, tests_table.get("reads"))
+    test_selection = _validate_test_selection(
+        member, tests_table.get("selection"), default=root_selection
+    )
+    ci_table = contract.get("ci") or {}
+    raw_neutral = ci_table.get("platform-neutral")
+    platform_neutral = raw_neutral if isinstance(raw_neutral, bool) else None
+    pkg_runners = _validate_package_runners(member, ci_table.get("runners"))
+    pkg_test_routes = _validate_test_routes(member, ci_table.get("test-routes"))
+    return Package(
+        directory=directory,
+        path=pkg_path,
+        name=str(contract.get("name", "")),
+        depends=depends,
+        publish=publish,
+        categories=tuple(reassigned),
+        step_options=tuple(options),
+        extensions=tuple(str(name) for name in contract.get("extensions", ())),
+        test_reads=test_reads,
+        test_selection=test_selection,
+        platform_neutral=platform_neutral,
+        runners=pkg_runners,
+        test_routes=pkg_test_routes,
+    )
+
+
 def discover_packages(root: Path) -> tuple[Package, ...]:
     """Every package the workspace carries, by its contract, sorted by path.
 
     Raises ValueError, with every finding listed, when a directory
-    under ``packages/`` lacks its contract, or holds the runtime's
-    language (`holds_runtime_language`) and lacks the
-    ``pyproject.toml`` a distribution of that language carries: a
-    half-present package is a wrong state, not a lesser one. A
-    directory holding only what a removed package left behind is
-    named as such, with the ``fm sync`` that removes it. A package
-    that lists no extension holds none, and needs no project file.
+    under a configured package root lacks its contract, or holds the
+    runtime's language (`holds_runtime_language`) and lacks the runtime
+    manifest a distribution of that language carries: a half-present
+    package is a wrong state, not a lesser one. A directory holding only
+    what a removed package left behind is named as such, with the
+    ``fm sync`` that removes it. A package that lists no extension holds
+    none, and needs no project file. When a sparse checkout is active,
+    unmaterialized siblings present in ``HEAD`` and the git index are
+    discovered from ``HEAD``'s tree while materialized directories read
+    from disk.
     """
+    from livery.workshop._contract import load_contract_text
+
+    roots = package_roots(root)
     root_tests = _root_tests_table(root)
     root_selection = _validate_test_selection(".", root_tests.get("selection"))
-    problems = []
-    packages = []
+    problems: list[str] = []
+    packages: list[Package] = []
+    disk_paths: set[str] = set()
     # A workspace born a moment ago has no members yet; zero packages
     # is a legal answer, not a missing directory.
-    for directory in package_directories(root):
-        member = directory.relative_to(root / PACKAGES_DIR).as_posix()
-        contract_file = directory / "workshop.toml"
+    for directory in package_directories(root, roots=roots):
+        pkg_path = directory.relative_to(root).as_posix()
+        member = (
+            pkg_path.removeprefix(f"{PACKAGES_DIR}/")
+            if pkg_path.startswith(f"{PACKAGES_DIR}/")
+            else pkg_path
+        )
+        contract_file = directory / CONTRACT
         if not contract_file.is_file():
             problems.append(_no_contract(root, directory))
             continue
+        disk_paths.add(pkg_path)
         contract = load_contract(contract_file)
-        depends = tuple(
-            Edge(
-                path=str(edge.get("path", "")),
-                kind=str(edge.get("kind", "build")),
-                floor=str(edge.get("floor", "")),
-            )
-            for edge in contract.get("depends", [])
-        )
-        release = contract.get("release") or {}
-        # The contract's judge has held every table below to its shape.
-        reassigned = [
-            (str(category), tuple(patterns))
-            for category, patterns in contract.get("categories", {}).items()
-        ]
-        options: list[tuple[str, tuple[tuple[str, object], ...]]] = []
-        for phase, table in contract.get("phases", {}).items():
-            # Scalars are the phase's own options, for every step of
-            # the phase; a table is one step's.
-            own = tuple(
-                (str(key), value)
-                for key, value in table.items()
-                if not isinstance(value, dict)
-            )
-            if own or not table:
-                options.append((f"phases.{phase}", own))
-            options.extend(
-                (
-                    f"phases.{phase}.{step}",
-                    tuple((str(key), value) for key, value in nested.items()),
-                )
-                for step, nested in table.items()
-                if isinstance(nested, dict)
-            )
-        publish = bool(release.get("publish", True))
-        tests_table = contract.get("tests") or {}
-        test_reads = _validate_test_reads(member, tests_table.get("reads"))
-        test_selection = _validate_test_selection(
-            member, tests_table.get("selection"), default=root_selection
-        )
-        ci_table = contract.get("ci") or {}
-        raw_neutral = ci_table.get("platform-neutral")
-        platform_neutral = raw_neutral if isinstance(raw_neutral, bool) else None
-        pkg_runners = _validate_package_runners(member, ci_table.get("runners"))
-        pkg_test_routes = _validate_test_routes(member, ci_table.get("test-routes"))
-        package = Package(
-            directory=directory,
-            path=f"{PACKAGES_DIR}/{member}",
-            name=str(contract.get("name", "")),
-            depends=depends,
-            publish=publish,
-            categories=tuple(reassigned),
-            step_options=tuple(options),
-            extensions=tuple(str(name) for name in contract.get("extensions", ())),
-            test_reads=test_reads,
-            test_selection=test_selection,
-            platform_neutral=platform_neutral,
-            runners=pkg_runners,
-            test_routes=pkg_test_routes,
+        package = _package_from_contract(
+            directory, pkg_path, contract, root_selection=root_selection
         )
         if (
             holds_runtime_language(package)
@@ -701,10 +1504,39 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
             )
             continue
         packages.append(package)
+
+    if is_sparse_checkout(root):
+        sparse_contracts, sparse_manifests, _nested = sparse_head_snapshot(root, roots)
+        for pkg_path in sorted(sparse_contracts):
+            if pkg_path in disk_paths:
+                continue
+            directory = root / pkg_path
+            member = (
+                pkg_path.removeprefix(f"{PACKAGES_DIR}/")
+                if pkg_path.startswith(f"{PACKAGES_DIR}/")
+                else pkg_path
+            )
+            contract_file = directory / CONTRACT
+            contract = load_contract_text(
+                contract_file,
+                sparse_contracts[pkg_path].decode("utf-8"),
+                workspace=root,
+            )
+            package = _package_from_contract(
+                directory, pkg_path, contract, root_selection=root_selection
+            )
+            if holds_runtime_language(package) and pkg_path not in sparse_manifests:
+                problems.append(
+                    f"{member}: holds {RUNTIME_LANGUAGE} and has no {_RUNTIME_MANIFEST}"
+                )
+                continue
+            packages.append(package)
+
     if problems:
         raise ValueError(
             "packages missing a file they need:\n  " + "\n  ".join(problems)
         )
+    packages.sort(key=lambda pkg: pkg.path)
     return tuple(packages)
 
 
@@ -829,6 +1661,106 @@ def rule_problems(
     return RULES[step](RuleContext(root=root, packages=packages, files=files))
 
 
+def _parse_manifest_constraints(requirements: Iterable[object]) -> dict[str, str]:
+    """Map each PEP 508 requirement string to its constraint suffix."""
+    entries: dict[str, str] = {}
+    for requirement in requirements:
+        text = str(requirement)
+        name = text
+        for cut in "[>=<!~; ":
+            name = name.partition(cut)[0]
+        entries[name] = text[len(name) :].split(";")[0].replace("]", "")
+    return entries
+
+
+def _sparse_manifest_requirements(
+    raw: bytes,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Read runtime and test requirements from a sparse runtime manifest blob."""
+    import tomllib
+
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return {}, {}
+    project = data.get("project")
+    if not isinstance(project, dict):
+        return {}, {}
+    runtime = _parse_manifest_constraints(project.get("dependencies") or [])
+    extras = project.get("optional-dependencies")
+    test_reqs = (
+        _parse_manifest_constraints(extras.get("test") or [])
+        if isinstance(extras, dict)
+        else {}
+    )
+    return runtime, test_reqs
+
+
+def _nested_contract_problems(
+    root: Path,
+    packages: tuple[Package, ...],
+    sparse_nested: tuple[tuple[str, str], ...] = (),
+) -> list[str]:
+    """Refuse any ``workshop.toml`` nested inside an already-discovered package.
+
+    Top-level ``src/``, ``tests/``, and ``docs/`` subtrees inside a
+    package are ignored so test fixtures and documentation examples
+    carrying sample contracts are never misread as nested packages.
+    """
+    problems: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    for package in packages:
+        if not package.directory.is_dir():
+            continue
+        try:
+            with os.scandir(package.directory) as top_entries:
+                stack = [
+                    entry.path
+                    for entry in top_entries
+                    if entry.is_dir()
+                    and not entry.name.startswith(".")
+                    and entry.name not in SKIP_DIRS
+                    and entry.name not in PACKAGE_TREES
+                ]
+        except OSError:
+            continue
+        while stack:
+            current = stack.pop()
+            if os.path.isfile(os.path.join(current, CONTRACT)):
+                nested_rel = Path(current).relative_to(root).as_posix()
+                pair = (package.path, nested_rel)
+                if pair not in seen:
+                    seen.add(pair)
+                    problems.append(
+                        f"{nested_rel}: nested {CONTRACT} inside package"
+                        f" {package.path}; packages cannot nest inside another"
+                        " package directory"
+                    )
+                continue
+            try:
+                with os.scandir(current) as children:
+                    for child in children:
+                        if (
+                            child.is_dir()
+                            and not child.name.startswith(".")
+                            and child.name not in SKIP_DIRS
+                        ):
+                            stack.append(child.path)
+            except OSError:
+                continue
+    for enclosing, nested_rel in sparse_nested:
+        pair = (enclosing, nested_rel)
+        if pair not in seen:
+            seen.add(pair)
+            problems.append(
+                f"{nested_rel}: nested {CONTRACT} inside package"
+                f" {enclosing}; packages cannot nest inside another"
+                " package directory"
+            )
+    problems.sort()
+    return problems
+
+
 def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
     """Every violation of the graph's invariants, verbatim; empty when they hold."""
     from livery.workshop import _lifecycle
@@ -837,13 +1769,43 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
     by_path = {package.path: package for package in packages}
     names_by_path = {package.path: package.name for package in packages}
     problems: list[str] = []
+    try:
+        roots = package_roots(root)
+    except ValueError as error:
+        problems.append(str(error))
+        roots = (PACKAGES_DIR,)
+
+    try:
+        subtrees = load_subtrees(root)
+    except ValueError as error:
+        problems.append(str(error))
+        subtrees = {}
+
+    sparse_manifests: dict[str, bytes] = {}
+    sparse_nested: tuple[tuple[str, str], ...] = ()
+    if is_sparse_checkout(root):
+        _contracts, sparse_manifests, sparse_nested = sparse_head_snapshot(root, roots)
+
+    problems.extend(_nested_contract_problems(root, packages, sparse_nested))
 
     for package in packages:
         # The set's answers say what the package declares natively:
-        # python's the pyproject's dependencies, conan's the recipe's
-        # references, combined.
-        native = _lifecycle.declared_requirements(package)
+        # each ecosystem's manifest requirements, combined.
+        native = dict(_lifecycle.declared_requirements(package))
         tested = _lifecycle.declared_test_requirements(package)
+        if (
+            not (package.directory / _RUNTIME_MANIFEST).is_file()
+            and package.path in sparse_manifests
+            and holds_runtime_language(package)
+        ):
+            sparse_native, sparse_tested = _sparse_manifest_requirements(
+                sparse_manifests[package.path]
+            )
+            native.update(sparse_native)
+            if tested is not None:
+                merged_tested = dict(tested)
+                merged_tested.update(sparse_tested)
+                tested = merged_tested
         declared = {edge.path: edge for edge in package.depends}
         for edge in package.depends:
             if edge.path not in by_path:
@@ -852,6 +1814,14 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
                     " which is not a package here"
                 )
                 continue
+            violation = forbidden_import_match(package.path, edge.path, subtrees)
+            if violation is not None:
+                st_prefix, pattern = violation
+                problems.append(
+                    f"{package.path}: declares a {edge.kind} edge on {edge.path},"
+                    f' forbidden by [subtrees."{st_prefix}"] forbid-imports-from'
+                    f" (matched {pattern!r})"
+                )
             if edge.kind == "test":
                 if tested is not None:
                     problems.extend(_test_problems(package, edge, by_path, tested))
@@ -891,11 +1861,12 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
     problems.extend(closure_problems(root))
     from livery.workshop._steps import option_problems
 
-    problems.extend(option_problems(packages))
+    problems.extend(option_problems(packages, root=root))
     root_contract_file = root / "workshop.toml"
     if root_contract_file.is_file():
         from livery.footman import Failed
         from livery.workshop._runners import (
+            allowed_runners,
             effective_package_runners,
             optional_runners,
             platform_runners,
@@ -913,12 +1884,21 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
         except Failed as error:
             problems.append(str(error))
         else:
+            allowed = set(allowed_runners(root_ci))
+            for cfg in subtrees.values():
+                if cfg.runners:
+                    unknown = [r for r in cfg.runners if r not in allowed]
+                    if unknown:
+                        problems.append(
+                            f'[subtrees."{cfg.prefix}"] runners names'
+                            f" {', '.join(unknown)}, which is not declared in"
+                            " root [ci] runners or [ci] optional-runners"
+                        )
             for package in packages:
-                if package.runners:
-                    try:
-                        effective_package_runners(package, root_ci)
-                    except Failed as error:
-                        problems.append(str(error))
+                try:
+                    effective_package_runners(package, root_ci)
+                except Failed as error:
+                    problems.append(str(error))
                 if package.test_routes:
                     try:
                         validate_package_test_routes(package, root_ci)
@@ -1194,8 +2174,14 @@ def write_edges(root: Path) -> list[str]:
     decision. Idempotent: a second call writes nothing.
     """
     packages = discover_packages(root)
+    try:
+        subtrees = load_subtrees(root)
+    except ValueError:
+        subtrees = {}
     written: list[str] = []
     for package, dependency, kind, floor in undeclared_references(packages)[0]:
+        if forbidden_import_match(package.path, dependency.path, subtrees) is not None:
+            continue
         files = declare_edge(package, dependency, kind=kind, floor=floor)
         written.append(
             f"  layering: {package.path} declares the {kind} edge on"
@@ -1299,6 +2285,47 @@ def _cycles(packages: tuple[Package, ...]) -> list[str]:
     ]
 
 
+def _forbidden_subtree_imports(
+    context: RuleContext, subtrees: Mapping[str, SubtreeConfig]
+) -> tuple[list[str], set[tuple[str, str]]]:
+    """Forbidden cross-subtree source imports for packages in *context*."""
+    from livery.workshop import _lifecycle
+
+    if not subtrees:
+        return [], set()
+    around = neighbours(context.packages)
+    problems: list[str] = []
+    forbidden_pairs: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()
+    for package in context.packages_in_scope():
+        if not enclosing_subtrees(package.path, subtrees):
+            continue
+        for source in _lifecycle.references(package):
+            if context.files is not None and source.path not in context.files:
+                continue
+            for reference in source.references:
+                if reference.optional:
+                    continue
+                target_path = around.owner_of(reference.name)
+                if not target_path or target_path == package.path:
+                    continue
+                violation = forbidden_import_match(package.path, target_path, subtrees)
+                if violation is None:
+                    continue
+                forbidden_pairs.add((package.path, target_path))
+                key = (source.path, reference.name, target_path)
+                if key in seen:
+                    continue
+                seen.add(key)
+                st_prefix, pattern = violation
+                problems.append(
+                    f"{source.path}: imports {reference.name} from {target_path},"
+                    f' forbidden by [subtrees."{st_prefix}"] forbid-imports-from'
+                    f" (matched {pattern!r})"
+                )
+    return problems, forbidden_pairs
+
+
 def _sibling_references(context: RuleContext) -> list[str]:
     """The undeclared sibling references, by what the graph reaches.
 
@@ -1306,10 +2333,16 @@ def _sibling_references(context: RuleContext) -> list[str]:
     holding a source in scope is judged whole, and one holding none
     keeps its verdict.
     """
-    problems: list[str] = []
+    try:
+        subtrees = load_subtrees(context.root)
+    except ValueError:
+        subtrees = {}
+    problems, forbidden_pairs = _forbidden_subtree_imports(context, subtrees)
     judged = {package.path for package in context.packages_in_scope()}
     writable, refused = undeclared_references(context.packages, only=judged)
     for package, dependency, kind, floor in writable:
+        if (package.path, dependency.path) in forbidden_pairs:
+            continue
         problems.append(
             f"{package.path}: uses {dependency.name} through a sibling that"
             f" brings it in, with no [[depends]] edge on {dependency.path}."
@@ -1318,6 +2351,8 @@ def _sibling_references(context: RuleContext) -> list[str]:
             " --fix writes both"
         )
     for package, dependency in refused:
+        if (package.path, dependency.path) in forbidden_pairs:
+            continue
         problems.append(
             f"{package.path}: uses {dependency.name}, and nothing it"
             f" depends on brings that in. Declare the edge on"

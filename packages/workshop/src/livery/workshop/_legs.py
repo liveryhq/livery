@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from livery import git
-from livery.workshop._balance import Reading, readings
+from livery.footman import fail
+from livery.workshop._balance import ROWS_READ, Reading, readings
 from livery.workshop._ci_context import (
     RunContext,
     is_main_push,
@@ -205,15 +206,120 @@ def _prefetch_prefixes(
     return tuple(dict.fromkeys(prefixes))
 
 
+#: Maximum number of jobs GitHub Actions permits in a single ``strategy.matrix``.
+MAX_GITHUB_MATRIX_JOBS = 256
+
+#: Initial newest-row tail read from ``refs/workshop/metrics`` for balance sizing.
+_BALANCE_TAIL_BATCH = 50
+
+#: Upper bound on newest rows read when recent runs are narrowed or red.
+_BALANCE_TAIL_MAX = 200
+
+
 def _balance_readings(
-    root: Path, *, store: StateStore | None = None
+    root: Path,
+    *,
+    store: StateStore | None = None,
+    platforms: Sequence[tuple[str, str]] | None = None,
 ) -> dict[tuple[str, str], Reading]:
-    """Latest per-(os, version) balance readings; empty when store cannot be read."""
+    """Latest per-(os, version) balance readings; empty when store cannot be read.
+
+    Lists row filenames without decompressing blobs first, then reads only the
+    newest tail window needed to collect `ROWS_READ` full green rows per
+    platform (widening at most to `_BALANCE_TAIL_MAX` when recent rows are red
+    or narrowed).
+    """
     target_store = state_store(root) if store is None else store
-    found = SERIES.rows(target_store)
+    listing = SERIES.rows(target_store, only=lambda _name: False)
+    if listing.failed or not listing.unread:
+        return {}
+    # Run filenames are zero-padded chronologically, so reverse order is newest first.
+    newest_names = sorted(listing.unread, reverse=True)
+    target_platforms = (
+        tuple(dict.fromkeys(platforms)) if platforms is not None else None
+    )
+    batch_end = min(len(newest_names), _BALANCE_TAIL_BATCH)
+    selected_names = set(newest_names[:batch_end])
+    found = SERIES.rows(target_store, only=selected_names.__contains__)
     if found.failed or not found.rows:
         return {}
-    return {(r.os, r.python): r for r in readings([row.data for row in found.rows])}
+    by_platform = {
+        (r.os, r.python): r for r in readings([row.data for row in found.rows])
+    }
+    if batch_end < len(newest_names) and batch_end < _BALANCE_TAIL_MAX:
+        needs_more = (
+            any(
+                (entry := by_platform.get(plat)) is None or entry.seen < ROWS_READ
+                for plat in target_platforms
+            )
+            if target_platforms is not None
+            else any(entry.seen < ROWS_READ for entry in by_platform.values())
+        )
+        if needs_more:
+            wider_end = min(len(newest_names), _BALANCE_TAIL_MAX)
+            wider_names = set(newest_names[:wider_end])
+            found = SERIES.rows(target_store, only=wider_names.__contains__)
+            if not found.failed and found.rows:
+                by_platform = {
+                    (r.os, r.python): r
+                    for r in readings([row.data for row in found.rows])
+                }
+    return by_platform
+
+
+def _clamp_matrix_shards(
+    runners: Sequence[str],
+    versions: Sequence[str],
+    leg_counts: Mapping[tuple[str, str], int],
+    *,
+    limit: int = MAX_GITHUB_MATRIX_JOBS,
+) -> tuple[dict[tuple[str, str], int], list[str]]:
+    """Scale per-leg shards proportionally so total matrix jobs stay within *limit*.
+
+    Every active ``(runner, python)`` leg retains at least 1 shard. Refuses when
+    the base ``(runner x python)`` count itself exceeds *limit*. Returns the
+    resulting counts map and a list of human-readable ``<leg>: <old> -> <new>``
+    entries for any leg whose shard count was reduced.
+    """
+    keys = [(runner, version) for runner in runners for version in versions]
+    base_legs = len(keys)
+    if base_legs > limit:
+        fail(
+            f"planned check matrix has {base_legs} (runner, python) leg(s)"
+            f" ({len(runners)} runner(s) x {len(versions)} python(s)), exceeding"
+            f" GitHub Actions' {limit}-job matrix limit: reduce [ci] runners or"
+            " [ci] python-versions"
+        )
+    normalized = {key: max(1, leg_counts.get(key, 1)) for key in keys}
+    total = sum(normalized.values())
+    if total <= limit:
+        return normalized, []
+    budget = limit - base_legs
+    extras = {key: normalized[key] - 1 for key in keys}
+    total_extra = sum(extras.values())
+    floors: dict[tuple[str, str], int] = {}
+    remainders: list[tuple[float, int, tuple[str, str]]] = []
+    for key in keys:
+        exact = (extras[key] * budget / total_extra) if total_extra else 0.0
+        whole = min(extras[key], int(exact))
+        floors[key] = whole
+        remainders.append((exact - whole, extras[key], key))
+    leftover = budget - sum(floors.values())
+    remainders.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    for _rem, _orig_extra, key in remainders:
+        if leftover <= 0:
+            break
+        if floors[key] < extras[key]:
+            floors[key] += 1
+            leftover -= 1
+    clamped = {key: 1 + floors[key] for key in keys}
+    changes = [
+        f"check-{runner}-{version}: {normalized[(runner, version)]}"
+        f" -> {clamped[(runner, version)]}"
+        for runner, version in keys
+        if clamped[(runner, version)] != normalized[(runner, version)]
+    ]
+    return clamped, changes
 
 
 def _selected_items_for_leg(
@@ -1233,8 +1339,13 @@ def plan_legs(
             if needed_any:
                 active_runners.append(opt_runner)
 
+        active_platforms = [
+            (runner, version) for runner in active_runners for version in versions
+        ]
         measured = (
-            _balance_readings(root, store=store) if has_split and items_by_step else {}
+            _balance_readings(root, store=store, platforms=active_platforms)
+            if has_split and items_by_step
+            else {}
         )
         before = checkout_time(root) if has_split and items_by_step else None
 
@@ -1365,6 +1476,27 @@ def plan_legs(
                 f" selected{extra_note} -> {count} of {max_shards} shard(s){suffix}"
             )
 
+    before_total = sum(
+        max(1, leg_counts.get((runner, version), 1))
+        for runner in active_runners
+        for version in versions
+    )
+    leg_counts, clamped_changes = _clamp_matrix_shards(
+        active_runners, versions, leg_counts
+    )
+    if clamped_changes:
+        for (runner, version), count in leg_counts.items():
+            leg = f"check-{runner}-{version}"
+            planned[leg] = count
+            if count <= 1:
+                planned_scopes.pop(leg, None)
+        after_total = sum(leg_counts.values())
+        print(
+            f"  legs: clamped check matrix from {before_total} to {after_total}"
+            f" job(s) (limit {MAX_GITHUB_MATRIX_JOBS}):"
+            f" {', '.join(clamped_changes)}"
+        )
+
     matrix = matrix_for_leg_counts(
         active_runners,
         versions,
@@ -1398,14 +1530,26 @@ def plan_legs(
                     *[r for r in active_runners if r not in all_runners],
                 ]
                 fallback_counts: dict[tuple[str, str], int] = {}
-                fallback_planned: dict[str, int] = {}
                 for runner in fallback_runners:
                     max_shards = configured.get(runner, 1)
                     for version in versions:
-                        leg = f"check-{runner}-{version}"
                         count = leg_counts.get((runner, version), max_shards)
                         fallback_counts[(runner, version)] = count
-                        fallback_planned[leg] = count
+                fallback_before = sum(fallback_counts.values())
+                fallback_counts, fb_changes = _clamp_matrix_shards(
+                    fallback_runners, versions, fallback_counts
+                )
+                if fb_changes:
+                    print(
+                        f"  legs: clamped fallback check matrix from"
+                        f" {fallback_before} to {sum(fallback_counts.values())}"
+                        f" job(s) (limit {MAX_GITHUB_MATRIX_JOBS}):"
+                        f" {', '.join(fb_changes)}"
+                    )
+                fallback_planned = {
+                    f"check-{runner}-{version}": count
+                    for (runner, version), count in fallback_counts.items()
+                }
                 matrix = matrix_for_leg_counts(
                     fallback_runners,
                     versions,

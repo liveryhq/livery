@@ -20,21 +20,35 @@ import os
 import re
 import stat
 import time
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
 from dulwich import graph
+from dulwich.config import ConfigFile
 from dulwich.diff_tree import tree_changes
 from dulwich.errors import NotGitRepository
 from dulwich.file import FileLocked
-from dulwich.objects import Blob, Commit, ObjectID, Tag, Tree
+from dulwich.index import read_index
+from dulwich.objects import (
+    S_ISGITLINK,
+    Blob,
+    Commit,
+    ObjectID,
+    ShaFile,
+    Tag,
+    Tree,
+    parse_tree,
+)
 from dulwich.refs import Ref
 from dulwich.repo import Repo
 
+import livery.toolroom.tools as tools
+
 _SHA = re.compile(r"^[0-9a-f]{4,40}$")
+_TRUTHY_CONFIG = frozenset({"true", "yes", "on", "1"})
 
 #: How long, in seconds, a ref write waits for a lock file another
 #: process holds before it raises `RefLocked`. A ref write holds its
@@ -111,6 +125,61 @@ def holds(repo: Repo, sha: bytes) -> bool:
     return ObjectID(sha) in repo.object_store
 
 
+def promisor_remote(repo: Repo) -> str:
+    """Return the first configured promisor remote name in *repo*, or ``""``."""
+    for key, val in sorted(config_matching(repo, r"^remote\..+\.promisor$").items()):
+        if val.strip().lower() in _TRUTHY_CONFIG:
+            return key.removeprefix("remote.").removesuffix(".promisor")
+    return ""
+
+
+def is_partial_clone(repo: Repo) -> bool:
+    """Return whether *repo* is configured with a partial-clone promisor remote."""
+    return bool(promisor_remote(repo))
+
+
+def fault_in(repo: Repo, shas: Sequence[bytes]) -> None:
+    """Batch-fetch missing *shas* from a partial clone's promisor remote in one pack."""
+    missing = [sha for sha in dict.fromkeys(shas) if not holds(repo, sha)]
+    remote = promisor_remote(repo) if missing else ""
+    if not remote:
+        return
+    # Pass bytes so toolroom takes its binary lane without Windows CRLF translation:
+    # `git fetch --stdin` reads lines with `strbuf_getline_lf` and rejects `<oid>\r`.
+    payload = b"".join(sha + b"\n" for sha in missing)
+    tools.git.opts(cwd=Path(repo.path), nofail=True, recorded=False, input=payload)(
+        "-c",
+        "fetch.negotiationAlgorithm=noop",
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-auto-gc",
+        "--no-write-fetch-head",
+        "--no-filter",
+        "--stdin",
+        remote,
+    )
+
+
+def _get_object(repo: Repo, sha: bytes) -> ShaFile:
+    """Return the object *sha* names, faulting it in when *repo* is a partial clone."""
+    oid = ObjectID(sha)
+    try:
+        return repo[oid]
+    except KeyError:
+        fault_in(repo, (bytes(oid),))
+        return repo[oid]
+
+
+def _get_raw(repo: Repo, sha: ObjectID) -> bytes:
+    """Return raw object bytes for *sha*, faulting from a promisor remote if needed."""
+    try:
+        return repo.object_store.get_raw(sha)[1]
+    except KeyError:
+        fault_in(repo, (bytes(sha),))
+        return repo.object_store.get_raw(sha)[1]
+
+
 def ref_value(repo: Repo, name: bytes) -> bytes | None:
     """The sha the ref *name* points at, followed to its end; ``None`` when absent."""
     try:
@@ -136,9 +205,9 @@ def point(repo: Repo, ref: bytes, sha: bytes) -> None:
 
 def commit_of(repo: Repo, sha: bytes) -> Commit:
     """The commit *sha* names, a tag peeled; raises `Unresolved` for anything else."""
-    obj = repo[ObjectID(sha)]
+    obj = _get_object(repo, sha)
     while isinstance(obj, Tag):
-        obj = repo[obj.object[1]]
+        obj = _get_object(repo, bytes(obj.object[1]))
     if not isinstance(obj, Commit):
         raise Unresolved(sha.decode())
     return obj
@@ -183,6 +252,7 @@ def name_of(repo: Repo, rev: str) -> bytes:
             return found
     if _SHA.match(rev):
         if len(rev) == 40:
+            fault_in(repo, (name,))
             if holds(repo, name):
                 return name
             raise Unresolved(rev)
@@ -203,11 +273,11 @@ def resolve(repo: Repo, rev: str) -> bytes:
 
 def tree_at(repo: Repo, sha: bytes) -> Tree:
     """The tree of the commit *sha*, or the tree *sha* itself."""
-    obj = repo[ObjectID(sha)]
+    obj = _get_object(repo, sha)
     if isinstance(obj, Tree):
         return obj
     commit = commit_of(repo, sha)
-    tree = repo[commit.tree]
+    tree = _get_object(repo, bytes(commit.tree))
     assert isinstance(tree, Tree)
     return tree
 
@@ -215,7 +285,9 @@ def tree_at(repo: Repo, sha: bytes) -> Tree:
 def entry(repo: Repo, tree: Tree, path: str) -> tuple[int, bytes] | None:
     """The mode and sha of *path* under *tree*, or ``None`` when the tree lacks it."""
     try:
-        mode, sha = tree.lookup_path(repo.__getitem__, path.encode())
+        mode, sha = tree.lookup_path(
+            lambda oid: _get_object(repo, bytes(oid)), path.encode()
+        )
     except KeyError:
         return None
     return mode, sha
@@ -226,7 +298,7 @@ def tree_children(repo: Repo, tree: Tree, path: str) -> dict[str, str] | None:
     found = entry(repo, tree, path)
     if found is None:
         return None
-    obj = repo[ObjectID(found[1])]
+    obj = _get_object(repo, found[1])
     if not isinstance(obj, Tree):
         return None
     return {
@@ -260,7 +332,7 @@ def message_of(commit: Commit) -> str:
 
 def blob_text(repo: Repo, sha: bytes) -> str:
     """The blob *sha* as text; empty when *sha* names no blob."""
-    obj = repo[ObjectID(sha)]
+    obj = _get_object(repo, sha)
     if not isinstance(obj, Blob):
         return ""
     return obj.data.decode("utf-8", "replace")
@@ -342,6 +414,54 @@ def config_matching(repo: Repo, pattern: str) -> dict[str, str]:
     return found
 
 
+def _worktree_config_value(
+    repo: Repo, section: tuple[bytes, ...], key: bytes
+) -> str | None:
+    """Return *section*/*key* from ``config.worktree``, or ``None`` when absent."""
+    path = Path(repo.controldir()) / "config.worktree"
+    if not path.is_file():
+        return None
+    try:
+        value = ConfigFile.from_path(path).get(section, key)
+    except KeyError:
+        return None
+    return value.decode("utf-8", "replace")
+
+
+def is_sparse_checkout(repo: Repo) -> bool:
+    """Return whether *repo* has an active sparse checkout."""
+    raw = _worktree_config_value(repo, (b"core",), b"sparsecheckout")
+    if raw is None:
+        raw = config_value(repo, "core.sparsecheckout")
+    if raw.strip().lower() not in _TRUTHY_CONFIG:
+        return False
+    sparse_file = Path(repo.controldir()) / "info" / "sparse-checkout"
+    return sparse_file.is_file() and bool(sparse_file.read_bytes().strip())
+
+
+def index_paths(repo: Repo) -> frozenset[str]:
+    """Return every tracked or staged file path currently in *repo*'s index.
+
+    Reads ``<controldir>/index`` directly so linked worktrees and sparse-index
+    directory entries both resolve without starting git. Returns an empty
+    frozenset when no index file exists yet.
+    """
+    index_file = Path(repo.controldir()) / "index"
+    if not index_file.is_file():
+        return frozenset()
+    paths: set[str] = set()
+    with index_file.open("rb") as handle:
+        for item in read_index(handle, repo.object_format):
+            name = item.name.decode("utf-8", "replace")
+            if stat.S_ISDIR(item.mode):
+                prefix = f"{name.rstrip('/')}/"
+                for rel in tree_entries(repo, item.sha):
+                    paths.add(f"{prefix}{rel}")
+            else:
+                paths.add(name)
+    return frozenset(paths)
+
+
 def refs_under(repo: Repo, prefix: bytes, *, whole: bool = False) -> dict[str, str]:
     """The refs under *prefix* (``refs/heads/``), loose and packed, by sha.
 
@@ -362,7 +482,7 @@ def refs_under(repo: Repo, prefix: bytes, *, whole: bool = False) -> dict[str, s
 
 def when_made(repo: Repo, sha: bytes) -> datetime:
     """When the commit or tag *sha* was made, as an aware moment."""
-    obj = repo[ObjectID(sha)]
+    obj = _get_object(repo, sha)
     if isinstance(obj, Tag):
         stamp, offset = obj.tag_time, obj.tag_timezone
     else:
@@ -394,6 +514,7 @@ def tree_files(
     """
     files: dict[str, bytes] = {}
     paths: list[str] = []
+    wanted_oids: list[tuple[str, ObjectID]] = []
     stack: list[tuple[str, Tree]] = [("", tree_at(repo, sha))]
     while stack:
         prefix, tree = stack.pop()
@@ -405,9 +526,21 @@ def tree_files(
             paths.append(path)
             if wanted is not None and not wanted(path):
                 continue
-            obj = repo[child]
-            if isinstance(obj, Blob):
-                files[path] = obj.data
+            wanted_oids.append((path, child))
+    resolved_objs: list[tuple[str, ShaFile]] = []
+    missing: list[tuple[str, ObjectID]] = []
+    for path, child in wanted_oids:
+        try:
+            resolved_objs.append((path, repo[child]))
+        except KeyError:
+            missing.append((path, child))
+    if missing:
+        fault_in(repo, [bytes(child) for _path, child in missing])
+        for path, child in missing:
+            resolved_objs.append((path, repo[child]))
+    for path, obj in resolved_objs:
+        if isinstance(obj, Blob):
+            files[path] = obj.data
     return files, tuple(sorted(paths))
 
 
@@ -429,9 +562,70 @@ def tree_entries(repo: Repo, sha: bytes) -> dict[str, bytes]:
     return entries
 
 
+def tree_glob_blobs(
+    repo: Repo,
+    sha: bytes,
+    *,
+    roots: Sequence[str] = (),
+    filenames: Collection[str] = (),
+) -> dict[str, bytes]:
+    """Read matching blobs from tree *sha* without decompressing skipped entries.
+
+    Walks only the subtrees named in *roots* when non-empty, skipping missing
+    or non-directory entries. When *filenames* is non-empty, reads only blobs
+    whose basename is in *filenames*.
+    """
+    top_tree = tree_at(repo, sha)
+    stack: list[tuple[str, ObjectID]] = []
+    if roots:
+        for raw_root in roots:
+            cleaned = raw_root.strip("/")
+            if not cleaned:
+                stack.append(("", top_tree.id))
+                continue
+            found = entry(repo, top_tree, cleaned)
+            if found is None or not stat.S_ISDIR(found[0]):
+                continue
+            stack.append((f"{cleaned}/", ObjectID(found[1])))
+    else:
+        stack.append(("", top_tree.id))
+
+    wanted = frozenset(name.encode("utf-8") for name in filenames)
+    get_raw = repo.object_store.get_raw
+    oid_len = repo.object_format.oid_length
+    blobs: dict[str, bytes] = {}
+    wanted_entries: list[tuple[str, ObjectID]] = []
+    while stack:
+        prefix, tree_sha = stack.pop()
+        raw_tree = _get_raw(repo, tree_sha)
+        for name, mode, child in parse_tree(raw_tree, oid_len):
+            if stat.S_ISDIR(mode):
+                child_prefix = f"{prefix}{name.decode('utf-8', 'replace')}/"
+                stack.append((child_prefix, ObjectID(child)))
+                continue
+            if wanted and name not in wanted:
+                continue
+            if S_ISGITLINK(mode):
+                continue
+            wanted_entries.append(
+                (f"{prefix}{name.decode('utf-8', 'replace')}", ObjectID(child))
+            )
+    missing_blobs: list[tuple[str, ObjectID]] = []
+    for path, oid in wanted_entries:
+        try:
+            blobs[path] = get_raw(oid)[1]
+        except KeyError:
+            missing_blobs.append((path, oid))
+    if missing_blobs:
+        fault_in(repo, [bytes(oid) for _path, oid in missing_blobs])
+        for path, oid in missing_blobs:
+            blobs[path] = get_raw(oid)[1]
+    return blobs
+
+
 def read_blob(repo: Repo, oid: bytes) -> bytes:
     """The raw bytes of the blob *oid* in *repo*."""
-    obj = repo[ObjectID(oid)]
+    obj = _get_object(repo, oid)
     if not isinstance(obj, Blob):
         raise Unresolved(f"{oid.decode('ascii', 'replace')[:12]} is not a blob")
     return obj.data
@@ -557,9 +751,13 @@ __all__ = [
     "config_value",
     "drop_ref",
     "entry",
+    "fault_in",
     "head_target",
     "holds",
+    "index_paths",
     "is_ancestor",
+    "is_partial_clone",
+    "is_sparse_checkout",
     "merge_base",
     "message_of",
     "name_of",
@@ -574,6 +772,7 @@ __all__ = [
     "subject_and_body",
     "tree_at",
     "tree_files",
+    "tree_glob_blobs",
     "walk",
     "when_made",
 ]

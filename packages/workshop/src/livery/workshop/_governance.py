@@ -339,8 +339,6 @@ def _runner_guarded_package_contracts(root: Path) -> tuple[str, ...]:
     """Package contracts declaring ``[ci] runners`` or ``[[ci.test-routes]]``."""
     from livery.workshop._packages import discover_packages
 
-    if not (root / "packages").is_dir():
-        return ()
     try:
         packages = discover_packages(root)
     except Exception:
@@ -385,18 +383,24 @@ def privileged_paths(root: Path) -> tuple[str, ...]:
 
 
 def governance_entries(root: Path) -> tuple[CodeownersEntry, ...]:
-    """The neutral ownership declarations, packages first and root guard last.
+    """The neutral ownership declarations, subtrees and packages first, root guard last.
 
-    Each package's owners guard its directory; the root contract's
-    owners guard every pattern from `privileged_paths` under the
-    ``governance`` section. Package entries come first and the
-    governance section comes last so last-match-wins dialects (GitHub
-    and Gitea) never let a package rule shadow a privileged path, and
-    GitLab renders the governance entries in their own additive
-    ``[governance]`` section. A workspace with no owner declarations
-    anywhere answers empty, and no file is generated.
+    Subtree ``[subtrees."<prefix>".owners]`` declarations emit one
+    ``/<prefix>/**`` rule each (shallowest to deepest); packages under that
+    subtree without their own ``[owners]`` inherit it without adding per-package
+    lines. Each package declaring distinct ``[owners]`` overrides its subtree
+    with ``/<package.path>/``; the root contract's owners guard every pattern
+    from `privileged_paths` under the ``governance`` section last so
+    last-match-wins dialects (GitHub and Gitea) never let a subtree or package
+    rule shadow a privileged path, and GitLab renders the governance entries in
+    their own additive ``[governance]`` section. A workspace with no owner
+    declarations anywhere answers empty, and no file is generated.
     """
-    from livery.workshop._packages import discover_packages
+    from livery.workshop._packages import (
+        discover_packages,
+        enclosing_subtrees,
+        load_subtrees,
+    )
 
     contract = load_contract(root / "workshop.toml")
     forge_table = contract.get("forge") or {}
@@ -413,28 +417,47 @@ def governance_entries(root: Path) -> tuple[CodeownersEntry, ...]:
     guard = _qualified(root_users, root_teams) if (root_users or root_teams) else ()
     priv_paths = privileged_paths(root) if guard else ()
     priv_set = set(priv_paths)
+    subtrees = load_subtrees(root, contract=contract)
     entries: list[CodeownersEntry] = []
-    if (root / "packages").is_dir():
-        for package in discover_packages(root):
-            contract_file = package.directory / "workshop.toml"
-            users, teams, approvals = owners_of(load_contract(contract_file))
-            if not (users or teams):
-                continue
-            pkg_path = f"/{package.path}/"
-            pkg_owners = _qualified(users, teams)
+    owned_subtrees = sorted(
+        (cfg for cfg in subtrees.values() if cfg.has_owners),
+        key=lambda cfg: (cfg.prefix.count("/"), cfg.prefix),
+    )
+    for cfg in owned_subtrees:
+        st_users, st_teams, st_approvals = cfg.owners
+        entries.append(
+            CodeownersEntry(
+                path=f"/{cfg.prefix}/**",
+                owners=_qualified(st_users, st_teams),
+                min_approvals=st_approvals,
+            )
+        )
+    for package in discover_packages(root):
+        contract_file = package.directory / "workshop.toml"
+        users, teams, approvals = owners_of(load_contract(contract_file))
+        if not (users or teams):
+            continue
+        pkg_path = f"/{package.path}/"
+        pkg_owners = _qualified(users, teams)
+        if pkg_path in priv_set and pkg_owners == guard and approvals == root_approvals:
+            continue
+        enclosing_owned = [
+            cfg for cfg in enclosing_subtrees(package.path, subtrees) if cfg.has_owners
+        ]
+        if enclosing_owned:
+            st_users, st_teams, st_approvals = enclosing_owned[-1].owners
             if (
-                pkg_path in priv_set
-                and pkg_owners == guard
-                and approvals == root_approvals
+                pkg_owners == _qualified(st_users, st_teams)
+                and approvals == st_approvals
             ):
                 continue
-            entries.append(
-                CodeownersEntry(
-                    path=pkg_path,
-                    owners=pkg_owners,
-                    min_approvals=approvals,
-                )
+        entries.append(
+            CodeownersEntry(
+                path=pkg_path,
+                owners=pkg_owners,
+                min_approvals=approvals,
             )
+        )
     if guard:
         for path in priv_paths:
             entries.append(
@@ -458,7 +481,13 @@ def codeowners_file(root: Path) -> Codeowners | None:
 
 def governance_paths(root: Path) -> tuple[str, ...]:
     """The paths whose change means governance may need re-applying."""
-    paths = ["workshop.toml", "packages/*/workshop.toml"]
+    from livery.workshop._packages import package_roots
+
+    roots = package_roots(root)
+    paths = [
+        "workshop.toml",
+        *(f"{pkg_root}/**/workshop.toml" for pkg_root in roots),
+    ]
     rendered = codeowners_file(root)
     if rendered is not None:
         paths.append(rendered.path)
@@ -766,12 +795,32 @@ def _raw_listed_extensions(root: Path) -> tuple[str, ...]:
                         entry_name = cast("Mapping[str, Any]", item).get("name")
                         if isinstance(entry_name, str) and entry_name.strip():
                             names.append(entry_name.strip())
-    packages_dir = root / "packages"
-    if packages_dir.is_dir():
-        for contract_path in sorted(packages_dir.glob("*/workshop.toml")) + sorted(
-            packages_dir.glob("*/*/workshop.toml")
-        ):
-            data = tomllib.loads(contract_path.read_text("utf-8"))
+    from livery.workshop._packages import (
+        is_sparse_checkout,
+        package_directories,
+        raw_package_roots,
+        sparse_head_snapshot,
+    )
+
+    roots = raw_package_roots(root)
+    seen_pkgs: set[str] = set()
+    for directory in package_directories(root, roots=roots):
+        contract_path = directory / "workshop.toml"
+        if not contract_path.is_file():
+            continue
+        seen_pkgs.add(directory.relative_to(root).as_posix())
+        data = tomllib.loads(contract_path.read_text("utf-8"))
+        raw_ext = data.get("extensions")
+        if isinstance(raw_ext, list):
+            for item in cast("list[object]", raw_ext):
+                if isinstance(item, str) and item.strip():
+                    names.append(item.strip())
+    if is_sparse_checkout(root):
+        sparse_contracts, _manifests, _nested = sparse_head_snapshot(root, roots)
+        for pkg_path in sorted(sparse_contracts):
+            if pkg_path in seen_pkgs:
+                continue
+            data = tomllib.loads(sparse_contracts[pkg_path].decode("utf-8"))
             raw_ext = data.get("extensions")
             if isinstance(raw_ext, list):
                 for item in cast("list[object]", raw_ext):
@@ -1336,11 +1385,17 @@ def contract_changed(root: Path) -> tuple[str, ...]:
                 seen.setdefault(path, None)
         changed = list(seen)
 
+    from livery.workshop._packages import raw_package_roots
+
+    roots = raw_package_roots(root)
     return tuple(
         path
         for path in changed
         if path in GOVERNED_PATHS
-        or (path.startswith("packages/") and path.endswith("/workshop.toml"))
+        or (
+            path.endswith("/workshop.toml")
+            and any(path.startswith(f"{pkg_root}/") for pkg_root in roots)
+        )
     )
 
 

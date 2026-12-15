@@ -208,7 +208,8 @@ class _WorkspaceScan:
     receipts: frozenset[str]
     target_owners: dict[str, tuple[str, ...]]
     pkg_rendered: frozenset[str]
-    group_cache: dict[str, bool]
+    group_cache: dict[tuple[str, ...], str]
+    package_roots: tuple[str, ...] = ("packages",)
 
 
 _SCAN_CACHE: ContextVar[_WorkspaceScan | None] = ContextVar(
@@ -242,6 +243,8 @@ def _scan_workspace(root: Path) -> _WorkspaceScan:
     target_owners = {
         target: tuple(dict.fromkeys(owners)) for target, owners in by_target.items()
     }
+    from livery.workshop._packages import raw_package_roots
+
     return _WorkspaceScan(
         root=root,
         comp_frags=comp_frags,
@@ -249,29 +252,52 @@ def _scan_workspace(root: Path) -> _WorkspaceScan:
         target_owners=target_owners,
         pkg_rendered=frozenset(package_files()),
         group_cache={},
+        package_roots=raw_package_roots(root),
     )
 
 
 def _cached_member_depth(
     root: Path, relative: Path, scan: _WorkspaceScan | None
 ) -> int:
-    """`member_depth` using *scan*'s per-group cache when inside a batch."""
-    from livery.workshop._packages import PACKAGES_DIR, is_group, member_depth
+    """`member_depth` using *scan*'s per-directory cache when inside a batch."""
+    from pathlib import PurePosixPath
+
+    from livery.workshop._contract import CONTRACT
+    from livery.workshop._packages import is_group, member_depth
 
     if scan is None or scan.root != root:
         return member_depth(root, relative)
     parts = relative.parts
-    if len(parts) <= 2 or parts[0] != PACKAGES_DIR:
+    if not parts:
         return 0
-    first = parts[1]
-    grouped = scan.group_cache.get(first)
-    if grouped is None:
-        group = root / PACKAGES_DIR / first
-        grouped = group.is_dir() and is_group(group)
-        scan.group_cache[first] = grouped
-    if grouped:
-        return 3 if len(parts) > 3 else 0
-    return 2
+    matched_len = 0
+    for pkg_root in scan.package_roots:
+        rparts = PurePosixPath(pkg_root).parts
+        if (
+            rparts
+            and len(rparts) > matched_len
+            and len(parts) >= len(rparts)
+            and parts[: len(rparts)] == rparts
+        ):
+            matched_len = len(rparts)
+    if not matched_len or len(parts) <= matched_len + 1:
+        return 0
+    for depth in range(matched_len + 1, len(parts)):
+        key = parts[:depth]
+        kind = scan.group_cache.get(key)
+        if kind is None:
+            candidate = root.joinpath(*key)
+            if (candidate / CONTRACT).is_file():
+                kind = "package"
+            elif candidate.is_dir() and is_group(candidate):
+                kind = "group"
+            else:
+                kind = "other"
+            scan.group_cache[key] = kind
+        if kind == "group":
+            continue
+        return depth
+    return 0
 
 
 @contextmanager
@@ -819,10 +845,17 @@ def describe(root: Path, relative: Path) -> list[str]:
     the schema holds.
     """
     from livery.workshop._influence import sets_of
-    from livery.workshop._packages import discover_packages
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
     from livery.workshop._points import jobs_reading
 
-    packages = discover_packages(root) if (root / "packages").is_dir() else ()
+    has_pkg_dirs = any((root / r).is_dir() for r in package_roots(root))
+    packages = (
+        discover_packages(root) if (has_pkg_dirs or is_sparse_checkout(root)) else ()
+    )
     posix = relative.as_posix()
     unit, inside = unit_of(root, packages, posix)
     lines = [f"  {posix}"]

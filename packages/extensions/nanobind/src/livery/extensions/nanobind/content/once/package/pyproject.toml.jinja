@@ -42,7 +42,7 @@ cache-keys = [{ git = { commit = true } }]
 # package; the pure-python sources ride from src/ unchanged.
 minimum-version = "build-system.requires"
 build-dir = "build/{wheel_tag}"
-wheel.packages = ["src/{{ namespace_package.split('.')[0] }}"]
+wheel.packages = ["src/{{ source_path.split('/')[0] }}"]
 
 [tool.scikit-build.cmake.define]
 # The CMake dependency provider that resolves find_package through

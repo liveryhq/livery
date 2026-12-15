@@ -419,3 +419,192 @@ def test_an_unreleased_entry_lands_before_the_first_release_or_after_the_title(
     assert changelog_page(root, core) == "# Changelog\n\n" + unreleased + "\n"
     # The file on disk never changes.
     assert changelog.read_text() == "# Changelog\n"
+
+
+def test_changelog_pages_run_offline_cache_unchanged_packages_and_invalidate_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Site builds invoke release_notes offline and cache unchanged packages."""
+    import shutil
+    import subprocess
+
+    from livery.extensions.docs._site import (
+        CHANGELOG_CACHE_DIR,
+        generate_changelog_pages,
+    )
+
+    def _git(cwd: Path, *args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    root = _workspace(tmp_path)
+    (root / ".gitignore").write_text(".workshop/\n**/_generated/\n", encoding="utf-8")
+    for name in ("core", "bare"):
+        pkg_dir = root / "packages" / name
+        (pkg_dir / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## [0.1.0]\n\n- init\n", encoding="utf-8"
+        )
+        (pkg_dir / "cliff.toml").write_text("[changelog]\n", encoding="utf-8")
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "dev@acme.test")
+    _git(root, "config", "user.name", "Acme")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "chore: seed")
+
+    calls: list[tuple[str, bool | None]] = []
+    fail_for: set[str] = set()
+
+    class _CountingNotes:
+        def entry(
+            self,
+            _root: Path,
+            package: Package,
+            version: str = "",
+            *,
+            offline: bool | None = None,
+        ) -> str:
+            del version
+            calls.append((package.member, offline))
+            if package.member in fail_for:
+                raise RuntimeError("transient cliff error")
+            return f"## [Unreleased]\n\n- change in {package.member}\n"
+
+    monkeypatch.setattr("livery.workshop.release_notes", lambda _at: _CountingNotes())
+
+    # 1. Cold build: both packages run with offline=True and populate cache.
+    assert generate_changelog_pages(root) == ["bare", "core"]
+    assert sorted(calls) == [("bare", True), ("core", True)]
+    first_core = (
+        root / "packages" / "core" / "docs" / "_generated" / "changelog.md"
+    ).read_text(encoding="utf-8")
+    assert "## [Unreleased]" in first_core
+
+    # 2. Warm build with nothing changed: zero release_notes calls.
+    calls.clear()
+    assert generate_changelog_pages(root) == ["bare", "core"]
+    assert calls == []
+    assert (
+        root / "packages" / "core" / "docs" / "_generated" / "changelog.md"
+    ).read_text(encoding="utf-8") == first_core
+
+    # 3. Committing a change in core invalidates only core, never bare.
+    (root / "packages" / "core" / "src" / "acme" / "core" / "extra.py").write_text(
+        "X = 1\n", encoding="utf-8"
+    )
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "feat(core): add extra")
+    calls.clear()
+    assert generate_changelog_pages(root) == ["bare", "core"]
+    assert calls == [("core", True)]
+
+    # 4. Cutting a release tag for bare invalidates only bare.
+    _git(root, "tag", "packages/bare/v0.2.0")
+    calls.clear()
+    assert generate_changelog_pages(root) == ["bare", "core"]
+    assert calls == [("bare", True)]
+
+    # 5. Editing core/cliff.toml invalidates only core.
+    (root / "packages" / "core" / "cliff.toml").write_text(
+        "[changelog]\nheader = 'x'\n", encoding="utf-8"
+    )
+    calls.clear()
+    assert generate_changelog_pages(root) == ["bare", "core"]
+    assert calls == [("core", True)]
+
+    # 6. Deleting .workshop/.cache/ falls back cleanly to full regeneration.
+    shutil.rmtree(root / ".workshop" / ".cache")
+    assert not (root / CHANGELOG_CACHE_DIR).exists()
+    calls.clear()
+    assert generate_changelog_pages(root) == ["bare", "core"]
+    assert sorted(calls) == [("bare", True), ("core", True)]
+
+    # 7. Corrupt cache file falls back cleanly without failing.
+    cache_files = list((root / CHANGELOG_CACHE_DIR).glob("*.json"))
+    assert cache_files
+    cache_files[0].write_text("{corrupt", encoding="utf-8")
+    calls.clear()
+    assert generate_changelog_pages(root) == ["bare", "core"]
+    assert len(calls) == 1
+
+    # 8. Failed entry lookup is never cached so the next run retries.
+    shutil.rmtree(root / CHANGELOG_CACHE_DIR)
+    fail_for.add("core")
+    calls.clear()
+    assert generate_changelog_pages(root) == ["bare", "core"]
+    assert sorted(calls) == [("bare", True), ("core", True)]
+    fail_for.clear()
+    calls.clear()
+    assert generate_changelog_pages(root) == ["bare", "core"]
+    assert calls == [("core", True)]
+
+    # 9. Edge cases: prerelease/older/non-release tags, stray path under packages/,
+    #    single-package changelog_page(..., full=True), missing CHANGELOG.md,
+    #    legacy release_notes.entry without offline, cache write OSError, GitError.
+    from livery import git
+    from livery.extensions.docs._site import (
+        _batch_package_commit_digests,
+        _latest_release_tags,
+        _semver_key,
+        _write_cached_changelog,
+        changelog_page,
+    )
+    from livery.workshop import discover_packages
+
+    assert _semver_key("1.2.0rc1") == (1, 2, 0)
+    _git(root, "tag", "packages/bare/v0.1.0")
+    _git(root, "tag", "packages/bare/not-semver")
+    (root / "packages" / "stray.txt").write_text("stray\n", encoding="utf-8")
+    _git(root, "add", "packages/stray.txt")
+    _git(root, "commit", "-qm", "chore: stray file under packages")
+    tags = _latest_release_tags(root)
+    assert tags["packages/bare"].startswith("packages/bare/v0.2.0@")
+
+    pkgs = discover_packages(root)
+    bare_pkg = next(p for p in pkgs if p.member == "bare")
+    calls.clear()
+    assert changelog_page(root, bare_pkg, full=True) is not None
+    assert calls == [("bare", True)]
+
+    # Corrupt cache payload with non-string page falls back cleanly.
+    cache_files = list((root / CHANGELOG_CACHE_DIR).glob("*.json"))
+    cache_files[0].write_text('{"key": "mismatch", "page": 123}', encoding="utf-8")
+    calls.clear()
+    assert generate_changelog_pages(root) == ["bare", "core"]
+
+    # Missing CHANGELOG.md returns None directly.
+    no_cl_pkg = Package(
+        directory=root / "packages" / "missing-cl",
+        path="packages/missing-cl",
+        name="acme-missing",
+        depends=(),
+        extensions=("python",),
+    )
+    assert changelog_page(root, no_cl_pkg) is None
+
+    # Legacy release_notes provider whose entry() does not accept offline=.
+    class _LegacyNotes:
+        def entry(self, _r: Path, pkg: Package) -> str:
+            return f"## [Unreleased]\n\n- legacy {pkg.member}\n"
+
+    monkeypatch.setattr("livery.workshop.release_notes", lambda _at: _LegacyNotes())
+    assert "legacy bare" in (changelog_page(root, bare_pkg, full=True) or "")
+
+    # Cache write OSError (e.g. parent path is a regular file) is absorbed.
+    blocker = tmp_path / "blocker-file"
+    blocker.write_text("x", encoding="utf-8")
+    _write_cached_changelog(blocker / "sub" / "cache.json", "k", "page")
+
+    # GitError fallbacks in tag and single/multi-package log helpers.
+    def _raise_git(*_a: object, **_kw: object) -> str:
+        raise git.GitError("git unavailable")
+
+    monkeypatch.setattr(git, "run", _raise_git)
+    assert _latest_release_tags(root) == {}
+    assert _batch_package_commit_digests(root, (bare_pkg,)) == {}
+    assert _batch_package_commit_digests(root, pkgs) == {}
+    assert changelog_page(root, bare_pkg) is not None

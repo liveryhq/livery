@@ -100,6 +100,7 @@ NO_PACKAGE = (
     ".gitignore",
     "setup.sh",
     ".release-manifest.json",
+    ".release-manifests/**",
     "overrides/**",
     ".workshop-rendered",
 )

@@ -1,15 +1,20 @@
-# The ty extension: the type checker over every platform at once. The
-# step is ty's words over what ty.toml includes, whatever a run reaches:
-# a run costs seconds, and the file pins every platform at once.
+# The ty extension: the type checker over every platform at once. A run
+# that reaches the whole calls ty with no path, so it reads the files
+# ty.toml includes; a narrowed run hands it the paths in scope.
 
 [extension]
 description = "The type checker ty, over every platform at once, on the python files the root ty.toml includes."
 api-version = 1
 
 [phases.typecheck.ty]
-main = ["ty", "check", "{arguments}"]
+main = ["ty", "check", "{arguments}", "{paths}"]
 extensions = ["python"]
 tools = ["ty"]
+
+[phases.typecheck.ty.options.check-tests]
+type = "bool"
+default = true
+doc = "type-check tests directories as well as src"
 
 [phases.typecheck.ty.inputs]
 reads = [

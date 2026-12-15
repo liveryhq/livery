@@ -58,6 +58,8 @@ engine keeps the composed files current; this module writes these once.
 from __future__ import annotations
 
 import functools
+import keyword
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -116,18 +118,53 @@ def app_option(directory: Path) -> str:
     return ""
 
 
+#: Valid dotted lowercase module path for ``--module``.
+_MODULE_RE = re.compile(r"[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)*")
+
+#: Valid lowercase distribution name for ``--dist-name``.
+_DIST_NAME_RE = re.compile(r"[a-z][a-z0-9-]*")
+
+
+def _validate_module(value: str) -> None:
+    """Refuse an invalid ``--module`` dotted import path."""
+    if not _MODULE_RE.fullmatch(value) or any(
+        keyword.iskeyword(segment) for segment in value.split(".")
+    ):
+        fail(
+            f"invalid --module {value!r}: use dotted lowercase module identifiers"
+            " (e.g. acme.checkout_api or checkout_api)"
+        )
+
+
+def _validate_dist_name(value: str) -> None:
+    """Refuse an invalid ``--dist-name`` distribution name."""
+    if not _DIST_NAME_RE.fullmatch(value):
+        fail(
+            f"invalid --dist-name {value!r}: use lowercase letters, digits,"
+            " and hyphens (e.g. acme-checkout-api)"
+        )
+
+
 def derived(facts: Mapping[str, Any]) -> dict[str, str]:
     """The names a package's seeds derive from its name and its namespace.
 
-    The distribution name decides the import path, as it does in this
+    An explicit ``module`` answer overrides the path derivation so a deep
+    organizational folder never forces a deep import path. Otherwise the
+    distribution name decides the import path, as it does in this
     repository: each hyphen after the namespace's own prefix is one
     namespace level (`acme-tools-store` in `acme` imports as
-    `acme.tools.store`). The directory decides nothing, so a package
-    in a group directory (`extensions/widgets`, named
-    `acme-extensions-widgets`) imports as `acme.extensions.widgets`.
-    `project_slug` is the last level, `source_path` the directory
-    under `src/` and `tests/`, and `import_path` the dotted import.
+    `acme.tools.store`). `project_slug` is the last level, `source_path`
+    the directory under `src/` and `tests/`, and `import_path` the dotted
+    import.
     """
+    explicit_module = str(facts.get("module", "")).strip()
+    if explicit_module:
+        parts = explicit_module.split(".")
+        return {
+            "project_slug": parts[-1],
+            "source_path": "/".join(parts),
+            "import_path": explicit_module,
+        }
     namespace = str(facts.get("namespace_package", ""))
     name = str(facts.get("package_name", ""))
     prefix = namespace.replace(".", "-") + "-" if namespace else ""
@@ -981,6 +1018,12 @@ def create_package(
     scope = installed_set(root)
     listed = _judged(chain, within=scope)
     variables = answered(chain, answers or {})
+    raw_module = variables.get("module")
+    if isinstance(raw_module, str) and raw_module:
+        _validate_module(raw_module)
+    raw_dist = variables.get("dist_name")
+    if isinstance(raw_dist, str) and raw_dist:
+        _validate_dist_name(raw_dist)
     for variable in variables:
         if variable in data or variable == "package_extensions":
             fail(
@@ -988,13 +1031,18 @@ def create_package(
                 f" {variable}, which every birth sets already; the extension"
                 " that declares it renames the option"
             )
-    from livery.workshop._identity import is_born, project_facts
+    from livery.workshop._identity import default_description, is_born, project_facts
     from livery.workshop._templates import package_injections
 
+    try:
+        rel_path = destination.relative_to(root).as_posix()
+    except ValueError:
+        rel_path = f"packages/{destination.name}"
     defaults: dict[str, Any] = {
         "prog": prog(),
         "runner_prog": prog(),
         "package_dir": destination.name,
+        "package_path": rel_path,
         "release_baseline": "",
         "release_exclude": (),
     }
@@ -1007,8 +1055,22 @@ def create_package(
         **variables,
         "package_extensions": spelled_list(listed),
     }
-    for key, val in derived(full).items():
-        full.setdefault(key, val)
+    has_dist = isinstance(raw_dist, str) and bool(raw_dist)
+    has_module = isinstance(raw_module, str) and bool(raw_module)
+    if has_dist:
+        assert isinstance(raw_dist, str)
+        orig_name = str(full.get("package_name", ""))
+        project_name = str(full.get("project_name", ""))
+        full["package_name"] = raw_dist
+        if "package_description" not in data or full.get(
+            "package_description"
+        ) == default_description(orig_name, project_name):
+            full["package_description"] = default_description(raw_dist, project_name)
+    if has_dist or has_module:
+        full.update(derived(full))
+    else:
+        for key, val in derived(full).items():
+            full.setdefault(key, val)
     full.setdefault("prog", str(full.get("runner_prog", prog())))
     written: list[str] = []
     if _write_package_contract(destination, chain, full):

@@ -8,6 +8,8 @@ Python distributions: each package's version stamped, its wheel and sdist built,
 - `fm lint.path-sort`: Run the lint.path-sort step alone, over the named paths or the workspace.
 - template `python-library`, `fm new.package.python-library <name>`: a python library: a typed module, its tests, a pyproject.toml uv builds, and with --command a script on PATH
 - option `--command` of `fm new.package.python-library`, str, default "": the name of a script on PATH that runs the package's main(); none by default
+- option `--module` of `fm new.package.python-library`, str, default "": dotted Python import module path under src/ (e.g. acme.checkout_api or checkout_api); derived from distribution name when empty
+- option `--dist-name` of `fm new.package.python-library`, str, default "": distribution name in pyproject.toml and workshop.toml (e.g. acme-checkout-api); derived from workspace namespace and path when empty
 - `[python]` in the root contract: the python extension's settings for the workspace
 - `[python] trusted-publishing` in the root contract: whether Python releases authenticate to PyPI with OIDC trusted publishing instead of a stored token; refuses on Gitea
 - `[python] private-reaches` in the root contract: each reach into another distribution's private name the private-reaches rule allows, with its reason; an entry no source uses any more refuses

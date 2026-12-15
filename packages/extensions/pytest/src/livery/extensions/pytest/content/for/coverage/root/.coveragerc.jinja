@@ -34,10 +34,11 @@ core = ctrace
 [paths]
 # One identity for a file whichever separator wrote it, so Windows
 # and POSIX legs combine as one file set.
-packages =
-    packages/
-    packages\
-
+{% for pkg_root in package_roots -%}
+{{ pkg_root | replace("/", "_") }} =
+    {{ pkg_root }}/
+    {{ pkg_root }}\
+{% endfor %}
 # The repository's own sections, a `[report]` or `[html]` say.
 # -- workshop: region sections, yours to edit; the render keeps it --
 # -- workshop: end sections --

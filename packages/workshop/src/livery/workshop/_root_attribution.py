@@ -22,13 +22,18 @@ from __future__ import annotations
 import json
 import re
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
 from livery import git
-from livery.workshop._packages import PACKAGES_DIR, Package
+from livery.workshop._packages import (
+    PACKAGES_DIR,
+    SKIP_DIRS,
+    Package,
+    raw_package_roots,
+)
 
 #: The lock every python member resolves through.
 LOCK = "uv.lock"
@@ -61,19 +66,60 @@ class Delta:
         return any(path.startswith(f"{removed}/") for removed, _ in self.removed)
 
 
+def _roots_at(root: Path, before: str) -> tuple[str, ...]:
+    """Union of current package roots and those configured at *before*."""
+    roots: list[str] = list(raw_package_roots(root))
+    text = git.file_at(root, before, "workshop.toml")
+    if text:
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            data = {}
+        workspace = data.get("workspace")
+        if isinstance(workspace, dict) and isinstance(
+            workspace.get("package-roots"), list
+        ):
+            for entry in workspace["package-roots"]:
+                if isinstance(entry, str):
+                    norm = entry.strip().replace("\\", "/").strip("/")
+                    if norm and norm not in roots:
+                        roots.append(norm)
+    return tuple(roots) or (PACKAGES_DIR,)
+
+
 def package_delta(root: Path, before: str, packages: Iterable[Package]) -> Delta:
     """The packages added and removed between *before* and the working tree.
 
     One listing of *before*'s tree answers which contracts existed
-    then; a package's contract is ``packages/<name>/workshop.toml`` or,
-    in a group directory, ``packages/<group>/<name>/workshop.toml``.
+    then; a package's contract sits at ``<package.path>/workshop.toml``
+    at any folder depth under any configured package root, stopping at
+    the first ``workshop.toml`` along each branch.
     """
-    listed = git.run(root, "ls-tree", "-r", "--name-only", before, "--", PACKAGES_DIR)
-    contracts = {
-        line.removesuffix("/workshop.toml")
-        for line in listed.splitlines()
-        if line.endswith("/workshop.toml") and len(line.split("/")) in (3, 4)
-    }
+    search_roots = _roots_at(root, before)
+    listed = git.run(root, "ls-tree", "-r", "--name-only", before, "--", *search_roots)
+    candidates = sorted(
+        (
+            line.removesuffix("/workshop.toml")
+            for line in listed.splitlines()
+            if line.endswith("/workshop.toml")
+            and not any(
+                part.startswith(".") or part in SKIP_DIRS
+                for part in line.removesuffix("/workshop.toml").split("/")
+            )
+        ),
+        key=lambda path: (path.count("/"), path),
+    )
+    contracts: set[str] = set()
+    for pkg_path in candidates:
+        probe = pkg_path
+        nested = False
+        while "/" in probe:
+            probe = probe.rsplit("/", 1)[0]
+            if probe in contracts:
+                nested = True
+                break
+        if not nested:
+            contracts.add(pkg_path)
     now = list(packages)
     present = {package.path for package in now}
     added = tuple(package for package in now if package.path not in contracts)
@@ -135,6 +181,49 @@ def _lock(text: str) -> dict[str, Any] | None:
 Node = tuple[str, str, str]
 
 
+def _norm_name(name: str) -> str:
+    """Normalize a Python distribution name to PEP 503 lowercase-hyphen form."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _node(entry: Mapping[str, Any]) -> Node:
+    """Locked entry identity: name, version, and canonical source JSON."""
+    source = json.dumps(entry.get("source") or {}, sort_keys=True)
+    return (str(entry.get("name", "")), str(entry.get("version", "")), source)
+
+
+def _edges(entry: Mapping[str, Any]) -> list[str]:
+    """Direct dependency distribution names across runtime, optional, and dev groups."""
+    named = list(cast("list[dict[str, Any]]", entry.get("dependencies") or []))
+    for section in ("optional-dependencies", "dev-dependencies"):
+        groups = cast("dict[str, list[dict[str, Any]]]", entry.get(section) or {})
+        for group in groups.values():
+            named.extend(group)
+    return [str(item.get("name", "")) for item in named]
+
+
+def _traverse_closure(
+    starts: Iterable[Mapping[str, Any]],
+    by_name: Mapping[str, list[dict[str, Any]]],
+) -> frozenset[Node]:
+    """Transitive closure of locked entries reachable from *starts*."""
+    seen: dict[Node, Mapping[str, Any]] = {}
+    stack: list[Mapping[str, Any]] = []
+    for entry in starts:
+        key = _node(entry)
+        if key not in seen:
+            seen[key] = entry
+            stack.append(entry)
+    while stack:
+        for name in _edges(stack.pop()):
+            for entry in by_name.get(_norm_name(name), []):
+                key = _node(entry)
+                if key not in seen:
+                    seen[key] = entry
+                    stack.append(entry)
+    return frozenset(seen)
+
+
 def _closures(
     lock: dict[str, Any],
 ) -> tuple[dict[str, frozenset[Node]], frozenset[Node]]:
@@ -148,41 +237,67 @@ def _closures(
     entries = cast("list[dict[str, Any]]", lock.get("package") or [])
     by_name: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
-        by_name.setdefault(str(entry.get("name", "")), []).append(entry)
-
-    def node(entry: dict[str, Any]) -> Node:
-        source = json.dumps(entry.get("source") or {}, sort_keys=True)
-        return (str(entry.get("name", "")), str(entry.get("version", "")), source)
-
-    def edges(entry: dict[str, Any]) -> list[str]:
-        named = list(cast("list[dict[str, Any]]", entry.get("dependencies") or []))
-        for section in ("optional-dependencies", "dev-dependencies"):
-            groups = cast("dict[str, list[dict[str, Any]]]", entry.get(section) or {})
-            for group in groups.values():
-                named.extend(group)
-        return [str(item.get("name", "")) for item in named]
-
-    def closure(start: dict[str, Any]) -> frozenset[Node]:
-        seen: dict[Node, dict[str, Any]] = {node(start): start}
-        stack = [start]
-        while stack:
-            for name in edges(stack.pop()):
-                for entry in by_name.get(name, []):
-                    key = node(entry)
-                    if key not in seen:
-                        seen[key] = entry
-                        stack.append(entry)
-        return frozenset(seen)
+        by_name.setdefault(_norm_name(str(entry.get("name", ""))), []).append(entry)
 
     members: dict[str, frozenset[Node]] = {}
     root: frozenset[Node] = frozenset()
     for entry in entries:
         source = cast("dict[str, Any]", entry.get("source") or {})
         if "editable" in source:
-            members[str(source["editable"])] = closure(entry)
+            path = str(source["editable"]).replace("\\", "/").lstrip("./")
+            members[path] = _traverse_closure((entry,), by_name)
         elif "virtual" in source:
-            root = closure(entry)
+            root = _traverse_closure((entry,), by_name)
     return members, root
+
+
+@dataclass(frozen=True)
+class LockClosures:
+    """Parsed ``uv.lock`` resolution settings and per-member/per-distribution closures.
+
+    Attributes:
+        settings: Top-level lock keys outside ``package`` and ``manifest``.
+        members: Resolved node closure per editable workspace member path.
+        root: Resolved node closure of the virtual workspace root.
+    """
+
+    settings: Mapping[str, Any]
+    members: Mapping[str, frozenset[Node]]
+    root: frozenset[Node]
+    _by_name: Mapping[str, list[dict[str, Any]]]
+
+    def dist_closure(self, dist_name: str) -> frozenset[Node] | None:
+        """Resolved lock closure starting at distribution *dist_name*, or ``None``."""
+        if not dist_name:
+            return None
+        starts = self._by_name.get(_norm_name(dist_name))
+        if not starts:
+            return None
+        return _traverse_closure(starts, self._by_name)
+
+
+def parse_lock_closures(text: str) -> LockClosures | None:
+    """Parse ``uv.lock`` text into resolution settings and per-member closures.
+
+    Returns ``None`` when *text* is empty or fails to parse as TOML.
+    """
+    lock = _lock(text)
+    if lock is None:
+        return None
+    settings = {
+        key: lock[key] for key in sorted(lock) if key not in ("package", "manifest")
+    }
+    entries = cast("list[dict[str, Any]]", lock.get("package") or [])
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        by_name.setdefault(_norm_name(str(entry.get("name", ""))), []).append(entry)
+    members, root = _closures(lock)
+    return LockClosures(
+        settings=settings,
+        members=members,
+        root=root,
+        _by_name=by_name,
+    )
 
 
 def lock_affected(before: str, now: str, delta: Delta) -> set[str] | None:

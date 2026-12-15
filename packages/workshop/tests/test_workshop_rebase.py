@@ -648,3 +648,272 @@ def test_rebase_merge_continue_and_abort_heal_generated_files(
     assert "aborted rebase" in capsys.readouterr().out
     assert _git(work, "rev-parse", "HEAD").strip() == before_abort
     assert _git(work, "status", "--porcelain") == ""
+
+
+def test_clean_merge_refuses_when_merged_pyproject_is_invalid_toml(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refusal: invalid TOML after a clean merge refuses and skips uv lock."""
+    monkeypatch.setenv("GIT_EDITOR", "false")
+    work, other, _origin = _init_repo(tmp_path)
+    (work / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\n\n'
+        "[tool.uv.workspace]\nmembers = [\n"
+        '    "packages/a",\n'
+        '    "packages/m",\n'
+        '    "packages/z",\n'
+        "]\n",
+        encoding="utf-8",
+    )
+    (work / "uv.lock").write_text("version = 1\n# base\n", encoding="utf-8")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "chore: add workspace pyproject and lock")
+    _git(work, "push", "origin", "main")
+    _git(other, "pull", "--ff-only", "origin", "main")
+
+    # Feature branch introduces an invalid TOML line at the bottom of pyproject.toml.
+    _git(work, "checkout", "-b", "feat/broken-toml")
+    (work / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\n\n'
+        "[tool.uv.workspace]\nmembers = [\n"
+        '    "packages/a",\n'
+        '    "packages/m",\n'
+        '    "packages/z",\n'
+        "]\n"
+        "broken = [unterminated\n",
+        encoding="utf-8",
+    )
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "feat: invalid toml")
+
+    # Main edits a distant top line cleanly so git merges without conflict markers.
+    (other / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.2.0"\n\n'
+        "[tool.uv.workspace]\nmembers = [\n"
+        '    "packages/a",\n'
+        '    "packages/m",\n'
+        '    "packages/z",\n'
+        "]\n",
+        encoding="utf-8",
+    )
+    _git(other, "add", ".")
+    _git(other, "commit", "-m", "chore: bump version")
+    _git(other, "push", "origin", "main")
+
+    uv_called = False
+
+    def fail_if_called(*args: str, root: Path) -> None:
+        nonlocal uv_called
+        uv_called = True
+        raise AssertionError("uv lock must not run on invalid TOML")
+
+    monkeypatch.setattr("livery.workshop._uv.run_uv", fail_if_called)
+    with pytest.raises(Failed, match=r"pyproject\.toml"):
+        rebase_branch(work, offline=False)
+    assert not uv_called
+
+
+def test_non_conflict_uv_lock_refreshes_when_pyproject_regenerated_on_rebase(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regenerated `pyproject.toml` refreshes non-conflicting `uv.lock`."""
+    monkeypatch.setenv("GIT_EDITOR", "false")
+    work, other, _origin = _init_repo(tmp_path)
+    (work / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nnamespace = "demo"\ndescription = "Demo"\n'
+        'authors = [{ name = "Dev", email = "dev@livery.local" }]\n'
+        'extensions = []\n\n[forge]\nkind = "github"\n',
+        encoding="utf-8",
+    )
+    (work / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (work / "uv.lock").write_text("version = 1\n# base\n", encoding="utf-8")
+    _update_receipt(work, "pyproject.toml")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "chore: add born workspace pyproject and lock")
+    _git(work, "push", "origin", "main")
+    _git(other, "pull", "--ff-only", "origin", "main")
+
+    # Feature branch edits pyproject.toml ONLY (no uv.lock conflict).
+    _git(work, "checkout", "-b", "feat/pkg-b")
+    (work / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0-branch"\n', encoding="utf-8"
+    )
+    _update_receipt(work, "pyproject.toml")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "feat: branch pyproject")
+
+    # Main edits pyproject.toml on the same line (and updates uv.lock on main only).
+    (other / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0-main"\n', encoding="utf-8"
+    )
+    (other / "uv.lock").write_text("version = 1\n# main-only\n", encoding="utf-8")
+    _update_receipt(other, "pyproject.toml")
+    _git(other, "add", ".")
+    _git(other, "commit", "-m", "chore: main pyproject and lock")
+    _git(other, "push", "origin", "main")
+
+    uv_calls: list[tuple[str, ...]] = []
+
+    def fake_run_uv(*args: str, root: Path) -> None:
+        uv_calls.append(args)
+        (root / "uv.lock").write_text(
+            "version = 1\n# refreshed-after-pyproject\n", encoding="utf-8"
+        )
+
+    monkeypatch.setattr("livery.workshop._uv.run_uv", fake_run_uv)
+    result = rebase_branch(work, offline=False)
+
+    assert result.status == "completed"
+    assert "pyproject.toml" in result.auto_resolved
+    assert "uv.lock" in result.auto_resolved
+    assert uv_calls == [("lock",)]
+    assert (work / "uv.lock").read_text(
+        encoding="utf-8"
+    ) == "version = 1\n# refreshed-after-pyproject\n"
+    assert _git(work, "status", "--porcelain") == ""
+
+
+def test_clean_distant_multiline_pyproject_merge_refreshes_uv_lock_on_rebase_and_merge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Clean git merge of distant multi-line pyproject additions refreshes `uv.lock`."""
+    from livery.workshop._rebase import merge_branch
+
+    monkeypatch.setenv("GIT_EDITOR", "false")
+    work, other, _origin = _init_repo(tmp_path)
+    base_pyproject = (
+        '[project]\nname = "demo"\nversion = "0.1.0"\n\n'
+        "[tool.uv.workspace]\nmembers = [\n"
+        '    "packages/b",\n'
+        '    "packages/c",\n'
+        '    "packages/d",\n'
+        '    "packages/e",\n'
+        '    "packages/f",\n'
+        '    "packages/g",\n'
+        "]\n"
+    )
+    (work / "pyproject.toml").write_text(base_pyproject, encoding="utf-8")
+    (work / "uv.lock").write_text("version = 1\n# base\n", encoding="utf-8")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "chore: multiline pyproject and lock")
+    _git(work, "push", "origin", "main")
+    _git(other, "pull", "--ff-only", "origin", "main")
+
+    # Main adds packages/a at the top (distant from bottom).
+    main_pyproject = base_pyproject.replace(
+        '    "packages/b",\n', '    "packages/a",\n    "packages/b",\n'
+    )
+    (other / "pyproject.toml").write_text(main_pyproject, encoding="utf-8")
+    (other / "uv.lock").write_text("version = 1\n# main\n", encoding="utf-8")
+    _git(other, "add", ".")
+    _git(other, "commit", "-m", "feat: add packages/a")
+    _git(other, "push", "origin", "main")
+
+    # Branch 1 (rebase): adds packages/z at the bottom (clean git merge).
+    _git(work, "checkout", "-b", "feat/pkg-z-rebase")
+    branch_pyproject = base_pyproject.replace(
+        '    "packages/g",\n', '    "packages/g",\n    "packages/z",\n'
+    )
+    (work / "pyproject.toml").write_text(branch_pyproject, encoding="utf-8")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "feat: add packages/z")
+
+    # Branch 2 (merge): same distant addition for `rebase --merge`.
+    _git(work, "checkout", "-b", "feat/pkg-z-merge", "feat/pkg-z-rebase")
+    _git(work, "checkout", "feat/pkg-z-rebase")
+
+    uv_calls: list[tuple[str, ...]] = []
+
+    def fake_run_uv(*args: str, root: Path) -> None:
+        uv_calls.append(args)
+        (root / "uv.lock").write_text(
+            "version = 1\n# relocked-clean\n", encoding="utf-8"
+        )
+
+    monkeypatch.setattr("livery.workshop._uv.run_uv", fake_run_uv)
+    monkeypatch.setattr(
+        "livery.workshop._sync.match_lock", lambda root, since=None: None
+    )
+
+    rebase_res = rebase_branch(work, offline=False)
+    assert rebase_res.status == "completed"
+    assert "uv.lock" in rebase_res.auto_resolved
+    assert uv_calls == [("lock",)]
+    merged_text = (work / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"packages/a"' in merged_text
+    assert '"packages/z"' in merged_text
+    assert (work / "uv.lock").read_text(
+        encoding="utf-8"
+    ) == "version = 1\n# relocked-clean\n"
+    assert _git(work, "status", "--porcelain") == ""
+
+    # Now test clean `merge_branch` as well.
+    uv_calls.clear()
+    _git(work, "checkout", "feat/pkg-z-merge")
+    merge_res = merge_branch(work, offline=False)
+    assert merge_res.status == "completed"
+    assert "uv.lock" in merge_res.auto_resolved
+    assert uv_calls == [("lock",)]
+    assert (work / "uv.lock").read_text(
+        encoding="utf-8"
+    ) == "version = 1\n# relocked-clean\n"
+    assert _git(work, "status", "--porcelain") == ""
+
+    # Single-sided manifest edit does NOT unnecessarily run uv lock.
+    uv_calls.clear()
+    _git(work, "checkout", "-b", "feat/code-only", "origin/main")
+    (work / "src" / "only_code.py").write_text("X = 1\n", encoding="utf-8")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "feat: code only")
+    (other / "pyproject.toml").write_text(
+        main_pyproject.replace(
+            '    "packages/a",\n', '    "packages/0",\n    "packages/a",\n'
+        ),
+        encoding="utf-8",
+    )
+    _git(other, "add", ".")
+    _git(other, "commit", "-m", "feat: add packages/0 on main")
+    _git(other, "push", "origin", "main")
+
+    code_only_res = rebase_branch(work, offline=False)
+    assert code_only_res.status == "completed"
+    assert uv_calls == []
+
+
+def test_continue_rebase_auto_stages_resolved_authored_files_without_git_add(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`continue_rebase` stages conflict-marker-free unmerged files automatically."""
+    monkeypatch.setenv("GIT_EDITOR", "false")
+    assert _rebase._has_conflict_markers(tmp_path / "missing.py") is True  # pyright: ignore[reportPrivateUsage]
+
+    work, other, _origin = _init_repo(tmp_path)
+    _git(work, "checkout", "-b", "feat/auto-stage")
+    (work / "src" / "app.py").write_text('VALUE = "branch"\n', encoding="utf-8")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "feat: branch edit")
+
+    (other / "src" / "app.py").write_text('VALUE = "main"\n', encoding="utf-8")
+    _git(other, "add", ".")
+    _git(other, "commit", "-m", "feat: main edit")
+    _git(other, "push", "origin", "main")
+
+    paused = rebase_branch(work)
+    assert paused.status == "stopped"
+    assert paused.remaining_conflicts == ("src/app.py",)
+
+    # Leaving conflict markers keeps the rebase paused.
+    still_paused = _rebase.continue_rebase(work, offline=True)
+    assert still_paused.status == "stopped"
+
+    # Resolving the file on disk without calling `git add` auto-stages and finishes.
+    (work / "src" / "app.py").write_text('VALUE = "merged"\n', encoding="utf-8")
+    done = _rebase.continue_rebase(work, offline=True)
+    assert done.status == "completed"
+    assert (work / "src" / "app.py").read_text(encoding="utf-8") == 'VALUE = "merged"\n'

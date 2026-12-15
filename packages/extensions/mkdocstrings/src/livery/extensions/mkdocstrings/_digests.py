@@ -43,31 +43,31 @@ def _source_closure(packages: Sequence[Package]) -> dict[str, tuple[Path, ...]]:
             by_dist[_normalise_dist(name)] = package
         raw_deps = project.get("dependencies")
         if isinstance(raw_deps, list):
-            deps_by_member[package.member] = [
+            deps_by_member[package.path] = [
                 _normalise_dist(match.group(0))
                 for item in raw_deps
                 if isinstance(item, str)
                 and (match := _DEP_NAME.match(item.strip())) is not None
             ]
-    by_member = {package.member: package for package in packages}
+    by_path = {package.path: package for package in packages}
     closure: dict[str, tuple[Path, ...]] = {}
     for package in packages:
         seen: set[str] = set()
-        stack = [package.member]
+        stack = [package.path]
         dirs: list[Path] = []
         while stack:
-            member = stack.pop()
-            if member in seen:
+            member_path = stack.pop()
+            if member_path in seen:
                 continue
-            seen.add(member)
-            src = by_member[member].directory / "src"
+            seen.add(member_path)
+            src = by_path[member_path].directory / "src"
             if src.is_dir():
                 dirs.append(src)
-            for dep in deps_by_member.get(member, ()):
+            for dep in deps_by_member.get(member_path, ()):
                 target = by_dist.get(dep)
-                if target is not None and target.member not in seen:
-                    stack.append(target.member)
-        closure[package.member] = tuple(sorted(set(dirs)))
+                if target is not None and target.path not in seen:
+                    stack.append(target.path)
+        closure[package.path] = tuple(sorted(set(dirs)))
     return closure
 
 
@@ -129,15 +129,15 @@ def build_digester(
     cache: dict[str, tuple[str, str, tuple[Path, ...]]] = {}
 
     def _package_state(package: Package) -> tuple[str, str, tuple[Path, ...]]:
-        cached = cache.get(package.member)
+        cached = cache.get(package.path)
         if cached is not None:
             return cached
-        base_dirs = closure.get(package.member, ())
+        base_dirs = closure.get(package.path, ())
         extras = _extra_paths(package)
         base_digest = _tree_digest(base_dirs)
         full_digest = _tree_digest((*base_dirs, *extras)) if extras else base_digest
         state = (base_digest, full_digest, extras)
-        cache[package.member] = state
+        cache[package.path] = state
         return state
 
     def _page_digest(package: Package, text: str) -> str:

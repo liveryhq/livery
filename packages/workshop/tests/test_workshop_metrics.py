@@ -1884,3 +1884,184 @@ def test_run_context_extracts_pull_request_number(tmp_path: Path) -> None:
         }
     )
     assert gl is not None and gl.pull_request == 77
+
+
+def test_collect_compacts_verbose_task_steps_scope_and_folded_shards_preserving_readers(
+    work: Path,
+) -> None:
+    """Persisted metrics rows stay compact while preserving render and balance math."""
+    from typing import Any, cast
+
+    from livery.forge import Repository
+    from livery.forge._types import Job, Run
+    from livery.workshop import _balance
+
+    sha = "e" * 40
+    run = _ci_context.RunContext("github", "2050", "push", "refs/heads/main", sha)
+    forge_run = Run(
+        id=2050,
+        workflow="ci.yml",
+        head_sha=sha,
+        event="push",
+        status="completed",
+        conclusion="success",
+        created_at="2026-12-01T10:00:00Z",
+        started_at="2026-12-01T10:00:05Z",
+    )
+    shard_jobs = tuple(
+        Job(
+            idx,
+            f"check (ubuntu-latest, 3.14, {idx}of4)",
+            "completed",
+            "success",
+            "2026-12-01T10:00:10Z",
+            "2026-12-01T10:02:10Z",
+            (
+                Step(
+                    "Enter the workspace",
+                    "success",
+                    "2026-12-01T10:00:10Z",
+                    "2026-12-01T10:00:25Z",
+                ),
+                Step(
+                    "Check",
+                    "success",
+                    "2026-12-01T10:00:25Z",
+                    "2026-12-01T10:02:05Z",
+                ),
+            ),
+        )
+        for idx in range(1, 5)
+    )
+
+    class _Checks:
+        def runs(self, *, head_sha: str = "", event: str = "") -> tuple[Run, ...]:
+            return (forge_run,)
+
+        def jobs(self, run_id: int) -> tuple[Job, ...]:
+            return shard_jobs
+
+    class _Repo:
+        checks = _Checks()
+
+    # Build a bloated folded leg row mimicking a large monorepo trace.
+    packages = {
+        f"pkg-{i:02d}": {"tests_ms": 1000.0 + i * 10.0, "tests": 5} for i in range(40)
+    }
+    first_pkgs = {
+        f"pkg-{i:02d}": {"tests_ms": 250.0 + i * 2.5, "tests": 2} for i in range(40)
+    }
+    verbose_steps: dict[str, float] = {
+        "check/test.pytest": 40_000.0,
+        "check/lint.ruff": 2_500.0,
+        "check/typecheck.mypy": 8_000.0,
+    }
+    for i in range(200):
+        long_cmd = (
+            f"check/pytest -q --durations=0"
+            f" packages/pkg-{i:03d}/tests/test_long_path_{i}.py " + ("x" * 120)
+        )
+        verbose_steps[long_cmd] = 150.0
+    verbose_tasks: dict[str, float] = {
+        "check": 55_000.0,
+        **{f"check/sub-{i:03d}": float(i) for i in range(60)},
+        f"check/{'z' * 120}": 500.0,
+    }
+    bloated_half: dict[str, Any] = {
+        "job": "check (ubuntu-latest, 3.14)",
+        "total_ms": 55_000.0,
+        "unsplit_ms": 10_500.0,
+        "tasks": verbose_tasks,
+        "task_steps": verbose_steps,
+        "waits_ms": {"serial": 120.0},
+        "packages": packages,
+        "slowest": [
+            {"test": f"packages/pkg-00/tests/test_a.py::test_{i}", "s": 5.0 - i * 0.1}
+            for i in range(30)
+        ],
+        "scope": {
+            "scope": "full",
+            "leg": "check-ubuntu-latest-3.14",
+            "packages": [f"packages/pkg-{i:02d}" for i in range(50)],
+        },
+        "shard": {
+            "count": 4,
+            "digest": "ab" * 32,
+            "suites": [f"packages/pkg-{i:02d}" for i in range(50)],
+            "rows": [f"{i:020d}.json" for i in range(30)],
+            "before": "2026-12-01T10:00:00+00:00",
+            "shards": [
+                {
+                    "shard": f"{idx}of4",
+                    "leg": f"check-ubuntu-latest-3.14-{idx}of4",
+                    "job": f"check (ubuntu-latest, 3.14, {idx}of4)",
+                    "when": "2026-12-01T10:02:10+00:00",
+                    "items": 25,
+                    "total_ms": 55_000.0 if idx == 1 else 30_000.0,
+                    "packages": first_pkgs,
+                }
+                for idx in range(1, 5)
+            ],
+        },
+    }
+    assert len(json.dumps(bloated_half)) > 45_000
+    _metrics.write_leg_bundle(
+        work, "check-ubuntu-latest-3.14", {_metrics.ROW_FILE: bloated_half}
+    )
+    lines = _metrics.collect(
+        work, cast(Repository, cast(Any, _Repo())), run, sha=sha, trigger="gate"
+    )
+    assert any("run 2050 recorded" in line for line in lines)
+
+    stored_files = git.read(state_store(work), _metrics.SERIES.ref).files
+    assert stored_files is not None
+    raw_row = stored_files[_metrics.run_file("2050")]
+    assert len(raw_row) < 8_000, f"compacted row still too large: {len(raw_row)} bytes"
+
+    entry = json.loads(raw_row)
+    persisted = entry["jobs"]["check (ubuntu-latest, 3.14)"]
+    assert persisted["task_steps"] == {
+        "check/lint.ruff": 2_500.0,
+        "check/test.pytest": 40_000.0,
+        "check/typecheck.mypy": 8_000.0,
+    }
+    assert len(persisted["slowest"]) == _metrics.SLOWEST
+    assert persisted["scope"] == {
+        "scope": "full",
+        "leg": "check-ubuntu-latest-3.14",
+        "packages": [],
+    }
+    assert persisted["packages"] == packages
+    assert "suites" not in persisted["shard"]
+    assert "rows" not in persisted["shard"]
+
+    # Balance readings and first_shard_head match the uncompacted row identically.
+    legacy_job = {
+        **bloated_half,
+        "conclusion": "success",
+        "complete": True,
+        "queued_ms": persisted["queued_ms"],
+        "wall_ms": persisted["wall_ms"],
+        "steps": persisted["steps"],
+    }
+    legacy_entry = {
+        **entry,
+        "jobs": {**entry["jobs"], "check (ubuntu-latest, 3.14)": legacy_job},
+    }
+    assert _balance.readings([entry]) == _balance.readings([legacy_entry])
+    assert _metrics.first_shard_head(persisted) == _metrics.first_shard_head(legacy_job)
+
+    # render() reads both legacy uncompacted rows and new compacted rows together.
+    assert (
+        git.put(
+            state_store(work),
+            _metrics.SERIES.ref,
+            {_metrics.run_file("2049"): json.dumps(legacy_entry)},
+            message="legacy row",
+        )
+        == ""
+    )
+    rendered = "\n".join(_metrics.render(work))
+    assert "2 run(s), latest 2050" in rendered
+    assert "step check/test.pytest" in rendered
+    assert "shard 1of4:" in rendered

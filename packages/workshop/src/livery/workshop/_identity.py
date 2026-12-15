@@ -80,8 +80,6 @@ def roster(root: Path) -> list[dict[str, Any]]:
     from livery.workshop._composition import extension_set
     from livery.workshop._packages import discover_packages, holds_runtime_language
 
-    if not (root / "packages").is_dir():
-        return []
     entries: list[dict[str, Any]] = []
     for package in discover_packages(root):
         entry: dict[str, Any] = {
@@ -104,23 +102,44 @@ def python_dirs(root: Path) -> list[str]:
 
     Those of each member holding the runtime's language, as
     root-relative posix paths in path order. An extension's ``src`` may
-    hold data alone, and a checker such as mypy refuses a named
-    directory with no ``.py`` or ``.pyi`` file in it.
+    hold data alone, and a checker refuses a named directory with no
+    ``.py`` or ``.pyi`` file in it. Inside a sparse checkout,
+    unmaterialized packages are checked against ``HEAD``'s git tree so
+    generated root configs match a full checkout.
     """
-    from livery.workshop._packages import discover_packages, holds_runtime_language
+    from livery.workshop._packages import (
+        discover_packages,
+        holds_runtime_language,
+        is_sparse_checkout,
+        sparse_head_py_dirs,
+    )
 
-    if not (root / "packages").is_dir():
-        return []
+    packages = [
+        package
+        for package in discover_packages(root)
+        if holds_runtime_language(package)
+    ]
+    unmaterialized = [
+        package.path for package in packages if not package.directory.is_dir()
+    ]
+    sparse_dirs: frozenset[str] = (
+        sparse_head_py_dirs(root, unmaterialized)
+        if unmaterialized and is_sparse_checkout(root)
+        else frozenset()
+    )
     found: list[str] = []
-    for package in discover_packages(root):
-        if not holds_runtime_language(package):
-            continue
+    for package in packages:
         for name in ("src", "tests"):
-            directory = package.directory / name
-            if directory.is_dir() and any(
-                next(directory.rglob(f"*{suffix}"), None) for suffix in (".py", ".pyi")
-            ):
-                found.append(f"packages/{package.member}/{name}")
+            rel = f"{package.path}/{name}"
+            if package.directory.is_dir():
+                directory = package.directory / name
+                if directory.is_dir() and any(
+                    next(directory.rglob(f"*{suffix}"), None)
+                    for suffix in (".py", ".pyi")
+                ):
+                    found.append(rel)
+            elif rel in sparse_dirs:
+                found.append(rel)
     return found
 
 
@@ -131,16 +150,25 @@ def default_description(name: str, project: str) -> str:
 
 def package_facts(root: Path, directory: Path) -> dict[str, Any]:
     """One member's identity, under the names the package templates spell."""
+    from livery.workshop._packages import PACKAGES_DIR
+
     project = identity(root)
     contract = load_contract(directory / "workshop.toml")
     name = str(contract.get("name") or directory.name)
+    pkg_path = directory.relative_to(root).as_posix()
+    pkg_dir = (
+        pkg_path.removeprefix(f"{PACKAGES_DIR}/")
+        if pkg_path.startswith(f"{PACKAGES_DIR}/")
+        else pkg_path
+    )
     return {
         "package_name": name,
         "package_description": str(
             contract.get("description")
             or default_description(name, str(project["project_name"]))
         ),
-        "package_dir": directory.relative_to(root / "packages").as_posix(),
+        "package_dir": pkg_dir,
+        "package_path": pkg_path,
         "namespace_package": project["namespace_package"],
         "author_name": project["author_name"],
         "author_email": project["author_email"],

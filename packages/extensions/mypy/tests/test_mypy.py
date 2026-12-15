@@ -249,6 +249,19 @@ def test_the_file_names_a_member_s_directory_only_while_it_holds_python(
     ]
     # A base with nothing in it costs mypy nothing, so the bases stay.
     assert "packages/data/src," in written["mypy"]["mypy_path"].split()
+    # Turning check-tests off at root drops all */tests from files and mypy_path.
+    (root / "workshop.toml").write_text(
+        CONTRACT
+        + 'extensions = ["mypy"]\n\n'
+        + "[phases.typecheck.mypy]\ncheck-tests = false\n"
+    )
+    deliver(root)
+    no_tests = _read(root / "mypy.ini")
+    assert no_tests["mypy"]["files"].split() == [
+        "packages/thing/src,",
+        "tasks.py",
+    ]
+    assert "packages/thing/tests," not in no_tests["mypy"]["mypy_path"].split()
 
 
 def test_this_repository_s_configuration_is_what_a_bare_mypy_reads() -> None:
@@ -256,3 +269,50 @@ def test_this_repository_s_configuration_is_what_a_bare_mypy_reads() -> None:
     assert "packages/extensions/mypy/src," in written["mypy"]["mypy_path"].split()
     assert "[tool.mypy]" not in (ROOT / "pyproject.toml").read_text()
     assert ".mypy_cache" not in (ROOT / ".gitignore").read_text()
+
+
+def test_sparse_checkout_narrows_to_materialized_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
+) -> None:
+    calls = _calls(monkeypatch)
+    one = _member(tmp_path, "one")
+    src_only_dir = tmp_path / "packages" / "src_only"
+    (src_only_dir / "src").mkdir(parents=True)
+    (src_only_dir / "src" / "only.py").write_text("x: int = 1\n")
+    src_only = Package(
+        directory=src_only_dir,
+        path="packages/src_only",
+        name="acme-src-only",
+        depends=(),
+        extensions=("python",),
+    )
+    missing = Package(
+        directory=tmp_path / "packages" / "missing",
+        path="packages/missing",
+        name="acme-missing",
+        depends=(),
+        extensions=("python",),
+    )
+    record = registry.step_for("typecheck.mypy")
+    # Whole-workspace PhaseContext while `missing` is unmaterialized:
+    # mypy receives explicit materialized paths without missing/.
+    record.run(PhaseContext(root=tmp_path, packages=(one, src_only, missing)))
+    assert sorted(calls) == _platforms(
+        "packages/one/src",
+        "packages/one/tests",
+        "packages/src_only/src",
+    )
+
+    # When no materialized directory holds python files, mypy is not spawned.
+    empty_dir = tmp_path / "packages" / "empty"
+    empty_dir.mkdir(parents=True)
+    empty = Package(
+        directory=empty_dir,
+        path="packages/empty",
+        name="acme-empty",
+        depends=(),
+        extensions=("python",),
+    )
+    calls.clear()
+    record.run(PhaseContext(root=tmp_path, packages=(empty, missing)))
+    assert calls == []

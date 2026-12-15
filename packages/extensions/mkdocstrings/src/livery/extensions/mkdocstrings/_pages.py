@@ -218,9 +218,8 @@ def sources(package: Package) -> list[str]:
     Its sources while it has pages, then the directories its ``paths``
     option names.
     """
-    name = package.member
-    found = [f"packages/{name}/src"] if pages(package) else []
-    found += [f"packages/{name}/{extra}" for extra in declared_paths(package)]
+    found = [f"{package.path}/src"] if pages(package) else []
+    found += [f"{package.path}/{extra}" for extra in declared_paths(package)]
     return found
 
 

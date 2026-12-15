@@ -179,6 +179,11 @@ def run_words(command: Command, ctx: PhaseContext) -> None:
         chosen = scoped_paths(ctx, record.name)
         if not chosen:
             return  # the run reaches nothing the step reads
+        if chosen == WHOLE and any(not p.directory.is_dir() for p in ctx.packages):
+            materialized = tuple(p for p in ctx.judged if p.directory.is_dir())
+            chosen = scoped_paths(replace(ctx, subset=materialized), record.name)
+            if not chosen:
+                return
         _calls(
             record, command.words, argv, ctx, None, () if chosen == WHOLE else chosen
         )
@@ -466,13 +471,18 @@ def _explain_availability(record: StepRecord, root: Path) -> list[str]:
     engine = spec.keys if spec is not None else {}
     lines: list[str] = []
     if record.scope == PACKAGE:
+        from livery.workshop._packages import is_sparse_checkout, package_roots
+
+        has_packages = any(
+            (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+        ) or is_sparse_checkout(root)
         packages = (
             tuple(
                 package
                 for package in discover_packages(root)
                 if judges_unit(record, package)
             )
-            if (root / "packages").is_dir()
+            if has_packages
             else ()
         )
         if packages:

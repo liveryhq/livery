@@ -9,9 +9,12 @@ test session's startup and out of every test file's recorded reads.
 
 from __future__ import annotations
 
+import os
+import tomllib
+from collections.abc import Sequence
 from pathlib import Path
 
-#: The directory every package lives under, relative to the root.
+#: The default directory workspace packages live under, relative to the root.
 PACKAGES_DIR = "packages"
 
 #: The variable the job runner sets for every entry it spawns, naming
@@ -29,80 +32,223 @@ POINT_VARIABLE = TRIGGER_VARIABLE
 #: plugin writes each package's summed test time into, as JSON.
 SPEED_FILE_VARIABLE = "WORKSHOP_SPEED_FILE"
 
-#: The directories a package's tests live under: the path before the
-#: first of them names the package, one level deeper in a group
-#: directory (``packages/extensions/widgets/tests/...``).
+#: The directories a package's tests or sources live under: the path before
+#: the first of them names the package at any folder depth.
 PACKAGE_TREES = frozenset({"tests", "src", "docs"})
+
+#: Directory names skipped during package tree descent.
+SKIP_DIRS = frozenset({"__pycache__", "node_modules", "build", "dist"})
+
+#: Active package roots consulted by single-argument `package_of` calls.
+_ACTIVE_PACKAGE_ROOTS: tuple[str, ...] = (PACKAGES_DIR,)
+
+#: Stat-keyed cache for `raw_package_roots`: `(abspath, dev, ino, mtime_ns, size)`.
+_RAW_PACKAGE_ROOTS_CACHE: dict[tuple[str, int, int, int, int], tuple[str, ...]] = {}
+
+
+def set_active_package_roots(roots: Sequence[str] | None) -> tuple[str, ...]:
+    """Set the active package roots used by 1-arg `package_of` calls.
+
+    Returns the previous active roots tuple.
+    """
+    global _ACTIVE_PACKAGE_ROOTS
+    previous = _ACTIVE_PACKAGE_ROOTS
+    cleaned = tuple(r.strip("/") for r in (roots or ()) if r and r.strip("/"))
+    _ACTIVE_PACKAGE_ROOTS = cleaned or (PACKAGES_DIR,)
+    return previous
+
+
+def _parse_raw_package_roots(contract: Path) -> tuple[str, ...]:
+    try:
+        data = tomllib.loads(contract.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return (PACKAGES_DIR,)
+    workspace = data.get("workspace")
+    if not isinstance(workspace, dict):
+        return (PACKAGES_DIR,)
+    raw = workspace.get("package-roots")
+    if not isinstance(raw, list) or not raw:
+        return (PACKAGES_DIR,)
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, str):
+            return (PACKAGES_DIR,)
+        norm = entry.strip().replace("\\", "/")
+        if (
+            not norm
+            or norm.startswith("/")
+            or norm.endswith("/")
+            or (len(norm) >= 2 and norm[1] == ":" and norm[0].isalpha())
+        ):
+            return (PACKAGES_DIR,)
+        parts = norm.split("/")
+        if (
+            not parts
+            or "//" in norm
+            or any(part in ("", ".", "..") or part.startswith(".") for part in parts)
+        ):
+            return (PACKAGES_DIR,)
+        if norm in seen:
+            return (PACKAGES_DIR,)
+        seen.add(norm)
+        cleaned.append(norm)
+    return tuple(cleaned)
+
+
+def raw_package_roots(root: Path) -> tuple[str, ...]:
+    """Read ``[workspace] package-roots`` from *root*'s contract without raising.
+
+    Falls back to ``("packages",)`` when ``workshop.toml`` is absent,
+    malformed, or leaves ``package-roots`` unset or invalid, so pytest
+    startup never crashes before contract validation runs.
+    """
+    abs_contract = os.path.abspath(os.path.join(str(root), "workshop.toml"))
+    try:
+        st = os.stat(abs_contract)
+    except OSError:
+        return (PACKAGES_DIR,)
+    stamp = (abs_contract, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    cached = _RAW_PACKAGE_ROOTS_CACHE.get(stamp)
+    if cached is not None:
+        return cached
+    roots = _parse_raw_package_roots(Path(abs_contract))
+    _RAW_PACKAGE_ROOTS_CACHE[stamp] = roots
+    return roots
+
+
+def _is_skipped_dir(name: str) -> bool:
+    """Whether directory *name* is skipped during package discovery."""
+    return name.startswith(".") or name in SKIP_DIRS
+
+
+def _has_descendant_contract(directory: Path) -> bool:
+    """Whether any non-skipped descendant of *directory* holds ``workshop.toml``."""
+    stack = [str(directory)]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                children = [
+                    (entry.name, entry.path)
+                    for entry in entries
+                    if entry.is_dir() and not _is_skipped_dir(entry.name)
+                ]
+        except OSError:
+            continue
+        for name, child in children:
+            if os.path.isfile(os.path.join(child, "workshop.toml")):
+                return True
+            if name not in PACKAGE_TREES:
+                stack.append(child)
+    return False
 
 
 def is_group(directory: Path) -> bool:
-    """Whether *directory* under ``packages/`` groups packages rather than being one.
+    """Whether *directory* under a package root groups packages rather than being one.
 
     A group has no ``workshop.toml`` of its own and at least one
-    subdirectory that has one. Groups do not nest.
+    descendant directory that has one. Groups may nest to any depth.
     """
     if (directory / "workshop.toml").is_file():
         return False
-    return any((child / "workshop.toml").is_file() for child in directory.iterdir())
+    return _has_descendant_contract(directory)
 
 
-def package_directories(root: Path) -> tuple[Path, ...]:
-    """List every directory under ``packages/`` that should hold a package.
+def package_directories(
+    root: Path, *, roots: Sequence[str] | None = None
+) -> tuple[Path, ...]:
+    """List every directory under the configured roots that should hold a package.
 
-    A package lives at ``packages/<name>/`` or, inside a group
-    directory, at ``packages/<group>/<name>/``. A group is a directory
-    with no ``workshop.toml`` of its own and at least one subdirectory
-    that has one. The directories are listed whether or not they carry
-    a contract, and nothing in them is judged;
-    [livery.workshop.discover_packages][] reads and judges the
-    contracts. Reach for this where a glob would assume one level.
+    Walks each configured package root to arbitrary folder depth,
+    stopping descent the moment a directory holds ``workshop.toml``. A
+    directory without ``workshop.toml`` that has a descendant carrying
+    one is a group directory and is descended into; one with no
+    descendant contract is yielded as-is so contractless directories are
+    surfaced by [livery.workshop.discover_packages][].
 
     Args:
         root: The workspace root.
+        roots: Optional explicit root-relative package root directories;
+            reads ``[workspace] package-roots`` from *root* when omitted.
 
     Returns:
-        The directories, sorted by path; empty when *root* has no
-        ``packages/`` directory.
+        The directories, sorted by path; empty when none of the
+        configured package roots exist under *root*.
     """
-    packages_dir = root / PACKAGES_DIR
-    if not packages_dir.is_dir():
-        return ()
+    pkg_roots = tuple(roots) if roots is not None else raw_package_roots(root)
     found: list[Path] = []
-    for directory in (p for p in packages_dir.iterdir() if p.is_dir()):
-        if is_group(directory):
-            found.extend(p for p in directory.iterdir() if p.is_dir())
-        else:
-            found.append(directory)
+
+    def _walk(directory: Path) -> None:
+        try:
+            with os.scandir(directory) as entries:
+                children = sorted(
+                    (
+                        Path(entry.path)
+                        for entry in entries
+                        if entry.is_dir() and not _is_skipped_dir(entry.name)
+                    ),
+                    key=lambda path: path.name,
+                )
+        except OSError:
+            return
+        for child in children:
+            if (child / "workshop.toml").is_file():
+                found.append(child)
+                continue
+            if _has_descendant_contract(child):
+                _walk(child)
+            else:
+                found.append(child)
+
+    for pkg_root in pkg_roots:
+        base = root / pkg_root
+        if base.is_dir():
+            _walk(base)
     return tuple(sorted(found, key=lambda path: path.as_posix()))
 
 
-def package_of(nodeid: str) -> str:
+def package_of(nodeid: str, roots: Sequence[str] | None = None) -> str:
     """Name the workspace package a test belongs to, from its pytest node id.
 
     The package is the path before the first directory a package keeps
     its tests or sources in, ``tests``, ``src`` or ``docs``:
     ``packages/forge/tests/test_x.py::test_y`` belongs to
-    ``packages/forge``. A package in a group directory is one level
-    deeper, and its own name may be one of those three: in
-    ``packages/extensions/docs/tests/test_x.py::test_y`` the ``tests``
-    beneath ``docs`` says ``docs`` is the package, so the answer is
-    ``packages/extensions/docs``. Nothing is read from the disk.
+    ``packages/forge``, and
+    ``apps/billing/invoices/api/tests/test_x.py::test_y`` belongs to
+    ``apps/billing/invoices/api``. A package may sit at any folder depth
+    under a configured package root, and its own name may be one of
+    those three: in ``packages/extensions/docs/tests/test_x.py::test_y``
+    the ``tests`` beneath ``docs`` says ``docs`` is the package, so the
+    answer is ``packages/extensions/docs``. Nothing is read from the disk.
 
     Args:
         nodeid: A test's node id, relative to the workspace root.
+        roots: Optional package roots to match against; defaults to the
+            active roots (``("packages",)`` unless set).
 
     Returns:
         The package's path relative to the workspace root, or ``""`` for
-        a node outside ``packages/``, such as a workspace test under
+        a node outside all package roots, such as a workspace test under
         ``tests/``.
     """
-    parts = nodeid.split("::", 1)[0].split("/")
-    if len(parts) < 3 or parts[0] != "packages":
+    active = tuple(roots) if roots is not None else _ACTIVE_PACKAGE_ROOTS
+    parts = nodeid.split("::", 1)[0].replace("\\", "/").split("/")
+    matched_len = 0
+    for pkg_root in active:
+        rparts = tuple(part for part in pkg_root.strip("/").split("/") if part)
+        if (
+            rparts
+            and len(rparts) > matched_len
+            and tuple(parts[: len(rparts)]) == rparts
+        ):
+            matched_len = len(rparts)
+    if not matched_len or len(parts) < matched_len + 2:
         return ""
-    for index in range(2, len(parts) - 1):
+    for index in range(matched_len + 1, len(parts) - 1):
         if parts[index] not in PACKAGE_TREES:
             continue
-        if index == 2 and parts[3] in PACKAGE_TREES and len(parts) > 4:
+        if index + 1 < len(parts) - 1 and parts[index + 1] in PACKAGE_TREES:
             continue
         return "/".join(parts[:index])
-    return "/".join(parts[:2])
+    return "/".join(parts[: matched_len + 1])
