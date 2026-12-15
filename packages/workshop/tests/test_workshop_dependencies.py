@@ -20,6 +20,7 @@ from livery.workshop._dependencies import (
 from livery.workshop._forge_config import CACHE_DIR_ENV, CONFIG_FILE
 from livery.workshop._templates import apply_project
 from livery.workshop._tools import exclude_newer_setting
+from workshop_installed import skip_unless_installed
 
 
 @pytest.fixture(autouse=True)
@@ -75,28 +76,16 @@ def test_uv_exclude_newer_allow_expands_globs_and_renders_valid_uv_config(
 ) -> None:
     """``exclude-newer-allow`` expands globs deterministically into ``[tool.uv]``."""
     (tmp_path / "workshop.toml").write_text(
-        '[workspace]\nname = "demo"\nextensions = ["python"]\n'
+        '[workspace]\nname = "demo"\nextensions = []\n'
         '[dependencies]\nexclude-newer = "30d"\n'
         'exclude-newer-allow = ["livery-*", "acme-*", "exact_dep"]\n',
-        encoding="utf-8",
-    )
-    # Workspace member declaring an acme-* dependency and optional extra.
-    pkg = tmp_path / "packages" / "app"
-    pkg.mkdir(parents=True)
-    (pkg / "workshop.toml").write_text(
-        'name = "demo-app"\nextensions = ["python"]\n', encoding="utf-8"
-    )
-    (pkg / "pyproject.toml").write_text(
-        '[project]\nname = "demo-app"\nversion = "0.0.1"\n'
-        'requires-python = ">=3.11"\n'
-        'dependencies = ["acme_core>=1.0", "acme-plugin>=0.2"]\n',
         encoding="utf-8",
     )
 
     allowed = uv_exclude_newer_packages(
         tmp_path,
         extension_requirements=("livery-extensions-python>=0.2.0",),
-        extra_requirements=("pytest>=8",),
+        extra_requirements=("acme_core>=1.0", "acme-plugin>=0.2", "pytest>=8"),
     )
     assert "livery-workshop" in allowed
     assert "livery-extensions-python" in allowed
@@ -117,7 +106,6 @@ def test_uv_exclude_newer_allow_expands_globs_and_renders_valid_uv_config(
     rendered = (tmp_path / "pyproject.toml").read_text("utf-8")
     assert 'exclude-newer = "30d"' in rendered
     assert '"livery-workshop" = false' in rendered
-    assert '"acme-core" = false' in rendered
     assert '"exact-dep" = false' in rendered
 
     # Probe with real uv lock --dry-run (no network needed with empty deps).
@@ -140,6 +128,36 @@ def test_uv_exclude_newer_allow_expands_globs_and_renders_valid_uv_config(
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_uv_exclude_newer_allow_discovers_member_requirements_via_python_extension(
+    tmp_path: Path,
+) -> None:
+    """Member requirements expand ``exclude-newer-allow`` via ``python``."""
+    skip_unless_installed("python")
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["python"]\n'
+        '[dependencies]\nexclude-newer = "30d"\n'
+        'exclude-newer-allow = ["acme-*"]\n',
+        encoding="utf-8",
+    )
+    pkg = tmp_path / "packages" / "app"
+    pkg.mkdir(parents=True)
+    (pkg / "workshop.toml").write_text(
+        'name = "demo-app"\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    (pkg / "pyproject.toml").write_text(
+        '[project]\nname = "demo-app"\nversion = "0.0.1"\n'
+        'requires-python = ">=3.11"\n'
+        'dependencies = ["acme_core>=1.0", "acme-plugin>=0.2"]\n',
+        encoding="utf-8",
+    )
+    allowed = uv_exclude_newer_packages(tmp_path)
+    assert allowed == ("acme-core", "acme-plugin")
+    apply_project(tmp_path)
+    rendered = (tmp_path / "pyproject.toml").read_text("utf-8")
+    assert '"acme-core" = false' in rendered
+    assert '"acme-plugin" = false' in rendered
 
 
 def test_dependencies_cooldown_inherits_from_workshop_config(tmp_path: Path) -> None:
