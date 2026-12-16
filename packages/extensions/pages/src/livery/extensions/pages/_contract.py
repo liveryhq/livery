@@ -113,7 +113,24 @@ def read_pages_config(root: Path) -> PagesConfig:
             ),
             None,
         )
-        if pages_target is None:
+        if pages_target is not None:
+            return PagesConfig(
+                enabled=True,
+                path=pages_target.path or DEFAULT_PATH,
+                environment=pages_target.environment or DEFAULT_ENVIRONMENT,
+                concurrency_group=(
+                    str(pages_target.options.get("concurrency-group") or "").strip()
+                    or DEFAULT_CONCURRENCY_GROUP
+                ),
+                ci_host=host_name,
+                supported=supported,
+            )
+        has_explicit_pages = any(
+            item.declared_provider == "pages" or item.effective_provider == "pages"
+            for item in resolved_sites
+        )
+        has_active_other = any(item.mode != "skipped" for item in resolved_sites)
+        if has_explicit_pages or has_active_other:
             return PagesConfig(
                 enabled=False,
                 path=DEFAULT_PATH,
@@ -122,17 +139,6 @@ def read_pages_config(root: Path) -> PagesConfig:
                 ci_host=host_name,
                 supported=supported,
             )
-        return PagesConfig(
-            enabled=True,
-            path=pages_target.path or DEFAULT_PATH,
-            environment=pages_target.environment or DEFAULT_ENVIRONMENT,
-            concurrency_group=(
-                str(pages_target.options.get("concurrency-group") or "").strip()
-                or DEFAULT_CONCURRENCY_GROUP
-            ),
-            ci_host=host_name,
-            supported=supported,
-        )
 
     return PagesConfig(
         enabled=supported and policy.mode == "normal",

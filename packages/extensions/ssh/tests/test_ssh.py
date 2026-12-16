@@ -1371,3 +1371,60 @@ def test_ssh_entry_in_ci_detection(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GITEA_ACTIONS", raising=False)
     monkeypatch.delenv("GITLAB_CI", raising=False)
     assert entry_mod._in_ci() is False
+
+
+def test_ssh_disabled_skips_host_validation_and_respects_deploy_providers(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # [ssh] enabled = false with [[destinations.site]] provider = "ssh" does not
+    # require host/user/remote-root (e.g. GitHub workshop-config disabling SSH).
+    disabled_cfg = parse_ssh_config(
+        {
+            "workspace": {"name": "demo"},
+            "ssh": {"enabled": False},
+            "destinations": {
+                "site": [{"name": "docs", "path": "site", "provider": "ssh"}]
+            },
+        }
+    )
+    assert disabled_cfg.enabled is False
+    assert disabled_cfg.targets == ()
+
+    # [deploy.providers] site = "ssh" activates targets without an inline provider.
+    routed_cfg = parse_ssh_config(
+        {
+            "workspace": {"name": "demo"},
+            "deploy": {"providers": {"site": "ssh"}},
+            "ssh": {"host": "docs.example", "user": "bot", "remote-root": "/srv/docs"},
+            "destinations": {"site": [{"name": "docs", "path": "site"}]},
+        }
+    )
+    assert routed_cfg.enabled is True
+    assert len(routed_cfg.targets) == 1
+    assert routed_cfg.targets[0].remote_path == "/srv/docs/demo"
+
+    # [deploy.providers] site = "pages" redirects away from SSH targets.
+    redirected_cfg = parse_ssh_config(
+        {
+            "workspace": {"name": "demo"},
+            "deploy": {"providers": {"site": "pages"}},
+            "ssh": {"host": "docs.example", "user": "bot", "remote-root": "/srv/docs"},
+            "destinations": {
+                "site": [{"name": "docs", "path": "site", "provider": "ssh"}]
+            },
+        }
+    )
+    assert redirected_cfg.enabled is False
+    assert redirected_cfg.targets == ()
+
+    # Entry point prints disabled cleanly without host/user when [ssh] enabled = false.
+    ws = _write_workspace(
+        tmp_path / "ssh-off-no-host",
+        extra_toml=(
+            "\n[ssh]\nenabled = false\n"
+            '[[destinations.site]]\nname = "docs"\npath = "site"\nprovider = "ssh"\n'
+        ),
+    )
+    assert entry_mod.deploy_ssh_targets(ws) == ()
+    assert "enabled = false" in capsys.readouterr().out

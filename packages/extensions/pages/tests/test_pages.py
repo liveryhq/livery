@@ -282,3 +282,54 @@ def test_pages_status_task_reports_and_refuses_outside_workspace(
     monkeypatch.setattr("livery.extensions.pages._tasks.workspace_root", lambda: None)
     with pytest.raises(Failed, match="no workspace"):
         pages_status()
+
+
+def test_pages_stays_enabled_when_other_site_provider_is_skipped(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Skipped non-pages site targets do not suppress default GitHub/GitLab Pages."""
+    from livery.workshop import _destinations as dest_mod
+    from livery.workshop._destinations import (
+        DestinationProviderSpec,
+        register_destination_provider,
+    )
+
+    saved = dest_mod.snapshot()
+    try:
+        register_destination_provider(
+            DestinationProviderSpec(
+                name="alt-ssh",
+                kind="site",
+                extension="altssh",
+            )
+        )
+        root = _write_workspace(
+            tmp_path / "skipped-alt",
+            forge_kind="github",
+            extra_toml=(
+                "\n[altssh]\nenabled = false\n"
+                '[[destinations.site]]\nname = "docs"\npath = "site"\n'
+                'provider = "alt-ssh"\n'
+            ),
+        )
+        monkeypatch.setattr(
+            "livery.workshop._contract_keys.judge", lambda *_a, **_k: ()
+        )
+        monkeypatch.setattr(
+            "livery.workshop._forge_config.resolve_forge_config", lambda *_a, **_k: None
+        )
+        assert read_pages_config(root).enabled is True
+
+        # Active non-pages target still suppresses Pages.
+        active_root = _write_workspace(
+            tmp_path / "active-alt",
+            forge_kind="github",
+            extra_toml=(
+                '\n[[destinations.site]]\nname = "docs"\npath = "site"\n'
+                'provider = "alt-ssh"\n'
+            ),
+        )
+        assert read_pages_config(active_root).enabled is False
+    finally:
+        dest_mod.restore(saved)
