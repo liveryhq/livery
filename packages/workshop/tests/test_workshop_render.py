@@ -104,11 +104,12 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
     # pages seam alone adds the forge's pages deploy after it, and
     # Gitea's container seam publishes from the gate job itself.
     pages = ["pages"] if kind == "github" else []
-    assert list(jobs) == ["legs", "check", "docs", "gate", "govern", *pages]
+    legs = ["legs"] if kind == "github" else []
+    assert list(jobs) == [*legs, "check", "docs", "gate", "govern", *pages]
     # The one call per job, its point and its job; the isolated govern
     # job runs python3 -I directly and the pages deploy calls nothing.
     assert {name: _calls(job) for name, job in jobs.items()} == {
-        "legs": [],
+        **{name: [] for name in legs},
         "check": [
             'ci.run --trigger=pull-request --job=check --os="${{ matrix.os }}"'
             ' --python="${{ matrix.python }}"'
@@ -125,17 +126,22 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
     # The needs and the only conditions: event filters and the
     # verdict job's always().
     assert {name: job.get("needs", []) for name, job in jobs.items()} == {
-        "legs": [],
-        "check": ["legs"],
+        **{name: [] for name in legs},
+        "check": legs,
         "docs": [],
         "gate": ["check", "docs"],
         "govern": [],
         **{name: ["gate"] for name in pages},
     }
     main_push = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    pr_guard = (
+        "(github.event_name != 'pull_request'"
+        " || contains(github.event.pull_request.labels.*.name, 'ci:every-runner')"
+        " || matrix.pr_runner == true)"
+    )
     assert {name: job.get("if", "") for name, job in jobs.items()} == {
-        "legs": "",
-        "check": "",
+        **dict.fromkeys(legs, ""),
+        "check": "" if kind == "github" else pr_guard,
         "docs": "",
         "gate": "always()",
         "govern": main_push,
@@ -144,17 +150,22 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
             f"always() && needs.gate.result == 'success' && {main_push}",
         ),
     }
-    # The matrix: the legs job's pick, read from its output; the legs
-    # job, the docs and the verdict on one runner.
-    assert jobs["check"]["strategy"]["matrix"] == (
-        "${{ fromJSON(needs.legs.outputs.matrix) }}"
-    )
+    # The matrix: GitHub reads the legs job's output; Gitea uses a static
+    # matrix.include with pr_runner flags because Gitea <= 1.27 evaluates
+    # strategy.matrix at parse time.
+    if kind == "github":
+        assert jobs["check"]["strategy"]["matrix"] == (
+            "${{ fromJSON(needs.legs.outputs.matrix) }}"
+        )
+    else:
+        assert "include" in jobs["check"]["strategy"]["matrix"]
+        assert "fromJSON" not in str(jobs["check"]["strategy"]["matrix"])
     assert jobs["check"]["runs-on"] == "${{ matrix.os }}"
-    for name in ("legs", "docs", "gate", "govern", *pages):
+    for name in (*legs, "docs", "gate", "govern", *pages):
         assert jobs[name]["runs-on"] == "ubuntu-latest", name
     # The secrets each job names, and no other.
     assert {name: _secrets(job) for name, job in jobs.items()} == {
-        "legs": set(),
+        **{name: set() for name in legs},
         "check": set(),
         "docs": set(),
         "gate": {"GITHUB_TOKEN"},
@@ -802,32 +813,46 @@ def test_pull_request_runners_narrow_the_check_legs_on_a_pull_request_alone(
     root = _root_narrowing(tmp_path, kind, '["ubuntu-latest"]')
     rendered = generate(root)[f".{kind}/workflows/ci.yml"]
     jobs = _doc(rendered)["jobs"]
-    # A legs job holds both matrices as literals, the event and the
-    # ci:every-runner label pick one, and the check job reads it from
-    # the output: GitHub starts no run for a workflow whose matrix axis
-    # is itself an expression. The YAML computes nothing: a pull
-    # request without the label takes the narrowed literal, a labelled
-    # one and every other event the full one.
-    assert list(jobs)[:2] == ["legs", "check"]
-    assert jobs["legs"]["runs-on"] == "ubuntu-latest"
-    assert jobs["legs"]["outputs"] == {"matrix": "${{ steps.legs.outputs.matrix }}"}
-    (step,) = jobs["legs"]["steps"]
-    assert step["env"]["LEGS"] == (
-        "${{ github.event_name == 'pull_request'"
-        " && !contains(github.event.pull_request.labels.*.name, 'ci:every-runner')"
-        ' && \'{"os":["ubuntu-latest"],"python":["3.13","3.14"]}\''
-        ' || \'{"os":["ubuntu-latest","macos-latest"],"python":["3.13","3.14"]}\' }}'
-    )
-    # The comment above the job says what the two literals are and
-    # what picks one, label included.
-    assert "# The check legs' matrix, two literals" in rendered
-    assert "without the ci:every-runner" in rendered
-    assert step["run"] == 'echo "matrix=$LEGS" >> "$GITHUB_OUTPUT"'
-    assert jobs["check"]["needs"] == ["legs"]
-    assert (
-        jobs["check"]["strategy"]["matrix"]
-        == "${{ fromJSON(needs.legs.outputs.matrix) }}"
-    )
+    if kind == "github":
+        # A legs job holds both matrices as literals, the event and the
+        # ci:every-runner label pick one, and the check job reads it from
+        # the output: GitHub starts no run for a workflow whose matrix axis
+        # is itself an expression. The YAML computes nothing: a pull
+        # request without the label takes the narrowed literal, a labelled
+        # one and every other event the full one.
+        assert list(jobs)[:2] == ["legs", "check"]
+        assert jobs["legs"]["runs-on"] == "ubuntu-latest"
+        assert jobs["legs"]["outputs"] == {"matrix": "${{ steps.legs.outputs.matrix }}"}
+        (step,) = jobs["legs"]["steps"]
+        assert step["env"]["LEGS"] == (
+            "${{ github.event_name == 'pull_request'"
+            " && !contains("
+            "github.event.pull_request.labels.*.name, 'ci:every-runner')"
+            ' && \'{"os":["ubuntu-latest"],"python":["3.13","3.14"]}\''
+            ' || \'{"os":["ubuntu-latest","macos-latest"],'
+            '"python":["3.13","3.14"]}\' }}'
+        )
+        # The comment above the job says what the two literals are and
+        # what picks one, label included.
+        assert "# The check legs' matrix, two literals" in rendered
+        assert "without the ci:every-runner" in rendered
+        assert step["run"] == 'echo "matrix=$LEGS" >> "$GITHUB_OUTPUT"'
+        assert jobs["check"]["needs"] == ["legs"]
+        assert (
+            jobs["check"]["strategy"]["matrix"]
+            == "${{ fromJSON(needs.legs.outputs.matrix) }}"
+        )
+    else:
+        assert "legs" not in jobs
+        assert "fromJSON" not in rendered
+        assert "matrix.pr_runner == true" in jobs["check"]["if"]
+        assert "ci:every-runner" in jobs["check"]["if"]
+        assert jobs["check"]["strategy"]["matrix"]["include"] == [
+            {"os": "ubuntu-latest", "python": "3.13", "pr_runner": True},
+            {"os": "ubuntu-latest", "python": "3.14", "pr_runner": True},
+            {"os": "macos-latest", "python": "3.13", "pr_runner": False},
+            {"os": "macos-latest", "python": "3.14", "pr_runner": False},
+        ]
     assert jobs["check"]["runs-on"] == "${{ matrix.os }}"
     # The verdict still waits on the legs it judges, and nothing else moved.
     assert jobs["gate"]["needs"] == ["check", "docs"]
@@ -855,19 +880,31 @@ def test_a_pull_request_runs_the_first_runner_alone_while_the_key_is_absent(
     # names every runner.
     rendered = generate(_root(tmp_path, kind))[f".{kind}/workflows/ci.yml"]
     jobs = _doc(rendered)["jobs"]
-    assert list(jobs)[:2] == ["legs", "check"]
-    (step,) = jobs["legs"]["steps"]
-    assert step["env"]["LEGS"] == (
-        "${{ github.event_name == 'pull_request'"
-        " && !contains(github.event.pull_request.labels.*.name, 'ci:every-runner')"
-        ' && \'{"os":["ubuntu-latest"],"python":["3.13","3.14"]}\''
-        ' || \'{"os":["ubuntu-latest","macos-latest"],"python":["3.13","3.14"]}\' }}'
-    )
-    assert jobs["check"]["needs"] == ["legs"]
-    assert (
-        jobs["check"]["strategy"]["matrix"]
-        == "${{ fromJSON(needs.legs.outputs.matrix) }}"
-    )
+    if kind == "github":
+        assert list(jobs)[:2] == ["legs", "check"]
+        (step,) = jobs["legs"]["steps"]
+        assert step["env"]["LEGS"] == (
+            "${{ github.event_name == 'pull_request'"
+            " && !contains("
+            "github.event.pull_request.labels.*.name, 'ci:every-runner')"
+            ' && \'{"os":["ubuntu-latest"],"python":["3.13","3.14"]}\''
+            ' || \'{"os":["ubuntu-latest","macos-latest"],'
+            '"python":["3.13","3.14"]}\' }}'
+        )
+        assert jobs["check"]["needs"] == ["legs"]
+        assert (
+            jobs["check"]["strategy"]["matrix"]
+            == "${{ fromJSON(needs.legs.outputs.matrix) }}"
+        )
+    else:
+        assert "legs" not in jobs
+        assert "matrix.pr_runner == true" in jobs["check"]["if"]
+        assert jobs["check"]["strategy"]["matrix"]["include"] == [
+            {"os": "ubuntu-latest", "python": "3.13", "pr_runner": True},
+            {"os": "ubuntu-latest", "python": "3.14", "pr_runner": True},
+            {"os": "macos-latest", "python": "3.13", "pr_runner": False},
+            {"os": "macos-latest", "python": "3.14", "pr_runner": False},
+        ]
 
 
 def _root_sharded(tmp_path: Path, kind: str, ci: str) -> Path:

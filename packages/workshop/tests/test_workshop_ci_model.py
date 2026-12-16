@@ -894,7 +894,10 @@ def test_ci_timeout_minutes_validates_and_renders_across_all_ci_hosts(
             )
         files = generate(root)
         ci_doc = yaml.safe_load(files[wf_path])
-        assert ci_doc["jobs"]["legs"]["timeout-minutes"] == 45
+        if kind == "github":
+            assert ci_doc["jobs"]["legs"]["timeout-minutes"] == 45
+        else:
+            assert "legs" not in ci_doc["jobs"]
         assert ci_doc["jobs"]["check"]["timeout-minutes"] == 45
         assert ci_doc["jobs"]["gate"]["timeout-minutes"] == 45
         sched_path = wf_path.replace("ci.yml", "scheduled.yml")

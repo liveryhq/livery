@@ -91,6 +91,7 @@ def test_ci_host_factory_and_capabilities() -> None:
         gt.supports("workflow_run")
         and not gt.supports("environments")
         and not gt.supports("oidc")
+        and not gt.supports("matrix_dynamic")
     )
 
     assert gh.secret_scope_kind() == "environment"
