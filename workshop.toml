@@ -35,6 +35,9 @@ extensions = [
     "clang-format",
     # The C and C++ linter, in each native package's .clang-tidy.
     "clang-tidy",
+    # Cloudflare R2, Workers Static Assets, and Pages deployment destination,
+    # in a distribution of its own, livery-extensions-cloudflare.
+    "cloudflare",
     # Each package's coverage floor, judged on the union every CI leg
     # measured, and the site's coverage pages drawn from it, in a
     # distribution of its own, livery-extensions-coverage.
@@ -214,6 +217,22 @@ account-id = "f358c854f4f7b3fb4c55b9ef3a399560"
 keys = "packages/toolroom-registry/keys.json"
 index-url = "https://tools.livery.sh"
 environment = "tools-publish"
+
+[cloudflare]
+# Cloudflare account and deployment environment shared with tools.livery.sh
+# (the token in tools-publish holds R2, Workers, and Pages permissions).
+account-id = "f358c854f4f7b3fb4c55b9ef3a399560"
+environment = "tools-publish"
+
+[[destinations.site]]
+name = "website"
+provider = "cloudflare-workers"
+path = "packages/website/dist"
+
+[destinations.site.options]
+script = "livery-sh"
+compatibility-date = "2026-12-06"
+not-found-handling = "none"
 
 # Batched merge queue: combines ready same-tier PRs on synthetic
 # livery-queue/* branches with cross-branch proved-unit reuse, bisect-on-red,

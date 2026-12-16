@@ -156,6 +156,7 @@ def test_this_workspace_lists_its_extensions_and_never_the_base() -> None:
         "changelog",
         "clang-format",
         "clang-tidy",
+        "cloudflare",
         "coverage",
         "docs",
         "mkdocstrings",
