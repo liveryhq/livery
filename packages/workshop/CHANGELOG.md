@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.19.1] - 2026-12-16
+
+### Fixed
+
+- Allow workflow.update --fix in CI and make missing optional grants informational by @willemkokke
+
 ## [0.19.0] - 2026-12-16
 
 ### Added
