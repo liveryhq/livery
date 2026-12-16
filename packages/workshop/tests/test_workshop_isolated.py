@@ -526,10 +526,7 @@ def test_run_govern_if_changed_reconciles_on_initial_branch_push(
 ) -> None:
     """Initial branch push reconciles even when HEAD did not edit workshop.toml."""
     from livery.forge.testing import FakeForge
-    from livery.workshop._governance import (
-        GOVERNANCE_MANIFEST,
-        governance_manifest_file,
-    )
+    from livery.workshop._governance import GOVERNANCE_MANIFEST
 
     root = tmp_path / "ws"
     _init_repo(root)
@@ -539,9 +536,11 @@ def test_run_govern_if_changed_reconciles_on_initial_branch_push(
         '[owners]\nusers = ["alice"]\napprovals = 0\n',
         encoding="utf-8",
     )
-    manifest = governance_manifest_file(root)
-    assert manifest is not None
-    (root / GOVERNANCE_MANIFEST).write_text(manifest, encoding="utf-8")
+    (root / GOVERNANCE_MANIFEST).write_text(
+        '[[governance.labels]]\nname = "ci:queued"\ncolor = "0e8a16"\n'
+        'description = "queued"\n',
+        encoding="utf-8",
+    )
     _git(root, "add", "workshop.toml", GOVERNANCE_MANIFEST)
     _git(root, "commit", "-m", "chore: governance manifest")
     # Follow-up commit touching only an ungoverned file so HEAD~1..HEAD has none.
