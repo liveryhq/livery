@@ -476,3 +476,24 @@ def test_astro_site_preset_does_not_emit_docs_table() -> None:
     preset = parsed["presets"]["astro-site"]
     assert "[docs]" not in preset.get("workshop", "")
     assert "docs" not in preset.get("extensions", [])
+
+
+def test_astro_steps_declare_source_inputs_for_targeted_runs(
+    tmp_path: Path, registered: tuple[StepRecord, ...]
+) -> None:
+    """``fm build <pkg>`` / ``typecheck`` / ``lint`` run on a named Astro package."""
+    from livery.workshop import PhaseContext
+    from livery.workshop._steps import reads_files
+
+    pkg = _make_package(tmp_path)
+    (pkg.directory / "src" / "pages").mkdir(parents=True)
+    (pkg.directory / "src" / "pages" / "index.astro").write_text("<h1>Hi</h1>", "utf-8")
+    ctx = PhaseContext(
+        root=tmp_path,
+        packages=(pkg,),
+        files=(f"{pkg.path}/src/pages/index.astro",),
+        catalogue={pkg.path: (("src/pages/index.astro", "source"),)},
+    )
+    by_name = {record.name: record for record in registered}
+    for step_name in ("typecheck.astro", "build.astro", "lint.astro-links"):
+        assert reads_files(by_name[step_name], ctx) is True

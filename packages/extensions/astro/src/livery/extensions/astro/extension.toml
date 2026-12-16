@@ -47,6 +47,9 @@ main = "livery.extensions.astro._steps:typecheck"
 scope = "package"
 extensions = ["astro"]
 
+[phases.typecheck.astro.inputs]
+reads = [{ category = "source" }]
+
 # Build the static site on the tree side into a distinct named output
 # (`astro-site`) rather than colliding on a shared `dist` key. Ordered
 # after `typecheck.astro` because both `astro check` and `astro build`
@@ -57,12 +60,18 @@ isolated = false
 after = ["typecheck.astro"]
 provides = { "astro-site" = "path" }
 
+[phases.build.astro.inputs]
+reads = [{ category = "source" }]
+
 # Validate internal links, assets, and fragment anchors in the built HTML.
 [phases.lint.astro-links]
 main = "livery.extensions.astro._steps:lint_links"
 scope = "package"
 extensions = ["astro"]
 after = ["build.astro"]
+
+[phases.lint.astro-links.inputs]
+reads = [{ category = "source" }]
 
 # Remove built site output and Astro's generated cache directory.
 [phases.clean.astro]
