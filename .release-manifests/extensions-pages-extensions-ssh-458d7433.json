@@ -1,0 +1,21 @@
+{
+ "schema": 1,
+ "mined-at": "e18f0a456189671f35ba66bf1b3ad901be24ebb6",
+ "members": [
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.19.2"
+  },
+  {
+   "dir": "extensions/pages",
+   "name": "livery-extensions-pages",
+   "version": "0.0.2"
+  },
+  {
+   "dir": "extensions/ssh",
+   "name": "livery-extensions-ssh",
+   "version": "0.1.1"
+  }
+ ]
+}

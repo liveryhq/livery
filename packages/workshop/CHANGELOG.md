@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.19.2] - 2026-12-16
+
+### Fixed
+
+- Honor extension enabled=false and deploy.providers on destinations by @willemkokke
+
 ## [0.19.1] - 2026-12-16
 
 ### Fixed
