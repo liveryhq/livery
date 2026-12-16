@@ -19,7 +19,7 @@ The four example repositories are intentionally small (1–4 packages each) and 
   - **Phase 4:** Public GitHub org (`livery-examples`) — all 4 repos + `workshop-config` proven green from zero into steady waiting state (COMPLETE, 2026-12-16).
   - **Phase 5:** Work Gitea org (`livery-examples` on `gitea.humain-studios.com`) — identical repo sources, org `workshop-config` supplying work runners, `ssh` deploy, and `store = "forge"`.
   - **Phase 6:** Public GitLab group (`gitlab.com/livery-examples`) — identical repo sources, org `workshop-config` enforcing `[enforced.ci] runners = ["linux"]` (fitting GitLab.com Free's 400 min/month quota), GitLab Pages, and GitLab Package Registry / Releases.
-  - **Phase 7:** Append-only status/history row series + live status & regression-history feed published into `examples.livery.sh` (`/status/latest.json` and `/status/history.jsonl`).
+  - **Phase 7:** Version-verification status feed published into `examples.livery.sh` (`/status/latest.json` and `/status/history.jsonl`), keyed by `(livery-workshop version, repo, forge)` and scoped to end-to-end release/deploy proofs rather than raw runner uptime.
 - **Track B (Unblocked — `notes/20261214-monorepo-scalability.md` Phases S1–S6 complete):**
   - **Phase B1 — Large-scale stress/benchmark example (optional 5th repo or synthetic harness):** 100–200 package monorepo proving closure-scoped `proved` + glob/plugin root configs (S1), pruned/lazy state-store refs (S2), cached sub-second `fm sync` + non-conflict `uv.lock` rebase healing (S3), incremental `docs` + narrowed `ty`/`pyrefly` (S4), CI matrix bounds + concurrent release waves (S5), and end-to-end speed/storage benchmarks (S6). Multi-root layout and sparse checkouts are tracked in `notes/20261215-package-layout-and-sparse-checkouts-plan.md`.
   - **Automatic upgrade flow:** Once the next workshop release publishes Phases S1–S6, the 4 Track A example repos will automatically pick up those improvements via their scheduled `workflow.update` canary PRs without needing manual migration.
@@ -131,14 +131,17 @@ All 4 repos keep **identical `workshop.toml` across GitHub, work Gitea, and loca
 **Acceptance:**
 - All 4 GitLab repos show green `.gitlab-ci.yml` pipelines, live GitLab Pages, and clean steady-state waiting within GitLab Free limits (or GitLab for Open Source if approved).
 
-### Phase 7 — Status History Series & `examples.livery.sh` Feed
+### Phase 7 — Version-Verification Feed & `examples.livery.sh` History
 
 **Deliverables:**
-- Append-only history row series (`ts`, `forge`, `repo`, `workshop`, `ci`, `release`, `duration_s`, `failed_job`, `url` — with internal work hostnames redacted on public `livery.sh`).
-- Live status + 30/90-day regression history section on `packages/website/` showing current status, covered extensions, `livery-workshop` version, uptime history, and copy-pasteable `fm lodge.create <url>` commands.
+- Append-only verification history series (`ts`, `forge`, `repo`, `workshop`, `ci`, `release`, `duration_s`, `failed_job`, `url`, `release_version` — with internal work hostnames redacted on public `examples.livery.sh`), published alongside `/status/latest.json` into the `examples-livery-sh` bucket.
+- **Version-proof signal, not runner-uptime monitoring:**
+  - Key history rows by `(livery-workshop version, repo, forge)` rather than raw cron ticks so GitHub runner outages or work CI maintenance windows never paint false red bars on `examples.livery.sh`.
+  - Judge end-to-end proof by **`release.yml`** for package repos (`example-python`, `example-native`, `example-extension`, falling back to `ci.yml` on `main` only before a repo's first release) and **`ci.yml` on `main`** for site-only repos (`example-web`).
+  - Never poll `queue.yml` or `scheduled.yml`, and filter out `cancelled`, `timed_out`, and `startup_failure` runs so only decisive `success` / `failure` results affect status.
 
 **Acceptance:**
-- `fm check` (including `build.astro` + `lint.astro-links`) green and status page renders live/fixture history cleanly.
+- `examples.livery.sh` renders multi-forge version-verification rows from `/status/latest.json` and `/status/history.jsonl` cleanly across GitHub, GitLab, and self-hosted Gitea (with internal URLs redacted).
 
 ## Temporary, replaced by
 
@@ -155,6 +158,7 @@ All 4 repos keep **identical `workshop.toml` across GitHub, work Gitea, and loca
 - 2026-12-15, Willem: Confirmed `livery-examples` as the organisation name on both public GitHub (`github.com/livery-examples`) and work Gitea (`gitea.humain-studios.com/livery-examples`).
 - 2026-12-15, Willem: Full Cloudflare provider dogfooding with zero `.dev` URLs — `https://example-web.livery.sh` on `cloudflare-pages`, `https://livery.sh` and `https://examples.livery.sh` on `cloudflare-workers` (migrating `packages/website/` off `wrangler.jsonc`), and `https://tools.livery.sh` on `cloudflare-r2`. `example-web` stays Linux-only (`runners = ["linux"]`).
 - 2026-12-16, Willem: Added `gitlab.com/livery-examples` (Phase 6) alongside GitHub and work Gitea, updated `examples.livery.sh` to cover GitHub, GitLab, self-hosted Gitea, and local lodges, and decided to use the `#2236` + `#2237` `livery-workshop 0.18.1` release as the first live canary run across the GitHub examples.
+- 2026-12-16, Willem: `examples.livery.sh` is a version-verification board (proving each example works end-to-end on the latest `livery-workshop` version), not a runner-uptime monitor. Both the GitHub API fallback and Phase 7's collector ignore `queue.yml`, `scheduled.yml`, and infra cancellations/timeouts, judging package repos by decisive `release.yml` runs (or `ci.yml` on `main` before the first release) and `example-web` by decisive `ci.yml` runs on `main`, with `/status/history.jsonl` keyed by `(livery-workshop version, repo, forge)`.
 
 ## Open
 
