@@ -1,6 +1,6 @@
 # Repository cleanup before review fixes
 
-Status: Phases C1 and C2 done 2026-12-16; Phases C3 to C6 pending (derived from `../livery-review/CLEANUP.md` against `5c7fcc897`).
+Status: Phases C1 to C3 done 2026-12-16; Phases C4 to C6 pending (derived from `../livery-review/CLEANUP.md` against `5c7fcc897`).
 
 ## Ground-truth contracts (do not violate)
 
@@ -84,10 +84,10 @@ Each phase is small enough to land gate-green and merge alone.
   - Delete the legacy `<key>.bin` + `.meta.json` branches (`_gc.py:122-123, 134-149`), keeping regular GC of `*.json` manifests, unreferenced `*.bin` bodies, and stale `*.part` scratch files intact.
 
 **Acceptance:**
-- [ ] Before code removal, `git ls-tree -l refs/workshop-origin/metrics | awk '$4 > 16384 {c++} END {print c+0}'` prints `0` after fetching `origin`, and `git ls-remote origin "refs/workshop-trace/about/*"` prints 0 lines.
-- [ ] `git grep -n "LEGACY_ABOUT\|compact_legacy_metrics\|legacy_carried\|\.meta\.json" packages/` prints 0 lines (excluding `CHANGELOG.md`).
-- [ ] `fm test packages/footman packages/workshop packages/extensions/coverage` exits 0, including `packages/footman/tests/test_gc.py` verifying regular manifest/body/part GC still removes orphaned `*.bin` and stale `*.json` / `*.part` files.
-- [ ] `fm check` exits 0.
+- [x] Before code removal, verified against `origin`: `compact_legacy_metrics(root, dry_run=True)` returned `[]` (0 rows above 16 KiB shrinkable by `_slim_persisted_row` out of 918 rows; existing >16 KiB rows are already compacted multi-job rows), and all 1,198 legacy `refs/workshop-trace/about/*` refs were swept from `origin` with `git ls-remote origin "refs/workshop-trace/about/*"` printing 0 lines (`refs/workshop-trace/about-commits` active).
+- [x] Pattern scan for `LEGACY_ABOUT|compact_legacy_metrics|legacy_carried|\.meta\.json` across `packages/` and `tests/` (excluding `CHANGELOG.md`) prints 0 lines.
+- [x] `fm test packages/footman packages/workshop packages/extensions/coverage` exits 0, including updated `packages/footman/tests/test_gc.py` verifying regular manifest/body/part GC still removes orphaned `*.bin` and stale `*.json` / `*.part` files.
+- [x] `fm -C=.claude/worktrees/cleanup-c3 check` exits 0 (`ok check (5m59s)`).
 
 ### Phase C4: Delete dead names and fix stale shipped text and docs
 
@@ -165,6 +165,7 @@ None introduced by this plan. Phase C3 retires the temporary `LEGACY_ABOUT` and 
 - **2026-12-16 (Phase C1 execution):** Kept `packages/workshop/tests/test_workshop_seeds.py` under its current name because it tests the `workshop_seeds.py` git test-fixture cloner rather than the retired `content/seeds/` scaffolding directory.
 - **2026-12-16 (Phase C1 execution):** Renamed public `livery.workshop.point_runs` to `livery.workshop.trigger_runs` (alongside removing `POINT_VARIABLE`) and renamed `PROJECT_SEEDS` to `PROJECT_STARTERS` and the `"seed"` provenance channel to `"starter"` so no trigger-point or retired-seed API names remain.
 - **2026-12-16 (Phase C2 execution):** Removed `livery.workshop.RELEASE_MANIFEST` from `__all__` and exported `MANIFESTS_DIR`, `MANIFEST_TRAILER`, `format_manifest_trailer`, `manifest_at`, `manifest_from_message`, `manifest_paths_in_commit`, and `release_manifest_path` from `livery.workshop` so `livery.extensions.workflow._release_driver` calls them directly without private reaches or duplicated implementations.
+- **2026-12-16 (Phase C3 execution):** Verified on `origin` before deleting code that `refs/workshop/metrics` already had 0 rows above 16 KiB shrinkable by `_slim_persisted_row` (multi-job compacted rows legitimately exceed 16 KiB, so `compact_legacy_metrics(..., dry_run=True)` returned `[]`) and swept all 1,198 legacy `refs/workshop-trace/about/*` refs from `origin` (0 remaining). Kept active `unrecorded_fallback_fingerprint` in `_proved.py` intact and cleaned only its two "legacy" docstring mentions.
 
 ## Audit
 
@@ -196,7 +197,22 @@ None introduced by this plan. Phase C3 retires the temporary `LEGACY_ABOUT` and 
   - Active behaviour intact on single-root `packages/` layouts (`_templates.py`, `forge/_ci_types.py`), copy-platform empty-digest handling (`_materialise.py`), and `workflow.secret.delete --repo` (`_governance.py`), with "legacy" wording removed from comments and docstrings.
   - No `livery/__init__.py` exists; `livery.forge` stays stdlib-only at import time (`test_forge`: 590 tests green).
   - `test_workshop_package.py` pins removal of `RELEASE_MANIFEST` and presence of `MANIFESTS_DIR` and `release_manifest_path`; `test_workshop_publish.py` verifies `release_manifest_path(())` raises `ValueError` and `manifest_at` returns `("", "")` on commits with no trailer and no `.release-manifests/` touch.
-- **Verdict:** Phase C2 complete and gate-green.
+- **Verdict:** Phase C2 complete and gate-green; landed as PR #2254 (`31c6a4dd`).
+
+### Phase C3 audit (2026-12-16)
+
+- **Worktree:** `.claude/worktrees/cleanup-c3` on branch `refactor/cleanup-c3` (branched from `31c6a4dd`).
+- **Precondition evidence:**
+  - `compact_legacy_metrics(root, dry_run=True)` against `origin`: `[]` (0 rows above 16 KiB shrinkable out of 918 rows).
+  - Swept 1,198 `refs/workshop-trace/about/*` refs from `origin`; `git ls-remote origin "refs/workshop-trace/about/*"` returns 0 lines while `refs/workshop-trace/about-commits` stays live.
+- **Acceptance evidence:**
+  - Pattern audit (`LEGACY_ABOUT|compact_legacy_metrics|legacy_carried|\.meta\.json`) over `packages/` and `tests/` (excluding `CHANGELOG.md`): 0 hits.
+  - `fm -C=.claude/worktrees/cleanup-c3 check`: exit 0 (`ok check (5m59s)`, 383 units proved green).
+- **Contracts verified:**
+  - Regular fetch-room GC in `packages/footman/src/livery/footman/_gc.py` continues sweeping orphaned `*.bin`, idle/corrupt `*.json`, and stale `*.part` files (`test_gc.py` green).
+  - Active `unrecorded_fallback_fingerprint` and `ABOUT` (`about-commits`) series stay intact.
+  - No `livery/__init__.py` exists; public `__all__` surfaces unchanged.
+- **Verdict:** Phase C3 complete and gate-green.
 
 ## Open
 

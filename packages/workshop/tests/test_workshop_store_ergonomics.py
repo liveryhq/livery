@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -259,40 +259,8 @@ def test_about_is_single_windowed_series_merges_runs_and_falls_back_to_legacy(
 
     _enable_ci(monkeypatch, "100")
     commit_new = "1" * 40
-    commit_legacy = "2" * 40
-    commit_both = "3" * 40
+    commit_second = "3" * 40
     filed_under = "f" * 40
-
-    # Seed legacy per-commit refs FIRST to prove zero git D/F conflict when
-    # pushing the new ABOUT series beside existing legacy refs!
-    assert (
-        _traces.LEGACY_ABOUT.series(commit_legacy).put(
-            state_store(work),
-            {
-                "77": {
-                    "run": "77",
-                    "event": "workflow_dispatch",
-                    "ref": "refs/heads/main",
-                }
-            },
-            message="legacy about",
-        )
-        == ""
-    )
-    assert (
-        _traces.LEGACY_ABOUT.series(commit_both).put(
-            state_store(work),
-            {
-                "88": {
-                    "run": "88",
-                    "event": "workflow_dispatch",
-                    "ref": "refs/heads/main",
-                }
-            },
-            message="legacy about both",
-        )
-        == ""
-    )
 
     # Record two separate runs for the same commit -> merged cleanly into one row!
     monkeypatch.setattr(git, "head_sha", lambda _root: commit_new)
@@ -305,20 +273,20 @@ def test_about_is_single_windowed_series_merges_runs_and_falls_back_to_legacy(
     assert "recorded as the run of" in _traces.about(work, run=run_a)
     assert "recorded as the run of" in _traces.about(work, run=run_b)
 
-    # Also record a newer run for commit_both on the new Series.
-    monkeypatch.setattr(git, "head_sha", lambda _root: commit_both)
+    # Also record a run for commit_second on ABOUT.
+    monkeypatch.setattr(git, "head_sha", lambda _root: commit_second)
     run_c = _ci_context.RunContext(
         "github", "103", "workflow_dispatch", "refs/heads/main", filed_under
     )
     assert "recorded as the run of" in _traces.about(work, run=run_c)
 
-    # New ABOUT series holds one consolidated row per commit, chronologically named.
+    # ABOUT series holds one consolidated row per commit, chronologically named.
     all_rows = _traces.ABOUT.rows(state_store(work))
     assert not all_rows.failed
     names = sorted(r.name for r in all_rows.rows)
     assert names == [
         f"00000000000000000102-{commit_new}.json",
-        f"00000000000000000103-{commit_both}.json",
+        f"00000000000000000103-{commit_second}.json",
     ]
 
     repo = _empty_forge()
@@ -328,29 +296,9 @@ def test_about_is_single_windowed_series_merges_runs_and_falls_back_to_legacy(
     assert {c.run_id for c in found_new} == {"101", "102"}
     assert all(c.recorded for c in found_new)
 
-    # Legacy-only commit still resolves via fallback.
-    found_legacy, lines_legacy = _traces.runs_about(work, repo, commit_legacy)
-    assert lines_legacy == []
-    assert [c.run_id for c in found_legacy] == ["77"]
-
-    # Commit present in both new Series and legacy ref merges both without duplicates.
-    found_both, lines_both = _traces.runs_about(work, repo, commit_both)
-    assert lines_both == []
-    assert {c.run_id for c in found_both} == {"88", "103"}
-
-    # Remote sweep_store keeps legacy refs under 90 days and prunes them past 90 days.
-    (work / "workshop.toml").write_text("", encoding="utf-8")
-    now = datetime.now(UTC)
-    young = _sweep.sweep_store(work, dry_run=False, now=now)
-    assert not any(
-        "refs/workshop-trace/about/" in line and "dropped" in line for line in young
-    )
-    future = now + timedelta(days=91)
-    aged = _sweep.sweep_store(work, dry_run=False, now=future)
-    assert any(
-        "refs/workshop-trace/about/" in line and "dropped" in line for line in aged
-    )
-    assert _traces.LEGACY_ABOUT.listed(state_store(work)) == []
+    found_second, lines_second = _traces.runs_about(work, repo, commit_second)
+    assert lines_second == []
+    assert [c.run_id for c in found_second] == ["103"]
 
 
 # --- 3. Idle-only automatic cruft pruning in _sweep.py ------------------------

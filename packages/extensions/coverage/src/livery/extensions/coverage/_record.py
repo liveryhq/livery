@@ -190,7 +190,7 @@ class Unit:
             its facts by their content.
         owner_closure: For per-item units, the owning package's closure
             identity (`closure_id`) when measured; empty for package-level
-            units and legacy rows. Lets untouched proved packages reuse
+            units. Lets untouched proved packages reuse
             per-item coverage even when an item's dynamic read-set touched
             an unrelated changed file.
     """

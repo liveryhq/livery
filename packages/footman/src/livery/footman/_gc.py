@@ -24,8 +24,7 @@ a rebuild. Four rules, in order:
    manifests — so it is garbage immediately, however young. ``.part``
    files (downloads in flight, referenced by nothing yet) keep the one
    remaining clock: a killed process's leftover ages out on `PART_DAYS`,
-   while a live download keeps its own mtime fresh by writing. The old
-   ``<key>.bin`` + ``.meta.json`` pairs age exactly as they always did.
+   while a live download keeps its own mtime fresh by writing.
 4. **A profile box belongs to one run.** ``profiles/<box>/`` is where a
    profiled run's children drop trace fragments, and that run's own writer
    removes it at the end. One still there after `BOX_DAYS` outlived the
@@ -119,8 +118,6 @@ def collect(cache_dir: Path, skip_stem: str = "") -> int:
     fetch_room = cache_dir / "fetch"
     referenced: set[str] = set()
     for manifest in fetch_room.glob("*.json"):
-        if manifest.name.endswith(".meta.json"):
-            continue  # the old layout's sidecar, aged with its pair below
         try:
             data = json.loads(manifest.read_text("utf-8"))
         except (OSError, ValueError):
@@ -131,22 +128,8 @@ def collect(cache_dir: Path, skip_stem: str = "") -> int:
         elif isinstance(data_name, str):
             referenced.add(data_name)
     for body in fetch_room.glob("*.bin"):
-        if "-" in body.stem:
-            # New layout: content-addressed, reachable only via a manifest.
-            if body.name not in referenced:
-                unlink(body)
-            continue
-        # Old layout (`<key>.bin` + sidecar): the age rule it always had.
-        sidecar = fetch_room / f"{body.stem}.meta.json"
-        if _idle(now, body, sidecar):
+        if body.name not in referenced:
             unlink(body)
-            unlink(sidecar)
-    for sidecar in fetch_room.glob("*.meta.json"):
-        stem = sidecar.name[: -len(".meta.json")]
-        if (fetch_room / f"{stem}.bin").exists():
-            continue
-        if _idle(now, sidecar):
-            unlink(sidecar)
     # A download in flight keeps its own mtime fresh; one that stopped
     # writing a day ago belongs to a process that is not coming back.
     for part in fetch_room.glob("*.part"):

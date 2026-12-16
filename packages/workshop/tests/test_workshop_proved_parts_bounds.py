@@ -7,15 +7,13 @@ from __future__ import annotations
 
 import json
 import subprocess
-import types
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from livery import git
-from livery.workshop import _metrics, _proved
+from livery.workshop import _proved
 from livery.workshop._ci_context import RunContext
 from livery.workshop._packages import discover_packages
 from livery.workshop._phases import PhaseContext
@@ -113,113 +111,6 @@ def _cov_row(closure: str, fact_digests: tuple[str, ...]) -> str:
         },
         sort_keys=True,
     )
-
-
-def _oversized_metrics_row(run_id: str) -> dict[str, Any]:
-    verbose_steps: dict[str, float] = {
-        "check/test.pytest": 12_000.0,
-        "check/lint.ruff": 1_200.0,
-    }
-    for i in range(220):
-        verbose_steps[
-            f"check/pytest -q packages/pkg-{i:03d}/tests/test_very_long_item_{i}.py "
-            + ("x" * 100)
-        ] = 50.0
-    return {
-        "schema": _metrics.SCHEMA,
-        "when": "2026-12-01T10:05:00+00:00",
-        "forge": "github",
-        "run": run_id,
-        "attempt": 1,
-        "trigger": "gate",
-        "entry": 0,
-        "base": "main",
-        "verdict": "green",
-        "workflow": "ci.yml",
-        "event": "push",
-        "sha": "a" * 40,
-        "checkout": "a" * 40,
-        "ref": "refs/heads/main",
-        "created_at": "2026-12-01T10:00:00Z",
-        "started_at": "2026-12-01T10:00:05Z",
-        "collected_at": "2026-12-01T10:05:00Z",
-        "run_wall_ms": 295_000.0,
-        "jobs": {
-            "check (ubuntu-latest, 3.14)": {
-                "total_ms": 40_000.0,
-                "unsplit_ms": 5_000.0,
-                "tasks": {
-                    "check": 40_000.0,
-                    **{f"check/sub-{i:03d}": float(i) for i in range(60)},
-                },
-                "task_steps": verbose_steps,
-                "waits_ms": {"serial": 10.0},
-                "packages": {"alpha": {"tests_ms": 12_000.0, "tests": 3}},
-                "items": {f"packages/alpha/tests/t_{i}.py": 1.0 for i in range(50)},
-                "slowest": [
-                    {"test": f"packages/alpha/tests/t.py::t_{i}", "s": 2.0 - i * 0.05}
-                    for i in range(30)
-                ],
-                "scope": {
-                    "scope": "full",
-                    "leg": "check-ubuntu-latest-3.14",
-                    "packages": [f"packages/pkg-{i:02d}" for i in range(40)],
-                },
-                "conclusion": "success",
-                "complete": True,
-                "queued_ms": 5_000.0,
-                "wall_ms": 45_000.0,
-                "steps": [{"name": "Check", "ms": 40_000.0}],
-            },
-            "check (ubuntu-latest, 3.14, 1of2)": {
-                "conclusion": "success",
-                "status": "completed",
-                "complete": True,
-                "queued_ms": 5_000.0,
-                "wall_ms": 45_000.0,
-                "steps": [{"name": "Check", "ms": 40_000.0}],
-            },
-        },
-    }
-
-
-def _compact_metrics_row(run_id: str) -> dict[str, Any]:
-    return {
-        "schema": _metrics.SCHEMA,
-        "when": "2026-12-02T10:05:00+00:00",
-        "forge": "github",
-        "run": run_id,
-        "attempt": 1,
-        "trigger": "gate",
-        "entry": 0,
-        "base": "main",
-        "verdict": "green",
-        "workflow": "ci.yml",
-        "event": "push",
-        "sha": "b" * 40,
-        "checkout": "b" * 40,
-        "ref": "refs/heads/main",
-        "created_at": "2026-12-02T10:00:00Z",
-        "started_at": "2026-12-02T10:00:05Z",
-        "collected_at": "2026-12-02T10:05:00Z",
-        "run_wall_ms": 30_000.0,
-        "jobs": {
-            "check (ubuntu-latest, 3.14)": {
-                "total_ms": 20_000.0,
-                "tasks": {"check": 20_000.0},
-                "task_steps": {"check/test.pytest": 15_000.0},
-                "waits_ms": {},
-                "packages": {"alpha": {"tests_ms": 15_000.0, "tests": 2}},
-                "slowest": [],
-                "scope": {"scope": "full", "packages": []},
-                "conclusion": "success",
-                "complete": True,
-                "queued_ms": 1_000.0,
-                "wall_ms": 25_000.0,
-                "steps": [],
-            }
-        },
-    }
 
 
 # --- 1. Proved-parts kept-row bounds and orphan blobs pruning -----------------
@@ -413,152 +304,7 @@ def test_sweep_proved_store_caps_kept_parts_and_prunes_orphan_part_blobs(
     )
 
 
-# --- 2. Legacy metrics compaction helper -------------------------------------
-
-
-def test_compact_legacy_metrics_refuses_outside_ci_and_handles_empty_store(
-    tmp_path: Path,
-) -> None:
-    """Empty metrics ref returns []; live compaction refuses outside CI."""
-    work, store = _init_repo_with_remote(tmp_path)
-    assert _metrics.compact_legacy_metrics(work, dry_run=True, store=store) == []
-    assert _metrics.compact_legacy_metrics(work, dry_run=False, store=store) == []
-
-    # Plant an oversized row, then attempt non-dry-run compaction with a desk store.
-    big = _oversized_metrics_row("3001")
-    big_text = json.dumps(big, sort_keys=True)
-    assert len(big_text.encode("utf-8")) > 16_384
-    assert (
-        git.put(
-            store,
-            _metrics.SERIES.ref,
-            {_metrics.run_file("3001"): big_text},
-            message="seed oversized",
-        )
-        == ""
-    )
-    desk = _desk_store(work)
-    refused = _metrics.compact_legacy_metrics(work, dry_run=False, store=desk)
-    assert refused and "only a CI run writes" in refused[0]
-
-
-def test_compact_legacy_metrics_rewrites_oversized_only_and_preserves_compact_oids(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """compact_legacy_metrics skips <=16KiB rows (0 parses, same OID) and slims big."""
-    work, store = _init_repo_with_remote(tmp_path)
-    big_name = _metrics.run_file("4001")
-    small_name = _metrics.run_file("4002")
-    big_text = json.dumps(_oversized_metrics_row("4001"), sort_keys=True)
-    small_text = json.dumps(_compact_metrics_row("4002"), sort_keys=True)
-    assert len(big_text.encode("utf-8")) > 16_384
-    assert len(small_text.encode("utf-8")) <= 16_384
-
-    assert (
-        git.put(
-            store,
-            _metrics.SERIES.ref,
-            {big_name: big_text, small_name: small_text},
-            message="seed mixed metrics rows",
-        )
-        == ""
-    )
-
-    def _tree_oids() -> dict[str, str]:
-        _git(work, "fetch", "-q", "origin", _metrics.SERIES.ref)
-        out = _git(work, "ls-tree", "FETCH_HEAD")
-        oids: dict[str, str] = {}
-        for line in out.splitlines():
-            meta, path = line.split("\t", 1)
-            oids[path] = meta.split()[2]
-        return oids
-
-    oids_before = _tree_oids()
-
-    # Spy on _metrics's json.loads: only the 1 oversized row should ever be parsed,
-    # even when CI's ambient WORKSHOP_SNAPSHOT is populated in os.environ.
-    ambient_snap = tmp_path / "ambient_ci_snapshot.json"
-    ambient_snap.write_text(
-        json.dumps({"root": "/ci/runner/checkout", "refs": {}, "local": []}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("WORKSHOP_SNAPSHOT", str(ambient_snap))
-    parsed_count = 0
-    real_loads = json.loads
-
-    def _counting_loads(s: Any, *args: Any, **kwargs: Any) -> Any:
-        nonlocal parsed_count
-        parsed_count += 1
-        return real_loads(s, *args, **kwargs)
-
-    monkeypatch.setattr(
-        _metrics,
-        "json",
-        types.SimpleNamespace(loads=_counting_loads, dumps=json.dumps),
-    )
-
-    dry = _metrics.compact_legacy_metrics(work, dry_run=True, store=store)
-    assert dry == [f"  {_metrics.SERIES.ref}: would compact 1 oversized row(s)"]
-    assert parsed_count == 1
-    assert _tree_oids() == oids_before
-
-    parsed_count = 0
-    lines = _metrics.compact_legacy_metrics(work, dry_run=False, store=store)
-    assert lines == [f"  {_metrics.SERIES.ref}: compacted 1 oversized row(s)"]
-    assert parsed_count == 1
-
-    oids_after = _tree_oids()
-    # Compact row kept its EXACT git blob OID; oversized row was rewritten smaller.
-    assert oids_after[small_name] == oids_before[small_name]
-    assert oids_after[big_name] != oids_before[big_name]
-
-    after_files = git.read(store, _metrics.SERIES.ref).files
-    assert after_files is not None
-    assert len(after_files[big_name].encode("utf-8")) < len(big_text.encode("utf-8"))
-    assert len(after_files[big_name].encode("utf-8")) < 8_000
-    compacted_row = real_loads(after_files[big_name])
-    assert compacted_row["schema"] == _metrics.SCHEMA
-    assert compacted_row["jobs"]["check (ubuntu-latest, 3.14)"]["task_steps"] == {
-        "check/lint.ruff": 1_200.0,
-        "check/test.pytest": 12_000.0,
-    }
-    assert "items" not in compacted_row["jobs"]["check (ubuntu-latest, 3.14)"]
-    assert "tasks" not in compacted_row["jobs"]["check (ubuntu-latest, 3.14, 1of2)"]
-
-    # Second run parses 0 rows and returns [].
-    parsed_count = 0
-    assert _metrics.compact_legacy_metrics(work, dry_run=False, store=store) == []
-    assert parsed_count == 0
-
-    # Oversized malformed JSON and oversized unshrinkable row keep their exact OIDs.
-    bad_name = _metrics.run_file("4003")
-    unshrinkable_name = _metrics.run_file("4004")
-    bad_text = "{" + ("x" * 20_000)
-    unshrinkable_text = json.dumps(
-        {
-            "schema": _metrics.SCHEMA,
-            "run": "4004",
-            "extra_blob": "y" * 20_000,
-            "jobs": {},
-        },
-        sort_keys=True,
-    )
-    assert (
-        git.put(
-            store,
-            _metrics.SERIES.ref,
-            {bad_name: bad_text, unshrinkable_name: unshrinkable_text},
-            message="seed uncompactable oversized rows",
-        )
-        == ""
-    )
-    oids_uncompactable = _tree_oids()
-    assert _metrics.compact_legacy_metrics(work, dry_run=True, store=store) == []
-    assert _metrics.compact_legacy_metrics(work, dry_run=False, store=store) == []
-    assert _tree_oids() == oids_uncompactable
-
-
-# --- 3. Local proved-local green reuse on historically flaky units ------------
+# --- 2. Local proved-local green reuse on historically flaky units ------------
 
 
 def test_local_proved_green_reuses_historically_flaky_main_unit_but_ci_reruns(

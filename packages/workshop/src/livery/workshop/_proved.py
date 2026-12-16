@@ -201,7 +201,7 @@ class ItemReadSet:
         fallback_fingerprint: Coarse SHA-256 fallback digest recorded when
             ``unrecorded`` is True (package closure or full tree plus root
             lock/config and installed distributions). Empty on recorded items
-            and legacy unrecorded records.
+            or unrecorded items without a fallback fingerprint.
     """
 
     files: Mapping[str, str]
@@ -3456,7 +3456,7 @@ def is_item_proved(
 
     Refuses absence, platform mismatch, flaky fingerprints (both green and
     red observed across refs), missing read-sets, unrecorded read-sets whose
-    coarse fallback does not match (or under ``"never"`` / legacy records),
+    coarse fallback does not match (or is empty / under ``"never"``),
     non-green verdicts, and any changed file, created absent path, modified
     listed directory, or moved third-party distribution.
     """

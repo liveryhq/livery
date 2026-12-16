@@ -36,7 +36,7 @@ import json
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -258,23 +258,11 @@ SPOOL_SUBDIR = "_traces"
 #: that branch's tip, which a merge landing first moves past the commit
 #: the dispatch named, so the run writes down the commit it actually
 #: checked out. Read beside the forge's own listing, never instead of
-#: it, and kept on its own ref outside ``refs/workshop-trace/about/*``
-#: so legacy per-commit refs can coexist without a git directory/file
-#: ref conflict while aging out.
+#: it.
 ABOUT = git.Series(
     "about-commits",
     window=500,
     namespace=git.TRACE_NAMESPACE,
-)
-
-#: Legacy per-commit about refs kept for backward-compatible reads and
-#: age-based janitor pruning while older refs age out.
-LEGACY_ABOUT = git.Keyed(
-    "about",
-    ("commit",),
-    namespace=git.TRACE_NAMESPACE,
-    holds_rows=False,
-    stale_after=timedelta(days=90),
 )
 
 
@@ -625,8 +613,7 @@ def runs_about(
     Two sources in one answer. The forge's listing for the commit holds
     the push run, the pull request runs and every dispatched run it
     filed under it. Beside that, the runs that recorded themselves on
-    `ABOUT` (falling back to any legacy per-commit ref under
-    `LEGACY_ABOUT`), because the forge filed them under a commit that
+    `ABOUT`, because the forge filed them under a commit that
     had moved on. A run both sources name appears once, from the forge.
     """
     found = [
@@ -635,7 +622,6 @@ def runs_about(
     known = {caused.run_id for caused in found}
     target_store = state_store(root)
     lines: list[str] = []
-    legacy_series = LEGACY_ABOUT.series(commit)
     with git.remote_snapshot(target_store, quarantine=not target_store.in_ci):
         rows = ABOUT.rows(
             target_store,
@@ -648,16 +634,6 @@ def runs_about(
                 if run_id not in known:
                     found.append(Caused(run_id, entry["event"], True))
                     known.add(run_id)
-        legacy_listed = git.list_refs(target_store, legacy_series.ref)
-        if legacy_listed and legacy_series.ref in legacy_listed:
-            legacy_rows = legacy_series.rows(target_store)
-            if legacy_rows.reason:
-                lines.append(f"{commit[:12]}: {legacy_rows.reason}")
-            for row in legacy_rows.rows:
-                for run_id, entry in _extract_about_runs(row.data).items():
-                    if run_id not in known:
-                        found.append(Caused(run_id, entry["event"], True))
-                        known.add(run_id)
     return tuple(found), lines
 
 

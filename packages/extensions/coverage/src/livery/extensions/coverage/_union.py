@@ -387,7 +387,6 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             base: rec for (base, lbl), rec in preloaded.items() if lbl == leg.label
         }
         carried: dict[str, tuple[str, Unit]] = {}
-        legacy_carried: set[str] = set()
         for suite in pending:
             key = leg.item_keys.get(suite.path, "") if suite.item else keys[suite.path]
             if suite.item and not key and leg.scope != ABSENT:
@@ -426,33 +425,6 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 )
             else:
                 if leg.scope == ABSENT:
-                    if suite.item and suite.owner.path not in legacy_carried:
-                        legacy_hit = next(
-                            (
-                                (base, held[base].units[suite.owner.path])
-                                for base in bases
-                                if suite.owner.path in held[base].units
-                            ),
-                            None,
-                        )
-                        if legacy_hit is not None:
-                            legacy_base, legacy_row = legacy_hit
-                            legacy_carried.add(suite.owner.path)
-                            merged.append(
-                                (
-                                    legacy_row,
-                                    f"{legacy_base}'s record on {leg.label},"
-                                    f" {suite.owner.path}",
-                                )
-                            )
-                            reused += 1
-                            print(
-                                f"  coverage: {suite.owner.path} on {leg.label}:"
-                                f" reused legacy package row from run"
-                                f" {legacy_row.run} ({len(legacy_row.files)} files),"
-                                f" {legacy_base}'s record"
-                            )
-                            continue
                     # The leg did not run and no record of any base has
                     # ever measured this suite on its platform: a package
                     # born on this branch. Nothing stands in, the legs that

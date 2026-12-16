@@ -321,7 +321,6 @@ def sweep_store(
     from livery.workshop._ci_context import run_context, state_store
     from livery.workshop._proved import sweep_proved_store
     from livery.workshop._series import declared
-    from livery.workshop._traces import LEGACY_ABOUT
 
     if root is None:
         return ["state store: no checkout here; nothing swept"]
@@ -334,23 +333,6 @@ def sweep_store(
         lines = sweep_series(
             target_store, declared(root), remote=remote, dry_run=dry_run, now=now
         )
-        if remote and LEGACY_ABOUT.listed(target_store):
-            lines += sweep_series(
-                target_store,
-                (LEGACY_ABOUT,),
-                remote=True,
-                dry_run=dry_run,
-                now=now,
-            )
-        if remote:
-            from livery.workshop._metrics import SERIES as METRICS_SERIES
-            from livery.workshop._metrics import compact_legacy_metrics
-
-            remote_refs = git.list_refs(target_store, git.NAMESPACE)
-            if remote_refs and METRICS_SERIES.ref in remote_refs:
-                lines += compact_legacy_metrics(
-                    root, dry_run=dry_run, store=target_store
-                )
         lines += sweep_proved_store(root, remote=remote, dry_run=dry_run, now=now)
     result = [f"state store: {line.strip()}" for line in lines]
     if not remote:
