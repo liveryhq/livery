@@ -69,7 +69,7 @@ branch that conflicts with `origin/main`.
   each note's decision record. A note is updated in the same change
   as the code it describes, or it is wrong. Two changes that both
   append to a note merge by union (the rendered `.gitattributes`),
-  so an integrate never stops on a note; the merged note is read
+  so a merge never stops on a note; the merged note is read
   once before it ships, since two edits of one line land both.
 
 ## Layering

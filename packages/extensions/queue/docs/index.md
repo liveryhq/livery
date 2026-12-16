@@ -272,8 +272,8 @@ store.
 - `fm queue.status` — read-only FIFO list of queued PRs with their priority
   tier, current classified state (`ready`, `behind`, `waiting`, `held`,
   `conflict`, `red`), and active batch role badge in batched mode (for example
-  `batch #1 [3 PRs, running]`, `bisecting`, or `landing`). `fm status --follow`
-  and `fm submit --armed` automatically stream live CI jobs from the active
+  `batch #1 [3 PRs, running]`, `bisecting`, or `landing`). `fm submit --armed`
+  automatically streams live CI jobs from the active
   `livery-queue/*` batch tip while a PR is batched.
 - `fm queue.add [--pr=VALUE] [--urgent]` — add the normal or urgent queue label
   to a pull request (this branch's open PR when omitted).

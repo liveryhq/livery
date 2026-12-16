@@ -17,8 +17,7 @@ When listed, it provides:
 - **Reserved-branch & release-train verbs:** `fm workflow.abort`,
   `fm workflow.configure`, `fm workflow.secret.set`, `fm workflow.release`
   (`check-title`, `check-fresh`, `dispatch`, `build`, `publish`),
-  `fm workflow.update`, `fm release.prepare`, `fm release.verify`, and
-  `fm release.dev`.
+  `fm workflow.update`, `fm release.prepare`, and `fm release.verify`.
 - **Static repository governance:** squash-only merges, auto-delete branch on
   merge, auto-merge enabled, protected receipt tag globs (`packages/*/v*`,
   `packages/*/*/v*`), the `ci:every-runner` label, and `gate` branch

@@ -2738,16 +2738,16 @@ class TaskView:
 
     @property
     def path(self) -> tuple[str, ...]:
-        """Every segment of the task's address, leaf last — `("forge", "dev",
-        "up")`. `address` is the same thing as one string."""
+        """Every segment of the task's address, leaf last: `("workflow",
+        "release", "dispatch")`. `address` is the same thing as one string."""
         return self._path
 
     @property
     def address(self) -> str:
         """The task's full dotted address, exactly as the command line spells
-        it: `forge.dev.up`. Unique across the tree — a name is a task or a
-        group at each level, never both — so this is the key to hold a task
-        by, and what `Tasks.get` looks up."""
+        it: `workflow.release.dispatch`. Unique across the tree (a name is a
+        task or a group at each level, never both), so this is the key to hold
+        a task by, and what `Tasks.get` looks up."""
         return ".".join(self._path)
 
     @property

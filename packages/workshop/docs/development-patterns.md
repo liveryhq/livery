@@ -134,10 +134,10 @@ request (`ci:queued` or `ci:urgent`) and hands landing to `queue.yml`:
   the culprit with a reason comment and stripped labels. A `ci:urgent`
   PR preempts an in-flight normal batch and lands first while preserving
   completed unit proofs for reuse.
-- **Live follow.** `fm submit --armed` and `fm status --follow` stream
+- **Live follow.** `fm submit --armed` streams
   live CI job progress directly from the active `livery-queue/*` batch
-  tip while your pull request is inside a batch; `fm queue.status` shows
-  every queued PR's position and batch role.
+  tip while your pull request is inside a batch; `fm status` and
+  `fm queue.status` show current PR and queue state.
 
 ## Where the clock goes
 

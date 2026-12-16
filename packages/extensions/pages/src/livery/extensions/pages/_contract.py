@@ -22,17 +22,6 @@ DEFAULT_ENVIRONMENT = "github-pages"
 #: Default concurrency group name for Pages deployments.
 DEFAULT_CONCURRENCY_GROUP = "pages"
 
-#: Immutable pinned action SHAs owned by the Pages destination extension.
-PAGES_ACTIONS_PINS: dict[str, str] = {
-    "upload-pages": (
-        "actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9"
-        " # v5.0.0"
-    ),
-    "deploy-pages": (
-        "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1"
-    ),
-}
-
 
 @dataclass(frozen=True)
 class PagesConfig:

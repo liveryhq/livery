@@ -32,7 +32,7 @@ dependencies = [
     "livery-toolroom>=0.14.0",
     # Every git call the workshop makes goes through livery.git.
     "livery-git>=0.6.0",
-    # The tool records, the catalogue and the lock: what `fm tools.*`
+    # The tool records, the catalogue and the lock: what `fm toolroom.*`
     # resolves against.
     "livery-toolroom-env>=0.5.1",
     # Content-addressed digest grammar and allowlist for release manifests.

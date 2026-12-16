@@ -12,7 +12,6 @@ from livery.extensions.pages import (
     DEFAULT_CONCURRENCY_GROUP,
     DEFAULT_ENVIRONMENT,
     DEFAULT_PATH,
-    PAGES_ACTIONS_PINS,
     PagesConfig,
     pages_enabled,
     read_pages_config,
@@ -73,10 +72,7 @@ def test_public_surface_and_lazy_getattr() -> None:
         assert hasattr(pages_pkg, name), name
     with pytest.raises(AttributeError, match="no_such_attr"):
         pages_pkg.no_such_attr  # noqa: B018
-    assert PAGES_ACTIONS_PINS["upload-pages"].startswith(
-        "actions/upload-pages-artifact@"
-    )
-    assert PAGES_ACTIONS_PINS["deploy-pages"].startswith("actions/deploy-pages@")
+    assert "PAGES_ACTIONS_PINS" not in pages_pkg.__all__
 
 
 def test_removed_pages_and_docs_publish_refuse_as_unknown_keys(

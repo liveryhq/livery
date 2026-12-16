@@ -97,8 +97,6 @@ class Blocker(Enum):
     CI_FAILING = "ci_failing"
     DISARMED = "disarmed"
     CLOSED = "closed"
-    BEHIND_BASE = "behind_base"
-    REVIEW_REQUIRED = "review_required"
     STALE_SET = "stale_set"  # the base moved in the release set's paths
 
 

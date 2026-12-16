@@ -812,9 +812,8 @@ def plan(
             low, high = sorted((held, fragment), key=lambda f: rank[f.owner])
             if low.owner not in overrides.get(high.owner, frozenset()):
                 fail(
-                    f"{path} is seeded by both {low.ref} and {high.ref}: {high.owner}"
-                    f' declares [replaces] "{low.ref}" = "<reason>" in its'
-                    " extension.toml to take it, or [deletes] to drop it"
+                    f"{path} has one owner, and {low.ref} and {high.ref} both"
+                    " provide it; neither requires the other"
                 )
             chosen[path] = high
         else:

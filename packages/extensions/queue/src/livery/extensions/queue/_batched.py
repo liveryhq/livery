@@ -1,6 +1,6 @@
 """Batched and speculative merge queue state machine over ``livery.forge``.
 
-Implements Phases 3 and 5 of ``notes/20261208-batched-merge-queue-plan.md``:
+Implements batched and speculative queue landing:
 
 - Strict FIFO admission within priority tier (urgent PRs never mix with normal
   PRs; fork PRs always fall back to serial landing on every forge).

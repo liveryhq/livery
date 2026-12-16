@@ -1,4 +1,4 @@
-"""Keep the tool records honest — `fm tools …`.
+"""Keep the tool records honest: ``fm toolroom.*``.
 
 The bridge never goes stale, because it transcribes nothing. A tool's
 *record* can: it describes the tool at the versions read, and tools

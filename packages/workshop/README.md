@@ -9,12 +9,12 @@ repository's whole `tasks.py` is `plugin("livery.workshop")`.
 - Extensions: the workspace contract names them, `fm sync` delivers their
   content (guidance rules, skills, hooks and agent settings), and the
   instance's own files always win.
-- Templates: `fm template.check` keeps rendered files byte-identical
+- Templates: `fm drift.check` keeps rendered files byte-identical
   to their source, `fm new.package.<template>` renders a member.
 - The forge lane, on [livery-forge](https://pypi.org/project/livery-forge/):
   `fm submit` gets a branch onto the remote verified (`--armed` lands
   it), with `fm status`, `fm ci.*`, `fm doctor`, and the workflow
   exits beside it.
-- The release train (`fm release.*`) and the update wave (`fm update`).
+- The release train (`fm workflow.release`) and the update wave (`fm workflow.update`).
 
 Part of the [livery monorepo](https://github.com/liveryhq/livery).

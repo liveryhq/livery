@@ -16,7 +16,6 @@ def test_the_public_surface_is_pinned() -> None:
         "DEFAULT_CONCURRENCY_GROUP",
         "DEFAULT_ENVIRONMENT",
         "DEFAULT_PATH",
-        "PAGES_ACTIONS_PINS",
         "PagesConfig",
         "__version__",
         "pages_enabled",
