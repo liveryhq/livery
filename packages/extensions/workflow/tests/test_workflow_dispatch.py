@@ -12,7 +12,7 @@ from livery.extensions.workflow._release_driver import await_wave, dispatch_flow
 from livery.footman import Failed
 from livery.forge import ForgeError
 from livery.forge.testing import FakeForge
-from livery.workshop._publish import MANIFEST
+from livery.workshop import format_manifest_trailer, release_manifest_path
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
 
 _FAILURES = (SystemExit, Failed)
@@ -43,10 +43,13 @@ def _stamp(
     trailer: str = "Changelog-At",
 ) -> str:
     """Commit a release manifest naming *members*; the stamping sha."""
-    (root / MANIFEST).write_text(
+    rel_path = release_manifest_path([d for d, _v in members])
+    target = root / rel_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
         json.dumps({"members": [{"dir": d, "version": v} for d, v in members]})
     )
-    _git(root, "add", MANIFEST)
+    _git(root, "add", rel_path)
     # A release squash: the pull request body's Changelog-At line becomes
     # the squash's message at the merge.
     point = _git(root, "rev-parse", "HEAD").strip()
@@ -227,10 +230,11 @@ def test_an_accepted_dispatch_without_a_run_times_out_naming_the_rerun(
 def _branch_stamp(root: Path, fake: FakeForge, branch: str) -> str:
     """A release branch's own stamp commit: the manifest, no Changelog-At line."""
     _git(root, "checkout", "-q", "-b", branch)
-    (root / MANIFEST).write_text(
-        json.dumps({"members": [{"dir": "thing", "version": "1.2.0"}]})
-    )
-    _git(root, "add", MANIFEST)
+    rel_path = release_manifest_path(("thing",))
+    target = root / rel_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"members": [{"dir": "thing", "version": "1.2.0"}]}))
+    _git(root, "add", rel_path)
     _git(root, "commit", "-qm", "chore(release): livery-thing v1.2.0")
     _git(root, "push", "-q", "-u", "origin", branch)
     sha = _git(root, "rev-parse", "HEAD").strip()
@@ -602,11 +606,6 @@ def test_concurrent_disjoint_waves_dispatch_both_without_conflict(
     rig: tuple[FakeForge, Path],
 ) -> None:
     """Two concurrent per-wave release squashes dispatch independently."""
-    from livery.extensions.workflow._release_driver import (
-        _format_manifest_trailer,
-        _wave_manifest_path,
-    )
-
     fake, root = rig
     repo = fake.repository(OWNER, NAME)
 
@@ -617,7 +616,7 @@ def test_concurrent_disjoint_waves_dispatch_both_without_conflict(
             "mined-at": point,
             "members": [{"dir": member, "name": f"pkg-{member}", "version": version}],
         }
-        rel_path = _wave_manifest_path((member,))
+        rel_path = release_manifest_path((member,))
         target = root / rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(payload) + "\n", encoding="utf-8")
@@ -628,7 +627,7 @@ def test_concurrent_disjoint_waves_dispatch_both_without_conflict(
             "-qm",
             f"chore(release): released pkg-{member} v{version}",
             "-m",
-            f"Changelog-At: {point}\n{_format_manifest_trailer(payload)}",
+            f"Changelog-At: {point}\n{format_manifest_trailer(payload)}",
         )
         _git(root, "push", "-q", "origin", "main")
         sha = _git(root, "rev-parse", "HEAD").strip()

@@ -324,7 +324,7 @@ class CIWorkspaceSpec:
     ) -> tuple[str, ...]:
         """Derive Conan recipe cache-key globs from configured *package_roots*.
 
-        Keeps the legacy two-level ``packages/*/conanfile.py`` and
+        Emits the two-level ``packages/*/conanfile.py`` and
         ``packages/*/*/conanfile.py`` globs for default single-root
         workspaces without deeper packages, and emits recursive
         ``<root>/**/conanfile.py`` globs otherwise.

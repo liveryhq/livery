@@ -6,10 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from livery.footman import fail
 from livery.forge import ci_host, default_ci_host
 from livery.workshop import (
-    load_contract_unjudged,
     read_contract,
     read_deploy_policy,
     resolve_destinations,
@@ -73,31 +71,14 @@ def _resolved_ci_host(contract: Mapping[str, object]) -> str:
     return default_ci_host(kind or "github")
 
 
-def _refuse_legacy_pages(root: Path) -> None:
-    raw = load_contract_unjudged(root / "workshop.toml")
-    if "pages" in raw:
-        fail(
-            "[pages] has been replaced by [[destinations.site]] with"
-            ' provider = "pages"; migrate your workshop.toml'
-        )
-    docs_table = raw.get("docs")
-    if isinstance(docs_table, Mapping) and "publish" in docs_table:
-        fail(
-            "[docs] publish has been replaced by [[destinations.site]];"
-            " migrate your workshop.toml"
-        )
-
-
 def read_pages_config(root: Path) -> PagesConfig:
     """Read and validate Pages destination configuration from *root*'s contract.
 
-    Reads ``[[destinations.site]]`` via [livery.workshop.resolve_destinations][]
-    and refuses legacy ``[pages]`` / ``[docs] publish`` keys cleanly. When no
-    ``[[destinations.site]]`` target is declared, defaults to enabled on CI
-    hosts supporting ``pages_deploy`` (GitHub Actions, GitLab CI) under
+    Reads ``[[destinations.site]]`` via [livery.workshop.resolve_destinations][].
+    When no ``[[destinations.site]]`` target is declared, defaults to enabled
+    on CI hosts supporting ``pages_deploy`` (GitHub Actions, GitLab CI) under
     ``[deploy] mode = "normal"``.
     """
-    _refuse_legacy_pages(root)
     contract = read_contract(root)
     host_name = _resolved_ci_host(contract)
     supported = ci_host(host_name).supports("pages_deploy")

@@ -196,7 +196,9 @@ def _build_synthetic_publish_repo(tmp_path: Path) -> tuple[Path, Path, str]:
         '__version__ = "0.2.0"\n',
         encoding="utf-8",
     )
-    (ws / ".release-manifest.json").write_text(
+    manifest_path = ws / ".release-manifests" / "demo.json"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(
         json.dumps(
             {"members": [{"dir": "demo", "name": "smoke-demo", "version": "0.2.0"}]}
         ),

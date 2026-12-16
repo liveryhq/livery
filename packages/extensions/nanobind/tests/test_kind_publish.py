@@ -87,7 +87,11 @@ def cross_train(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         (root / "packages" / member / "CHANGELOG.md").write_text(
             "# Changelog\n\n## [0.3.0]\n\n- x\n"
         )
-    (root / ".release-manifest.json").write_text(
+    from livery.workshop import release_manifest_path
+
+    manifest_file = root / release_manifest_path(("geometry", "ext"))
+    manifest_file.parent.mkdir(parents=True, exist_ok=True)
+    manifest_file.write_text(
         '{"schema": 1, "members": ['
         '{"dir": "geometry", "name": "acme-geometry", "version": "0.3.0"},'
         ' {"dir": "ext", "name": "acme-ext", "version": "0.3.0"}]}\n'

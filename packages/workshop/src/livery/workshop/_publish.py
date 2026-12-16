@@ -41,12 +41,6 @@ from livery.workshop._packages import Package, discover_packages
 if TYPE_CHECKING:
     from livery.workshop._registries import RegistryTarget
 
-#: The legacy single-file release record at the workspace root.
-#: Historical release squashes committed this path; newer concurrent
-#: waves commit per-wave records under `MANIFESTS_DIR` and embed a
-#: canonical ``Release-Manifest`` trailer in the squash commit message.
-MANIFEST = ".release-manifest.json"
-
 #: Directory holding per-wave release manifests (``<wave-slug>.json``) so
 #: concurrent disjoint release branches never conflict on one root file.
 MANIFESTS_DIR = ".release-manifests"
@@ -59,10 +53,14 @@ _MANIFEST_TRAILER_RE = re.compile(r"^Release-Manifest: (\{.*\})\r?$", re.M)
 
 
 def release_manifest_path(members: Sequence[str]) -> str:
-    """Deterministic per-wave manifest path under `MANIFESTS_DIR` for *members*."""
+    """Deterministic per-wave manifest path under `MANIFESTS_DIR` for *members*.
+
+    Raises:
+        ValueError: when *members* contains no non-empty member names.
+    """
     ordered = tuple(sorted(dict.fromkeys(m for m in members if m)))
     if not ordered:
-        return MANIFEST
+        raise ValueError("release manifest requires at least one member")
     if len(ordered) == 1:
         slug = git.slug(ordered[0])
         if len(slug) > 48:
@@ -117,7 +115,6 @@ def manifest_at(root: Path, ref: str) -> tuple[str, str]:
     Checks, in order:
     1. An embedded ``Release-Manifest: {...}`` trailer in *ref*'s commit message.
     2. A per-wave ``.release-manifests/<wave>.json`` added or modified by *ref*.
-    3. The legacy root ``.release-manifest.json`` file at *ref*.
     """
     try:
         message = git.commit_message(root, ref)
@@ -140,9 +137,6 @@ def manifest_at(root: Path, ref: str) -> tuple[str, str]:
         ]
         if len(readable) == 1:
             return readable[0]
-    legacy = git.file_at(root, ref, MANIFEST)
-    if legacy:
-        return legacy, MANIFEST
     return "", ""
 
 
@@ -190,8 +184,9 @@ def discover_release(root: Path, ref: str) -> tuple[tuple[Package, str], ...]:
     """The members the release squash at *ref* releases, each with its version.
 
     The members and their versions are the release's member list,
-    ``.release-manifest.json``, as committed at *ref*: the record the
-    release branch writes when it prepares the set. They come in
+    committed at *ref* as a per-wave ``.release-manifests/<wave>.json``
+    file or embedded in the ``Release-Manifest`` commit trailer: the
+    record the release branch writes when it prepares the set. They come in
     release order, every dependency before its dependents
     ([livery.workshop.order_topologically][]). A rider file in the
     squash changes nothing here, which is what makes hand-editing a
@@ -217,8 +212,8 @@ def discover_release(root: Path, ref: str) -> tuple[tuple[Package, str], ...]:
     if pairs is None:
         fail(
             f"this commit is not a release squash: it carries no readable"
-            f" {MANIFEST} or {MANIFESTS_DIR}/<wave>.json manifest (or"
-            f" {MANIFEST_TRAILER} trailer), the member list a release branch"
+            f" {MANIFESTS_DIR}/<wave>.json manifest or"
+            f" {MANIFEST_TRAILER} trailer, the member list a release branch"
             " commits. Publish runs on the merge commit of a workflow.release"
             " PR; pass --ref=<squash sha> when HEAD has moved past it."
         )
@@ -1266,9 +1261,6 @@ def isolated_publish_release(
             done[package.path].set()
 
     return _run_wave(ordered, _run_member, receipts, failures)
-
-
-RELEASE_MANIFEST = MANIFEST
 
 
 @dataclass(frozen=True)

@@ -1652,7 +1652,7 @@ def remove_secret(
     """Delete CI secret *name* from its protected environment or repository scope.
 
     When *repo_scope* is True, deletes *name* at repository/project scope
-    (useful for cleaning up legacy repository-scoped secrets). Otherwise
+    (for removing repository-scoped secrets). Otherwise
     resolves the target environment from *environment* or the secret's
     role in ``[ci.environments]`` (refusing on GitHub when neither an
     explicit environment nor a default role exists and *repo_scope* is

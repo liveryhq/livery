@@ -147,15 +147,3 @@ def docs_requirements(root: Path) -> tuple[str, ...]:
         for generator in package_generators(package):
             union.update(generator.requires)
     return tuple(sorted(union))
-
-
-def refuse_legacy_docs_publish(root: Path) -> None:
-    """Refuse legacy ``[docs] publish`` with migration guidance."""
-    raw = load_contract_unjudged(root / "workshop.toml")
-    table = raw.get("docs")
-    if isinstance(table, Mapping) and "publish" in table:
-        fail(
-            "[docs] publish has been replaced by [[destinations.site]]"
-            ' (provider = "pages", "docs-container", or "docs-ssh");'
-            " migrate your workshop.toml"
-        )

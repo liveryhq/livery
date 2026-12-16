@@ -856,7 +856,7 @@ def test_a_job_naming_labels_fans_out_over_the_runners_its_function_names(
 def test_a_job_naming_cache_dir_renders_a_github_cache_step(
     package: Path,
 ) -> None:
-    from livery.workshop._ci_generate import _job_cache_step
+    from livery.forge import GithubActionsHost
 
     found = _declare(
         package,
@@ -865,7 +865,7 @@ def test_a_job_naming_cache_dir_renders_a_github_cache_step(
     )
     (docs,) = found.additions.jobs
     assert docs.job.cache_dir == ".workshop/.cache/zensical"
-    step = _job_cache_step(docs.job)
+    step = GithubActionsHost().cache_step(docs.job.name, docs.job.cache_dir)
     assert "path: .workshop/.cache/zensical\n" in step
     assert (
         "docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}-" in step

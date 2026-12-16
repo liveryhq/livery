@@ -195,7 +195,7 @@ def _entry(
             # platform where a replaced link means the same thing.
             overrides.append(link.name)
             return False, ""
-        # Stale (or legacy-owned without a digest): ours to refresh.
+        # Stale (or without a recorded digest): ours to refresh.
         _remove(link)
         return True, _make_link(link, target)
     if link.is_dir() and not any(link.iterdir()):

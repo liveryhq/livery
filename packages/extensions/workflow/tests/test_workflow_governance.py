@@ -151,7 +151,11 @@ def test_the_check_title_task_refuses_a_drifted_title(
     (member / "workshop.toml").write_text(
         'extensions = ["python"]\nname = "livery-core"\n'
     )
-    (root / ".release-manifest.json").write_text(
+    from livery.workshop import release_manifest_path
+
+    manifest_file = root / release_manifest_path(("core",))
+    manifest_file.parent.mkdir(parents=True, exist_ok=True)
+    manifest_file.write_text(
         '{"schema": 1, "members": [{"dir": "core", "name": "livery-core",'
         ' "version": "0.2.0"}]}\n'
     )

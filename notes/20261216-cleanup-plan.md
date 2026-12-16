@@ -1,6 +1,6 @@
 # Repository cleanup before review fixes
 
-Status: Phase C1 done 2026-12-16; Phases C2 to C6 pending (derived from `../livery-review/CLEANUP.md` against `5c7fcc897`, executed on `8c0216f2f`).
+Status: Phases C1 and C2 done 2026-12-16; Phases C3 to C6 pending (derived from `../livery-review/CLEANUP.md` against `5c7fcc897`).
 
 ## Ground-truth contracts (do not violate)
 
@@ -9,7 +9,7 @@ Status: Phase C1 done 2026-12-16; Phases C2 to C6 pending (derived from `../live
 3. **One-time migration runs before fallback deletion:** In Phase C3, `refs/workshop/metrics` compaction and `refs/workshop-trace/about/*` ref sweeping run and are verified empty on `origin` before `compact_legacy_metrics` and `LEGACY_ABOUT` are deleted.
 4. **In-flight review-fix seams stay untouched:** `signer_workflow` (4 tool records, needed for `RG1`), queue batch `created_at` (needed for `Q6`), `ingest_release` and `poll_upstream` (needed for `RG5`), and `npm_cooldown_args` (deferred to the JS/Astro plan for `DA9`) are not deleted by this plan.
 5. **Dotfiles survive path normalisation:** Replacing `.lstrip("./")` never strips a leading `.` from dotfiles or dot-directories such as `.coveragerc`, `.gitignore`, or `.github/workflows/*.yml`, while still stripping leading `./` prefixes.
-6. **Package boundaries and layering stay intact:** `livery.forge` imports only the Python standard library at import time, no `livery/__init__.py` is created, and each package's public `__all__` test is updated only for intentional removals or renames (`livery.workshop.POINT_VARIABLE` removed, `livery.workshop.point_runs` renamed to `trigger_runs`, `livery.extensions.pages.PAGES_ACTIONS_PINS` removed).
+6. **Package boundaries and layering stay intact:** `livery.forge` imports only the Python standard library at import time, no `livery/__init__.py` is created, and each package's public `__all__` test is updated only for intentional removals, renames, or public seam exports (`livery.workshop.POINT_VARIABLE` and `RELEASE_MANIFEST` removed, `point_runs` renamed to `trigger_runs`, per-wave manifest helpers exported from `livery.workshop`, `livery.extensions.pages.PAGES_ACTIONS_PINS` removed).
 7. **Refusals and regressions tested first:** Every deletion that changes a refusal path, removes a verb, or fixes path normalisation gets its test before or beside the change, and every phase lands gate-green (`fm check`).
 
 ## Scope and deferred items
@@ -63,10 +63,10 @@ Each phase is small enough to land gate-green and merge alone.
   - Reword "legacy" labels in `_templates.py:604-607`, `packages/forge/src/livery/forge/_ci_types.py:323-331`, `_materialise.py:198`, and `_governance.py:1650-1653` to describe their active present-tense rules.
 
 **Acceptance:**
-- [ ] `test ! -e .release-manifest.json` exits 0.
-- [ ] `git grep -n "refuse_legacy\|GENERATED_MARKS\|_job_cache_step\|\.release-manifest\.json" packages/` prints 0 lines (excluding `CHANGELOG.md` and `forge/_ci_actions.py` which owns its own `_job_cache_step` method).
-- [ ] `fm test packages/workshop packages/forge packages/extensions/workflow packages/extensions/cloudflare packages/extensions/docs packages/extensions/pages` exits 0, including tests verifying that a commit with no trailer and no `.release-manifests/` touch returns empty manifest text and that `release_manifest_path(())` refuses.
-- [ ] `fm check` exits 0.
+- [x] `test ! -e .release-manifest.json` exits 0 (`.release-manifest.json` exists: `False`).
+- [x] Pattern scan for `refuse_legacy|GENERATED_MARKS|_job_cache_step|\.release-manifest\.json` across `packages/` and `tests/` (excluding `CHANGELOG.md`) prints 0 unexpected lines (only `packages/forge/src/livery/forge/_ci_actions.py` lines 422 and 1184, which own `GithubActionsHost._job_cache_step`).
+- [x] `fm test` across `packages/workshop` (2,085 tests), `packages/forge` (590 tests), `packages/extensions/workflow` (457 tests), `packages/extensions/cloudflare` (33 tests), `packages/extensions/docs` (100% pass), and `packages/extensions/pages` (23 tests) exits 0, including new assertions in `test_workshop_publish.py` verifying `manifest_at` returns `("", "")` on commits with no trailer and no `.release-manifests/` touch and `release_manifest_path(())` raises `ValueError`.
+- [x] `fm -C=.claude/worktrees/cleanup-c2 check` exits 0 (`ok check (6m41s)`, 427 units proved green).
 
 ### Phase C3: Compact live state store once, then delete age-out fallbacks
 
@@ -164,6 +164,7 @@ None introduced by this plan. Phase C3 retires the temporary `LEGACY_ABOUT` and 
 - **2026-12-16 (Willem):** Include the 26 `.lstrip("./")` fixes (`D1`) in this cleanup plan; leave published em-dash cleanup (`DC12`) for a dedicated docs pass. Note that splitting `astro` into a JS package-manager base extension (Node/Bun) plus Astro belongs in its own feature plan alongside `DA9`.
 - **2026-12-16 (Phase C1 execution):** Kept `packages/workshop/tests/test_workshop_seeds.py` under its current name because it tests the `workshop_seeds.py` git test-fixture cloner rather than the retired `content/seeds/` scaffolding directory.
 - **2026-12-16 (Phase C1 execution):** Renamed public `livery.workshop.point_runs` to `livery.workshop.trigger_runs` (alongside removing `POINT_VARIABLE`) and renamed `PROJECT_SEEDS` to `PROJECT_STARTERS` and the `"seed"` provenance channel to `"starter"` so no trigger-point or retired-seed API names remain.
+- **2026-12-16 (Phase C2 execution):** Removed `livery.workshop.RELEASE_MANIFEST` from `__all__` and exported `MANIFESTS_DIR`, `MANIFEST_TRAILER`, `format_manifest_trailer`, `manifest_at`, `manifest_from_message`, `manifest_paths_in_commit`, and `release_manifest_path` from `livery.workshop` so `livery.extensions.workflow._release_driver` calls them directly without private reaches or duplicated implementations.
 
 ## Audit
 
@@ -181,7 +182,21 @@ None introduced by this plan. Phase C3 retires the temporary `LEGACY_ABOUT` and 
   - `packages/forge/` untouched; stdlib-only import invariant intact (`test_forge` and `layering.graph` green).
   - `test_workshop_package.py` updated strictly for the removal of `POINT_VARIABLE`, rename of `point_runs` to `trigger_runs`, and plugin rename `_pytest_triggers`.
   - Refusal test in `test_workshop_pytest_triggers.py` proves `--workshop-point` is rejected with pytest exit code 4 (usage error).
-- **Verdict:** Phase C1 complete and gate-green; ready to commit when requested.
+- **Verdict:** Phase C1 complete and gate-green; landed as PR #2249 (`b23ac10c`).
+
+### Phase C2 audit (2026-12-16)
+
+- **Worktree:** `.claude/worktrees/cleanup-c2` on branch `refactor/cleanup-c2` (branched from `b23ac10c`).
+- **Acceptance evidence:**
+  - `.release-manifest.json` deleted (`exists() == False`).
+  - Pattern audit (`refuse_legacy|GENERATED_MARKS|_job_cache_step|\.release-manifest\.json`) over `packages/` and `tests/` (excluding `CHANGELOG.md`): 2 hits, both `packages/forge/src/livery/forge/_ci_actions.py` owning its own `_job_cache_step` method.
+  - `fm -C=.claude/worktrees/cleanup-c2 layering`: exit 0 (`ok layering`, all 6 checks green).
+  - `fm -C=.claude/worktrees/cleanup-c2 check`: exit 0 (`ok check (6m41s)`, all 427 units proved green).
+- **Contracts verified:**
+  - Active behaviour intact on single-root `packages/` layouts (`_templates.py`, `forge/_ci_types.py`), copy-platform empty-digest handling (`_materialise.py`), and `workflow.secret.delete --repo` (`_governance.py`), with "legacy" wording removed from comments and docstrings.
+  - No `livery/__init__.py` exists; `livery.forge` stays stdlib-only at import time (`test_forge`: 590 tests green).
+  - `test_workshop_package.py` pins removal of `RELEASE_MANIFEST` and presence of `MANIFESTS_DIR` and `release_manifest_path`; `test_workshop_publish.py` verifies `release_manifest_path(())` raises `ValueError` and `manifest_at` returns `("", "")` on commits with no trailer and no `.release-manifests/` touch.
+- **Verdict:** Phase C2 complete and gate-green.
 
 ## Open
 
