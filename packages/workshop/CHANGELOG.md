@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.19.0] - 2026-12-16
+
+### Added
+
+- Deploy livery.sh via livery-extensions-cloudflare instead of wrangler by @willemkokke
+
+### Fixed
+
+- Filter uninstalled workshop-config tables and govern on initial branch push by @willemkokke
+
+### Changed
+
+- Make isolated govern and admin-ladder tests hermetic in wheel venv by @willemkokke
+
 ## [0.18.0] - 2026-12-15
 
 ### Added
