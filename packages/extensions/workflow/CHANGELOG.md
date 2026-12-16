@@ -2,6 +2,12 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.4.1] - 2026-12-16
+
+### Fixed
+
+- Allow workflow.update --fix in CI and make missing optional grants informational by @willemkokke
+
 ## [0.4.0] - 2026-12-15
 
 ### Added
