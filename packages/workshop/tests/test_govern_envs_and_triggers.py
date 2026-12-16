@@ -20,8 +20,8 @@ from livery.workshop import (
     _ci_tasks,
     _declaration,
     _governance,
-    _points,
     _security,
+    _triggers,
 )
 from livery.workshop._governance import (
     DeclaredEnvironment,
@@ -167,7 +167,7 @@ def test_assert_configuration_provisions_declared_and_prunes_stale_environments(
     )
     monkeypatch.setattr(_governance, "unknown_owners", lambda *_a, **_kw: ())
     monkeypatch.setattr(_governance, "governance_entries", lambda _root: ())
-    monkeypatch.setattr(_points, "emitted_points", lambda _root: ())
+    monkeypatch.setattr(_triggers, "emitted_triggers", lambda _root: ())
 
     # Security findings before configure: flags missing declared envs + stale "bot",
     # does NOT flag unmanaged "github-pages".
@@ -234,7 +234,7 @@ def test_push_paths_retention_days_and_dynamic_trigger_autocomplete(
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(_points, "_mounted", lambda name: name == "extensions")
+    monkeypatch.setattr(_triggers, "_mounted", lambda name: name == "extensions")
     monkeypatch.setattr(_ci_tasks, "workspace_root", lambda: root)
     assert "tool-hosts" in _ci_tasks._dispatchable_triggers()
     assert "tool-hosts" in _ci_tasks._all_triggers()
@@ -268,7 +268,7 @@ def test_push_paths_retention_days_and_dynamic_trigger_autocomplete(
         (),
     )
     assert len(ext_triggers) == 1
-    assert ext_triggers[0].point.push_paths == (
+    assert ext_triggers[0].trigger.push_paths == (
         "packages/reg/**",
         ".github/workflows/**",
     )
@@ -297,7 +297,7 @@ def test_push_paths_retention_days_and_dynamic_trigger_autocomplete(
             "retention-days": 1,
         },
         ("ci", "jobs"),
-        extra_triggers={"tools-publish": ext_triggers[0].point},
+        extra_triggers={"tools-publish": ext_triggers[0].trigger},
     )
     assert ext_job.job.retention_days == 1
 

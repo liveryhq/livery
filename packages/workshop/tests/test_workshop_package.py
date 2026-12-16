@@ -103,6 +103,9 @@ def test_the_surface_is_declared() -> None:
     assert "send_change" in workshop_module.__all__
     assert "follow" in workshop_module.__all__
     assert "main_check_policy" in workshop_module.__all__
+    assert "trigger_runs" in workshop_module.__all__
+    assert "POINT_VARIABLE" not in workshop_module.__all__
+    assert "point_runs" not in workshop_module.__all__
     assert "start_context" not in workshop_module.__all__
     assert "submit_body_context" not in workshop_module.__all__
     for name in workshop_module.__all__:
@@ -182,13 +185,12 @@ PLUGINS = (
     "_pytest_console",
     "_pytest_examples",
     "_pytest_layout",
-    "_pytest_points",
     "_pytest_speed",
+    "_pytest_triggers",
 )
 
 #: What those plugins read of the workshop.
 PLUGINS_READ = (
-    "POINT_VARIABLE",
     "SPEED_FILE_VARIABLE",
     "TRIGGER_VARIABLE",
     "is_example",

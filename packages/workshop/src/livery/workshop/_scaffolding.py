@@ -1,12 +1,11 @@
-"""Write the files a birth starts with, which are the workspace's own afterwards.
+"""Write the starter files a birth starts with, owned by the workspace afterwards.
 
-A workspace's birth writes the seed tree ``project``. A package's birth
-writes the seed tree ``package-base``, then the files of the template
-the package is born from. A seed is a file an extension ships under
-``content/seeds/<tree>/``, and every extension of the workspace's stack
-adds the seeds it ships for the tree: the base's ``package-base`` holds
-the docs page and its nav, and a listed extension such as the
-changelog's adds its own.
+A workspace's birth writes the written-once root files (``content/once/root/``).
+A package's birth writes the written-once package files
+(``content/once/package/``), then the files of the template or preset the
+package is born from. Every extension of the workspace's stack adds the
+written-once files it ships: the base holds the docs page and its nav, and a
+listed extension such as changelog adds its own.
 
 A template is declared under ``[templates.<name>]`` by an installed
 extension's ``extension.toml``, or by the base's ``contract.toml``: its
@@ -46,13 +45,9 @@ wrapping its whole body in ``{% if <variable> %}`` and ``{% endif %}``.
 A file that exists is never touched, and nothing is receipted: once
 written, a file belongs to the workspace, and no step judges it.
 
-For one path, a template's file wins over the seeds and over the files
-of the template it extends. Two extensions seeding one path of a tree
-follow the shipped files' rule instead: the one later in composition
-order, which requires the other, declares the other's under
-``[replaces]`` or ``[deletes]`` in its ``extension.toml``, or the birth
-refuses naming both. The fragment
-engine keeps the composed files current; this module writes these once.
+For one path, a template's file wins over written-once starter files and
+over the files of the template it extends. The fragment engine keeps the
+composed files current; this module writes these once.
 """
 
 from __future__ import annotations
@@ -71,9 +66,6 @@ from livery.workshop._fragment_engine import Fragment
 if TYPE_CHECKING:
     from livery.workshop._declaration import Answer, DeclaredTemplate, TemplateOption
 
-SEEDS = "seeds"
-"""The legacy `content/` subdirectory an extension's seeds lived under."""
-
 TEMPLATES = "templates"
 """The `content/` subdirectory a template's files live under, by its name."""
 
@@ -89,8 +81,8 @@ PROJECT = "project"
 PACKAGE_BASE = "package-base"
 """The tree every package's birth writes before its preset's files."""
 
-#: The base's project seeds, which `fm explain` names as seeds.
-PROJECT_SEEDS = ("docs/index.md", "README.md", "LICENSE")
+#: The base's project starter files, which `fm explain` names as starters.
+PROJECT_STARTERS = ("docs/index.md", "README.md", "LICENSE")
 
 
 def app_option(directory: Path) -> str:
@@ -146,7 +138,7 @@ def _validate_dist_name(value: str) -> None:
 
 
 def derived(facts: Mapping[str, Any]) -> dict[str, str]:
-    """The names a package's seeds derive from its name and its namespace.
+    """The names a package's templates derive from its name and its namespace.
 
     An explicit ``module`` answer overrides the path derivation so a deep
     organizational folder never forces a deep import path. Otherwise the
@@ -711,8 +703,8 @@ def _shipped(order: Sequence[str], tree: str) -> list[Fragment]:
     """Each listed extension's written-once fragments for *tree*.
 
     Reads `content/once/root/` for ``project`` and `content/once/package/`
-    for ``package-base``, plus legacy `content/seeds/<tree>/`, with any
-    ``[fragments."<target>"]`` `when` guard overlay applied.
+    for ``package-base``, with any ``[fragments."<target>"]`` `when` guard
+    overlay applied.
     """
     from livery.workshop._fragment_engine import PACKAGE_PREFIX
     from livery.workshop._shipped_files import (
@@ -730,22 +722,20 @@ def _shipped(order: Sequence[str], tree: str) -> list[Fragment]:
         if content is None:
             continue
         overlays = _fragment_overlays(extension, ())
-        for base, named in (
-            (content / ONCE_CONTENT / once_sub, f"{ONCE_CONTENT}/{once_sub}"),
-            (content / SEEDS / tree, f"{SEEDS}/{tree}"),
-        ):
-            for frag in _fragments(extension, base, named, once=True):
-                _once, when = overlays.get(f"{target_prefix}{frag.target}", (True, ""))
-                if when:
-                    frag = Fragment(
-                        frag.owner,
-                        frag.name,
-                        frag.target,
-                        source=frag.source,
-                        once=True,
-                        when=when,
-                    )
-                found.append(frag)
+        base = content / ONCE_CONTENT / once_sub
+        named = f"{ONCE_CONTENT}/{once_sub}"
+        for frag in _fragments(extension, base, named, once=True):
+            _once, when = overlays.get(f"{target_prefix}{frag.target}", (True, ""))
+            if when:
+                frag = Fragment(
+                    frag.owner,
+                    frag.name,
+                    frag.target,
+                    source=frag.source,
+                    once=True,
+                    when=when,
+                )
+            found.append(frag)
     return found
 
 
@@ -802,7 +792,7 @@ def plan(
         _render,  # pyright: ignore[reportPrivateUsage]
         _resolve,  # pyright: ignore[reportPrivateUsage]
     )
-    from livery.workshop._shipped_files import declared, ownership_overrides
+    from livery.workshop._shipped_files import ownership_overrides
 
     def rendered(fragment: Fragment) -> str:
         return _render(
@@ -814,8 +804,8 @@ def plan(
     overrides = ownership_overrides(order)
     rank = {name: index for index, name in enumerate(order)}
     chosen: dict[str, Fragment] = {}
-    seeds = _shipped(order, tree)
-    for fragment in _resolve(declared(seeds, order, seeds=True), order):
+    starters = _shipped(order, tree)
+    for fragment in _resolve(starters, order):
         path = rendered(fragment)
         held = chosen.get(path)
         if held is not None and held.owner != fragment.owner:
@@ -1010,7 +1000,6 @@ def create_package(
         ONCE_CONTENT,
         PACKAGE_CONTENT,
         _fragment_overlays,  # pyright: ignore[reportPrivateUsage]
-        declared,
         ownership_overrides,
     )
 
@@ -1128,13 +1117,10 @@ def create_package(
                         when=when,
                     )
                 )
-        # Written-once package fragments (extensions' starter files + legacy seeds)
-        for base_dir, tag in (
-            (content / ONCE_CONTENT / PACKAGE_CONTENT, f"{ONCE_CONTENT}/"),
-            (content / SEEDS / PACKAGE_BASE, f"{SEEDS}/{PACKAGE_BASE}/"),
-        ):
-            if not base_dir.is_dir():
-                continue
+        # Written-once package fragments (extensions' starter files)
+        base_dir = content / ONCE_CONTENT / PACKAGE_CONTENT
+        tag = f"{ONCE_CONTENT}/"
+        if base_dir.is_dir():
             for source in sorted(base_dir.rglob("*"), key=lambda p: p.as_posix()):
                 if not source.is_file() or "__pycache__" in source.parts:
                     continue
@@ -1154,7 +1140,6 @@ def create_package(
                         when=when,
                     )
                 )
-    fragments = declared(fragments, owners)
 
     # Preset-only files (files belonging to no extension, e.g. workshop-extension)
     full_order = list(owners)

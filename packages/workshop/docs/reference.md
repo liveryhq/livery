@@ -539,7 +539,7 @@ or the rule's answer over nothing. The base declares:
 | `python.docs-group` | workspace | the lines of the root project file's `docs` dependency group | the union |
 | `release-notes` | workspace | the provider that writes each release's notes | one answer, the nearest by requires |
 | `store.series` | workspace | the state store's series an extension keeps, which the janitor bounds and `fm store.ls` lists | the union |
-| `job-built-members` | workspace | each member a job of the release point builds before the wave, its path to the job's name | the union; a member two answers give different jobs refuses |
+| `job-built-members` | workspace | each member a job of the release trigger builds before the wave, its path to the job's name | the union; a member two answers give different jobs refuses |
 | `checkout-inputs` | workspace | the inputs the checkout step of the rendered GitHub and Gitea workflows passes to the checkout action, each name to its value as the workflow writes it; GitLab's runner checks out by itself and reads none | the union; an input two answers give different values refuses, and so does one the step sets from the job's declaration (`ref`, `fetch-depth`, `fetch-tags`, `token`) or a value that is not a string |
 | `ci.fold` | workspace | how the gate job folds a file a check leg's shards each left into the platform leg's one file, by the file's name: a function called with the shards' files in shard order | the union; a file two answers fold refuses, and a file nobody folds is red by name in the fold |
 | `reaches` | workspace | what a change reaches beyond its own packages and their dependents: functions, each called with the run's `Changes`, that map each changed path they widen to why and to the paths of the members it reaches; asked while a changed path lies inside a package | the union; every member an answer names runs with its dependents, and an answer that raises, or names a path outside the members, runs everything |
@@ -588,7 +588,7 @@ from the declarations it reads as it mounts the installed set, and
 makes them again when the installed set changes.
 `fm new.package --help` lists each with its `doc`, and `fm new.package`
 alone refuses as any group does, naming them. The birth writes the
-`package-base` seeds every package starts from, the base's docs page
+written-once starter files every package starts from, the base's docs page
 and what the listed extensions add to it, then the files of each
 template the born one extends, the template extended first and the born
 one last; for a path two of them write, the later one wins. The
@@ -931,12 +931,12 @@ An extension contributes CI jobs in its `extension.toml`, as the docs
 extension declares the `pull-request` trigger's `docs` job in
 `[ci.jobs.pull-request.docs]`.
 A workspace that does not list the extension renders no such job. A
-contributed job sits before the first job of its point that waits for
-it, else before the point's verdict job, else last. A table naming a
-job the point already has, declared, inherited or contributed, joins
+contributed job sits before the first job of its trigger that waits for
+it, else before the trigger's verdict job, else last. A table naming a
+job the trigger already has, declared, inherited or contributed, joins
 it instead of adding one; a join's `needs` join the needs of a job the
-point has of its own, and a join of a job the point inherits names
-none. A join of a point's own verdict job may name `judges`, tasks that
+trigger has of its own, and a join of a job the trigger inherits names
+none. A join of a trigger's own verdict job may name `judges`, tasks that
 judge the run: they run before the job collects the run's rows, and a
 red one stops the job before the verdict and the stamp, as a red
 builtin entry does; `judges` on any other job refuses.
@@ -1342,8 +1342,8 @@ absence.
   process starts for it. `fm check <paths>` checks exactly those files,
   or a directory's: every step whose claims reach one of them runs
   over them alone, and nothing is recorded as proved; `--safe-fix`
-  fixes without removing code, the post-edit hook's mode; `--point`
-  selects a CI point's tests. A named path that is no file or
+  fixes without removing code, the post-edit hook's mode; `--trigger`
+  selects a CI trigger's tests. A named path that is no file or
   directory in the workspace refuses, since checking nothing there
   would pass; the steps pass nothing through to a tool, so a tool's
   own arguments after `--` refuse the same way. `--shard=<i>of<n>`
@@ -1445,7 +1445,7 @@ absence.
   pytest the words after `--`.
 
 - The check legs run on every runner the contract names, with the
-  newest Python of a derived matrix; the nightly point runs the whole
+  newest Python of a derived matrix; the scheduled trigger runs the whole
   matrix, floor included, so the floor's legs cost runner minutes at
   night and no pull request time, and a floor-only failure reaches a
   person the next morning. A declared `[ci] python-versions` runs at
@@ -1461,7 +1461,7 @@ absence.
 - A pull request's check legs run on the runners
   `[ci] pull-request-runners` names, the first runner `[ci] runners`
   names when the key is absent; a push to main, a dispatch and the
-  nightly run every runner `[ci] runners` names. A one-runner pull
+  scheduled run every runner `[ci] runners` names. A one-runner pull
   request carries the other legs' coverage rows from main's record, so
   a package whose floor needs the platform legs' fresh rows on a pull
   request lists every runner, as the workshop's own repository does.
@@ -1706,7 +1706,7 @@ absence.
   whose pull request merged, and files and folders no code writes any
   more), then every series the workshop keeps, in the
   scope the run has: the checkout's local series on a machine, the
-  remote series too inside CI, where the merge point's gate job runs
+  remote series too inside CI, where the merge trigger's gate job runs
   it after every green run. Windows are enforced, aged rows and
   orphaned refs go, anything holding work stays and is named, the
   config directory is reported and never touched, and `--dry-run`
@@ -1993,15 +1993,15 @@ extension's measured suites among them. The gate job's collect folds
 the sections its judges left into the run's row, a number per
 package each, which `fm ci.timings` renders as a trend, and the
 job's last entry drops the per-run refs once every leg has completed
-green, so a red attempt leaves them for its re-run. A point with no
-gate job (the nightly, the release, a point a package contributes)
+green, so a red attempt leaves them for its re-run. A trigger with no
+gate job (scheduled, release, a trigger a package contributes)
 ends each of its jobs with `ci.metrics.record`: the job's half from
 the traces its entries left, the run's row collected from every half
 present, and the refs dropped by the last job to finish.
 
 | series | a row is | window | writer |
 | --- | --- | --- | --- |
-| `metrics` | one run: every job's times, the run's wall, and the sections its judges left, the coverage extension's percentages among them | 300 | the gate job; each job of a point without one |
+| `metrics` | one run: every job's times, the run's wall, and the sections its judges left, the coverage extension's percentages among them | 300 | the gate job; each job of a trigger without one |
 | `run/<id>/<leg>` | a job's half of its timing row, and the files its entries left, the suites the coverage extension measured with the scope it ran among them, until the run's last green job drops it | none | the leg |
 | `durations/<leg>` | one run on one platform leg: the seconds each item (a test file) took, every phase of every test in it summed over the leg's shards | 30 | the gate job's collect, after the fold |
 | `proved/<unit>/<platform>` | the unit-level proved record: fingerprint, recorded inputs, and provenance for one step unit on one platform | 200 | the gate job |
@@ -2046,7 +2046,7 @@ shard's wall and queue times from the newest run; the shards' own
 rows are no sections, and the movers and the speed and coverage
 sections read the platform legs alone. `fm janitor` bounds every series in the
 scope it runs in, windows, ages, and orphans, the remote ones from
-the merge point's gate job after every green run. The site's deploy
+the merge trigger's gate job after every green run. The site's deploy
 phase draws its coverage pages from main's coverage record, the union
 main's gate judged whatever its legs ran.
 
@@ -2069,7 +2069,7 @@ pytest plugin gives every test's git a global config of the
 session's own, with one identity.
 The workshop adds one guard to footman's `footman.test_guards` group,
 which puts back what an extension mount writes after every test: the
-listed extensions' steps, the jobs they add to the CI points and join,
+listed extensions' steps, the jobs they add to the CI triggers and join,
 the task tree a run keeps, and the mount's record. A step one test
 mounted therefore never judges the changes of a later test on the same
 worker. The guard also drops the check leg's label from the session's

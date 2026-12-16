@@ -20,10 +20,10 @@ from livery.workshop import (
     _governance,
     _legs,
     _packages,
-    _points,
     _proved,
     _quality,
     _steps,
+    _triggers,
     discover_packages,
     effective_package_runners,
     filter_packages_for_leg,
@@ -219,16 +219,16 @@ def test_shards_accept_optional_runners_and_refuse_unknown(tmp_path: Path) -> No
         ),
         packages={"cuda": '[ci]\nrunners = ["linux-gpu"]\n'},
     )
-    assert _points.check_shards(work) == [
+    assert _triggers.check_shards(work) == [
         "check-linux-3.14-1of2",
         "check-linux-3.14-2of2",
         "check-macos-3.14",
     ]
-    assert _points.pull_request_shards(work) == [
+    assert _triggers.pull_request_shards(work) == [
         "check-linux-3.14-1of2",
         "check-linux-3.14-2of2",
     ]
-    assert _points.optional_check_legs(work) == ["check-linux-gpu-3.14"]
+    assert _triggers.optional_check_legs(work) == ["check-linux-gpu-3.14"]
 
     # Unknown runner still refuses clearly.
     (work / "workshop.toml").write_text(
@@ -238,7 +238,7 @@ def test_shards_accept_optional_runners_and_refuse_unknown(tmp_path: Path) -> No
         encoding="utf-8",
     )
     with pytest.raises(Failed, match=r"\[ci\] shards names unknown"):
-        _points.check_shards(work)
+        _triggers.check_shards(work)
 
 
 # --- Defaults, resolution, leg parsing, and workshop-config ------------------
@@ -336,7 +336,7 @@ def test_workshop_config_defaults_and_enforced_platform_runners(
     # Rendered workflow reflects all three layers cleanly.
     facts = _ci_generate._facts(work)
     spec = _ci_generate.build_workspace_spec(
-        facts, "fm", _points.emitted_points(work), host_kind="github-actions"
+        facts, "fm", _triggers.emitted_triggers(work), host_kind="github-actions"
     )
     assert spec.runner_labels["linux"] == ("org-default", "linux")
     assert spec.runner_labels["linux-gpu"] == ("repo-gpu",)
@@ -620,7 +620,7 @@ def test_context_and_scoped_suite_respect_ci_leg_runner(
 def test_run_point_exports_fm_ci_runner_and_runner_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """run_point exports FM_CI_RUNNER and [ci.runner-env.<logical>] to entries."""
+    """run_trigger exports FM_CI_RUNNER and [ci.runner-env.<logical>] to entries."""
     work, _store = _init_repo(
         tmp_path,
         root_ci=(
@@ -641,7 +641,7 @@ def test_run_point_exports_fm_ci_runner_and_runner_env(
         return 0
 
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
-    _points.run_point(
+    _triggers.run_trigger(
         work,
         "pull-request",
         "check",

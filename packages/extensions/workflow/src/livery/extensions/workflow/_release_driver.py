@@ -1110,7 +1110,7 @@ class ReleaseDriver:
         return git.sha_of(self._root, f"origin/{self.base}")
 
     def on_merged(self) -> None:
-        """The merge point dispatches the wave; follow it to its verdict.
+        """The merge trigger dispatches the wave; follow it to its verdict.
 
         The wave's run is awaited by its id, then followed the way
         ``ci.status --trigger=release --wait`` follows it, so the act
@@ -1118,11 +1118,11 @@ class ReleaseDriver:
         say when each member is done. A wave timeout of zero reports
         the merge and names the dispatch verb as the confirmation
         instead of waiting: the engine's own tests run against a
-        forge with no merge point.
+        forge with no merge trigger.
         """
         if self._wave_timeout <= 0:
             print(
-                "  merged; the merge point dispatches the wave, confirm it with"
+                "  merged; the merge trigger dispatches the wave, confirm it with"
                 f" `{footman.prog()} workflow.release.dispatch`"
             )
             return
@@ -1139,14 +1139,14 @@ class ReleaseDriver:
         if run_id is None:
             fail(
                 "merged, but no release wave appeared within"
-                f" {self._wave_timeout:.0f}s: the merge point's dispatch job"
+                f" {self._wave_timeout:.0f}s: the merge trigger's dispatch job"
                 " runs after main's own verdict, so a red main or a slow"
                 " queue is the usual cause. The recovery is"
                 f" `{footman.prog()} workflow.release.dispatch` from any"
                 " checkout, which answers green once the wave is up."
             )
         print(
-            f"  merged; the merge point dispatched the wave, run {run_id}; the"
+            f"  merged; the merge trigger dispatched the wave, run {run_id}; the"
             " receipt tags say when each member is done"
         )
         run = next(
@@ -1660,7 +1660,7 @@ def dispatch_flow(
     try:
         repo.checks.dispatch(RELEASE_WORKFLOW, ref=base, inputs=inputs)
     except ForgeError as error:
-        # Red, never a printed line: the merge point's verdict is the
+        # Red, never a printed line: the merge trigger's verdict is the
         # exit code, and a wave that did not start leaves the release
         # uncut until someone reads the log.
         fail(
@@ -1760,7 +1760,7 @@ def _base_ref(root: Path, base: str) -> str:
     """``origin/<base>`` after a fetch when the clone knows it, else HEAD.
 
     The release squashes live on the base. HEAD equals the base on the
-    merge point and on a person's main, and differs on a release
+    merge trigger and on a person's main, and differs on a release
     branch, whose history lacks the squash it was merged as; a clone
     without the remote (a rig) has only HEAD.
     """
@@ -2115,7 +2115,7 @@ def workflow_release_dispatch(
 ) -> None:
     """Dispatch the release wave for a merged, unpublished release; green otherwise.
 
-    The merge point's last task, and the recovery gesture by hand:
+    The merge trigger's last task, and the recovery gesture by hand:
     it reads the manifest at HEAD and the receipts on the remote, so
     on a normal day it prints green, after a died merge run it
     dispatches, a wave in flight is reported with its run id, and a

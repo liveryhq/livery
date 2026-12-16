@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from livery import git
-from livery.workshop import _ci_context, _metrics, _points
+from livery.workshop import _ci_context, _metrics, _triggers
 from livery.workshop._ci_context import state_store
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
 
@@ -84,7 +84,7 @@ def test_a_run_with_no_earlier_row_is_due(
     work: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     output = tmp_path / "github_output"
-    result = _points.due_jobs(work, "scheduled", run=SCHEDULED, output=output)
+    result = _triggers.due_jobs(work, "scheduled", run=SCHEDULED, output=output)
     assert result == {"scheduled": True, "suite": True}
     assert output.read_text(encoding="utf-8") == "scheduled=true\nsuite=true\n"
     out = capsys.readouterr().out
@@ -98,7 +98,7 @@ def test_a_run_whose_last_row_has_no_verdict_is_due(work: Path, tmp_path: Path) 
     _write_metrics_row(work, run_id="4001", sha=sha, verdict="")
     _write_metrics_row(work, run_id="4002", sha=sha, verdict="cancelled")
     output = tmp_path / "github_output"
-    result = _points.due_jobs(work, "scheduled", run=SCHEDULED, output=output)
+    result = _triggers.due_jobs(work, "scheduled", run=SCHEDULED, output=output)
     assert result == {"scheduled": True, "suite": True}
     assert output.read_text(encoding="utf-8") == "scheduled=true\nsuite=true\n"
 
@@ -109,7 +109,7 @@ def test_a_dispatch_by_hand_is_due_on_an_unmoved_head(
     sha = git.head_sha(work)
     _write_metrics_row(work, run_id="4010", sha=sha, verdict="green")
     output = tmp_path / "github_output"
-    result = _points.due_jobs(work, "scheduled", run=DISPATCHED, output=output)
+    result = _triggers.due_jobs(work, "scheduled", run=DISPATCHED, output=output)
     assert result == {"scheduled": True, "suite": True}
     assert output.read_text(encoding="utf-8") == "scheduled=true\nsuite=true\n"
 
@@ -120,7 +120,7 @@ def test_a_head_that_has_not_moved_starts_no_job(
     sha = git.head_sha(work)
     _write_metrics_row(work, run_id="4020", sha=sha, verdict="green")
     output = tmp_path / "github_output"
-    result = _points.due_jobs(work, "scheduled", run=SCHEDULED, output=output)
+    result = _triggers.due_jobs(work, "scheduled", run=SCHEDULED, output=output)
     assert result == {"scheduled": False, "suite": False}
     assert output.read_text(encoding="utf-8") == "scheduled=false\nsuite=false\n"
     out = capsys.readouterr().out
@@ -128,7 +128,7 @@ def test_a_head_that_has_not_moved_starts_no_job(
 
     # A red verdict also counts as having reached a verdict on that head.
     _write_metrics_row(work, run_id="4021", sha=sha, verdict="red")
-    assert _points.due_jobs(work, "scheduled", run=SCHEDULED) == {
+    assert _triggers.due_jobs(work, "scheduled", run=SCHEDULED) == {
         "scheduled": False,
         "suite": False,
     }
@@ -137,7 +137,7 @@ def test_a_head_that_has_not_moved_starts_no_job(
     (work / "moved.txt").write_text("moved\n", encoding="utf-8")
     _git(work, "add", "moved.txt")
     _git(work, "commit", "-q", "-m", "feat: move head")
-    assert _points.due_jobs(work, "scheduled", run=SCHEDULED) == {
+    assert _triggers.due_jobs(work, "scheduled", run=SCHEDULED) == {
         "scheduled": True,
         "suite": True,
     }
@@ -156,19 +156,23 @@ def test_declared_if_changed_and_every_combine_on_a_scheduled_task(
         "if-changed = true\n",
         encoding="utf-8",
     )
-    entries = _points.declared(work)
+    entries = _triggers.declared(work)
     assert [(e.task, e.every, e.if_changed) for e in entries] == [
         ("toolroom.refresh", "2w", False),
         ("ci.e2e", "", True),
     ]
     # Off cadence with unmoved head: nothing due anywhere.
-    assert _points.due_jobs(work, "scheduled", run=SCHEDULED, on=date(2026, 9, 16)) == {
+    assert _triggers.due_jobs(
+        work, "scheduled", run=SCHEDULED, on=date(2026, 9, 16)
+    ) == {
         "scheduled": False,
         "suite": False,
     }
     # On cadence (even Monday) with unmoved head: toolroom.refresh wakes scheduled,
     # while suite stays skipped.
-    assert _points.due_jobs(work, "scheduled", run=SCHEDULED, on=date(2026, 9, 14)) == {
+    assert _triggers.due_jobs(
+        work, "scheduled", run=SCHEDULED, on=date(2026, 9, 14)
+    ) == {
         "scheduled": True,
         "suite": False,
     }

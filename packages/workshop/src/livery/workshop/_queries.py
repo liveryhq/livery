@@ -552,7 +552,7 @@ EDITOR_EXTENSIONS: Query[tuple[str, ...]] = Query("editor-extensions")
 #: base's own, which the janitor bounds and ``fm store.ls`` lists.
 STORE_SERIES: Query[tuple[Series | Keyed, ...]] = Query("store.series")
 
-#: The members a job of the release point builds before the wave, each
+#: The members a job of the release trigger builds before the wave, each
 #: member's path (``packages/<member>``) to the job's name: the wave
 #: publishes what the run collected for them, and the entry installs
 #: those of them uv installs after the tools.

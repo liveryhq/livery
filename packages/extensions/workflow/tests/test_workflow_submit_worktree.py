@@ -1208,9 +1208,9 @@ def test_status_and_ci_verbs_target_another_pr_by_number(
 
     # Mutually exclusive PR + --point fails cleanly.
     with pytest.raises(Failed, match="not both"):
-        runs_status_flow(repo, root, point="nightly", pr=target)
+        runs_status_flow(repo, root, trigger="nightly", pr=target)
     with pytest.raises(Failed, match="not both"):
-        logs_flow(repo, root, point="nightly", pr=target)
+        logs_flow(repo, root, trigger="nightly", pr=target)
 
     # Closed PR is inspectable via status_flow (allow_closed=True),
     # and follow_pull_request with pr_number tracks it from another branch.

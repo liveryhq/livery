@@ -66,7 +66,7 @@ def redraw_run(ctx: PhaseContext) -> None:
     """Draw the coverage pages from main's coverage record: the deploy phase's step.
 
     ``docs.publish`` runs it on the built site just before it publishes
-    the site, in the merge point's gate job after the union wrote the
+    the site, in the merge trigger's gate job after the union wrote the
     record, and then puts each declared report's tree into the site. A
     failure here fails the publish; the verdict was given before it.
     """
@@ -249,7 +249,7 @@ def _marks_read(root: Path, packages: tuple[Package, ...]) -> Mapping[str, Mark]
 def _stored(root: Path) -> tuple[dict[str, dict[str, Unit]], list[str]]:
     """Main's record on every check leg: the units by leg, and the misses.
 
-    Read for the deploy phase's step alone, which the merge point's
+    Read for the deploy phase's step alone, which the merge trigger's
     gate job runs after its union wrote the record, for the site it
     publishes. The docs phase's step pulls nothing: a pull request's
     docs job builds without the legs' data by design, and a machine's

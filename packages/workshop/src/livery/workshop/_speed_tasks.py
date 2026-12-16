@@ -114,8 +114,8 @@ def speed_accept(
     are off, without a reason, for an unknown package, at or below
     the current mark, or when the marks cannot be read.
     """
-    from livery.workshop._points import check_legs
     from livery.workshop._quality import _git_identity
+    from livery.workshop._triggers import check_legs
 
     root = _root()
     if not _speed.enabled(root):

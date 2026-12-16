@@ -62,7 +62,7 @@ owners make routine package edits without root review. Three guards close
 the indirect paths:
 
 1. **Drift check.** Changing a package's extensions, dependencies, name,
-   or CI points changes guarded root files (`pyproject.toml`, `uv.lock`,
+   or CI triggers changes guarded root files (`pyproject.toml`, `uv.lock`,
    `toolroom.lock`, or workflows), so `fm drift.check` fails until those
    guarded files are updated under root review.
 2. **Approval header.** `CODEOWNERS` renders `# approvals: <max>` on all

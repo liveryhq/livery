@@ -62,7 +62,7 @@ def _workspace(
 
 
 def test_a_project_without_agents_writes_no_agent_file(tmp_path: Path) -> None:
-    from livery.workshop._seeds import plan
+    from livery.workshop._scaffolding import plan
 
     bare = _workspace(tmp_path / "bare", "[]")
     sync_workspace(bare)

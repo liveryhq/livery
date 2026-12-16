@@ -107,14 +107,14 @@ if TYPE_CHECKING:
     from livery.workshop._governance import GovernanceContribution
     from livery.workshop._influence import InputEntry, Inputs
     from livery.workshop._phases import PhaseContext, PhaseSpec
-    from livery.workshop._points import (
+    from livery.workshop._queries import QuerySpec
+    from livery.workshop._registries import RegistryKindSpec
+    from livery.workshop._steps import StepRecord
+    from livery.workshop._triggers import (
         HostContribution,
         JobContribution,
         TriggerContribution,
     )
-    from livery.workshop._queries import QuerySpec
-    from livery.workshop._registries import RegistryKindSpec
-    from livery.workshop._steps import StepRecord
     from livery.workshop._words import Words
 
 #: The declaration file's name, beside the package an entry point names.
@@ -192,7 +192,7 @@ class Additions:
             those of the workspace-level phases and those of the gated
             package-level phases, less each that serves the isolated
             side alone.
-        jobs: The CI jobs it adds to the builtin points, with their entries.
+        jobs: The CI jobs it adds to the builtin triggers, with their entries.
     """
 
     steps: tuple[StepRecord, ...] = ()
@@ -681,13 +681,13 @@ def job_declarations(extension: str, package: str) -> tuple[JobContribution, ...
             own_categories.update(str(name) for name in sub.get("categories", ()))
     reader.categories = set(known_categories()) | own_categories
     triggers = reader.ci_triggers(data, ())
-    extra_triggers = {item.point.name: item.point for item in triggers}
+    extra_triggers = {item.trigger.name: item.trigger for item in triggers}
     jobs: list[JobContribution] = []
-    for point, named in data.get("ci", {}).get("jobs", {}).items():
+    for trigger, named in data.get("ci", {}).get("jobs", {}).items():
         for name, entry in named.items():
             jobs.append(
                 reader.job(
-                    str(point),
+                    str(trigger),
                     str(name),
                     entry,
                     ("ci", "jobs"),
@@ -1209,13 +1209,13 @@ class _Reader:
             if not prefix
             else ((), ())
         )
-        extra_triggers = {item.point.name: item.point for item in triggers}
+        extra_triggers = {item.trigger.name: item.trigger for item in triggers}
         jobs: list[JobContribution] = []
-        for point, named in data.get("ci", {}).get("jobs", {}).items():
+        for trigger, named in data.get("ci", {}).get("jobs", {}).items():
             for name, entry in named.items():
                 jobs.append(
                     self.job(
-                        str(point),
+                        str(trigger),
                         str(name),
                         entry,
                         (*prefix, "ci", "jobs"),
@@ -1240,11 +1240,11 @@ class _Reader:
     ) -> tuple[TriggerContribution, ...]:
         """Parse ``[ci.triggers.<name>]`` declarations."""
         from livery.forge import ConcurrencySpec, WorkflowRunFilter
-        from livery.workshop._points import (
+        from livery.workshop._triggers import (
             DECLARED,
             EVENT_NAMES,
-            POINT_NAME,
-            Point,
+            TRIGGER_NAME,
+            Trigger,
             TriggerContribution,
         )
 
@@ -1258,7 +1258,7 @@ class _Reader:
                     where,
                     f"{trig_name!r} is a builtin trigger and cannot be redeclared",
                 )
-            if not POINT_NAME.match(trig_name):
+            if not TRIGGER_NAME.match(trig_name):
                 raise self.refuse(
                     where,
                     f"{trig_name!r} is not a valid trigger name"
@@ -1328,7 +1328,7 @@ class _Reader:
                 )
             )
             trust: TrustLevel = "untrusted" if "pull_request" in events else "trusted"
-            point = Point(
+            trigger = Trigger(
                 trig_name,
                 str(table.get("workflow", f"{trig_name}.yml")),
                 events,
@@ -1340,7 +1340,7 @@ class _Reader:
                 concurrency=concurrency,
                 note=str(table.get("note", "")),
             )
-            found.append(TriggerContribution(point, extension=self.extension))
+            found.append(TriggerContribution(trigger, extension=self.extension))
         return tuple(found)
 
     def ci_credentials(
@@ -1348,7 +1348,7 @@ class _Reader:
     ) -> tuple[tuple[CredentialSpec, ...], tuple[OidcAudience, ...]]:
         """Parse ``[credentials.<name>]`` declarations."""
         from livery.forge import CredentialSpec, OidcAudience
-        from livery.workshop._points import ACCESS_LEVELS
+        from livery.workshop._triggers import ACCESS_LEVELS
 
         creds: list[CredentialSpec] = []
         oidcs: list[OidcAudience] = []
@@ -1423,7 +1423,7 @@ class _Reader:
     ) -> tuple[HostContribution, ...]:
         """Parse ``[ci.hosts.<host>.<access>]`` declarations."""
         from livery.forge import DEFAULT_CI_HOSTS, HostStepSpec
-        from livery.workshop._points import ACCESS_LEVELS, HostContribution
+        from livery.workshop._triggers import ACCESS_LEVELS, HostContribution
 
         valid_hosts = set(DEFAULT_CI_HOSTS.values())
         found: list[HostContribution] = []
@@ -1476,7 +1476,7 @@ class _Reader:
 
     def job(
         self,
-        point: str,
+        trigger: str,
         name: str,
         entry: dict[str, Any],
         prefix: tuple[str, ...],
@@ -1484,14 +1484,14 @@ class _Reader:
         earlier: tuple[JobContribution, ...] = (),
         extra_triggers: dict[str, Any] | None = None,
     ) -> JobContribution:
-        """The job *entry* adds to *point*, its functions resolved."""
+        """The job *entry* adds to *trigger*, its functions resolved."""
         from livery.forge import (
             DEFAULT_CI_HOSTS,
             ConcurrencySpec,
             HostStepSpec,
             OidcAudience,
         )
-        from livery.workshop._points import (
+        from livery.workshop._triggers import (
             ACCESS_LEVELS,
             DECLARED,
             Entry,
@@ -1500,46 +1500,46 @@ class _Reader:
             JobContribution,
             contributed_jobs,
             judges_refusal,
-            point_has_job,
+            trigger_has_job,
             verify_access,
         )
 
-        where = (*prefix, point, name)
-        known_points = {declared.name: declared for declared in DECLARED}
+        where = (*prefix, trigger, name)
+        known_triggers = {declared.name: declared for declared in DECLARED}
         if extra_triggers:
-            known_points.update(extra_triggers)
-        if point not in known_points:
+            known_triggers.update(extra_triggers)
+        if trigger not in known_triggers:
             raise self.refuse(
                 where,
-                f"names the point {point!r}, which is not builtin; a job joins"
-                f" one of {', '.join(known_points)}",
+                f"names the trigger {trigger!r}, which is not builtin; a job joins"
+                f" one of {', '.join(known_triggers)}",
             )
-        target_point = known_points[point]
-        lineage = (point, target_point.inherits)
-        joins = point_has_job(point, name, exclude_extension=self.extension) or any(
-            item.point in lineage and item.job.name == name for item in earlier
+        target_trigger = known_triggers[trigger]
+        lineage = (trigger, target_trigger.inherits)
+        joins = trigger_has_job(trigger, name, exclude_extension=self.extension) or any(
+            item.trigger in lineage and item.job.name == name for item in earlier
         )
-        if "judges" in entry and (why := judges_refusal(point, name)):
+        if "judges" in entry and (why := judges_refusal(trigger, name)):
             raise self.refuse((*where, "judges"), why)
         if joins and entry.get("gates"):
             raise self.refuse(
                 (*where, "gates"),
-                f"joins the {point} point's {name} job and gates; a join adds"
+                f"joins the {trigger} trigger's {name} job and gates; a join adds"
                 " entries and plumbing, and the verdict's needs stay the job's own",
             )
-        own = {job.name for job in target_point.jobs}
-        own |= {item.job.name for item in contributed_jobs(point)}
+        own = {job.name for job in target_trigger.jobs}
+        own |= {item.job.name for item in contributed_jobs(trigger)}
         own |= {
             item.job.name
             for item in earlier
-            if item.point == point and not item.job.joins
+            if item.trigger == trigger and not item.job.joins
         }
         if joins and "needs" in entry and name not in own:
-            parent = target_point.inherits
+            parent = target_trigger.inherits
             raise self.refuse(
                 (*where, "needs"),
-                f"joins the {name} job the {point} point inherits from the"
-                f" {parent} point; that job waits for the {parent} point's jobs"
+                f"joins the {name} job the {trigger} trigger inherits from the"
+                f" {parent} trigger; that job waits for the {parent} trigger's jobs"
                 " alone, so a join of it names no needs",
             )
         raw_access = str(entry.get("access", "minimal"))
@@ -1559,10 +1559,10 @@ class _Reader:
             )
         try:
             access = verify_access(
-                point,
+                trigger,
                 raw_access,
                 where=".".join(where),
-                trust=target_point.trust,
+                trust=target_trigger.trust,
                 has_oidc=bool(oidc_list),
             )
         except Exception as err:
@@ -1693,7 +1693,7 @@ class _Reader:
         def _entry(raw: object, *, judges: bool = False) -> Entry:
             parts = str(raw).split()
             return Entry(
-                point,
+                trigger,
                 name,
                 parts[0] if parts else "",
                 tuple(parts[1:]),
@@ -1703,7 +1703,7 @@ class _Reader:
             )
 
         return JobContribution(
-            point,
+            trigger,
             job,
             entries=tuple(_entry(task) for task in entry.get("entries", ()))
             + tuple(_entry(task, judges=True) for task in entry.get("judges", ())),

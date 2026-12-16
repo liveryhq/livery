@@ -74,7 +74,7 @@ def _run_check() -> None:
     if root is None:
         return
     with fetched_snapshot(state_store(root)):
-        decided = proved_decision(root, run=None, point="", shard=ONE)
+        decided = proved_decision(root, run=None, trigger="", shard=ONE)
     if decided is None:
         check(fix=False)
         return

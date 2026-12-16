@@ -176,7 +176,7 @@ def test_each_forge_kind_generates_a_ci_definition_that_lints(
     assert "publish" in release["jobs"]
     # The trigger is the merge, never a tag: tags are receipts.
     trigger = release[True] if True in release else release["on"]
-    # The wave is dispatch-only: the merge point starts it.
+    # The wave is dispatch-only: the merge trigger starts it.
     assert list(trigger) == ["workflow_dispatch"]
 
     files = generate(_contract_root(tmp_path, "gitea", url="https://forge.example.com"))
@@ -369,7 +369,7 @@ def test_the_gitea_shell_is_one_verb_per_job_and_only_event_filters(
     assert "if" not in release["jobs"]["publish"]
     assert "${{ inputs.ref }}" in files[".gitea/workflows/release.yml"]
     assert "merge_commit_sha" not in files[".gitea/workflows/release.yml"]
-    # The GitHub wave is dispatch-only too: the merge point dispatches
+    # The GitHub wave is dispatch-only too: the merge trigger dispatches
     # it, so a closed pull request is no trigger and no decision.
     gh_files = generate(_contract_root(tmp_path, "github"))
     gh_release = gh_files[".github/workflows/release.yml"]
@@ -503,7 +503,7 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
     assert gate["permissions"] == {"contents": "write", "actions": "write"}
     docs_runs = [s for s in jobs["docs"]["steps"] if "run" in s]
     assert docs_runs[-1]["run"] == "fm ci.run --trigger=pull-request --job=docs"
-    # The merge point's jobs, on the push alone, as the Gitea shell
+    # The merge trigger's jobs, on the push alone, as the Gitea shell
     # has them: the admin secret in govern and nowhere else, the
     # pages grant and environment on the pages deploy and nowhere
     # else, which deploys the site the gate job uploaded.

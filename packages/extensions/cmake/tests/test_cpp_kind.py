@@ -155,7 +155,7 @@ def _render_cpp(tmp_path: Path) -> Package:
     """A cpp-conan package, straight from conan's ``cpp-package`` template."""
     from livery.workshop._composition import closure
     from livery.workshop._extensions import installed_declaration
-    from livery.workshop._seeds import create_package, derived
+    from livery.workshop._scaffolding import create_package, derived
     from livery.workshop._shipped_files import settle_package
 
     destination = tmp_path / "packages" / "native"
@@ -191,7 +191,7 @@ def _contract(root: Path, member: str, listed: str) -> None:
 
 def test_a_workspace_without_cmake_registers_no_build_step(tmp_path: Path) -> None:
     from livery.footman import _registry as footman_registry
-    from livery.workshop import _points
+    from livery.workshop import _triggers
     from livery.workshop._extensions import mount_extensions
     from livery.workshop._steps import restore, snapshot, steps_by_name
 
@@ -206,7 +206,7 @@ def test_a_workspace_without_cmake_registers_no_build_step(tmp_path: Path) -> No
         # jobs as a new process has them, and the verbs it makes in a
         # throwaway tree.
         restore(snapshot(initial=True))
-        _points.restore(_points.snapshot(initial=True))
+        _triggers.restore(_triggers.snapshot(initial=True))
         with footman_registry.capture():
             mount_extensions(root)
         return [
@@ -1022,7 +1022,7 @@ def test_a_green_ctest_run_built_with_msvc_is_measured_by_microsoft_s_engine(
 @needs_toolchain
 def test_cmake_package_preset_builds_and_tests_without_conan(tmp_path: Path) -> None:
     """cmake-package creates a Conan-free C++ package that passes ctest."""
-    from livery.workshop._seeds import create_package, derived
+    from livery.workshop._scaffolding import create_package, derived
 
     destination = tmp_path / "packages" / "pure"
     data: dict[str, object] = {

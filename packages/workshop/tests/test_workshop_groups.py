@@ -23,7 +23,7 @@ from livery.workshop._packages import (
     release_tag,
 )
 from livery.workshop._pytest_layout import offenders
-from livery.workshop._seeds import derived
+from livery.workshop._scaffolding import derived
 
 _FAILURES = (BaseException,)
 

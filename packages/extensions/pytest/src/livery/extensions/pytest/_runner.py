@@ -1177,10 +1177,7 @@ def ci_item_runner(
         durations = dict(loaded)
     is_scheduled = (
         env.get(TRIGGER_VARIABLE, os.environ.get(TRIGGER_VARIABLE, "")) == "scheduled"
-        or env.get("WORKSHOP_POINT", os.environ.get("WORKSHOP_POINT", ""))
-        == "scheduled"
         or "--workshop-trigger=scheduled" in pytest_args
-        or "--workshop-point=scheduled" in pytest_args
     )
     no_select = item_selection_disabled(env)
     changed_items = _changed_test_items(root, items, run)

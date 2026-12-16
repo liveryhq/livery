@@ -309,16 +309,16 @@ def _isolated_closure_paths(root: Path) -> tuple[str, ...]:
         isolated_editable_paths,
         resolve_isolated_package,
     )
-    from livery.workshop._points import emitted_points, points
+    from livery.workshop._triggers import emitted_triggers, triggers
 
     try:
-        all_points = emitted_points(root)
+        all_triggers = emitted_triggers(root)
     except Exception:
-        all_points = points(None)
+        all_triggers = triggers(None)
 
     packages: list[str] = [_DRIVER_DIST]
-    for point in all_points:
-        for job in point.jobs:
+    for trigger in all_triggers:
+        for job in trigger.jobs:
             if job.joins or not job.isolated:
                 continue
             pkg = resolve_isolated_package(root, job.isolated, job.isolated_package)
@@ -359,7 +359,7 @@ def privileged_paths(root: Path) -> tuple[str, ...]:
     security checks all read it. Per-package ``workshop.toml`` files
     are intentionally omitted: edits to ``[owners]`` force a CODEOWNERS
     diff (including ``# approvals: <n>``), and edits to extensions,
-    dependencies, package names, or new CI points force diffs in
+    dependencies, package names, or new CI triggers force diffs in
     guarded root files via ``drift.check``.
     """
     contract = load_contract(root / "workshop.toml")
@@ -1405,37 +1405,37 @@ SCHEDULE_PREFIX = "workshop: "
 
 
 def reconcile_schedules(repo: Repository, forge: Forge) -> list[str]:
-    """Make the forge's clock match the points that run on it; what was done.
+    """Make the forge's clock match the triggers that run on it; what was done.
 
     A forge whose clock is in the workflow file (GitHub, Gitea) has
     nothing to reconcile and says so. On a forge with pipeline
-    schedules (GitLab) every declared point whose events include
+    schedules (GitLab) every declared trigger whose events include
     ``schedule`` gets one schedule on ``main``, named
-    ``workshop: <point>``, at the point's cron, starting its pipeline
-    with ``FORGE_WORKFLOW`` set to the point's workflow file so the
-    document routes it; a schedule the reconcile named for a point
+    ``workshop: <trigger>``, at the trigger's cron, starting its pipeline
+    with ``FORGE_WORKFLOW`` set to the trigger's workflow file so the
+    document routes it; a schedule the reconcile named for a trigger
     no longer declared is deleted.
     """
-    from livery.workshop._points import DECLARED
+    from livery.workshop._triggers import DECLARED
 
     if not forge.supports("pipeline_schedules"):
         return ["  schedules: the clock is in the workflow file; nothing to reconcile"]
     wanted = {
-        f"{SCHEDULE_PREFIX}{point.name}": point
-        for point in DECLARED
-        if "schedule" in point.events
+        f"{SCHEDULE_PREFIX}{trigger.name}": trigger
+        for trigger in DECLARED
+        if "schedule" in trigger.events
     }
     lines: list[str] = []
-    for description, point in wanted.items():
+    for description, trigger in wanted.items():
         schedule = repo.schedule.ensure(
             description,
             ref="main",
-            cron=point.cron,
-            variables={"FORGE_WORKFLOW": point.workflow},
+            cron=trigger.cron,
+            variables={"FORGE_WORKFLOW": trigger.workflow},
         )
         lines.append(
             f"  schedule {description!r}: {schedule.cron} on {schedule.ref},"
-            f" FORGE_WORKFLOW={point.workflow}"
+            f" FORGE_WORKFLOW={trigger.workflow}"
         )
     for schedule in repo.schedule.list():
         if (
@@ -1443,7 +1443,9 @@ def reconcile_schedules(repo: Repository, forge: Forge) -> list[str]:
             and schedule.description not in wanted
         ):
             repo.schedule.delete(schedule.description)
-            lines.append(f"  schedule {schedule.description!r}: deleted, no such point")
+            lines.append(
+                f"  schedule {schedule.description!r}: deleted, no such trigger"
+            )
     return lines
 
 
@@ -1519,12 +1521,12 @@ def assert_configuration(root: Path) -> None:
             f" serves several forges) and re-run"
             f" `{footman.prog()} workflow.configure`."
         )
-    from livery.workshop._points import emitted_points
+    from livery.workshop._triggers import emitted_triggers
 
     pages_active = any(
         job.name == "pages" and (job.when is None or job.when(root))
-        for point in emitted_points(root)
-        for job in point.jobs
+        for trigger in emitted_triggers(root)
+        for job in trigger.jobs
         if not job.joins
     )
     if pages_active and forge.supports("pages_config"):

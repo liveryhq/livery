@@ -1,4 +1,4 @@
-"""The merge point's release dispatch: refusals first, then the dispatch."""
+"""The merge trigger's release dispatch: refusals first, then the dispatch."""
 
 from __future__ import annotations
 

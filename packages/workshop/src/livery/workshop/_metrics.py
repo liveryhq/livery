@@ -24,7 +24,7 @@ the [livery.workshop.DURATIONS][] family; it fails open loudly, a
 printed reason and never a red job. The run's last green job runs
 `drop_halves`: the per-run refs go once every job that writes a half
 has completed green, so a re-run of a red gate job still finds what
-its legs put, and a point with no gate job, where every job puts a
+its legs put, and a trigger with no gate job, where every job puts a
 half and collects, keeps each job's half until the last one has
 folded it in. Local runs read: `render` is what `fm ci.timings`
 prints, the latest value, p50, and p90 per metric over the window, a
@@ -730,7 +730,7 @@ def _times(job: Job, *, created: str, now: str) -> dict[str, Any]:
 def _forge_row(job: Job, *, created: str, now: str) -> dict[str, Any]:
     """A job's times as the forge reports them, for a job that left no trace.
 
-    The docs build, the merge point's jobs, and a gate job that ran
+    The docs build, the merge trigger's jobs, and a gate job that ran
     without a profile have no leg row; their queue and wall times come
     from the forge alone, measured as [livery.workshop._metrics._times][]
     measures every job's.
@@ -1023,7 +1023,7 @@ def collect(
     the forge's jobs with ``verdict`` set to ``red``, and writes no
     durations. The per-run refs stay: `drop_halves`
     takes them once every half is in, so a re-run of a red gate job
-    still unions what its legs put, and a point whose every job
+    still unions what its legs put, and a trigger whose every job
     collects folds each earlier job's half into its own write. A job
     the forge does not know keeps its trace half and is named; a row
     of another schema is skipped and named. The run is looked up

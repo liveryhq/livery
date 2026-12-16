@@ -455,7 +455,7 @@ def test_explain_names_the_schema_a_contract_is_judged_by(
 def test_the_docs_job_reads_the_docs_and_the_readme_and_not_the_notes(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop._points import jobs_reading
+    from livery.workshop._triggers import jobs_reading
 
     skip_unless_installed("docs")
 
@@ -538,7 +538,7 @@ def test_ci_changes_is_the_runs_diff_against_its_base_or_none(
 def test_the_docs_job_skips_a_change_it_reads_nothing_of_and_runs_otherwise(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from livery.workshop import _points
+    from livery.workshop import _triggers
 
     skip_unless_installed("docs")
 
@@ -565,20 +565,20 @@ def test_the_docs_job_skips_a_change_it_reads_nothing_of_and_runs_otherwise(
     monkeypatch.setattr(
         "livery.workshop._quality.ci_affected_base", lambda root, run: ""
     )
-    assert _points.unread_by_the_job(tmp_path, "pull-request", "docs") == ""
+    assert _triggers.unread_by_the_job(tmp_path, "pull-request", "docs") == ""
     monkeypatch.setattr(
         "livery.workshop._quality.ci_affected_base", lambda root, run: "main"
     )
     # A diff that cannot be read runs the job and says why.
     broken.append("no network")
-    assert _points.unread_by_the_job(tmp_path, "pull-request", "docs") == ""
+    assert _triggers.unread_by_the_job(tmp_path, "pull-request", "docs") == ""
     assert (
         "affected-legs: no diff against origin/main; everything is judged"
         in capsys.readouterr().out
     )
     broken.clear()
     # A job that declares no inputs always runs.
-    assert _points.unread_by_the_job(tmp_path, "merge", "govern") == ""
+    assert _triggers.unread_by_the_job(tmp_path, "merge", "govern") == ""
     # A change to the sources of the extension that contributed the job
     # runs it, though it reads none of them.
     monkeypatch.setattr(
@@ -586,11 +586,11 @@ def test_the_docs_job_skips_a_change_it_reads_nothing_of_and_runs_otherwise(
         lambda extension, packages: "packages/site" if extension == "docs" else "",
     )
     changed[:] = ["packages/site/src/acme_site/pages.py"]
-    assert _points.unread_by_the_job(tmp_path, "pull-request", "docs") == ""
+    assert _triggers.unread_by_the_job(tmp_path, "pull-request", "docs") == ""
     changed[:] = ["notes/musings.md"]
-    assert _points.unread_by_the_job(tmp_path, "pull-request", "docs") == (
+    assert _triggers.unread_by_the_job(tmp_path, "pull-request", "docs") == (
         "  pull-request/docs: nothing the job reads changed in this run (1 path(s)"
         " changed); its entries are skipped"
     )
     changed.append("docs/index.md")
-    assert _points.unread_by_the_job(tmp_path, "pull-request", "docs") == ""
+    assert _triggers.unread_by_the_job(tmp_path, "pull-request", "docs") == ""

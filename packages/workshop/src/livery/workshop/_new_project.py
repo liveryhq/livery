@@ -1,6 +1,6 @@
 """``fm new.project``: birth, end to end, one idempotent verb.
 
-Seed the contract, write the project's seeds, lock and sync, deliver
+Seed the contract, write the project's starters, lock and sync, deliver
 the extension content, generate the CI files, initialise git, then the
 forge half: create the repository, assert its configuration, push,
 and open the unarmed setup pull request. Every step detects done
@@ -757,7 +757,7 @@ _BIRTH_MAIN_CHECK_LINE = 'main-check = "if-unproved"\n'
 
 def _has_birth_queue_main_check(root: Path) -> bool:
     """Whether *root* lists ``queue`` and still carries birth's ``if-unproved``."""
-    from livery.workshop._points import queue_enabled
+    from livery.workshop._triggers import queue_enabled
 
     if not queue_enabled(root):
         return False
@@ -920,7 +920,7 @@ def set_answer(
     condition now holds are delivered.
     """
     from livery.workshop._fragment_engine import read_answers, write_answers
-    from livery.workshop._seeds import (
+    from livery.workshop._scaffolding import (
         available_templates,
         chain_options,
         template_chain,

@@ -59,40 +59,34 @@ def test_the_trigger_is_scrubbed_around_each_test_and_restored_after(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # The job runner sets WORKSHOP_TRIGGER for every entry it spawns so
-    # pytest's points plugin selects the trigger's tests and xdist workers
+    # pytest's triggers plugin selects the trigger's tests and xdist workers
     # inherit it. guard() leaves it for collection and xdist, while
-    # mount_state_stays() scrubs it (and the legacy WORKSHOP_POINT alias)
-    # around each test and restores it afterward so an in-process check()
-    # runs at the default pull-request trigger unless the test sets one.
+    # mount_state_stays() scrubs it around each test and restores it
+    # afterward so an in-process check() runs at the default pull-request
+    # trigger unless the test sets one.
     from livery.workshop import _quality
     from livery.workshop._ci_context import TRIGGER_VARIABLE
 
     monkeypatch.setenv(TRIGGER_VARIABLE, "scheduled")
-    monkeypatch.setenv("WORKSHOP_POINT", "scheduled")
     returned = _test_guard.guard(
         data_dir=tmp_path, cache_dir=tmp_path, config_dir=tmp_path
     )
     assert returned is _test_guard.mount_state_stays
     assert os.environ.get(TRIGGER_VARIABLE) == "scheduled"
-    assert os.environ.get("WORKSHOP_POINT") == "scheduled"
 
     with returned():
         assert TRIGGER_VARIABLE not in os.environ
-        assert "WORKSHOP_POINT" not in os.environ
-        assert _quality._current_point() == "pull-request"
+        assert _quality._current_trigger() == "pull-request"
         os.environ[TRIGGER_VARIABLE] = "release"
 
     assert os.environ.get(TRIGGER_VARIABLE) == "scheduled"
-    assert os.environ.get("WORKSHOP_POINT") == "scheduled"
 
     # When unset outside the test, any value set inside is cleared on exit.
     monkeypatch.delenv(TRIGGER_VARIABLE)
-    monkeypatch.delenv("WORKSHOP_POINT")
     with pytest.raises(RuntimeError, match="boom"), returned():
         os.environ[TRIGGER_VARIABLE] = "scheduled"
         raise RuntimeError("boom")
     assert TRIGGER_VARIABLE not in os.environ
-    assert "WORKSHOP_POINT" not in os.environ
 
 
 def test_ambient_ci_and_snapshot_variables_are_scrubbed_per_test_and_opt_in_works(
@@ -192,7 +186,7 @@ def test_a_scheduled_session_selects_scheduled_tests_without_leaking_trigger(
 ) -> None:
     # End-to-end under WORKSHOP_TRIGGER=scheduled: collection still selects
     # @pytest.mark.only_at("scheduled") tests, while inside every test body
-    # WORKSHOP_TRIGGER is scrubbed and _current_point() returns pull-request.
+    # WORKSHOP_TRIGGER is scrubbed and _current_trigger() returns pull-request.
     from livery.workshop._ci_context import TRIGGER_VARIABLE
 
     pytester.makepyfile(
@@ -204,12 +198,12 @@ def test_a_scheduled_session_selects_scheduled_tests_without_leaking_trigger(
 
         def test_default_sees_clean_trigger():
             assert TRIGGER_VARIABLE not in os.environ
-            assert _quality._current_point() == "pull-request"
+            assert _quality._current_trigger() == "pull-request"
 
         @pytest.mark.only_at("scheduled")
         def test_scheduled_only_runs_with_clean_trigger():
             assert TRIGGER_VARIABLE not in os.environ
-            assert _quality._current_point() == "pull-request"
+            assert _quality._current_trigger() == "pull-request"
         """
     )
     monkeypatch.setenv(TRIGGER_VARIABLE, "scheduled")
@@ -239,7 +233,7 @@ def test_a_session_that_never_loads_the_mount_takes_nothing_from_it(
                 for name in (
                     "livery.workshop._extensions",
                     "livery.workshop._steps",
-                    "livery.workshop._points",
+                    "livery.workshop._triggers",
                 )
                 if name in sys.modules
             ]
@@ -265,12 +259,12 @@ def test_what_a_mount_registered_is_gone_before_the_next_test(
     pytester.makepyfile(
         """
         from livery.footman import _registry as registry
-        from livery.workshop import _extensions, _points, _steps
+        from livery.workshop import _extensions, _triggers, _steps
 
         BEFORE = {}
 
         def _now():
-            return _steps.snapshot(), _points.snapshot(), _extensions.snapshot()
+            return _steps.snapshot(), _triggers.snapshot(), _extensions.snapshot()
 
         def test_mounts(tmp_path):
             BEFORE["state"] = _now()
@@ -311,10 +305,10 @@ def test_registries_a_test_loaded_itself_go_back_as_a_process_starts(
             assert "lint.doclinks" in _steps.steps_by_name()
 
         def test_after():
-            from livery.workshop import _extensions, _points, _steps
+            from livery.workshop import _extensions, _triggers, _steps
 
             assert _steps.snapshot() == _steps.snapshot(initial=True)
-            assert _points.snapshot() == _points.snapshot(initial=True)
+            assert _triggers.snapshot() == _triggers.snapshot(initial=True)
             assert _extensions.snapshot() == _extensions.snapshot(initial=True)
         """
     )

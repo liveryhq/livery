@@ -293,7 +293,7 @@ def _contract_root(
 def test_the_title_check_is_the_gate_jobs_first_entry(tmp_path: Path) -> None:
     from livery.workshop._ci_generate import generate
     from livery.workshop._extensions import declaration, register_jobs
-    from livery.workshop._points import entries_for
+    from livery.workshop._triggers import entries_for
     from workshop_docs_declared import jobs_restored
 
     # No shell has a title job: the legs start at once, and the gate

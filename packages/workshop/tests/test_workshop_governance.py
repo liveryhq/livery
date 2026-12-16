@@ -422,7 +422,7 @@ def test_the_clock_is_reconciled_only_where_the_forge_keeps_it(
     # With the capability: one schedule per point on the clock, named
     # by the reconcile, at the point's cron, routed by the variable;
     # a second run changes nothing; a schedule the reconcile named for
-    # a point no longer declared goes, and a person's stays.
+    # a trigger no longer declared goes, and a person's stays.
     monkeypatch.setattr(fake, "supports", real)
     fake.push("acme", "ws", "main")
     repo.schedule.ensure("workshop: weekly", ref="main", cron="0 0 * * 1")
@@ -431,7 +431,7 @@ def test_the_clock_is_reconciled_only_where_the_forge_keeps_it(
     assert lines == [
         "  schedule 'workshop: scheduled': 17 4 * * * on main,"
         " FORGE_WORKFLOW=scheduled.yml",
-        "  schedule 'workshop: weekly': deleted, no such point",
+        "  schedule 'workshop: weekly': deleted, no such trigger",
     ]
     listed = {schedule.description: schedule for schedule in repo.schedule.list()}
     assert set(listed) == {"workshop: scheduled", "alice's audit"}
@@ -568,7 +568,7 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
     from livery.workshop._ci_generate import generate
 
     github = generate(_contract_root(tmp_path, "github"))
-    # GitHub folds governance into ci.yml's merge point like gitea:
+    # GitHub folds governance into ci.yml's merge trigger like gitea:
     # the govern job runs on the push alone, isolated under python3 -I
     # without setup.sh, and the admin secret is mounted there and
     # nowhere else, in no other file either.
@@ -583,7 +583,7 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
         assert "FORGE_ADMIN_TOKEN" not in content.replace(gov, ""), path
 
     gitea = generate(_contract_root(tmp_path, "gitea", runners=["host-linux"]))
-    # The gitea lane folds governance into ci.yml's merge point: the
+    # The gitea lane folds governance into ci.yml's merge trigger: the
     # govern job runs on the push alone, isolated under python -I, and
     # the admin secret is mounted there and nowhere else.
     assert ".gitea/workflows/governance.yml" not in gitea
@@ -600,7 +600,7 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
     assert "setup-uv" not in gov
 
     gitlab = generate(_contract_root(tmp_path, "gitlab", floor="3.12"))
-    # GitLab's govern job is the merge point's, like the other two
+    # GitLab's govern job is the merge trigger's, like the other two
     # forges: isolated under python -I without setup.sh, on the uv
     # image where both python and uv exist.
     section = gitlab[".gitlab-ci.yml"].split("\ngovern:")[1].split("\nscheduled:")[0]
@@ -913,7 +913,7 @@ def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
     tmp_path: Path,
 ) -> None:
     from livery.forge import ConcurrencySpec, WorkflowRunFilter
-    from livery.workshop import _points
+    from livery.workshop import _triggers
     from livery.workshop._ci_generate import generate
 
     root = tmp_path / "ws"
@@ -985,10 +985,10 @@ def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
     assert "/packages/helper/" not in before
     assert "/packages/unrelated/" not in before
 
-    state = _points.snapshot()
+    state = _triggers.snapshot()
     try:
-        _points.contribute_trigger(
-            _points.Point(
+        _triggers.contribute_trigger(
+            _triggers.Trigger(
                 "queue",
                 "queue.yml",
                 ("push", "pull_request_target", "workflow_run"),
@@ -1001,9 +1001,9 @@ def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
             ),
             extension="queue",
         )
-        _points.contribute_job(
+        _triggers.contribute_job(
             "queue",
-            _points.Job(
+            _triggers.Job(
                 "queue",
                 access="write",
                 environment="automation",
@@ -1068,7 +1068,7 @@ def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
         assert gl_lines.index("/packages/helper/ @alice") > gov_idx
         assert gl_lines.index("/packages/queue/ @alice") > gov_idx
     finally:
-        _points.restore(state)
+        _triggers.restore(state)
 
 
 def test_parse_governance_refuses_malformed_and_conflicting_contributions() -> None:

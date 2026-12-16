@@ -350,7 +350,7 @@ def test_a_coverage_listing_with_no_measurer_is_dormant_and_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from livery.footman import _registry as footman_registry
-    from livery.workshop import _doctor, _extensions, _points
+    from livery.workshop import _doctor, _extensions, _triggers
 
     root = tmp_path / "ws"
     root.mkdir()
@@ -365,7 +365,7 @@ def test_a_coverage_listing_with_no_measurer_is_dormant_and_named(
         """What coverage joined to the gate point's jobs: each job and its tasks."""
         return [
             (item.job.name, tuple(entry.task for entry in item.entries))
-            for item in _points.joined_jobs("pull-request")
+            for item in _triggers.joined_jobs("pull-request")
             if item.extension == "coverage"
         ]
 
@@ -632,7 +632,7 @@ def test_pytest_hands_the_suites_to_python_s_runner(
                 "packages": (one,),
                 "root": tmp_path,
                 "selection": tests,
-                "point": "merge",
+                "trigger": "merge",
                 "measured": False,
             },
         )
@@ -672,7 +672,7 @@ def test_a_whole_run_runs_every_suite_in_one_call(
     arguments, options = calls[0]
     assert arguments == ("--as-livery",)
     assert _paths(calls[0]) == ("packages/one", "packages/two", "tests")
-    assert options["point"] == "scheduled"
+    assert options["trigger"] == "scheduled"
     assert options["root"] == tmp_path
 
 

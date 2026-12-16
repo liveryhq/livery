@@ -10,12 +10,12 @@ from importlib.metadata import entry_points
 
 import pytest
 
-from livery.workshop import _pytest_points
+from livery.workshop import _pytest_triggers
 
 pytest_plugins = ["pytester"]
 
 
-def test_a_marker_without_a_point_or_with_an_unknown_one_refuses(
+def test_a_marker_without_a_trigger_or_with_an_unknown_one_refuses(
     pytester: pytest.Pytester,
 ) -> None:
     pytester.makepyfile(
@@ -44,7 +44,7 @@ def test_a_marker_without_a_point_or_with_an_unknown_one_refuses(
     result.stderr.fnmatch_lines(["*also_at names weekly, not a trigger*"])
 
 
-def test_an_unknown_point_refuses(pytester: pytest.Pytester) -> None:
+def test_an_unknown_trigger_refuses(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("def test_one():\n    pass\n")
     result = pytester.runpytest(
         "-p",
@@ -54,6 +54,13 @@ def test_an_unknown_point_refuses(pytester: pytest.Pytester) -> None:
     )
     assert result.ret != 0
     result.stderr.fnmatch_lines(["*'weekly' is not a CI trigger*"])
+    legacy_flag = pytester.runpytest(
+        "-p",
+        "no:cacheprovider",
+        "--workshop-point",
+        "scheduled",
+    )
+    assert legacy_flag.ret == pytest.ExitCode.USAGE_ERROR
 
 
 _SUITE = """
@@ -76,11 +83,10 @@ def test_release_or_scheduled():
 """
 
 
-def test_an_empty_selection_is_green_beyond_the_default_points_only(
+def test_an_empty_selection_is_green_beyond_the_default_triggers_only(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv(_pytest_points.TRIGGER_VARIABLE, raising=False)
-    monkeypatch.delenv("WORKSHOP_POINT", raising=False)
+    monkeypatch.delenv(_pytest_triggers.TRIGGER_VARIABLE, raising=False)
     # Refusal first: at pull-request, a run with nothing to run keeps
     # pytest's own answer, exit 5.
     pytester.makepyfile("def test_default():\n    pass\n")
@@ -127,14 +133,14 @@ def test_an_empty_selection_is_green_beyond_the_default_points_only(
         ("release", {"test_release_or_scheduled"}),
     ],
 )
-def test_each_point_selects_its_own_tests(
+def test_each_trigger_selects_its_own_tests(
     pytester: pytest.Pytester,
     monkeypatch: pytest.MonkeyPatch,
     trigger: str,
     expected: set[str],
 ) -> None:
     pytester.makepyfile(_SUITE)
-    monkeypatch.setenv(_pytest_points.TRIGGER_VARIABLE, trigger)
+    monkeypatch.setenv(_pytest_triggers.TRIGGER_VARIABLE, trigger)
     result = pytester.runpytest("-p", "no:cacheprovider", "-v")
     result.assert_outcomes(passed=len(expected), deselected=4 - len(expected))
     ran = {
@@ -149,11 +155,10 @@ def test_the_option_wins_over_the_environment_and_gate_is_the_default(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pytester.makepyfile(_SUITE)
-    monkeypatch.delenv(_pytest_points.TRIGGER_VARIABLE, raising=False)
-    monkeypatch.delenv("WORKSHOP_POINT", raising=False)
+    monkeypatch.delenv(_pytest_triggers.TRIGGER_VARIABLE, raising=False)
     result = pytester.runpytest("-p", "no:cacheprovider")
     result.assert_outcomes(passed=2, deselected=2)
-    monkeypatch.setenv(_pytest_points.TRIGGER_VARIABLE, "pull-request")
+    monkeypatch.setenv(_pytest_triggers.TRIGGER_VARIABLE, "pull-request")
     result = pytester.runpytest(
         "-p",
         "no:cacheprovider",
@@ -165,4 +170,4 @@ def test_the_option_wins_over_the_environment_and_gate_is_the_default(
 
 def test_the_plugin_rides_the_pytest11_entry_point() -> None:
     names = {ep.value for ep in entry_points(group="pytest11")}
-    assert "livery.workshop._pytest_points" in names
+    assert "livery.workshop._pytest_triggers" in names

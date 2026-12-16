@@ -408,7 +408,7 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
     )
     gh_output = tmp_path / "github_output.txt"
     matrix, planned = _legs.plan_legs(
-        work, point="gate", run=pr_run, output=gh_output, store=store
+        work, trigger="gate", run=pr_run, output=gh_output, store=store
     )
 
     assert planned == {
@@ -817,7 +817,7 @@ def test_plan_legs_pins_shard_scopes_and_shards_align_against_mid_run_proved_dri
     walked: list[frozenset[str]] = []
     monkeypatch.setattr(_quality, "workspace_root", lambda: work)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: shard_run)
-    monkeypatch.setattr(_quality, "_current_point", lambda: "pull-request")
+    monkeypatch.setattr(_quality, "_current_trigger", lambda: "pull-request")
     monkeypatch.setattr(
         _quality,
         "_candidate_units",
@@ -838,7 +838,7 @@ def test_plan_legs_pins_shard_scopes_and_shards_align_against_mid_run_proved_dri
         full=False,
         fix=False,
         base="main",
-        point="pull-request",
+        trigger="pull-request",
         shard=_shard.Shard(2, 2),
     )
     marker = _scope.leg_scope(work)
@@ -872,7 +872,7 @@ def test_plan_legs_pins_shard_scopes_and_shards_align_against_mid_run_proved_dri
         full=False,
         fix=False,
         base="main",
-        point="pull-request",
+        trigger="pull-request",
         shard=_shard.Shard(2, 2),
     )
     marker2 = _scope.leg_scope(work)
@@ -982,7 +982,7 @@ def test_pin_and_align_root_and_workspace_test_units_against_mid_run_drift(
             all_items=all_items,
             escaped=frozenset(),
             run=pr_run,
-            point="pull-request",
+            trigger="pull-request",
             store=store,
         )
         return scope_name, scope_pkgs
@@ -1090,7 +1090,7 @@ def test_pin_and_align_root_and_workspace_test_units_against_mid_run_drift(
     monkeypatch.setattr(
         "livery.workshop._ci_context.run_context", lambda: unsharded_run
     )
-    monkeypatch.setattr(_quality, "_current_point", lambda: "pull-request")
+    monkeypatch.setattr(_quality, "_current_trigger", lambda: "pull-request")
     monkeypatch.setattr(
         _quality,
         "_proved_decision",
@@ -1109,7 +1109,7 @@ def test_pin_and_align_root_and_workspace_test_units_against_mid_run_drift(
         full=False,
         fix=False,
         base="main",
-        point="pull-request",
+        trigger="pull-request",
         shard=_shard.ONE,
     )
     marker = _scope.leg_scope(work)

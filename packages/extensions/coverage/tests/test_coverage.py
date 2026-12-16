@@ -492,7 +492,7 @@ def test_inside_ci_the_tests_run_metered_and_the_gate_itself_does_not(
     fake.calls.clear()
     _python.run_test(packages=(thing,), root=tmp_path, measured=True)
     _python.run_test(
-        packages=(thing, unit), root=tmp_path, point="merge", measured=True
+        packages=(thing, unit), root=tmp_path, trigger="merge", measured=True
     )
     assert [args for args, _env in fake.calls] == [
         ("packages/thing/tests",),
@@ -1937,7 +1937,7 @@ def test_a_leg_a_pull_request_does_not_run_passes_a_suite_no_record_has_ever_hel
 ) -> None:
     # A package born on this branch: the spared leg never measured it, on
     # any base. Nothing stands in, the leg that ran judges it, and the
-    # merge point measures it on every leg.
+    # merge trigger measures it on every leg.
     x = _suite(tmp_path, "x")
     source = _name(tmp_path, "x")
     _in_ci(monkeypatch, "gate")
@@ -1957,7 +1957,7 @@ def test_a_leg_a_pull_request_does_not_run_passes_a_suite_no_record_has_ever_hel
     assert coverage_union.combine_union(tmp_path, (x,)) == (x,)
     out = capsys.readouterr().out
     assert (
-        "coverage: leg check-b has no record of packages/x yet; the merge point"
+        "coverage: leg check-b has no record of packages/x yet; the merge trigger"
         " measures it" in out
     )
     assert coverage_floors.measured_coverage(tmp_path, (x,)) == {"packages/x": 100.0}

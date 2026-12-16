@@ -240,11 +240,11 @@ def test_github_and_gitlab_render_pages_from_extension_alone(tmp_path: Path) -> 
     assert gl_ci["pages"]["artifacts"] == {"paths": ["public"]}
 
     # Without pages mounted, GitHub renders no pages job and no upload-pages-artifact.
-    from livery.workshop import _points
+    from livery.workshop import _triggers
 
-    saved = _points.snapshot()
+    saved = _triggers.snapshot()
     try:
-        _points.restore(_points.snapshot(initial=True))
+        _triggers.restore(_triggers.snapshot(initial=True))
         no_pages = _write_workspace(
             tmp_path / "render-no-pages",
             forge_kind="github",
@@ -253,7 +253,7 @@ def test_github_and_gitlab_render_pages_from_extension_alone(tmp_path: Path) -> 
         _mount(no_pages)
         no_pages_ci = yaml.safe_load(generate(no_pages)[".github/workflows/ci.yml"])
     finally:
-        _points.restore(saved)
+        _triggers.restore(saved)
     assert "pages" not in no_pages_ci["jobs"]
     assert not any(
         str(step.get("uses", "")).startswith("actions/upload-pages-artifact@")

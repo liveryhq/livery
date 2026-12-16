@@ -78,7 +78,7 @@ from livery.footman import fail
 from livery.workshop._ci_context import state_store
 from livery.workshop._contract import load_contract
 from livery.workshop._metrics import SERIES, TEST_PHASE, gate_steps, tests_ms
-from livery.workshop._points import pull_request_runners, shard_counts, shards_max
+from livery.workshop._triggers import pull_request_runners, shard_counts, shards_max
 
 #: The step the forge times for the gate's own call. Every other step
 #: the forge times is the job's setup and teardown, F.

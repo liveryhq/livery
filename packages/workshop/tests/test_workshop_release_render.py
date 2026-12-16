@@ -49,11 +49,11 @@ PURE = {"pure": 'extensions = ["python"]\nname = "acme-pure"\n'}
 @pytest.fixture(autouse=True)
 def builtin_points(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Render the builtin points alone, under the runner name ``fm``."""
-    from livery.workshop import _points
+    from livery.workshop import _triggers
 
     monkeypatch.setattr(footman, "prog", lambda: "fm")
     with jobs_restored():
-        _points.restore(_points.snapshot(initial=True))
+        _triggers.restore(_triggers.snapshot(initial=True))
         yield
 
 
@@ -125,7 +125,7 @@ def test_a_workspace_listing_ruff_alone_renders_no_coverage_entry(
     # The ruff extension is a distribution of its own: a run of this
     # wheel alone has none, and the test skips.
     pytest.importorskip("livery.extensions.ruff")
-    from livery.workshop import _points
+    from livery.workshop import _triggers
     from livery.workshop._extensions import declaration, register_jobs
 
     root = _workspace(tmp_path / "workspace", forge, PURE, '"ruff"')
@@ -133,9 +133,9 @@ def test_a_workspace_listing_ruff_alone_renders_no_coverage_entry(
     found = declaration("ruff")
     assert found is not None
     register_jobs("ruff", found.additions.jobs)
-    for point in _points.point_by_name(root):
-        for job in _points.jobs_of(root, point):
-            tasks = [entry.task for entry in _points.entries_for(root, point, job)]
+    for point in _triggers.trigger_by_name(root):
+        for job in _triggers.jobs_of(root, point):
+            tasks = [entry.task for entry in _triggers.entries_for(root, point, job)]
             assert not [task for task in tasks if task.startswith("coverage.")]
     rendered = _workflows(root)
     assert not [name for name, text in rendered.items() if "coverage." in text]

@@ -972,7 +972,7 @@ def test_release_act_with_queue_lands_urgent_ahead_of_normal_pr(
     monkeypatch.setattr(_e2e, "_watch", fake_watch)
     wave_run = Run(77, "release.yml", "f" * 40, "push", "completed", "success")
     monkeypatch.setattr(
-        "livery.workshop.point_runs", lambda r, point, root, limit=1: (wave_run,)
+        "livery.workshop.trigger_runs", lambda r, point, root, limit=1: (wave_run,)
     )
     monkeypatch.setattr(_e2e, "_require_prebuilt", lambda r, w, dist: None)
     monkeypatch.setattr(_e2e, "_serving_probe", lambda root: lambda name: ("0.1.0",))

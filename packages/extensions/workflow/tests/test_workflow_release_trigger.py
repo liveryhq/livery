@@ -1,4 +1,4 @@
-"""The release point's verbs decide for themselves what the shell once decided.
+"""The release trigger's verbs decide for themselves what the shell once decided.
 
 The templates verb reads the wave at the ref and skips a wave that did
 not release the publisher; the wave decides prebuilt inside CI from

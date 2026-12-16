@@ -15,7 +15,7 @@ import pytest
 from livery.workshop._provenance import classify, classify_many, emitted_paths
 
 ROOT = Path(__file__).resolve().parents[1]
-SEEDS = ROOT / "packages/workshop/src/livery/workshop/content/once/root"
+STARTERS = ROOT / "packages/workshop/src/livery/workshop/content/once/root"
 
 
 def _tracked() -> list[Path]:
@@ -55,7 +55,7 @@ def test_the_channels_land_where_the_workspace_knows_them() -> None:
         "overrides/main.html": "computed",
         "AGENTS.md": "yours",
         "notes/20260830-development-workflows.md": "yours",
-        "LICENSE": "seed",
+        "LICENSE": "starter",
         (
             "packages/workshop/src/livery/workshop/content/"
             "fragments/interaction-voice.md"
@@ -66,14 +66,14 @@ def test_the_channels_land_where_the_workspace_knows_them() -> None:
         assert answers[Path(path)].channel == channel, path
 
 
-def test_the_seed_list_matches_the_project_seeds() -> None:
-    from livery.workshop._seeds import PROJECT_SEEDS
+def test_the_starter_list_matches_the_project_starters() -> None:
+    from livery.workshop._scaffolding import PROJECT_STARTERS
 
     names = set()
-    for path in SEEDS.rglob("*"):
+    for path in STARTERS.rglob("*"):
         if path.is_file():
-            names.add(path.relative_to(SEEDS).as_posix().removesuffix(".jinja"))
-    assert names == set(PROJECT_SEEDS)
+            names.add(path.relative_to(STARTERS).as_posix().removesuffix(".jinja"))
+    assert names == set(PROJECT_STARTERS)
 
 
 def test_a_precomputed_emission_renders_nothing(

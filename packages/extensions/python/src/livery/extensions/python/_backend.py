@@ -452,7 +452,7 @@ def run_test(
     packages: tuple[Package, ...],
     root: Path,
     selection: Mapping[str, tuple[str, ...]] | None = None,
-    point: str = "",
+    trigger: str = "",
     measured: bool = False,
 ) -> None:
     """Run the suites of *packages* in one pytest call, *pytest_args* unchanged.
@@ -464,8 +464,8 @@ def run_test(
     the package's directory. When *pytest_args* already names an
     explicit test path or node id under *root*, those targets stand in
     for the package directories so pytest collects only what was named.
-    *point* selects that CI point's tests,
-    through the workshop's points plugin. A *measured* run measures
+    *trigger* selects that CI trigger's tests,
+    through the workshop's triggers plugin. A *measured* run measures
     coverage over the namespace the configuration names: inside CI the
     tests run metered for the gate job's union, and on a machine the
     run prints the preview a listed extension answers
@@ -480,8 +480,8 @@ def run_test(
     """
     from livery.workshop import WORKSPACE_TESTS
 
-    if point:
-        pytest_args = (*pytest_args, f"--workshop-trigger={point}")
+    if trigger:
+        pytest_args = (*pytest_args, f"--workshop-trigger={trigger}")
     chosen = selection or {}
     picked: list[str] = []
     item_picked: list[str] = []
@@ -687,7 +687,7 @@ def run_test(
             narrowed = bool(
                 explicit
                 or chosen
-                or point not in ("", "pull-request")
+                or trigger not in ("", "pull-request")
                 or _wants_single_session(pytest_args)
             )
             if "partial" in inspect.signature(preview).parameters:

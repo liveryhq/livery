@@ -558,13 +558,13 @@ def test_a_job_joins_a_builtin_point_under_a_name_the_point_does_not_have(
 ) -> None:
     where = package / "extension.toml"
     assert _refusal(package, '[ci.jobs.weekly.prose]\nentries = ["acme"]\n') == (
-        f"{where}: ci.jobs.weekly.prose names the point 'weekly', which is not"
+        f"{where}: ci.jobs.weekly.prose names the trigger 'weekly', which is not"
         " builtin; a job joins one of pull-request, merge, scheduled, release"
     )
-    # A table naming a job the point has joins it, and a join that
+    # A table naming a job the trigger has joins it, and a join that
     # gates refuses: the verdict's needs are the job's own.
     assert _refusal(package, "[ci.jobs.pull-request.check]\ngates = true\n") == (
-        f"{where}: ci.jobs.pull-request.check.gates joins the pull-request point's"
+        f"{where}: ci.jobs.pull-request.check.gates joins the pull-request trigger's"
         " check job and gates; a join adds entries and plumbing, and the verdict's"
         " needs stay the job's own"
     )
@@ -577,7 +577,7 @@ def test_a_table_naming_a_job_the_point_has_joins_it(package: Path) -> None:
         '[ci.jobs.merge.prose]\npublishes = "book"\npaths = ["book"]\n'
         '[ci.jobs.merge.gate]\nentries = ["acme.ship"]\ncollects = "book"\n',
     )
-    jobs = {(item.point, item.job.name): item for item in found.additions.jobs}
+    jobs = {(item.trigger, item.job.name): item for item in found.additions.jobs}
     assert not jobs[("pull-request", "prose")].job.joins
     # Declared earlier in the same file, or inherited from the pull-request
     # point: both read as joins, with the artifact keys they carry.
@@ -636,14 +636,14 @@ def test_a_jobs_functions_resolve_against_the_extensions_sources(
 
 def test_a_join_of_a_job_the_point_inherits_names_no_needs(package: Path) -> None:
     where = package / "extension.toml"
-    # The merge point inherits the gate job from the pull-request point, whose
-    # runs never have the merge point's jobs.
+    # The merge trigger inherits the gate job from pull-request, whose
+    # runs never have the merge trigger's jobs.
     assert _refusal(package, '[ci.jobs.merge.gate]\nneeds = ["govern"]\n') == (
-        f"{where}: ci.jobs.merge.gate.needs joins the gate job the merge point"
-        " inherits from the pull-request point; that job waits for the"
-        " pull-request point's jobs alone, so a join of it names no needs"
+        f"{where}: ci.jobs.merge.gate.needs joins the gate job the merge trigger"
+        " inherits from the pull-request trigger; that job waits for the"
+        " pull-request trigger's jobs alone, so a join of it names no needs"
     )
-    # A join of a job the point has of its own takes needs, a job declared
+    # A join of a job the trigger has of its own takes needs, a job declared
     # earlier in the same file among them.
     found = _declare(
         package,
@@ -651,7 +651,7 @@ def test_a_join_of_a_job_the_point_inherits_names_no_needs(package: Path) -> Non
         '[ci.jobs.release.publish]\nneeds = ["book"]\n'
         '[ci.jobs.merge.govern]\nneeds = ["gate"]\n',
     )
-    jobs = {(item.point, item.job.name): item.job for item in found.additions.jobs}
+    jobs = {(item.trigger, item.job.name): item.job for item in found.additions.jobs}
     assert jobs[("release", "publish")].joins
     assert jobs[("release", "publish")].needs == ("book",)
     assert jobs[("merge", "govern")].needs == ("gate",)
@@ -659,33 +659,35 @@ def test_a_join_of_a_job_the_point_inherits_names_no_needs(package: Path) -> Non
 
 def test_judges_on_a_job_that_is_not_the_verdict_s_refuse(package: Path) -> None:
     from livery.footman import Failed
-    from livery.workshop import _points
+    from livery.workshop import _triggers
     from workshop_docs_declared import jobs_restored
 
     where = package / "extension.toml"
-    # Judges join a point's own verdict job alone: the check legs, the
-    # merge point's inherited gate job and the scheduled workflow have none.
-    for point, job in (
+    # Judges join a trigger's own verdict job alone: the check legs, the
+    # merge trigger's inherited gate job and the scheduled workflow have none.
+    for trigger, job in (
         ("pull-request", "check"),
         ("merge", "gate"),
         ("scheduled", "scheduled"),
     ):
-        assert _refusal(package, f'[ci.jobs.{point}.{job}]\njudges = ["acme.x"]\n') == (
-            f"{where}: ci.jobs.{point}.{job}.judges names judges on the {point}"
-            f" point's {job} job, which is not a verdict job a point declares;"
-            " judges join the pull-request point's gate job, before it collects"
+        assert _refusal(
+            package, f'[ci.jobs.{trigger}.{job}]\njudges = ["acme.x"]\n'
+        ) == (
+            f"{where}: ci.jobs.{trigger}.{job}.judges names judges on the {trigger}"
+            f" trigger's {job} job, which is not a verdict job a trigger declares;"
+            " judges join the pull-request trigger's gate job, before it collects"
             " the run's rows"
         )
     # The registry refuses the same, for a contribution that never came
     # through a declaration file.
-    entry = _points.Entry("pull-request", "check", "acme.x", judges=True)
+    entry = _triggers.Entry("pull-request", "check", "acme.x", judges=True)
     with (
         jobs_restored(),
         pytest.raises((SystemExit, Failed), match="acme names judges"),
     ):
-        _points.contribute_job(
+        _triggers.contribute_job(
             "pull-request",
-            _points.Job("check", joins=True),
+            _triggers.Job("check", joins=True),
             entries=(entry,),
             extension="acme",
         )
@@ -782,7 +784,7 @@ def test_a_job_reads_into_a_contribution_named_for_the_extension(
         "gates = true\n",
     )
     (book,) = found.additions.jobs
-    assert (book.point, book.job.name, book.gates, book.extension) == (
+    assert (book.trigger, book.job.name, book.gates, book.extension) == (
         "merge",
         "book",
         False,
@@ -796,12 +798,16 @@ def test_a_job_reads_into_a_contribution_named_for_the_extension(
     )
     assert str(book.job.installs) == "acme_declared._steps:judge"
     assert str(book.job.when) == "acme_declared._steps:mend"
-    assert [(e.point, e.job, e.task, e.source) for e in book.entries] == [
+    assert [(e.trigger, e.job, e.task, e.source) for e in book.entries] == [
         ("merge", "book", "acme.book.build", "acme"),
         ("merge", "book", "acme.book.publish", "acme"),
     ]
     (prose,) = found.targets["acme.other"].jobs
-    assert (prose.point, prose.job.name, prose.gates) == ("pull-request", "prose", True)
+    assert (prose.trigger, prose.job.name, prose.gates) == (
+        "pull-request",
+        "prose",
+        True,
+    )
     assert (prose.job.installs, prose.job.when) == (None, None)
     # A job without labels runs once, on one runner, and keeps no conan home.
     assert (book.job.matrix, book.job.labels, book.job.conan_cache) == ("", None, False)
@@ -908,16 +914,16 @@ def test_declared_steps_register_under_the_listed_name(package: Path) -> None:
 
 def test_declared_jobs_join_their_points_under_the_listed_name(package: Path) -> None:
     from livery.workshop._extensions import register_declared
-    from livery.workshop._points import (
+    from livery.workshop._triggers import (
         Entry,
         builtin_schedule,
-        point_by_name,
+        trigger_by_name,
         verdict_needs,
     )
 
     found = _declare(package, JOB + "gates = true\n")
     assert register_declared("acme.listed", found.additions) is False
-    names = [job.name for job in point_by_name(None)["pull-request"].jobs]
+    names = [job.name for job in trigger_by_name(None)["pull-request"].jobs]
     assert names.index("prose") == names.index("gate") - 1
     assert "prose" in verdict_needs("pull-request")
     assert (
@@ -1126,7 +1132,7 @@ audience = "custom-aud"
 reads-as = "CUSTOM_ID_TOKEN"
 """
     found = _declare(package, valid)
-    by_trig = {item.point.name: item.point for item in found.additions.triggers}
+    by_trig = {item.trigger.name: item.trigger for item in found.additions.triggers}
     assert set(by_trig) == {"queue", "pr-custom"}
     assert by_trig["queue"].trust == "trusted"
     assert by_trig["queue"].workflow == "queue.yml"

@@ -23,7 +23,7 @@ from livery.workshop import (
 )
 from livery.workshop._ci_context import RunContext, state_store
 from livery.workshop._ci_generate import generate
-from livery.workshop._points import EVERY_RUNNER_LABEL
+from livery.workshop._triggers import EVERY_RUNNER_LABEL
 
 
 def _init_narrowing_workspace(
@@ -496,14 +496,14 @@ def test_rendered_ci_yml_wires_skip_docs_and_preserves_main_push(
         'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
-    from livery.workshop._points import Job as PointJob
-    from livery.workshop._points import contribute_job, restore, snapshot
+    from livery.workshop._triggers import Job as TriggerJob
+    from livery.workshop._triggers import contribute_job, restore, snapshot
 
     saved = snapshot()
     try:
         contribute_job(
             "pull-request",
-            PointJob("docs", fetch="tags"),
+            TriggerJob("docs", fetch="tags"),
             entries=(),
             extension="docs",
             gates=True,

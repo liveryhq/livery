@@ -37,8 +37,8 @@ from livery.forge import (
 )
 from livery.forge.testing import FakeForge
 from livery.workshop import _extensions as extensions
-from livery.workshop import _points as points
 from livery.workshop import _steps as registry
+from livery.workshop import _triggers as points
 from livery.workshop.testing import CLAUSES, Clause, Subject
 
 #: The package whose extension.toml the conformance clauses judge.

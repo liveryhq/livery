@@ -62,10 +62,10 @@ def run_typecheck(*, paths: tuple[str, ...]) -> None:
 
 
 def run_test(
-    *, packages: tuple[Package, ...], scoped: bool, point: str, shard: Shard = ONE
+    *, packages: tuple[Package, ...], scoped: bool, trigger: str, shard: Shard = ONE
 ) -> None:
     """The test runner's call; a test replaces it to watch the calls."""
-    del packages, scoped, point, shard
+    del packages, scoped, trigger, shard
 
 
 def _format_run(ctx: PhaseContext) -> None:
@@ -109,7 +109,9 @@ def _test_run(ctx: PhaseContext) -> None:
     unit = scoped_suite(ctx, "test.fake")
     suites = scoped_packages(ctx, "test.fake") + ((unit,) if unit else ())
     if suites:
-        run_test(packages=suites, scoped=ctx.scoped, point=ctx.trigger, shard=ctx.shard)
+        run_test(
+            packages=suites, scoped=ctx.scoped, trigger=ctx.trigger, shard=ctx.shard
+        )
 
 
 def records() -> tuple[StepRecord, ...]:

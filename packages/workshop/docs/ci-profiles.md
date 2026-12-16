@@ -37,7 +37,7 @@ that run, and every leg's tasks and tests underneath.
 
 A release is more than one run. The branch's pull request run proves the
 branch, the merge puts a commit on the base and the base runs its own checks,
-and the merge point dispatches the wave that publishes. `--from` writes all of
+and the merge trigger dispatches the wave that publishes. `--from` writes all of
 it as one file:
 
 ```console

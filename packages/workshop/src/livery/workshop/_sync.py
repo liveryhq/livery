@@ -291,7 +291,7 @@ def continue_on_moved_extensions(root: Path, moved: tuple[str, ...]) -> None:
     happens. This process found each extension's directory as it
     mounted it, and reads its declaration, its shipped files and its
     code from there; it reads the base's own files, its contract, its
-    seeds and its fragments, from the directory it imported the base
+    starter files and its fragments, from the directory it imported the base
     from.
     An install that replaces an index's wheel with an editable member
     at another path removes that directory, and the member's path joins

@@ -114,11 +114,11 @@ def _as_a_fresh_process(monkeypatch: pytest.MonkeyPatch) -> None:
 
     The workshop's test guard puts back after the test what it found before.
     """
-    from livery.workshop import _extensions, _points, _steps
+    from livery.workshop import _extensions, _steps, _triggers
 
     monkeypatch.setattr(footman, "prog", lambda: "fm")
     _steps.restore(_steps.snapshot(initial=True))
-    _points.restore(_points.snapshot(initial=True))
+    _triggers.restore(_triggers.snapshot(initial=True))
     _extensions.restore(_extensions.snapshot(initial=True))
 
 
@@ -144,7 +144,7 @@ def _born(root: Path, *births: str) -> dict[str, Package]:
     before the creation: a creation installs nothing. The members
     discovered, each by its birth's name.
     """
-    from livery.workshop._seeds import chain_needs, template_chain
+    from livery.workshop._scaffolding import chain_needs, template_chain
 
     _lists_also(
         root,
@@ -170,11 +170,11 @@ def _mounted(root: Path) -> tuple[str, ...]:
     after the test.
     """
     from livery.footman import _registry as registry
-    from livery.workshop import _points, _steps
+    from livery.workshop import _steps, _triggers
     from livery.workshop._extensions import mount_extensions
 
     _steps.restore(_steps.snapshot(initial=True))
-    _points.restore(_points.snapshot(initial=True))
+    _triggers.restore(_triggers.snapshot(initial=True))
     with registry.capture():
         return mount_extensions(root)
 

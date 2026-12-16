@@ -27,10 +27,10 @@ def mounted_now(root: Path) -> tuple[str, ...]:
     mount's records back after the test.
     """
     from livery.footman import _registry as registry
-    from livery.workshop import _points
+    from livery.workshop import _triggers
     from livery.workshop._extensions import mount_extensions
 
-    _points.restore(_points.snapshot(initial=True))
+    _triggers.restore(_triggers.snapshot(initial=True))
     with registry.capture():
         return mount_extensions(root)
 
@@ -42,7 +42,7 @@ def template_verb(root: Path, template: str) -> Callable[..., None]:
     in a throwaway tree.
     """
     from livery.footman import Group
-    from livery.workshop._seeds import installed_templates
+    from livery.workshop._scaffolding import installed_templates
     from livery.workshop._templates import generate_template_verbs
 
     tree = Group("root")

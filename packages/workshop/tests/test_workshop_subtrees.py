@@ -690,7 +690,7 @@ def test_subtree_directory_prefix_cli_targeting_selects_only_subtree_packages(
         ("apps/billing",),
         fix=False,
         safe=False,
-        point="",
+        trigger="",
         only=frozenset({"test.pytest"}),
     )
     assert captured == [("apps/billing/api", "apps/billing/worker")]

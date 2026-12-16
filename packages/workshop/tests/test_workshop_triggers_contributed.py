@@ -1,7 +1,7 @@
-"""A package contributes a point: refusals first, then the rendering and the removal.
+"""A package contributes a trigger: refusals first, then the rendering and the removal.
 
 A ``[[ci.trigger]]`` table in a package's ``workshop.toml`` declares a
-scheduled point with a dispatch entry, one job on the runners and
+scheduled trigger with a dispatch entry, one job on the runners and
 Pythons it names, running the task it names with the job token and
 nothing more. It renders for every forge, and it goes with the package.
 """
@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 import yaml
 
-from livery.workshop import _points
+from livery.workshop import _triggers
 
 _FAILURES = (BaseException,)
 
@@ -59,16 +59,16 @@ AUDIT = (
 
 @pytest.fixture(autouse=True)
 def _tasks_mounted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_points, "_mounted", _mounted)
+    monkeypatch.setattr(_triggers, "_mounted", _mounted)
 
 
-# --- refusals, each naming the package and the point ---------------------------------
+# --- refusals, each naming the package and the trigger -------------------------------
 
 
 def _refusal(tmp_path: Path, tail: str) -> str:
     root = _workspace(tmp_path, "github", ("audit", tail))
     with pytest.raises(_FAILURES) as caught:
-        _points.contributed(root, mounted=_mounted)
+        _triggers.contributed(root, mounted=_mounted)
     return str(caught.value)
 
 
@@ -77,24 +77,26 @@ def test_a_builtin_name_is_refused(tmp_path: Path) -> None:
         tmp_path, '\n[[ci.trigger]]\nname = "pull-request"\ntask = "extensions"\n'
     )
     assert "packages/audit [[ci.trigger]] entry 1" in text
-    assert "'pull-request' is a builtin point" in text and "adds no job to the" in text
+    assert (
+        "'pull-request' is a builtin trigger" in text and "adds no job to the" in text
+    )
 
 
 def test_a_name_that_is_not_a_filename_is_refused(tmp_path: Path) -> None:
     text = _refusal(
         tmp_path, '\n[[ci.trigger]]\nname = "Host Audit"\ntask = "extensions"\n'
     )
-    assert "'Host Audit' is not a point name" in text
+    assert "'Host Audit' is not a trigger name" in text
 
 
 def test_a_name_two_packages_claim_is_refused(tmp_path: Path) -> None:
     tail = '\n[[ci.trigger]]\nname = "host-audit"\ntask = "extensions"\n'
     root = _workspace(tmp_path, "github", ("audit", tail), ("bench", tail))
     with pytest.raises(_FAILURES) as caught:
-        _points.contributed(root, mounted=_mounted)
+        _triggers.contributed(root, mounted=_mounted)
     text = str(caught.value)
     assert "packages/bench [[ci.trigger]] entry 1" in text
-    assert "'host-audit' is already the point packages/audit declares" in text
+    assert "'host-audit' is already the trigger packages/audit declares" in text
 
 
 def test_a_cadence_that_is_not_one_is_refused(tmp_path: Path) -> None:
@@ -122,9 +124,9 @@ def test_a_grant_a_secret_or_an_environment_is_refused(tmp_path: Path) -> None:
         assert f"[ci.trigger] has no key {key!r}" in text
 
 
-def test_a_point_without_a_task_and_junk_lists_are_refused(tmp_path: Path) -> None:
+def test_a_trigger_without_a_task_and_junk_lists_are_refused(tmp_path: Path) -> None:
     assert "names no task" in _refusal(tmp_path / "a", '\n[[ci.trigger]]\nname = "x"\n')
-    assert "names no point" in _refusal(
+    assert "names no trigger" in _refusal(
         tmp_path / "b", '\n[[ci.trigger]]\ntask = "extensions"\n'
     )
     assert "runners must be a non-empty list of strings" in _refusal(
@@ -137,10 +139,10 @@ def test_a_point_without_a_task_and_junk_lists_are_refused(tmp_path: Path) -> No
     )
 
 
-# --- the point, declared -------------------------------------------------------
+# --- the trigger, declared -----------------------------------------------------
 
 
-def test_a_contributed_point_joins_the_workspace_with_its_defaults(
+def test_a_contributed_trigger_joins_the_workspace_with_its_defaults(
     tmp_path: Path,
 ) -> None:
     root = _workspace(
@@ -148,45 +150,47 @@ def test_a_contributed_point_joins_the_workspace_with_its_defaults(
         "github",
         ("audit", '\n[[ci.trigger]]\nname = "host-audit"\ntask = "extensions"\n'),
     )
-    everything = _points.points(root)
-    assert [point.name for point in everything] == [*_points.POINTS, "host-audit"]
-    point = everything[-1]
-    assert point.workflow == "host-audit.yml"
-    assert point.events == ("schedule", "workflow_dispatch")
-    assert point.cron == _points.CLOCK
-    (job,) = point.jobs
+    everything = _triggers.triggers(root)
+    assert [t.name for t in everything] == [*_triggers.TRIGGERS, "host-audit"]
+    trigger = everything[-1]
+    assert trigger.workflow == "host-audit.yml"
+    assert trigger.events == ("schedule", "workflow_dispatch")
+    assert trigger.cron == _triggers.CLOCK
+    (job,) = trigger.jobs
     # The defaults: the root contract's runners, the newest gate Python,
     # the job token and nothing more.
     assert job.matrix == "declared"
     assert job.runners == ("ubuntu-latest",) and job.pythons == ("3.14",)
     assert job.token == "job" and not job.writes and not job.environment
-    assert _points.dispatchable(root) == ("pull-request", "scheduled", "host-audit")
-    assert _points.jobs_of(root, "host-audit") == ("host-audit",)
-    entry, record = _points.entries_for(root, "host-audit", "host-audit")
-    assert entry == _points.Entry(
+    assert _triggers.dispatchable(root) == ("pull-request", "scheduled", "host-audit")
+    assert _triggers.jobs_of(root, "host-audit") == ("host-audit",)
+    entry, record = _triggers.entries_for(root, "host-audit", "host-audit")
+    assert entry == _triggers.Entry(
         "host-audit", "host-audit", "extensions", (), source="packages/audit"
     )
-    # A point with no gate job records its own row, last.
-    assert record == _points.Entry(
+    # A trigger with no gate job records its own row, last.
+    assert record == _triggers.Entry(
         "host-audit",
         "host-audit",
         "ci.metrics.record",
         ("--trigger=host-audit", "--job={display}"),
         last=True,
     )
-    # A root [[ci.tasks]] may attach to the contributed point too.
+    # A root [[ci.tasks]] may attach to the contributed trigger too.
     (root / "workshop.toml").write_text(
         (root / "workshop.toml").read_text()
         + '\n[[ci.tasks]]\ntrigger = "host-audit"\ntask = "doctor"\n'
     )
-    assert [e.task for e in _points.entries_for(root, "host-audit", "host-audit")] == [
+    assert [
+        e.task for e in _triggers.entries_for(root, "host-audit", "host-audit")
+    ] == [
         "extensions",
         "doctor",
         "ci.metrics.record",
     ]
 
 
-def test_the_runner_runs_a_contributed_points_task_on_its_day(
+def test_the_runner_runs_a_contributed_triggers_task_on_its_day(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from datetime import date
@@ -201,8 +205,8 @@ def test_the_runner_runs_a_contributed_points_task_on_its_day(
         seen.append(argv)
         return 0
 
-    monkeypatch.setattr(_points, "today", lambda: date(2026, 9, 16))
-    _points.run_point(
+    monkeypatch.setattr(_triggers, "today", lambda: date(2026, 9, 16))
+    _triggers.run_trigger(
         root,
         "host-audit",
         "host-audit",
@@ -223,8 +227,8 @@ def test_the_runner_runs_a_contributed_points_task_on_its_day(
         and "runs every 2w; next on 2026-09-28, skipped" in capsys.readouterr().out
     )
     seen.clear()
-    monkeypatch.setattr(_points, "today", lambda: date(2026, 9, 28))
-    _points.run_point(
+    monkeypatch.setattr(_triggers, "today", lambda: date(2026, 9, 28))
+    _triggers.run_trigger(
         root,
         "host-audit",
         "host-audit",
@@ -251,7 +255,7 @@ def _doc(text: str) -> dict[Any, Any]:
 
 
 @pytest.mark.parametrize("kind", ("github", "gitea"))
-def test_the_point_renders_as_its_own_workflow_on_github_and_gitea(
+def test_the_trigger_renders_as_its_own_workflow_on_github_and_gitea(
     tmp_path: Path, kind: str
 ) -> None:
     from livery.workshop._ci_generate import generate
@@ -262,7 +266,7 @@ def test_the_point_renders_as_its_own_workflow_on_github_and_gitea(
     triggers = doc.get("on", doc.get(True))
     assert isinstance(triggers, dict)
     assert set(triggers) == {"schedule", "workflow_dispatch"}
-    assert triggers["schedule"] == [{"cron": _points.CLOCK}]
+    assert triggers["schedule"] == [{"cron": _triggers.CLOCK}]
     assert list(doc["jobs"]) == ["due", "host-audit"]
     job = doc["jobs"]["host-audit"]
     assert job["needs"] == ["due"]
@@ -291,7 +295,7 @@ def test_the_point_renders_as_its_own_workflow_on_github_and_gitea(
     }
 
 
-def test_the_point_renders_as_a_job_in_the_gitlab_document(tmp_path: Path) -> None:
+def test_the_trigger_renders_as_a_job_in_the_gitlab_document(tmp_path: Path) -> None:
     from livery.workshop._ci_generate import generate
 
     doc = _doc(generate(_workspace(tmp_path, "gitlab", AUDIT))[".gitlab-ci.yml"])

@@ -106,7 +106,7 @@ def test_pytest_session_loads_no_workshop_cycle_modules(
         "        'livery.workshop._pytest_console',\n"
         "        'livery.workshop._pytest_examples',\n"
         "        'livery.workshop._pytest_layout',\n"
-        "        'livery.workshop._pytest_points',\n"
+        "        'livery.workshop._pytest_triggers',\n"
         "        'livery.workshop._pytest_speed',\n"
         "        'livery.workshop._test_guard',\n"
         "    }\n"

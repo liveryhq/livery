@@ -43,8 +43,8 @@ if TYPE_CHECKING:
 
     from livery.toolroom.env import Spec
     from livery.workshop._packages import Package
-    from livery.workshop._points import JobContribution
     from livery.workshop._steps import StepRecord
+    from livery.workshop._triggers import JobContribution
 
 #: The base. Never listed and never mounted by name: importing its
 #: plugin module is the base arriving.
@@ -954,7 +954,7 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
     set's extensions declare is offered, and no other file is read.
     """
     from livery.footman import builtins, plugin
-    from livery.workshop._seeds import base_templates
+    from livery.workshop._scaffolding import base_templates
 
     global MOUNTED, UNDECLARED, STALE
     MOUNTED = True
@@ -1402,14 +1402,14 @@ def register_declared(
         register_destination_kind,
         register_destination_provider,
     )
-    from livery.workshop._points import (
+    from livery.workshop._registries import register_registry_kind
+    from livery.workshop._steps import register_step
+    from livery.workshop._triggers import (
         contribute_host,
         contribute_trigger,
         register_credentials,
         register_oidc,
     )
-    from livery.workshop._registries import register_registry_kind
-    from livery.workshop._steps import register_step
 
     for reg_spec in additions.registries:
         register_registry_kind(reg_spec)
@@ -1422,7 +1422,7 @@ def register_declared(
             continue
         register_step(replace(record, extension=extension), within=within)
     for trigger in additions.triggers:
-        contribute_trigger(trigger.point, extension=extension)
+        contribute_trigger(trigger.trigger, extension=extension)
     if additions.credentials:
         register_credentials(
             extension,
@@ -1448,11 +1448,11 @@ def register_jobs(extension: str, jobs: tuple[JobContribution, ...]) -> None:
     """
     from dataclasses import replace
 
-    from livery.workshop._points import contribute_job
+    from livery.workshop._triggers import contribute_job
 
     for item in jobs:
         contribute_job(
-            item.point,
+            item.trigger,
             item.job,
             entries=tuple(replace(entry, source=extension) for entry in item.entries),
             gates=item.gates,

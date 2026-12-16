@@ -15,17 +15,17 @@ from livery.forge import (
     OidcAudience,
     WorkflowRunFilter,
 )
-from livery.workshop import _points
+from livery.workshop import _triggers
 from livery.workshop._ci_generate import generate
-from livery.workshop._points import (
+from livery.workshop._triggers import (
     HostContribution,
     Job,
-    Point,
+    Trigger,
     contribute_host,
     contribute_job,
     contribute_trigger,
     declared,
-    emitted_points,
+    emitted_triggers,
     entries_for,
     register_credentials,
     register_oidc,
@@ -73,10 +73,10 @@ def test_scheduled_and_release_refuse_admin_access(tmp_path: Path) -> None:
 
 
 def test_pull_request_target_refuses_non_isolated_job() -> None:
-    state = _points.snapshot()
+    state = _triggers.snapshot()
     try:
         contribute_trigger(
-            Point(
+            Trigger(
                 "queue",
                 "queue.yml",
                 ("pull_request_target",),
@@ -88,11 +88,11 @@ def test_pull_request_target_refuses_non_isolated_job() -> None:
         with pytest.raises(Failed, match="pull_request_target"):
             contribute_job("queue", Job("queue", access="write"), extension="queue")
     finally:
-        _points.restore(state)
+        _triggers.restore(state)
 
 
 def test_oidc_on_non_write_access_refuses() -> None:
-    state = _points.snapshot()
+    state = _triggers.snapshot()
     try:
         for bad in ("minimal", "admin"):
             with pytest.raises(
@@ -110,7 +110,7 @@ def test_oidc_on_non_write_access_refuses() -> None:
                     extension="ext",
                 )
     finally:
-        _points.restore(state)
+        _triggers.restore(state)
 
 
 def test_derived_jobs_group_tasks_by_access_and_matrix(tmp_path: Path) -> None:
@@ -138,7 +138,7 @@ task = "janitor"
 access = "write"
 """,
     )
-    pts = {p.name: p for p in emitted_points(root)}
+    pts = {p.name: p for p in emitted_triggers(root)}
     # Scheduled tasks sharing (minimal, [ubuntu-latest, macos-latest]) share one job.
     sched_derived = [
         j for j in pts["scheduled"].jobs if j.name.startswith("scheduled-minimal")
@@ -168,7 +168,7 @@ def test_extension_credentials_and_oidc_bind_only_to_declaring_extensions_write_
     tmp_path: Path,
 ) -> None:
     root = _workspace(tmp_path)
-    state = _points.snapshot()
+    state = _triggers.snapshot()
     try:
         register_credentials(
             "uploader",
@@ -233,7 +233,7 @@ def test_extension_credentials_and_oidc_bind_only_to_declaring_extensions_write_
         assert "id_tokens" not in gl_doc["upload-min"]
         assert "id_tokens" not in gl_doc["other-write"]
     finally:
-        _points.restore(state)
+        _triggers.restore(state)
 
 
 def test_ci_host_decouples_from_repo_forge_and_applies_host_contributions(
@@ -246,7 +246,7 @@ def test_ci_host_decouples_from_repo_forge_and_applies_host_contributions(
     assert not any(p.startswith(".github/workflows/") for p in files)
 
     # Host-keyed step renders on github-actions and not on gitlab-ci.
-    state = _points.snapshot()
+    state = _triggers.snapshot()
     try:
         contribute_host(
             HostContribution(
@@ -272,15 +272,15 @@ def test_ci_host_decouples_from_repo_forge_and_applies_host_contributions(
         gl_doc = yaml.safe_load(generate(root)[".gitlab-ci.yml"])
         assert not any("echo ok" in str(line) for line in gl_doc["notify"]["script"])
     finally:
-        _points.restore(state)
+        _triggers.restore(state)
 
 
 def test_workflow_run_and_queue_trigger_render_cleanly(tmp_path: Path) -> None:
     root = _workspace(tmp_path)
-    state = _points.snapshot()
+    state = _triggers.snapshot()
     try:
         contribute_trigger(
-            Point(
+            Trigger(
                 "queue",
                 "queue.yml",
                 ("push", "pull_request_target", "workflow_run"),
@@ -315,34 +315,36 @@ def test_workflow_run_and_queue_trigger_render_cleanly(tmp_path: Path) -> None:
         assert "tomllib" not in wf_text
         assert "uv run --isolated --no-project" in wf_text
     finally:
-        _points.restore(state)
+        _triggers.restore(state)
 
 
 def test_trigger_and_access_registration_refusals_and_accessors() -> None:
-    from livery.workshop._points import (
+    from livery.workshop._triggers import (
         contributed_triggers,
         declared_credentials,
         declared_oidc,
-        point_has_job,
+        trigger_has_job,
     )
 
-    state = _points.snapshot()
+    state = _triggers.snapshot()
     try:
         with pytest.raises(Failed, match="builtin trigger"):
             contribute_trigger(
-                Point("merge", "merge.yml", ("push",)), extension="ext-a"
+                Trigger("merge", "merge.yml", ("push",)), extension="ext-a"
             )
         with pytest.raises(Failed, match="not a valid trigger name"):
             contribute_trigger(
-                Point("Bad_Name", "bad.yml", ("push",)), extension="ext-a"
+                Trigger("Bad_Name", "bad.yml", ("push",)), extension="ext-a"
             )
-        contribute_trigger(Point("custom", "custom.yml", ("push",)), extension="ext-a")
+        contribute_trigger(
+            Trigger("custom", "custom.yml", ("push",)), extension="ext-a"
+        )
         with pytest.raises(Failed, match="contributed already"):
             contribute_trigger(
-                Point("custom", "custom.yml", ("push",)), extension="ext-b"
+                Trigger("custom", "custom.yml", ("push",)), extension="ext-b"
             )
-        assert any(item.point.name == "custom" for item in contributed_triggers())
-        assert point_has_job("nonexistent-point", "check") is False
+        assert any(item.trigger.name == "custom" for item in contributed_triggers())
+        assert trigger_has_job("nonexistent-point", "check") is False
 
         register_credentials(
             "ext-a",
@@ -367,13 +369,13 @@ def test_trigger_and_access_registration_refusals_and_accessors() -> None:
         assert any(o.audience == "pypi" for o in declared_oidc())
 
         contribute_job("merge", Job("admin-job", access="admin"), extension="ext-a")
-        merge_point = next(p for p in _points.points(None) if p.name == "merge")
+        merge_point = next(p for p in _triggers.triggers(None) if p.name == "merge")
         admin_job = next(j for j in merge_point.jobs if j.name == "admin-job")
         assert admin_job.token == "admin"
         assert admin_job.environment == "govern"
         assert any(c.name == "admin-key" for c in admin_job.credentials)
     finally:
-        _points.restore(state)
+        _triggers.restore(state)
 
 
 def test_derived_tasks_edge_cases_and_refusals(tmp_path: Path) -> None:
@@ -410,7 +412,7 @@ task = "check"
 pythons = ["3.13"]
 """,
     )
-    pts = {p.name: p for p in emitted_points(root)}
+    pts = {p.name: p for p in emitted_triggers(root)}
     merge_jobs = {j.name: j for j in pts["merge"].jobs}
     assert "merge-entry" in merge_jobs
     assert "merge-entry-2" in merge_jobs
@@ -716,7 +718,7 @@ def test_queue_branch_push_never_promotes_to_merge_trigger_or_govern(
             monkeypatch.setenv(key, value)
         ctx = run_context()
         assert is_main_push(ctx) is False
-        assert _points.effective_point("pull-request") == "pull-request"
+        assert _triggers.effective_trigger("pull-request") == "pull-request"
 
     # Real main pushes DO promote pull-request -> merge on GitHub and GitLab.
     for env in (
@@ -745,7 +747,7 @@ def test_queue_branch_push_never_promotes_to_merge_trigger_or_govern(
             monkeypatch.setenv(key, value)
         ctx = run_context()
         assert is_main_push(ctx) is True
-        assert _points.effective_point("pull-request") == "merge"
+        assert _triggers.effective_trigger("pull-request") == "merge"
 
     # 2. Rendered workflows in batched mode admit livery-queue/** ONLY on ci.yml
     # (never queue.yml), tighten govern/pages/check/legs/docs conditions to
@@ -832,7 +834,7 @@ def test_ci_timeout_minutes_validates_and_renders_across_all_ci_hosts(
 ) -> None:
     """[ci] timeout-minutes refuses invalid values and renders on every CI host."""
     from livery.footman import Failed
-    from livery.workshop._points import ci_timeout_minutes
+    from livery.workshop._triggers import ci_timeout_minutes
 
     # Refusals FIRST: non-positive or non-integer values refuse loudly.
     for idx, raw in enumerate(("0", "-10", "true", '"45"')):
@@ -925,7 +927,7 @@ def test_ci_runner_env_validates_and_injects_per_runner_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """[ci.runner-env.<runner>] validates values and injects env into ci.run entries."""
-    from livery.workshop._points import ci_runner_env, run_point
+    from livery.workshop._triggers import ci_runner_env, run_trigger
 
     # Missing contract returns empty.
     assert ci_runner_env(tmp_path / "missing") == {}
@@ -972,7 +974,7 @@ def test_ci_runner_env_validates_and_injects_per_runner_env(
 
     monkeypatch.delenv("LIVERY_TEST_WORKERS", raising=False)
     monkeypatch.delenv("CUSTOM_TAG", raising=False)
-    run_point(
+    run_trigger(
         root,
         "pull-request",
         "check",
@@ -983,7 +985,7 @@ def test_ci_runner_env_validates_and_injects_per_runner_env(
     assert seen_envs[-1]["LIVERY_TEST_WORKERS"] == "2"
     assert seen_envs[-1]["CUSTOM_TAG"] == "m1"
 
-    run_point(
+    run_trigger(
         root,
         "pull-request",
         "check",
@@ -995,12 +997,12 @@ def test_ci_runner_env_validates_and_injects_per_runner_env(
     assert "CUSTOM_TAG" not in seen_envs[-1]
 
     # Single-runner job (empty os_label) falls back to first configured runner.
-    run_point(root, "pull-request", "check", os_label="", python="3.14", spawn=_spawn)
+    run_trigger(root, "pull-request", "check", os_label="", python="3.14", spawn=_spawn)
     assert seen_envs[-1]["LIVERY_TEST_WORKERS"] == "2"
 
     # Explicit host/CLI env variable overrides [ci.runner-env].
     monkeypatch.setenv("LIVERY_TEST_WORKERS", "9")
-    run_point(
+    run_trigger(
         root,
         "pull-request",
         "check",

@@ -8,7 +8,7 @@ import pytest
 
 from livery.workshop import _declaration, _influence, _provenance, _steps
 from livery.workshop._influence import Changes, InputEntry, Inputs, select
-from livery.workshop._points import points
+from livery.workshop._triggers import triggers
 from workshop_installed import skip_unless_installed
 
 
@@ -141,7 +141,7 @@ def test_set_based_inputs_select_expected_files_on_this_workspace() -> None:
         if record.inputs is not None:
             assert all(isinstance(e, InputEntry) for e in record.inputs.reads), name
             assert all(isinstance(e, InputEntry) for e in record.inputs.widens), name
-    for point in points(root):
+    for point in triggers(root):
         for job in point.jobs:
             if job.inputs is not None:
                 assert all(isinstance(e, InputEntry) for e in job.inputs.reads), (

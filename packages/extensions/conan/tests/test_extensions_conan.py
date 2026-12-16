@@ -51,10 +51,10 @@ def _member(directory: Path, extensions: tuple[str, ...]) -> Package:
 def _mounted_tree(root: Path) -> Group:
     """The tree a process started now at *root* mounts, the templates' verbs in it."""
     from livery.footman import _registry as registry
-    from livery.workshop import _points
+    from livery.workshop import _triggers
     from livery.workshop._extensions import mount_extensions
 
-    _points.restore(_points.snapshot(initial=True))
+    _triggers.restore(_triggers.snapshot(initial=True))
     with registry.capture() as tree:
         mount_extensions(root)
     return tree

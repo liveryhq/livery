@@ -151,7 +151,7 @@ def test_the_task_tree_imports_no_pytest() -> None:
         "        return None\n"
         "sys.meta_path.insert(0, Refuse())\n"
         "import livery.workshop._tasks\n"
-        "import livery.workshop._points\n"
+        "import livery.workshop._triggers\n"
         "import livery.workshop._ci_tasks\n"
         "print('imported')\n"
     )
