@@ -1107,3 +1107,43 @@ def test_merge_synthesizes_package_build_jobs_vars_and_extra_collects(
     loaded = load_contract_unjudged(root / "workshop.toml", refresh=True)
     assert loaded["workspace"]["name"] == "demo"
     assert refreshed == [root]
+
+
+def test_extension_enabled_false_skips_destination_and_omits_ci_job(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``[<ext>] enabled = false`` skips destinations and omits deploy CI jobs."""
+    import yaml
+
+    from livery.workshop._ci_generate import generate
+
+    register_destination_kind(DestinationKindSpec(kind="site"))
+    register_destination_provider(
+        DestinationProviderSpec(
+            name="cloud-ssh",
+            kind="site",
+            extension="cloudssh",
+            isolated="livery.workshop._govern_entry",
+            environment="cloud-ssh",
+        )
+    )
+    root = _write_ws(
+        tmp_path / "ext-off",
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        "[cloudssh]\nenabled = false\n"
+        '[[destinations.site]]\nname = "docs"\npath = "site"\nprovider = "cloud-ssh"\n',
+    )
+    monkeypatch.setattr("livery.workshop._contract_keys.judge", lambda *_a, **_k: ())
+    monkeypatch.setattr(
+        "livery.workshop._forge_config.resolve_forge_config", lambda *_a, **_k: None
+    )
+
+    resolved = resolve_destinations(root, kind="site")
+    assert len(resolved) == 1
+    assert resolved[0].mode == "skipped"
+    assert "[cloudssh] enabled = false" in resolved[0].skip_reason
+
+    ci = yaml.safe_load(generate(root)[".github/workflows/ci.yml"])
+    assert "deploy-cloud-ssh" not in ci["jobs"]

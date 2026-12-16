@@ -293,6 +293,7 @@ def _parse_site_targets(
     default_post_command: str,
     default_metadata: bool,
     workspace_name: str,
+    site_provider_override: str = "",
 ) -> tuple[SshSiteTarget, ...]:
     if raw is None:
         return ()
@@ -306,7 +307,7 @@ def _parse_site_targets(
             fail(f"{where}: expected a table")
         if entry.get("enabled") is False:
             continue
-        provider = str(entry.get("provider") or "").strip()
+        provider = site_provider_override or str(entry.get("provider") or "").strip()
         if provider != "ssh":
             continue
         name = str(entry.get("name") or "").strip()
@@ -467,32 +468,49 @@ def parse_ssh_config(
         else False
     )
 
+    explicit_enabled: bool | None = (
+        _validate_bool(ssh_map["enabled"], where="[ssh] enabled")
+        if "enabled" in ssh_map
+        else None
+    )
+
+    deploy_table = contract.get("deploy")
+    deploy_providers = (
+        deploy_table.get("providers") if isinstance(deploy_table, Mapping) else None
+    )
+    site_provider_override = (
+        str(deploy_providers.get("site") or "").strip()
+        if isinstance(deploy_providers, Mapping)
+        else ""
+    )
+
     dest_table = contract.get("destinations")
     dest_map: Mapping[str, object] = (
         dest_table if isinstance(dest_table, Mapping) else {}
     )
     ws_name = _workspace_name_from(contract, default_workspace_name)
-    targets = _parse_site_targets(
-        dest_map.get("site"),
-        default_host=host,
-        default_user=user,
-        default_port=port,
-        default_remote_root=remote_root,
-        default_env=environment,
-        default_key_env=key_env,
-        default_known_hosts=known_hosts,
-        default_known_hosts_env=known_hosts_env,
-        default_host_key_checking=host_key_checking,
-        default_atomic=atomic,
-        default_post_command=post_command,
-        default_metadata=metadata,
-        workspace_name=ws_name,
-    )
-
-    if "enabled" in ssh_map:
-        enabled = _validate_bool(ssh_map["enabled"], where="[ssh] enabled")
+    if explicit_enabled is False:
+        targets: tuple[SshSiteTarget, ...] = ()
+        enabled = False
     else:
-        enabled = bool(targets)
+        targets = _parse_site_targets(
+            dest_map.get("site"),
+            default_host=host,
+            default_user=user,
+            default_port=port,
+            default_remote_root=remote_root,
+            default_env=environment,
+            default_key_env=key_env,
+            default_known_hosts=known_hosts,
+            default_known_hosts_env=known_hosts_env,
+            default_host_key_checking=host_key_checking,
+            default_atomic=atomic,
+            default_post_command=post_command,
+            default_metadata=metadata,
+            workspace_name=ws_name,
+            site_provider_override=site_provider_override,
+        )
+        enabled = explicit_enabled if explicit_enabled is not None else bool(targets)
 
     return SshConfig(
         enabled=enabled,

@@ -96,7 +96,8 @@ def deploy_ssh_targets(
         print(f"  ssh: skipping deploy ({blocked})")
         return ()
     cfg = parse_ssh_config(raw, environ=env, default_workspace_name=root.resolve().name)
-    if not cfg.enabled and cfg.targets:
+    raw_ssh = raw.get("ssh")
+    if isinstance(raw_ssh, Mapping) and raw_ssh.get("enabled") is False:
         print("  ssh: disabled ([ssh] enabled = false)")
         return ()
     targets = _select_targets(cfg.targets, target_name)

@@ -719,11 +719,6 @@ def _resolve_normal_target(
             f"{where}: provider {provider_name!r} serves kind {spec.kind!r},"
             f" not {kind_name!r}"
         )
-    if host_name and spec.hosts and host_name not in spec.hosts:
-        fail(
-            f"{where}: provider {provider_name!r} is not supported on CI host"
-            f" {host_name!r}; supported hosts: {', '.join(spec.hosts)}"
-        )
     _validate_options(opts, spec, where=where)
     ext_table = contract.get(spec.extension) if spec.extension else None
     ext_env = (
@@ -732,6 +727,25 @@ def _resolve_normal_target(
         else ""
     )
     environment = env_override or ext_env or spec.environment
+    if isinstance(ext_table, Mapping) and ext_table.get("enabled") is False:
+        return ResolvedDestination(
+            name=name,
+            kind=kind_name,
+            path=path_str,
+            declared_provider=declared_provider or provider_name,
+            effective_provider=provider_name,
+            mode="skipped",
+            skip_reason=f"disabled ([{spec.extension}] enabled = false)",
+            environment=environment,
+            fields=extra_fields,
+            options=opts,
+            provider_spec=spec,
+        )
+    if host_name and spec.hosts and host_name not in spec.hosts:
+        fail(
+            f"{where}: provider {provider_name!r} is not supported on CI host"
+            f" {host_name!r}; supported hosts: {', '.join(spec.hosts)}"
+        )
     return ResolvedDestination(
         name=name,
         kind=kind_name,
