@@ -146,10 +146,8 @@ def forge_findings(forge: Forge, root: Path | None) -> list[Finding]:
     if missing:
         findings.append(
             Finding(
-                "grants",
-                f"missing: {', '.join(missing)}",
-                "a token or a plan that grants them; the workshop works around"
-                " each one it lacks",
+                f"grants: missing: {', '.join(missing)}"
+                " (optional; the workshop works around each one it lacks)"
             )
         )
     else:

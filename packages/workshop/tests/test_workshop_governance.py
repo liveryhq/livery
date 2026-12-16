@@ -659,6 +659,17 @@ def test_the_forge_doctor_names_the_ladder_and_the_owner_verdicts(
     assert standing[0].found.startswith("unknown user bob")
     assert "drop it from the contract" in standing[0].fix and standing[0].repair is None
 
+    # Missing optional forge capabilities (e.g. ci_secrets without PyNaCl)
+    # are reported informationally, never as a standing doctor failure.
+    limited = FakeForge(capabilities=("auto_merge", "required_contexts"))
+    limited.set_members("acme", ("alice", "bob"))
+    limited.set_teams("acme", ("reviewers",))
+    limited_found = forge_findings(limited, root)
+    assert any(
+        "grants: missing:" in f.what and "ci_secrets" in f.what for f in limited_found
+    )
+    assert not any(f.found for f in limited_found)
+
 
 def test_the_entry_step_carries_declared_keys_as_vars_never_secrets(
     tmp_path: Path,

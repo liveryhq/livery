@@ -233,9 +233,12 @@ def run_gate(root: Path) -> None:
     this message and would otherwise be told a gate is red with no
     word about which step.
     """
-    result = tools.uv.opts(cwd=root, nofail=True, recorded=False)(
-        "run", "fm", "check", "--fix"
-    )
+    result = tools.uv.opts(
+        cwd=root,
+        env={**os.environ, "LIVERY_ALLOW_CI_FIX": "1"},
+        nofail=True,
+        recorded=False,
+    )("run", "fm", "check", "--fix")
     if result.code != 0:
         fail(
             f"the gate is red on the update's changes (exit"
