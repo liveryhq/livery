@@ -832,28 +832,13 @@ def test_per_item_missing_part_tops_up_only_that_item_and_handles_edge_cases(
     with pytest.raises((SystemExit, Failed), match="no proved item key"):
         coverage_union.combine_union(work, packages)
 
-    # 6. ABSENT leg falls back once to a legacy owner-package row during transition,
-    #    and skips brand-new items cleanly when no legacy row exists either.
+    # 6. ABSENT leg skips items with no per-item record cleanly (no fallback
+    #    to package-level rows); measured legs alone judge the package.
     unit_two = stored_unit(
         item_two,
         [part(work, item_two, {"packages/base/src/base/mod.py": [1, 2, 4, 5, 6]})],
         closure=fp_two,
         run="7101",
-    )
-    legacy_macos = stored_unit(
-        "packages/base",
-        [part(work, "packages/base", {"packages/base/src/base/mod.py": [1, 2, 3]})],
-        closure="a" * 64,
-        run="7099",
-    )
-    macos_run = _ci_context.RunContext(
-        "gitea", "7099", "push", "refs/heads/main", leg=MACOS
-    )
-    assert (
-        coverage_record.put_record(
-            work, macos_run, leg=MACOS, fresh={"packages/base": legacy_macos}
-        )
-        == ""
     )
     pr_gate = _ci_context.RunContext(
         "gitea",
