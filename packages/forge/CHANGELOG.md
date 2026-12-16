@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.14.1] - 2026-12-16
+
+### Fixed
+
+- Use static matrix with PR runner guard on Gitea by @willemkokke
+
 ## [0.14.0] - 2026-12-15
 
 ### Added
