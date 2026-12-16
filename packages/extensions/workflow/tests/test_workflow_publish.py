@@ -63,23 +63,31 @@ def _member(root: Path, name: str, *, floors_on: tuple[str, ...] = ()) -> None:
     )
 
 
-def _member_list(root: Path, members: tuple[str, ...], version: str = "0.3.0") -> None:
+def _member_list(
+    root: Path, members: tuple[str, ...], version: str = "0.3.0", *, mined_at: str = ""
+) -> dict[str, object]:
     import json
 
+    from livery.workshop import release_manifest_path
+
     entries = [{"dir": m, "name": f"livery-{m}", "version": version} for m in members]
-    (root / ".release-manifest.json").write_text(
-        json.dumps({"schema": 1, "members": entries}) + "\n"
-    )
+    payload: dict[str, object] = {"schema": 1, "members": entries}
+    if mined_at:
+        payload["mined-at"] = mined_at
+    target = root / release_manifest_path(members)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload) + "\n")
+    return payload
 
 
 def _squash(root: Path, members: tuple[str, ...], *, mined_at: str = "") -> str:
+    from livery.workshop import format_manifest_trailer
+
     listed = ", ".join(f"livery-{m} v0.3.0" for m in members)
     for member in members:
         (root / "packages" / member / "CHANGELOG.md").write_text(
             "# Changelog\n\n## [0.3.0]\n\n- x\n"
         )
-    _member_list(root, members)
-    _git(root, "add", "-A")
     point = mined_at or (
         subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -89,13 +97,15 @@ def _squash(root: Path, members: tuple[str, ...], *, mined_at: str = "") -> str:
             check=True,
         ).stdout.strip()
     )
+    payload = _member_list(root, members, mined_at=point)
+    _git(root, "add", "-A")
     _git(
         root,
         "commit",
         "-m",
         f"chore(release): released {listed}",
         "-m",
-        f"Changelog-At: {point}",
+        f"Changelog-At: {point}\n{format_manifest_trailer(payload)}",
     )
     # The squash lives on the base: the recovery walks origin/main.
     _git(root, "push", "-q", "origin", "HEAD:main")

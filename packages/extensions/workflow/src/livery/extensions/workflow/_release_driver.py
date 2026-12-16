@@ -14,7 +14,6 @@ a failed prepare, leaving ``dist/`` and the report.
 from __future__ import annotations
 
 import contextlib
-import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -216,38 +215,6 @@ def derive_plans(root: Path, members: tuple[Package, ...]) -> tuple[MemberPlan, 
     return tuple(plans)
 
 
-#: Directory holding per-wave release manifests (``<wave-slug>.json``) so
-#: concurrent disjoint release branches never conflict on one root file.
-MANIFESTS_DIR = ".release-manifests"
-
-#: Structured trailer embedding the canonical single-line JSON manifest
-#: payload in a release PR body and its resulting squash commit message.
-MANIFEST_TRAILER = "Release-Manifest"
-
-_MANIFEST_TRAILER_RE = re.compile(r"^Release-Manifest: (\{.*\})\r?$", re.M)
-
-
-def _wave_manifest_path(members: Sequence[str]) -> str:
-    """Deterministic per-wave manifest path under `MANIFESTS_DIR` for *members*."""
-    import hashlib
-
-    from livery.workshop import RELEASE_MANIFEST as MANIFEST
-
-    ordered = tuple(sorted(dict.fromkeys(m for m in members if m)))
-    if not ordered:
-        return MANIFEST
-    if len(ordered) == 1:
-        slug = git.slug(ordered[0])
-        if len(slug) > 48:
-            digest = hashlib.sha256(ordered[0].encode("utf-8")).hexdigest()[:8]
-            slug = f"{slug[:39].rstrip('-')}-{digest}"
-    else:
-        digest = hashlib.sha256("\0".join(ordered).encode("utf-8")).hexdigest()[:8]
-        lead = "-".join(git.slug(m) for m in ordered[:2])[:39].rstrip("-")
-        slug = f"{lead}-{digest}" if lead else digest
-    return f"{MANIFESTS_DIR}/{slug}.json"
-
-
 def _manifest_payload(
     plans: tuple[MemberPlan, ...], *, mined_at: str
 ) -> dict[str, Any]:
@@ -264,44 +231,6 @@ def _manifest_payload(
             for plan in plans
         ],
     }
-
-
-def _format_manifest_trailer(payload: dict[str, Any]) -> str:
-    """Canonical single-line ``Release-Manifest`` trailer for PR bodies."""
-    import json
-
-    encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True)
-    return f"{MANIFEST_TRAILER}: {encoded}"
-
-
-def _manifest_from_message(message: str) -> str:
-    """Extract the JSON string from a ``Release-Manifest`` trailer, or ``""``."""
-    match = _MANIFEST_TRAILER_RE.search(message)
-    return match.group(1) if match else ""
-
-
-def _manifest_paths_in_commit(root: Path, ref: str) -> tuple[str, ...]:
-    """Per-wave manifest files under `MANIFESTS_DIR` added or modified at *ref*."""
-    try:
-        out = git.run(
-            root,
-            "diff-tree",
-            "--no-commit-id",
-            "--name-only",
-            "-r",
-            "--root",
-            "--diff-filter=AM",
-            ref,
-            "--",
-            MANIFESTS_DIR,
-        )
-    except git.GitError:
-        return ()
-    return tuple(
-        sorted(
-            line.strip() for line in out.splitlines() if line.strip().endswith(".json")
-        )
-    )
 
 
 def _newest_commit(root: Path, candidates: Sequence[str]) -> str:
@@ -331,55 +260,36 @@ def _manifest_at(
     """Return ``(manifest_json, source)`` for *ref*, or ``("", "")``.
 
     Checks an explicit per-wave path for *members* when provided, then the
-    ``Release-Manifest`` trailer on *ref*, then any ``.release-manifests/*.json``
-    touched by *ref*, then (when *include_history* is true) the newest commit
-    touching `MANIFESTS_DIR` vs legacy `RELEASE_MANIFEST`, and finally legacy
-    root ``.release-manifest.json``.
+    ``Release-Manifest`` trailer on *ref* and any ``.release-manifests/*.json``
+    touched by *ref* via ``livery.workshop.manifest_at``, and finally (when
+    *include_history* is true) the newest commit touching ``.release-manifests``.
     """
-    from livery.workshop import RELEASE_MANIFEST as MANIFEST
-    from livery.workshop import read_manifest
+    from livery.workshop import (
+        MANIFESTS_DIR,
+        manifest_at,
+        manifest_paths_in_commit,
+        read_manifest,
+        release_manifest_path,
+    )
 
     if members:
-        expected = _wave_manifest_path(members)
+        expected = release_manifest_path(members)
         text = git.file_at(root, ref, expected)
         if text and read_manifest(text) is not None:
             return text, expected
-    try:
-        message = git.commit_message(root, ref)
-    except git.GitError:
-        message = ""
-    trailer = _manifest_from_message(message)
-    if trailer and read_manifest(trailer) is not None:
-        return trailer, MANIFEST_TRAILER
-    touched = _manifest_paths_in_commit(root, ref)
-    if len(touched) == 1:
-        text = git.file_at(root, ref, touched[0])
-        if text:
-            return text, touched[0]
-    elif len(touched) > 1:
-        readable = [
-            (text, path)
-            for path in touched
-            if (text := git.file_at(root, ref, path))
-            and read_manifest(text) is not None
-        ]
-        if len(readable) == 1:
-            return readable[0]
+    text, source = manifest_at(root, ref)
+    if text:
+        return text, source
     if include_history:
         wave_sha = git.last_commit_touching(root, MANIFESTS_DIR, ref=ref)
-        legacy_sha = git.last_commit_touching(root, MANIFEST, ref=ref)
-        newest = _newest_commit(root, (wave_sha, legacy_sha))
-        if newest and newest == wave_sha:
-            wave_paths = _manifest_paths_in_commit(root, wave_sha)
+        if wave_sha:
+            wave_paths = manifest_paths_in_commit(root, wave_sha)
             if len(wave_paths) == 1:
                 text = git.file_at(root, ref, wave_paths[0]) or git.file_at(
                     root, wave_sha, wave_paths[0]
                 )
                 if text:
                     return text, wave_paths[0]
-    legacy = git.file_at(root, ref, MANIFEST)
-    if legacy:
-        return legacy, MANIFEST
     return "", ""
 
 
@@ -396,8 +306,10 @@ def _write_manifest(
     """
     import json
 
+    from livery.workshop import release_manifest_path
+
     payload = _manifest_payload(plans, mined_at=mined_at)
-    target = root / _wave_manifest_path([plan.package.member for plan in plans])
+    target = root / release_manifest_path([plan.package.member for plan in plans])
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8")
     return payload
@@ -497,8 +409,7 @@ def _prepare_paths(
     these, and the local act refuses while one of them has changes of
     its own, so the two read the same list.
     """
-    from livery.workshop import CONTRACT
-    from livery.workshop import RELEASE_MANIFEST as MANIFEST
+    from livery.workshop import CONTRACT, release_manifest_path
 
     paths = [Path(name).as_posix() for name in reported]
     for package in members:
@@ -510,9 +421,9 @@ def _prepare_paths(
             paths.extend(
                 home.relative_to(root).as_posix() for home in version_files(package)
             )
-    paths.extend(
-        ("uv.lock", _wave_manifest_path([p.member for p in members]), MANIFEST)
-    )
+    paths.append("uv.lock")
+    if members:
+        paths.append(release_manifest_path([p.member for p in members]))
     return tuple(dict.fromkeys(paths))
 
 
@@ -584,6 +495,8 @@ def _put_back(root: Path, paths: tuple[str, ...]) -> list[tuple[str, str]]:
             refused = git.restore(root, path)
             if refused:
                 failed.append((path, refused))
+    from livery.workshop import MANIFESTS_DIR
+
     manifests_dir = root / MANIFESTS_DIR
     if manifests_dir.is_dir():
         with contextlib.suppress(OSError):
@@ -1032,12 +945,14 @@ class ReleaseDriver:
                 rollback_prepare(self._root, self._members, floor_changes)
                 git.switch(root, self.base)
                 git.delete_branch(root, self.branch)
+        from livery.workshop import format_manifest_trailer
+
         title = release_title([(plan.package.name, plan.version) for plan in plans])
         body = (
             "## Release summary\n"
             + "\n".join(f"- **{plan.package.name}** v{plan.version}" for plan in plans)
             + f"\n\nChangelog-At: {mined_at}\n"
-            + _format_manifest_trailer(manifest_payload)
+            + format_manifest_trailer(manifest_payload)
         )
         return Submission(title=title, body=body)
 
@@ -1082,11 +997,13 @@ class ReleaseDriver:
         text, _source = _manifest_at(
             root, "HEAD", include_history=True, members=self.members
         )
+        from livery.workshop import format_manifest_trailer
+
         if text:
             with contextlib.suppress(ValueError, TypeError):
                 loaded = json.loads(text)
                 if isinstance(loaded, dict):
-                    trailer_line = "\n" + _format_manifest_trailer(loaded)
+                    trailer_line = "\n" + format_manifest_trailer(loaded)
         body = (
             "## Release summary\n"
             + "\n".join(f"- **{name}** v{version}" for name, version in pairs)
@@ -1577,8 +1494,11 @@ def dispatch_flow(
     Remote state only, receipts by ``ls-remote`` and runs by the
     forge, so any checkout answers the same as CI.
     """
-    from livery.workshop import RELEASE_MANIFEST as MANIFEST
-    from livery.workshop import read_manifest
+    from livery.workshop import (
+        MANIFESTS_DIR,
+        manifest_from_message,
+        read_manifest,
+    )
 
     where = at or _base_ref(root, base)
     if at:
@@ -1589,10 +1509,9 @@ def dispatch_flow(
             return [f"  no release manifest at {where}: nothing to dispatch"]
     else:
         wave_sha = git.last_commit_touching(root, MANIFESTS_DIR, ref=where)
-        legacy_sha = git.last_commit_touching(root, MANIFEST, ref=where)
         newest_squash, _subject = newest_release_squash(root, base)
-        candidates = [sha for sha in (wave_sha, legacy_sha) if sha]
-        if newest_squash and _manifest_from_message(
+        candidates = [sha for sha in (wave_sha,) if sha]
+        if newest_squash and manifest_from_message(
             git.commit_message(root, newest_squash)
         ):
             candidates.append(newest_squash)
@@ -1603,7 +1522,7 @@ def dispatch_flow(
             if not recorded:
                 return [f"  no release manifest at {where}: nothing to dispatch"]
             return [
-                f"  {source or MANIFEST} is at {where} but no commit touches it:"
+                f"  {source} is at {where} but no commit touches it:"
                 " nothing to dispatch"
             ]
         text, source = _manifest_at(root, stamping, include_history=False)
@@ -2218,7 +2137,6 @@ def workflow_release_check_fresh(
     """
     import json
 
-    from livery.workshop import RELEASE_MANIFEST as MANIFEST
     from livery.workshop import read_manifest, workspace_root
 
     root = workspace_root()
@@ -2249,7 +2167,10 @@ def workflow_release_check_fresh(
         with contextlib.suppress(ValueError, TypeError, AttributeError):
             mined = str(json.loads(text).get("mined-at") or "")
     if not pairs or not mined:
-        print(f"  {source or MANIFEST} records no mining point: nothing to check")
+        print(
+            f"  {source or 'release manifest'} records no mining point:"
+            " nothing to check"
+        )
         return
     git.fetch(root)
     by_member = {pkg.member: pkg for pkg in discover_packages(root)}

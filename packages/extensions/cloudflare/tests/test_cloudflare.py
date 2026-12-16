@@ -230,20 +230,13 @@ def test_public_surface_and_lazy_getattr() -> None:
 
 
 def test_contract_refusals_and_parsing(tmp_path: Path) -> None:
-    # Legacy [[cloudflare.*]] keys refuse cleanly with migration guidance.
-    with pytest.raises(Failed, match=r"\[\[cloudflare\.r2\]\] has been replaced"):
-        parse_cloudflare_config({"cloudflare": {"r2": []}})
-    with pytest.raises(Failed, match=r"\[\[cloudflare\.workers\]\] has been replaced"):
-        parse_cloudflare_config({"cloudflare": {"workers": []}})
-    with pytest.raises(Failed, match=r"\[\[cloudflare\.pages\]\] has been replaced"):
-        parse_cloudflare_config({"cloudflare": {"pages": []}})
-
-    legacy_root = _write_workspace(
-        tmp_path / "legacy",
+    # Removed [[cloudflare.*]] tables still fail unknown-key contract validation.
+    removed_root = _write_workspace(
+        tmp_path / "removed",
         extra_toml='\n[[cloudflare.r2]]\nbucket = "b"\npath = "d"\n',
     )
-    with pytest.raises(Failed, match=r"\[\[cloudflare\.r2\]\] has been replaced"):
-        read_cloudflare_config(legacy_root)
+    with pytest.raises(Failed, match="r2"):
+        read_cloudflare_config(removed_root)
 
     # Refusals on [[destinations.bucket]].
     with pytest.raises(Failed, match="expected an array of tables"):

@@ -29,9 +29,9 @@ from livery.workshop import (
 )
 from livery.workshop._publish import (
     DIST_MANIFEST,
-    MANIFEST,
     isolated_publish_release,
     publish_release,
+    release_manifest_path,
 )
 
 if TYPE_CHECKING:
@@ -440,7 +440,9 @@ store = "releases"
     fake, repo = _wire_fake(monkeypatch)
     # Prepare release manifest + changelog + dists on a release squash commit.
     pkg = _alpha(root)
-    (root / MANIFEST).write_text(
+    manifest_file = root / release_manifest_path(("alpha",))
+    manifest_file.parent.mkdir(parents=True, exist_ok=True)
+    manifest_file.write_text(
         json.dumps({"members": [{"dir": "alpha", "version": "0.2.0"}]}),
         encoding="utf-8",
     )
@@ -529,7 +531,9 @@ store = "releases"
         tmp_path / "rel_only",
         extra_workshop='\n[[registries.python]]\nstore = "releases"\n',
     )
-    (rel_root / MANIFEST).write_text(
+    rel_manifest = rel_root / release_manifest_path(("alpha",))
+    rel_manifest.parent.mkdir(parents=True, exist_ok=True)
+    rel_manifest.write_text(
         json.dumps({"members": [{"dir": "alpha", "version": "0.2.0"}]}),
         encoding="utf-8",
     )

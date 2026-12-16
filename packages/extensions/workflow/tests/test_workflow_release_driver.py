@@ -354,7 +354,7 @@ def test_a_file_prepare_created_that_cannot_go_is_named_and_the_rest_go_back(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from livery.workshop._publish import MANIFEST
+    from livery.workshop import release_manifest_path
 
     skip_unless_installed("python")
     _fake, root = workspace
@@ -363,11 +363,14 @@ def test_a_file_prepare_created_that_cannot_go_is_named_and_the_rest_go_back(
     pyproject.write_text(before.replace('"0.2.0"', '"9.9.9"'))
     # A first release's manifest, which HEAD lacks, while another git
     # holds the index: git cannot take the manifest out of it.
-    (root / MANIFEST).write_text("{}\n")
+    manifest_rel = release_manifest_path(("core",))
+    manifest_path = root / manifest_rel
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text("{}\n")
     unstage = git.unstage
 
     def _locked(at: Path, path: str) -> None:
-        if path == MANIFEST:
+        if path == manifest_rel:
             raise git.GitError(
                 "fatal: Unable to create '.git/index.lock': File exists."
             )
@@ -376,9 +379,9 @@ def test_a_file_prepare_created_that_cannot_go_is_named_and_the_rest_go_back(
     monkeypatch.setattr(git, "unstage", _locked)
     rollback_prepare(root, resolve_set(root, ("core",)))
     assert pyproject.read_text() == before
-    assert (root / MANIFEST).is_file()
+    assert manifest_path.is_file()
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 1 and MANIFEST in lines[0]
+    assert len(lines) == 1 and manifest_rel in lines[0]
 
 
 def test_rollback_restores_exactly_what_prepare_writes(

@@ -78,10 +78,12 @@ def _member(root: Path, name: str, *, floors_on: tuple[str, ...] = ()) -> None:
 def _member_list(root: Path, members: tuple[str, ...], version: str = "0.3.0") -> None:
     import json
 
+    from livery.workshop._publish import release_manifest_path
+
     entries = [{"dir": m, "name": f"livery-{m}", "version": version} for m in members]
-    (root / ".release-manifest.json").write_text(
-        json.dumps({"schema": 1, "members": entries}) + "\n"
-    )
+    target = root / release_manifest_path(members)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"schema": 1, "members": entries}) + "\n")
 
 
 def _squash(
@@ -273,13 +275,34 @@ def test_discovery_ignores_rider_files_and_survives_a_wrong_title(train) -> None
 
 
 def test_discovery_refuses_a_garbled_member_list(train) -> None:
+    from livery.workshop._publish import (
+        manifest_at,
+        release_manifest_path,
+    )
+
+    with pytest.raises(ValueError, match="at least one member"):
+        release_manifest_path(())
+
     root, _registry, _spans = train
-    (root / ".release-manifest.json").write_text('{"members": [{"dir": "base"}]}\n')
+    # A commit with neither a Release-Manifest trailer nor a .release-manifests/
+    # file returns an empty manifest and is refused by discover_release, even if
+    # an unrelated root file sits in the tree.
+    (root / "unrelated.txt").write_text("x\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", "chore: not a release")
+    assert manifest_at(root, git.head_sha(root)) == ("", "")
+    with pytest.raises(_FAILURES) as caught:
+        discover_release(root, git.head_sha(root))
+    assert "no readable .release-manifests/<wave>.json" in str(caught.value)
+
+    target = root / release_manifest_path(("base",))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('{"members": [{"dir": "base"}]}\n')
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "chore: mangle")
     with pytest.raises(_FAILURES) as caught:
         discover_release(root, git.head_sha(root))
-    assert "no readable .release-manifest.json" in str(caught.value)
+    assert "no readable .release-manifests/<wave>.json" in str(caught.value)
 
 
 def test_a_registrys_new_project_limit_stops_at_the_first_new_project(
@@ -794,17 +817,6 @@ def test_concurrent_disjoint_release_waves_keep_legacy_fallback(
     assert path_b.startswith(f"{MANIFESTS_DIR}/")
     assert reaches_no_package(path_a)
     assert reaches_no_package(path_b)
-
-    # Historical legacy root .release-manifest.json still resolves via discover_release.
-    legacy_sha = _squash(root, ("base",))
-    assert [(p.member, v) for p, v in discover_release(root, legacy_sha)] == [
-        ("base", "0.3.0")
-    ]
-    # Remove legacy file to simulate a clean per-wave repository state.
-    (root / ".release-manifest.json").unlink()
-    _git(root, "add", "-A")
-    _git(root, "commit", "-m", "chore: drop legacy manifest")
-    _git(root, "push", "-q", "origin", "HEAD:main")
     base_sha = git.head_sha(root)
 
     # Branch A prepares packages/base on its own per-wave manifest.
@@ -876,10 +888,6 @@ def test_concurrent_disjoint_release_waves_keep_legacy_fallback(
     assert [(p.member, v) for p, v in discover_release(root, wave_b_sha)] == [
         ("right", "0.3.0")
     ]
-    # Historical legacy commit still resolves too.
-    assert [(p.member, v) for p, v in discover_release(root, legacy_sha)] == [
-        ("base", "0.3.0")
-    ]
 
     # A normal non-release commit after Wave B is still refused as not a release squash.
     (root / "README.md").write_text("unrelated change\n", encoding="utf-8")
@@ -935,14 +943,16 @@ def test_isolated_publish_handles_non_runtime_manifest_package(
     )
     assert runtime_manifest_version(pkg) == ""
 
+    from livery.workshop._publish import release_manifest_path
+
     payload = {
         "schema": 1,
         "mined-at": base_sha,
         "members": [{"dir": "mathlib", "name": "acme-mathlib", "version": "0.1.0"}],
     }
-    (root / ".release-manifest.json").write_text(
-        json.dumps(payload) + "\n", encoding="utf-8"
-    )
+    manifest_target = root / release_manifest_path(("mathlib",))
+    manifest_target.parent.mkdir(parents=True, exist_ok=True)
+    manifest_target.write_text(json.dumps(payload) + "\n", encoding="utf-8")
     _git(root, "add", "-A")
     _git(
         root,

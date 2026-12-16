@@ -606,7 +606,7 @@ def resolve_member_target(root: Path, name: str) -> tuple[str, str, str]:
     Bare names default to the first configured package root. Multi-segment
     paths starting with a configured package root resolve directly under it;
     otherwise workspaces that configure ``[workspace] package-roots`` refuse,
-    while default ``packages`` workspaces preserve legacy group paths.
+    while default ``packages`` workspaces preserve multi-segment group paths.
     """
     from livery.workshop._packages import PACKAGES_DIR, package_roots
 

@@ -79,22 +79,23 @@ def test_public_surface_and_lazy_getattr() -> None:
     assert PAGES_ACTIONS_PINS["deploy-pages"].startswith("actions/deploy-pages@")
 
 
-def test_legacy_pages_and_docs_publish_refuse_with_migration_message(
+def test_removed_pages_and_docs_publish_refuse_as_unknown_keys(
     tmp_path: Path,
 ) -> None:
-    legacy_pages = _write_workspace(
-        tmp_path / "leg-pages",
+    removed_pages = _write_workspace(
+        tmp_path / "removed-pages",
         extra_toml="\n[pages]\nenabled = true\n",
     )
-    with pytest.raises(Failed, match=r"\[pages\] has been replaced"):
-        read_pages_config(legacy_pages)
+    with pytest.raises(Failed, match="pages"):
+        read_pages_config(removed_pages)
 
-    legacy_docs = _write_workspace(
-        tmp_path / "leg-docs",
+    removed_docs = _write_workspace(
+        tmp_path / "removed-docs",
+        extensions=("pages", "docs"),
         extra_toml='\n[docs]\npublish = "pages"\n',
     )
-    with pytest.raises(Failed, match=r"\[docs\] publish has been replaced"):
-        read_pages_config(legacy_docs)
+    with pytest.raises(Failed, match="publish"):
+        read_pages_config(removed_docs)
 
 
 def test_read_pages_config_defaults_and_overrides(tmp_path: Path) -> None:

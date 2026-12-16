@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from livery.workshop._publish import MANIFEST
+from livery.workshop import release_manifest_path
 from workshop_installed import skip_unless_installed
 
 
@@ -61,10 +61,13 @@ def _workspace(tmp_path: Path) -> Path:
 
 
 def _stamp(root: Path, *members: str) -> str:
-    (root / MANIFEST).write_text(
+    rel_path = release_manifest_path(members)
+    target = root / rel_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
         json.dumps({"members": [{"dir": m, "version": "1.0.0"} for m in members]})
     )
-    _git(root, "add", MANIFEST)
+    _git(root, "add", rel_path)
     _git(root, "commit", "-qm", f"chore(release): released {', '.join(members)}")
     return subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True

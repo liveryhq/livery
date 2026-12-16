@@ -445,17 +445,17 @@ def test_the_nav_carries_releases_and_changelogs(tmp_path: Path) -> None:
 # Phase 5: the publish seams. Fallbacks first.
 
 
-def test_legacy_docs_publish_refuses_with_migration_message(tmp_path: Path) -> None:
+def test_removed_docs_publish_refuses_as_unknown_key(tmp_path: Path) -> None:
     import pytest
 
-    from livery.extensions.docs._contract import refuse_legacy_docs_publish
+    from livery.workshop import read_contract
 
     root = _workspace(tmp_path)
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["docs"]\n[docs]\npublish = "ssh"\n'
     )
-    with pytest.raises(BaseException, match=r"\[docs\] publish has been replaced"):
-        refuse_legacy_docs_publish(root)
+    with pytest.raises(BaseException, match="publish"):
+        read_contract(root)
 
 
 def test_docs_destination_providers_dry_run_and_execute(

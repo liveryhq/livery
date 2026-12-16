@@ -876,8 +876,10 @@ def test_every_action_a_rendered_file_uses_is_pinned_to_a_commit(
     # commit with its version beside it, from the one pin table.
     import re
 
-    from livery.workshop._ci_generate import ACTIONS, generate
+    from livery.forge import GITEA_ACTIONS_PINS, GITHUB_ACTIONS_PINS
+    from livery.workshop._ci_generate import generate
 
+    pins = {"github": GITHUB_ACTIONS_PINS, "gitea": GITEA_ACTIONS_PINS}
     pinned = re.compile(
         r"\s+(- )?uses: ([\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+)"
     )
@@ -892,8 +894,8 @@ def test_every_action_a_rendered_file_uses_is_pinned_to_a_commit(
                     used.add(match.group(2))
         # Every pin a file names is the forge's own table's, and the
         # checkout, which every job starts with, is among them.
-        assert used <= set(ACTIONS[kind].values()), (kind, used)
-        assert ACTIONS[kind]["checkout"] in used
+        assert used <= set(pins[kind].values()), (kind, used)
+        assert pins[kind]["checkout"] in used
 
 
 def test_ambient_tokens_mount_as_forge_token(tmp_path: Path) -> None:

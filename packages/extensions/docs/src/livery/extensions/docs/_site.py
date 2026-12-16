@@ -54,7 +54,6 @@ from livery.extensions.docs._contract import (
     docs_table,
     generator_outputs,
     project_name,
-    refuse_legacy_docs_publish,
 )
 from livery.extensions.docs._navblocks import (
     GENERATED,
@@ -2217,7 +2216,6 @@ def docs_publish() -> None:
         resolve_destinations,
     )
 
-    refuse_legacy_docs_publish(root)
     active = ci_run()
     if active is not None:
         member_tree, superseded = is_superseded_batch_member(root, run=active)

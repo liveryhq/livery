@@ -22,8 +22,8 @@ from livery.extensions.workflow._workflow_state import base_moved_in_paths
 from livery.footman import Failed
 from livery.forge import Repository
 from livery.forge.testing import FakeForge
+from livery.workshop import release_manifest_path
 from livery.workshop._packages import discover_packages
-from livery.workshop._publish import MANIFEST
 from workshop_seeds import member
 
 _FAILURES = (SystemExit, Failed)
@@ -68,7 +68,9 @@ def _rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, s
     _git(other, "config", "user.email", "t@livery.local")
     _git(other, "config", "user.name", "T")
     _git(root, "checkout", "-b", "workflow/release/core")
-    (root / MANIFEST).write_text(_manifest(mined, ("core", "0.3.0")))
+    manifest_path = root / release_manifest_path(("core",))
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(_manifest(mined, ("core", "0.3.0")))
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "chore(release): the set manifest")
     monkeypatch.setattr(
@@ -113,7 +115,9 @@ def test_a_manifest_without_a_mining_point_is_green(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root, other, _mined = _rig(tmp_path, monkeypatch)
-    (root / MANIFEST).write_text(_manifest("", ("core", "0.3.0")))
+    (root / release_manifest_path(("core",))).write_text(
+        _manifest("", ("core", "0.3.0"))
+    )
     _git(root, "commit", "-am", "chore(release): an older manifest")
     _move(other, "packages/core/x.txt", "feat(core): moved")
     workflow_release_check_fresh(head="workflow/release/core", base="main")
@@ -154,7 +158,9 @@ def test_a_failed_commits_staged_stamp_and_manifest_roll_back(
     changelog = root / "packages" / "core" / "CHANGELOG.md"
     before = changelog.read_text()
     changelog.write_text(before + "\n## 0.3.0\n")
-    (root / MANIFEST).write_text(_manifest(mined, ("core", "0.4.0")))
+    (root / release_manifest_path(("core",))).write_text(
+        _manifest(mined, ("core", "0.4.0"))
+    )
     # What a commit a signing agent refused leaves: everything staged.
     _git(root, "add", "-A")
     core = next(p for p in discover_packages(root) if p.member == "core")
@@ -168,11 +174,13 @@ def test_a_first_releases_manifest_goes_on_rollback(
 ) -> None:
     root, _other, mined = _rig(tmp_path, monkeypatch)
     _git(root, "checkout", "main")
-    (root / MANIFEST).write_text(_manifest(mined, ("core", "0.3.0")))
+    manifest_path = root / release_manifest_path(("core",))
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(_manifest(mined, ("core", "0.3.0")))
     _git(root, "add", "-A")
     core = next(p for p in discover_packages(root) if p.member == "core")
     rollback_prepare(root, (core,))
-    assert not (root / MANIFEST).exists()
+    assert not manifest_path.exists()
     assert _git(root, "status", "--porcelain") == ""
 
 

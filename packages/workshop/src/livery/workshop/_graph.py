@@ -99,7 +99,6 @@ NO_PACKAGE = (
     ".gitattributes",
     ".gitignore",
     "setup.sh",
-    ".release-manifest.json",
     ".release-manifests/**",
     "overrides/**",
     ".workshop-rendered",

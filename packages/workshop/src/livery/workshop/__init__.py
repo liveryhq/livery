@@ -457,16 +457,26 @@ if TYPE_CHECKING:
         write_batch_provenance as write_batch_provenance,
     )
     from livery.workshop._provenance import generated_header as generated_header
-    from livery.workshop._publish import RELEASE_MANIFEST as RELEASE_MANIFEST
+    from livery.workshop._publish import MANIFEST_TRAILER as MANIFEST_TRAILER
+    from livery.workshop._publish import MANIFESTS_DIR as MANIFESTS_DIR
     from livery.workshop._publish import ReleasePlan as ReleasePlan
     from livery.workshop._publish import build_release_dists as build_release_dists
     from livery.workshop._publish import changelog_at as changelog_at
     from livery.workshop._publish import collected as collected
     from livery.workshop._publish import discover_release as discover_release
+    from livery.workshop._publish import (
+        format_manifest_trailer as format_manifest_trailer,
+    )
     from livery.workshop._publish import index_target as index_target
+    from livery.workshop._publish import manifest_at as manifest_at
+    from livery.workshop._publish import manifest_from_message as manifest_from_message
+    from livery.workshop._publish import (
+        manifest_paths_in_commit as manifest_paths_in_commit,
+    )
     from livery.workshop._publish import mined_at as mined_at
     from livery.workshop._publish import publish_release as publish_release
     from livery.workshop._publish import read_manifest as read_manifest
+    from livery.workshop._publish import release_manifest_path as release_manifest_path
     from livery.workshop._publish import verify_release as verify_release
     from livery.workshop._pythons import python_matrix as python_matrix
     from livery.workshop._pythons import scripts_dir as scripts_dir
@@ -742,6 +752,8 @@ __all__ = [
     "LOCAL_FOLDER_PROVIDER",
     "LOCAL_RUNNER_VARIABLE",
     "LOOP",
+    "MANIFESTS_DIR",
+    "MANIFEST_TRAILER",
     "MAX_DEGRADE_HOURS",
     "METRICS_SERIES",
     "MODULE_ROOTS",
@@ -758,7 +770,6 @@ __all__ = [
     "QUEUE_BATCHES",
     "QUEUE_BRANCH_PREFIX",
     "RECENT_RUNS",
-    "RELEASE_MANIFEST",
     "RELEASE_MANIFEST_ASSET",
     "RELEASE_SIGNING_KEY_ENV",
     "RELEASE_SIGN_MODES",
@@ -922,6 +933,7 @@ __all__ = [
     "fork_context",
     "format_degraded_runners",
     "format_duration",
+    "format_manifest_trailer",
     "generated_header",
     "governance_entries",
     "governance_paths",
@@ -954,6 +966,9 @@ __all__ = [
     "load_contract",
     "load_contract_unjudged",
     "main_check_policy",
+    "manifest_at",
+    "manifest_from_message",
+    "manifest_paths_in_commit",
     "match_route_path",
     "merge_branch",
     "merge_in_progress",
@@ -1023,6 +1038,7 @@ __all__ = [
     "register_destination_kind",
     "register_destination_provider",
     "registry",
+    "release_manifest_path",
     "release_notes",
     "release_pathspecs",
     "release_sign_mode",
@@ -1168,6 +1184,8 @@ _EXPORTS: dict[str, str] = {
     "LOCAL_FOLDER_PROVIDER": "livery.workshop._destinations",
     "LOCAL_RUNNER_VARIABLE": "livery.workshop._runners",
     "LOOP": "livery.workshop._series",
+    "MANIFESTS_DIR": "livery.workshop._publish",
+    "MANIFEST_TRAILER": "livery.workshop._publish",
     "MAX_DEGRADE_HOURS": "livery.workshop._degrade",
     "LegScope": "livery.workshop._scope",
     "METRICS_SERIES": "livery.workshop._metrics",
@@ -1195,7 +1213,6 @@ _EXPORTS: dict[str, str] = {
     "ProvedTree": "livery.workshop._proved",
     "Query": "livery.workshop._queries",
     "RECENT_RUNS": "livery.workshop._ci_tasks",
-    "RELEASE_MANIFEST": "livery.workshop._publish",
     "RELEASE_MANIFEST_ASSET": "livery.workshop._release_store",
     "RELEASE_SIGNING_KEY_ENV": "livery.workshop._release_store",
     "RELEASE_SIGN_MODES": "livery.workshop._release_store",
@@ -1320,6 +1337,7 @@ _EXPORTS: dict[str, str] = {
     "fork_context": "livery.workshop._forge_lane",
     "format_degraded_runners": "livery.workshop._degrade",
     "format_duration": "livery.workshop._degrade",
+    "format_manifest_trailer": "livery.workshop._publish",
     "generated_header": "livery.workshop._provenance",
     "governance_entries": "livery.workshop._governance",
     "governance_paths": "livery.workshop._governance",
@@ -1351,6 +1369,9 @@ _EXPORTS: dict[str, str] = {
     "load_contract": "livery.workshop._contract",
     "load_contract_unjudged": "livery.workshop._contract",
     "main_check_policy": "livery.workshop._triggers",
+    "manifest_at": "livery.workshop._publish",
+    "manifest_from_message": "livery.workshop._publish",
+    "manifest_paths_in_commit": "livery.workshop._publish",
     "match_route_path": "livery.workshop._runners",
     "merge_branch": "livery.workshop._rebase",
     "merge_in_progress": "livery.workshop._rebase",
@@ -1420,6 +1441,7 @@ _EXPORTS: dict[str, str] = {
     "register_destination_kind": "livery.workshop._destinations",
     "register_destination_provider": "livery.workshop._destinations",
     "registry": "livery.workshop._registries",
+    "release_manifest_path": "livery.workshop._publish",
     "release_notes": "livery.workshop._release_notes",
     "release_pathspecs": "livery.workshop._versions",
     "release_sign_mode": "livery.workshop._release_store",

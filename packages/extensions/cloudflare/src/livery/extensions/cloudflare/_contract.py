@@ -359,19 +359,6 @@ def _parse_site_destinations(
     return tuple(workers), tuple(pages)
 
 
-def _refuse_legacy_cloudflare(cf_map: Mapping[str, object]) -> None:
-    for legacy, replacement in (
-        ("r2", '[[destinations.bucket]] with provider = "cloudflare-r2"'),
-        ("workers", '[[destinations.site]] with provider = "cloudflare-workers"'),
-        ("pages", '[[destinations.site]] with provider = "cloudflare-pages"'),
-    ):
-        if legacy in cf_map:
-            fail(
-                f"[[cloudflare.{legacy}]] has been replaced by {replacement};"
-                " migrate your workshop.toml"
-            )
-
-
 def parse_cloudflare_config(
     contract: Mapping[str, object],
     *,
@@ -385,7 +372,6 @@ def parse_cloudflare_config(
     env = os.environ if environ is None else environ
     table = contract.get("cloudflare")
     cf_map: Mapping[str, object] = table if isinstance(table, Mapping) else {}
-    _refuse_legacy_cloudflare(cf_map)
 
     environment = str(cf_map.get("environment") or "").strip() or DEFAULT_ENVIRONMENT
     account_id = (
@@ -426,12 +412,8 @@ def read_cloudflare_config(
     environ: Mapping[str, str] | None = None,
 ) -> CloudflareConfig:
     """Read and validate Cloudflare configuration from *root*'s contract."""
-    from livery.workshop import load_contract_unjudged, read_contract
+    from livery.workshop import read_contract
 
-    raw = load_contract_unjudged(root / "workshop.toml")
-    table = raw.get("cloudflare")
-    if isinstance(table, Mapping):
-        _refuse_legacy_cloudflare(table)
     return parse_cloudflare_config(read_contract(root), environ=environ)
 
 

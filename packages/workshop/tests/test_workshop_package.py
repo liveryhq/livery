@@ -106,6 +106,9 @@ def test_the_surface_is_declared() -> None:
     assert "trigger_runs" in workshop_module.__all__
     assert "POINT_VARIABLE" not in workshop_module.__all__
     assert "point_runs" not in workshop_module.__all__
+    assert "RELEASE_MANIFEST" not in workshop_module.__all__
+    assert "MANIFESTS_DIR" in workshop_module.__all__
+    assert "release_manifest_path" in workshop_module.__all__
     assert "start_context" not in workshop_module.__all__
     assert "submit_body_context" not in workshop_module.__all__
     for name in workshop_module.__all__:

@@ -16,8 +16,8 @@ from livery.workshop._govern_entry import run_govern
 from livery.workshop._isolated import isolated_command
 from livery.workshop._publish import (
     DIST_MANIFEST,
-    MANIFEST,
     isolated_publish_release,
+    release_manifest_path,
     verify_release_dists,
 )
 
@@ -347,11 +347,13 @@ def test_isolated_publish_release_verifies_uploads_probes_and_tags_without_tasks
     _git(root, "commit", "-m", "chore: base")
     mined = _git(root, "rev-parse", "HEAD").strip()
 
-    # Release squash commit carrying .release-manifest.json and Changelog-At.
+    # Release squash commit carrying a per-wave manifest and Changelog-At.
     (pkg / "pyproject.toml").write_text(
         '[project]\nname = "livery-core"\nversion = "0.2.0"\n'
     )
-    (root / MANIFEST).write_text(
+    manifest_file = root / release_manifest_path(("core",))
+    manifest_file.parent.mkdir(parents=True, exist_ok=True)
+    manifest_file.write_text(
         json.dumps(
             {"members": [{"dir": "core", "name": "livery-core", "version": "0.2.0"}]}
         )
@@ -773,7 +775,9 @@ def test_isolated_publish_orders_new_projects_by_fanout_and_collects_failures(
     base_sha = _git(root, "rev-parse", "HEAD").strip()
 
     members = ("aaa_leaf", "hub", "child", "sibling")
-    (root / MANIFEST).write_text(
+    manifest_file = root / release_manifest_path(members)
+    manifest_file.parent.mkdir(parents=True, exist_ok=True)
+    manifest_file.write_text(
         json.dumps(
             {
                 "members": [
