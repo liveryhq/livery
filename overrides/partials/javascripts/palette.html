@@ -1,0 +1,57 @@
+{#-
+  livery repository palette bootstrap (docs.livery.sh).
+  Reads the shared .livery.sh theme cookie before first paint so theme changes
+  made on livery.sh, tools.livery.sh, or examples.livery.sh apply with zero flash.
+-#}
+<script>
+  (function () {
+    var modeMap = { system: 0, light: 1, dark: 2 };
+    var idxToMode = ["system", "light", "dark"];
+    var cookieMatch = document.cookie.match(/(?:^|;\s*)livery-theme=(system|light|dark)(?:;|$)/);
+    var cookieMode = cookieMatch ? cookieMatch[1] : null;
+    var palette = __md_get("__palette");
+    if (cookieMode && modeMap.hasOwnProperty(cookieMode)) {
+      var idx = modeMap[cookieMode];
+      var target = document.getElementById("__palette_" + idx);
+      if (target) {
+        palette = {
+          index: idx,
+          color: {
+            media: target.getAttribute("data-md-color-media"),
+            scheme: target.getAttribute("data-md-color-scheme"),
+            primary: target.getAttribute("data-md-color-primary"),
+            accent: target.getAttribute("data-md-color-accent"),
+          },
+        };
+        try { __md_set("__palette", palette); } catch (_) {}
+      }
+    }
+    var activeMode = cookieMode || (palette && typeof palette.index === "number" ? idxToMode[palette.index] : "system") || "system";
+    if (palette && palette.color) {
+      var resolved = Object.assign({}, palette.color);
+      if ("(prefers-color-scheme)" === resolved.media) {
+        var media = matchMedia("(prefers-color-scheme: light)");
+        var input = document.querySelector(
+          media.matches
+            ? "[data-md-color-media='(prefers-color-scheme: light)']"
+            : "[data-md-color-media='(prefers-color-scheme: dark)']"
+        );
+        if (input) {
+          resolved.media = input.getAttribute("data-md-color-media");
+          resolved.scheme = input.getAttribute("data-md-color-scheme");
+          resolved.primary = input.getAttribute("data-md-color-primary");
+          resolved.accent = input.getAttribute("data-md-color-accent");
+        }
+      }
+      for (var key in resolved) {
+        if (Object.prototype.hasOwnProperty.call(resolved, key) && resolved[key] != null) {
+          document.body.setAttribute("data-md-color-" + key, resolved[key]);
+        }
+      }
+    }
+    var buttons = document.querySelectorAll("[data-theme-option]");
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].setAttribute("aria-checked", String(buttons[i].getAttribute("data-theme-option") === activeMode));
+    }
+  })();
+</script>

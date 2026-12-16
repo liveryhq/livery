@@ -4,7 +4,13 @@
   Loaded last in Zensical's extra_css cascade so it applies to this
   repository alone without touching livery-extensions-docs. Aligns the
   generated documentation site with livery.sh's Paper (light) and Slate
-  (dark) palette, hairline borders, flat surfaces, and typography.
+  (dark) palette, 1216px (76rem at 16px) container width, 64px sticky
+  header, split brand breadcrumb, cross-site nav, 3-state theme switcher,
+  hairline borders, flat surfaces, unified footer, and typography.
+
+  Note on units: Zensical sets html { font-size: 125%..150% }, so chrome
+  measurements use explicit px matching livery.sh's 16px root (76rem =
+  1216px, 4rem = 64px, 1.5rem = 24px).
 
   Contrast ratios (WCAG AA requires >= 4.5:1 for body text and links):
     Light (#faf9f6): fg #141413 (17.5:1), muted #5a574f (6.8:1), accent #1d4ed8 (6.4:1)
@@ -119,7 +125,16 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Sticky header and navigation tabs: translucent surface + hairline border */
+.livery-mono {
+  font-family: var(--md-code-font-family);
+}
+
+/* Unified 1216px (76rem at 16px) container width across every *.livery.sh site */
+.md-grid {
+  max-width: 1216px;
+}
+
+/* Sticky header matching livery.sh / tools.livery.sh / examples.livery.sh */
 .md-header,
 [data-md-color-scheme="default"] .md-header,
 [data-md-color-scheme="slate"] .md-header {
@@ -135,39 +150,266 @@ body {
   box-shadow: none;
 }
 
-.md-header__title {
-  font-family: var(--md-code-font-family);
-  font-weight: 700;
-  letter-spacing: -0.02em;
+.livery-header-inner.md-header__inner {
+  height: 64px;
+  padding: 0 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
 }
 
-.md-tabs {
-  background-color: var(--livery-bg);
+.livery-header-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.livery-drawer-btn.md-header__button {
+  margin: 0;
+  padding: 4px;
   color: var(--livery-muted);
-  border-bottom: 1px solid var(--livery-border);
 }
 
-.md-tabs__link {
-  opacity: 1;
-  color: var(--livery-muted);
-  font-weight: 500;
-}
-
-.md-tabs__link:hover,
-.md-tabs__link--active {
+.livery-drawer-btn.md-header__button:hover {
   color: var(--livery-fg);
 }
 
-.md-tabs__link--active {
-  font-weight: 600;
-  border-bottom: 2px solid var(--livery-accent);
+.livery-brand-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7.2px;
+  min-width: 0;
 }
 
-/* Search input: flat surface with crisp hairline border */
+.livery-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8.8px;
+  text-decoration: none;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--livery-fg);
+  line-height: 1;
+}
+
+.livery-brand:hover {
+  opacity: 0.88;
+}
+
+.livery-brand-tld {
+  font-size: 12.8px;
+  font-weight: 400;
+  color: var(--livery-muted);
+  margin-left: -5.6px;
+}
+
+.livery-brand-sep {
+  font-size: 13.1px;
+  color: var(--livery-border-strong);
+  user-select: none;
+}
+
+.livery-brand-section {
+  font-size: 13.4px;
+  font-weight: 500;
+  color: var(--livery-muted);
+  text-decoration: none;
+  line-height: 1;
+}
+
+.livery-brand-section:hover {
+  color: var(--livery-fg);
+  text-decoration: underline;
+}
+
+/* Primary cross-site nav (Home / Start / Tools / Examples / Docs) */
+.livery-nav-links {
+  display: none;
+  align-items: center;
+  gap: 21.6px;
+  font-size: 14px;
+  color: var(--livery-muted);
+  white-space: nowrap;
+}
+
+.livery-nav-links a {
+  color: inherit;
+  text-decoration: none;
+  padding: 3px 0;
+}
+
+.livery-nav-links a:hover {
+  color: var(--livery-fg);
+  text-decoration: underline;
+}
+
+.livery-nav-links a[aria-current="page"] {
+  color: var(--livery-fg);
+  font-weight: 600;
+}
+
+@media (min-width: 960px) {
+  .livery-nav-links {
+    display: flex;
+  }
+}
+
+/* Header right actions: Search + 3-state Theme Switcher + GitHub */
+.livery-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.livery-palette-form.md-header__option {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+}
+
+.livery-theme-switcher {
+  display: inline-flex;
+  align-items: center;
+  padding: 2.5px;
+  border-radius: 6.4px;
+  border: 1px solid var(--livery-border);
+  background: var(--livery-subtle);
+  gap: 2px;
+}
+
+.livery-theme-opt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26.4px;
+  height: 24.8px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4.5px;
+  background: transparent;
+  color: var(--livery-muted);
+  cursor: pointer;
+  transition: background 120ms, color 120ms, border-color 120ms;
+}
+
+.livery-theme-opt:hover {
+  color: var(--livery-fg);
+}
+
+.livery-theme-opt[aria-checked="true"] {
+  background: var(--livery-surface);
+  color: var(--livery-fg);
+  border-color: var(--livery-border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.livery-theme-opt svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+.livery-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 5.6px;
+  height: 31px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--livery-border);
+  background: var(--livery-surface);
+  color: var(--livery-fg);
+  text-decoration: none;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.livery-btn-ghost:hover {
+  border-color: var(--livery-border-strong);
+  color: var(--livery-fg);
+}
+
+@media (max-width: 639px) {
+  .livery-btn-ghost {
+    display: none;
+  }
+}
+
+/* Search button styled to match livery.sh flat hairline controls */
+.livery-header-actions .md-search {
+  padding: 0;
+}
+
+.livery-header-actions .md-search__button {
+  display: inline-flex;
+  align-items: center;
+  height: 31px;
+  width: 142px;
+  padding: 0 38px 0 30px;
+  border-radius: 6px;
+  border: 1px solid var(--livery-border);
+  background-color: var(--livery-surface);
+  color: var(--livery-muted);
+  font-size: 12px;
+  line-height: 1;
+  transition: border-color 120ms, color 120ms;
+}
+
+.livery-header-actions .md-search__button::before {
+  top: 50%;
+  left: 9px;
+  width: 14px;
+  height: 14px;
+  transform: translateY(-50%);
+  background-color: var(--livery-muted);
+}
+
+.livery-header-actions .md-search__button::after {
+  top: 50%;
+  right: 7px;
+  transform: translateY(-50%);
+  padding: 2px 5px;
+  font-family: var(--md-code-font-family);
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--livery-muted);
+  background-color: var(--livery-subtle);
+  border: 1px solid var(--livery-border);
+  border-radius: 4px;
+}
+
+.livery-header-actions .md-search__button:hover {
+  border-color: var(--livery-border-strong);
+  background-color: var(--livery-surface);
+  color: var(--livery-fg);
+}
+
+.livery-header-actions .md-search__button:hover::before {
+  background-color: var(--livery-fg);
+}
+
+.livery-search-icon-btn.md-header__button {
+  margin: 0;
+  padding: 4px;
+  color: var(--livery-muted);
+}
+
+.livery-search-icon-btn.md-header__button:hover {
+  color: var(--livery-fg);
+}
+
+/* Legacy/classic search form fallback */
 .md-search__form {
   background-color: var(--livery-surface);
   border: 1px solid var(--livery-border);
-  border-radius: 0.375rem;
+  border-radius: 6px;
   color: var(--livery-fg);
 }
 
@@ -180,6 +422,76 @@ body {
 .md-search__input::placeholder,
 .md-search__icon {
   color: var(--livery-muted);
+}
+
+/* Section tabs strip directly below the main header */
+.md-tabs {
+  background-color: var(--livery-bg);
+  color: var(--livery-muted);
+  border-top: 1px solid var(--livery-border);
+  border-bottom: 1px solid var(--livery-border);
+  box-shadow: none;
+}
+
+.md-tabs .md-grid {
+  padding: 0 24px;
+}
+
+.md-tabs__list {
+  margin: 0;
+  gap: 4px;
+}
+
+.md-tabs__item {
+  height: 40px;
+  padding-left: 0;
+  padding-right: 18px;
+}
+
+.md-tabs__link {
+  margin-top: 0;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 13px;
+  opacity: 1;
+  color: var(--livery-muted);
+  font-weight: 500;
+  border-bottom: 2px solid transparent;
+}
+
+.md-tabs__link:hover,
+.md-tabs__link--active,
+.md-tabs__item--active .md-tabs__link {
+  color: var(--livery-fg);
+}
+
+.md-tabs__link--active,
+.md-tabs__item--active .md-tabs__link {
+  font-weight: 600;
+  border-bottom-color: var(--livery-accent);
+  box-shadow: none;
+}
+
+.md-tabs__item--active {
+  border-bottom: none;
+}
+
+.md-tabs__item--active::after,
+.md-tabs__link--active::after {
+  display: none;
+}
+
+/* Keep left nav & right TOC sidebars aligned cleanly below the 64px header + 40px tabs */
+.md-main__inner.md-grid {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+@media (min-width: 76.25em) {
+  .md-sidebar {
+    top: 108px;
+  }
 }
 
 /* Sidebar navigation and active indicators */
@@ -299,7 +611,7 @@ body {
 
 /* Primary/secondary buttons matching livery.sh */
 .md-typeset .md-button {
-  border-radius: 0.375rem;
+  border-radius: 6px;
   border-width: 1px;
   border-color: var(--livery-border-strong);
   color: var(--livery-fg);
@@ -327,18 +639,61 @@ body {
   color: var(--md-primary-bg-color);
 }
 
-/* Footer: subtle surface and hairline top rule */
+/* Footer: Previous/Next navigation + unified livery.sh bottom bar */
 .md-footer {
   background-color: var(--livery-bg);
   color: var(--livery-muted);
   border-top: 1px solid var(--livery-border);
 }
 
-.md-footer-meta {
-  background-color: var(--livery-subtle);
-  color: var(--livery-muted);
+.md-footer__inner.md-grid {
+  padding-left: 24px;
+  padding-right: 24px;
 }
 
-.md-footer-meta a {
+.livery-site-footer {
+  border-top: 1px solid var(--livery-border);
+  padding: 36px 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--livery-muted);
+  background-color: var(--livery-bg);
+}
+
+.livery-footer-inner.md-grid {
+  padding: 0 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.livery-footer-title {
+  font-weight: 600;
   color: var(--livery-fg);
+  margin-bottom: 3.2px;
+}
+
+.livery-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9.6px 20px;
+  font-family: var(--md-code-font-family);
+}
+
+.livery-footer-links a {
+  color: var(--livery-muted);
+  text-decoration: none;
+}
+
+.livery-footer-links a:hover {
+  color: var(--livery-fg);
+  text-decoration: underline;
+}
+
+@media (min-width: 640px) {
+  .livery-footer-inner.md-grid {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
 }

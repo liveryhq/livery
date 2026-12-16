@@ -1,21 +1,45 @@
-/* Sync Zensical's 3-state palette (system/light/dark) with the shared .livery.sh cookie. */
+/* Wire the livery.sh 3-state theme switcher on docs.livery.sh to Zensical's
+   native palette inputs and sync with the shared .livery.sh theme cookie. */
 (() => {
   const COOKIE_NAME = "livery-theme";
   const ONE_YEAR_SECONDS = 31536000;
   const MODE_TO_INDEX = { system: 0, light: 1, dark: 2 };
+  const INDEX_TO_MODE = ["system", "light", "dark"];
 
   function isLiveryHost() {
     const h = window.location.hostname;
     return h === "livery.sh" || h.endsWith(".livery.sh");
   }
 
+  function isValidMode(v) {
+    return v === "system" || v === "light" || v === "dark";
+  }
+
   function readCookieMode() {
     try {
       const m = document.cookie.match(/(?:^|;\s*)livery-theme=(system|light|dark)(?:;|$)/);
-      return m ? m[1] : null;
+      return m && isValidMode(m[1]) ? m[1] : null;
     } catch (_) {
       return null;
     }
+  }
+
+  function readStoredMode() {
+    const fromCookie = readCookieMode();
+    if (fromCookie) return fromCookie;
+    try {
+      const raw = localStorage.getItem(COOKIE_NAME);
+      if (isValidMode(raw)) return raw;
+    } catch (_) {}
+    try {
+      if (typeof window.__md_get === "function") {
+        const pal = window.__md_get("__palette");
+        if (pal && typeof pal.index === "number" && INDEX_TO_MODE[pal.index]) {
+          return INDEX_TO_MODE[pal.index];
+        }
+      }
+    } catch (_) {}
+    return "system";
   }
 
   function writeCookieMode(mode) {
@@ -38,37 +62,62 @@
     return "light";
   }
 
-  let applyingFromCookie = false;
+  function updateButtons(mode) {
+    document.querySelectorAll("[data-theme-option]").forEach((btn) => {
+      btn.setAttribute("aria-checked", String(btn.getAttribute("data-theme-option") === mode));
+    });
+  }
 
-  function syncFromCookie() {
-    const mode = readCookieMode();
-    if (!mode) return;
+  let applyingProgrammatically = false;
+
+  function selectMode(mode, persist) {
+    if (!isValidMode(mode)) return;
     const idx = MODE_TO_INDEX[mode];
     const target = document.getElementById(`__palette_${idx}`);
-    if (!(target instanceof HTMLInputElement)) return;
-    if (!target.checked) {
-      applyingFromCookie = true;
-      target.checked = true;
-      target.dispatchEvent(new Event("change", { bubbles: true }));
-      applyingFromCookie = false;
+    updateButtons(mode);
+    if (persist) {
+      writeCookieMode(mode);
+    }
+    if (target instanceof HTMLInputElement) {
+      if (!target.checked) {
+        applyingProgrammatically = true;
+        target.checked = true;
+        target.dispatchEvent(new Event("change", { bubbles: true }));
+        applyingProgrammatically = false;
+      }
     }
   }
 
-  function wirePaletteListeners() {
-    const inputs = document.querySelectorAll('input[name="__palette"]');
-    inputs.forEach((el) => {
+  function wireControls() {
+    document.querySelectorAll('input[name="__palette"]').forEach((el) => {
       if (!(el instanceof HTMLInputElement) || el.dataset.liveryThemeWired) return;
       el.dataset.liveryThemeWired = "1";
       el.addEventListener("change", () => {
-        if (applyingFromCookie || !el.checked) return;
-        writeCookieMode(modeForInput(el));
+        if (!el.checked) return;
+        const mode = modeForInput(el);
+        updateButtons(mode);
+        if (!applyingProgrammatically) {
+          writeCookieMode(mode);
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-theme-option]").forEach((btn) => {
+      if (btn.dataset.liveryBtnWired) return;
+      btn.dataset.liveryBtnWired = "1";
+      btn.addEventListener("click", () => {
+        const mode = btn.getAttribute("data-theme-option");
+        if (isValidMode(mode)) {
+          selectMode(mode, true);
+        }
       });
     });
   }
 
   function init() {
-    wirePaletteListeners();
-    syncFromCookie();
+    wireControls();
+    const mode = readStoredMode();
+    selectMode(mode, false);
   }
 
   if (document.readyState === "loading") {
@@ -77,7 +126,13 @@
     init();
   }
 
-  // Re-sync after Zensical instant navigation swaps DOM nodes
+  window.addEventListener("storage", (e) => {
+    if (e.key === COOKIE_NAME) {
+      selectMode(readStoredMode(), false);
+    }
+  });
+
+  // Re-sync after Zensical instant navigation swaps DOM nodes.
   if (typeof window.document$ !== "undefined" && typeof window.document$.subscribe === "function") {
     window.document$.subscribe(init);
   }
