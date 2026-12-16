@@ -1499,7 +1499,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-pages"
-version = "0.0.0"
+version = "0.0.1"
 source = { editable = "packages/extensions/pages" }
 dependencies = [
     { name = "livery-footman" },
@@ -1976,7 +1976,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-workshop"
-version = "0.18.0"
+version = "0.19.0"
 source = { editable = "packages/workshop" }
 dependencies = [
     { name = "livery-footman" },

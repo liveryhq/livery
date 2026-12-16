@@ -9,6 +9,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.0.1] - 2026-12-16
+
+### Fixed
+
+- Bump Pages GitHub Actions pins to Node 24 (v5) by @willemkokke
+
 ## [0.0.0] - 2026-12-13
 
 ### Added
@@ -27,4 +33,3 @@ while it is pre-1.0 a minor version may include breaking changes.
 ### Changed
 
 - Tighten narrowing read-sets and complete Phase 5 audit by @willemkokke
-
