@@ -1,0 +1,11 @@
+{
+ "schema": 1,
+ "mined-at": "57e908130a6a80e46e07f21453f3400b5cb29f88",
+ "members": [
+  {
+   "dir": "extensions/astro",
+   "name": "livery-extensions-astro",
+   "version": "0.1.2"
+  }
+ ]
+}
