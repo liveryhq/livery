@@ -419,9 +419,8 @@ def prepare(
             f"branch {branch!r} does not match <type>/<slug>"
             f" (types: {', '.join(_BRANCH_TYPES)})"
         )
-    # A merge commit (the engine's MERGE_DEFAULT, `fm integrate`) can
-    # be HEAD, and "Merge branch ..." is never the intent: the last
-    # real subject is. The squash erases the merge commits anyway.
+    # A merge commit can be HEAD, and "Merge branch ..." is never the
+    # intent: the last real subject is. The squash erases merge commits anyway.
     default_title, default_body = git.head_message(root)
     subjects = tuple(
         git.subjects_ahead(root, base, remote=remote)

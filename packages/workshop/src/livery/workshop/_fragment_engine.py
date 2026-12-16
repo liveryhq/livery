@@ -629,8 +629,8 @@ def _resolve_once_members(
     if len(winners) > 1:
         names = " and ".join(fragment.ref for fragment in winners)
         fail(
-            f"{path} has one owner, and {names} both render it; declare"
-            " `replaces` or `deletes` with a reason on the later one"
+            f"{path} has one owner, and {names} both render it;"
+            " neither requires the other"
         )
     return winners[0]
 

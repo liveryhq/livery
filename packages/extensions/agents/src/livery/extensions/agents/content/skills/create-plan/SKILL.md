@@ -7,8 +7,7 @@ description: Write an implementation plan as a dated note in notes/, in the hous
      an edited delivered copy is a local override, kept and named.
 -->
 
-Plans live at `notes/YYYYMMDD-<slug>.md`. The exemplar is
-`notes/20260830-forge-bootstrap.md`. Workflows come from
+Plans live at `notes/YYYYMMDD-<slug>.md`. Workflows come from
 `notes/20260830-development-workflows.md`.
 
 The format:
@@ -27,4 +26,4 @@ The format:
 Rules: current state only, churned history is consolidated away.
 Quote the user's rulings by intent. Convert relative dates to
 absolute. Every acceptance item names the command that proves it.
-Write in the voice of `.claude/guidance/`.
+Write in the voice of `.claude/rules/`.

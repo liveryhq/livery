@@ -1,6 +1,6 @@
 # Repository cleanup before review fixes
 
-Status: Phases C1 to C3 done 2026-12-16; Phases C4 to C6 pending (derived from `../livery-review/CLEANUP.md` against `5c7fcc897`).
+Status: Phases C1 to C4 done 2026-12-16; Phases C5 and C6 pending (derived from `../livery-review/CLEANUP.md` against `5c7fcc897`).
 
 ## Ground-truth contracts (do not violate)
 
@@ -105,9 +105,9 @@ Each phase is small enough to land gate-green and merge alone.
   - Run `fm sync` so delivered `.claude/rules/` and `.agents/skills/` stay in sync with the edited fragments.
 
 **Acceptance:**
-- [ ] `git grep -n "PAGES_ACTIONS_PINS\|BEHIND_BASE\|REVIEW_REQUIRED\|fm integrate\|\.claude/guidance/\|fm template\.check\|fm release\.dev\|fm status --follow" packages/ .claude/ .agents/` prints 0 lines (excluding `CHANGELOG.md`).
-- [ ] `fm test packages/extensions/pages packages/extensions/workflow packages/extensions/queue packages/extensions/agents packages/footman packages/toolroom-registry packages/workshop` exits 0.
-- [ ] `fm check` exits 0 (including `drift.check` and `lint.doclinks`).
+- [x] Pattern scan for `PAGES_ACTIONS_PINS|BEHIND_BASE|REVIEW_REQUIRED|fm integrate|\.claude/guidance/|fm template\.check|fm release\.dev|fm status --follow` across `packages/`, `.claude/`, `.agents/`, and `tests/` (excluding `CHANGELOG.md`) prints 0 unintended lines (only 2 expected test matches remain: `test_pages.py:75` pinning `"PAGES_ACTIONS_PINS" not in pages_pkg.__all__` and `test_workshop_rebase.py:563` comment noting retired `fm integrate` is absent).
+- [x] `fm test` across `packages/extensions/pages`, `packages/extensions/workflow`, `packages/extensions/queue`, `packages/extensions/agents`, `packages/footman`, `packages/toolroom-registry`, and `packages/workshop` exits 0.
+- [x] `fm -C=.claude/worktrees/cleanup-c4 check` exits 0 (`ok check (6m18s)`, 375 units proved green, including `drift.check` and `lint.doclinks`).
 
 ### Phase C5: Delete 6 leftover verbs and collapse 2 redundant verb pairs
 
@@ -212,7 +212,20 @@ None introduced by this plan. Phase C3 retires the temporary `LEGACY_ABOUT` and 
   - Regular fetch-room GC in `packages/footman/src/livery/footman/_gc.py` continues sweeping orphaned `*.bin`, idle/corrupt `*.json`, and stale `*.part` files (`test_gc.py` green).
   - Active `unrecorded_fallback_fingerprint` and `ABOUT` (`about-commits`) series stay intact.
   - No `livery/__init__.py` exists; public `__all__` surfaces unchanged.
-- **Verdict:** Phase C3 complete and gate-green.
+- **Verdict:** Phase C3 complete and gate-green; landed as PR #2256 (`fef5873d`).
+
+### Phase C4 audit (2026-12-16)
+
+- **Worktree:** `.claude/worktrees/cleanup-c4` on branch `refactor/cleanup-c4` (branched from `fef5873d`).
+- **Acceptance evidence:**
+  - Pattern audit (`PAGES_ACTIONS_PINS|BEHIND_BASE|REVIEW_REQUIRED|fm integrate|\.claude/guidance/|fm template\.check|fm release\.dev|fm status --follow`) over `packages/`, `.claude/`, `.agents/`, and `tests/` (excluding `CHANGELOG.md`): 2 intentional test lines (`test_pages.py:75` negative `__all__` pin, `test_workshop_rebase.py:563` comment).
+  - `fm -C=.claude/worktrees/cleanup-c4 sync --offline`: delivered updated `.claude/rules/04-rules.workshop.md` and `.agents/rules/04-rules.workshop.md`; `drift.check` exit 0.
+  - `fm -C=.claude/worktrees/cleanup-c4 check`: exit 0 (`ok check (6m18s)`, 375 units proved green).
+- **Contracts verified:**
+  - In-flight seams untouched (`signer_workflow`, queue batch `created_at`, `ingest_release`, `poll_upstream`, `npm_cooldown_args`).
+  - `test_pages_package.py` and `test_pages.py` updated strictly for the intentional removal of `PAGES_ACTIONS_PINS`.
+  - No `livery/__init__.py` exists; `livery.forge` untouched.
+- **Verdict:** Phase C4 complete and gate-green.
 
 ## Open
 

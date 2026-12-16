@@ -231,8 +231,8 @@ class BatchState:
 class BatchQueueState:
     """Multi-slot queue state persisted in ``refs/workshop/queue/state``.
 
-    Stored as a ``slots`` list from Phase 3 (``max_slots = 1`` in ``"batched"``
-    mode) so Phase 5 speculative trains require zero state schema migration.
+    Stored as a ``slots`` list (``max_slots = 1`` in ``"batched"`` mode, up to
+    ``max_speculative`` in ``"speculative"`` mode).
     """
 
     slots: tuple[BatchState, ...] = ()

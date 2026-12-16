@@ -18,9 +18,6 @@ if TYPE_CHECKING:
         DEFAULT_ENVIRONMENT as DEFAULT_ENVIRONMENT,
     )
     from livery.extensions.pages._contract import DEFAULT_PATH as DEFAULT_PATH
-    from livery.extensions.pages._contract import (
-        PAGES_ACTIONS_PINS as PAGES_ACTIONS_PINS,
-    )
     from livery.extensions.pages._contract import PagesConfig as PagesConfig
     from livery.extensions.pages._contract import pages_enabled as pages_enabled
     from livery.extensions.pages._contract import (
@@ -33,7 +30,6 @@ __all__ = [
     "DEFAULT_CONCURRENCY_GROUP",
     "DEFAULT_ENVIRONMENT",
     "DEFAULT_PATH",
-    "PAGES_ACTIONS_PINS",
     "PagesConfig",
     "__version__",
     "pages_enabled",
@@ -44,7 +40,6 @@ _EXPORTS: dict[str, str] = {
     "DEFAULT_CONCURRENCY_GROUP": "livery.extensions.pages._contract",
     "DEFAULT_ENVIRONMENT": "livery.extensions.pages._contract",
     "DEFAULT_PATH": "livery.extensions.pages._contract",
-    "PAGES_ACTIONS_PINS": "livery.extensions.pages._contract",
     "PagesConfig": "livery.extensions.pages._contract",
     "pages_enabled": "livery.extensions.pages._contract",
     "read_pages_config": "livery.extensions.pages._contract",

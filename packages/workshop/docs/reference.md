@@ -190,9 +190,9 @@ spelling. Every key is optional to the mount:
   applies, as its `content/root/` and `content/package/` files always
   are; a directory there for a target the file declares no table for
   refuses, naming both;
-- `[replaces]` and `[deletes]`, a shipped file of the base or of an
-  extension it requires, `"<owner>:<name>"`, that its own file of that
-  name replaces or that it deletes, to the reason;
+- written-once and single-owner shipped files override the base or any
+  extension listed in `requires` (transitively); two unrelated extensions
+  rendering the same single-owner file refuse at mount;
 - `[templates.<name>]`, a template, whose verb `fm new.package.<name>`
   creates a package from it: `doc`, one line saying what a package born
   from it is;
@@ -212,7 +212,9 @@ main = ["ruff", "format", "--check", "--force-exclude", "{arguments}", "{paths}"
 fix = ["ruff", "format", "--force-exclude", "{arguments}", "{paths}"]
 extensions = ["python"]
 tools = ["ruff"]
-claims = [{ category = "source", suffixes = [".py", ".pyi"] }]
+
+[phases.format.ruff.inputs]
+reads = [{ category = "source", suffixes = [".py", ".pyi"] }]
 ```
 
 `extensions` names the extensions whose packages the step judges: a
@@ -338,11 +340,10 @@ the guidance. Neither list's order changes any of them. A step of an
 extension goes into a phase the base, the extension itself or an
 extension it requires declares, and a step of its `[for.<target>]`
 table also into one the target declares; any other refuses at mount,
-naming the declarer and both ways to write the step. A step's
-`replaces` and `deletes`, and an extension's `[replaces]` and
-`[deletes]`, name what the base or an extension it requires
-declares, and a `[for.<target>]` step's also what the target
-declares; the mount refuses any other. Any extension mounts from
+naming the declarer and both ways to write the step. An extension's
+single-owner shipped file overrides what the base or an extension it
+requires provides; two unrelated extensions providing the same file
+refuse at mount. Any extension mounts from
 either list. So an extension's content, tools and distribution belong
 to the workspace while any list holds it: one that only a package
 lists joins the dev group, and `fm sync` installs it. While no
@@ -1014,7 +1015,8 @@ lines, and `.vscode/extensions.json` recommends the extension ids the
 records carry and nothing else, with a region for the repository's
 own.
 
-A step record also says which files it judges: its `claims`, named
+A step record also says which files it judges under
+`[phases.<phase>.<step>.inputs] reads`, named
 in categories rather than as globs, each with the rules the step
 withholds there and the suffixes it reads. A category names what a
 file is for, not its language, so ruff claims a native package's
@@ -1713,7 +1715,7 @@ absence.
   says what would go. The same work runs wherever it is called from:
   what is safe to remove is decided by the rule that proves it, never
   by who is watching.
-- `fm update` brings an instance up to date: floors to the latest
+- `fm workflow.update` brings an instance up to date: floors to the latest
   released tags, content, render, then the submit flow. Nothing
   changed means nothing happens.
 
