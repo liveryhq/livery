@@ -11,6 +11,7 @@ strictly as data and asserts repository settings through ``livery.forge``.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from collections.abc import Sequence
@@ -21,6 +22,8 @@ from livery.workshop._contract import load_contract, unjudged
 from livery.workshop._governance import assert_configuration, contract_changed
 from livery.workshop._tokens import admin_token
 
+_ZERO_SHA = "0" * 40
+
 
 def _in_ci() -> bool:
     """Whether this process runs inside a CI runner."""
@@ -29,6 +32,24 @@ def _in_ci() -> bool:
         or os.environ.get("GITEA_ACTIONS")
         or os.environ.get("GITLAB_CI")
     )
+
+
+def _is_initial_branch_push() -> bool:
+    """Whether the active CI push event created the branch (before SHA is all zeros)."""
+    if os.environ.get("CI_COMMIT_BEFORE_SHA", "").strip() == _ZERO_SHA:
+        return True
+    event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+    if not event_path:
+        return False
+    try:
+        payload = json.loads(Path(event_path).read_text("utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("created") is True:
+        return True
+    return str(payload.get("before") or "").strip() == _ZERO_SHA
 
 
 def run_govern(
@@ -44,11 +65,16 @@ def run_govern(
     environment. Outside CI, falls back to the normal admin ladder.
     """
     if if_changed:
-        changed = contract_changed(root)
-        if not changed:
-            print("  no contract or owners path changed in HEAD; nothing to reconcile")
-            return
-        print(f"  governed paths changed: {', '.join(changed)}")
+        if _is_initial_branch_push():
+            print("  initial branch push; reconciling full governance")
+        else:
+            changed = contract_changed(root)
+            if not changed:
+                print(
+                    "  no contract or owners path changed in HEAD; nothing to reconcile"
+                )
+                return
+            print(f"  governed paths changed: {', '.join(changed)}")
 
     running_in_ci = _in_ci() if in_ci is None else in_ci
     # Isolated govern installs livery-workshop alone without extension

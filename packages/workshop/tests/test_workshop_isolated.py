@@ -521,6 +521,81 @@ def test_isolated_govern_reconciles_queue_label_without_installing_or_importing_
     assert proc.returncode == 0, proc.stderr
 
 
+def test_run_govern_if_changed_reconciles_on_initial_branch_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Initial branch push reconciles even when HEAD did not edit workshop.toml."""
+    from livery.forge.testing import FakeForge
+    from livery.workshop._governance import (
+        GOVERNANCE_MANIFEST,
+        governance_manifest_file,
+    )
+
+    root = tmp_path / "ws"
+    _init_repo(root)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["queue"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[owners]\nusers = ["alice"]\napprovals = 0\n',
+        encoding="utf-8",
+    )
+    manifest = governance_manifest_file(root)
+    assert manifest is not None
+    (root / GOVERNANCE_MANIFEST).write_text(manifest, encoding="utf-8")
+    _git(root, "add", "workshop.toml", GOVERNANCE_MANIFEST)
+    _git(root, "commit", "-m", "chore: governance manifest")
+    # Follow-up commit touching only an ungoverned file so HEAD~1..HEAD has none.
+    (root / "README.md").write_text("hello\n", encoding="utf-8")
+    _git(root, "add", "README.md")
+    _git(root, "commit", "-m", "docs: readme")
+
+    monkeypatch.setenv("FORGE_ADMIN_TOKEN", "admin-token")
+    monkeypatch.delenv("CI_COMMIT_BEFORE_SHA", raising=False)
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+
+    # Normal push (non-zero before SHA) skips when HEAD edited no governed paths.
+    event_file = tmp_path / "event.json"
+    event_file.write_text('{"before": "' + "a" * 40 + '"}', encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_file))
+    fake_skip = FakeForge()
+    fake_skip.create_repo("acme", "ws", private=True, description="t")
+    fake_skip.set_members("acme", ("alice",))
+    repo_skip = fake_skip.repository("acme", "ws")
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.admin_repository",
+        lambda _r: (repo_skip, "FORGE_ADMIN_TOKEN"),
+    )
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.admin_forge",
+        lambda _r: (fake_skip, "FORGE_ADMIN_TOKEN"),
+    )
+    run_govern(root, if_changed=True, in_ci=True)
+    assert "ci:queued" not in fake_skip._repos[("acme", "ws")].labels
+
+    # GitHub/Gitea initial branch push (before == 40 zeros) reconciles full governance.
+    event_file.write_text('{"before": "' + "0" * 40 + '"}', encoding="utf-8")
+    run_govern(root, if_changed=True, in_ci=True)
+    assert "ci:queued" in fake_skip._repos[("acme", "ws")].labels
+
+    # GitLab CI initial branch push (CI_COMMIT_BEFORE_SHA == 40 zeros) also reconciles.
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.setenv("CI_COMMIT_BEFORE_SHA", "0" * 40)
+    fake_gl = FakeForge()
+    fake_gl.create_repo("acme", "ws", private=True, description="t")
+    fake_gl.set_members("acme", ("alice",))
+    repo_gl = fake_gl.repository("acme", "ws")
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.admin_repository",
+        lambda _r: (repo_gl, "FORGE_ADMIN_TOKEN"),
+    )
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.admin_forge",
+        lambda _r: (fake_gl, "FORGE_ADMIN_TOKEN"),
+    )
+    run_govern(root, if_changed=True, in_ci=True)
+    assert "ci:queued" in fake_gl._repos[("acme", "ws")].labels
+
+
 def test_cut_tag_succeeds_without_git_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -35,7 +35,7 @@ import livery.footman as footman
 from livery import git
 from livery.footman import fail
 from livery.workshop._contract import parse_contract
-from livery.workshop._contract_keys import ALWAYS, declarations, judge
+from livery.workshop._contract_keys import declarations, judge
 from livery.workshop._fragment_engine import (
     read_forge_config_pin,
     write_forge_config_pin,
@@ -388,14 +388,6 @@ def forge_config_stamp(
     return (pin_key, live, None)
 
 
-def _table_owner(top_key: str, *, within: frozenset[str] | None = None) -> str | None:
-    """Owner extension/base name for a root contract top-level key, or None."""
-    owned = declarations(within).get(("root", top_key))
-    if owned is None and within is not None:
-        owned = declarations(None).get(("root", top_key))
-    return owned.owner if owned is not None else None
-
-
 def _filter_section_for_repo(
     section: dict[str, Any],
     *,
@@ -403,26 +395,30 @@ def _filter_section_for_repo(
     judge_keys: bool,
     where: str,
 ) -> dict[str, Any]:
-    """Validate *section* against known schemas and drop unlisted extension tables."""
+    """Drop tables for extensions this repository does not enable, then judge the rest.
+
+    An organisation's ``workshop-config/config.toml`` may configure optional
+    extensions (such as ``[defaults.cloudflare]`` or ``[enforced.ssh]``) that
+    only a subset of repositories in the organisation install or list. Filter
+    those tables out before judging so repositories without those extensions
+    installed do not fail on unknown top-level tables, while repositories that
+    *do* enable them still judge every key and type strictly.
+    """
     if not section:
         return {}
-    if judge_keys:
-        judge_scope: frozenset[str] | None = None
-        if listed is not None:
-            scoped = declarations(listed)
-            if all(("root", key) in scoped for key in section):
-                judge_scope = listed
-        problems = judge(section, contract="root", where=where, listed=judge_scope)
+    if listed is None:
+        filtered = copy.deepcopy(section)
+    else:
+        scoped = declarations(listed)
+        filtered = {
+            key: copy.deepcopy(value)
+            for key, value in section.items()
+            if not isinstance(value, dict) or ("root", key) in scoped
+        }
+    if judge_keys and filtered:
+        problems = judge(filtered, contract="root", where=where, listed=listed)
         if problems:
             fail(f"{where}:\n" + "\n".join(f"  {line}" for line in problems))
-    if listed is None:
-        return copy.deepcopy(section)
-    filtered: dict[str, Any] = {}
-    for key, value in section.items():
-        owner = _table_owner(key, within=listed)
-        if owner is not None and owner not in ALWAYS and owner not in listed:
-            continue
-        filtered[key] = copy.deepcopy(value)
     return filtered
 
 
