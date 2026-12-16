@@ -728,13 +728,22 @@ class _ActionsHostBase:
         return "pull_request" in trigger.events and _narrows(spec)
 
     def _dynamic_shards(self, trigger: CITriggerSpec, spec: CIWorkspaceSpec) -> bool:
-        return "pull_request" in trigger.events and (
-            (_carries_shards(spec) and spec.selection_enabled)
-            or bool(spec.optional_runners)
+        return (
+            self.supports("matrix_dynamic")
+            and "pull_request" in trigger.events
+            and (
+                (_carries_shards(spec) and spec.selection_enabled)
+                or bool(spec.optional_runners)
+            )
         )
 
     def _uses_legs_job(self, trigger: CITriggerSpec, spec: CIWorkspaceSpec) -> bool:
-        return self._narrows_trigger(trigger, spec) or self._dynamic_shards(
+        return self.supports("matrix_dynamic") and (
+            self._narrows_trigger(trigger, spec) or self._dynamic_shards(trigger, spec)
+        )
+
+    def _static_pr_narrow(self, trigger: CITriggerSpec, spec: CIWorkspaceSpec) -> bool:
+        return (not self.supports("matrix_dynamic")) and self._narrows_trigger(
             trigger, spec
         )
 
@@ -985,6 +994,13 @@ class _ActionsHostBase:
             conditions.append(f"needs.due.outputs.{job.name} == 'true'")
         if job.matrix == "legs" and self._skip_main_check(trigger, spec):
             conditions.append(_NOT_MAIN_PUSH)
+        if job.matrix == "legs" and self._static_pr_narrow(trigger, spec):
+            conditions.append(
+                "(github.event_name != 'pull_request'"
+                " || contains(github.event.pull_request.labels.*.name,"
+                f" '{spec.every_runner_label}')"
+                " || matrix.pr_runner == true)"
+            )
         if job.matrix == "legs" and self._dynamic_shards(trigger, spec):
             conditions.append("needs.legs.outputs.skip_check != 'true'")
         if job.name == "docs" and self._dynamic_shards(trigger, spec):
@@ -1036,6 +1052,7 @@ class _ActionsHostBase:
 
         if job.matrix == "legs":
             gate = list(spec.gate_pythons)
+            static_pr_narrow = self._static_pr_narrow(trigger, spec)
             if self._uses_legs_job(trigger, spec):
                 remapped = _needs_runs_on_remapping(
                     (*spec.runners, *spec.optional_runners), spec.runner_labels
@@ -1048,10 +1065,13 @@ class _ActionsHostBase:
                     "      matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}\n"
                     f"    runs-on: {runs_on_expr}\n"
                 )
-            elif _carries_shards(spec) or _needs_runs_on_remapping(
-                runners, spec.runner_labels
+            elif (
+                _carries_shards(spec)
+                or _needs_runs_on_remapping(runners, spec.runner_labels)
+                or static_pr_narrow
             ):
                 remapped = _needs_runs_on_remapping(runners, spec.runner_labels)
+                pr_set = set(spec.pull_request_runners)
                 lines.append("    strategy:\n      fail-fast: false\n      matrix:\n")
                 lines.append("        include:\n")
                 counts = _shards(spec.shards, runners)
@@ -1061,10 +1081,15 @@ class _ActionsHostBase:
                         if remapped
                         else ""
                     )
+                    pr_part = (
+                        f", pr_runner: {'true' if os_label in pr_set else 'false'}"
+                        if static_pr_narrow
+                        else ""
+                    )
                     tail = f", shard: {shard}" if shard else ""
                     lines.append(
                         f"          - {{os: {os_label}{runs_on_part},"
-                        f' python: "{python}"{tail}}}\n'
+                        f' python: "{python}"{pr_part}{tail}}}\n'
                     )
                 runs_on_expr = (
                     "${{ matrix.runs_on }}" if remapped else "${{ matrix.os }}"
@@ -1310,7 +1335,6 @@ class GiteaActionsHost(_ActionsHostBase):
         {
             "workflow_run",
             "concurrency",
-            "matrix_dynamic",
         }
     )
     _pins: Mapping[str, str] = GITEA_ACTIONS_PINS

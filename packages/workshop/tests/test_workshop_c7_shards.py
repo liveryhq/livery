@@ -249,28 +249,31 @@ def test_sharded_workspace_with_selection_on_renders_dynamic_legs_job(
     rendered = generate(root)[f".{kind}/workflows/ci.yml"]
     doc = yaml.safe_load(rendered)
     jobs = doc["jobs"]
-    assert list(jobs)[:2] == ["legs", "check"]
-    assert jobs["legs"]["outputs"] == {
-        "matrix": "${{ steps.legs.outputs.matrix }}",
-        "skip_check": "${{ steps.legs.outputs.skip_check }}",
-        "skip_docs": "${{ steps.legs.outputs.skip_docs }}",
-    }
     if kind == "github":
+        assert list(jobs)[:2] == ["legs", "check"]
+        assert jobs["legs"]["outputs"] == {
+            "matrix": "${{ steps.legs.outputs.matrix }}",
+            "skip_check": "${{ steps.legs.outputs.skip_check }}",
+            "skip_docs": "${{ steps.legs.outputs.skip_docs }}",
+        }
         assert jobs["legs"]["permissions"] == {"contents": "write"}
+        run_steps = [str(step.get("run", "")) for step in jobs["legs"]["steps"]]
+        assert any(
+            'ci.legs --trigger=pull-request --output="$GITHUB_OUTPUT"' in cmd
+            for cmd in run_steps
+        )
+        assert jobs["check"]["if"] == "needs.legs.outputs.skip_check != 'true'"
+        assert jobs["check"]["needs"] == ["legs"]
+        assert jobs["gate"]["needs"][:2] == ["legs", "check"]
+        assert (
+            jobs["check"]["strategy"]["matrix"]
+            == "${{ fromJSON(needs.legs.outputs.matrix) }}"
+        )
     else:
-        assert "permissions" not in jobs["legs"]
-    run_steps = [str(step.get("run", "")) for step in jobs["legs"]["steps"]]
-    assert any(
-        'ci.legs --trigger=pull-request --output="$GITHUB_OUTPUT"' in cmd
-        for cmd in run_steps
-    )
-    assert jobs["check"]["if"] == "needs.legs.outputs.skip_check != 'true'"
-    assert jobs["check"]["needs"] == ["legs"]
-    assert jobs["gate"]["needs"][:2] == ["legs", "check"]
-    assert (
-        jobs["check"]["strategy"]["matrix"]
-        == "${{ fromJSON(needs.legs.outputs.matrix) }}"
-    )
+        assert "legs" not in jobs
+        assert "fromJSON" not in rendered
+        assert "include" in jobs["check"]["strategy"]["matrix"]
+        assert jobs["gate"]["needs"] == ["check"]
 
 
 # --- 3. End-to-end acceptance: 5 items -> 1 shard per platform in ci.timings --

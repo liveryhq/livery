@@ -158,7 +158,7 @@ def test_abstract_single_and_multi_label_rendering_on_actions_hosts() -> None:
 
 
 def test_optional_runners_triggers_dynamic_legs_job_and_remapped_runs_on() -> None:
-    """Declaring optional_runners emits dynamic ci.legs job even without shards."""
+    """GitHub emits dynamic ci.legs for optional_runners; Gitea stays static."""
     spec = _base_spec(
         runners=("ubuntu-latest",),
         pull_request_runners=("ubuntu-latest",),
@@ -168,17 +168,67 @@ def test_optional_runners_triggers_dynamic_legs_job_and_remapped_runs_on() -> No
         },
         shards={"linux-gpu": 2},
     )
-    for host in (GithubActionsHost(), GiteaActionsHost()):
-        wf_path = next(iter(host.workflow_paths(spec)))
-        text = host.render(spec)[wf_path]
-        doc = yaml.safe_load(text)
-        assert "legs" in doc["jobs"]
-        assert any(
-            "ci.legs" in step.get("run", "") for step in doc["jobs"]["legs"]["steps"]
-        )
-        assert doc["jobs"]["check"]["runs-on"] == "${{ matrix.runs_on }}"
-        assert "legs" in doc["jobs"]["check"]["needs"]
-        assert '--shard="${{ matrix.shard }}"' in text
+    gh = GithubActionsHost()
+    gh_text = gh.render(spec)[".github/workflows/ci.yml"]
+    gh_doc = yaml.safe_load(gh_text)
+    assert "legs" in gh_doc["jobs"]
+    assert any(
+        "ci.legs" in step.get("run", "") for step in gh_doc["jobs"]["legs"]["steps"]
+    )
+    assert gh_doc["jobs"]["check"]["runs-on"] == "${{ matrix.runs_on }}"
+    assert "legs" in gh_doc["jobs"]["check"]["needs"]
+    assert '--shard="${{ matrix.shard }}"' in gh_text
+
+    gt = GiteaActionsHost()
+    gt_text = gt.render(spec)[".gitea/workflows/ci.yml"]
+    gt_doc = yaml.safe_load(gt_text)
+    assert "legs" not in gt_doc["jobs"]
+    assert "fromJSON" not in gt_text
+    assert gt_doc["jobs"]["check"]["runs-on"] == "${{ matrix.os }}"
+
+
+def test_gitea_static_pr_runner_narrowing_avoids_fromjson_matrix() -> None:
+    """Gitea narrows pull-request runners with a static matrix + job if guard."""
+    spec = _base_spec(
+        runners=("linux", "macos", "windows"),
+        pull_request_runners=("linux",),
+        runner_labels={
+            "linux": ("ubuntu-latest",),
+            "macos": ("macos-latest",),
+            "windows": ("windows-latest",),
+        },
+    )
+    text = GiteaActionsHost().render(spec)[".gitea/workflows/ci.yml"]
+    doc = yaml.safe_load(text)
+    assert "legs" not in doc["jobs"]
+    assert "fromJSON" not in text
+    check_job = doc["jobs"]["check"]
+    assert "needs" not in check_job
+    assert check_job["runs-on"] == "${{ matrix.runs_on }}"
+    assert "matrix.pr_runner == true" in check_job["if"]
+    assert "ci:every-runner" in check_job["if"]
+    assert check_job["strategy"]["matrix"] == {
+        "include": [
+            {
+                "os": "linux",
+                "runs_on": "ubuntu-latest",
+                "python": "3.14",
+                "pr_runner": True,
+            },
+            {
+                "os": "macos",
+                "runs_on": "macos-latest",
+                "python": "3.14",
+                "pr_runner": False,
+            },
+            {
+                "os": "windows",
+                "runs_on": "windows-latest",
+                "python": "3.14",
+                "pr_runner": False,
+            },
+        ]
+    }
 
 
 def test_static_legs_job_embeds_runs_on_when_remapped() -> None:

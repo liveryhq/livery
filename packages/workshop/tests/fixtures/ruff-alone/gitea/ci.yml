@@ -12,19 +12,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  # The check legs' matrix, two literals: a pull request's runners and
-  # every runner. A pull request without the ci:every-runner label takes
-  # the first, every other run the second, and the check job reads the
-  # pick from this job's output.
-  legs:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.legs.outputs.matrix }}
-    steps:
-      - id: legs
-        env:
-          LEGS: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:every-runner') && '{"os":["ubuntu-latest"],"python":["3.13","3.14"]}' || '{"os":["ubuntu-latest","windows-latest"],"python":["3.13","3.14"]}' }}
-        run: echo "matrix=$LEGS" >> "$GITHUB_OUTPUT"
   # The check legs: each runs the gate read-only and uploads its timing
   # row and spooled leg files as an ephemeral artifact for the gate job,
   # even when a leg is red. The scoped gate measures from the proved tree
@@ -32,10 +19,15 @@ jobs:
   # commits among them, or from the merge base with the pull request's
   # base branch; each needs history a shallow clone lacks.
   check:
-    needs: [legs]
+    if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:every-runner') || matrix.pr_runner == true)
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.13", pr_runner: true}
+          - {os: ubuntu-latest, python: "3.14", pr_runner: true}
+          - {os: windows-latest, python: "3.13", pr_runner: false}
+          - {os: windows-latest, python: "3.14", pr_runner: false}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
