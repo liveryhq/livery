@@ -1,6 +1,6 @@
 # Live Example Repositories & Unified Supply-Chain Cooldown
 
-Status: In progress — Track A Phases 1–3 complete (2026-12-15); ready for Phase 4 (GitHub `livery-examples`) and Phase 5 (work Gitea `livery-examples`).
+Status: In progress — Track A Phases 1–4 complete (2026-12-16); ready for `0.18.1` canary proof (`#2236`, `#2237`), Phase 5 (work Gitea `livery-examples`), and Phase 6 (GitLab.com `livery-examples`).
 
 ## Goal
 
@@ -16,9 +16,10 @@ The four example repositories are intentionally small (1–4 packages each) and 
   - **Phase 1:** `_forge_config.py` SSH `gitea@` fix, unified `[dependencies]` supply-chain cooldown (`exclude-newer` + `exclude-newer-allow` across `toolroom`, `uv`, `astro`), and cheap workspace/e2e invariants (banning hardcoded `.__version__ == "0.` in tests).
   - **Phase 2:** Scheduled canary auto-update, auto-release, and bounded release retention support via `[[ci.tasks]]` + PyPI release.
   - **Phase 3:** `<org>/workshop-config` + all 4 example repos built and verified green end-to-end on **local lodges** (including `fm lodge.create <url>` -> fresh release).
-  - **Phase 4:** Public GitHub org (`livery-examples`) — all 4 repos + `workshop-config` proven green from zero into steady waiting state.
+  - **Phase 4:** Public GitHub org (`livery-examples`) — all 4 repos + `workshop-config` proven green from zero into steady waiting state (COMPLETE, 2026-12-16).
   - **Phase 5:** Work Gitea org (`livery-examples` on `gitea.humain-studios.com`) — identical repo sources, org `workshop-config` supplying work runners, `ssh` deploy, and `store = "forge"`.
-  - **Phase 6:** Append-only status/history row series + live status & regression-history panel on `packages/website/` (`livery.sh`).
+  - **Phase 6:** Public GitLab group (`gitlab.com/livery-examples`) — identical repo sources, org `workshop-config` enforcing `[enforced.ci] runners = ["linux"]` (fitting GitLab.com Free's 400 min/month quota), GitLab Pages, and GitLab Package Registry / Releases.
+  - **Phase 7:** Append-only status/history row series + live status & regression-history feed published into `examples.livery.sh` (`/status/latest.json` and `/status/history.jsonl`).
 - **Track B (Unblocked — `notes/20261214-monorepo-scalability.md` Phases S1–S6 complete):**
   - **Phase B1 — Large-scale stress/benchmark example (optional 5th repo or synthetic harness):** 100–200 package monorepo proving closure-scoped `proved` + glob/plugin root configs (S1), pruned/lazy state-store refs (S2), cached sub-second `fm sync` + non-conflict `uv.lock` rebase healing (S3), incremental `docs` + narrowed `ty`/`pyrefly` (S4), CI matrix bounds + concurrent release waves (S5), and end-to-end speed/storage benchmarks (S6). Multi-root layout and sparse checkouts are tracked in `notes/20261215-package-layout-and-sparse-checkouts-plan.md`.
   - **Automatic upgrade flow:** Once the next workshop release publishes Phases S1–S6, the 4 Track A example repos will automatically pick up those improvements via their scheduled `workflow.update` canary PRs without needing manual migration.
@@ -94,7 +95,16 @@ All 4 repos keep **identical `workshop.toml` across GitHub, work Gitea, and loca
 **Acceptance:**
 - All 4 repos + `workshop-config` pass every check and release cleanly in local lodges, and each clones & releases cleanly via `fm lodge.create <url>`.
 
-### Phase 4 — Public GitHub Org (`livery-examples`)
+### Phase 4 — Public GitHub Org (`livery-examples`) — COMPLETE
+
+**Evidence (2026-12-16):**
+- Organisation [`github.com/livery-examples`](https://github.com/livery-examples) configured with org profile, `.github/profile/README.md`, `workshop-config` (`617138b`), Actions write permissions, org secrets (`FORGE_ADMIN_TOKEN`, `FORGE_TOKEN`, `CLOUDFLARE_API_TOKEN`), and org variable (`CLOUDFLARE_ACCOUNT_ID`).
+- All 4 repositories live and 100% green from birth with zero red runs in history, plus `fm workflow.configure` asserted across all 4:
+  - [`example-web`](https://github.com/livery-examples/example-web): birth CI [`49764308215`](https://github.com/livery-examples/example-web/actions/runs/49764308215) (`57s`), PR `#1` (`docs/gitlab-forge-support`) merged automatically via serial merge queue (`49770532371`), post-merge R2 deploy [`49770593150`](https://github.com/livery-examples/example-web/actions/runs/49770593150) (`1m12s`) live at `https://examples.livery.sh/` (`HTTP/2 200`).
+  - [`example-python`](https://github.com/livery-examples/example-python): birth CI [`49768379983`](https://github.com/livery-examples/example-python/actions/runs/49768379983) (`2m19s`, Linux/macOS/Windows + 100% coverage union + Pages), live docs at `https://livery-examples.github.io/example-python/` (`HTTP/2 200`).
+  - [`example-native`](https://github.com/livery-examples/example-native): birth CI [`49768457028`](https://github.com/livery-examples/example-native/actions/runs/49768457028) (Linux `1m5s`, macOS `2m42s`, Windows `3m11s`, `docs` `1m8s`, `gate` `55s`, Git LFS + Conan + CMake + nanobind + scikit-build-core).
+  - [`example-extension`](https://github.com/livery-examples/example-extension): recreated cleanly after a GitHub macOS runner provisioning cancellation; birth CI [`49771568312`](https://github.com/livery-examples/example-extension/actions/runs/49771568312) (`3m26s`, Linux/macOS/Windows + self-hosted `acme.spdx.headers` + Pages), live docs at `https://livery-examples.github.io/example-extension/` (`HTTP/2 200`).
+- Two real `livery-workshop` bugs surfaced during Phase 4 and fixed for `0.18.1` (to be rolled out via the first live canary run): `#2236` (`workshop-config` dropping uninstalled extension tables before judging) and `#2237` (`govern --if-changed` reconciling on initial branch push).
 
 **Deliverables:**
 - Create `livery-examples/workshop-config` + the 4 example repos on GitHub.
@@ -112,7 +122,16 @@ All 4 repos keep **identical `workshop.toml` across GitHub, work Gitea, and loca
 **Acceptance:**
 - All 4 work Gitea repos show green `ci.yml` + `release.yml` with packages in Gitea Packages / Releases and docs deployed via `ssh`, using zero repo-level `workshop.toml` edits compared to GitHub.
 
-### Phase 6 — Status History Series & `livery.sh` Dashboard
+### Phase 6 — Public GitLab Group (`gitlab.com/livery-examples`)
+
+**Deliverables:**
+- Create `gitlab.com/livery-examples/workshop-config` (`[enforced.forge] kind = "gitlab"`, `[enforced.ci] host = "gitlab-ci"`, `runners = ["linux"]` for GitLab.com Free's 400 compute-minute quota, `[enforced.registries] source = "forge"`) + the 4 identical example repos on GitLab.com.
+- Verify every repo runs green on GitLab CI with GitLab Pages (`example-python`, `example-extension`) and GitLab Package Registry / Releases, using zero repo-level `workshop.toml` edits compared to GitHub/Gitea.
+
+**Acceptance:**
+- All 4 GitLab repos show green `.gitlab-ci.yml` pipelines, live GitLab Pages, and clean steady-state waiting within GitLab Free limits (or GitLab for Open Source if approved).
+
+### Phase 7 — Status History Series & `examples.livery.sh` Feed
 
 **Deliverables:**
 - Append-only history row series (`ts`, `forge`, `repo`, `workshop`, `ci`, `release`, `duration_s`, `failed_job`, `url` — with internal work hostnames redacted on public `livery.sh`).
@@ -135,6 +154,7 @@ All 4 repos keep **identical `workshop.toml` across GitHub, work Gitea, and loca
 - 2026-12-14, Willem: Split out scalability work into `notes/20261214-monorepo-scalability.md` and proceed immediately with Track A.
 - 2026-12-15, Willem: Confirmed `livery-examples` as the organisation name on both public GitHub (`github.com/livery-examples`) and work Gitea (`gitea.humain-studios.com/livery-examples`).
 - 2026-12-15, Willem: Full Cloudflare provider dogfooding with zero `.dev` URLs — `https://example-web.livery.sh` on `cloudflare-pages`, `https://livery.sh` and `https://examples.livery.sh` on `cloudflare-workers` (migrating `packages/website/` off `wrangler.jsonc`), and `https://tools.livery.sh` on `cloudflare-r2`. `example-web` stays Linux-only (`runners = ["linux"]`).
+- 2026-12-16, Willem: Added `gitlab.com/livery-examples` (Phase 6) alongside GitHub and work Gitea, updated `examples.livery.sh` to cover GitHub, GitLab, self-hosted Gitea, and local lodges, and decided to use the `#2236` + `#2237` `livery-workshop 0.18.1` release as the first live canary run across the GitHub examples.
 
 ## Open
 

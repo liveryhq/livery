@@ -279,6 +279,50 @@ def test_unlisted_extension_table_in_workshop_config_is_skipped_not_refused(
     assert loaded["ci"]["required-context"] == "gate"
 
 
+def test_uninstalled_extension_table_in_workshop_config_is_skipped_not_refused(
+    tmp_path: Path,
+) -> None:
+    """Tables for extensions not installed in this venv are dropped before judging."""
+    repo = _init_repo(
+        tmp_path / "repo",
+        origin="http://localhost:50013/livery/demo.git",
+        contract='[workspace]\nname = "demo"\nextensions = ["python"]\n',
+    )
+    cache = tmp_path / "wc-cache"
+    _seed_cache_git(
+        cache,
+        "LOCALHOST_50013",
+        "livery",
+        '[defaults.uninstalled-ext]\naccount-id = "acct-123"\n'
+        "[enforced.another-uninstalled-ext]\nenabled = false\n"
+        '[defaults.ci]\nrequired-context = "gate"\n',
+    )
+    loaded = load_contract(repo / "workshop.toml")
+    assert "uninstalled-ext" not in loaded
+    assert "another-uninstalled-ext" not in loaded
+    assert loaded["ci"]["required-context"] == "gate"
+
+
+def test_non_table_top_level_key_in_workshop_config_still_refuses(
+    tmp_path: Path,
+) -> None:
+    """A stray non-table scalar in [defaults] or [enforced] is still rejected."""
+    repo = _init_repo(
+        tmp_path / "repo",
+        origin="http://localhost:50014/livery/demo.git",
+        contract='[workspace]\nname = "demo"\nextensions = ["python"]\n',
+    )
+    cache = tmp_path / "wc-cache"
+    _seed_cache_git(
+        cache,
+        "LOCALHOST_50014",
+        "livery",
+        "[defaults]\nstray-scalar = true\n",
+    )
+    with pytest.raises(Failed, match=r"(?s)workshop-config/config\.toml.*stray-scalar"):
+        load_contract(repo / "workshop.toml")
+
+
 # --- SHA pinning in .workshop-rendered ---------------------------------------
 
 
