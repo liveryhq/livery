@@ -866,6 +866,28 @@ def _unmaterialized_sparse_targets(root: Path, unknown: Sequence[str]) -> list[s
     return matched
 
 
+def _ci_fix_allowed(root: Path | None) -> bool:
+    """Whether ``--fix`` is permitted inside CI.
+
+    CI check jobs judge a checkout and never rewrite it. Automated write
+    workflows (such as ``workflow.update`` running under ``scheduled-write``)
+    commit and push their changes on a reserved ``workflow/`` branch; they opt
+    in via ``LIVERY_ALLOW_CI_FIX=1`` or by running on a ``workflow/`` branch.
+    """
+    import os
+
+    if os.environ.get("LIVERY_ALLOW_CI_FIX"):
+        return True
+    if root is not None and (root / ".git").exists():
+        try:
+            branch = git.current_branch(root)
+        except Exception:
+            return False
+        if branch.startswith("workflow/"):
+            return True
+    return False
+
+
 def _check_files(
     paths: tuple[str, ...],
     *,
@@ -890,7 +912,7 @@ def _check_files(
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    if fix and os.environ.get("CI"):
+    if fix and os.environ.get("CI") and not _ci_fix_allowed(root):
         fail(
             "check --fix inside CI: the runner's checkout is judged, never rewritten."
             f" Run `{footman.prog()} check --fix` locally and push the result."
@@ -969,7 +991,11 @@ def run_steps(
     import os
 
     _refuse_both(fix, safe_fix)
-    if (fix or safe_fix) and os.environ.get("CI"):
+    if (
+        (fix or safe_fix)
+        and os.environ.get("CI")
+        and not _ci_fix_allowed(workspace_root())
+    ):
         fail(
             "a fix inside CI: the runner's checkout is judged, never rewritten."
             f" Run `{footman.prog()} check --fix` locally and push the result."
@@ -1056,7 +1082,8 @@ def _run_check(
     """The gate itself; `check` opens the state store's snapshot around it."""
     import os
 
-    if fix and os.environ.get("CI"):
+    root_for_ci = workspace_root()
+    if fix and os.environ.get("CI") and not _ci_fix_allowed(root_for_ci):
         fail(
             "check --fix inside CI: the runner's checkout is judged,"
             " never rewritten. A fix here would mutate a copy nobody"
@@ -1067,7 +1094,6 @@ def _run_check(
     from livery.workshop._ci_context import run_context
 
     del base
-    root_for_ci = workspace_root()
     if full and root_for_ci is not None and git.is_sparse_checkout(root_for_ci):
         fail(
             f"sparse cone active: cannot run `{footman.prog()} check --full` on a"

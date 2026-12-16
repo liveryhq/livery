@@ -116,13 +116,41 @@ def test_a_name_that_is_no_task_address_refuses(registry: None) -> None:
 
 
 def test_a_verb_refuses_both_fix_modes_and_a_fix_inside_ci(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import subprocess
+
     with pytest.raises(_FAILURES, match="Pass one"):
         _quality.run_steps(("layering.sibling-references",), fix=True, safe_fix=True)
     monkeypatch.setenv("CI", "true")
+    monkeypatch.delenv("LIVERY_ALLOW_CI_FIX", raising=False)
+    monkeypatch.setattr(_quality, "workspace_root", lambda: tmp_path)
     with pytest.raises(_FAILURES, match="a fix inside CI"):
         _quality.run_steps(("layering.sibling-references",), safe_fix=True)
+
+    # Explicit opt-in via LIVERY_ALLOW_CI_FIX allows --fix inside CI.
+    monkeypatch.setenv("LIVERY_ALLOW_CI_FIX", "1")
+    assert _quality._ci_fix_allowed(tmp_path) is True
+    monkeypatch.delenv("LIVERY_ALLOW_CI_FIX", raising=False)
+
+    # Reserved workflow/* branches (used by workflow.update in CI) also allow --fix.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    assert _quality._ci_fix_allowed(repo) is False
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "checkout",
+            "-q",
+            "-b",
+            "workflow/update/dependencies",
+        ],
+        check=True,
+    )
+    assert _quality._ci_fix_allowed(repo) is True
 
 
 def test_a_phase_s_own_verb_builds_in_the_debug_configuration(
