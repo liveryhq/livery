@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -621,7 +622,9 @@ def test_the_forge_doctor_names_the_ladder_and_the_owner_verdicts(
         "livery.workshop._extensions.workspace_root", lambda start=None: root
     )
     monkeypatch.chdir(root)
-    monkeypatch.delenv("GITHUB_ADMIN_TOKEN", raising=False)
+    for var in list(os.environ):
+        if var.startswith(("FORGE_ADMIN_TOKEN", "GITHUB_ADMIN_TOKEN")):
+            monkeypatch.delenv(var, raising=False)
     fake = FakeForge()
 
     def _broken(owner: str) -> tuple[str, ...]:
