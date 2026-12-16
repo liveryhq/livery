@@ -8,21 +8,23 @@ extension:
 extensions = ["lfs"]
 ```
 
-Listed, it does three things:
+Listed, it does two things:
 
 - The lock pins `git_lfs`, the git-lfs tool, so every machine and every
-  CI job runs the same release of it.
+  CI job runs the same release of it without requiring a host `git-lfs`
+  binary before `fm sync`.
 - Every `fm sync` runs `git lfs install --local` once over the
-  workspace, after it installs the tools. That writes LFS's hooks and
-  the checkout's filter configuration where they are missing, so a sync
-  that finds them in place changes nothing. A failure stops the sync
-  with git-lfs's own words. A workspace that is not a git checkout gets
-  nothing.
-- The checkout step of the rendered GitHub and Gitea workflows sets
-  `lfs: true`, so a job reads the files and not their pointers. GitLab's
-  runner fetches the LFS objects by itself where its image has git-lfs.
+  workspace, after it installs the tools, and then checks `git lfs
+  ls-files` for any unsmudged pointers. When every tracked file is
+  already materialised (for example, a local clone on a machine with
+  `git-lfs` already installed), nothing else runs. When pointers remain
+  (a CI checkout or a fresh clone without host `git-lfs`), an online
+  sync announces the count and streams `git lfs pull` live through the
+  pinned tool; an `--offline` sync skips the download with a notice. A
+  failure stops the sync with git-lfs's own words. A workspace that is
+  not a git checkout gets nothing.
 
-A workspace that does not list the extension gets none of the three.
+A workspace that does not list the extension gets neither.
 
 ## Attribute lines
 

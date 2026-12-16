@@ -870,7 +870,7 @@ def sync_checkout(
 
     ctx = footman.current()
     apply_entry(root, ctx.env if ctx.in_task else os.environ)
-    prepare_installs(root)()
+    prepare_installs(root, offline=offline)()
     shifted = uv_sync(root, _uv_flags(frozen=frozen, locked=locked, offline=offline))()
     # Before anything reads an extension again: one the install moved is
     # no longer where this process found it.
@@ -1092,7 +1092,7 @@ def _sync_locked_tools(root: Path, *, frozen: bool, offline: bool) -> None:
     sync_tools(root, frozen=frozen, offline=offline)
 
 
-def _prepare_installs(root: Path) -> None:
+def _prepare_installs(root: Path, *, offline: bool = False) -> None:
     # What a member's install needs in place first: the sync phase's
     # steps say what, conan's profile among them.
     from livery.workshop._entry import native_member_paths, skip_native_sync
@@ -1108,7 +1108,7 @@ def _prepare_installs(root: Path) -> None:
         native_paths = native_member_paths(root)
         if native_paths:
             packages = tuple(pkg for pkg in packages if pkg.path not in native_paths)
-    sync_phase(packages, root)
+    sync_phase(packages, root, offline=offline)
 
 
 def _uv_sync(root: Path, flags: tuple[str, ...]) -> tuple[str, ...]:

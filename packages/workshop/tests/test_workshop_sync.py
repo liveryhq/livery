@@ -53,7 +53,7 @@ def _recorded_steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(_sync, "sync_workspace", _step("content", []))
     monkeypatch.setattr("livery.workshop._tool_tasks.sync_tools", _step("tools"))
 
-    def _prepare(packages: object, root: object) -> None:
+    def _prepare(packages: object, root: object, *, offline: bool = False) -> None:
         steps.append("prepare")
         print("  conan: the default profile was detected again")
 
@@ -963,3 +963,23 @@ def test_sync_enters_tool_environment_before_prepare_installs(
 
     assert _sync.sync_checkout(tmp_path, offline=True) is True
     assert order.index("tools") < order.index("apply_entry") < order.index("prepare")
+
+
+def test_prepare_installs_forwards_offline_to_sync_phase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`_prepare_installs` forwards `offline` to `livery.workshop._lifecycle.sync`."""
+    from livery.workshop import PhaseContext, _lifecycle, _sync
+
+    seen: list[bool] = []
+
+    def _record(ctx: PhaseContext) -> PhaseContext:
+        seen.append(ctx.offline)
+        return ctx
+
+    monkeypatch.setattr("livery.workshop._packages.discover_packages", lambda _r: ())
+    monkeypatch.setattr("livery.workshop._phases.run_registered", _record)
+    _sync._prepare_installs(tmp_path, offline=False)
+    _sync._prepare_installs(tmp_path, offline=True)
+    _lifecycle.sync((), tmp_path, offline=True)
+    assert seen == [False, True, True]
