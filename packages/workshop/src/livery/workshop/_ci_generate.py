@@ -31,24 +31,24 @@ from livery.forge import (
     default_ci_host,
 )
 from livery.workshop._contract import load_contract
-from livery.workshop._points import (
+from livery.workshop._pythons import gate_pythons, python_matrix
+from livery.workshop._shard import Shard
+from livery.workshop._triggers import (
     EVERY_RUNNER_LABEL,
     Job,
-    Point,
+    Trigger,
     ci_timeout_minutes,
     contributor_of,
-    emitted_points,
+    emitted_triggers,
     host_contribution_for,
     job_installs,
     job_runners,
     main_check_policy,
-    points,
     pull_request_listed,
     pull_request_runners,
     shard_counts,
+    triggers,
 )
-from livery.workshop._pythons import gate_pythons, python_matrix
-from livery.workshop._shard import Shard
 
 if TYPE_CHECKING:
     from livery.workshop._composition import Lookup
@@ -105,7 +105,7 @@ def _shard_facts(
     return shards, pull
 
 
-def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str, Any]:
+def _facts(root: Path, everything: tuple[Trigger, ...] | None = None) -> dict[str, Any]:
     """What the spec builder reads: contract CI facts and derived matrices."""
     from livery.workshop._entry import locked_uv_version
     from livery.workshop._envfile import parse_env_file
@@ -116,7 +116,6 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
         discover_packages,
         package_roots,
     )
-    from livery.workshop._points import queue_enabled, schedule
     from livery.workshop._queries import CHECKOUT_INPUTS, answer
     from livery.workshop._runners import (
         effective_package_runners,
@@ -125,6 +124,7 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
         root_runners,
         validate_package_test_routes,
     )
+    from livery.workshop._triggers import queue_enabled, schedule
 
     contract = load_contract(root / "workshop.toml")
     ci = contract.get("ci") or {}
@@ -196,8 +196,12 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
         "installs": job_installs(root, everything),
         "job_runners": job_runners(root, everything),
         "env_keys": sorted(parse_env_file(root / ".repo.env")),
-        "due_points": sorted(
-            {entry.point for entry in schedule(root) if entry.if_changed or entry.every}
+        "due_triggers": sorted(
+            {
+                entry.trigger
+                for entry in schedule(root)
+                if entry.if_changed or entry.every
+            }
         ),
     }
 
@@ -273,12 +277,12 @@ def matrix_for_leg_counts(
 
 
 def _joins_of(
-    point: Point, job: Job, everything: tuple[Point, ...]
-) -> list[tuple[Point, Job]]:
+    trigger: Trigger, job: Job, everything: tuple[Trigger, ...]
+) -> list[tuple[Trigger, Job]]:
     return [
         (other, joined)
         for other in everything
-        if other.name == point.name or other.inherits == point.name
+        if other.name == trigger.name or other.inherits == trigger.name
         for joined in other.jobs
         if joined.joins and joined.name == job.name
     ]
@@ -290,23 +294,23 @@ def _event_clause(event: str) -> str:
     return f"github.event_name == '{event}'"
 
 
-def _event_filter(point: Point) -> str:
-    if len(point.events) == 1:
-        return _event_clause(point.events[0])
+def _event_filter(trigger: Trigger) -> str:
+    if len(trigger.events) == 1:
+        return _event_clause(trigger.events[0])
     clauses = [
         f"({_event_clause(event)})" if event == "push" else _event_clause(event)
-        for event in point.events
+        for event in trigger.events
     ]
     return " || ".join(clauses)
 
 
-def _condition(point: Point, other: Point) -> str:
-    return "" if other.name == point.name else _event_filter(other)
+def _condition(trigger: Trigger, other: Trigger) -> str:
+    return "" if other.name == trigger.name else _event_filter(other)
 
 
-def _artifact_root(everything: tuple[Point, ...], name: str) -> str:
-    for point in everything:
-        for job in point.jobs:
+def _artifact_root(everything: tuple[Trigger, ...], name: str) -> str:
+    for trigger in everything:
+        for job in trigger.jobs:
             if job.publishes == name and job.paths:
                 first = job.paths[0]
                 if not any(ch in first for ch in ("*", "?", "[")):
@@ -315,10 +319,10 @@ def _artifact_root(everything: tuple[Point, ...], name: str) -> str:
     return "."
 
 
-def _labels(answers: dict[str, Any], point: Point, job: Job) -> tuple[str, ...]:
+def _labels(answers: dict[str, Any], trigger: Trigger, job: Job) -> tuple[str, ...]:
     from livery.workshop._runners import filter_enforced_job_runners
 
-    found = answers.get("job_runners", {}).get((point.name, job.name), ())
+    found = answers.get("job_runners", {}).get((trigger.name, job.name), ())
     raw = tuple(str(label) for label in found)
     root = answers.get("root")
     return filter_enforced_job_runners(root if isinstance(root, Path) else None, raw)
@@ -357,11 +361,11 @@ def disabled_deploy_jobs(root: Path) -> tuple[str, ...]:
     if mode == "normal":
         return ()
     from livery.footman import Failed
-    from livery.workshop._points import points as all_points
+    from livery.workshop._triggers import triggers as all_triggers
 
     skipped: list[str] = []
-    for point in all_points(root):
-        for job in point.jobs:
+    for trigger in all_triggers(root):
+        for job in trigger.jobs:
             if not job.deploy:
                 continue
             if mode == "local" and job.name == "deploy-local":
@@ -372,31 +376,31 @@ def disabled_deploy_jobs(root: Path) -> tuple[str, ...]:
                         continue
                 except Failed:
                     pass
-            label = f"{point.name}.{job.name}"
+            label = f"{trigger.name}.{job.name}"
             if label not in skipped:
                 skipped.append(label)
     return tuple(skipped)
 
 
-def _renders(point: Point, job: Job, answers: dict[str, Any]) -> bool:
+def _renders(trigger: Trigger, job: Job, answers: dict[str, Any]) -> bool:
     root = answers.get("root")
     root_path = root if isinstance(root, Path) else None
     if not _job_enabled(job, root_path):
         return False
-    return job.matrix != "runners" or bool(_labels(answers, point, job))
+    return job.matrix != "runners" or bool(_labels(answers, trigger, job))
 
 
-def _points_of(workflow: str, everything: tuple[Point, ...]) -> tuple[Point, ...]:
-    return tuple(point for point in everything if point.workflow == workflow)
+def _triggers_of(workflow: str, everything: tuple[Trigger, ...]) -> tuple[Trigger, ...]:
+    return tuple(trigger for trigger in everything if trigger.workflow == workflow)
 
 
 def _needs(
-    point: Point, job: Job, answers: dict[str, Any], everything: tuple[Point, ...]
+    trigger: Trigger, job: Job, answers: dict[str, Any], everything: tuple[Trigger, ...]
 ) -> tuple[str, ...]:
-    owners = [other for other in everything if other.name == point.inherits]
+    owners = [other for other in everything if other.name == trigger.inherits]
     rendered = {
         other.name
-        for owner in (*owners, point)
+        for owner in (*owners, trigger)
         for other in owner.jobs
         if _renders(owner, other, answers)
     }
@@ -405,11 +409,11 @@ def _needs(
 
 def _installs(
     answers: dict[str, Any],
-    point: Point,
+    trigger: Trigger,
     job: Job,
-    joins: Sequence[tuple[Point, Job]] = (),
+    joins: Sequence[tuple[Trigger, Job]] = (),
 ) -> tuple[str, ...]:
-    found = set(answers.get("installs", {}).get((point.name, job.name), ()))
+    found = set(answers.get("installs", {}).get((trigger.name, job.name), ()))
     for other, joined in joins:
         found.update(answers.get("installs", {}).get((other.name, joined.name), ()))
     return tuple(sorted(found))
@@ -472,7 +476,7 @@ def _publishes_index_for(root: Path | None, job: Job) -> bool:
 
 def _isolated_commands(
     root: Path | None,
-    point: Point,
+    trigger: Trigger,
     job: Job,
     *,
     host_kind: CIHostKind,
@@ -527,7 +531,7 @@ def _isolated_commands(
             ]
         )
 
-    has_workshop_input = any(item.name == "workshop" for item in point.inputs)
+    has_workshop_input = any(item.name == "workshop" for item in trigger.inputs)
     if not has_workshop_input:
         return command, "", ""
     override_env = "workshop" if host_kind == "gitlab-ci" else "WORKSHOP_DRIVER"
@@ -561,11 +565,11 @@ def _role_token_override(root: Path | None, token: str) -> tuple[str, str]:
 
 def _build_job_spec(
     answers: dict[str, Any],
-    point: Point,
+    trigger: Trigger,
     job: Job,
     *,
     host_kind: CIHostKind,
-    everything: tuple[Point, ...],
+    everything: tuple[Trigger, ...],
 ) -> CIJobSpec:
     from dataclasses import replace
 
@@ -573,18 +577,18 @@ def _build_job_spec(
     root_path = root if isinstance(root, Path) else None
     joins = [
         (other, joined)
-        for other, joined in _joins_of(point, job, everything)
+        for other, joined in _joins_of(trigger, job, everything)
         if _job_enabled(joined, root_path)
     ]
 
     shared = [
         other
-        for other in _points_of(point.workflow, everything)
-        if other.name != point.name
+        for other in _triggers_of(trigger.workflow, everything)
+        if other.name != trigger.name
     ]
     event_filter = (
-        _event_filter(point)
-        if shared and not any(other.inherits == point.name for other in shared)
+        _event_filter(trigger)
+        if shared and not any(other.inherits == trigger.name for other in shared)
         else ""
     )
 
@@ -599,7 +603,7 @@ def _build_job_spec(
         )
     for other, joined in joins:
         if joined.collects:
-            cond = _condition(point, other)
+            cond = _condition(trigger, other)
             collects.append(
                 ArtifactCollect(
                     name=joined.collects,
@@ -625,7 +629,7 @@ def _build_job_spec(
     host_steps_list: list[HostStepSpec] = list(job.host_steps)
     host_perms_list: list[tuple[str, str]] = list(job.host_permissions)
 
-    contributor = contributor_of(point.name, job.name)
+    contributor = contributor_of(trigger.name, job.name)
     host_contrib = host_contribution_for(contributor, host_kind, job.access)
     if host_contrib is not None:
         host_steps_list.extend(host_contrib.steps)
@@ -638,7 +642,7 @@ def _build_job_spec(
             gitlab_artifact_paths.extend(item.artifact_paths)
 
     for other, joined in joins:
-        cond = _condition(point, other)
+        cond = _condition(trigger, other)
         if joined.publishes:
             publishes.append(
                 ArtifactPublish(
@@ -673,7 +677,7 @@ def _build_job_spec(
 
     isolated_extras = ("sigstore",) if sign_mode in ("sigstore", "both") else ()
     isolated_cmd, override_env, override_cmd = _isolated_commands(
-        root_path, point, job, host_kind=host_kind, extras=isolated_extras
+        root_path, trigger, job, host_kind=host_kind, extras=isolated_extras
     )
     token_var, token_secret = _role_token_override(root_path, job.token)
 
@@ -710,19 +714,19 @@ def _build_job_spec(
             credentials = tuple(dict.fromkeys((*credentials, signing_cred)))
 
     job_runners_tuple = (
-        _labels(answers, point, job) if job.matrix == "runners" else job.runners
+        _labels(answers, trigger, job) if job.matrix == "runners" else job.runners
     )
     stage = (
         "release"
-        if point.name in ("merge", "release") or job.access in ("write", "admin")
+        if trigger.name in ("merge", "release") or job.access in ("write", "admin")
         else "check"
     )
-    if point.name == "scheduled":
+    if trigger.name == "scheduled":
         stage = "check"
 
     fetch = job.fetch
     if (
-        point.name == "merge"
+        trigger.name == "merge"
         and job.name == "govern"
         and bool(answers.get("queue_batch_branches", False))
     ):
@@ -731,12 +735,12 @@ def _build_job_spec(
 
     return CIJobSpec(
         name=job.name,
-        trigger=point.name,
+        trigger=trigger.name,
         access=job.access,
         matrix=job.matrix,
         runners=job_runners_tuple,
         pythons=job.pythons,
-        needs=_needs(point, job, answers, everything),
+        needs=_needs(trigger, job, answers, everything),
         always=job.always,
         fetch=fetch,
         token=job.token,
@@ -745,7 +749,7 @@ def _build_job_spec(
         writes=job.writes,
         pushes=job.pushes,
         publishes_index=effective_publishes_index,
-        installs=_installs(answers, point, job, joins),
+        installs=_installs(answers, trigger, job, joins),
         conan_cache=job.conan_cache,
         cache_dir=job.cache_dir,
         collects=tuple(collects),
@@ -777,7 +781,7 @@ def _build_job_spec(
 def build_workspace_spec(
     answers: dict[str, Any],
     prog: str,
-    everything: tuple[Point, ...],
+    everything: tuple[Trigger, ...],
     *,
     host_kind: CIHostKind,
     header: str = "",
@@ -811,29 +815,29 @@ def build_workspace_spec(
     }
 
     triggers: list[CITriggerSpec] = []
-    for point in everything:
+    for trigger in everything:
         job_specs = tuple(
             _build_job_spec(
-                answers, point, job, host_kind=host_kind, everything=everything
+                answers, trigger, job, host_kind=host_kind, everything=everything
             )
-            for job in point.jobs
-            if not job.joins and _renders(point, job, answers)
+            for job in trigger.jobs
+            if not job.joins and _renders(trigger, job, answers)
         )
-        pr_types = point.pull_request_types
+        pr_types = trigger.pull_request_types
         if (
-            point.name == "pull-request"
-            and "pull_request" in point.events
+            trigger.name == "pull-request"
+            and "pull_request" in trigger.events
             and narrowed == runners
         ):
             pr_types = tuple(t for t in pr_types if t != "labeled")
         triggers.append(
             CITriggerSpec(
-                name=point.name,
-                workflow=point.workflow,
-                events=point.events,
-                trust=point.trust,
+                name=trigger.name,
+                workflow=trigger.workflow,
+                events=trigger.events,
+                trust=trigger.trust,
                 jobs=job_specs,
-                inherits=point.inherits,
+                inherits=trigger.inherits,
                 inputs=tuple(
                     WorkflowInputSpec(
                         name=item.name,
@@ -841,15 +845,15 @@ def build_workspace_spec(
                         required=item.required,
                         default=item.default,
                     )
-                    for item in point.inputs
+                    for item in trigger.inputs
                 ),
-                ref_input=point.ref_input,
-                cron=point.cron,
-                workflow_run=point.workflow_run,
+                ref_input=trigger.ref_input,
+                cron=trigger.cron,
+                workflow_run=trigger.workflow_run,
                 pull_request_types=pr_types,
-                push_paths=point.push_paths,
-                concurrency=point.concurrency,
-                note=point.note,
+                push_paths=trigger.push_paths,
+                concurrency=trigger.concurrency,
+                note=trigger.note,
             )
         )
     pkg_roots = tuple(str(r) for r in answers.get("package_roots", ("packages",)))
@@ -873,7 +877,7 @@ def build_workspace_spec(
         env_keys=tuple(str(k) for k in answers.get("env_keys", ())),
         environments=env_map,
         selection_enabled=bool(answers.get("selection_enabled", False)),
-        due_triggers=tuple(str(p) for p in answers.get("due_points", ())),
+        due_triggers=tuple(str(p) for p in answers.get("due_triggers", ())),
         main_check=answers.get("main_check", "if-unproved"),
         timeout_minutes=answers.get("timeout_minutes"),
         queue_batch_branches=bool(answers.get("queue_batch_branches", False)),
@@ -898,10 +902,10 @@ def _actions_workflow(
     workflow: str,
     *,
     forge: str,
-    everything: tuple[Point, ...] | None = None,
+    everything: tuple[Trigger, ...] | None = None,
 ) -> str:
     """Render one Actions workflow file through ``livery.forge``."""
-    everything = everything if everything is not None else points(None)
+    everything = everything if everything is not None else triggers(None)
     host_kind: CIHostKind = (
         "github-actions" if forge in ("github", "github-actions") else "gitea-actions"
     )
@@ -915,10 +919,10 @@ def _actions_workflow(
 
 
 def _gitlab_document(
-    answers: dict[str, Any], prog: str, *, everything: tuple[Point, ...] | None = None
+    answers: dict[str, Any], prog: str, *, everything: tuple[Trigger, ...] | None = None
 ) -> str:
     """Render the GitLab CI document through ``livery.forge``."""
-    everything = everything if everything is not None else points(None)
+    everything = everything if everything is not None else triggers(None)
     spec = build_workspace_spec(
         answers, prog, everything, host_kind="gitlab-ci", header=""
     )
@@ -931,7 +935,7 @@ def generate(root: Path) -> dict[str, str]:
     from livery.workshop._provenance import generated_header
 
     prog = footman.prog()
-    everything = emitted_points(root)
+    everything = emitted_triggers(root)
     facts = _facts(root, everything)
     host_kind = cast("CIHostKind", facts["ci_host"])
     header = generated_header("#")

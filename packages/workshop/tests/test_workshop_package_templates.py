@@ -118,10 +118,10 @@ def _mounted(root: Path) -> Group:
     records back after the test.
     """
     from livery.footman import _registry as registry
-    from livery.workshop import _points
+    from livery.workshop import _triggers
     from livery.workshop._extensions import mount_extensions
 
-    _points.restore(_points.snapshot(initial=True))
+    _triggers.restore(_triggers.snapshot(initial=True))
     with registry.capture() as tree:
         mount_extensions(root)
     return tree
@@ -193,7 +193,7 @@ def test_the_base_s_extension_template_refuses_naming_python_until_it_is_listed(
     # whose environment holds none of python's distribution, its verb
     # exists, and the birth refuses before it writes anything, naming
     # python, its distribution and the list to write it in.
-    from livery.workshop._seeds import installed_templates
+    from livery.workshop._scaffolding import installed_templates
 
     withheld(monkeypatch, "python")
     root = _workspace(tmp_path / "acme")
@@ -373,7 +373,7 @@ def test_the_listed_templates_are_the_bases_and_the_installed_sets(
     tmp_path: Path,
 ) -> None:
     skip_unless_installed("nanobind")
-    from livery.workshop._seeds import installed_templates
+    from livery.workshop._scaffolding import installed_templates
 
     root = _workspace(tmp_path / "acme")
     # A root listing nothing offers the base's own.
@@ -588,7 +588,7 @@ def test_fm_new_package_alone_is_a_group_naming_each_template_s_verb(
 ) -> None:
     skip_unless_installed("nanobind")
     from livery.footman.testing import Runner
-    from livery.workshop._seeds import installed_templates
+    from livery.workshop._scaffolding import installed_templates
 
     # astro, cmake, nanobind and scikit-build-core take in every extension.
     root = _workspace(
@@ -869,7 +869,7 @@ def test_an_option_whose_variable_every_birth_sets_refuses(
 def test_the_answers_render_as_variables_and_an_empty_file_is_not_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop._seeds import create_package
+    from livery.workshop._scaffolding import create_package
 
     root = _lua(tmp_path, monkeypatch)
     site = tmp_path / "site" / "acme" / "lua" / "content" / "templates"
@@ -1014,11 +1014,11 @@ def test_footman_s_manifest_lists_each_template_verb_with_its_options_and_choice
     from livery.footman import _registry as registry
     from livery.footman import task_tree
     from livery.footman._complete import complete
-    from livery.workshop import _points
+    from livery.workshop import _triggers
     from livery.workshop._extensions import mount_extensions
 
     root = _lua(tmp_path, monkeypatch)
-    _points.restore(_points.snapshot(initial=True))
+    _triggers.restore(_triggers.snapshot(initial=True))
     # The tree the background refresh builds: what the plugin's mount
     # registered, through footman's own manifest.
     with registry.capture():
@@ -1063,14 +1063,14 @@ def test_the_template_verbs_follow_the_installed_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from livery.footman import _registry as registry
-    from livery.workshop import _points
+    from livery.workshop import _triggers
     from livery.workshop._extensions import mount_extensions
-    from livery.workshop._seeds import installed_templates
+    from livery.workshop._scaffolding import installed_templates
 
     root = _workspace(tmp_path / "acme", "acme.lua")
     _declaring(tmp_path, monkeypatch, lua=_OPTIONS)
     install = withheld(monkeypatch, "acme.lua")
-    _points.restore(_points.snapshot(initial=True))
+    _triggers.restore(_triggers.snapshot(initial=True))
     with registry.capture() as tree:
         # acme.lua is listed and not installed: the base's verb alone.
         mount_extensions(root)
@@ -1105,7 +1105,7 @@ def test_the_generator_remakes_a_changed_verb_and_keeps_a_task_it_did_not_make(
     import dataclasses
     import inspect
 
-    from livery.workshop._seeds import installed_templates
+    from livery.workshop._scaffolding import installed_templates
     from livery.workshop._templates import generate_template_verbs
 
     root = _lua(tmp_path, monkeypatch)
@@ -1229,7 +1229,7 @@ OPTIONS = {
 
 def test_the_available_templates_are_these() -> None:
     skip_unless_installed("nanobind", "scikit-build-core")
-    from livery.workshop._seeds import available_templates
+    from livery.workshop._scaffolding import available_templates
 
     found = {
         name: (template.extension, template.extensions, template.extends)
@@ -1242,7 +1242,7 @@ def test_the_available_templates_are_these() -> None:
 
 def test_the_available_templates_take_these_options() -> None:
     skip_unless_installed("nanobind", "scikit-build-core")
-    from livery.workshop._seeds import (
+    from livery.workshop._scaffolding import (
         available_templates,
         chain_options,
         template_chain,
@@ -1267,7 +1267,7 @@ def test_every_template_directory_the_workshop_ships_is_a_declared_template() ->
     # Presets that delegate all starter files to their extensions need no
     # preset directory of their own; every shipped preset/template
     # directory must correspond to a declared preset/template.
-    from livery.workshop._seeds import (
+    from livery.workshop._scaffolding import (
         PRESETS,
         TEMPLATES,
         available_templates,
@@ -1292,7 +1292,7 @@ def test_every_template_directory_the_workshop_ships_is_a_declared_template() ->
 
 def test_the_chain_runs_from_the_template_extended_to_the_one_born() -> None:
     skip_unless_installed("nanobind")
-    from livery.workshop._seeds import template_chain
+    from livery.workshop._scaffolding import template_chain
 
     chains = {
         name: tuple(template.name for template in template_chain(name))
@@ -1313,7 +1313,7 @@ def test_the_chain_runs_from_the_template_extended_to_the_one_born() -> None:
 def test_a_template_s_file_wins_over_the_one_it_extends_and_over_package_base(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop._seeds import create_package
+    from livery.workshop._scaffolding import create_package
 
     root = _workspace(tmp_path / "acme", "acme.lua")
     site = _declaring(
@@ -1344,7 +1344,7 @@ def test_the_contract_lists_the_template_s_canonical_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     skip_unless_installed("nanobind")
-    from livery.workshop._seeds import create_package
+    from livery.workshop._scaffolding import create_package
 
     root = _workspace(tmp_path / "acme", "acme.lua", "nanobind")
     site = _declaring(
@@ -1448,7 +1448,7 @@ def test_the_docs_seeds_live_once_in_the_base_tree() -> None:
     # Every package's sync delivers the base's written-once docs fragments
     # from content/once/package/docs; a copy in a preset would shadow the
     # base's and rot separately.
-    from livery.workshop._seeds import available_templates, template_files
+    from livery.workshop._scaffolding import available_templates, template_files
 
     once = (
         Path(__file__).resolve().parents[1]

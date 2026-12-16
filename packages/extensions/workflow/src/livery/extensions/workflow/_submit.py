@@ -1324,7 +1324,7 @@ def _gate(fix: bool = False, *, root: Path, base: str = "main") -> None:
     with contextlib.suppress(git.GitError):
         git.fetch(root)
     with fetched_snapshot(state_store(root)):
-        decided = _proved_decision(root, run=None, point="", shard=ONE)
+        decided = _proved_decision(root, run=None, trigger="", shard=ONE)
     if decided is not None:
         _ctx_all, decision, _plat = decided
         if not decision.running:

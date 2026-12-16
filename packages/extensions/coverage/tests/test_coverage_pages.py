@@ -458,7 +458,7 @@ def test_the_marks_are_read_for_a_ratcheted_package_beside_main_s_record_alone(
     assert read == [root]
 
 
-# --- main's record, in the merge point's gate job ------------------------------
+# --- main's record, in the merge trigger's gate job ----------------------------
 
 
 def _unit(path: str, *parts: Part, run: str = "7") -> Unit:
@@ -765,7 +765,9 @@ def test_the_store_is_read_only_where_the_pages_draw_main_s_record(
 
     root = _workspace(tmp_path, monkeypatch)
     monkeypatch.setattr(_pages, "stored_rows", _rows)
-    monkeypatch.setattr("livery.workshop._points.check_legs", lambda root: ["check-a"])
+    monkeypatch.setattr(
+        "livery.workshop._triggers.check_legs", lambda root: ["check-a"]
+    )
     monkeypatch.setattr(
         "livery.git.remote_snapshot", lambda *a, **k: contextlib.nullcontext()
     )

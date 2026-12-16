@@ -164,7 +164,7 @@ def _ci_scope_label(forge_kind: str, environment: str) -> str:
 
 def all_credentials(root: Path) -> tuple[DeclaredCredential, ...]:
     """Discover every declared credential from core, extensions, and registries."""
-    from livery.workshop._points import declared_credentials
+    from livery.workshop._triggers import declared_credentials
 
     contract = load_contract(root / "workshop.toml")
     forge_table = contract.get("forge") or {}

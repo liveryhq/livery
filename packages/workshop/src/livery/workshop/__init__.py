@@ -135,7 +135,7 @@ reaches the release through the names the release train uses. The
 members a release squash releases, each with its version, are what
 [livery.workshop.discover_release][] reads at a commit, and
 [livery.workshop.build_release][] builds one of them as the release
-train does, into its ``dist/``. The members a job of the release point
+train does, into its ``dist/``. The members a job of the release trigger
 builds before the wave are the workspace's answer to
 [livery.workshop.JOB_BUILT_MEMBERS][]. The interpreters the CI matrix
 runs are [livery.workshop.python_matrix][]. What the checkout
@@ -163,10 +163,9 @@ examples, and the speed plugin sums each package's test time into the
 file the runner names in the variable
 [livery.workshop.SPEED_FILE_VARIABLE][]. The plugins read three more
 names of the workshop: the speed plugin sums by the package
-[livery.workshop.package_of][] names for a test's node id, the points
+[livery.workshop.package_of][] names for a test's node id, the triggers
 plugin selects the tests of the CI trigger named in
-[livery.workshop.TRIGGER_VARIABLE][] (and its alias
-[livery.workshop.POINT_VARIABLE][]), and the layout plugin checks the
+[livery.workshop.TRIGGER_VARIABLE][], and the layout plugin checks the
 tests directory of each directory
 [livery.workshop.package_directories][] lists. Each package's mark on
 each check leg, a [livery.workshop.SpeedMark][], is what
@@ -198,7 +197,6 @@ if TYPE_CHECKING:
     from livery.workshop._balance import Proposal as Proposal
     from livery.workshop._categories import Category as Category
     from livery.workshop._categories import category_of as category_of
-    from livery.workshop._ci_context import POINT_VARIABLE as POINT_VARIABLE
     from livery.workshop._ci_context import TRIGGER_VARIABLE as TRIGGER_VARIABLE
     from livery.workshop._ci_context import RunContext as RunContext
     from livery.workshop._ci_context import ci_run as ci_run
@@ -211,7 +209,7 @@ if TYPE_CHECKING:
         cancel_superseded_runs as cancel_superseded_runs,
     )
     from livery.workshop._ci_tasks import follow_run as follow_run
-    from livery.workshop._ci_tasks import point_runs as point_runs
+    from livery.workshop._ci_tasks import trigger_runs as trigger_runs
     from livery.workshop._composition import canonical as canonical
     from livery.workshop._composition import closure as closure
     from livery.workshop._composition import extension_set as extension_set
@@ -390,13 +388,6 @@ if TYPE_CHECKING:
     from livery.workshop._packages import workspace_suite as workspace_suite
     from livery.workshop._phases import PhaseContext as PhaseContext
     from livery.workshop._phases import run_phase as run_phase
-    from livery.workshop._points import EVERY_RUNNER_LABEL as EVERY_RUNNER_LABEL
-    from livery.workshop._points import check_legs as check_legs
-    from livery.workshop._points import check_shards as check_shards
-    from livery.workshop._points import main_check_policy as main_check_policy
-    from livery.workshop._points import optional_check_legs as optional_check_legs
-    from livery.workshop._points import pull_request_legs as pull_request_legs
-    from livery.workshop._points import pull_request_shards as pull_request_shards
     from livery.workshop._prose import AGENT as AGENT
     from livery.workshop._prose import HUMAN as HUMAN
     from livery.workshop._prose import Prose as Prose
@@ -613,13 +604,13 @@ if TYPE_CHECKING:
         validate_package_test_routes as validate_package_test_routes,
     )
     from livery.workshop._runs import successor as successor
+    from livery.workshop._scaffolding import available_templates as available_templates
+    from livery.workshop._scaffolding import chain_needs as chain_needs
+    from livery.workshop._scaffolding import template_chain as template_chain
     from livery.workshop._scope import LegScope as LegScope
     from livery.workshop._scope import VerifiedBranch as VerifiedBranch
     from livery.workshop._scope import leg_scope as leg_scope
     from livery.workshop._scope import verified_branch as verified_branch
-    from livery.workshop._seeds import available_templates as available_templates
-    from livery.workshop._seeds import chain_needs as chain_needs
-    from livery.workshop._seeds import template_chain as template_chain
     from livery.workshop._series import LOOP as LOOP
     from livery.workshop._series import mirrored_prefixes as mirrored_prefixes
     from livery.workshop._series import mirrored_series as mirrored_series
@@ -683,6 +674,13 @@ if TYPE_CHECKING:
     from livery.workshop._traces import drop_chain as drop_chain
     from livery.workshop._traces import drop_run as drop_run
     from livery.workshop._traces import runs_about as runs_about
+    from livery.workshop._triggers import EVERY_RUNNER_LABEL as EVERY_RUNNER_LABEL
+    from livery.workshop._triggers import check_legs as check_legs
+    from livery.workshop._triggers import check_shards as check_shards
+    from livery.workshop._triggers import main_check_policy as main_check_policy
+    from livery.workshop._triggers import optional_check_legs as optional_check_legs
+    from livery.workshop._triggers import pull_request_legs as pull_request_legs
+    from livery.workshop._triggers import pull_request_shards as pull_request_shards
     from livery.workshop._uv import run_uv as run_uv
     from livery.workshop._variables import declared_variables as declared_variables
     from livery.workshop._variables import placed as placed
@@ -754,7 +752,6 @@ __all__ = [
     "PACKAGE",
     "PACKAGES",
     "PATHS",
-    "POINT_VARIABLE",
     "PROVED_FAMILY",
     "PROVED_PARTS",
     "PUBLIC_MODULES",
@@ -985,7 +982,6 @@ __all__ = [
     "placed",
     "platform_leg",
     "platform_runners",
-    "point_runs",
     "prepare_merge_commit",
     "proved_decision",
     "proved_parts_prefixes",
@@ -1090,6 +1086,7 @@ __all__ = [
     "this_host",
     "this_repository",
     "tool_receipts",
+    "trigger_runs",
     "undeployed",
     "unrecorded_fallback_fingerprint",
     "unrecorded_fallback_mode",
@@ -1145,7 +1142,7 @@ _EXPORTS: dict[str, str] = {
     "DestinationFieldSpec": "livery.workshop._destinations",
     "DestinationKindSpec": "livery.workshop._destinations",
     "DestinationProviderSpec": "livery.workshop._destinations",
-    "EVERY_RUNNER_LABEL": "livery.workshop._points",
+    "EVERY_RUNNER_LABEL": "livery.workshop._triggers",
     "EXECUTABLES": "livery.workshop._queries",
     "EXIT_BEHIND": "livery.workshop._verdict",
     "EXIT_CI_FAILED": "livery.workshop._verdict",
@@ -1184,7 +1181,6 @@ _EXPORTS: dict[str, str] = {
     "PACKAGE": "livery.workshop._steps",
     "PACKAGES": "livery.workshop._steps",
     "PATHS": "livery.workshop._steps",
-    "POINT_VARIABLE": "livery.workshop._pytest_common",
     "PROVED_FAMILY": "livery.workshop._proved",
     "PROVED_PARTS": "livery.workshop._proved",
     "PUBLIC_MODULES": "livery.workshop._queries",
@@ -1261,7 +1257,7 @@ _EXPORTS: dict[str, str] = {
     "answer": "livery.workshop._queries",
     "apply_project": "livery.workshop._templates",
     "assert_configuration": "livery.workshop._governance",
-    "available_templates": "livery.workshop._seeds",
+    "available_templates": "livery.workshop._scaffolding",
     "base_proved": "livery.workshop._proved",
     "birth_extensions": "livery.workshop._new_project",
     "build_release": "livery.workshop._lifecycle",
@@ -1272,10 +1268,10 @@ _EXPORTS: dict[str, str] = {
     "canonical_extensions": "livery.workshop._new_project",
     "catalogue": "livery.workshop._tools",
     "category_of": "livery.workshop._categories",
-    "chain_needs": "livery.workshop._seeds",
+    "chain_needs": "livery.workshop._scaffolding",
     "changelog_at": "livery.workshop._publish",
-    "check_legs": "livery.workshop._points",
-    "check_shards": "livery.workshop._points",
+    "check_legs": "livery.workshop._triggers",
+    "check_shards": "livery.workshop._triggers",
     "check_workspace": "livery.workshop._quality",
     "checkout_time": "livery.workshop._shard",
     "ci_changes": "livery.workshop._quality",
@@ -1354,7 +1350,7 @@ _EXPORTS: dict[str, str] = {
     "listing": "livery.workshop._extensions",
     "load_contract": "livery.workshop._contract",
     "load_contract_unjudged": "livery.workshop._contract",
-    "main_check_policy": "livery.workshop._points",
+    "main_check_policy": "livery.workshop._triggers",
     "match_route_path": "livery.workshop._runners",
     "merge_branch": "livery.workshop._rebase",
     "merge_in_progress": "livery.workshop._rebase",
@@ -1363,7 +1359,7 @@ _EXPORTS: dict[str, str] = {
     "mirrored_series": "livery.workshop._series",
     "nearest_extensions": "livery.workshop._composition",
     "neighbours": "livery.workshop._packages",
-    "optional_check_legs": "livery.workshop._points",
+    "optional_check_legs": "livery.workshop._triggers",
     "optional_runners": "livery.workshop._runners",
     "order_topologically": "livery.workshop._graph",
     "paced": "livery.workshop._verdict",
@@ -1383,7 +1379,6 @@ _EXPORTS: dict[str, str] = {
     "placed": "livery.workshop._variables",
     "platform_leg": "livery.workshop._shard",
     "platform_runners": "livery.workshop._runners",
-    "point_runs": "livery.workshop._ci_tasks",
     "prepare_merge_commit": "livery.workshop._rebase",
     "proved_decision": "livery.workshop._quality",
     "proved_parts_prefixes": "livery.workshop._proved",
@@ -1393,8 +1388,8 @@ _EXPORTS: dict[str, str] = {
     "publish_package": "livery.workshop._lifecycle",
     "publish_release": "livery.workshop._publish",
     "pull_request_for": "livery.workshop._forge_lane",
-    "pull_request_legs": "livery.workshop._points",
-    "pull_request_shards": "livery.workshop._points",
+    "pull_request_legs": "livery.workshop._triggers",
+    "pull_request_shards": "livery.workshop._triggers",
     "put_proved_part": "livery.workshop._proved",
     "python_matrix": "livery.workshop._pythons",
     "read_batch_provenance": "livery.workshop._proved",
@@ -1478,7 +1473,7 @@ _EXPORTS: dict[str, str] = {
     "successor": "livery.workshop._runs",
     "suite_runs_on_leg": "livery.workshop._runners",
     "targeted_optional_runners": "livery.workshop._runners",
-    "template_chain": "livery.workshop._seeds",
+    "template_chain": "livery.workshop._scaffolding",
     "test_file_route": "livery.workshop._runners",
     "test_file_runners": "livery.workshop._runners",
     "test_file_runs_on_leg": "livery.workshop._runners",
@@ -1487,6 +1482,7 @@ _EXPORTS: dict[str, str] = {
     "this_host": "livery.workshop._tools",
     "this_repository": "livery.workshop._forge_lane",
     "tool_receipts": "livery.workshop._tools",
+    "trigger_runs": "livery.workshop._ci_tasks",
     "undeployed": "livery.workshop._tools",
     "unrecorded_fallback_fingerprint": "livery.workshop._proved",
     "unrecorded_fallback_mode": "livery.workshop._proved",

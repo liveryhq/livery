@@ -30,7 +30,7 @@ record names the runtime it runs on, node unless it says bun, and
 the store installs it through that runtime. `fm toolroom.artifacts <tool>`
 records a version already read, which is how a tool moves from a
 package index to its own release. The executable checks need a matching host:
-the bench declares a point, `tool-hosts`, that runs fortnightly on the
+the bench declares a trigger, `tool-hosts`, that runs fortnightly on the
 six runners the host keys map to, and its task, `fm toolroom.verify-host`,
 installs every downloaded tool at its newest version with a build for
 the host, runs its entry point, and extracts its surface, which must

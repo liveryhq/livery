@@ -411,7 +411,7 @@ def test_the_conan_workspace_steps_aside_for_a_block_and_comes_back_after_a_fail
 def test_the_cpp_template_extends_no_other(cmake_steps: object) -> None:
     # No python template comes before it; the package-base seeds still
     # come first, carrying the docs seeds.
-    from livery.workshop._seeds import available_templates, template_chain
+    from livery.workshop._scaffolding import available_templates, template_chain
 
     chain = template_chain(
         "cpp-package", available_templates(within=("conan", "cmake", "cpp"))

@@ -5074,7 +5074,7 @@ def base_proved(
 ) -> tuple[bool, str]:
     """Whether ``proved/main/*`` or ``proved/trees`` vouches for ``origin/<base>``."""
     from livery.workshop._ci_context import state_store
-    from livery.workshop._points import check_legs
+    from livery.workshop._triggers import check_legs
 
     try:
         sha = git.remote_head(root, base)

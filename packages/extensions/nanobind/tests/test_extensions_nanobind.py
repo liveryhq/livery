@@ -251,10 +251,10 @@ def test_a_workspace_without_nanobind_installs_none(tmp_path: Path) -> None:
 def _mounted_tree(root: Path) -> Group:
     """The tree a process started now at *root* mounts, the templates' verbs in it."""
     from livery.footman import _registry as registry
-    from livery.workshop import _points
+    from livery.workshop import _triggers
     from livery.workshop._extensions import mount_extensions
 
-    _points.restore(_points.snapshot(initial=True))
+    _triggers.restore(_triggers.snapshot(initial=True))
     with registry.capture() as tree:
         mount_extensions(root)
     return tree
@@ -438,7 +438,7 @@ def test_nanobind_declares_its_key_its_job_and_its_verb() -> None:
     assert (owned.owner, owned.declared.types) == ("nanobind", ("strs",))
     # The wheels job, and the publish job's wait on it.
     wheels, publish = declared.additions.jobs
-    assert (wheels.point, wheels.job.name, wheels.job.joins) == (
+    assert (wheels.trigger, wheels.job.name, wheels.job.joins) == (
         "release",
         "wheels",
         False,
@@ -462,7 +462,7 @@ def test_nanobind_declares_its_key_its_job_and_its_verb() -> None:
         ("nanobind.wheels", (), "nanobind")
     ]
     assert "nanobind.wheels" in defined_tasks(Path(_tasks.__file__).parent)
-    assert (publish.point, publish.job.name, publish.job.joins) == (
+    assert (publish.trigger, publish.job.name, publish.job.joins) == (
         "release",
         "publish",
         True,
@@ -625,7 +625,7 @@ def test_the_mount_adds_the_wheels_job_where_a_package_holds_nanobind(
 ) -> None:
     from extensions_nanobind_workspace import jobs_restored
     from livery.footman import _registry as registry
-    from livery.workshop import _points, _steps
+    from livery.workshop import _steps, _triggers
     from livery.workshop._extensions import installed_set, mount_extensions
 
     pure = tmp_path / "pure"
@@ -648,9 +648,9 @@ def test_the_mount_adds_the_wheels_job_where_a_package_holds_nanobind(
             (native, ("build", "wheels", "publish")),
         ):
             with jobs_restored(), registry.capture():
-                _points.restore(_points.snapshot(initial=True))
+                _triggers.restore(_triggers.snapshot(initial=True))
                 mount_extensions(root)
-                assert _points.jobs_of(root, "release") == jobs
+                assert _triggers.jobs_of(root, "release") == jobs
     finally:
         _steps.restore(state)
 

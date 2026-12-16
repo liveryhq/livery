@@ -69,7 +69,7 @@ def test_every_template_here_composes() -> None:
     skip_unless_installed("cmake", "conan", "nanobind")
     from livery.footman import installed_entry_points
     from livery.workshop._extensions import extension_package
-    from livery.workshop._seeds import available_templates
+    from livery.workshop._scaffolding import available_templates
     from livery.workshop._steps import BASE_EXTENSION
 
     subjects = sorted(

@@ -169,7 +169,7 @@ def test_a_pure_wheel_from_a_nanobind_build_refuses(tmp_path: Path) -> None:
 
 
 def test_the_template_chain_runs_from_python_s() -> None:
-    from livery.workshop._seeds import available_templates, template_chain
+    from livery.workshop._scaffolding import available_templates, template_chain
 
     chain = template_chain(
         "nanobind-module", available_templates(within=("nanobind", "python"))

@@ -456,7 +456,7 @@ def test_contract_refusals_and_parsing(tmp_path: Path) -> None:
 
 
 def test_ci_generation_and_credentials_registration(tmp_path: Path) -> None:
-    from livery.workshop import _points
+    from livery.workshop import _triggers
 
     root = _write_workspace(
         tmp_path / "ci-on",
@@ -503,15 +503,15 @@ def test_ci_generation_and_credentials_registration(tmp_path: Path) -> None:
     )
 
     # Unlisted extension emits zero cloudflare job and zero cloudflare credential.
-    saved = _points.snapshot()
+    saved = _triggers.snapshot()
     try:
-        _points.restore(_points.snapshot(initial=True))
+        _triggers.restore(_triggers.snapshot(initial=True))
         plain = _write_workspace(tmp_path / "ci-off", extensions=())
         _mount(plain)
         plain_ci = yaml.safe_load(generate(plain)[".github/workflows/ci.yml"])
         plain_creds = {c.name for c in all_credentials(plain)}
     finally:
-        _points.restore(saved)
+        _triggers.restore(saved)
     assert "deploy-cloudflare-r2" not in plain_ci["jobs"]
     assert "cloudflare" not in plain_creds
 

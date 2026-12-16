@@ -8,12 +8,12 @@ cancels what is still moving (the relief for a wedged queue),
 ``ci.status`` says where the head commit's runs stand and exits that
 state's code, so a script can wait on main after a merge, and
 ``ci.logs`` prints the job logs, the one read that stays here so
-logs reach an agent through fm; both read the newest run of a point
+logs reach an agent through fm; both read the newest run of a trigger
 instead under ``--trigger``, which is how the scheduled run's verdict
 reaches a person. ``ci.dispatch`` starts a trigger that has a dispatch
 entry (``pull-request``, ``scheduled``) and follows it to its verdict.
 ``ci.run`` runs one job of a trigger
-(livery.workshop._points), the one verb the emitted shells call;
+(livery.workshop._triggers), the one verb the emitted shells call;
 ``ci.verdict`` is the gate job's judgement of the jobs it needs.
 ``ci.timings`` prints the timing rows the gate writes on
 that store (livery.workshop._metrics), ``ci.balance`` reads the
@@ -54,7 +54,7 @@ from livery.forge import (
 )
 from livery.workshop._ci_context import state_store
 from livery.workshop._extensions import workspace_root
-from livery.workshop._points import TRACE
+from livery.workshop._triggers import TRACE
 from livery.workshop._verdict import (
     EXIT_CI_FAILED,
     EXIT_PENDING,
@@ -77,15 +77,15 @@ ci = group("ci", help="The head commit's CI runs")
 
 @pre_tasks
 def remember_mounted_tasks(inv: footman.Invocation) -> None:
-    """Keep this run's merged task tree for the declared points' task check.
+    """Keep this run's merged task tree for the declared triggers' task check.
 
     A ``[[ci.trigger]]`` names a task some extension mounts; the check reads
     the tree discovery merged for this invocation, which the
     module-level registry no longer holds by the time a task runs.
     """
-    from livery.workshop import _points
+    from livery.workshop import _triggers
 
-    _points.MOUNTED = inv.tasks
+    _triggers.MOUNTED = inv.tasks
 
 
 def _resolved() -> tuple[Repository, Path]:
@@ -200,7 +200,7 @@ def rerun_flow(
     the whole run rerun. Each rerun is read back: a forge that quietly
     ignores the request is named, never reported as re-running. Off
     main, a run on a commit main already contains is main's verdict (a
-    scheduled nightly, a merge-point run): it is named and left for a
+    scheduled run, a merge-trigger run): it is named and left for a
     re-run from main.
     """
     if pr is not None:
@@ -229,7 +229,7 @@ def rerun_flow(
         for run in newest.values()
         if run.status == "completed" and run.conclusion != "success"
     ]
-    from livery.workshop._points import BUILTIN, workflow_of
+    from livery.workshop._triggers import BUILTIN, workflow_of
 
     release_workflow = workflow_of("release")
     mains = [
@@ -391,28 +391,28 @@ def cancel_superseded_runs(repo: Repository, sha: str) -> list[str]:
 RECENT_RUNS = 20
 
 
-def point_runs(
+def trigger_runs(
     repo: Repository,
-    point: str,
+    trigger: str,
     root: Path | None = None,
     *,
     limit: int = RECENT_RUNS,
 ) -> tuple[Run, ...]:
-    """The newest *limit* runs of *point*'s workflow, whatever commit they checked.
+    """The newest *limit* runs of *trigger*'s workflow, whatever commit they checked.
 
     Newest first. Asked of the workflow's own listing for each of the
-    point's events, so a forge with a long history answers with one
+    trigger's events, so a forge with a long history answers with one
     page. The workflow's file name is compared here as well (GitHub
     lists the path, Gitea the file; the basename is the comparison). A
     forge that names no workflow on a run (GitLab) answers by event
     alone.
     """
-    from livery.workshop._points import events_of, workflow_of
+    from livery.workshop._triggers import events_of, workflow_of
 
     root = root if root is not None else workspace_root()
-    workflow = workflow_of(point, root)
+    workflow = workflow_of(trigger, root)
     found: dict[int, Run] = {}
-    for event in events_of(root, point):
+    for event in events_of(root, trigger):
         for run in repo.checks.runs(event=event, workflow=workflow, limit=limit):
             if not run.workflow or run.workflow.rsplit("/", 1)[-1] == workflow:
                 found[run.id] = run
@@ -430,13 +430,13 @@ def _run_line(run: Run) -> str:
 
 def follow_run(
     repo: Repository,
-    point: str,
+    trigger: str,
     run: Run,
     *,
     interval: float = 15,
     timeout: float = 1800,
 ) -> int:
-    """Follow *run* of *point* to its verdict; return that state's exit.
+    """Follow *run* of *trigger* to its verdict; return that state's exit.
 
     Progress prints on state changes and every minute. Green is 0;
     red is 13 with the red jobs named; a wait that runs out is 14; a
@@ -444,11 +444,11 @@ def follow_run(
     """
 
     def read() -> Run | Pending:
-        current = next((r for r in point_runs(repo, point) if r.id == run.id), run)
+        current = next((r for r in trigger_runs(repo, trigger) if r.id == run.id), run)
         if current.status == "completed":
             return current
         return Pending(
-            f"  waiting: {point} run {current.id} is {current.status}",
+            f"  waiting: {trigger} run {current.id} is {current.status}",
             key=current.status,
         )
 
@@ -456,7 +456,7 @@ def follow_run(
         current = follow(
             repo,
             read,
-            subject=f"{point} run {run.id} {run.url}",
+            subject=f"{trigger} run {run.id} {run.url}",
             interval=interval,
             timeout=timeout,
         )
@@ -467,7 +467,7 @@ def follow_run(
         print(f"  still {exc.last.state} after {timeout:.0f}s; {run.url}")
         return EXIT_TIMEOUT
     word, code = runs_state((current,))
-    print(f"  {word}: {point} run {current.id} {current.conclusion} {current.url}")
+    print(f"  {word}: {trigger} run {current.id} {current.conclusion} {current.url}")
     if code:
         for job in repo.checks.jobs(current.id):
             if job.conclusion not in _GREEN:
@@ -538,7 +538,7 @@ def own_runs(
 def dispatch_flow(
     repo: Repository,
     *,
-    point: str,
+    trigger: str,
     ref: str,
     head: str = "",
     follow: bool = True,
@@ -547,13 +547,13 @@ def dispatch_flow(
     register_timeout: float = 60,
     only: str = "",
 ) -> int:
-    """Start *point* on *ref* by hand; follow it to its verdict; return the exit.
+    """Start *trigger* on *ref* by hand; follow it to its verdict; return the exit.
 
-    Refuses a point without a dispatch entry, naming what starts it
+    Refuses a trigger without a dispatch entry, naming what starts it
     instead. *only* names the scheduled tasks the run takes,
-    comma-separated, for a point that takes the input: a rehearsal
-    names the loop alone. A name the point does not run, or *only* on
-    a point without the input, refuses before anything is dispatched.
+    comma-separated, for a trigger that takes the input: a rehearsal
+    names the loop alone. A name the trigger does not run, or *only* on
+    a trigger without the input, refuses before anything is dispatched.
 
     The dispatch is confirmed by its own run: the one the forge's
     answer names, or else the one dispatched run of *ref* that was
@@ -562,75 +562,75 @@ def dispatch_flow(
     ref is never followed. Two or more such runs refuse, naming each,
     since the listing cannot tell which one this dispatch started.
     None within *register_timeout* is reported with the verb that
-    reads the point later and the dispatched runs of other refs or
+    reads the trigger later and the dispatched runs of other refs or
     commits that did appear, exit 14. Without *follow* the run is
     named and the exit is 18 while it moves.
     """
-    from livery.workshop._points import (
+    from livery.workshop._triggers import (
         ONLY,
         asked_tasks,
         dispatchable,
-        point_by_name,
+        trigger_by_name,
         workflow_of,
     )
 
     root = workspace_root()
-    names = point_by_name(root)
-    if point not in names:
-        fail(f"{point!r} is not a point; the points are {', '.join(names)}")
+    names = trigger_by_name(root)
+    if trigger not in names:
+        fail(f"{trigger!r} is not a trigger; the triggers are {', '.join(names)}")
     starts = dispatchable(root)
-    if point not in starts:
-        if point == "release":
+    if trigger not in starts:
+        if trigger == "release":
             fail(
-                "the release point has no dispatch entry of its own: the merge"
-                f" point dispatches the wave, and `{footman_prog()}"
+                "the release trigger has no dispatch entry of its own: the merge"
+                f" trigger dispatches the wave, and `{footman_prog()}"
                 " workflow.release.dispatch` does by hand"
             )
         fail(
-            f"the {point} point has no dispatch entry: it runs on a push to"
+            f"the {trigger} trigger has no dispatch entry: it runs on a push to"
             f" main; `{footman_prog()} ci.dispatch` starts"
             f" {', '.join(starts)}"
         )
     inputs: dict[str, str] = {}
     if only:
-        if ONLY not in {item.name for item in names[point].inputs}:
+        if ONLY not in {item.name for item in names[trigger].inputs}:
             takes = [
                 name
                 for name, found in names.items()
                 if ONLY in {i.name for i in found.inputs}
             ]
             fail(
-                f"the {point} point takes no --only; {', '.join(takes) or 'no point'}"
-                " does"
+                f"the {trigger} trigger takes no --only;"
+                f" {', '.join(takes) or 'no trigger'} does"
             )
         if root is None:
             fail("--only reads the workspace's schedule: run it inside a workspace")
-        asked = asked_tasks(root, point, only)
+        asked = asked_tasks(root, trigger, only)
         inputs[ONLY] = ",".join(asked)
-    workflow = workflow_of(point, root)
-    seen = {run.id for run in point_runs(repo, point)}
+    workflow = workflow_of(trigger, root)
+    seen = {run.id for run in trigger_runs(repo, trigger)}
     try:
         started = repo.checks.dispatch(workflow, ref=ref, inputs=inputs or None)
     except Unsupported as exc:
         fail(f"this forge cannot dispatch a workflow: {exc}")
     except ForgeError as exc:
-        fail(f"the forge refused the {point} dispatch on {ref}: {exc}")
+        fail(f"the forge refused the {trigger} dispatch on {ref}: {exc}")
     running = f", running {inputs[ONLY]} alone" if inputs.get(ONLY) else ""
     at = f" at {head[:10]}" if head else ""
-    print(f"  dispatched the {point} point on {ref}{at} ({workflow}){running}")
+    print(f"  dispatched the {trigger} trigger on {ref}{at} ({workflow}){running}")
     last_runs: tuple[Run, ...] = ()
 
     def registered() -> Run | Pending:
         nonlocal last_runs
-        last_runs = point_runs(repo, point)
+        last_runs = trigger_runs(repo, trigger)
         own = own_runs(last_runs, seen=seen, started=started, ref=ref, head=head)
         if len(own) > 1:
             fail(
-                f"{len(own)} {point} runs started on {ref}{at} after this"
+                f"{len(own)} {trigger} runs started on {ref}{at} after this"
                 " dispatch, and the forge's answer named none of them, so it"
                 f" cannot tell which one is its own: {'; '.join(map(_named, own))}."
                 " Read them on the forge, or dispatch again once no other"
-                f" {point} dispatch on {ref} is starting"
+                f" {trigger} dispatch on {ref} is starting"
             )
         return own[0] if own else Pending()
 
@@ -641,7 +641,7 @@ def dispatch_flow(
         run = follow_until(
             repo,
             registered,
-            subject=f"the {point} run of {ref}{at}",
+            subject=f"the {trigger} run of {ref}{at}",
             interval=interval,
             timeout=register_timeout,
             quiet=None,
@@ -650,9 +650,9 @@ def dispatch_flow(
         fail(exc.line.strip())
     except FollowTimedOut:
         print(
-            f"  the dispatch was accepted but no {point} run of {ref}{at}"
+            f"  the dispatch was accepted but no {trigger} run of {ref}{at}"
             f" appeared within {register_timeout:.0f}s; `{footman_prog()}"
-            f" ci.status --trigger={point}` reads one that appears later"
+            f" ci.status --trigger={trigger}` reads one that appears later"
         )
         others = [
             run
@@ -662,10 +662,10 @@ def dispatch_flow(
         if others:
             print(f"  not its own: {'; '.join(map(_named, others))}")
         return EXIT_TIMEOUT
-    print(f"  {point}: run {run.id} {run.url}")
+    print(f"  {trigger}: run {run.id} {run.url}")
     if not follow:
         return runs_state((run,))[1]
-    return follow_run(repo, point, run, interval=interval, timeout=timeout)
+    return follow_run(repo, trigger, run, interval=interval, timeout=timeout)
 
 
 def footman_prog() -> str:
@@ -677,16 +677,16 @@ def footman_prog() -> str:
 
 def _dispatchable_triggers() -> list[str]:
     """Triggers ``fm ci.dispatch`` can start, for shell completion."""
-    from livery.workshop._points import dispatchable
+    from livery.workshop._triggers import dispatchable
 
     return list(dispatchable(workspace_root()))
 
 
 def _all_triggers() -> list[str]:
     """Every declared trigger in the workspace, for shell completion."""
-    from livery.workshop._points import point_by_name
+    from livery.workshop._triggers import trigger_by_name
 
-    return list(point_by_name(workspace_root()))
+    return list(trigger_by_name(workspace_root()))
 
 
 @ci.task(name="dispatch")
@@ -728,7 +728,7 @@ def ci_dispatch(
     repo, root = _resolved()
     code = dispatch_flow(
         repo,
-        point=trigger,
+        trigger=trigger,
         ref=ref,
         head=remote_head(root, ref),
         follow=follow,
@@ -762,27 +762,27 @@ def runs_status_flow(
     wait: bool = False,
     interval: float = 15,
     timeout: float = 1800,
-    point: str = "",
+    trigger: str = "",
     pr: PullRequest | None = None,
 ) -> int:
     """Print the head commit's (or *pr*'s) runs and their state; return its exit.
 
     One line per run, workflow, status or conclusion, event, commit,
-    and page, then the word for all of them. With *point* the one run
-    read is the newest of that point's workflow, whatever commit it
-    checked: the nightly's verdict, which no commit of a branch
+    and page, then the word for all of them. With *trigger* the one run
+    read is the newest of that trigger's workflow, whatever commit it
+    checked: the scheduled's verdict, which no commit of a branch
     carries. With *wait* the read repeats every *interval* seconds
     while the state is pending, until *timeout*, which exits 14; a
     transport error under *wait* is a retry, and a run of them that
     reaches the budget exits 15. Without *wait* an unreadable forge
     is named in one line and exits 15 at once.
     """
-    if pr is not None and point:
+    if pr is not None and trigger:
         fail("name a pull request or --trigger, not both")
     sha = ""
-    if point:
-        subject = f"the {point} point"
-        nothing = f"no {point} runs yet"
+    if trigger:
+        subject = f"the {trigger} trigger"
+        nothing = f"no {trigger} runs yet"
     elif pr is not None:
         sha = pr.head_sha
         subject = f"PR #{pr.number} ({sha[:10]})"
@@ -795,8 +795,8 @@ def runs_status_flow(
     jobs = JobWatch()
 
     def read() -> tuple[str, int, int]:
-        if point:
-            runs = point_runs(repo, point, limit=1)
+        if trigger:
+            runs = trigger_runs(repo, trigger, limit=1)
         else:
             runs = repo.checks.runs(head_sha=sha)
         # A line per run when it moves, and a line per job likewise;
@@ -805,7 +805,7 @@ def runs_status_flow(
             if seen_runs.get(run.id) != (run.conclusion or run.status):
                 seen_runs[run.id] = run.conclusion or run.status
                 print(jobs.stamp() + _run_line(run).lstrip())
-        if not point:
+        if not trigger:
             jobs.report(repo, sha)
         word, code = runs_state(runs)
         if not runs:
@@ -995,7 +995,7 @@ def ci_status(
         wait=wait,
         interval=interval,
         timeout=timeout,
-        point=trigger,
+        trigger=trigger,
         pr=target,
     )
     if code:
@@ -1058,7 +1058,7 @@ def logs_flow(
     *,
     lines: int = 80,
     failed_only: bool = True,
-    point: str = "",
+    trigger: str = "",
     pr: PullRequest | None = None,
 ) -> None:
     """Print the head commit's (or *pr*'s) job logs, failed jobs first and by default.
@@ -1070,14 +1070,14 @@ def logs_flow(
     that failed or were cancelled before producing a log still explain
     themselves. The log's failure lines
     (livery.workshop._ci_tasks.failure_lines) come before the tail
-    when the tail does not reach them. With *point* the one run read
-    is the newest of that point's workflow.
+    when the tail does not reach them. With *trigger* the one run read
+    is the newest of that trigger's workflow.
     """
-    if pr is not None and point:
+    if pr is not None and trigger:
         fail("name a pull request or --trigger, not both")
-    if point:
-        runs = point_runs(repo, point, limit=1)
-        subject = f"the {point} point"
+    if trigger:
+        runs = trigger_runs(repo, trigger, limit=1)
+        subject = f"the {trigger} trigger"
     elif pr is not None:
         sha = pr.head_sha
         runs = repo.checks.runs(head_sha=sha)
@@ -1087,7 +1087,7 @@ def logs_flow(
         runs = repo.checks.runs(head_sha=sha)
         subject = sha[:10]
     if not runs:
-        print(f"  no {point} runs" if point else f"  no runs for {subject}")
+        print(f"  no {trigger} runs" if trigger else f"  no runs for {subject}")
         return
     printed = 0
     for run in runs:
@@ -1158,7 +1158,7 @@ def ci_logs(
         root,
         lines=lines,
         failed_only=failed_only,
-        point=trigger,
+        trigger=trigger,
         pr=target,
     )
 
@@ -1185,7 +1185,7 @@ def ci_due(
     verdict never boot a runner. A dispatch by hand runs regardless.
     """
     from livery.workshop._ci_context import dispatch_inputs
-    from livery.workshop._points import ONLY, due_jobs
+    from livery.workshop._triggers import ONLY, due_jobs
 
     root = workspace_root()
     if root is None:
@@ -1220,7 +1220,7 @@ def ci_legs(
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    plan_legs(root, point=trigger, output=Path(output) if output else None)
+    plan_legs(root, trigger=trigger, output=Path(output) if output else None)
 
 
 @ci.task(name="run")
@@ -1248,13 +1248,13 @@ def ci_run(
     runs as one shard of one. A person may run a job by hand; the
     tasks that only CI may do refuse or fail open on their own.
     """
-    from livery.workshop._points import run_point
+    from livery.workshop._triggers import run_trigger
 
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
     try:
-        run_point(root, trigger, job, os_label=os, python=python, shard=shard)
+        run_trigger(root, trigger, job, os_label=os, python=python, shard=shard)
     finally:
         note = sweep_tool_store()
         if note:
@@ -1439,8 +1439,8 @@ def _evaluate_verdict(
 ) -> tuple[list[str], tuple[Job, ...], bool, object | None]:
     """Evaluate the run's verdict: ``(red_lines, jobs, verified_skip, narrowed)``."""
     from livery.workshop._ci_context import is_main_push, run_context
-    from livery.workshop._points import main_check_policy
     from livery.workshop._shard import NarrowedPlan, VerifiedPlan
+    from livery.workshop._triggers import main_check_policy
 
     run = run_context()
     if run is None:
@@ -1848,7 +1848,7 @@ def ci_metrics_collect(
         str, doc("explicit run verdict (green, red, unfinished); inferred when empty")
     ] = "",
     trigger: Annotated[
-        str, doc("the CI point or trigger that started the run; inferred when empty")
+        str, doc("the CI trigger that started the run; inferred when empty")
     ] = "",
 ) -> None:
     """Join the legs' timing rows with the forge's times into the run's file.
@@ -1870,12 +1870,12 @@ def ci_metrics_collect(
     metrics_collect_flow(root, repo, verdict=verdict, trigger=trigger)
 
 
-def drop_flow(root: Path, repo: Repository, *, point: str, job: str) -> None:
+def drop_flow(root: Path, repo: Repository, *, trigger: str, job: str) -> None:
     """Drop the run's per-run refs once every half is in; print every line."""
     from livery.git import remote_snapshot
     from livery.workshop._ci_context import run_context
     from livery.workshop._metrics import drop_halves
-    from livery.workshop._points import half_writers
+    from livery.workshop._triggers import half_writers
 
     run = run_context()
     if run is None:
@@ -1888,7 +1888,7 @@ def drop_flow(root: Path, repo: Repository, *, point: str, job: str) -> None:
             run,
             sha=git.head_sha(root),
             job=job,
-            writers=half_writers(root, point),
+            writers=half_writers(root, trigger),
         ):
             print(line)
 
@@ -1913,10 +1913,10 @@ def ci_metrics_drop(
     if found is None:
         return
     repo, root = found
-    drop_flow(root, repo, point=trigger, job=job)
+    drop_flow(root, repo, trigger=trigger, job=job)
 
 
-def record_flow(root: Path, repo: Repository, *, point: str, job: str) -> None:
+def record_flow(root: Path, repo: Repository, *, trigger: str, job: str) -> None:
     """Put this job's half from its box, collect the run's row, drop when last.
 
     Every line is printed and none is a verdict: the row is a record
@@ -1929,7 +1929,7 @@ def record_flow(root: Path, repo: Repository, *, point: str, job: str) -> None:
     from livery.git import remote_snapshot
     from livery.workshop._ci_context import run_context
     from livery.workshop._metrics import put_leg
-    from livery.workshop._points import trace_file
+    from livery.workshop._triggers import trace_file
 
     run = run_context()
     if run is None:
@@ -1958,7 +1958,7 @@ def record_flow(root: Path, repo: Repository, *, point: str, job: str) -> None:
                     " without it"
                 )
         metrics_collect_flow(root, repo)
-        drop_flow(root, repo, point=point, job=job)
+        drop_flow(root, repo, trigger=trigger, job=job)
 
 
 @metrics.task(name="record")
@@ -1981,7 +1981,7 @@ def ci_metrics_record(
     if found is None:
         return
     repo, root = found
-    record_flow(root, repo, point=trigger, job=job)
+    record_flow(root, repo, trigger=trigger, job=job)
 
 
 profile = ci.group("profile", help="A run as one timeline")
@@ -2168,7 +2168,7 @@ def ci_balance(
     submits it unarmed, for a person to merge; it runs from origin's
     default branch alone and says so otherwise, and a day whose branch
     origin already holds at these counts submits nothing and says so.
-    The nightly runs it once a day. A count can also be set by hand.
+    The scheduled runs it once a day. A count can also be set by hand.
     """
     root = workspace_root()
     if root is None:

@@ -581,7 +581,7 @@ def about(root: Path, *, run: RunContext | None = None) -> str:
     the run is about does not hold it, and only the run itself knows.
 
     Written whatever the contract says about traces. The record is one
-    row, and more than the assembler reads it: the merge point asks
+    row, and more than the assembler reads it: the merge trigger asks
     [livery.workshop._traces.runs_about][] for the wave of a squash the
     forge filed under a tip that moved on, so a workspace that keeps no
     trace still keeps this. Empty outside a run, and on every run whose

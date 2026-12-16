@@ -134,8 +134,6 @@ def _shipped_from_tree(
     overlays: dict[str, tuple[bool, str]],
 ) -> list[Fragment]:
     """Collect kept and written-once shipped files under *tree* for *extension*."""
-    from livery.workshop._seeds import PACKAGE_BASE, PROJECT, SEEDS
-
     fragments: list[Fragment] = []
     # Kept files under root/ and package/
     for kind, prefix in ((ROOT_CONTENT, ""), (PACKAGE_CONTENT, PACKAGE_PREFIX)):
@@ -158,7 +156,7 @@ def _shipped_from_tree(
                     when=when,
                 )
             )
-    # Written-once files under once/root/, once/package/, and legacy seeds/
+    # Written-once files under once/root/ and once/package/
     once_dirs = (
         (
             tree / ONCE_CONTENT / ROOT_CONTENT,
@@ -170,8 +168,6 @@ def _shipped_from_tree(
             PACKAGE_PREFIX,
             f"{ONCE_CONTENT}/{PACKAGE_CONTENT}/",
         ),
-        (tree / SEEDS / PROJECT, "", f"{SEEDS}/{PROJECT}/"),
-        (tree / SEEDS / PACKAGE_BASE, PACKAGE_PREFIX, f"{SEEDS}/{PACKAGE_BASE}/"),
     )
     for base, prefix, tag in once_dirs:
         if not base.is_dir():
@@ -231,7 +227,6 @@ def shipped(
         ]
         for tree, named in trees:
             fragments += _shipped_from_tree(extension, tree, named, overlays)
-    fragments = declared(fragments, order)
     fragments += _editor_contributions(order, root)
     from livery.workshop._identity import is_born
 
@@ -254,14 +249,6 @@ def _requires_map(order: Sequence[str]) -> dict[str, tuple[str, ...]]:
         if decl is not None and decl.requires:
             found[extension] = decl.requires
     return found
-
-
-def declared(
-    fragments: list[Fragment], order: list[str], *, seeds: bool = False
-) -> list[Fragment]:
-    """Return *fragments* unchanged (retained for seed callers)."""
-    del order, seeds
-    return list(fragments)
 
 
 def _editor_contributions(order: list[str], root: Path) -> list[Fragment]:
@@ -340,7 +327,7 @@ def _preset_option_specs(
     within: Iterable[str] | None,
 ) -> list[tuple[Any, dict[str, Any], dict[str, Any]]]:
     """Resolve available preset option tables once across packages."""
-    from livery.workshop._seeds import (
+    from livery.workshop._scaffolding import (
         available_templates,
         chain_options,
         template_chain,
@@ -457,7 +444,7 @@ def _packaged(
                     )
                 )
     from livery.workshop._identity import package_facts
-    from livery.workshop._seeds import derived
+    from livery.workshop._scaffolding import derived
     from livery.workshop._templates import (
         _release_baseline,
         _release_exclude,

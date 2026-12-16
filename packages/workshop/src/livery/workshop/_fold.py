@@ -210,8 +210,8 @@ def expected_shards(root: Path, run: RunContext) -> dict[str, tuple[str, ...]]:
     [livery.workshop.check_shards][]). A platform of one shard is left
     out. Empty without a root contract, as a test workspace may be.
     """
-    from livery.workshop._points import check_shards, pull_request_shards
     from livery.workshop._shard import read_shard_plan
+    from livery.workshop._triggers import check_shards, pull_request_shards
 
     if not (root / "workshop.toml").is_file():
         return {}
@@ -275,13 +275,13 @@ def fold_run(
     """
     store = state_store(root)
     from livery.workshop._legs import promote_main_from_proved_tree
-    from livery.workshop._points import main_check_policy
     from livery.workshop._proved import head_tree_id
     from livery.workshop._shard import (
         read_narrowed_plan,
         read_shard_plan,
         read_verified_plan,
     )
+    from livery.workshop._triggers import main_check_policy
 
     main_push = is_main_push(run)
     if main_push and main_check_policy(root) == "never":

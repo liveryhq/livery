@@ -1,7 +1,7 @@
 """What the nanobind suite builds its workspaces with.
 
 A template's seeds written into a test's tree, the wheels job nanobind
-declares added to the release point for one test, and the skip for a
+declares added to the release trigger for one test, and the skip for a
 test that mounts an extension this distribution does not depend on.
 """
 
@@ -53,7 +53,7 @@ def seed_into(destination: Path, template: str, data: Mapping[str, Any]) -> Path
     package's name.
     """
     from livery.workshop._identity import default_description
-    from livery.workshop._seeds import (
+    from livery.workshop._scaffolding import (
         available_templates,
         chain_needs,
         create_package,
@@ -86,13 +86,13 @@ def seed_into(destination: Path, template: str, data: Mapping[str, Any]) -> Path
 @contextmanager
 def jobs_restored() -> Iterator[None]:
     """Put the contributed jobs back as they were on entry, whatever ran inside."""
-    from livery.workshop import _points
+    from livery.workshop import _triggers
 
-    state = _points.snapshot()
+    state = _triggers.snapshot()
     try:
         yield
     finally:
-        _points.restore(state)
+        _triggers.restore(state)
 
 
 @pytest.fixture
@@ -100,7 +100,7 @@ def nanobind_jobs() -> Iterator[None]:
     """Add nanobind's jobs from its declaration file, for the test alone.
 
     The mount adds them for a workspace whose packages hold nanobind,
-    and a test that renders the release point calls the code directly,
+    and a test that renders the release trigger calls the code directly,
     with no mount before it. The contributed jobs are put back as they
     were after the test.
     """

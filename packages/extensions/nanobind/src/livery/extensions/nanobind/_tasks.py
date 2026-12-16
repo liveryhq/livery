@@ -1,7 +1,7 @@
 """The nanobind extension's verb, loaded through the extension's entry point.
 
 Importing this module registers the ``nanobind`` group and its hidden
-``wheels`` verb, which each leg of the release point's wheels job runs.
+``wheels`` verb, which each leg of the release trigger's wheels job runs.
 The job, the key that names its legs and the publish job's wait on it
 are declared in the extension's ``extension.toml``; the labels and the
 build each leg runs are the extension's ``_ci`` module's. The base's

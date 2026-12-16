@@ -49,8 +49,8 @@ from livery.workshop import (
     stamp_package,
 )
 from livery.workshop import _extensions as extensions
-from livery.workshop import _points as points
 from livery.workshop import _steps as steps
+from livery.workshop import _triggers as points
 
 
 def _git(cwd: Path, *args: str) -> str:

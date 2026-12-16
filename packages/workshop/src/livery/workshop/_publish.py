@@ -886,7 +886,7 @@ def build_release_dists(root: Path, *, ref: str = "") -> Path:
     """Build non-job-built release members and record their SHA-256 digests.
 
     Runs in the unprivileged ``build`` job (no publishing credentials).
-    Members built by another job of the release point (such as native
+    Members built by another job of the release trigger (such as native
     wheel jobs returned by ``job-built-members``) are skipped so their
     platform artifacts are not overwritten. Writes `DIST_MANIFEST` even
     when every member is built by another job so the ``dists`` artifact

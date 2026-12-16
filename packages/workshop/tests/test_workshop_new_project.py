@@ -178,7 +178,7 @@ def test_birth_with_queue_seeds_if_unproved_and_setup_pr_switches_to_default_nev
 ) -> None:
     """Queue birth pushes green with if-unproved; setup PR #1 switches to never."""
     from livery import git
-    from livery.workshop._points import main_check_policy
+    from livery.workshop._triggers import main_check_policy
 
     skip_unless_installed("workflow", "queue")
     _birth(extensions="workflow, queue")

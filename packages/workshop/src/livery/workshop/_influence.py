@@ -2,7 +2,7 @@
 
 A step or CI job declares its inputs on its record
 ([livery.workshop._steps.StepRecord][] ``inputs``, or
-[livery.workshop._points.Job][] ``inputs``): every entry of ``reads`` or
+[livery.workshop._triggers.Job][] ``inputs``): every entry of ``reads`` or
 ``widens`` names one set of files through ``category``, ``channel``, or
 one of the base's four named sets (`NAMED_SETS`), optionally narrowed by
 ``suffixes`` and, on a category read, ``ignore`` rule codes.

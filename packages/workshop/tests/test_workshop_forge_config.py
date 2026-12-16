@@ -33,7 +33,7 @@ from livery.workshop._fragment_engine import (
     read_forge_config_pin,
     write_forge_config_pin,
 )
-from livery.workshop._points import Job
+from livery.workshop._triggers import Job
 
 
 def _init_repo(
@@ -560,7 +560,7 @@ def test_ci_deploy_false_skips_deploy_jobs_with_narrowing_notice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from livery.footman import fail
-    from livery.workshop._points import Point
+    from livery.workshop._triggers import Trigger
 
     repo = _init_repo(
         tmp_path / "repo",
@@ -579,13 +579,15 @@ def test_ci_deploy_false_skips_deploy_jobs_with_narrowing_notice(
     assert _job_enabled(deploy_job, repo) is False
     assert _job_enabled(normal_job, repo) is True
 
-    fake_point = Point(
+    fake_trigger = Trigger(
         name="merge",
         workflow="ci.yml",
         events=("push",),
         jobs=(normal_job, deploy_job),
     )
-    monkeypatch.setattr("livery.workshop._points.points", lambda _root: (fake_point,))
+    monkeypatch.setattr(
+        "livery.workshop._triggers.triggers", lambda _root: (fake_trigger,)
+    )
     skipped = disabled_deploy_jobs(repo)
     assert skipped == ("merge.pages",)
     findings = forge_findings(FakeForge(), repo)

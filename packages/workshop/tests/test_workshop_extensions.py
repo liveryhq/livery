@@ -367,7 +367,7 @@ def test_scoped_metadata_scans_do_not_open_unrelated_extension_declarations(
         installed_set,
     )
     from livery.workshop._queries import SUBMIT_ARM, answer, workspace_answers
-    from livery.workshop._seeds import available_templates
+    from livery.workshop._scaffolding import available_templates
 
     skip_unless_installed("queue", "conan")
 
@@ -432,8 +432,8 @@ def test_scoped_schema_templates_registries_and_forge_config_stay_scoped(
         _phases,
         _queries,
         _registries,
+        _scaffolding,
         _schema,
-        _seeds,
     )
     from livery.workshop._extensions import contributing, installed_set
 
@@ -468,10 +468,10 @@ def test_scoped_schema_templates_registries_and_forge_config_stay_scoped(
         allowed = set(scope)
         _schema.schema_files(root)
         contributing(root)
-        _seeds.installed_templates(root)
-        assert [t.name for t in _seeds.resolved_chain(root, "python-library")] == [
-            "python-library"
-        ]
+        _scaffolding.installed_templates(root)
+        assert [
+            t.name for t in _scaffolding.resolved_chain(root, "python-library")
+        ] == ["python-library"]
         _registries.resolve_registries(root, "python")
         _registries.trusted_publishing_audiences(root)
         _forge_config.merge_forge_config(

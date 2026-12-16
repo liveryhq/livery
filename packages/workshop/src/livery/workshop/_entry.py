@@ -327,7 +327,7 @@ def native_member_paths(root: Path) -> frozenset[str]:
 def native_members(root: Path) -> tuple[str, ...]:
     """The distribution names of the job-built members uv installs, in path order.
 
-    A member a job of the release point builds before the wave, the
+    A member a job of the release trigger builds before the wave, the
     workspace's ``job-built-members`` answer, carries native code its
     install builds against the store's tools, so the entry installs it
     after the tools are in the environment; every other member installs

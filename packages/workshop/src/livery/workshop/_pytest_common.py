@@ -25,9 +25,6 @@ LEG_VARIABLE = "WORKSHOP_LEG"
 #: ``pull-request``, ``merge``, ``scheduled`` or ``release``.
 TRIGGER_VARIABLE = "WORKSHOP_TRIGGER"
 
-#: Transitional alias for `TRIGGER_VARIABLE`.
-POINT_VARIABLE = TRIGGER_VARIABLE
-
 #: The environment variable a test runner sets to the file the speed
 #: plugin writes each package's summed test time into, as JSON.
 SPEED_FILE_VARIABLE = "WORKSHOP_SPEED_FILE"

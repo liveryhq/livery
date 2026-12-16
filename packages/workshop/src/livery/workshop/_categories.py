@@ -3,7 +3,7 @@
 A path's **category** says what it is to its package: source, test,
 test support, configuration, and whatever a table adds, prose,
 example, asset, nav. Its **channel** says who wrote it and where to
-edit it: rendered, generated, materialised, seed, contract, yours.
+edit it: rendered, generated, materialised, starter, contract, yours.
 Neither answer can be read off the other, so the vocabularies stay
 apart: `category_of` answers the first, and `channel_of` the second
 from the rules `register_channels` adds.
@@ -480,7 +480,7 @@ BUILTIN_CHANNELS = frozenset(
         "materialised",
         "receipts",
         "rendered",
-        "seed",
+        "starter",
         "toolchain",
         "yours",
     }

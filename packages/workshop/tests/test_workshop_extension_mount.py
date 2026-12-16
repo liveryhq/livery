@@ -536,7 +536,7 @@ def test_an_extension_its_app_mounts_as_builtin_registers_its_declaration(
     # runs: the mount leaves the plugin alone, and registers what the
     # declaration adds as it does for any other extension.
     from livery.footman import _paths
-    from livery.workshop._points import verdict_needs
+    from livery.workshop._triggers import verdict_needs
 
     fake_extensions(tmp_path, monkeypatch, brand=_BRANDED)
     root_contract(tmp_path, '["acme.brand"]')
@@ -961,14 +961,14 @@ _METER = """\
 def test_a_dormant_extension_registers_no_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restored_steps: None
 ) -> None:
-    from livery.workshop import _points
+    from livery.workshop import _triggers
 
     fake_extensions(tmp_path, monkeypatch, sleeper=_SLEEPER, meter=_METER, python="")
 
     def joined() -> list[tuple[str, tuple[str, ...]]]:
         return [
             (item.job.name, tuple(entry.task for entry in item.entries))
-            for item in _points.joined_jobs("pull-request")
+            for item in _triggers.joined_jobs("pull-request")
             if item.extension == "acme.sleeper"
         ]
 

@@ -3,7 +3,7 @@
 A package that holds nanobind names the runner labels that build its
 platform wheels under ``[nanobind] wheel-platforms`` in its own
 ``workshop.toml``. The wheels job nanobind's declaration adds to the
-release point names `wheel_runners` as its ``labels``: one leg per
+release trigger names `wheel_runners` as its ``labels``: one leg per
 label in the union over those packages. A workspace whose packages
 hold no nanobind names no label, and its release renders no wheels
 job.
@@ -38,7 +38,7 @@ EXTENSION = "nanobind"
 #: The package contract key naming the runner labels that build its wheels.
 WHEEL_PLATFORMS_KEY = "wheel-platforms"
 
-#: The release point's job that builds the members before the wave: the
+#: The release trigger's job that builds the members before the wave: the
 #: name this extension's declaration gives it under ``[ci.jobs.release]``.
 JOB = "wheels"
 

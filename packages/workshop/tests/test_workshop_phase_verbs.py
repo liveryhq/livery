@@ -363,7 +363,7 @@ def test_a_verb_runs_its_steps_through_the_walk(
             {
                 "fix": True,
                 "safe_fix": False,
-                "point": "",
+                "trigger": "",
                 "shard": "",
                 "arguments": (),
             },
@@ -374,7 +374,7 @@ def test_a_verb_runs_its_steps_through_the_walk(
             {
                 "fix": False,
                 "safe_fix": False,
-                "point": "scheduled",
+                "trigger": "scheduled",
                 "shard": "",
                 "arguments": (),
             },
@@ -429,7 +429,7 @@ def test_a_verb_offers_the_shard_where_a_step_reads_it(
             {
                 "fix": False,
                 "safe_fix": False,
-                "point": "",
+                "trigger": "",
                 "shard": "2of4",
                 "arguments": (),
             }

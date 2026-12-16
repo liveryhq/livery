@@ -197,13 +197,13 @@ def test_the_real_run_helper_reports_the_exit_and_the_last_line():
     assert (code, tail) == (3, "two")
 
 
-def test_the_bench_declares_the_six_host_point_fortnightly():
+def test_the_bench_declares_the_six_host_trigger_fortnightly():
     contract = Path(__file__).resolve().parents[1] / "workshop.toml"
     triggers = tomllib.loads(contract.read_text(encoding="utf-8"))["ci"]["trigger"]
-    (point,) = triggers
-    assert point["name"] == "tool-hosts" and point["task"] == "toolroom.verify-host"
-    assert point["every"] == "2w"
-    assert point["runners"] == [
+    (trigger,) = triggers
+    assert trigger["name"] == "tool-hosts" and trigger["task"] == "toolroom.verify-host"
+    assert trigger["every"] == "2w"
+    assert trigger["runners"] == [
         "ubuntu-latest",
         "ubuntu-24.04-arm",
         "macos-latest",

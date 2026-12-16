@@ -21,7 +21,7 @@ from livery.footman import Failed
 from livery.forge.testing import FakeForge
 from livery.workshop import _balance, _metrics
 from livery.workshop._ci_context import state_store
-from livery.workshop._points import check_shards, pull_request_shards
+from livery.workshop._triggers import check_shards, pull_request_shards
 from workshop_seeds import (  # noqa: F401
     Seeds,
     _seed_home,

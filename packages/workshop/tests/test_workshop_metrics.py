@@ -618,7 +618,7 @@ def test_the_drop_keeps_the_halves_while_a_completed_job_is_red(
 def test_the_drop_waits_for_a_sibling_writer_and_takes_the_halves_when_last(
     work: Path, tmp_path: Path
 ) -> None:
-    # A point with no gate job: every job collects, so the first to
+    # A trigger with no gate job: every job collects, so the first to
     # finish leaves its half for the second's collect, and the second,
     # the run's last writer, drops both. A queued job that writes no
     # half (the pages deploy waiting on the gate) never holds the drop.
@@ -1361,7 +1361,7 @@ def test_the_record_stays_green_without_a_run_or_a_box(
 
     repo = cast(Repository, cast(Any, _nightly_repo({"done": True})))
     monkeypatch.setattr(
-        "livery.workshop._points.half_writers", lambda root, point: ("nightly",)
+        "livery.workshop._triggers.half_writers", lambda root, point: ("nightly",)
     )
     # A footman profile test earlier in this worker may have armed the
     # plugin; the record here reads an unarmed process's environment.
@@ -1371,7 +1371,7 @@ def test_the_record_stays_green_without_a_run_or_a_box(
     monkeypatch.setattr(profile, "_parent_box", None)
     for name in ("GITHUB_ACTIONS", "GITEA_ACTIONS", "GITHUB_RUN_ID"):
         monkeypatch.delenv(name)
-    _ci_tasks.record_flow(work, repo, point="nightly", job="nightly (3.14)")
+    _ci_tasks.record_flow(work, repo, trigger="nightly", job="nightly (3.14)")
     assert "not a CI run" in capsys.readouterr().out
     assert git.list_refs(state_store(work), _metrics.SERIES.ref) == {}
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -1379,7 +1379,7 @@ def test_the_record_stays_green_without_a_run_or_a_box(
     monkeypatch.setenv("GITHUB_RUN_ID", RUN.run_id)
     monkeypatch.setenv("WORKSHOP_LEG", "nightly-3.14")
     monkeypatch.delenv("FM_PROFILE_DIR", raising=False)
-    _ci_tasks.record_flow(work, repo, point="nightly", job="nightly (3.14)")
+    _ci_tasks.record_flow(work, repo, trigger="nightly", job="nightly (3.14)")
     out = capsys.readouterr().out
     assert "no profile box in this job's environment" in out
     assert f"run {RUN.run_id}: no leg left a row; nothing collected" in out
@@ -1404,7 +1404,7 @@ def test_the_record_puts_the_jobs_half_from_its_box_collects_and_drops_when_last
     state = {"done": False}
     repo = cast(Repository, cast(Any, _nightly_repo(state)))
     monkeypatch.setattr(
-        "livery.workshop._points.half_writers", lambda root, point: ("nightly",)
+        "livery.workshop._triggers.half_writers", lambda root, point: ("nightly",)
     )
     # A footman profile test earlier in this worker may have armed the
     # plugin; the record here reads an unarmed process's environment.
@@ -1450,7 +1450,7 @@ def test_the_record_puts_the_jobs_half_from_its_box_collects_and_drops_when_last
     )
     monkeypatch.setenv("WORKSHOP_LEG", "nightly-3.14")
     monkeypatch.setenv("FM_PROFILE_DIR", str(box))
-    _ci_tasks.record_flow(work, repo, point="nightly", job="nightly (3.14)")
+    _ci_tasks.record_flow(work, repo, trigger="nightly", job="nightly (3.14)")
     out = capsys.readouterr().out
     assert (
         f"  nightly-3.14: {_metrics.ROW_FILE} written to"

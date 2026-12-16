@@ -180,7 +180,7 @@ def test_a_step_no_longer_listed_leaves_no_pages_behind(
     import shutil
 
     from livery.extensions.docs import _taskref
-    from livery.workshop import _extensions, _points, _steps
+    from livery.workshop import _extensions, _steps, _triggers
 
     skip_unless_installed("mkdocstrings")
     row = {"help": "One line.", "params": []}
@@ -211,7 +211,7 @@ def test_a_step_no_longer_listed_leaves_no_pages_behind(
     # wrote is gone: no page, no block, no nav entry and no mounted page.
     contract.write_text('[workspace]\nextensions = ["docs"]\n')
     _steps.restore(_steps.snapshot(initial=True))
-    _points.restore(_points.snapshot(initial=True))
+    _triggers.restore(_triggers.snapshot(initial=True))
     _extensions.restore(_extensions.snapshot(initial=True))
     _mount(root)
     assert not {"docs.mkdocstrings", "docs.task-reference"} & set(
@@ -230,10 +230,10 @@ def test_a_step_no_longer_listed_leaves_no_pages_behind(
 
 def _remount(root: Path) -> None:
     """Mount *root* afresh, as the next build's process of its own does."""
-    from livery.workshop import _extensions, _points, _steps
+    from livery.workshop import _extensions, _steps, _triggers
 
     _steps.restore(_steps.snapshot(initial=True))
-    _points.restore(_points.snapshot(initial=True))
+    _triggers.restore(_triggers.snapshot(initial=True))
     _extensions.restore(_extensions.snapshot(initial=True))
     _mount(root)
 

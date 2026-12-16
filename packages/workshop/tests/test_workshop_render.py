@@ -25,7 +25,7 @@ from livery.workshop._ci_generate import (
     _gitlab_document,
     generate,
 )
-from livery.workshop._points import Input, Job, Point
+from livery.workshop._triggers import Input, Job, Trigger
 
 # The site's and pages' jobs are their extensions', added as the mount adds them.
 from workshop_docs_declared import docs_jobs, pages_jobs  # noqa: F401
@@ -79,7 +79,7 @@ def _calls(job: dict[str, Any]) -> list[str]:
     return calls
 
 
-# --- the gate and the merge point ---------------------------------------------
+# --- the gate and the merge trigger -------------------------------------------
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -342,9 +342,11 @@ def _two_labels(root: Path) -> Sequence[str]:
     return ("linux-arm", "linux-arm", "macos-arm")
 
 
-def _shipping(labels: Callable[[Path], Sequence[str]] | None, *inputs: Input) -> Point:
-    """A dispatched point whose runners job builds what its second job uploads."""
-    return Point(
+def _shipping(
+    labels: Callable[[Path], Sequence[str]] | None, *inputs: Input
+) -> Trigger:
+    """A dispatched trigger whose runners job builds what its second job uploads."""
+    return Trigger(
         "ship",
         "ship.yml",
         ("workflow_dispatch",),
@@ -362,7 +364,7 @@ def _shipping(labels: Callable[[Path], Sequence[str]] | None, *inputs: Input) ->
     )
 
 
-def _rendered(root: Path, kind: str, point: Point) -> dict[str, Any]:
+def _rendered(root: Path, kind: str, point: Trigger) -> dict[str, Any]:
     """The jobs *point* alone renders as on *kind*, by name."""
     everything = (point,)
     facts = _facts(root, everything)
@@ -408,7 +410,7 @@ def test_a_job_of_a_point_without_a_workshop_input_pins_no_driver(
         "build": ["ci.run --trigger=ship --job=build"],
         "upload": ["ci.run --trigger=ship --job=upload"],
     }
-    # Every job of a point that takes the input pins the driver before
+    # Every job of a trigger that takes the input pins the driver before
     # its one call.
     taken = Input("workshop", "a released livery-workshop version to drive the run")
     pinned = _rendered(root, kind, _shipping(_two_labels, taken))
@@ -679,8 +681,8 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
     assert jobs["pages"]["needs"] == ["gate"]
 
     # The rules: a tag never; the gate's jobs on a merge request, a
-    # dispatch and main's push (the merge point inherits them); the
-    # merge point's own on the push alone; the scheduled jobs on the clock
+    # dispatch and main's push (the merge trigger inherits them); the
+    # merge trigger's own on the push alone; the scheduled jobs on the clock
     # and a dispatch, both routed by the pipeline's variable.
     def conditions(name: str) -> list[str]:
         return [rule["if"] for rule in jobs[name]["rules"]]

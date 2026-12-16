@@ -69,7 +69,7 @@ def seed_into(destination: Path, seeded: str, data: Mapping[str, Any]) -> Path:
     package's name.
     """
     from livery.workshop._identity import default_description
-    from livery.workshop._seeds import (
+    from livery.workshop._scaffolding import (
         PROJECT,
         _first_unknown,  # pyright: ignore[reportPrivateUsage]
         available_templates,

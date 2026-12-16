@@ -597,11 +597,11 @@ def _fake_declarations(
     The members' lists and needs come from the real templates, read
     before the fakes take the installed extensions' place.
     """
-    from livery.workshop import _extensions, _seeds
+    from livery.workshop import _extensions, _scaffolding
 
     real = _extensions.declaration
-    templates = _seeds.available_templates()
-    monkeypatch.setattr(_seeds, "available_templates", lambda: templates)
+    templates = _scaffolding.available_templates()
+    monkeypatch.setattr(_scaffolding, "available_templates", lambda: templates)
 
     def found(name: str) -> Declaration | None:
         return declared[name] if name in declared else real(name)
@@ -1184,7 +1184,7 @@ def test_the_birth_watch_judges_the_runs_it_caused_and_names_a_foreign_run(
 ) -> None:
     # Refusal first: a dispatched red run the watch requires is its own,
     # and red is the verdict. A dispatched red run it did not ask for,
-    # at the same commit (a wave the merge point re-dispatched), is
+    # at the same commit (a wave the merge trigger re-dispatched), is
     # named once and left to its scenario; the push's green run judges.
     fake, repo = _proof_rig()
     monkeypatch.setattr(_e2e, "_dev_forge", lambda kind: (fake, "t"))

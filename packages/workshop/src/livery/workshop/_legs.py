@@ -42,13 +42,6 @@ from livery.workshop._degrade import (
 )
 from livery.workshop._metrics import SERIES
 from livery.workshop._packages import Package, discover_packages, workspace_suite
-from livery.workshop._points import (
-    EVERY_RUNNER_LABEL,
-    main_check_policy,
-    pull_request_listed,
-    pull_request_runners,
-    shard_counts,
-)
 from livery.workshop._proved import (
     FAMILY as PROVED_FAMILY,
 )
@@ -97,6 +90,13 @@ from livery.workshop._shard import (
     read_durations,
     shards_for_selection,
     write_shard_plan,
+)
+from livery.workshop._triggers import (
+    EVERY_RUNNER_LABEL,
+    main_check_policy,
+    pull_request_listed,
+    pull_request_runners,
+    shard_counts,
 )
 
 if TYPE_CHECKING:
@@ -334,7 +334,7 @@ def _selected_items_for_leg(
     all_items: tuple[str, ...],
     escaped: frozenset[str],
     run: RunContext | None,
-    point: str,
+    trigger: str,
     store: StateStore | None = None,
     installed_dists: Mapping[str, str] | None = None,
     extra_bases: Sequence[str] = (),
@@ -381,7 +381,7 @@ def _selected_items_for_leg(
             ctx = PhaseContext(
                 root=root,
                 packages=packages,
-                trigger=point,
+                trigger=trigger,
                 shard=ONE,
             )
             decision = decide_units(
@@ -963,7 +963,7 @@ def _optional_runner_needed(
     installed_dists: Mapping[str, str] | None = None,
     pr_affected_paths: frozenset[str] | None,
     run: RunContext | None,
-    point: str,
+    trigger: str,
     store: StateStore | None = None,
     extra_bases: Sequence[str] = (),
 ) -> tuple[bool, str]:
@@ -986,7 +986,7 @@ def _optional_runner_needed(
         packages=all_packages,
         subset=leg_packages,
         test_only_packages=test_only_paths,
-        trigger=point,
+        trigger=trigger,
         shard=ONE,
     )
     candidates = [
@@ -1095,7 +1095,7 @@ def _optional_runner_needed(
 def plan_legs(
     root: Path,
     *,
-    point: str = "pull-request",
+    trigger: str = "pull-request",
     run: RunContext | None = None,
     output: Path | None = None,
     store: StateStore | None = None,
@@ -1329,7 +1329,7 @@ def plan_legs(
                     installed_dists=installed_dists,
                     pr_affected_paths=pr_affected_paths,
                     run=active_run,
-                    point=point,
+                    trigger=trigger,
                     store=store,
                     extra_bases=batch_extra_bases,
                 )
@@ -1380,7 +1380,7 @@ def plan_legs(
                     all_items=leg_all_items,
                     escaped=escaped,
                     run=active_run,
-                    point=point,
+                    trigger=trigger,
                     store=store,
                     installed_dists=installed_dists,
                     extra_bases=batch_extra_bases,

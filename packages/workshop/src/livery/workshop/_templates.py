@@ -10,7 +10,7 @@ Each installed template is a verb, ``fm new.package.<template> <name>
 --<option>=<answer>``, made from its declaration by
 `generate_template_verbs` when the plugin loads. It writes a member
 born from the template into ``packages/<name>`` through
-`render_member` (`livery.workshop._seeds`), the one function every
+`render_member` (`livery.workshop._scaffolding`), the one function every
 creation calls, and a fresh runner adds the member to the project
 files.
 """
@@ -38,7 +38,9 @@ if TYPE_CHECKING:
     from livery.workshop._declaration import DeclaredTemplate, TemplateOption
 
 #: What ``fm new`` does, and what ``fm new.package`` does.
-NEW_HELP = "Create a project from the extensions' seeds, or a package from a template"
+NEW_HELP = (
+    "Create a project from the extensions' starter files, or a package from a preset"
+)
 PACKAGE_HELP = "Create a package from an installed template: one task per template"
 
 
@@ -457,7 +459,7 @@ def generate_template_verbs(
     of each extension of the installed set an installed distribution
     declares, as the mount read them. Each verb takes the package's
     name, then each option the template's chain offers as a keyword
-    option (`livery.workshop._seeds.verb_options`): choices as a
+    option (`livery.workshop._scaffolding.verb_options`): choices as a
     `Literal`, the doc as its help line, the default as its default,
     and an option without a default required. Nothing else is read, so
     the command line, its help and its completion follow from the
@@ -469,7 +471,7 @@ def generate_template_verbs(
     address that the generator did not make is left alone.
     """
     from livery.footman import root_group
-    from livery.workshop._seeds import verb_options
+    from livery.workshop._scaffolding import verb_options
 
     parent = _package_group(into if into is not None else root_group)
     for key, task in list(parent.tasks.items()):
@@ -559,7 +561,7 @@ def _verb_doc(template: DeclaredTemplate) -> str:
         else ""
     )
     paragraphs = (
-        "Writes the package-base seeds, then the files of the template"
+        "Writes the package starter files, then the files of the template"
         f" {template.name}{extends}, into packages/<name>, with the"
         " distribution named <namespace>-<name> and the contract listing"
         " the template's extensions. Each option's answer is checked"
@@ -676,8 +678,8 @@ def render_member(
 
     The one function behind every creation: each template's verb, ``fm
     ci.scale``, and ``fm new.project --extension`` call it. Writes the
-    ``package-base`` seeds and the files of the template's chain
-    (`livery.workshop._seeds.create_package`), rendered with *answers*,
+    package starter files and the files of the template's chain
+    (`livery.workshop._scaffolding.create_package`), rendered with *answers*,
     each answer to one of the chain's options by its variable, and the
     files the records compose for the member. The member's own contract
     is one of the template's files, and discovery finds the member
@@ -722,7 +724,7 @@ def render_member(
             package_name, str(facts.get("project_name", ""))
         ),
     }
-    from livery.workshop._seeds import create_package, derived
+    from livery.workshop._scaffolding import create_package, derived
 
     create_package(root, destination, template, data, answers)
     from livery.workshop._shipped_files import deliver

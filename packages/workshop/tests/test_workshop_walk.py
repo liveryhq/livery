@@ -289,7 +289,7 @@ def test_named_files_reach_only_the_steps_whose_claims_reach_them(
     _quality.check(str(test_file), trigger="scheduled")
     test_call = dict(calls)["run_test"]
     assert [p.path for p in test_call["packages"]] == ["packages/one"]  # type: ignore[attr-defined]
-    assert test_call["point"] == "scheduled"
+    assert test_call["trigger"] == "scheduled"
     # A path no claim reaches runs nothing.
     calls.clear()
     (root / "notes.md").write_text("# notes\n")

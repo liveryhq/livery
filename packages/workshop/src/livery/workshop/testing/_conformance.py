@@ -411,7 +411,7 @@ def _references(declared: Declaration) -> list[tuple[str, Reference]]:
             if record.inputs is not None:
                 found.append((f"{where}.inputs.widen", record.inputs.widen))
         for item in additions.jobs:
-            where = shown((*prefix, "ci", "jobs", item.point, item.job.name))
+            where = shown((*prefix, "ci", "jobs", item.trigger, item.job.name))
             found += [
                 (f"{where}.installs", item.job.installs),
                 (f"{where}.labels", item.job.labels),
@@ -507,7 +507,7 @@ def _entries_name_defined_tasks(subject: Subject) -> list[Violation]:
     defined = sorted(defined_tasks(path.parent))
     violations: list[Violation] = []
     for prefix, item in jobs:
-        where = shown((*prefix, "ci", "jobs", item.point, item.job.name, "entries"))
+        where = shown((*prefix, "ci", "jobs", item.trigger, item.job.name, "entries"))
         for entry in item.entries:
             if entry.task in defined:
                 continue
@@ -848,7 +848,11 @@ def _template_composes(subject: Subject) -> list[Violation]:
         ships_declaration,
         why_inert,
     )
-    from livery.workshop._seeds import available_templates, chain_needs, template_chain
+    from livery.workshop._scaffolding import (
+        available_templates,
+        chain_needs,
+        template_chain,
+    )
 
     own = _own_templates(subject)
     if not own:

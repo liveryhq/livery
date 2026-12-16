@@ -17,8 +17,8 @@ from livery.toolroom.tools import Result
 from livery.toolroom.tools.testing import answers
 from livery.workshop import PhaseContext
 from livery.workshop import _extensions as extensions
-from livery.workshop import _points as points
 from livery.workshop import _steps as registry
+from livery.workshop import _triggers as points
 from livery.workshop.testing import CLAUSES, Clause, Subject
 
 #: The package the extension's declaration sits in.

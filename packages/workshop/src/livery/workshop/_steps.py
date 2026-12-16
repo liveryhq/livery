@@ -1095,7 +1095,7 @@ def _run_named(
         paths,
         fix=fix,
         safe_fix=safe_fix,
-        point=trigger,
+        trigger=trigger,
         shard=shard,
         arguments=arguments,
     )

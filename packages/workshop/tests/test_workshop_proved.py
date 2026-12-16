@@ -876,7 +876,7 @@ def test_base_proved_accepts_proved_tree_covering_all_check_legs(
 
     store = _ci_store(root)
     legs = ("check (ubuntu-latest, 3.14)", "check (macos-latest, 3.14)")
-    monkeypatch.setattr("livery.workshop._points.check_legs", lambda _r: legs)
+    monkeypatch.setattr("livery.workshop._triggers.check_legs", lambda _r: legs)
 
     # Unproved tree -> False.
     assert base_proved(root, "main", store=store) == (False, "")

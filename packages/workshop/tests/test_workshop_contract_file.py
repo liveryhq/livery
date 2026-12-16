@@ -75,11 +75,11 @@ def test_a_key_named_like_a_declarations_own_is_a_key_when_it_is_a_table(
 
 def test_the_values_the_file_writes_are_the_ones_the_code_reads() -> None:
     from livery.workshop._contract_keys import declarations
-    from livery.workshop._points import CADENCES
     from livery.workshop._registries import (
         RESERVED_REGISTRY_KEYS,
         all_registry_specs,
     )
+    from livery.workshop._triggers import CADENCES
 
     keys = {(item.contract, item.path): item for item in base_keys()}
     assert keys[("root", "ci.tasks[].every")].values == tuple(CADENCES)

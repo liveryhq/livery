@@ -20,19 +20,15 @@ import os
 
 import pytest
 
-from livery.workshop import POINT_VARIABLE, TRIGGER_VARIABLE
+from livery.workshop import TRIGGER_VARIABLE
 
-__all__ = ["POINT_VARIABLE", "TRIGGER_VARIABLE"]
+__all__ = ["TRIGGER_VARIABLE"]
 
 #: The triggers a test runs at when it names none.
 DEFAULT_TRIGGERS = frozenset({"pull-request", "merge", "scheduled"})
 
 #: Every trigger a marker may name.
 TRIGGERS = frozenset({"pull-request", "merge", "scheduled", "release"})
-
-#: Transitional aliases for `DEFAULT_TRIGGERS` and `TRIGGERS`.
-DEFAULT_POINTS = DEFAULT_TRIGGERS
-POINTS = TRIGGERS
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -42,11 +38,6 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
         help="select the tests of this CI trigger (pull-request, merge, scheduled,"
         f" release); {TRIGGER_VARIABLE} in the environment says the same",
-    )
-    parser.addoption(
-        "--workshop-point",
-        default=None,
-        help="alias for --workshop-trigger",
     )
 
 
@@ -64,15 +55,8 @@ def pytest_configure(config: pytest.Config) -> None:
 
 def current_trigger(config: pytest.Config) -> str:
     """The trigger this run selects for: the option, else the env, else pull-request."""
-    option = config.getoption("--workshop-trigger", default=None) or config.getoption(
-        "--workshop-point", default=None
-    )
-    trigger = str(
-        option
-        or os.environ.get(TRIGGER_VARIABLE)
-        or os.environ.get("WORKSHOP_POINT")
-        or "pull-request"
-    )
+    option = config.getoption("--workshop-trigger", default=None)
+    trigger = str(option or os.environ.get(TRIGGER_VARIABLE) or "pull-request")
     if trigger not in TRIGGERS:
         raise pytest.UsageError(
             f"{trigger!r} is not a CI trigger; the triggers are"
@@ -81,11 +65,7 @@ def current_trigger(config: pytest.Config) -> str:
     return trigger
 
 
-#: Transitional alias for `current_trigger`.
-current_point = current_trigger
-
-
-def points_of(item: pytest.Item) -> frozenset[str]:
+def triggers_of(item: pytest.Item) -> frozenset[str]:
     """The triggers *item* runs at, from its markers.
 
     Raises:
@@ -120,7 +100,7 @@ def pytest_collection_modifyitems(
     kept: list[pytest.Item] = []
     dropped: list[pytest.Item] = []
     for item in items:
-        (kept if trigger in points_of(item) else dropped).append(item)
+        (kept if trigger in triggers_of(item) else dropped).append(item)
     if dropped:
         config.hook.pytest_deselected(items=dropped)
         items[:] = kept

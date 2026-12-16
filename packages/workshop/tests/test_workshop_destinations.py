@@ -893,15 +893,15 @@ def test_merge_synthesizes_package_build_jobs_vars_and_extra_collects(
 
     from livery.workshop._contract import load_contract_unjudged
     from livery.workshop._forge_config import _auth_clone_url
-    from livery.workshop._points import (
+    from livery.workshop._steps import StepRecord
+    from livery.workshop._triggers import (
         Job,
-        Point,
+        Trigger,
         _destination_build_slug,
         _synthesize_package_build_jobs,
         schedule,
-        verify_points,
+        verify_triggers,
     )
-    from livery.workshop._steps import StepRecord
 
     register_destination_kind(DestinationKindSpec(kind="site", doc="static site"))
     register_destination_provider(
@@ -1018,7 +1018,7 @@ def test_merge_synthesizes_package_build_jobs_vars_and_extra_collects(
     build_entries = [
         (e.job, e.task, e.args)
         for e in sched
-        if e.point == "merge" and e.task == "build"
+        if e.trigger == "merge" and e.task == "build"
     ]
     assert ("build-site", "build", ("packages/site",)) in build_entries
     assert ("build-packages-sub-site", "build", ("packages/sub/site",)) in build_entries
@@ -1032,9 +1032,10 @@ def test_merge_synthesizes_package_build_jobs_vars_and_extra_collects(
     ci_local = yaml.safe_load(generate(root)[".github/workflows/ci.yml"])
     assert "build-site" in ci_local["jobs"]["deploy-local"]["needs"]
 
-    # Helper edge cases: verify_points on extra_collects, slug collision, no-pkg-roots,
-    # ValueError from discover_packages, _auth_clone_url fallback, and refresh=True.
-    bad_pt = Point(
+    # Helper edge cases: verify_triggers on extra_collects, slug collision,
+    # no-pkg-roots, ValueError from discover_packages, _auth_clone_url fallback,
+    # and refresh=True.
+    bad_pt = Trigger(
         "m",
         "m.yml",
         ("push",),
@@ -1043,8 +1044,8 @@ def test_merge_synthesizes_package_build_jobs_vars_and_extra_collects(
             Job("b", needs=("a",), collects="art-a", extra_collects=("missing",)),
         ),
     )
-    with pytest.raises(_FAILURES, match="which no job of the point publishes"):
-        verify_points((bad_pt,))
+    with pytest.raises(_FAILURES, match="which no job of the trigger publishes"):
+        verify_triggers((bad_pt,))
 
     used: set[str] = set()
     assert _destination_build_slug("packages/app", used) == "app"

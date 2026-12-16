@@ -19,7 +19,7 @@ from typing import Any
 REGISTRARS: dict[str, tuple[str, ...]] = {
     "livery.workshop._categories": ("register_channels",),
     "livery.workshop._steps": ("register_step",),
-    "livery.workshop._points": ("contribute_job",),
+    "livery.workshop._triggers": ("contribute_job",),
 }
 
 

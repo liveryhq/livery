@@ -103,7 +103,7 @@ def _drive_locally(root: Path) -> None:
 def _stranger(destination: Path) -> Path:
     """A foreign brand's workspace: contract written, seeds written, files generated."""
     from livery.workshop._identity import project_facts
-    from livery.workshop._seeds import PROJECT, create
+    from livery.workshop._scaffolding import PROJECT, create
     from livery.workshop._templates import apply_generated, package_injections
 
     destination.mkdir(parents=True, exist_ok=True)

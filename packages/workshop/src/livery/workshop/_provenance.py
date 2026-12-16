@@ -505,18 +505,18 @@ def _rule_composed(
     )
 
 
-def _rule_seed(
+def _rule_starter(
     root: Path, relative: Path, emitted: frozenset[str] | None
 ) -> Provenance | None:
     del emitted
     del root
-    from livery.workshop._seeds import PROJECT_SEEDS
+    from livery.workshop._scaffolding import PROJECT_STARTERS
 
-    if relative.as_posix() not in PROJECT_SEEDS:
+    if relative.as_posix() not in PROJECT_STARTERS:
         return None
     return Provenance(
-        "seed",
-        "written at birth from the extensions' seeds",
+        "starter",
+        "written at birth from the extensions' starter files",
         "yours: edit directly; nothing rewrites it",
     )
 
@@ -636,7 +636,7 @@ register_channels(
         ChannelRule("computed", _rule_computed, 95, "livery.workshop"),
         ChannelRule("generated", _rule_generated, 90, "livery.workshop"),
         ChannelRule("composed", _rule_composed, 85, "livery.workshop"),
-        ChannelRule("seed", _rule_seed, 70, "livery.workshop"),
+        ChannelRule("starter", _rule_starter, 70, "livery.workshop"),
         ChannelRule("receipts", _rule_receipts, 60, "livery.workshop"),
         ChannelRule("contract", _rule_contract, 50, "livery.workshop"),
         ChannelRule("environment", _rule_environment, 40, "livery.workshop"),
@@ -734,7 +734,7 @@ def classify_channels(root: Path, paths: tuple[str, ...]) -> dict[str, str]:
     from livery.workshop._fragment_engine import PACKAGE_PREFIX, local_receipts
     from livery.workshop._fragments import package_files as rendered_package_files
     from livery.workshop._packages import member_depth
-    from livery.workshop._seeds import PROJECT_SEEDS
+    from livery.workshop._scaffolding import PROJECT_STARTERS
     from livery.workshop._shipped_files import delivery_order, shipped
 
     if not paths:
@@ -806,8 +806,8 @@ def classify_channels(root: Path, paths: tuple[str, ...]) -> dict[str, str]:
         if path in frag_targets or (inner and inner in frag_targets):
             result[path] = "composed"
             continue
-        if path in PROJECT_SEEDS:
-            result[path] = "seed"
+        if path in PROJECT_STARTERS:
+            result[path] = "starter"
             continue
         if path == ".workshop-rendered":
             result[path] = "receipts"
@@ -850,7 +850,7 @@ def describe(root: Path, relative: Path) -> list[str]:
         is_sparse_checkout,
         package_roots,
     )
-    from livery.workshop._points import jobs_reading
+    from livery.workshop._triggers import jobs_reading
 
     has_pkg_dirs = any((root / r).is_dir() for r in package_roots(root))
     packages = (
@@ -964,11 +964,11 @@ def content_lint(
     a comment syntax are exempt, and so are the fragment engine's
     templates under `content/root/` and `content/package/`, and under
     `content/for/<target>/root/` and `content/for/<target>/package/`,
-    whose composed files carry headers of their own, and the seeds under
-    `content/seeds/` and the templates' files under `content/templates/`,
-    which become the workspace's own files.
+    whose composed files carry headers of their own, and the written-once
+    starter files under `content/once/` and templates under `content/templates/`
+    or `content/presets/`, which become the workspace's own files.
     """
-    from livery.workshop._seeds import PRESETS, SEEDS, TEMPLATES
+    from livery.workshop._scaffolding import PRESETS, TEMPLATES
     from livery.workshop._shipped_files import (
         FOR_CONTENT,
         ONCE_CONTENT,
@@ -990,7 +990,6 @@ def content_lint(
                 ROOT_CONTENT,
                 PACKAGE_CONTENT,
                 ONCE_CONTENT,
-                SEEDS,
                 TEMPLATES,
                 PRESETS,
             ):

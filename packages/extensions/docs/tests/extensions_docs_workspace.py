@@ -114,13 +114,13 @@ def composed_groups(root: Path) -> dict[str, list[str]]:
 @contextmanager
 def jobs_restored() -> Iterator[None]:
     """Put the contributed jobs back as they were on entry, whatever ran inside."""
-    from livery.workshop import _points
+    from livery.workshop import _triggers
 
-    state = _points.snapshot()
+    state = _triggers.snapshot()
     try:
         yield
     finally:
-        _points.restore(state)
+        _triggers.restore(state)
 
 
 @pytest.fixture(autouse=True)

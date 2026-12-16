@@ -1697,7 +1697,7 @@ def test_desk_item_runner_arms_meter_and_passes_partial_to_preview(
     _backend.run_test(
         packages=(core_pkg, gui_pkg),
         root=tmp_path,
-        point="scheduled",
+        trigger="scheduled",
         measured=True,
     )
     assert seen_envs[-1][_backend.METER] == str(tmp_path / ".coveragerc")

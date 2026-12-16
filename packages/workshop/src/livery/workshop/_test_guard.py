@@ -12,7 +12,7 @@ the listed extensions declare, the CI jobs they contribute and join,
 the task tree a run keeps, and the mount's record of what it found.
 Each of the three modules that hold them saves and restores its own
 state ([livery.workshop._steps.snapshot][],
-[livery.workshop._points.snapshot][] and
+[livery.workshop._triggers.snapshot][] and
 [livery.workshop._extensions.snapshot][]). These registries are the
 workshop's own, so footman's registry guard does not hold them.
 Without the guard, a step one test mounted would judge the changes of
@@ -33,9 +33,9 @@ from contextlib import AbstractContextManager
 MOUNT_MODULES = (
     "livery.workshop._destinations",
     "livery.workshop._extensions",
-    "livery.workshop._points",
     "livery.workshop._registries",
     "livery.workshop._steps",
+    "livery.workshop._triggers",
 )
 
 #: Outer CI job-payload and published-snapshot variables scrubbed around each
@@ -46,7 +46,6 @@ MOUNT_MODULES = (
 #: are absent on desk and otherwise leak the outer job's state into unit tests.
 SCRUBBED_CI_VARIABLES = (
     "WORKSHOP_TRIGGER",
-    "WORKSHOP_POINT",
     "WORKSHOP_SNAPSHOT",
     "GITEA_ACTIONS",
     "GITLAB_CI",
@@ -132,13 +131,13 @@ def _mount_reset() -> None:
     from livery.workshop import (
         _destinations,
         _extensions,
-        _points,
         _registries,
         _steps,
+        _triggers,
     )
 
     _steps.restore(_steps.snapshot(initial=True))
-    _points.restore(_points.snapshot(initial=True))
+    _triggers.restore(_triggers.snapshot(initial=True))
     _extensions.restore(_extensions.snapshot(initial=True))
     _registries.restore(_registries.snapshot(initial=True))
     _destinations.restore(_destinations.snapshot(initial=True))
@@ -149,14 +148,14 @@ def _mount_reset() -> None:
 def mount_state_stays() -> Generator[None, None, None]:
     """Put back what an extension mount wrote, and scrub outer CI runner variables.
 
-    The job runner exports ``WORKSHOP_TRIGGER`` (and historically
-    ``WORKSHOP_POINT``), ``WORKSHOP_SNAPSHOT``, and the forge's ``GITHUB_*``,
-    ``GITEA_ACTIONS``, or ``GITLAB_CI``/``CI_*`` variables for every entry it
-    spawns so pytest's points and console plugins read the outer run at
-    collection and session finish. Clearing `SCRUBBED_CI_VARIABLES` around each
-    test rather than at configure keeps collection, xdist, and session finish
-    reading the outer run while every test starts as an isolated desk run (and
-    reads no live runner snapshot file) unless it populates CI variables itself.
+    The job runner exports ``WORKSHOP_TRIGGER``, ``WORKSHOP_SNAPSHOT``,
+    and the forge's ``GITHUB_*``, ``GITEA_ACTIONS``, or ``GITLAB_CI``/``CI_*``
+    variables for every entry it spawns so pytest's triggers and console
+    plugins read the outer run at collection and session finish. Clearing
+    `SCRUBBED_CI_VARIABLES` around each test rather than at configure keeps
+    collection, xdist, and session finish reading the outer run while every test
+    starts as an isolated desk run (and reads no live runner snapshot file)
+    unless it populates CI variables itself.
 
     The registries go back as they were before the test. When the test
     loaded them itself, they go back as a process starts with them. A
@@ -181,14 +180,14 @@ def mount_state_stays() -> Generator[None, None, None]:
         from livery.workshop import (
             _destinations,
             _extensions,
-            _points,
             _registries,
             _steps,
+            _triggers,
         )
 
         steps, jobs, record, regs, dests = (
             _steps.snapshot(),
-            _points.snapshot(),
+            _triggers.snapshot(),
             _extensions.snapshot(),
             _registries.snapshot(),
             _destinations.snapshot(),
@@ -197,7 +196,7 @@ def mount_state_stays() -> Generator[None, None, None]:
             yield
         finally:
             _steps.restore(steps)
-            _points.restore(jobs)
+            _triggers.restore(jobs)
             _extensions.restore(record)
             _registries.restore(regs)
             _destinations.restore(dests)

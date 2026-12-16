@@ -48,7 +48,7 @@ RUNTIME: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "the project file a member holding the runtime's language carries",
     ),
-    ("_points", "python"): (1, "a runner's interpreter version"),
+    ("_triggers", "python"): (1, "a runner's interpreter version"),
     ("_proved", "python"): (2, "a runner's interpreter version in the platform record"),
     ("_pythons", "pyproject.toml"): (1, "the root's requires-python"),
     ("_shipped_files", "pyproject.toml"): (

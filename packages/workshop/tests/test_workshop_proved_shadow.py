@@ -984,12 +984,12 @@ def test_sharded_ci_leg_ignores_per_vm_image_version_while_unsharded_stays_stric
     monkeypatch.setattr(_proved, "decide_units", _fake_decide)
     assert (
         _quality._proved_decision(
-            clone, run=sharded_run, point="gate", shard=Shard(1, 3)
+            clone, run=sharded_run, trigger="gate", shard=Shard(1, 3)
         )
         is not None
     )
     assert (
-        _quality._proved_decision(clone, run=unsharded_run, point="gate", shard=ONE)
+        _quality._proved_decision(clone, run=unsharded_run, trigger="gate", shard=ONE)
         is not None
     )
     assert seen_exact == [False, True]
@@ -1665,14 +1665,14 @@ def test_proved_decision_scopes_context_to_given_root(
         "[workspace]\nextensions = []\n", encoding="utf-8"
     )
     assert (
-        _quality._proved_decision(with_contract, run=None, point="gate", shard=ONE)
+        _quality._proved_decision(with_contract, run=None, trigger="gate", shard=ONE)
         is None
     )
 
     without_contract = tmp_path / "without-contract"
     without_contract.mkdir()
     assert (
-        _quality._proved_decision(without_contract, run=None, point="gate", shard=ONE)
+        _quality._proved_decision(without_contract, run=None, trigger="gate", shard=ONE)
         is None
     )
 

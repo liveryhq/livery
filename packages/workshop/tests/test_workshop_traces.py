@@ -176,7 +176,7 @@ def test_a_push_beside_no_profiled_run_refuses_naming_both_keys(work: Path) -> N
     refusal, rather than one printing a line the other never sees.
     """
     from livery.footman import Failed
-    from livery.workshop._points import _tracing
+    from livery.workshop._triggers import _tracing
 
     _contract(work, profile=True, timing=False)
     with pytest.raises(Failed) as caught:
@@ -232,7 +232,7 @@ def test_a_contract_that_asks_for_no_push_pushes_nothing_and_says_nothing(
 def test_profile_alone_turns_timing_on_and_the_push_proceeds(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop._points import _pushing, _tracing
+    from livery.workshop._triggers import _pushing, _tracing
 
     _contract(work, profile=True)
     kept, why = _traces.policy(work)
@@ -296,7 +296,7 @@ def test_a_push_origin_refuses_is_named_and_decides_nothing(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The trace is observational: origin's own words, and the job goes on."""
-    from livery.workshop._points import _push_job
+    from livery.workshop._triggers import _push_job
 
     _in_ci(monkeypatch)
     _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
@@ -1166,7 +1166,7 @@ def test_a_commit_nobody_can_walk_from_is_a_root_and_a_loop_cannot_spin(
 def test_a_contract_that_keeps_no_trace_still_records_what_a_run_ran_on(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The record is a row the merge point reads, not a trace anyone pays for.
+    """The record is a row the merge trigger reads, not a trace anyone pays for.
 
     The wave of a squash the forge filed under a tip that moved on is
     found through it, so neither key switches it off.
@@ -1579,8 +1579,8 @@ def test_run_point_spools_check_traces_and_gate_pushes_them_without_403(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """run_point spools check traces locally and batch-pushes them in gate."""
-    from livery.workshop import _points
+    """run_trigger spools check traces locally and batch-pushes them in gate."""
+    from livery.workshop import _triggers
 
     _in_ci(monkeypatch, run="123", leg="check-ubuntu-latest-3.14")
     # Point origin at a nonexistent path to prove check never pushes to git.
@@ -1603,7 +1603,7 @@ def test_run_point_spools_check_traces_and_gate_pushes_them_without_403(
             )
         return 0
 
-    _points.run_point(
+    _triggers.run_trigger(
         work,
         "pull-request",
         "check",
@@ -1635,7 +1635,7 @@ def test_run_point_spools_check_traces_and_gate_pushes_them_without_403(
             )
         return 0
 
-    _points.run_point(work, "pull-request", "gate", spawn=spawn_gate)
+    _triggers.run_trigger(work, "pull-request", "gate", spawn=spawn_gate)
     gate_out = capsys.readouterr().out
     assert "pushed across 2 trace(s)" in gate_out
     assert (

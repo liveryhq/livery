@@ -413,7 +413,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                     # The leg did not run on this pull request, so no
                     # measurement of this closure exists on its
                     # platform: the record's last one stands in, and
-                    # the merge point measures it afresh.
+                    # the merge trigger measures it afresh.
                     carried[suite.path] = (base, current)
                     kept = (
                         f", at closure {current.closure[:12]} since the leg did not run"
@@ -456,10 +456,10 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                     # The leg did not run and no record of any base has
                     # ever measured this suite on its platform: a package
                     # born on this branch. Nothing stands in, the legs that
-                    # ran judge it, and the merge point measures it here.
+                    # ran judge it, and the merge trigger measures it here.
                     print(
                         f"  coverage: leg {leg.label} has no record of"
-                        f" {suite.path} yet; the merge point measures it"
+                        f" {suite.path} yet; the merge trigger measures it"
                     )
                     continue
                 fail(

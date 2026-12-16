@@ -135,7 +135,7 @@ types = ["str"]
 doc = "string value exported to CI entries running on this runner label"
 
 # A scheduled task entry; `every` takes the cadences
-# livery.workshop._points.CADENCES names, which a test holds equal.
+# livery.workshop._triggers.CADENCES names, which a test holds equal.
 [contract.root.ci.tasks]
 types = ["list"]
 doc = "the tasks the workspace adds to its triggers' jobs, after the builtin ones; none when absent"
@@ -555,7 +555,7 @@ doc = "a category, by its name, to the paths it takes, as patterns relative to t
 
 [contract.package.ci]
 types = ["table"]
-doc = "the package's own CI: the points it adds and its runner scope"
+doc = "the package's own CI: the triggers it adds and its runner scope"
 
 [contract.package.ci.platform-neutral]
 types = ["bool"]
@@ -581,7 +581,7 @@ doc = "package-relative POSIX glob patterns matching test files (for example 'te
 types = ["strs"]
 doc = "logical runners for matching test files, each declared in root [ci] runners or [ci] optional-runners"
 
-# A point a package contributes. It declares no grant, secret or
+# A trigger a package contributes. It declares no grant, secret or
 # environment: a scheduled workflow with one on a public repository is
 # a foothold, so such a key is unknown and refuses, and a grant stays
 # the root contract's decision.
@@ -725,7 +725,7 @@ doc = "per-item test selection mode for this package: off, shadow, or on; inheri
 
 [contract.extension.ci]
 types = ["table"]
-doc = "the CI the extension adds to the builtin points"
+doc = "the CI the extension adds to the builtin triggers"
 
 [contract.extension.ci.platform-neutral]
 types = ["bool"]
@@ -733,7 +733,7 @@ doc = "whether packages holding this extension are platform-neutral in CI by def
 
 [contract.extension.ci.jobs]
 types = ["table"]
-doc = "the jobs the extension adds to the builtin points, by point"
+doc = "the jobs the extension adds to the builtin triggers, by trigger"
 
 [contract.extension.ci.jobs."*"]
 types = ["table"]
@@ -741,7 +741,7 @@ doc = "a builtin trigger, by its name: pull-request, merge, scheduled or release
 
 [contract.extension.ci.jobs."*"."*"]
 types = ["table"]
-doc = "a job the extension adds to the point, by name; a name the point already has, declared, inherited or contributed, joins that job: its entries follow the job's own and its plumbing renders on the job under the point's event condition"
+doc = "a job the extension adds to the trigger, by name; a name the trigger already has, declared, inherited or contributed, joins that job: its entries follow the job's own and its plumbing renders on the job under the trigger's event condition"
 
 [contract.extension.ci.jobs."*"."*".access]
 types = ["str"]
@@ -758,7 +758,7 @@ doc = "a workspace-relative directory restored before the job enters and saved a
 
 [contract.extension.ci.jobs."*"."*".collects]
 types = ["str"]
-doc = "the artifact the job downloads before it enters, by the name a job of the point publishes it under, into the directory that job's paths start in; none when absent"
+doc = "the artifact the job downloads before it enters, by the name a job of the trigger publishes it under, into the directory that job's paths start in; none when absent"
 
 [contract.extension.ci.jobs."*"."*".conan-cache]
 types = ["bool"]
@@ -799,7 +799,7 @@ values = ["full", "tags", "2"]
 
 [contract.extension.ci.jobs."*"."*".gates]
 types = ["bool"]
-doc = "whether the gate point's verdict waits for the job; false when absent"
+doc = "whether the trigger's verdict waits for the job; false when absent"
 
 [contract.extension.ci.jobs."*"."*".host-only]
 types = ["bool"]
@@ -962,7 +962,7 @@ doc = "the function naming the system packages the job installs before it enters
 
 [contract.extension.ci.jobs."*"."*".judges]
 types = ["strs"]
-doc = "the tasks that judge the run before the verdict, on a point's own verdict job alone: each runs before the job collects the run's rows, and a red one stops the job before the verdict and the stamp; none when absent"
+doc = "the tasks that judge the run before the verdict, on a trigger's own verdict job alone: each runs before the job collects the run's rows, and a red one stops the job before the verdict and the stamp; none when absent"
 
 [contract.extension.ci.jobs."*"."*".labels]
 types = ["str"]
@@ -970,7 +970,7 @@ doc = "the function naming the runner labels the job fans out to, one leg each, 
 
 [contract.extension.ci.jobs."*"."*".needs]
 types = ["strs"]
-doc = "the jobs of the point this one waits for; on a join, the jobs the joined job waits for besides its own, where the point has that job of its own, and a join of a job the point inherits names none; none when absent"
+doc = "the jobs of the trigger this one waits for; on a join, the jobs the joined job waits for besides its own, where the trigger has that job of its own, and a join of a job the trigger inherits names none; none when absent"
 
 [contract.extension.ci.jobs."*"."*".paths]
 types = ["strs"]
@@ -978,7 +978,7 @@ doc = "the paths the artifact the job publishes carries, as the forge globs them
 
 [contract.extension.ci.jobs."*"."*".publishes]
 types = ["str"]
-doc = "the artifact the job uploads after its entries, by name, so a job of the point can collect it; none when absent"
+doc = "the artifact the job uploads after its entries, by name, so a job of the trigger can collect it; none when absent"
 
 [contract.extension.ci.jobs."*"."*".retention-days]
 types = ["int"]
@@ -2191,7 +2191,7 @@ combine = "nearest"
 [toolroom]
 requires = ["uv"]
 
-# The members a job of the release point builds before the wave, each
+# The members a job of the release trigger builds before the wave, each
 # member's path to the job's name. The wave publishes what the run
 # collected for them instead of building them again, and the entry
 # installs those of them uv installs after the tools. A member two
@@ -2342,7 +2342,7 @@ fixes = { command = "" }
 doc = "the name of a branded App, a script on PATH that runs the workshop with this extension's verbs; none by default"
 type = "str"
 default = ""
-read = "livery.workshop._seeds:app_option"
+read = "livery.workshop._scaffolding:app_option"
 
 # The base's own Python bootstrap registry: root pyproject.toml and
 # `fm sync` read [[registries.python]] before any extension (including

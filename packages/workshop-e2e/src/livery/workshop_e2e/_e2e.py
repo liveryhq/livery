@@ -829,11 +829,11 @@ LOOP_MEMBERS: tuple[LoopMember, ...] = (
 )
 
 
-#: The member that contributes a point, and the point's name.
+#: The member that contributes a trigger, and the trigger's name.
 CONTRIBUTING_MEMBER = "loop-echo"
-CONTRIBUTED_POINT = "echo-audit"
+CONTRIBUTED_TRIGGER = "echo-audit"
 
-#: The verb the loop's contract schedules at the nightly point: it
+#: The verb the loop's contract schedules at the scheduled trigger: it
 #: verifies the member's released wheel against its own tests.
 VERIFY_TASK = "release.verify"
 
@@ -2157,7 +2157,7 @@ def _watch(
     The runs judged are the ones this pass caused: every run the
     commit's own events started, and the dispatched runs *require*
     names. A run dispatched at the same commit by something else (the
-    merge point re-dispatching a wave that already failed there) is
+    merge trigger re-dispatching a wave that already failed there) is
     named once and left to the scenario that owns it, so a birth is
     never judged by a wave it did not cause. *require* names
     workflows that must appear before the wait ends: a workflow
@@ -2521,7 +2521,7 @@ def _ensure_members(
                 body.rstrip("\n")
                 + "\n\n# A trigger of this member's own, run by hand in the loop.\n"
                 + "[[ci.trigger]]\n"
-                + f'name = "{CONTRIBUTED_POINT}"\n'
+                + f'name = "{CONTRIBUTED_TRIGGER}"\n'
                 + 'task = "extensions"\n'
                 # The environment's runner, as the root's runners name
                 # it: the hosted label on the docker rig, the host
@@ -3311,12 +3311,12 @@ def _prove_tests_leg(root: Path, kind: str) -> None:
 
 
 def _prove_nightly(root: Path, kind: str) -> None:
-    """Prove the nightly point by hand: dispatched, followed to green, read back.
+    """Prove the scheduled trigger by hand: dispatched, followed to green.
 
     The loop's contract schedules the released member's verification
-    at the nightly point, so the dispatched run proves a task attached
+    at the scheduled trigger, so the dispatched run proves a task attached
     through the contract with no YAML change, and the verbs that
-    start and read a point run against the real runner. After the
+    start and read a trigger run against the real runner. After the
     release act, so the verification has a wheel to install.
     """
     code = _loop_fm(
@@ -3332,11 +3332,11 @@ def _prove_nightly(root: Path, kind: str) -> None:
             f"the loop's `{footman.prog()} ci.status --trigger=scheduled` did not"
             " read the dispatched run green"
         )
-    from livery.workshop import point_runs
+    from livery.workshop import trigger_runs
 
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
-    run = point_runs(repo, "scheduled", limit=1)[0]
+    run = trigger_runs(repo, "scheduled", limit=1)[0]
     # The scheduled jobs record the run's row themselves; the row names
     # the scheduled verification among the tasks a job ran.
     _require_task(run_facts(root, run.id), "scheduled", VERIFY_TASK)
@@ -3369,11 +3369,11 @@ def _prove_dispatched_gate(root: Path, kind: str) -> None:
             f"the loop's `{footman.prog()} ci.status --trigger=pull-request` did not"
             " read the dispatched run green"
         )
-    from livery.workshop import point_runs
+    from livery.workshop import trigger_runs
 
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
-    run = point_runs(repo, "pull-request", limit=1)[0]
+    run = trigger_runs(repo, "pull-request", limit=1)[0]
     if run.event != "workflow_dispatch":
         fail(
             f"the newest gate run {run.id} is a {run.event} run, not the"
@@ -3384,46 +3384,46 @@ def _prove_dispatched_gate(root: Path, kind: str) -> None:
     _prove_shards(root, run, facts, ran=True)
     print(
         f"  gate: proven by hand (run {run.id}: dispatched, followed to green,"
-        " the full gate ran, and the point read back green)"
+        " the full gate ran, and the trigger read back green)"
     )
 
 
-def _prove_contributed_point(root: Path, kind: str) -> None:
-    """Prove the member's point: dispatched, followed to green, its task run.
+def _prove_contributed_trigger(root: Path, kind: str) -> None:
+    """Prove the member's trigger: dispatched, followed to green, task run.
 
-    The member's contract declares the point; the rendered shell is
+    The member's contract declares the trigger; the rendered shell is
     the loop's own output, so the proof is the real runner running
-    the declared task through ``ci.run`` and the point reading back
-    green through the point's own reader.
+    the declared task through ``ci.run`` and the trigger reading back
+    green through the trigger's own reader.
     """
     code = _loop_fm(
         root,
         "ci.dispatch",
-        f"--trigger={CONTRIBUTED_POINT}",
+        f"--trigger={CONTRIBUTED_TRIGGER}",
         "--interval=5",
         nofail=True,
     )
     if code:
         fail(
-            f"the loop's `{footman.prog()} ci.dispatch --trigger={CONTRIBUTED_POINT}`"
+            f"the loop's `{footman.prog()} ci.dispatch --trigger={CONTRIBUTED_TRIGGER}`"
             f" exited {code}"
         )
-    if _loop_fm(root, "ci.status", f"--trigger={CONTRIBUTED_POINT}", nofail=True):
+    if _loop_fm(root, "ci.status", f"--trigger={CONTRIBUTED_TRIGGER}", nofail=True):
         fail(
-            f"the loop's `{footman.prog()} ci.status --trigger={CONTRIBUTED_POINT}`"
+            f"the loop's `{footman.prog()} ci.status --trigger={CONTRIBUTED_TRIGGER}`"
             " did not read the dispatched run green"
         )
-    from livery.workshop import point_runs
+    from livery.workshop import trigger_runs
 
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
-    run = point_runs(repo, CONTRIBUTED_POINT, root)[0]
-    # The point's job records the run's row itself; the row names the
+    run = trigger_runs(repo, CONTRIBUTED_TRIGGER, root)[0]
+    # The trigger's job records the run's row itself; the row names the
     # member's declared task among the tasks the job ran.
-    _require_task(run_facts(root, run.id), CONTRIBUTED_POINT, "extensions")
+    _require_task(run_facts(root, run.id), CONTRIBUTED_TRIGGER, "extensions")
     print(
-        f"  {CONTRIBUTED_POINT}: proven by hand (run {run.id}: the contributed"
-        " point dispatched, its task run, and the point read back green)"
+        f"  {CONTRIBUTED_TRIGGER}: proven by hand (run {run.id}: the contributed"
+        " trigger dispatched, its task run, and the trigger read back green)"
     )
 
 
@@ -4650,9 +4650,9 @@ def _release_act(root: Path, kind: str, *, with_queue: bool = False) -> None:
                 break
             # The wave's red run, readable here and nowhere else once a
             # hosted job's forge is gone.
-            from livery.workshop import point_runs
+            from livery.workshop import trigger_runs
 
-            for run in point_runs(repo, "release", root, limit=3):
+            for run in trigger_runs(repo, "release", root, limit=3):
                 if run.conclusion == "failure":
                     print(red_jobs_text(repo, run))
                     break
@@ -4691,10 +4691,10 @@ def _release_act(root: Path, kind: str, *, with_queue: bool = False) -> None:
     # The served version is the same whether the wheels job built the
     # native member's wheels or the publish job built its own runner's;
     # the publish job's log says which. The wave just followed is the
-    # release point's newest run.
-    from livery.workshop import point_runs
+    # release trigger's newest run.
+    from livery.workshop import trigger_runs
 
-    wave = point_runs(repo, "release", root, limit=1)[0]
+    wave = trigger_runs(repo, "release", root, limit=1)[0]
     for member in members_for(names):
         if "nanobind" in member.holds():
             _require_prebuilt(repo, wave, _contract_name(root, member.name))
@@ -5192,7 +5192,7 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario(
         "contributed-point",
         ("members",),
-        lambda p: _prove_contributed_point(_at(p), p.forge),
+        lambda p: _prove_contributed_trigger(_at(p), p.forge),
     ),
 )
 
@@ -5389,7 +5389,7 @@ def e2e(
     names, or both, comma-separated. The sets are ``develop``
     (birth, the verified skip, the members, the scoped leg), the
     default, ``release`` (develop and the release act), ``points``
-    (the nightly, the dispatched gate, the contributed point),
+    (the scheduled, the dispatched gate, the contributed trigger),
     ``extension`` (birth and the members) and ``all``; a scenario's
     needs run first, once. ``--scenario=queue`` enables the ``queue``
     extension and ``[ci] main-check = "never"``, opens three queued PRs

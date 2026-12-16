@@ -638,16 +638,16 @@ def _check_gitlab_queue_branch_isolation(text: str) -> list[Finding]:
 
 def _extra_isolated_jobs(root: Path) -> list[tuple[str, str, str, str]]:
     """Non-builtin isolated Tier 1 jobs: ``(workflow, job, module, environment)``."""
-    from livery.workshop._points import emitted_points, queue_enabled
+    from livery.workshop._triggers import emitted_triggers, queue_enabled
 
     builtin = {("ci.yml", "govern"), ("release.yml", "publish")}
     found: list[tuple[str, str, str, str]] = []
     seen: set[tuple[str, str]] = set(builtin)
     try:
-        all_points = emitted_points(root)
+        all_triggers = emitted_triggers(root)
     except Exception:
-        all_points = ()
-    for point in all_points:
+        all_triggers = ()
+    for point in all_triggers:
         for job in point.jobs:
             if job.joins or not job.isolated:
                 continue
@@ -1080,11 +1080,11 @@ def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[F
                     )
                 )
         known_envs = set(managed_by_name) | preserved_environments(root)
-        from livery.workshop._points import emitted_points
+        from livery.workshop._triggers import emitted_triggers
 
         if any(
             job.name == "pages" and (job.when is None or job.when(root))
-            for point in emitted_points(root)
+            for point in emitted_triggers(root)
             for job in point.jobs
             if not job.joins
         ):

@@ -109,7 +109,7 @@ measurer is.
 
 What the carry gives up: an unchanged line whose reachability changed
 elsewhere, its only caller on another platform removed, say, keeps its
-carried reading until the merge point's full run measures the file
+carried reading until the merge trigger's full run measures the file
 afresh. A run of the pull request on every leg corrects it sooner.
 
 ## The record

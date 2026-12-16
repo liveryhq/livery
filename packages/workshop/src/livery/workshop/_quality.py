@@ -131,7 +131,7 @@ def _context(
     fix: bool = False,
     files: tuple[str, ...] = (),
     safe: bool = False,
-    point: str = "",
+    trigger: str = "",
     shard: Shard = ONE,
     tests: Mapping[str, tuple[str, ...]] | None = None,
     examples: tuple[str, ...] = (),
@@ -172,7 +172,7 @@ def _context(
         fix=fix,
         files=files,
         safe=safe,
-        trigger=point,
+        trigger=trigger,
         shard=shard,
         changes=changes,
         arguments=arguments,
@@ -301,7 +301,7 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
             if run is not None
             else ""
         )
-        trigger = _current_point()
+        trigger = _current_trigger()
         immediate: list[_proved.Observation] = []
         deferred: list[_proved.Observation] = []
         for outcome in outcomes:
@@ -440,7 +440,7 @@ def _proved_decision(
     root: Path,
     *,
     run: RunContext | None,
-    point: str,
+    trigger: str,
     shard: Shard,
     pre_fix: Callable[[], None] | None = None,
     announce_runner_skips: bool = False,
@@ -451,7 +451,7 @@ def _proved_decision(
     try:
         ctx_all = _context(
             root=root if (root / "workshop.toml").is_file() else None,
-            point=point,
+            trigger=trigger,
             shard=shard,
             announce_runner_skips=announce_runner_skips,
         )
@@ -470,7 +470,7 @@ def _proved_decision(
             pre_fix()
             ctx_all = _context(
                 root=root if (root / "workshop.toml").is_file() else None,
-                point=point,
+                trigger=trigger,
                 shard=shard,
             )
             candidates = _candidate_units(ctx_all)
@@ -736,7 +736,7 @@ def check(
         fail(arguments_refusal(verb, _steps.steps_by_name().values()))
     if paths:
         _check_files(
-            paths, fix=fix or safe_fix, safe=safe_fix, point=trigger, shard=chosen
+            paths, fix=fix or safe_fix, safe=safe_fix, trigger=trigger, shard=chosen
         )
         return
     root = workspace_root()
@@ -750,7 +750,7 @@ def check(
             full=full,
             fix=fix or safe_fix,
             base=base,
-            point=trigger,
+            trigger=trigger,
             safe=safe_fix,
             shard=chosen,
         )
@@ -893,7 +893,7 @@ def _check_files(
     *,
     fix: bool,
     safe: bool,
-    point: str,
+    trigger: str,
     shard: Shard = ONE,
     judge: bool = True,
     only: frozenset[str] | None = None,
@@ -958,7 +958,7 @@ def _check_files(
         files=files,
         tests=tests,
         safe=safe,
-        point=point,
+        trigger=trigger,
         shard=shard,
         arguments=arguments,
     )
@@ -975,7 +975,7 @@ def run_steps(
     *,
     fix: bool = False,
     safe_fix: bool = False,
-    point: str = "",
+    trigger: str = "",
     shard: str = "",
     arguments: tuple[str, ...] = (),
 ) -> None:
@@ -1007,7 +1007,7 @@ def run_steps(
             paths,
             fix=fix or safe_fix,
             safe=safe_fix,
-            point=point,
+            trigger=trigger,
             shard=chosen,
             only=only,
             arguments=arguments,
@@ -1017,7 +1017,7 @@ def run_steps(
     context = _context(
         fix=fix or safe_fix,
         safe=safe_fix,
-        point=point,
+        trigger=trigger,
         shard=chosen,
         arguments=arguments,
         announce_runner_skips=True,
@@ -1068,14 +1068,14 @@ def fix_files(paths: tuple[str, ...], *, safe: bool = True) -> None:
     safe, which never remove code an edit in flight still needs; an
     agent's post-edit hook runs it after each edit.
     """
-    _check_files(paths, fix=True, safe=safe, point="", judge=False)
+    _check_files(paths, fix=True, safe=safe, trigger="", judge=False)
 
 
 def _run_check(
     full: bool,
     fix: bool,
     base: str,
-    point: str = "",
+    trigger: str = "",
     safe: bool = False,
     shard: Shard = ONE,
 ) -> None:
@@ -1107,7 +1107,7 @@ def _run_check(
     # The scheduled trigger and a manual dispatch pay the whole gate: the
     # proved record is set aside so a scheduled audit or an explicit
     # dispatch proves the checkout fresh.
-    scheduled = _current_point() == "scheduled"
+    scheduled = _current_trigger() == "scheduled"
     dispatched = run is not None and run.event == "workflow_dispatch"
     if scheduled:
         print("  scheduled: the whole gate, the proved record set aside")
@@ -1121,7 +1121,7 @@ def _run_check(
             else None
         )
         anchor = sibling if sibling is not None else planned
-        decided = _proved_decision(root_for_ci, run=run, point=point, shard=shard)
+        decided = _proved_decision(root_for_ci, run=run, trigger=trigger, shard=shard)
         if decided is not None or anchor is not None:
             proving_branch = ""
             if decided is not None:
@@ -1152,7 +1152,7 @@ def _run_check(
                 proved_units = decision.proved
                 running_units = decision.running
             else:
-                ctx_all = _context(point=point, shard=shard)
+                ctx_all = _context(trigger=trigger, shard=shard)
                 proved_units = frozenset()
                 running_units = tuple(
                     (rec, tgt, "no row") for rec, tgt in _candidate_units(ctx_all)
@@ -1255,7 +1255,7 @@ def _run_check(
             pre_fix = (
                 (
                     lambda: walk(
-                        _context(fix=True, safe=safe, point=point, shard=shard),
+                        _context(fix=True, safe=safe, trigger=trigger, shard=shard),
                         judge=False,
                     )
                 )
@@ -1266,7 +1266,7 @@ def _run_check(
             decided = _proved_decision(
                 root_for_ci,
                 run=None,
-                point=point,
+                trigger=trigger,
                 shard=shard,
                 pre_fix=pre_fix,
                 announce_runner_skips=True,
@@ -1298,7 +1298,7 @@ def _run_check(
         _context(
             fix=fix,
             safe=safe,
-            point=point,
+            trigger=trigger,
             shard=shard,
             announce_runner_skips=not announced_skips,
         ),
@@ -1306,7 +1306,7 @@ def _run_check(
     )
 
 
-def _current_point() -> str:
+def _current_trigger() -> str:
     """The trigger this process runs at; pull-request outside CI."""
     import os
 
@@ -1448,9 +1448,11 @@ def proved_decision(
     root: Path,
     *,
     run: RunContext | None,
-    point: str,
+    trigger: str,
     shard: Shard,
     pre_fix: Callable[[], None] | None = None,
 ) -> tuple[PhaseContext, Any, Any] | None:
     """Compute the proved-record gate decision; public alias of `_proved_decision`."""
-    return _proved_decision(root, run=run, point=point, shard=shard, pre_fix=pre_fix)
+    return _proved_decision(
+        root, run=run, trigger=trigger, shard=shard, pre_fix=pre_fix
+    )

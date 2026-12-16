@@ -495,7 +495,7 @@ def test_sweep_proved_store_prunes_orphan_reads_and_expired_kept_parts(
 def test_main_check_policy_defaults_and_overrides(tmp_path: Path) -> None:
     """[ci] main-check defaults to never with queue enabled, if-unproved otherwise."""
     from livery.footman import Failed
-    from livery.workshop._points import main_check_policy, queue_enabled
+    from livery.workshop._triggers import main_check_policy, queue_enabled
 
     # Missing workshop.toml defaults to if-unproved / queue disabled.
     empty = tmp_path / "empty"
@@ -1132,7 +1132,7 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Batch-member skips check without promotion; tip promotes on main."""
-    from livery.workshop import BatchProvenance, _points, write_batch_provenance
+    from livery.workshop import BatchProvenance, _triggers, write_batch_provenance
 
     work, store = _init_repo_with_remote(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
@@ -1347,14 +1347,16 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
         == []
     )
 
-    # run_point fast-exits merge/docs and skips merge-only gate tasks.
-    monkeypatch.setattr(_points, "run_context", lambda: m1_run)
-    monkeypatch.setattr(_points, "state_store", lambda _root: store)
-    monkeypatch.setattr(_points, "_CONTRIBUTED_JOBS", dict(_points._CONTRIBUTED_JOBS))
-    _points.contribute_job(
+    # run_trigger fast-exits merge/docs and skips merge-only gate tasks.
+    monkeypatch.setattr(_triggers, "run_context", lambda: m1_run)
+    monkeypatch.setattr(_triggers, "state_store", lambda _root: store)
+    monkeypatch.setattr(
+        _triggers, "_CONTRIBUTED_JOBS", dict(_triggers._CONTRIBUTED_JOBS)
+    )
+    _triggers.contribute_job(
         "pull-request",
-        _points.Job("docs"),
-        entries=(_points.Entry("pull-request", "docs", "docs.build"),),
+        _triggers.Job("docs"),
+        entries=(_triggers.Entry("pull-request", "docs", "docs.build"),),
         gates=True,
         extension="docs",
     )
@@ -1364,7 +1366,7 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
         spawned.append(argv)
         return 0
 
-    _points.run_point(work, "pull-request", "docs", spawn=_record_docs)
+    _triggers.run_trigger(work, "pull-request", "docs", spawn=_record_docs)
     assert spawned == []
 
     gate_spawned: list[list[str]] = []
@@ -1373,7 +1375,7 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
         gate_spawned.append(argv)
         return 0
 
-    _points.run_point(work, "pull-request", "gate", spawn=_record_gate)
+    _triggers.run_trigger(work, "pull-request", "gate", spawn=_record_gate)
     gate_tasks = [argv[-1] if len(argv) == 2 else argv[1] for argv in gate_spawned]
     assert "janitor" not in gate_tasks
     assert any("ci.fold" in " ".join(argv) for argv in gate_spawned)
@@ -1872,7 +1874,7 @@ def test_gitlab_parallel_matrix_jobs_satisfy_verdict_and_stamp_proved_tree(
     """GitLab ``check: [1of2]`` / ``[2of2]`` jobs satisfy verdict & proved/trees."""
     from livery.forge import Job, Run
     from livery.forge.testing import FakeForge
-    from livery.workshop import _ci_context, _points, read_proved_tree
+    from livery.workshop import _ci_context, _triggers, read_proved_tree
 
     work, store = _init_repo_with_remote(tmp_path)
     (work / "workshop.toml").write_text(
@@ -1932,7 +1934,7 @@ def test_gitlab_parallel_matrix_jobs_satisfy_verdict_and_stamp_proved_tree(
     red_after = _ci_tasks.verdict_flow(repo, needs=("check",), job="gate", root=work)
     assert any("check: [2of2]" in line for line in red_after)
 
-    # _points._row_matches_point recognizes GitLab matrix keys too.
-    assert _points._row_matches_point(  # pyright: ignore[reportPrivateUsage]
+    # _triggers._row_matches_trigger recognizes GitLab matrix keys too.
+    assert _triggers._row_matches_trigger(  # pyright: ignore[reportPrivateUsage]
         {"jobs": {"scheduled: [3.14]": {}}}, "scheduled"
     )

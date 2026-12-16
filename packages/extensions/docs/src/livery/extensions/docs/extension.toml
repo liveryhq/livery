@@ -164,7 +164,7 @@ verb = false
 [fragments."overrides/main.html"]
 render = "livery.extensions.docs._overrides:overrides_template"
 
-# The strict site build: the gate point's verdict waits for it. The
+# The strict site build: the pull-request trigger's verdict waits for it. The
 # tags are fetched so the release view renders from the receipts; a
 # tagless clone renders its no-tags fallback page instead.
 [ci.jobs.pull-request.docs]
@@ -193,13 +193,13 @@ reads = [
     { category = "generated" },
 ]
 
-# On the merge point the docs job keeps the site it built, so the
+# On the merge trigger the docs job keeps the site it built, so the
 # site is built once per run.
 [ci.jobs.merge.docs]
 publishes = "site"
 paths = ["site"]
 
-# On the merge point the gate job takes the built site after its
+# On the merge trigger the gate job takes the built site after its
 # verdict, after the union it judged, and publishes it: docs.publish
 # runs the deploy phase on the site, puts each declared coverage
 # report's tree into it, and publishes it through the configured

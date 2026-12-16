@@ -1,7 +1,7 @@
 """The ``scikit-build-core`` extension's CLI task, loaded via ``footman.tasks``.
 
 Registers the ``scikit-build-core`` group and its hidden ``wheels`` verb, which
-each leg of the release point's ``scikit-build-wheels`` job runs.
+each leg of the release trigger's ``scikit-build-wheels`` job runs.
 """
 
 from __future__ import annotations

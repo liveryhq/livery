@@ -384,23 +384,23 @@ def test_ci_dispatch_refuses_the_merge_and_release_points_and_starts_the_gate(
 
     fake, root = rig
     repo = fake.repository(OWNER, NAME)
-    # The refusals first: a point without an entry names what starts
+    # The refusals first: a trigger without an entry names what starts
     # it, and the release names the verb that dispatches the wave.
-    with pytest.raises(_FAILURES, match="the merge point has no dispatch entry"):
-        _ci_tasks.dispatch_flow(repo, point="merge", ref="main")
+    with pytest.raises(_FAILURES, match="the merge trigger has no dispatch entry"):
+        _ci_tasks.dispatch_flow(repo, trigger="merge", ref="main")
     with pytest.raises(_FAILURES, match="starts pull-request, scheduled"):
-        _ci_tasks.dispatch_flow(repo, point="merge", ref="main")
+        _ci_tasks.dispatch_flow(repo, trigger="merge", ref="main")
     with pytest.raises(_FAILURES, match=r"workflow\.release\.dispatch"):
-        _ci_tasks.dispatch_flow(repo, point="release", ref="main")
-    with pytest.raises(_FAILURES, match="'weekly' is not a point"):
-        _ci_tasks.dispatch_flow(repo, point="weekly", ref="main")
+        _ci_tasks.dispatch_flow(repo, trigger="release", ref="main")
+    with pytest.raises(_FAILURES, match="'weekly' is not a trigger"):
+        _ci_tasks.dispatch_flow(repo, trigger="weekly", ref="main")
     assert repo.checks.runs(event="workflow_dispatch") == ()
     # The pull-request dispatches on main; without --follow the run is named
     # and the exit says it moves.
     sha = fake.push(OWNER, NAME, "main")
     code = _ci_tasks.dispatch_flow(
         repo,
-        point="pull-request",
+        trigger="pull-request",
         ref="main",
         follow=False,
         interval=0.05,
@@ -408,14 +408,14 @@ def test_ci_dispatch_refuses_the_merge_and_release_points_and_starts_the_gate(
     )
     assert code == EXIT_PENDING
     out = capsys.readouterr().out
-    assert "dispatched the pull-request point on main (ci.yml)" in out
+    assert "dispatched the pull-request trigger on main (ci.yml)" in out
     (run,) = repo.checks.runs(event="workflow_dispatch")
     assert f"pull-request: run {run.id}" in out
-    # Settled, the point's own reader answers green for the dispatched
+    # Settled, the trigger's own reader answers green for the dispatched
     # run, whatever commit it checked.
     fake.settle(OWNER, NAME, sha)
-    assert _ci_tasks.runs_status_flow(repo, root, point="pull-request") == 0
-    assert "green: 1 run(s) for the pull-request point" in capsys.readouterr().out
+    assert _ci_tasks.runs_status_flow(repo, root, trigger="pull-request") == 0
+    assert "green: 1 run(s) for the pull-request trigger" in capsys.readouterr().out
 
 
 def test_a_dispatch_s_only_refuses_first_then_reaches_the_forge(
@@ -425,14 +425,14 @@ def test_a_dispatch_s_only_refuses_first_then_reaches_the_forge(
 ) -> None:
     fake, _root = rig
     repo = fake.repository(OWNER, NAME)
-    # The refusals first, before anything is dispatched: a point that
+    # The refusals first, before anything is dispatched: a trigger that
     # takes no --only, and a task the scheduled trigger does not run.
     with pytest.raises(
-        _FAILURES, match="the pull-request point takes no --only; scheduled does"
+        _FAILURES, match="the pull-request trigger takes no --only; scheduled does"
     ):
-        _ci_tasks.dispatch_flow(repo, point="pull-request", ref="main", only="check")
+        _ci_tasks.dispatch_flow(repo, trigger="pull-request", ref="main", only="check")
     with pytest.raises(_FAILURES, match="--only names bogus, which it does not run"):
-        _ci_tasks.dispatch_flow(repo, point="scheduled", ref="main", only="bogus")
+        _ci_tasks.dispatch_flow(repo, trigger="scheduled", ref="main", only="bogus")
     assert repo.checks.runs(event="workflow_dispatch") == ()
     # Then the names reach the forge as the scheduled workflow's input, and the
     # line says the run takes them alone.
@@ -449,7 +449,7 @@ def test_a_dispatch_s_only_refuses_first_then_reaches_the_forge(
     fake.push(OWNER, NAME, "main")
     _ci_tasks.dispatch_flow(
         repo,
-        point="scheduled",
+        trigger="scheduled",
         ref="main",
         only="doctor",
         follow=False,
@@ -458,7 +458,7 @@ def test_a_dispatch_s_only_refuses_first_then_reaches_the_forge(
     )
     assert sent == [{"only": "doctor"}]
     assert (
-        "dispatched the scheduled point on main (scheduled.yml), running doctor alone"
+        "dispatched the scheduled trigger on main (scheduled.yml), running doctor alone"
         in capsys.readouterr().out
     )
 
