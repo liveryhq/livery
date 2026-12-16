@@ -1,0 +1,71 @@
+{#-
+  livery repository palette override (docs.livery.sh).
+  Keeps Zensical's native __palette_0/1/2 inputs intact while presenting the
+  unified 3-state (System / Light / Dark) segmented switcher from livery.sh.
+-#}
+<form class="md-header__option livery-palette-form" data-md-component="palette">
+  {% for option in config.theme.palette %}
+    {% set scheme  = option.scheme  | d("default", true) %}
+    {% set primary = option.primary | d("indigo", true) %}
+    {% set accent  = option.accent  | d("indigo", true) %}
+    <input
+      class="md-option"
+      data-md-color-media="{{ option.media }}"
+      data-md-color-scheme="{{ scheme | replace(' ', '-') }}"
+      data-md-color-primary="{{ primary | replace(' ', '-') }}"
+      data-md-color-accent="{{ accent | replace(' ', '-') }}"
+      aria-hidden="true"
+      type="radio"
+      name="__palette"
+      id="__palette_{{ loop.index0 }}"
+    >
+    <span hidden></span>
+  {% endfor %}
+  <div class="livery-theme-switcher" role="radiogroup" aria-label="Color theme">
+    <button
+      type="button"
+      class="livery-theme-opt"
+      role="radio"
+      aria-checked="true"
+      data-theme-option="system"
+      title="System theme"
+      aria-label="System theme"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2" y="3" width="20" height="14" rx="2" />
+        <line x1="8" y1="21" x2="16" y2="21" />
+        <line x1="12" y1="17" x2="12" y2="21" />
+      </svg>
+    </button>
+    <button
+      type="button"
+      class="livery-theme-opt"
+      role="radio"
+      aria-checked="false"
+      data-theme-option="light"
+      title="Light theme"
+      aria-label="Light theme"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2" /><path d="M12 20v2" />
+        <path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" />
+        <path d="M2 12h2" /><path d="M20 12h2" />
+        <path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+      </svg>
+    </button>
+    <button
+      type="button"
+      class="livery-theme-opt"
+      role="radio"
+      aria-checked="false"
+      data-theme-option="dark"
+      title="Dark theme"
+      aria-label="Dark theme"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+      </svg>
+    </button>
+  </div>
+</form>

@@ -1,0 +1,69 @@
+{#-
+  livery repository header override (docs.livery.sh).
+  Matches livery.sh, livery.sh/start/, tools.livery.sh, and examples.livery.sh
+  while keeping Zensical's mobile drawer, search modal, and sticky section tabs.
+-#}
+{% set class = "md-header livery-site-header" %}
+{% if "navigation.tabs.sticky" in features %}
+  {% set class = class ~ " md-header--shadow md-header--lifted" %}
+{% elif "navigation.tabs" not in features %}
+  {% set class = class ~ " md-header--shadow" %}
+{% endif %}
+<header class="{{ class }}" data-md-component="header">
+  <nav class="md-header__inner md-grid livery-header-inner" aria-label="{{ lang.t('header') }}">
+    <div class="livery-header-left">
+      <label class="md-header__button md-icon livery-drawer-btn" for="__drawer" aria-label="{{ lang.t('nav') }}">
+        {% set icon = config.theme.icon.menu or "material/menu" %}
+        {% include ".icons/" ~ icon ~ ".svg" %}
+      </label>
+      <div class="livery-brand-group">
+        <a href="https://livery.sh/" class="livery-brand">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="4" rx="1" stroke="currentColor" stroke-width="1.6" />
+            <rect x="3" y="10.5" width="14" height="3.5" rx="1" stroke="currentColor" stroke-width="1.6" opacity="0.75" />
+            <rect x="3" y="16.5" width="9" height="3.5" rx="1" fill="var(--livery-accent)" />
+          </svg>
+          <span class="livery-mono">livery</span>
+          <span class="livery-mono livery-brand-tld">.sh</span>
+        </a>
+        <span class="livery-brand-sep livery-mono" aria-hidden="true">/</span>
+        <a href="{{ config.extra.homepage | d(nav.homepage.url, true) | url }}" class="livery-brand-section livery-mono" data-md-component="logo">docs</a>
+      </div>
+    </div>
+
+    <div class="livery-nav-links" role="navigation" aria-label="Primary">
+      <a href="https://livery.sh/">Home</a>
+      <a href="https://livery.sh/start/">Start</a>
+      <a href="https://tools.livery.sh/">Tools</a>
+      <a href="https://examples.livery.sh/">Examples</a>
+      <a href="{{ config.extra.homepage | d(nav.homepage.url, true) | url }}" aria-current="page">Docs</a>
+    </div>
+
+    <div class="livery-header-actions">
+      {% if "search" in config.plugins %}
+        {% set search = config.plugins["search"] | attr("config") %}
+        {% if search.enabled %}
+          <label class="md-header__button md-icon livery-search-icon-btn" for="__search" aria-label="{{ lang.t('search') }}">
+            {% set icon = config.theme.icon.search or "material/magnify" %}
+            {% include ".icons/" ~ icon ~ ".svg" %}
+          </label>
+          {% include "partials/search.html" %}
+        {% endif %}
+      {% endif %}
+      {% if config.theme.palette %}
+        {% if not config.theme.palette is mapping %}
+          {% include "partials/palette.html" %}
+        {% endif %}
+      {% endif %}
+      {% if not config.theme.palette is mapping %}
+        {% include "partials/javascripts/palette.html" %}
+      {% endif %}
+      <a href="https://github.com/liveryhq/livery" class="livery-btn-ghost">GitHub &#8599;</a>
+    </div>
+  </nav>
+  {% if "navigation.tabs.sticky" in features %}
+    {% if "navigation.tabs" in features %}
+      {% include "partials/tabs.html" %}
+    {% endif %}
+  {% endif %}
+</header>
