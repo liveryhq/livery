@@ -1,6 +1,6 @@
 # Repository cleanup before review fixes
 
-Status: Phases C1 to C4 done 2026-12-16; Phases C5 and C6 pending (derived from `../livery-review/CLEANUP.md` against `5c7fcc897`).
+Status: Phases C1 to C5 done 2026-12-16; Phase C6 pending (derived from `../livery-review/CLEANUP.md` against `5c7fcc897`).
 
 ## Ground-truth contracts (do not violate)
 
@@ -125,9 +125,9 @@ Each phase is small enough to land gate-green and merge alone.
 - Run `fm sync` so rendered verb rules (`.claude/rules/07-verbs.extensions.md`) and workflow rules update cleanly.
 
 **Acceptance:**
-- [ ] `fm --all --list` output contains none of `caches.clear`, `release.prepare`, `release.check-tag`, `lodge.credential`, `shell.prepare`, `toolroom.index.sign`, `workflow.update.dependencies`, or `toolroom.pages`, and still contains `lock`, `shell`, `workflow.update`, `toolroom.docs`, `toolroom.observe`, `ci.runs`, `new.answer`, and `toolroom.owed`.
-- [ ] `fm test packages/workshop packages/extensions/workflow packages/lodge packages/toolroom-registry` exits 0, including tests verifying `fm workflow.update foo` scopes to `foo` and `fm toolroom.docs` generates tool pages and `colour.md`.
-- [ ] `fm check` exits 0.
+- [x] `fm -C=.claude/worktrees/cleanup-c5 --all --list` (192 verbs) contains none of `caches`, `caches.clear`, `release.prepare`, `release.check-tag`, `lodge.credential`, `shell.prepare`, `toolroom.index.sign`, `workflow.update.dependencies`, or `toolroom.pages`, and still contains `lock`, `shell`, `workflow.update`, `toolroom.docs`, `toolroom.observe`, `ci.runs`, `new.answer`, `toolroom.owed`, `release.verify`, and `release.driver`.
+- [x] `fm test` across `packages/workshop`, `packages/extensions/workflow`, `packages/lodge`, and `packages/toolroom-registry` exits 0, including new tests verifying `workflow.update foo --armed` scopes to `("foo",)`, `toolroom.docs` writes tool pages, `nav.tools.toml`, and `colour.md`, and `python -m livery.lodge._credential` still serves lodge credentials.
+- [x] `fm -C=.claude/worktrees/cleanup-c5 check` exits 0 (`ok check (4m24s)`, 367 units proved green).
 
 ### Phase C6: Replace all 26 `.lstrip("./")` calls with prefix-safe path normalisation (`D1`)
 
@@ -225,7 +225,21 @@ None introduced by this plan. Phase C3 retires the temporary `LEGACY_ABOUT` and 
   - In-flight seams untouched (`signer_workflow`, queue batch `created_at`, `ingest_release`, `poll_upstream`, `npm_cooldown_args`).
   - `test_pages_package.py` and `test_pages.py` updated strictly for the intentional removal of `PAGES_ACTIONS_PINS`.
   - No `livery/__init__.py` exists; `livery.forge` untouched.
-- **Verdict:** Phase C4 complete and gate-green.
+- **Verdict:** Phase C4 complete and gate-green; landed as PR #2257 (`d0e11e41`).
+
+### Phase C5 audit (2026-12-16)
+
+- **Worktree:** `.claude/worktrees/cleanup-c5` on branch `refactor/cleanup-c5` (branched from `d0e11e41`).
+- **Acceptance evidence:**
+  - `fm -C=.claude/worktrees/cleanup-c5 --all --list`: 192 total verbs; 0 of the 8 removed/collapsed verbs (`caches.clear`, `release.prepare`, `release.check-tag`, `lodge.credential`, `shell.prepare`, `toolroom.index.sign`, `workflow.update.dependencies`, `toolroom.pages`) remain, and all retained verbs (`lock`, `shell`, `workflow.update`, `toolroom.docs`, `toolroom.observe`, `ci.runs`, `new.answer`, `toolroom.owed`, `release.verify`, `release.driver`) remain present.
+  - `fm -C=.claude/worktrees/cleanup-c5 sync --offline`: updated `.claude/rules/04-rules.workflow.md`, `.claude/rules/07-verbs.extensions.md`, `.agents/rules/04-rules.workflow.md`, and `.agents/rules/07-verbs.extensions.md`; `drift.check` exit 0.
+  - Pattern audit for removed verb names across `packages/`, `.claude/`, `.agents/`, `docs/`, and `tests/` (excluding `CHANGELOG.md`, `notes/`, and footman's synthetic `test_complete.py`): only intentional negative test assertions and the internal `prepare_release` helper comment remain.
+  - `fm -C=.claude/worktrees/cleanup-c5 check`: exit 0 (`ok check (4m24s)`, 367 units proved green).
+- **Contracts verified:**
+  - Internal helpers outlive removed CLI wrappers: `prepare_release()`, `python -m livery.lodge._credential` (`_credential.main` / `_lifecycle.credential_helper`), and internal `pages()` (called by `fm toolroom.docs`) remain intact and tested.
+  - `UpdateDriver._reexec` now invokes `workflow.update` instead of retired `workflow.update.dependencies`.
+  - No `livery/__init__.py` exists; `livery.forge` untouched; public `__all__` surfaces unchanged.
+- **Verdict:** Phase C5 complete and gate-green.
 
 ## Open
 

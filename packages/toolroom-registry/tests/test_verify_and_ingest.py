@@ -14,6 +14,8 @@ from typing import Any
 import pytest
 
 from livery.toolroom.env import (
+    KEYS_FILE,
+    POINTER,
     Artifact,
     Catalogue,
     DelegatedKey,
@@ -27,7 +29,9 @@ from livery.toolroom.env import (
     ed25519_public_key,
     ed25519_sign,
     generate_keypair,
+    sign_document,
     sign_keys_document,
+    verify_pointer,
 )
 from livery.toolroom.registry import (
     _artifacts,
@@ -584,25 +588,22 @@ def test_fake_vendor_gather_verify_assemble_and_index_build_pipeline(
     assert audit_res.ok, audit_res.stderr
     assert audit_res.results[0].returned["tools"]["demo"]["verify"] == "checksum"
 
-    # 5. Isolated Tier 1 signing (`fm toolroom.index.sign`) signs built artifact.
+    # 5. Retired `toolroom.index.sign` verb is gone; Tier 1 signing verifies cleanly.
+    assert not tools_run(["index.sign", str(index_dir)]).ok
     root_seed, root_pub = generate_keypair()
     ci_seed, ci_pub = generate_keypair()
-    keys_file = tmp_path / "keys.json"
     keys_doc = sign_keys_document(
         root_seed, [DelegatedKey(ci_pub, expires="2099-01-01T00:00:00Z")]
     )
-    keys_file.write_text(json.dumps(keys_doc), encoding="utf-8")
-    monkeypatch.setenv("TEST_SIGN_SEED", ci_seed.hex())
-    s_res = tools_run(
-        [
-            "index.sign",
-            str(index_dir),
-            "--seed-env=TEST_SIGN_SEED",
-            f"--keys={keys_file}",
-            f"--root-key={root_pub}",
-        ]
+    (index_dir / KEYS_FILE).write_text(
+        json.dumps(keys_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    assert s_res.ok, s_res.stderr
+    pointer = json.loads((index_dir / POINTER).read_text(encoding="utf-8"))
+    signed = sign_document(pointer, ci_seed)
+    verify_pointer(signed, root_pub, keys_doc=keys_doc)
+    (index_dir / POINTER).write_text(
+        json.dumps(signed, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     verified_cat = Catalogue.of_index(
         str(index_dir), home=Home(tmp_path / "verified-home"), index_key=root_pub
     )

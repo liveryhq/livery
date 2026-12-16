@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from livery.workshop._influence import Changes
 
 import livery.footman as footman
-from livery.footman import Forward, doc, fail, group, task
+from livery.footman import Forward, doc, fail, task
 from livery.workshop import _steps
 from livery.workshop._ci_context import RunContext, state_store
 from livery.workshop._extensions import workspace_root
@@ -1392,36 +1392,6 @@ def _git_identity(root: Path) -> str:
     import os
 
     return git.config_get(root, "user.name") or os.environ.get("USER", "unknown")
-
-
-caches = group("caches", help="The workspace's derived caches")
-
-
-@caches.task(name="clear")
-def caches_clear() -> None:
-    """Remove build artifacts, checker caches, and legacy root cache directories.
-
-    A step's own cache directory, ``.workshop/.cache/<step>/``, goes
-    whole; legacy root caches left by older checkouts (``.mypy_cache``,
-    ``.ruff_cache``, ``.pytest_cache``, ``.docs-build``, ``.cache``) are
-    cleaned alongside ``dist``. Never touches checkout tool state under
-    ``.workshop/`` outside ``.workshop/.cache``.
-    """
-    import shutil
-
-    root = workspace_root()
-    if root is None:
-        return
-    for name in (
-        "dist",
-        ".workshop/.cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".pytest_cache",
-        ".docs-build",
-        ".cache",
-    ):
-        shutil.rmtree(root / name, ignore_errors=True)
 
 
 def check_workspace(

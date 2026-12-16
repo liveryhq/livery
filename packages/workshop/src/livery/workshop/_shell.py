@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import livery.footman as footman
-from livery.footman import Arg, Stdout, group
+from livery.footman import Arg, task
 
 _KINDS = ("bash", "zsh", "pwsh")
 
@@ -199,40 +199,14 @@ def launch_shell(kind: str = "", *, root: Path | None = None) -> None:
     os.execvpe(plan.argv[0], plan.argv, env)
 
 
-shell = group("shell", help="Open a fully entered interactive shell")
-
-
-@shell.default(interactive=True, shared=False)
-def shell_default(
+@task(name="shell", interactive=True, shared=False)
+def shell(
     kind: Arg[str] = "",
 ) -> None:
-    """Open an entered shell of *kind* (bash, zsh, or pwsh).
+    """Open a fully entered interactive shell of *kind* (bash, zsh, or pwsh).
 
     The launched shell evaluates ``fm env.emit`` at its own startup,
     so environment, PATH, and completion land inside it. Bare picks
     ``$SHELL``'s kind, pwsh on Windows.
     """
     launch_shell(kind)
-
-
-@shell.task(name="prepare", hidden=True)
-def shell_prepare(
-    kind: Arg[str] = "",
-) -> Stdout[list[str]]:
-    """Prepare an entered launch: write its rc files, answer its argv.
-
-    The handoff for a launcher that must not keep a resident Python:
-    the caller launches the argv itself. Writing the rc files here
-    is the job, not a side errand; an argv naming a missing rc opens
-    a shell that looks entered and is not. A plan that needs
-    environment variables (zsh's throwaway ``ZDOTDIR``) is refused
-    rather than returned half-working.
-    """
-    plan = _realise(kind)
-    if plan.env:
-        names = ", ".join(sorted(plan.env))
-        raise SystemExit(
-            f"{kind or default_kind()} cannot be handed off as an argv:"
-            f" it needs {names} set in the environment"
-        )
-    return plan.argv

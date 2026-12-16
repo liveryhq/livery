@@ -1,18 +1,15 @@
-"""The release train's verbs: prepare, the tag check, the driver, and verify.
+"""The release train's verbs: prepare helper, the driver, and verify.
 
-``fm release.check-tag`` checks a release tag against the tree: the
-tag, the ``pyproject`` version, the ``__version__``, and the changelog
-must all agree, and every ``[[depends]]`` floor must resolve to a tag
-that has actually been released; the release wave runs the same check
-for every member before anything uploads. ``fm release.prepare``
-stamps a version into those same places, idempotently.
-``fm release.verify`` runs a member's verify phase: its latest
+``prepare_release`` stamps a version into ``pyproject``,
+``__version__``, and changelog files idempotently for the release
+train. ``fm release.verify`` runs a member's verify phase: its latest
 released version installed alone and tested at the release tag.
+``fm release.driver`` installs a released workshop driver for recovery
+re-dispatches.
 """
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import Annotated
@@ -26,7 +23,6 @@ from livery.workshop import (
     Package,
     derive_version,
     discover_packages,
-    verify_release,
     workspace_root,
 )
 
@@ -40,23 +36,6 @@ def _root() -> Path:
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
     return root
-
-
-@release.task(name="check-tag", hidden=True)
-def release_check_tag(
-    tag: Annotated[str, doc("the release tag, packages/<member>/v<semver>")],
-) -> None:
-    """Check *tag* against the tree: the release wave's check, run by hand.
-
-    In GitHub Actions the verified package name is appended to
-    ``$GITHUB_OUTPUT`` as ``package=<name>`` for the build step.
-    """
-    plan = verify_release(_root(), tag)
-    print(f"  verified: {plan.package.name} {plan.version} from {tag}")
-    output = os.environ.get("GITHUB_OUTPUT", "")
-    if output:
-        with Path(output).open("a", encoding="utf-8") as handle:
-            handle.write(f"package={plan.package.name}\n")
 
 
 def _last_released(root: Path, package: Package) -> str:
@@ -137,24 +116,6 @@ def prepare_release(root: Path, path: str, version: str = "") -> list[str]:
         if lock.read_bytes() != before_lock:
             changed.append("uv.lock")
     return changed
-
-
-@release.task(name="prepare", hidden=True)
-def release_prepare(
-    path: Annotated[str, doc("the package, e.g. packages/workshop")],
-    version: Annotated[str, doc("the semver to stamp; empty derives it")] = "",
-) -> None:
-    """Stamp a release: version derived from the commits unless given.
-
-    The derived path reads what the unreleased commits earn, and the
-    release notes provider writes the entry they make, for review. A
-    package with nothing unreleased is refused rather than given a new
-    number. A given version wins and
-    leaves the entry for the human. ``fm release.check-tag`` is the
-    check that everything agrees before the tag is cut.
-    """
-    for name in prepare_release(_root(), path, version):
-        print(f"  stamped: {name}")
 
 
 @release.task(name="verify")

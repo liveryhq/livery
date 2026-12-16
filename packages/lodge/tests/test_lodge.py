@@ -854,10 +854,13 @@ def test_http_probes_and_mount_create_credential_wrappers(
     def _fake_cred(name: str, action: str = "get") -> None:
         called.append(f"{name}:{action}")
 
+    from livery.lodge import _credential as credential_mod
+
     monkeypatch.setattr(lifecycle_mod, "create", _fake_create)
     monkeypatch.setattr(lifecycle_mod, "credential_helper", _fake_cred)
     mount_mod.lodge_create(".")
-    mount_mod.lodge_credential(action="store", name="m")
+    assert not hasattr(mount_mod, "lodge_credential")
+    assert credential_mod.main(["m", "store"]) == 0
     assert called == [".", "m:store"]
 
 
@@ -1074,8 +1077,8 @@ def test_open_logs_checkout_inference_and_interactive_credential(
     assert any("==> forge" in line for line in all_lines)
     assert any("==> runner-01" in line for line in all_lines)
 
-    # Mount task wrappers print cleanly and lodge.credential runs via footman
-    # with stdin piped (proving interactive=True passes footman's stdin guard).
+    # Mount task wrappers print cleanly; `lodge.credential` is not a CLI
+    # verb while `python -m livery.lodge._credential` still serves tokens.
     mount_mod.lodge_open(browser=False)
     open_out = capsys.readouterr().out
     assert f"url:     {target.url}/livery/src-repo" in open_out
@@ -1085,25 +1088,29 @@ def test_open_logs_checkout_inference_and_interactive_credential(
     assert "g3" in capsys.readouterr().out
 
     from livery.footman.testing import Runner
+    from livery.lodge import _credential as credential_mod
 
     cred_tasks = tmp_path / "cred_tasks.py"
     cred_tasks.write_text(
         'from livery.footman import plugin\nplugin("livery.lodge")\n',
         encoding="utf-8",
     )
-    monkeypatch.setattr(
-        sys,
-        "stdin",
-        io.StringIO(f"protocol=http\nhost=localhost:{target.port}\n\n"),
-    )
     cred_res = Runner().invoke(
         ["lodge.credential", f"--name={target.name}", "get"],
         tasks=cred_tasks,
         cwd=tmp_path,
     )
-    assert cred_res.ok, cred_res.stdout + cred_res.stderr
-    assert f"username={ADMIN_USER}" in cred_res.stdout
-    assert f"password={target.token}" in cred_res.stdout
+    assert not cred_res.ok
+
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(f"protocol=http\nhost=localhost:{target.port}\n\n"),
+    )
+    assert credential_mod.main([target.name, "get"]) == 0
+    cred_out = capsys.readouterr().out
+    assert f"username={ADMIN_USER}" in cred_out
+    assert f"password={target.token}" in cred_out
 
     # Pre-adaptation active runs are cancelled cleanly by _cancel_active_runs.
     repo = fake_forge.repository("livery", "src-repo")

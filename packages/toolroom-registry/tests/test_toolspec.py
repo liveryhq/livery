@@ -1912,6 +1912,32 @@ def test_the_emitted_tools_nav_lists_every_stubbed_driver(tmp_path):
     assert tools_tasks.nav_keys(generated / "nav.tools.toml") == expected
 
 
+def test_toolroom_docs_writes_tool_pages_and_colour_and_retires_pages_verb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`toolroom.docs` emits pages, nav, and colour.md; `toolroom.pages` is gone."""
+    from livery.footman import Group
+    from livery.footman.testing import Runner
+    from livery.toolroom.registry import _docsgen
+    from livery.toolroom.registry import _tasks as tools_tasks
+
+    assert _docsgen.docs_pages is not None
+    assert "pages" not in tools_tasks.tasks.tasks
+    assert "docs" in tools_tasks.tasks.tasks
+
+    monkeypatch.chdir(tmp_path)
+    tree = Group("root")
+    tree.groups["toolroom"] = tools_tasks.tasks
+    res = Runner().invoke("toolroom.docs", tasks=tree, cwd=tmp_path)
+    assert res.ok, res.stderr
+
+    out = tmp_path / "packages" / "toolroom" / "docs" / "_generated"
+    assert (out / "tools" / "index.md").is_file()
+    assert (out / "nav.tools.toml").is_file()
+    assert (out / "colour.md").is_file()
+    assert (out / "stubs" / tools_tasks.STUBS_MODULE / "__init__.pyi").is_file()
+
+
 def test_the_index_states_the_version_each_stub_was_read_from(tmp_path):
     from livery.toolroom.registry import _tasks as tools_tasks
 

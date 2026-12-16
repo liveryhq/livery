@@ -607,36 +607,7 @@ def test_one_refusing_member_is_the_gate_s_verdict(
         _quality._run_check(full=True, fix=False, base="")
 
 
-def test_caches_clear_removes_caches_and_legacy_root_dirs_without_touching_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`caches.clear` cleans .workshop/.cache and stale root caches, keeping state."""
-    root = tmp_path / "ws"
-    for rel in (
-        "dist",
-        ".workshop/.cache/mypy",
-        ".workshop/state",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".pytest_cache",
-        ".docs-build",
-        ".cache",
-    ):
-        (root / rel).mkdir(parents=True)
-    receipt = root / ".workshop" / "state" / "stubs.json"
-    receipt.write_text("{}\n", encoding="utf-8")
-    monkeypatch.setattr(_quality, "workspace_root", lambda: root)
-
-    _quality.caches_clear()
-
-    for gone in (
-        "dist",
-        ".workshop/.cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".pytest_cache",
-        ".docs-build",
-        ".cache",
-    ):
-        assert not (root / gone).exists()
-    assert receipt.is_file()
+def test_caches_group_and_clear_are_removed() -> None:
+    """The redundant `caches` group and `caches.clear` verb are gone."""
+    assert not hasattr(_quality, "caches")
+    assert not hasattr(_quality, "caches_clear")

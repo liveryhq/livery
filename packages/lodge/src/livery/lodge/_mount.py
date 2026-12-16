@@ -194,16 +194,3 @@ def lodge_restart(
 
     for line in _lifecycle.restart(name, runner=runner, offline=offline):
         print(line)
-
-
-@lodge_group.task(name="credential", interactive=True)
-def lodge_credential(
-    action: Annotated[
-        Arg[str], doc("git credential action (get, store, erase)")
-    ] = "get",
-    name: Annotated[str, doc("lodge name")] = DEFAULT_LODGE,
-) -> None:
-    """Internal git credential helper serving a lodge's ``0o600`` token."""
-    from livery.lodge import _lifecycle
-
-    _lifecycle.credential_helper(name, action=action)

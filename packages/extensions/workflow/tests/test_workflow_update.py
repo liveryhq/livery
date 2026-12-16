@@ -448,8 +448,47 @@ def test_an_update_moving_the_workshop_finishes_in_a_fresh_interpreter(
         driver.prepare()
     assert caught.value.code == 7  # the child's verdict is the verdict
     command, flag = spawned[0]
-    assert command == ["uv", "run", "fm", "workflow.update.dependencies", "--armed"]
+    assert command == ["uv", "run", "fm", "workflow.update", "--armed"]
     assert flag == "1"
+
+
+def test_workflow_update_cli_scopes_named_targets_and_retires_old_verbs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`workflow.update foo` scopes to `foo`; retired wrappers are absent."""
+    from livery.extensions.workflow import _release, _update_driver
+    from livery.extensions.workflow._workflow_tasks import workflow
+    from livery.footman import Group
+    from livery.footman.testing import Runner
+
+    seen: list[tuple[str, bool, tuple[str, ...]]] = []
+
+    def _fake_drive(
+        flavor: str,
+        *,
+        armed: bool,
+        names: tuple[str, ...] = (),
+    ) -> None:
+        seen.append((flavor, armed, names))
+
+    monkeypatch.setattr(_update_driver, "_drive", _fake_drive)
+
+    tree = Group("root")
+    tree.groups["workflow"] = workflow
+    tree.groups["release"] = _release.release
+
+    res = Runner().invoke("workflow.update foo --armed", tasks=tree, cwd=tmp_path)
+    assert res.ok, res.stderr
+    assert seen == [("dependencies", True, ("foo",))]
+
+    retired_update = Runner().invoke(
+        "workflow.update.dependencies foo", tasks=tree, cwd=tmp_path
+    )
+    assert not retired_update.ok
+    assert "prepare" not in _release.release.tasks
+    assert "check-tag" not in _release.release.tasks
+    assert "verify" in _release.release.tasks
+    assert "driver" in _release.release.tasks
 
 
 def test_a_non_interactive_drive_parks_at_exit_zero_with_the_prose(

@@ -23,7 +23,7 @@ from livery.extensions.workflow._start import (
 from livery.footman import Failed
 from livery.forge.testing import FakeForge
 from livery.workshop import _stack
-from livery.workshop._shell import default_kind, shell_launch_plan, shell_prepare
+from livery.workshop._shell import default_kind, shell_launch_plan
 from workshop_seeds import Seeds, _seed_home, seed_copier  # noqa: F401
 
 _FAILURES = (SystemExit, Failed)
@@ -413,9 +413,8 @@ def test_shell_launch_plans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert "ZDOTDIR" in zplan.env
     zshrc = next(c for p, c in zplan.files.items() if ".zshrc" in str(p))
     assert 'ZDOTDIR="$HOME"' in zshrc
-    with pytest.raises(SystemExit) as caught:
-        shell_prepare("zsh")
-    assert "ZDOTDIR" in str(caught.value)
+    assert not hasattr(_shell, "shell_prepare")
+    assert not isinstance(_shell.shell, footman.Group)
 
     hostile = tmp_path / "we ird'name"
     hostile.mkdir()
