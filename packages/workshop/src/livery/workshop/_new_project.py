@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime
 import re
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
@@ -180,10 +181,10 @@ def _apply_toolroom_overrides(
         contract_path.write_text(updated, encoding="utf-8", newline="\n")
 
 
-def _git(root: Path, *args: str) -> str:
+def _git(root: Path, *args: str, env: Mapping[str, str] | None = None) -> str:
     """Run git under *root*; stdout, or fail with git's own words."""
     try:
-        return git.run(root, *args)
+        return git.run(root, *args, env=env)
     except git.GitError as error:
         fail(str(error))
 
@@ -222,11 +223,10 @@ def _remote_is_foreign(clone_url: str) -> bool:
 def _connect(kind: str, url: str) -> tuple[Forge, str]:
     """The target forge on the everyday token ladder, and the token.
 
-    The token rides back so the pushes can authenticate with it: the
-    committed remote stays credential-free (a human's pushes ride
-    their credential helper), and automation pushes to a
-    token-carrying URL instead, the way the emitted GitLab lane and
-    the stamp transport already do.
+    The token rides back so the pushes can authenticate via
+    ``git.auth_env`` without placing credentials in ``origin`` or git
+    argv: the committed remote stays credential-free (a human's pushes
+    ride their credential helper).
     """
     from livery.workshop._forge_lane import _connect as connect
     from livery.workshop._tokens import forge_token
@@ -239,23 +239,6 @@ def _connect(kind: str, url: str) -> tuple[Forge, str]:
         # push at all.
         token = forge.token
     return forge, token
-
-
-def _push_target(clone_url: str, token: str) -> str:
-    """Where pushes go: the token-embedded URL when one resolved.
-
-    Only http(s) URLs can carry the credential; anything else pushes
-    to the remote as-is. The token-embedded URL is a
-    [livery.footman.Secret][]: a profile trace and every other place
-    a command line is shown carry ``***`` in its place, and git alone
-    receives the value. The caller passes it to git unchanged, since
-    any string operation on it returns a plain `str`, which is shown
-    in the clear.
-    """
-    if token and clone_url.startswith(("http://", "https://")):
-        scheme, _, rest = clone_url.partition("://")
-        return footman.Secret(f"{scheme}://oauth2:{token}@{rest}")
-    return "origin"
 
 
 #: The extensions a stock App's birth lists, as their canonical list:
@@ -617,7 +600,7 @@ def _finish(
 
     clone_url = _clone_url(forge, url, owner, name)
     target, push_token = _connect(forge, url)
-    push_to = _push_target(clone_url, push_token)
+    push_env = git.auth_env(clone_url, push_token) if push_token else None
     existing = target.get_repo(owner, name)
     created_now = False
     if existing is None:
@@ -647,10 +630,10 @@ def _finish(
         # The protocol initialises a created repository with a default
         # branch, so the birth history replaces that init commit; the
         # repository is seconds old and this checkout is its author.
-        _git(root, "push", "-q", "--force", "-u", push_to, "main")
+        _git(root, "push", "-q", "--force", "-u", "origin", "main", env=push_env)
         print("  pushed: main")
     else:
-        pushed = git.call(root, "push", "-q", "-u", push_to, "main")
+        pushed = git.call(root, "push", "-q", "-u", "origin", "main", env=push_env)
         if pushed.code == 0:
             print("  pushed: main")
         elif "protected branch" in f"{pushed.stdout}{pushed.stderr}":
@@ -669,7 +652,7 @@ def _finish(
 
     assert_configuration(root)
 
-    _open_setup_pr(root, target.repository(owner, name), push_to)
+    _open_setup_pr(root, target.repository(owner, name), push_env=push_env)
     print(
         "  done: merge the setup PR to prove the gate; the repository"
         " is protected and live"
@@ -777,7 +760,13 @@ def _switch_queue_main_check_to_default(root: Path) -> None:
             print(f"  rendered: {changed}")
 
 
-def _open_setup_pr(root: Path, repo: Repository, push_to: str) -> None:
+def _open_setup_pr(
+    root: Path,
+    repo: Repository,
+    push_target: str = "origin",
+    *,
+    push_env: Mapping[str, str] | None = None,
+) -> None:
     """Send the birth setup verification change through ``change.send``."""
     from livery.workshop._queries import CHANGE_SEND, ChangeRequest, answer
 
@@ -808,7 +797,8 @@ def _open_setup_pr(root: Path, repo: Repository, push_to: str) -> None:
                 ),
                 armed=False,
                 allow_empty=True,
-                push_target=push_to,
+                push_target=push_target,
+                push_env=push_env,
                 local_check=False,
                 repo=repo,
             ),

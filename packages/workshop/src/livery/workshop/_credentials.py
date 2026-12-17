@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import threading
 import webbrowser
 from collections.abc import Callable, Mapping
@@ -42,6 +43,7 @@ from livery.workshop._tokens import (
     host_qualifier,
     identity_config,
     in_ci,
+    load_pem_value,
 )
 
 credential = group(
@@ -515,15 +517,47 @@ def _format_identity_stanza(role: str, app_id: int, *, secret: str = "") -> str:
 
 
 def _write_private_pem(path: Path, pem: str) -> None:
-    """Write *pem* to *path* with owner-only (0600) permissions."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(pem)
-    except BaseException:
-        raise
-    os.chmod(path, 0o600)
+    """Write *pem* atomically to *path* with owner-only (0600) permissions."""
+    from livery.workshop._envfile import write_private_text
+
+    write_private_text(path, pem)
+
+
+def _desk_var_name(secret_name: str, *, qualifier: str, host_scoped: bool) -> str:
+    """Host-qualify forge-scoped desk credentials to prevent cross-host leaks."""
+    if host_scoped and qualifier:
+        return f"{secret_name}__{qualifier}"
+    return secret_name
+
+
+def _store_desk_app_pem(shared_dir: Path, var_name: str, pem: str) -> Path:
+    """Store *pem* in a 0600 file beside ``.repo.shared.env`` and record its path."""
+    from livery.workshop._envfile import set_value
+
+    pem_path = shared_dir / "keys" / f"{var_name}.pem"
+    _write_private_pem(pem_path, pem)
+    shared_path = shared_dir / ".repo.shared.env"
+    set_value(shared_path, var_name, str(pem_path))
+    return pem_path
+
+
+def _read_pem_from_stdin(name: str, secret: str) -> str:
+    """Read a multi-line PEM private key from stdin (EOF or ``-----END `` line)."""
+    if not footman.attended():
+        return sys.stdin.read()
+    print(
+        f"Paste PEM private key for {name} ({secret}), then press Ctrl-D"
+        " (or pass --key-file <path>):"
+    )
+    lines: list[str] = []
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        lines.append(line)
+        if line.strip().startswith("-----END ") and line.strip().endswith("-----"):
+            break
+    return "".join(lines)
 
 
 def setup_github_app_manifest(
@@ -777,51 +811,66 @@ def setup_github_app_manifest(
         )
 
     storage_summary: str
-    if output_dir.strip():
-        out_root = Path(output_dir.strip()).expanduser().resolve()
-        file_stem = created_app.slug or f"github-app-{created_app.app_id}"
-        pem_path = out_root / f"{file_stem}.private-key.pem"
-        meta_path = out_root / f"{file_stem}.app.json"
-        _write_private_pem(pem_path, created_app.pem)
-        meta_path.write_text(
-            json.dumps(
-                {
-                    "app_id": created_app.app_id,
-                    "slug": created_app.slug,
-                    "name": created_app.name,
-                    "html_url": created_app.html_url,
-                    "install_url": created_app.install_url,
-                    "owner_login": created_app.owner_login,
-                    "client_id": created_app.client_id,
-                    "role": role,
-                    "secret": secret_name,
-                    "environment": target_env,
-                },
-                indent=2,
-                sort_keys=True,
+    try:
+        if output_dir.strip():
+            out_root = Path(output_dir.strip()).expanduser().resolve()
+            file_stem = created_app.slug or f"github-app-{created_app.app_id}"
+            pem_path = out_root / f"{file_stem}.private-key.pem"
+            meta_path = out_root / f"{file_stem}.app.json"
+            _write_private_pem(pem_path, created_app.pem)
+            meta_path.write_text(
+                json.dumps(
+                    {
+                        "app_id": created_app.app_id,
+                        "slug": created_app.slug,
+                        "name": created_app.name,
+                        "html_url": created_app.html_url,
+                        "install_url": created_app.install_url,
+                        "owner_login": created_app.owner_login,
+                        "client_id": created_app.client_id,
+                        "role": role,
+                        "secret": secret_name,
+                        "environment": target_env,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
             )
-            + "\n",
-            encoding="utf-8",
-        )
-        storage_summary = (
-            f"saved private key (0600) to {pem_path} and metadata to {meta_path}"
-        )
-    elif scope == "desk":
-        from livery.workshop._env_tasks import _shared_dir
-        from livery.workshop._envfile import set_value
+            storage_summary = (
+                f"saved private key (0600) to {pem_path} and metadata to {meta_path}"
+            )
+        elif scope == "desk":
+            from livery.workshop._env_tasks import _shared_dir
 
-        shared_path = _shared_dir() / ".repo.shared.env"
-        set_value(shared_path, secret_name, created_app.pem)
-        storage_summary = f"stored {secret_name} in {shared_path}"
-    else:
-        storage_summary = place_secret(
-            root,
-            secret_name,
-            created_app.pem,
-            environment=target_env,
-            forge=forge,
-            repo=repo,
+            shared_dir = _shared_dir()
+            qualifier = host_qualifier(forge_kind, forge_url)
+            desk_var = _desk_var_name(
+                secret_name, qualifier=qualifier, host_scoped=True
+            )
+            pem_path = _store_desk_app_pem(shared_dir, desk_var, created_app.pem)
+            shared_path = shared_dir / ".repo.shared.env"
+            storage_summary = (
+                f"saved private key (0600) to {pem_path} and stored"
+                f" {desk_var} in {shared_path}"
+            )
+        else:
+            storage_summary = place_secret(
+                root,
+                secret_name,
+                created_app.pem,
+                environment=target_env,
+                forge=forge,
+                repo=repo,
+            )
+    except BaseException:
+        print(
+            f"  created:     {created_app.name or effective_name}"
+            f" (App #{created_app.app_id}, slug={created_app.slug or 'n/a'})"
         )
+        print(f"  install:     {created_app.install_url}")
+        raise
 
     stanza = _format_identity_stanza(role, created_app.app_id, secret=cfg.secret)
     print(
@@ -848,6 +897,7 @@ def setup_credential(
     name: str,
     *,
     value: str = "",
+    key_file: str = "",
     from_env: bool = False,
     environment: str = "",
     scope: Literal["repo", "desk"] = "repo",
@@ -929,6 +979,14 @@ def setup_credential(
         print(f"  app-id:  {cred.app_id} (required permissions: {perms})")
 
     secret_value = value
+    if key_file.strip() and not secret_value:
+        key_path = Path(key_file.strip()).expanduser()
+        if not key_path.is_file():
+            fail(f"--key-file {key_path} does not exist or is not a file")
+        try:
+            secret_value = key_path.read_text(encoding="utf-8")
+        except OSError as error:
+            fail(f"cannot read --key-file {key_path}: {error}")
     if from_env and not secret_value:
         secret_value = os.environ.get(cred.secret, "") or os.environ.get(
             cred.reads_as, ""
@@ -938,19 +996,25 @@ def setup_credential(
                 f"--from-env requested for {cred.name}, but neither"
                 f" {cred.secret} nor {cred.reads_as} is set"
             )
+        if cred.source == "app":
+            secret_value = load_pem_value(secret_value)
 
     if dry_run or (not secret_value and not interactive):
-        cmd = f"{prog} credential.setup {cred.name} --from-env"
-        print(f"  next:    export {cred.secret}=<value> && {cmd}")
+        if cred.source == "app":
+            cmd = f"{prog} credential.setup {cred.name} --key-file=<path-to-pem>"
+            print(f"  next:    {cmd}")
+        else:
+            cmd = f"{prog} credential.setup {cred.name} --from-env"
+            print(f"  next:    export {cred.secret}=<value> && {cmd}")
         return f"{cred.name}: no changes made (run `{cmd}`)"
 
     if not secret_value:
-        prompt = (
-            f"Paste PEM private key for {cred.name} ({cred.secret}): "
-            if cred.source == "app"
-            else f"Enter value for {cred.name} ({cred.secret}): "
-        )
-        secret_value = getpass.getpass(prompt)
+        if cred.source == "app":
+            secret_value = _read_pem_from_stdin(cred.name, cred.secret)
+        else:
+            secret_value = getpass.getpass(
+                f"Enter value for {cred.name} ({cred.secret}): "
+            )
 
     if not secret_value.strip():
         fail(f"refusing to store an empty value for {cred.name} ({cred.secret})")
@@ -968,9 +1032,27 @@ def setup_credential(
         from livery.workshop._env_tasks import _shared_dir
         from livery.workshop._envfile import set_value
 
-        shared_path = _shared_dir() / ".repo.shared.env"
-        set_value(shared_path, cred.secret, secret_value)
-        return f"{cred.name}: stored {cred.secret} in {shared_path}"
+        contract = load_contract(root / "workshop.toml")
+        forge_table = contract.get("forge") or {}
+        forge_kind = str(forge_table.get("kind", "")).strip()
+        forge_url = str(forge_table.get("url", "")).strip()
+        qualifier = host_qualifier(forge_kind, forge_url)
+        host_scoped = (
+            cred.role in ("automation", "admin", "org") or cred.name == "deploy-key"
+        )
+        desk_var = _desk_var_name(
+            cred.secret, qualifier=qualifier, host_scoped=host_scoped
+        )
+        shared_dir = _shared_dir()
+        shared_path = shared_dir / ".repo.shared.env"
+        if cred.source == "app":
+            pem_path = _store_desk_app_pem(shared_dir, desk_var, secret_value)
+            return (
+                f"{cred.name}: saved private key (0600) to {pem_path} and stored"
+                f" {desk_var} in {shared_path}"
+            )
+        set_value(shared_path, desk_var, secret_value)
+        return f"{cred.name}: stored {desk_var} in {shared_path}"
 
     target_env = environment.strip() or cred.environment
     summary = place_secret(
@@ -994,6 +1076,10 @@ def credential_setup(
     value: Annotated[
         str,
         doc("credential value; omitted prompts securely when interactive"),
+    ] = "",
+    key_file: Annotated[
+        str,
+        doc("path to a PEM private key file (for GitHub App credentials)"),
     ] = "",
     from_env: Annotated[
         bool,
@@ -1064,6 +1150,7 @@ def credential_setup(
         root,
         name,
         value=value,
+        key_file=key_file,
         from_env=from_env,
         environment=environment,
         scope=scope,

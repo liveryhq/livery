@@ -56,10 +56,10 @@ def birth_rig_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeFo
                 if not ref.startswith("-") and ref != "origin":
                     fake.push("acme", "acme-tools", ref)
 
-    def informed(root: Path, *args: str) -> str:
+    def informed(root: Path, *args: str, **kwargs: Any) -> str:
         # The fake never sees a real push; mirror pushes into its
         # branch state so pr.open finds the head, as the forge would.
-        out = real_git(root, *args)
+        out = real_git(root, *args, **kwargs)
         _mirror_push(args)
         return out
 

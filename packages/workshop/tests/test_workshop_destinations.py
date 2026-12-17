@@ -892,7 +892,6 @@ def test_merge_synthesizes_package_build_jobs_vars_and_extra_collects(
     import yaml
 
     from livery.workshop._contract import load_contract_unjudged
-    from livery.workshop._forge_config import _auth_clone_url
     from livery.workshop._steps import StepRecord
     from livery.workshop._triggers import (
         Job,
@@ -1085,12 +1084,10 @@ def test_merge_synthesizes_package_build_jobs_vars_and_extra_collects(
     )
     assert parsed_provs[0].vars == ("MY_ORG_VAR",)
 
-    # _auth_clone_url falls back to FORGE_TOKEN when host-qualified token is absent.
-    assert "oauth2:tok@" in _auth_clone_url(
-        "https://gitea.example/org/workshop-config.git",
-        "GITEA_EXAMPLE",
-        {"FORGE_TOKEN": "tok"},
-    )
+    # _forge_config never embeds tokens into clone URLs.
+    from livery.workshop import _forge_config
+
+    assert not hasattr(_forge_config, "_auth_clone_url")
 
     # load_contract_unjudged(..., refresh=True) refreshes uncached workshop-config.
     refreshed: list[Path] = []

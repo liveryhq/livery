@@ -431,13 +431,13 @@ def test_credential_status_and_setup_across_core_and_extensions(
     assert statuses["automation"].ci_present is True
     assert statuses["admin"].ci_present is True
 
-    # --scope=desk writes to shared env without printing value.
+    # --scope=desk writes host-qualified name to shared env without printing value.
     shared_dir = tmp_path / "shared"
     monkeypatch.setattr("livery.workshop._env_tasks._shared_dir", lambda: shared_dir)
     desk_msg = setup_credential(root, "admin", value="desk-admin-secret", scope="desk")
-    assert "FORGE_ADMIN_TOKEN" in desk_msg
+    assert "FORGE_ADMIN_TOKEN__GITHUB_COM" in desk_msg
     assert "desk-admin-secret" not in desk_msg
-    assert "FORGE_ADMIN_TOKEN=desk-admin-secret" in (
+    assert "FORGE_ADMIN_TOKEN__GITHUB_COM=desk-admin-secret" in (
         shared_dir / ".repo.shared.env"
     ).read_text("utf-8")
 
@@ -747,3 +747,158 @@ def test_non_python_registry_routes_token_into_publish_env_and_omits_pypi_token(
     assert "UV_PUBLISH_TOKEN" not in step_env
     assert "PYPI_TOKEN" not in str(step_env)
     assert "secrets.FORGE_TOKEN" not in str(publish_job)
+
+
+def test_credential_setup_desk_host_qualifies_and_handles_multiline_app_pem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--scope=desk host-qualifies forge creds and handles multi-line App PEMs."""
+    import io
+    import os
+    import stat
+
+    from livery.workshop._tokens import clear_app_auth_cache, resolve_role_token
+
+    pem = _sample_rsa_pem()
+    shared_dir = tmp_path / "shared"
+    monkeypatch.setattr("livery.workshop._env_tasks._shared_dir", lambda: shared_dir)
+
+    # 1. Two hosts differing only by '-' vs '.' get distinct desk keys.
+    dash_root = _workspace(
+        tmp_path / "dash",
+        "[workspace]\nextensions = []\n"
+        '[forge]\nkind = "gitea"\nowner = "acme"\nurl = "https://git.a-b.com"\n',
+    )
+    dot_root = _workspace(
+        tmp_path / "dot",
+        "[workspace]\nextensions = []\n"
+        '[forge]\nkind = "gitea"\nowner = "acme"\nurl = "https://git.a.b.com"\n',
+    )
+    setup_credential(dash_root, "admin", value="tok-dash", scope="desk")
+    setup_credential(dot_root, "admin", value="tok-dot", scope="desk")
+    shared_env = shared_dir / ".repo.shared.env"
+    env_text = shared_env.read_text("utf-8")
+    assert "FORGE_ADMIN_TOKEN__GIT_A__HB_COM=tok-dash" in env_text
+    assert "FORGE_ADMIN_TOKEN__GIT_A_B_COM=tok-dot" in env_text
+    if os.name != "nt":
+        assert stat.S_IMODE(shared_env.stat().st_mode) == 0o600
+
+    # 2. App PEM via --key-file and --scope=desk writes 0600 file + path in shared env.
+    gh_root = _workspace(
+        tmp_path / "gh-app",
+        "[workspace]\nextensions = []\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[forge.identity.automation]\nsource = "app"\napp-id = 42\n',
+    )
+    src_pem = tmp_path / "input.pem"
+    src_pem.write_text(pem, encoding="utf-8")
+    summary = setup_credential(
+        gh_root, "automation", key_file=str(src_pem), scope="desk"
+    )
+    assert "FORGE_APP_KEY__GITHUB_COM" in summary
+    assert pem not in summary
+    stored_pem = shared_dir / "keys" / "FORGE_APP_KEY__GITHUB_COM.pem"
+    assert stored_pem.is_file()
+    assert stored_pem.read_text("utf-8") == pem
+    if os.name != "nt":
+        assert stat.S_IMODE(stored_pem.stat().st_mode) == 0o600
+    assert f"FORGE_APP_KEY__GITHUB_COM={stored_pem}" in shared_env.read_text("utf-8")
+
+    # resolve_role_token reads the stored PEM file path transparently to mint a token.
+    clear_app_auth_cache()
+    monkeypatch.setenv("FORGE_APP_KEY__GITHUB_COM", str(stored_pem))
+    opener = _StubOpener(
+        {
+            ("GET", "/repos/acme/demo/installation"): (200, {"id": 900}),
+            ("POST", "/app/installations/900/access_tokens"): (
+                201,
+                {"token": "ghs_from_desk_pem", "expires_at": "2099-01-01T00:00:00Z"},
+            ),
+        }
+    )
+    minted_token, armed_var = resolve_role_token(
+        gh_root, "automation", repo="demo", opener=opener
+    )
+    assert minted_token == "ghs_from_desk_pem"
+    assert armed_var == "FORGE_APP_KEY__GITHUB_COM"
+
+    # 3. Interactive App PEM reads full multi-line PEM from stdin (never getpass).
+    fake = FakeForge()
+    fake.create_repo("acme", "demo", private=True, description="demo")
+    repo = fake.repository("acme", "demo")
+    monkeypatch.setattr("sys.stdin", io.StringIO(pem))
+    monkeypatch.setattr(
+        "getpass.getpass",
+        lambda _p="": (_ for _ in ()).throw(AssertionError("must not call getpass")),
+    )
+    stdin_summary = setup_credential(
+        gh_root, "automation", interactive=True, forge=fake, repo=repo
+    )
+    assert "FORGE_APP_KEY" in stdin_summary
+    assert any(
+        s.name == "FORGE_APP_KEY" for s in repo.secret_names(environment="automation")
+    )
+
+    # 4. Missing --key-file refuses cleanly.
+    with pytest.raises(Failed, match="does not exist"):
+        setup_credential(
+            gh_root, "automation", key_file=str(tmp_path / "missing.pem"), scope="desk"
+        )
+
+    # 5. --manifest --scope=desk stores the created App PEM as 0600 file + path.
+    import html as html_lib
+    import re
+    import threading
+    from urllib.parse import parse_qs, urlsplit
+
+    manifest_opener = _StubOpener(
+        {
+            ("POST", "/app-manifests/desk-code/conversions"): (
+                201,
+                {
+                    "id": 777,
+                    "slug": "acme-desk-app",
+                    "name": "acme-desk-app",
+                    "pem": pem,
+                    "html_url": "https://github.com/apps/acme-desk-app",
+                    "owner": {"login": "acme"},
+                    "client_id": "Iv1.desk",
+                },
+            ),
+        }
+    )
+
+    def _drive_desk(start_url: str) -> None:
+        def _worker() -> None:
+            with urllib.request.urlopen(start_url, timeout=10) as resp:
+                body = resp.read().decode("utf-8")
+            m = re.search(r'action="([^"]+)"', body)
+            assert m is not None
+            state = parse_qs(urlsplit(html_lib.unescape(m.group(1))).query)["state"][0]
+            base = start_url.rsplit("/start", 1)[0]
+            with urllib.request.urlopen(
+                f"{base}/callback?code=desk-code&state={state}", timeout=10
+            ):
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    desk_manifest_summary = setup_credential(
+        gh_root,
+        "admin",
+        manifest=True,
+        scope="desk",
+        no_browser=True,
+        opener=manifest_opener,
+        on_server_ready=_drive_desk,
+    )
+    assert "777" in desk_manifest_summary
+    assert "FORGE_ADMIN_APP_KEY__GITHUB_COM" in desk_manifest_summary
+    assert pem not in desk_manifest_summary
+    admin_pem_file = shared_dir / "keys" / "FORGE_ADMIN_APP_KEY__GITHUB_COM.pem"
+    assert admin_pem_file.read_text("utf-8") == pem
+    if os.name != "nt":
+        assert stat.S_IMODE(admin_pem_file.stat().st_mode) == 0o600
+    assert f"FORGE_ADMIN_APP_KEY__GITHUB_COM={admin_pem_file}" in shared_env.read_text(
+        "utf-8"
+    )

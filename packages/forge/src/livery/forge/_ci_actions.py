@@ -582,18 +582,27 @@ class _ActionsHostBase:
             f"          _WC_TOKEN: {token_expr}\n"
             "        run: |\n"
             "          _qual=$(printf '%s' \"$GITHUB_SERVER_URL\""
-            " | sed -E 's|^https?://||; s|/$||; s|[^A-Za-z0-9]|_|g'"
+            " | sed -E 's|^https?://||; s|/$||; s|_|__U|g; s|-|__H|g;"
+            " s|[^A-Za-z0-9_]|_|g'"
             " | tr '[:lower:]' '[:upper:]')\n"
             f'          _dest="$WORKSHOP_CONFIG_CACHE_DIR/$_qual/{repo}"\n'
             '          mkdir -p "$(dirname "$_dest")"\n'
             f'          _url="${{GITHUB_SERVER_URL%/}}/{repo}.git"\n'
-            '          if [ -n "${_WC_TOKEN:-}" ]; then\n'
-            "            _url=$(printf '%s' \"$_url\""
-            ' | sed -E "s|^(https?://)|\\1oauth2:${_WC_TOKEN}@|")\n'
-            "          fi\n"
+            "          _origin=$(printf '%s' \"$GITHUB_SERVER_URL\""
+            " | sed -E 's|^(https?://[^/]+).*|\\1|')\n"
             '          if [ ! -d "$_dest/.git" ]; then\n'
-            "            git -c credential.helper= clone --depth=1"
+            '            if [ -n "${_WC_TOKEN:-}" ]; then\n'
+            "              _b64=$(printf 'oauth2:%s' \"$_WC_TOKEN\""
+            " | base64 | tr -d '\\r\\n')\n"
+            "              GIT_CONFIG_COUNT=1 \\\n"
+            '              GIT_CONFIG_KEY_0="http.${_origin}.extraHeader" \\\n'
+            '              GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic ${_b64}" \\\n'
+            "              git -c credential.helper= clone --depth=1"
             ' "$_url" "$_dest" || true\n'
+            "            else\n"
+            "              git -c credential.helper= clone --depth=1"
+            ' "$_url" "$_dest" || true\n'
+            "            fi\n"
             "          fi\n"
             '          echo "WORKSHOP_CONFIG_CACHE_DIR=$WORKSHOP_CONFIG_CACHE_DIR"'
             ' >> "$GITHUB_ENV"\n'

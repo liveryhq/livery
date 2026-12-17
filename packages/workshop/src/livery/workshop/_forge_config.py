@@ -29,7 +29,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 import livery.footman as footman
 from livery import git
@@ -534,28 +534,6 @@ def active_forge_config(
     )
 
 
-def _auth_clone_url(repo_url: str, qualifier: str, environ: Mapping[str, str]) -> str:
-    """Attach a host-qualified or fallback ``FORGE_TOKEN`` to an HTTP clone URL."""
-    token = (
-        environ.get(f"FORGE_TOKEN__{qualifier}", "").strip()
-        or environ.get("FORGE_TOKEN", "").strip()
-    )
-    if not token:
-        return repo_url
-    parts = urlsplit(repo_url)
-    if parts.scheme not in ("http", "https") or "@" in parts.netloc:
-        return repo_url
-    return urlunsplit(
-        (
-            parts.scheme,
-            f"oauth2:{quote(token, safe='')}@{parts.netloc}",
-            parts.path,
-            parts.query,
-            parts.fragment,
-        )
-    )
-
-
 def refresh_forge_config(
     root: Path,
     *,
@@ -566,23 +544,55 @@ def refresh_forge_config(
 
     Silent no-op when the forge hosts no ``workshop-config`` repository or when
     *root* has no git remote. Returns the pinned dict written to
-    ``.workshop-rendered``, or None when absent.
+    ``.workshop-rendered``, or None when absent. When a cached clone already
+    has an ``origin`` remote and ``git fetch origin`` fails in online mode,
+    refuses rather than silently re-pinning a stale SHA.
     """
     env = os.environ if environ is None else environ
     for target in candidate_targets(root, environ=env):
         cache_dir = repo_cache_dir(target.qualifier, target.owner)
         if not offline:
-            clone_url = _auth_clone_url(f"{target.repo_url}.git", target.qualifier, env)
-            git_env = {**dict(env), "GIT_TERMINAL_PROMPT": "0"}
+            clean_url = f"{target.repo_url}.git"
+            token = (
+                env.get(f"FORGE_TOKEN__{target.qualifier}", "").strip()
+                or env.get("FORGE_TOKEN", "").strip()
+            )
+            git_env = git.auth_env(
+                clean_url,
+                token,
+                base_env={**dict(env), "GIT_TERMINAL_PROMPT": "0"},
+            )
             try:
                 if (cache_dir / ".git").exists():
-                    fetched = git.call(
-                        cache_dir,
-                        "fetch",
-                        "origin",
-                        env=git_env,
+                    origin_check = git.call(
+                        cache_dir, "remote", "get-url", "origin", env=git_env
                     )
-                    if fetched.code == 0:
+                    existing_url = (
+                        origin_check.stdout.strip() if origin_check.code == 0 else ""
+                    )
+                    if existing_url:
+                        if "@" in urlsplit(existing_url).netloc:
+                            git.call(
+                                cache_dir,
+                                "remote",
+                                "set-url",
+                                "origin",
+                                clean_url,
+                                env=git_env,
+                            )
+                        fetched = git.call(
+                            cache_dir,
+                            "fetch",
+                            "origin",
+                            env=git_env,
+                        )
+                        if fetched.code != 0:
+                            detail = (fetched.stderr or fetched.stdout).strip()
+                            suffix = f": {detail}" if detail else ""
+                            fail(
+                                f"workshop-config: git fetch from {target.repo_url}"
+                                f" failed (exit {fetched.code}){suffix}"
+                            )
                         git.call(
                             cache_dir,
                             "reset",
@@ -596,7 +606,7 @@ def refresh_forge_config(
                         cache_dir.parent,
                         "clone",
                         "--depth=1",
-                        clone_url,
+                        clean_url,
                         str(cache_dir),
                         env=git_env,
                     )
