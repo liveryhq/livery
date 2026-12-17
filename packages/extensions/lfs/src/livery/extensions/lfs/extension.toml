@@ -4,7 +4,7 @@
 # table, so the line applies while this extension is listed.
 
 [extension]
-description = "Git LFS for the workspace: the lock pins git-lfs, every fm sync installs LFS's hooks and filter in the checkout, and the rendered CI checkout fetches the LFS objects."
+description = "Git LFS for the workspace: the lock pins git-lfs, and every fm sync installs LFS's hooks and filter in the checkout and downloads any unsmudged LFS pointers."
 api-version = 1
 
 # git-lfs runs the hooks and the filter the sync step installs, so the
@@ -13,11 +13,7 @@ api-version = 1
 requires = ["git_lfs"]
 
 # Once over the workspace on every fm sync, after the tools are
-# installed: LFS's hooks and the checkout's filter configuration.
+# installed: LFS's hooks, filter configuration, and any unsmudged
+# pointer objects pulled through the pinned git-lfs binary.
 [phases.sync.lfs]
 main = "livery.extensions.lfs._hooks:install"
-
-# The rendered CI checkout fetches the LFS objects, or the gate reads
-# the pointer files where the files should be.
-[queries.checkout-inputs]
-value = { lfs = "true" }

@@ -86,7 +86,7 @@ def test_sync_skips_native_members_only_when_opt_in_env_is_set(
     )
     monkeypatch.setattr(
         "livery.workshop._lifecycle.sync",
-        lambda pkgs, _root: synced_pkgs.append(tuple(p.path for p in pkgs)),
+        lambda pkgs, _root, **_kw: synced_pkgs.append(tuple(p.path for p in pkgs)),
     )
     monkeypatch.setattr(
         "livery.workshop._entry.native_member_paths",

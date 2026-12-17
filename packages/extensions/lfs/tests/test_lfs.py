@@ -167,10 +167,10 @@ def test_the_step_installs_nothing_outside_a_checkout_and_refuses_in_git_lfs_wor
     )
 
 
-# Listed, it does all three.
+# Listed, it locks the tool, installs hooks, and pulls unsmudged pointers.
 
 
-def test_listed_it_locks_the_tool_installs_the_hooks_and_fetches_the_objects(
+def test_listed_it_locks_the_tool_installs_the_hooks_and_skips_pull_when_smudged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from livery.workshop._ci_generate import generate
@@ -183,16 +183,113 @@ def test_listed_it_locks_the_tool_installs_the_hooks_and_fetches_the_objects(
     with _mounted(root) as names:
         assert names == ("lfs",)
         assert registry.steps_by_name()["sync.lfs"].extension == "lfs"
-        with answers() as calls:
+        with answers(
+            {
+                ("git-lfs", "ls-files"): Result(
+                    0, stdout="ee3e93d567 * assets/sample.bin\n"
+                )
+            }
+        ) as calls:
             sync((), root)
-    assert [call.argv for call in calls] == [["git-lfs", "install", "--local"]]
+    assert [call.argv for call in calls] == [
+        ["git-lfs", "install", "--local"],
+        ["git-lfs", "ls-files"],
+    ]
     assert calls[0].opts["cwd"] == root
     (tool,) = [found for found in requirements(root) if found.name == "git_lfs"]
     assert tool.site == "extension lfs"
-    assert (
-        "        with:\n          lfs: true\n"
-        in generate(root)[".github/workflows/ci.yml"]
+    # CI checkout stays plain git; sync.lfs pulls via the pinned tool instead.
+    assert "lfs: true" not in generate(root)[".github/workflows/ci.yml"]
+
+
+def test_sync_lfs_handles_unborn_head_offline_pull_ci_env_and_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from livery.extensions.lfs._hooks import install
+
+    (tmp_path / ".git").mkdir()
+    ctx = PhaseContext(root=tmp_path, packages=())
+
+    # Unborn HEAD (no commits yet): ls-files fails cleanly and pull is skipped.
+    with answers({("git-lfs", "ls-files"): Result(2, stderr="no HEAD\n")}) as calls:
+        install(ctx)
+    assert [call.argv for call in calls] == [
+        ["git-lfs", "install", "--local"],
+        ["git-lfs", "ls-files"],
+    ]
+
+    pointers = Result(
+        0,
+        stdout=(
+            "ee3e93d567 - assets/sample.bin\n"
+            "0123456789 * assets/ready.bin\n"
+            "abcdef0123 - assets/extra.bin\n"
+        ),
     )
+
+    # Offline: announces the pending count and skips the network pull.
+    with answers({("git-lfs", "ls-files"): pointers}) as calls:
+        install(PhaseContext(root=tmp_path, packages=(), offline=True))
+    assert [call.argv for call in calls] == [
+        ["git-lfs", "install", "--local"],
+        ["git-lfs", "ls-files"],
+    ]
+    assert "2 Git LFS file(s) still pointers (--offline)" in capsys.readouterr().out
+
+    # Online locally (no CI): announces and streams git lfs pull live.
+    monkeypatch.delenv("CI", raising=False)
+    with answers({("git-lfs", "ls-files"): pointers}) as calls:
+        install(ctx)
+    assert [call.argv for call in calls] == [
+        ["git-lfs", "install", "--local"],
+        ["git-lfs", "ls-files"],
+        ["git-lfs", "pull"],
+    ]
+    assert calls[2].opts["capture"] is False
+    assert calls[2].env is None
+    assert "downloading 2 Git LFS file(s)" in capsys.readouterr().out
+
+    # Online in CI: disables interactive prompts and host credential helpers.
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
+    with answers({("git-lfs", "ls-files"): pointers}) as calls:
+        install(ctx)
+    ci_env = calls[2].env
+    assert isinstance(ci_env, dict)
+    assert ci_env["GIT_TERMINAL_PROMPT"] == "0"
+    assert ci_env["GIT_CONFIG_PARAMETERS"] == "'credential.helper='"
+
+    # Existing GIT_CONFIG_PARAMETERS is preserved when appending.
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'safe.directory=*'")
+    with answers({("git-lfs", "ls-files"): pointers}) as calls:
+        install(ctx)
+    ci_env2 = calls[2].env
+    assert isinstance(ci_env2, dict)
+    assert ci_env2["GIT_CONFIG_PARAMETERS"] == "'safe.directory=*' 'credential.helper='"
+
+    # Failure with stderr vs failure with empty stderr (live streamed).
+    with (
+        answers(
+            {
+                ("git-lfs", "ls-files"): pointers,
+                ("git-lfs", "pull"): Result(2, stderr="LFS: 404 Not Found\n"),
+            }
+        ),
+        pytest.raises(Failed, match="git lfs pull failed: LFS: 404 Not Found"),
+    ):
+        install(ctx)
+    with (
+        answers(
+            {
+                ("git-lfs", "ls-files"): pointers,
+                ("git-lfs", "pull"): Result(2, stderr=""),
+            }
+        ),
+        pytest.raises(Failed, match=r"git lfs pull failed \(exit 2\)"),
+    ):
+        install(ctx)
 
 
 def test_a_for_lfs_attribute_line_applies_only_while_lfs_is_listed(

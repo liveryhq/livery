@@ -367,6 +367,8 @@ class PhaseContext:
         test_only_packages: Package paths included in ``subset`` solely
             because of ``[[ci.test-routes]]`` on this CI leg; only
             ``phase == "test"`` steps apply to these packages.
+        offline: Whether the run must not touch the network (for
+            example ``fm sync --offline``).
     """
 
     root: Path
@@ -389,6 +391,7 @@ class PhaseContext:
     step: str = ""
     phase: str = ""
     test_only_packages: frozenset[str] = frozenset()
+    offline: bool = False
     _steps: Mapping[str, StepRecord] = field(
         default_factory=dict[str, "StepRecord"], repr=False
     )
