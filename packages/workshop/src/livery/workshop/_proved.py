@@ -32,7 +32,7 @@ import re
 import sys
 import threading
 import tomllib
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from livery.workshop._influence import InputEntry
     from livery.workshop._packages import Package
     from livery.workshop._phases import PhaseContext
+    from livery.workshop._queries import ProvedPartsValidRows
     from livery.workshop._root_attribution import LockClosures, Node
     from livery.workshop._steps import StepRecord
 
@@ -5483,13 +5484,20 @@ def _prunable_kept_parts(names: Iterable[str], now: datetime) -> frozenset[str]:
         by_slug.setdefault(slug, []).append((when, closure_key, name))
 
     for entries in by_slug.values():
-        young_closures: set[str] = set()
+        young: list[tuple[datetime, str, str]] = []
         aged: list[tuple[datetime, str, str]] = []
-        for when, closure_key, name in entries:
-            if moment - when < PARTS_MIN_KEPT_AGE:
-                young_closures.add(closure_key)
+        for entry in entries:
+            if moment - entry[0] < PARTS_MIN_KEPT_AGE:
+                young.append(entry)
             else:
-                aged.append((when, closure_key, name))
+                aged.append(entry)
+        young.sort(key=lambda item: (item[0], item[2]), reverse=True)
+        young_closures: set[str] = set()
+        for _when, closure_key, name in young:
+            if closure_key in young_closures:
+                drop.add(name)
+            else:
+                young_closures.add(closure_key)
         budget = max(0, KEEP_PARTS_CLOSURES - len(young_closures))
         seen = set(young_closures)
         added = 0
@@ -5505,18 +5513,99 @@ def _prunable_kept_parts(names: Iterable[str], now: datetime) -> frozenset[str]:
     return frozenset(drop)
 
 
-def _collect_json_strings(value: Any, out: set[str]) -> None:
-    """Collect every string key and value inside a decoded JSON structure."""
+def _collect_json_strings(
+    value: Any,
+    out: set[str],
+    candidates: frozenset[str] | None = None,
+) -> None:
+    """Collect string keys and values inside a decoded JSON structure.
+
+    When *candidates* is provided, records only strings present in *candidates*
+    and skips non-container scalar list/dict elements without recursing.
+    """
     if isinstance(value, str):
-        out.add(value)
+        if candidates is None or value in candidates:
+            out.add(value)
     elif isinstance(value, Mapping):
         for key, item in value.items():
-            if isinstance(key, str):
+            if isinstance(key, str) and (candidates is None or key in candidates):
                 out.add(key)
-            _collect_json_strings(item, out)
+            if isinstance(item, str):
+                if candidates is None or item in candidates:
+                    out.add(item)
+            elif isinstance(item, (Mapping, list)):
+                _collect_json_strings(item, out, candidates)
     elif isinstance(value, list):
         for item in value:
-            _collect_json_strings(item, out)
+            if isinstance(item, str):
+                if candidates is None or item in candidates:
+                    out.add(item)
+            elif isinstance(item, (Mapping, list)):
+                _collect_json_strings(item, out, candidates)
+
+
+def _find_orphan_part_blobs(
+    blob_names: Sequence[str],
+    surviving_rows: Iterable[Mapping[str, Any] | None],
+    dropped_rows: Iterable[Mapping[str, Any] | None] = (),
+) -> frozenset[str]:
+    """Lazily return ``blobs/**`` entries not referenced by any surviving JSON row.
+
+    Exits early as soon as every blob in *blob_names* has been matched in a
+    surviving row so untouched kept rows never need to be decoded or walked.
+    Fails closed (returning an empty set) if any inspected surviving row is
+    ``None`` (unreadable) or if neither surviving nor dropped rows carry blob
+    references or a ``parts`` table.
+    """
+    if not blob_names:
+        return frozenset()
+    stem_by_blob = {name: Path(name).stem for name in blob_names}
+    candidates = frozenset(blob_names) | frozenset(
+        stem for stem in stem_by_blob.values() if stem
+    )
+    unseen = set(blob_names)
+    surviving_tokens: set[str] = set()
+    has_parts_schema = False
+    saw_surviving = False
+
+    for row in surviving_rows:
+        if row is None:
+            return frozenset()
+        saw_surviving = True
+        if "parts" in row:
+            has_parts_schema = True
+        before_len = len(surviving_tokens)
+        _collect_json_strings(row, surviving_tokens, candidates)
+        if len(surviving_tokens) != before_len:
+            unseen.difference_update(
+                name
+                for name in tuple(unseen)
+                if name in surviving_tokens
+                or (stem_by_blob[name] and stem_by_blob[name] in surviving_tokens)
+            )
+            if not unseen:
+                return frozenset()
+
+    if not saw_surviving:
+        return frozenset(blob_names)
+
+    if len(unseen) == len(blob_names) and not has_parts_schema:
+        dropped_tokens: set[str] = set()
+        for row in dropped_rows:
+            if row is None:
+                continue
+            if "parts" in row:
+                has_parts_schema = True
+            _collect_json_strings(row, dropped_tokens, candidates)
+        dropped_referenced = any(
+            name in dropped_tokens
+            or (stem_by_blob[name] and stem_by_blob[name] in dropped_tokens)
+            for name in blob_names
+        )
+        if not has_parts_schema and not dropped_referenced:
+            return frozenset()
+
+    return frozenset(name for name in blob_names if name in unseen)
 
 
 def _unreferenced_part_blobs(
@@ -5532,39 +5621,7 @@ def _unreferenced_part_blobs(
     carry blob references or a ``parts`` table, fails closed and keeps all
     blobs so opaque extensions without row-to-blob links stay intact.
     """
-    if not blob_names:
-        return frozenset()
-    if not surviving_rows:
-        return frozenset(blob_names)
-
-    surviving_tokens: set[str] = set()
-    has_parts_schema = False
-    for row in surviving_rows:
-        if "parts" in row:
-            has_parts_schema = True
-        _collect_json_strings(row, surviving_tokens)
-
-    referenced = {
-        name
-        for name in blob_names
-        if name in surviving_tokens
-        or (Path(name).stem and Path(name).stem in surviving_tokens)
-    }
-    if not referenced and not has_parts_schema:
-        dropped_tokens: set[str] = set()
-        for row in dropped_rows:
-            if "parts" in row:
-                has_parts_schema = True
-            _collect_json_strings(row, dropped_tokens)
-        dropped_referenced = any(
-            name in dropped_tokens
-            or (Path(name).stem and Path(name).stem in dropped_tokens)
-            for name in blob_names
-        )
-        if not has_parts_schema and not dropped_referenced:
-            return frozenset()
-
-    return frozenset(name for name in blob_names if name not in referenced)
+    return _find_orphan_part_blobs(blob_names, surviving_rows, dropped_rows)
 
 
 def _numeric_run(data: Mapping[str, Any] | None) -> int | None:
@@ -5575,6 +5632,39 @@ def _numeric_run(data: Mapping[str, Any] | None) -> int | None:
     return int(raw) if raw.isdigit() else None
 
 
+def _resolve_valid_rows_lookup(
+    root: Path, leg_by_slug: Mapping[str, str]
+) -> Callable[[str, str], frozenset[str] | None]:
+    """Build a cached ``(ext, leg_slug) -> valid_rows | None`` lookup for *root*."""
+    providers: Mapping[str, ProvedPartsValidRows] = {}
+    if leg_by_slug and (root / PROJECT_FILE).is_file():
+        from livery.workshop._queries import PROVED_PARTS_VALID_ROWS, answer
+
+        try:
+            providers = answer(root, PROVED_PARTS_VALID_ROWS)
+        except Exception:
+            providers = {}
+    cache: dict[tuple[str, str], frozenset[str] | None] = {}
+
+    def _lookup(ext: str, leg_slug: str) -> frozenset[str] | None:
+        key = (ext, leg_slug)
+        if key in cache:
+            return cache[key]
+        leg_label = leg_by_slug.get(leg_slug)
+        provider = providers.get(ext) if leg_label is not None else None
+        if provider is None or leg_label is None:
+            cache[key] = None
+            return None
+        try:
+            resolved: frozenset[str] | None = provider(root, leg=leg_label)
+        except Exception:
+            resolved = None
+        cache[key] = resolved
+        return resolved
+
+    return _lookup
+
+
 def _merge_parts_entries_for_promotion(
     existing: dict[str, bytes],
     incoming: dict[str, bytes],
@@ -5583,13 +5673,19 @@ def _merge_parts_entries_for_promotion(
     stamp: str,
     now: datetime | None = None,
     preserve_newer_run: bool = False,
+    valid_rows: Collection[str] | None = None,
 ) -> tuple[dict[str, bytes], dict[str, str]]:
     """Merge branch ``proved-parts`` blob OIDs onto ``main`` without rewriting blobs.
 
     Current rows (top-level files with a single dot) in *incoming* replace
-    *existing*'s current rows, demoting any replaced ``main`` current row that
-    carries a ``closure`` key into a kept row under
-    ``<stamp>.<closure>.<name>`` by reusing its existing blob OID. Kept rows
+    *existing*'s current rows, demoting any replaced ``main`` current row whose
+    ``closure`` changed into a kept row under ``<stamp>.<closure>.<name>`` by
+    reusing its existing blob OID (unchanged closures keep ``main``'s existing
+    blob OID when their payload matches, and never create duplicate kept rows).
+    Branch-local kept rows in *incoming* are not copied onto ``main``. When
+    *valid_rows* is given, any surviving current row not in *valid_rows* is
+    likewise demoted to a kept row (or dropped when it carries no closure),
+    preventing deleted or retired units from lingering on ``main``. Kept rows
     are bounded by `PARTS_KEPT_FOR`, `PARTS_MIN_KEPT_AGE`, and
     `KEEP_PARTS_CLOSURES`, and unreferenced ``blobs/**`` entries are dropped
     while preserving every blob referenced by any surviving current or kept row.
@@ -5627,23 +5723,44 @@ def _merge_parts_entries_for_promotion(
             current_rows[name] = oid
             continue
         old_data = _decode(oid)
+        new_data = _decode(incoming[name])
         if preserve_newer_run:
             old_run = _numeric_run(old_data)
-            new_run = _numeric_run(_decode(incoming[name]))
+            new_run = _numeric_run(new_data)
             if old_run is not None and new_run is not None and new_run < old_run:
                 current_rows[name] = oid
                 skipped_older.add(name)
                 dropped_row_oids.append(incoming[name])
                 continue
-        # Replaced current row: keep under <stamp>.<closure>.<name>
-        # when it carries a closure so concurrent runs still find it.
-        closure = (
+        old_closure = (
             str(old_data.get("closure", "") or "")
             if isinstance(old_data, Mapping)
             else ""
         )
-        if closure:
-            kept_rows[f"{stamp}.{closure}.{name}"] = oid
+        new_closure = (
+            str(new_data.get("closure", "") or "")
+            if isinstance(new_data, Mapping)
+            else ""
+        )
+        if old_closure and old_closure == new_closure:
+            if (
+                isinstance(old_data, Mapping)
+                and isinstance(new_data, Mapping)
+                and old_data.get("parts") == new_data.get("parts")
+                and old_data.get("owner_closure", "")
+                == new_data.get("owner_closure", "")
+            ):
+                current_rows[name] = oid
+                skipped_older.add(name)
+                dropped_row_oids.append(incoming[name])
+            else:
+                dropped_row_oids.append(oid)
+            continue
+        # Replaced current row at a different closure: keep under
+        # <stamp>.<closure>.<name> when it carries a closure so concurrent
+        # runs still find it.
+        if old_closure:
+            kept_rows[f"{stamp}.{old_closure}.{name}"] = oid
         else:
             dropped_row_oids.append(oid)
 
@@ -5651,34 +5768,37 @@ def _merge_parts_entries_for_promotion(
         if name.startswith(PARTS_BLOBS_PREFIX) or "/" in name:
             blobs[name] = oid
         elif name.count(".") != 1:
-            kept_rows[name] = oid
+            dropped_row_oids.append(oid)
         elif name not in skipped_older:
             current_rows[name] = oid
+
+    if valid_rows is not None:
+        allowed = set(valid_rows)
+        for name in [row for row in current_rows if row not in allowed]:
+            oid = current_rows.pop(name)
+            stale_data = _decode(oid)
+            closure = (
+                str(stale_data.get("closure", "") or "")
+                if isinstance(stale_data, Mapping)
+                else ""
+            )
+            if closure:
+                kept_rows[f"{stamp}.{closure}.{name}"] = oid
+            else:
+                dropped_row_oids.append(oid)
 
     pruned_kept = _prunable_kept_parts(kept_rows, moment)
     for name in pruned_kept:
         dropped_row_oids.append(kept_rows.pop(name))
 
     if blobs:
-        surviving_datas: list[Mapping[str, Any]] = []
-        unreadable_surviving = False
-        for oid in (*current_rows.values(), *kept_rows.values()):
-            decoded = _decode(oid)
-            if decoded is None:
-                unreadable_surviving = True
-                break
-            surviving_datas.append(decoded)
-        if not unreadable_surviving:
-            dropped_datas = [
-                decoded
-                for oid in dropped_row_oids
-                if (decoded := _decode(oid)) is not None
-            ]
-            orphan_blobs = _unreferenced_part_blobs(
-                tuple(blobs), surviving_datas, dropped_datas
-            )
-            for name in orphan_blobs:
-                blobs.pop(name, None)
+        orphan_blobs = _find_orphan_part_blobs(
+            tuple(blobs),
+            (_decode(oid) for oid in (*current_rows.values(), *kept_rows.values())),
+            (_decode(oid) for oid in dropped_row_oids),
+        )
+        for name in orphan_blobs:
+            blobs.pop(name, None)
 
     return {**current_rows, **kept_rows, **blobs}, {}
 
@@ -5698,32 +5818,45 @@ def sweep_proved_store(
     live blob OIDs. When *remote* is true, also inspects every
     ``proved/<base>/<leg>`` ref (reading only unit rows, never decompressing
     ``reads/`` blobs) and every ``proved-parts/<ext>/<base>/<leg>`` ref
-    (dropping kept rows past `PARTS_KEPT_FOR` or over `KEEP_PARTS_CLOSURES`
-    once past `PARTS_MIN_KEPT_AGE`, plus unreferenced ``blobs/**`` entries),
-    landing all remote rewrites in a single OID-preserving `git.merge_refs`
-    batch push.
+    (demoting stale ``main`` current rows outside ``ci.proved-parts.valid-rows``,
+    dropping duplicate, expired, or over-cap kept rows, and pruning unreferenced
+    ``blobs/**`` entries), landing all remote rewrites in a single OID-preserving
+    `git.merge_refs` batch push.
     """
     from livery.workshop._ci_context import state_store
 
     moment = now or datetime.now(UTC)
+    stamp = moment.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     target_store = state_store(root) if store is None else store
     verb = "would drop" if dry_run else "dropped"
+    demote_verb = "would demote" if dry_run else "demoted"
     lines: list[str] = []
 
-    def _make_drop(
+    def _make_rewrite(
         drop_set: frozenset[str],
+        renames: Mapping[str, str] = {},
     ) -> Callable[
         [dict[str, bytes], dict[str, bytes], Callable[[bytes], str]],
         tuple[dict[str, bytes], dict[str, str]],
     ]:
-        def _drop_entries(
+        rename_map = dict(renames)
+
+        def _rewrite_entries(
             existing: dict[str, bytes],
             _incoming: dict[str, bytes],
             _read: Callable[[bytes], str],
         ) -> tuple[dict[str, bytes], dict[str, str]]:
-            return {k: v for k, v in existing.items() if k not in drop_set}, {}
+            out = {
+                k: v
+                for k, v in existing.items()
+                if k not in drop_set and k not in rename_map
+            }
+            for old_name, new_name in rename_map.items():
+                if old_name in existing:
+                    out[new_name] = existing[old_name]
+            return out, {}
 
-        return _drop_entries
+        return _rewrite_entries
 
     def _orphan_reads_op(series: git.Series) -> git.RefMerge | None:
         found = series.rows(
@@ -5751,7 +5884,7 @@ def sweep_proved_store(
             source=series.ref,
             target=series.ref,
             message=f"proved: prune {len(orphans)} unreferenced read-set(s)",
-            merge=_make_drop(orphans),
+            merge=_make_rewrite(orphans),
         )
 
     local_op = _orphan_reads_op(LOCAL)
@@ -5763,77 +5896,209 @@ def sweep_proved_store(
     if not remote:
         return lines
 
+    leg_by_slug: dict[str, str] = {}
+    if (root / PROJECT_FILE).is_file():
+        from livery.workshop._triggers import check_legs, optional_check_legs
+
+        try:
+            for leg in (*check_legs(root), *optional_check_legs(root)):
+                leg_by_slug.setdefault(git.slug(leg), leg)
+        except Exception:
+            leg_by_slug = {}
+    valid_rows_for = _resolve_valid_rows_lookup(root, leg_by_slug)
+
+    def _parse_named_row(
+        row_name: str,
+        files_map: Mapping[str, str] | None,
+        cache: dict[str, Mapping[str, Any] | None],
+    ) -> Mapping[str, Any] | None:
+        if row_name in cache:
+            return cache[row_name]
+        text = (files_map or {}).get(row_name)
+        if text is None:
+            cache[row_name] = None
+            return None
+        try:
+            loaded = json.loads(text)
+        except ValueError:
+            loaded = None
+        res = loaded if isinstance(loaded, Mapping) else None
+        cache[row_name] = res
+        return res
+
+    def _is_current_part(name: str) -> bool:
+        return "/" not in name and name.count(".") == 1
+
+    def _iter_surviving_rows(
+        ref: str,
+        files_map: dict[str, str],
+        cache: dict[str, Mapping[str, Any] | None],
+        current_names: Sequence[str],
+        kept_names: Sequence[str],
+        non_current_wanted: frozenset[str],
+    ) -> Generator[Mapping[str, Any] | None]:
+        for name in current_names:
+            yield _parse_named_row(name, files_map, cache)
+        if not non_current_wanted:
+            return
+        kept_read = git.read(target_store, ref, only=non_current_wanted.__contains__)
+        if kept_read.failed or kept_read.files is None:
+            yield None
+            return
+        files_map.update(kept_read.files)
+        for name in kept_names:
+            yield _parse_named_row(name, files_map, cache)
+
     ops: list[git.RefMerge] = []
-    proved_keys = FAMILY.listed(target_store)
-    for key in proved_keys or ():
-        op = _orphan_reads_op(FAMILY.at(*key))
-        if op is not None:
-            ops.append(op)
+    with git.remote_snapshot(
+        target_store, fetch=(f"{FAMILY.name}/", f"{PROVED_PARTS.name}/")
+    ):
+        proved_keys = FAMILY.listed(target_store)
+        for key in proved_keys or ():
+            op = _orphan_reads_op(FAMILY.at(*key))
+            if op is not None:
+                ops.append(op)
 
-    parts_keys = PROVED_PARTS.listed(target_store)
-    for key in parts_keys or ():
-        series = PROVED_PARTS.at(*key)
-        listing = git.read(target_store, series.ref, only=lambda _name: False)
-        if listing.failed or not listing.names:
-            continue
-        drop_kept = _prunable_kept_parts(listing.names, moment)
-        blob_names = tuple(
-            name for name in listing.names if name.startswith(PARTS_BLOBS_PREFIX)
-        )
-        orphan_blobs: frozenset[str] = frozenset()
-        if blob_names:
-            raw_rows = git.read(
-                target_store,
-                series.ref,
-                only=lambda name: not name.startswith(PARTS_BLOBS_PREFIX),
+        parts_keys = PROVED_PARTS.listed(target_store)
+        for key in parts_keys or ():
+            ext, base, leg_slug = key
+            series = PROVED_PARTS.at(*key)
+            listing = git.read(target_store, series.ref, only=lambda _name: False)
+            if listing.failed or not listing.names:
+                continue
+            valid_rows = valid_rows_for(ext, leg_slug) if base == MAIN else None
+            stale_current = frozenset(
+                name
+                for name in listing.names
+                if valid_rows is not None
+                and _is_current_part(name)
+                and name not in valid_rows
             )
-            if not raw_rows.failed and raw_rows.files is not None:
-                surviving_datas: list[Mapping[str, Any]] = []
-                dropped_datas: list[Mapping[str, Any]] = []
-                unreadable_surviving = False
-                for name, text in raw_rows.files.items():
-                    try:
-                        parsed = json.loads(text)
-                    except ValueError:
-                        parsed = None
-                    if name in drop_kept:
-                        if isinstance(parsed, Mapping):
-                            dropped_datas.append(parsed)
-                    elif isinstance(parsed, Mapping):
-                        surviving_datas.append(parsed)
-                    else:
-                        unreadable_surviving = True
-                        break
-                if not unreadable_surviving:
-                    orphan_blobs = _unreferenced_part_blobs(
-                        blob_names, surviving_datas, dropped_datas
-                    )
-        if drop_kept:
-            lines.append(
-                f"  {series.ref}: {verb} {len(drop_kept)} expired kept part(s)"
+            blob_names = tuple(
+                name for name in listing.names if name.startswith(PARTS_BLOBS_PREFIX)
             )
-        if orphan_blobs:
-            lines.append(
-                f"  {series.ref}: {verb} {len(orphan_blobs)} unreferenced part blob(s)"
-            )
-        drop_all = drop_kept | orphan_blobs
-        if drop_all:
-            ops.append(
-                git.RefMerge(
-                    source=series.ref,
-                    target=series.ref,
-                    message=(
-                        f"proved-parts: prune {len(drop_kept)} kept row(s)"
-                        f" and {len(orphan_blobs)} orphan blob(s)"
-                    ),
-                    merge=_make_drop(drop_all),
+            raw_files: dict[str, str] | None = None
+            if blob_names or stale_current:
+                wanted = _is_current_part if blob_names else stale_current.__contains__
+                raw_rows = git.read(target_store, series.ref, only=wanted)
+                if raw_rows.failed or raw_rows.files is None:
+                    continue
+                raw_files = dict(raw_rows.files)
+
+            parsed_cache: dict[str, Mapping[str, Any] | None] = {}
+            demoted_by_old: dict[str, str] = {}
+            dropped_stale: set[str] = set()
+            for name in sorted(stale_current):
+                stale_data = _parse_named_row(name, raw_files, parsed_cache)
+                closure = (
+                    str(stale_data.get("closure", "") or "")
+                    if isinstance(stale_data, Mapping)
+                    else ""
                 )
+                if closure:
+                    demoted_by_old[name] = f"{stamp}.{closure}.{name}"
+                else:
+                    dropped_stale.add(name)
+
+            candidate_names = [
+                *(name for name in listing.names if name not in stale_current),
+                *demoted_by_old.values(),
+            ]
+            raw_drop_kept = _prunable_kept_parts(candidate_names, moment)
+            surviving_renames = {
+                old_name: new_name
+                for old_name, new_name in demoted_by_old.items()
+                if new_name not in raw_drop_kept
+            }
+            dropped_stale.update(
+                old_name
+                for old_name, new_name in demoted_by_old.items()
+                if new_name in raw_drop_kept
+            )
+            drop_kept = frozenset(
+                name for name in raw_drop_kept if name in listing.names
             )
 
-    if ops and not dry_run:
-        why = git.merge_refs(target_store, ops, ci_only=True)
-        if why:
-            lines.append(f"  proved sweep: {why}")
+            orphan_blobs: frozenset[str] = frozenset()
+            if blob_names and raw_files is not None:
+                all_row_names = [
+                    name
+                    for name in listing.names
+                    if not name.startswith(PARTS_BLOBS_PREFIX)
+                ]
+                surviving_current = [
+                    name
+                    for name in all_row_names
+                    if _is_current_part(name)
+                    and name not in drop_kept
+                    and name not in dropped_stale
+                ]
+                surviving_kept = [
+                    name
+                    for name in all_row_names
+                    if not _is_current_part(name) and name not in drop_kept
+                ]
+                dropped_row_names = [
+                    name
+                    for name in all_row_names
+                    if name in drop_kept or name in dropped_stale
+                ]
+                non_current_rows = frozenset(
+                    name for name in all_row_names if not _is_current_part(name)
+                )
+                orphan_blobs = _find_orphan_part_blobs(
+                    blob_names,
+                    _iter_surviving_rows(
+                        series.ref,
+                        raw_files,
+                        parsed_cache,
+                        surviving_current,
+                        surviving_kept,
+                        non_current_rows,
+                    ),
+                    (
+                        _parse_named_row(name, raw_files, parsed_cache)
+                        for name in dropped_row_names
+                    ),
+                )
+
+            if surviving_renames:
+                lines.append(
+                    f"  {series.ref}: {demote_verb} {len(surviving_renames)}"
+                    " stale current part(s)"
+                )
+            if dropped_stale:
+                lines.append(
+                    f"  {series.ref}: {verb} {len(dropped_stale)} stale current part(s)"
+                )
+            if drop_kept:
+                lines.append(
+                    f"  {series.ref}: {verb} {len(drop_kept)} expired kept part(s)"
+                )
+            if orphan_blobs:
+                lines.append(
+                    f"  {series.ref}: {verb} {len(orphan_blobs)}"
+                    " unreferenced part blob(s)"
+                )
+            drop_all = drop_kept | frozenset(dropped_stale) | orphan_blobs
+            if drop_all or surviving_renames:
+                ops.append(
+                    git.RefMerge(
+                        source=series.ref,
+                        target=series.ref,
+                        message=(
+                            f"proved-parts: demote {len(surviving_renames)} stale,"
+                            f" prune {len(drop_kept) + len(dropped_stale)} row(s)"
+                            f" and {len(orphan_blobs)} orphan blob(s)"
+                        ),
+                        merge=_make_rewrite(drop_all, surviving_renames),
+                    )
+                )
+
+        if ops and not dry_run:
+            why = git.merge_refs(target_store, ops, ci_only=True)
+            if why:
+                lines.append(f"  proved sweep: {why}")
     return lines
 
 
@@ -5889,23 +6154,32 @@ def promote_proved_tree_to_main(
     if proved_tree.branch == MAIN:
         return True, ""
     from livery.workshop._ci_context import state_store
+    from livery.workshop._contract import read_contract
+    from livery.workshop._runners import allowed_runners, runner_of_leg
     from livery.workshop._shard import platform_leg
 
     target_store = state_store(root) if store is None else store
     branch_slug = git.slug(proved_tree.branch.strip().removeprefix("refs/heads/"))
-    effective_legs = (
-        [
+    if proved_tree.degraded:
+        degraded_set = set(proved_tree.degraded)
+        known_runners = (
+            allowed_runners(read_contract(root).get("ci") or {})
+            if (root / PROJECT_FILE).is_file()
+            else ()
+        )
+        effective_legs = [
             leg
             for leg in expected_legs
-            if not any(
-                platform_leg(leg).startswith(f"check-{runner}-")
-                for runner in proved_tree.degraded
-            )
+            if runner_of_leg(leg, known_runners) not in degraded_set
         ]
-        if proved_tree.degraded
-        else list(expected_legs)
-    )
-    leg_slugs = sorted({git.slug(platform_leg(leg)) for leg in effective_legs if leg})
+    else:
+        effective_legs = list(expected_legs)
+    leg_by_slug: dict[str, str] = {}
+    for leg in effective_legs:
+        if leg:
+            plat_leg = platform_leg(leg)
+            leg_by_slug.setdefault(git.slug(plat_leg), plat_leg)
+    leg_slugs = sorted(leg_by_slug)
     if not leg_slugs:
         return True, ""
 
@@ -5922,7 +6196,9 @@ def promote_proved_tree_to_main(
         )
 
     def _make_parts_merger(
-        *, preserve_newer_run: bool
+        *,
+        preserve_newer_run: bool,
+        valid_rows: Collection[str] | None = None,
     ) -> Callable[
         [dict[str, bytes], dict[str, bytes], Callable[[bytes], str]],
         tuple[dict[str, bytes], dict[str, str]],
@@ -5938,9 +6214,12 @@ def promote_proved_tree_to_main(
                 read_text,
                 stamp=stamp,
                 preserve_newer_run=preserve_newer_run,
+                valid_rows=valid_rows,
             )
 
         return _merge_parts
+
+    _valid_rows_for = _resolve_valid_rows_lookup(root, leg_by_slug)
 
     outer_fetch = (QUEUE_BATCHES.name,) if is_batch else ()
     with git.remote_snapshot(target_store, fetch=outer_fetch):
@@ -6008,9 +6287,7 @@ def promote_proved_tree_to_main(
                     )
                     for leg_slug in leg_slugs
                 ]
-                parts_merger = _make_parts_merger(
-                    preserve_newer_run=src_slug != branch_slug
-                )
+                is_final_source = src_slug == branch_slug
                 ops.extend(
                     git.RefMerge(
                         source=PROVED_PARTS.at(ext, src_slug, leg_slug).ref,
@@ -6019,7 +6296,14 @@ def promote_proved_tree_to_main(
                             f"proved-parts({ext}): promote {src_slug}"
                             f" ({proved_tree.tree[:12]}) to main on {leg_slug}"
                         ),
-                        merge=parts_merger,
+                        merge=_make_parts_merger(
+                            preserve_newer_run=not is_final_source,
+                            valid_rows=(
+                                _valid_rows_for(ext, leg_slug)
+                                if is_final_source
+                                else None
+                            ),
+                        ),
                     )
                     for ext, leg_slug in matching_parts_by_base.get(src_slug, ())
                 )

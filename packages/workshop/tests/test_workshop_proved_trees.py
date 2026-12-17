@@ -1938,3 +1938,107 @@ def test_gitlab_parallel_matrix_jobs_satisfy_verdict_and_stamp_proved_tree(
     assert _triggers._row_matches_trigger(  # pyright: ignore[reportPrivateUsage]
         {"jobs": {"scheduled: [3.14]": {}}}, "scheduled"
     )
+
+
+def test_promote_proved_tree_prunes_stale_proved_parts_via_valid_rows_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """promote_proved_tree_to_main demotes stale rows via valid-rows query."""
+    from livery.workshop import _queries
+
+    work, store = _init_repo_with_remote(tmp_path)
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+    leg = "check-ubuntu-latest-3.14"
+    branch = "feat/delete-old-tests"
+    branch_slug = git.slug(branch)
+
+    # Seed main with a live row plus two stale rows (a deleted test file and a
+    # legacy package-level unit) that the branch no longer carries.
+    main_parts = _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg)
+    assert (
+        main_parts.put(
+            store,
+            {
+                "packages-alpha.json": {
+                    "unit": "packages/alpha",
+                    "closure": "c-alpha-old",
+                    "run": "100",
+                    "parts": [],
+                },
+                "packages-alpha-tests-test-deleted-py.json": {
+                    "unit": "packages/alpha/tests/test_deleted.py",
+                    "closure": "c-deleted",
+                    "run": "99",
+                    "parts": [],
+                },
+                "tests.json": {
+                    "unit": "tests",
+                    "closure": "c-legacy",
+                    "run": "90",
+                    "parts": [],
+                },
+            },
+            message="seed main coverage with stale rows",
+        )
+        == ""
+    )
+    branch_parts = _proved.PROVED_PARTS.series("coverage", branch_slug, leg)
+    assert (
+        branch_parts.put(
+            store,
+            {
+                "packages-alpha.json": {
+                    "unit": "packages/alpha",
+                    "closure": "c-alpha-new",
+                    "run": "101",
+                    "parts": [],
+                },
+            },
+            message="seed branch coverage",
+        )
+        == ""
+    )
+
+    real_answer = _queries.answer
+    seen_legs: list[str] = []
+
+    def _valid_provider(_root: Path, *, leg: str) -> frozenset[str]:
+        seen_legs.append(leg)
+        return frozenset({"packages-alpha.json"})
+
+    def _fake_answer(root: Path, query: Any) -> Any:
+        if query is _queries.PROVED_PARTS_VALID_ROWS:
+            return {"coverage": _valid_provider}
+        return real_answer(root, query)
+
+    monkeypatch.setattr(_queries, "answer", _fake_answer)
+
+    proved_tree = _proved.ProvedTree(
+        tree=tree_id,
+        branch=branch,
+        run="101",
+        sha=sha,
+        legs=(leg,),
+    )
+    ok, why = _proved.promote_proved_tree_to_main(
+        work, proved_tree, expected_legs=(leg,), store=store
+    )
+    assert ok is True, why
+    assert seen_legs == [leg]
+
+    after = git.read(store, main_parts.ref)
+    assert after.files is not None
+    current_rows = {
+        name
+        for name in after.files
+        if not name.startswith("blobs/") and name.count(".") == 1
+    }
+    assert current_rows == {"packages-alpha.json"}
+    assert json.loads(after.files["packages-alpha.json"])["closure"] == "c-alpha-new"
+    # Stale rows are demoted to kept rows so concurrent runs still find them.
+    assert any(
+        name.endswith(".c-deleted.packages-alpha-tests-test-deleted-py.json")
+        for name in after.files
+    )
+    assert any(name.endswith(".c-legacy.tests.json") for name in after.files)

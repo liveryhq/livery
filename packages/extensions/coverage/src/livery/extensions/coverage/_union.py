@@ -386,6 +386,27 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         held: dict[str, Record] = {
             base: rec for (base, lbl), rec in preloaded.items() if lbl == leg.label
         }
+        remaining_pairs = [
+            (suite.path, key)
+            for suite in pending
+            if (
+                key := (
+                    leg.item_keys.get(suite.path, "")
+                    if suite.item
+                    else keys[suite.path]
+                )
+            )
+        ]
+        for base in bases:
+            if not remaining_pairs:
+                break
+            warm_record = _read_record(root, held, base, leg.label)
+            warm_record.warm_kept(remaining_pairs)
+            remaining_pairs = [
+                (path, key)
+                for path, key in remaining_pairs
+                if warm_record.at(path, key) is None
+            ]
         carried: dict[str, tuple[str, Unit]] = {}
         for suite in pending:
             key = leg.item_keys.get(suite.path, "") if suite.item else keys[suite.path]

@@ -323,6 +323,20 @@ class LegExtraItems(Protocol):
         ...
 
 
+class ProvedPartsValidRows(Protocol):
+    """Report valid current proved-parts row file names for a platform leg.
+
+    Used when promoting branch ``proved-parts`` onto ``main`` so deleted or
+    retired unit rows are demoted to kept rows instead of lingering on
+    ``main`` when ``check`` is skipped. Returning ``None`` leaves current
+    rows unpruned.
+    """
+
+    def __call__(self, root: Path, *, leg: str) -> frozenset[str] | None:
+        """Return valid current row file names on *leg*, or ``None``."""
+        ...
+
+
 class ArmHandler(Protocol):
     """Handle arming a pull request for merge in place of ``repo.pr.arm``.
 
@@ -584,6 +598,13 @@ TEST_ITEMS: Query[Mapping[str, Callable[[Package], tuple[str, ...]]]] = Query(
 #: answering extension's proved-parts namespace. Used by ``fm ci.legs`` to
 #: prefetch proved-parts and size shards accurately.
 LEG_EXTRA_ITEMS: Query[Mapping[str, LegExtraItems]] = Query("ci.leg.extra-items")
+
+#: Valid current proved-parts row file names for a platform leg at HEAD, keyed
+#: by each answering extension's proved-parts namespace. Used when promoting
+#: branch ``proved-parts`` onto ``main`` to prune deleted or retired units.
+PROVED_PARTS_VALID_ROWS: Query[Mapping[str, ProvedPartsValidRows]] = Query(
+    "ci.proved-parts.valid-rows"
+)
 
 #: What one answer to `REACHES` says of a change: each changed path it
 #: widens, to why it widens and the paths of the members it reaches.
