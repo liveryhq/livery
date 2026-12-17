@@ -49,3 +49,6 @@ name = "workshop.extensions.workflow"
 path = "packages/toolroom-env"
 kind = "test"
 floor = "0.5.1"
+
+[tests]
+selection = "on"

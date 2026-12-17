@@ -20,7 +20,7 @@ The pages are drawn from parts in the line format (`_format`) by
 from __future__ import annotations
 
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -350,6 +350,7 @@ def _from_record(
     """
     found = _Measured(misses=list(misses))
     runs: set[str] = set()
+    facts_cache: dict[Any, Any] = {}
     for label, units in held.items():
         for unit in units.values():
             runs.add(unit.run)
@@ -371,6 +372,7 @@ def _from_record(
                         [source],
                         found.misses,
                         facts=unit.facts,
+                        facts_cache=facts_cache,
                     )
                 )
     legs = ", ".join(held) or "no leg"
@@ -419,6 +421,7 @@ def _decoded(
     misses: list[str],
     *,
     facts: Mapping[str, Any] | None = None,
+    facts_cache: MutableMapping[Any, Any] | None = None,
 ) -> list[Part]:
     """*raw*'s parts, read; one of another version is named in *misses* and skipped.
 
@@ -432,7 +435,7 @@ def _decoded(
             parts.append(
                 decode(item, source=source)
                 if facts is None
-                else from_stored(item, facts, source=source)
+                else from_stored(item, facts, source=source, facts_cache=facts_cache)
             )
         except OtherVersion as error:
             misses.append(f"{error}; the pages draw without it")

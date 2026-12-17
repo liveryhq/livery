@@ -103,6 +103,22 @@ TOLERANCE = 0.15
 #: could set it.
 HYSTERESIS = 0.10
 
+#: Baseline store fetch, union, and record-push wall overhead (in seconds)
+#: that ``[ci] affected-legs`` must save on a median pull request to pay off.
+SELECTIVE_OVERHEAD = 30.0
+
+#: Expected share of a multi-file suite's test wall skipped by per-item
+#: ``[tests] selection = "on"`` when a change lands inside its closure.
+SELECTION_SHARE = 0.50
+
+#: Base wall savings (in seconds) required before splitting a package suite
+#: into per-item ``[tests] selection = "on"`` rows and isolated runs.
+SELECTION_BASE_COST = 20.0
+
+#: Marginal wall cost (in seconds) added per extra test-file item row under
+#: ``[tests] selection = "on"``.
+SELECTION_ITEM_COST = 0.35
+
 #: The comment written above a key the balancer adds to the contract.
 COMMENTS = {
     "shards": (
@@ -111,6 +127,9 @@ COMMENTS = {
     "pull-request-shards": (
         "# The shards a pull request's check legs run as; fm ci.balance --write"
         " sets them."
+    ),
+    "affected-legs": (
+        "# Narrow pull requests to affected packages; fm ci.balance --write sets it."
     ),
 }
 
@@ -957,9 +976,10 @@ def _keys(lines: Sequence[str], start: int, end: int) -> list[_Key]:
     return found
 
 
-def _ci_table(lines: Sequence[str]) -> tuple[int, int] | None:
-    """The ``[ci]`` header's line and the line after its last; None without one."""
-    header = next((i for i, line in enumerate(lines) if _CI_HEADER.match(line)), None)
+def _section_table(lines: Sequence[str], section: str) -> tuple[int, int] | None:
+    """The ``[<section>]`` header's line and the line after its last; None without."""
+    pattern = re.compile(rf"^[ \t]*\[[ \t]*{re.escape(section)}[ \t]*\][ \t]*(?:#.*)?$")
+    header = next((i for i, line in enumerate(lines) if pattern.match(line)), None)
     if header is None:
         return None
     end = next(
@@ -969,14 +989,83 @@ def _ci_table(lines: Sequence[str]) -> tuple[int, int] | None:
     return header, end
 
 
-def holds_key(text: str, key: str) -> bool:
-    """Whether *text*'s ``[ci]`` table spells *key* as one of its own keys."""
+def _ci_table(lines: Sequence[str]) -> tuple[int, int] | None:
+    """The ``[ci]`` header's line and the line after its last; None without one."""
+    return _section_table(lines, "ci")
+
+
+def holds_section_key(text: str, section: str, key: str) -> bool:
+    """Whether *text*'s ``[<section>]`` table spells *key* as one of its own keys."""
     lines = text.split("\n")
-    table = _ci_table(lines)
+    table = _section_table(lines, section)
     if table is None:
         return False
     header, end = table
     return any(found.name == key for found in _keys(lines, header + 1, end))
+
+
+def holds_key(text: str, key: str) -> bool:
+    """Whether *text*'s ``[ci]`` table spells *key* as one of its own keys."""
+    return holds_section_key(text, "ci", key)
+
+
+def rewrite_scalar(
+    text: str,
+    section: str,
+    key: str,
+    value: str | None,
+    *,
+    comment: str = "",
+) -> str:
+    """*text* with ``[<section>] <key> = <value>`` (or removed when *value* is None).
+
+    Preserves comments and unrelated keys. When removing the only key in
+    ``[<section>]`` and no comments remain inside that table, removes the
+    empty ``[<section>]`` header as well.
+    """
+    lines = text.split("\n")
+    found = _section_table(lines, section)
+    if found is None:
+        if value is None:
+            return text
+        base = text.rstrip("\n")
+        prefix = base + "\n\n" if base else ""
+        note = f"{comment}\n" if comment else ""
+        return f"{prefix}[{section}]\n{note}{key} = {value}\n"
+    header, end = found
+    keys = _keys(lines, header + 1, end)
+    for held in keys:
+        if held.name != key:
+            continue
+        if value is not None:
+            spelled = f"{key} = {value}"
+            after = f"  {held.comment}" if held.comment else ""
+            lines[held.first : held.last + 1] = [held.indent + spelled + after]
+            return "\n".join(lines)
+        above = held.first
+        while above > header + 1 and lines[above - 1].strip().startswith("#"):
+            above -= 1
+        del lines[above : held.last + 1]
+        new_end = end - (held.last + 1 - above)
+        remaining = [line for line in lines[header + 1 : new_end] if line.strip()]
+        if not remaining:
+            sec_above = header
+            while sec_above > 0 and not lines[sec_above - 1].strip():
+                sec_above -= 1
+            del lines[sec_above:new_end]
+            if sec_above > 0 and sec_above < len(lines) and lines[sec_above].strip():
+                lines.insert(sec_above, "")
+        return "\n".join(lines)
+    if value is None:
+        return text
+    spelled = f"{key} = {value}"
+    if keys:
+        indent, at = keys[-1].indent, keys[-1].last + 1
+    else:
+        indent, at = "", header + 1
+    insert = [indent + comment, indent + spelled] if comment else [indent + spelled]
+    lines[at:at] = insert
+    return "\n".join(lines)
 
 
 def rewrite(text: str, key: str, table: Mapping[str, int]) -> str:
@@ -1114,12 +1203,420 @@ def shard_proposal(balance: Balance) -> Proposal | None:
     )
 
 
+def _package_metric_keys(pkg_path: str) -> tuple[str, ...]:
+    """Candidate keys under ``job['packages']`` for *pkg_path*."""
+    short = pkg_path.removeprefix("packages/")
+    return (pkg_path, short) if short != pkg_path else (pkg_path,)
+
+
+def package_walls(
+    packages: Sequence[Any],
+    measured: Sequence[Reading],
+    rows: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, float]]:
+    """Median single-shard wall-equivalent test seconds per package and OS."""
+    speed_by_os = {r.os: r.speed for r in measured if r.enough and r.speed > 0}
+    if not speed_by_os or not packages:
+        return {}
+    key_to_path: dict[str, str] = {}
+    for pkg in packages:
+        for mkey in _package_metric_keys(pkg.path):
+            key_to_path[mkey] = pkg.path
+
+    seen: dict[tuple[str, str], int] = defaultdict(int)
+    samples: dict[tuple[str, str], list[float]] = defaultdict(list)
+    for row in rows:
+        jobs = row.get("jobs")
+        if not isinstance(jobs, Mapping):
+            continue
+        by_platform: dict[tuple[str, str], list[tuple[int, Mapping[str, Any]]]] = (
+            defaultdict(list)
+        )
+        for name, job in jobs.items():
+            if not isinstance(job, Mapping):
+                continue
+            found = _platform(str(name), job)
+            if found is not None and found[0] in speed_by_os:
+                by_platform[found[:2]].append((found[2], job))
+        for plat_key, shards in by_platform.items():
+            if seen[plat_key] >= ROWS_READ:
+                continue
+            os_name = plat_key[0]
+            speed = speed_by_os[os_name]
+            folded = [job for _, job in shards if isinstance(job.get("shard"), Mapping)]
+            if folded:
+                row_job = folded[0]
+                raw_shards = [
+                    job
+                    for _, job in shards
+                    if not isinstance(job.get("shard"), Mapping)
+                ]
+                if not _full_green(row_job) or any(
+                    job.get("conclusion") != "success" for job in raw_shards
+                ):
+                    continue
+                seen[plat_key] += 1
+                pkg_map = row_job.get("packages")
+                if isinstance(pkg_map, Mapping):
+                    for raw_name, info in pkg_map.items():
+                        target_path = key_to_path.get(str(raw_name))
+                        ms = (
+                            _number(info.get("tests_ms"))
+                            if isinstance(info, Mapping)
+                            else None
+                        )
+                        if target_path is not None and ms is not None and ms >= 0:
+                            samples[(target_path, os_name)].append(
+                                (ms / 1000.0) / speed
+                            )
+                continue
+            shards.sort(key=itemgetter(0))
+            if not all(_full_green(job) for _, job in shards):
+                continue
+            seen[plat_key] += 1
+            summed: dict[str, float] = defaultdict(float)
+            for _, job in shards:
+                pkg_map = job.get("packages")
+                if not isinstance(pkg_map, Mapping):
+                    continue
+                for raw_name, info in pkg_map.items():
+                    target_path = key_to_path.get(str(raw_name))
+                    ms = (
+                        _number(info.get("tests_ms"))
+                        if isinstance(info, Mapping)
+                        else None
+                    )
+                    if target_path is not None and ms is not None and ms >= 0:
+                        summed[target_path] += ms
+            for target_path, ms in summed.items():
+                samples[(target_path, os_name)].append((ms / 1000.0) / speed)
+
+    out: dict[str, dict[str, float]] = {}
+    for (pkg_path, os_name), vals in samples.items():
+        if vals:
+            out.setdefault(pkg_path, {})[os_name] = statistics.median(vals)
+    return out
+
+
+def _affected_closures(packages: Sequence[Any]) -> dict[str, frozenset[str]]:
+    """Reverse-dependency closure of affected package paths per changed package."""
+    known = {pkg.path for pkg in packages}
+    rev_deps: dict[str, set[str]] = {path: set() for path in known}
+    for pkg in packages:
+        for edge in getattr(pkg, "depends", ()):
+            dep_path = getattr(edge, "path", "")
+            if dep_path in rev_deps:
+                rev_deps[dep_path].add(pkg.path)
+    closures: dict[str, frozenset[str]] = {}
+    for path in known:
+        visited = {path}
+        stack = [path]
+        while stack:
+            cur = stack.pop()
+            for nxt in rev_deps.get(cur, ()):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    stack.append(nxt)
+        closures[path] = frozenset(visited)
+    return closures
+
+
+def _count_suite_items(root: Path, pkg: Any) -> int:
+    """Count selectable test items in *pkg*'s suite."""
+    from livery.workshop._queries import TEST_ITEMS, QueryError, answer
+
+    try:
+        listers = answer(root, TEST_ITEMS)
+    except QueryError:
+        listers = {}
+    if listers:
+        seen: set[str] = set()
+        for _step_name, lister in sorted(listers.items()):
+            seen.update(lister(pkg))
+        if seen:
+            return len(seen)
+    tests_dir = pkg.directory / "tests"
+    if not tests_dir.is_dir():
+        return 0
+    return sum(
+        1
+        for path in tests_dir.rglob("*.py")
+        if path.is_file()
+        and (path.name.startswith("test_") or path.name.endswith("_test.py"))
+    )
+
+
+def _apply_affected_legs(root: Path, enabled: bool) -> None:
+    """Rewrite ``[ci] affected-legs`` in *root*'s ``workshop.toml``."""
+    path = root / "workshop.toml"
+    text = path.read_text(encoding="utf-8")
+    ci = load_contract(path).get("ci") or {}
+    if ci.get("affected-legs") is not None and not holds_key(text, "affected-legs"):
+        fail(
+            f"[ci] affected-legs is not a key of the [ci] table in {path.name}"
+            " (a [ci.affected-legs] table, or a dotted key): spell it"
+            " `affected-legs = ...` under [ci] for the balancer to rewrite it"
+        )
+    spelled = "true" if enabled else "false"
+    updated = rewrite_scalar(
+        text,
+        "ci",
+        "affected-legs",
+        spelled,
+        comment=COMMENTS["affected-legs"],
+    )
+    path.write_text(updated, encoding="utf-8")
+    print(f"  [ci] affected-legs becomes {spelled}")
+
+
+def affected_legs_proposal(
+    root: Path,
+    balance: Balance,
+    rows: Sequence[Mapping[str, Any]],
+) -> tuple[Proposal | None, bool]:
+    """Propose ``[ci] affected-legs`` tuning and return ``(proposal, effective)``."""
+    from livery.workshop._packages import discover_packages
+
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return None, False
+    ci = load_contract(contract_path).get("ci") or {}
+    current = bool(ci.get("affected-legs", False))
+    try:
+        packages = discover_packages(root)
+    except ValueError:
+        return None, current
+    suites = [pkg for pkg in packages if (pkg.directory / "tests").is_dir()]
+    if not suites:
+        return None, current
+    measured = readings(rows)
+    pulls = pull_request_runners(ci)
+    able = [r for r in measured if r.os in pulls and r.enough]
+    if not able:
+        return None, current
+
+    if len(suites) < 2:
+        saved = 0.0
+    else:
+        walls = package_walls(packages, measured, rows)
+        closures = _affected_closures(packages)
+        pr_counts = (
+            balance.pull_request.proposed
+            if balance.pull_request is not None
+            else (balance.shards.proposed if balance.shards is not None else {})
+        )
+        suite_paths = [pkg.path for pkg in suites]
+        saved_by_os: list[float] = []
+        for reading in able:
+            n_shards = max(1, pr_counts.get(reading.os, 1))
+            pkg_os_sum = sum(
+                walls.get(path, {}).get(reading.os, 0.0) for path in suite_paths
+            )
+            full_test_wall = (
+                pkg_os_sum / n_shards
+                if pkg_os_sum > 0
+                else (reading.tests / reading.speed) / n_shards
+            )
+            if pkg_os_sum <= 0:
+                aff_median = full_test_wall / len(suites)
+            else:
+                closure_walls = [
+                    min(
+                        full_test_wall,
+                        sum(
+                            walls.get(member, {}).get(reading.os, 0.0)
+                            for member in closures.get(path, frozenset({path}))
+                        )
+                        / n_shards,
+                    )
+                    for path in suite_paths
+                ]
+                aff_median = statistics.median(closure_walls)
+            saved_by_os.append(max(0.0, full_test_wall - aff_median))
+        saved = max(saved_by_os, default=0.0)
+
+    if (
+        not current
+        and len(suites) >= 2
+        and saved > SELECTIVE_OVERHEAD * (1 + HYSTERESIS)
+    ):
+        wanted = True
+    elif current and saved < SELECTIVE_OVERHEAD * (1 - HYSTERESIS):
+        wanted = False
+    else:
+        return None, current
+
+    word = "true" if wanted else "false"
+    summary = f"[ci] affected-legs becomes {word}"
+    detail = (
+        f"median pull request test wall saves {saved:.0f} s against"
+        f" {SELECTIVE_OVERHEAD:.0f} s selective-CI store overhead"
+    )
+    return (
+        Proposal(
+            name="affected-legs",
+            summary=summary,
+            apply=lambda target_root: _apply_affected_legs(target_root, wanted),
+            needs_sync=True,
+            auto_merge=True,
+            detail=detail,
+            kind="performance",
+        ),
+        wanted,
+    )
+
+
+def _rewrite_tests_selection(path: Path, value: str | None) -> None:
+    """Set or remove ``[tests] selection`` in *path*, refusing dotted spellings."""
+    text = path.read_text(encoding="utf-8")
+    tests_tbl = load_contract(path).get("tests") or {}
+    if (
+        isinstance(tests_tbl, Mapping)
+        and tests_tbl.get("selection") is not None
+        and not holds_section_key(text, "tests", "selection")
+    ):
+        fail(
+            f"[tests] selection is not a key of the [tests] table in {path.name}"
+            " (a dotted key): spell it `selection = ...` under [tests] for the"
+            " balancer to rewrite it"
+        )
+    spelled = f'"{value}"' if value is not None else None
+    updated = rewrite_scalar(text, "tests", "selection", spelled)
+    path.write_text(updated, encoding="utf-8")
+
+
+def _apply_selection_plan(
+    root: Path,
+    *,
+    root_value: str | None,
+    enable_paths: tuple[str, ...],
+    clear_paths: tuple[str, ...],
+) -> None:
+    """Apply planned root and per-package ``[tests] selection`` contract edits."""
+    if root_value is not None:
+        _rewrite_tests_selection(root / "workshop.toml", root_value)
+        print(f'  root [tests] selection becomes "{root_value}"')
+    for pkg_path in enable_paths:
+        _rewrite_tests_selection(root / pkg_path / "workshop.toml", "on")
+        print(f'  {pkg_path}: [tests] selection becomes "on"')
+    for pkg_path in clear_paths:
+        _rewrite_tests_selection(root / pkg_path / "workshop.toml", None)
+        print(f"  {pkg_path}: [tests] selection override removed")
+
+
+def selection_proposal(
+    root: Path,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    affected_enabled: bool,
+) -> Proposal | None:
+    """Propose per-package ``[tests] selection`` overrides when net wall improves."""
+    from livery.workshop._contract import (
+        _root_tables,  # pyright: ignore[reportPrivateUsage]
+    )
+    from livery.workshop._packages import (
+        _validate_test_selection,  # pyright: ignore[reportPrivateUsage]
+        discover_packages,
+        holds_runtime_language,
+    )
+
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return None
+    try:
+        packages = discover_packages(root)
+    except ValueError:
+        return None
+    suites = [pkg for pkg in packages if (pkg.directory / "tests").is_dir()]
+    if not suites:
+        return None
+    ci = load_contract(contract_path).get("ci") or {}
+    runners = [str(r) for r in ci.get("runners") or ["ubuntu-latest"]]
+    measured = readings(rows)
+    able = [r for r in measured if r.os in runners and r.enough]
+    if not able:
+        return None
+
+    walls = package_walls(packages, measured, rows)
+    qualifying: set[str] = set()
+    for pkg in suites:
+        if not affected_enabled or not holds_runtime_language(pkg):
+            continue
+        k = _count_suite_items(root, pkg)
+        if k < 2:
+            continue
+        max_wall = max(walls.get(pkg.path, {}).values(), default=0.0)
+        benefit = SELECTION_SHARE * ((k - 1) / k) * max_wall
+        cost = SELECTION_BASE_COST + SELECTION_ITEM_COST * (k - 1)
+        if pkg.test_selection == "on":
+            if benefit >= cost * (1 - HYSTERESIS):
+                qualifying.add(pkg.path)
+        elif benefit > cost * (1 + HYSTERESIS):
+            qualifying.add(pkg.path)
+
+    raw_root_tests = _root_tables(contract_path).get("tests") or {}
+    raw_root_sel = (
+        raw_root_tests.get("selection") if isinstance(raw_root_tests, Mapping) else None
+    )
+    root_edit: str | None = None
+    if raw_root_sel == "on" and (not affected_enabled or len(qualifying) < len(suites)):
+        root_edit = "off"
+    new_root_default = (
+        root_edit
+        if root_edit is not None
+        else _validate_test_selection(".", raw_root_sel)
+    )
+
+    enable_list: list[str] = []
+    clear_list: list[str] = []
+    for pkg in suites:
+        pkg_contract = load_contract(pkg.directory / "workshop.toml")
+        pkg_tests = pkg_contract.get("tests") or {}
+        pkg_raw_sel = (
+            pkg_tests.get("selection") if isinstance(pkg_tests, Mapping) else None
+        )
+        if pkg.path in qualifying:
+            if new_root_default != "on" and pkg_raw_sel != "on":
+                enable_list.append(pkg.path)
+        elif pkg_raw_sel == "on":
+            clear_list.append(pkg.path)
+
+    if root_edit is None and not enable_list and not clear_list:
+        return None
+
+    enable_paths = tuple(enable_list)
+    clear_paths = tuple(clear_list)
+    on_count = len(qualifying)
+    summary = (
+        f"[tests] selection enabled on {on_count} of {len(suites)} suite(s)"
+        if on_count
+        else "[tests] selection disabled across all suites"
+    )
+    detail = f"{len(enable_paths)} enabled, {len(clear_paths)} cleared" + (
+        f', root [tests] selection="{root_edit}"' if root_edit else ""
+    )
+    return Proposal(
+        name="test-selection",
+        summary=summary,
+        apply=lambda target_root: _apply_selection_plan(
+            target_root,
+            root_value=root_edit,
+            enable_paths=enable_paths,
+            clear_paths=clear_paths,
+        ),
+        needs_sync=True,
+        auto_merge=True,
+        detail=detail,
+        kind="performance",
+    )
+
+
 def collect_proposals(
     root: Path,
     balance: Balance,
     rows: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[Proposal, ...]:
-    """Collect the builtin shard proposal and ``ci.balance.proposals`` contributions.
+    """Collect builtin performance proposals and ``ci.balance.proposals`` contributions.
 
     Enforces Contract 7: policy proposals must keep ``auto_merge = False``.
     """
@@ -1129,6 +1626,14 @@ def collect_proposals(
         proposals.append(builtin)
     effective_rows = balance.rows if rows is None else rows
     if (root / "workshop.toml").is_file():
+        aff_prop, aff_enabled = affected_legs_proposal(root, balance, effective_rows)
+        if aff_prop is not None:
+            proposals.append(aff_prop)
+        sel_prop = selection_proposal(
+            root, effective_rows, affected_enabled=aff_enabled
+        )
+        if sel_prop is not None:
+            proposals.append(sel_prop)
         from livery.workshop._queries import BALANCE_PROPOSALS, answer
 
         for proposer in answer(root, BALANCE_PROPOSALS):
@@ -1225,7 +1730,7 @@ def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
     if _origin_holds(root, branch):
         if verdict.tables is not None:
             held = _held(root, branch, verdict.tables)
-            if held == verdict.tables and len(proposals) == 1:
+            if held == verdict.tables:
                 print(
                     f"  the day's balance is already submitted: {branch} on origin"
                     " holds these counts; nothing is written"

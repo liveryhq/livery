@@ -50,3 +50,6 @@ floor = 90
 path = "packages/strongroom"
 kind = "runtime"
 floor = "0.6.0"
+
+[tests]
+selection = "on"

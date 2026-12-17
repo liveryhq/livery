@@ -127,7 +127,8 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import re
+from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -611,6 +612,10 @@ def pack_set(indexes: Iterable[int]) -> str:
     return ",".join(gaps)
 
 
+#: Fast syntax check for `pack_set` delta-encoded non-negative decimal integers.
+_VALID_SET_RE = re.compile(r"^(?:0|[1-9][0-9]*)(?:,(?:0|[1-9][0-9]*))*\Z")
+
+
 def unpack_set(text: str) -> Lines:
     """The indexes in *text*, a set as `pack_set` writes it.
 
@@ -693,18 +698,20 @@ def encode(part: Part) -> dict[str, Any]:
     }
 
 
-def _encoded_entry(entry: Entry, measurer: Measurer) -> dict[str, Any]:
+def _encoded_entry(
+    entry: Entry, measurer: Measurer, *, include_static: bool = True
+) -> dict[str, Any]:
     found: dict[str, Any] = {"digest": entry.digest}
-    if entry.statements:
+    if include_static and entry.statements:
         found["statements"] = ranges(entry.statements)
     ran = sorted((line, runs) for line, runs in entry.counts.items() if runs > 0)
     if ran and measurer.counts == PRESENCE:
         found["hits"] = ranges(line for line, _ in ran)
     elif ran:
         found["counts"] = [[line, runs] for line, runs in ran]
-    if entry.excluded:
+    if include_static and entry.excluded:
         found["excluded"] = ranges(entry.excluded)
-    if entry.spans:
+    if include_static and entry.spans:
         found["spans"] = [list(span) for span in sorted(entry.spans)]
     if entry.branches:
         found["branches"] = [
@@ -714,9 +721,16 @@ def _encoded_entry(entry: Entry, measurer: Measurer) -> dict[str, Any]:
         ]
     if entry.branch_counts:
         found["branch-counts"] = [list(item) for item in sorted(entry.branch_counts)]
-    if entry.regions:
+    if entry.regions and (
+        include_static or any(region.calls is not None for region in entry.regions)
+    ):
         found["regions"] = [
-            [region.kind, region.name, region.start, ranges(region.lines)]
+            [
+                region.kind,
+                region.name,
+                region.start,
+                ranges(region.lines) if include_static else "",
+            ]
             + ([region.calls] if region.calls is not None else [])
             for region in entry.regions
         ]
@@ -1122,6 +1136,51 @@ class _Reader:
             found.append(held)
         return found
 
+    def validate_sets(
+        self, table: Mapping[str, Any], path: KeyPath, contexts: int
+    ) -> int:
+        """Validate ``reached.sets`` without allocating per-set `frozenset` objects."""
+        texts = self.texts(table.get("sets", []), (*path, "sets"))
+        for index, text in enumerate(texts):
+            if not text:
+                continue
+            if _VALID_SET_RE.match(text) is None:
+                try:
+                    unpack_set(text)
+                except ValueError as error:
+                    raise self.refuse((*path, "sets", index), str(error)) from None
+            pieces = text.split(",")
+            max_index = len(pieces) - 1 + sum(map(int, pieces))
+            if max_index >= contexts:
+                held = unpack_set(text)
+                beyond = min(value for value in held if value >= contexts)
+                raise self.refuse(
+                    (*path, "sets", index),
+                    f"names context {beyond}, and the part names {contexts}",
+                )
+        return len(texts)
+
+    def validate_reached(self, raw: object, path: KeyPath, contexts: int) -> None:
+        """Validate a ``reached`` table without building line-to-context maps."""
+        if raw is None:
+            return
+        table = self.table(raw, path)
+        self.known(table, path, ("sets", "lines"))
+        num_sets = self.validate_sets(table, path, contexts)
+        for index, item in enumerate(
+            self.listed(table.get("lines", []), (*path, "lines"))
+        ):
+            at = (*path, "lines", index)
+            pair = self.listed(item, at)
+            if len(pair) != 2:
+                raise self.refuse(at, "is no [line, set] pair")
+            self.number(pair[0], (*at, 0), least=1)
+            held_at = self.number(pair[1], (*at, 1), least=0)
+            if held_at >= num_sets:
+                raise self.refuse(
+                    (*at, 1), f"is {held_at}, and the part has {num_sets} sets"
+                )
+
     def reached(self, raw: object, path: KeyPath, contexts: int) -> dict[int, Lines]:
         if raw is None:
             return {}
@@ -1210,6 +1269,7 @@ def renumbered(
                 " appends, so every context keeps its index",
             )
     moved = [place[name] for name in contexts]
+    identity = moved == list(range(len(contexts)))
     files: dict[str, Any] = {}
     for name, value in reader.table(table.get("files", {}), ("files",)).items():
         entry = reader.table(value, ("files", name))
@@ -1219,6 +1279,10 @@ def renumbered(
         path: KeyPath = ("files", name, "reached")
         held = reader.table(entry["reached"], path)
         reader.known(held, path, ("sets", "lines"))
+        if identity:
+            reader.validate_sets(held, path, len(contexts))
+            files[name] = entry
+            continue
         sets = [
             pack_set(moved[index] for index in found)
             for found in reader.sets(held, path, len(contexts))
@@ -1695,7 +1759,26 @@ def facts_text(facts: Mapping[str, Any]) -> str:
     return json.dumps(facts, sort_keys=True, separators=(",", ":"))
 
 
-def stored(part: Part) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+def _entry_static_key(entry: Entry, measurer: Measurer) -> tuple[Any, ...]:
+    """Hashable identity of *entry*'s fixed facts under *measurer*."""
+    return (
+        measurer.counts == PRESENCE,
+        entry.statements,
+        entry.excluded,
+        entry.spans,
+        tuple((b.source, b.target, b.index, b.why) for b in entry.branches),
+        tuple((line, total) for line, total, _ in entry.branch_counts),
+        tuple((r.kind, r.name, r.start, r.lines) for r in entry.regions),
+        tuple(r.extent for r in entry.ranges),
+    )
+
+
+def stored(
+    part: Part,
+    *,
+    facts_cache: MutableMapping[tuple[Any, ...], tuple[str, dict[str, Any]]]
+    | None = None,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """*part* in its stored form, and the fixed facts it names, by name.
 
     A file with no fixed facts, one the measurer could not read, names
@@ -1703,18 +1786,54 @@ def stored(part: Part) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     a range string of places while none ran more than once, which its
     readings never do; ``[place, taken]`` pairs keep the rest.
     """
-    full = encode(part)
-    presence = part.measurer.counts == PRESENCE
+    measurer = part.measurer
+    presence = measurer.counts == PRESENCE
     facts: dict[str, dict[str, Any]] = {}
     files: dict[str, Any] = {}
-    for name, entry in full["files"].items():
-        fixed, ran = _split(entry, presence=presence)
-        if fixed:
-            key = facts_name(fixed)
-            facts[key] = fixed
-            ran["facts"] = key
+    for name in sorted(part.files):
+        entry_obj = part.files[name]
+        skey = (
+            _entry_static_key(entry_obj, measurer) if facts_cache is not None else None
+        )
+        cached = (
+            facts_cache.get(skey)
+            if (facts_cache is not None and skey is not None)
+            else None
+        )
+        if cached is not None:
+            fkey, fixed = cached
+            _, ran = _split(
+                _encoded_entry(entry_obj, measurer, include_static=False),
+                presence=presence,
+            )
+        else:
+            fixed, ran = _split(_encoded_entry(entry_obj, measurer), presence=presence)
+            fkey = facts_name(fixed) if fixed else ""
+            if facts_cache is not None and skey is not None:
+                facts_cache[skey] = (fkey, fixed)
+        if fkey:
+            facts[fkey] = fixed
+            ran["facts"] = fkey
         files[name] = ran
-    return {**full, "files": files}, facts
+    return (
+        {
+            "format": FORMAT,
+            "unit": part.unit,
+            "measurer": {
+                "name": measurer.name,
+                "version": measurer.version,
+                "runtime": measurer.runtime,
+                "counts": measurer.counts,
+                "branches": measurer.branches,
+                "regions": list(measurer.regions),
+                "judges": list(measurer.judges),
+                "columns": measurer.columns,
+            },
+            "contexts": list(part.contexts),
+            "files": files,
+        },
+        facts,
+    )
 
 
 def _split(
@@ -1776,11 +1895,120 @@ def facts_names(raw: Mapping[str, Any]) -> dict[str, str]:
     return found
 
 
-def from_stored(raw: object, facts: Mapping[str, Any], *, source: str) -> Part:
+#: Static keys permitted inside a fixed-facts blob on the fast decode path.
+_STATIC_FACT_KEYS = frozenset(
+    {
+        "statements",
+        "excluded",
+        "spans",
+        "branches",
+        "branch-counts",
+        "regions",
+        "ranges",
+    }
+)
+
+
+@dataclass(frozen=True)
+class _DecodedFacts:
+    """Validated and pre-parsed static facts reusable across stored parts."""
+
+    raw_ref: Mapping[str, Any]
+    statements: Lines = frozenset()
+    excluded: Lines = frozenset()
+    spans: tuple[tuple[int, int], ...] = ()
+    branches: tuple[Branch, ...] = ()
+    branch_places: tuple[int, ...] = ()
+    branch_counts: tuple[tuple[int, int], ...] = ()
+    regions: tuple[Region, ...] = ()
+    ranges: tuple[Range, ...] = ()
+    range_places: tuple[int, ...] = ()
+
+
+_EMPTY_DECODED_FACTS = _DecodedFacts(raw_ref={})
+
+
+def _decode_fixed_facts(
+    reader: _Reader,
+    path: KeyPath,
+    fixed: Mapping[str, Any],
+    measurer: Measurer,
+) -> _DecodedFacts | None:
+    """Decode *fixed* into a reusable `_DecodedFacts`, or None if non-standard keys."""
+    if not (set(fixed) <= _STATIC_FACT_KEYS):
+        return None
+    statements = reader.lines(fixed.get("statements", ""), (*path, "statements"))
+    excluded = reader.lines(fixed.get("excluded", ""), (*path, "excluded"))
+    spans = reader.spans(fixed.get("spans", []), (*path, "spans"))
+
+    raw_branches = reader.listed(fixed.get("branches", []), ("facts", "branches"))
+    joined_b = [
+        [*fields[:3], 0, *fields[3:]]
+        for idx, item in enumerate(raw_branches)
+        for fields in (reader.listed(item, ("facts", "branches", idx + 1)),)
+    ]
+    branches = reader.branches(joined_b, (*path, "branches"), measurer)
+    raw_b_place = {(f[0], f[2]): idx + 1 for idx, f in enumerate(joined_b)}
+    branch_places = tuple(raw_b_place[(b.source, b.index)] for b in branches)
+
+    raw_bcounts = reader.listed(
+        fixed.get("branch-counts", []), ("facts", "branch-counts")
+    )
+    joined_bc = [
+        [*fields, 0]
+        for idx, item in enumerate(raw_bcounts)
+        for fields in (reader.listed(item, ("facts", "branch-counts", idx + 1)),)
+    ]
+    bcounts = tuple(
+        (line, total)
+        for line, total, _ in reader.branch_counts(joined_bc, (*path, "branch-counts"))
+    )
+
+    raw_regions = reader.listed(fixed.get("regions", []), ("facts", "regions"))
+    regions_joined = [
+        [*reader.listed(item, ("facts", "regions", idx + 1))]
+        for idx, item in enumerate(raw_regions)
+    ]
+    regions = reader.regions(regions_joined, (*path, "regions"), measurer)
+
+    raw_ranges = reader.listed(fixed.get("ranges", []), ("facts", "ranges"))
+    joined_r = [
+        [*fields, 0]
+        for idx, item in enumerate(raw_ranges)
+        for fields in (reader.listed(item, ("facts", "ranges", idx + 1)),)
+    ]
+    ranges_out = reader.ranges(joined_r, (*path, "ranges"), measurer)
+    raw_r_place = {(f[0], f[1], f[2], f[3]): idx + 1 for idx, f in enumerate(joined_r)}
+    range_places = tuple(raw_r_place[r.extent] for r in ranges_out)
+
+    return _DecodedFacts(
+        raw_ref=fixed,
+        statements=statements,
+        excluded=excluded,
+        spans=spans,
+        branches=branches,
+        branch_places=branch_places,
+        branch_counts=bcounts,
+        regions=regions,
+        ranges=ranges_out,
+        range_places=range_places,
+    )
+
+
+def from_stored(
+    raw: object,
+    facts: Mapping[str, Any],
+    *,
+    source: str,
+    contexts: bool = True,
+    facts_cache: MutableMapping[tuple[str, int, Measurer], _DecodedFacts] | None = None,
+) -> Part:
     """Read *raw*, a part in its stored form, its files' fixed facts read from *facts*.
 
     *facts* maps a facts' name to the facts. Every refusal names
-    *source* and the key at fault, as `decode`'s do.
+    *source* and the key at fault, as `decode`'s do. When *contexts* is
+    false, ``reached`` tables are validated without allocating per-line
+    context sets and the returned `Part` carries ``contexts = ()``.
 
     Raises:
         OtherVersion: when the part is of another format version.
@@ -1795,11 +2023,197 @@ def from_stored(raw: object, facts: Mapping[str, Any], *, source: str) -> Part:
     if version != FORMAT:
         raise OtherVersion(source, version)
     measurer = reader.measurer(table.get("measurer"), ("measurer",))
-    files = {
-        name: _joined(reader, value, ("files", name), facts, measurer)
-        for name, value in reader.table(table.get("files"), ("files",)).items()
-    }
-    return decode({**table, "files": files}, source=source)
+    raw_files = reader.table(table.get("files"), ("files",))
+
+    # Stage 1: validate stored-entry tables, facts references, and place maps
+    # in the exact order `_joined` historically checked them before `decode`.
+    staged: list[
+        tuple[
+            str,
+            dict[str, Any],
+            _DecodedFacts | None,
+            dict[int, int],
+            dict[int, int],
+            dict[int, int],
+            dict[int, int],
+        ]
+    ] = []
+    for name, value in raw_files.items():
+        path: KeyPath = ("files", name)
+        entry = reader.table(value, path)
+        reader.known(entry, path, _STORED_KEYS)
+        df: _DecodedFacts | None = _EMPTY_DECODED_FACTS
+        fixed_tbl: dict[str, Any] = {}
+        if "facts" in entry:
+            fkey = reader.text(entry["facts"], (*path, "facts"), empty=False)
+            if fkey not in facts:
+                content = (
+                    str(entry.get("digest", ""))[:12] or "content that was not read"
+                )
+                raise reader.refuse(
+                    (*path, "facts"),
+                    f"names the fixed facts {fkey} of content {content}, and no facts"
+                    " of that name are held",
+                )
+            fixed_tbl = reader.table(facts[fkey], ("facts", fkey))
+            ckey = (fkey, id(fixed_tbl), measurer)
+            df = facts_cache.get(ckey) if facts_cache is not None else None
+            if df is None:
+                df = _decode_fixed_facts(reader, path, fixed_tbl, measurer)
+                if df is not None and facts_cache is not None:
+                    facts_cache[ckey] = df
+        if df is None:
+            # Non-standard keys inside fixed facts: defer to legacy `_joined` path.
+            staged.append((name, entry, None, {}, {}, {}, {}))
+            continue
+        taken = _places(
+            reader, entry.get("taken", []), (*path, "taken"), len(df.branches)
+        )
+        counted = _places(
+            reader, entry.get("counted", []), (*path, "counted"), len(df.branch_counts)
+        )
+        calls = _places(
+            reader, entry.get("calls", []), (*path, "calls"), len(df.regions)
+        )
+        rcounts = _places(
+            reader,
+            entry.get("range-counts", []),
+            (*path, "range-counts"),
+            len(df.ranges),
+        )
+        staged.append((name, entry, df, taken, counted, calls, rcounts))
+
+    # Stage 2: top-level and per-entry decode using cached static facts.
+    reader.known(table, (), ("format", "unit", "measurer", "contexts", "files"))
+    unit = reader.text(table.get("unit"), ("unit",), empty=False)
+    contexts_list = reader.contexts(table.get("contexts", []), ("contexts",))
+    num_contexts = len(contexts_list)
+    ran_key = "hits" if measurer.counts == PRESENCE else "counts"
+    other_ran_key = "counts" if measurer.counts == PRESENCE else "hits"
+    allowed_entry_keys = (
+        "digest",
+        "statements",
+        ran_key,
+        "excluded",
+        "spans",
+        "branches",
+        "branch-counts",
+        "regions",
+        "ranges",
+        "reached",
+    )
+
+    out_files: dict[str, Entry] = {}
+    for name, entry, df, taken, counted, calls, rcounts in staged:
+        reader.file_name(name)
+        path = ("files", name)
+        if df is None:
+            joined = _joined(reader, entry, path, facts, measurer)
+            out_files[name] = reader.entry(joined, path, measurer, num_contexts)
+            continue
+        if other_ran_key in entry:
+            raise reader.refuse(
+                path,
+                f"holds {other_ran_key}, which format {FORMAT} has no key for;"
+                f" its keys are {', '.join(allowed_entry_keys)}",
+            )
+        digest_val = reader.text(entry.get("digest"), (*path, "digest"))
+        if measurer.counts == PRESENCE:
+            raw_hits = entry.get("hits", "")
+            hits = (
+                frozenset()
+                if raw_hits == ""
+                else reader.lines(raw_hits, (*path, "hits"))
+            )
+            if hits and not (hits <= df.statements):
+                strays = sorted(hits - df.statements)
+                raise reader.refuse(
+                    (*path, "hits"),
+                    f"names lines that are no statements: {ranges(strays)}",
+                )
+            counts: dict[int, int] = dict.fromkeys(hits, 1)
+        else:
+            raw_counts = entry.get("counts", [])
+            counts = (
+                {} if raw_counts == [] else reader.counts(raw_counts, (*path, "counts"))
+            )
+            if counts and not (set(counts) <= df.statements):
+                strays = sorted(set(counts) - df.statements)
+                raise reader.refuse(
+                    (*path, "counts"),
+                    f"names lines that are no statements: {ranges(strays)}",
+                )
+        branches = (
+            df.branches
+            if not taken
+            else tuple(
+                Branch(b.source, b.target, b.index, taken[pl], b.why)
+                if pl in taken
+                else b
+                for pl, b in zip(df.branch_places, df.branches, strict=True)
+            )
+        )
+        if not df.branch_counts:
+            branch_counts: tuple[tuple[int, int, int], ...] = ()
+        else:
+            bc_list: list[tuple[int, int, int]] = []
+            for pl, (line, total) in enumerate(df.branch_counts, 1):
+                ran_n = counted.get(pl, 0)
+                if ran_n > total:
+                    raise reader.refuse(
+                        (*path, "branch-counts", pl - 1, 2),
+                        f"is {ran_n}, more than the line's {total}",
+                    )
+                bc_list.append((line, total, ran_n))
+            branch_counts = tuple(bc_list)
+        regions = (
+            df.regions
+            if not calls
+            else tuple(
+                Region(r.kind, r.name, r.start, r.lines, calls[pl])
+                if pl in calls
+                else r
+                for pl, r in enumerate(df.regions, 1)
+            )
+        )
+        ranges_val = (
+            df.ranges
+            if not rcounts
+            else tuple(
+                Range(
+                    r.start_line,
+                    r.start_column,
+                    r.end_line,
+                    r.end_column,
+                    rcounts[pl],
+                )
+                if pl in rcounts
+                else r
+                for pl, r in zip(df.range_places, df.ranges, strict=True)
+            )
+        )
+        if contexts:
+            reached = reader.reached(
+                entry.get("reached"), (*path, "reached"), num_contexts
+            )
+        else:
+            reader.validate_reached(
+                entry.get("reached"), (*path, "reached"), num_contexts
+            )
+            reached = {}
+        out_files[name] = Entry(
+            digest=digest_val,
+            statements=df.statements,
+            counts=counts,
+            excluded=df.excluded,
+            spans=df.spans,
+            branches=branches,
+            branch_counts=branch_counts,
+            regions=regions,
+            reached=reached,
+            ranges=ranges_val,
+        )
+    return Part(unit, measurer, out_files, tuple(contexts_list) if contexts else ())
 
 
 #: The keys of a file in the stored form.

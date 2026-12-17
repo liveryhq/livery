@@ -320,6 +320,7 @@ class _Static:
     reporter: PythonFileReporter
     spans: list[list[int]]
     regions: list[list[Any]]
+    kept_lines: frozenset[int] = field(default_factory=frozenset)
     sentences: dict[tuple[int, int], str] = field(default_factory=dict)
 
     def sentence(self, source: int, target: int) -> str:
@@ -378,6 +379,7 @@ class _Reducer:
                 [region.kind, region.name, region.start, _ranges(region.lines)]
                 for region in reporter.code_regions()
             ]
+            kept_lines = frozenset(reporter.lines() | reporter.excluded_lines())
         except NotPython as error:
             raise ValueError(f"{name}: coverage.py cannot read it ({error})") from None
         last: dict[int, int] = {}
@@ -388,6 +390,7 @@ class _Reducer:
             reporter=reporter,
             spans=[[first, end] for first, end in sorted(last.items()) if end > first],
             regions=regions,
+            kept_lines=kept_lines,
         )
         self.known[name] = found
         return found
@@ -527,7 +530,7 @@ def _drawn(
     extension's; an arc's entry into a line that is neither, a
     module's docstring say, names no line a page draws.
     """
-    kept = static.reporter.lines() | static.reporter.excluded_lines()
+    kept = static.kept_lines
     return {line: held for line, held in reached.items() if line in kept}
 
 

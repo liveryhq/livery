@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 from livery import git
 from livery.extensions.coverage._leg import (
     MEASURED,
+    _of_unit,
     expand_units,
     leg_units_of,
     suites_that_ran,
@@ -316,9 +317,43 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     units = expand_units(root, units_of(root, packages))
     pkg_units = [cu.owner for cu in units if not cu.item]
     keys = unit_keys(root, packages, pkg_units) if pkg_units else {}
-    bases, target = _record_bases(root, run)
     ordered_legs = sorted(legs, key=lambda item: item.key)
-    preloaded = _preload_records(root, ordered_legs, bases, target)
+    leg_units_by_key = {
+        leg.key: list(
+            expand_units(
+                root, leg_units_of(root, packages, leg=leg.label), leg=leg.label
+            )
+        )
+        if leg.label and not leg.why
+        else []
+        for leg in ordered_legs
+    }
+    any_pending = any(
+        leg.scope in ("verified", "nothing", ABSENT)
+        or any(unit.path not in leg.units for unit in leg_units_by_key[leg.key])
+        for leg in ordered_legs
+        if leg.label and not leg.why
+    )
+    skip_pr_store = (
+        run.event == "pull_request"
+        and not run.is_fork_pr
+        and not any_pending
+        and len(due) == len(every)
+        and not _workspace_uses_selective_parts(root, packages)
+    )
+    if skip_pr_store:
+        bases: tuple[str, ...] = ()
+        target = ""
+        preloaded: dict[tuple[str, str], Record] = {}
+    else:
+        bases, target = _record_bases(root, run)
+        preloaded = (
+            {}
+            if (not any_pending and not target)
+            else _preload_records(
+                root, ordered_legs, bases, target, load_facts=any_pending
+            )
+        )
     # Every unit the union merges, with where its parts came from.
     merged: list[tuple[Unit, str]] = []
     reused = 0
@@ -377,11 +412,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 f" ({leg.scope!r}); the check legs leave full, affected, nothing,"
                 " verified, or measured"
             )
-        leg_units = list(
-            expand_units(
-                root, leg_units_of(root, packages, leg=leg.label), leg=leg.label
-            )
-        )
+        leg_units = leg_units_by_key[leg.key]
         pending = [unit for unit in leg_units if unit.path not in leg.units]
         held: dict[str, Record] = {
             base: rec for (base, lbl), rec in preloaded.items() if lbl == leg.label
@@ -408,6 +439,8 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 if warm_record.at(path, key) is None
             ]
         carried: dict[str, tuple[str, Unit]] = {}
+        carried_counterparts: set[str] = set()
+        leg_valid = {cu.path for cu in leg_units}
         for suite in pending:
             key = leg.item_keys.get(suite.path, "") if suite.item else keys[suite.path]
             if suite.item and not key and leg.scope != ABSENT:
@@ -418,6 +451,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 )
             states: list[str] = []
             kept = ""
+            counterpart_handled = False
             for base in bases:
                 record = _read_record(root, held, base, leg.label)
                 row = record.at(suite.path, key) if key else None
@@ -439,6 +473,57 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                         f", at closure {current.closure[:12]} since the leg did not run"
                     )
                     break
+                if leg.scope == ABSENT:
+                    if not suite.item:
+                        item_rows = [
+                            u
+                            for p, u in sorted(record.units.items())
+                            if _of_unit(suite.owner, p)
+                        ]
+                        if item_rows:
+                            for item_u in item_rows:
+                                carried[item_u.path] = (base, item_u)
+                                leg_valid.add(item_u.path)
+                                merged.append(
+                                    (
+                                        item_u,
+                                        (
+                                            f"{base}'s record on {leg.label},"
+                                            f" {item_u.path}"
+                                        ),
+                                    )
+                                )
+                            reused += 1
+                            print(
+                                f"  coverage: {suite.path} on {leg.label}: reused"
+                                f" {len(item_rows)} item row(s) from {base}'s record"
+                                " since the leg did not run"
+                            )
+                            counterpart_handled = True
+                            break
+                    else:
+                        owner_row = record.units.get(suite.owner.path)
+                        if owner_row is not None:
+                            if suite.owner.path not in carried_counterparts:
+                                carried_counterparts.add(suite.owner.path)
+                                carried[suite.owner.path] = (base, owner_row)
+                                leg_valid.add(suite.owner.path)
+                                merged.append(
+                                    (
+                                        owner_row,
+                                        f"{base}'s record on {leg.label},"
+                                        f" {suite.owner.path}",
+                                    )
+                                )
+                                reused += 1
+                                print(
+                                    f"  coverage: {suite.owner.path} on {leg.label}:"
+                                    f" reused suite row from run {owner_row.run}"
+                                    f" ({len(owner_row.files)} files), {base}'s record"
+                                    " since the leg did not run"
+                                )
+                            counterpart_handled = True
+                            break
                 states.append(
                     f"{base} only at {current.closure[:12]}"
                     if current is not None
@@ -463,6 +548,8 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                     " leg narrowed without the records, or the run outlived"
                     " that day; a run of the full gate measures it again."
                 )
+            if counterpart_handled:
+                continue
             base, row = carried[suite.path]
             merged.append((row, f"{base}'s record on {leg.label}, {suite.path}"))
             reused += 1
@@ -473,7 +560,6 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         if target:
             own = _read_record(root, held, target, leg.label)
             like = _numbered_like(root, held, bases, target, leg.label)
-            leg_valid = {cu.path for cu in leg_units}
             writes.append((leg.label, dict(leg.units), carried, own, like, leg_valid))
     unput = [label for label in due if label not in present]
     if unput:
@@ -493,6 +579,11 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     if not target:
         if run.is_fork_pr:
             print("  fork PR: read-only mode, skipping state-store writes")
+        elif skip_pr_store:
+            print(
+                "  coverage record: skipped, selective CI and proved-tree promotion"
+                " are off"
+            )
         else:
             print(
                 f"  coverage record: not written, a {run.event or 'local'} run"
@@ -590,6 +681,8 @@ def _write_merged(root: Path, merged: list[tuple[Unit, str]]) -> None:
             facts its unit does not hold, naming the unit it came from
             and the key at fault.
     """
+    from typing import Any
+
     from livery.extensions.coverage._format import (
         PartError,
         digest,
@@ -599,11 +692,18 @@ def _write_merged(root: Path, merged: list[tuple[Unit, str]]) -> None:
     from livery.extensions.coverage._parts import UNION, write_union
 
     parts: list[Part] = []
+    facts_cache: dict[Any, Any] = {}
     for unit, source in merged:
         for index, raw in enumerate(unit.parts):
             try:
                 parts.append(
-                    from_stored(raw, unit.facts, source=f"{source}, part {index}")
+                    from_stored(
+                        raw,
+                        unit.facts,
+                        source=f"{source}, part {index}",
+                        contexts=False,
+                        facts_cache=facts_cache,
+                    )
                 )
             except PartError as error:
                 fail(f"coverage: {error}")
@@ -824,6 +924,39 @@ def _should_persist_unit(own: Record, path: str, unit: Unit, run_id: str) -> boo
     return existing.run <= run_id
 
 
+def _workspace_uses_selective_parts(root: Path, packages: tuple[Package, ...]) -> bool:
+    """Whether *root*'s contract enables any selective CI or PR-branch part consumer."""
+    from livery.workshop import (
+        check_legs,
+        main_check_policy,
+        optional_check_legs,
+        pull_request_legs,
+        read_contract,
+        runner_of_leg,
+        targeted_optional_runners,
+    )
+
+    if not (root / "workshop.toml").is_file():
+        return True
+    ci_cfg = read_contract(root).get("ci") or {}
+    if isinstance(ci_cfg, dict) and bool(ci_cfg.get("affected-legs", False)):
+        return True
+    if any(unit.test_selection == "on" for unit in units_of(root, packages)):
+        return True
+    if main_check_policy(root) != "always":
+        return True
+    base_every = check_legs(root)
+    pr_legs = pull_request_legs(root)
+    if set(pr_legs) != set(base_every):
+        return True
+    opt_legs = optional_check_legs(root)
+    if opt_legs:
+        targeted = set(targeted_optional_runners(root, packages))
+        if any(runner_of_leg(leg) in targeted for leg in opt_legs):
+            return True
+    return False
+
+
 def persist_partial_legs(
     root: Path, run: RunContext, platforms: tuple[str, ...]
 ) -> None:
@@ -840,6 +973,15 @@ def persist_partial_legs(
         run_contexts,
         run_legs,
     )
+    from livery.workshop import discover_packages
+
+    if (root / "workshop.toml").is_file() and run.event == "pull_request":
+        try:
+            pkgs = discover_packages(root)
+        except ValueError:
+            pkgs = ()
+        if not _workspace_uses_selective_parts(root, pkgs):
+            return
 
     bases, target = _record_bases(root, run)
     if not target or target == MAIN or run.is_fork_pr:
