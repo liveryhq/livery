@@ -2,6 +2,13 @@
 
 All notable changes to livery-extensions-issues are documented here.
 
+## [0.1.1] - 2026-12-17
+
+### Fixed
+
+- Hash-pin Tier 1 jobs and harden isolated runtimes by @willemkokke
+- Clear leaked lazy _EXPORTS entries after monkeypatch teardown by @willemkokke
+
 ## [0.1.0] - 2026-12-17
 
 ### Changed

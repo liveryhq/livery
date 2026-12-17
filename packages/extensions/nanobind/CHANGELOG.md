@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.1] - 2026-12-17
+
+### Fixed
+
+- Hash-pin Tier 1 jobs and harden isolated runtimes by @willemkokke
+
 ## [0.4.0] - 2026-12-17
 
 ### Changed

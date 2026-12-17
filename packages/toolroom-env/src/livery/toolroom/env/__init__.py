@@ -359,7 +359,7 @@ __all__ = [
     "write_trampoline",
 ]
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 
 # The module and attribute each lazily served name comes from.

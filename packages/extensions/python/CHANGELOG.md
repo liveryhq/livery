@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.1] - 2026-12-17
+
+### Fixed
+
+- Harden forge credentials and gate-enforce security.check (Phase S3) by @willemkokke
+
 ## [0.6.0] - 2026-12-17
 
 ### Changed

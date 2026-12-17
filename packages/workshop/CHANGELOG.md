@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.21.0] - 2026-12-17
+
+### Added
+
+- Speed up coverage hot paths and balance selective CI by @willemkokke
+- Support scheduled destinations with build-task and host filters by @willemkokke
+
+### Fixed
+
+- Enforce CI trust boundaries and harden release and gate workflows by @willemkokke
+- Eliminate O(N^2) fingerprinting hotspots and slow test subprocess/sleep overhead by @willemkokke
+- Hash-pin Tier 1 jobs and harden isolated runtimes by @willemkokke
+- Use trixie and gate Python in GitLab CI image by @willemkokke
+- Harden forge credentials and gate-enforce security.check (Phase S3) by @willemkokke
+- Centralise git auth_env and harden desk credentials (Phase S4) by @willemkokke
+- Clear leaked lazy _EXPORTS entries after monkeypatch teardown by @willemkokke
+- Guard gate-dependent merge jobs and decouple selective CI from main-check by @willemkokke
+- Enforce lock digests, deployment views, index-key, and layout containment by @willemkokke
+
+### Changed
+
+- Use core python registry in isolated security test by @willemkokke
+
 ## [0.20.0] - 2026-12-17
 
 ### Fixed

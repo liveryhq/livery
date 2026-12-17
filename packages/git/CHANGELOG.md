@@ -9,6 +9,17 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.7.0] - 2026-12-17
+
+### Added
+
+- Speed up coverage hot paths and balance selective CI by @willemkokke
+
+### Fixed
+
+- Eliminate O(N^2) fingerprinting hotspots and slow test subprocess/sleep overhead by @willemkokke
+- Centralise git auth_env and harden desk credentials (Phase S4) by @willemkokke
+
 ## [0.6.0] - 2026-12-15
 
 ### Added

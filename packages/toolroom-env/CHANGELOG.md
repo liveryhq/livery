@@ -9,6 +9,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.5.2] - 2026-12-17
+
+### Fixed
+
+- Enforce lock digests, deployment views, index-key, and layout containment by @willemkokke
+
 ## [0.5.1] - 2026-12-13
 
 ### Added
@@ -142,4 +148,3 @@ while it is pre-1.0 a minor version may include breaking changes.
 ### Changed
 
 - The contract key type becomes kind by @willemkokke
-

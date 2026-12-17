@@ -5,6 +5,12 @@ All notable changes to footman are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). While footman is pre-1.0, minor
 versions may include breaking changes.
 
+## [0.66.0] - 2026-12-17
+
+### Added
+
+- Speed up coverage hot paths and balance selective CI by @willemkokke
+
 ## [0.65.0] - 2026-12-17
 
 ### Changed

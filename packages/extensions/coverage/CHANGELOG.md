@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.0] - 2026-12-17
+
+### Added
+
+- Speed up coverage hot paths and balance selective CI by @willemkokke
+
+### Fixed
+
+- Guard gate-dependent merge jobs and decouple selective CI from main-check by @willemkokke
+
 ## [0.5.0] - 2026-12-17
 
 ### Fixed

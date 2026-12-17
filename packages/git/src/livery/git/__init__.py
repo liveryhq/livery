@@ -163,7 +163,7 @@ if TYPE_CHECKING:
     from livery.git._store import slug as slug
     from livery.git._store import sweep as sweep
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 __all__ = [
     "FETCHED",

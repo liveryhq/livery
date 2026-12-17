@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.2] - 2026-12-17
+
+### Fixed
+
+- Harden forge credentials and gate-enforce security.check (Phase S3) by @willemkokke
+- Centralise git auth_env and harden desk credentials (Phase S4) by @willemkokke
+- Guard gate-dependent merge jobs and decouple selective CI from main-check by @willemkokke
+- Relax GitLab no_one_allowed pipeline variable override role by @willemkokke
+
 ## [0.15.1] - 2026-12-17
 
 ### Fixed

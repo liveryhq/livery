@@ -2,6 +2,18 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.6.0] - 2026-12-17
+
+### Added
+
+- Speed up coverage hot paths and balance selective CI by @willemkokke
+
+### Fixed
+
+- Enforce CI trust boundaries and harden release and gate workflows by @willemkokke
+- Eliminate O(N^2) fingerprinting hotspots and slow test subprocess/sleep overhead by @willemkokke
+- Centralise git auth_env and harden desk credentials (Phase S4) by @willemkokke
+
 ## [0.5.0] - 2026-12-17
 
 ### Fixed
