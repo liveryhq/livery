@@ -309,6 +309,7 @@ class CIWorkspaceSpec:
     checkout_inputs: Mapping[str, str] = field(default_factory=dict)
     env_keys: tuple[str, ...] = ()
     environments: Mapping[str, str] = field(default_factory=dict)
+    affected_legs: bool = False
     selection_enabled: bool = False
     due_triggers: tuple[str, ...] = ()
     main_check: Literal["always", "if-unproved", "never"] = "if-unproved"

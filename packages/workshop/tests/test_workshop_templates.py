@@ -442,7 +442,7 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
             "if" not in job
             or (name == "gate" and job["if"] == "always()")
             or (
-                name == "pages"
+                name in ("pages", "release-dispatch")
                 and job["if"]
                 == "always() && needs.gate.result == 'success'"
                 " && github.event_name == 'push' && github.ref == 'refs/heads/main'"

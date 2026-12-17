@@ -794,7 +794,10 @@ class _ActionsHostBase:
             self.supports("matrix_dynamic")
             and "pull_request" in trigger.events
             and (
-                (_carries_shards(spec) and spec.selection_enabled)
+                (
+                    _carries_shards(spec)
+                    and (spec.selection_enabled or spec.affected_legs)
+                )
                 or bool(spec.optional_runners)
             )
         )
@@ -1056,13 +1059,41 @@ class _ActionsHostBase:
         spec: CIWorkspaceSpec,
         trigger: CITriggerSpec,
         job: CIJobSpec,
+        *,
+        always_jobs: frozenset[str] = frozenset(),
     ) -> str:
         runners = list(spec.runners)
         first = _runs_on_yaml(runners[0], spec.runner_labels)
         lines = [_comment(job.note, "  "), f"  {job.name}:\n"]
+
+        needs = list(job.needs)
+        if self._needs_due(trigger, spec):
+            needs = ["due", *needs]
+        if job.matrix == "legs" and self._uses_legs_job(trigger, spec):
+            needs = ["legs", *needs]
+        if (
+            job.name == "docs"
+            and self._dynamic_shards(trigger, spec)
+            and "legs" not in needs
+        ):
+            needs = ["legs", *needs]
+        if (
+            job.always
+            and self._dynamic_shards(trigger, spec)
+            and "check" in needs
+            and "legs" not in needs
+        ):
+            needs = ["legs", *needs]
+
         conditions: list[str] = []
         if job.always:
             conditions.append("always()")
+        elif any(need in always_jobs for need in needs):
+            if "always()" not in job.if_condition:
+                conditions.append("always()")
+            for need in needs:
+                if f"needs.{need}.result" not in job.if_condition:
+                    conditions.append(f"needs.{need}.result == 'success'")
         if job.if_condition:
             conditions.append(job.if_condition)
         if job.event_filter:
@@ -1092,24 +1123,6 @@ class _ActionsHostBase:
         if conditions:
             lines.append(f"    if: {_join_if_conditions(conditions)}\n")
 
-        needs = list(job.needs)
-        if self._needs_due(trigger, spec):
-            needs = ["due", *needs]
-        if job.matrix == "legs" and self._uses_legs_job(trigger, spec):
-            needs = ["legs", *needs]
-        if (
-            job.name == "docs"
-            and self._dynamic_shards(trigger, spec)
-            and "legs" not in needs
-        ):
-            needs = ["legs", *needs]
-        if (
-            job.always
-            and self._dynamic_shards(trigger, spec)
-            and "check" in needs
-            and "legs" not in needs
-        ):
-            needs = ["legs", *needs]
         if needs:
             lines.append(f"    needs: [{', '.join(needs)}]\n")
 
@@ -1372,6 +1385,9 @@ class _ActionsHostBase:
         if wf_concurrency is not None and self.supports("concurrency"):
             lines.append("\n" + _render_concurrency(wf_concurrency, indent=""))
 
+        always_jobs = frozenset(
+            item.name for owner in owners_all for item in owner.jobs if item.always
+        )
         lines.append("\njobs:\n")
         for trigger in owners_all:
             if self._needs_due(trigger, spec):
@@ -1385,7 +1401,9 @@ class _ActionsHostBase:
                         )
                     else:
                         lines.append(self._legs_job(spec, skip_push=skip_push))
-                lines.append(self._render_job(spec, trigger, job))
+                lines.append(
+                    self._render_job(spec, trigger, job, always_jobs=always_jobs)
+                )
         return "".join(lines)
 
 

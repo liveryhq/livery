@@ -104,7 +104,7 @@ jobs:
   # Dispatch the release wave after a green merge to main. Kept off the
   # pull-request gate so no pull-request job carries actions: write.
   release-dispatch:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: always() && needs.gate.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [gate]
     permissions:
       contents: read
