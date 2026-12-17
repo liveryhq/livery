@@ -18,9 +18,11 @@ its job.
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Annotated
 
@@ -48,6 +50,13 @@ WAIT_POLL = 15
 
 #: The loop guard for the fresh-interpreter resubmit.
 _REEXEC_FLAG = "WORKSHOP_UPDATE_REEXEC"
+
+_APPLY_PROJECT_SCRIPT = (
+    "import json, sys; from pathlib import Path; "
+    "from livery.workshop import apply_project; "
+    "Path(sys.argv[1]).write_text("
+    "json.dumps(list(apply_project(Path.cwd()))), encoding='utf-8')"
+)
 
 
 class UpdateDriver:
@@ -142,11 +151,10 @@ class UpdateDriver:
         toolchain_before = _locked_workshop(self._root)
         notes = self._work()
         # The new wheels ship the files they compose: install them, then
-        # write those files, so the lock and what it brings land together.
+        # write those files from a fresh interpreter running the synced
+        # venv so new extensions' queries and templates resolve cleanly.
         run_uv("sync", root=self._root)
-        from livery.workshop import apply_project
-
-        notes += [f"composed: {path}" for path in apply_project(self._root)]
+        notes += [f"composed: {path}" for path in run_apply_project(self._root)]
         if git.is_clean(root):
             if resumed:
                 # A refresh with nothing new: the committed work stands.
@@ -219,6 +227,32 @@ def _spawn(command: list[str], root: Path, env: dict[str, str]) -> int:
     """Run *command* in *root* with *env*; the exit code."""
     child = subprocess.run(command, cwd=root, env=env, check=False)
     return child.returncode
+
+
+def run_apply_project(root: Path) -> list[str]:
+    """Compose workspace files in a fresh interpreter from the synced venv.
+
+    ``run_uv("sync")`` just replaced the packages on disk, including
+    ``livery-workshop`` and any extensions whose ``extension.toml`` may
+    declare queries this older process does not know about. Composing in
+    a child interpreter lets the newly installed toolchain render its own
+    files without crashing on an out-of-date in-memory query registry.
+    """
+    with tempfile.TemporaryDirectory(prefix="livery-apply-") as tmp:
+        out = Path(tmp) / "composed.json"
+        result = tools.uv.opts(
+            cwd=root,
+            nofail=True,
+            recorded=False,
+        )("run", "--no-sync", "python", "-c", _APPLY_PROJECT_SCRIPT, str(out))
+        if result.code != 0:
+            fail(
+                f"composing files from the updated toolchain failed (exit"
+                f" {result.code}):\n{result.stdout[-6000:]}"
+                f"{result.stderr[-3000:]}"
+            )
+        paths: list[str] = json.loads(out.read_text(encoding="utf-8"))
+        return paths
 
 
 def run_gate(root: Path) -> None:
