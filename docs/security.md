@@ -13,11 +13,18 @@ cross-forge guarantees, and setup steps lives in the workshop guide:
 model as every consumer repository:
 
 - **Tier 1 (isolated privileged):** `FORGE_ADMIN_TOKEN` (in the protected
-  `govern` environment) and `PYPI_TOKEN` / OIDC (in the protected `pypi`
-  environment) run inside isolated `python3 -I` jobs that install only
-  `livery-workshop` and its transitive workspace dependencies from
-  `uv.lock`. They never run `setup.sh`, never load `tasks.py`, never fold
-  `.repo.env`, and never install other packages under `packages/*/`.
+  `govern` environment) and publishing credentials such as `PYPI_TOKEN` /
+  OIDC or registry `token-env` secrets (in the protected `publish`
+  environment, configured as `pypi` in this repository's `workshop.toml`
+  for now) run inside isolated `python -I` jobs. Each isolated job creates
+  a fresh virtual environment with `uv venv --no-config`, installs its
+  locked registry dependencies from a committed hash-pinned requirements
+  file under `.workshop-pins/` via
+  `uv pip install --no-config --require-hashes --no-deps`, and (in a
+  self-hosting workspace) installs only its editable workspace closure
+  with `--no-deps --no-index`. Isolated jobs never run `setup.sh`, never
+  load `tasks.py`, never fold `.repo.env`, and never install non-closure
+  packages under `packages/*/`.
 - **Tier 2 (trusted-branch workspace):** `FORGE_TOKEN` (in the protected
   `automation` environment for `scheduled.yml`) is protected from unmerged pull
   requests, not from code merged into `packages/*/`. Any contributor who
@@ -27,8 +34,10 @@ model as every consumer repository:
   repository-level secret on GitHub or PR-wired secret as a failure.
 
 Root `[owners]` in `workshop.toml` guards every workflow file, lockfile,
-root script, `.repo.env`, and every member of `livery-workshop`'s
-transitive workspace dependency closure in `.github/CODEOWNERS`.
+`/uv.toml`, `/.workshop-governance.toml`, `/.workshop-pins/`, root script,
+`.repo.env`, every local `[governance]` extension package, and every
+member of every isolated job's transitive workspace dependency closure in
+`.github/CODEOWNERS`.
 
 ## Contributing from a fork
 

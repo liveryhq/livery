@@ -325,9 +325,12 @@ class Job:
     oidc_audiences: tuple[OidcAudience, ...] = ()
     concurrency: ConcurrencySpec | None = None
     hosts: tuple[CIHostKind, ...] = ()
+    only_hosts: tuple[CIHostKind, ...] = ()
     host_steps: tuple[HostStepSpec, ...] = ()
     host_permissions: tuple[tuple[str, str], ...] = ()
     step: str = ""
+    step_id: str = ""
+    outputs: tuple[tuple[str, str], ...] = ()
     note: str = ""
     joins: bool = False
 
@@ -593,20 +596,50 @@ DECLARED: tuple[Trigger, ...] = (
                 collects="dists",
                 fetch="full",
                 access="write",
-                token="repository",
+                token="job",
                 writes=True,
                 pushes=True,
                 publishes_index=True,
-                environment="pypi",
+                environment="publish",
                 isolated="livery.workshop._publish_entry",
                 step="Publish the wave",
+                step_id="publish",
+                outputs=(
+                    (
+                        "pending_receipts",
+                        "${{ steps.publish.outputs.pending_receipts }}",
+                    ),
+                ),
                 note=(
                     "The wave: verify prebuilt distributions in isolation,"
                     " publish the ref, and cut the receipt tags after the index"
-                    " confirms each member. The receipt push carries the"
-                    " automation token where there is one: the default job token"
-                    " may not push a ref whose commit carries a workflow file"
-                    " that differs from the tip's."
+                    " confirms each member. Uses the default job token on"
+                    " GitHub so the publish environment never holds a"
+                    " workflows-scoped FORGE_TOKEN; if GitHub rejects a tag"
+                    " push over a workflow-file diff, deferred receipts hand"
+                    " off to the conditional receipts job."
+                ),
+            ),
+            Job(
+                "receipts",
+                needs=("build", "publish"),
+                collects="dists",
+                fetch="full",
+                access="write",
+                token="repository",
+                writes=True,
+                pushes=True,
+                environment="automation",
+                if_condition="needs.publish.outputs.pending_receipts == 'true'",
+                isolated="livery.workshop._publish_entry",
+                isolated_args=("--receipts-only",),
+                only_hosts=("github-actions",),
+                step="Push deferred receipt tags",
+                note=(
+                    "Fallback receipt tag push: runs only when publish hit"
+                    " GitHub's workflow-file restriction on GITHUB_TOKEN."
+                    " Re-verifies each version is served on the index before"
+                    " cutting receipt tags with the automation token."
                 ),
             ),
         ),

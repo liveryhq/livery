@@ -74,6 +74,54 @@ class PublishOutcome:
     output: str = ""
 
 
+#: Explicit OS/runtime environment variable allowlist forwarded to the
+#: isolated Cloudflare R2 child process. Keeps ``TOOLROOM_SIGNING_SEED`` and
+#: all unrelated parent secrets out of the upload subprocess.
+_CLOUDFLARE_CHILD_EXACT_ENV: frozenset[str] = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "LANG",
+        "TZ",
+        "PYTHONUTF8",
+    }
+)
+_CLOUDFLARE_CHILD_PREFIXES: tuple[str, ...] = ("CLOUDFLARE_", "LC_")
+
+
+def _cloudflare_child_env(env: Mapping[str, str]) -> dict[str, str]:
+    """Build an allowlisted environment for ``livery.extensions.cloudflare._entry``."""
+    child = {
+        key: value
+        for key, value in env.items()
+        if key in _CLOUDFLARE_CHILD_EXACT_ENV
+        or key.upper() in _CLOUDFLARE_CHILD_EXACT_ENV
+        or key.startswith(_CLOUDFLARE_CHILD_PREFIXES)
+    }
+    child["PYTHONUTF8"] = "1"
+    return child
+
+
 def _decode_seed(raw: str, *, where: str) -> bytes:
     cleaned = raw.strip()
     if not cleaned:
@@ -223,7 +271,7 @@ def sign_and_publish_index(
             cmd.extend(["--api-base", api_base])
         proc = subprocess.run(
             cmd,
-            env={**env, "PYTHONUTF8": "1"},
+            env=_cloudflare_child_env(env),
             capture_output=True,
             text=True,
             encoding="utf-8",

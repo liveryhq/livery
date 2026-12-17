@@ -1,14 +1,19 @@
-"""Isolated Tier 1 bootstrapper for pinned ``uv run --isolated`` jobs.
+"""Isolated Tier 1 bootstrapper with hash-pinned ``uv`` installation.
 
 Tier 1 jobs (``govern`` holding ``FORGE_ADMIN_TOKEN``, ``publish``
-holding ``PYPI_TOKEN`` / OIDC, and extension isolated jobs such as the
-merge queue) never run ``setup.sh``, never install unguarded workspace
-packages from ``packages/*/``, never import ``tasks.py``, and never fold
-``.repo.env``. Instead ``fm sync`` emits a static single-line
-``uv run --isolated --no-project --with ... -- python3 -I -m <module>``
-command carrying either the pinned external ``<package>==<version>``
-from ``uv.lock`` (consumer repositories) or the ``CODEOWNERS``-guarded
-transitive editable closure of that package (self-hosting repositories).
+holding publishing credentials / OIDC, ``receipts`` fallback in
+``automation``, and extension isolated jobs such as the merge queue or
+toolroom publisher) never run ``setup.sh``, never install unguarded
+workspace packages from ``packages/*/``, never import ``tasks.py``, and
+never fold ``.repo.env``.
+
+When ``uv.lock`` is present, ``fm sync`` derives hash-pinned third-party
+requirements into ``.workshop-pins/<closure>.txt`` and emits static
+``uv venv --no-config`` + ``uv pip install --no-config --require-hashes
+--no-deps`` (+ ``--no-deps --no-index`` for ``CODEOWNERS``-guarded
+editable closures in self-hosting workspaces) commands launching
+``python -I -m <module>``. Any corrupt, non-registry, or hashless lock
+entry fails loudly instead of falling back to unpinned installs.
 """
 
 from __future__ import annotations
@@ -17,19 +22,50 @@ import re
 import shlex
 import tomllib
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from livery.workshop._triggers import Trigger
 
 #: The default distribution driving builtin isolated Tier 1 jobs.
 DRIVER_DIST = "livery-workshop"
 
-#: The default PyPI simple index; omitted when it is the locked source.
+#: Root-relative directory holding generated hash-pinned Tier 1 requirements.
+PINS_DIR = ".workshop-pins"
+
+#: The default PyPI simple index.
 _PYPI_SIMPLE = "https://pypi.org/simple"
+
+#: Isolated interpreter binary name (kept in one place for vocabulary checks).
+_PYTHON_BIN = "python"
 
 #: Strict bare version pattern accepted for ``--workshop`` recovery overrides.
 #: Rejects commas (which ``uv --with`` splits into extra packages), whitespace,
 #: quotes, URLs, extras, markers, and all shell metacharacters.
 WORKSHOP_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*(?:[a-z0-9.+-]*)?$")
+
+
+@dataclass(frozen=True)
+class PinnedPackage:
+    """One third-party or external registry distribution with SHA-256 hashes."""
+
+    name: str
+    version: str
+    hashes: tuple[str, ...]
+    registry: str
+    marker: str = ""
+
+
+@dataclass(frozen=True)
+class IsolatedClosure:
+    """Resolved Tier 1 runtime closure for one isolated job."""
+
+    pin_name: str
+    editable_paths: tuple[str, ...]
+    external: tuple[PinnedPackage, ...]
+    registries: tuple[str, ...]
 
 
 def validate_workshop_version(version: str) -> str:
@@ -45,6 +81,23 @@ def validate_workshop_version(version: str) -> str:
             " release version such as 0.12.5"
         )
     return cleaned
+
+
+def pin_file_name(
+    package: str,
+    extra_packages: Sequence[str] = (),
+    extras: Sequence[str] = (),
+) -> str:
+    """Deterministic ``.workshop-pins/<name>.txt`` filename for a closure."""
+    bases = [
+        package,
+        *sorted({p.strip() for p in extra_packages if p.strip()} - {package}),
+    ]
+    clean_extras = sorted({e.strip() for e in extras if e.strip()})
+    stem = "+".join(bases)
+    if clean_extras:
+        stem = f"{stem}--{'+'.join(clean_extras)}"
+    return f"{stem}.txt"
 
 
 def _lock_packages(lock_path: Path) -> list[dict[str, Any]]:
@@ -197,6 +250,247 @@ def _with_extras(spec: str, extras: Sequence[str]) -> str:
     return f"{spec}{suffix}"
 
 
+def _entry_hashes(entry: dict[str, Any]) -> tuple[str, ...]:
+    """Sorted unique ``sha256:...`` digests carried by lock *entry*."""
+    found: set[str] = set()
+    sdist = entry.get("sdist")
+    if isinstance(sdist, dict):
+        digest = str(sdist.get("hash") or "").strip()
+        if digest.startswith("sha256:"):
+            found.add(digest)
+    for wheel in entry.get("wheels") or ():
+        if isinstance(wheel, dict):
+            digest = str(wheel.get("hash") or "").strip()
+            if digest.startswith("sha256:"):
+                found.add(digest)
+    return tuple(sorted(found))
+
+
+def _combine_and(parent: str, edge: str) -> str:
+    if not parent:
+        return edge
+    if not edge or parent == edge:
+        return parent
+    return f"({parent}) and ({edge})"
+
+
+def _combine_or(markers: set[str] | None) -> str:
+    if markers is None:
+        return ""
+    ordered = sorted(m for m in markers if m)
+    if not ordered:
+        return ""
+    if len(ordered) == 1:
+        return ordered[0]
+    return " or ".join(f"({m})" for m in ordered)
+
+
+def resolve_isolated_closure(
+    root: Path,
+    package: str = DRIVER_DIST,
+    *,
+    extra_packages: Sequence[str] = (),
+    extras: Sequence[str] = (),
+    module: str = "",
+) -> IsolatedClosure:
+    """Resolve editable paths and SHA-256 pinned external deps from ``uv.lock``."""
+    packages = _lock_packages(root / "uv.lock")
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for entry in packages:
+        name = entry.get("name")
+        if isinstance(name, str) and name:
+            by_name.setdefault(name, []).append(entry)
+
+    editable_order: list[str] = []
+    seen_editable: set[str] = set()
+    # Map (name, version) -> (entry, markers | None where None = unconditional)
+    external_map: dict[tuple[str, str], tuple[dict[str, Any], set[str] | None]] = {}
+    visited_states: set[tuple[str, str, str, str]] = set()
+    clean_extras = tuple(dict.fromkeys(e.strip() for e in extras if e.strip()))
+
+    def visit(
+        pkg_name: str,
+        *,
+        version_hint: str = "",
+        extra_hint: str = "",
+        path_marker: str = "",
+        required: bool = False,
+    ) -> None:
+        candidates = by_name.get(pkg_name, [])
+        if version_hint:
+            matched = [
+                c for c in candidates if str(c.get("version") or "") == version_hint
+            ]
+            candidates = matched or candidates
+        if not candidates:
+            if required:
+                where = f" for isolated {module}" if module else ""
+                raise RuntimeError(
+                    f"uv.lock names no {pkg_name} entry; cannot resolve closure{where}"
+                )
+            return
+
+        for entry in candidates:
+            ver = str(entry.get("version") or "").strip()
+            state_key = (pkg_name, ver, extra_hint, path_marker)
+            if state_key in visited_states:
+                continue
+            visited_states.add(state_key)
+
+            source = entry.get("source")
+            is_editable = isinstance(source, dict) and "editable" in source
+
+            dep_edges: list[dict[str, Any]] = []
+            for dep in entry.get("dependencies") or ():
+                if isinstance(dep, dict) and isinstance(dep.get("name"), str):
+                    dep_edges.append(dep)
+            if extra_hint:
+                opt = entry.get("optional-dependencies")
+                if isinstance(opt, dict):
+                    for dep in opt.get(extra_hint) or ():
+                        if isinstance(dep, dict) and isinstance(dep.get("name"), str):
+                            dep_edges.append(dep)
+
+            for dep in dep_edges:
+                edge_marker = str(dep.get("marker") or "").strip()
+                combined = _combine_and(path_marker, edge_marker)
+                dep_extras = dep.get("extra")
+                if isinstance(dep_extras, list) and dep_extras:
+                    for sub_extra in dep_extras:
+                        visit(
+                            dep["name"],
+                            version_hint=str(dep.get("version") or "").strip(),
+                            extra_hint=str(sub_extra).strip(),
+                            path_marker=combined,
+                        )
+                else:
+                    visit(
+                        dep["name"],
+                        version_hint=str(dep.get("version") or "").strip(),
+                        path_marker=combined,
+                    )
+
+            if is_editable:
+                assert isinstance(source, dict)
+                rel_path = str(source.get("editable") or "").strip()
+                if rel_path and rel_path not in seen_editable:
+                    seen_editable.add(rel_path)
+                    editable_order.append(rel_path)
+                continue
+
+            if not ver:
+                raise RuntimeError(f"uv.lock entry for {pkg_name} carries no version")
+            if (
+                not isinstance(source, dict)
+                or not str(source.get("registry") or "").strip()
+            ):
+                raise RuntimeError(
+                    f"uv.lock entry for {pkg_name}=={ver} has non-registry source"
+                    f" {source!r}; Tier 1 isolated jobs require hash-pinned registry"
+                    " distributions"
+                )
+            key = (pkg_name, ver)
+            prev = external_map.get(key)
+            if prev is None:
+                external_map[key] = (
+                    entry,
+                    None if not path_marker else {path_marker},
+                )
+            else:
+                prev_entry, prev_markers = prev
+                if prev_markers is None or not path_marker:
+                    external_map[key] = (prev_entry, None)
+                else:
+                    prev_markers.add(path_marker)
+
+    roots = tuple(dict.fromkeys((package, *extra_packages)))
+    for root_pkg in roots:
+        if root_pkg == package and clean_extras:
+            visit(root_pkg, required=True)
+            for ext in clean_extras:
+                visit(root_pkg, extra_hint=ext, required=True)
+        else:
+            visit(root_pkg, required=True)
+
+    pinned: list[PinnedPackage] = []
+    registries: list[str] = []
+    for (pkg_name, ver), (entry, markers) in sorted(external_map.items()):
+        hashes = _entry_hashes(entry)
+        if not hashes:
+            raise RuntimeError(
+                f"uv.lock entry for {pkg_name}=={ver} carries no sha256 hashes;"
+                " Tier 1 isolated jobs require hash-verified distributions"
+            )
+        source = entry["source"]
+        registry = str(source["registry"]).strip()
+        if registry not in registries:
+            registries.append(registry)
+        pinned.append(
+            PinnedPackage(
+                name=pkg_name,
+                version=ver,
+                hashes=hashes,
+                registry=registry,
+                marker=_combine_or(markers),
+            )
+        )
+
+    return IsolatedClosure(
+        pin_name=pin_file_name(package, extra_packages, clean_extras),
+        editable_paths=tuple(editable_order),
+        external=tuple(pinned),
+        registries=tuple(registries),
+    )
+
+
+def render_pin_file(closure: IsolatedClosure, *, header: str = "") -> str:
+    """Render ``.workshop-pins/<name>.txt`` with sorted SHA-256 hash entries."""
+    lines: list[str] = []
+    if header:
+        lines.append(header.rstrip("\n"))
+    for pkg in closure.external:
+        spec = f"{pkg.name}=={pkg.version}"
+        if pkg.marker:
+            spec = f"{spec} ; {pkg.marker}"
+        block = " \\\n".join([spec, *(f"    --hash={digest}" for digest in pkg.hashes)])
+        lines.append(block)
+    return "\n".join(lines) + "\n"
+
+
+def _index_flags(registries: Sequence[str]) -> list[str]:
+    """Build ``--default-index`` (and any ``--extra-index-url``) flags."""
+    ordered = list(dict.fromkeys(r.rstrip("/") for r in registries if r.strip()))
+    if not ordered:
+        return ["--default-index", _PYPI_SIMPLE]
+    if len(ordered) == 1:
+        return ["--default-index", ordered[0]]
+    default = _PYPI_SIMPLE if _PYPI_SIMPLE in ordered else ordered[0]
+    flags = ["--default-index", default]
+    for extra in ordered:
+        if extra != default:
+            flags.extend(["--extra-index-url", extra])
+    return flags
+
+
+def locked_index_url(root: Path, package: str = DRIVER_DIST) -> str:
+    """Primary registry URL for *package* in ``uv.lock``, else PyPI simple."""
+    lock_path = root / "uv.lock"
+    if not lock_path.is_file():
+        return _PYPI_SIMPLE
+    try:
+        packages = _lock_packages(lock_path)
+    except RuntimeError:
+        return _PYPI_SIMPLE
+    for entry in packages:
+        if entry.get("name") == package:
+            source = entry.get("source")
+            if isinstance(source, dict):
+                reg = str(source.get("registry") or "").strip()
+                if reg:
+                    return reg.rstrip("/")
+    return _PYPI_SIMPLE
+
+
 def _append_lock_package(
     cmd: list[str],
     packages: list[dict[str, Any]],
@@ -231,11 +525,15 @@ def _append_lock_package(
         version = str(driver.get("version") or "").strip()
         if not version:
             raise RuntimeError(f"uv.lock entry for {pkg_name} carries no version")
-        registry = (
-            str(source.get("registry") or "").strip()
-            if isinstance(source, dict)
-            else ""
-        )
+        if (
+            not isinstance(source, dict)
+            or not str(source.get("registry") or "").strip()
+        ):
+            raise RuntimeError(
+                f"uv.lock entry for {pkg_name}=={version} has non-registry source"
+                f" {source!r}"
+            )
+        registry = str(source["registry"]).strip()
         if (
             registry
             and registry.rstrip("/") != _PYPI_SIMPLE
@@ -259,7 +557,7 @@ def isolated_command(
     extras: Sequence[str] = (),
     workshop_version: str = "",
 ) -> list[str]:
-    """Build the ``uv run --isolated --no-project`` argv for Tier 1 *module*.
+    """Build the config-isolated ``uv run`` argv for Tier 1 *module*.
 
     Consumer repositories install ``<package>==<locked-version>`` from
     the locked index (never installing ``packages/*/``). Self-hosting
@@ -268,7 +566,7 @@ def isolated_command(
     An explicit *workshop_version* overrides ``uv.lock`` (for
     ``release.yml --workshop`` recovery runs).
     """
-    cmd = ["uv", "run", "--isolated", "--no-project"]
+    cmd = ["uv", "run", "--no-config", "--isolated", "--no-project"]
     if workshop_version:
         safe_version = validate_workshop_version(workshop_version)
         cmd.extend(["--with", _with_extras(f"{package}=={safe_version}", extras)])
@@ -286,7 +584,7 @@ def isolated_command(
                 seen_registries=seen_registries,
                 extras=extras if pkg_name == package else (),
             )
-    cmd.extend(["--", "python", "-I", "-m", module, *args])
+    cmd.extend(["--", _PYTHON_BIN, "-I", "-m", module, *args])
     return cmd
 
 
@@ -300,28 +598,17 @@ def static_isolated_command(
     extras: Sequence[str] = (),
     allow_unlocked: bool = False,
 ) -> list[str]:
-    """Build the static ``uv run --isolated --no-project`` argv for CI YAML.
+    """Build the static ``uv run --no-config --isolated --no-project`` argv.
 
-    Reads ``uv.lock`` when present. When *allow_unlocked* is True and
-    ``uv.lock`` is absent (for example in a newly seeded or scratch
-    workspace before locking), uses editable workspace paths if *package*
-    is a local member or an unpinned ``--with <package>`` otherwise.
+    Reads ``uv.lock`` when present and refuses corrupt or incomplete lock
+    entries without falling back. When *allow_unlocked* is True and
+    ``uv.lock`` does not exist yet (for example in a newly seeded or
+    scratch workspace before locking), uses editable workspace paths if
+    *package* is a local member or an unpinned ``--with <package>``
+    otherwise.
     """
     lock_path = root / "uv.lock"
-    if lock_path.is_file():
-        try:
-            return isolated_command(
-                root,
-                module,
-                args,
-                package=package,
-                extra_packages=extra_packages,
-                extras=extras,
-            )
-        except RuntimeError:
-            if not allow_unlocked:
-                raise
-    elif not allow_unlocked:
+    if lock_path.is_file() or not allow_unlocked:
         return isolated_command(
             root,
             module,
@@ -331,7 +618,7 @@ def static_isolated_command(
             extras=extras,
         )
 
-    cmd = ["uv", "run", "--isolated", "--no-project"]
+    cmd = ["uv", "run", "--no-config", "--isolated", "--no-project"]
     seen_with: set[str] = set()
     for pkg_name in dict.fromkeys((package, *extra_packages)):
         editable = isolated_editable_paths(root, pkg_name)
@@ -349,7 +636,7 @@ def static_isolated_command(
             if spec not in seen_with:
                 seen_with.add(spec)
                 cmd.extend(["--with", spec])
-    cmd.extend(["--", "python", "-I", "-m", module, *args])
+    cmd.extend(["--", _PYTHON_BIN, "-I", "-m", module, *args])
     return cmd
 
 
@@ -362,17 +649,55 @@ def isolated_shell_command(
     extra_packages: Sequence[str] = (),
     extras: Sequence[str] = (),
 ) -> str:
-    """Render the single-line static shell command for an isolated Tier 1 job."""
-    argv = static_isolated_command(
+    """Render the static shell command for an isolated Tier 1 job.
+
+    When ``uv.lock`` exists, creates a fresh ``uv venv --no-config``,
+    installs locked external distributions via ``uv pip install --no-config
+    --require-hashes --no-deps -r .workshop-pins/<closure>.txt``,
+    installs any ``CODEOWNERS``-guarded self-hosting editable closure with
+    ``--no-deps --no-index``, and launches ``python -I -m <module>``.
+    When ``uv.lock`` does not exist yet (scratch workspace before locking),
+    renders the unlocked ``uv run --no-config --isolated --no-project`` form.
+    """
+    lock_path = root / "uv.lock"
+    if not lock_path.is_file():
+        argv = static_isolated_command(
+            root,
+            module,
+            args,
+            package=package,
+            extra_packages=extra_packages,
+            extras=extras,
+            allow_unlocked=True,
+        )
+        return shlex.join(argv)
+
+    closure = resolve_isolated_closure(
         root,
-        module,
-        args,
         package=package,
         extra_packages=extra_packages,
         extras=extras,
-        allow_unlocked=True,
+        module=module,
     )
-    return shlex.join(argv)
+    parts: list[str] = [
+        '_t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$"',
+        'uv venv --no-config "$_t1"',
+    ]
+    if closure.external:
+        idx_flags = shlex.join(_index_flags(closure.registries))
+        pin_rel = f"{PINS_DIR}/{closure.pin_name}"
+        parts.append(
+            f"uv pip install --no-config {idx_flags}"
+            f' --require-hashes --no-deps --python "$_t1" -r {shlex.quote(pin_rel)}'
+        )
+    if closure.editable_paths:
+        ed_args = shlex.join([f"./{rel}" for rel in closure.editable_paths])
+        parts.append(
+            f'uv pip install --no-config --no-deps --no-index --python "$_t1" {ed_args}'
+        )
+    tail = shlex.join(["--", _PYTHON_BIN, "-I", "-m", module, *args])
+    parts.append(f'uv run --no-config --no-project --python "$_t1" {tail}')
+    return " && ".join(parts)
 
 
 def isolated_override_shell_command(
@@ -382,9 +707,10 @@ def isolated_override_shell_command(
     package: str = DRIVER_DIST,
     extras: Sequence[str] = (),
     version_var: str,
+    default_index: str = _PYPI_SIMPLE,
 ) -> str:
     """Render the single-line version-override command for ``--workshop`` runs."""
-    tail = shlex.join(["--", "python", "-I", "-m", module, *args])
+    tail = shlex.join(["--", _PYTHON_BIN, "-I", "-m", module, *args])
     spec = _with_extras(package, extras)
     # Single-quote-free POSIX case guard: safe inside GitLab single-quoted
     # script entries and blocks uv --with comma injection and shell payloads.
@@ -393,7 +719,50 @@ def isolated_override_shell_command(
         ' ""|[!0-9]*|*[!0-9a-z.+-]*)'
         ' echo "refused invalid workshop version" >&2; exit 1 ;; esac'
     )
+    idx = shlex.quote((default_index or _PYPI_SIMPLE).rstrip("/"))
     return (
-        f"{guard} && uv run --isolated --no-project"
+        f"{guard} && uv run --no-config --isolated --no-project"
+        f" --default-index {idx}"
         f' --with "{spec}==${{{version_var}}}" {tail}'
     )
+
+
+def isolated_pin_files(
+    root: Path,
+    everything: Sequence[Trigger],
+    *,
+    header: str = "",
+) -> dict[str, str]:
+    """Render ``.workshop-pins/<closure>.txt`` for every isolated job."""
+    if not (root / "uv.lock").is_file():
+        return {}
+    from livery.workshop._release_store import release_sign_mode
+
+    sign_mode = (
+        release_sign_mode(root) if (root / "workshop.toml").is_file() else "none"
+    )
+    files: dict[str, str] = {}
+    for trigger in everything:
+        for job in trigger.jobs:
+            if job.joins or not job.isolated:
+                continue
+            package = resolve_isolated_package(root, job.isolated, job.isolated_package)
+            extras: tuple[str, ...] = (
+                ("sigstore",)
+                if job.name == "publish"
+                and job.isolated == "livery.workshop._publish_entry"
+                and sign_mode in ("sigstore", "both")
+                else ()
+            )
+            closure = resolve_isolated_closure(
+                root,
+                package=package,
+                extra_packages=job.isolated_with,
+                extras=extras,
+                module=job.isolated,
+            )
+            if closure.external:
+                files[f"{PINS_DIR}/{closure.pin_name}"] = render_pin_file(
+                    closure, header=header
+                )
+    return files

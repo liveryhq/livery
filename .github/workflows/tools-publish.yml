@@ -71,4 +71,5 @@ jobs:
           TOOLROOM_SIGNING_SEED: ${{ secrets.TOOLROOM_SIGNING_SEED }}
           CLOUDFLARE_R2_TOKEN: ${{ secrets.CLOUDFLARE_R2_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: uv run --isolated --no-project --with ./packages/footman --with ./packages/toolroom --with ./packages/strongroom --with ./packages/toolroom-env --with ./packages/toolroom-registry --with ./packages/forge --with ./packages/git --with ./packages/workshop --with ./packages/extensions/cloudflare -- python -I -m livery.toolroom.registry._publish_entry
+        shell: bash
+        run: _t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$" && uv venv --no-config "$_t1" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-toolroom-registry+livery-extensions-cloudflare.txt && uv pip install --no-config --no-deps --no-index --python "$_t1" ./packages/footman ./packages/toolroom ./packages/strongroom ./packages/toolroom-env ./packages/toolroom-registry ./packages/forge ./packages/git ./packages/workshop ./packages/extensions/cloudflare && uv run --no-config --no-project --python "$_t1" -- python -I -m livery.toolroom.registry._publish_entry

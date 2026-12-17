@@ -1,12 +1,22 @@
-"""Isolated Tier 1 entry point for the release ``publish`` job.
+"""Isolated Tier 1 entry point for the release ``publish`` and ``receipts`` jobs.
 
-Invoked as ``python3 -I -m livery.workshop._publish_entry --ref=<sha>``
-inside an isolated environment holding pinned ``livery-workshop`` alone.
+Invoked as ``python -I -m livery.workshop._publish_entry [--receipts-only]``
+inside a hash-pinned isolated environment holding ``livery-workshop`` alone.
 Never runs ``setup.sh``, never imports ``tasks.py``, never folds
 ``.repo.env``, and never installs non-privileged workspace members.
-Verifies SHA-256 digests of the prebuilt distributions collected from
-the unprivileged ``build`` job, uploads them with ``uv publish``, waits
-for the index to serve each version, and cuts the receipt tags.
+
+In default mode (``publish`` job), verifies SHA-256 digests of the
+prebuilt distributions collected from ``build`` / ``wheels``, uploads
+them with ``uv publish``, waits for the index to serve each version, and
+cuts receipt tags with the default job token. When GitHub rejects a tag
+push over a workflow-file diff, records deferred receipts and writes
+``pending_receipts=true`` to ``GITHUB_OUTPUT`` so the conditional
+``receipts`` fallback job runs in ``automation``.
+
+In ``--receipts-only`` mode (``receipts`` job), never uploads to package
+indexes: independently verifies each version is served on the index and
+pushes any missing receipt tags (plus ``store = "releases"`` assets from
+the collected ``dists*`` artifact when present).
 """
 
 from __future__ import annotations
@@ -18,11 +28,19 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from livery.footman import Failed
-from livery.workshop._publish import isolated_publish_release
+from livery.workshop._publish import isolated_publish_wave
+
+
+def _write_github_output(key: str, value: str) -> None:
+    out_path = os.environ.get("GITHUB_OUTPUT", "").strip()
+    if not out_path:
+        return
+    with Path(out_path).open("a", encoding="utf-8") as handle:
+        handle.write(f"{key}={value}\n")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entry point for ``python3 -I -m livery.workshop._publish_entry``."""
+    """CLI entry point for ``python -I -m livery.workshop._publish_entry``."""
     parser = argparse.ArgumentParser(
         prog="livery.workshop._publish_entry",
         description="Verify prebuilt release distributions and publish in isolation.",
@@ -37,19 +55,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="",
         help="release squash commit to publish (default: HEAD)",
     )
+    parser.add_argument(
+        "--receipts-only",
+        action="store_true",
+        help="verify index state and push deferred receipt tags without index uploads",
+    )
     parsed = parser.parse_args(list(argv) if argv is not None else None)
+    github_output = bool(os.environ.get("GITHUB_OUTPUT", "").strip())
+    defer = github_output and not parsed.receipts_only
     try:
-        receipts = isolated_publish_release(
+        outcome = isolated_publish_wave(
             Path(parsed.root).resolve(),
             ref=parsed.ref
             or os.environ.get("TARGET_REF", "")
             or os.environ.get("ref", ""),  # noqa: SIM112
-            token=os.environ.get("UV_PUBLISH_TOKEN", ""),
+            token=""
+            if parsed.receipts_only
+            else os.environ.get("UV_PUBLISH_TOKEN", ""),
+            defer_workflow_tag_refusal=defer,
+            receipts_only=parsed.receipts_only,
         )
     except Failed as error:
         print(f"publish: {error}", file=sys.stderr)
         return 1
-    print(f"  wave: {len(receipts)} member(s) published")
+    if not parsed.receipts_only:
+        _write_github_output(
+            "pending_receipts",
+            "true" if outcome.deferred_receipts else "false",
+        )
+    if parsed.receipts_only:
+        print(f"  receipts: {len(outcome.receipts)} member(s) verified and tagged")
+    elif outcome.deferred_receipts:
+        print(
+            f"  wave: {len(outcome.receipts)} member(s) published"
+            f" ({len(outcome.deferred_receipts)} receipt tag(s) deferred)"
+        )
+    else:
+        print(f"  wave: {len(outcome.receipts)} member(s) published")
     return 0
 
 

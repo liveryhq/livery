@@ -1020,3 +1020,369 @@ def test_isolated_publish_handles_non_runtime_manifest_package(
     assert receipts[0].published is True
     assert cut_tags == [("packages/mathlib/v0.1.0", squash_sha)]
     assert uploaded == [("acme-mathlib", "0.1.0", ["acme-mathlib-0.1.0-macos-arm.tgz"])]
+
+
+def test_isolated_publish_strips_ambient_uv_publish_token_and_isolates_registries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Strip UV_PUBLISH_* and isolate tokens across registries and OIDC."""
+    import hashlib
+    import json
+
+    from livery.workshop._packages import Package
+    from livery.workshop._publish import (
+        _uv_publish_dists,
+        format_manifest_trailer,
+        isolated_publish_wave,
+        release_manifest_path,
+    )
+
+    # 1. _uv_publish_dists strips ambient UV_PUBLISH_* from child env.
+    pkg_dir = tmp_path / "pkg"
+    dist_dir = pkg_dir / "dist"
+    dist_dir.mkdir(parents=True)
+    (dist_dir / "acme-0.1.0-py3-none-any.whl").write_bytes(b"whl")
+    pkg = Package(
+        path="packages/acme",
+        name="acme",
+        directory=pkg_dir,
+        extensions=("python",),
+        depends=(),
+        publish=True,
+    )
+    seen_envs: list[dict[str, str]] = []
+    seen_cmds: list[list[str]] = []
+
+    def _fake_run(
+        cmd: list[str], *, env: dict[str, str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        seen_cmds.append(list(cmd))
+        seen_envs.append(dict(env))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    with monkeypatch.context() as mp:
+        mp.setenv("UV_PUBLISH_TOKEN", "ambient-secret")
+        mp.setenv("UV_PUBLISH_USERNAME", "ambient-user")
+        mp.setenv("UV_PUBLISH_PASSWORD", "ambient-pass")
+        mp.setattr(subprocess, "run", _fake_run)
+        assert (
+            _uv_publish_dists(
+                pkg, index_url="https://idx.example/upload", token="", oidc=True
+            )
+            is True
+        )
+    assert "UV_PUBLISH_TOKEN" not in seen_envs[-1]
+    assert "UV_PUBLISH_USERNAME" not in seen_envs[-1]
+    assert "UV_PUBLISH_PASSWORD" not in seen_envs[-1]
+    assert "--trusted-publishing" in seen_cmds[-1]
+    assert "--token" not in seen_cmds[-1]
+
+    # 2. Multi-registry and oidc=true targets never inherit ambient UV_PUBLISH_TOKEN.
+    def _make_release_repo(name: str, registries_toml: str) -> tuple[Path, str]:
+        repo = tmp_path / name
+        repo.mkdir()
+        _git(repo, "init", "-b", "main")
+        _git(repo, "config", "user.name", "Test")
+        _git(repo, "config", "user.email", "test@example.com")
+        (repo / "workshop.toml").write_text(
+            "[workspace]\nextensions = []\n\n"
+            '[forge]\nkind = "github"\nowner = "acme"\n\n' + registries_toml,
+            encoding="utf-8",
+        )
+        member = repo / "packages" / "demo"
+        (member / "src" / "demo").mkdir(parents=True)
+        (member / "workshop.toml").write_text(
+            'name = "acme-demo"\nextensions = ["python"]\n', encoding="utf-8"
+        )
+        (member / "pyproject.toml").write_text(
+            '[project]\nname = "acme-demo"\nversion = "0.1.0"\n', encoding="utf-8"
+        )
+        (member / "src" / "demo" / "__init__.py").write_text(
+            '__version__ = "0.1.0"\n', encoding="utf-8"
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-qm", "feat: seed demo")
+        base_sha = git.head_sha(repo)
+        payload = {
+            "schema": 1,
+            "mined-at": base_sha,
+            "members": [{"dir": "demo", "name": "acme-demo", "version": "0.1.0"}],
+        }
+        mpath = repo / release_manifest_path(("demo",))
+        mpath.parent.mkdir(parents=True, exist_ok=True)
+        mpath.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(
+            repo,
+            "commit",
+            "-qm",
+            "chore(release): released acme-demo v0.1.0",
+            "-m",
+            f"Changelog-At: {base_sha}\n{format_manifest_trailer(payload)}",
+        )
+        sha = git.head_sha(repo)
+        d = member / "dist"
+        d.mkdir()
+        whl = d / "acme_demo-0.1.0-py3-none-any.whl"
+        whl.write_bytes(b"wheel-bytes")
+        digest = hashlib.sha256(whl.read_bytes()).hexdigest()
+        (repo / "packages" / ".release-dists.json").write_text(
+            json.dumps(
+                {
+                    "ref": sha,
+                    "members": {
+                        "packages/demo": {
+                            "name": "acme-demo",
+                            "version": "0.1.0",
+                            "files": {whl.name: digest},
+                        }
+                    },
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return repo, sha
+
+    # 2a. Two HTTP registries: ambient token must not overwrite either target.
+    multi_root, multi_sha = _make_release_repo(
+        "multi-reg",
+        '[[registries.python]]\nurl = "https://one.example/simple"\n'
+        'publish = "https://one.example/upload"\n\n'
+        '[[registries.python]]\nurl = "https://two.example/simple"\n'
+        'publish = "https://two.example/upload"\ntoken-env = "SECOND_TOK"\n',
+    )
+    monkeypatch.setenv("SECOND_TOK", "second-secret")
+    monkeypatch.setattr("livery.workshop._publish.cut_tag", lambda *_a, **_k: None)
+    uploads: list[tuple[str, str]] = []
+
+    class _InstantReg:
+        def versions(self, name: str) -> tuple[str, ...]:
+            del name
+            return ("0.1.0",) if uploads else ()
+
+    reg = _InstantReg()
+
+    def _record_upload(_pkg: Package, url: str, tok: str) -> bool:
+        uploads.append((url, tok))
+        return True
+
+    isolated_publish_wave(
+        multi_root,
+        ref=multi_sha,
+        token="ambient-pypi-token",
+        registry_for=lambda _p: reg,
+        uploader=_record_upload,
+        probe_poll=0.01,
+    )
+    assert uploads == [
+        ("https://one.example/upload", ""),
+        ("https://two.example/upload", "second-secret"),
+    ]
+
+    # 2b. Single oidc = true target must never receive ambient UV_PUBLISH_TOKEN.
+    oidc_root, oidc_sha = _make_release_repo(
+        "oidc-reg",
+        '[[registries.python]]\nurl = "https://pypi.org/simple"\n'
+        'publish = "https://upload.pypi.org/legacy/"\noidc = true\n',
+    )
+    uploads.clear()
+    isolated_publish_wave(
+        oidc_root,
+        ref=oidc_sha,
+        token="ambient-pypi-token",
+        registry_for=lambda _p: reg,
+        uploader=_record_upload,
+        probe_poll=0.01,
+    )
+    assert uploads == [("https://upload.pypi.org/legacy/", "")]
+
+
+def test_isolated_publish_defers_workflow_tag_refusal_and_receipts_only_verifies_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defer workflow-diff tag refusal to receipts; verify index before tagging."""
+    import hashlib
+    import json
+
+    from livery.forge.testing import FakeForge
+    from livery.workshop import _publish_entry
+    from livery.workshop._publish import (
+        _WorkflowTagPushRefused,
+        format_manifest_trailer,
+        isolated_publish_wave,
+        release_manifest_path,
+    )
+
+    fake_forge = FakeForge()
+    fake_forge.create_repo("acme", "demo", private=False, description="demo")
+    fake_repo = fake_forge.repository("acme", "demo")
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.this_repository", lambda _r: fake_repo
+    )
+    monkeypatch.setattr(
+        "livery.workshop._tokens.forge_token", lambda *_a, **_k: ("tok", "env")
+    )
+
+    repo = tmp_path / "ws"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.com")
+    (repo / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[[registries.python]]\nurl = "https://pypi.org/simple"\n'
+        'publish = "https://upload.pypi.org/legacy/"\n\n'
+        '[[registries.python]]\nstore = "releases"\n',
+        encoding="utf-8",
+    )
+    member = repo / "packages" / "demo"
+    (member / "src" / "demo").mkdir(parents=True)
+    (member / "workshop.toml").write_text(
+        'name = "acme-demo"\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    (member / "pyproject.toml").write_text(
+        '[project]\nname = "acme-demo"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (member / "src" / "demo" / "__init__.py").write_text(
+        '__version__ = "0.1.0"\n', encoding="utf-8"
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "feat: seed demo")
+    base_sha = git.head_sha(repo)
+    payload = {
+        "schema": 1,
+        "mined-at": base_sha,
+        "members": [{"dir": "demo", "name": "acme-demo", "version": "0.1.0"}],
+    }
+    mpath = repo / release_manifest_path(("demo",))
+    mpath.parent.mkdir(parents=True, exist_ok=True)
+    mpath.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(
+        repo,
+        "commit",
+        "-qm",
+        "chore(release): released acme-demo v0.1.0",
+        "-m",
+        f"Changelog-At: {base_sha}\n{format_manifest_trailer(payload)}",
+    )
+    sha = git.head_sha(repo)
+
+    dist_dir = member / "dist"
+    dist_dir.mkdir()
+    whl = dist_dir / "acme_demo-0.1.0-py3-none-any.whl"
+    whl.write_bytes(b"wheel-bytes")
+    digest = hashlib.sha256(whl.read_bytes()).hexdigest()
+    (repo / "packages" / ".release-dists.json").write_text(
+        json.dumps(
+            {
+                "ref": sha,
+                "members": {
+                    "packages/demo": {
+                        "name": "acme-demo",
+                        "version": "0.1.0",
+                        "files": {whl.name: digest},
+                    }
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    served_versions: set[str] = set()
+    release_uploads: list[tuple[str, str, list[str]]] = []
+
+    class _FakeIndex:
+        def versions(self, name: str) -> tuple[str, ...]:
+            del name
+            return tuple(sorted(served_versions))
+
+    def _fake_upload_release(
+        _root: Path,
+        *,
+        package: Package,
+        version: str,
+        files: list[Path],
+        commit: str,
+    ) -> bool:
+        del commit
+        release_uploads.append((package.name, version, [f.name for f in files]))
+        return True
+
+    def _refuse_workflow_tag(_root: Path, tag: str, ref: str) -> None:
+        raise _WorkflowTagPushRefused(
+            tag, ref, "refusing to allow a GitHub App to create or update workflow"
+        )
+
+    monkeypatch.setattr(
+        "livery.workshop._release_store.upload_release_assets", _fake_upload_release
+    )
+    monkeypatch.setattr("livery.workshop._publish.cut_tag", _refuse_workflow_tag)
+
+    # 1. Publish job defers workflow-diff tag push refusal when enabled.
+    def _upload_http(_pkg: Package, _url: str, _tok: str) -> bool:
+        served_versions.add("0.1.0")
+        return True
+
+    outcome = isolated_publish_wave(
+        repo,
+        ref=sha,
+        registry_for=lambda _p: _FakeIndex(),
+        uploader=_upload_http,
+        probe_poll=0.01,
+        defer_workflow_tag_refusal=True,
+    )
+    assert outcome.deferred_receipts == ("packages/demo/v0.1.0",)
+
+    # 1b. _publish_entry.main writes pending_receipts=true to GITHUB_OUTPUT.
+    gh_out = tmp_path / "github_output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    monkeypatch.setenv("TARGET_REF", sha)
+    monkeypatch.setattr(
+        "livery.workshop._publish_entry.isolated_publish_wave",
+        lambda *_a, **_k: outcome,
+    )
+    assert _publish_entry.main(["--root", str(repo)]) == 0
+    assert "pending_receipts=true\n" in gh_out.read_text("utf-8")
+
+    # 2. --receipts-only refuses if the package is not yet served on the HTTP index.
+    served_versions.clear()
+    cut_tags: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "livery.workshop._publish.cut_tag",
+        lambda _r, tag, ref: cut_tags.append((tag, ref)),
+    )
+    with pytest.raises(Failed, match="not served on the index yet"):
+        isolated_publish_wave(
+            repo,
+            ref=sha,
+            registry_for=lambda _p: _FakeIndex(),
+            receipts_only=True,
+        )
+    assert cut_tags == []
+
+    # 3. Once served on the index, --receipts-only tags and uploads assets.
+    served_versions.add("0.1.0")
+    release_uploads.clear()
+    receipts_outcome = isolated_publish_wave(
+        repo,
+        ref=sha,
+        registry_for=lambda _p: _FakeIndex(),
+        receipts_only=True,
+    )
+    assert cut_tags == [("packages/demo/v0.1.0", sha)]
+    assert release_uploads == [("acme-demo", "0.1.0", [whl.name])]
+    assert receipts_outcome.deferred_receipts == ()
+
+    # 4. If receipts also lacks workflows scope, fail with local recovery commands.
+    monkeypatch.setattr("livery.workshop._publish.cut_tag", _refuse_workflow_tag)
+    with pytest.raises(Failed, match=r"git tag -a packages/demo/v0\.1\.0"):
+        isolated_publish_wave(
+            repo,
+            ref=sha,
+            registry_for=lambda _p: _FakeIndex(),
+            receipts_only=True,
+        )

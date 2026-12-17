@@ -718,3 +718,70 @@ def test_published_digests_from_url_sends_explicit_user_agent(
     assert _index._published_digests_from_url("https://tools.example.test", {}) == {}
     assert len(seen_headers) == 1
     assert seen_headers[0].get("User-agent", "").startswith("livery-toolroom-registry/")
+
+
+def test_cloudflare_child_env_allowlists_and_excludes_signing_seed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cloudflare R2 child subprocess gets an allowlisted env with no signing seed."""
+    parent_env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/home/runner",
+        "TMPDIR": "/tmp",
+        "LC_ALL": "C.UTF-8",
+        "SSL_CERT_FILE": "/etc/ssl/certs/ca-bundle.crt",
+        "HTTPS_PROXY": "http://proxy.internal:8080",
+        "CLOUDFLARE_R2_TOKEN": "cf-r2-secret",
+        "CLOUDFLARE_API_TOKEN": "cf-api-secret",
+        "CLOUDFLARE_ACCOUNT_ID": "acct-123",
+        "TOOLROOM_SIGNING_SEED": "deadbeef" * 8,
+        "FORGE_ADMIN_TOKEN": "ghp_admin_secret",
+        "PYPI_TOKEN": "pypi-secret",
+        "AWS_SECRET_ACCESS_KEY": "aws-secret",
+    }
+    child_env = _publish_entry._cloudflare_child_env(parent_env)
+    assert child_env["CLOUDFLARE_R2_TOKEN"] == "cf-r2-secret"
+    assert child_env["CLOUDFLARE_API_TOKEN"] == "cf-api-secret"
+    assert child_env["CLOUDFLARE_ACCOUNT_ID"] == "acct-123"
+    assert child_env["PATH"] == "/usr/bin:/bin"
+    assert child_env["HOME"] == "/home/runner"
+    assert child_env["LC_ALL"] == "C.UTF-8"
+    assert child_env["SSL_CERT_FILE"] == "/etc/ssl/certs/ca-bundle.crt"
+    assert child_env["HTTPS_PROXY"] == "http://proxy.internal:8080"
+    assert child_env["PYTHONUTF8"] == "1"
+    for forbidden in (
+        "TOOLROOM_SIGNING_SEED",
+        "FORGE_ADMIN_TOKEN",
+        "PYPI_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+    ):
+        assert forbidden not in child_env
+
+    # Verify sign_and_publish_index passes the allowlisted env to subprocess.run.
+    seed, pub = generate_keypair()
+    index_dir = tmp_path / "idx"
+    index_dir.mkdir()
+    (index_dir / POINTER).write_text(
+        json.dumps({"schema": 1, "tools": {}}) + "\n", encoding="utf-8"
+    )
+    spawn_env = {**parent_env, "TOOLROOM_SIGNING_SEED": seed.hex()}
+    captured_envs: list[dict[str, str]] = []
+
+    def _fake_run(
+        cmd: list[str], *, env: dict[str, str], **_kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        captured_envs.append(dict(env))
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    _publish_entry.sign_and_publish_index(
+        index_dir,
+        bucket="tools-bucket",
+        root_keys=pub,
+        dry_run=True,
+        environ=spawn_env,
+    )
+    assert len(captured_envs) == 1
+    assert "TOOLROOM_SIGNING_SEED" not in captured_envs[0]
+    assert "FORGE_ADMIN_TOKEN" not in captured_envs[0]
+    assert captured_envs[0]["CLOUDFLARE_R2_TOKEN"] == "cf-r2-secret"

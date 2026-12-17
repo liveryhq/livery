@@ -28,7 +28,7 @@ prints this classification for the active repository.
 
 | Tier | Credentials | Scope | Runtime | Exposure |
 | --- | --- | --- | --- | --- |
-| Tier 1 | `FORGE_ADMIN_TOKEN`, `PYPI_TOKEN` / OIDC, `RELEASE_SIGNING_KEY`, artifact-only publish jobs | Protected branches only (`govern`, `pypi`, or `protected: true` variables) | Isolated `python3 -I` (no `setup.sh`, no `packages/*/`, no `tasks.py`, no `.repo.env`) | Protected from unmerged PRs and from merged `packages/*/` code |
+| Tier 1 | `FORGE_ADMIN_TOKEN`, publishing credentials (`PYPI_TOKEN` / OIDC, `[[registries.<kind>]]` `token-env`, `RELEASE_SIGNING_KEY`), artifact-only publish jobs | Protected branches only (`govern`, `publish`, or `protected: true` variables) | Isolated `python -I` via hash-pinned `.workshop-pins/` + `--no-config` (no `setup.sh`, no `packages/*/`, no `tasks.py`, no `.repo.env`) | Protected from unmerged PRs and from merged `packages/*/` code |
 | Tier 2 | `FORGE_TOKEN` (`scheduled`), extension jobs that enter the workspace on `main` | Protected branches only (`automation`, or `protected: true` variables) | Normal workspace environment (`setup.sh` + `fm ci.run`) | Protected from unmerged PRs; **readable by any contributor who can merge into `packages/*/`** |
 | Tier 3 | Any secret in a `pull_request` job, or any repository-level secret on GitHub | Unscoped | Pull request or any branch | Exfiltrable without merging; disallowed and flagged as a failure by `fm security.check` |
 
@@ -49,11 +49,15 @@ every path guarded by root `[owners]`:
   `/.gitlab/CODEOWNERS`)
 - `/.github/workflows/`, `/.gitea/workflows/`, `/.gitlab-ci.yml`,
   `/.gitlab/`
-- `/setup.sh`, `/tasks.py`, `/pyproject.toml`, `/uv.lock`,
-  `/toolroom.lock`, `/.repo.env`, plus any local directory named by
+- `/setup.sh`, `/tasks.py`, `/pyproject.toml`, `/uv.lock`, `/uv.toml`,
+  `/toolroom.lock`, `/.repo.env`, `/.workshop-governance.toml`,
+  `/.workshop-pins/`, plus any local directory named by
   `[toolroom] records` or `[toolroom] index`
-- When the workspace builds `livery-workshop` itself, `livery-workshop`
-  and every workspace member it transitively depends on
+- Every local workspace package whose `extension.toml` declares
+  `[governance]`
+- When the workspace builds any isolated job package as an editable
+  member (such as `livery-workshop` in a self-hosting workspace), that
+  package and every workspace member it transitively depends on
 
 ### Why per-package `workshop.toml` files stay outside root `CODEOWNERS`
 
@@ -97,26 +101,31 @@ a pull request job. Tier 1 isolated jobs do not read `.repo.env` at all.
 ### Isolated `govern`
 
 The `govern` job on `main` does not run `setup.sh`, does not install
-workspace members from `packages/*/`, does not load `tasks.py`, and does
-not fold `.repo.env`. Instead, a small stdlib `python3 -I` bootstrapper
-reads `uv.lock` with `tomllib` and runs:
+non-closure workspace members from `packages/*/`, does not load `tasks.py`,
+and does not fold `.repo.env`. Instead, `fm sync` generates a hash-pinned
+requirements file under `.workshop-pins/` from `uv.lock` (guarded by root
+`CODEOWNERS` and verified by `fm drift.check`), and the job installs it
+with `uv --no-config` before launching `python -I`:
 
 ```console
-uv run --isolated --no-project --with livery-workshop==<version> -- \
-  python3 -I -m livery.workshop._govern_entry --if-changed
+_t1=$(mktemp -d)
+uv venv --no-config "$_t1"
+uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-workshop.txt
+uv run --no-config --no-project --python "$_t1" -- python -I -m livery.workshop._govern_entry --if-changed
 ```
 
 The entry reads `workshop.toml`, `packages/*/workshop.toml`, and
 `CODEOWNERS` strictly as data and reconciles repository settings through
-`livery.forge`. In CI it refuses to fall back to `FORGE_TOKEN` when
-`FORGE_ADMIN_TOKEN` is absent.
+`livery.forge`. In CI it requires either `FORGE_ADMIN_TOKEN` or a declared
+admin GitHub App (`FORGE_ADMIN_APP_KEY`), and refuses to fall back to
+`FORGE_TOKEN`.
 
-### Split release `build` and isolated `publish`
+### Split release `build`, isolated `publish`, and conditional `receipts`
 
 The release workflow separates building distributions from uploading them:
 
-1. **Ref ancestry check.** Both `build` and `publish` verify
-   `git merge-base --is-ancestor` against the default branch before
+1. **Ref ancestry check.** `build`, `publish`, and `receipts` verify
+   `git merge-base --is-ancestor` against `origin/<default-branch>` before
    entering the workspace or reading credentials. Dispatching `release.yml`
    with an unmerged branch commit fails immediately.
 2. **Unprivileged `build` (and platform `wheels`).** The `build` job runs
@@ -125,25 +134,40 @@ The release workflow separates building distributions from uploading them:
    each file's SHA-256 digest in `packages/.release-dists.json`, and
    uploads them as the short-lived `dists` artifact (1-day retention),
    alongside any platform wheel artifacts.
-3. **Isolated `publish`.** The `publish` job runs in the protected `pypi`
-   environment with `PYPI_TOKEN` / OIDC (plus `RELEASE_SIGNING_KEY` when
-   `[release] sign` includes `"ssh"`, or `id-token: write` and the
-   `livery-workshop[sigstore]` extra when `[release] sign` includes
-   `"sigstore"`) and downloads `dists` (and `wheels` when present).
-   Without running `setup.sh`, loading `tasks.py`, or installing
-   workspace members, it launches pinned `livery-workshop` under
-   `python3 -I -m livery.workshop._publish_entry`, verifies every
-   SHA-256 digest against `packages/.release-dists.json` and the
-   dispatched ref, uploads distributions to every configured HTTP index
-   and `store = "releases"` target (signing release manifests when
-   configured and attaching `livery-release-manifest.json` last), waits
-   until every target serves each version, and cuts receipt tags.
+3. **Isolated `publish`.** The `publish` job runs in the protected
+   `publish` environment with declared publishing credentials (`PYPI_TOKEN`
+   / OIDC for Python index targets, any `[[registries.<kind>]]`
+   `token-env` secrets, plus `RELEASE_SIGNING_KEY` when `[release] sign`
+   includes `"ssh"`, or `id-token: write` and the `livery-workshop[sigstore]`
+   extra when `[release] sign` includes `"sigstore"`). On GitHub Actions,
+   `publish` uses only `GITHUB_TOKEN` with `contents: write` and never
+   receives `FORGE_TOKEN`, so a `workflows: write` token never sits beside
+   publishing credentials. Without running `setup.sh`, loading `tasks.py`,
+   or installing non-closure workspace members, it installs its hash-pinned
+   closure from `.workshop-pins/` with `uv --no-config` and runs
+   `python -I -m livery.workshop._publish_entry`, verifying every SHA-256
+   digest against `packages/.release-dists.json` and the dispatched ref,
+   uploading distributions to every configured HTTP index and
+   `store = "releases"` target (isolating each target's token so ambient
+   `UV_PUBLISH_*` never leaks across registries), waiting until every
+   target serves each version, and cutting receipt tags.
+4. **Conditional `receipts` fallback (GitHub Actions only).** In the rare
+   case where GitHub rejects `GITHUB_TOKEN` pushing a receipt tag because
+   the commit range carries a workflow-file diff, `publish` marks
+   `pending_receipts=true` after verifying the registry uploads and exits
+   cleanly. A separate Tier 1 `receipts` job (`needs: [build, publish]`,
+   `environment: automation`) then runs `--receipts-only`, independently
+   re-verifies that every package version is served on its configured
+   index, pushes the missing receipt tags (and attaches any
+   `store = "releases"` assets from `dists*`), or fails with exact local
+   `git tag` and `git push` recovery commands when no `workflows`-scoped
+   `FORGE_TOKEN` is configured. On normal releases this job is skipped.
 
 ### Release manifest signing and transparency-log privacy
 
 - **`RELEASE_SIGNING_KEY` is Tier 1.** `fm security.check` treats
   `RELEASE_SIGNING_KEY` as a privileged publishing secret scoped to the
-  protected `pypi` environment (or protected CI variable on GitLab). It
+  protected `publish` environment (or protected CI variable on GitLab). It
   is never mapped into `pull_request` jobs, queue batch branches, or the
   unprivileged release `build` job.
 - **Consumer trust anchors stay local.** Consumer verification under
@@ -195,7 +219,7 @@ strictly untrusted:
 ### Tier 1 batch synthesis and consumer `.workshop-rendered` healing
 
 The `queue.yml` workflow runs on the default branch in Tier 1 isolation
-(`uv run --isolated --no-project` + `python3 -I` under
+(hash-pinned `.workshop-pins/` via `uv --no-config` + `python -I` under
 `environment: automation`) and synthesizes batch commits strictly inside
 `.git/objects` via `git merge-tree --write-tree` and `git commit-tree`.
 It never checks out pull-request files into a working tree, never runs
@@ -215,29 +239,35 @@ desk-side via `fm rebase`.
 
 ## Consumer repositories and self-hosting
 
-Consumer repositories depend on `livery-workshop` as a versioned package
-in `uv.lock`. Their Tier 1 jobs install only that pinned release from the
-locked index and never install any package under `packages/*/`.
+Consumer repositories depend on `livery-workshop` (and any isolated
+extension packages) as versioned packages in `uv.lock`. `fm sync` renders
+a hash-pinned requirements file under `.workshop-pins/` containing every
+locked transitive registry wheel and its SHA-256 digests. Tier 1 jobs
+install strictly from that file using
+`uv pip install --no-config --require-hashes --no-deps` and never install
+any package under `packages/*/`.
 
-A self-hosting workspace that builds `livery-workshop` as an editable
-member (such as `livery` itself) uses the same mechanism: the isolated
-bootstrapper installs only `livery-workshop` and its transitive editable
-dependencies from `uv.lock`, and `privileged_paths` guards every member of
-that closure under root `[owners]` in `CODEOWNERS`. Non-closure packages
-under `packages/*/` are never installed in Tier 1 jobs.
+A self-hosting workspace that builds `livery-workshop` or an isolated
+extension as an editable member (such as `livery` itself) uses the same
+mechanism: `.workshop-pins/` pins every external registry dependency with
+hashes, the editable workspace closure installs afterward with
+`--no-config --no-deps --no-index`, and `privileged_paths` guards every
+member of every isolated job's closure plus `/.workshop-pins/` under root
+`[owners]` in `CODEOWNERS`. Non-closure packages under `packages/*/` are
+never installed in Tier 1 jobs.
 
 ## Forge matrix
 
 | Protection | GitHub | GitLab Premium/Ultimate | GitLab Free/CE | Gitea |
 | --- | --- | --- | --- | --- |
-| Branch-scoped secrets | Environments (`govern`, `automation`, `pypi`) with `protected_branches_only` | `protected: true` CI variables | `protected: true` CI variables | Unsupported (no branch-scoped Actions secrets) |
+| Branch-scoped secrets | Environments (`govern`, `automation`, `publish`) with `protected_branches_only` | `protected: true` CI variables | `protected: true` CI variables | Unsupported (no branch-scoped Actions secrets) |
 | `CODEOWNERS` enforcement | Enforced on `main` (last-match-wins) | Enforced on `main` (`[governance]` section) | Advisory only (licence-gated) | Enforced via official reviewers (last-match-wins) |
 | Stale approval dismissal | `dismiss_stale_reviews` | `reset_approvals_on_push` | Advisory only (licence-gated) | `dismiss_stale_approvals` |
 | Tier 1 isolated `govern` and `publish` | Yes | Yes | Yes | Yes |
 | Fork PR read-only CI gate | Yes | Yes | Yes | Yes (maintainer approves first-time fork runs) |
 | Operational fallback | None required once configured | None required once configured | Restrict merge on `main` to Maintainers only | Restrict contributors to fork PRs, or keep `FORGE_ADMIN_TOKEN` off CI and run `fm workflow.configure` from a maintainer's desk |
 
-Default GitHub environment names are `govern`, `automation`, and `pypi`.
+Default GitHub environment names are `govern`, `automation`, and `publish`.
 Forge identity roles are `default` (ephemeral job token in CI, everyday
 token at the desk), `automation` (`FORGE_TOKEN` in the `automation`
 environment), `admin` (`FORGE_ADMIN_TOKEN` in `govern`), and `org`.
@@ -247,7 +277,7 @@ Override environment names under `[ci.environments]` in `workshop.toml`:
 [ci.environments]
 govern = "govern"
 automation = "automation"
-pypi = "pypi"
+publish = "publish"
 ```
 
 ## Fork contributor workflow
