@@ -1650,19 +1650,14 @@ def _destination_merge_jobs_and_entries(
         local_collects, local_extra, local_needs = _artifact_binding_for_targets(
             local_items, published
         )
-        local_if = " && ".join(
-            f"needs.{need}.result == 'success'" for need in local_needs
-        )
         jobs.append(
             Job(
                 "deploy-local",
                 needs=local_needs,
-                always=True,
                 access="minimal",
                 deploy=True,
                 collects=local_collects,
                 extra_collects=local_extra,
-                if_condition=local_if,
                 note=(
                     "Deploy resolved destinations through local providers"
                     " after the merge gate passes."
@@ -1723,18 +1718,15 @@ def _destination_merge_jobs_and_entries(
         collects, extra_collects, needs = _artifact_binding_for_targets(
             items, published
         )
-        deploy_if = " && ".join(f"needs.{need}.result == 'success'" for need in needs)
         jobs.append(
             Job(
                 job_name,
                 needs=needs,
-                always=True,
                 access="write",
                 deploy=True,
                 collects=collects,
                 extra_collects=extra_collects,
                 environment=env,
-                if_condition=deploy_if,
                 isolated=spec.isolated,
                 isolated_package=spec.isolated_package,
                 isolated_args=spec.isolated_args,

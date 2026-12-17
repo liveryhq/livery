@@ -154,7 +154,9 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         "check": "" if kind == "github" else pr_guard,
         "docs": "",
         "gate": "always()",
-        "release-dispatch": main_push,
+        "release-dispatch": (
+            f"always() && needs.gate.result == 'success' && {main_push}"
+        ),
         "govern": main_push,
         **dict.fromkeys(
             pages,
@@ -261,8 +263,8 @@ def test_the_github_gate_grants_the_store_writes_and_the_pages_deploy(
         "actions": "write",
     }
     assert (
-        jobs["release-dispatch"]["if"]
-        == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        jobs["release-dispatch"]["if"] == "always() && needs.gate.result == 'success'"
+        " && github.event_name == 'push' && github.ref == 'refs/heads/main'"
     )
     # The pages seam: the gate job uploads the site it collected and
     # refreshed, on a push alone, and the pages job deploys it with
@@ -1348,3 +1350,30 @@ def test_python_trusted_publishing_omits_uv_publish_token_in_release_workflow(
         "jobs"
     ]["publish"]
     assert "PYPI_TOKEN" in _secrets(reg_tok_publish)
+
+
+def test_sharded_workspace_with_affected_legs_and_selection_off_renders_dynamic_legs(
+    tmp_path: Path,
+) -> None:
+    """Sharded workspace with `affected-legs=true` and `selection="off"` keeps legs."""
+    root = _root_sharded(
+        tmp_path,
+        "github",
+        'shards = { "ubuntu-latest" = 2 }\n'
+        'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n\n'
+        '[tests]\nselection = "off"\n',
+    )
+    pkg = root / "packages" / "demo"
+    (pkg / "tests").mkdir(parents=True)
+    (pkg / "tests" / "test_demo.py").write_text(
+        "def test_ok(): pass\n", encoding="utf-8"
+    )
+    (pkg / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.1.0"\n')
+    (pkg / "workshop.toml").write_text('name = "demo"\nextensions = []\n')
+
+    jobs = _doc(generate(root)[".github/workflows/ci.yml"])["jobs"]
+    assert "legs" in jobs
+    assert _calls(jobs["legs"]) == [
+        'ci.legs --trigger=pull-request --output="$GITHUB_OUTPUT"'
+    ]
+    assert "needs.legs.outputs.skip_check != 'true'" in jobs["check"]["if"]

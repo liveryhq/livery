@@ -1126,3 +1126,120 @@ def test_run_only_host_step_and_parenthesised_if_precedence() -> None:
     )
     co = iso_doc["jobs"]["govern"]["steps"][0]
     assert co["with"]["persist-credentials"] is False
+
+
+def test_always_fanin_guards_direct_needs_on_actions_not_gitlab() -> None:
+    """Jobs needing `always=True` fan-in guard needs on Actions, not GitLab."""
+    main_push = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    spec = CIWorkspaceSpec(
+        prog="fm",
+        shards={"ubuntu-latest": 2},
+        affected_legs=True,
+        selection_enabled=False,
+        main_check="never",
+        triggers=(
+            CITriggerSpec(
+                name="pull-request",
+                workflow="ci.yml",
+                events=("pull_request",),
+                trust="untrusted",
+                jobs=(
+                    CIJobSpec(name="check", trigger="pull-request", matrix="legs"),
+                    CIJobSpec(
+                        name="gate",
+                        trigger="pull-request",
+                        needs=("check",),
+                        always=True,
+                        writes=True,
+                    ),
+                ),
+            ),
+            CITriggerSpec(
+                name="merge",
+                workflow="ci.yml",
+                events=("push",),
+                inherits="pull-request",
+                jobs=(
+                    CIJobSpec(
+                        name="release-dispatch",
+                        trigger="merge",
+                        needs=("gate",),
+                        dispatches=True,
+                        event_filter=main_push,
+                    ),
+                    CIJobSpec(
+                        name="build-site",
+                        trigger="merge",
+                        event_filter=main_push,
+                    ),
+                    CIJobSpec(
+                        name="deploy-site",
+                        trigger="merge",
+                        needs=("gate", "build-site"),
+                        event_filter=main_push,
+                    ),
+                    CIJobSpec(
+                        name="legacy-guard",
+                        trigger="merge",
+                        needs=("gate",),
+                        always=True,
+                        if_condition="needs.gate.result == 'success'",
+                        event_filter=main_push,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    gh_doc = yaml.safe_load(
+        ci_host("github-actions").render(spec)[".github/workflows/ci.yml"]
+    )
+    # 2A: `affected_legs=True` renders dynamic `legs` (`fm ci.legs`) even when
+    # `selection_enabled=False` and `shards={}`.
+    assert "legs" in gh_doc["jobs"]
+    assert "ci.legs" in str(gh_doc["jobs"]["legs"]["steps"])
+
+    # 1A: Actions guards direct `needs` with `always() && needs.<n>.result == 'success'`
+    # so skipped `legs`/`check` behind `gate` (`if: always()`) never transitively skip
+    # `release-dispatch` or `deploy-site` (#2274).
+    assert gh_doc["jobs"]["release-dispatch"]["if"] == (
+        f"always() && needs.gate.result == 'success' && {main_push}"
+    )
+    assert gh_doc["jobs"]["deploy-site"]["if"] == (
+        "always() && needs.gate.result == 'success'"
+        f" && needs.build-site.result == 'success' && {main_push}"
+    )
+
+    gt_doc = yaml.safe_load(
+        ci_host("gitea-actions").render(spec)[".gitea/workflows/ci.yml"]
+    )
+    assert gt_doc["jobs"]["release-dispatch"]["if"] == (
+        f"always() && needs.gate.result == 'success' && {main_push}"
+    )
+    assert gt_doc["jobs"]["deploy-site"]["if"] == (
+        "always() && needs.gate.result == 'success'"
+        f" && needs.build-site.result == 'success' && {main_push}"
+    )
+
+    # GitLab CI must keep `on_success` (no `when: always`) on `release-dispatch`,
+    # `deploy-site`, AND `legacy-guard` so none of them run when `gate` fails!
+    gl_doc = yaml.safe_load(ci_host("gitlab-ci").render(spec)[".gitlab-ci.yml"])
+    assert any(rule.get("when") == "always" for rule in gl_doc["gate"]["rules"])
+    for job_name in ("release-dispatch", "deploy-site", "legacy-guard"):
+        rules = gl_doc[job_name]["rules"]
+        assert not any(rule.get("when") == "always" for rule in rules), (
+            job_name,
+            rules,
+        )
+
+    # Contrast for 2A: `affected_legs=False` + `selection_enabled=False` -> no `legs`.
+    small_spec = CIWorkspaceSpec(
+        prog="fm",
+        affected_legs=False,
+        selection_enabled=False,
+        triggers=spec.triggers,
+    )
+    small_gh = yaml.safe_load(
+        ci_host("github-actions").render(small_spec)[".github/workflows/ci.yml"]
+    )
+    assert "legs" not in small_gh["jobs"]
