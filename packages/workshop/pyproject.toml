@@ -53,6 +53,9 @@ dev = ["pyyaml>=6.0.3", "types-pyyaml"]
 # Opt-in keyless Sigstore OIDC signing and offline bundle verification
 # for store = "releases" manifests (never installed or enabled by default).
 sigstore = ["sigstore>=3.0"]
+# Opt-in PyCA cryptography-backed RS256 signing for GitHub App identities
+# (attached automatically when [forge.identity.*] declares source = "app").
+github-app = ["livery-forge[github-app]"]
 
 [project.entry-points."footman.tasks"]
 "livery.workshop" = "livery.workshop._mount"

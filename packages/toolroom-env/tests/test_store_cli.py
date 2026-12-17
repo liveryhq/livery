@@ -552,22 +552,36 @@ def test_wheel_install_runs_toolroom_without_footman_or_workshop(
         if sys.platform == "win32"
         else venv / "bin" / "python"
     )
-    subprocess.run(
-        [
-            uv,
-            "pip",
-            "install",
-            "--python",
-            str(venv_python),
-            "--no-index",
-            "--find-links",
-            str(dist),
-            "livery-toolroom-env",
-        ],
-        check=True,
+    wheels = [str(p) for p in sorted(dist.glob("*.whl"), key=lambda p: p.as_posix())]
+    install_cmd = [
+        uv,
+        "pip",
+        "install",
+        "--python",
+        str(venv_python),
+        "--offline",
+        *wheels,
+    ]
+    installed = subprocess.run(
+        install_cmd,
+        check=False,
         capture_output=True,
         text=True,
     )
+    if installed.returncode != 0:
+        subprocess.run(
+            [
+                uv,
+                "pip",
+                "install",
+                "--python",
+                str(venv_python),
+                *wheels,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
     toolroom_bin = (
         venv / "Scripts" / "toolroom.exe"
         if sys.platform == "win32"

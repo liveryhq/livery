@@ -158,7 +158,7 @@ dev = [
     "livery-extensions-typos",
     "livery-extensions-workflow",
     "livery-footman[test]",
-    "livery-forge[github-secrets]",
+    "livery-forge[github-app,github-secrets]",
     "livery-git[test]",
     "livery-lodge",
     "livery-strongroom",

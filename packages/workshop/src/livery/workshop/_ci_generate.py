@@ -718,7 +718,11 @@ def _build_job_spec(
 
         sign_mode = release_sign_mode(root_path)
 
-    isolated_extras = ("sigstore",) if sign_mode in ("sigstore", "both") else ()
+    from livery.workshop._isolated import isolated_job_extras
+
+    isolated_extras = isolated_job_extras(
+        root_path, job, effective_token=effective_token
+    )
     isolated_cmd, override_env, override_cmd = _isolated_commands(
         root_path, trigger, job, host_kind=host_kind, extras=isolated_extras
     )

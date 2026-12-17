@@ -107,9 +107,10 @@ def test_each_python_package_here_is_categorised_by_python_s_table() -> None:
 def test_forge_declares_no_runtime_dependency_and_its_sources_pass() -> None:
     """Forge's stdlib-only property, held by the general rule alone.
 
-    It declares no runtime dependency, its one optional extra is
-    PyNaCl, which it loads inside the function that seals a secret, and
-    its dev plugin is a module the runner loads.
+    It declares no runtime dependency, its optional extras are PyNaCl
+    (``github-secrets``) and PyCA ``cryptography`` (``github-app``), each
+    loaded lazily inside the function that needs it, and its dev plugin is
+    a module the runner loads.
     """
     from livery.extensions.python._backend import RUNNER_DISTRIBUTION
 
@@ -119,6 +120,7 @@ def test_forge_declares_no_runtime_dependency_and_its_sources_pass() -> None:
     declared = manifest(forge)
     assert declared.dependencies == frozenset()
     assert declared.extras["github-secrets"] == frozenset({"pynacl"})
+    assert declared.extras["github-app"] == frozenset({"cryptography"})
     assert RUNNER_DISTRIBUTION in declared.loaded_by("livery.forge._dev")
     sources = frozenset(
         path.relative_to(ROOT).as_posix()

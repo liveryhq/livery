@@ -27,10 +27,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from livery.workshop._triggers import Trigger
+    from livery.workshop._triggers import Job, Trigger
 
 #: The default distribution driving builtin isolated Tier 1 jobs.
 DRIVER_DIST = "livery-workshop"
+
+#: The forge distribution providing optional ``[github-app]`` RS256 signing.
+FORGE_DIST = "livery-forge"
+
+#: Optional extra name enabling PyCA ``cryptography`` for GitHub App JWTs.
+GITHUB_APP_EXTRA = "github-app"
 
 #: Root-relative directory holding generated hash-pinned Tier 1 requirements.
 PINS_DIR = ".workshop-pins"
@@ -238,6 +244,58 @@ def isolated_editable_paths(root: Path, package: str = DRIVER_DIST) -> tuple[str
     return tuple(pkg.path for pkg in closure)
 
 
+def _split_package_extras(
+    package: str, extras: Sequence[str]
+) -> tuple[tuple[str, ...], bool]:
+    """Split *extras* into ``(extras_for_package, attach_forge_github_app)``.
+
+    ``livery-workshop`` and ``livery-forge`` declare the ``github-app`` extra
+    directly; extension distributions (such as ``livery-extensions-queue``)
+    pull it through ``livery-forge[github-app]``.
+    """
+    clean = tuple(dict.fromkeys(e.strip() for e in extras if e.strip()))
+    if GITHUB_APP_EXTRA in clean and package not in (DRIVER_DIST, FORGE_DIST):
+        return tuple(e for e in clean if e != GITHUB_APP_EXTRA), True
+    return clean, False
+
+
+def isolated_job_extras(
+    root: Path | None,
+    job: Job,
+    *,
+    effective_token: str = "",
+) -> tuple[str, ...]:
+    """Optional extras required by isolated Tier 1 *job* in *root*.
+
+    Returns ``sigstore`` on the release publish job when ``[release] sign``
+    uses Sigstore, and ``github-app`` on any isolated job whose configured
+    forge identity role declares ``source = "app"`` in ``workshop.toml``.
+    """
+    if root is None or not (root / "workshop.toml").is_file():
+        return ()
+    from livery.workshop._contract import load_contract
+    from livery.workshop._release_store import release_sign_mode
+
+    extras: list[str] = []
+    is_publish_job = job.publishes_index or (
+        job.name == "publish" and job.isolated == "livery.workshop._publish_entry"
+    )
+    if is_publish_job and release_sign_mode(root) in ("sigstore", "both"):
+        extras.append("sigstore")
+    token = effective_token or job.token
+    if token in ("repository", "secret", "admin"):
+        contract = load_contract(root / "workshop.toml")
+        forge_table = contract.get("forge")
+        identities = (
+            forge_table.get("identity") if isinstance(forge_table, dict) else None
+        )
+        role = "admin" if token == "admin" else "automation"
+        raw = identities.get(role) if isinstance(identities, dict) else None
+        if isinstance(raw, dict) and str(raw.get("source", "")).strip() == "app":
+            extras.append(GITHUB_APP_EXTRA)
+    return tuple(extras)
+
+
 def _with_extras(spec: str, extras: Sequence[str]) -> str:
     """Attach PEP 508 *extras* (for example ``sigstore``) to *spec*."""
     clean = tuple(dict.fromkeys(e.strip() for e in extras if e.strip()))
@@ -408,7 +466,19 @@ def resolve_isolated_closure(
         if root_pkg == package and clean_extras:
             visit(root_pkg, required=True)
             for ext in clean_extras:
-                visit(root_pkg, extra_hint=ext, required=True)
+                if (
+                    ext == GITHUB_APP_EXTRA
+                    and root_pkg not in (DRIVER_DIST, FORGE_DIST)
+                    and FORGE_DIST in by_name
+                    and not any(
+                        isinstance(c.get("optional-dependencies"), dict)
+                        and ext in c["optional-dependencies"]
+                        for c in by_name.get(root_pkg, ())
+                    )
+                ):
+                    visit(FORGE_DIST, extra_hint=ext, required=True)
+                else:
+                    visit(root_pkg, extra_hint=ext, required=True)
         else:
             visit(root_pkg, required=True)
 
@@ -567,14 +637,25 @@ def isolated_command(
     ``release.yml --workshop`` recovery runs).
     """
     cmd = ["uv", "run", "--no-config", "--isolated", "--no-project"]
+    pkg_extras, need_forge_app = _split_package_extras(package, extras)
     if workshop_version:
         safe_version = validate_workshop_version(workshop_version)
-        cmd.extend(["--with", _with_extras(f"{package}=={safe_version}", extras)])
+        cmd.extend(["--with", _with_extras(f"{package}=={safe_version}", pkg_extras)])
+        if need_forge_app:
+            cmd.extend(["--with", _with_extras(FORGE_DIST, (GITHUB_APP_EXTRA,))])
     else:
         packages = _lock_packages(root / "uv.lock")
         seen_with: set[str] = set()
         seen_registries: set[str] = set()
-        for pkg_name in dict.fromkeys((package, *extra_packages)):
+        all_pkgs = list(dict.fromkeys((package, *extra_packages)))
+        if need_forge_app and FORGE_DIST not in all_pkgs:
+            all_pkgs.append(FORGE_DIST)
+        for pkg_name in all_pkgs:
+            item_extras: tuple[str, ...] = ()
+            if pkg_name == package:
+                item_extras = pkg_extras
+            elif need_forge_app and pkg_name == FORGE_DIST:
+                item_extras = (GITHUB_APP_EXTRA,)
             _append_lock_package(
                 cmd,
                 packages,
@@ -582,7 +663,7 @@ def isolated_command(
                 module=module,
                 seen_with=seen_with,
                 seen_registries=seen_registries,
-                extras=extras if pkg_name == package else (),
+                extras=item_extras,
             )
     cmd.extend(["--", _PYTHON_BIN, "-I", "-m", module, *args])
     return cmd
@@ -620,9 +701,17 @@ def static_isolated_command(
 
     cmd = ["uv", "run", "--no-config", "--isolated", "--no-project"]
     seen_with: set[str] = set()
-    for pkg_name in dict.fromkeys((package, *extra_packages)):
+    pkg_extras_base, need_forge_app = _split_package_extras(package, extras)
+    all_pkgs = list(dict.fromkeys((package, *extra_packages)))
+    if need_forge_app and FORGE_DIST not in all_pkgs:
+        all_pkgs.append(FORGE_DIST)
+    for pkg_name in all_pkgs:
         editable = isolated_editable_paths(root, pkg_name)
-        pkg_extras = extras if pkg_name == package else ()
+        pkg_extras: Sequence[str] = ()
+        if pkg_name == package:
+            pkg_extras = pkg_extras_base
+        elif need_forge_app and pkg_name == FORGE_DIST:
+            pkg_extras = (GITHUB_APP_EXTRA,)
         if editable:
             for idx, rel_path in enumerate(editable):
                 spec = f"./{rel_path}"
@@ -711,7 +800,13 @@ def isolated_override_shell_command(
 ) -> str:
     """Render the single-line version-override command for ``--workshop`` runs."""
     tail = shlex.join(["--", _PYTHON_BIN, "-I", "-m", module, *args])
-    spec = _with_extras(package, extras)
+    pkg_extras, need_forge_app = _split_package_extras(package, extras)
+    spec = _with_extras(package, pkg_extras)
+    forge_with = (
+        f" --with {_with_extras(FORGE_DIST, (GITHUB_APP_EXTRA,))}"
+        if need_forge_app
+        else ""
+    )
     # Single-quote-free POSIX case guard: safe inside GitLab single-quoted
     # script entries and blocks uv --with comma injection and shell payloads.
     guard = (
@@ -723,7 +818,7 @@ def isolated_override_shell_command(
     return (
         f"{guard} && uv run --no-config --isolated --no-project"
         f" --default-index {idx}"
-        f' --with "{spec}==${{{version_var}}}" {tail}'
+        f' --with "{spec}==${{{version_var}}}"{forge_with} {tail}'
     )
 
 
@@ -736,24 +831,13 @@ def isolated_pin_files(
     """Render ``.workshop-pins/<closure>.txt`` for every isolated job."""
     if not (root / "uv.lock").is_file():
         return {}
-    from livery.workshop._release_store import release_sign_mode
-
-    sign_mode = (
-        release_sign_mode(root) if (root / "workshop.toml").is_file() else "none"
-    )
     files: dict[str, str] = {}
     for trigger in everything:
         for job in trigger.jobs:
             if job.joins or not job.isolated:
                 continue
             package = resolve_isolated_package(root, job.isolated, job.isolated_package)
-            extras: tuple[str, ...] = (
-                ("sigstore",)
-                if job.name == "publish"
-                and job.isolated == "livery.workshop._publish_entry"
-                and sign_mode in ("sigstore", "both")
-                else ()
-            )
+            extras = isolated_job_extras(root, job)
             closure = resolve_isolated_closure(
                 root,
                 package=package,

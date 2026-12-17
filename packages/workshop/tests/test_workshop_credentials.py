@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import base64
+import functools
 import io
 import json
 import urllib.error
@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 import yaml
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from livery.footman import Failed
 from livery.forge import EnvironmentConfig, RepoConfig
@@ -37,82 +39,14 @@ from livery.workshop._tokens import (
 )
 
 
-def _der_len(length: int) -> bytes:
-    if length < 0x80:
-        return bytes([length])
-    raw = length.to_bytes((length.bit_length() + 7) // 8, "big")
-    return bytes([0x80 | len(raw)]) + raw
-
-
-def _der_tlv(tag: int, body: bytes) -> bytes:
-    return bytes([tag]) + _der_len(len(body)) + body
-
-
-def _der_int(value: int) -> bytes:
-    raw = value.to_bytes((value.bit_length() + 7) // 8 or 1, "big")
-    if raw[0] & 0x80:
-        raw = b"\x00" + raw
-    return _der_tlv(0x02, raw)
-
-
-def _is_probable_prime(n: int) -> bool:
-    if n < 2 or n % 2 == 0:
-        return n == 2
-    d, r = n - 1, 0
-    while d % 2 == 0:
-        d //= 2
-        r += 1
-    for a in (2, 3, 5, 7, 11, 13):
-        x = pow(a, d, n)
-        if x in (1, n - 1):
-            continue
-        for _ in range(r - 1):
-            x = pow(x, 2, n)
-            if x == n - 1:
-                break
-        else:
-            return False
-    return True
-
-
-def _next_prime(start: int) -> int:
-    cand = start | 1
-    while not _is_probable_prime(cand):
-        cand += 2
-    return cand
-
-
+@functools.lru_cache(maxsize=1)
 def _sample_rsa_pem() -> str:
-    p = _next_prime(
-        0xD57E6C4D72A3E9B8F043C5A689E1F34B * (1 << 128)
-        + 0x91B2C3D4E5F60718293A4B5C6D7E8F3D
-    )
-    q = _next_prime(
-        0xE123456789ABCDEF0123456789ABCDEF * (1 << 128)
-        + 0xFEDCBA9876543210FEDCBA987654321F
-    )
-    n = p * q
-    phi = (p - 1) * (q - 1)
-    e = 65537
-    d = pow(e, -1, phi)
-    body = b"".join(
-        [
-            _der_int(0),
-            _der_int(n),
-            _der_int(e),
-            _der_int(d),
-            _der_int(p),
-            _der_int(q),
-            _der_int(d % (p - 1)),
-            _der_int(d % (q - 1)),
-            _der_int(pow(q, -1, p)),
-        ]
-    )
-    return (
-        "-----BEGIN RSA PRIVATE KEY-----\n"
-        + base64.encodebytes(_der_tlv(0x30, body)).decode("ascii")
-        + "-----END RSA PRIVATE KEY-----\n"
-    )
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.TraditionalOpenSSL,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
 
 
 class _StubResponse:

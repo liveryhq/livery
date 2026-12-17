@@ -104,8 +104,8 @@ Signatures live in an algorithm-tagged multi-signature envelope
   `-n livery-toolroom-pointer` for `pointer.json`). Clients verify the `SSHSIG`
   framing, namespace, embedded FIDO2 public key and application, FIDO2 User
   Presence flag (`0x01`), and Ed25519 signature over
-  `sha256(application) || flags || counter || sha256(signed_data)` using only
-  standard-library primitives.
+  `sha256(application) || flags || counter || sha256(signed_data)` via
+  libsodium (`pynacl`), rejecting non-canonical and small-order public keys.
 - Unknown `alg` entries are ignored so future post-quantum algorithms can
   dual-sign without breaking existing clients.
 

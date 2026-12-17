@@ -27,6 +27,11 @@ API; nothing is configured by hand. The import is lazy: nothing
 outside the secrets path loads it, and `forge.supports("ci_secrets")`
 answers for the running install.
 
+GitHub App JWT signing (`sign_app_jwt`, `parse_rsa_private_key_pem`, and
+`GithubAppAuth`) depends on the `github-app` extra: `livery-forge[github-app]`
+installs PyCA `cryptography` and loads it lazily inside the RSA PEM and RS256
+signing helpers so bare installs stay stdlib-only at module import time.
+
 ## Mapping notes
 
 - Auto-merge is GraphQL only (`enablePullRequestAutoMerge` /

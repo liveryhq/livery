@@ -14,9 +14,10 @@ note.
   same-day fault mode or cassette, regression test, and a line in
   `packages/forge/docs/quirks.md`.
 - `livery.forge` imports only the standard library at module import
-  time; the one declared optional extra (PyNaCl, behind
-  `livery-forge[github-secrets]`) loads lazily inside the one
-  capability path that needs it. The one module exempt is the dev
+  time; its two declared optional extras (PyNaCl behind
+  `livery-forge[github-secrets]` and PyCA `cryptography` behind
+  `livery-forge[github-app]`) load lazily inside the capability paths
+  that need them. The one module exempt is the dev
   plugin `livery.forge._dev`, which may also import footman: it loads
   only through footman's own `plugin()`. Never create
   `livery/__init__.py`.

@@ -1112,3 +1112,166 @@ def test_isolated_govern_accepts_admin_app_identity_in_ci(
     )
     run_govern(root, if_changed=False, in_ci=True)
     assert called == [root]
+
+
+def test_github_app_identity_wires_cryptography_into_tier1_pins_and_commands(
+    tmp_path: Path,
+) -> None:
+    """[forge.identity.*] source = 'app' attaches [github-app] to Tier 1 pins."""
+    from livery.workshop._isolated import (
+        isolated_job_extras,
+        isolated_override_shell_command,
+        isolated_pin_files,
+        static_isolated_command,
+    )
+    from livery.workshop._templates import _extension_requirements
+    from livery.workshop._triggers import Job, Trigger
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[forge.identity.admin]\nsource = "app"\napp-id = 42\n'
+        '[forge.identity.automation]\nsource = "app"\napp-id = 43\n',
+        encoding="utf-8",
+    )
+    fake_sha = "a" * 64
+    fake_sha2 = "b" * 64
+    (ws / "uv.lock").write_text(
+        "version = 1\n\n"
+        "[[package]]\n"
+        'name = "cryptography"\n'
+        'version = "46.0.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        'wheels = [{ url = "https://files.pythonhosted.org/cryptography-46.0.0.whl",'
+        f' hash = "sha256:{fake_sha}" }}]\n\n'
+        "[[package]]\n"
+        'name = "livery-forge"\n'
+        'version = "0.15.1"\n'
+        'source = { editable = "packages/forge" }\n'
+        "[package.optional-dependencies]\n"
+        'github-app = [{ name = "cryptography" }]\n\n'
+        "[[package]]\n"
+        'name = "livery-workshop"\n'
+        'version = "0.20.0"\n'
+        'source = { editable = "packages/workshop" }\n'
+        'dependencies = [{ name = "livery-forge" }, { name = "minijinja" }]\n'
+        "[package.optional-dependencies]\n"
+        'github-app = [{ name = "livery-forge", extra = ["github-app"] }]\n\n'
+        "[[package]]\n"
+        'name = "livery-extensions-queue"\n'
+        'version = "0.3.0"\n'
+        'source = { editable = "packages/extensions/queue" }\n'
+        'dependencies = [{ name = "livery-workshop" }]\n\n'
+        "[[package]]\n"
+        'name = "minijinja"\n'
+        'version = "2.24.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        'wheels = [{ url = "https://files.pythonhosted.org/minijinja-2.24.0.whl",'
+        f' hash = "sha256:{fake_sha2}" }}]\n',
+        encoding="utf-8",
+    )
+
+    govern = Job(
+        "govern",
+        access="admin",
+        token="admin",
+        isolated="livery.workshop._govern_entry",
+    )
+    queue = Job(
+        "queue",
+        access="write",
+        token="repository",
+        isolated="livery.extensions.queue._entry",
+        isolated_package="livery-extensions-queue",
+    )
+    plain = Job(
+        "deploy",
+        access="write",
+        token="",
+        isolated="livery.workshop._publish_entry",
+    )
+    triggers = (
+        Trigger(name="merge", workflow="merge", events=(), jobs=(govern, plain)),
+        Trigger(name="queue", workflow="queue", events=(), jobs=(queue,)),
+    )
+
+    assert isolated_job_extras(ws, govern) == ("github-app",)
+    assert isolated_job_extras(ws, queue) == ("github-app",)
+    assert isolated_job_extras(ws, plain) == ()
+
+    pins = isolated_pin_files(ws, triggers)
+    assert ".workshop-pins/livery-workshop--github-app.txt" in pins
+    assert (
+        "cryptography==46.0.0" in pins[".workshop-pins/livery-workshop--github-app.txt"]
+    )
+    assert ".workshop-pins/livery-extensions-queue--github-app.txt" in pins
+    assert (
+        "cryptography==46.0.0"
+        in pins[".workshop-pins/livery-extensions-queue--github-app.txt"]
+    )
+    assert ".workshop-pins/livery-workshop.txt" in pins
+    assert "cryptography==" not in pins[".workshop-pins/livery-workshop.txt"]
+
+    # Override and lock-command helpers attach livery-workshop[github-app] or
+    # livery-forge[github-app] for extension packages cleanly.
+    override_ws = isolated_override_shell_command(
+        "livery.workshop._govern_entry",
+        extras=("github-app",),
+        version_var="WORKSHOP_DRIVER",
+    )
+    assert "livery-workshop[github-app]==${WORKSHOP_DRIVER}" in override_ws
+    override_ext = isolated_override_shell_command(
+        "livery.extensions.queue._entry",
+        package="livery-extensions-queue",
+        extras=("github-app",),
+        version_var="WORKSHOP_DRIVER",
+    )
+    assert "livery-extensions-queue==${WORKSHOP_DRIVER}" in override_ext
+    assert "--with livery-forge[github-app]" in override_ext
+
+    locked_ext_cmd = isolated_command(
+        ws,
+        "livery.extensions.queue._entry",
+        package="livery-extensions-queue",
+        extras=("github-app",),
+    )
+    assert "./packages/forge[github-app]" in locked_ext_cmd
+
+    unlocked_ws = tmp_path / "unlocked-app"
+    unlocked_ws.mkdir()
+    unlocked_ext_cmd = static_isolated_command(
+        unlocked_ws,
+        "livery.extensions.queue._entry",
+        package="livery-extensions-queue",
+        extras=("github-app",),
+        allow_unlocked=True,
+    )
+    assert "livery-forge[github-app]" in unlocked_ext_cmd
+
+    # Consumer root pyproject.toml attaches [github-app] to livery-workshop.
+    assert _extension_requirements(
+        (
+            ("workshop", "livery-workshop>=0.20.0"),
+            ("python", "livery-extensions-python"),
+        ),
+        set(),
+        github_app=True,
+    ) == ["livery-workshop[github-app]>=0.20.0", "livery-extensions-python"]
+    assert _extension_requirements(
+        (("workshop", "livery-workshop>=0.20.0"),),
+        set(),
+        github_app=False,
+    ) == ["livery-workshop>=0.20.0"]
+
+    # Without source = "app", no job receives github-app and pins omit cryptography.
+    (ws / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\n\n[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+    assert isolated_job_extras(ws, govern) == ()
+    assert isolated_job_extras(ws, queue) == ()
+    pins_no_app = isolated_pin_files(ws, triggers)
+    assert ".workshop-pins/livery-workshop--github-app.txt" not in pins_no_app
+    assert "cryptography==" not in pins_no_app[".workshop-pins/livery-workshop.txt"]

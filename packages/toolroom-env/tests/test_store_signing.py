@@ -1,4 +1,4 @@
-"""Pure-stdlib Ed25519 signing, two-level key delegation, and pointer verification."""
+"""Ed25519 signing (via PyCA PyNaCl), two-level key delegation, and pointer verification."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ from livery.toolroom.env import (
     Home,
     SignatureError,
     _engine,
-    _signing,
     decode_public_key,
     ed25519_public_key,
     ed25519_sign,
@@ -31,6 +30,7 @@ from livery.toolroom.env import (
     key_id,
     sign_document,
     sign_keys_document,
+    validate_public_key,
     verify_keys_document,
     verify_pointer,
 )
@@ -62,7 +62,21 @@ _RFC8032_VECTORS = [
 
 
 def test_ed25519_matches_rfc8032_vectors_and_rejects_malformed_inputs() -> None:
-    """Pure-stdlib Ed25519 matches RFC 8032 vectors and refuses bad inputs."""
+    """PyNaCl-backed Ed25519 matches RFC 8032 vectors and refuses weak/bad keys."""
+    from livery.toolroom.env import (
+        DEFAULT_INDEX_KEYS,
+        decode_sk_public_key,
+        encode_sk_public_key,
+        parse_openssh_public_key,
+        verify_sk_sshsig,
+        verify_ssh_sshsig,
+    )
+    from livery.toolroom.env._signing import (
+        SK_SSH_KEY_TYPE,
+        SSH_ED25519_KEY_TYPE,
+        _ssh_pack_string,
+    )
+
     assert len(decode_public_key(DEFAULT_INDEX_KEY)) == 32
     for seed_hex, pub_hex, msg_hex, sig_hex in _RFC8032_VECTORS:
         seed = bytes.fromhex(seed_hex)
@@ -74,7 +88,7 @@ def test_ed25519_matches_rfc8032_vectors_and_rejects_malformed_inputs() -> None:
         assert ed25519_verify(pub, msg, sig) is True
         assert ed25519_verify(pub, msg + b"x", sig) is False
 
-    # Length / range / non-curve-point rejections in primitives.
+    # Length / format rejections in primitives.
     with pytest.raises(SignatureError, match="32 bytes"):
         ed25519_public_key(b"short")
     with pytest.raises(SignatureError, match="32 bytes"):
@@ -88,20 +102,77 @@ def test_ed25519_matches_rfc8032_vectors_and_rejects_malformed_inputs() -> None:
     with pytest.raises(SignatureError, match="32 bytes"):
         decode_public_key("ed25519:" + base64.b64encode(b"short").decode("ascii"))
 
-    # Verification edge cases: wrong length, y >= p, non-square x^2, x=0 with sign=1, s >= L.
-    assert not ed25519_verify(b"short", b"", b"\x00" * 64)
-    assert not ed25519_verify(b"\xff" * 32, b"", b"\x00" * 64)  # y >= p
-    assert _signing._point_decode(b"short") is None
-    assert _signing._recover_x(1, 0) == 0  # x^2 == 0, sign == 0 -> x == 0
-    assert _signing._recover_x(1, 1) is None  # x^2 == 0, sign == 1 -> invalid
-    # Find a small y where x^2 has no square root mod p (invalid point).
-    invalid_y = next(y for y in range(2, 50) if _signing._recover_x(y, 0) is None)
-    assert not ed25519_verify(invalid_y.to_bytes(32, "little"), b"", b"\x00" * 64)
-    # Valid point, valid R, but s >= L.
+    # Small-order and non-canonical public keys (including the identity point
+    # 01 00..00, order-2, order-8, y >= p, and off-curve y) must be refused by
+    # validate_public_key, decode_public_key, decode_sk_public_key,
+    # parse_openssh_public_key, and verification entrypoints.
+    identity_point = b"\x01" + b"\x00" * 31
+    order2_point = bytes.fromhex(
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+    )
+    order8_point = bytes.fromhex(
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"
+    )
+    non_canonical = b"\xff" * 32
+    off_curve = (2).to_bytes(32, "little")
+    for bad_pub in (
+        identity_point,
+        order2_point,
+        order8_point,
+        non_canonical,
+        off_curve,
+    ):
+        assert not ed25519_verify(bad_pub, b"", b"\x00" * 64)
+        assert not verify_ssh_sshsig(bad_pub, b"", b"", expected_namespace="ns")
+        assert not verify_sk_sshsig(bad_pub, "ssh:", b"", b"", expected_namespace="ns")
+        encoded = encode_public_key(bad_pub)
+        with pytest.raises(SignatureError, match="valid main-subgroup curve point"):
+            validate_public_key(encoded)
+        with pytest.raises(SignatureError, match="valid main-subgroup curve point"):
+            decode_public_key(encoded)
+        encoded_sk = encode_sk_public_key(bad_pub)
+        with pytest.raises(SignatureError, match="valid main-subgroup curve point"):
+            validate_public_key(encoded_sk)
+        with pytest.raises(SignatureError, match="valid main-subgroup curve point"):
+            decode_sk_public_key(encoded_sk)
+
+    bad_ssh_wire = _ssh_pack_string(
+        SSH_ED25519_KEY_TYPE.encode("ascii")
+    ) + _ssh_pack_string(identity_point)
+    with pytest.raises(SignatureError, match="valid main-subgroup curve point"):
+        parse_openssh_public_key(
+            f"{SSH_ED25519_KEY_TYPE} {base64.b64encode(bad_ssh_wire).decode('ascii')}"
+        )
+    bad_sk_wire = (
+        _ssh_pack_string(SK_SSH_KEY_TYPE.encode("ascii"))
+        + _ssh_pack_string(identity_point)
+        + _ssh_pack_string(b"ssh:")
+    )
+    with pytest.raises(SignatureError, match="valid main-subgroup curve point"):
+        parse_openssh_public_key(
+            f"{SK_SSH_KEY_TYPE} {base64.b64encode(bad_sk_wire).decode('ascii')}"
+        )
+
+    # Verification edge cases: wrong pubkey/signature length and non-canonical s >= L.
     valid_pub = bytes.fromhex(_RFC8032_VECTORS[0][1])
     valid_sig = bytes.fromhex(_RFC8032_VECTORS[0][3])
-    bad_s = valid_sig[:32] + _signing._L.to_bytes(32, "little")
+    assert not ed25519_verify(b"short", b"", valid_sig)
+    assert not ed25519_verify(valid_pub, b"", valid_sig[:-1])
+    ed25519_order = (1 << 252) + 27742317777372353535851937790883648493
+    bad_s = valid_sig[:32] + ed25519_order.to_bytes(32, "little")
     assert not ed25519_verify(valid_pub, b"", bad_s)
+
+    # Real committed keys.json verifies under DEFAULT_INDEX_KEYS when present.
+    repo_keys = Path(__file__).resolve().parents[2] / "toolroom-registry" / "keys.json"
+    if repo_keys.is_file():
+        active = verify_keys_document(
+            json.loads(repo_keys.read_text(encoding="utf-8")),
+            DEFAULT_INDEX_KEYS,
+            now=datetime(2026, 12, 1, tzinfo=UTC),
+        )
+        assert active
+        for delegated_pub in active.values():
+            validate_public_key(delegated_pub)
 
 
 def test_two_level_key_hierarchy_and_pq_dual_signing() -> None:

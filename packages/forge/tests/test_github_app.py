@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import base64
-import hashlib
+import builtins
+import functools
 import io
 import json
+import subprocess
+import sys
 import urllib.error
 import urllib.request
 from datetime import UTC
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
 from livery.forge import (
     MANIFEST_PERMISSIONS,
@@ -34,99 +39,45 @@ from livery.forge import (
 from livery.forge.testing import FakeForge
 
 
-def _der_len(length: int) -> bytes:
-    if length < 0x80:
-        return bytes([length])
-    raw = length.to_bytes((length.bit_length() + 7) // 8, "big")
-    return bytes([0x80 | len(raw)]) + raw
-
-
-def _der_tlv(tag: int, body: bytes) -> bytes:
-    return bytes([tag]) + _der_len(len(body)) + body
-
-
-def _der_int(value: int) -> bytes:
-    raw = value.to_bytes((value.bit_length() + 7) // 8 or 1, "big")
-    if raw[0] & 0x80:
-        raw = b"\x00" + raw
-    return _der_tlv(0x02, raw)
-
-
+@functools.lru_cache(maxsize=1)
 def _test_rsa_keypair() -> tuple[int, int, int, str, str]:
-    """Deterministic 512-bit RSA keypair encoded as PKCS#1 and PKCS#8 PEM."""
-    # Two distinct 256-bit primes for fast, deterministic pure-Python unit testing.
-    p = (
-        0xD57E6C4D72A3E9B8F043C5A689E1F34B * 0x100000000000000000000000000000000
-        + 0x91B2C3D4E5F60718293A4B5C6D7E8F3D
-    )
-    q = (
-        0xE123456789ABCDEF0123456789ABCDEF * 0x100000000000000000000000000000000
-        + 0xFEDCBA9876543210FEDCBA987654321F
-    )
-    # Find next probable primes with small deterministic Miller-Rabin.
-    p = _next_prime(p)
-    q = _next_prime(q)
-    n = p * q
-    phi = (p - 1) * (q - 1)
-    e = 65537
-    d = pow(e, -1, phi)
-
-    pkcs1_body = b"".join(
-        [
-            _der_int(0),
-            _der_int(n),
-            _der_int(e),
-            _der_int(d),
-            _der_int(p),
-            _der_int(q),
-            _der_int(d % (p - 1)),
-            _der_int(d % (q - 1)),
-            _der_int(pow(q, -1, p)),
-        ]
-    )
-    pkcs1_der = _der_tlv(0x30, pkcs1_body)
-    pkcs1_pem = (
-        "-----BEGIN RSA PRIVATE KEY-----\n"
-        + base64.encodebytes(pkcs1_der).decode("ascii")
-        + "-----END RSA PRIVATE KEY-----\n"
-    )
-
-    rsa_oid = _der_tlv(0x06, bytes.fromhex("2a864886f70d010101"))
-    alg_id = _der_tlv(0x30, rsa_oid + _der_tlv(0x05, b""))
-    pkcs8_der = _der_tlv(0x30, _der_int(0) + alg_id + _der_tlv(0x04, pkcs1_der))
-    pkcs8_pem = (
-        "-----BEGIN PRIVATE KEY-----\n"
-        + base64.encodebytes(pkcs8_der).decode("ascii")
-        + "-----END PRIVATE KEY-----\n"
-    )
-    return n, e, d, pkcs1_pem, pkcs8_pem
+    """Cached 2048-bit RSA keypair encoded as PKCS#1 and PKCS#8 PEM."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    nums = key.private_numbers()
+    pub = nums.public_numbers
+    pkcs1_pem = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.TraditionalOpenSSL,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+    pkcs8_pem = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+    return pub.n, pub.e, nums.d, pkcs1_pem, pkcs8_pem
 
 
-def _is_probable_prime(n: int) -> bool:
-    if n < 2 or n % 2 == 0:
-        return n == 2
-    d, r = n - 1, 0
-    while d % 2 == 0:
-        d //= 2
-        r += 1
-    for a in (2, 3, 5, 7, 11, 13, 17):
-        x = pow(a, d, n)
-        if x in (1, n - 1):
-            continue
-        for _ in range(r - 1):
-            x = pow(x, 2, n)
-            if x == n - 1:
-                break
-        else:
-            return False
-    return True
+@functools.lru_cache(maxsize=1)
+def _test_ec_pem() -> str:
+    """Cached non-RSA (EC P-256) private key PEM for key-type refusal tests."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    return key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
 
 
-def _next_prime(start: int) -> int:
-    cand = start | 1
-    while not _is_probable_prime(cand):
-        cand += 2
-    return cand
+@functools.lru_cache(maxsize=1)
+def _test_encrypted_rsa_pem() -> str:
+    """Cached encrypted PKCS#8 RSA PEM for refusal testing."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.BestAvailableEncryption(b"secret-pass"),
+    ).decode("ascii")
 
 
 class _StubResponse:
@@ -210,16 +161,54 @@ def test_pem_parsing_and_rs256_jwt_verification() -> None:
         "iss": "12345",
     }
 
-    # Verify RSASSA-PKCS1-v1_5 signature mathematically using public (n, e).
+    # Verify RSASSA-PKCS1-v1_5 SHA-256 signature with PyCA cryptography.
     sig_bytes = base64.urlsafe_b64decode(sig_b64 + "=" * (-len(sig_b64) % 4))
-    key_bytes = (n.bit_length() + 7) // 8
-    recovered = pow(int.from_bytes(sig_bytes, "big"), e, n).to_bytes(key_bytes, "big")
-    sha256_prefix = bytes.fromhex("3031300d060960864801650304020105000420")
-    expected_digest = hashlib.sha256(
-        f"{header_b64}.{payload_b64}".encode("ascii")
-    ).digest()
-    assert recovered.startswith(b"\x00\x01\xff")
-    assert recovered.endswith(b"\x00" + sha256_prefix + expected_digest)
+    public_key = rsa.RSAPublicNumbers(e=e, n=n).public_key()
+    public_key.verify(
+        sig_bytes,
+        f"{header_b64}.{payload_b64}".encode("ascii"),
+        padding.PKCS1v15(),
+        hashes.SHA256(),
+    )
+
+
+def test_forge_stays_stdlib_only_at_import_and_missing_extra_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """livery.forge loads no crypto at import; missing extra names github-app."""
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, livery.forge;"
+            " assert 'cryptography' not in sys.modules;"
+            " assert 'nacl' not in sys.modules",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    _, _, _, pkcs1_pem, _ = _test_rsa_keypair()
+    real_import = builtins.__import__
+
+    def blocked_import(
+        name: str,
+        globals: Any = None,
+        locals: Any = None,
+        fromlist: Any = (),
+        level: int = 0,
+    ) -> Any:
+        if name == "cryptography" or name.startswith("cryptography."):
+            raise ModuleNotFoundError("No module named 'cryptography'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", blocked_import)
+    with pytest.raises(ForgeError, match=r"livery-forge\[github-app\]"):
+        sign_app_jwt(42, pkcs1_pem)
+    with pytest.raises(ForgeError, match=r"livery-forge\[github-app\]"):
+        parse_rsa_private_key_pem(pkcs1_pem)
 
 
 @pytest.mark.parametrize(
@@ -227,37 +216,27 @@ def test_pem_parsing_and_rs256_jwt_verification() -> None:
     [
         ("", "PEM block"),
         (
-            "-----BEGIN EC PRIVATE KEY-----\nAA==\n-----END EC PRIVATE KEY-----",
-            "unsupported PEM",
-        ),
-        (
             "-----BEGIN RSA PRIVATE KEY-----\n!!!\n-----END RSA PRIVATE KEY-----",
-            "bad base64",
+            "invalid RSA private key",
         ),
         (
             "-----BEGIN RSA PRIVATE KEY-----\n"
             + base64.b64encode(b"\x02\x01\x01").decode("ascii")
             + "\n-----END RSA PRIVATE KEY-----",
-            "PKCS#1 SEQUENCE",
-        ),
-        (
-            "-----BEGIN PRIVATE KEY-----\n"
-            + base64.b64encode(
-                _der_tlv(
-                    0x30,
-                    _der_int(0)
-                    + _der_tlv(0x30, _der_tlv(0x06, b"\x01\x02"))
-                    + _der_tlv(0x04, b""),
-                )
-            ).decode("ascii")
-            + "\n-----END PRIVATE KEY-----",
-            "not an RSA key",
+            "invalid RSA private key",
         ),
     ],
 )
 def test_invalid_pem_refuses_cleanly(bad_pem: str, match: str) -> None:
     with pytest.raises(ForgeError, match=match):
         parse_rsa_private_key_pem(bad_pem)
+
+
+def test_non_rsa_and_encrypted_pems_refuse_cleanly() -> None:
+    with pytest.raises(ForgeError, match="not an RSA key"):
+        parse_rsa_private_key_pem(_test_ec_pem())
+    with pytest.raises(ForgeError, match="invalid RSA private key"):
+        parse_rsa_private_key_pem(_test_encrypted_rsa_pem())
 
 
 def test_invalid_app_id_and_lifetime_refuse() -> None:
