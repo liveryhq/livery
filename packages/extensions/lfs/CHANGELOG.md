@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.0] - 2026-12-17
+
+### Fixed
+
+- Pull unsmudged LFS pointers in sync.lfs via pinned git_lfs by @willemkokke
+
+### Changed
+
+- Finish point to trigger rename and retire seeds by @willemkokke
+
 ## [0.1.0] - 2026-12-13
 
 ### Added
@@ -23,4 +33,3 @@
 ### Changed
 
 - Git LFS becomes the lfs extension in its own distribution, the CI checkout takes inputs extensions answer, and the sync phase runs over the workspace by @willemkokke
-

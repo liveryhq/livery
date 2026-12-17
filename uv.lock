@@ -1403,7 +1403,7 @@ requires-dist = [
 
 [[package]]
 name = "livery-extensions-lfs"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/extensions/lfs" }
 dependencies = [
     { name = "livery-footman" },
