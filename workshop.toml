@@ -245,7 +245,7 @@ mode = "batched"
 floor = 100
 
 [tests]
-selection = "on"
+selection = "off"
 
 # The balancer, weekly on Mondays: it reads the timing rows and, when
 # a count should move and the predicted wall moves by more than 10%,

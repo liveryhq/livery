@@ -551,9 +551,8 @@ def test_a_proved_leg_brings_the_proving_branch_s_record_and_main_s(
     assert ran == []
     assert brought == [
         (
-            "proved/",
-            git.NAMESPACE + "proved-parts/coverage/feat-x/",
-            git.NAMESPACE + "proved-parts/coverage/main/",
+            git.NAMESPACE + "proved-parts/coverage/feat-x/check-a",
+            git.NAMESPACE + "proved-parts/coverage/main/check-a",
         )
     ]
     assert reads == [("check-a", "feat/x"), ("check-a", "main")]
@@ -592,8 +591,7 @@ def test_a_pull_request_leg_brings_its_branch_s_record_and_main_s_and_no_other(
     assert coverage_leg.top_up(root, (x, y), marker) == marker
     assert brought == [
         (
-            "proved/",
-            git.NAMESPACE + "proved-parts/coverage/feat-x/",
-            git.NAMESPACE + "proved-parts/coverage/main/",
+            git.NAMESPACE + "proved-parts/coverage/feat-x/check-a",
+            git.NAMESPACE + "proved-parts/coverage/main/check-a",
         )
     ]

@@ -1326,3 +1326,210 @@ def test_balance_proposals_needs_sync_false_skips_sync_when_alone(
     assert synced == []
     pr = repo.pr.get(1)
     assert pr is not None and not repo.pr.is_armed(pr.number)
+
+
+def _seed_pkg(
+    root: Path,
+    member: str,
+    *,
+    files: int = 1,
+    depends: tuple[str, ...] = (),
+    extra_toml: str = "",
+    native_only: bool = False,
+) -> None:
+    """Create a synthetic member package under ``packages/<member>``."""
+    pkg_dir = root / "packages" / member
+    (pkg_dir / "tests").mkdir(parents=True, exist_ok=True)
+    exts = '["cmake"]' if native_only else '["python"]'
+    deps_toml = "".join(
+        f'\n[[depends]]\npath = "{dep}"\nkind = "runtime"\n' for dep in depends
+    )
+    (pkg_dir / "workshop.toml").write_text(
+        f'name = "demo-{member.replace("/", "-")}"\nextensions = {exts}\n'
+        f"{deps_toml}{extra_toml}",
+        encoding="utf-8",
+    )
+    if not native_only:
+        (pkg_dir / "pyproject.toml").write_text(
+            f'[project]\nname = "demo-{member.replace("/", "-")}"\nversion = "0.1.0"\n',
+            encoding="utf-8",
+        )
+    for idx in range(files):
+        (pkg_dir / "tests" / f"test_{idx}.py").write_text(
+            f"def test_{idx}(): pass\n", encoding="utf-8"
+        )
+
+
+def test_affected_legs_and_selection_proposals_refusals_hysteresis_and_rewrites(
+    work: Path,
+    forge: tuple[FakeForge, Any, list[Path]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Balancer tunes `[ci] affected-legs` and per-package `[tests] selection`."""
+    _fake, repo, _synced = forge
+
+    # 1. Refusals first: dotted `ci.affected-legs` and dotted `tests.selection` refuse.
+    _seed_pkg(work, "alpha", files=4)
+    _seed_pkg(work, "beta", files=4)
+    _contract_text(
+        work,
+        'ci.affected-legs = true\nci.runners = ["ubuntu-latest"]\n\n'
+        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[forge]\nkind = "gitea"\nowner = "owner"\n',
+    )
+    small_rows = _ubuntu_rows(
+        4,
+        test_ms=8_000.0,
+        packages={"alpha": 4_000.0, "beta": 4_000.0},
+    )
+    _store(
+        work,
+        {_metrics.run_file(str(n)): json.dumps(r) for n, r in enumerate(small_rows, 1)},
+    )
+    bal_small = _balance.read(work)
+    props_dotted = _balance.collect_proposals(work, bal_small)
+    aff_dotted = next(p for p in props_dotted if p.name == "affected-legs")
+    with pytest.raises(_FAILURES, match=r"\[ci\] affected-legs is not a key"):
+        aff_dotted.apply(work)
+
+    _contract_text(
+        work,
+        'tests.selection = "on"\n\n[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[forge]\nkind = "gitea"\nowner = "owner"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\naffected-legs = true\n',
+    )
+    heavy_rows = _ubuntu_rows(
+        4,
+        test_ms=200_000.0,
+        packages={"alpha": 180_000.0, "beta": 20_000.0},
+    )
+    _store(
+        work,
+        {_metrics.run_file(str(n)): json.dumps(r) for n, r in enumerate(heavy_rows, 1)},
+    )
+    bal_heavy = _balance.read(work)
+    sel_dotted = next(
+        p
+        for p in _balance.collect_proposals(work, bal_heavy)
+        if p.name == "test-selection"
+    )
+    with pytest.raises(_FAILURES, match=r"\[tests\] selection is not a key"):
+        sel_dotted.apply(work)
+
+    # 2. Small workspace (`alpha` 4s + `beta` 4s -> saves 4s < 27s) turns
+    #    `affected-legs` OFF and disables root `selection = "on"`.
+    _contract_text(
+        work,
+        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[forge]\nkind = "gitea"\nowner = "owner"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\naffected-legs = true  # keep comment\n\n'
+        '[tests]\nselection = "on"\n',
+    )
+    _store(
+        work,
+        {_metrics.run_file(str(n)): json.dumps(r) for n, r in enumerate(small_rows, 1)},
+    )
+    bal_turn_off = _balance.read(work)
+    props_off = _balance.collect_proposals(work, bal_turn_off)
+    assert [p.name for p in props_off] == ["affected-legs", "test-selection"]
+    assert _balance.allows_auto_merge(props_off) is True
+    for prop in props_off:
+        prop.apply(work)
+    root_after_off = (work / "workshop.toml").read_text(encoding="utf-8")
+    assert "affected-legs = false  # keep comment" in root_after_off
+    assert 'selection = "off"' in root_after_off
+    # Idempotent once applied:
+    assert _balance.collect_proposals(work, _balance.read(work)) == ()
+
+    # 3. Hysteresis guard: savings inside `[27s, 33s]` (`alpha` 30s + `beta` 30s ->
+    #    saves 30s) neither enables when false nor disables when true.
+    mid_rows = _ubuntu_rows(
+        4,
+        test_ms=60_000.0,
+        packages={"alpha": 30_000.0, "beta": 30_000.0},
+    )
+    _store(
+        work,
+        {_metrics.run_file(str(n)): json.dumps(r) for n, r in enumerate(mid_rows, 1)},
+    )
+    assert (
+        _balance.affected_legs_proposal(work, _balance.read(work), mid_rows)[0] is None
+    )
+
+    # 4. Large workspace growth:
+    #    - `heavy`: 10 files, 180s -> qualifies for `selection = "on"`
+    #    - `frag`: 25 files, 8s -> fragmented fast files lose against per-item cost
+    #    - `single`: 1 file, 120s -> 1-file suite cannot partially skip
+    #    - `native`: 6 files, 180s, cmake-only -> non-runtime suite skipped
+    _seed_pkg(work, "heavy", files=10)
+    _seed_pkg(work, "frag", files=25, extra_toml='\n[tests]\nselection = "on"\n')
+    _seed_pkg(work, "single", files=1)
+    _seed_pkg(work, "native", files=6, native_only=True)
+    _contract_text(
+        work,
+        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[forge]\nkind = "gitea"\nowner = "owner"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\nauto-balance = true\n\n'
+        '[tests]\nselection = "on"\n',
+    )
+    large_rows = _ubuntu_rows(
+        4,
+        fixed=40_000.0,
+        other={"check/typecheck.mypy": 20_000.0},
+        test_ms=500_000.0,
+        packages={
+            "alpha": 20_000.0,
+            "beta": 20_000.0,
+            "heavy": 180_000.0,
+            "frag": 8_000.0,
+            "single": 120_000.0,
+            "native": 152_000.0,
+        },
+    )
+    _store(
+        work,
+        {_metrics.run_file(str(n)): json.dumps(r) for n, r in enumerate(large_rows, 1)},
+    )
+    bal_large = _balance.read(work)
+    props_large = _balance.collect_proposals(work, bal_large)
+    names_large = [p.name for p in props_large]
+    assert "affected-legs" in names_large and "test-selection" in names_large
+    for prop in props_large:
+        if prop.name != "shards":
+            prop.apply(work)
+
+    assert "affected-legs = true" in (work / "workshop.toml").read_text("utf-8")
+    assert 'selection = "off"' in (work / "workshop.toml").read_text("utf-8")
+    assert 'selection = "on"' in (work / "packages/heavy/workshop.toml").read_text(
+        "utf-8"
+    )
+    # `frag` had its stale `[tests] selection = "on"` override AND empty `[tests]`
+    # header cleanly stripped; `single` and `native` stayed untouched without `"on"`.
+    frag_text = (work / "packages/frag/workshop.toml").read_text("utf-8")
+    assert "selection" not in frag_text and "[tests]" not in frag_text
+    assert "selection" not in (work / "packages/single/workshop.toml").read_text(
+        "utf-8"
+    )
+    assert "selection" not in (work / "packages/native/workshop.toml").read_text(
+        "utf-8"
+    )
+
+    # 5. Multi-proposal `submit` idempotency: when `chore/balance-<date>` already
+    #    exists on origin with the proposed shard counts alongside a second proposal,
+    #    `submit` exits cleanly without re-pushing.
+    _contract_text(
+        work,
+        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[forge]\nkind = "gitea"\nowner = "owner"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\nauto-balance = true\n'
+        'required-context = "gate"\n\n[tests]\nselection = "on"\n',
+    )
+    _git(work, "add", "-A")
+    _git(work, "commit", "-qm", "chore: multi-proposal workspace")
+    _git(work, "push", "-q", "origin", "main")
+    _balance.submit(work, on=DAY)
+    pr1 = repo.pr.get(1)
+    assert pr1.merged or repo.pr.is_armed(pr1.number)
+    capsys.readouterr()
+    _balance.submit(work, on=DAY)
+    assert "already submitted" in capsys.readouterr().out

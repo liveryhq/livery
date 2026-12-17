@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import gzip
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -266,7 +266,23 @@ def request_for(packages: tuple[Package, ...], unit: CoverageUnit) -> dict[str, 
     return req
 
 
-def sizes(unit: Unit) -> tuple[int, int, int, int, int, int]:
+def _has_recorded_tests(parts: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether any part in *parts* carries recorded test contexts or ``reached``."""
+    for part in parts:
+        if part.get("contexts"):
+            return True
+        entries: Mapping[str, Any] = part.get("files") or {}
+        for entry in entries.values():
+            if isinstance(entry, dict) and "reached" in entry:
+                return True
+    return False
+
+
+def sizes(
+    unit: Unit,
+    *,
+    facts_sizes: MutableMapping[str, tuple[int, int]] | None = None,
+) -> tuple[int, int, int, int, int, int]:
     """*unit* as a record stores it: its row's bytes, the tests' share, its facts'.
 
     Each raw, then gzipped at zlib's default level, the level git
@@ -276,22 +292,38 @@ def sizes(unit: Unit) -> tuple[int, int, int, int, int, int]:
     file each as the record keeps them.
     """
     row = json.dumps(list(unit.parts), sort_keys=True).encode("utf-8")
-    bare = json.dumps(
-        [_without_tests(part) for part in unit.parts], sort_keys=True
-    ).encode("utf-8")
     packed = _gzipped(row)
-    facts = [
-        facts_text(unit.facts[name]).encode("utf-8")
-        for name in unit.named
-        if name in unit.facts
-    ]
+    if _has_recorded_tests(unit.parts):
+        bare = json.dumps(
+            [_without_tests(part) for part in unit.parts], sort_keys=True
+        ).encode("utf-8")
+        tests_raw = len(row) - len(bare)
+        tests_packed = max(0, packed - _gzipped(bare))
+    else:
+        tests_raw = 0
+        tests_packed = 0
+    cache: MutableMapping[str, tuple[int, int]] = (
+        facts_sizes if facts_sizes is not None else {}
+    )
+    facts_raw = 0
+    facts_packed = 0
+    for name in unit.named:
+        if name not in unit.facts:
+            continue
+        cached = cache.get(name)
+        if cached is None:
+            blob = facts_text(unit.facts[name]).encode("utf-8")
+            cached = (len(blob), _gzipped(blob))
+            cache[name] = cached
+        facts_raw += cached[0]
+        facts_packed += cached[1]
     return (
         len(row),
         packed,
-        len(row) - len(bare),
-        max(0, packed - _gzipped(bare)),
-        sum(len(item) for item in facts),
-        sum(_gzipped(item) for item in facts),
+        tests_raw,
+        tests_packed,
+        facts_raw,
+        facts_packed,
     )
 
 
@@ -320,9 +352,15 @@ def _gzipped(content: bytes) -> int:
     return len(gzip.compress(content, compresslevel=6, mtime=0))
 
 
-def shown_sizes(unit: Unit) -> str:
+def shown_sizes(
+    unit: Unit,
+    *,
+    facts_sizes: MutableMapping[str, tuple[int, int]] | None = None,
+) -> str:
     """*unit*'s size as a line shows it: what ran, its fixed facts, the tests' share."""
-    row, packed, tests, tests_packed, facts, facts_packed = sizes(unit)
+    row, packed, tests, tests_packed, facts, facts_packed = sizes(
+        unit, facts_sizes=facts_sizes
+    )
     share = (
         f"; the tests that reached each line take {shown_size(tests)} raw,"
         f" {shown_size(tests_packed)} gzipped of what ran"
@@ -404,10 +442,12 @@ def _leave_leg(
         f" {leg or 'an unlabelled leg'} ({marker.scope}),"
         f" {shown_size(len(whole))} raw, {shown_size(_gzipped(whole))} gzipped"
     )
+    facts_sizes: dict[str, tuple[int, int]] = {}
     for path, unit in units.items():
         print(
             f"  coverage store: {path} stored for closure {unit.closure[:12]} on"
-            f" {leg} ({len(unit.files)} files, {shown_sizes(unit)})"
+            f" {leg} ({len(unit.files)} files,"
+            f" {shown_sizes(unit, facts_sizes=facts_sizes)})"
         )
 
 
@@ -489,6 +529,8 @@ def _stored_unit(
     sha: str,
     *,
     owner_closure: str = "",
+    facts_cache: MutableMapping[tuple[Any, ...], tuple[str, dict[str, Any]]]
+    | None = None,
 ) -> Unit:
     """The unit at *path* holding *parts* in the stored form, with their facts."""
     from livery.extensions.coverage._record import Unit
@@ -496,7 +538,7 @@ def _stored_unit(
     held: list[dict[str, Any]] = []
     facts: dict[str, Any] = {}
     for part in parts:
-        kept, named = stored(part)
+        kept, named = stored(part, facts_cache=facts_cache)
         held.append(kept)
         facts.update(named)
     return Unit(
@@ -616,6 +658,9 @@ def gather_leg(
         unit_keys(root, packages, pkg_units) if (run is not None and pkg_units) else {}
     )
     owner_closures: dict[str, str] = {}
+    stored_facts_cache: dict[tuple[Any, ...], tuple[str, dict[str, Any]]] = {}
+    desk_facts_sizes: dict[str, tuple[int, int]] = {}
+    head_sha = git.head_sha(root) if run is not None else ""
     for unit in ran:
         parts = by_unit.get(unit.path)
         if not parts:
@@ -626,10 +671,13 @@ def gather_leg(
             continue
         held = [_within(part, packages, unit.owner) for part in parts]
         if run is None:
-            found = _stored_unit(held, unit.path, "", "", "")
+            found = _stored_unit(
+                held, unit.path, "", "", "", facts_cache=stored_facts_cache
+            )
             print(
                 f"  coverage store: {unit.path} measured ({len(found.files)} files,"
-                f" {shown_sizes(found)}); outside CI nothing is stored"
+                f" {shown_sizes(found, facts_sizes=desk_facts_sizes)});"
+                " outside CI nothing is stored"
             )
             continue
         owner_key = ""
@@ -647,8 +695,9 @@ def gather_leg(
             unit.path,
             key,
             run.run_id,
-            git.head_sha(root),
+            head_sha,
             owner_closure=owner_key,
+            facts_cache=stored_facts_cache,
         )
     if run is not None:
         _leave_leg(root, marker, measured, item_keys=item_keys)
@@ -991,17 +1040,27 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
         )
         branch = marker.branch or run.head_ref or queue_branch
 
+    if not pkg_candidates and not item_candidates:
+        return marker
+    from livery.extensions.coverage._record import record_series
+
     extra_bases = _batch_extra_bases(root, run)
     effective_branch = "" if run.is_fork_pr else branch
     bases = record_bases(effective_branch, extra_bases=extra_bases)
+    if run.leg:
+        part_fetches = tuple(record_series(run.leg, base).ref for base in bases)
+    else:
+        part_fetches = record_prefixes(effective_branch, extra_bases=extra_bases)
+    proved_fetches: tuple[str, ...] = (
+        tuple(f"proved/{git.slug(base)}/" for base in bases)
+        if (item_candidates and run.shard.count <= 1)
+        else ()
+    )
     missing_pkgs: tuple[Package, ...] = ()
     missing_items: list[CoverageUnit] = []
     with remote_snapshot(
         state_store(root),
-        fetch=(
-            "proved/",
-            *record_prefixes(effective_branch, extra_bases=extra_bases),
-        ),
+        fetch=(*proved_fetches, *part_fetches),
     ):
         missing_pkgs = unrecorded(root, run, packages, pkg_candidates, bases=bases)
         if item_candidates:
