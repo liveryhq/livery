@@ -6,7 +6,6 @@ import os
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
-from urllib.parse import quote, urlsplit, urlunsplit
 
 from livery import git
 from livery.footman import fail
@@ -170,24 +169,6 @@ def render_workshop_config(
     )
 
 
-def auth_http_url(url: str, *, username: str, token: str) -> str:
-    """Return *url* with HTTP basic credentials attached for one-shot git transport."""
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not token:
-        return url
-    user = quote(username, safe="")
-    secret = quote(token, safe="")
-    return urlunsplit(
-        (
-            parts.scheme,
-            f"{user}:{secret}@{parts.netloc}",
-            parts.path,
-            parts.query,
-            parts.fragment,
-        )
-    )
-
-
 def _git_bot_env() -> dict[str, str]:
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
@@ -258,12 +239,14 @@ def seed_workshop_config(
         fail(f"{target.name}: could not ensure {owner}/{CONFIG_REPO}: {error}")
 
     if push_remote and target.url and target.token:
-        remote_url = auth_http_url(
-            f"{target.url.rstrip('/')}/{owner}/{CONFIG_REPO}.git",
-            username=ADMIN_USER,
-            token=target.token,
-        )
+        clean_url = f"{target.url.rstrip('/')}/{owner}/{CONFIG_REPO}.git"
         env = _git_bot_env()
+        auth_git_env = git.auth_env(
+            clean_url,
+            target.token,
+            username=ADMIN_USER,
+            base_env=env,
+        )
         qualifier = host_qualifier(target.url)
         cache_dir = workshop_config_cache_dir(qualifier, owner)
         with tempfile.TemporaryDirectory(prefix="lodge-wc-") as scratch:
@@ -273,9 +256,9 @@ def seed_workshop_config(
                 "-c",
                 "credential.helper=",
                 "clone",
-                remote_url,
+                clean_url,
                 str(work),
-                env=env,
+                env=auth_git_env,
             )
             if cloned.code != 0:
                 work.mkdir(parents=True, exist_ok=True)
@@ -309,9 +292,9 @@ def seed_workshop_config(
                     "credential.helper=",
                     "push",
                     "--force",
-                    remote_url,
+                    clean_url,
                     "HEAD:refs/heads/main",
-                    env=env,
+                    env=auth_git_env,
                 )
                 if pushed.code != 0:
                     fail(
@@ -329,7 +312,7 @@ def seed_workshop_config(
                     "remote",
                     "set-url",
                     "origin",
-                    f"{target.url.rstrip('/')}/{owner}/{CONFIG_REPO}.git",
+                    clean_url,
                     env=env,
                 )
                 fetched = git.call(
@@ -337,9 +320,9 @@ def seed_workshop_config(
                     "-c",
                     "credential.helper=",
                     "fetch",
-                    remote_url,
+                    clean_url,
                     "main",
-                    env=env,
+                    env=auth_git_env,
                 )
                 if fetched.code == 0:
                     git.call(cache_dir, "reset", "--hard", "FETCH_HEAD", env=env)
@@ -350,18 +333,10 @@ def seed_workshop_config(
                     "-c",
                     "credential.helper=",
                     "clone",
-                    remote_url,
+                    clean_url,
                     str(cache_dir),
-                    env=env,
+                    env=auth_git_env,
                 )
                 if cloned_cache.code == 0:
-                    git.call(
-                        cache_dir,
-                        "remote",
-                        "set-url",
-                        "origin",
-                        f"{target.url.rstrip('/')}/{owner}/{CONFIG_REPO}.git",
-                        env=env,
-                    )
                     return cache_dir
     return sync_local_workshop_config_cache(target, config_toml)

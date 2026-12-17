@@ -23,7 +23,6 @@ if TYPE_CHECKING:
     from livery.lodge._lifecycle import remove as remove
     from livery.lodge._lifecycle import restart as restart
     from livery.lodge._lifecycle import up as up
-    from livery.lodge._paths import ADMIN_PASSWORD as ADMIN_PASSWORD
     from livery.lodge._paths import ADMIN_USER as ADMIN_USER
     from livery.lodge._paths import CACHES as CACHES
     from livery.lodge._paths import DEFAULT_LODGE as DEFAULT_LODGE
@@ -58,7 +57,6 @@ if TYPE_CHECKING:
 __version__ = "0.1.0"
 
 __all__ = [
-    "ADMIN_PASSWORD",
     "ADMIN_USER",
     "CACHES",
     "DEFAULT_LODGE",
@@ -104,7 +102,6 @@ __all__ = [
 ]
 
 _EXPORTS: dict[str, str] = {
-    "ADMIN_PASSWORD": "livery.lodge._paths",
     "ADMIN_USER": "livery.lodge._paths",
     "CACHES": "livery.lodge._paths",
     "DEFAULT_LODGE": "livery.lodge._paths",

@@ -97,7 +97,7 @@ def isolated_lodge_env(
         exe.write_text("#!/bin/sh\n", encoding="utf-8")
         return exe
 
-    def _fake_spawn(_argv: Any, *, cwd: Path, log: Path) -> int:
+    def _fake_spawn(_argv: Any, *, cwd: Path, log: Path, **_kwargs: Any) -> int:
         del cwd
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text("started\n", encoding="utf-8")
@@ -294,39 +294,145 @@ def test_refuses_unknown_lodge_on_down_config_and_restart(
 # --- Stripped runner environment & workshop-config rendering -----------------
 
 
-def test_daemon_environment_strips_venv_and_sensitive_tokens(tmp_path: Path) -> None:
+def test_daemon_environment_strips_venv_and_sensitive_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     venv = tmp_path / ".venv"
     venv_bin = str(venv / "bin")
     env = {
         "HOME": "/Users/dev",
+        "USER": "dev",
+        "LOGNAME": "dev",
+        "SHELL": "/bin/zsh",
+        "TERM": "xterm-256color",
+        "TMPDIR": "/tmp",
+        "LANG": "en_US.UTF-8",
+        "LC_ALL": "en_US.UTF-8",
+        "XDG_CACHE_HOME": "/Users/dev/.cache",
+        "TZ": "UTC",
+        "SSL_CERT_FILE": "/etc/ssl/cert.pem",
+        "HTTPS_PROXY": "http://proxy.internal:8080",
+        "no_proxy": "localhost,127.0.0.1",
+        "DOCKER_HOST": "unix:///var/run/docker.sock",
         "PATH": os.pathsep.join([venv_bin, "/usr/bin", "/bin"]),
         "VIRTUAL_ENV": str(venv),
         "UV_RUN_RECURSION_DEPTH": "2",
         "UV_PUBLISH_TOKEN": "pypi-secret",
+        "UV_PUBLISH_PASSWORD": "pypi-password",
+        "UV_PUBLISH_USERNAME": "__token__",
         "CLOUDFLARE_API_TOKEN": "cf-secret",
         "AWS_SECRET_ACCESS_KEY": "aws-secret",
         "GITHUB_TOKEN": "gh-secret",
         "FORGE_TOKEN": "forge-secret",
         "FORGE_TOKEN__GITHUB_COM": "gh-host-secret",
+        "FORGE_ORG_TOKEN": "org-secret",
+        "FORGE_DEPLOY_KEY": "deploy-secret",
+        "GITLAB_PUSH_TOKEN": "gl-push-secret",
+        "CONAN_PASSWORD": "conan-secret",
+        "RELEASE_SIGNING_KEY": "sign-secret",
+        "SSH_DEPLOY_KEY": "ssh-secret",
+        "SSH_AUTH_SOCK": "/tmp/ssh-agent.sock",
         "TWINE_PASSWORD": "twine-secret",
-        "SAFE_VAR": "keep-me",
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "GITLAB_CI": "true",
+        "GITEA_ACTIONS": "true",
+        "WORKSHOP_POINT": "1",
+        "MY_CUSTOM_EXTENSION_SECRET": "custom-secret",
+        "SAFE_VAR": "drop-unknown-vars-too",
     }
+    monkeypatch.setattr(sys, "platform", "darwin")
     cleaned = daemon_environment(env)
+    for kept in (
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TERM",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "XDG_CACHE_HOME",
+        "TZ",
+        "SSL_CERT_FILE",
+        "HTTPS_PROXY",
+        "no_proxy",
+        "PATH",
+    ):
+        assert kept in cleaned
     assert cleaned["HOME"] == "/Users/dev"
-    assert cleaned["SAFE_VAR"] == "keep-me"
     assert venv_bin not in cleaned["PATH"].split(os.pathsep)
     for stripped in (
         "VIRTUAL_ENV",
         "UV_RUN_RECURSION_DEPTH",
         "UV_PUBLISH_TOKEN",
+        "UV_PUBLISH_PASSWORD",
+        "UV_PUBLISH_USERNAME",
         "CLOUDFLARE_API_TOKEN",
         "AWS_SECRET_ACCESS_KEY",
         "GITHUB_TOKEN",
         "FORGE_TOKEN",
         "FORGE_TOKEN__GITHUB_COM",
+        "FORGE_ORG_TOKEN",
+        "FORGE_DEPLOY_KEY",
+        "GITLAB_PUSH_TOKEN",
+        "CONAN_PASSWORD",
+        "RELEASE_SIGNING_KEY",
+        "SSH_DEPLOY_KEY",
+        "SSH_AUTH_SOCK",
         "TWINE_PASSWORD",
+        "CI",
+        "GITHUB_ACTIONS",
+        "GITLAB_CI",
+        "GITEA_ACTIONS",
+        "WORKSHOP_POINT",
+        "MY_CUSTOM_EXTENSION_SECRET",
+        "SAFE_VAR",
+        "DOCKER_HOST",
     ):
         assert stripped not in cleaned
+
+    with_docker = daemon_environment(env, allow_docker=True)
+    assert with_docker["DOCKER_HOST"] == "unix:///var/run/docker.sock"
+    assert "CONAN_PASSWORD" not in with_docker
+    assert "SSH_AUTH_SOCK" not in with_docker
+    assert "MY_CUSTOM_EXTENSION_SECRET" not in with_docker
+
+    # Windows allowlist keeps standard OS plumbing and drops secrets/unknown vars.
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(shutil, "which", lambda *_a, **_kw: None)
+    win_venv = tmp_path / "winvenv"
+    win_scripts = str(win_venv / "Scripts")
+    win_env = {
+        "Path": os.pathsep.join([win_scripts, r"C:\Windows\System32"]),
+        "SystemRoot": r"C:\Windows",
+        "COMSPEC": r"C:\Windows\System32\cmd.exe",
+        "USERPROFILE": r"C:\Users\dev",
+        "APPDATA": r"C:\Users\dev\AppData\Roaming",
+        "LOCALAPPDATA": r"C:\Users\dev\AppData\Local",
+        "PATHEXT": ".COM;.EXE;.BAT",
+        "VIRTUAL_ENV": str(win_venv),
+        "CONAN_PASSWORD": "conan-secret",
+        "SSH_AUTH_SOCK": "/tmp/agent",
+        "DOCKER_HOST": "npipe:////./pipe/docker_engine",
+        "UNKNOWN_CUSTOM_VAR": "drop-me",
+    }
+    win_cleaned = daemon_environment(win_env)
+    assert win_cleaned["SystemRoot"] == r"C:\Windows"
+    assert win_cleaned["COMSPEC"] == r"C:\Windows\System32\cmd.exe"
+    assert win_cleaned["USERPROFILE"] == r"C:\Users\dev"
+    assert win_scripts not in win_cleaned["Path"].split(os.pathsep)
+    assert win_cleaned["GIT_CONFIG_COUNT"] == "1"
+    for dropped in (
+        "VIRTUAL_ENV",
+        "CONAN_PASSWORD",
+        "SSH_AUTH_SOCK",
+        "DOCKER_HOST",
+        "UNKNOWN_CUSTOM_VAR",
+    ):
+        assert dropped not in win_cleaned
+    win_docker = daemon_environment(win_env, allow_docker=True)
+    assert win_docker["DOCKER_HOST"] == "npipe:////./pipe/docker_engine"
 
 
 def test_render_workshop_config_enforces_lodge_isolation() -> None:
@@ -536,7 +642,9 @@ def test_create_populates_owners_secrets_checkout_env_and_adaptation_commit(
     assert fake_forge.admin.create_token("bob", "probe")
     assert {"alice", "bob"} <= set(fake_forge.members("livery"))
 
-    # CI secrets were configured on the lodge repository.
+    # Mirrored repository is private by default and CI secrets were configured.
+    repo_info = fake_forge.get_repo("livery", "demo-src")
+    assert repo_info is not None and repo_info.private is True
     repo = fake_forge.repository("livery", "demo-src")
     assert {item.name for item in repo.secret_names()} == {
         "FORGE_ADMIN_TOKEN",
@@ -588,8 +696,8 @@ def test_mount_tasks_and_proc_utilities(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    from livery.lodge import _config as config_mod
     from livery.lodge import _mount as mount_mod
-    from livery.lodge._config import auth_http_url
     from livery.lodge._proc import (
         format_stayed,
         hand_back_command,
@@ -603,15 +711,8 @@ def test_mount_tasks_and_proc_utilities(
     mount_mod.lodge_ls()
     assert "no lodges under" in capsys.readouterr().out
 
-    # auth_http_url attaches credentials only to http/https with non-empty token.
-    assert (
-        auth_http_url("http://localhost:3000/livery/app.git", username="u", token="t")
-        == "http://u:t@localhost:3000/livery/app.git"
-    )
-    assert (
-        auth_http_url("http://localhost:3000/livery/app.git", username="u", token="")
-        == "http://localhost:3000/livery/app.git"
-    )
+    # auth_http_url was replaced by git.auth_env (zero tokens in git argv).
+    assert not hasattr(config_mod, "auth_http_url")
 
     # Spawn a real trivial non-Python process and stop it cleanly.
     sleeper = (
@@ -709,11 +810,12 @@ def test_push_source_to_lodge_local_and_mirror(tmp_path: Path) -> None:
     assert "v0.1.0" in git.run(bare2, "tag", "-l")
     assert "refs/pull/1/head" not in git.run(bare2, "show-ref")
 
-    # Host-mode Gitea app.ini enables LFS so git-lfs repositories push cleanly.
+    # Host-mode Gitea app.ini enables LFS and requires sign-in for all views.
     ini = app_ini(Lodge(name="lfs-check", directory=tmp_path / "lfs"), 3000)
     assert "LFS_START_SERVER = true" in ini
     assert "LFS_JWT_SECRET =" in ini
     assert "[lfs]" in ini
+    assert "REQUIRE_SIGNIN_VIEW = true" in ini
 
 
 def test_push_source_to_lodge_mirrors_git_lfs_objects(
@@ -732,44 +834,64 @@ def test_push_source_to_lodge_mirrors_git_lfs_objects(
     )
     assert pop._uses_git_lfs(nested, env=pop._git_env()) is True
 
-    calls: list[tuple[str, ...]] = []
+    calls: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
 
     def _fake_call(
         _cwd: Path, *args: str, env: dict[str, str] | None = None
     ) -> SimpleNamespace:
-        del env
-        calls.append(args)
+        calls.append((args, env))
         return SimpleNamespace(code=0, stdout="", stderr="")
 
     monkeypatch.setattr(git, "call", _fake_call)
     pop._push_source_to_lodge(
         "http://source.test/org/repo.git",
-        "http://admin:tok@lodge.test/livery/repo.git",
+        "http://lodge.test/livery/repo.git",
         lodge_name="lfs-url",
+        token="secret-lodge-tok",
     )
-    assert ("lfs", "fetch", "--all", "origin") in calls
+    argvs = [args for args, _env in calls]
+    assert ("lfs", "fetch", "--all", "origin") in argvs
     assert (
         "-c",
         "credential.helper=",
         "lfs",
         "push",
         "--all",
-        "http://admin:tok@lodge.test/livery/repo.git",
-    ) in calls
+        "http://lodge.test/livery/repo.git",
+    ) in argvs
+    # Zero raw tokens appear in any git argv; lodge pushes carry origin-scoped auth.
+    expected_key = "http.http://lodge.test.extraHeader"
+    for args, call_env in calls:
+        assert all("secret-lodge-tok" not in item for item in args), args
+        cfg = (
+            {
+                call_env.get(f"GIT_CONFIG_KEY_{i}", ""): call_env.get(
+                    f"GIT_CONFIG_VALUE_{i}", ""
+                )
+                for i in range(int(call_env.get("GIT_CONFIG_COUNT", "0")))
+            }
+            if call_env is not None
+            else {}
+        )
+        if "http://lodge.test/livery/repo.git" in args:
+            assert expected_key in cfg
+            assert "AUTHORIZATION: Basic " in cfg[expected_key]
+        elif args[:2] == ("clone", "--mirror") or args[:2] == ("lfs", "fetch"):
+            assert expected_key not in cfg
     # LFS fetch and push run before git ref pushes.
-    fetch_idx = calls.index(("lfs", "fetch", "--all", "origin"))
-    push_idx = calls.index(
+    fetch_idx = argvs.index(("lfs", "fetch", "--all", "origin"))
+    push_idx = argvs.index(
         (
             "-c",
             "credential.helper=",
             "lfs",
             "push",
             "--all",
-            "http://admin:tok@lodge.test/livery/repo.git",
+            "http://lodge.test/livery/repo.git",
         )
     )
     branch_idx = next(
-        i for i, c in enumerate(calls) if "refs/heads/*:refs/heads/*" in c
+        i for i, c in enumerate(argvs) if "refs/heads/*:refs/heads/*" in c
     )
     assert fetch_idx < push_idx < branch_idx
 
@@ -786,8 +908,9 @@ def test_push_source_to_lodge_mirrors_git_lfs_objects(
     with pytest.raises(Failed, match="could not fetch Git LFS objects"):
         pop._push_source_to_lodge(
             "http://source.test/org/repo.git",
-            "http://admin:tok@lodge.test/livery/repo.git",
+            "http://lodge.test/livery/repo.git",
             lodge_name="lfs-fetch-fail",
+            token="secret-lodge-tok",
         )
 
     # Failure in lfs push on a local repo raises a clear refusal.
@@ -803,8 +926,9 @@ def test_push_source_to_lodge_mirrors_git_lfs_objects(
     with pytest.raises(Failed, match="could not push Git LFS objects"):
         pop._push_source_to_lodge(
             str(nested),
-            "http://admin:tok@lodge.test/livery/repo.git",
+            "http://lodge.test/livery/repo.git",
             lodge_name="lfs-push-fail",
+            token="secret-lodge-tok",
         )
 
 
@@ -1000,7 +1124,6 @@ def test_open_logs_checkout_inference_and_interactive_credential(
     from livery.lodge import _mount as mount_mod
     from livery.lodge._lifecycle import lodge_logs, open_lodge
     from livery.lodge._paths import (
-        ADMIN_PASSWORD,
         lodge_for_directory,
         resolve_lodge_name,
         web_login,
@@ -1038,10 +1161,13 @@ def test_open_logs_checkout_inference_and_interactive_credential(
         open_browser=True,
     )
     target = lodge("my-lodge")
+    expected_password = target.admin_password
+    assert expected_password
+    assert expected_password != "livery-lodge-password"
     assert opened_urls == [f"{target.url}/livery/src-repo"]
     out_create = capsys.readouterr().out
     assert f"web {target.url}/livery/src-repo" in out_create
-    assert f"login: {ADMIN_USER} / {ADMIN_PASSWORD}" in out_create
+    assert f"login: {ADMIN_USER} / {expected_password}" in out_create
 
     # Checkout-aware default resolution works from checkout root and subdirs.
     sub = checkout / "nested"
@@ -1063,11 +1189,12 @@ def test_open_logs_checkout_inference_and_interactive_credential(
     monkeypatch.chdir(sub)
     url, user, password = open_lodge(open_browser=False)
     assert url == f"{target.url}/livery/src-repo"
-    assert (user, password) == (ADMIN_USER, ADMIN_PASSWORD)
-    assert web_login(lodge("gl-test")) == (ADMIN_USER, ADMIN_PASSWORD)
+    assert (user, password) == (ADMIN_USER, expected_password)
+    assert web_login(lodge("gl-test")) == (ADMIN_USER, "")
     gl_lodge = lodge("gl-meta")
     gl_lodge.write_meta({"forge": "gitlab"})
-    assert web_login(gl_lodge) == ("root", ADMIN_PASSWORD)
+    gl_password = gl_lodge.ensure_admin_password()
+    assert web_login(gl_lodge) == ("root", gl_password)
 
     (target.gitea_dir / "gitea.log").write_text("g1\ng2\ng3\n", encoding="utf-8")
     (target.runner_dir(1) / "runner.log").write_text("r1\nr2\n", encoding="utf-8")
@@ -1082,7 +1209,7 @@ def test_open_logs_checkout_inference_and_interactive_credential(
     mount_mod.lodge_open(browser=False)
     open_out = capsys.readouterr().out
     assert f"url:     {target.url}/livery/src-repo" in open_out
-    assert f"login:   {ADMIN_USER} / {ADMIN_PASSWORD}" in open_out
+    assert f"login:   {ADMIN_USER} / {expected_password}" in open_out
     assert f"preview: {target.preview_url}" in open_out
     mount_mod.lodge_logs(service="forge", lines=1)
     assert "g3" in capsys.readouterr().out
@@ -1238,8 +1365,189 @@ def test_open_logs_checkout_inference_and_interactive_credential(
     from livery.lodge import _credential
 
     assert _credential.main([]) == 1
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(f"protocol=http\nhost=localhost:{target.port}\n\n"),
+    )
     assert _credential.main(["my-lodge", "get"]) == 0
     cred_out = capsys.readouterr().out
     assert "username=" in cred_out and "password=" in cred_out
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(f"protocol=http\nhost=localhost:{target.port}\n\n"),
+    )
     assert _credential.main(["my-lodge"]) == 0
     assert "password=" in capsys.readouterr().out
+    # Empty stdin must output nothing instead of echoing credentials.
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert _credential.main(["my-lodge", "get"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_two_lodges_get_distinct_random_admin_passwords_in_private_env(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+) -> None:
+    """Each lodge generates its own random admin password in 0o600 env."""
+    from livery.lodge._lifecycle import open_lodge
+    from livery.lodge._paths import web_login
+
+    del isolated_lodge_env
+    first = up("alpha", push_config=False)
+    second = up("beta", push_config=False)
+
+    assert first.admin_password
+    assert second.admin_password
+    assert first.admin_password != second.admin_password
+    assert first.admin_password != "livery-lodge-password"
+    assert second.admin_password != "livery-lodge-password"
+    assert web_login(first) == (ADMIN_USER, first.admin_password)
+    assert web_login(second) == (ADMIN_USER, second.admin_password)
+    assert open_lodge("alpha", open_browser=False)[2] == first.admin_password
+    assert open_lodge("beta", open_browser=False)[2] == second.admin_password
+    assert "REQUIRE_SIGNIN_VIEW = true" in first.app_ini.read_text("utf-8")
+    if sys.platform != "win32":
+        assert stat.S_IMODE(first.env_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE(second.env_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE(first.app_ini.stat().st_mode) == 0o600
+
+
+def test_credential_helper_refuses_empty_stdin_and_missing_host(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+) -> None:
+    """credential_helper emits nothing unless stdin names the matching host."""
+    del isolated_lodge_env
+    target = up("cred-guard", push_config=False)
+
+    for payload in (
+        "",
+        "\n",
+        "protocol=http\n\n",
+        "protocol=http\nhost=\n\n",
+        "protocol=https\nhost=github.com\n\n",
+    ):
+        out = io.StringIO()
+        credential_helper(
+            "cred-guard",
+            action="get",
+            stdin=io.StringIO(payload),
+            stdout=out,
+        )
+        assert out.getvalue() == "", f"unexpected output for {payload!r}"
+
+    matching = io.StringIO()
+    credential_helper(
+        "cred-guard",
+        action="get",
+        stdin=io.StringIO(f"protocol=http\nhost=localhost:{target.port}\n\n"),
+        stdout=matching,
+    )
+    assert matching.getvalue() == (f"username={ADMIN_USER}\npassword={target.token}\n")
+
+
+def test_seed_workshop_config_and_populate_pass_zero_tokens_in_git_argv(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """seed_workshop_config and populate_repository pass auth via GIT_CONFIG_* only."""
+    from types import SimpleNamespace
+
+    from livery.lodge._config import render_workshop_config, seed_workshop_config
+    from livery.lodge._populate import populate_repository
+
+    _, fake_forge, _ = isolated_lodge_env
+    target = up("argv-clean", push_config=False)
+    token = target.token
+    assert token
+
+    recorded: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
+    real_call = git.call
+
+    def _spy_call(cwd: Path, *args: str, env: dict[str, str] | None = None) -> Any:
+        recorded.append((args, env))
+        if any(
+            item.startswith("http://") and "workshop-config.git" in item
+            for item in args
+        ) or any(
+            item.startswith("http://") and "sample-src.git" in item for item in args
+        ):
+            # Simulate successful remote clone/push/fetch without a live server.
+            if "clone" in args:
+                dest = Path(args[-1])
+                _init_git_repo(dest, files={"README.md": "cloned\n"})
+                remote = next(item for item in args if item.startswith("http://"))
+                real_call(dest, "remote", "add", "origin", remote)
+            return SimpleNamespace(code=0, stdout="", stderr="")
+        return real_call(cwd, *args, env=env)
+
+    monkeypatch.setattr(git, "call", _spy_call)
+
+    cfg = render_workshop_config(
+        target.name,
+        forge_kind="gitea",
+        url=target.url,
+        owner=target.org,
+        runners=target.runner_labels,
+        hosts=("macos-arm",),
+    )
+    seed_workshop_config(target, fake_forge, cfg, push_remote=True)
+
+    source = _init_git_repo(
+        tmp_path / "sample-src",
+        files={"workshop.toml": '[workspace]\nname = "sample"\n'},
+    )
+    monkeypatch.setattr(
+        populate_mod,
+        "SYNC_CHECKOUT",
+        lambda checkout, *, offline=False: (checkout / "adapted.txt").write_text(
+            "synced\n", encoding="utf-8"
+        ),
+    )
+    monkeypatch.setattr(populate_mod, "CONFIGURE_CHECKOUT", lambda _checkout: None)
+
+    populate_repository(
+        target,
+        fake_forge,
+        str(source),
+        into=tmp_path / "sample-co",
+        push_remote=True,
+    )
+
+    for args, _call_env in recorded:
+        assert all(token not in item for item in args), args
+        assert all("@" not in item for item in args if item.startswith("http://"))
+
+    transport_calls = [
+        (args, env)
+        for args, env in recorded
+        if any(item.startswith(target.url) for item in args)
+        and any(op in args for op in ("clone", "push", "fetch"))
+    ]
+    assert transport_calls
+    expected_key = f"http.{target.url.rstrip('/')}.extraHeader"
+    for args, call_env in transport_calls:
+        assert call_env is not None, args
+        keys = {
+            call_env.get(f"GIT_CONFIG_KEY_{i}")
+            for i in range(int(call_env.get("GIT_CONFIG_COUNT", "0")))
+        }
+        assert expected_key in keys, args
+
+    repo_info = fake_forge.get_repo(target.org, "sample-src")
+    assert repo_info is not None and repo_info.private is True
+
+
+def test_host_qualifier_matches_collision_free_encoding() -> None:
+    """lodge.host_qualifier escapes _ and - identically to workshop.host_qualifier."""
+    assert host_qualifier("http://localhost:51234") == "LOCALHOST_51234"
+    assert (
+        host_qualifier("https://user:secret@git.a-b.com:3000") == "GIT_A__HB_COM_3000"
+    )
+    assert host_qualifier("https://git_a_b.com") == "GIT__UA__UB_COM"
+    assert host_qualifier("https://git.a.b.com") == "GIT_A_B_COM"
+    assert host_qualifier("https://git_a_b.com") != host_qualifier(
+        "https://git.a.b.com"
+    )
+    assert host_qualifier("") == ""

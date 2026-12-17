@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import secrets
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from livery.footman import data_dir, fail
 
@@ -24,9 +27,6 @@ DEFAULT_LODGE = "dev"
 
 #: Seeded administrator account created on every lodge.
 ADMIN_USER = "livery-admin"
-
-#: Seeded administrator password for local lodge web UI logins.
-ADMIN_PASSWORD = "livery-lodge-password"
 
 #: Default organisation / top-level group created on every lodge.
 DEFAULT_ORG = "livery"
@@ -51,14 +51,27 @@ def cache_dir() -> Path:
 
 
 def host_qualifier(url: str) -> str:
-    """Host-and-port suffix for ``FORGE_TOKEN__<QUALIFIER>`` and cache paths.
+    """Collision-free host-and-port suffix for ``FORGE_TOKEN__<QUALIFIER>``.
 
-    Matches ``livery.workshop``'s host qualifier spelling: the URL's
-    ``netloc`` uppercased with non-alphanumeric characters folded to ``_``
-    (for example ``http://localhost:51234`` -> ``LOCALHOST_51234``).
+    Matches ``livery.workshop``'s host qualifier spelling: the URL's host
+    (and port when spelled, with userinfo stripped) uppercased with ``_``
+    escaped as ``__U``, ``-`` escaped as ``__H``, and remaining separators
+    folded to ``_`` (for example ``http://localhost:51234`` ->
+    ``LOCALHOST_51234``).
     """
-    netloc = urlparse(url).netloc if url else ""
-    return re.sub(r"[^A-Z0-9]", "_", netloc.upper())
+    if not url:
+        return ""
+    parts = urlsplit(url)
+    hostname = parts.hostname or ""
+    if hostname:
+        host_part = f"[{hostname}]" if ":" in hostname else hostname
+        host = f"{host_part}:{parts.port}" if parts.port is not None else host_part
+    else:
+        host = parts.netloc
+    if not host:
+        return ""
+    escaped = host.upper().replace("_", "__U").replace("-", "__H")
+    return re.sub(r"[^A-Z0-9_]", "_", escaped)
 
 
 def workshop_config_cache_dir(qualifier: str, owner: str) -> Path:
@@ -91,9 +104,25 @@ def _toml_value(value: Any) -> str:
     return f'"{escaped}"'
 
 
-def _chmod_private(path: Path) -> None:
-    if sys.platform != "win32":
-        os.chmod(path, 0o600)
+def _write_private_text(path: Path, text: str) -> None:
+    """Write *text* to *path* atomically with ``0o600`` permissions on POSIX."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, raw_tmp = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    tmp = Path(raw_tmp)
+    try:
+        if sys.platform != "win32":
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
 
 
 @dataclass(frozen=True)
@@ -201,15 +230,13 @@ class Lodge:
         return pairs
 
     def write_secrets(self, updates: dict[str, str]) -> None:
-        """Merge *updates* into the ``0o600`` ``env`` file."""
+        """Merge *updates* into the ``0o600`` ``env`` file atomically."""
         pairs = self.secrets()
         pairs.update(updates)
-        self.directory.mkdir(parents=True, exist_ok=True)
-        self.env_file.write_text(
+        _write_private_text(
+            self.env_file,
             "".join(f"{key}={value}\n" for key, value in sorted(pairs.items())),
-            encoding="utf-8",
         )
-        _chmod_private(self.env_file)
 
     @property
     def mode(self) -> str:
@@ -254,6 +281,20 @@ class Lodge:
         return self.secrets().get("FORGE_TOKEN", "")
 
     @property
+    def admin_password(self) -> str:
+        """Per-lodge admin web password from the private ``0o600`` ``env`` file."""
+        return self.secrets().get("ADMIN_PASSWORD", "")
+
+    def ensure_admin_password(self) -> str:
+        """Return this lodge's admin password, generating one if absent."""
+        existing = self.admin_password
+        if existing:
+            return existing
+        generated = secrets.token_urlsafe(24)
+        self.write_secrets({"ADMIN_PASSWORD": generated})
+        return generated
+
+    @property
     def runner_labels(self) -> tuple[str, ...]:
         """Registered runner labels recorded in ``lodge.toml``."""
         raw = self.meta().get("labels", ())
@@ -287,7 +328,7 @@ class Lodge:
 def web_login(target: Lodge) -> tuple[str, str]:
     """Return ``(username, password)`` for signing into *target*'s web UI."""
     user = "root" if target.forge_kind == "gitlab" else ADMIN_USER
-    return user, ADMIN_PASSWORD
+    return user, target.admin_password
 
 
 def _git_origin_url(start: Path) -> str:

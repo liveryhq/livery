@@ -23,45 +23,95 @@ from livery.lodge._paths import CACHES, Lodge, cache_dir
 #: Windows process killer binary name.
 TASKKILL = "taskkill"
 
-#: Checkout-specific variables never inherited by background daemons.
-_CHECKOUT_VARIABLES: frozenset[str] = frozenset(
-    {"VIRTUAL_ENV", "UV_RUN_RECURSION_DEPTH"}
-)
-
-#: Exact environment variable names stripped from lodge daemons and runners
-#: so a lodge CI job can never inherit production tokens or cloud credentials.
-_SENSITIVE_EXACT: frozenset[str] = frozenset(
+#: Exact POSIX environment variables permitted in lodge daemon processes.
+#: Everything else (developer secrets, extension credentials, ``SSH_AUTH_SOCK``,
+#: CI markers, and checkout venvs) is omitted by construction.
+_POSIX_ALLOW_EXACT: frozenset[str] = frozenset(
     {
-        "FORGE_ADMIN_TOKEN",
-        "FORGE_TOKEN",
-        "GH_TOKEN",
-        "GITEA_TOKEN",
-        "GITEA_URL",
-        "GITHUB_TOKEN",
-        "GITLAB_TOKEN",
-        "GITLAB_URL",
-        "GOOGLE_APPLICATION_CREDENTIALS",
-        "UV_PUBLISH_TOKEN",
+        "ALL_PROXY",
+        "CURL_CA_BUNDLE",
+        "HOME",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "LANG",
+        "LOGNAME",
+        "NODE_EXTRA_CA_CERTS",
+        "NO_PROXY",
+        "PATH",
+        "REQUESTS_CA_BUNDLE",
+        "SHELL",
+        "SSL_CERT_DIR",
+        "SSL_CERT_FILE",
+        "TERM",
+        "TMPDIR",
+        "TZ",
+        "USER",
+        "all_proxy",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
     }
 )
 
-#: Environment variable prefixes stripped from lodge daemons and runners.
-_SENSITIVE_PREFIXES: tuple[str, ...] = (
-    "AWS_",
-    "CLOUDFLARE_",
-    "FORGE_ADMIN_TOKEN__",
-    "FORGE_TOKEN__",
-    "GCP_",
-    "PYPI_",
-    "TWINE_",
+#: POSIX environment variable prefixes permitted in lodge daemon processes.
+_POSIX_ALLOW_PREFIXES: tuple[str, ...] = ("LC_", "XDG_")
+
+#: Docker client plumbing variables forwarded only when explicitly requested
+#: (for example via ``--with-docker``).
+_DOCKER_ALLOW_UPPER: frozenset[str] = frozenset(
+    {"DOCKER_CERT_PATH", "DOCKER_HOST", "DOCKER_TLS_VERIFY"}
+)
+
+#: Uppercased Windows OS/runtime plumbing variables permitted in lodge daemons.
+_WINDOWS_ALLOW_UPPER: frozenset[str] = frozenset(
+    {
+        "ALL_PROXY",
+        "APPDATA",
+        "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)",
+        "COMPUTERNAME",
+        "COMSPEC",
+        "CURL_CA_BUNDLE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "LOCALAPPDATA",
+        "NODE_EXTRA_CA_CERTS",
+        "NO_PROXY",
+        "NUMBER_OF_PROCESSORS",
+        "OS",
+        "PATH",
+        "PATHEXT",
+        "PROCESSOR_ARCHITECTURE",
+        "PROCESSOR_IDENTIFIER",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "REQUESTS_CA_BUNDLE",
+        "SSL_CERT_DIR",
+        "SSL_CERT_FILE",
+        "SYSTEMDRIVE",
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+        "USERDOMAIN",
+        "USERNAME",
+        "USERPROFILE",
+        "WINDIR",
+    }
 )
 
 
-def _is_sensitive_var(key: str) -> bool:
-    upper = key.upper()
-    if upper in _SENSITIVE_EXACT:
+def _is_allowed_var(key: str, *, windows: bool, allow_docker: bool) -> bool:
+    if windows:
+        upper = key.upper()
+        if upper in _WINDOWS_ALLOW_UPPER:
+            return True
+        return allow_docker and upper in _DOCKER_ALLOW_UPPER
+    if key in _POSIX_ALLOW_EXACT or key.startswith(_POSIX_ALLOW_PREFIXES):
         return True
-    return any(upper.startswith(prefix) for prefix in _SENSITIVE_PREFIXES)
+    return allow_docker and key in _DOCKER_ALLOW_UPPER
 
 
 def _windows_git_bash_dirs(path_value: str) -> list[str]:
@@ -84,29 +134,52 @@ def _windows_git_bash_dirs(path_value: str) -> list[str]:
     ]
 
 
-def daemon_environment(environ: Mapping[str, str]) -> dict[str, str]:
-    """Return a clean daemon environment stripped of checkout venvs and cloud tokens.
+def daemon_environment(
+    environ: Mapping[str, str],
+    *,
+    allow_docker: bool = False,
+) -> dict[str, str]:
+    """Return an allowlisted OS/runtime environment for detached lodge daemons.
 
-    Removes checkout-bound venv variables (``VIRTUAL_ENV``,
-    ``UV_RUN_RECURSION_DEPTH``, and the venv's bin directory on ``PATH``) as
-    well as user cloud, PyPI, and external forge tokens so lodge runners can
-    never touch production services. On Windows, prepends Git for Windows'
-    ``bin`` and ``usr/bin`` directories to ``PATH`` ahead of ``System32`` so
-    ``bash``/``sh`` resolve to Git Bash rather than WSL.
+    Retains only standard OS, locale, temp, TLS CA, and proxy plumbing (plus
+    ``DOCKER_HOST`` / TLS vars when *allow_docker* is True), stripping the
+    caller's checkout venv from ``PATH`` and omitting every developer secret,
+    extension credential, ``SSH_AUTH_SOCK``, and CI marker by construction.
+    On Windows, prepends Git for Windows' ``bin`` and ``usr/bin`` directories
+    to ``PATH`` ahead of ``System32`` so ``bash``/``sh`` resolve to Git Bash
+    rather than WSL, and enables ``core.longpaths`` via ``GIT_CONFIG_*``.
     """
+    windows = sys.platform == "win32"
     cleaned = {
         key: value
         for key, value in environ.items()
-        if key not in _CHECKOUT_VARIABLES and not _is_sensitive_var(key)
+        if _is_allowed_var(key, windows=windows, allow_docker=allow_docker)
     }
-    venv = environ.get("VIRTUAL_ENV", "")
+    venv = next(
+        (
+            value
+            for key, value in environ.items()
+            if (key.upper() == "VIRTUAL_ENV" if windows else key == "VIRTUAL_ENV")
+        ),
+        "",
+    )
     path_key = next((k for k in cleaned if k.upper() == "PATH"), "PATH")
     if venv and cleaned.get(path_key):
         own = {str(Path(venv) / "bin"), str(Path(venv) / "Scripts")}
-        cleaned[path_key] = os.pathsep.join(
-            entry for entry in cleaned[path_key].split(os.pathsep) if entry not in own
-        )
-    if sys.platform == "win32":
+        if windows:
+            own_lower = {entry.lower() for entry in own}
+            cleaned[path_key] = os.pathsep.join(
+                entry
+                for entry in cleaned[path_key].split(os.pathsep)
+                if entry.lower() not in own_lower
+            )
+        else:
+            cleaned[path_key] = os.pathsep.join(
+                entry
+                for entry in cleaned[path_key].split(os.pathsep)
+                if entry not in own
+            )
+    if windows:
         current_path = cleaned.get(path_key, "")
         git_dirs = _windows_git_bash_dirs(current_path)
         if git_dirs:
@@ -124,10 +197,16 @@ def daemon_environment(environ: Mapping[str, str]) -> dict[str, str]:
     return cleaned
 
 
-def spawn_detached(argv: Sequence[str], *, cwd: Path, log: Path) -> int:
+def spawn_detached(
+    argv: Sequence[str],
+    *,
+    cwd: Path,
+    log: Path,
+    allow_docker: bool = False,
+) -> int:
     """Start *argv* detached from this session, logging to *log*; return its PID."""
     log.parent.mkdir(parents=True, exist_ok=True)
-    environment = daemon_environment(os.environ)
+    environment = daemon_environment(os.environ, allow_docker=allow_docker)
     with log.open("ab") as sink:
         if sys.platform == "win32":
             flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
