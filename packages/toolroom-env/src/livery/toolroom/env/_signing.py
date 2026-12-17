@@ -1,9 +1,11 @@
-"""Zero-dependency Ed25519 and FIDO2 SSHSIG signing and two-level verification.
+"""Ed25519 and FIDO2 SSHSIG signing and two-level verification via PyCA PyNaCl.
 
-Implements pure-Python Ed25519 (Edwards25519, RFC 8032) and OpenSSH FIDO2
-``sk-ssh-ed25519@openssh.com`` SSHSIG verification (``PROTOCOL.sshsig`` +
-``PROTOCOL.u2f``) using only the standard library so consumer installs require
-no external cryptographic binaries or third-party packages.
+Delegates Ed25519 key derivation, signing, verification, and canonical
+main-subgroup public-key point validation (rejecting small-order keys such as
+the identity point) to libsodium through PyCA ``pynacl``, while maintaining
+wire compatibility with ``ed25519:``, OpenSSH ``ssh-ed25519`` SSHSIG, and
+OpenSSH FIDO2 ``sk-ssh-ed25519@openssh.com`` SSHSIG (``PROTOCOL.sshsig`` +
+``PROTOCOL.u2f``).
 
 Key hierarchy:
 
@@ -28,6 +30,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+
+from nacl import bindings as _nacl
+from nacl import exceptions as _nacl_exc
 
 from livery.strongroom import canonical
 
@@ -71,156 +76,50 @@ _SSHSIG_MAGIC = b"SSHSIG"
 _SSHSIG_VERSION = 1
 _FIDO_USER_PRESENT = 0x01
 
-# --- RFC 8032 Edwards25519 parameters ----------------------------------------
-
-_P = (1 << 255) - 19
-_L = (1 << 252) + 27742317777372353535851937790883648493
-_D = (-121665 * pow(121666, _P - 2, _P)) % _P
-_I = pow(2, (_P - 1) // 4, _P)
-
-
-def _recover_x(y: int, sign: int) -> int | None:
-    if y >= _P:
-        return None
-    x2 = ((y * y - 1) * pow((_D * y * y + 1) % _P, _P - 2, _P)) % _P
-    if x2 == 0:
-        return None if sign else 0
-    x = pow(x2, (_P + 3) // 8, _P)
-    if (x * x - x2) % _P != 0:
-        x = (x * _I) % _P
-    if (x * x - x2) % _P != 0:
-        return None
-    if (x & 1) != sign:
-        x = _P - x
-    return x
-
-
-_BY = (4 * pow(5, _P - 2, _P)) % _P
-_BX = _recover_x(_BY, 0)
-assert _BX is not None
-_B = (_BX, _BY, 1, (_BX * _BY) % _P)
-_NEUTRAL = (0, 1, 1, 0)
-
-
-def _point_add(
-    p: tuple[int, int, int, int], q: tuple[int, int, int, int]
-) -> tuple[int, int, int, int]:
-    x1, y1, z1, t1 = p
-    x2, y2, z2, t2 = q
-    a = ((y1 - x1) * (y2 - x2)) % _P
-    b = ((y1 + x1) * (y2 + x2)) % _P
-    c = (2 * _D * t1 * t2) % _P
-    d = (2 * z1 * z2) % _P
-    e = (b - a) % _P
-    f = (d - c) % _P
-    g = (d + c) % _P
-    h = (b + a) % _P
-    return ((e * f) % _P, (g * h) % _P, (f * g) % _P, (e * h) % _P)
-
-
-def _point_mul(
-    scalar: int, point: tuple[int, int, int, int]
-) -> tuple[int, int, int, int]:
-    result = _NEUTRAL
-    addend = point
-    k = scalar
-    while k > 0:
-        if k & 1:
-            result = _point_add(result, addend)
-        addend = _point_add(addend, addend)
-        k >>= 1
-    return result
-
-
-def _point_encode(point: tuple[int, int, int, int]) -> bytes:
-    x, y, z, _ = point
-    zi = pow(z, _P - 2, _P)
-    ax = (x * zi) % _P
-    ay = (y * zi) % _P
-    encoded = ay | ((ax & 1) << 255)
-    return encoded.to_bytes(32, "little")
-
-
-def _point_decode(data: bytes) -> tuple[int, int, int, int] | None:
-    if len(data) != 32:
-        return None
-    raw = int.from_bytes(data, "little")
-    y = raw & ((1 << 255) - 1)
-    sign = raw >> 255
-    x = _recover_x(y, sign)
-    if x is None:
-        return None
-    return (x, y, 1, (x * y) % _P)
-
-
-def _point_equal(p: tuple[int, int, int, int], q: tuple[int, int, int, int]) -> bool:
-    x1, y1, z1, _ = p
-    x2, y2, z2, _ = q
-    return ((x1 * z2 - x2 * z1) % _P == 0) and ((y1 * z2 - y2 * z1) % _P == 0)
-
-
-def _clamp_scalar(digest_head: bytes) -> int:
-    buf = bytearray(digest_head[:32])
-    buf[0] &= 248
-    buf[31] &= 127
-    buf[31] |= 64
-    return int.from_bytes(buf, "little")
-
-
-# --- Public cryptographic primitives -----------------------------------------
+# --- Public cryptographic primitives (libsodium via PyNaCl) ------------------
 
 
 class SignatureError(ValueError):
     """A key, signature, or signed document that fails verification."""
 
 
+def _is_valid_public_key(public_key: bytes) -> bool:
+    """Whether *public_key* is a 32-byte canonical non-small-order Ed25519 point."""
+    return len(
+        public_key
+    ) == _nacl.crypto_sign_PUBLICKEYBYTES and _nacl.crypto_core_ed25519_is_valid_point(
+        public_key
+    )
+
+
 def ed25519_public_key(seed: bytes) -> bytes:
     """Derive the 32-byte Ed25519 public key from a 32-byte *seed*."""
-    if len(seed) != 32:
+    if len(seed) != _nacl.crypto_sign_SEEDBYTES:
         raise SignatureError(f"Ed25519 seed must be 32 bytes, got {len(seed)}")
-    h = hashlib.sha512(seed).digest()
-    a = _clamp_scalar(h)
-    return _point_encode(_point_mul(a, _B))
+    public_key, _secret_key = _nacl.crypto_sign_seed_keypair(seed)
+    return public_key
 
 
 def ed25519_sign(seed: bytes, message: bytes) -> bytes:
     """Sign *message* with a 32-byte Ed25519 *seed*, returning a 64-byte signature."""
-    if len(seed) != 32:
+    if len(seed) != _nacl.crypto_sign_SEEDBYTES:
         raise SignatureError(f"Ed25519 seed must be 32 bytes, got {len(seed)}")
-    h = hashlib.sha512(seed).digest()
-    a = _clamp_scalar(h)
-    prefix = h[32:]
-    pub = _point_encode(_point_mul(a, _B))
-    r = int.from_bytes(hashlib.sha512(prefix + message).digest(), "little") % _L
-    r_encoded = _point_encode(_point_mul(r, _B))
-    k = (
-        int.from_bytes(hashlib.sha512(r_encoded + pub + message).digest(), "little")
-        % _L
-    )
-    s = (r + k * a) % _L
-    return r_encoded + s.to_bytes(32, "little")
+    _public_key, secret_key = _nacl.crypto_sign_seed_keypair(seed)
+    return _nacl.crypto_sign(message, secret_key)[: _nacl.crypto_sign_BYTES]
 
 
 def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
     """Verify a 64-byte Ed25519 *signature* over *message* under *public_key*."""
-    if len(public_key) != 32 or len(signature) != 64:
+    if (
+        not _is_valid_public_key(public_key)
+        or len(signature) != _nacl.crypto_sign_BYTES
+    ):
         return False
-    a_point = _point_decode(public_key)
-    r_point = _point_decode(signature[:32])
-    if a_point is None or r_point is None:
+    try:
+        _nacl.crypto_sign_open(signature + message, public_key)
+    except _nacl_exc.BadSignatureError:
         return False
-    s = int.from_bytes(signature[32:], "little")
-    if s >= _L:
-        return False
-    k = (
-        int.from_bytes(
-            hashlib.sha512(signature[:32] + public_key + message).digest(), "little"
-        )
-        % _L
-    )
-    lhs = _point_mul(s, _B)
-    rhs = _point_add(r_point, _point_mul(k, a_point))
-    return _point_equal(lhs, rhs)
+    return True
 
 
 # --- SSH wire helpers & FIDO2 SSHSIG verification ----------------------------
@@ -351,7 +250,7 @@ def verify_ssh_sshsig(
     ``ssh-ed25519`` public key, and a valid Ed25519 signature over the
     ``PROTOCOL.sshsig`` signed data.
     """
-    if len(public_key) != 32:
+    if not _is_valid_public_key(public_key):
         return False
     parsed = _parse_sshsig_v1(
         message, sshsig_blob, expected_namespace=expected_namespace
@@ -456,7 +355,7 @@ def verify_sk_sshsig(
     valid Ed25519 signature over ``sha256(app) || flags || counter ||
     sha256(signed_data)``.
     """
-    if len(public_key) != 32:
+    if not _is_valid_public_key(public_key):
         return False
     parsed = _parse_sshsig_v1(
         message, sshsig_blob, expected_namespace=expected_namespace
@@ -528,6 +427,10 @@ def decode_public_key(encoded: str) -> bytes:
         raise SignatureError(
             f"Ed25519 public key must decode to 32 bytes, got {len(raw)}"
         )
+    if not _is_valid_public_key(raw):
+        raise SignatureError(
+            "Ed25519 public key is not a valid main-subgroup curve point"
+        )
     return raw
 
 
@@ -565,6 +468,10 @@ def decode_sk_public_key(encoded: str) -> tuple[bytes, str]:
         raise SignatureError(
             f"FIDO2 Ed25519 public key must decode to 32 bytes, got {len(raw)}"
         )
+    if not _is_valid_public_key(raw):
+        raise SignatureError(
+            "FIDO2 Ed25519 public key is not a valid main-subgroup curve point"
+        )
     return raw, app_part
 
 
@@ -587,13 +494,17 @@ def parse_openssh_public_key(line: str) -> str:
         raw, pos = _ssh_unpack_string(blob, pos, where="openssh public key")
         if pos != len(blob):
             raise SignatureError("trailing bytes in OpenSSH ssh-ed25519 key")
-        return encode_public_key(raw)
+        encoded = encode_public_key(raw)
+        validate_public_key(encoded)
+        return encoded
     if key_type == SK_SSH_KEY_TYPE:
         raw, pos = _ssh_unpack_string(blob, pos, where="openssh public key")
         app_bytes, pos = _ssh_unpack_string(blob, pos, where="openssh public key")
         if pos != len(blob):
             raise SignatureError("trailing bytes in OpenSSH sk-ssh-ed25519 key")
-        return encode_sk_public_key(raw, application=app_bytes.decode("utf-8"))
+        encoded = encode_sk_public_key(raw, application=app_bytes.decode("utf-8"))
+        validate_public_key(encoded)
+        return encoded
     raise SignatureError(
         f"unsupported OpenSSH key type {key_type!r};"
         f" expected {SSH_ED25519_KEY_TYPE!r} or {SK_SSH_KEY_TYPE!r}"

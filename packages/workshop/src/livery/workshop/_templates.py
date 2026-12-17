@@ -143,7 +143,9 @@ def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:
         for entry in raw_packages
     ]
     ws_answers = workspace_answers(root)
-    ext_reqs = _extension_requirements(entries, members)
+    ext_reqs = _extension_requirements(
+        entries, members, github_app=_workspace_uses_github_app(root)
+    )
     extra_reqs: list[str] = []
     for query_name in ("python.dev-group", "python.docs-group"):
         raw_reqs = ws_answers.get(query_name)
@@ -189,15 +191,58 @@ def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:
     return injected
 
 
+def _workspace_uses_github_app(root: Path) -> bool:
+    """Whether any ``[forge.identity.<role>]`` declares ``source = "app"``."""
+    path = root / "workshop.toml"
+    if not path.is_file():
+        return False
+    forge_table = load_contract(path).get("forge")
+    if not isinstance(forge_table, Mapping):
+        return False
+    identities = forge_table.get("identity")
+    if not isinstance(identities, Mapping):
+        return False
+    return any(
+        isinstance(entry, Mapping) and str(entry.get("source", "")).strip() == "app"
+        for entry in identities.values()
+    )
+
+
+def _attach_requirement_extra(spec: str, extra: str) -> str:
+    """Attach PEP 508 *extra* to distribution requirement *spec* if not present."""
+    name = _requirement_name(spec)
+    tail = spec[len(name) :]
+    if tail.startswith("["):
+        end = tail.find("]")
+        if end != -1:
+            existing = [item.strip() for item in tail[1:end].split(",") if item.strip()]
+            if extra not in existing:
+                existing.append(extra)
+            return f"{name}[{','.join(existing)}]{tail[end + 1 :]}"
+    return f"{name}[{extra}]{tail}"
+
+
 def _extension_requirements(
-    entries: tuple[tuple[str, str], ...], members: set[str]
+    entries: tuple[tuple[str, str], ...],
+    members: set[str],
+    *,
+    github_app: bool = False,
 ) -> list[str]:
     """The dev group's line for each stack distribution that is not a member.
 
     One line per distribution, since a wheel may ship several
-    extensions.
+    extensions. When *github_app* is true, ``livery-workshop`` carries the
+    ``[github-app]`` extra so ``uv.lock`` and Tier 1 pin files include PyCA
+    ``cryptography`` automatically.
     """
-    found = [dist for _name, dist in entries if _requirement_name(dist) not in members]
+    found: list[str] = []
+    for _name, dist in entries:
+        dist_name = _requirement_name(dist)
+        if dist_name in members:
+            continue
+        if github_app and dist_name == "livery-workshop":
+            dist = _attach_requirement_extra(dist, "github-app")
+        found.append(dist)
     return list(dict.fromkeys(found))
 
 

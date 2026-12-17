@@ -970,7 +970,7 @@ dev = [
     { name = "livery-extensions-typos" },
     { name = "livery-extensions-workflow" },
     { name = "livery-footman", extra = ["test"] },
-    { name = "livery-forge", extra = ["github-secrets"] },
+    { name = "livery-forge", extra = ["github-app", "github-secrets"] },
     { name = "livery-git", extra = ["test"] },
     { name = "livery-lodge" },
     { name = "livery-strongroom" },
@@ -1025,7 +1025,7 @@ dev = [
     { name = "livery-extensions-typos", editable = "packages/extensions/typos" },
     { name = "livery-extensions-workflow", editable = "packages/extensions/workflow" },
     { name = "livery-footman", extras = ["test"], editable = "packages/footman" },
-    { name = "livery-forge", extras = ["github-secrets"], editable = "packages/forge" },
+    { name = "livery-forge", extras = ["github-app", "github-secrets"], editable = "packages/forge" },
     { name = "livery-git", extras = ["test"], editable = "packages/git" },
     { name = "livery-lodge", editable = "packages/lodge" },
     { name = "livery-strongroom", editable = "packages/strongroom" },
@@ -1841,21 +1841,27 @@ version = "0.15.2"
 source = { editable = "packages/forge" }
 
 [package.optional-dependencies]
+github-app = [
+    { name = "cryptography" },
+]
 github-secrets = [
     { name = "pynacl" },
 ]
 test = [
+    { name = "cryptography" },
     { name = "livery-footman" },
     { name = "livery-toolroom" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", marker = "extra == 'github-app'", specifier = ">=42" },
+    { name = "cryptography", marker = "extra == 'test'", specifier = ">=42" },
     { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-toolroom", marker = "extra == 'test'", editable = "packages/toolroom" },
     { name = "pynacl", marker = "extra == 'github-secrets'", specifier = ">=1.5" },
 ]
-provides-extras = ["github-secrets", "test"]
+provides-extras = ["github-secrets", "github-app", "test"]
 
 [[package]]
 name = "livery-git"
@@ -1931,6 +1937,7 @@ source = { editable = "packages/toolroom-env" }
 dependencies = [
     { name = "livery-strongroom" },
     { name = "livery-toolroom" },
+    { name = "pynacl" },
 ]
 
 [package.optional-dependencies]
@@ -1943,6 +1950,7 @@ requires-dist = [
     { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-strongroom", editable = "packages/strongroom" },
     { name = "livery-toolroom", editable = "packages/toolroom" },
+    { name = "pynacl", specifier = ">=1.5" },
 ]
 provides-extras = ["test"]
 
@@ -1993,6 +2001,9 @@ dev = [
     { name = "pyyaml" },
     { name = "types-pyyaml" },
 ]
+github-app = [
+    { name = "livery-forge", extra = ["github-app"] },
+]
 sigstore = [
     { name = "sigstore" },
 ]
@@ -2001,6 +2012,7 @@ sigstore = [
 requires-dist = [
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-forge", editable = "packages/forge" },
+    { name = "livery-forge", extras = ["github-app"], marker = "extra == 'github-app'", editable = "packages/forge" },
     { name = "livery-git", editable = "packages/git" },
     { name = "livery-strongroom", editable = "packages/strongroom" },
     { name = "livery-toolroom", editable = "packages/toolroom" },
@@ -2010,7 +2022,7 @@ requires-dist = [
     { name = "sigstore", marker = "extra == 'sigstore'", specifier = ">=3.0" },
     { name = "types-pyyaml", marker = "extra == 'dev'" },
 ]
-provides-extras = ["dev", "sigstore"]
+provides-extras = ["dev", "sigstore", "github-app"]
 
 [[package]]
 name = "livery-workshop-e2e"

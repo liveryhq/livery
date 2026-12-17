@@ -1,20 +1,18 @@
-"""GitHub App authentication: pure-stdlib RS256 JWT and installation token minting.
+"""GitHub App authentication: RS256 JWT and installation token minting.
 
 Mints short-lived (1-hour) GitHub App installation access tokens narrowed to a
 single role's permissions and (except for the ``org`` role) a single repository.
 Tokens are cached in memory and refreshed automatically before expiry so
 long-running processes seamlessly cross the one-hour boundary.
 
-Standard library only at import time and runtime: PKCS#1 and PKCS#8 RSA PEM
-private keys are decoded with a minimal ASN.1 DER reader and signed with
-RFC 8017 RSASSA-PKCS1-v1_5 SHA-256 directly via Python's built-in arbitrary-
-precision modular exponentiation.
+Standard library only at module import time: PKCS#1 and PKCS#8 RSA PEM private
+keys are loaded and signed with RFC 8017 RSASSA-PKCS1-v1_5 SHA-256 through PyCA
+``cryptography`` loaded lazily behind the ``livery-forge[github-app]`` extra.
 """
 
 from __future__ import annotations
 
 import base64
-import hashlib
 import html
 import json
 import time
@@ -92,12 +90,6 @@ MANIFEST_PERMISSIONS: dict[IdentityRole, dict[str, str]] = {
     },
 }
 
-#: RFC 8017 Section 9.2 DigestInfo DER prefix for SHA-256.
-_SHA256_DER_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
-
-#: DER-encoded OID for rsaEncryption (1.2.840.113549.1.1.1).
-_RSA_ENCRYPTION_OID = bytes.fromhex("2a864886f70d010101")
-
 #: GitHub caps App JWT lifetimes at 10 minutes (600 s).
 _MAX_JWT_LIFETIME = 600
 
@@ -132,68 +124,36 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def _read_der_tlv(data: bytes, offset: int) -> tuple[int, bytes, int]:
-    """Read one ASN.1 DER (tag, value_bytes, next_offset) from *data* at *offset*."""
-    if offset >= len(data):
-        raise ForgeError("invalid RSA private key: truncated ASN.1 DER element")
-    tag = data[offset]
-    offset += 1
-    if offset >= len(data):
-        raise ForgeError("invalid RSA private key: truncated ASN.1 DER length")
-    first_len = data[offset]
-    offset += 1
-    if first_len < 0x80:
-        length = first_len
-    else:
-        num_octets = first_len & 0x7F
-        if num_octets == 0 or offset + num_octets > len(data):
-            raise ForgeError("invalid RSA private key: malformed ASN.1 DER length")
-        length = int.from_bytes(data[offset : offset + num_octets], "big")
-        offset += num_octets
-    end = offset + length
-    if end > len(data):
-        raise ForgeError("invalid RSA private key: ASN.1 DER value overflows buffer")
-    return tag, data[offset:end], end
+def _import_cryptography() -> tuple[Any, Any, Any, Any]:
+    """Lazily import PyCA ``cryptography`` primitives for GitHub App RS256."""
+    try:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    except ImportError as error:
+        raise ForgeError(
+            "GitHub App authentication requires the 'github-app' extra"
+            " (PyCA cryptography): install livery-forge[github-app]"
+        ) from error
+    return hashes, serialization, padding, rsa
 
 
-def _read_der_int(data: bytes, offset: int) -> tuple[int, int]:
-    """Read one ASN.1 DER INTEGER at *offset*, returning ``(value, next_offset)``."""
-    tag, raw, nxt = _read_der_tlv(data, offset)
-    if tag != 0x02 or not raw:
-        raise ForgeError("invalid RSA private key: expected ASN.1 INTEGER")
-    return int.from_bytes(raw, "big", signed=False), nxt
-
-
-def _parse_pkcs1(der: bytes) -> tuple[int, int, int]:
-    """Parse a PKCS#1 RSAPrivateKey DER sequence into ``(n, e, d)``."""
-    tag, seq, _ = _read_der_tlv(der, 0)
-    if tag != 0x30:
-        raise ForgeError("invalid RSA private key: expected PKCS#1 SEQUENCE")
-    _version, pos = _read_der_int(seq, 0)
-    modulus, pos = _read_der_int(seq, pos)
-    pub_exp, pos = _read_der_int(seq, pos)
-    priv_exp, _pos = _read_der_int(seq, pos)
-    if modulus <= 0 or pub_exp <= 0 or priv_exp <= 0:
-        raise ForgeError("invalid RSA private key: non-positive RSA parameters")
-    return modulus, pub_exp, priv_exp
-
-
-def _parse_pkcs8(der: bytes) -> tuple[int, int, int]:
-    """Parse a PKCS#8 PrivateKeyInfo DER sequence wrapping an RSA key."""
-    tag, seq, _ = _read_der_tlv(der, 0)
-    if tag != 0x30:
-        raise ForgeError("invalid RSA private key: expected PKCS#8 SEQUENCE")
-    _version, pos = _read_der_int(seq, 0)
-    alg_tag, alg_seq, pos = _read_der_tlv(seq, pos)
-    if alg_tag != 0x30:
-        raise ForgeError("invalid RSA private key: missing AlgorithmIdentifier")
-    oid_tag, oid_bytes, _ = _read_der_tlv(alg_seq, 0)
-    if oid_tag != 0x06 or oid_bytes != _RSA_ENCRYPTION_OID:
+def _load_rsa_private_key(pem: str) -> Any:
+    """Load a PKCS#1 or PKCS#8 RSA private key PEM via PyCA ``cryptography``."""
+    _hashes, serialization, _padding, rsa = _import_cryptography()
+    stripped = pem.strip()
+    if not stripped:
+        raise ForgeError(
+            "invalid RSA private key: expected a PEM block with BEGIN/END headers"
+        )
+    try:
+        key = serialization.load_pem_private_key(
+            stripped.encode("ascii"), password=None
+        )
+    except (UnicodeEncodeError, ValueError, TypeError) as error:
+        raise ForgeError(f"invalid RSA private key: {error}") from error
+    if not isinstance(key, rsa.RSAPrivateKey):
         raise ForgeError("invalid RSA private key: key is not an RSA key")
-    key_tag, key_octets, _ = _read_der_tlv(seq, pos)
-    if key_tag != 0x04:
-        raise ForgeError("invalid RSA private key: expected privateKey OCTET STRING")
-    return _parse_pkcs1(key_octets)
+    return key
 
 
 def parse_rsa_private_key_pem(pem: str) -> tuple[int, int, int]:
@@ -207,48 +167,14 @@ def parse_rsa_private_key_pem(pem: str) -> tuple[int, int, int]:
         Tuple of ``(modulus_n, public_exponent_e, private_exponent_d)``.
 
     Raises:
-        ForgeError: when *pem* is empty, not a supported RSA PEM block,
-            has invalid base64, or contains malformed ASN.1 DER.
+        ForgeError: when ``livery-forge[github-app]`` is not installed, or
+            when *pem* is empty, not a supported RSA PEM block, encrypted, or
+            malformed.
     """
-    lines = [line.strip() for line in pem.strip().splitlines() if line.strip()]
-    if len(lines) < 3:
-        raise ForgeError(
-            "invalid RSA private key: expected a PEM block with BEGIN/END headers"
-        )
-    header, footer = lines[0], lines[-1]
-    if header == "-----BEGIN RSA PRIVATE KEY-----" and footer == (
-        "-----END RSA PRIVATE KEY-----"
-    ):
-        pkcs8 = False
-    elif header == "-----BEGIN PRIVATE KEY-----" and footer == (
-        "-----END PRIVATE KEY-----"
-    ):
-        pkcs8 = True
-    else:
-        raise ForgeError(
-            f"invalid RSA private key: unsupported PEM header {header!r};"
-            " expected RSA PRIVATE KEY (PKCS#1) or PRIVATE KEY (PKCS#8)"
-        )
-    body = "".join(lines[1:-1])
-    try:
-        der = base64.b64decode(body, validate=True)
-    except Exception as error:
-        raise ForgeError(f"invalid RSA private key: bad base64 ({error})") from error
-    return _parse_pkcs8(der) if pkcs8 else _parse_pkcs1(der)
-
-
-def _rs256_sign(message: bytes, modulus: int, private_exp: int) -> bytes:
-    """Sign *message* with RSASSA-PKCS1-v1_5 SHA-256 (RFC 8017 Section 8.2)."""
-    key_bytes = (modulus.bit_length() + 7) // 8
-    digest_info = _SHA256_DER_PREFIX + hashlib.sha256(message).digest()
-    pad_len = key_bytes - len(digest_info) - 3
-    if pad_len < 8:
-        raise ForgeError(
-            "invalid RSA private key: modulus is too small for RS256 signing"
-        )
-    encoded = b"\x00\x01" + (b"\xff" * pad_len) + b"\x00" + digest_info
-    sig_int = pow(int.from_bytes(encoded, "big"), private_exp, modulus)
-    return sig_int.to_bytes(key_bytes, "big")
+    key = _load_rsa_private_key(pem)
+    numbers = key.private_numbers()
+    pub = numbers.public_numbers
+    return pub.n, pub.e, numbers.d
 
 
 def sign_app_jwt(
@@ -270,7 +196,8 @@ def sign_app_jwt(
         Compact JWS string ``header.payload.signature``.
 
     Raises:
-        ForgeError: when *app_id*, *lifetime*, or *private_key_pem* is invalid.
+        ForgeError: when *app_id*, *lifetime*, or *private_key_pem* is invalid,
+            or when ``livery-forge[github-app]`` is not installed.
     """
     if isinstance(app_id, bool) or app_id <= 0:
         raise ForgeError(f"invalid GitHub App ID {app_id!r}: expected positive integer")
@@ -279,7 +206,8 @@ def sign_app_jwt(
             f"invalid GitHub App JWT lifetime {lifetime}:"
             f" must be 1..{_MAX_JWT_LIFETIME}"
         )
-    modulus, _pub_exp, priv_exp = parse_rsa_private_key_pem(private_key_pem)
+    hashes, _serialization, padding, _rsa = _import_cryptography()
+    key = _load_rsa_private_key(private_key_pem)
     issued = int(time.time() if now is None else now)
     header = json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode(
         "ascii"
@@ -293,7 +221,10 @@ def sign_app_jwt(
         separators=(",", ":"),
     ).encode("ascii")
     signing_input = f"{_b64url(header)}.{_b64url(payload)}".encode("ascii")
-    signature = _rs256_sign(signing_input, modulus, priv_exp)
+    try:
+        signature = key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
+    except ValueError as error:
+        raise ForgeError(f"invalid RSA private key: {error}") from error
     return f"{signing_input.decode('ascii')}.{_b64url(signature)}"
 
 

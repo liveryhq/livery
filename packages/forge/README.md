@@ -6,7 +6,8 @@ and the verified `FakeForge` pass the one conformance suite in
 `livery.forge.testing`, which also carries the deterministic fault
 injection and the HTTP record and replay fixtures every consumer
 tests against. `livery-forge[github-secrets]` adds sealed-box CI
-secrets on GitHub.
+secrets on GitHub, and `livery-forge[github-app]` adds PyCA
+`cryptography`-backed RS256 JWT signing for GitHub App authentication.
 
 Runtime dependencies: the Python standard library, nothing else.
 

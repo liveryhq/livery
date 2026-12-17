@@ -21,12 +21,14 @@ classifiers = [
     "Typing :: Typed",
 ]
 
-# The handles for the delegated kinds and strongroom for the objects,
-# refs and views; footman only where a verb runs, through a test extra
-# and the plugin entry that a later phase adds.
+# The handles for the delegated kinds, strongroom for the objects, refs
+# and views, and PyNaCl (libsodium) for constant-time Ed25519 signing,
+# verification, and small-order key rejection; footman only where a verb
+# runs, through a test extra and the plugin entry.
 dependencies = [
     "livery-strongroom>=0.6.0",
     "livery-toolroom>=0.13.0",
+    "pynacl>=1.5",
 ]
 
 [project.optional-dependencies]
