@@ -199,12 +199,12 @@ verify-principal = "release@lodge.test"
         "repository",
         lambda o, n: prod_repo if (o, n) == (owner, repo_name) else real_repo(o, n),
     )
-    monkeypatch.setattr("livery.workshop._forge_lane.this_forge", lambda _r: fake)
     monkeypatch.setattr("livery.workshop.this_forge", lambda _r: fake)
+    monkeypatch.setattr("livery.workshop._forge_lane.this_forge", lambda _r: fake)
+    monkeypatch.setattr("livery.workshop.this_repository", lambda _r: prod_repo)
     monkeypatch.setattr(
         "livery.workshop._forge_lane.this_repository", lambda _r: prod_repo
     )
-    monkeypatch.setattr("livery.workshop.this_repository", lambda _r: prod_repo)
 
     # 1. Unsigned release refuses under consumer's SSH verification policy.
     fake.create_tag(owner, repo_name, "packages/alpha/v0.1.0")
@@ -340,12 +340,12 @@ verify-principal = "release@lodge.test"
         "repository",
         lambda o, n: prod_repo if (o, n) == (owner, repo_name) else real_repo(o, n),
     )
-    monkeypatch.setattr("livery.workshop._forge_lane.this_forge", lambda _r: fake)
     monkeypatch.setattr("livery.workshop.this_forge", lambda _r: fake)
+    monkeypatch.setattr("livery.workshop._forge_lane.this_forge", lambda _r: fake)
+    monkeypatch.setattr("livery.workshop.this_repository", lambda _r: prod_repo)
     monkeypatch.setattr(
         "livery.workshop._forge_lane.this_repository", lambda _r: prod_repo
     )
-    monkeypatch.setattr("livery.workshop.this_repository", lambda _r: prod_repo)
 
     wheel = tmp_path / "demo_alpha-0.2.0-py3-none-any.whl"
     wheel.write_bytes(b"verified-gitea-wheel")
@@ -468,12 +468,12 @@ verify-principal = "release@lodge.test"
         [("release@lodge.test", trusted_pub)],
     )
 
-    monkeypatch.setattr("livery.workshop._forge_lane.this_forge", lambda _r: forge)
     monkeypatch.setattr("livery.workshop.this_forge", lambda _r: forge)
+    monkeypatch.setattr("livery.workshop._forge_lane.this_forge", lambda _r: forge)
+    monkeypatch.setattr("livery.workshop.this_repository", lambda _r: prod_repo)
     monkeypatch.setattr(
         "livery.workshop._forge_lane.this_repository", lambda _r: prod_repo
     )
-    monkeypatch.setattr("livery.workshop.this_repository", lambda _r: prod_repo)
 
     # 1. Publish SSH-signed release v0.2.0 to real Gitea lodge.
     wheel = tmp_path / "demo_alpha-0.2.0-py3-none-any.whl"

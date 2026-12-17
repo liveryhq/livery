@@ -205,3 +205,32 @@ def test_a_root_with_no_public_names_has_no_init() -> None:
     ]
     assert problems == []
     assert all((ROOT / path).is_dir() for path in BARE.values())
+
+
+def test_lazy_export_monkeypatch_cleanup_prevents_xdist_poisoning() -> None:
+    """Clearing leaked _EXPORTS entries prevents monkeypatch from poisoning __dict__."""
+    import importlib.util
+
+    import pytest
+
+    import livery.workshop as ws
+
+    spec = importlib.util.spec_from_file_location(
+        "livery_root_conftest", ROOT / "conftest.py"
+    )
+    assert spec is not None and spec.loader is not None
+    conftest_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(conftest_mod)
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr("livery.workshop._extensions.workspace_root", lambda start=None: None)
+    mp.setattr("livery.workshop.workspace_root", lambda start=None: None)
+    mp.undo()
+    # Without cleanup, MonkeyPatch.undo() caches the poisoned lambda in ws.__dict__.
+    assert "workspace_root" in vars(ws)
+    conftest_mod.clear_leaked_lazy_exports()
+    assert "workspace_root" not in vars(ws)
+    assert (
+        ws.workspace_root
+        is importlib.import_module("livery.workshop._extensions").workspace_root
+    )

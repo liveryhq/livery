@@ -124,14 +124,14 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, FakeForg
     fake = FakeForge()
     fake.create_repo("willemkokke", "livery", private=True, description="t")
     repo = fake.repository("willemkokke", "livery")
+    monkeypatch.setattr("livery.workshop.workspace_root", lambda start=None: root)
     monkeypatch.setattr(
         "livery.workshop._extensions.workspace_root", lambda start=None: root
     )
-    monkeypatch.setattr("livery.workshop.workspace_root", lambda start=None: root)
+    monkeypatch.setattr("livery.workshop.this_repository", lambda _root: repo)
     monkeypatch.setattr(
         "livery.workshop._forge_lane.this_repository", lambda _root: repo
     )
-    monkeypatch.setattr("livery.workshop.this_repository", lambda _root: repo)
     monkeypatch.setattr(issue_tasks, "workspace_root", lambda start=None: root)
     monkeypatch.setattr(issue_tasks, "this_repository", lambda _root: repo)
     monkeypatch.setattr(issue_tasks, "_me", lambda _repo: "fake-user")
