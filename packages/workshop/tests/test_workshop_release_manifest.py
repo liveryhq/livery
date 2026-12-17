@@ -1283,7 +1283,7 @@ verify-scheme = "pgp"
 
     # 3. Security constants and Tier 1 classification include RELEASE_SIGNING_KEY.
     assert RELEASE_SIGNING_KEY_ENV in PRIVILEGED_SECRETS
-    assert SECRET_ROLES[RELEASE_SIGNING_KEY_ENV] == "pypi"
+    assert SECRET_ROLES[RELEASE_SIGNING_KEY_ENV] == "publish"
 
     # 4. CI emission: RELEASE_SIGNING_KEY appears in release.yml publish job ONLY when
     #    [release] sign includes "ssh", never in build/ci.yml or when sign = "none".

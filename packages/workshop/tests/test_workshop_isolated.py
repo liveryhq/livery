@@ -69,7 +69,7 @@ def test_isolated_command_consumer_vs_self_hosting_and_refusals(
         'source = { editable = "packages/consumer" }\n'
     )
     cmd = isolated_command(tmp_path, "livery.workshop._govern_entry", ("--if-changed",))
-    assert cmd[:4] == ["uv", "run", "--isolated", "--no-project"]
+    assert cmd[:5] == ["uv", "run", "--no-config", "--isolated", "--no-project"]
     assert "--extra-index-url" in cmd and "https://forge.example/simple" in cmd
     assert "livery-workshop==0.12.0" in cmd
     assert "./packages/consumer" not in cmd
@@ -701,21 +701,8 @@ def test_isolated_helpers_cover_fallbacks_and_malformed_locks(
     )
     assert "./packages/demo" in fallback_editable
 
-    # With a lock missing demo-pkg: allow_unlocked=False raises, True falls back.
-    (unlocked / "uv.lock").write_text(
-        'version = 1\n\n[[package]]\nname = "other"\nversion = "1.0.0"\n',
-        encoding="utf-8",
-    )
-    with pytest.raises(RuntimeError, match="demo-pkg"):
-        static_isolated_command(
-            unlocked, "demo._entry", package="demo-pkg", allow_unlocked=False
-        )
-    fallback_again = static_isolated_command(
-        unlocked, "demo._entry", package="demo-pkg", allow_unlocked=True
-    )
-    assert "./packages/demo" in fallback_again
-
-    # extra_packages appends additional --with closures without duplicating paths.
+    # extra_packages appends additional --with closures without duplicating paths
+    # when no uv.lock exists yet (synthetic test/bootstrap workspace).
     with_extra = static_isolated_command(
         unlocked,
         "demo._entry",
@@ -725,6 +712,21 @@ def test_isolated_helpers_cover_fallbacks_and_malformed_locks(
     )
     assert with_extra.count("./packages/demo") == 1
     assert "extra-dep" in with_extra
+
+    # Once uv.lock exists, missing or corrupt entries are strictly refused even
+    # when allow_unlocked=True so CI never silently falls back to unpinned --with.
+    (unlocked / "uv.lock").write_text(
+        'version = 1\n\n[[package]]\nname = "other"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="demo-pkg"):
+        static_isolated_command(
+            unlocked, "demo._entry", package="demo-pkg", allow_unlocked=False
+        )
+    with pytest.raises(RuntimeError, match="demo-pkg"):
+        static_isolated_command(
+            unlocked, "demo._entry", package="demo-pkg", allow_unlocked=True
+        )
 
 
 def test_isolated_publish_orders_new_projects_by_fanout_and_collects_failures(
@@ -926,3 +928,187 @@ def test_workshop_driver_version_validation_and_shell_guard(tmp_path: Path) -> N
         assert res.returncode == 1, (bad, res.stdout, res.stderr)
         assert "invalid workshop version" in res.stderr
         assert not marker.exists()
+
+
+def test_tier1_pin_file_ignores_root_uv_toml_and_rejects_hash_tampering(
+    tmp_path: Path,
+) -> None:
+    """Tier 1 hash-pinned install ignores root uv.toml and rejects tampered hashes."""
+    import hashlib
+    import http.server
+    import shutil
+    import threading
+    import zipfile
+
+    from livery.workshop._isolated import (
+        PINS_DIR,
+        isolated_shell_command,
+        pin_file_name,
+        render_pin_file,
+        resolve_isolated_closure,
+    )
+
+    # Build a minimal valid pure-Python wheel and serve it via a local PEP 503 index.
+    wheel_dir = tmp_path / "index" / "dummy-t1-pkg"
+    wheel_dir.mkdir(parents=True)
+    wheel_name = "dummy_t1_pkg-0.1.0-py3-none-any.whl"
+    wheel_path = wheel_dir / wheel_name
+    with zipfile.ZipFile(wheel_path, "w") as zf:
+        zf.writestr(
+            "dummy_t1_pkg/__init__.py",
+            '__version__ = "0.1.0"\n',
+        )
+        zf.writestr(
+            "dummy_t1_pkg/_entry.py",
+            'print("TIER1_PIN_OK")\n',
+        )
+        zf.writestr(
+            "dummy_t1_pkg-0.1.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: dummy-t1-pkg\nVersion: 0.1.0\n",
+        )
+        zf.writestr(
+            "dummy_t1_pkg-0.1.0.dist-info/WHEEL",
+            "Wheel-Version: 1.0\nGenerator: test\n"
+            "Root-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        zf.writestr("dummy_t1_pkg-0.1.0.dist-info/RECORD", "")
+    wheel_sha = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+    (wheel_dir / "index.html").write_text(
+        f'<!doctype html><a href="{wheel_name}#sha256={wheel_sha}">{wheel_name}</a>\n',
+        encoding="utf-8",
+    )
+
+    class _IndexHandler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, directory=str(tmp_path / "index"), **kwargs)  # type: ignore[arg-type]
+
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _IndexHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    index_url = f"http://127.0.0.1:{server.server_port}"
+
+    try:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        # Poisoned root uv.toml pointing at an unreachable attacker index.
+        (ws / "uv.toml").write_text(
+            '[[index]]\nurl = "http://127.0.0.1:1/attacker-simple"\ndefault = true\n',
+            encoding="utf-8",
+        )
+        (ws / "uv.lock").write_text(
+            "version = 1\n\n"
+            "[[package]]\n"
+            'name = "dummy-t1-pkg"\n'
+            'version = "0.1.0"\n'
+            f'source = {{ registry = "{index_url}" }}\n'
+            f'wheels = [{{ url = "{index_url}/dummy-t1-pkg/{wheel_name}",'
+            f' hash = "sha256:{wheel_sha}" }}]\n',
+            encoding="utf-8",
+        )
+
+        closure = resolve_isolated_closure(ws, "dummy-t1-pkg")
+        pins_dir = ws / PINS_DIR
+        pins_dir.mkdir()
+        pin_file = pins_dir / pin_file_name("dummy-t1-pkg")
+        pin_file.write_text(render_pin_file(closure), encoding="utf-8")
+
+        cmd = isolated_shell_command(ws, "dummy_t1_pkg._entry", package="dummy-t1-pkg")
+        assert "--no-config" in cmd
+        assert "--require-hashes" in cmd
+        assert "--no-deps" in cmd
+
+        shell = shutil.which("bash") or shutil.which("sh")
+        assert shell is not None
+        ok = subprocess.run(
+            [shell, "-c", cmd],
+            cwd=ws,
+            env={**os.environ, "RUNNER_TEMP": str(tmp_path / "t1-ok")},
+            capture_output=True,
+            text=True,
+        )
+        assert ok.returncode == 0, (ok.stdout, ok.stderr)
+        assert "TIER1_PIN_OK" in ok.stdout
+
+        # Tampering with a single hash byte must fail uv pip install --require-hashes.
+        bad_sha = ("0" if wheel_sha[0] != "0" else "1") + wheel_sha[1:]
+        pin_file.write_text(
+            pin_file.read_text("utf-8").replace(wheel_sha, bad_sha),
+            encoding="utf-8",
+        )
+        tampered = subprocess.run(
+            [shell, "-c", cmd],
+            cwd=ws,
+            env={**os.environ, "RUNNER_TEMP": str(tmp_path / "t1-bad")},
+            capture_output=True,
+            text=True,
+        )
+        assert tampered.returncode != 0
+        assert (
+            "hash" in tampered.stderr.lower() or "mismatch" in tampered.stderr.lower()
+        )
+
+        # Non-registry (git/url) and hashless entries refuse during closure resolution.
+        (ws / "uv.lock").write_text(
+            "version = 1\n\n"
+            "[[package]]\n"
+            'name = "dummy-t1-pkg"\n'
+            'version = "0.1.0"\n'
+            'source = { git = "https://example.invalid/repo.git" }\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(RuntimeError, match="non-registry source"):
+            resolve_isolated_closure(ws, "dummy-t1-pkg")
+
+        (ws / "uv.lock").write_text(
+            "version = 1\n\n"
+            "[[package]]\n"
+            'name = "dummy-t1-pkg"\n'
+            'version = "0.1.0"\n'
+            f'source = {{ registry = "{index_url}" }}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(RuntimeError, match="carries no sha256 hashes"):
+            resolve_isolated_closure(ws, "dummy-t1-pkg")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_isolated_govern_accepts_admin_app_identity_in_ci(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In CI, govern accepts a declared admin GitHub App key without falling back."""
+    root = tmp_path / "ws"
+    _init_repo(root)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[forge.identity.admin]\nsource = "app"\napp-id = 42\n',
+        encoding="utf-8",
+    )
+    for var in (
+        "FORGE_ADMIN_TOKEN",
+        "FORGE_ADMIN_TOKEN__GITHUB_COM",
+        "FORGE_ADMIN_APP_KEY",
+        "FORGE_ADMIN_APP_KEY__GITHUB_COM",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("FORGE_TOKEN", "everyday-token")
+
+    # Without FORGE_ADMIN_APP_KEY, CI govern refuses rather than using FORGE_TOKEN.
+    with pytest.raises(Failed, match="FORGE_ADMIN_APP_KEY"):
+        run_govern(root, if_changed=False, in_ci=True)
+
+    # With FORGE_ADMIN_APP_KEY set, CI govern succeeds cleanly.
+    monkeypatch.setenv("FORGE_ADMIN_APP_KEY", "fake-pem-key")
+    called: list[Path] = []
+    monkeypatch.setattr(
+        "livery.workshop._govern_entry.assert_configuration",
+        lambda ws: called.append(ws),
+    )
+    run_govern(root, if_changed=False, in_ci=True)
+    assert called == [root]

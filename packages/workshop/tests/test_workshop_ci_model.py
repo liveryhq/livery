@@ -313,7 +313,7 @@ def test_workflow_run_and_queue_trigger_render_cleanly(tmp_path: Path) -> None:
             "cancel-in-progress": False,
         }
         assert "tomllib" not in wf_text
-        assert "uv run --isolated --no-project" in wf_text
+        assert "uv run --no-config --isolated --no-project" in wf_text
     finally:
         _triggers.restore(state)
 

@@ -181,7 +181,7 @@ def _fake_github_repo(
     envs: tuple[EnvironmentConfig, ...] = (
         EnvironmentConfig("govern", True),
         EnvironmentConfig("automation", True),
-        EnvironmentConfig("pypi", True),
+        EnvironmentConfig("publish", True),
     ),
     repo_secrets: dict[str, str] | None = None,
     env_secrets: dict[str, dict[str, str]] | None = None,
@@ -209,7 +209,7 @@ def test_live_github_clean_config_passes(tmp_path: Path) -> None:
         env_secrets={
             "govern": {"FORGE_ADMIN_TOKEN": "admin"},
             "automation": {"FORGE_TOKEN": "automation"},
-            "pypi": {"PYPI_TOKEN": "pypi"},
+            "publish": {"PYPI_TOKEN": "pypi"},
         }
     )
     findings = live_security_findings(root, fake, repo)
@@ -240,7 +240,7 @@ def test_live_github_repo_scoped_admin_token_and_missing_dismiss_fail(
     found_msgs = [f.found for f in findings if f.found]
     assert any("dismiss_stale_reviews is disabled" in m for m in found_msgs)
     assert any("environment 'govern' is not restricted" in m for m in found_msgs)
-    assert any("environment 'pypi' is missing" in m for m in found_msgs)
+    assert any("environment 'publish' is missing" in m for m in found_msgs)
     assert any("repository-scoped secret FORGE_ADMIN_TOKEN" in m for m in found_msgs)
 
 
@@ -509,11 +509,12 @@ def test_inline_tomllib_heredoc_in_isolated_job_fails_offline_security_check(
     ci_path = root / ".github" / "workflows" / "ci.yml"
     ci_text = ci_path.read_text("utf-8")
     assert "tomllib" not in ci_text
-    assert "uv run --isolated --no-project" in ci_text
+    assert "uv run --no-config --isolated --no-project" in ci_text
     ci_path.write_text(
         ci_text.replace(
-            "uv run --isolated --no-project",
-            "python3 -I -c 'import tomllib' # uv run --isolated --no-project",
+            "uv run --no-config --isolated --no-project",
+            "python3 -I -c 'import tomllib'"
+            " # uv run --no-config --isolated --no-project",
         ),
         encoding="utf-8",
     )
@@ -801,7 +802,7 @@ def test_security_findings_runs_live_checks_in_ci_when_admin_credential_armed(
         env_secrets={
             "govern": {"FORGE_ADMIN_TOKEN": "admin"},
             "automation": {"FORGE_TOKEN": "automation"},
-            "pypi": {"PYPI_TOKEN": "pypi"},
+            "publish": {"PYPI_TOKEN": "pypi"},
         }
     )
     seen_tokens: list[str | None] = []
@@ -847,7 +848,7 @@ def test_security_findings_on_desk_prefers_admin_token_and_falls_back_to_everyda
         env_secrets={
             "govern": {"FORGE_ADMIN_TOKEN": "admin"},
             "automation": {"FORGE_TOKEN": "automation"},
-            "pypi": {"PYPI_TOKEN": "pypi"},
+            "publish": {"PYPI_TOKEN": "pypi"},
         }
     )
     seen_tokens: list[str | None] = []

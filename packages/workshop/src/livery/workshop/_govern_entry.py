@@ -20,18 +20,16 @@ from pathlib import Path
 from livery.footman import Failed, fail
 from livery.workshop._contract import load_contract, unjudged
 from livery.workshop._governance import assert_configuration, contract_changed
-from livery.workshop._tokens import admin_token
+from livery.workshop._tokens import (
+    admin_token,
+    host_qualifier,
+    identity_config,
+)
+from livery.workshop._tokens import (
+    in_ci as _tokens_in_ci,
+)
 
 _ZERO_SHA = "0" * 40
-
-
-def _in_ci() -> bool:
-    """Whether this process runs inside a CI runner."""
-    return bool(
-        os.environ.get("GITHUB_ACTIONS")
-        or os.environ.get("GITEA_ACTIONS")
-        or os.environ.get("GITLAB_CI")
-    )
 
 
 def _is_initial_branch_push() -> bool:
@@ -76,9 +74,9 @@ def run_govern(
                 return
             print(f"  governed paths changed: {', '.join(changed)}")
 
-    running_in_ci = _in_ci() if in_ci is None else in_ci
+    running_in_ci = _tokens_in_ci() if in_ci is None else in_ci
     # Isolated govern installs livery-workshop alone without extension
-    # packages beside FORGE_ADMIN_TOKEN, so extension-owned tables in
+    # packages beside admin credentials, so extension-owned tables in
     # workshop.toml (already validated on the PR) cannot be judged here.
     with unjudged(live=True):
         if running_in_ci:
@@ -86,12 +84,35 @@ def run_govern(
             forge_table = contract.get("forge") or {}
             kind = str(forge_table.get("kind", ""))
             url = str(forge_table.get("url", ""))
-            token, var = admin_token(kind, url)
-            if not token or not var.startswith("FORGE_ADMIN_TOKEN"):
-                fail(
-                    "isolated govern refuses to fall back to FORGE_TOKEN in CI:"
-                    " set FORGE_ADMIN_TOKEN in the govern environment"
+            cfg = identity_config(contract, "admin")
+            if cfg.source == "app":
+                qualifier = host_qualifier(kind, url)
+                candidates = tuple(
+                    dict.fromkeys(
+                        candidate
+                        for base in (cfg.effective_secret, cfg.env_var)
+                        if base
+                        for candidate in (
+                            (f"{base}__{qualifier}", base) if qualifier else (base,)
+                        )
+                    )
                 )
+                if not any(os.environ.get(name, "").strip() for name in candidates):
+                    fail(
+                        "isolated govern refuses to fall back to FORGE_TOKEN in CI:"
+                        f" set {cfg.effective_secret} in the govern environment"
+                    )
+            else:
+                secret_name = cfg.effective_secret or "FORGE_ADMIN_TOKEN"
+                token, var = admin_token(kind, url, ci=True, secret=secret_name)
+                allowed_prefixes = tuple(
+                    dict.fromkeys((secret_name, "FORGE_ADMIN_TOKEN"))
+                )
+                if not token or not var.startswith(allowed_prefixes):
+                    fail(
+                        "isolated govern refuses to fall back to FORGE_TOKEN in CI:"
+                        f" set {secret_name} in the govern environment"
+                    )
         assert_configuration(root)
 
 

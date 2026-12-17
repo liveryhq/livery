@@ -42,7 +42,7 @@ doc = "whether CI deploy jobs (jobs marked deploy = true) render and run; true w
 
 [contract.root.ci.environments]
 types = ["table"]
-doc = "optional overrides or additional protected deployment environment names for privileged CI jobs (defaults: govern, automation, pypi)"
+doc = "optional overrides or additional protected deployment environment names for privileged CI jobs (defaults: govern, automation, publish)"
 
 [contract.root.ci.environments."*"]
 types = ["str"]
@@ -56,9 +56,9 @@ doc = "deployment environment name holding FORGE_TOKEN for scheduled and automat
 types = ["str"]
 doc = "deployment environment name holding FORGE_ADMIN_TOKEN for governance reconciliation; govern when absent"
 
-[contract.root.ci.environments.pypi]
+[contract.root.ci.environments.publish]
 types = ["str"]
-doc = "deployment environment name holding PYPI_TOKEN and OIDC trusted publishing for release runs; pypi when absent"
+doc = "deployment environment name holding release publishing credentials and OIDC trusted publishing for release runs; publish when absent"
 
 [contract.root.ci.host]
 types = ["str"]

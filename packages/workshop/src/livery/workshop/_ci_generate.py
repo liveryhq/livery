@@ -442,9 +442,30 @@ def _publishes_index_for(root: Path | None, job: Job) -> bool:
         )
         if all_releases:
             return False
+    runtime_entries = registries.get(RUNTIME_LANGUAGE)
+    has_runtime_entries = isinstance(runtime_entries, list) and bool(runtime_entries)
+    declared_non_runtime = [
+        key
+        for key, entries in registries.items()
+        if key not in RESERVED_REGISTRY_KEYS
+        and key != RUNTIME_LANGUAGE
+        and isinstance(entries, list)
+        and entries
+    ]
+    if declared_non_runtime and not has_runtime_entries:
+        from livery.workshop._packages import (
+            discover_packages,
+            runtime_manifest_version,
+        )
+
+        try:
+            members = discover_packages(root)
+        except ValueError:
+            members = ()
+        if not any(runtime_manifest_version(pkg) for pkg in members):
+            return False
     if registries.get("oidc") is not False:
-        runtime_entries = registries.get(RUNTIME_LANGUAGE)
-        if isinstance(runtime_entries, list) and runtime_entries:
+        if has_runtime_entries and isinstance(runtime_entries, list):
             if all(
                 isinstance(item, Mapping)
                 and (
@@ -474,6 +495,7 @@ def _isolated_commands(
         DRIVER_DIST,
         isolated_override_shell_command,
         isolated_shell_command,
+        locked_index_url,
         resolve_isolated_package,
     )
 
@@ -504,6 +526,7 @@ def _isolated_commands(
             [
                 "uv",
                 "run",
+                "--no-config",
                 "--isolated",
                 "--no-project",
                 *with_args,
@@ -526,6 +549,9 @@ def _isolated_commands(
         package=package,
         extras=extras,
         version_var=override_env,
+        default_index=locked_index_url(root, package)
+        if root is not None
+        else "https://pypi.org/simple",
     )
     return command, override_env, override_cmd
 
@@ -578,7 +604,26 @@ def _build_job_spec(
     )
 
     collects: list[ArtifactCollect] = []
-    for artifact_name in ((job.collects,) if job.collects else ()) + job.extra_collects:
+    artifact_names = list(
+        ((job.collects,) if job.collects else ()) + job.extra_collects
+    )
+    if trigger.name == "release" and job.name == "receipts":
+        publish_job = next(
+            (j for j in trigger.jobs if j.name == "publish" and not j.joins),
+            None,
+        )
+        if publish_job is not None:
+            for extra in publish_job.extra_collects:
+                if extra not in artifact_names:
+                    artifact_names.append(extra)
+            for _other, joined in _joins_of(trigger, publish_job, everything):
+                if (
+                    _job_enabled(joined, root_path)
+                    and joined.collects
+                    and joined.collects not in artifact_names
+                ):
+                    artifact_names.append(joined.collects)
+    for artifact_name in artifact_names:
         collects.append(
             ArtifactCollect(
                 name=artifact_name,
@@ -650,10 +695,21 @@ def _build_job_spec(
                 else:
                     host_steps_list.append(step)
 
-    is_publish_job = (
-        job.publishes_index or job.isolated == "livery.workshop._publish_entry"
+    is_publish_job = job.publishes_index or (
+        job.name == "publish" and job.isolated == "livery.workshop._publish_entry"
     )
     effective_publishes_index = _publishes_index_for(root_path, job)
+    effective_token = job.token
+    effective_step_id = job.step_id
+    effective_outputs = job.outputs
+    if (
+        trigger.name == "release"
+        and job.name == "publish"
+        and host_kind != "github-actions"
+    ):
+        effective_token = "repository"
+        effective_step_id = ""
+        effective_outputs = ()
     sign_mode = "none"
     if root_path is not None and is_publish_job:
         from livery.workshop._release_store import release_sign_mode
@@ -664,13 +720,14 @@ def _build_job_spec(
     isolated_cmd, override_env, override_cmd = _isolated_commands(
         root_path, trigger, job, host_kind=host_kind, extras=isolated_extras
     )
-    token_var, token_secret = _role_token_override(root_path, job.token)
+    token_var, token_secret = _role_token_override(root_path, effective_token)
 
     oidc_audiences = job.oidc_audiences
     credentials = job.credentials
     if root_path is not None and is_publish_job:
         from livery.forge import CredentialSpec, OidcAudience
         from livery.workshop._registries import (
+            RESERVED_REGISTRY_KEYS,
             _check_oidc_supported,
             trusted_publishing_audiences,
         )
@@ -679,8 +736,8 @@ def _build_job_spec(
         extra_oidc = trusted_publishing_audiences(root_path, ci_host_kind=host_kind)
         if extra_oidc:
             oidc_audiences = tuple(dict.fromkeys((*oidc_audiences, *extra_oidc)))
+        contract = load_contract(root_path / "workshop.toml")
         if sign_mode in ("sigstore", "both"):
-            contract = load_contract(root_path / "workshop.toml")
             _check_oidc_supported(
                 contract, where="[release] sign", ci_host_kind=host_kind
             )
@@ -697,6 +754,28 @@ def _build_job_spec(
                 reads_as=RELEASE_SIGNING_KEY_ENV,
             )
             credentials = tuple(dict.fromkeys((*credentials, signing_cred)))
+        reg_table = contract.get("registries") or {}
+        if isinstance(reg_table, Mapping):
+            existing_env_vars = {cred.env_var for cred in credentials}
+            for reg_kind, entries in sorted(reg_table.items()):
+                if reg_kind in RESERVED_REGISTRY_KEYS or not isinstance(entries, list):
+                    continue
+                for entry in entries:
+                    if not isinstance(entry, Mapping) or bool(entry.get("oidc", False)):
+                        continue
+                    token_env = str(entry.get("token-env", "")).strip()
+                    if not token_env or token_env in existing_env_vars:
+                        continue
+                    if effective_publishes_index and token_env == "UV_PUBLISH_TOKEN":
+                        continue
+                    reg_cred = CredentialSpec(
+                        name=f"registry-{reg_kind}-{token_env.lower()}",
+                        access="write",
+                        reads_as=token_env,
+                        secret=token_env,
+                    )
+                    credentials = (*credentials, reg_cred)
+                    existing_env_vars.add(token_env)
 
     job_runners_tuple = (
         _labels(answers, trigger, job) if job.matrix == "runners" else job.runners
@@ -728,7 +807,7 @@ def _build_job_spec(
         needs=_needs(trigger, job, answers, everything),
         always=job.always,
         fetch=fetch,
-        token=job.token,
+        token=effective_token,
         token_var=token_var,
         token_secret=token_secret,
         writes=job.writes,
@@ -755,6 +834,8 @@ def _build_job_spec(
         host_steps=tuple(host_steps_list),
         host_permissions=tuple(host_perms_list),
         step=job.step,
+        step_id=effective_step_id,
+        outputs=effective_outputs,
         note=job.note,
         event_filter=event_filter,
         gitlab_stage=stage,
@@ -806,7 +887,9 @@ def build_workspace_spec(
                 answers, trigger, job, host_kind=host_kind, everything=everything
             )
             for job in trigger.jobs
-            if not job.joins and _renders(trigger, job, answers)
+            if not job.joins
+            and _renders(trigger, job, answers)
+            and (not job.only_hosts or host_kind in job.only_hosts)
         )
         pr_types = trigger.pull_request_types
         if (
@@ -911,6 +994,7 @@ def _gitlab_document(
 def generate(root: Path) -> dict[str, str]:
     """Every generated CI file for *root*'s CI host, by path."""
     from livery.workshop._entry import entry_script
+    from livery.workshop._isolated import isolated_pin_files
     from livery.workshop._provenance import generated_header
 
     prog = footman.prog()
@@ -923,6 +1007,7 @@ def generate(root: Path) -> dict[str, str]:
     )
     files = ci_host(host_kind).render(spec)
     files["setup.sh"] = header + entry_script(root)
+    files.update(isolated_pin_files(root, everything, header=header))
     return files
 
 
@@ -932,14 +1017,20 @@ def generated_files(root: Path) -> dict[Path, str]:
 
 
 def retired_files(root: Path) -> tuple[Path, ...]:
-    """The generated workflow files under *root* this emission does not own, to delete."""
+    """The generated workflow and pin files under *root* this emission does not own."""
+    from livery.workshop._isolated import PINS_DIR
+
     found: list[Path] = []
     owned = set(generate(root))
-    for directory in (".github/workflows", ".gitea/workflows"):
+    for directory, pattern in (
+        (".github/workflows", "*.yml"),
+        (".gitea/workflows", "*.yml"),
+        (PINS_DIR, "*.txt"),
+    ):
         folder = root / directory
         if not folder.is_dir():
             continue
-        for path in sorted(folder.glob("*.yml")):
+        for path in sorted(folder.glob(pattern)):
             relative = path.relative_to(root).as_posix()
             if relative in owned:
                 continue

@@ -1674,6 +1674,15 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
         (root / "uv.lock").write_text(
             "version = 1\n\n"
             "[[package]]\n"
+            'name = "livery-workshop"\n'
+            'version = "0.12.0"\n'
+            'source = { registry = "https://pypi.org/simple" }\n'
+            'wheels = [{ url = "https://files.pythonhosted.org/'
+            'livery_workshop-0.12.0-py3-none-any.whl", hash = "sha256:'
+            + "a"
+            * 64
+            + '" }]\n\n'
+            "[[package]]\n"
             'name = "livery-extensions-queue"\n'
             'version = "0.0.1"\n'
             'source = { editable = "packages/extensions/queue" }\n',
@@ -1686,7 +1695,8 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
         assert "/packages/extensions/queue/" in priv
         assert wf_key in files
         text = files[wf_key]
-        assert "uv run --isolated --no-project" in text
+        assert "uv venv --no-config" in text
+        assert "uv run --no-config --no-project" in text
         assert "python -I -m livery.extensions.queue._entry" in text
         assert "tomllib" not in text
 
@@ -1754,6 +1764,15 @@ def test_queue_workflow_emits_full_fetch_and_forge_token_for_batch_pushes(
     )
     (root / "uv.lock").write_text(
         "version = 1\n\n"
+        "[[package]]\n"
+        'name = "livery-workshop"\n'
+        'version = "0.12.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        'wheels = [{ url = "https://files.pythonhosted.org/'
+        'livery_workshop-0.12.0-py3-none-any.whl", hash = "sha256:'
+        + "a"
+        * 64
+        + '" }]\n\n'
         "[[package]]\n"
         'name = "livery-extensions-queue"\n'
         'version = "0.0.1"\n'

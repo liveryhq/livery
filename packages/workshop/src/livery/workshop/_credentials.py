@@ -253,7 +253,7 @@ def all_credentials(root: Path) -> tuple[DeclaredCredential, ...]:
             continue
         oidc_active = _oidc_active_for_extension(contract, spec.extension)
         target_env = (
-            envs["pypi"]
+            envs["publish"]
             if spec.name == "package-index"
             else (envs["govern"] if spec.access == "admin" else envs["automation"])
         )
@@ -311,11 +311,7 @@ def all_credentials(root: Path) -> tuple[DeclaredCredential, ...]:
                         source="oidc" if oidc_on else "token",
                         reads_as=token_env,
                         secret=token_env,
-                        environment=(
-                            envs["pypi"]
-                            if str(entry.get("audience", "")).strip() == "pypi"
-                            else envs["automation"]
-                        ),
+                        environment=envs["publish"],
                         optional=oidc_on,
                         needed_reason=(
                             "optional (OIDC enabled on registry entry)"

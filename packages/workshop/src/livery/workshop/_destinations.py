@@ -453,6 +453,7 @@ def resolve_destinations(
             name = str(raw_entry.get("name") or "").strip()
             if not name:
                 fail(f"{where}: missing required 'name'")
+            _validate_destination_name(name, where=where)
             pair = (kind_name, name)
             if pair in seen_names:
                 fail(f"{where}: duplicate destination name {name!r} for {kind_name}")
@@ -484,6 +485,13 @@ def resolve_destinations(
             extra_fields = {
                 k: raw_entry[k] for k in sorted(allowed_fields) if k in raw_entry
             }
+            for prefix_owner, container in (
+                (f"{where}.prefix", extra_fields),
+                (f"{where}.options.prefix", opts),
+            ):
+                raw_prefix = container.get("prefix")
+                if isinstance(raw_prefix, str) and raw_prefix.strip():
+                    _clean_rel(raw_prefix, where=prefix_owner)
 
             if not enabled_raw:
                 resolved.append(
@@ -760,7 +768,25 @@ def _resolve_normal_target(
     )
 
 
+def _validate_destination_name(name: str, *, where: str) -> None:
+    """Refuse destination names that could escape a root directory or inject paths."""
+    if (
+        name in (".", "..")
+        or "/" in name
+        or "\\" in name
+        or ":" in name
+        or "\x00" in name
+        or any(ord(ch) < 32 for ch in name)
+    ):
+        fail(
+            f"{where}: destination name {name!r} must be a single path segment"
+            " without '/', '\\\\', ':', or '..'"
+        )
+
+
 def _clean_rel(raw: str, *, where: str) -> str:
+    if "\x00" in raw or ":" in raw or any(ord(ch) < 32 for ch in raw):
+        fail(f"{where}: relative path {raw!r} contains forbidden characters")
     cleaned = raw.strip().replace("\\", "/").strip("/")
     parts = cleaned.split("/") if cleaned else []
     if ".." in parts or "." in parts:
@@ -802,7 +828,13 @@ def deploy_local_folder(
 
     raw_prefix = str(target.fields.get("prefix") or "").strip()
     prefix = _clean_rel(raw_prefix, where=f"destination {target.name!r}.prefix")
-    dest_root = target.local_dest / prefix if prefix else target.local_dest
+    base_dest = target.local_dest.resolve()
+    dest_root = (target.local_dest / prefix).resolve() if prefix else base_dest
+    if not dest_root.is_relative_to(base_dest):
+        fail(
+            f"destination {target.name!r}: resolved target {dest_root}"
+            f" escapes local destination {base_dest}"
+        )
 
     raw_immutable = target.fields.get("immutable") or ()
     immutable = (

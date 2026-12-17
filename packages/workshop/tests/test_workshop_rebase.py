@@ -747,7 +747,18 @@ def test_non_conflict_uv_lock_refreshes_when_pyproject_regenerated_on_rebase(
     (work / "pyproject.toml").write_text(
         '[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"
     )
-    (work / "uv.lock").write_text("version = 1\n# base\n", encoding="utf-8")
+    base_lock = (
+        "version = 1\n# base\n\n"
+        "[[package]]\n"
+        'name = "livery-workshop"\n'
+        'version = "0.12.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        'wheels = [{ url = "https://files.pythonhosted.org/'
+        'livery_workshop-0.12.0-py3-none-any.whl", hash = "sha256:'
+        + "a" * 64
+        + '" }]\n'
+    )
+    (work / "uv.lock").write_text(base_lock, encoding="utf-8")
     _update_receipt(work, "pyproject.toml")
     _git(work, "add", ".")
     _git(work, "commit", "-m", "chore: add born workspace pyproject and lock")
@@ -767,7 +778,9 @@ def test_non_conflict_uv_lock_refreshes_when_pyproject_regenerated_on_rebase(
     (other / "pyproject.toml").write_text(
         '[project]\nname = "demo"\nversion = "0.1.0-main"\n', encoding="utf-8"
     )
-    (other / "uv.lock").write_text("version = 1\n# main-only\n", encoding="utf-8")
+    (other / "uv.lock").write_text(
+        base_lock.replace("# base", "# main-only"), encoding="utf-8"
+    )
     _update_receipt(other, "pyproject.toml")
     _git(other, "add", ".")
     _git(other, "commit", "-m", "chore: main pyproject and lock")
@@ -778,7 +791,8 @@ def test_non_conflict_uv_lock_refreshes_when_pyproject_regenerated_on_rebase(
     def fake_run_uv(*args: str, root: Path) -> None:
         uv_calls.append(args)
         (root / "uv.lock").write_text(
-            "version = 1\n# refreshed-after-pyproject\n", encoding="utf-8"
+            base_lock.replace("# base", "# refreshed-after-pyproject"),
+            encoding="utf-8",
         )
 
     monkeypatch.setattr("livery.workshop._uv.run_uv", fake_run_uv)
@@ -788,9 +802,9 @@ def test_non_conflict_uv_lock_refreshes_when_pyproject_regenerated_on_rebase(
     assert "pyproject.toml" in result.auto_resolved
     assert "uv.lock" in result.auto_resolved
     assert uv_calls == [("lock",)]
-    assert (work / "uv.lock").read_text(
-        encoding="utf-8"
-    ) == "version = 1\n# refreshed-after-pyproject\n"
+    assert (work / "uv.lock").read_text(encoding="utf-8") == base_lock.replace(
+        "# base", "# refreshed-after-pyproject"
+    )
     assert _git(work, "status", "--porcelain") == ""
 
 

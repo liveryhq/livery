@@ -257,6 +257,8 @@ class CIJobSpec:
     host_steps: tuple[HostStepSpec, ...] = ()
     host_permissions: tuple[tuple[str, str], ...] = ()
     step: str = ""
+    step_id: str = ""
+    outputs: tuple[tuple[str, str], ...] = ()
     note: str = ""
     event_filter: str = ""
     gitlab_stage: str = "check"

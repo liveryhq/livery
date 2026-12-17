@@ -817,7 +817,7 @@ def test_the_builtin_jobs_of_each_trigger(tmp_path: Path) -> None:
     # isolated publish); a trigger's own name is a job of it too, green
     # and empty until the contract attaches a task. A workspace whose
     # packages hold no nanobind has no wheels job.
-    assert _triggers.jobs_of(root, "release") == ("build", "publish")
+    assert _triggers.jobs_of(root, "release") == ("build", "publish", "receipts")
     assert [e.task for e in _triggers.entries_for(root, "release", "build")] == [
         "ci.metrics.record",
     ]
@@ -840,7 +840,12 @@ def test_a_nanobind_roots_release_builds_its_wheels_then_publishes(
         'wheel-platforms = ["ubuntu-latest"]\n'
     )
     (member / "pyproject.toml").write_text('[project]\nname = "acme-native"\n')
-    assert _triggers.jobs_of(root, "release") == ("build", "wheels", "publish")
+    assert _triggers.jobs_of(root, "release") == (
+        "build",
+        "wheels",
+        "publish",
+        "receipts",
+    )
     # The wheels job builds this platform's wheels with nanobind's verb,
     # at the release squash its checkout is, then records its row.
     assert _triggers.entries_for(root, "release", "wheels") == (
@@ -1803,6 +1808,7 @@ def test_every_job_of_a_trigger_without_a_verdict_job_ends_with_the_record(
         ("scheduled", "audit"): ("--trigger=scheduled", "--job={display}"),
         ("release", "build"): ("--trigger=release", "--job={display}"),
         ("release", "publish"): ("--trigger=release", "--job={display}"),
+        ("release", "receipts"): ("--trigger=release", "--job={display}"),
     }
     assert all(
         entry.last for entry in _triggers.recording(root, _triggers.schedule(root))
@@ -1822,7 +1828,7 @@ def test_half_writers_are_the_legs_of_a_verdict_trigger_and_every_recording_job(
     # The merge trigger inherits the pull-request's legs.
     assert _triggers.half_writers(root, "merge") == ("check",)
     assert _triggers.half_writers(root, "scheduled") == ("scheduled", "suite")
-    assert _triggers.half_writers(root, "release") == ("build", "publish")
+    assert _triggers.half_writers(root, "release") == ("build", "publish", "receipts")
 
 
 def test_run_trigger_forwards_forge_token_as_gh_token_on_github_alone(

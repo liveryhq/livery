@@ -644,8 +644,8 @@ def test_the_mount_adds_the_wheels_job_where_a_package_holds_nanobind(
     state = _steps.snapshot()
     try:
         for root, jobs in (
-            (pure, ("build", "publish")),
-            (native, ("build", "wheels", "publish")),
+            (pure, ("build", "publish", "receipts")),
+            (native, ("build", "wheels", "publish", "receipts")),
         ):
             with jobs_restored(), registry.capture():
                 _triggers.restore(_triggers.snapshot(initial=True))

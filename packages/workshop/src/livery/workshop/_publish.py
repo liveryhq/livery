@@ -420,6 +420,39 @@ def floor_probe(
 
 _TAG_LOCK = threading.Lock()
 
+#: Error fragments GitHub returns when GITHUB_TOKEN tries to push a tag pointing
+#: to a commit whose ``.github/workflows/`` tree differs from the default branch.
+_WORKFLOW_TAG_REFUSAL_MARKERS: tuple[str, ...] = (
+    "without `workflows` permission",
+    "without 'workflows' permission",
+    "create or update workflow",
+)
+
+
+class _WorkflowTagPushRefused(Exception):
+    """GitHub refused a tag push over a ``.github/workflows/`` diff."""
+
+    def __init__(self, tag: str, ref: str, detail: str) -> None:
+        super().__init__(detail)
+        self.tag = tag
+        self.ref = ref
+        self.detail = detail
+
+
+def _is_workflow_tag_refusal(detail: str) -> bool:
+    lowered = detail.lower()
+    return any(marker in lowered for marker in _WORKFLOW_TAG_REFUSAL_MARKERS)
+
+
+def _local_tag_recovery_message(tag: str, ref: str, detail: str) -> str:
+    return (
+        f"remote refused receipt tag {tag} ({detail}).\n"
+        "  GitHub blocks GITHUB_TOKEN from pushing tags on commits whose"
+        " .github/workflows/ differs from main.\n"
+        f"  Push from a checkout with workflows access:\n"
+        f"    git tag -a {tag} {ref} -m {tag} && git push origin {tag}"
+    )
+
 
 def cut_tag(root: Path, tag: str, ref: str) -> None:
     """Cut and push the receipt, annotated, by name, idempotent."""
@@ -453,7 +486,13 @@ def cut_tag(root: Path, tag: str, ref: str) -> None:
                     "-m",
                     tag,
                 )
-        git.run(root, "push", "origin", tag)
+        try:
+            git.run(root, "push", "origin", tag)
+        except git.GitError as error:
+            detail = str(error)
+            if _is_workflow_tag_refusal(detail):
+                raise _WorkflowTagPushRefused(tag, ref, detail) from error
+            raise
 
 
 #: The words PyPI answers a new project's first upload with once one
@@ -984,15 +1023,11 @@ def _uv_publish_dists(
     if token:
         command += ["--token", token]
     command += [str(path) for path in dist_files]
-    # Drop empty UV_PUBLISH_* vars so uv stays on OIDC trusted publishing,
-    # and drop username/password when explicit --token is passed (uv refuses both).
+    # Always strip ambient UV_PUBLISH_* vars so each upload subprocess sees only
+    # the explicit --token for its target (never leaking UV_PUBLISH_TOKEN onto a
+    # secondary registry or an oidc = true target).
     auth_vars = ("UV_PUBLISH_TOKEN", "UV_PUBLISH_USERNAME", "UV_PUBLISH_PASSWORD")
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if (k not in auth_vars or v)
-        and not (token and k in ("UV_PUBLISH_USERNAME", "UV_PUBLISH_PASSWORD"))
-    }
+    env = {k: v for k, v in os.environ.items() if k not in auth_vars}
     result = subprocess.run(
         command,
         cwd=package.directory,
@@ -1008,6 +1043,14 @@ def _uv_publish_dists(
         print(f"  {package.name}: already published; walking past")
         return False
     fail(f"uv publish ({package.name}) exited {result.returncode}:\n{output}")
+
+
+@dataclass(frozen=True)
+class WaveOutcome:
+    """Result of one isolated publish or receipts-only run."""
+
+    receipts: tuple[Receipt, ...]
+    deferred_receipts: tuple[str, ...] = ()
 
 
 def isolated_publish_release(
@@ -1030,6 +1073,32 @@ def isolated_publish_release(
     ``uv publish``, waits until the index serves each version, and cuts
     receipt tags in dependency order.
     """
+    return isolated_publish_wave(
+        root,
+        ref=ref,
+        index_url=index_url,
+        token=token,
+        registry_for=registry_for,
+        uploader=uploader,
+        probe_timeout=probe_timeout,
+        probe_poll=probe_poll,
+    ).receipts
+
+
+def isolated_publish_wave(
+    root: Path,
+    *,
+    ref: str = "",
+    index_url: str = "",
+    token: str = "",
+    registry_for: Callable[[Package], Registry] | None = None,
+    uploader: Callable[[Package, str, str], bool] | None = None,
+    probe_timeout: float = PROBE_TIMEOUT,
+    probe_poll: float = PROBE_POLL,
+    defer_workflow_tag_refusal: bool = False,
+    receipts_only: bool = False,
+) -> WaveOutcome:
+    """Run an isolated release wave or verify-and-tag deferred receipts."""
     from dataclasses import replace
 
     from livery.forge import SimpleRegistry
@@ -1072,10 +1141,21 @@ def isolated_publish_release(
             )
         else:
             all_targets = resolve_registries(root, _PYTHON_REGISTRY)
+            candidates = tuple(t for t in all_targets if not t.read_only)
+            # Apply ambient UV_PUBLISH_TOKEN only to a lone non-OIDC,
+            # non-releases target without an explicit token-env, so a fallback
+            # token never overwrites a secondary registry or oidc = true target.
+            http_targets = [t for t in candidates if not t.releases]
+            apply_ambient = (
+                bool(token)
+                and len(http_targets) == 1
+                and not http_targets[0].oidc
+                and not http_targets[0].token_env
+                and not http_targets[0].token
+            )
             writable_targets = tuple(
-                replace(t, token=token or t.token) if not t.releases else t
-                for t in all_targets
-                if not t.read_only
+                replace(t, token=token) if (apply_ambient and not t.releases) else t
+                for t in candidates
             )
 
     from livery.workshop._packages import runtime_manifest_version
@@ -1084,7 +1164,7 @@ def isolated_publish_release(
         return bool(runtime_manifest_version(package))
 
     runtime_publish = any(p.publish and _has_runtime_manifest(p) for p in ordered)
-    if runtime_publish:
+    if runtime_publish and not receipts_only:
         if not writable_targets:
             fail(
                 "no writable python registry target resolved:"
@@ -1097,11 +1177,16 @@ def isolated_publish_release(
             )
 
     if registry_for is None:
+        probe_targets = (
+            tuple(t for t in writable_targets if not t.releases)
+            if receipts_only
+            else writable_targets
+        )
         probes: list[Registry] = [
             ReleaseRegistry(root, target=target)
             if target.releases
             else SimpleRegistry(target.url, token=target.token)
-            for target in writable_targets
+            for target in probe_targets
         ]
         if probes:
             combined_probe: Registry = (
@@ -1152,14 +1237,19 @@ def isolated_publish_release(
             tag = f"{package.path}/v{manifest[package.name]}"
             verify_release(root, tag, coreleased=coreleased, isolated=True)
             movement_check(root, package, resolved_ref)
-            if package.publish and _has_runtime_manifest(package):
+            if package.publish and _has_runtime_manifest(package) and not receipts_only:
                 floor_probe(package, by_path, probe_for, coreleased=coreleased)
         runtime_ordered = tuple(p for p in ordered if _has_runtime_manifest(p))
-        new_projects, first_upload = _order_new_projects(runtime_ordered, probe_for)
+        new_projects, first_upload = (
+            ([], _NewProjectGate(()))
+            if receipts_only
+            else _order_new_projects(runtime_ordered, probe_for)
+        )
 
     chosen = {p.path for p in ordered}
     done: dict[str, threading.Event] = {p.path: threading.Event() for p in ordered}
     receipts: dict[str, Receipt] = {}
+    deferred_receipts: list[str] = []
     failures: dict[str, BaseException] = {}
     lock = threading.Lock()
     refused_new: list[str] = []
@@ -1167,6 +1257,23 @@ def isolated_publish_release(
     def receipts_named() -> set[str]:
         with lock:
             return {receipt.package.name for receipt in receipts.values()}
+
+    def _try_cut_tag(tag: str) -> bool:
+        """Push *tag*; return False when deferred to the receipts fallback job."""
+        try:
+            cut_tag(root, tag, resolved_ref)
+        except _WorkflowTagPushRefused as refused:
+            if defer_workflow_tag_refusal:
+                with lock:
+                    if tag not in deferred_receipts:
+                        deferred_receipts.append(tag)
+                print(
+                    f"  {tag}: tag push deferred to receipts job"
+                    " (GITHUB_TOKEN blocked on workflow diff)"
+                )
+                return False
+            fail(_local_tag_recovery_message(refused.tag, refused.ref, refused.detail))
+        return True
 
     def _run_member(package: Package) -> None:
         version = manifest[package.name]
@@ -1183,15 +1290,22 @@ def isolated_publish_release(
                             )
                 if not package.publish:
                     if tag not in git.tags(root):
-                        cut_tag(root, tag, resolved_ref)
+                        _try_cut_tag(tag)
                     with lock:
                         receipts[package.path] = Receipt(
                             package, version, tag, published=False
                         )
                     return
                 if not _has_runtime_manifest(package):
+                    tagged = True
                     if tag not in git.tags(root):
-                        cut_tag(root, tag, resolved_ref)
+                        tagged = _try_cut_tag(tag)
+                    if not tagged:
+                        with lock:
+                            receipts[package.path] = Receipt(
+                                package, version, tag, published=False
+                            )
+                        return
                     published = (
                         upload_release_assets(
                             root,
@@ -1209,6 +1323,38 @@ def isolated_publish_release(
                         )
                     print(f"  {package.name} v{version}: published, tagged")
                     return
+                if receipts_only:
+                    if tag in git.tags(root):
+                        with lock:
+                            receipts[package.path] = Receipt(
+                                package, version, tag, published=False
+                            )
+                        return
+                    has_http = any(not t.releases for t in writable_targets)
+                    has_releases = any(t.releases for t in writable_targets)
+                    if has_http:
+                        served_versions = probe_for(package).versions(package.name)
+                        if version not in served_versions:
+                            fail(
+                                f"{package.name} v{version}: not served on the"
+                                " index yet; refusing to cut receipt tag"
+                            )
+                    _try_cut_tag(tag)
+                    published = False
+                    if has_releases and collected(package):
+                        published = upload_release_assets(
+                            root,
+                            package=package,
+                            version=version,
+                            files=_dist_files(package),
+                            commit=resolved_ref,
+                        )
+                    with lock:
+                        receipts[package.path] = Receipt(
+                            package, version, tag, published=published
+                        )
+                    print(f"  {package.name} v{version}: verified, tagged")
+                    return
                 served = version in probe_for(package).versions(package.name)
                 if tag in git.tags(root) and served:
                     with lock:
@@ -1224,10 +1370,20 @@ def isolated_publish_release(
                 if served:
                     published = False
                 else:
-                    if any(
-                        t.releases for t in writable_targets
-                    ) and tag not in git.tags(root):
-                        cut_tag(root, tag, resolved_ref)
+                    if (
+                        any(t.releases for t in writable_targets)
+                        and tag not in git.tags(root)
+                        and not _try_cut_tag(tag)
+                    ):
+                        # Defer GitHub Release asset upload to receipts job;
+                        # still upload any non-releases HTTP index targets.
+                        http_only = tuple(t for t in writable_targets if not t.releases)
+                        if not http_only:
+                            with lock:
+                                receipts[package.path] = Receipt(
+                                    package, version, tag, published=False
+                                )
+                            return
                     if package.name in new_projects:
                         with first_upload.slot(package.path):
                             published = _run_first_upload(
@@ -1246,12 +1402,17 @@ def isolated_publish_release(
                     timeout=probe_timeout,
                     poll=probe_poll,
                 )
-                cut_tag(root, tag, resolved_ref)
+                tagged = _try_cut_tag(tag)
                 with lock:
                     receipts[package.path] = Receipt(
                         package, version, tag, published=published
                     )
-                print(f"  {package.name} v{version}: published, served, tagged")
+                status = (
+                    "published, served, tagged"
+                    if tagged
+                    else "published, served, tag deferred"
+                )
+                print(f"  {package.name} v{version}: {status}")
         except BaseException as exc:
             with lock:
                 failures[package.path] = exc
@@ -1260,7 +1421,11 @@ def isolated_publish_release(
             first_upload.discard(package.path)
             done[package.path].set()
 
-    return _run_wave(ordered, _run_member, receipts, failures)
+    completed = _run_wave(ordered, _run_member, receipts, failures)
+    return WaveOutcome(
+        receipts=completed,
+        deferred_receipts=tuple(deferred_receipts),
+    )
 
 
 @dataclass(frozen=True)
