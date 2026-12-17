@@ -999,6 +999,34 @@ def test_conan_cache_step_uses_spec_recipe_globs() -> None:
     assert isinstance(parsed, dict)
 
 
+def test_gitlab_image_uses_trixie_and_gate_python() -> None:
+    trigger = CITriggerSpec(
+        name="pull-request",
+        workflow="ci.yml",
+        events=("pull_request",),
+        jobs=(CIJobSpec(name="check", trigger="pull-request"),),
+    )
+    pinned = CIWorkspaceSpec(
+        prog="fm",
+        uv_pin="0.13.12",
+        python_versions=("3.11", "3.14"),
+        gate_pythons=("3.14",),
+        triggers=(trigger,),
+    )
+    rendered = ci_host("gitlab-ci").render(pinned)[".gitlab-ci.yml"]
+    assert "image: ghcr.io/astral-sh/uv:0.13.12-python3.14-trixie" in rendered
+    assert "bookworm" not in rendered
+
+    fallback = CIWorkspaceSpec(
+        prog="fm",
+        python_versions=("3.13",),
+        gate_pythons=(),
+        triggers=(trigger,),
+    )
+    rendered_fallback = ci_host("gitlab-ci").render(fallback)[".gitlab-ci.yml"]
+    assert "image: ghcr.io/astral-sh/uv:python3.13-trixie" in rendered_fallback
+
+
 def test_run_only_host_step_and_parenthesised_if_precedence() -> None:
     """Run-only HostStepSpec keeps its own if/env, and joined || if clauses wrap."""
     spec = CIWorkspaceSpec(

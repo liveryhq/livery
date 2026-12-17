@@ -41,7 +41,7 @@ def _yaml_scalar(value: str) -> str:
 
 def _gitlab_image(spec: CIWorkspaceSpec, python: str) -> str:
     prefix = f"{spec.uv_pin}-" if spec.uv_pin else ""
-    return f"ghcr.io/astral-sh/uv:{prefix}python{python}-bookworm"
+    return f"ghcr.io/astral-sh/uv:{prefix}python{python}-trixie"
 
 
 def _gitlab_rules_for_events(
@@ -463,7 +463,7 @@ class GitlabCIHost:
         return "".join(lines) + "\n"
 
     def _render_document(self, spec: CIWorkspaceSpec) -> str:
-        python = spec.python_versions[0]
+        python = spec.gate_pythons[0] if spec.gate_pythons else spec.python_versions[0]
         image = _gitlab_image(spec, python)
         lines = [_document_preamble(queue_batch_branches=spec.queue_batch_branches)]
         for trigger in spec.triggers:

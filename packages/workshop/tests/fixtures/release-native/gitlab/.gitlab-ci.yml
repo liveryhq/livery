@@ -35,7 +35,7 @@ stages: [check, release]
 # each needs history a shallow clone lacks.
 check:
   stage: check
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   variables:
     GIT_DEPTH: "0"
   rules:
@@ -63,7 +63,7 @@ check:
 # dispatch job starts the release wave after the gate succeeds.
 gate:
   stage: check
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   needs: [check]
   variables:
     GIT_DEPTH: "0"
@@ -85,7 +85,7 @@ gate:
 # pull-request gate so no pull-request job carries actions: write.
 release-dispatch:
   stage: release
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   needs: [gate]
   variables:
     GIT_DEPTH: "0"
@@ -102,7 +102,7 @@ release-dispatch:
 # governed; a depth of one would read a squash as a root.
 govern:
   stage: release
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   variables:
     GIT_DEPTH: "2"
     FORGE_ADMIN_TOKEN: $FORGE_ADMIN_TOKEN
@@ -122,7 +122,7 @@ govern:
 # the check legs' puts do.
 scheduled:
   stage: check
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   variables:
     GIT_DEPTH: "0"
   rules:
@@ -140,7 +140,7 @@ scheduled:
 # the due job when the head has not moved since the last verdict.
 suite:
   stage: check
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   variables:
     GIT_DEPTH: "0"
   rules:
@@ -158,7 +158,7 @@ suite:
 # the isolated publish job as an artifact.
 build:
   stage: release
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   variables:
     GIT_DEPTH: "0"
   rules:
@@ -179,7 +179,7 @@ build:
 # publish job through artifacts, so one release ships the complete set.
 wheels:
   stage: release
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   variables:
     GIT_DEPTH: "0"
   rules:
@@ -203,7 +203,7 @@ wheels:
 # receipts job.
 publish:
   stage: release
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   needs: [build, wheels]
   variables:
     GIT_DEPTH: "0"
