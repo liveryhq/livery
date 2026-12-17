@@ -820,12 +820,9 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         "${GITLAB_PUSH_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/"
         '${CI_PROJECT_PATH}.git"'
     )
-    # The admin token reaches govern alone; the checkouts are as deep
-    # as the verbs need.
-    assert jobs["govern"]["variables"] == {
-        "GIT_DEPTH": "2",
-        "FORGE_ADMIN_TOKEN": "$FORGE_ADMIN_TOKEN",
-    }
+    # The checkouts are as deep as the verbs need; FORGE_ADMIN_TOKEN reaches
+    # govern from GitLab CI/CD variables without a self-referential override.
+    assert jobs["govern"]["variables"] == {"GIT_DEPTH": "2"}
     assert jobs["check"]["variables"] == {"GIT_DEPTH": "0"}
     # The docs job reads the tags for the release view.
     assert jobs["docs"]["variables"] == {"GIT_DEPTH": "0"}

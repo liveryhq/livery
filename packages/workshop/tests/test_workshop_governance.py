@@ -614,7 +614,9 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
     assert "setup.sh" not in section
     assert "python -I" in section
     assert "livery.workshop._govern_entry" in section
-    assert "FORGE_ADMIN_TOKEN: $FORGE_ADMIN_TOKEN" in section
+    # Group/project FORGE_ADMIN_TOKEN reaches govern directly; a job-level
+    # self-reference (FORGE_ADMIN_TOKEN: $FORGE_ADMIN_TOKEN) shadows it on GitLab.
+    assert "FORGE_ADMIN_TOKEN: $FORGE_ADMIN_TOKEN" not in section
     assert "governance-apply" not in gitlab[".gitlab-ci.yml"]
 
 
