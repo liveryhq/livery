@@ -85,7 +85,7 @@ gate:
 # pull-request gate so no pull-request job carries actions: write.
 release-dispatch:
   stage: release
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   needs: [gate]
   variables:
     GIT_DEPTH: "0"
