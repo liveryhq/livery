@@ -2,6 +2,12 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.1.1] - 2026-12-17
+
+### Fixed
+
+- Isolate local lodges with allowlist env, random passwords, and loopback binds (Phase S5) by @willemkokke
+
 ## [0.1.0] - 2026-12-17
 
 ### Changed
