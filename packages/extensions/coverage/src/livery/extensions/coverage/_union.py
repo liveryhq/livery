@@ -943,7 +943,8 @@ def _workspace_uses_selective_parts(root: Path, packages: tuple[Package, ...]) -
         return True
     if any(unit.test_selection == "on" for unit in units_of(root, packages)):
         return True
-    if main_check_policy(root) != "always":
+    policy = main_check_policy(root)
+    if policy == "never":
         return True
     base_every = check_legs(root)
     pr_legs = pull_request_legs(root)
@@ -951,6 +952,8 @@ def _workspace_uses_selective_parts(root: Path, packages: tuple[Package, ...]) -
         return True
     opt_legs = optional_check_legs(root)
     if opt_legs:
+        if policy == "if-unproved":
+            return True
         targeted = set(targeted_optional_runners(root, packages))
         if any(runner_of_leg(leg) in targeted for leg in opt_legs):
             return True
@@ -975,14 +978,6 @@ def persist_partial_legs(
     )
     from livery.workshop import discover_packages
 
-    if (root / "workshop.toml").is_file() and run.event == "pull_request":
-        try:
-            pkgs = discover_packages(root)
-        except ValueError:
-            pkgs = ()
-        if not _workspace_uses_selective_parts(root, pkgs):
-            return
-
     bases, target = _record_bases(root, run)
     if not target or target == MAIN or run.is_fork_pr:
         return
@@ -997,6 +992,17 @@ def persist_partial_legs(
     ]
     if not passing:
         return
+    if (
+        (root / "workshop.toml").is_file()
+        and run.event == "pull_request"
+        and all(leg.scope == "full" for leg in passing)
+    ):
+        try:
+            pkgs = discover_packages(root)
+        except ValueError:
+            pkgs = ()
+        if not _workspace_uses_selective_parts(root, pkgs):
+            return
     preloaded = _preload_records(
         root, passing, bases, target, always=True, load_facts=False
     )

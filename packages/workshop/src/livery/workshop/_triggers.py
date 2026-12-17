@@ -1741,25 +1741,16 @@ def _destination_jobs_and_entries(
             local_collects, local_extra, local_needs = _artifact_binding_for_targets(
                 local_items, published, base_needs=base_needs
             )
-            local_if = (
-                ""
-                if is_scheduled
-                else " && ".join(
-                    f"needs.{need}.result == 'success'" for need in local_needs
-                )
-            )
             local_job_name = f"{prefix}deploy-local"
             jobs.append(
                 Job(
                     local_job_name,
                     needs=local_needs,
-                    always=not is_scheduled,
                     access="minimal",
                     writes=is_scheduled,
                     deploy=True,
                     collects=local_collects,
                     extra_collects=local_extra,
-                    if_condition=local_if,
                     note=(
                         "Deploy resolved destinations through local providers"
                         + (
@@ -1843,11 +1834,6 @@ def _destination_jobs_and_entries(
             collects, extra_collects, needs = _artifact_binding_for_targets(
                 items, published, base_needs=base_needs
             )
-            deploy_if = (
-                ""
-                if is_scheduled
-                else " && ".join(f"needs.{need}.result == 'success'" for need in needs)
-            )
             iso_args = list(spec.isolated_args)
             if len(items) < declared_by_provider.get(prov_name, len(items)):
                 for item in items:
@@ -1856,13 +1842,11 @@ def _destination_jobs_and_entries(
                 Job(
                     job_name,
                     needs=needs,
-                    always=not is_scheduled,
                     access="write",
                     deploy=True,
                     collects=collects,
                     extra_collects=extra_collects,
                     environment=env,
-                    if_condition=deploy_if,
                     isolated=spec.isolated,
                     isolated_package=spec.isolated_package,
                     isolated_args=tuple(iso_args),

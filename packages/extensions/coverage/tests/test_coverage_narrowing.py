@@ -874,18 +874,20 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
     (pkg_dir / "workshop.toml").write_text('name = "site"\nextensions = ["python"]\n')
 
     # 1. Stateless PR configuration: `affected-legs = false`, `selection = "off"`,
-    #    all PR runners active, `main-check = "always"`.
-    (work / "workshop.toml").write_text(
-        '[workspace]\nname = "demo"\nextensions = []\n\n'
-        '[ci]\nrunners = ["ubuntu-latest"]\nmain-check = "always"\n'
-        "affected-legs = false\n\n"
-        '[tests]\nselection = "off"\n',
-        encoding="utf-8",
-    )
-    from livery.workshop import discover_packages
+    #    all PR runners active, either `main-check = "always"` OR default
+    #    `main-check = "if-unproved"` (where no dynamic `legs` job is rendered).
+    for stateless_policy in ("always", "if-unproved"):
+        (work / "workshop.toml").write_text(
+            '[workspace]\nname = "demo"\nextensions = []\n\n'
+            f'[ci]\nrunners = ["ubuntu-latest"]\nmain-check = "{stateless_policy}"\n'
+            "affected-legs = false\n\n"
+            '[tests]\nselection = "off"\n',
+            encoding="utf-8",
+        )
+        from livery.workshop import discover_packages
 
-    pkgs_off = discover_packages(work)
-    assert coverage_union._workspace_uses_selective_parts(work, pkgs_off) is False
+        pkgs_off = discover_packages(work)
+        assert coverage_union._workspace_uses_selective_parts(work, pkgs_off) is False
 
     # Contrast checks on `_workspace_uses_selective_parts`:
     for variant in (
@@ -894,7 +896,10 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         '[workspace]\nname = "d"\n[ci]\nrunners = ["ubuntu-latest"]\n'
         'main-check = "always"\n[tests]\nselection = "on"\n',
         '[workspace]\nname = "d"\n[ci]\nrunners = ["ubuntu-latest"]\n'
-        'main-check = "if-unproved"\n[tests]\nselection = "off"\n',
+        'main-check = "never"\n[tests]\nselection = "off"\n',
+        '[workspace]\nname = "d"\n[ci]\nrunners = ["ubuntu-latest"]\n'
+        'optional-runners = ["gpu"]\nmain-check = "if-unproved"\n'
+        '[tests]\nselection = "off"\n',
         '[workspace]\nname = "d"\n[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
         'pull-request-runners = ["ubuntu-latest"]\nmain-check = "always"\n'
         '[tests]\nselection = "off"\n',
@@ -1060,6 +1065,7 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         encoding="utf-8",
     )
     pkgs_off = discover_packages(work)
+    coverage_union.persist_partial_legs(work, pr_run, (ubu_leg,))
     capsys.readouterr()
     assert coverage_union.combine_union(work, pkgs_off) == pkgs_off
     out_on_to_off = capsys.readouterr().out
