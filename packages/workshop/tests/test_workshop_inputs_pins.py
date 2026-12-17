@@ -116,21 +116,22 @@ def test_a_change_to_the_rendered_claude_md_selects_drift_check(
 def test_explain_prints_category_channel_sets_and_steps_for_a_path() -> None:
     skip_unless_installed("docs", "python")
     root = Path(__file__).resolve().parents[3]
-    lines = _provenance.describe(root, Path("tasks.py"))
-    joined = "\n".join(lines)
-    assert "category: configuration" in joined
-    assert "channel: composed" in joined
-    assert "sets: tasks" in joined
-    assert "drift.check" in joined
-    assert "layering.base-imports-no-extension" in joined
+    with _provenance._workspace_scan_cache(root):
+        lines = _provenance.describe(root, Path("tasks.py"))
+        joined = "\n".join(lines)
+        assert "category: configuration" in joined
+        assert "channel: composed" in joined
+        assert "sets: tasks" in joined
+        assert "drift.check" in joined
+        assert "layering.base-imports-no-extension" in joined
 
-    lock_lines = "\n".join(_provenance.describe(root, Path("toolroom.lock")))
-    assert "channel: toolchain" in lock_lines
+        lock_lines = "\n".join(_provenance.describe(root, Path("toolroom.lock")))
+        assert "channel: toolchain" in lock_lines
 
-    contract_lines = "\n".join(_provenance.describe(root, Path("workshop.toml")))
-    assert "channel: contract" in contract_lines
-    assert "sets: graph" in contract_lines
-    assert "layering.graph" in contract_lines
+        contract_lines = "\n".join(_provenance.describe(root, Path("workshop.toml")))
+        assert "channel: contract" in contract_lines
+        assert "sets: graph" in contract_lines
+        assert "layering.graph" in contract_lines
 
 
 def test_set_based_inputs_select_expected_files_on_this_workspace() -> None:

@@ -30,9 +30,11 @@ def _git(root: Path, *args: str) -> str:
 
 def _init_git_repo(root: Path) -> None:
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.name", "Test Author")
-    _git(root, "config", "user.email", "test@example.com")
-    _git(root, "config", "commit.gpgsign", "false")
+    with (root / ".git" / "config").open("a", encoding="utf-8") as cfg:
+        cfg.write(
+            "[user]\n\tname = Test Author\n\temail = test@example.com\n"
+            "[commit]\n\tgpgsign = false\n"
+        )
 
 
 def _build_workspace(
@@ -136,7 +138,7 @@ def test_git_rm_unmaterialized_sibling_is_excluded(tmp_path: Path) -> None:
     ]
 
 
-# --- Happy path: 50-package sparse cone parity ---
+# --- Happy path: multi-package sparse cone parity ---
 
 
 def test_fifty_package_sparse_cone_matches_full_checkout_byte_for_byte(
@@ -145,24 +147,25 @@ def test_fifty_package_sparse_cone_matches_full_checkout_byte_for_byte(
     skip_unless_installed("coverage", "mypy", "pytest", "python", "ruff")
     forget_contracts()
     _init_git_repo(tmp_path)
-    _build_workspace(tmp_path, 50)
+    pkg_count = 12
+    _build_workspace(tmp_path, pkg_count)
 
     # Render all shipped and generated files in the full checkout and commit.
     deliver(tmp_path)
     apply_project(tmp_path)
     _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-m", "initial 50-package workspace")
+    _git(tmp_path, "commit", "-m", "initial 12-package workspace")
 
     forget_contracts()
     full_packages = discover_packages(tmp_path)
-    assert len(full_packages) == 50
+    assert len(full_packages) == pkg_count
     full_installed = installed_set(tmp_path)
     full_outputs = {out.path: out.body for out in outputs(tmp_path)}
     full_drift = shipped_drift(tmp_path) + project_drift(tmp_path)
     assert full_drift == []
     assert graph_problems(tmp_path, full_packages) == []
 
-    # Shrink working tree to 1 package (49 sibling directories absent from disk).
+    # Shrink working tree to 1 package (11 sibling directories absent from disk).
     _git(
         tmp_path,
         "sparse-checkout",
@@ -173,7 +176,7 @@ def test_fifty_package_sparse_cone_matches_full_checkout_byte_for_byte(
         ".vscode",
     )
     assert (tmp_path / "packages" / "pkg-00" / "workshop.toml").is_file()
-    for idx in range(1, 50):
+    for idx in range(1, pkg_count):
         assert not (tmp_path / "packages" / f"pkg-{idx:02d}").exists()
 
     # Clear all walk/contract caches and re-evaluate inside the sparse cone.

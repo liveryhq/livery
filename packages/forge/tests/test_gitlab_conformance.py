@@ -33,11 +33,13 @@ REPLAY_TOKEN = "replay-token"
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=[s.name for s in SCENARIOS])
-def test_gitlab_conformance(scenario: Scenario) -> None:
+def test_gitlab_conformance(
+    scenario: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
     if LIVE:
         _run_live(scenario)
     else:
-        _run_replay(scenario)
+        _run_replay(scenario, monkeypatch)
 
 
 def _run_live(scenario: Scenario) -> None:
@@ -83,10 +85,11 @@ def _run_live(scenario: Scenario) -> None:
         cassette.save(CASSETTES / f"{scenario.name}.json")
 
 
-def _run_replay(scenario: Scenario) -> None:
+def _run_replay(scenario: Scenario, monkeypatch: pytest.MonkeyPatch) -> None:
     path = CASSETTES / f"{scenario.name}.json"
     if not path.exists():
         pytest.skip(f"no cassette recorded for {scenario.name}")
+    monkeypatch.setattr("livery.forge._gitlab.time.sleep", lambda _s: None)
     opener = ReplayOpener(Cassette.load(path), secrets=(REPLAY_TOKEN,))
     driver = GitlabConformanceDriver(
         scenario.name,

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import atexit
 import json
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -12,6 +15,17 @@ from livery.footman import Failed
 from livery.workshop import _rebase
 from livery.workshop._fragment_engine import receipt_of
 from livery.workshop._rebase import rebase, rebase_branch
+from workshop_seeds import copy_seed
+
+_SEED_HOME: Path | None = None
+
+
+def _seed_home_dir() -> Path:
+    global _SEED_HOME
+    if _SEED_HOME is None:
+        _SEED_HOME = Path(tempfile.mkdtemp(prefix="livery-rebase-seed-"))
+        atexit.register(shutil.rmtree, _SEED_HOME, True)
+    return _SEED_HOME
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -24,19 +38,17 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout
 
 
-def _init_repo(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """Create a bare origin and two clones (``work`` and ``other``) with a workspace."""
-    origin = tmp_path / "origin.git"
-    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+def _build_rebase_seed(base: Path) -> None:
+    origin = base / "origin.git"
+    _git(base, "init", "--bare", "-b", "main", str(origin))
 
-    work = tmp_path / "work"
-    _git(tmp_path, "clone", str(origin), str(work))
-    for key, value in (
-        ("user.name", "Dev"),
-        ("user.email", "dev@livery.local"),
-        ("commit.gpgsign", "false"),
-    ):
-        _git(work, "config", key, value)
+    work = base / "work"
+    _git(base, "clone", str(origin), str(work))
+    with (work / ".git" / "config").open("a", encoding="utf-8") as cfg:
+        cfg.write(
+            "[user]\n\tname = Dev\n\temail = dev@livery.local\n"
+            "[commit]\n\tgpgsign = false\n"
+        )
 
     (work / "workshop.toml").write_text(
         '[workspace]\nextensions = []\n\n[forge]\nkind = "github"\n',
@@ -69,16 +81,21 @@ def _init_repo(tmp_path: Path) -> tuple[Path, Path, Path]:
     _git(work, "commit", "-m", "chore: initial workspace")
     _git(work, "push", "-u", "origin", "main")
 
-    other = tmp_path / "other"
-    _git(tmp_path, "clone", str(origin), str(other))
-    for key, value in (
-        ("user.name", "Maintainer"),
-        ("user.email", "maintainer@livery.local"),
-        ("commit.gpgsign", "false"),
-    ):
-        _git(other, "config", key, value)
+    other = base / "other"
+    _git(base, "clone", str(origin), str(other))
+    with (other / ".git" / "config").open("a", encoding="utf-8") as cfg:
+        cfg.write(
+            "[user]\n\tname = Maintainer\n\temail = maintainer@livery.local\n"
+            "[commit]\n\tgpgsign = false\n"
+        )
 
-    return work, other, origin
+
+def _init_repo(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """Create a bare origin and two clones (``work`` and ``other``) with a workspace."""
+    dest = copy_seed(
+        _seed_home_dir(), "rebase-rig", _build_rebase_seed, tmp_path / "rig"
+    )
+    return dest / "work", dest / "other", dest / "origin.git"
 
 
 def _update_receipt(repo: Path, rel: str) -> None:
