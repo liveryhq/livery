@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.3] - 2026-12-17
+
+### Fixed
+
+- Replace hand-rolled Ed25519 and RS256 with PyCA pynacl and cryptography by @willemkokke
+- Omit self-referential GitLab job token variables by @willemkokke
+
 ## [0.15.2] - 2026-12-17
 
 ### Fixed
