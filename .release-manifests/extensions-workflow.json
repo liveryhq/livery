@@ -1,0 +1,11 @@
+{
+ "schema": 1,
+ "mined-at": "0ae441760a2cc06b2b54ec4f7c0fedfdbb8e02ca",
+ "members": [
+  {
+   "dir": "extensions/workflow",
+   "name": "livery-extensions-workflow",
+   "version": "0.6.1"
+  }
+ ]
+}
