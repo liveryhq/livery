@@ -2,6 +2,12 @@
 
 All notable changes to livery-extensions-issues are documented here.
 
+## [0.1.0] - 2026-12-17
+
+### Changed
+
+- Finish point to trigger rename and retire seeds by @willemkokke
+
 ## [0.0.0] - 2026-12-13
 
 ### Added
@@ -17,4 +23,3 @@ All notable changes to livery-extensions-issues are documented here.
 
 - Mark start serial for chdir and pass worktree root to launch_shell by @willemkokke
 - Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
-
