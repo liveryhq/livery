@@ -2,6 +2,12 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.1.0] - 2026-12-17
+
+### Changed
+
+- Delete 6 leftover verbs and collapse redundant update and pages wrappers by @willemkokke
+
 ## [0.0.4] - 2026-12-15
 
 ### Fixed
