@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.0] - 2026-12-17
+
+### Added
+
+- Unify site chrome and shared tristate theme across livery.sh by @willemkokke
+
+### Changed
+
+- Finish point to trigger rename and retire seeds by @willemkokke
+- Remove legacy config refusals, compat wrappers, and root release manifest by @willemkokke
+
 ## [0.4.0] - 2026-12-15
 
 ### Added
