@@ -9,6 +9,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.3.0] - 2026-12-17
+
+### Changed
+
+- Finish point to trigger rename and retire seeds by @willemkokke
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
@@ -54,4 +60,3 @@ while it is pre-1.0 a minor version may include breaking changes.
 - The coverage extension leaves the workshop wheel for its own distribution, livery-extensions-coverage, taking Pygments with it by @willemkokke
 - The nanobind extension leaves the workshop wheel for its own distribution, livery-extensions-nanobind by @willemkokke
 - The conan extension leaves the workshop wheel for its own distribution, livery-extensions-conan by @willemkokke
-
