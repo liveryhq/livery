@@ -389,6 +389,61 @@ def test_github_forge_connect_app_mints_and_authenticates() -> None:
     assert forge.whoami() == "livery-bot[bot]"
 
 
+def test_automation_role_includes_checks_and_statuses_read() -> None:
+    assert ROLE_PERMISSIONS["automation"]["checks"] == "read"
+    assert ROLE_PERMISSIONS["automation"]["statuses"] == "read"
+
+
+def test_github_forge_connect_app_refreshes_token_across_hour_boundary() -> None:
+    """JsonClient refreshes an expired GitHub App installation token automatically."""
+    from datetime import datetime
+
+    _, _, _, pkcs1_pem, _ = _test_rsa_keypair()
+    clock_now = [1_700_000_000.0]
+    mint_count = [0]
+    user_auths: list[str] = []
+
+    def handler(request: urllib.request.Request, timeout: float = 30.0) -> Any:
+        del timeout
+        url = request.full_url
+        auth = request.get_header("Authorization") or ""
+        if url.endswith("/repos/acme/demo/installation"):
+            return _StubResponse(200, {"id": 500})
+        if "/access_tokens" in url:
+            mint_count[0] += 1
+            exp = datetime.fromtimestamp(clock_now[0] + 3600.0, tz=UTC).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            return _StubResponse(
+                201,
+                {"token": f"ghs_refresh_{mint_count[0]}", "expires_at": exp},
+            )
+        if url.endswith("/user"):
+            user_auths.append(auth)
+            return _StubResponse(200, {"login": "livery-bot[bot]"})
+        raise AssertionError(f"unexpected URL {url}")
+
+    forge = GithubForge.connect_app(
+        42,
+        pkcs1_pem,
+        owner="acme",
+        repo="demo",
+        role="automation",
+        opener=_FuncOpener(handler),
+        clock=lambda: clock_now[0],
+    )
+    assert forge.whoami() == "livery-bot[bot]"
+    assert user_auths == ["Bearer ghs_refresh_1"]
+    assert mint_count[0] == 1
+
+    # Advance past the 1-hour expiry minus refresh margin: next API call re-mints!
+    clock_now[0] += 3400.0
+    assert forge.whoami() == "livery-bot[bot]"
+    assert user_auths == ["Bearer ghs_refresh_1", "Bearer ghs_refresh_2"]
+    assert mint_count[0] == 2
+    assert forge.token == "ghs_refresh_2"
+
+
 def test_cargo_registry_url_across_backends() -> None:
     gitea = GiteaForge.connect(url="http://gitea.local:3000", token="t")
     assert (

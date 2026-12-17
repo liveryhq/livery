@@ -47,16 +47,28 @@ class _Answer(io.BytesIO):
         self.close()
 
 
+class _FakeOpener:
+    def __init__(self, handler: Any) -> None:
+        self._handler = handler
+
+    def open(self, request: urllib.request.Request, /, *, timeout: float = 30.0) -> Any:
+        return self._handler(request, timeout=timeout)
+
+
 def _serve(
     monkeypatch: pytest.MonkeyPatch, body: bytes
 ) -> list[urllib.request.Request]:
     requests: list[urllib.request.Request] = []
 
-    def fake_urlopen(request: urllib.request.Request, timeout: float = 0) -> _Answer:
+    def fake_open(request: urllib.request.Request, timeout: float = 0) -> _Answer:
+        del timeout
         requests.append(request)
         return _Answer(body)
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(
+        "livery.forge._registry._default_registry_opener",
+        lambda: _FakeOpener(fake_open),
+    )
     return requests
 
 
@@ -97,7 +109,10 @@ def test_a_missing_name_is_the_empty_answer(
             request.full_url, 404, "not found", Message(), None
         )
 
-    monkeypatch.setattr(urllib.request, "urlopen", gone)
+    monkeypatch.setattr(
+        "livery.forge._registry._default_registry_opener",
+        lambda: _FakeOpener(gone),
+    )
     registry = SimpleRegistry("http://forge.example/simple")
     assert registry.versions("never-published") == ()
 
@@ -127,7 +142,10 @@ def test_a_refused_credential_names_the_status(
             request.full_url, 401, "unauthorized", Message(), None
         )
 
-    monkeypatch.setattr(urllib.request, "urlopen", refused)
+    monkeypatch.setattr(
+        "livery.forge._registry._default_registry_opener",
+        lambda: _FakeOpener(refused),
+    )
     registry = SimpleRegistry("http://forge.example/simple", token="wrong")
     with pytest.raises(ForgeError, match="HTTP 401"):
         registry.versions("livery-forge")
@@ -226,3 +244,129 @@ def test_forge_registry_url_open_protocols() -> None:
     assert (
         fake.registry_url("npm", "acme") == "https://fake.example/api/packages/acme/npm"
     )
+
+
+def test_cross_origin_redirect_strips_authorization_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SimpleRegistry drops Authorization when redirected to another origin."""
+    import http.server
+    import threading
+
+    for var in (
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+
+    seen_origin_a: list[str | None] = []
+    seen_origin_b: list[str | None] = []
+
+    class _TargetHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen_origin_b.append(self.headers.get("Authorization"))
+            payload = json.dumps({"versions": ["1.2.3"]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.pypi.simple.v1+json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+    target_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _TargetHandler)
+    target_port = target_server.server_address[1]
+
+    class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen_origin_a.append(self.headers.get("Authorization"))
+            self.send_response(302)
+            self.send_header(
+                "Location", f"http://127.0.0.1:{target_port}/simple/livery-forge/"
+            )
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+    origin_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    origin_port = origin_server.server_address[1]
+    t_a = threading.Thread(target=origin_server.serve_forever, daemon=True)
+    t_b = threading.Thread(target=target_server.serve_forever, daemon=True)
+    t_a.start()
+    t_b.start()
+    try:
+        registry = SimpleRegistry(
+            f"http://127.0.0.1:{origin_port}/simple",
+            token="secret-pypi-token",
+        )
+        assert registry.versions("livery-forge") == ("1.2.3",)
+    finally:
+        origin_server.shutdown()
+        target_server.shutdown()
+        origin_server.server_close()
+        target_server.server_close()
+
+    expected_auth = "Basic " + base64.b64encode(b"__token__:secret-pypi-token").decode(
+        "ascii"
+    )
+    assert seen_origin_a == [expected_auth]
+    assert seen_origin_b == [None]
+
+
+def test_pep503_normalisation_and_pep691_v1_files_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PEP 503 collapses runs of [-_.], and PEP 691 v1.0 files fallback works."""
+    body = json.dumps(
+        {
+            "meta": {"api-version": "1.0"},
+            "name": "my-cool-pkg",
+            "files": [
+                {"filename": "my_cool_pkg-1.2.3-py3-none-any.whl"},
+                {"filename": "my_cool_pkg-1.2.3.tar.gz"},
+                {"filename": "my_cool_pkg-2.0.0-py3-none-any.whl"},
+                {"filename": "other_pkg-9.9.9.tar.gz"},
+            ],
+        }
+    ).encode("utf-8")
+    requests = _serve(monkeypatch, body)
+    registry = SimpleRegistry("https://index.example/simple")
+    assert registry.versions("My.Cool__Pkg") == ("1.2.3", "2.0.0")
+    assert requests[0].full_url == "https://index.example/simple/my-cool-pkg/"
+
+
+def test_registry_maps_transport_errors_to_forge_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """URLError, OSError, and HTTPException all surface as ForgeError."""
+    import http.client
+
+    for exc in (
+        http.client.RemoteDisconnected("closed"),
+        OSError("connection reset"),
+        urllib.error.URLError("unreachable"),
+    ):
+
+        def _boom(
+            request: urllib.request.Request,
+            timeout: float = 0,
+            *,
+            _exc: Exception = exc,
+        ) -> Any:
+            del request, timeout
+            raise _exc
+
+        monkeypatch.setattr(
+            "livery.forge._registry._default_registry_opener",
+            lambda _fn=_boom: _FakeOpener(_fn),
+        )
+        registry = SimpleRegistry("https://index.example/simple")
+        with pytest.raises(ForgeError, match="is unreachable"):
+            registry.versions("livery-forge")

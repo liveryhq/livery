@@ -359,3 +359,199 @@ def test_fake_forge_delete_secret_covers_all_scopes_and_idempotence() -> None:
     gitea_like = no_scoped.repository("acme", "ws")
     with pytest.raises(Unsupported, match="scoped_secrets"):
         gitea_like.delete_secret("PYPI_TOKEN", environment="pypi")
+
+
+def test_secret_names_and_environments_raise_on_403_across_forges() -> None:
+    """403 on secret_names() or environments() raises ForgeError instead of ()."""
+    from livery.forge import ForgeError
+
+    gh_base = "https://api.github.com"
+    gh_repo_url = f"{gh_base}/repos/acme/ws"
+    gh_cassette = Cassette()
+    gh_cassette.exchanges.extend(
+        [
+            _exchange("GET", f"{gh_repo_url}/environments", 403, {"message": "denied"}),
+            _exchange(
+                "GET", f"{gh_repo_url}/actions/secrets", 403, {"message": "denied"}
+            ),
+            _exchange(
+                "GET",
+                f"{gh_repo_url}/environments/govern",
+                200,
+                {
+                    "name": "govern",
+                    "deployment_branch_policy": {"protected_branches": True},
+                },
+            ),
+            _exchange(
+                "GET",
+                f"{gh_repo_url}/environments/govern/secrets",
+                403,
+                {"message": "denied"},
+            ),
+        ]
+    )
+    gh_opener = ReplayOpener(gh_cassette, secrets=("dummy",))
+    gh_repo = GithubForge(gh_base, token="dummy", opener=gh_opener).repository(
+        "acme", "ws"
+    )
+    with pytest.raises(ForgeError) as err_envs:
+        gh_repo.environments()
+    assert err_envs.value.status == 403
+    with pytest.raises(ForgeError) as err_repo_sec:
+        gh_repo.secret_names()
+    assert err_repo_sec.value.status == 403
+    with pytest.raises(ForgeError) as err_env_sec:
+        gh_repo.secret_names(environment="govern")
+    assert err_env_sec.value.status == 403
+    gh_opener.verify_exhausted()
+
+    gt_base = "http://gitea.local/api/v1"
+    gt_cassette = Cassette()
+    gt_cassette.exchanges.append(
+        _exchange(
+            "GET",
+            f"{gt_base}/repos/acme/ws/actions/secrets",
+            403,
+            {"message": "denied"},
+        )
+    )
+    gt_opener = ReplayOpener(gt_cassette, secrets=("dummy",))
+    gt_repo = GiteaForge(gt_base, token="dummy", opener=gt_opener).repository(
+        "acme", "ws"
+    )
+    with pytest.raises(ForgeError) as err_gt:
+        gt_repo.secret_names()
+    assert err_gt.value.status == 403
+    gt_opener.verify_exhausted()
+
+    gl_base = "http://gitlab.local/api/v4"
+    gl_cassette = Cassette()
+    gl_cassette.exchanges.append(
+        _exchange(
+            "GET",
+            f"{gl_base}/projects/acme%2Fws/variables?per_page=100",
+            403,
+            {"message": "denied"},
+        )
+    )
+    gl_opener = ReplayOpener(gl_cassette, secrets=("dummy",))
+    gl_repo = GitlabForge(gl_base, token="dummy", opener=gl_opener).repository(
+        "acme", "ws"
+    )
+    with pytest.raises(ForgeError) as err_gl:
+        gl_repo.secret_names()
+    assert err_gl.value.status == 403
+    gl_opener.verify_exhausted()
+
+
+def test_download_asset_omits_credentials_for_foreign_hosts_on_gitlab_and_gitea() -> (
+    None
+):
+    """Foreign-host asset downloads never carry forge tokens; same-origin still do."""
+    import urllib.request
+    from email.message import Message
+    from typing import Any
+
+    seen: list[tuple[str, dict[str, str]]] = []
+
+    class _StubResp:
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+            self.status = 200
+            self.headers = Message()
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __enter__(self) -> _StubResp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    class _RecordingOpener:
+        def __init__(self, payloads: dict[str, bytes]) -> None:
+            self._payloads = payloads
+
+        def open(self, request: urllib.request.Request, timeout: float = 30.0) -> Any:
+            del timeout
+            hdrs = {k.lower(): v for k, v in request.header_items()}
+            seen.append((request.full_url, hdrs))
+            return _StubResp(self._payloads[request.full_url])
+
+    # GitLab: foreign asset (including deceptive /-/project/.../uploads/ path) sends
+    # zero PRIVATE-TOKEN headers; same-origin asset sends PRIVATE-TOKEN.
+    gl_base = "http://gitlab.local/api/v4"
+    gl_rel_url = f"{gl_base}/projects/acme%2Fws/releases/v1.0"
+    gl_links_url = f"{gl_base}/projects/acme%2Fws/releases/v1.0/assets/links"
+    gl_foreign_url = "https://cdn.other.example/pkg-1.0.whl"
+    gl_tricky_foreign_url = (
+        "https://attacker.example/-/project/99/uploads/secret/leak.whl"
+    )
+    gl_same_url = "http://gitlab.local/downloads/pkg-1.0.whl"
+    gl_opener = _RecordingOpener(
+        {
+            gl_rel_url: json.dumps({"tag_name": "v1.0"}).encode("utf-8"),
+            gl_links_url: json.dumps(
+                [
+                    {"id": 1, "name": "foreign.whl", "url": gl_foreign_url},
+                    {"id": 2, "name": "tricky.whl", "url": gl_tricky_foreign_url},
+                    {"id": 3, "name": "local.whl", "url": gl_same_url},
+                ]
+            ).encode("utf-8"),
+            gl_foreign_url: b"foreign-bytes",
+            gl_tricky_foreign_url: b"tricky-bytes",
+            gl_same_url: b"local-bytes",
+        }
+    )
+    gl_repo = GitlabForge(gl_base, token="gl-secret-tok", opener=gl_opener).repository(
+        "acme", "ws"
+    )
+    assert gl_repo.release.download_asset("v1.0", "foreign.whl") == b"foreign-bytes"
+    assert gl_repo.release.download_asset("v1.0", "tricky.whl") == b"tricky-bytes"
+    assert gl_repo.release.download_asset("v1.0", "local.whl") == b"local-bytes"
+    by_url = dict(seen)
+    assert "private-token" not in by_url[gl_foreign_url]
+    assert "authorization" not in by_url[gl_foreign_url]
+    assert "private-token" not in by_url[gl_tricky_foreign_url]
+    assert by_url[gl_same_url].get("private-token") == "gl-secret-tok"
+
+    # Gitea: foreign attachment URL sends zero Authorization headers; same-origin does.
+    seen.clear()
+    gt_base = "http://gitea.local/api/v1"
+    gt_rel_url = f"{gt_base}/repos/acme/ws/releases/tags/v1.0"
+    gt_assets_url = f"{gt_base}/repos/acme/ws/releases/7/assets"
+    gt_foreign_url = "https://cdn.other.example/gitea-pkg.whl"
+    gt_same_url = "http://gitea.local/attachments/gitea-pkg.whl"
+    gt_opener = _RecordingOpener(
+        {
+            gt_rel_url: json.dumps({"id": 7, "tag_name": "v1.0"}).encode("utf-8"),
+            gt_assets_url: json.dumps(
+                [
+                    {
+                        "id": 11,
+                        "name": "foreign.whl",
+                        "browser_download_url": gt_foreign_url,
+                        "size": 13,
+                    },
+                    {
+                        "id": 12,
+                        "name": "local.whl",
+                        "browser_download_url": gt_same_url,
+                        "size": 11,
+                    },
+                ]
+            ).encode("utf-8"),
+            gt_foreign_url: b"foreign-bytes",
+            gt_same_url: b"local-bytes",
+        }
+    )
+    gt_repo = GiteaForge(gt_base, token="gt-secret-tok", opener=gt_opener).repository(
+        "acme", "ws"
+    )
+    assert gt_repo.release.download_asset("v1.0", "foreign.whl") == b"foreign-bytes"
+    assert gt_repo.release.download_asset("v1.0", "local.whl") == b"local-bytes"
+    gt_by_url = dict(seen)
+    assert "authorization" not in gt_by_url[gt_foreign_url]
+    assert gt_by_url[gt_same_url].get("authorization") == "token gt-secret-tok"

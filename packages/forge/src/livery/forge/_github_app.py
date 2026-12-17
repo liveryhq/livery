@@ -38,9 +38,11 @@ ROLE_PERMISSIONS: dict[IdentityRole, dict[str, str]] = {
     },
     "automation": {
         "actions": "write",
+        "checks": "read",
         "contents": "write",
         "issues": "write",
         "pull_requests": "write",
+        "statuses": "read",
         "workflows": "write",
     },
     "admin": {

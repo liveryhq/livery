@@ -1,21 +1,24 @@
 """Security verification for admin-secret isolation and privilege boundaries.
 
-Provides offline and live checks for ``fm security.check`` and the
-``fm doctor`` security section, plus the three-tier secret exposure
-summary. Reads contracts, ``CODEOWNERS``, and generated workflow files
-strictly with the standard library so it stays free of dev-only extras.
+Provides offline and live checks for ``fm security.check``, the automatic
+offline ``security.check`` gate step in ``fm check``, and the ``fm doctor``
+security section, plus the three-tier secret exposure summary. Every check
+derives its expectations dynamically from ``all_credentials(root)``,
+``emitted_triggers(root)``, ``privileged_paths(root)``, and ``uv.lock`` /
+``toolroom.lock`` using only the Python standard library.
 """
 
 from __future__ import annotations
 
 import re
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
 import livery.footman as footman
 from livery.footman import Failed, Finding, doc, fail, group
-from livery.forge import Forge, Repository
+from livery.forge import Forge, ForgeError, Repository
 from livery.workshop._contract import load_contract
 from livery.workshop._extensions import workspace_root
 from livery.workshop._governance import (
@@ -33,45 +36,29 @@ security = group(
     help="Verify admin-secret isolation and privilege boundaries",
 )
 
-#: Secret names that must never live at repository scope on GitHub or
-#: remain unprotected on GitLab.
-PRIVILEGED_SECRETS: tuple[str, ...] = (
-    "FORGE_ADMIN_TOKEN",
-    "FORGE_TOKEN",
-    "PYPI_TOKEN",
-    "UV_PUBLISH_TOKEN",
-    "GITLAB_PUSH_TOKEN",
-    "RELEASE_SIGNING_KEY",
-)
-
 #: Canonical forge identity role names (``default`` is the implicit ephemeral
 #: job token in CI and everyday token at the desk; ``automation`` is the
 #: protected ``FORGE_TOKEN`` environment; ``admin`` is ``FORGE_ADMIN_TOKEN``;
 #: ``org`` is the organization-level role).
 IDENTITY_ROLES: tuple[str, ...] = ("default", "automation", "admin", "org")
 
-#: Default environment role for each standard CI credential name.
-SECRET_ROLES: dict[str, str] = {
-    "FORGE_ADMIN_TOKEN": "govern",
-    "FORGE_TOKEN": "automation",
-    "PYPI_TOKEN": "publish",
-    "UV_PUBLISH_TOKEN": "publish",
-    "RELEASE_SIGNING_KEY": "publish",
-}
-
-_RUNG_SECRET_RE = re.compile(r"RUNG_[A-Z0-9_]+\s*:\s*\$\{\{\s*secrets\.")
-_SECRET_REF_RE = re.compile(r"\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}")
-_ANY_SECRET_EXPR_RE = re.compile(r"\bsecrets\.([A-Za-z0-9_]+)\b")
-_QUEUE_PRIVILEGED_SECRETS: frozenset[str] = frozenset(
-    {
-        "FORGE_ADMIN_TOKEN",
-        "FORGE_TOKEN",
-        "PYPI_TOKEN",
-        "UV_PUBLISH_TOKEN",
-        "RELEASE_SIGNING_KEY",
-    }
+_RUNG_SECRET_RE = re.compile(r"RUNG_[A-Z0-9_]+\s*:\s*\$\{\{\s*secrets(?:\.|\[)")
+_SECRET_DOT_RE = re.compile(r"\bsecrets\.([A-Za-z0-9_]+)\b")
+_SECRET_BRACKET_RE = re.compile(r"\bsecrets\[\s*['\"]([A-Za-z0-9_]+)['\"]\s*\]")
+_INPUTS_EXPR_RE = re.compile(r"\$\{\{[^}]*\binputs\.")
+_PRIVILEGED_PR_PERMS: tuple[tuple[str, str], ...] = (
+    ("actions", "write"),
+    ("id-token", "write"),
+    ("packages", "write"),
+    ("pages", "write"),
+    ("security-events", "write"),
 )
-_PR_JOBS = ("legs", "check", "docs", "gate")
+_PEP503_NORM_RE = re.compile(r"[-_.]+")
+_REQ_SPLIT_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?\s*(.*)$")
+_SPEC_CLAUSE_RE = re.compile(
+    r"^(===|==|~=|!=|<=|>=|<|>)\s*([0-9]+(?:\.[0-9]+)*(?:\.\*)?)$"
+)
+_VERSION_PARTS_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)*)")
 
 
 @dataclass(frozen=True)
@@ -94,25 +81,73 @@ class TierEntry:
     exposure: str
 
 
-def _configured_privileged_secrets(root: Path) -> set[str]:
-    """All secret names requiring scoping/protection, including identities."""
+def _extract_secret_names(text: str) -> set[str]:
+    """Extract all non-``GITHUB_TOKEN`` secret names from dot or bracket syntax."""
+    names = set(_SECRET_DOT_RE.findall(text)) | set(_SECRET_BRACKET_RE.findall(text))
+    names.discard("GITHUB_TOKEN")
+    return names
+
+
+def secret_environment_map(root: Path) -> dict[str, str]:
+    """Derive ``secret_name -> target_environment`` from declarations and triggers."""
+    from livery.workshop._credentials import all_credentials
+    from livery.workshop._release_store import RELEASE_SIGNING_KEY_ENV
+    from livery.workshop._triggers import emitted_triggers
+
+    contract = load_contract(root / "workshop.toml")
+    envs = ci_environments(contract)
+    mapping: dict[str, str] = {
+        "PYPI_TOKEN": envs["publish"],
+        "UV_PUBLISH_TOKEN": envs["publish"],
+        RELEASE_SIGNING_KEY_ENV: envs["publish"],
+        "GITLAB_PUSH_TOKEN": envs["automation"],
+    }
+    try:
+        creds = all_credentials(root)
+    except Exception:
+        creds = ()
+    for cred in creds:
+        if cred.secret and cred.environment:
+            mapping[cred.secret] = cred.environment
+    try:
+        triggers = emitted_triggers(root)
+    except Exception:
+        triggers = ()
+    for point in triggers:
+        for job in point.jobs:
+            if not job.environment or not job.credentials:
+                continue
+            resolved_env = envs.get(job.environment, job.environment)
+            for spec in job.credentials:
+                if spec.secret_name and spec.secret_name not in mapping:
+                    mapping[spec.secret_name] = resolved_env
+    return mapping
+
+
+def declared_privileged_secrets(root: Path) -> frozenset[str]:
+    """All secret names requiring scoping/protection, derived from declarations."""
     from livery.workshop._tokens import all_identity_configs
 
-    names = set(PRIVILEGED_SECRETS)
+    names: set[str] = set(secret_environment_map(root))
     contract = load_contract(root / "workshop.toml")
     try:
         identities = all_identity_configs(contract)
     except BaseException:
-        return names
+        return frozenset(names)
     for cfg in identities.values():
-        names.add(cfg.effective_secret)
+        if cfg.effective_secret:
+            names.add(cfg.effective_secret)
         if cfg.deploy_key_secret:
             names.add(cfg.deploy_key_secret)
-    return names
+    return frozenset(names)
 
 
 def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
     """Classify the workspace's declared CI credentials into Tiers 1, 2, and 3."""
+    from livery.workshop._release_store import (
+        RELEASE_SIGNING_KEY_ENV,
+        release_sign_mode,
+    )
     from livery.workshop._tokens import all_identity_configs
 
     contract = load_contract(root / "workshop.toml")
@@ -148,19 +183,15 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
     if kind == "gitlab":
         govern_scope = "protected CI variable (main only)"
         automation_scope = "protected CI variable (main only)"
-        pypi_scope = "protected CI variable (main only)"
+        publish_scope = "protected CI variable (main only)"
     elif kind == "gitea":
         govern_scope = "unscoped (Gitea Actions lacks branch-scoped secrets)"
         automation_scope = "unscoped (Gitea Actions lacks branch-scoped secrets)"
-        pypi_scope = "unscoped (Gitea Actions lacks branch-scoped secrets)"
+        publish_scope = "unscoped (Gitea Actions lacks branch-scoped secrets)"
     else:
         govern_scope = f"environment {envs['govern']!r} (protected branches)"
         automation_scope = f"environment {envs['automation']!r} (protected branches)"
-        pypi_scope = f"environment {envs['publish']!r} (protected branches)"
-    from livery.workshop._release_store import (
-        RELEASE_SIGNING_KEY_ENV,
-        release_sign_mode,
-    )
+        publish_scope = f"environment {envs['publish']!r} (protected branches)"
 
     publish_secret_label = (
         f"PYPI_TOKEN / OIDC / {RELEASE_SIGNING_KEY_ENV}"
@@ -172,7 +203,7 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
             tier=1,
             secret=admin_label,
             scope=govern_scope,
-            jobs="govern (isolated python3 -I)",
+            jobs="govern (isolated python -I)",
             exposure=(
                 "protected from unmerged PRs and merged packages/*/ code"
                 if kind != "gitea"
@@ -184,8 +215,8 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
         TierEntry(
             tier=1,
             secret=publish_secret_label,
-            scope=pypi_scope,
-            jobs="publish (isolated python3 -I)",
+            scope=publish_scope,
+            jobs="publish (isolated python -I)",
             exposure=(
                 "protected from unmerged PRs and merged packages/*/ code"
                 if kind != "gitea"
@@ -368,15 +399,27 @@ def _check_codeowners(root: Path) -> list[Finding]:
     return findings
 
 
+def _actions_jobs(text: str) -> list[tuple[str, str]]:
+    """Return ``[(job_name, job_block), ...]`` from an Actions workflow YAML."""
+    jobs_match = re.search(r"(?m)^jobs:\n", text)
+    if jobs_match is None:
+        return []
+    jobs_text = text[jobs_match.end() :]
+    headers = list(re.finditer(r"(?m)^  ([A-Za-z0-9_-]+):\n", jobs_text))
+    result: list[tuple[str, str]] = []
+    for idx, match in enumerate(headers):
+        start = match.end()
+        end = headers[idx + 1].start() if idx + 1 < len(headers) else len(jobs_text)
+        result.append((match.group(1), jobs_text[start:end]))
+    return result
+
+
 def _actions_job_block(text: str, job_name: str) -> str:
     """Slice one top-level ``jobs.<job_name>`` block from Actions YAML text."""
-    marker = f"\n  {job_name}:\n"
-    start = text.find(marker)
-    if start == -1:
-        return ""
-    rest = text[start + len(marker) :]
-    next_job = re.search(r"\n  [A-Za-z0-9_-]+:\n", rest)
-    return rest[: next_job.start()] if next_job else rest
+    for name, block in _actions_jobs(text):
+        if name == job_name:
+            return block
+    return ""
 
 
 def _gitlab_job_block(text: str, job_name: str) -> str:
@@ -394,21 +437,21 @@ def _gitlab_job_block(text: str, job_name: str) -> str:
     return rest[: next_job.start()] if next_job else rest
 
 
-def _isolated_block_ok(block: str, module: str) -> bool:
-    """Whether rendered job *block* runs *module* via static Tier 1 isolation."""
+def _isolated_block_ok(block: str, module: str, *, has_uv_lock: bool = False) -> bool:
+    """Whether rendered job *block* runs *module* via strict Tier 1 isolation."""
     has_hash_pinned = (
         "uv venv --no-config" in block
         and "uv pip install --no-config" in block
         and "--no-deps" in block
         and ("--require-hashes" in block or "--no-index" in block)
     )
-    has_uv_isolated = (
-        "uv run --no-config --isolated --no-project" in block
-        or "uv run --isolated --no-project" in block
+    has_uv_isolated = "uv run --no-config --isolated --no-project" in block
+    install_ok = (
+        has_hash_pinned if has_uv_lock else (has_hash_pinned or has_uv_isolated)
     )
     return (
         module in block
-        and (has_hash_pinned or has_uv_isolated)
+        and install_ok
         and ("python -I" in block or "python3 -I" in block)
         and "setup.sh" not in block
         and "tomllib" not in block
@@ -429,14 +472,32 @@ def _branch_pattern_matches_queue(pattern: str) -> bool:
     return re.fullmatch(escaped, probe) is not None
 
 
-def _actions_push_triggers_queue_branch(text: str) -> bool:
-    """Whether an Actions ``on: push:`` trigger can match ``livery-queue/**``."""
-    on_match = re.search(r"(?m)^on:\n", text)
+def _actions_on_block(text: str) -> str:
+    """Slice the top-level ``on:`` block (or inline value) from Actions YAML."""
+    inline_match = re.search(r"(?m)^on:[ \t]+(.+)$", text)
+    if inline_match is not None:
+        return inline_match.group(1)
+    on_match = re.search(r"(?m)^on:[ \t]*\n", text)
     if on_match is None:
-        return False
+        return ""
     rest = text[on_match.end() :]
     end_match = re.search(r"(?m)^[A-Za-z0-9_-]+:", rest)
-    on_block = rest[: end_match.start()] if end_match else rest
+    return rest[: end_match.start()] if end_match else rest
+
+
+def _actions_workflow_triggers_pr(text: str) -> bool:
+    """Whether an Actions workflow triggers on pull_request or pull_request_target."""
+    on_block = _actions_on_block(text)
+    if not on_block:
+        return False
+    return bool(re.search(r"(?m)(?:^  |[\[\s,])pull_request(?:_target)?\b", on_block))
+
+
+def _actions_push_triggers_queue_branch(text: str) -> bool:
+    """Whether an Actions ``on: push:`` trigger can match ``livery-queue/**``."""
+    on_block = _actions_on_block(text)
+    if not on_block:
+        return False
     push_match = re.search(r"(?m)^  push:[ \t]*\n?", on_block)
     if push_match is None:
         return False
@@ -490,14 +551,71 @@ def _actions_expr_guards_main_ref(expr: str) -> bool:
     return True
 
 
+def _actions_expr_excludes_pr(expr: str) -> bool:
+    """Whether Actions ``if:`` *expr* prevents execution on PR events."""
+    cleaned = expr.strip()
+    if not cleaned:
+        return False
+    for branch in cleaned.split("||"):
+        part = branch.strip()
+        eq_events = re.findall(r"""github\.event_name\s*==\s*['"]([^'"]+)['"]""", part)
+        if eq_events and all(
+            ev not in ("pull_request", "pull_request_target") for ev in eq_events
+        ):
+            continue
+        excludes_pr = (
+            "github.event_name != 'pull_request'" in part
+            or 'github.event_name != "pull_request"' in part
+        )
+        excludes_prt = (
+            "github.event_name != 'pull_request_target'" in part
+            or 'github.event_name != "pull_request_target"' in part
+        )
+        if excludes_pr and excludes_prt:
+            continue
+        return False
+    return True
+
+
+def _actions_run_bodies(block: str) -> list[str]:
+    """Extract every ``run:`` command string (single or multiline) from a job block."""
+    bodies: list[str] = []
+    lines = block.splitlines()
+    idx = 0
+    while idx < len(lines):
+        match = re.match(r"^(\s*(?:-\s+)?)run:[ \t]*(.*)$", lines[idx])
+        if match is None:
+            idx += 1
+            continue
+        key_indent = len(match.group(1))
+        rest = match.group(2).strip()
+        if rest in ("|", "|-", "|+", ">", ">-", ">+"):
+            chunk: list[str] = []
+            idx += 1
+            while idx < len(lines):
+                line = lines[idx]
+                if not line.strip():
+                    chunk.append("")
+                    idx += 1
+                    continue
+                indent = len(line) - len(line.lstrip(" "))
+                if indent <= key_indent:
+                    break
+                chunk.append(line)
+                idx += 1
+            bodies.append("\n".join(chunk))
+        else:
+            bodies.append(rest)
+            idx += 1
+    return bodies
+
+
 def _actions_block_privileges(block: str) -> list[str]:
     """Privilege markers present in an Actions job or step *block*."""
     reasons: list[str] = []
     if re.search(r"(?m)^    environment:", block):
         reasons.append("environment")
-    secrets = sorted(
-        {s for s in _ANY_SECRET_EXPR_RE.findall(block) if s != "GITHUB_TOKEN"}
-    )
+    secrets = sorted(_extract_secret_names(block))
     if secrets:
         reasons.append(f"secrets({', '.join(secrets)})")
     if (
@@ -515,24 +633,13 @@ def _check_actions_queue_branch_isolation(
     """Fail if any privileged job or step in *wf* can run on ``livery-queue/**``."""
     if not _actions_push_triggers_queue_branch(text):
         return []
-    jobs_match = re.search(r"(?m)^jobs:\n", text)
-    if jobs_match is None:
-        return []
-    jobs_text = text[jobs_match.end() :]
-    headers = list(re.finditer(r"(?m)^  ([A-Za-z0-9_-]+):\n", jobs_text))
     findings: list[Finding] = []
     rel = wf.relative_to(root).as_posix()
-    for idx, match in enumerate(headers):
-        job_name = match.group(1)
-        start = match.end()
-        end = headers[idx + 1].start() if idx + 1 < len(headers) else len(jobs_text)
-        block = jobs_text[start:end]
+    for job_name, block in _actions_jobs(text):
         if_match = re.search(r"(?m)^    if:\s*(.+)$", block)
         job_if = if_match.group(1).strip() if if_match else ""
         job_guarded = _actions_expr_guards_main_ref(job_if)
 
-        # Job-level privilege markers (environment, permissions: pages: write,
-        # deploy-pages, or non-GITHUB_TOKEN secrets outside guarded steps).
         steps_match = re.search(r"(?m)^    steps:\n", block)
         header_block = block[: steps_match.start()] if steps_match else block
         steps_block = block[steps_match.end() :] if steps_match else ""
@@ -571,6 +678,89 @@ def _check_actions_queue_branch_isolation(
     return findings
 
 
+def _check_actions_pr_and_run_invariants(
+    root: Path, wf: Path, text: str
+) -> list[Finding]:
+    """Check every Actions workflow for ``inputs.*`` in ``run:`` and PR invariants."""
+    findings: list[Finding] = []
+    rel = wf.relative_to(root).as_posix()
+    prog = footman.prog()
+    triggers_pr = _actions_workflow_triggers_pr(text)
+
+    for job_name, block in _actions_jobs(text):
+        # 1. Never expand untrusted `${{ inputs.* }}` directly inside any `run:` block.
+        for run_body in _actions_run_bodies(block):
+            if _INPUTS_EXPR_RE.search(run_body):
+                findings.append(
+                    Finding(
+                        "security: workflows",
+                        f"job {job_name!r} in {rel} expands untrusted inputs.*"
+                        " directly inside run:",
+                        "pass inputs.* through step env: and reference the quoted"
+                        " shell variable",
+                    )
+                )
+                break
+
+        if not triggers_pr:
+            continue
+
+        if_match = re.search(r"(?m)^    if:\s*(.+)$", block)
+        job_if = if_match.group(1).strip() if if_match else ""
+        if _actions_expr_excludes_pr(job_if):
+            continue
+
+        # 2. PR-reachable job: check forbidden write perms and non-GITHUB_TOKEN secrets.
+        steps_match = re.search(r"(?m)^    steps:\n", block)
+        header_block = block[: steps_match.start()] if steps_match else block
+        steps_block = block[steps_match.end() :] if steps_match else ""
+
+        for perm_key, perm_val in _PRIVILEGED_PR_PERMS:
+            if re.search(
+                rf"(?m)^      {re.escape(perm_key)}:\s*{perm_val}\b", header_block
+            ):
+                findings.append(
+                    Finding(
+                        "security: workflows",
+                        f"PR-reachable job {job_name!r} in {rel} requests"
+                        f" {perm_key}: {perm_val}",
+                        f"move {perm_key}: {perm_val} to a merge-only job or"
+                        f" run `{prog} sync`",
+                    )
+                )
+
+        if job_name == "check" and re.search(
+            r"(?m)^      contents:\s*write\b", header_block
+        ):
+            findings.append(
+                Finding(
+                    "security: workflows",
+                    f"check job in {rel} requests contents: write"
+                    " (fork PRs require read-only check legs)",
+                    f"run `{prog} sync` to regenerate workflows",
+                )
+            )
+
+        pr_secrets: set[str] = set(_extract_secret_names(header_block))
+        if steps_block:
+            for step_chunk in re.split(r"(?m)^      - ", steps_block)[1:]:
+                step_if_match = re.search(r"(?m)^(?:        )?if:\s*(.+)$", step_chunk)
+                step_if = step_if_match.group(1).strip() if step_if_match else ""
+                if _actions_expr_excludes_pr(step_if):
+                    continue
+                pr_secrets.update(_extract_secret_names(step_chunk))
+        if pr_secrets:
+            findings.append(
+                Finding(
+                    "security: workflows",
+                    f"PR-reachable job {job_name!r} in {rel}"
+                    f" references secret(s): {', '.join(sorted(pr_secrets))}",
+                    "remove secrets from PR-reachable jobs",
+                )
+            )
+    return findings
+
+
 _GITLAB_RESERVED_KEYS: frozenset[str] = frozenset(
     {
         "workflow",
@@ -587,10 +777,13 @@ _GITLAB_RESERVED_KEYS: frozenset[str] = frozenset(
 )
 
 
-def _check_gitlab_queue_branch_isolation(text: str) -> list[Finding]:
+def _check_gitlab_queue_branch_isolation(
+    root: Path, text: str, isolated_job_names: set[str]
+) -> list[Finding]:
     """Fail if any privileged GitLab job can trigger on ``livery-queue/**``."""
     if "livery-queue" not in text:
         return []
+    privileged_secrets = declared_privileged_secrets(root)
     headers = list(re.finditer(r"(?m)^([A-Za-z0-9_.-]+):\n", text))
     findings: list[Finding] = []
     for idx, match in enumerate(headers):
@@ -605,10 +798,12 @@ def _check_gitlab_queue_branch_isolation(text: str) -> list[Finding]:
             reasons.append("environment")
         if job_name == "pages":
             reasons.append("pages deploy")
-        for secret in sorted(_QUEUE_PRIVILEGED_SECRETS):
+        for secret in sorted(privileged_secrets):
+            if job_name == "gate" and secret == "GITLAB_PUSH_TOKEN":
+                continue
             if f"${secret}" in block or f"${{{secret}}}" in block:
                 reasons.append(secret)
-        if job_name in ("govern", "publish", "queue") and not reasons:
+        if job_name in isolated_job_names and not reasons:
             reasons.append(f"{job_name} privileged job")
         if not reasons:
             continue
@@ -646,31 +841,189 @@ def _check_gitlab_queue_branch_isolation(text: str) -> list[Finding]:
     return findings
 
 
-def _extra_isolated_jobs(root: Path) -> list[tuple[str, str, str, str]]:
-    """Non-builtin isolated Tier 1 jobs: ``(workflow, job, module, environment)``."""
+@dataclass(frozen=True)
+class _ExpectedJob:
+    """One expected workflow job derived from ``emitted_triggers(root)``."""
+
+    workflow: str
+    job_name: str
+    trigger_name: str
+    isolated: str
+    environment: str
+    unprivileged_release_build: bool = False
+    required: bool = True
+
+
+def _expected_jobs(root: Path, host_kind: str) -> list[_ExpectedJob]:
+    """Derive expected isolated, env-bearing, and release jobs from triggers."""
     from livery.workshop._triggers import emitted_triggers, queue_enabled
 
-    builtin = {("ci.yml", "govern"), ("release.yml", "publish")}
-    found: list[tuple[str, str, str, str]] = []
-    seen: set[tuple[str, str]] = set(builtin)
+    found: list[_ExpectedJob] = []
+    seen: set[tuple[str, str]] = set()
     try:
         all_triggers = emitted_triggers(root)
     except Exception:
         all_triggers = ()
     for point in all_triggers:
         for job in point.jobs:
-            if job.joins or not job.isolated:
+            if job.joins:
                 continue
+            if job.only_hosts and host_kind not in job.only_hosts:
+                continue
+            if job.when is not None:
+                try:
+                    if not job.when(root):
+                        continue
+                except Exception:
+                    continue
             key = (point.workflow, job.name)
             if key in seen:
                 continue
             seen.add(key)
-            found.append((point.workflow, job.name, job.isolated, job.environment))
+            found.append(
+                _ExpectedJob(
+                    workflow=point.workflow,
+                    job_name=job.name,
+                    trigger_name=point.name,
+                    isolated=job.isolated,
+                    environment=job.environment,
+                    unprivileged_release_build=(
+                        point.name == "release" and job.name == "build"
+                    ),
+                )
+            )
     if queue_enabled(root) and ("queue.yml", "queue") not in seen:
         found.append(
-            ("queue.yml", "queue", "livery.extensions.queue._entry", "automation")
+            _ExpectedJob(
+                workflow="queue.yml",
+                job_name="queue",
+                trigger_name="queue",
+                isolated="livery.extensions.queue._entry",
+                environment="automation",
+                required=False,
+            )
         )
     return found
+
+
+def _parse_version_tuple(raw: str) -> tuple[int, ...] | None:
+    match = _VERSION_PARTS_RE.match(raw.strip())
+    if match is None:
+        return None
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def _pad_versions(
+    a: tuple[int, ...], b: tuple[int, ...]
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    size = max(len(a), len(b))
+    return a + (0,) * (size - len(a)), b + (0,) * (size - len(b))
+
+
+def _version_satisfies_specifiers(version: tuple[int, ...], spec_str: str) -> bool:
+    """Evaluate a comma-separated PEP 440 version specifier string against *version*."""
+    cleaned = spec_str.split(";", 1)[0].strip()
+    if not cleaned:
+        return True
+    for raw_clause in cleaned.split(","):
+        clause = raw_clause.strip()
+        if not clause:
+            continue
+        match = _SPEC_CLAUSE_RE.match(clause)
+        if match is None:
+            continue
+        op, raw_rhs = match.group(1), match.group(2)
+        wildcard = raw_rhs.endswith(".*")
+        rhs_text = raw_rhs[:-2] if wildcard else raw_rhs
+        rhs = _parse_version_tuple(rhs_text)
+        if rhs is None:
+            continue
+        if op in ("==", "===") and wildcard:
+            lhs_prefix, rhs_pad = _pad_versions(version[: len(rhs)], rhs)
+            if lhs_prefix != rhs_pad:
+                return False
+            continue
+        if op == "!=" and wildcard:
+            lhs_prefix, rhs_pad = _pad_versions(version[: len(rhs)], rhs)
+            if lhs_prefix == rhs_pad:
+                return False
+            continue
+        lhs_p, rhs_p = _pad_versions(version, rhs)
+        if op in ("==", "===") and lhs_p != rhs_p:
+            return False
+        if op == "!=" and lhs_p == rhs_p:
+            return False
+        if op == "<" and not (lhs_p < rhs_p):
+            return False
+        if op == "<=" and not (lhs_p <= rhs_p):
+            return False
+        if op == ">" and not (lhs_p > rhs_p):
+            return False
+        if op == ">=" and not (lhs_p >= rhs_p):
+            return False
+        if op == "~=":
+            if lhs_p < rhs_p:
+                return False
+            if len(rhs) >= 2:
+                upper = (*rhs[:-2], rhs[-2] + 1)
+                lhs_u, upper_p = _pad_versions(version, upper)
+                if not (lhs_u < upper_p):
+                    return False
+    return True
+
+
+def _check_uv_build_ranges(root: Path) -> list[Finding]:
+    """Flag workspace package ``uv_build`` constraints unsatisfied by pinned ``uv``."""
+    from livery.workshop._entry import locked_uv_version
+    from livery.workshop._packages import _RUNTIME_MANIFEST, discover_packages
+
+    uv_ver = locked_uv_version(root)
+    if not uv_ver:
+        return []
+    uv_tuple = _parse_version_tuple(uv_ver)
+    if uv_tuple is None:
+        return []
+    try:
+        packages = discover_packages(root)
+    except Exception:
+        return []
+
+    findings: list[Finding] = []
+    for pkg in packages:
+        manifest = pkg.directory / _RUNTIME_MANIFEST
+        if not manifest.is_file():
+            continue
+        try:
+            data = tomllib.loads(manifest.read_text("utf-8"))
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            continue
+        build_sys = data.get("build-system")
+        if not isinstance(build_sys, dict):
+            continue
+        requires = build_sys.get("requires")
+        if not isinstance(requires, list):
+            continue
+        for req in requires:
+            if not isinstance(req, str):
+                continue
+            m = _REQ_SPLIT_RE.match(req.strip())
+            if m is None:
+                continue
+            pkg_name = _PEP503_NORM_RE.sub("-", m.group(1)).lower()
+            if pkg_name != "uv-build":
+                continue
+            spec = m.group(2)
+            if not _version_satisfies_specifiers(uv_tuple, spec):
+                rel = manifest.relative_to(root).as_posix()
+                findings.append(
+                    Finding(
+                        "security: build-backend",
+                        f"{rel} declares {req!r}, which excludes pinned uv {uv_ver}",
+                        f"align the uv_build upper bound in {rel} to include"
+                        f" {uv_ver} so isolated jobs use uv's built-in backend",
+                    )
+                )
+    return findings
 
 
 def _check_workflows(root: Path) -> list[Finding]:
@@ -685,6 +1038,8 @@ def _check_workflows(root: Path) -> list[Finding]:
         return []
     host_kind = host_override or default_ci_host(kind)
     envs = ci_environments(contract)
+    has_uv_lock = (root / "uv.lock").is_file()
+    expected = _expected_jobs(root, host_kind)
     findings: list[Finding] = []
     prog = footman.prog()
 
@@ -701,46 +1056,46 @@ def _check_workflows(root: Path) -> list[Finding]:
                     f"run `{prog} sync` so .repo.env maps to non-secret vars",
                 )
             )
-        govern = _gitlab_job_block(text, "govern")
-        if govern and not _isolated_block_ok(govern, "livery.workshop._govern_entry"):
-            findings.append(
-                Finding(
-                    "security: workflows",
-                    "govern job in .gitlab-ci.yml is not isolated under python3 -I",
-                    f"run `{prog} sync` to regenerate .gitlab-ci.yml",
-                )
-            )
-        publish = _gitlab_job_block(text, "publish")
-        if publish:
-            if "git merge-base --is-ancestor" not in publish:
+        isolated_names = {spec.job_name for spec in expected if spec.isolated}
+        for spec in expected:
+            if not spec.isolated:
+                continue
+            block = _gitlab_job_block(text, spec.job_name)
+            if not block:
+                if spec.required:
+                    findings.append(
+                        Finding(
+                            "security: workflows",
+                            f"expected Tier 1 job {spec.job_name!r} is missing from"
+                            " .gitlab-ci.yml",
+                            f"run `{prog} sync` to regenerate .gitlab-ci.yml",
+                        )
+                    )
+                continue
+            if spec.trigger_name == "release" and (
+                "git merge-base --is-ancestor" not in block
+                and "CI_DEFAULT_BRANCH" not in block
+            ):
                 findings.append(
                     Finding(
                         "security: workflows",
-                        "publish job in .gitlab-ci.yml lacks ref ancestry check",
+                        f"{spec.job_name} job in .gitlab-ci.yml lacks ref"
+                        " ancestry check",
                         f"run `{prog} sync` to regenerate .gitlab-ci.yml",
                     )
                 )
-            if not _isolated_block_ok(publish, "livery.workshop._publish_entry"):
+            if not _isolated_block_ok(block, spec.isolated, has_uv_lock=has_uv_lock):
                 findings.append(
                     Finding(
                         "security: workflows",
-                        "publish job in .gitlab-ci.yml is not isolated under"
-                        " python3 -I",
-                        f"run `{prog} sync` to regenerate .gitlab-ci.yml",
-                    )
-                )
-        for _wf, job_name, module, _job_env in _extra_isolated_jobs(root):
-            block = _gitlab_job_block(text, job_name)
-            if block and not _isolated_block_ok(block, module):
-                findings.append(
-                    Finding(
-                        "security: workflows",
-                        f"{job_name} job in .gitlab-ci.yml is not isolated"
+                        f"{spec.job_name} job in .gitlab-ci.yml is not isolated"
                         " under python3 -I",
                         f"run `{prog} sync` to regenerate .gitlab-ci.yml",
                     )
                 )
-        findings.extend(_check_gitlab_queue_branch_isolation(text))
+        findings.extend(
+            _check_gitlab_queue_branch_isolation(root, text, isolated_names)
+        )
         if not findings:
             findings.append(
                 Finding(
@@ -755,9 +1110,11 @@ def _check_workflows(root: Path) -> list[Finding]:
     if not wf_dir.is_dir():
         return []
 
-    workflow_files = sorted(wf_dir.glob("*.yml"))
+    workflow_files = sorted(wf_dir.glob("*.yml"), key=lambda p: p.as_posix())
+    wf_texts: dict[str, str] = {}
     for wf in workflow_files:
         text = wf.read_text("utf-8")
+        wf_texts[wf.name] = text
         if _RUNG_SECRET_RE.search(text):
             findings.append(
                 Finding(
@@ -767,149 +1124,81 @@ def _check_workflows(root: Path) -> list[Finding]:
                 )
             )
         findings.extend(_check_actions_queue_branch_isolation(root, wf, text))
+        findings.extend(_check_actions_pr_and_run_invariants(root, wf, text))
 
-    ci_path = wf_dir / "ci.yml"
-    if ci_path.is_file():
-        ci_text = ci_path.read_text("utf-8")
-        for pr_job in _PR_JOBS:
-            block = _actions_job_block(ci_text, pr_job)
-            bad = sorted(
-                {s for s in _SECRET_REF_RE.findall(block) if s != "GITHUB_TOKEN"}
-            )
-            if bad:
+    # Derive expected isolated, environment-bearing, and release jobs from triggers.
+    for spec in expected:
+        wf_path = wf_dir / spec.workflow
+        rel = wf_path.relative_to(root).as_posix()
+        wf_text = wf_texts.get(spec.workflow)
+        if wf_text is None:
+            if spec.isolated and spec.required:
                 findings.append(
                     Finding(
                         "security: workflows",
-                        f"PR-reachable job {pr_job!r} in {ci_path.relative_to(root)}"
-                        f" references secret(s): {', '.join(bad)}",
-                        "remove secrets from PR-reachable jobs",
-                    )
-                )
-        check_job = _actions_job_block(ci_text, "check")
-        if check_job and "contents: write" in check_job:
-            findings.append(
-                Finding(
-                    "security: workflows",
-                    f"check job in {ci_path.relative_to(root)} requests"
-                    " contents: write (fork PRs require read-only check legs)",
-                    f"run `{prog} sync` to regenerate workflows",
-                )
-            )
-        govern = _actions_job_block(ci_text, "govern")
-        if govern:
-            if (
-                host_kind == "github-actions"
-                and f"    environment: {envs['govern']}\n" not in govern
-            ):
-                findings.append(
-                    Finding(
-                        "security: workflows",
-                        f"govern job in {ci_path.relative_to(root)} does not"
-                        f" declare environment: {envs['govern']}",
+                        f"expected Tier 1 workflow {rel} (for job"
+                        f" {spec.job_name!r}) is missing",
                         f"run `{prog} sync` to regenerate workflows",
                     )
                 )
-            if not _isolated_block_ok(govern, "livery.workshop._govern_entry"):
+            continue
+        block = _actions_job_block(wf_text, spec.job_name)
+        if not block:
+            if spec.isolated and spec.required:
                 findings.append(
                     Finding(
                         "security: workflows",
-                        f"govern job in {ci_path.relative_to(root)} is not"
-                        " isolated under python3 -I",
+                        f"expected Tier 1 job {spec.job_name!r} is missing from {rel}",
                         f"run `{prog} sync` to regenerate workflows",
                     )
                 )
-
-    scheduled_path = wf_dir / "scheduled.yml"
-    if scheduled_path.is_file() and host_kind == "github-actions":
-        scheduled_text = scheduled_path.read_text("utf-8")
-        scheduled_job = _actions_job_block(scheduled_text, "scheduled")
-        if (
-            scheduled_job
-            and f"    environment: {envs['automation']}\n" not in scheduled_job
-        ):
-            findings.append(
-                Finding(
-                    "security: workflows",
-                    f"scheduled job in {scheduled_path.relative_to(root)} does not"
-                    f" declare environment: {envs['automation']}",
-                    f"run `{prog} sync` to regenerate workflows",
-                )
-            )
-
-    release_path = wf_dir / "release.yml"
-    if release_path.is_file():
-        rel_text = release_path.read_text("utf-8")
-        build_job = _actions_job_block(rel_text, "build")
-        if build_job:
-            bad_build = sorted(
-                {s for s in _SECRET_REF_RE.findall(build_job) if s != "GITHUB_TOKEN"}
-            )
+            continue
+        if spec.unprivileged_release_build:
+            bad_build = sorted(_extract_secret_names(block))
             if bad_build:
                 findings.append(
                     Finding(
                         "security: workflows",
-                        f"unprivileged build job in {release_path.relative_to(root)}"
+                        f"unprivileged build job in {rel}"
                         f" references secret(s): {', '.join(bad_build)}",
                         "remove secrets from the unprivileged release build job",
                     )
                 )
-        publish = _actions_job_block(rel_text, "publish")
-        if publish:
-            if (
-                host_kind == "github-actions"
-                and f"    environment: {envs['publish']}\n" not in publish
-            ):
+        if host_kind == "github-actions" and spec.environment:
+            resolved_env = envs.get(spec.environment, spec.environment)
+            has_env = (
+                f"    environment: {resolved_env}\n" in block
+                or f"    environment:\n      name: {resolved_env}\n" in block
+            )
+            if not has_env:
                 findings.append(
                     Finding(
                         "security: workflows",
-                        f"publish job in {release_path.relative_to(root)} does"
-                        f" not declare environment: {envs['publish']}",
-                        f"run `{prog} sync` to regenerate workflows",
-                    )
-                )
-            if "git merge-base --is-ancestor" not in publish:
-                findings.append(
-                    Finding(
-                        "security: workflows",
-                        f"publish job in {release_path.relative_to(root)} lacks"
-                        " inputs.ref ancestry verification",
-                        f"run `{prog} sync` to regenerate workflows",
-                    )
-                )
-            if not _isolated_block_ok(publish, "livery.workshop._publish_entry"):
-                findings.append(
-                    Finding(
-                        "security: workflows",
-                        f"publish job in {release_path.relative_to(root)} is"
-                        " not isolated under python3 -I",
-                        f"run `{prog} sync` to regenerate workflows",
-                    )
-                )
-
-    for wf_name, job_name, module, job_env in _extra_isolated_jobs(root):
-        wf_path = wf_dir / wf_name
-        if not wf_path.is_file():
-            continue
-        block = _actions_job_block(wf_path.read_text("utf-8"), job_name)
-        if not block:
-            continue
-        if host_kind == "github-actions" and job_env:
-            resolved_env = envs.get(job_env, job_env)
-            if f"    environment: {resolved_env}\n" not in block:
-                findings.append(
-                    Finding(
-                        "security: workflows",
-                        f"{job_name} job in {wf_path.relative_to(root)} does not"
+                        f"{spec.job_name} job in {rel} does not"
                         f" declare environment: {resolved_env}",
                         f"run `{prog} sync` to regenerate workflows",
                     )
                 )
-        if not _isolated_block_ok(block, module):
+        if (
+            spec.trigger_name == "release"
+            and spec.isolated
+            and "git merge-base --is-ancestor" not in block
+        ):
             findings.append(
                 Finding(
                     "security: workflows",
-                    f"{job_name} job in {wf_path.relative_to(root)} is not"
-                    " isolated under python3 -I",
+                    f"{spec.job_name} job in {rel} lacks"
+                    " inputs.ref ancestry verification",
+                    f"run `{prog} sync` to regenerate workflows",
+                )
+            )
+        if spec.isolated and not _isolated_block_ok(
+            block, spec.isolated, has_uv_lock=has_uv_lock
+        ):
+            findings.append(
+                Finding(
+                    "security: workflows",
+                    f"{spec.job_name} job in {rel} is not isolated under python3 -I",
                     f"run `{prog} sync` to regenerate workflows",
                 )
             )
@@ -926,7 +1215,6 @@ def _check_workflows(root: Path) -> list[Finding]:
 
 def _check_identities(root: Path) -> list[Finding]:
     """Validate ``[forge.identity.*]`` declarations in ``workshop.toml``."""
-    from livery.footman import Failed
     from livery.workshop._tokens import all_identity_configs
 
     contract = load_contract(root / "workshop.toml")
@@ -986,7 +1274,28 @@ def offline_security_findings(root: Path) -> list[Finding]:
     findings.extend(_check_identities(root))
     findings.extend(_check_codeowners(root))
     findings.extend(_check_workflows(root))
+    findings.extend(_check_uv_build_ranges(root))
     return findings
+
+
+def gate_security_findings(root: Path) -> list[Finding]:
+    """Offline structural security findings enforced by the ``fm check`` gate.
+
+    Keeps solo-mode ``approvals = 0`` advisory and omits the missing-``[owners]``
+    failure on workspaces that have not declared ``[owners]`` yet, while failing
+    on every workflow, ``CODEOWNERS``, identity, and ``uv_build`` violation.
+    """
+    if not (root / "workshop.toml").is_file():
+        return []
+    findings = offline_security_findings(root)
+    return [
+        finding
+        for finding in findings
+        if not (
+            finding.what == "security: owners"
+            and "no root [owners] declared" in finding.found
+        )
+    ]
 
 
 def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[Finding]:
@@ -1057,80 +1366,147 @@ def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[F
                 )
 
     if kind == "github":
-        existing_envs = {env.name: env for env in repo.environments()}
-        cfg = contract_config(root)
-        declared_managed = cfg.environments or ()
-        managed_by_name = {env.name: env for env in declared_managed}
-        for env_name, env_cfg in managed_by_name.items():
-            info = existing_envs.get(env_name)
-            if info is None:
-                findings.append(
-                    Finding(
-                        "security: environments",
-                        f"GitHub environment {env_name!r} is missing",
-                        f"run `{prog} workflow.configure` to create and lock it",
-                    )
+        try:
+            default_perm = repo.default_workflow_permissions()
+        except ForgeError:
+            default_perm = ""
+        if default_perm == "write":
+            findings.append(
+                Finding(
+                    "security: workflow-permissions",
+                    "repository default GITHUB_TOKEN permission is 'write'",
+                    "set Actions default workflow permissions to 'read'"
+                    " in repository settings",
                 )
-            elif env_cfg.protected_branches_only and not info.protected_branches_only:
-                findings.append(
-                    Finding(
-                        "security: environments",
-                        f"GitHub environment {env_name!r} is not restricted to"
-                        " protected branches",
-                        f"run `{prog} workflow.configure` to lock {env_name!r}",
-                    )
-                )
-            else:
-                env_secrets = [s.name for s in repo.secret_names(environment=env_name)]
-                listed = ", ".join(env_secrets) if env_secrets else "none"
-                findings.append(
-                    Finding(
-                        f"security: environment {env_name}: protected branches"
-                        f" only (secrets: {listed})"
-                    )
-                )
-        known_envs = set(managed_by_name) | preserved_environments(root)
-        from livery.workshop._triggers import emitted_triggers
+            )
 
-        if any(
-            job.name == "pages" and (job.when is None or job.when(root))
-            for point in emitted_triggers(root)
-            for job in point.jobs
-            if not job.joins
-        ):
-            known_envs.add("github-pages")
-        for extra_name in sorted(set(existing_envs) - known_envs):
+        existing_envs: dict[str, object] | None = None
+        try:
+            existing_envs = {env.name: env for env in repo.environments()}
+        except ForgeError as error:
             findings.append(
                 Finding(
                     "security: environments",
-                    f"GitHub environment {extra_name!r} is not declared in the"
-                    " contract",
-                    f"run `{prog} workflow.configure` to remove stale environments",
+                    f"cannot read GitHub environments ({error})",
+                    "authenticate with an admin credential that can read"
+                    " repository environments",
                 )
             )
-        for secret in repo.secret_names():
+
+        if existing_envs is not None:
+            cfg = contract_config(root)
+            declared_managed = cfg.environments or ()
+            managed_by_name = {env.name: env for env in declared_managed}
+            for env_name, env_cfg in managed_by_name.items():
+                info = existing_envs.get(env_name)
+                if info is None:
+                    findings.append(
+                        Finding(
+                            "security: environments",
+                            f"GitHub environment {env_name!r} is missing",
+                            f"run `{prog} workflow.configure` to create and lock it",
+                        )
+                    )
+                elif env_cfg.protected_branches_only and not getattr(
+                    info, "protected_branches_only", False
+                ):
+                    findings.append(
+                        Finding(
+                            "security: environments",
+                            f"GitHub environment {env_name!r} is not restricted to"
+                            " protected branches",
+                            f"run `{prog} workflow.configure` to lock {env_name!r}",
+                        )
+                    )
+                else:
+                    try:
+                        env_secrets = [
+                            s.name for s in repo.secret_names(environment=env_name)
+                        ]
+                    except ForgeError as error:
+                        findings.append(
+                            Finding(
+                                "security: secrets",
+                                f"cannot read secrets for environment {env_name!r}"
+                                f" ({error})",
+                                "authenticate with an admin credential that can"
+                                " read Actions environment secrets",
+                            )
+                        )
+                    else:
+                        listed = ", ".join(env_secrets) if env_secrets else "none"
+                        findings.append(
+                            Finding(
+                                f"security: environment {env_name}: protected"
+                                f" branches only (secrets: {listed})"
+                            )
+                        )
+            known_envs = set(managed_by_name) | preserved_environments(root)
+            from livery.workshop._triggers import emitted_triggers
+
+            if any(
+                job.name == "pages" and (job.when is None or job.when(root))
+                for point in emitted_triggers(root)
+                for job in point.jobs
+                if not job.joins
+            ):
+                known_envs.add("github-pages")
+            for extra_name in sorted(set(existing_envs) - known_envs):
+                findings.append(
+                    Finding(
+                        "security: environments",
+                        f"GitHub environment {extra_name!r} is not declared in the"
+                        " contract",
+                        f"run `{prog} workflow.configure` to remove stale environments",
+                    )
+                )
+
+        try:
+            repo_secrets = repo.secret_names()
+        except ForgeError as error:
             findings.append(
                 Finding(
                     "security: secrets",
-                    f"repository-scoped secret {secret.name} is readable by any"
-                    " same-repo branch on GitHub",
-                    f"move it with `{prog} workflow.secret.set {secret.name}`"
-                    " and delete the repository-level secret",
+                    f"cannot read repository-scoped secrets ({error})",
+                    "authenticate with an admin credential that can read"
+                    " repository Actions secrets",
                 )
             )
-    elif kind == "gitlab":
-        variables = repo.secret_names()
-        privileged = _configured_privileged_secrets(root)
-        for var in variables:
-            if var.name in privileged and not var.protected:
+        else:
+            for secret in repo_secrets:
                 findings.append(
                     Finding(
                         "security: secrets",
-                        f"CI variable {var.name} is unprotected (protected=False)",
-                        f"run `{prog} workflow.secret.set {var.name}` to mark it"
-                        " protected",
+                        f"repository-scoped secret {secret.name} is readable by any"
+                        " same-repo branch on GitHub",
+                        f"move it with `{prog} workflow.secret.set {secret.name}`"
+                        " and delete the repository-level secret",
                     )
                 )
+    elif kind == "gitlab":
+        try:
+            variables = repo.secret_names()
+        except ForgeError as error:
+            findings.append(
+                Finding(
+                    "security: secrets",
+                    f"cannot read GitLab CI variables ({error})",
+                    "authenticate with a Maintainer token to inspect CI variable"
+                    " protection flags",
+                )
+            )
+        else:
+            privileged = declared_privileged_secrets(root)
+            for var in variables:
+                if var.name in privileged and not var.protected:
+                    findings.append(
+                        Finding(
+                            "security: secrets",
+                            f"CI variable {var.name} is unprotected (protected=False)",
+                            f"run `{prog} workflow.secret.set {var.name}` to mark it"
+                            " protected",
+                        )
+                    )
         if not forge.supports("min_approvals"):
             findings.append(
                 Finding(
@@ -1181,6 +1557,7 @@ def security_findings(
     if not kind:
         return findings
     ci = False
+    connected = forge is not None and repo is not None
     try:
         if forge is None or repo is None:
             from livery.workshop._forge_lane import admin_forge, admin_repository
@@ -1198,7 +1575,20 @@ def security_findings(
                 if ci and not (armed_var or repo_armed_var):
                     findings.append(Finding(_NO_ADMIN_CI_FINDING))
                     return findings
+            connected = True
         findings.extend(live_security_findings(root, forge, repo))
+    except ForgeError as error:
+        if connected or error.status in (401, 403, 429):
+            findings.append(
+                Finding(
+                    "security: live",
+                    f"live forge security check refused ({error})",
+                    "verify the admin credential has read access to branch"
+                    " protection, environments, and secrets",
+                )
+            )
+        else:
+            findings.append(Finding(f"security: live checks skipped ({error})"))
     except Exception as error:
         if (
             ci

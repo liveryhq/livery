@@ -915,13 +915,16 @@ class _GiteaRepository:
         """Gitea Actions has no deployment environments."""
         del name
 
+    def default_workflow_permissions(self) -> str:
+        """Gitea does not expose a GitHub-style default workflow permission setting."""
+        return ""
+
     def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
         """Repository Actions secret names; empty for any named environment."""
         if environment:
             return ()
         rows = (
-            self._client.request(f"{self._base}/actions/secrets", none_on=(403, 404))
-            or []
+            self._client.request(f"{self._base}/actions/secrets", none_on=(404,)) or []
         )
         return tuple(
             SecretInfo(name=str(row["name"]), environment="", protected=False)

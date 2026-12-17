@@ -234,11 +234,15 @@ def test_the_registry_probe_reads_the_resolved_index_with_its_credential(
     package = _package(root)
     requests: list[urllib.request.Request] = []
 
-    def _urlopen(request: urllib.request.Request, timeout: float = 0) -> _Answer:
-        requests.append(request)
-        return _Answer(b'{"versions": ["1.0.0", "1.1.0"]}')
+    class _FakeOpener:
+        def open(self, request: urllib.request.Request, timeout: float = 0) -> _Answer:
+            del timeout
+            requests.append(request)
+            return _Answer(b'{"versions": ["1.0.0", "1.1.0"]}')
 
-    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    monkeypatch.setattr(
+        "livery.forge._registry._default_registry_opener", lambda: _FakeOpener()
+    )
     monkeypatch.setenv("PYTHON_REGISTRY_URL", "https://index.test/simple")
     monkeypatch.delenv("PYTHON_PUBLISH_INDEX", raising=False)
     # The fallback first: with no credential the probe reads anonymously.

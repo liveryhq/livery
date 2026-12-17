@@ -251,6 +251,7 @@ class _RepoState:
     protected_tag_patterns: tuple[str, ...] = ()
     require_pipeline_success: bool = False
     pages_build_type: str = ""
+    workflow_permissions: str = ""
     secrets: dict[str, str] = field(default_factory=dict)
     environments: dict[str, EnvironmentInfo] = field(default_factory=dict)
     environment_secrets: dict[str, dict[str, str]] = field(default_factory=dict)
@@ -974,6 +975,11 @@ class _FakeRepository:
         """Deployment environments configured on this repository."""
         state = self._fake._require_repo(self._owner, self._name)
         return tuple(state.environments.values())
+
+    def default_workflow_permissions(self) -> str:
+        """Default Actions workflow permission (``read``, ``write``, or ``''``)."""
+        state = self._fake._require_repo(self._owner, self._name)
+        return state.workflow_permissions
 
     def delete_environment(self, name: str) -> None:
         """Delete deployment environment *name*; idempotent when absent."""

@@ -185,3 +185,62 @@ def test_gitea_writes_and_reads_dismiss_stale_approvals() -> None:
     prot = repo.protection("main")
     assert prot is not None and prot.dismiss_stale_reviews is True
     opener.verify_exhausted()
+
+
+def test_github_configure_preserves_zero_approval_pr_reviews() -> None:
+    """Partial configure preserves 0-approval PR rules, and workflow perms read back."""
+    base = "https://api.github.com"
+    repo_url = f"{base}/repos/acme/ws"
+    prot_url = f"{repo_url}/branches/main/protection"
+    wf_perm_url = f"{repo_url}/actions/permissions/workflow"
+    repo_info = {"default_branch": "main", "private": True}
+    zero_approval_protection = {
+        "required_status_checks": {"strict": False, "contexts": ["old-gate"]},
+        "required_pull_request_reviews": {
+            "required_approving_review_count": 0,
+            "require_code_owner_reviews": True,
+            "dismiss_stale_reviews": True,
+        },
+    }
+    cassette = Cassette()
+    cassette.exchanges.extend(
+        [
+            _exchange("GET", repo_url, 200, repo_info),
+            _exchange("GET", prot_url, 200, zero_approval_protection),
+            _exchange(
+                "PUT",
+                prot_url,
+                200,
+                zero_approval_protection,
+                request_body=json.dumps(
+                    {
+                        "required_status_checks": {
+                            "strict": False,
+                            "contexts": ["gate"],
+                        },
+                        "enforce_admins": True,
+                        "required_pull_request_reviews": {
+                            "required_approving_review_count": 0,
+                            "require_code_owner_reviews": True,
+                            "dismiss_stale_reviews": True,
+                        },
+                        "restrictions": None,
+                    }
+                ),
+            ),
+            _exchange(
+                "GET", wf_perm_url, 200, {"default_workflow_permissions": "write"}
+            ),
+            _exchange(
+                "GET", wf_perm_url, 200, {"default_workflow_permissions": "read"}
+            ),
+            _exchange("GET", wf_perm_url, 404, {"message": "Not Found"}),
+        ]
+    )
+    opener = ReplayOpener(cassette, secrets=("dummy",))
+    repo = GithubForge(base, token="dummy", opener=opener).repository("acme", "ws")
+    repo.configure(RepoConfig(required_contexts=("gate",)))
+    assert repo.default_workflow_permissions() == "write"
+    assert repo.default_workflow_permissions() == "read"
+    assert repo.default_workflow_permissions() == ""
+    opener.verify_exhausted()

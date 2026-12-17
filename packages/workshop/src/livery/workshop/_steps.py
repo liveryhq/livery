@@ -2290,6 +2290,16 @@ def _register_builtin() -> None:
         # what it leaves.
         rule_run("sibling-references")(ctx)
 
+    def security_run(ctx: PhaseContext) -> None:
+        from livery.workshop._security import gate_security_findings
+
+        problems = [
+            finding for finding in gate_security_findings(ctx.root) if finding.found
+        ]
+        if problems:
+            lines = [f"{finding.what}: {finding.found}" for finding in problems]
+            fail("security checks failed:\n  " + "\n  ".join(lines))
+
     for record in (
         StepRecord(
             "check",
@@ -2315,6 +2325,23 @@ def _register_builtin() -> None:
             provenance_run,
             fix=provenance_fix,
             inputs=Inputs(reads=(InputEntry(channel="extension-content"),)),
+        ),
+        StepRecord(
+            "check",
+            "security",
+            security_run,
+            inputs=Inputs(
+                reads=(
+                    InputEntry(channel="generated"),
+                    InputEntry(channel="composed"),
+                    InputEntry(set="graph"),
+                ),
+                widens=(
+                    InputEntry(channel="toolchain"),
+                    InputEntry(set="extension-sources"),
+                ),
+                per_file=False,
+            ),
         ),
         StepRecord(
             "graph",

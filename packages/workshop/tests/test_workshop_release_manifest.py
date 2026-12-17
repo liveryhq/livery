@@ -1221,8 +1221,8 @@ def test_phase2_contract_keys_and_ci_security_wiring(
     from livery.workshop import RELEASE_SIGNING_KEY_ENV, resolve_registries
     from livery.workshop._ci_generate import generate as render_workflows
     from livery.workshop._security import (
-        PRIVILEGED_SECRETS,
-        SECRET_ROLES,
+        declared_privileged_secrets,
+        secret_environment_map,
         secret_tiers,
     )
 
@@ -1281,9 +1281,10 @@ verify-scheme = "pgp"
         with pytest.raises(_FAILURES, match=expected_msg):
             resolve_registries(ws, "python")
 
-    # 3. Security constants and Tier 1 classification include RELEASE_SIGNING_KEY.
-    assert RELEASE_SIGNING_KEY_ENV in PRIVILEGED_SECRETS
-    assert SECRET_ROLES[RELEASE_SIGNING_KEY_ENV] == "publish"
+    # 3. Security helpers and Tier 1 classification include RELEASE_SIGNING_KEY.
+    ws_sec = _git_repo(tmp_path / "sec-check")
+    assert RELEASE_SIGNING_KEY_ENV in declared_privileged_secrets(ws_sec)
+    assert secret_environment_map(ws_sec)[RELEASE_SIGNING_KEY_ENV] == "publish"
 
     # 4. CI emission: RELEASE_SIGNING_KEY appears in release.yml publish job ONLY when
     #    [release] sign includes "ssh", never in build/ci.yml or when sign = "none".
