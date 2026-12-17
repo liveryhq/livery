@@ -2,6 +2,13 @@
 
 All notable changes to livery-extensions-queue are documented here.
 
+## [0.3.0] - 2026-12-17
+
+### Changed
+
+- Finish point to trigger rename and retire seeds by @willemkokke
+- Remove dead names and fix stale shipped text and docs by @willemkokke
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

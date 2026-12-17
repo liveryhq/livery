@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-toolroom-registry"
-version = "0.5.2"
+version = "0.6.0"
 description = "The bench where toolroom's typed tool handles are made and refreshed."
 readme = "README.md"
 license = "MIT"
@@ -26,8 +26,8 @@ classifiers = [
 # the store: all three are runtime dependencies, and a consumer of the
 # handles never installs the bench.
 dependencies = [
-    "livery-footman>=0.63.0",
-    "livery-toolroom>=0.13.0",
+    "livery-footman>=0.65.0",
+    "livery-toolroom>=0.15.0",
     "livery-toolroom-env>=0.5.1",
 ]
 
@@ -41,7 +41,7 @@ test = [
     # The suite drives the store's records, which strongroom names.
     "livery-strongroom>=0.6.0",
     # test_publish_entry exercises the isolated Cloudflare R2 deploy entry.
-    "livery-extensions-cloudflare>=0.0.0",
+    "livery-extensions-cloudflare>=0.2.0",
 ]
 
 [project.entry-points."footman.tasks"]

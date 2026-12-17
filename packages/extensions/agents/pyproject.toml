@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-agents"
-version = "0.1.0"
+version = "0.2.0"
 description = "Coding agents for the livery workshop: AGENTS.md, the delivered guidance rules, skills, hooks and hook verbs for the agents a workspace enables."
 readme = "README.md"
 license = "MIT"
@@ -22,14 +22,14 @@ classifiers = [
 ]
 
 dependencies = [
-    "livery-footman>=0.63.0",
-    "livery-workshop>=0.13.0",
+    "livery-footman>=0.65.0",
+    "livery-workshop>=0.20.0",
 ]
 
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
-test = ["livery-extensions-python>=0.2.0"]
+test = ["livery-extensions-python>=0.6.0"]
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"

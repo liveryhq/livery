@@ -9,22 +9,22 @@ description = "Python distributions, as an extension of the livery workshop: eac
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.18.0"
+floor = "0.20.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.64.0"
+floor = "0.65.0"
 
 [[depends]]
 path = "packages/forge"
 kind = "runtime"
-floor = "0.14.0"
+floor = "0.15.0"
 
 [[depends]]
 path = "packages/toolroom"
 kind = "runtime"
-floor = "0.14.0"
+floor = "0.15.0"
 
 [[depends]]
 path = "packages/toolroom-env"
@@ -43,4 +43,4 @@ floor = "0.6.0"
 [[depends]]
 path = "packages/extensions/workflow"
 kind = "test"
-floor = "0.4.0"
+floor = "0.5.0"

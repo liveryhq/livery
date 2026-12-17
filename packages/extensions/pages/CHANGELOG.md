@@ -9,6 +9,15 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.1.0] - 2026-12-17
+
+### Changed
+
+- Finish point to trigger rename and retire seeds by @willemkokke
+- Remove legacy config refusals, compat wrappers, and root release manifest by @willemkokke
+- Remove dead names and fix stale shipped text and docs by @willemkokke
+- Drop duplicate [docs] publish assertion that fails in isolated wheel tests by @willemkokke
+
 ## [0.0.2] - 2026-12-16
 
 ### Fixed

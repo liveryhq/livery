@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0] - 2026-12-17
+
+### Fixed
+
+- Replace lstrip('./') calls with prefix-safe relative path normalisation by @willemkokke
+- Prune stale and duplicate proved-parts and tolerate absent files in docs.publish by @willemkokke
+
+### Changed
+
+- Finish point to trigger rename and retire seeds by @willemkokke
+- Remove age-out state store, coverage, and gc fallbacks by @willemkokke
+
 ## [0.4.0] - 2026-12-15
 
 ### Added

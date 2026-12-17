@@ -1,0 +1,111 @@
+{
+ "schema": 1,
+ "mined-at": "ca5aa08dd0a887850031c8d9c10026a85e548b69",
+ "members": [
+  {
+   "dir": "footman",
+   "name": "livery-footman",
+   "version": "0.65.0"
+  },
+  {
+   "dir": "forge",
+   "name": "livery-forge",
+   "version": "0.15.0"
+  },
+  {
+   "dir": "toolroom",
+   "name": "livery-toolroom",
+   "version": "0.15.0"
+  },
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.20.0"
+  },
+  {
+   "dir": "extensions/cloudflare",
+   "name": "livery-extensions-cloudflare",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "extensions/lfs",
+   "name": "livery-extensions-lfs",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "extensions/pages",
+   "name": "livery-extensions-pages",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "extensions/workflow",
+   "name": "livery-extensions-workflow",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/conan",
+   "name": "livery-extensions-conan",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "extensions/issues",
+   "name": "livery-extensions-issues",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "extensions/python",
+   "name": "livery-extensions-python",
+   "version": "0.6.0"
+  },
+  {
+   "dir": "extensions/agents",
+   "name": "livery-extensions-agents",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "extensions/coverage",
+   "name": "livery-extensions-coverage",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/nanobind",
+   "name": "livery-extensions-nanobind",
+   "version": "0.4.0"
+  },
+  {
+   "dir": "extensions/cmake",
+   "name": "livery-extensions-cmake",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/docs",
+   "name": "livery-extensions-docs",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/pytest",
+   "name": "livery-extensions-pytest",
+   "version": "0.6.0"
+  },
+  {
+   "dir": "extensions/queue",
+   "name": "livery-extensions-queue",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/scikit-build-core",
+   "name": "livery-extensions-scikit-build-core",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "lodge",
+   "name": "livery-lodge",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "toolroom-registry",
+   "name": "livery-toolroom-registry",
+   "version": "0.6.0"
+  }
+ ]
+}

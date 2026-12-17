@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 __all__ = ["Refreshed", "__version__", "build", "submit_refresh", "tasks"]
 
-__version__ = "0.5.2"
+__version__ = "0.6.0"
 
 # The module each lazily served name lives in. The group comes from
 # _docsgen, which adds `toolroom.docs` to the group it imports, so the

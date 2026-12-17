@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.20.0] - 2026-12-17
+
+### Fixed
+
+- Use static matrix with PR runner guard on Gitea by @willemkokke
+- Pull unsmudged LFS pointers in sync.lfs via pinned git_lfs by @willemkokke
+- Replace lstrip('./') calls with prefix-safe relative path normalisation by @willemkokke
+- Prune stale and duplicate proved-parts and tolerate absent files in docs.publish by @willemkokke
+
+### Changed
+
+- Finish point to trigger rename and retire seeds by @willemkokke
+- Remove legacy config refusals, compat wrappers, and root release manifest by @willemkokke
+- Remove age-out state store, coverage, and gc fallbacks by @willemkokke
+- Remove dead names and fix stale shipped text and docs by @willemkokke
+- Delete 6 leftover verbs and collapse redundant update and pages wrappers by @willemkokke
+
 ## [0.19.2] - 2026-12-16
 
 ### Fixed

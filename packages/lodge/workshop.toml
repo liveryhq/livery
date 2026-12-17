@@ -8,12 +8,12 @@ description = "Disposable named local development forge environments (lodges) fo
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.64.0"
+floor = "0.65.0"
 
 [[depends]]
 path = "packages/forge"
 kind = "runtime"
-floor = "0.14.0"
+floor = "0.15.0"
 
 [[depends]]
 path = "packages/git"
@@ -28,7 +28,7 @@ floor = "0.5.1"
 [[depends]]
 path = "packages/workshop"
 kind = "test"
-floor = "0.18.0"
+floor = "0.20.0"
 
 [coverage]
 floor = 80
