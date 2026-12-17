@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.1] - 2026-12-17
+
+### Fixed
+
+- Enforce CI trust boundaries and harden release and gate workflows by @willemkokke
+- Eliminate O(N^2) fingerprinting hotspots and slow test subprocess/sleep overhead by @willemkokke
+- Hash-pin Tier 1 jobs and harden isolated runtimes by @willemkokke
+- Use trixie and gate Python in GitLab CI image by @willemkokke
+
 ## [0.15.0] - 2026-12-17
 
 ### Changed
