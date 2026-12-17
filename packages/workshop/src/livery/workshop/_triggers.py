@@ -1507,17 +1507,76 @@ def _destination_build_slug(path_key: str, used: set[str]) -> str:
     return candidate
 
 
+def _synthesize_task_build_jobs(
+    active: Sequence[Any],
+    published: dict[str, tuple[str, str]],
+    *,
+    trigger_name: str,
+) -> tuple[tuple[Job, ...], tuple[Entry, ...]]:
+    """Synthesize unprivileged ``fm <build-task>`` jobs for task-built targets."""
+    task_targets: list[tuple[str, str, str]] = []
+    for item in active:
+        build_task = str(getattr(item, "build_task", "") or "").strip()
+        norm = (
+            str(getattr(item, "path", "") or "").strip().replace("\\", "/").strip("/")
+        )
+        if not build_task or not norm or norm in published:
+            continue
+        name = str(getattr(item, "name", "") or "").strip() or norm
+        task_targets.append((name, norm, build_task))
+    if not task_targets:
+        return (), ()
+
+    build_jobs: list[Job] = []
+    build_entries: list[Entry] = []
+    used_slugs: set[str] = set()
+    prefix = "scheduled-" if trigger_name == "scheduled" else ""
+    for name, norm, build_task in sorted(task_targets):
+        if norm in published:
+            continue
+        slug = _destination_build_slug(name, used_slugs)
+        job_name = f"{prefix}build-{slug}"
+        artifact_name = f"dest-{prefix}{slug}"
+        build_jobs.append(
+            Job(
+                job_name,
+                access="minimal",
+                token="repository" if trigger_name == "scheduled" else "",
+                writes=trigger_name == "scheduled",
+                publishes=artifact_name,
+                paths=(norm,),
+                note=(
+                    f"Run {build_task} so {trigger_name} destination jobs can"
+                    f" deploy {norm}."
+                ),
+            )
+        )
+        build_entries.append(
+            Entry(
+                trigger_name,
+                job_name,
+                build_task,
+                source="livery.workshop",
+            )
+        )
+        published[norm] = (artifact_name, job_name)
+    return tuple(build_jobs), tuple(build_entries)
+
+
 def _synthesize_package_build_jobs(
     root: Path,
     active: Sequence[Any],
     published: dict[str, tuple[str, str]],
+    *,
+    trigger_name: str = "merge",
 ) -> tuple[tuple[Job, ...], tuple[Entry, ...]]:
-    """Synthesize merge ``fm build <pkg>`` jobs for unpublished package targets."""
+    """Synthesize ``fm build <pkg>`` jobs for unpublished package targets."""
     unpub_paths = sorted(
         {
             norm
             for item in active
-            if (
+            if not str(getattr(item, "build_task", "") or "").strip()
+            and (
                 norm := str(getattr(item, "path", "") or "")
                 .strip()
                 .replace("\\", "/")
@@ -1566,25 +1625,30 @@ def _synthesize_package_build_jobs(
     build_jobs: list[Job] = []
     build_entries: list[Entry] = []
     used_slugs: set[str] = set()
+    prefix = "scheduled-" if trigger_name == "scheduled" else ""
     for pkg_path, norm in sorted(matched):
         slug = _destination_build_slug(
             norm if any(p == pkg_path and n != norm for p, n in matched) else pkg_path,
             used_slugs,
         )
-        job_name = f"build-{slug}"
-        artifact_name = f"dest-{slug}"
+        job_name = f"{prefix}build-{slug}"
+        artifact_name = f"dest-{prefix}{slug}"
         build_jobs.append(
             Job(
                 job_name,
                 access="minimal",
+                writes=trigger_name == "scheduled",
                 publishes=artifact_name,
                 paths=(norm,),
-                note=(f"Build {pkg_path} so merge destination jobs can deploy {norm}."),
+                note=(
+                    f"Build {pkg_path} so {trigger_name} destination jobs can"
+                    f" deploy {norm}."
+                ),
             )
         )
         build_entries.append(
             Entry(
-                "merge",
+                trigger_name,
                 job_name,
                 "build",
                 args=(pkg_path,),
@@ -1598,10 +1662,12 @@ def _synthesize_package_build_jobs(
 def _artifact_binding_for_targets(
     items: Sequence[Any],
     published: Mapping[str, tuple[str, str]],
+    *,
+    base_needs: tuple[str, ...] = ("gate",),
 ) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
-    """Return ``(collects, extra_collects, needs)`` for matching merge artifacts."""
+    """Return ``(collects, extra_collects, needs)`` for matching artifacts."""
     artifacts: list[str] = []
-    needs: list[str] = ["gate"]
+    needs: list[str] = list(base_needs)
     for item in items:
         norm = (
             str(getattr(item, "path", "") or "").strip().replace("\\", "/").strip("/")
@@ -1612,149 +1678,231 @@ def _artifact_binding_for_targets(
         artifact_name, publisher = hit
         if artifact_name not in artifacts:
             artifacts.append(artifact_name)
-        if publisher != "gate" and publisher not in needs:
+        if publisher not in needs:
             needs.append(publisher)
     first = artifacts[0] if artifacts else ""
     return first, tuple(artifacts[1:]), tuple(needs)
+
+
+def _destination_jobs_and_entries(
+    root: Path,
+    everything: tuple[Trigger, ...] = (),
+) -> tuple[dict[str, tuple[Job, ...]], tuple[Entry, ...]]:
+    """Synthesize deploy jobs/entries from ``[[destinations.*]]`` per trigger."""
+    from livery.forge import ConcurrencySpec, CredentialSpec
+    from livery.workshop._contract import is_unjudged, load_contract
+    from livery.workshop._destinations import DESTINATION_TRIGGERS, resolve_destinations
+
+    if is_unjudged():
+        return {}, ()
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return {}, ()
+    contract = load_contract(contract_path)
+    if not contract.get("destinations"):
+        return {}, ()
+    resolved = resolve_destinations(root)
+    active_all = [item for item in resolved if item.mode != "skipped"]
+    if not active_all:
+        return {}, ()
+
+    # Track total declared targets per provider across all triggers and host
+    # filters so isolated entrypoints receive explicit --target flags whenever
+    # the workspace declares other targets for the same provider.
+    declared_by_provider: dict[str, int] = {}
+    for item in resolved:
+        prov = item.effective_provider or item.declared_provider
+        if prov:
+            declared_by_provider[prov] = declared_by_provider.get(prov, 0) + 1
+
+    all_creds = declared_credentials()
+    jobs_by_trigger: dict[str, tuple[Job, ...]] = {}
+    all_entries: list[Entry] = []
+
+    for trigger_name in DESTINATION_TRIGGERS:
+        active = [item for item in active_all if item.trigger == trigger_name]
+        if not active:
+            continue
+        is_scheduled = trigger_name == "scheduled"
+        prefix = "scheduled-" if is_scheduled else ""
+        published = _merge_published_artifacts(everything) if not is_scheduled else {}
+        task_build_jobs, task_build_entries = _synthesize_task_build_jobs(
+            active, published, trigger_name=trigger_name
+        )
+        pkg_build_jobs, pkg_build_entries = _synthesize_package_build_jobs(
+            root, active, published, trigger_name=trigger_name
+        )
+        jobs: list[Job] = [*task_build_jobs, *pkg_build_jobs]
+        entries: list[Entry] = [*task_build_entries, *pkg_build_entries]
+        base_needs: tuple[str, ...] = () if is_scheduled else ("gate",)
+
+        local_items = [item for item in active if item.mode == "local"]
+        if local_items:
+            local_collects, local_extra, local_needs = _artifact_binding_for_targets(
+                local_items, published, base_needs=base_needs
+            )
+            local_if = (
+                ""
+                if is_scheduled
+                else " && ".join(
+                    f"needs.{need}.result == 'success'" for need in local_needs
+                )
+            )
+            local_job_name = f"{prefix}deploy-local"
+            jobs.append(
+                Job(
+                    local_job_name,
+                    needs=local_needs,
+                    always=not is_scheduled,
+                    access="minimal",
+                    writes=is_scheduled,
+                    deploy=True,
+                    collects=local_collects,
+                    extra_collects=local_extra,
+                    if_condition=local_if,
+                    note=(
+                        "Deploy resolved destinations through local providers"
+                        + (
+                            " on the scheduled trigger."
+                            if is_scheduled
+                            else " after the merge gate passes."
+                        )
+                    ),
+                )
+            )
+            split_local = len(local_items) < sum(
+                1 for item in active_all if item.mode == "local"
+            )
+            if split_local:
+                for item in local_items:
+                    entries.append(
+                        Entry(
+                            trigger_name,
+                            local_job_name,
+                            "deploy",
+                            args=(f"--target={item.name}",),
+                            source="livery.workshop",
+                        )
+                    )
+            else:
+                entries.append(
+                    Entry(
+                        trigger_name,
+                        local_job_name,
+                        "deploy",
+                        source="livery.workshop",
+                    )
+                )
+
+        isolated_groups: dict[tuple[str, str], list[Any]] = {}
+        for item in active:
+            if item.mode != "normal" or item.provider_spec is None:
+                continue
+            if item.provider_spec.isolated:
+                key = (item.provider_spec.name, item.environment)
+                isolated_groups.setdefault(key, []).append(item)
+
+        provider_counts: dict[str, int] = {}
+        for prov_name, _env in isolated_groups:
+            provider_counts[prov_name] = provider_counts.get(prov_name, 0) + 1
+
+        for (prov_name, env), items in sorted(isolated_groups.items()):
+            spec = items[0].provider_spec
+            assert spec is not None
+            job_name = (
+                f"{prefix}deploy-{prov_name}"
+                if provider_counts[prov_name] == 1 or not env
+                else f"{prefix}deploy-{prov_name}-{env}"
+            )
+            matched_creds: list[CredentialSpec] = []
+            seen_vars: set[str] = set()
+            for cname in spec.credentials:
+                hit = next(
+                    (
+                        c
+                        for c in all_creds
+                        if c.name == cname or c.reads_as == cname or c.secret == cname
+                    ),
+                    None,
+                )
+                if hit is not None:
+                    if hit.env_var not in seen_vars:
+                        matched_creds.append(hit)
+                        seen_vars.add(hit.env_var)
+                elif cname not in seen_vars:
+                    matched_creds.append(
+                        CredentialSpec(
+                            name=cname.lower(),
+                            access="write",
+                            reads_as=cname,
+                            secret=cname,
+                            extension=spec.extension,
+                        )
+                    )
+                    seen_vars.add(cname)
+            collects, extra_collects, needs = _artifact_binding_for_targets(
+                items, published, base_needs=base_needs
+            )
+            deploy_if = (
+                ""
+                if is_scheduled
+                else " && ".join(f"needs.{need}.result == 'success'" for need in needs)
+            )
+            iso_args = list(spec.isolated_args)
+            if len(items) < declared_by_provider.get(prov_name, len(items)):
+                for item in items:
+                    iso_args.append(f"--target={item.name}")
+            jobs.append(
+                Job(
+                    job_name,
+                    needs=needs,
+                    always=not is_scheduled,
+                    access="write",
+                    deploy=True,
+                    collects=collects,
+                    extra_collects=extra_collects,
+                    environment=env,
+                    if_condition=deploy_if,
+                    isolated=spec.isolated,
+                    isolated_package=spec.isolated_package,
+                    isolated_args=tuple(iso_args),
+                    credentials=tuple(matched_creds),
+                    vars=spec.vars,
+                    concurrency=ConcurrencySpec(
+                        group=job_name, cancel_in_progress=False
+                    ),
+                    note=(
+                        f"Deploy {prov_name} destination target(s) in Tier 1"
+                        + (
+                            " isolation on the scheduled trigger."
+                            if is_scheduled
+                            else " isolation after the merge gate passes."
+                        )
+                    ),
+                )
+            )
+        if jobs:
+            jobs_by_trigger[trigger_name] = tuple(jobs)
+        all_entries.extend(entries)
+    return jobs_by_trigger, tuple(all_entries)
 
 
 def _destination_merge_jobs_and_entries(
     root: Path,
     everything: tuple[Trigger, ...] = (),
 ) -> tuple[tuple[Job, ...], tuple[Entry, ...]]:
-    """Synthesize merge-trigger deploy jobs/entries from ``[[destinations.*]]``."""
-    from livery.forge import ConcurrencySpec, CredentialSpec
-    from livery.workshop._contract import is_unjudged, load_contract
-    from livery.workshop._destinations import resolve_destinations
-
-    if is_unjudged():
-        return (), ()
-    contract_path = root / "workshop.toml"
-    if not contract_path.is_file():
-        return (), ()
-    contract = load_contract(contract_path)
-    if not contract.get("destinations"):
-        return (), ()
-    resolved = resolve_destinations(root)
-    active = [item for item in resolved if item.mode != "skipped"]
-    if not active:
-        return (), ()
-
-    published = _merge_published_artifacts(everything)
-    build_jobs, build_entries = _synthesize_package_build_jobs(root, active, published)
-    jobs: list[Job] = list(build_jobs)
-    entries: list[Entry] = list(build_entries)
-
-    local_items = [item for item in active if item.mode == "local"]
-    if local_items:
-        local_collects, local_extra, local_needs = _artifact_binding_for_targets(
-            local_items, published
-        )
-        local_if = " && ".join(
-            f"needs.{need}.result == 'success'" for need in local_needs
-        )
-        jobs.append(
-            Job(
-                "deploy-local",
-                needs=local_needs,
-                always=True,
-                access="minimal",
-                deploy=True,
-                collects=local_collects,
-                extra_collects=local_extra,
-                if_condition=local_if,
-                note=(
-                    "Deploy resolved destinations through local providers"
-                    " after the merge gate passes."
-                ),
-            )
-        )
-        entries.append(
-            Entry("merge", "deploy-local", "deploy", source="livery.workshop")
-        )
-
-    isolated_groups: dict[tuple[str, str], list[Any]] = {}
-    for item in active:
-        if item.mode != "normal" or item.provider_spec is None:
-            continue
-        if item.provider_spec.isolated:
-            key = (item.provider_spec.name, item.environment)
-            isolated_groups.setdefault(key, []).append(item)
-
-    provider_counts: dict[str, int] = {}
-    for prov_name, _env in isolated_groups:
-        provider_counts[prov_name] = provider_counts.get(prov_name, 0) + 1
-
-    all_creds = declared_credentials()
-    for (prov_name, env), items in sorted(isolated_groups.items()):
-        spec = items[0].provider_spec
-        assert spec is not None
-        job_name = (
-            f"deploy-{prov_name}"
-            if provider_counts[prov_name] == 1 or not env
-            else f"deploy-{prov_name}-{env}"
-        )
-        matched_creds: list[CredentialSpec] = []
-        seen_vars: set[str] = set()
-        for cname in spec.credentials:
-            hit = next(
-                (
-                    c
-                    for c in all_creds
-                    if c.name == cname or c.reads_as == cname or c.secret == cname
-                ),
-                None,
-            )
-            if hit is not None:
-                if hit.env_var not in seen_vars:
-                    matched_creds.append(hit)
-                    seen_vars.add(hit.env_var)
-            elif cname not in seen_vars:
-                matched_creds.append(
-                    CredentialSpec(
-                        name=cname.lower(),
-                        access="write",
-                        reads_as=cname,
-                        secret=cname,
-                        extension=spec.extension,
-                    )
-                )
-                seen_vars.add(cname)
-        collects, extra_collects, needs = _artifact_binding_for_targets(
-            items, published
-        )
-        deploy_if = " && ".join(f"needs.{need}.result == 'success'" for need in needs)
-        jobs.append(
-            Job(
-                job_name,
-                needs=needs,
-                always=True,
-                access="write",
-                deploy=True,
-                collects=collects,
-                extra_collects=extra_collects,
-                environment=env,
-                if_condition=deploy_if,
-                isolated=spec.isolated,
-                isolated_package=spec.isolated_package,
-                isolated_args=spec.isolated_args,
-                credentials=tuple(matched_creds),
-                vars=spec.vars,
-                concurrency=ConcurrencySpec(group=job_name, cancel_in_progress=False),
-                note=(
-                    f"Deploy {prov_name} destination target(s) in Tier 1"
-                    " isolation after the merge gate passes."
-                ),
-            )
-        )
-    return tuple(jobs), tuple(entries)
+    """Backwards-compatible view of merge-trigger destination jobs and entries."""
+    by_trigger, entries = _destination_jobs_and_entries(root, everything)
+    return by_trigger.get("merge", ()), tuple(
+        entry for entry in entries if entry.trigger == "merge"
+    )
 
 
 def emitted_triggers(root: Path) -> tuple[Trigger, ...]:
     """`triggers`, plus jobs from ``[[ci.tasks]]`` and ``[[destinations.*]]``."""
     everything = triggers(root)
     entries, derived_jobs = _resolve_declared_tasks(root, everything)
-    dest_jobs, _ = _destination_merge_jobs_and_entries(root, everything)
+    dest_jobs_by_trigger, _ = _destination_jobs_and_entries(root, everything)
     out: list[Trigger] = []
     for trigger in everything:
         names = {job.name for job in trigger.jobs} | {trigger.name}
@@ -1765,11 +1913,10 @@ def emitted_triggers(root: Path) -> tuple[Trigger, ...]:
             if derived.name not in names:
                 names.add(derived.name)
                 added.append(derived)
-        if trigger.name == "merge":
-            for djob in dest_jobs:
-                if djob.name not in names:
-                    names.add(djob.name)
-                    added.append(djob)
+        for djob in dest_jobs_by_trigger.get(trigger.name, ()):
+            if djob.name not in names:
+                names.add(djob.name)
+                added.append(djob)
         for entry in entries:
             if entry.trigger != trigger.name or entry.job in names:
                 continue
@@ -2314,12 +2461,23 @@ def due_jobs(
     current = run_context() if run is None else run
     asked = asked_tasks(root, trigger, only)
     day = on or today()
-    jobs = jobs_of(root, trigger)
+    base_jobs = set(jobs_of(root, trigger))
+    jobs = list(jobs_of(root, trigger))
+    emitted = next((t for t in emitted_triggers(root) if t.name == trigger), None)
+    job_specs = {j.name: j for j in emitted.jobs} if emitted is not None else {}
+    if emitted is not None:
+        for ejob in emitted.jobs:
+            if ejob.name not in jobs:
+                jobs.append(ejob.name)
     job_entries = {
-        job: tuple(
-            entry
-            for entry in entries_for(root, trigger, job)
-            if entry.task != RECORD_TASK
+        job: (
+            tuple(
+                entry
+                for entry in entries_for(root, trigger, job)
+                if entry.task != RECORD_TASK
+            )
+            if job in base_jobs
+            else ()
         )
         for job in jobs
     }
@@ -2333,6 +2491,23 @@ def due_jobs(
     )
     result: dict[str, bool] = {}
     for job, entries in job_entries.items():
+        spec = job_specs.get(job)
+        if (
+            spec is not None
+            and spec.deploy
+            and (spec.isolated or (asked and spec.needs))
+        ):
+            if spec.needs:
+                is_due = any(result.get(dep, False) for dep in spec.needs)
+            else:
+                is_due = not asked
+            result[job] = is_due
+            if is_due:
+                up = ", ".join(d for d in spec.needs if result.get(d)) or "schedule"
+                print(f"  {trigger}/{job}: due (follows {up})")
+            else:
+                print(f"  {trigger}/{job}: upstream build job skipped; job skipped")
+            continue
         due_tasks: list[str] = []
         for entry in entries:
             if asked and entry.task not in asked:
@@ -2771,7 +2946,7 @@ def schedule(root: Path) -> tuple[Entry, ...]:
     Then the record each job of a trigger without a verdict job ends
     with (`recording`), after every entry the contract gave the job.
     """
-    _, dest_entries = _destination_merge_jobs_and_entries(root, triggers(root))
+    _, dest_entries = _destination_jobs_and_entries(root, triggers(root))
     scheduled = (
         builtin_schedule()
         + tuple(item.entry for item in contributed(root))

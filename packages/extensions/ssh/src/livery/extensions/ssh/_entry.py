@@ -196,8 +196,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--target",
-        default="",
-        help="optional single target name to deploy (default: all configured targets)",
+        action="append",
+        default=[],
+        help=(
+            "optional target name to deploy"
+            " (repeatable; default: all configured targets)"
+        ),
     )
     parser.add_argument(
         "--dry-run",
@@ -205,13 +209,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="package archive and report counts without opening an SSH connection",
     )
     parsed = parser.parse_args(list(argv) if argv is not None else None)
+    targets = [t for t in parsed.target if t] or [""]
     try:
-        deploy_ssh_targets(
-            Path(parsed.root).resolve(),
-            target_name=parsed.target,
-            dry_run=parsed.dry_run,
-            refresh=_in_ci(),
-        )
+        for target_name in targets:
+            deploy_ssh_targets(
+                Path(parsed.root).resolve(),
+                target_name=target_name,
+                dry_run=parsed.dry_run,
+                refresh=_in_ci(),
+            )
     except (Failed, SshError) as error:
         print(f"ssh: {error}", file=sys.stderr)
         return 1

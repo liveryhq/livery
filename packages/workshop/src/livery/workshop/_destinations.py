@@ -42,12 +42,33 @@ DeployMode = Literal["normal", "local", "off"]
 #: Effective per-target deployment mode after policy resolution.
 TargetMode = Literal["normal", "local", "skipped"]
 
+#: Supported CI triggers for a ``[[destinations.<kind>]]`` target.
+DestinationTrigger = Literal["merge", "scheduled"]
+DESTINATION_TRIGGERS: tuple[DestinationTrigger, ...] = ("merge", "scheduled")
+
+#: Known CI host names accepted by target-level ``hosts``.
+KNOWN_DESTINATION_HOSTS: tuple[str, ...] = (
+    "github-actions",
+    "gitea-actions",
+    "gitlab-ci",
+)
+
 #: Built-in universal local provider name for path-based targets.
 LOCAL_FOLDER_PROVIDER = "local-folder"
 
 #: Envelope keys owned by core on every ``[[destinations.<kind>]]`` entry.
 ENVELOPE_KEYS: frozenset[str] = frozenset(
-    {"name", "path", "provider", "environment", "enabled", "options"}
+    {
+        "name",
+        "path",
+        "provider",
+        "environment",
+        "enabled",
+        "options",
+        "trigger",
+        "build-task",
+        "hosts",
+    }
 )
 
 
@@ -126,6 +147,9 @@ class ResolvedDestination:
     local_dest: Path | None = None
     preview_url: str = ""
     provider_spec: DestinationProviderSpec | None = None
+    trigger: DestinationTrigger = "merge"
+    build_task: str = ""
+    hosts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -474,6 +498,43 @@ def resolve_destinations(
             enabled_raw = raw_entry.get("enabled", True)
             if not isinstance(enabled_raw, bool):
                 fail(f"{where}.enabled: expected a boolean")
+            trigger_raw = raw_entry.get("trigger", "merge")
+            if (
+                not isinstance(trigger_raw, str)
+                or trigger_raw not in DESTINATION_TRIGGERS
+            ):
+                allowed = ", ".join(DESTINATION_TRIGGERS)
+                fail(f"{where}.trigger: expected one of {allowed}; got {trigger_raw!r}")
+            trigger_val: DestinationTrigger = (
+                "scheduled" if trigger_raw == "scheduled" else "merge"
+            )
+            build_task_raw = raw_entry.get("build-task", "")
+            if not isinstance(build_task_raw, str):
+                fail(f"{where}.build-task: expected a string")
+            build_task = build_task_raw.strip()
+            if build_task and any(ch.isspace() for ch in build_task):
+                fail(
+                    f"{where}.build-task: expected a single dotted task name"
+                    f" (no whitespace); got {build_task!r}"
+                )
+            hosts_raw = raw_entry.get("hosts")
+            target_hosts: tuple[str, ...] = ()
+            if hosts_raw is not None:
+                if not isinstance(hosts_raw, list) or not all(
+                    isinstance(h, str) and h.strip() for h in hosts_raw
+                ):
+                    fail(f"{where}.hosts: expected a list of non-empty CI host names")
+                cleaned_hosts = tuple(h.strip() for h in hosts_raw)
+                bad_hosts = [
+                    h for h in cleaned_hosts if h not in KNOWN_DESTINATION_HOSTS
+                ]
+                if bad_hosts:
+                    known_h = ", ".join(KNOWN_DESTINATION_HOSTS)
+                    fail(
+                        f"{where}.hosts: unknown CI host(s) {', '.join(bad_hosts)};"
+                        f" expected values from: {known_h}"
+                    )
+                target_hosts = cleaned_hosts
             raw_opts = raw_entry.get("options")
             if raw_opts is None:
                 opts: dict[str, Any] = {}
@@ -506,6 +567,32 @@ def resolve_destinations(
                         environment=env_override,
                         fields=extra_fields,
                         options=opts,
+                        trigger=trigger_val,
+                        build_task=build_task,
+                        hosts=target_hosts,
+                    )
+                )
+                continue
+
+            if target_hosts and host_name and host_name not in target_hosts:
+                resolved.append(
+                    ResolvedDestination(
+                        name=name,
+                        kind=kind_name,
+                        path=path_str,
+                        declared_provider=declared_provider,
+                        effective_provider=declared_provider,
+                        mode="skipped",
+                        skip_reason=(
+                            f"CI host {host_name!r} not in target hosts"
+                            f" ({', '.join(target_hosts)})"
+                        ),
+                        environment=env_override,
+                        fields=extra_fields,
+                        options=opts,
+                        trigger=trigger_val,
+                        build_task=build_task,
+                        hosts=target_hosts,
                     )
                 )
                 continue
@@ -523,31 +610,15 @@ def resolve_destinations(
                         environment=env_override,
                         fields=extra_fields,
                         options=opts,
+                        trigger=trigger_val,
+                        build_task=build_task,
+                        hosts=target_hosts,
                     )
                 )
                 continue
 
             if policy.mode == "local":
-                resolved.append(
-                    _resolve_local_target(
-                        policy=policy,
-                        providers=providers,
-                        kind_name=kind_name,
-                        name=name,
-                        path_str=path_str,
-                        declared_provider=declared_provider,
-                        env_override=env_override,
-                        extra_fields=extra_fields,
-                        opts=opts,
-                        repo_slug=repo_slug,
-                        where=where,
-                    )
-                )
-                continue
-
-            resolved.append(
-                _resolve_normal_target(
-                    contract=contract,
+                local_item = _resolve_local_target(
                     policy=policy,
                     providers=providers,
                     kind_name=kind_name,
@@ -557,8 +628,39 @@ def resolve_destinations(
                     env_override=env_override,
                     extra_fields=extra_fields,
                     opts=opts,
-                    host_name=host_name,
+                    repo_slug=repo_slug,
                     where=where,
+                )
+                resolved.append(
+                    replace(
+                        local_item,
+                        trigger=trigger_val,
+                        build_task=build_task,
+                        hosts=target_hosts,
+                    )
+                )
+                continue
+
+            normal_item = _resolve_normal_target(
+                contract=contract,
+                policy=policy,
+                providers=providers,
+                kind_name=kind_name,
+                name=name,
+                path_str=path_str,
+                declared_provider=declared_provider,
+                env_override=env_override,
+                extra_fields=extra_fields,
+                opts=opts,
+                host_name=host_name,
+                where=where,
+            )
+            resolved.append(
+                replace(
+                    normal_item,
+                    trigger=trigger_val,
+                    build_task=build_task,
+                    hosts=target_hosts,
                 )
             )
     return tuple(resolved)

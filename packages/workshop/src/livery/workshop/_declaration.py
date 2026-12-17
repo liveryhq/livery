@@ -3788,6 +3788,33 @@ def destination_contract_keys_for_specs(
                 ),
                 Declared(
                     "root",
+                    f"{prefix}.trigger",
+                    ("str",),
+                    ("merge", "scheduled"),
+                    "CI trigger deploying this target: merge (default) or scheduled",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.build-task",
+                    ("str",),
+                    (),
+                    (
+                        "optional dotted workspace task run unprivileged"
+                        " to produce path before deploy"
+                    ),
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.hosts",
+                    ("strs",),
+                    ("github-actions", "gitea-actions", "gitlab-ci"),
+                    (
+                        "optional CI host allowlist; targets on other hosts"
+                        " resolve as skipped"
+                    ),
+                ),
+                Declared(
+                    "root",
                     f"{prefix}.options",
                     ("table",),
                     (),
