@@ -529,6 +529,8 @@ def test_ci_workflows_emit_optional_workshop_config_fetch(tmp_path: Path) -> Non
     ci_yml = gitea_files[".gitea/workflows/ci.yml"]
     assert "Fetch workshop-config" in ci_yml
     assert "livery/workshop-config.git" in ci_yml
+    assert 'GIT_CONFIG_KEY_0="http.${_origin}.extraHeader"' in ci_yml
+    assert "oauth2:${_WC_TOKEN}@" not in ci_yml
     # Minimal PR check leg never exposes secrets.FORGE_TOKEN in its fetch step.
     assert "_WC_TOKEN: ${{ github.token }}" in ci_yml
     release_yml = gitea_files[".gitea/workflows/release.yml"]
@@ -551,6 +553,11 @@ def test_ci_workflows_emit_optional_workshop_config_fetch(tmp_path: Path) -> Non
     gitlab_files = generate(repo)
     assert "livery/workshop-config.git" in gitlab_files[".gitlab-ci.yml"]
     assert "WORKSHOP_CONFIG_CACHE_DIR" in gitlab_files[".gitlab-ci.yml"]
+    assert (
+        'GIT_CONFIG_KEY_0="http.${_origin}.extraHeader"'
+        in gitlab_files[".gitlab-ci.yml"]
+    )
+    assert "gitlab-ci-token:${CI_JOB_TOKEN}@" not in gitlab_files[".gitlab-ci.yml"]
 
 
 # --- Core [ci] deploy = false skips deploy jobs with narrowing notice --------
@@ -615,14 +622,14 @@ def test_ci_deploy_false_skips_deploy_jobs_with_narrowing_notice(
         "gitea@gitea.humain-studios.com:humain/livery-test.git"
     ) == (
         "https://gitea.humain-studios.com",
-        "GITEA_HUMAIN_STUDIOS_COM",
+        "GITEA_HUMAIN__HSTUDIOS_COM",
         "humain",
     )
     assert parse_remote_url(
         "ssh://gitea@gitea.humain-studios.com:2222/humain/livery-test.git"
     ) == (
         "https://gitea.humain-studios.com:2222",
-        "GITEA_HUMAIN_STUDIOS_COM_2222",
+        "GITEA_HUMAIN__HSTUDIOS_COM_2222",
         "humain",
     )
     assert parse_remote_url("http://user:secret@localhost:3000/livery/app.git") == (
@@ -634,19 +641,100 @@ def test_ci_deploy_false_skips_deploy_jobs_with_narrowing_notice(
     assert repo_cache_dir("LOCALHOST_3000", "livery").name == "workshop-config"
 
 
-def test_forge_config_merge_receipts_and_auth_url(tmp_path: Path) -> None:
-    from livery.workshop._forge_config import _auth_clone_url
+def test_forge_config_merge_receipts_auth_env_and_fetch_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """refresh_forge_config uses git.auth_env and fails on fetch error."""
+    import base64
+    from types import SimpleNamespace
+
+    from livery.workshop import _forge_config
     from livery.workshop._fragment_engine import Receipts, merge_receipt_books
 
-    url = _auth_clone_url(
-        "http://localhost:50009/livery/workshop-config.git",
-        "LOCALHOST_50009",
-        {"FORGE_TOKEN__LOCALHOST_50009": "secret-tok"},
+    assert not hasattr(_forge_config, "_auth_clone_url")
+
+    repo = _init_repo(
+        tmp_path / "repo",
+        origin="http://localhost:50009/livery/demo.git",
     )
-    assert url == "http://oauth2:secret-tok@localhost:50009/livery/workshop-config.git"
-    assert (
-        _auth_clone_url("http://localhost:50009/livery/workshop-config.git", "X", {})
-        == "http://localhost:50009/livery/workshop-config.git"
+    calls: list[tuple[tuple[str, ...], dict[str, str]]] = []
+    cache_dir = repo_cache_dir("LOCALHOST_50009", "livery")
+
+    def _fake_git_call(
+        cwd: Path, *args: str, env: dict[str, str] | None = None, **_kw: object
+    ) -> object:
+        del cwd
+        calls.append((args, dict(env or {})))
+        if args[:2] == ("clone", "--depth=1"):
+            _seed_cache_git(
+                tmp_path / "wc-cache",
+                "LOCALHOST_50009",
+                "livery",
+                '[defaults.ci]\nrequired-context = "gate"\n',
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(cache_dir),
+                    "remote",
+                    "add",
+                    "origin",
+                    args[2],
+                ],
+                check=True,
+            )
+            return SimpleNamespace(code=0, stdout="", stderr="")
+        if args == ("remote", "get-url", "origin"):
+            return SimpleNamespace(
+                code=0,
+                stdout="http://oauth2:old-tok@localhost:50009/livery/workshop-config.git\n",
+                stderr="",
+            )
+        if args[:3] == ("remote", "set-url", "origin"):
+            return SimpleNamespace(code=0, stdout="", stderr="")
+        if args == ("fetch", "origin"):
+            return SimpleNamespace(code=128, stdout="", stderr="401 Unauthorized")
+        return SimpleNamespace(code=0, stdout="", stderr="")
+
+    monkeypatch.setattr("livery.git._ops.call", _fake_git_call)
+
+    # 1. Cold clone passes clean URL in argv and origin-scoped Basic auth in env.
+    pin = refresh_forge_config(
+        repo,
+        environ={
+            CACHE_DIR_ENV: str(tmp_path / "wc-cache"),
+            "FORGE_TOKEN__LOCALHOST_50009": "secret-tok",
+        },
+    )
+    assert pin is not None
+    clone_args, clone_env = calls[0]
+    assert clone_args[2] == "http://localhost:50009/livery/workshop-config.git"
+    assert "secret-tok" not in " ".join(clone_args)
+    assert clone_env["GIT_CONFIG_KEY_0"] == "http.http://localhost:50009.extraHeader"
+    expected_b64 = base64.b64encode(b"oauth2:secret-tok").decode("ascii")
+    assert clone_env["GIT_CONFIG_VALUE_0"] == f"AUTHORIZATION: Basic {expected_b64}"
+    assert "secret-tok" not in (cache_dir / ".git" / "config").read_text("utf-8")
+
+    # 2. Online refresh scrubs any legacy @ URL and fails loud on fetch error.
+    calls.clear()
+    with pytest.raises(Failed, match=r"git fetch from .* failed \(exit 128\): 401"):
+        refresh_forge_config(
+            repo,
+            environ={
+                CACHE_DIR_ENV: str(tmp_path / "wc-cache"),
+                "FORGE_TOKEN": "rotated-tok",
+            },
+        )
+    assert any(
+        args
+        == (
+            "remote",
+            "set-url",
+            "origin",
+            "http://localhost:50009/livery/workshop-config.git",
+        )
+        for args, _ in calls
     )
 
     base = Receipts(forge_config={"forge": "a", "owner": "o", "sha": "1"})

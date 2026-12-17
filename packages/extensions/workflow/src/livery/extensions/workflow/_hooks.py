@@ -39,10 +39,19 @@ def _send_pr_change(root: Path, request: ChangeRequest) -> ChangeResult:
                 pr_number=found.number,
             )
         push_to = request.push_target or "origin"
+
+        def _push_branch() -> None:
+            if request.push_env is not None:
+                git.run(
+                    root, "push", "-q", push_to, request.branch, env=request.push_env
+                )
+            else:
+                git.run(root, "push", "-q", push_to, request.branch)
+
         branches = git.run(root, "branch", "--list", request.branch)
         if not branches.strip():
             git.run(root, "branch", request.branch, "main")
-        git.run(root, "push", "-q", push_to, request.branch)
+        _push_branch()
         tip = git.run(root, "rev-parse", request.branch).strip()
         main_sha = git.run(root, "rev-parse", "main").strip()
         title = (
@@ -57,7 +66,7 @@ def _send_pr_change(root: Path, request: ChangeRequest) -> ChangeResult:
                     request.apply(root)
                     git.run(root, "add", "-A")
                 git.run(root, "commit", "-q", "--allow-empty", "-m", title)
-                git.run(root, "push", "-q", push_to, request.branch)
+                _push_branch()
             finally:
                 if not git.is_clean(root):
                     git.call(root, "reset", "--hard", "HEAD")

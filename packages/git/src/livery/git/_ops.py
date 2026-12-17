@@ -17,6 +17,7 @@ non-zero exit.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import re
@@ -26,9 +27,10 @@ from collections.abc import Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import livery.toolroom.tools as tools
-from livery.git import _objects
+from livery.git import _environment, _objects
 
 if TYPE_CHECKING:
     from dulwich.objects import Commit
@@ -83,6 +85,47 @@ def _parsed(root: Path, rev: str) -> bytes:
     if not _FULL_SHA.match(sha):
         raise GitError(f"git rev-parse --verify {rev} named no object: {sha!r}")
     return sha.encode()
+
+
+def auth_env(
+    url: str,
+    token: str,
+    *,
+    username: str = "oauth2",
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Return a git subprocess env with origin-scoped HTTP Basic auth for *url*.
+
+    Appends ``http.<scheme>://<host>[:port].extraHeader`` via Git's
+    ``GIT_CONFIG_COUNT`` / ``GIT_CONFIG_KEY_N`` / ``GIT_CONFIG_VALUE_N``
+    variables so existing ``GIT_CONFIG_*`` entries are preserved and no token
+    ever appears in git command-line arguments or ``.git/config``. Non-HTTP(S)
+    URLs or empty *token* values return a plain copy of *base_env* unchanged.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    if not token:
+        return env
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if scheme not in ("http", "https") or not host:
+        return env
+    host_label = f"[{host}]" if ":" in host else host
+    port = parts.port
+    default_port = 80 if scheme == "http" else 443
+    origin = (
+        f"{scheme}://{host_label}:{port}"
+        if port is not None and port != default_port
+        else f"{scheme}://{host_label}"
+    )
+    pair = f"{username}:{token}".encode()
+    encoded = base64.b64encode(pair).decode("ascii")
+    extra = _environment.config_environment(
+        env,
+        [(f"http.{origin}.extraHeader", f"AUTHORIZATION: Basic {encoded}")],
+    )
+    env.update(extra)
+    return env
 
 
 def call(

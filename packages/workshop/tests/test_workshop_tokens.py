@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from livery.workshop._tokens import admin_token, forge_token, host_qualifier
@@ -124,3 +126,37 @@ def test_the_lane_names_its_own_variables_after_the_backends_refusal(
     monkeypatch.setattr(GitlabForge, "connect", no_server)
     with pytest.raises(ForgeError, match=r"GITLAB_URL$"):
         _connect("gitlab", "", None)
+
+
+def test_host_qualifier_is_collision_free_across_dot_dash_and_underscore(
+    tmp_path: Path,
+) -> None:
+    """Hosts differing in '.', '-', and '_' never collapse to the same qualifier."""
+    from livery.workshop._tokens import load_pem_value
+
+    urls = (
+        "https://git.a.b.com",
+        "https://git.a-b.com",
+        "https://git_a_b.com",
+        "https://git.a--b.com",
+        "https://git.a_-b.com",
+        "https://git.a-_b.com",
+    )
+    qualifiers = [host_qualifier("gitea", u) for u in urls]
+    assert len(set(qualifiers)) == len(urls), qualifiers
+    assert qualifiers[0] == "GIT_A_B_COM"
+    assert qualifiers[1] == "GIT_A__HB_COM"
+    assert qualifiers[2] == "GIT__UA__UB_COM"
+
+    # Userinfo in a URL never enters the host qualifier.
+    assert host_qualifier("gitea", "https://user:secret@git.a-b.com:3000") == (
+        "GIT_A__HB_COM_3000"
+    )
+
+    # load_pem_value reads inline PEM text and existing PEM file paths transparently.
+    inline = "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n"
+    assert load_pem_value(inline) == inline
+    pem_file = tmp_path / "app.pem"
+    pem_file.write_text(inline, encoding="utf-8")
+    assert load_pem_value(str(pem_file)) == inline
+    assert load_pem_value("") == ""

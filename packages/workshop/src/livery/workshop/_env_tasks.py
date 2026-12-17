@@ -26,6 +26,7 @@ from livery.forge import RepoConfig
 from livery.workshop._envfile import (
     RUNG_PREFIX,
     Source,
+    atomic_write_text,
     cascade_dirs,
     is_secret_name,
     load_cascade,
@@ -33,10 +34,11 @@ from livery.workshop._envfile import (
     parse_env_file,
     quote_value,
     set_value,
+    write_private_text,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, MutableMapping
+    from collections.abc import Collection, Iterable, MutableMapping
 
     from livery.workshop._declaration import DeclaredVariable
     from livery.workshop._packages import Package
@@ -665,12 +667,34 @@ def rung_file(environ: dict[str, str]) -> Path | None:
                 " the shared slot's file cannot hold; store it without one"
             )
     path = Path(runner_temp) / "repo-shared.env"
-    path.write_text("".join(lines), encoding="utf-8")
-    path.chmod(0o600)
+    write_private_text(path, "".join(lines))
     return path
 
 
-def github_persist(delta: EnvDelta, environ: dict[str, str]) -> list[str]:
+def _declared_secret_names(root: Path | None) -> frozenset[str]:
+    """Secret and runtime variable names declared via ``all_credentials(root)``."""
+    if root is None or not (root / "workshop.toml").is_file():
+        return frozenset()
+    try:
+        from livery.workshop._credentials import all_credentials
+
+        names: set[str] = set()
+        for cred in all_credentials(root):
+            if cred.secret:
+                names.add(cred.secret)
+            if cred.reads_as:
+                names.add(cred.reads_as)
+        return frozenset(names)
+    except BaseException:
+        return frozenset()
+
+
+def github_persist(
+    delta: EnvDelta,
+    environ: dict[str, str],
+    *,
+    extra_secrets: Collection[str] = (),
+) -> list[str]:
     """Append *delta* to GITHUB_ENV and GITHUB_PATH; what was written.
 
     Only under GitHub Actions, and never a secret name: the runner's
@@ -684,7 +708,7 @@ def github_persist(delta: EnvDelta, environ: dict[str, str]) -> list[str]:
     if env_file:
         with Path(env_file).open("a", encoding="utf-8") as handle:
             for name in sorted(delta.values):
-                if is_secret_name(name):
+                if is_secret_name(name, extra_secrets=extra_secrets):
                     continue
                 _check_emittable(name, delta.values[name])
                 handle.write(f"{name}={delta.values[name]}\n")
@@ -751,7 +775,9 @@ def env_emit(
                 values={**delta.values, "WORKSHOP_SHARED_ENV_FILE": str(rung)},
                 paths=delta.paths,
             )
-        written = github_persist(delta, environ)
+        written = github_persist(
+            delta, environ, extra_secrets=_declared_secret_names(root)
+        )
         if target:
             return "\n".join(emit_lines(delta, dialect))
         return "\n".join([*written, note] if note else written)
@@ -767,8 +793,8 @@ def env_emit(
     return "\n".join(lines)
 
 
-def _mask(key: str, value: str) -> str:
-    if not is_secret_name(key) or not value:
+def _mask(key: str, value: str, *, extra_secrets: Collection[str] = ()) -> str:
+    if not is_secret_name(key, extra_secrets=extra_secrets) or not value:
         return value
     return f"({len(value)} chars, masked)"
 
@@ -803,10 +829,15 @@ def env_show(
     stack = load_cascade(root, cwd, environ=seen)
     files_only = load_cascade(root, cwd, environ={})
     if stack.values:
+        extra_secrets = _declared_secret_names(root)
         print("  Variables:")
         width = max(len(key) for key in stack.values)
         for key in sorted(stack.values):
-            value = stack.values[key] if full else _mask(key, stack.values[key])
+            value = (
+                stack.values[key]
+                if full
+                else _mask(key, stack.values[key], extra_secrets=extra_secrets)
+            )
             source = stack.sources[key].name
             if source == "shared" and environ.get("WORKSHOP_SHARED_ENV_FILE"):
                 source = "ci rung"
@@ -895,7 +926,11 @@ def env_set(
             for line in path.read_text(encoding="utf-8").splitlines()
             if not line.strip().startswith(f"{key}=")
         ]
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        atomic_write_text(
+            path,
+            "\n".join(lines) + "\n",
+            private=(path.name != ".repo.env"),
+        )
         print(f"  Deleted {key} from {path}")
         return
     try:

@@ -226,17 +226,25 @@ class GitlabCIHost:
             "    - 'export WORKSHOP_CONFIG_CACHE_DIR="
             '"${WORKSHOP_CONFIG_CACHE_DIR:-/tmp/workshop-config-$CI_JOB_ID}"; '
             '_qual=$(printf "%s" "$CI_SERVER_URL"'
-            ' | sed -E "s|^https?://||; s|/$||; s|[^A-Za-z0-9]|_|g"'
+            ' | sed -E "s|^https?://||; s|/$||; s|_|__U|g; s|-|__H|g;'
+            ' s|[^A-Za-z0-9_]|_|g"'
             ' | tr "[:lower:]" "[:upper:]"); '
             f'_dest="$WORKSHOP_CONFIG_CACHE_DIR/$_qual/{repo}"; '
             'mkdir -p "$(dirname "$_dest")"; '
             f'_url="${{CI_SERVER_URL%/}}/{repo}.git"; '
+            '_origin=$(printf "%s" "$CI_SERVER_URL"'
+            ' | sed -E "s|^(https?://[^/]+).*|\\1|"); '
+            'if [ ! -d "$_dest/.git" ]; then '
             'if [ -n "${CI_JOB_TOKEN:-}" ]; then '
-            '_url=$(printf "%s" "$_url"'
-            ' | sed -E "s|^(https?://)|\\1gitlab-ci-token:${CI_JOB_TOKEN}@|"); '
-            "fi; "
-            '[ -d "$_dest/.git" ] || '
-            'git -c credential.helper= clone --depth=1 "$_url" "$_dest" || true\'\n'
+            '_b64=$(printf "gitlab-ci-token:%s" "$CI_JOB_TOKEN"'
+            ' | base64 | tr -d "\\r\\n"); '
+            "GIT_CONFIG_COUNT=1 "
+            'GIT_CONFIG_KEY_0="http.${_origin}.extraHeader" '
+            'GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic ${_b64}" '
+            'git -c credential.helper= clone --depth=1 "$_url" "$_dest" || true; '
+            "else "
+            'git -c credential.helper= clone --depth=1 "$_url" "$_dest" || true; '
+            "fi; fi'\n"
         )
 
     def _render_isolated_line(self, job: CIJobSpec) -> str:

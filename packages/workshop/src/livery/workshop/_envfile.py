@@ -19,8 +19,11 @@ Every ``.repo.env`` in the wild is written against these rules:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import tempfile
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
@@ -55,9 +58,12 @@ class Source(IntEnum):
     """``.repo.env`` (committed repo config)."""
 
 
-def is_secret_name(key: str) -> bool:
-    """Whether *key* names a secret by the suffix convention."""
-    return any(key.endswith(suffix) for suffix in SECRET_SUFFIXES)
+def is_secret_name(key: str, *, extra_secrets: Collection[str] = ()) -> bool:
+    """Whether *key* names a secret by suffix convention or declared credentials."""
+    base = key.split("__", 1)[0]
+    if any(key.endswith(suffix) or base.endswith(suffix) for suffix in SECRET_SUFFIXES):
+        return True
+    return bool(extra_secrets and (key in extra_secrets or base in extra_secrets))
 
 
 def _expand_tilde(value: str) -> str:
@@ -344,6 +350,36 @@ def quote_value(value: str) -> str:
     return value
 
 
+def atomic_write_text(path: Path, content: str, *, private: bool = False) -> None:
+    """Atomically write UTF-8 *content* to *path* via temp file + ``os.replace``.
+
+    When *private* is True, creates the temporary file with owner-only
+    permissions (``0o600`` on POSIX via ``tempfile.mkstemp``) before writing
+    any bytes so secrets are never briefly world-readable on disk.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+        if os.name != "nt":
+            if private:
+                os.chmod(tmp_path, 0o600)
+            else:
+                os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def write_private_text(path: Path, content: str) -> None:
+    """Atomically write *content* to *path* with owner-only (``0o600``) mode."""
+    atomic_write_text(path, content, private=True)
+
+
 def set_value(path: Path, key: str, value: str) -> None:
     """Set ``key=value`` in *path*, preserving the file's other content.
 
@@ -351,7 +387,9 @@ def set_value(path: Path, key: str, value: str) -> None:
     when missing, replaces the key's line in place when present,
     appends with a blank separator otherwise. The value is spelled
     by ``livery.workshop._envfile.quote_value``, so what is read
-    back is what was set.
+    back is what was set. Non-committed env files (everything except
+    committed ``.repo.env``) are written atomically with ``0o600`` mode
+    on POSIX.
     """
     lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
     new_line = f"{key}={quote_value(value)}"
@@ -364,8 +402,11 @@ def set_value(path: Path, key: str, value: str) -> None:
         if lines and lines[-1].strip():
             lines.append("")
         lines.append(new_line)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(
+        path,
+        "\n".join(lines) + "\n",
+        private=(path.name != ".repo.env"),
+    )
 
 
 def shared_file(shared_dir: Path | None, environ: dict[str, str]) -> Path:

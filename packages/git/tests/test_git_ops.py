@@ -925,3 +925,83 @@ def test_tree_entries_reads_direct_children_and_omits_missing_or_blobs(
     assert entries["pkg"]["src"] == ids["pkg/src"]
     assert entries["pkg"]["tests"] == ids["pkg/tests"]
     assert entries["pkg"]["pyproject.toml"] == ids["pkg/pyproject.toml"]
+
+
+def test_auth_env_scopes_basic_auth_to_exact_origin_and_composes_git_config(
+    repo: tuple[Path, Path],
+) -> None:
+    """git.auth_env scopes HTTP Basic auth to exact origin and composes GIT_CONFIG_*."""
+    import base64
+
+    clone, _ = repo
+
+    # Empty token or non-HTTP(S) URL returns base_env unchanged with no GIT_CONFIG_*.
+    plain_base = {"PATH": "/usr/bin"}
+    assert git.auth_env("https://github.com/o/r.git", "", base_env=plain_base) == (
+        plain_base
+    )
+    assert git.auth_env("git@github.com:o/r.git", "tok", base_env=plain_base) == (
+        plain_base
+    )
+    assert git.auth_env("http://", "tok", base_env=plain_base) == plain_base
+
+    # Exact origin scoping (strips default ports 80/443, keeps non-default ports/IPv6).
+    expected_b64 = base64.b64encode(b"oauth2:s3cr3t").decode("ascii")
+    env_port = git.auth_env(
+        "http://localhost:3000/org/repo.git", "s3cr3t", base_env=plain_base
+    )
+    assert env_port["GIT_CONFIG_COUNT"] == "1"
+    assert env_port["GIT_CONFIG_KEY_0"] == "http.http://localhost:3000.extraHeader"
+    assert env_port["GIT_CONFIG_VALUE_0"] == f"AUTHORIZATION: Basic {expected_b64}"
+
+    env_default_http = git.auth_env(
+        "http://forge.example:80/org/repo.git", "s3cr3t", base_env=plain_base
+    )
+    assert (
+        env_default_http["GIT_CONFIG_KEY_0"] == "http.http://forge.example.extraHeader"
+    )
+
+    env_default_https = git.auth_env(
+        "https://GITHUB.COM:443/org/repo.git", "s3cr3t", base_env=plain_base
+    )
+    assert (
+        env_default_https["GIT_CONFIG_KEY_0"] == "http.https://github.com.extraHeader"
+    )
+
+    env_ipv6 = git.auth_env(
+        "http://[::1]:8080/org/repo.git",
+        "s3cr3t",
+        username="gitlab-ci-token",
+        base_env=plain_base,
+    )
+    ipv6_b64 = base64.b64encode(b"gitlab-ci-token:s3cr3t").decode("ascii")
+    assert env_ipv6["GIT_CONFIG_KEY_0"] == "http.http://[::1]:8080.extraHeader"
+    assert env_ipv6["GIT_CONFIG_VALUE_0"] == f"AUTHORIZATION: Basic {ipv6_b64}"
+
+    # Composes with pre-existing GIT_CONFIG_* entries without overwriting them.
+    preexisting = {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "core.longpaths",
+        "GIT_CONFIG_VALUE_0": "true",
+    }
+    composed = git.auth_env(
+        "https://forge.example.invalid/acme/demo.git", "s3cr3t", base_env=preexisting
+    )
+    assert composed["GIT_CONFIG_COUNT"] == "2"
+    assert composed["GIT_CONFIG_KEY_0"] == "core.longpaths"
+    assert composed["GIT_CONFIG_VALUE_0"] == "true"
+    assert (
+        composed["GIT_CONFIG_KEY_1"] == "http.https://forge.example.invalid.extraHeader"
+    )
+    assert composed["GIT_CONFIG_VALUE_1"] == f"AUTHORIZATION: Basic {expected_b64}"
+
+    # Real git reads both entries cleanly from the composed environment.
+    live_env = git.auth_env("https://forge.example.invalid/acme/demo.git", "s3cr3t")
+    got = git.run(
+        clone,
+        "config",
+        "--get-all",
+        "http.https://forge.example.invalid.extraHeader",
+        env=live_env,
+    ).strip()
+    assert got == f"AUTHORIZATION: Basic {expected_b64}"

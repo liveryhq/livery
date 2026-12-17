@@ -23,7 +23,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from livery.footman import fail
 from livery.workshop._contract import load_contract
@@ -200,17 +200,48 @@ def all_identity_configs(
 
 
 def host_qualifier(kind: str, url: str) -> str:
-    """The key suffix the contract's forge resolves through.
+    """The collision-free key suffix the contract's forge resolves through.
 
-    The host (and port, when one is spelled) uppercased, every other
-    character folded to ``_``: ``https://forge.example.com:3000`` is
-    ``FORGE_EXAMPLE_COM_3000``. Empty when neither the URL nor the
-    kind names a host, and the bare names are the whole ladder.
+    The host (and port, when one is spelled) uppercased with ``_`` escaped
+    as ``__U``, ``-`` escaped as ``__H``, and remaining separators (``.``,
+    ``:``) folded to ``_`` so hosts differing only in ``.``, ``-``, and
+    ``_`` never collide while standard dot-separated hosts keep readable
+    names (``https://forge.example.com:3000`` is ``FORGE_EXAMPLE_COM_3000``,
+    ``https://git.a-b.com`` is ``GIT_A__HB_COM``, ``https://git_a_b.com``
+    is ``GIT__UA__UB_COM``). Empty when neither the URL nor the kind names
+    a host.
     """
-    host = urlparse(url).netloc if url else ""
+    host = ""
+    if url:
+        parts = urlsplit(url)
+        hostname = parts.hostname or ""
+        if hostname:
+            host_part = f"[{hostname}]" if ":" in hostname else hostname
+            host = f"{host_part}:{parts.port}" if parts.port is not None else host_part
+        else:
+            host = parts.netloc
     if not host:
         host = _DEFAULT_HOSTS.get(kind, "")
-    return re.sub(r"[^A-Z0-9]", "_", host.upper())
+    if not host:
+        return ""
+    escaped = host.upper().replace("_", "__U").replace("-", "__H")
+    return re.sub(r"[^A-Z0-9_]", "_", escaped)
+
+
+def load_pem_value(raw: str) -> str:
+    """Return PEM private-key text from inline *raw* or a readable file path."""
+    stripped = raw.strip()
+    if not stripped:
+        return ""
+    if "-----BEGIN " in stripped:
+        return raw
+    candidate = Path(stripped).expanduser()
+    try:
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8")
+    except OSError:
+        return raw
+    return raw
 
 
 def _lookup(name: str, qualifier: str) -> tuple[str, str]:
@@ -331,7 +362,8 @@ def resolve_role_token(
         if not key_pem and cfg.effective_secret != cfg.env_var:
             key_pem, var = _lookup(cfg.env_var, qualifier)
         if key_pem:
-            auth = _cached_app_auth(cfg.app_id, key_pem, url=url, opener=opener)
+            pem_text = load_pem_value(key_pem)
+            auth = _cached_app_auth(cfg.app_id, pem_text, url=url, opener=opener)
             target_repo = "" if role == "org" else repo
             minted = auth.mint_token(
                 cfg.owner,

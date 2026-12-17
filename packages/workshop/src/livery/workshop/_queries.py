@@ -424,7 +424,9 @@ class ChangeRequest:
         armed_reason: Human-readable reason for *armed* (or why unarmed).
         urgent: Whether urgent queue priority is requested when arming.
         allow_empty: Allow an empty commit (for example a birth setup check).
-        push_target: Optional git push remote or authenticated URL override.
+        push_target: Optional git push remote name override.
+        push_env: Optional subprocess environment carrying git auth config
+            (for example from ``livery.git.auth_env``).
         local_check: Whether the workflow runs the local gate before sending.
         repo: Optional already-connected forge repository handle.
     """
@@ -440,6 +442,7 @@ class ChangeRequest:
     urgent: bool = False
     allow_empty: bool = False
     push_target: str = ""
+    push_env: Mapping[str, str] | None = None
     local_check: bool = True
     repo: Repository | None = None
 

@@ -1417,3 +1417,94 @@ def test_a_placement_the_job_already_sets_is_persisted_as_it_is(
         )["ACME_HOME"]
         == "/rig/runner/acme"
     )
+
+
+def test_secret_env_files_write_atomically_with_0600_and_mask_declared_credentials(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Secret env files write 0600 on POSIX, and declared credentials mask."""
+    import os
+    import stat
+
+    from livery.forge import CredentialSpec
+    from livery.workshop import _triggers
+    from livery.workshop._env_tasks import EnvDelta, env_show, github_persist
+    from livery.workshop._envfile import is_secret_name, set_value
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = []\n[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+    shared = tmp_path / "shared"
+    local_env = root / ".repo.env.local"
+    shared_env = shared / ".repo.shared.env"
+    committed_env = root / ".repo.env"
+
+    set_value(local_env, "FORGE_TOKEN__GITHUB_COM", "ghp_host_secret")
+    set_value(shared_env, "ACME_CUSTOM_AUTH", "super-secret-ext-cred")
+    set_value(committed_env, "PUBLIC_SETTING", "hello")
+
+    if os.name != "nt":
+        assert stat.S_IMODE(local_env.stat().st_mode) == 0o600
+        assert stat.S_IMODE(shared_env.stat().st_mode) == 0o600
+        assert stat.S_IMODE(committed_env.stat().st_mode) == 0o644
+
+    # Host-qualified secrets and custom declared credentials both mask.
+    assert is_secret_name("FORGE_TOKEN__GITHUB_COM") is True
+    assert is_secret_name("ACME_CUSTOM_AUTH") is False
+    assert (
+        is_secret_name("ACME_CUSTOM_AUTH", extra_secrets={"ACME_CUSTOM_AUTH"}) is True
+    )
+    assert (
+        is_secret_name(
+            "ACME_CUSTOM_AUTH__GITHUB_COM", extra_secrets={"ACME_CUSTOM_AUTH"}
+        )
+        is True
+    )
+
+    monkeypatch.setitem(
+        _triggers._DECLARED_CREDENTIALS,
+        "acme-ext",
+        (
+            CredentialSpec(
+                name="acme-auth",
+                access="write",
+                reads_as="ACME_CUSTOM_AUTH",
+                secret="ACME_CUSTOM_AUTH",
+                extension="acme-ext",
+            ),
+        ),
+    )
+    monkeypatch.setattr("livery.workshop._env_tasks._workspace", lambda: (root, root))
+    monkeypatch.setattr("livery.workshop._env_tasks._shared_dir", lambda: shared)
+    monkeypatch.delenv("WORKSHOP_SHARED_ENV_FILE", raising=False)
+    monkeypatch.delenv("FORGE_TOKEN__GITHUB_COM", raising=False)
+    monkeypatch.delenv("ACME_CUSTOM_AUTH", raising=False)
+
+    env_show(full=False)
+    shown = capsys.readouterr().out
+    assert "ghp_host_secret" not in shown
+    assert "super-secret-ext-cred" not in shown
+    assert "masked" in shown
+    assert "hello" in shown
+
+    # github_persist omits custom declared credentials when passed extra_secrets.
+    gh_env = tmp_path / "github_env"
+    gh_env.write_text("", encoding="utf-8")
+    written = github_persist(
+        EnvDelta(
+            values={
+                "ACME_CUSTOM_AUTH": "never-persist",
+                "FORGE_TOKEN__GITHUB_COM": "never-persist-host",
+                "PUBLIC_SETTING": "ok",
+            }
+        ),
+        {"GITHUB_ACTIONS": "true", "GITHUB_ENV": str(gh_env)},
+        extra_secrets={"ACME_CUSTOM_AUTH"},
+    )
+    assert written == ["PUBLIC_SETTING"]
+    assert "never-persist" not in gh_env.read_text("utf-8")

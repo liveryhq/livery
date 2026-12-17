@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from livery.git._ops import add_remote as add_remote
     from livery.git._ops import amend_all as amend_all
     from livery.git._ops import any_head as any_head
+    from livery.git._ops import auth_env as auth_env
     from livery.git._ops import author_email as author_email
     from livery.git._ops import behind_base as behind_base
     from livery.git._ops import blob_at as blob_at
@@ -188,6 +189,7 @@ __all__ = [
     "add_remote",
     "amend_all",
     "any_head",
+    "auth_env",
     "author_email",
     "behind_base",
     "blob_at",
@@ -320,6 +322,7 @@ _EXPORTS: dict[str, str] = {
     "add_remote": "livery.git._ops",
     "amend_all": "livery.git._ops",
     "any_head": "livery.git._ops",
+    "auth_env": "livery.git._ops",
     "author_email": "livery.git._ops",
     "behind_base": "livery.git._ops",
     "blob_at": "livery.git._ops",

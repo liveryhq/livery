@@ -60,35 +60,35 @@ def test_the_loops_token_remote_reaches_a_trace_as_stars(tmp_path: Path) -> None
     )
 
 
-def test_a_birth_push_reaches_a_trace_as_stars_and_lands(tmp_path: Path) -> None:
-    # The fault first: a birth pushes to a URL carrying the forge token.
-    # The rewrite sends exactly that URL to a local bare repository, so
-    # the push lands only when git receives the real value, while the
-    # trace names the push with *** where the URL stands.
+def test_a_birth_push_leaves_zero_tokens_in_argv_trace_or_git_config(
+    tmp_path: Path,
+) -> None:
+    """A birth push authenticates via git.auth_env with clean origin and argv."""
     work = _work(tmp_path)
     origin = tmp_path / "origin.git"
     _git(tmp_path, "init", "-q", "--bare", "--initial-branch=main", str(origin))
-    url = f"http://oauth2:{TOKEN}@forge.example/acme/tools.git"
-    _git(work, "config", f"url.{origin.as_posix()}.insteadOf", url)
+    clean_url = "http://forge.example/acme/tools.git"
+    _git(work, "remote", "add", "origin", clean_url)
+    _git(work, "config", f"url.{origin.as_posix()}.insteadOf", clean_url)
 
     def push() -> None:
-        target = _new_project._push_target("http://forge.example/acme/tools.git", TOKEN)
-        _new_project._git(work, "push", "-q", "--force", "-u", target, "main")
+        push_env = git.auth_env(clean_url, TOKEN)
+        _new_project._git(
+            work, "push", "-q", "--force", "-u", "origin", "main", env=push_env
+        )
 
     text, names = traced(tmp_path, push)
     assert TOKEN not in text
-    assert "git push -q --force -u *** main" in names
+    assert "git push -q --force -u origin main" in names
+    assert TOKEN not in (work / ".git" / "config").read_text(encoding="utf-8")
     assert _git(origin, "rev-parse", "main") == _git(work, "rev-parse", "HEAD")
 
 
 def test_each_url_builder_hands_git_a_secret(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A Secret is the one form footman shows as ***: a string operation
-    # on the way to git would hand it a plain str, shown in the clear.
-    target = _new_project._push_target("https://forge.example/acme/tools.git", TOKEN)
-    assert isinstance(target, Secret)
-    assert target == f"https://oauth2:{TOKEN}@forge.example/acme/tools.git"
+    """_e2e._authenticate_remote wraps its URL in Secret; birth uses git.auth_env."""
+    assert not hasattr(_new_project, "_push_target")
     handed: list[str] = []
     monkeypatch.setattr(
         git, "set_remote_url", lambda root, name, url: handed.append(url)
