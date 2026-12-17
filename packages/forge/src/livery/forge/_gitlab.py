@@ -1008,7 +1008,17 @@ class _GitlabRepository:
                 config.require_pipeline_success
             )
         if patch:
-            self._client.request(self._base, method="PUT", data=patch)
+            updated = self._client.request(self._base, method="PUT", data=patch)
+            if (
+                isinstance(updated, dict)
+                and updated.get("ci_pipeline_variables_minimum_override_role")
+                == "no_one_allowed"
+            ):
+                self._client.request(
+                    self._base,
+                    method="PUT",
+                    data={"ci_pipeline_variables_minimum_override_role": "maintainer"},
+                )
         if config.required_contexts is not None:
             raise Unsupported(
                 "GitLab protection cannot name required check contexts"
@@ -2083,13 +2093,65 @@ class _GitlabChecks:
         variables += [
             {"key": key, "value": value} for key, value in (inputs or {}).items()
         ]
-        created = self._client.request(
-            f"{self._base}/pipeline",
-            method="POST",
-            data={"ref": ref, "variables": variables},
-        )
+        payload: dict[str, Any] = {"ref": ref, "variables": variables}
+        try:
+            created = self._client.request(
+                f"{self._base}/pipeline",
+                method="POST",
+                data=payload,
+            )
+        except ForgeError as exc:
+            if not _relax_pipeline_variable_override(self._client, self._base, exc):
+                raise
+            created = self._client.request(
+                f"{self._base}/pipeline",
+                method="POST",
+                data=payload,
+            )
         assert created is not None
         return int(created["id"])
+
+
+def _relax_pipeline_variable_override(
+    client: JsonClient, base: str, refusal: ForgeError
+) -> bool:
+    """Relax GitLab 17.10+'s ``no_one_allowed`` pipeline-variable block.
+
+    New GitLab.com projects default ``ci_pipeline_variables_minimum_override_role``
+    to ``"no_one_allowed"``, causing ``POST /pipeline_schedules/:id/variables``
+    and ``POST /pipeline`` with variables to answer HTTP 403 even for owners.
+    When *refusal* is HTTP 403 and the project reports ``"no_one_allowed"``,
+    raise it to ``"maintainer"`` (never downgrading ``"developer"``) and
+    return True so the caller can retry once. Returns False when the project
+    is not blocked by that setting so the original refusal propagates untouched.
+    """
+    if refusal.status != 403:
+        return False
+    project = client.request(base, none_on=(403, 404))
+    if (
+        not isinstance(project, dict)
+        or project.get("ci_pipeline_variables_minimum_override_role")
+        != "no_one_allowed"
+    ):
+        return False
+    try:
+        client.request(
+            base,
+            method="PUT",
+            data={"ci_pipeline_variables_minimum_override_role": "maintainer"},
+        )
+    except ForgeError as exc:
+        if exc.status == 403:
+            raise ForgeError(
+                "GitLab refused pipeline variables because this project sets"
+                " ci_pipeline_variables_minimum_override_role='no_one_allowed'"
+                " and this token cannot change project settings; set it to"
+                " 'maintainer' (or 'developer') in Settings -> CI/CD -> Variables"
+                " or run governance with a maintainer/owner token",
+                status=403,
+            ) from refusal
+        raise
+    return True
 
 
 class _GitlabSchedules:
@@ -2174,19 +2236,30 @@ class _GitlabSchedules:
                     data={"ref": ref, "cron": cron, "active": True},
                 )
         current = dict(self._read(schedule_id).variables)
+        relaxed = False
         for key, value in (variables or {}).items():
             if key not in current:
-                self._client.request(
-                    f"{self._base}/pipeline_schedules/{schedule_id}/variables",
-                    method="POST",
-                    data={"key": key, "value": value},
-                )
+                endpoint = f"{self._base}/pipeline_schedules/{schedule_id}/variables"
+                method = "POST"
+                payload: dict[str, Any] = {"key": key, "value": value}
             elif current[key] != value:
-                self._client.request(
-                    f"{self._base}/pipeline_schedules/{schedule_id}/variables/{quote(key)}",
-                    method="PUT",
-                    data={"value": value},
+                endpoint = (
+                    f"{self._base}/pipeline_schedules/{schedule_id}"
+                    f"/variables/{quote(key)}"
                 )
+                method = "PUT"
+                payload = {"value": value}
+            else:
+                continue
+            try:
+                self._client.request(endpoint, method=method, data=payload)
+            except ForgeError as exc:
+                if relaxed or not _relax_pipeline_variable_override(
+                    self._client, self._base, exc
+                ):
+                    raise
+                relaxed = True
+                self._client.request(endpoint, method=method, data=payload)
         return self._read(schedule_id)
 
     def delete(self, description: str) -> bool:

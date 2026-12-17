@@ -29,11 +29,13 @@ from livery.forge._http import PAGE_CAP, PAGE_SIZE, JsonClient, _RefuseRedirect
 from livery.forge.testing import Cassette, CassetteError, Exchange, ReplayOpener
 
 
-def _exchange(method: str, url: str, status: int, body: str) -> Exchange:
+def _exchange(
+    method: str, url: str, status: int, body: str, *, request_body: str = ""
+) -> Exchange:
     return Exchange(
         method=method,
         url=url,
-        request_body="",
+        request_body=request_body,
         status=status,
         reason="",
         content_type="application/json",
@@ -947,3 +949,233 @@ def test_github_jobs_refreshes_stale_in_progress_job_after_complete_job_step() -
             "2026-12-10T17:03:58Z",
         ),
     ]
+
+
+def test_gitlab_schedule_ensure_relaxes_no_one_allowed_override_role() -> None:
+    """Relax GitLab's 'no_one_allowed' override role on schedule variable 403."""
+    base = f"{_GL}/projects/acme%2Fws"
+    sched_url = f"{base}/pipeline_schedules/4631428"
+    vars_url = f"{sched_url}/variables"
+    role_key = "ci_pipeline_variables_minimum_override_role"
+    no_one = json.dumps({role_key: "no_one_allowed"})
+    maintainer = json.dumps({role_key: "maintainer"})
+    empty_sched = json.dumps(
+        {
+            "id": 4631428,
+            "description": "workshop: scheduled",
+            "ref": "main",
+            "cron": "17 4 * * *",
+            "active": True,
+            "variables": [],
+        }
+    )
+    filled_sched = json.dumps(
+        {
+            "id": 4631428,
+            "description": "workshop: scheduled",
+            "ref": "main",
+            "cron": "17 4 * * *",
+            "active": True,
+            "variables": [{"key": "FORGE_WORKFLOW", "value": "scheduled.yml"}],
+        }
+    )
+    sched_req = json.dumps(
+        {
+            "description": "workshop: scheduled",
+            "ref": "main",
+            "cron": "17 4 * * *",
+            "active": True,
+        }
+    )
+    var_req = json.dumps({"key": "FORGE_WORKFLOW", "value": "scheduled.yml"})
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "GET", f"{base}/pipeline_schedules?page=1&per_page=50", 200, "[]"
+                ),
+                _exchange(
+                    "POST",
+                    f"{base}/pipeline_schedules",
+                    201,
+                    empty_sched,
+                    request_body=sched_req,
+                ),
+                _exchange("GET", sched_url, 200, empty_sched),
+                _exchange(
+                    "POST",
+                    vars_url,
+                    403,
+                    '{"message":"403 Forbidden"}',
+                    request_body=var_req,
+                ),
+                _exchange("GET", base, 200, no_one),
+                _exchange("PUT", base, 200, maintainer, request_body=maintainer),
+                _exchange(
+                    "POST",
+                    vars_url,
+                    201,
+                    '{"key":"FORGE_WORKFLOW","value":"scheduled.yml"}',
+                    request_body=var_req,
+                ),
+                _exchange("GET", sched_url, 200, filled_sched),
+            ]
+        )
+    )
+    forge = GitlabForge(_GL, token="t", opener=opener)
+    sched = forge.repository("acme", "ws").schedule.ensure(
+        "workshop: scheduled",
+        ref="main",
+        cron="17 4 * * *",
+        variables={"FORGE_WORKFLOW": "scheduled.yml"},
+    )
+    opener.verify_exhausted()
+    assert sched.variables == (("FORGE_WORKFLOW", "scheduled.yml"),)
+
+    # Unrelated 403 (role already allows variables) propagates unchanged.
+    denied_opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "GET",
+                    f"{base}/pipeline_schedules?page=1&per_page=50",
+                    200,
+                    f"[{empty_sched}]",
+                ),
+                _exchange("GET", sched_url, 200, empty_sched),
+                _exchange(
+                    "POST",
+                    vars_url,
+                    403,
+                    '{"message":"403 Forbidden"}',
+                    request_body=var_req,
+                ),
+                _exchange("GET", base, 200, maintainer),
+            ]
+        )
+    )
+    denied_forge = GitlabForge(_GL, token="t", opener=denied_opener)
+    with pytest.raises(ForgeError, match="HTTP 403"):
+        denied_forge.repository("acme", "ws").schedule.ensure(
+            "workshop: scheduled",
+            ref="main",
+            cron="17 4 * * *",
+            variables={"FORGE_WORKFLOW": "scheduled.yml"},
+        )
+    denied_opener.verify_exhausted()
+
+
+def test_gitlab_dispatch_relaxes_no_one_allowed_and_explains_insufficient_role() -> (
+    None
+):
+    """Relax 'no_one_allowed' on dispatch 403 or explain insufficient role."""
+    base = f"{_GL}/projects/acme%2Fws"
+    role_key = "ci_pipeline_variables_minimum_override_role"
+    no_one = json.dumps({role_key: "no_one_allowed"})
+    maintainer = json.dumps({role_key: "maintainer"})
+    dispatch_req = json.dumps(
+        {
+            "ref": "main",
+            "variables": [{"key": "FORGE_WORKFLOW", "value": "release.yml"}],
+        }
+    )
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "POST",
+                    f"{base}/pipeline",
+                    403,
+                    '{"message":"403 Forbidden"}',
+                    request_body=dispatch_req,
+                ),
+                _exchange("GET", base, 200, no_one),
+                _exchange("PUT", base, 200, maintainer, request_body=maintainer),
+                _exchange(
+                    "POST",
+                    f"{base}/pipeline",
+                    201,
+                    '{"id": 99}',
+                    request_body=dispatch_req,
+                ),
+            ]
+        )
+    )
+    forge = GitlabForge(_GL, token="t", opener=opener)
+    assert (
+        forge.repository("acme", "ws").checks.dispatch("release.yml", ref="main") == 99
+    )
+    opener.verify_exhausted()
+
+    low_priv_opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "POST",
+                    f"{base}/pipeline",
+                    403,
+                    '{"message":"403 Forbidden"}',
+                    request_body=dispatch_req,
+                ),
+                _exchange("GET", base, 200, no_one),
+                _exchange(
+                    "PUT",
+                    base,
+                    403,
+                    '{"message":"403 Forbidden"}',
+                    request_body=maintainer,
+                ),
+            ]
+        )
+    )
+    low_priv_forge = GitlabForge(_GL, token="t", opener=low_priv_opener)
+    with pytest.raises(
+        ForgeError, match="ci_pipeline_variables_minimum_override_role='no_one_allowed'"
+    ):
+        low_priv_forge.repository("acme", "ws").checks.dispatch(
+            "release.yml", ref="main"
+        )
+    low_priv_opener.verify_exhausted()
+
+
+def test_gitlab_configure_upgrades_no_one_allowed_without_downgrading_developer() -> (
+    None
+):
+    """Upgrade 'no_one_allowed' to 'maintainer' without downgrading 'developer'."""
+    from livery.forge import RepoConfig
+
+    base = f"{_GL}/projects/acme%2Fws"
+    role_key = "ci_pipeline_variables_minimum_override_role"
+    no_one = json.dumps({role_key: "no_one_allowed"})
+    maintainer = json.dumps({role_key: "maintainer"})
+    squash_req = json.dumps({"squash_option": "always"})
+    upgrade_opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange("PUT", base, 200, no_one, request_body=squash_req),
+                _exchange("PUT", base, 200, maintainer, request_body=maintainer),
+            ]
+        )
+    )
+    GitlabForge(_GL, token="t", opener=upgrade_opener).repository(
+        "acme", "ws"
+    ).configure(RepoConfig(squash_only=True))
+    upgrade_opener.verify_exhausted()
+
+    keep_opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "PUT",
+                    base,
+                    200,
+                    json.dumps({role_key: "developer"}),
+                    request_body=squash_req,
+                ),
+            ]
+        )
+    )
+    GitlabForge(_GL, token="t", opener=keep_opener).repository("acme", "ws").configure(
+        RepoConfig(squash_only=True)
+    )
+    keep_opener.verify_exhausted()
