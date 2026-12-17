@@ -5,6 +5,12 @@ All notable changes to toolroom are documented here. The format follows
 [SemVer](https://semver.org/) — pre-1.0, minor versions may include
 breaking changes.
 
+## [0.15.0] - 2026-12-17
+
+### Changed
+
+- Delete 6 leftover verbs and collapse redundant update and pages wrappers by @willemkokke
+
 ## [0.14.0] - 2026-12-15
 
 ### Added
