@@ -9,6 +9,16 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.2.0] - 2026-12-17
+
+### Added
+
+- Support scheduled destinations with build-task and host filters by @willemkokke
+
+### Fixed
+
+- Hash-pin Tier 1 jobs and harden isolated runtimes by @willemkokke
+
 ## [0.1.1] - 2026-12-16
 
 ### Fixed
