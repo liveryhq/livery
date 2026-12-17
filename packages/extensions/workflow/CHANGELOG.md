@@ -2,6 +2,19 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.5.0] - 2026-12-17
+
+### Fixed
+
+- Skip pre-migration release squashes in pending_release_waves by @willemkokke
+
+### Changed
+
+- Finish point to trigger rename and retire seeds by @willemkokke
+- Remove legacy config refusals, compat wrappers, and root release manifest by @willemkokke
+- Remove dead names and fix stale shipped text and docs by @willemkokke
+- Delete 6 leftover verbs and collapse redundant update and pages wrappers by @willemkokke
+
 ## [0.4.1] - 2026-12-16
 
 ### Fixed
