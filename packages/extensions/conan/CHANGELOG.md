@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.0] - 2026-12-17
+
+### Changed
+
+- Finish point to trigger rename and retire seeds by @willemkokke
+
 ## [0.1.1] - 2026-12-14
 
 ### Fixed
@@ -50,4 +56,3 @@
 
 - The conan extension leaves the workshop wheel for its own distribution, livery-extensions-conan by @willemkokke
 - The cpp extension leaves the workshop wheel for its own distribution, livery-extensions-cpp by @willemkokke
-
