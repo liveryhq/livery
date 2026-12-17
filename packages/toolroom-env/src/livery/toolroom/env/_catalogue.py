@@ -14,6 +14,7 @@ Reach for [livery.toolroom.env.Catalogue.of_records][] and
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -211,7 +212,7 @@ class Catalogue:
         index: str = "",
         index_key: str | Sequence[str] = "",
         records: str = "",
-        read_catalogue: Callable[[str], Catalogue] | None = None,
+        read_catalogue: Callable[..., Catalogue] | None = None,
         read_records: Callable[[Path], Catalogue] | None = None,
     ) -> Catalogue:
         """The catalogue configured by *table* under *root*, layering local records.
@@ -234,7 +235,7 @@ class Catalogue:
         else:
             primary = index_source(table, root)
         key: str | Sequence[str] = (
-            index_key if index_key else str(table.get("index-key", ""))
+            index_key if index_key else str(table.get("index-key", "")).strip()
         )
         raw_records = records or str(table.get("records", ""))
         declared_overrides = table.get("overrides", ())
@@ -245,10 +246,11 @@ class Catalogue:
             raise CatalogueError(
                 "[toolroom] overrides requires [toolroom] records to be configured"
             )
-        open_primary = read_catalogue or (
-            lambda src: cls.at(src, home=home, offline=offline, index_key=key)
-        )
-        base = open_primary(primary).with_source(primary_label)
+        if read_catalogue is None:
+            raw_base = cls.at(primary, home=home, offline=offline, index_key=key)
+        else:
+            raw_base = _invoke_catalogue_reader(read_catalogue, primary, key)
+        base = raw_base.with_source(primary_label)
         local_dir = records_source(table, root, override=records)
         if local_dir is None:
             return base
@@ -349,6 +351,11 @@ class Catalogue:
         store. One decision, made here for every reader.
         """
         if is_records(source):
+            if _effective_index_keys(source, index_key):
+                raise CatalogueError(
+                    f"{source}: [toolroom] index-key requires a signed index"
+                    " (pointer.json), not an unsigned records directory"
+                )
             return cls.of_records(Path(source))
         return cls.of_index(source, home=home, offline=offline, index_key=index_key)
 
@@ -792,6 +799,40 @@ def build_current(index: Path) -> bool:
     if not isinstance(records, dict) or not isinstance(records.get("path"), str):
         return False
     return bool(tree_fingerprint([records["path"]]) == records.get("fingerprint"))
+
+
+def _invoke_catalogue_reader(
+    reader: Callable[..., Catalogue],
+    source: str,
+    index_key: str | Sequence[str],
+) -> Catalogue:
+    """Call *reader* with *index_key*, refusing if it would drop a configured key."""
+    sig = inspect.signature(reader)
+    params = list(sig.parameters.values())
+    accepts_kw = "index_key" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params
+    )
+    if accepts_kw:
+        return reader(source, index_key=index_key)
+    positional = [
+        p
+        for p in params
+        if p.kind
+        in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        )
+    ]
+    has_var_pos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+    if len(positional) >= 2 or has_var_pos:
+        return reader(source, index_key)
+    has_key = bool(index_key.strip() if isinstance(index_key, str) else any(index_key))
+    if has_key:
+        raise CatalogueError(
+            "[toolroom] index-key is configured, but the catalogue reader does not"
+            " accept index_key"
+        )
+    return reader(source)
 
 
 def _effective_index_keys(

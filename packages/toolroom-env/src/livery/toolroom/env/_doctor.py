@@ -48,8 +48,12 @@ def doctor(**facts: Any) -> list[Finding]:
         if len(damaged.missing) > 3:
             shown += f" and {len(damaged.missing) - 3} more"
 
-        def mend(name: str = damaged.name, version: str = damaged.version) -> None:
-            store.mend_view(name, version)
+        def mend(
+            name: str = damaged.name,
+            version: str = damaged.version,
+            deployment: str = damaged.deployment,
+        ) -> None:
+            store.mend_view(name, version, deployment=deployment)
 
         findings.append(
             Finding(

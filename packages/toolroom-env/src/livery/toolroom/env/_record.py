@@ -33,12 +33,14 @@ whole surface; the rest is what a load validates.
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from livery.strongroom import Digest, canonical, digest_of
 from livery.toolroom.tools import version_tuple
@@ -137,6 +139,8 @@ _VERB_FIELDS = ("help", "wraps", "positional", "lead")
 """A verb's own fields, the ones a statement may set one at a time."""
 
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
+_ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ALLOWED_ORIGIN_PATTERN = r"^https://[^\s/@?#]+(?:/[^\s?#]*)?$"
 
 LAYOUT_KEYS = (
     "root",
@@ -425,7 +429,7 @@ class Deployment:
         for required in _REQUIRED_DEPLOYMENT_KEYS:
             if required not in data:
                 raise RecordError(f"{where}: no {required}")
-        return cls(
+        dep = cls(
             _text(data["url"], where=f"{where} url"),
             _text(data["sha256"], where=f"{where} sha256"),
             _text(data["root"], where=f"{where} root"),
@@ -440,6 +444,18 @@ class Deployment:
             if "rename" in data
             else {},
         )
+        fault = _deployment_layout_fault(
+            root=dep.root,
+            file=dep.file,
+            paths=dep.paths,
+            entry_points=dep.entry_points,
+            env=dep.env,
+            shims=dep.shims,
+            rename=dep.rename,
+        )
+        if fault:
+            raise RecordError(f"{where}: {fault}")
+        return dep
 
     def digest(self) -> Digest:
         """The deployment's name: the digest of its canonical JSON."""
@@ -1337,11 +1353,9 @@ def validate(record: Record) -> None:
                 f" {', '.join(VERIFY_METHODS)}"
             )
     for origin in record.allowed_origins:
-        if not origin.startswith(("https://", "http://")):
-            raise RecordError(
-                f"{where}: allowed-origins entry {origin!r} must start with"
-                " https:// or http://"
-            )
+        fault = _origin_fault(origin)
+        if fault:
+            raise RecordError(f"{where}: allowed-origins entry {origin!r} {fault}")
     seen: set[str] = set()
     help_: str | None = None
     verbs: dict[str, dict[str, Any]] = {}
@@ -1373,7 +1387,8 @@ def validate(record: Record) -> None:
                     f" has {', '.join(record.hosts) or 'none'}"
                 )
             if record.allowed_origins and not any(
-                artifact.url.startswith(origin) for origin in record.allowed_origins
+                origin_matches(artifact.url, origin)
+                for origin in record.allowed_origins
             ):
                 raise RecordError(
                     f"{at} {host}: url {artifact.url!r} is outside allowed-origins"
@@ -1393,7 +1408,9 @@ def validate(record: Record) -> None:
             values, restated = _resolve_fields(record, delta, host)
             if restated:
                 raise RecordError(f"{at} {host}: {restated[0]}")
-            missing = _incomplete(record, values, delta.artifacts[host].url)
+            missing = _incomplete(
+                record, values, delta.artifacts[host].url, version=delta.version
+            )
             if missing:
                 raise RecordError(
                     f"{at} {host}: resolves incomplete, {missing}; every host of"
@@ -1527,30 +1544,139 @@ def _validate_timestamp(value: str, *, where: str) -> None:
         raise RecordError(f"{where}: invalid timestamp {value!r}: {error}") from None
 
 
-def _relative_path_fault(path: str) -> str:
+def _origin_fault(origin: str) -> str:
+    """Return a fault string when *origin* is not a valid ``https://`` prefix."""
+    if not origin.startswith("https://"):
+        return "must start with https://"
+    parsed = urlsplit(origin)
+    if not parsed.netloc or parsed.username is not None or parsed.password is not None:
+        return "must name an https:// host with no credentials"
+    if parsed.query or parsed.fragment:
+        return "must not include a query or fragment"
+    return ""
+
+
+def origin_matches(url: str, origin: str) -> bool:
+    """Whether *url* falls within *origin* on an exact origin and path boundary.
+
+    Both *url* and *origin* must use ``https://`` with no userinfo,
+    matching host/port (case-insensitively), and *url*'s normalised path
+    must fall under *origin*'s path on a ``/`` boundary (so
+    ``https://example.test`` never admits ``https://example.test.evil.example/``
+    and ``https://github.com/acme/demo`` never admits
+    ``https://github.com/acme/demo-evil/``).
+    """
+    u = urlsplit(url)
+    o = urlsplit(origin)
+    if (
+        u.scheme != "https"
+        or o.scheme != "https"
+        or not u.netloc
+        or not o.netloc
+        or u.username is not None
+        or u.password is not None
+        or o.username is not None
+        or o.password is not None
+    ):
+        return False
+    if u.netloc.lower() != o.netloc.lower():
+        return False
+    raw_u_path = u.path or "/"
+    u_path = posixpath.normpath(raw_u_path)
+    if raw_u_path.endswith("/") and not u_path.endswith("/"):
+        u_path += "/"
+    o_path = o.path or "/"
+    if o_path == "/":
+        return True
+    if o_path.endswith("/"):
+        return u_path.startswith(o_path)
+    return u_path == o_path or u_path.startswith(o_path + "/")
+
+
+def _relative_path_fault(path: str, *, allow_dot: bool = False) -> str:
     """Return a fault string if *path* is empty, absolute, or traverses upward."""
     if not path:
         return "empty path"
+    if "\x00" in path:
+        return f"invalid relative path {path!r}"
+    if allow_dot and path == ".":
+        return ""
     if path.startswith(("/", "\\")) or (len(path) >= 2 and path[1] == ":"):
         return f"absolute path {path!r}"
     parts = path.replace("\\", "/").split("/")
-    if any(part in ("", "..") for part in parts):
+    if any(part in ("", ".", "..") for part in parts):
         return f"invalid relative path {path!r}"
     return ""
 
 
-def _incomplete(record: Record, values: Mapping[str, Any], url: str = "") -> str:
+def _deployment_layout_fault(
+    *,
+    root: str,
+    file: str,
+    paths: tuple[str, ...],
+    entry_points: tuple[str, ...],
+    env: Mapping[str, str],
+    shims: Mapping[str, str],
+    rename: Mapping[str, str],
+) -> str:
+    """Return the first layout containment or env-key fault, or empty when safe."""
+    if root:
+        fault = _relative_path_fault(root)
+        if fault:
+            return f"root: {fault}"
+    if file:
+        fault = _relative_path_fault(file)
+        if fault:
+            return f"file: {fault}"
+    for path in paths:
+        fault = _relative_path_fault(path, allow_dot=True)
+        if fault:
+            return f"paths: {fault}"
+    for entry in entry_points:
+        fault = _relative_path_fault(entry)
+        if fault:
+            return f"entry_points: {fault}"
+    for key in env:
+        if not _ENV_KEY.match(key):
+            return f"env key {key!r} is not a valid shell identifier"
+    for link_name, target_name in shims.items():
+        for label, item in (("link", link_name), ("target", target_name)):
+            fault = _relative_path_fault(item)
+            if fault:
+                return f"shims {label}: {fault}"
+    for src, dst in rename.items():
+        for label, item in (("source", src), ("destination", dst)):
+            fault = _relative_path_fault(item)
+            if fault:
+                return f"rename {label}: {fault}"
+    return ""
+
+
+def _incomplete(
+    record: Record, values: Mapping[str, Any], url: str = "", *, version: str = ""
+) -> str:
     """What a resolved layout still lacks, or empty when it is whole.
 
     *url* is the host's artifact, which decides whether a download
     lands an archive or one bare file when the layout's `format` does
     not say.
     """
-    for src, dst in values["rename"].items():
-        for label, item in (("source", src), ("destination", dst)):
-            fault = _relative_path_fault(item)
-            if fault:
-                return f"rename {label}: {fault}"
+    resolved_root = (
+        str(values["root"]).replace(VERSION_VAR, version)
+        if version
+        else str(values["root"])
+    )
+    fault = _deployment_layout_fault(
+        root=resolved_root,
+        file=str(values["file"]),
+        paths=tuple(values["paths"]),
+        entry_points=tuple(values["entry_points"]),
+        env=values["env"],
+        shims=values["shims"],
+        rename=values["rename"],
+    )
+    if fault:
+        return fault
     if record.kind != "download":
         return "" if values["paths"] else "paths is empty"
     form = str(values["format"] or artifact_format(url))
@@ -1634,7 +1760,11 @@ def schema() -> dict[str, Any]:
             "format": {"type": "string", "enum": list(FORMATS)},
             "entry_points": {"type": "array", "items": {"type": "string"}},
             "paths": {"type": "array", "items": {"type": "string"}},
-            "env": {"type": "object", "additionalProperties": {"type": "string"}},
+            "env": {
+                "type": "object",
+                "propertyNames": {"pattern": _ENV_KEY.pattern},
+                "additionalProperties": {"type": "string"},
+            },
             "shims": {"type": "object", "additionalProperties": {"type": "string"}},
             "rename": {"type": "object", "additionalProperties": {"type": "string"}},
             "exclude": {"type": "array", "items": {"type": "string"}},
@@ -1682,7 +1812,7 @@ def schema() -> dict[str, Any]:
             },
             "allowed-origins": {
                 "type": "array",
-                "items": {"type": "string", "minLength": 1},
+                "items": {"type": "string", "pattern": _ALLOWED_ORIGIN_PATTERN},
             },
             "layout": {"$ref": "#/$defs/Layout"},
             "host_layouts": host_layouts,

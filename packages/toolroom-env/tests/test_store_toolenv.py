@@ -145,7 +145,7 @@ def test_toolenv_create_refresh_emit_check_and_remove_preserves_store(
     }
 
     # Remove deletes .toolenv/ links, receipts, and metadata while leaving Home.tools intact.
-    cached_view = home.tool_dir("tea", "1.0.0")
+    cached_view = home.tool_dir("tea", "1.0.0", dep_digest)
     assert cached_view.is_dir()
     assert env.remove() is True
     assert not env.directory.exists()
@@ -499,3 +499,146 @@ def test_toolenv_emit_posix_converts_windows_drive_paths(tmp_path: Path) -> None
     assert "/c/Users/dev/.local/share/footman/toolroom/tools/ruff@0.17.6:/e" in posix
     win = env.emit("windows")
     assert r"C:\Users\dev\.local\share\footman\toolroom\tools\ruff@0.17.6;E:" in win
+
+
+def test_toolenv_create_refuses_deployment_digest_mismatch_before_supplying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`Toolenv.create` refuses when the catalogue deployment disagrees with the lock."""
+    payload = _zip({"tea": b"#!/bin/sh\necho tea\n"})
+    records_dir = tmp_path / "records"
+    _tea_record(payload).save(records_dir)
+    cat = Catalogue.of_records(records_dir)
+    actual_digest = cat.deployment("tea", "1.0.0", HERE).digest()
+    pinned_digest = digest_of(b"different-deployment")
+
+    def must_not_supply(*_a: object, **_k: object) -> object:
+        raise AssertionError("Store.supply must not run on a digest mismatch")
+
+    monkeypatch.setattr(_engine.Store, "supply", must_not_supply)
+    home = Home(tmp_path / "home")
+    env = Toolenv.for_project(tmp_path)
+
+    mismatched = Lock((HERE,), {"tea": Locked("1.0.0", {HERE: pinned_digest})})
+    with pytest.raises(ToolenvError) as exc_info:
+        env.create(mismatched, cat, home=home, offline=True)
+    message = str(exc_info.value)
+    assert "tea 1.0.0" in message
+    assert str(actual_digest) in message
+    assert str(pinned_digest) in message
+    assert "toolroom lock" in message
+
+    soft = env.create(mismatched, cat, home=home, offline=True, strict=False)
+    assert soft[0].receipt is None and str(pinned_digest) in soft[0].failure
+
+    # Missing host digest in lock is also refused before supplying.
+    unpinned = Lock((HERE,), {"tea": Locked("1.0.0", {})})
+    with pytest.raises(ToolenvError, match=r"pins no deployment digest"):
+        env.create(unpinned, cat, home=home, offline=True)
+    soft_unpinned = env.create(unpinned, cat, home=home, offline=True, strict=False)
+    assert (
+        soft_unpinned[0].receipt is None
+        and "pins no deployment digest" in soft_unpinned[0].failure
+    )
+
+
+def test_two_checkouts_with_different_deployments_of_same_version_coexist(
+    tmp_path: Path,
+) -> None:
+    """Two checkouts pinning different deployments of `tea@1.0.0` never clobber each other."""
+    payload_a = _zip({"tea": b"#!/bin/sh\necho variant-a\n"})
+    payload_b = _zip({"tea": b"#!/bin/sh\necho variant-b\n"})
+    mirror = ObjectStore.create(tmp_path / "mirror")
+    mirror.put(payload_a)
+    mirror.put(payload_b)
+    src = sources_from_table({"sources": ["mirror"]}, tmp_path)
+    home = Home(tmp_path / "home")
+
+    rec_a = tmp_path / "records-a"
+    _tea_record(payload_a, mode="path").save(rec_a)
+    cat_a = Catalogue.of_records(rec_a)
+    dep_a = cat_a.deployment("tea", "1.0.0", HERE).digest()
+    lock_a = Lock((HERE,), {"tea": Locked("1.0.0", {HERE: dep_a})})
+
+    rec_b = tmp_path / "records-b"
+    _tea_record(payload_b, mode="path").save(rec_b)
+    cat_b = Catalogue.of_records(rec_b)
+    dep_b = cat_b.deployment("tea", "1.0.0", HERE).digest()
+    lock_b = Lock((HERE,), {"tea": Locked("1.0.0", {HERE: dep_b})})
+    assert dep_a != dep_b
+
+    env_a = Toolenv.for_project(tmp_path / "proj-a")
+    env_b = Toolenv.for_project(tmp_path / "proj-b")
+    res_a = env_a.create(lock_a, cat_a, home=home, sources=src, offline=True)
+    res_b = env_b.create(lock_b, cat_b, home=home, sources=src, offline=True)
+    assert res_a[0].receipt is not None and res_b[0].receipt is not None
+    dir_a = Path(res_a[0].receipt.tool_dir)
+    dir_b = Path(res_b[0].receipt.tool_dir)
+    assert dir_a != dir_b
+    assert (dir_a / "tea").read_bytes() == b"#!/bin/sh\necho variant-a\n"
+    assert (dir_b / "tea").read_bytes() == b"#!/bin/sh\necho variant-b\n"
+    assert env_a.check(lock_a, host=HERE) == {"tea": ""}
+    assert env_b.check(lock_b, host=HERE) == {"tea": ""}
+
+
+def test_toolenv_records_and_checks_delegated_graph_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Delegated tool receipts pin `locked.graph.digest`, detect drift, and re-supply."""
+    records_dir = tmp_path / "records"
+    Record(
+        "ruff",
+        kind="pypi",
+        deltas=(
+            RecordDelta(
+                1,
+                "0.16.0",
+                "2026-01-01",
+                {},
+                surface=Surface(("Linux",), 1, "Ruff.", {}),
+            ),
+        ),
+    ).save(records_dir)
+    cat = Catalogue.of_records(records_dir)
+    home = Home(tmp_path / "home")
+    env = Toolenv.for_project(tmp_path)
+
+    import sys
+
+    exe = ".exe" if sys.platform == "win32" else ""
+
+    def fake_install(argv: list[str], env_: dict[str, str]) -> int:
+        _ = env_
+        if argv[1] == "venv":
+            made = _engine._venv_bin(Path(argv[-1]))
+            made.mkdir(parents=True, exist_ok=True)
+            (made / f"ruff{exe}").write_text("#!/bin/sh\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(_engine, "run_installer", fake_install)
+    monkeypatch.setattr(_engine, "read_version", lambda argv: f'["ruff{exe}"]')
+
+    g1_text = 'lock-version = "1.0"\n# graph 1\n'
+    g2_text = 'lock-version = "1.0"\n# graph 2\n'
+    g1 = Graph("pylock", digest_of(g1_text.encode()), g1_text, by="uv 0.13")
+    g2 = Graph("pylock", digest_of(g2_text.encode()), g2_text, by="uv 0.13")
+    lock1 = Lock((HERE,), {"ruff": Locked("0.16.0", graph=g1)})
+    lock2 = Lock((HERE,), {"ruff": Locked("0.16.0", graph=g2)})
+
+    first = env.create(lock1, cat, home=home)
+    assert first[0].installed and first[0].receipt is not None
+    assert first[0].receipt.deployment == str(g1.digest)
+    assert env.check(lock1, host=HERE) == {"ruff": ""}
+
+    # When the lock's graph moves, check reports DRIFT naming receipt vs lock digests.
+    drifted = env.check(lock2, host=HERE)["ruff"]
+    assert drifted.startswith("DRIFT: the graph of 0.16.0")
+    assert f"receipt {str(g1.digest)[:19]}..." in drifted
+    assert f"lock {str(g2.digest)[:19]}..." in drifted
+
+    # Refresh re-supplies under the new graph and updates the receipt.
+    second = env.refresh(lock2, cat, home=home)
+    assert second[0].installed and second[0].receipt is not None
+    assert second[0].receipt.deployment == str(g2.digest)
+    assert second[0].receipt.tool_dir != first[0].receipt.tool_dir
+    assert env.check(lock2, host=HERE) == {"ruff": ""}

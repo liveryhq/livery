@@ -24,12 +24,14 @@ import subprocess
 import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 from livery.strongroom import digest_of
 from livery.toolroom.env._catalogue import Catalogue, CatalogueError, Listed
 from livery.toolroom.env._engine import npm_cli
 from livery.toolroom.env._lock import Graph, Lock, Locked
+from livery.toolroom.env._table import parse_exclude_newer
 
 
 def _run_resolver(argv: list[str], cwd: Path) -> int:
@@ -78,6 +80,23 @@ def runtime_of(listed: Listed) -> str:
     return ""
 
 
+def _exclude_newer_iso(value: datetime | str | None) -> str:
+    """Normalise an `exclude_newer` cooldown or timestamp to RFC 3339 UTC, or empty."""
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        dt = (
+            value.astimezone(UTC)
+            if value.tzinfo is not None
+            else value.replace(tzinfo=UTC)
+        )
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    raw = value.strip()
+    if not raw:
+        return ""
+    return parse_exclude_newer(raw).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def resolve_pypi_graph(
     package: str,
     version: str,
@@ -85,6 +104,7 @@ def resolve_pypi_graph(
     python_version: str = "",
     uv: str = "uv",
     uv_version: str = "",
+    exclude_newer: datetime | str | None = None,
 ) -> tuple[Graph | None, str]:
     """Resolve *package* at *version* to a PEP 751 `pylock.toml` `Graph`.
 
@@ -93,6 +113,7 @@ def resolve_pypi_graph(
     every wheel and source distribution. Line endings are normalised to LF
     before hashing so POSIX and Windows produce identical locks.
     """
+    cutoff = _exclude_newer_iso(exclude_newer)
     with tempfile.TemporaryDirectory() as scratch:
         where = Path(scratch)
         wanted = where / "in.txt"
@@ -111,6 +132,8 @@ def resolve_pypi_graph(
         ]
         if python_version:
             argv.append(f"--python-version={python_version}")
+        if cutoff:
+            argv.append(f"--exclude-newer={cutoff}")
         argv.extend([f"--output-file={target}", str(wanted)])
         code = run_resolver(argv, where)
         if code != 0 or not target.is_file():
@@ -130,12 +153,14 @@ def resolve_npm_graph(
     runtime: str = "node",
     node: Path | None = None,
     node_version: str = "",
+    exclude_newer: datetime | str | None = None,
 ) -> tuple[Graph | None, str]:
     """Resolve *package* at *version* to an npm `package-lock.json` `Graph`."""
     if runtime and runtime != "node":
         return None, f"a graph of a {runtime} tool is not written yet"
     if node is None:
         return None, "node is not materialised here; the next lock writes it"
+    cutoff = _exclude_newer_iso(exclude_newer)
     with tempfile.TemporaryDirectory() as scratch:
         where = Path(scratch)
         (where / "package.json").write_text(
@@ -157,6 +182,8 @@ def resolve_npm_graph(
             "--no-audit",
             "--no-fund",
         ]
+        if cutoff:
+            argv.append(f"--before={cutoff}")
         code = run_resolver(argv, where)
         written = where / "package-lock.json"
         if code != 0 or not written.is_file():
@@ -178,6 +205,7 @@ def resolve_graph(
     uv_version: str = "",
     node: Path | None = None,
     node_version: str = "",
+    exclude_newer: datetime | str | None = None,
 ) -> tuple[Graph | None, str]:
     """Resolve *package* at *version* for delegated installer *kind*."""
     if kind == "pypi":
@@ -187,6 +215,7 @@ def resolve_graph(
             python_version=python_version,
             uv=uv,
             uv_version=uv_version,
+            exclude_newer=exclude_newer,
         )
     if kind == "npm":
         return resolve_npm_graph(
@@ -195,6 +224,7 @@ def resolve_graph(
             runtime=runtime or "node",
             node=node,
             node_version=node_version,
+            exclude_newer=exclude_newer,
         )
     return None, f"unsupported delegated graph kind {kind!r}"
 
@@ -220,6 +250,7 @@ def with_graphs(
     uv_version: str = "",
     node: Path | None = None,
     node_version: str = "",
+    exclude_newer: datetime | str | None = None,
     resolver: Callable[..., tuple[Graph | None, str]] | None = None,
 ) -> tuple[Lock, list[str]]:
     """Return *lock* with embedded graphs for every `pypi` and `npm` tool, plus notes.
@@ -255,6 +286,7 @@ def with_graphs(
             uv_version=uv_version,
             node=node,
             node_version=node_version,
+            exclude_newer=exclude_newer,
         )
         if graph is None:
             notes.append(f"graphs: {name} {locked.version}: {why}")

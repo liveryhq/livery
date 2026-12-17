@@ -144,11 +144,12 @@ def test_cli_end_to_end_multiversion_and_remove_keeps_store_views(
     )
     assert "tea 2.0.0" in res.stdout
 
-    # 6. `toolroom remove` deletes `.toolenv/` while `Home.tools/tea@2.0.0` remains.
+    # 6. `toolroom remove` deletes `.toolenv/` while `Home.tools/tea@2.0.0-...` remains.
     assert _cli.main(["--home", str(home_dir), "remove"]) == 0
     assert "removed" in capsys.readouterr().out
     assert not (proj / ".toolenv").exists()
-    assert Home(home_dir).tool_dir("tea", "2.0.0").is_dir()
+    locked_dep = Lock.load(proj / LOCK_FILE).tools["tea"].hosts[HERE]
+    assert Home(home_dir).tool_dir("tea", "2.0.0", locked_dep).is_dir()
     # Second remove reports not present.
     assert _cli.main(["--home", str(home_dir), "remove"]) == 0
     assert "not present" in capsys.readouterr().out
@@ -365,9 +366,9 @@ def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
     pylock = 'lock-version = "1.0"\n'
 
     def fake_resolve_graph(
-        package: str, version: str, *, kind: str
+        package: str, version: str, *, kind: str, exclude_newer: object = None
     ) -> tuple[Graph | None, str]:
-        _ = (version, kind)
+        _ = (version, kind, exclude_newer)
         if package == "ruff":
             return Graph("pylock", digest_of(pylock.encode()), pylock, by="uv"), ""
         if package == "ty":

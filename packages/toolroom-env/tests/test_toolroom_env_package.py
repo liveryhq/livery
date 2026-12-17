@@ -132,6 +132,7 @@ def test_the_public_surface_is_pinned() -> None:
         "build_current",
         "host_key",
         "observations",
+        "origin_matches",
         "read_pointer",
         "index_label",
         "index_source",

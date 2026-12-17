@@ -1239,7 +1239,9 @@ def _admit_hosts(
         if host not in host_candidates:
             continue
         asset_name, url, meta = host_candidates[host]
-        if allowed_origins and not any(url.startswith(o) for o in allowed_origins):
+        from livery.toolroom.env import origin_matches
+
+        if allowed_origins and not any(origin_matches(url, o) for o in allowed_origins):
             raise ConversionError(
                 f"{name} {version} ({host}): url {url!r} outside allowed-origins"
             )

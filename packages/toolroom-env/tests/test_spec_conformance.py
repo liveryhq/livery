@@ -27,6 +27,7 @@ from livery.toolroom.env import (
     Record,
     RecordDelta,
     Requirement,
+    Store,
     Toolenv,
     _engine,
     host_key,
@@ -176,7 +177,7 @@ def test_toolenv_lifecycle_conformance(
             assert removed is step["expect_removed"]
             if "expect_store_view" in step:
                 name, ver = step["expect_store_view"].split("@", 1)
-                assert home.tool_dir(name, ver).is_dir()
+                assert Store(home, offline=True).audit(name, ver) == ()
         elif op == "set_host_binary":
             tool_name = step["tool"]
             if step.get("present", True):

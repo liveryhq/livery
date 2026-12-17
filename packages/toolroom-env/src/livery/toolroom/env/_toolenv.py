@@ -535,6 +535,29 @@ class Toolenv:
                         raise ToolenvError(reason) from None
                     done_by_name[name] = Materialised(None, False, reason)
                     continue
+                expected = locked.hosts.get(host)
+                actual = deployment.digest()
+                if expected is None:
+                    reason = (
+                        f"{name} {locked.version}: {LOCK_FILE} pins no deployment"
+                        f" digest for {host}; run `fm toolroom.lock` or"
+                        " `toolroom lock`"
+                    )
+                    if strict and not locked.optional:
+                        raise ToolenvError(reason)
+                    done_by_name[name] = Materialised(None, False, reason)
+                    continue
+                if actual != expected:
+                    reason = (
+                        f"{name} {locked.version}: catalogue deployment for {host}"
+                        f" is {actual}, but {LOCK_FILE} pins {expected}; refused"
+                        " (run `fm toolroom.lock` or `toolroom lock` to update"
+                        " the pin)"
+                    )
+                    if strict:
+                        raise ToolenvError(reason)
+                    done_by_name[name] = Materialised(None, False, reason)
+                    continue
             pending_meta[name] = (floor, site, deployment, note)
             graph_file = (
                 home.materialize_graph(locked.graph)
@@ -588,13 +611,18 @@ class Toolenv:
                 if mode in ("link", "path")
                 else ()
             )
+            recorded_deployment = (
+                str(deployment.digest())
+                if deployment is not None
+                else (str(locked.graph.digest) if locked.graph is not None else "")
+            )
             receipt = ToolReceipt(
                 name,
                 locked.version,
                 host,
                 listed.kind,
                 mode,
-                str(deployment.digest()) if deployment is not None else "",
+                recorded_deployment,
                 str(ensured.tool_dir),
                 tuple(str(p) for p in ensured.paths) if mode == "path" else (),
                 ensured.env,
@@ -679,13 +707,38 @@ class Toolenv:
             if receipt.source != "host":
                 expected = locked.hosts.get(receipt.host)
                 if expected is not None and str(expected) != receipt.deployment:
+                    rec_disp = (
+                        f"{receipt.deployment[:19]}..."
+                        if receipt.deployment
+                        else "none"
+                    )
                     results[name] = (
                         f"DRIFT: the deployment of {locked.version} on"
-                        f" {receipt.host} moved under the receipt"
-                        f" ({receipt.deployment[:19]}... is now"
-                        f" {str(expected)[:19]}...)"
+                        f" {receipt.host} disagrees with {LOCK_FILE}"
+                        f" (receipt {rec_disp}, lock {str(expected)[:19]}...)"
                     )
                     continue
+                if (
+                    locked.graph is not None
+                    and str(locked.graph.digest) != receipt.deployment
+                ):
+                    rec_disp = (
+                        f"{receipt.deployment[:19]}..."
+                        if receipt.deployment
+                        else "none"
+                    )
+                    results[name] = (
+                        f"DRIFT: the graph of {locked.version} on"
+                        f" {receipt.host} disagrees with {LOCK_FILE}"
+                        f" (receipt {rec_disp},"
+                        f" lock {str(locked.graph.digest)[:19]}...)"
+                    )
+                    continue
+            if receipt.tool_dir and not Path(receipt.tool_dir).is_dir():
+                results[name] = (
+                    f"MISSING (the store no longer holds {receipt.tool_dir})"
+                )
+                continue
             check_bins = (
                 (self.bin_dir, extra_bin) if extra_bin is not None else (self.bin_dir,)
             )

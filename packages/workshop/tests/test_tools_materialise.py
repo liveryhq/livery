@@ -1130,3 +1130,188 @@ def test_an_index_is_read_once_per_process_until_its_pointer_moves(
     _tools.forget_catalogues()
     assert _tools.catalogue(root) is not first
     assert len(reads) == 4
+
+
+def test_workshop_enforces_index_key_for_local_and_http_indexes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`fm` honours `[toolroom] index-key` for local and self-hosted HTTP indexes."""
+    from livery.footman import Failed
+    from livery.strongroom import canonical
+    from livery.toolroom.env import (
+        POINTER,
+        _engine,
+        generate_keypair,
+        sign_document,
+    )
+
+    root = tmp_path / "ws"
+    (root / "packages" / "member").mkdir(parents=True)
+    (root / "packages" / "member" / "workshop.toml").write_text(
+        'name = "acme-member"\n'
+    )
+    (root / "packages" / "member" / "pyproject.toml").write_text(
+        '[project]\nname = "acme-member"\n'
+    )
+    monkeypatch.setattr("livery.workshop._tools.base_requirements", tuple)
+    monkeypatch.setattr(
+        "livery.workshop._extensions.workspace_root", lambda start=None: root
+    )
+    monkeypatch.setattr("livery.footman._context.data_dir", lambda: tmp_path / "data")
+
+    seed, pub = generate_keypair()
+    _other_seed, other_pub = generate_keypair()
+
+    index = root / "index"
+    store = ObjectStore.create(index)
+    record = Record("ruff", kind="pypi", deltas=_read("1.0.0"))
+    core_bytes = canonical(
+        {
+            "tool": record.to_json(),
+            "versions": [{"version": "1.0.0", "date": ""}],
+        }
+    )
+    unsigned_pointer = {
+        "schema": 1,
+        "tools": {"ruff": {"core": str(store.put(core_bytes)), "record": "x"}},
+    }
+    (index / POINTER).write_text(json.dumps(unsigned_pointer), encoding="utf-8")
+
+    # 1. Unsigned local index is refused when [toolroom] index-key is set.
+    (root / "workshop.toml").write_text(
+        f'[workspace]\n\n[toolroom]\nindex = "index"\nindex-key = "{pub}"\n'
+        'requires = ["ruff"]\n',
+        encoding="utf-8",
+    )
+    _tools.forget_catalogues()
+    with pytest.raises(Failed, match="unsigned"):
+        _tools.catalogue(root)
+
+    # 2. Signed local index passes with the matching index-key and refuses wrong key.
+    signed_pointer = sign_document(unsigned_pointer, seed)
+    (index / POINTER).write_text(json.dumps(signed_pointer), encoding="utf-8")
+    assert list(_tools.catalogue(root).tools) == ["ruff"]
+
+    # Changing index-key misses the per-process cache and refuses with the wrong key.
+    (root / "workshop.toml").write_text(
+        f'[workspace]\n\n[toolroom]\nindex = "index"\nindex-key = "{other_pub}"\n'
+        'requires = ["ruff"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(Failed, match="no signature matches a trusted active key"):
+        _tools.catalogue(root)
+
+    # 3. Self-hosted HTTP index signed by index-key passes through _tools.catalogue.
+    served = {
+        "https://selfhosted.test/pointer.json": json.dumps(signed_pointer).encode(
+            "utf-8"
+        )
+    }
+
+    def fake_download(url: str) -> bytes:
+        if url not in served:
+            raise OSError("404")
+        return served[url]
+
+    monkeypatch.setattr(_engine, "download", fake_download)
+    (root / "workshop.toml").write_text(
+        f'[workspace]\n\n[toolroom]\nindex = "https://selfhosted.test"\n'
+        f'index-key = "{pub}"\nrequires = ["ruff"]\n',
+        encoding="utf-8",
+    )
+    _tools.forget_catalogues()
+    assert list(_tools.catalogue(root).tools) == ["ruff"]
+
+
+def test_tools_current_catches_deployment_drift_and_write_lock_propagates_exclude_newer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`tools_current` catches DRIFT; `write_lock` passes `exclude-newer` to graphs."""
+    import sys
+    from dataclasses import replace
+
+    from livery.toolroom.env import Graph
+    from livery.workshop import _reconcile
+
+    root = _workspace(tmp_path, monkeypatch)
+    # Give both records published-at dates before the 2026-11-01 cooldown.
+    tea_rec = Record.load(root / "records" / "tea.jsonl")
+    replace(
+        tea_rec,
+        deltas=tuple(
+            replace(d, published_at="2026-01-01T00:00:00Z") for d in tea_rec.deltas
+        ),
+    ).save(root / "records")
+    ruff_rec = Record.load(root / "records" / "ruff.jsonl")
+    replace(
+        ruff_rec,
+        deltas=tuple(
+            replace(d, published_at="2026-01-01T00:00:00Z") for d in ruff_rec.deltas
+        ),
+    ).save(root / "records")
+    _tools.forget_catalogues()
+
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[dependencies]\nexclude-newer = "2026-11-01"\n\n'
+        '[toolroom]\nindex = "records"\nsources = ["mirror"]\n'
+        'requires = ["tea", "ruff"]\n',
+        encoding="utf-8",
+    )
+    seen_cutoffs: list[object] = []
+
+    def fake_resolve(
+        _root: Path,
+        _name: str,
+        package: str,
+        version: str,
+        *,
+        kind: str,
+        runtime: str,
+        exclude_newer: object = None,
+    ) -> tuple[Graph | None, str]:
+        _ = (package, version, kind, runtime)
+        seen_cutoffs.append(exclude_newer)
+        return Graph("pylock", digest_of(b"lock\n"), "lock\n", by="uv"), ""
+
+    exe = ".exe" if sys.platform == "win32" else ""
+
+    def fake_install(argv: list[str], env: dict[str, str]) -> int:
+        _ = env
+        if argv[1] == "venv":
+            made = _engine._venv_bin(Path(argv[-1]))
+            made.mkdir(parents=True, exist_ok=True)
+            (made / f"ruff{exe}").write_text("#!/bin/sh\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(_tools, "resolve_graph", fake_resolve)
+    monkeypatch.setattr(_engine, "run_installer", fake_install)
+    monkeypatch.setattr(_engine, "read_version", lambda argv: f'["ruff{exe}"]')
+    _tools.write_lock(root)
+    assert seen_cutoffs == ["2026-11-01"]
+
+    _tools.materialise(root)
+    assert _reconcile.tools_current(root) == ""
+
+    # When the lock moves a tool's deployment digest, tools_current reports DRIFT.
+    lock = _tools.current_lock(root)
+    assert lock is not None
+    tea_entry = lock.tools["tea"]
+    drifted_hosts = {h: digest_of(b"moved-deployment") for h in tea_entry.hosts}
+    drifted_lock = replace(
+        lock,
+        tools={**lock.tools, "tea": replace(tea_entry, hosts=drifted_hosts)},
+    )
+    drifted_lock.save(_tools.lock_path(root))
+    why = _reconcile.tools_current(root)
+    assert why.startswith("tea: DRIFT: the deployment of 1.0.0")
+
+    # When the lock moves a delegated tool's graph digest, tools_current catches DRIFT.
+    ruff_entry = lock.tools["ruff"]
+    new_graph = Graph("pylock", digest_of(b"lock2\n"), "lock2\n", by="uv")
+    graph_drifted = replace(
+        lock,
+        tools={**lock.tools, "ruff": replace(ruff_entry, graph=new_graph)},
+    )
+    graph_drifted.save(_tools.lock_path(root))
+    why_graph = _reconcile.tools_current(root)
+    assert why_graph.startswith("ruff: DRIFT: the graph of 0.16.0")

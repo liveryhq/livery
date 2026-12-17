@@ -37,9 +37,10 @@ optional CLI surface deltas.
 - `verify`: optional tool-level object declaring the upstream
   verification rule enforced by the registry at ingestion time. Must
   carry `method` in `VERIFY_METHODS`.
-- `allowed-origins`: optional list of `https://` or `http://` URL
-  prefixes. When present, every artifact URL on every version must start
-  with one of these prefixes.
+- `allowed-origins`: optional list of `https://` URL prefixes (no
+  credentials, query, or fragment). When present, every artifact URL on
+  every version must use `https://` and match one of these prefixes on
+  an exact host and path-segment boundary.
 - `published-at`: optional RFC 3339 UTC timestamp (`...Z`) recording
   when the version was published or admitted.
 - `yanked`: optional non-empty reason string. Lock resolution skips

@@ -43,6 +43,9 @@ import functools
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from datetime import datetime
+
     from livery.toolroom.env import (
         Catalogue,
         Graph,
@@ -460,15 +463,17 @@ def catalogue(root: Path, *, offline: bool = False) -> Catalogue:
 
     table = tools_table(root / "workshop.toml")
     primary = index_source(root)
+    key = str(table.get("index-key", "") or "").strip()
     label = index_label(table)
     local = records_source(table, root)
     overrides = tuple(
         str(name) for name in cast("list[object]", table.get("overrides", ()))
     )
-    base = _read_catalogue(primary, offline=offline)
+    base = _read_catalogue(primary, offline=offline, index_key=key)
     overlay = _read_records(local) if local is not None and local.is_dir() else None
     cache_key = (
         id(base),
+        key,
         label,
         id(overlay) if overlay is not None else 0,
         str(local) if local is not None else "",
@@ -483,7 +488,10 @@ def catalogue(root: Path, *, offline: bool = False) -> Catalogue:
             table,
             home=_home(),
             offline=offline,
-            read_catalogue=lambda _src: base,
+            index_key=key,
+            read_catalogue=lambda src, index_key="": _read_catalogue(
+                src, offline=offline, index_key=index_key
+            ),
             read_records=lambda _dir: (
                 overlay if overlay is not None else _read_records(_dir)
             ),
@@ -537,7 +545,12 @@ def forget_catalogues() -> None:
     _LAYERED_CATALOGUES.clear()
 
 
-def _read_catalogue(source: str, *, offline: bool) -> Catalogue:
+def _read_catalogue(
+    source: str,
+    *,
+    offline: bool,
+    index_key: str | Sequence[str] = "",
+) -> Catalogue:
     """The catalogue at *source*, records or index, with no build first.
 
     A source is read once per process: a second read answers from the
@@ -545,12 +558,15 @@ def _read_catalogue(source: str, *, offline: bool) -> Catalogue:
     """
     from livery.toolroom.env import Catalogue, CatalogueError
 
-    key = (source, offline, _source_stamp(source))
+    norm_key = (index_key,) if isinstance(index_key, str) else tuple(index_key)
+    key = (source, offline, norm_key, _source_stamp(source))
     held = _CATALOGUES.get(key)
     if held is not None:
         return held
     try:
-        listing = Catalogue.at(source, home=_home(), offline=offline)
+        listing = Catalogue.at(
+            source, home=_home(), offline=offline, index_key=index_key
+        )
     except CatalogueError as error:
         fail(str(error))
     _CATALOGUES[key] = listing
@@ -714,7 +730,9 @@ def write_lock(
         for host in lock.tools[name].on or lock.hosts:
             if gap := _host_probe_gap(listing, name, lock.tools[name].version, host):
                 fail(f"workshop.toml: [toolroom] host-allowed: {gap}")
-    lock, notes = with_graphs(root, lock, listing, kept=kept, relock=relock)
+    lock, notes = with_graphs(
+        root, lock, listing, kept=kept, relock=relock, exclude_newer=cutoff
+    )
     lock.save(lock_path(root))
     for note in notes:
         print(f"  {note}")
@@ -768,6 +786,7 @@ def resolve_graph(
     *,
     kind: str,
     runtime: str,
+    exclude_newer: datetime | str | None = None,
 ) -> tuple[Graph | None, str]:
     """Resolve *package* at *version* into an embedded `Graph`; the graph or why not."""
     _ = name
@@ -781,6 +800,7 @@ def resolve_graph(
             kind="pypi",
             python_version=python_floor(root),
             uv_version=_tool_version(root, "uv"),
+            exclude_newer=exclude_newer,
         )
     if kind == "npm":
         if runtime != "node":
@@ -795,6 +815,7 @@ def resolve_graph(
             runtime=runtime,
             node=node,
             node_version=node_version,
+            exclude_newer=exclude_newer,
         )
     return None, f"unsupported delegated graph kind {kind!r}"
 
@@ -825,6 +846,7 @@ def with_graphs(
     *,
     kept: Lock | None = None,
     relock: tuple[str, ...] = (),
+    exclude_newer: datetime | str | None = None,
 ) -> tuple[Lock, list[str]]:
     """*lock* with an embedded graph per delegated tool, and what to say about it."""
     from livery.toolroom.env import with_graphs as env_with_graphs
@@ -835,10 +857,17 @@ def with_graphs(
         *,
         kind: str,
         runtime: str = "",
+        exclude_newer: datetime | str | None = None,
         **_kwargs: Any,
     ) -> tuple[Graph | None, str]:
         return resolve_graph(
-            root, package, package, version, kind=kind, runtime=runtime
+            root,
+            package,
+            package,
+            version,
+            kind=kind,
+            runtime=runtime,
+            exclude_newer=exclude_newer,
         )
 
     return env_with_graphs(
@@ -846,6 +875,7 @@ def with_graphs(
         listing,
         kept=kept,
         relock=relock,
+        exclude_newer=exclude_newer,
         resolver=_resolve,
     )
 
@@ -1157,12 +1187,22 @@ def drift(root: Path) -> dict[str, str]:
             continue
         expected = locked.hosts.get(receipt.host)
         if receipt.source == "host":
+            found[name] = ""
             continue
         if expected is not None and str(expected) != receipt.deployment:
+            rec_disp = f"{receipt.deployment[:19]}..." if receipt.deployment else "none"
             found[name] = (
-                f"DRIFT: the deployment of {locked.version} on {receipt.host} moved"
-                f" under the receipt ({receipt.deployment[:19]}... is now"
-                f" {str(expected)[:19]}...); run `{prog()} sync`"
+                f"DRIFT: the deployment of {locked.version} on {receipt.host}"
+                f" disagrees with toolroom.lock (receipt {rec_disp},"
+                f" lock {str(expected)[:19]}...); run `{prog()} sync`"
+            )
+            continue
+        if locked.graph is not None and str(locked.graph.digest) != receipt.deployment:
+            rec_disp = f"{receipt.deployment[:19]}..." if receipt.deployment else "none"
+            found[name] = (
+                f"DRIFT: the graph of {locked.version} on {receipt.host}"
+                f" disagrees with toolroom.lock (receipt {rec_disp},"
+                f" lock {str(locked.graph.digest)[:19]}...); run `{prog()} sync`"
             )
             continue
         found[name] = ""

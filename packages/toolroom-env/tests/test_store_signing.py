@@ -860,3 +860,102 @@ def test_ssh_ed25519_sshsig_verification_and_refusals() -> None:
     }
     with pytest.raises(SignatureError, match="invalid ssh-ed25519 signature"):
         verify_pointer(bad_direct, root_pub, now=now)
+
+
+def test_catalogue_from_table_and_at_enforce_index_key_with_custom_readers(
+    tmp_path: Path,
+) -> None:
+    """`Catalogue.from_table` forwards `index_key` and refuses readers that drop it."""
+    from livery.toolroom.env import Record, RecordDelta, Surface
+
+    root_seed, root_pub = generate_keypair()
+    index = tmp_path / "index"
+    store = ObjectStore.create(index)
+    core = store.put(
+        canonical(
+            {
+                "tool": {
+                    "name": "ruff",
+                    "description": "",
+                    "kind": "pypi",
+                    "hosts": [],
+                },
+                "versions": [{"version": "1.0.0", "date": ""}],
+            }
+        )
+    )
+    signed_ptr = sign_document(
+        {"schema": 1, "tools": {"ruff": {"core": str(core), "record": "x"}}},
+        root_seed,
+    )
+    (index / "pointer.json").write_text(json.dumps(signed_ptr), encoding="utf-8")
+    home = Home(tmp_path / "home")
+
+    # A 1-arg reader refuses when [toolroom] index-key is configured.
+    with pytest.raises(CatalogueError, match="does not accept index_key"):
+        Catalogue.from_table(
+            tmp_path,
+            {"index": "index", "index-key": root_pub},
+            home=home,
+            read_catalogue=lambda src: Catalogue.at(src, home=home),
+        )
+
+    # A reader accepting index_key receives the configured key cleanly.
+    seen: list[tuple[str, object]] = []
+
+    def kw_reader(src: str, *, index_key: object = "") -> Catalogue:
+        seen.append((src, index_key))
+        return Catalogue.at(src, home=home, index_key=str(index_key))
+
+    cat = Catalogue.from_table(
+        tmp_path,
+        {"index": "index", "index-key": root_pub},
+        home=home,
+        read_catalogue=kw_reader,
+    )
+    assert list(cat.tools) == ["ruff"]
+    assert seen == [(str(index), root_pub)]
+
+    # A 2-arg positional reader receives (source, index_key), and a 1-arg reader
+    # still works when no [toolroom] index-key is configured.
+    pos_seen: list[tuple[str, object]] = []
+
+    def pos_reader(src: str, key: object) -> Catalogue:
+        pos_seen.append((src, key))
+        return Catalogue.at(src, home=home, index_key=str(key))
+
+    assert list(
+        Catalogue.from_table(
+            tmp_path,
+            {"index": "index", "index-key": root_pub},
+            home=home,
+            read_catalogue=pos_reader,
+        ).tools
+    ) == ["ruff"]
+    assert pos_seen == [(str(index), root_pub)]
+    assert list(
+        Catalogue.from_table(
+            tmp_path,
+            {"index": "index"},
+            home=home,
+            read_catalogue=lambda src: Catalogue.at(src, home=home),
+        ).tools
+    ) == ["ruff"]
+
+    # Raw unsigned records directory refuses when index-key is configured.
+    raw_dir = tmp_path / "records"
+    Record(
+        "ruff",
+        kind="pypi",
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {},
+                surface=Surface(("Linux",), 1, "Ruff.", {}),
+            ),
+        ),
+    ).save(raw_dir)
+    with pytest.raises(CatalogueError, match="requires a signed index"):
+        Catalogue.at(str(raw_dir), home=home, index_key=root_pub)

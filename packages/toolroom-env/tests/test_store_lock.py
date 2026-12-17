@@ -1963,3 +1963,53 @@ def test_resolve_lock_exclude_newer_cooldown_and_refusals(tmp_path: Path) -> Non
         2026, 10, 1, 0, 0, 0, tzinfo=UTC
     )
     assert _version_timestamp(bad_listed, "3.0") is None
+
+
+def test_resolve_lock_keep_records_note_when_kept_deployment_digest_moves(
+    tmp_path: Path,
+) -> None:
+    """When a kept version's deployment digest moves in the catalogue, `Lock.notes` says so."""
+    first_dir = tmp_path / "r1"
+    Record(
+        "tea",
+        hosts=("linux-x64",),
+        layout=Layout(entry_points=("tea",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {"linux-x64": Artifact("https://example.test/tea-1.zip", "1" * 64)},
+            ),
+        ),
+    ).save(first_dir)
+    cat1 = Catalogue.of_records(first_dir)
+    held = resolve_lock(cat1, [Requirement.parse("tea")], hosts=("linux-x64",))
+    assert held.notes == ()
+
+    second_dir = tmp_path / "r2"
+    Record(
+        "tea",
+        hosts=("linux-x64",),
+        layout=Layout(entry_points=("tea",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {"linux-x64": Artifact("https://example.test/tea-2.zip", "2" * 64)},
+            ),
+        ),
+    ).save(second_dir)
+    cat2 = Catalogue.of_records(second_dir)
+    updated = resolve_lock(
+        cat2, [Requirement.parse("tea")], hosts=("linux-x64",), keep=held
+    )
+    assert updated.tools["tea"].version == "1.0.0"
+    assert (
+        updated.tools["tea"].hosts["linux-x64"] != held.tools["tea"].hosts["linux-x64"]
+    )
+    assert any(
+        "tea 1.0.0: deployment digest moved in the catalogue for linux-x64" in note
+        for note in updated.notes
+    )
