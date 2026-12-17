@@ -16,8 +16,12 @@ import livery.footman as footman
 from livery import git
 from livery.footman import fail
 from livery.forge import Forge, ForgeError, RepoConfig, Unsupported
-from livery.lodge._config import auth_http_url
-from livery.lodge._paths import ADMIN_USER, Lodge, host_qualifier
+from livery.lodge._paths import (
+    ADMIN_USER,
+    Lodge,
+    _write_private_text,
+    host_qualifier,
+)
 
 #: Standard CI secrets configured on every populated lodge repository.
 REPO_CI_SECRETS: tuple[str, ...] = (
@@ -113,6 +117,7 @@ def _push_lfs_objects(
     *,
     lodge_name: str,
     env: dict[str, str],
+    push_env: dict[str, str] | None = None,
     fetch_source: str | None = None,
 ) -> None:
     """Fetch (when mirroring) and push Git LFS objects when *repo* uses LFS."""
@@ -133,7 +138,7 @@ def _push_lfs_objects(
         "push",
         "--all",
         remote_url,
-        env=env,
+        env=env if push_env is None else push_env,
     )
     if pushed.code != 0:
         fail(
@@ -142,8 +147,16 @@ def _push_lfs_objects(
         )
 
 
-def _push_source_to_lodge(source: str, remote_url: str, *, lodge_name: str) -> None:
+def _push_source_to_lodge(
+    source: str,
+    remote_url: str,
+    *,
+    lodge_name: str,
+    token: str = "",
+    username: str = ADMIN_USER,
+) -> None:
     env = _git_env()
+    push_env = git.auth_env(remote_url, token, username=username, base_env=env)
     if is_url(source):
         with tempfile.TemporaryDirectory(prefix="lodge-mirror-") as scratch:
             mirror = Path(scratch) / "mirror.git"
@@ -165,6 +178,7 @@ def _push_source_to_lodge(source: str, remote_url: str, *, lodge_name: str) -> N
                 remote_url,
                 lodge_name=lodge_name,
                 env=env,
+                push_env=push_env,
                 fetch_source=source,
             )
             # Push branches and tags explicitly instead of `git push --mirror`:
@@ -184,7 +198,7 @@ def _push_source_to_lodge(source: str, remote_url: str, *, lodge_name: str) -> N
                     "--force",
                     remote_url,
                     refspec,
-                    env=env,
+                    env=push_env,
                 )
                 if pushed.code != 0:
                     fail(
@@ -198,7 +212,13 @@ def _push_source_to_lodge(source: str, remote_url: str, *, lodge_name: str) -> N
         fail(f"source path does not exist: {src_path}")
     if not (src_path / ".git").exists():
         fail(f"source path is not a git repository: {src_path}")
-    _push_lfs_objects(src_path, remote_url, lodge_name=lodge_name, env=env)
+    _push_lfs_objects(
+        src_path,
+        remote_url,
+        lodge_name=lodge_name,
+        env=env,
+        push_env=push_env,
+    )
     branches = git.call(
         src_path,
         "-c",
@@ -207,7 +227,7 @@ def _push_source_to_lodge(source: str, remote_url: str, *, lodge_name: str) -> N
         "--force",
         remote_url,
         "refs/heads/*:refs/heads/*",
-        env=env,
+        env=push_env,
     )
     if branches.code != 0:
         fail(
@@ -222,7 +242,7 @@ def _push_source_to_lodge(source: str, remote_url: str, *, lodge_name: str) -> N
         "--force",
         remote_url,
         "refs/tags/*:refs/tags/*",
-        env=env,
+        env=push_env,
     )
     if tags.code != 0:
         fail(
@@ -240,9 +260,7 @@ def _write_checkout_env(checkout: Path, target: Lodge) -> Path:
         f"FORGE_TOKEN__{qual}={target.token}\n",
         f"FORGE_ADMIN_TOKEN__{qual}={target.token}\n",
     ]
-    path.write_text("".join(lines), encoding="utf-8")
-    if sys.platform != "win32":
-        os.chmod(path, 0o600)
+    _write_private_text(path, "".join(lines))
     return path
 
 
@@ -344,7 +362,7 @@ def populate_repository(
             else forge.create_repo(
                 owner,
                 name,
-                private=False,
+                private=True,
                 description=f"Lodge {target.name} repository",
             )
         )
@@ -352,9 +370,14 @@ def populate_repository(
         fail(f"lodge {target.name}: could not ensure {owner}/{name}: {error}")
 
     clean_url = f"{target.url.rstrip('/')}/{owner}/{name}.git"
-    auth_url = auth_http_url(clean_url, username=ADMIN_USER, token=target.token)
     if push_remote:
-        _push_source_to_lodge(source, auth_url, lodge_name=target.name)
+        _push_source_to_lodge(
+            source,
+            clean_url,
+            lodge_name=target.name,
+            token=target.token,
+            username=ADMIN_USER,
+        )
         _cancel_active_runs(repo)
 
     # Configure CI secrets on the lodge repository (best-effort where supported).
@@ -371,6 +394,9 @@ def populate_repository(
             source_branch = git.current_branch(Path(source).expanduser().resolve())
     branch_args = ("-b", source_branch) if source_branch else ()
     env = _git_env()
+    auth_git_env = git.auth_env(
+        clean_url, target.token, username=ADMIN_USER, base_env=env
+    )
     if not (into_dir / ".git").exists():
         into_dir.parent.mkdir(parents=True, exist_ok=True)
         if push_remote:
@@ -380,9 +406,9 @@ def populate_repository(
                 "credential.helper=",
                 "clone",
                 *branch_args,
-                auth_url,
+                clean_url,
                 str(into_dir),
-                env=env,
+                env=auth_git_env,
             )
             if cloned.code != 0 and branch_args:
                 cloned = git.call(
@@ -390,9 +416,9 @@ def populate_repository(
                     "-c",
                     "credential.helper=",
                     "clone",
-                    auth_url,
+                    clean_url,
                     str(into_dir),
-                    env=env,
+                    env=auth_git_env,
                 )
             if cloned.code != 0:
                 fail(
@@ -474,9 +500,9 @@ def populate_repository(
                     "-c",
                     "credential.helper=",
                     "push",
-                    auth_url,
+                    clean_url,
                     "HEAD",
-                    env=env,
+                    env=auth_git_env,
                 )
                 if pushed.code != 0:
                     fail(

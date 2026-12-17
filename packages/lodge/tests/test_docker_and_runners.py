@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import socket
+import stat
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +45,7 @@ def docker_lodge_env(
     monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: data_root)
     monkeypatch.setattr("livery.lodge._tools.data_dir", lambda: data_root)
     monkeypatch.setattr(runners_mod, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr(runners_mod, "DOCKER_BRIDGE_IP", lambda: "")
     monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm")
     monkeypatch.setattr(docker_mod, "this_host", lambda: "macos-arm")
 
@@ -77,7 +80,7 @@ def docker_lodge_env(
         exe.write_text("#!/bin/sh\n", encoding="utf-8")
         return exe
 
-    def _fake_spawn(_argv: Any, *, cwd: Path, log: Path) -> int:
+    def _fake_spawn(_argv: Any, *, cwd: Path, log: Path, **_kwargs: Any) -> int:
         del cwd
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text("started\n", encoding="utf-8")
@@ -208,19 +211,43 @@ def test_runner_specs_emulation_and_networking(
     assert c_x64[0].docker_platform == "linux/amd64"
     assert c_x64[0].cache_suffix == "-linux-x64"
 
-    # Pure host binds localhost; mixed networking binds 0.0.0.0 and uses
-    # host.docker.internal when resolvable on host.
+    # Pure host binds 127.0.0.1; Docker lodges publish on 127.0.0.1 only;
+    # host forges with container runners bind the Docker bridge IP when
+    # discoverable and fall back to 0.0.0.0 only when undiscoverable.
     assert not needs_mixed_networking("host", native)
     assert forge_bind_and_public_host("host", native) == ("127.0.0.1", "localhost")
     assert needs_mixed_networking("host", c_default)
     assert needs_mixed_networking("docker", native)
     monkeypatch.setattr(runners_mod, "HOST_DOCKER_INTERNAL_RESOLVES", lambda: True)
+    assert forge_bind_and_public_host("docker", native) == (
+        "127.0.0.1",
+        "host.docker.internal",
+    )
+    assert forge_bind_and_public_host("docker", c_default) == (
+        "127.0.0.1",
+        "host.docker.internal",
+    )
+    monkeypatch.setattr(runners_mod, "DOCKER_BRIDGE_IP", lambda: "172.17.0.1")
+    assert forge_bind_and_public_host("host", c_default) == (
+        "172.17.0.1",
+        "172.17.0.1",
+    )
+    monkeypatch.setattr(runners_mod, "DOCKER_BRIDGE_IP", lambda: "")
     assert forge_bind_and_public_host("host", c_default) == (
         "0.0.0.0",
         "host.docker.internal",
     )
     monkeypatch.setattr(runners_mod, "HOST_DOCKER_INTERNAL_RESOLVES", lambda: False)
+    assert forge_bind_and_public_host("docker", c_default) == (
+        "127.0.0.1",
+        "localhost",
+    )
     assert forge_bind_and_public_host("host", c_default) == ("0.0.0.0", "localhost")
+    monkeypatch.setattr(runners_mod, "DOCKER_BRIDGE_IP", lambda: "172.17.0.1")
+    assert forge_bind_and_public_host("host", c_default) == (
+        "172.17.0.1",
+        "172.17.0.1",
+    )
 
 
 def test_compose_yaml_omits_platform_for_native_and_sets_for_emulated(
@@ -242,6 +269,9 @@ def test_compose_yaml_omits_platform_for_native_and_sets_for_emulated(
     )
     assert f"name: {compose_project('compose-check')}" in yaml_native
     assert f"image: {gitea_image()}" in yaml_native
+    assert '- "127.0.0.1:54321:3000"' in yaml_native
+    assert '- "54321:3000"' not in yaml_native
+    assert 'GITEA__service__REQUIRE_SIGNIN_VIEW: "true"' in yaml_native
     assert "platform:" not in yaml_native
     assert "host.docker.internal:host-gateway" in yaml_native
     assert "/var/run/docker.sock" not in yaml_native
@@ -377,17 +407,43 @@ def test_host_forge_with_mixed_container_and_rosetta_runners(
 def test_gitlab_compose_whitelists_monitoring_and_health_falls_back_to_sign_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Docker GitLab allows host readiness probes and falls back to /users/sign_in."""
+    """Docker GitLab binds loopback, uses a random password, and probes sign_in."""
     monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: tmp_path / "data")
+    first_lodge = lodge("gl-probe")
+    second_lodge = lodge("gl-probe-two")
     compose = render_compose_yaml(
-        lodge("gl-probe"),
+        first_lodge,
         forge_kind="gitlab",
         include_forge=True,
         port=8929,
         public_host="localhost",
         container_runners=(),
     )
+    compose_two = render_compose_yaml(
+        second_lodge,
+        forge_kind="gitlab",
+        include_forge=True,
+        port=8930,
+        public_host="localhost",
+        container_runners=(),
+    )
     assert "gitlab_rails['monitoring_whitelist'] = ['0.0.0.0/0', '::/0']" in compose
+    assert '- "127.0.0.1:8929:8929"' in compose
+    assert '- "8929:8929"' not in compose
+    assert "livery-lodge-password" not in compose
+    assert first_lodge.admin_password
+    assert second_lodge.admin_password
+    assert first_lodge.admin_password != second_lodge.admin_password
+    assert (
+        f"gitlab_rails['initial_root_password'] = '{first_lodge.admin_password}'"
+        in compose
+    )
+    assert (
+        f"gitlab_rails['initial_root_password'] = '{second_lodge.admin_password}'"
+        in compose_two
+    )
+    if sys.platform != "win32":
+        assert stat.S_IMODE(first_lodge.env_file.stat().st_mode) == 0o600
 
     seen: list[str] = []
 
@@ -403,6 +459,54 @@ def test_gitlab_compose_whitelists_monitoring_and_health_falls_back_to_sign_in(
         "http://localhost:8929/-/readiness",
         "http://localhost:8929/users/sign_in",
     ]
+
+
+def test_discover_docker_bridge_ip_and_docker_gitea_random_password(
+    docker_lodge_env: tuple[FakeForge, list[list[str]], list[int]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bridge IP discovery checks bindability and Docker Gitea uses random passwords."""
+    import shutil
+
+    _, docker_calls, _ = docker_lodge_env
+
+    # Bridge discovery returns empty when docker is absent, fails, or IP is unbindable.
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    assert runners_mod._discover_docker_bridge_ip() == ""  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/docker")
+    monkeypatch.setattr(
+        "livery.lodge._runners.footman.run",
+        lambda *_a, **_kw: Result(code=0, stdout="127.0.0.1\n", stderr=""),
+    )
+    monkeypatch.setattr(runners_mod, "_can_bind_host", lambda _ip: True)
+    assert runners_mod._discover_docker_bridge_ip() == "127.0.0.1"  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(runners_mod, "_can_bind_host", lambda _ip: False)
+    assert runners_mod._discover_docker_bridge_ip() == ""  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(
+        "livery.lodge._runners.footman.run",
+        lambda *_a, **_kw: Result(code=0, stdout="not-an-ip\n", stderr=""),
+    )
+    assert runners_mod._discover_docker_bridge_ip() == ""  # pyright: ignore[reportPrivateUsage]
+
+    # Docker Gitea up writes 0o600 compose.yaml and passes per-lodge random password.
+    gt = up(
+        "gt-pw",
+        forge="gitea",
+        mode="docker",
+        runners="container",
+        push_config=False,
+    )
+    assert gt.admin_password
+    assert gt.admin_password != "livery-lodge-password"
+    if sys.platform != "win32":
+        assert stat.S_IMODE((gt.directory / "compose.yaml").stat().st_mode) == 0o600
+    create_calls = [c for c in docker_calls if "user" in c and "create" in c]
+    assert create_calls
+    pw_idx = create_calls[0].index("--password") + 1
+    assert str(create_calls[0][pw_idx]) == gt.admin_password
 
 
 def test_windows_runner_paths_git_bash_and_longpaths(

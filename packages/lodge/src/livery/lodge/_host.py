@@ -18,6 +18,7 @@ from livery.lodge._paths import (
     CACHES,
     DEFAULT_ORG,
     Lodge,
+    _write_private_text,
     cache_dir,
 )
 from livery.lodge._preview import start_preview
@@ -90,7 +91,7 @@ def app_ini(
         "\n"
         "[service]\n"
         "DISABLE_REGISTRATION = true\n"
-        "REQUIRE_SIGNIN_VIEW = false\n"
+        "REQUIRE_SIGNIN_VIEW = true\n"
         "\n"
         "[actions]\n"
         "ENABLED = true\n"
@@ -220,10 +221,9 @@ def _start_gitea(
         }
     )
     if not target.app_ini.is_file():
-        target.app_ini.parent.mkdir(parents=True, exist_ok=True)
-        target.app_ini.write_text(
+        _write_private_text(
+            target.app_ini,
             app_ini(target, chosen_port, bind_host=bind_host, public_host=public_host),
-            encoding="utf-8",
         )
     (target.gitea_dir / "data").mkdir(parents=True, exist_ok=True)
     pid = SPAWN(
@@ -261,6 +261,7 @@ def _bootstrap_admin_token(target: Lodge, exe: Path, url: str) -> str:
     token = target.token
     if token and TOKEN_WORKS(url, token):
         return token
+    password = target.ensure_admin_password()
     created = _gitea_cli(
         target,
         exe,
@@ -270,7 +271,7 @@ def _bootstrap_admin_token(target: Lodge, exe: Path, url: str) -> str:
         "--username",
         ADMIN_USER,
         "--password",
-        footman.Secret("livery-lodge-password"),
+        footman.Secret(password),
         "--email",
         "admin@livery.local",
         "--admin",
@@ -312,6 +313,7 @@ def start_host_gitea_runner(
     *,
     spec: RunnerSpec | None = None,
     host: str = "",
+    with_docker: bool = False,
 ) -> tuple[str, int]:
     """Register runner *number* once and start its daemon unless already alive."""
     home = target.runner_dir(number)
@@ -356,11 +358,11 @@ def start_host_gitea_runner(
     for name in CACHES:
         (cache_dir() / name).mkdir(parents=True, exist_ok=True)
     (cache_dir() / f"footman{cache_suffix}").mkdir(parents=True, exist_ok=True)
-    pid = SPAWN(
-        [*prefix, str(exe), "daemon", "--config", str(home / "config.yaml")],
-        cwd=home,
-        log=home / "runner.log",
-    )
+    spawn_argv = [*prefix, str(exe), "daemon", "--config", str(home / "config.yaml")]
+    if with_docker:
+        pid = SPAWN(spawn_argv, cwd=home, log=home / "runner.log", allow_docker=True)
+    else:
+        pid = SPAWN(spawn_argv, cwd=home, log=home / "runner.log")
     pid_file.write_text(f"{pid}\n", encoding="utf-8")
     return label, pid
 
@@ -424,7 +426,13 @@ def up_host(
         else:
             runner_exe = BINARY(target, "gitea_runner", host=spec.arch, offline=offline)
             start_host_gitea_runner(
-                target, runner_exe, number, url, registration, spec=spec
+                target,
+                runner_exe,
+                number,
+                url,
+                registration,
+                spec=spec,
+                with_docker=with_docker,
             )
 
     if has_container_runners(runners):
@@ -527,6 +535,7 @@ def restart_runners_host(
         numbers = [runner]
     if not numbers:
         fail(f"{target.name}: no runners registered; run `lodge.up` first")
+    with_docker = bool(target.meta().get("with_docker", False))
     lines: list[str] = []
     for number in numbers:
         home = target.runner_dir(number)
@@ -536,7 +545,13 @@ def restart_runners_host(
             STOP(pid)
         pid_file.unlink(missing_ok=True)
         label, new_pid = start_host_gitea_runner(
-            target, runner_exe, number, target.url, "", host=host
+            target,
+            runner_exe,
+            number,
+            target.url,
+            "",
+            host=host,
+            with_docker=with_docker,
         )
         lines.append(f"  {target.name}: runner {label} restarted (pid {new_pid})")
     return lines

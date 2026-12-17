@@ -477,13 +477,15 @@ def credential_helper(
         if "=" in raw:
             key, _, val = raw.partition("=")
             attrs[key.strip()] = val.strip()
+    req_host = attrs.get("host", "")
+    if not req_host:
+        return
     target = lodge(name)
     if not target.exists or not target.token:
         return
     parsed = urlparse(target.url)
     expected_host = parsed.netloc
-    req_host = attrs.get("host", "")
-    if req_host and expected_host and req_host.lower() != expected_host.lower():
+    if not expected_host or req_host.lower() != expected_host.lower():
         return
     stream_out.write(f"username={ADMIN_USER}\npassword={target.token}\n")
     stream_out.flush()

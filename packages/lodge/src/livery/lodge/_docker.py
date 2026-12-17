@@ -19,7 +19,14 @@ import livery.footman as footman
 from livery.footman import directory_variable, fail
 from livery.forge import Forge, ForgeError, GiteaForge, GitlabForge
 from livery.lodge._config import render_workshop_config, seed_workshop_config
-from livery.lodge._paths import ADMIN_USER, CACHES, DEFAULT_ORG, Lodge, cache_dir
+from livery.lodge._paths import (
+    ADMIN_USER,
+    CACHES,
+    DEFAULT_ORG,
+    Lodge,
+    _write_private_text,
+    cache_dir,
+)
 from livery.lodge._preview import start_preview, stop_preview
 from livery.lodge._proc import (
     ALIVE,
@@ -167,6 +174,7 @@ def render_compose_yaml(
     gitea_version: str = "",
     gitea_runner_version: str = "",
     gitlab_runner_version: str = "",
+    admin_password: str = "",
 ) -> str:
     """Render an isolated per-lodge ``compose.yaml`` with no hardcoded amd64 default."""
     project = compose_project(target.name)
@@ -191,10 +199,11 @@ def render_compose_yaml(
                 '      GITEA__actions__ENABLED: "true"\n',
                 '      GITEA__packages__ENABLED: "true"\n',
                 '      GITEA__service__DISABLE_REGISTRATION: "true"\n',
+                '      GITEA__service__REQUIRE_SIGNIN_VIEW: "true"\n',
                 "    extra_hosts:\n",
                 '      - "host.docker.internal:host-gateway"\n',
                 "    ports:\n",
-                f'      - "{port}:3000"\n',
+                f'      - "127.0.0.1:{port}:3000"\n',
                 "    volumes:\n",
                 "      - gitea-data:/data\n",
                 "    healthcheck:\n",
@@ -206,6 +215,8 @@ def render_compose_yaml(
         )
         volumes.append("gitea-data")
     elif include_forge and forge_kind == "gitlab":
+        gitlab_password = admin_password or target.ensure_admin_password()
+        escaped_pw = gitlab_password.replace("\\", "\\\\").replace("'", "\\'")
         lines.extend(
             [
                 "  gitlab:\n",
@@ -214,15 +225,14 @@ def render_compose_yaml(
                 "    environment:\n",
                 "      GITLAB_OMNIBUS_CONFIG: |\n",
                 f"        external_url 'http://{public_host}:{port}'\n",
-                "        gitlab_rails['initial_root_password'] ="
-                " 'livery-lodge-password'\n",
+                f"        gitlab_rails['initial_root_password'] = '{escaped_pw}'\n",
                 "        gitlab_rails['monitoring_whitelist'] ="
                 " ['0.0.0.0/0', '::/0']\n",
                 "        prometheus_monitoring['enable'] = false\n",
                 "    extra_hosts:\n",
                 '      - "host.docker.internal:host-gateway"\n',
                 "    ports:\n",
-                f'      - "{port}:{port}"\n',
+                f'      - "127.0.0.1:{port}:{port}"\n',
                 "    volumes:\n",
                 "      - gitlab-config:/etc/gitlab\n",
                 "      - gitlab-logs:/var/log/gitlab\n",
@@ -355,6 +365,7 @@ def _bootstrap_docker_gitea(target: Lodge, url: str) -> str:
         f"{url.rstrip('/')}/api/v1/user", headers={"Authorization": f"token {token}"}
     ):
         return token
+    password = target.ensure_admin_password()
     created = _compose(
         target,
         "exec",
@@ -369,7 +380,7 @@ def _bootstrap_docker_gitea(target: Lodge, url: str) -> str:
         "--username",
         ADMIN_USER,
         "--password",
-        footman.Secret("livery-lodge-password"),
+        footman.Secret(password),
         "--email",
         "admin@livery.local",
         "--admin",
@@ -470,6 +481,8 @@ def _start_host_gitlab_runner(
     url: str,
     registration_token: str,
     spec: RunnerSpec,
+    *,
+    with_docker: bool = False,
 ) -> tuple[str, int]:
     """Register and launch a host-process ``gitlab-runner`` shell executor."""
     home = target.runner_dir(number)
@@ -534,19 +547,19 @@ def _start_host_gitlab_runner(
     work_dir = home / "work"
     work_dir.mkdir(parents=True, exist_ok=True)
     builds_dir.mkdir(parents=True, exist_ok=True)
-    pid = SPAWN(
-        [
-            *prefix,
-            str(exe),
-            "run",
-            "--config",
-            str(config_toml),
-            "--working-directory",
-            str(work_dir),
-        ],
-        cwd=home,
-        log=home / "runner.log",
-    )
+    spawn_argv = [
+        *prefix,
+        str(exe),
+        "run",
+        "--config",
+        str(config_toml),
+        "--working-directory",
+        str(work_dir),
+    ]
+    if with_docker:
+        pid = SPAWN(spawn_argv, cwd=home, log=home / "runner.log", allow_docker=True)
+    else:
+        pid = SPAWN(spawn_argv, cwd=home, log=home / "runner.log")
     pid_file.write_text(f"{pid}\n", encoding="utf-8")
     return label, pid
 
@@ -622,8 +635,7 @@ def up_container_runners_for_host_forge(
         with_docker=with_docker,
         gitea_runner_version=gitea_runner_version,
     )
-    target.directory.mkdir(parents=True, exist_ok=True)
-    (target.directory / "compose.yaml").write_text(compose_text, encoding="utf-8")
+    _write_private_text(target.directory / "compose.yaml", compose_text)
     services = [f"runner-{num:02d}" for num, _s, _l in container_runners]
     env = {**dict(os.environ), "LODGE_RUNNER_TOKEN": registration}
     started = _compose(target, "up", "-d", "--build", *services, env=env)
@@ -713,7 +725,7 @@ def up_docker(
         gitea_runner_version=versions.get("gitea_runner", ""),
         gitlab_runner_version=versions.get("gitlab_runner", ""),
     )
-    (target.directory / "compose.yaml").write_text(compose_text, encoding="utf-8")
+    _write_private_text(target.directory / "compose.yaml", compose_text)
 
     target.write_meta(
         {
@@ -791,7 +803,15 @@ def up_docker(
                     host=spec.arch,
                     offline=offline,
                 )
-                _start_host_gitlab_runner(target, exe, num, url, reg, spec)
+                _start_host_gitlab_runner(
+                    target,
+                    exe,
+                    num,
+                    url,
+                    reg,
+                    spec,
+                    with_docker=with_docker,
+                )
             else:
                 exe = BINARY(
                     target,
@@ -799,7 +819,15 @@ def up_docker(
                     host=spec.arch,
                     offline=offline,
                 )
-                start_host_gitea_runner(target, exe, num, url, reg, spec=spec)
+                start_host_gitea_runner(
+                    target,
+                    exe,
+                    num,
+                    url,
+                    reg,
+                    spec=spec,
+                    with_docker=with_docker,
+                )
 
     preview_url, preview_port, _preview_pid = start_preview(target)
 
@@ -917,6 +945,7 @@ def restart_runners_docker(
         fail(f"{target.name}: runner {runner:02d} is not registered")
     indices = [runner] if runner is not None else list(range(1, total + 1))
 
+    with_docker = bool(target.meta().get("with_docker", False))
     for idx in indices:
         home = target.runner_dir(idx)
         pid_file = home / "runner.pid"
@@ -937,7 +966,13 @@ def restart_runners_docker(
                     offline=offline,
                 )
                 label, new_pid = _start_host_gitlab_runner(
-                    target, exe, idx, target.url, "", spec
+                    target,
+                    exe,
+                    idx,
+                    target.url,
+                    "",
+                    spec,
+                    with_docker=with_docker,
                 )
             else:
                 from livery.lodge._host import start_host_gitea_runner
@@ -949,7 +984,13 @@ def restart_runners_docker(
                     offline=offline,
                 )
                 label, new_pid = start_host_gitea_runner(
-                    target, exe, idx, target.url, "", spec=spec
+                    target,
+                    exe,
+                    idx,
+                    target.url,
+                    "",
+                    spec=spec,
+                    with_docker=with_docker,
                 )
             lines.append(f"  {target.name}: runner {label} restarted (pid {new_pid})")
         elif has_compose:

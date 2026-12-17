@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import ipaddress
+import shutil
 import socket
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+import livery.footman as footman
 from livery.footman import fail
 from livery.lodge._tools import this_host
 
@@ -162,6 +165,48 @@ def _host_docker_internal_resolves() -> bool:
 HOST_DOCKER_INTERNAL_RESOLVES: Callable[[], bool] = _host_docker_internal_resolves
 
 
+def _can_bind_host(ip: str) -> bool:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((ip, 0))
+        return True
+    except OSError:
+        return False
+
+
+def _discover_docker_bridge_ip() -> str:
+    """Return the host-bindable Docker bridge gateway IP, or empty if unavailable."""
+    exe = shutil.which("docker")
+    if not exe:
+        return ""
+    res = footman.run(
+        [
+            exe,
+            "network",
+            "inspect",
+            "bridge",
+            "--format",
+            "{{(index .IPAM.Config 0).Gateway}}",
+        ],
+        nofail=True,
+        timeout=5.0,
+    )
+    if res.code != 0:
+        return ""
+    candidate = res.stdout.strip()
+    if not candidate:
+        return ""
+    try:
+        ipaddress.IPv4Address(candidate)
+    except ValueError:
+        return ""
+    return candidate if _can_bind_host(candidate) else ""
+
+
+#: Testable seam discovering a host-bindable Docker bridge gateway IP.
+DOCKER_BRIDGE_IP: Callable[[], str] = _discover_docker_bridge_ip
+
+
 def has_container_runners(specs: Sequence[RunnerSpec]) -> bool:
     """Return True if any runner in *specs* runs inside Docker."""
     return any(spec.kind == "container" for spec in specs)
@@ -184,20 +229,26 @@ def forge_bind_and_public_host(
 ) -> tuple[str, str]:
     """Return ``(bind_host, public_host)`` for a lodge forge.
 
-    Pure host lodges bind ``127.0.0.1`` and advertise ``localhost``.
-    Mixed host/container lodges bind ``0.0.0.0`` and advertise
-    ``host.docker.internal`` whenever the host OS resolves it (falling back
-    to ``localhost`` for host clients while container runners still dial
-    ``host.docker.internal:<port>`` via ``host-gateway``).
+    - Pure host lodges bind ``127.0.0.1`` and advertise ``localhost``.
+    - Docker lodges publish on ``127.0.0.1`` only (container runners connect
+      over the internal compose network; host runners connect on loopback) and
+      advertise ``host.docker.internal`` when the host resolves it, else
+      ``localhost``.
+    - Host forges with container runners bind the host-bindable Docker bridge
+      IP when discoverable (avoiding an all-interface bind on Linux) and fall
+      back to ``0.0.0.0`` only when Docker runs inside an isolated VM without a
+      host-bindable bridge address.
     """
     if mode == "host" and not has_container_runners(specs):
         return "127.0.0.1", "localhost"
-    if needs_mixed_networking(mode, specs) and HOST_DOCKER_INTERNAL_RESOLVES():
-        return "0.0.0.0", "host.docker.internal"
-    if (
-        mode == "docker"
-        and has_container_runners(specs)
-        and HOST_DOCKER_INTERNAL_RESOLVES()
-    ):
+    if mode == "docker":
+        public = (
+            "host.docker.internal" if HOST_DOCKER_INTERNAL_RESOLVES() else "localhost"
+        )
+        return "127.0.0.1", public
+    bridge_ip = DOCKER_BRIDGE_IP()
+    if bridge_ip:
+        return bridge_ip, bridge_ip
+    if HOST_DOCKER_INTERNAL_RESOLVES():
         return "0.0.0.0", "host.docker.internal"
     return "0.0.0.0", "localhost"

@@ -82,6 +82,9 @@ def test_the_lodge_seeds_password_and_runner_token_reach_a_trace_as_stars(
 
     text, names = _traced(tmp_path, up)
     assert target.token == "minted-api-token"
+    assert target.admin_password
+    assert target.admin_password != "livery-lodge-password"
+    assert target.admin_password not in text
     assert "minted-runner-token" not in text
     assert any(" --password *** " in name for name in names)
     assert any(f" register --instance {url} --token *** " in name for name in names)
