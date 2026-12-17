@@ -162,3 +162,38 @@ def test_every_repository_view_reports_its_clients_budget() -> None:
     assert fake.repository("o", "r").rate_budget() is None
     fake.budget = RateBudget(remaining=1, limit=10)
     assert fake.repository("o", "r").rate_budget() == RateBudget(1, 10)
+
+
+def test_rate_limited_403_raises_before_none_on_and_on_download() -> None:
+    """A spent 403 raises RateLimited even when callers pass none_on=(403,)."""
+    reset = int(time.time()) + 300
+    spent_client = JsonClient(
+        "https://x.invalid/api",
+        headers={},
+        opener=_Refusing(
+            403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(reset)}
+        ),
+    )
+    with pytest.raises(RateLimited) as caught:
+        spent_client.request("/repos/acme/demo/environments", none_on=(403, 404))
+    assert caught.value.reset_at == reset
+
+    secondary_client = JsonClient(
+        "https://x.invalid/api",
+        headers={},
+        opener=_Refusing(403, {"Retry-After": "30"}),
+    )
+    with pytest.raises(RateLimited):
+        secondary_client.request("/repos/acme/demo/environments", none_on=(403,))
+
+    # Plain 403 without spent rate-limit headers still honors explicit none_on=(403,).
+    plain_client = JsonClient(
+        "https://x.invalid/api",
+        headers={},
+        opener=_Refusing(403, {"X-RateLimit-Remaining": "4999"}),
+    )
+    assert plain_client.request("/repos/acme/demo/environments", none_on=(403,)) is None
+
+    # download() also surfaces spent 403 as RateLimited.
+    with pytest.raises(RateLimited):
+        spent_client.download("https://x.invalid/file.whl")

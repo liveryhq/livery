@@ -825,6 +825,14 @@ class Repository(Protocol):
         """
         ...
 
+    def default_workflow_permissions(self) -> str:
+        """Default CI workflow token permission (``read``, ``write``, or ``''``).
+
+        Empty when unreadable or when the forge does not expose a repository-level
+        default workflow permission setting (GitLab, Gitea).
+        """
+        ...
+
     def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
         """Stored CI secret names and protection metadata, never values.
 

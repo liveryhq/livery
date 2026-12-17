@@ -892,6 +892,7 @@ def test_the_bases_phases_are_read_from_its_contract_file() -> None:
         "examples",
         "drift",
         "provenance",
+        "security",
         "layering",
         "test",
         "stamp",
@@ -927,10 +928,11 @@ def test_the_bases_phases_are_read_from_its_contract_file() -> None:
         "examples",
         "drift",
         "provenance",
+        "security",
         "layering",
         "test",
     }
-    assert {name for name, spec in found.items() if spec.verb} == gated
+    assert {name for name, spec in found.items() if spec.verb} == gated - {"security"}
     assert lifecycle_phases() == (
         "clean",
         "build",

@@ -637,6 +637,7 @@ def test_the_workspace_unit_holds_the_root_lists_set(tmp_path: Path) -> None:
 JUDGED = (
     "drift.check (livery.workshop): echo, native, lib",
     "provenance.check (livery.workshop): echo, native, lib",
+    "security.check (livery.workshop): echo, native, lib",
     "layering.graph (livery.workshop): echo, native, lib",
     "layering.base-imports-no-extension (livery.workshop): echo, native, lib",
     "layering.sibling-references (livery.workshop): echo, native, lib",

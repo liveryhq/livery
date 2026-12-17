@@ -112,6 +112,7 @@ def test_the_builtin_steps_pass_every_clause() -> None:
     assert {record.name for record in subject.steps} == {
         "drift.check",
         "provenance.check",
+        "security.check",
         "layering.graph",
         "layering.base-imports-no-extension",
         "layering.sibling-references",

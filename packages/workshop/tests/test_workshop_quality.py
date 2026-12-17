@@ -503,6 +503,7 @@ def test_a_later_shard_runs_the_steps_that_read_it_alone_and_names_the_rest(
             *LAYERING_STEPS,
             "lint.fake",
             "provenance.check",
+            "security.check",
             "drift.check",
             "typecheck.fake",
         )

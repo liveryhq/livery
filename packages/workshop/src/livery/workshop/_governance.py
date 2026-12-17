@@ -1608,7 +1608,7 @@ def place_secret(
     """
     import livery.footman as footman
     from livery.forge import ForgeError, Unsupported
-    from livery.workshop._security import SECRET_ROLES
+    from livery.workshop._security import secret_environment_map
 
     cleaned = name.strip()
     if not cleaned:
@@ -1622,8 +1622,8 @@ def place_secret(
     kind = str((contract.get("forge") or {}).get("kind", ""))
     envs = ci_environments(contract)
     target_env = environment.strip()
-    if not target_env and cleaned in SECRET_ROLES:
-        target_env = envs[SECRET_ROLES[cleaned]]
+    if not target_env:
+        target_env = secret_environment_map(root).get(cleaned, "")
 
     if forge is None or repo is None:
         from livery.workshop._forge_lane import admin_forge, admin_repository
@@ -1698,7 +1698,7 @@ def remove_secret(
         A human-readable summary of where *name* was deleted from.
     """
     from livery.forge import ForgeError, Unsupported
-    from livery.workshop._security import SECRET_ROLES
+    from livery.workshop._security import secret_environment_map
 
     cleaned = name.strip()
     if not cleaned:
@@ -1712,8 +1712,8 @@ def remove_secret(
     target_env = ""
     if not repo_scope:
         target_env = environment.strip()
-        if not target_env and cleaned in SECRET_ROLES:
-            target_env = envs[SECRET_ROLES[cleaned]]
+        if not target_env:
+            target_env = secret_environment_map(root).get(cleaned, "")
 
     if forge is None or repo is None:
         from livery.workshop._forge_lane import admin_forge, admin_repository

@@ -19,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from email.message import Message
 from http.client import HTTPMessage
@@ -161,13 +161,28 @@ def limit_message(
     )
 
 
+def _origin(url: str) -> tuple[str, str]:
+    """Return lowercase ``(scheme, host[:port])`` with default ports stripped."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = parts.port
+    if (scheme == "https" and port == 443) or (scheme == "http" and port == 80):
+        port = None
+    netloc = f"{host}:{port}" if port is not None else host
+    return scheme, netloc
+
+
 class JsonClient:
     """An authenticated JSON API client for one server.
 
     Args:
         api_base: The API root, no trailing slash.
-        headers: The authentication headers, sent on every request. An
-            empty mapping reads anonymously.
+        headers: The authentication headers (or a zero-arg callable returning
+            fresh headers on each call for auto-refreshing tokens). An empty
+            mapping reads anonymously.
         opener: The network seam; the redirect-refusing default when
             omitted.
     """
@@ -176,7 +191,7 @@ class JsonClient:
         self,
         api_base: str,
         *,
-        headers: dict[str, str],
+        headers: Mapping[str, str] | Callable[[], Mapping[str, str]],
         opener: Opener | None = None,
         timeout: float = 30,
     ) -> None:
@@ -188,12 +203,26 @@ class JsonClient:
         it is talking to.
         """
         self.api_base = api_base.rstrip("/")
-        self._headers = headers
+        self._headers_fn: Callable[[], Mapping[str, str]] | None
+        self._static_headers: dict[str, str]
+        if isinstance(headers, Mapping):
+            self._headers_fn = None
+            self._static_headers = dict(headers)
+        else:
+            self._headers_fn = headers
+            self._static_headers = {}
+        self._base_origin = _origin(self.api_base)
         self._opener = opener if opener is not None else default_opener()
         self._timeout = timeout
         #: The API budget the server reported on its last response; None
         #: before any, or from a server that reports none.
         self.budget: RateBudget | None = None
+
+    def _resolve_headers(self) -> dict[str, str]:
+        """Return fresh headers for one request."""
+        if self._headers_fn is not None:
+            return dict(self._headers_fn())
+        return dict(self._static_headers)
 
     def request(
         self,
@@ -322,25 +351,35 @@ class JsonClient:
                 `livery.forge._http.REDIRECT_HOPS`.
         """
         url = endpoint if endpoint.startswith("http") else f"{self.api_base}{endpoint}"
-        headers = dict(self._headers)
-        if accept:
-            headers["Accept"] = accept
         for _hop in range(REDIRECT_HOPS):
+            # Attach credentials ONLY when the target scheme and host match
+            # this client's configured API base (both on the initial hop and
+            # across redirects) so foreign asset URLs never receive API tokens.
+            if _origin(url) == self._base_origin:
+                headers = self._resolve_headers()
+            else:
+                headers = {}
+            if accept:
+                headers["Accept"] = accept
             request = urllib.request.Request(url, method="GET", headers=headers)
             try:
                 response = self._opener.open(request, timeout=self._timeout)
             except urllib.error.HTTPError as exc:
                 location = exc.headers.get("Location", "") if exc.headers else ""
                 if 300 <= exc.code < 400 and location:
-                    target = urllib.parse.urljoin(url, location)
-                    if (
-                        urllib.parse.urlsplit(target).netloc
-                        != urllib.parse.urlsplit(url).netloc
-                    ):
-                        headers = {"Accept": accept} if accept else {}
-                    url = target
+                    url = urllib.parse.urljoin(url, location)
                     continue
                 detail = exc.read().decode(errors="replace")
+                if spent(exc.code, exc.headers):
+                    reset_at = reset_time(exc.headers, now=time.time())
+                    raise RateLimited(
+                        limit_message(exc.code, "GET", endpoint, reset_at, time.time()),
+                        reset_at=reset_at,
+                        status=exc.code,
+                        method="GET",
+                        endpoint=endpoint,
+                        detail=detail,
+                    ) from exc
                 raise ForgeError(
                     f"HTTP {exc.code} on GET {endpoint}: {detail}",
                     status=exc.code,
@@ -375,7 +414,7 @@ class JsonClient:
     ) -> bytes | None:
         url = endpoint if endpoint.startswith("http") else f"{self.api_base}{endpoint}"
         payload = json.dumps(data).encode() if data is not None else raw_body
-        headers = dict(self._headers)
+        headers = self._resolve_headers()
         if data is not None:
             headers["Content-Type"] = "application/json"
         elif raw_body is not None:
@@ -386,10 +425,8 @@ class JsonClient:
         try:
             response = self._opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
-            if exc.code in none_on:
-                return None
-            detail = exc.read().decode(errors="replace")
             if spent(exc.code, exc.headers):
+                detail = exc.read().decode(errors="replace")
                 reset_at = reset_time(exc.headers, now=time.time())
                 raise RateLimited(
                     limit_message(exc.code, method, endpoint, reset_at, time.time()),
@@ -399,6 +436,9 @@ class JsonClient:
                     endpoint=endpoint,
                     detail=detail,
                 ) from exc
+            if exc.code in none_on:
+                return None
+            detail = exc.read().decode(errors="replace")
             if 300 <= exc.code < 400:
                 location = exc.headers.get("Location", "") if exc.headers else ""
                 raise ForgeError(

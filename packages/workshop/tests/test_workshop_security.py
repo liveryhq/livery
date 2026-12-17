@@ -36,7 +36,7 @@ def _make_workspace(
     env_overrides: str = "",
 ) -> Path:
     root = tmp_path / f"ws-{kind}"
-    root.mkdir()
+    root.mkdir(parents=True)
     owners_block = (
         f'\n[owners]\nusers = ["alice"]\napprovals = {approvals}\n' if owners else ""
     )
@@ -542,7 +542,8 @@ def test_queue_workflow_isolation_checked_offline_on_github_and_gitlab(
         "    environment: automation\n"
         "    runs-on: ubuntu-latest\n"
         "    steps:\n"
-        "      - run: uv run --isolated --no-project --with livery-extensions-queue"
+        "      - run: uv run --no-config --isolated --no-project"
+        " --with livery-extensions-queue"
         " -- python3 -I -m livery.extensions.queue._entry\n"
     )
     q_path.write_text(valid_queue, encoding="utf-8")
@@ -559,7 +560,9 @@ def test_queue_workflow_isolation_checked_offline_on_github_and_gitlab(
 
     # Non-isolated command (setup.sh) fails.
     q_path.write_text(
-        valid_queue.replace("uv run --isolated --no-project", "bash setup.sh github"),
+        valid_queue.replace(
+            "uv run --no-config --isolated --no-project", "bash setup.sh github"
+        ),
         encoding="utf-8",
     )
     assert any(
@@ -883,3 +886,329 @@ def test_security_findings_on_desk_prefers_admin_token_and_falls_back_to_everyda
         "security: live: forge protection and secret scopes verified" in f.what
         for f in findings
     )
+
+
+def test_security_derives_extension_and_registry_credentials_dynamically(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Extension-declared and registry token-env secrets flow into security checks."""
+    from livery.forge import CredentialSpec
+    from livery.workshop import _triggers
+    from livery.workshop._security import (
+        declared_privileged_secrets,
+        secret_environment_map,
+    )
+
+    monkeypatch.setitem(
+        _triggers._DECLARED_CREDENTIALS,
+        "acme-ext",
+        (
+            CredentialSpec(
+                name="acme",
+                access="write",
+                reads_as="ACME_DEPLOY_TOKEN",
+                secret="ACME_DEPLOY_TOKEN",
+                extension="acme-ext",
+            ),
+        ),
+    )
+
+    root = _make_workspace(tmp_path, kind="gitlab", approvals=1)
+    ws_toml = root / "workshop.toml"
+    ws_toml.write_text(
+        ws_toml.read_text("utf-8") + "\n[[registries.conan]]\n"
+        'url = "https://conan.corp.example"\n'
+        'token-env = "CONAN_PUBLISH_TOKEN"\n',
+        encoding="utf-8",
+    )
+
+    priv = declared_privileged_secrets(root)
+    assert "ACME_DEPLOY_TOKEN" in priv
+    assert "CONAN_PUBLISH_TOKEN" in priv
+    env_map = secret_environment_map(root)
+    assert env_map["ACME_DEPLOY_TOKEN"] == "automation"
+    assert env_map["CONAN_PUBLISH_TOKEN"] == "publish"
+
+    # GitLab live check flags BOTH extension and registry secrets when unprotected.
+    fake = FakeForge()
+    fake.create_repo("acme", "demo", private=True, description="t")
+    repo = fake.repository("acme", "demo")
+    repo.configure(
+        RepoConfig(
+            secrets={
+                "ACME_DEPLOY_TOKEN": "unprotected-ext",
+                "CONAN_PUBLISH_TOKEN": "unprotected-conan",
+            }
+        )
+    )
+    live_msgs = [f.found for f in live_security_findings(root, fake, repo) if f.found]
+    assert any("ACME_DEPLOY_TOKEN is unprotected" in m for m in live_msgs)
+    assert any("CONAN_PUBLISH_TOKEN is unprotected" in m for m in live_msgs)
+
+    # GitHub place_secret routes both automatically without --environment.
+    gh_root = _make_workspace(tmp_path / "gh", kind="github", approvals=1)
+    gh_ws = gh_root / "workshop.toml"
+    gh_ws.write_text(
+        gh_ws.read_text("utf-8") + "\n[[registries.conan]]\n"
+        'url = "https://conan.corp.example"\n'
+        'token-env = "CONAN_PUBLISH_TOKEN"\n',
+        encoding="utf-8",
+    )
+    gh_fake = FakeForge()
+    gh_fake.create_repo("acme", "demo", private=True, description="t")
+    gh_repo = gh_fake.repository("acme", "demo")
+    assert "automation" in place_secret(
+        gh_root, "ACME_DEPLOY_TOKEN", "v1", forge=gh_fake, repo=gh_repo
+    )
+    assert "publish" in place_secret(
+        gh_root, "CONAN_PUBLISH_TOKEN", "v2", forge=gh_fake, repo=gh_repo
+    )
+
+
+def test_security_catches_pr_secret_syntaxes_arbitrary_job_inputs_and_actions_write(
+    tmp_path: Path,
+) -> None:
+    """Catch ||/bracket secrets, arbitrary PR jobs, actions: write, inputs in run."""
+    root = _make_workspace(tmp_path, kind="github", approvals=1)
+    ci_path = root / ".github" / "workflows" / "ci.yml"
+    ci_text = ci_path.read_text("utf-8")
+    ci_path.write_text(
+        ci_text
+        + "\n  custom_pr_job:\n"
+        + "    runs-on: ubuntu-latest\n"
+        + "    permissions:\n"
+        + "      contents: read\n"
+        + "      actions: write\n"
+        + "    steps:\n"
+        + "      - env:\n"
+        + "          COMBINED: ${{ secrets.ALPHA || secrets.BETA }}\n"
+        + "          BRACKETED: ${{ secrets['GAMMA'] }}\n"
+        + "        run: echo hi\n",
+        encoding="utf-8",
+    )
+    rel_path = root / ".github" / "workflows" / "release.yml"
+    rel_text = rel_path.read_text("utf-8")
+    rel_path.write_text(
+        rel_text
+        + "\n      - name: Unsafe multiline\n"
+        + "        run: |\n"
+        + "          echo ${{ inputs.workshop }}\n",
+        encoding="utf-8",
+    )
+
+    found_msgs = [f.found for f in offline_security_findings(root) if f.found]
+    assert any(
+        "PR-reachable job 'custom_pr_job'" in m
+        and "ALPHA" in m
+        and "BETA" in m
+        and "GAMMA" in m
+        for m in found_msgs
+    )
+    assert any(
+        "PR-reachable job 'custom_pr_job'" in m and "actions: write" in m
+        for m in found_msgs
+    )
+    assert any(
+        "release.yml" in m and "expands untrusted inputs.* directly inside run:" in m
+        for m in found_msgs
+    )
+
+
+def test_security_catches_missing_tier1_jobs_missing_flags_and_uv_build_drift(
+    tmp_path: Path,
+) -> None:
+    """Catch deleted Tier 1 jobs, stripped isolation flags, and uv_build drift."""
+    root = _make_workspace(tmp_path, kind="github", approvals=1)
+    # 1. Deleting govern from ci.yml fails.
+    ci_path = root / ".github" / "workflows" / "ci.yml"
+    original_ci = ci_path.read_text("utf-8")
+    ci_path.write_text(
+        original_ci.split("\n  govern:\n", 1)[0] + "\n", encoding="utf-8"
+    )
+    msgs = [f.found for f in offline_security_findings(root) if f.found]
+    assert any("expected Tier 1 job 'govern' is missing" in m for m in msgs)
+
+    # 2. Restoring ci.yml but removing --no-config (with uv.lock present) fails.
+    (root / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    ci_path.write_text(original_ci.replace("--no-config", ""), encoding="utf-8")
+    msgs_flags = [f.found for f in offline_security_findings(root) if f.found]
+    assert any("govern job" in m and "not isolated" in m for m in msgs_flags)
+    (root / "uv.lock").unlink()
+    ci_path.write_text(original_ci, encoding="utf-8")
+
+    # 3. uv_build cap excluding pinned uv in toolroom.lock fails; aligned cap passes.
+    (root / "toolroom.lock").write_text(
+        'version = 1\n\n[tools.uv]\nversion = "0.13.12"\n',
+        encoding="utf-8",
+    )
+    pkg_pyproject = root / "packages" / "core" / "pyproject.toml"
+    pkg_pyproject.write_text(
+        '[build-system]\nrequires = ["uv_build>=0.11,<0.13"]\n'
+        'build-backend = "uv_build"\n\n'
+        '[project]\nname = "demo-core"\n',
+        encoding="utf-8",
+    )
+    msgs_drift = [f.found for f in offline_security_findings(root) if f.found]
+    assert any(
+        "packages/core/pyproject.toml" in m and "excludes pinned uv 0.13.12" in m
+        for m in msgs_drift
+    )
+
+    pkg_pyproject.write_text(
+        '[build-system]\nrequires = ["uv_build>=0.11,<0.14"]\n'
+        'build-backend = "uv_build"\n\n'
+        '[project]\nname = "demo-core"\n',
+        encoding="utf-8",
+    )
+    assert [f for f in offline_security_findings(root) if f.found] == []
+
+
+def test_live_security_fails_loud_on_403_and_write_default_workflow_permissions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """403 on live reads and write default GITHUB_TOKEN permissions fail loud."""
+    from livery.forge import ForgeError
+
+    root = _make_workspace(tmp_path, kind="github", approvals=1)
+    fake, repo = _fake_github_repo(
+        env_secrets={
+            "govern": {"FORGE_ADMIN_TOKEN": "admin"},
+            "automation": {"FORGE_TOKEN": "automation"},
+            "publish": {"PYPI_TOKEN": "pypi"},
+        }
+    )
+
+    # Default GITHUB_TOKEN workflow permission == 'write' fails.
+    fake._require_repo("acme", "demo").workflow_permissions = "write"
+    msgs_wf = [f.found for f in live_security_findings(root, fake, repo) if f.found]
+    assert any("default GITHUB_TOKEN permission is 'write'" in m for m in msgs_wf)
+    fake._require_repo("acme", "demo").workflow_permissions = "read"
+
+    # 403 on secret_names() (repo and env) fails loud rather than (secrets: none).
+    def _deny_secrets(*, environment: str = "") -> tuple[object, ...]:
+        raise ForgeError(f"forbidden ({environment or 'repo'})", status=403)
+
+    monkeypatch.setattr(repo, "secret_names", _deny_secrets)
+    msgs_sec = [f.found for f in live_security_findings(root, fake, repo) if f.found]
+    assert any("cannot read repository-scoped secrets" in m for m in msgs_sec)
+    assert any("cannot read secrets for environment 'govern'" in m for m in msgs_sec)
+
+    # 403 on environments() fails loud.
+    def _deny_envs() -> tuple[object, ...]:
+        raise ForgeError("forbidden envs", status=403)
+
+    monkeypatch.setattr(repo, "environments", _deny_envs)
+    msgs_env = [f.found for f in live_security_findings(root, fake, repo) if f.found]
+    assert any("cannot read GitHub environments" in m for m in msgs_env)
+
+    # 403 on live protection() inside security_findings fails loud (never green WARN).
+    def _deny_prot(_branch: str) -> object:
+        raise ForgeError("forbidden protection", status=403)
+
+    monkeypatch.setattr(repo, "protection", _deny_prot)
+    top_msgs = [
+        f.found for f in security_findings(root, forge=fake, repo=repo) if f.found
+    ]
+    assert any("live forge security check refused" in m for m in top_msgs)
+
+    # GitLab 403 on secret_names() fails loud.
+    gl_root = _make_workspace(tmp_path / "gl", kind="gitlab", approvals=1)
+    gl_fake = FakeForge()
+    gl_fake.create_repo("acme", "demo", private=True, description="t")
+    gl_repo = gl_fake.repository("acme", "demo")
+    monkeypatch.setattr(gl_repo, "secret_names", _deny_secrets)
+    gl_msgs = [
+        f.found for f in live_security_findings(gl_root, gl_fake, gl_repo) if f.found
+    ]
+    assert any("cannot read GitLab CI variables" in m for m in gl_msgs)
+
+
+def test_offline_security_check_step_is_registered_in_fm_check_gate(
+    tmp_path: Path,
+) -> None:
+    """Offline security.check runs in fm check, allowing solo mode and failing bugs."""
+    from livery.workshop._phases import PhaseContext
+    from livery.workshop._steps import step_for
+
+    step = step_for("security.check")
+    assert step is not None
+    assert step.phase == "security"
+
+    # Solo workspace (approvals = 0) passes the gate cleanly.
+    solo_root = _make_workspace(tmp_path / "solo", kind="github", approvals=0)
+    step.run(PhaseContext(root=solo_root))
+
+    # Workspace without [owners] passes the structural gate cleanly.
+    no_owners_root = _make_workspace(
+        tmp_path / "no-owners", kind="github", owners=False
+    )
+    step.run(PhaseContext(root=no_owners_root))
+
+    # Structural workflow violation fails the gate step.
+    ci_path = solo_root / ".github" / "workflows" / "ci.yml"
+    ci_path.write_text(
+        ci_path.read_text("utf-8")
+        + "\n  oops:\n    runs-on: ubuntu-latest\n    steps:\n"
+        + "      - run: echo ${{ secrets.LEAKED }}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(Failed, match="PR-reachable job 'oops'"):
+        step.run(PhaseContext(root=solo_root))
+
+
+def test_security_version_specifiers_and_workflow_edge_cases(tmp_path: Path) -> None:
+    """Exercise PEP 440 uv_build specifier operators and missing-workflow branches."""
+    from livery.workshop._security import (
+        _version_satisfies_specifiers,
+        gate_security_findings,
+    )
+
+    assert gate_security_findings(tmp_path / "no-contract") == []
+
+    v = (0, 13, 12)
+    assert _version_satisfies_specifiers(v, "") is True
+    assert _version_satisfies_specifiers(v, "==0.13.*") is True
+    assert _version_satisfies_specifiers(v, "==0.14.*") is False
+    assert _version_satisfies_specifiers(v, "!=0.14.*") is True
+    assert _version_satisfies_specifiers(v, "!=0.13.*") is False
+    assert _version_satisfies_specifiers(v, "==0.13.12") is True
+    assert _version_satisfies_specifiers(v, "==0.13.11") is False
+    assert _version_satisfies_specifiers(v, "!=0.13.12") is False
+    assert _version_satisfies_specifiers(v, "<=0.13.12") is True
+    assert _version_satisfies_specifiers(v, "<=0.13.11") is False
+    assert _version_satisfies_specifiers(v, ">0.13.0") is True
+    assert _version_satisfies_specifiers(v, ">0.13.12") is False
+    assert _version_satisfies_specifiers(v, ">=0.14.0") is False
+    assert _version_satisfies_specifiers(v, "~=0.13.0") is True
+    assert _version_satisfies_specifiers(v, "~=0.14.0") is False
+    assert _version_satisfies_specifiers(v, "~=0.12.0") is False
+
+    # GitHub: deleted release.yml fails; secret on unprivileged release build fails.
+    gh_root = _make_workspace(tmp_path / "gh", kind="github", approvals=1)
+    rel_path = gh_root / ".github" / "workflows" / "release.yml"
+    original_rel = rel_path.read_text("utf-8")
+    rel_path.write_text(
+        original_rel.replace(
+            "  build:\n",
+            "  build:\n    env:\n      LEAK: ${{ secrets.PYPI_TOKEN }}\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    build_msgs = [f.found for f in offline_security_findings(gh_root) if f.found]
+    assert any("unprivileged build job" in m and "PYPI_TOKEN" in m for m in build_msgs)
+
+    rel_path.unlink()
+    missing_wf = [f.found for f in offline_security_findings(gh_root) if f.found]
+    assert any(
+        "expected Tier 1 workflow" in m and "release.yml" in m for m in missing_wf
+    )
+
+    # GitLab: deleted Tier 1 govern job fails.
+    gl_root = _make_workspace(tmp_path / "gl", kind="gitlab", approvals=1)
+    gl_ci = gl_root / ".gitlab-ci.yml"
+    gl_ci.write_text(
+        gl_ci.read_text("utf-8").split("\ngovern:\n", 1)[0] + "\n", encoding="utf-8"
+    )
+    gl_msgs = [f.found for f in offline_security_findings(gl_root) if f.found]
+    assert any("expected Tier 1 job 'govern' is missing" in m for m in gl_msgs)

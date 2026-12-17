@@ -29,10 +29,10 @@ import importlib.util
 import os
 import subprocess
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from itertools import islice
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
 from livery.forge._http import JsonClient, Opener, latest_timestamp
@@ -112,9 +112,22 @@ def _run_state(raw_status: str, raw_conclusion: str) -> tuple[RunStatus, Conclus
     return ("queued", "")
 
 
-def _resolve_token() -> str:
-    """``GITHUB_TOKEN`` first, then ``gh auth token``, else empty."""
-    token = os.environ.get("GITHUB_TOKEN", "")
+def _resolve_token(host: str = "") -> str:
+    """Resolve a token scoped to *host* without leaking ``GITHUB_TOKEN`` to GHE.
+
+    For ``github.com`` (or empty *host*), checks ``GITHUB_TOKEN`` then
+    ``gh auth token``. For any GitHub Enterprise host, checks
+    ``GITHUB_ENTERPRISE_TOKEN`` then ``gh auth token --hostname <host>`` and
+    never reads ``GITHUB_TOKEN``.
+    """
+    cleaned = host.strip().lower()
+    is_enterprise = bool(cleaned and cleaned != "github.com")
+    if is_enterprise:
+        token = os.environ.get("GITHUB_ENTERPRISE_TOKEN", "")
+        gh_cmd = ["gh", "auth", "token", "--hostname", cleaned]
+    else:
+        token = os.environ.get("GITHUB_TOKEN", "")
+        gh_cmd = ["gh", "auth", "token"]
     if token:
         return token
     try:
@@ -123,7 +136,7 @@ def _resolve_token() -> str:
         # a task runner that guards ambient subprocess state (footman
         # does) treats explicit arguments as the author's intent.
         result = subprocess.run(
-            ["gh", "auth", "token"],
+            gh_cmd,
             capture_output=True,
             text=True,
             check=False,
@@ -200,17 +213,36 @@ class GithubForge:
     """
 
     def __init__(
-        self, api_base: str, *, token: str, opener: Opener | None = None
+        self,
+        api_base: str,
+        *,
+        token: str,
+        opener: Opener | None = None,
+        token_provider: Callable[[], str] | None = None,
     ) -> None:
-        """Bind the client to *api_base* with *token*."""
-        headers = {
+        """Bind the client to *api_base* with *token* or a live *token_provider*."""
+        base_headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         }
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        self._client = JsonClient(api_base, headers=headers, opener=opener)
         self._token = token
+        self._token_provider = token_provider
+        if token_provider is not None:
+
+            def _dynamic_headers() -> dict[str, str]:
+                current = token_provider()
+                self._token = current
+                hdrs = dict(base_headers)
+                if current:
+                    hdrs["Authorization"] = f"Bearer {current}"
+                return hdrs
+
+            self._client = JsonClient(api_base, headers=_dynamic_headers, opener=opener)
+        else:
+            headers = dict(base_headers)
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            self._client = JsonClient(api_base, headers=headers, opener=opener)
         self._opener = opener
         # github.com's API lives on its own host; an Enterprise server
         # serves the API under /api/v3 on the web host.
@@ -223,6 +255,8 @@ class GithubForge:
     @property
     def token(self) -> str:
         """The credential this connection authenticates with; empty when anonymous."""
+        if self._token_provider is not None:
+            self._token = self._token_provider()
         return self._token
 
     @classmethod
@@ -237,18 +271,29 @@ class GithubForge:
 
         github.com unless *url* names a GitHub Enterprise server (its
         API is at ``<url>/api/v3``). *token* resolves as
-        ``GITHUB_TOKEN`` first, then ``gh auth token``; nothing found
-        raises, because an unauthenticated write fails later and
-        further from the cause. Pass ``token=""`` to read anonymously
-        on purpose.
+        ``GITHUB_TOKEN`` first, then ``gh auth token`` for github.com, or
+        ``GITHUB_ENTERPRISE_TOKEN`` / ``gh auth token --hostname <host>``
+        for GitHub Enterprise (never sending ``GITHUB_TOKEN`` to GHE);
+        nothing found raises, because an unauthenticated write fails
+        later and further from the cause. Pass ``token=""`` to read
+        anonymously on purpose.
         """
         web = (url or "https://github.com").rstrip("/")
-        if web in ("https://github.com", "http://github.com"):
+        host = (urlsplit(web).hostname or "").lower()
+        if web in ("https://github.com", "http://github.com") or host == "github.com":
             api = "https://api.github.com"
+            is_enterprise = False
         else:
             api = f"{web}/api/v3"
-        resolved = _resolve_token() if token is None else token
+            is_enterprise = True
+        resolved = _resolve_token(host) if token is None else token
         if token is None and not resolved:
+            if is_enterprise:
+                raise ForgeError(
+                    f"no GitHub Enterprise credential for {host}:"
+                    " set GITHUB_ENTERPRISE_TOKEN or sign in with"
+                    f" `gh auth login --hostname {host}`"
+                )
             raise ForgeError(
                 "no GitHub credential: set GITHUB_TOKEN or sign in with `gh auth login`"
             )
@@ -265,20 +310,36 @@ class GithubForge:
         role: str = "automation",
         url: str = "",
         opener: Opener | None = None,
+        clock: Callable[[], float] = time.time,
     ) -> GithubForge:
         """Connect using a GitHub App installation token narrowed to *role*.
 
         Mints a short-lived installation token scoped to *owner* (and *repo*
         for non-``org`` roles) with the permissions of *role* via
-        `livery.forge.GithubAppAuth`.
+        `livery.forge.GithubAppAuth`, and attaches an auto-refreshing header
+        provider so long-running processes seamlessly cross the 1-hour expiry.
         """
         from typing import cast
 
-        from livery.forge._github_app import GithubAppAuth, IdentityRole
+        from livery.forge._github_app import (
+            GithubAppAuth,
+            IdentityRole,
+            _api_and_web_roots,
+        )
 
-        auth = GithubAppAuth(app_id, private_key_pem, url=url, opener=opener)
-        minted = auth.mint_token(owner, repo, role=cast("IdentityRole", role))
-        return cls.connect(url=url, token=minted.token, opener=opener)
+        auth = GithubAppAuth(
+            app_id, private_key_pem, url=url, opener=opener, clock=clock
+        )
+        typed_role = cast("IdentityRole", role)
+        # Mint eagerly so misconfigured App IDs or missing installations fail fast.
+        minted = auth.mint_token(owner, repo, role=typed_role)
+        api_base, _web_root = _api_and_web_roots(url)
+        return cls(
+            api_base,
+            token=minted.token,
+            opener=opener,
+            token_provider=lambda: auth.mint_token(owner, repo, role=typed_role).token,
+        )
 
     def whoami(self) -> str:
         """The authenticated user's login name (``GET /user``)."""
@@ -860,6 +921,7 @@ class _GithubRepository:
             or codeowner
             or dismiss
             or config.dismiss_stale_reviews is not None
+            or (current is not None and current.block_on_rejected)
         ):
             reviews = {
                 "required_approving_review_count": approvals,
@@ -975,7 +1037,7 @@ class _GithubRepository:
 
     def environments(self) -> tuple[EnvironmentInfo, ...]:
         """Deployment environments configured on this repository."""
-        data = self._client.request(f"{self._base}/environments", none_on=(403, 404))
+        data = self._client.request(f"{self._base}/environments", none_on=(404,))
         if not isinstance(data, dict):
             return ()
         result: list[EnvironmentInfo] = []
@@ -993,6 +1055,15 @@ class _GithubRepository:
             )
         return tuple(result)
 
+    def default_workflow_permissions(self) -> str:
+        """Default Actions workflow permission (``read``, ``write``, or ``''``)."""
+        data = self._client.request(
+            f"{self._base}/actions/permissions/workflow", none_on=(403, 404)
+        )
+        if not isinstance(data, dict):
+            return ""
+        return str(data.get("default_workflow_permissions") or "")
+
     def delete_environment(self, name: str) -> None:
         """Delete deployment environment *name*; idempotent when absent."""
         self._client.request(
@@ -1004,9 +1075,7 @@ class _GithubRepository:
     def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
         """Stored CI secret names at repository scope or within *environment*."""
         if not environment:
-            data = self._client.request(
-                f"{self._base}/actions/secrets", none_on=(403, 404)
-            )
+            data = self._client.request(f"{self._base}/actions/secrets", none_on=(404,))
             if not isinstance(data, dict):
                 return ()
             return tuple(
@@ -1016,7 +1085,7 @@ class _GithubRepository:
             )
         encoded_env = quote(environment, safe="")
         env_data = self._client.request(
-            f"{self._base}/environments/{encoded_env}", none_on=(403, 404)
+            f"{self._base}/environments/{encoded_env}", none_on=(404,)
         )
         policy = (
             env_data.get("deployment_branch_policy")
@@ -1025,7 +1094,7 @@ class _GithubRepository:
         )
         protected = bool(isinstance(policy, dict) and policy.get("protected_branches"))
         data = self._client.request(
-            f"{self._base}/environments/{encoded_env}/secrets", none_on=(403, 404)
+            f"{self._base}/environments/{encoded_env}/secrets", none_on=(404,)
         )
         if not isinstance(data, dict):
             return ()

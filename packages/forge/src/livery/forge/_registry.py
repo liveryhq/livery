@@ -12,14 +12,54 @@ the answer must be the index's own, never a cache's.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
+import re
 import urllib.error
 import urllib.request
+from collections.abc import Iterable
 from html.parser import HTMLParser
+from http.client import HTTPMessage
+from typing import IO
 
 from livery.forge._errors import ForgeError
+from livery.forge._http import Opener, _origin
 
 _SDIST_SUFFIXES = (".tar.gz", ".zip")
+_PEP503_RUN_RE = re.compile(r"[-_.]+")
+
+
+class _StripCrossOriginAuthRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow redirects while stripping ``Authorization`` on cross-origin hops."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is None:
+            return None
+        if _origin(newurl) != _origin(req.full_url):
+            for header_map in (redirected.headers, redirected.unredirected_hdrs):
+                for key in list(header_map):
+                    if key.lower() == "authorization":
+                        del header_map[key]
+        return redirected
+
+
+def _default_registry_opener() -> Opener:
+    """Opener that drops ``Authorization`` whenever a redirect changes origin."""
+    return urllib.request.build_opener(_StripCrossOriginAuthRedirect())
+
+
+def _pep503_normalize(name: str) -> str:
+    """Normalise a distribution name per PEP 503 (runs of ``-_.`` to ``-``)."""
+    return _PEP503_RUN_RE.sub("-", name).lower()
 
 
 class _Anchors(HTMLParser):
@@ -43,18 +83,13 @@ class _Anchors(HTMLParser):
             self.texts.append(data.strip())
 
 
-def _versions_from_html(page: str, canonical: str) -> tuple[str, ...]:
-    """The versions a PEP 503 page's file anchors carry, page order.
-
-    Wheel and sdist filenames both start ``<name>-<version>`` with the
-    name's runs of ``-``, ``_`` and ``.`` normalised to ``_``, so the
-    version is the segment after the name, up to the wheel's first tag.
-    """
-    parser = _Anchors()
-    parser.feed(page)
+def _versions_from_filenames(
+    filenames: Iterable[str], canonical: str
+) -> tuple[str, ...]:
+    """Extract ordered version strings for *canonical* from distribution filenames."""
     prefix = canonical.replace("-", "_") + "-"
     ordered: dict[str, None] = {}
-    for filename in parser.texts:
+    for filename in filenames:
         stem = filename
         if stem.endswith(".whl"):
             stem = stem[: -len(".whl")]
@@ -73,6 +108,18 @@ def _versions_from_html(page: str, canonical: str) -> tuple[str, ...]:
     return tuple(ordered)
 
 
+def _versions_from_html(page: str, canonical: str) -> tuple[str, ...]:
+    """The versions a PEP 503 page's file anchors carry, page order.
+
+    Wheel and sdist filenames both start ``<name>-<version>`` with the
+    name's runs of ``-``, ``_`` and ``.`` normalised to ``_``, so the
+    version is the segment after the name, up to the wheel's first tag.
+    """
+    parser = _Anchors()
+    parser.feed(page)
+    return _versions_from_filenames(parser.texts, canonical)
+
+
 class SimpleRegistry:
     """A simple-API index, addressed by its simple root.
 
@@ -87,12 +134,22 @@ class SimpleRegistry:
         username: The basic-auth user beside *token*; ``__token__``
             when empty, which is what an API-token index expects.
             Meaningless without a token.
+        opener: Optional network seam; defaults to a redirect-safe opener
+            that strips ``Authorization`` on cross-origin hops.
     """
 
-    def __init__(self, base: str, *, token: str = "", username: str = "") -> None:
+    def __init__(
+        self,
+        base: str,
+        *,
+        token: str = "",
+        username: str = "",
+        opener: Opener | None = None,
+    ) -> None:
         self._base = base.rstrip("/")
         self._token = token
         self._username = username
+        self._opener = opener
 
     def versions(self, name: str) -> tuple[str, ...]:
         """The published versions of *name*, oldest first.
@@ -102,7 +159,7 @@ class SimpleRegistry:
         livery.forge.ForgeError with the reason, and so does an index
         whose answer is neither PEP 691 JSON nor PEP 503 HTML.
         """
-        canonical = name.replace("_", "-").lower()
+        canonical = _pep503_normalize(name)
         if self._token:
             pair = f"{self._username or '__token__'}:{self._token}".encode()
             authorization = {
@@ -119,8 +176,11 @@ class SimpleRegistry:
                 **authorization,
             },
         )
+        opener = (
+            self._opener if self._opener is not None else _default_registry_opener()
+        )
         try:
-            with urllib.request.urlopen(request, timeout=30) as answer:
+            with opener.open(request, timeout=30) as answer:
                 body = answer.read()
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
@@ -129,7 +189,7 @@ class SimpleRegistry:
                 f"the index refused {canonical}: HTTP {exc.code}",
                 status=exc.code,
             ) from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
             raise ForgeError(
                 f"the index at {self._base} is unreachable: {exc}"
             ) from exc
@@ -144,4 +204,19 @@ class SimpleRegistry:
                 f"the index at {self._base} answered neither PEP 691"
                 f" JSON nor PEP 503 HTML for {canonical}"
             ) from None
-        return tuple(str(v) for v in payload.get("versions") or [])
+        if isinstance(payload, dict):
+            raw_versions = payload.get("versions")
+            if isinstance(raw_versions, list) and raw_versions:
+                return tuple(str(v) for v in raw_versions)
+            files = payload.get("files")
+            if isinstance(files, list) and files:
+                filenames = [
+                    str(entry["filename"])
+                    for entry in files
+                    if isinstance(entry, dict) and entry.get("filename")
+                ]
+                return _versions_from_filenames(filenames, canonical)
+            return ()
+        raise ForgeError(
+            f"the index at {self._base} answered unexpected JSON for {canonical}"
+        )

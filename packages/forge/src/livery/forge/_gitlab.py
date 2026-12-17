@@ -34,7 +34,7 @@ from typing import Any
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
-from livery.forge._http import JsonClient, Opener, latest_timestamp
+from livery.forge._http import JsonClient, Opener, _origin, latest_timestamp
 from livery.forge._protocol import (
     Admin,
     Checks,
@@ -1240,12 +1240,14 @@ class _GitlabRepository:
         """GitLab scopes secrets via ``protected: true`` variables, not environments."""
         del name
 
+    def default_workflow_permissions(self) -> str:
+        """GitLab does not expose a GitHub-style default workflow permission setting."""
+        return ""
+
     def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
         """Project CI variable names and their ``protected`` flags, never values."""
         rows = (
-            self._client.request(
-                f"{self._base}/variables?per_page=100", none_on=(403, 404)
-            )
+            self._client.request(f"{self._base}/variables?per_page=100", none_on=(404,))
             or []
         )
         found = [
@@ -2332,7 +2334,7 @@ class _GitlabReleases:
                     r"/-/project/(\d+)/uploads/([^/]+/[^/?#]+)$",
                     url,
                 )
-                if matched:
+                if matched and _origin(url) == _origin(self._client.api_base):
                     project_id, tail = matched.group(1), matched.group(2)
                     url = (
                         f"{self._client.api_base}/projects/{project_id}/uploads/{tail}"
