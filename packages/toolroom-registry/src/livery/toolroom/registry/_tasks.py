@@ -32,10 +32,10 @@ import re as _re
 import shutil
 import sys
 import threading
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, Protocol, cast
 
@@ -3184,6 +3184,14 @@ def index_build(
     return built
 
 
+def _git_repo_ancestor(path: Path) -> Path | None:
+    """Return the enclosing git repository root of *path*, or ``None``."""
+    for ancestor in (path.parent, *path.parent.parents):
+        if (ancestor / ".git").exists():
+            return ancestor
+    return None
+
+
 @index_tasks.task(name="keygen")
 def index_keygen(
     out: Annotated[
@@ -3202,13 +3210,21 @@ def index_keygen(
 
     Writes the 32-byte seed (as 64 lowercase hex characters) to *out* with
     owner-only permissions (``0600`` on POSIX) and prints only the public key
-    and ``keyid`` — private seed bytes are never echoed to stdout.
+    and ``keyid``; private seed bytes are never echoed to stdout. Refuses
+    destinations inside a git repository so secret seeds are never committed
+    accidentally.
     """
     import os
 
     from livery.toolroom.env import generate_keypair, key_id
 
     dest = Path(out).expanduser().resolve()
+    repo = _git_repo_ancestor(dest)
+    if repo is not None:
+        fail(
+            f"{dest}: refusing to write private signing seed inside git"
+            f" repository {repo}; choose a path outside git"
+        )
     if dest.exists() and not overwrite:
         fail(f"{dest}: already exists (pass --overwrite to replace)")
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -3253,10 +3269,11 @@ def _resolve_root_pub(raw: str) -> str:
     return parse_openssh_public_key(cleaned)
 
 
-def _resolve_expiry(raw: str) -> str:
-    """Resolve an RFC 3339 UTC timestamp or ``<N>d`` duration into RFC 3339 UTC."""
+def _resolve_expiry(raw: str, *, now: datetime | None = None) -> str:
+    """Resolve and validate an RFC 3339 UTC timestamp or ``<N>d`` duration."""
     from datetime import UTC, datetime, timedelta
 
+    instant = (now or datetime.now(tz=UTC)).astimezone(UTC).replace(microsecond=0)
     cleaned = raw.strip()
     if not cleaned:
         fail("--expires is required (RFC 3339 UTC timestamp or '<N>d', e.g. '365d')")
@@ -3264,8 +3281,15 @@ def _resolve_expiry(raw: str) -> str:
         days = int(cleaned[:-1])
         if days < 1:
             fail("--expires duration must be at least 1d")
-        target = datetime.now(tz=UTC).replace(microsecond=0) + timedelta(days=days)
-        return target.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return (instant + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if not cleaned.endswith("Z"):
+        fail(f"--expires {cleaned!r} must be RFC 3339 UTC (ending in 'Z') or '<N>d'")
+    try:
+        parsed = datetime.fromisoformat(cleaned[:-1] + "+00:00")
+    except ValueError as error:
+        fail(f"--expires {cleaned!r} is not a valid RFC 3339 UTC timestamp: {error}")
+    if parsed <= instant:
+        fail(f"--expires {cleaned!r} is already expired (must be in the future)")
     return cleaned
 
 
@@ -3389,6 +3413,14 @@ def index_delegate(
         bool,
         doc("keep existing non-expired keys from --out for zero-downtime rotation"),
     ] = False,
+    root_key: Annotated[
+        str,
+        doc(
+            "comma-separated pinned root public key(s) verifying existing"
+            " keys.json on --append (defaults to DEFAULT_INDEX_KEYS plus the"
+            " signing root)"
+        ),
+    ] = "",
 ) -> str:
     """Write and verify a root-signed `keys.json` delegating an online signing key.
 
@@ -3406,8 +3438,11 @@ def index_delegate(
     3. **Raw Ed25519 seed (`--root-seed-env`):** signs with a 32-byte Ed25519
        seed from the named environment variable.
 
-    Verifies the resulting `keys.json` with ``verify_keys_document`` before
-    writing to *out*.
+    When ``--append`` is set, verifies the existing `keys.json` signature
+    against pinned roots before carrying existing keys forward, bumps the
+    monotonic ``version`` field, prints every key ID and expiry being signed,
+    and verifies the resulting `keys.json` with ``verify_keys_document``
+    before writing to *out*.
     """
     import base64
     import os
@@ -3417,6 +3452,7 @@ def index_delegate(
 
     from livery.strongroom import canonical
     from livery.toolroom.env import (
+        DEFAULT_INDEX_KEYS,
         KEYS_SCHEMA,
         SSHSIG_KEYS_NAMESPACE,
         DelegatedKey,
@@ -3425,6 +3461,8 @@ def index_delegate(
         decode_public_key,
         ed25519_public_key,
         encode_public_key,
+        key_id,
+        parse_root_keys,
         sign_keys_document,
         verify_keys_document,
     )
@@ -3434,36 +3472,9 @@ def index_delegate(
     except SignatureError as error:
         fail(f"invalid --public-key: {error}")
 
-    exp_iso = _resolve_expiry(expires)
+    now = datetime.now(tz=UTC)
+    exp_iso = _resolve_expiry(expires, now=now)
     dest = Path(out).expanduser().resolve()
-
-    delegated: list[DelegatedKey] = []
-    if append and dest.is_file():
-        try:
-            existing_doc = json.loads(dest.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            fail(f"{dest}: cannot read existing keys.json ({error})")
-        now = datetime.now(tz=UTC)
-        for item in existing_doc.get("keys", []):
-            if not isinstance(item, dict):
-                continue
-            key_str = str(item.get("key") or "")
-            exp_str = str(item.get("expires") or "")
-            role_str = str(item.get("role") or "pointer")
-            if not key_str or key_str == public_key.strip():
-                continue
-            try:
-                exp_dt = datetime.fromisoformat(exp_str.replace("Z", "+00:00"))
-            except ValueError:
-                continue
-            if exp_dt > now:
-                delegated.append(DelegatedKey(key_str, exp_str, role=role_str))
-
-    delegated.append(DelegatedKey(public_key.strip(), exp_iso))
-    unsigned_doc: dict[str, Any] = {
-        "schema": KEYS_SCHEMA,
-        "keys": [item.to_json() for item in delegated],
-    }
 
     methods = sum(bool(x) for x in (root_ssh_key, root_sig, root_seed_env))
     if methods != 1:
@@ -3472,6 +3483,10 @@ def index_delegate(
             " --root-sig (with --root-pub), or --root-seed-env"
         )
 
+    seed: bytes | None = None
+    key_path: Path | None = None
+    inline_pub = False
+    cleaned_key = root_ssh_key.strip()
     try:
         if root_seed_env:
             raw_seed = os.environ.get(root_seed_env, "").strip()
@@ -3488,29 +3503,16 @@ def index_delegate(
                 )
             except ValueError as error:
                 fail(f"{root_seed_env}: malformed Ed25519 seed ({error})")
-            signed = sign_keys_document(seed, delegated)
             resolved_root = encode_public_key(ed25519_public_key(seed))
         elif root_sig:
             if not root_pub:
                 fail("--root-sig requires --root-pub")
             resolved_root = _resolve_root_pub(root_pub)
-            sig_path = Path(root_sig).expanduser().resolve()
-            if not sig_path.is_file():
-                fail(f"{sig_path}: signature file not found")
-            signed = attach_sshsig(
-                unsigned_doc,
-                resolved_root,
-                sig_path.read_text(encoding="utf-8"),
-                expected_namespace=SSHSIG_KEYS_NAMESPACE,
-            )
         else:
-            cleaned_key = root_ssh_key.strip()
             inline_pub = cleaned_key.startswith(
                 ("ssh-ed25519 ", "sk-ssh-ed25519@openssh.com ")
             )
-            key_path: Path | None
             if inline_pub:
-                key_path = None
                 pub_source = root_pub or cleaned_key
             else:
                 key_path = Path(cleaned_key).expanduser().resolve()
@@ -3523,6 +3525,92 @@ def index_delegate(
                 )
                 pub_source = root_pub or default_pub
             resolved_root = _resolve_root_pub(pub_source)
+    except SignatureError as error:
+        fail(f"invalid root key: {error}")
+
+    prior_version = 0
+    delegated: list[DelegatedKey] = []
+    if append and dest.is_file():
+        try:
+            existing_doc = json.loads(dest.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            fail(f"{dest}: cannot read existing keys.json ({error})")
+        if not isinstance(existing_doc, dict):
+            fail(f"{dest}: existing keys.json must be a JSON object")
+        try:
+            verify_roots = (
+                parse_root_keys(root_key)
+                if root_key.strip()
+                else parse_root_keys((*DEFAULT_INDEX_KEYS, resolved_root))
+            )
+            verify_keys_document(existing_doc, verify_roots, now=now)
+        except SignatureError as error:
+            fail(
+                f"{dest}: refusing --append on untrusted or tampered keys.json"
+                f" ({error})"
+            )
+        raw_prior = existing_doc.get("version")
+        if (
+            isinstance(raw_prior, int)
+            and not isinstance(raw_prior, bool)
+            and raw_prior > 0
+        ):
+            prior_version = raw_prior
+        for item in existing_doc.get("keys", []):
+            if not isinstance(item, dict):
+                continue
+            key_str = str(item.get("key") or "")
+            exp_str = str(item.get("expires") or "")
+            role_str = str(item.get("role") or "pointer")
+            if not key_str or key_str == public_key.strip():
+                continue
+            try:
+                exp_dt = datetime.fromisoformat(exp_str.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if exp_dt > now:
+                delegated.append(DelegatedKey(key_str, exp_str, role=role_str))
+    elif dest.is_file():
+        try:
+            existing_doc = json.loads(dest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            existing_doc = None
+        if isinstance(existing_doc, dict):
+            raw_prior = existing_doc.get("version")
+            if (
+                isinstance(raw_prior, int)
+                and not isinstance(raw_prior, bool)
+                and raw_prior > 0
+            ):
+                prior_version = raw_prior
+
+    next_version = prior_version + 1
+    delegated.append(DelegatedKey(public_key.strip(), exp_iso))
+    unsigned_doc: dict[str, Any] = {
+        "schema": KEYS_SCHEMA,
+        "version": next_version,
+        "keys": [item.to_json() for item in delegated],
+    }
+
+    print(f"signing keys.json (version {next_version}, {len(delegated)} key(s)):")
+    for item in delegated:
+        print(f"  {key_id(item.key)}  role={item.role}  expires={item.expires}")
+
+    try:
+        if root_seed_env:
+            assert seed is not None
+            signed = sign_keys_document(seed, delegated, version=next_version)
+        elif root_sig:
+            sig_path = Path(root_sig).expanduser().resolve()
+            if not sig_path.is_file():
+                fail(f"{sig_path}: signature file not found")
+            signed = attach_sshsig(
+                unsigned_doc,
+                resolved_root,
+                sig_path.read_text(encoding="utf-8"),
+                expected_namespace=SSHSIG_KEYS_NAMESPACE,
+            )
+        else:
             payload = canonical(unsigned_doc)
             program = ssh_program.strip() or "ssh-keygen"
             uses_agent = inline_pub or (
@@ -3581,7 +3669,7 @@ def index_delegate(
                     sig_text,
                     expected_namespace=SSHSIG_KEYS_NAMESPACE,
                 )
-        active = verify_keys_document(signed, resolved_root)
+        active = verify_keys_document(signed, resolved_root, now=now)
     except SignatureError as error:
         fail(f"keys.json verification failed: {error}")
 
@@ -3591,8 +3679,103 @@ def index_delegate(
     dest.write_text(
         json.dumps(signed, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    print(f"wrote {dest} ({len(active)} active key(s), root {resolved_root})")
+    print(
+        f"wrote {dest} (version {next_version}, {len(active)} active key(s),"
+        f" root {resolved_root})"
+    )
     return str(dest)
+
+
+KEY_EXPIRY_MIN_DAYS = 30
+"""Minimum remaining lifetime in days required on active delegated pointer keys."""
+
+
+def validate_index_keys_file(
+    keys_path: Path,
+    *,
+    root_keys: str | Sequence[str] = (),
+    now: datetime | None = None,
+    min_days: int = KEY_EXPIRY_MIN_DAYS,
+) -> list[str]:
+    """Validate *keys_path* against *root_keys* and check 30-day expiry margin."""
+    from datetime import UTC, datetime, timedelta
+
+    from livery.toolroom.env import (
+        DEFAULT_INDEX_KEYS,
+        SignatureError,
+        verify_keys_document,
+    )
+
+    if not keys_path.is_file():
+        return [f"{keys_path}: keys.json not found"]
+    try:
+        doc = json.loads(keys_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return [f"{keys_path}: cannot read keys.json ({error})"]
+    if not isinstance(doc, dict):
+        return [f"{keys_path}: keys.json must be a JSON object"]
+
+    roots: str | Sequence[str] = root_keys or DEFAULT_INDEX_KEYS
+    instant = (now or datetime.now(tz=UTC)).astimezone(UTC)
+    try:
+        active = verify_keys_document(doc, roots, now=instant)
+    except SignatureError as error:
+        return [f"{keys_path}: {error}"]
+    if not active:
+        return [
+            f"{keys_path}: no active delegated pointer key;"
+            " rotate via `fm toolroom.index.delegate --append`"
+        ]
+
+    best_exp: tuple[datetime, str, str] | None = None
+    for entry in doc.get("keys", ()):
+        if not isinstance(entry, dict):
+            continue
+        kid = str(entry.get("keyid") or "")
+        if kid not in active:
+            continue
+        exp_str = str(entry.get("expires") or "")
+        exp_dt = datetime.fromisoformat(exp_str[:-1] + "+00:00")
+        if best_exp is None or exp_dt > best_exp[0]:
+            best_exp = (exp_dt, kid, exp_str)
+    assert best_exp is not None
+    remaining = best_exp[0] - instant
+    if remaining <= timedelta(days=min_days):
+        days_left = max(0, remaining.days)
+        return [
+            f"{keys_path}: active delegated pointer key {best_exp[1]} expires at"
+            f" {best_exp[2]} ({days_left} day(s) remaining, below {min_days}-day"
+            " gate floor); rotate via `fm toolroom.index.delegate --append`"
+        ]
+    return []
+
+
+def check_index_keys(ctx: Any) -> None:
+    """Gate step checking `keys.json` signature validity and 30-day expiry margin."""
+    import tomllib
+
+    root = Path(ctx.root)
+    contract_path = root / "workshop.toml"
+    keys_rel = ""
+    root_key_cfg = ""
+    if contract_path.is_file():
+        try:
+            raw = tomllib.loads(contract_path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            raw = {}
+        pub = raw.get("toolroom-publish")
+        if isinstance(pub, dict):
+            keys_rel = str(pub.get("keys") or "").strip()
+            root_key_cfg = str(pub.get("root-key") or "").strip()
+    if keys_rel:
+        keys_path = (root / keys_rel).resolve()
+    else:
+        keys_path = root / "packages" / "toolroom-registry" / "keys.json"
+        if not keys_path.is_file():
+            return
+    problems = validate_index_keys_file(keys_path, root_keys=root_key_cfg)
+    if problems:
+        fail("toolroom index keys check failed:\n  " + "\n  ".join(problems))
 
 
 # The golden records and the stubs they render to, checked in beside the

@@ -28,6 +28,7 @@ import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,7 @@ from livery.toolroom.env import (
     sign_document,
     verify_pointer,
 )
+from livery.toolroom.registry._index import DEFAULT_POINTER_TTL_DAYS
 
 #: Default environment variable carrying the rotating online Ed25519 signing seed.
 DEFAULT_SEED_ENV = "TOOLROOM_SIGNING_SEED"
@@ -208,6 +210,9 @@ def sign_and_publish_index(
     dry_run: bool = False,
     environ: Mapping[str, str] | None = None,
     api_base: str = "",
+    pointer_version: int | None = None,
+    ttl_days: int = DEFAULT_POINTER_TTL_DAYS,
+    now: datetime | None = None,
 ) -> PublishOutcome:
     """Sign *index_dir*'s `pointer.json`, verify against *root_keys*, and sync to R2."""
     env = dict(os.environ if environ is None else environ)
@@ -221,11 +226,25 @@ def sign_and_publish_index(
     elif (target_dir / KEYS_FILE).is_file():
         keys_doc = _load_json_object(target_dir / KEYS_FILE, label=KEYS_FILE)
 
+    if ttl_days < 1:
+        fail(f"pointer TTL must be at least 1 day, got {ttl_days}")
+    instant = (now or datetime.now(tz=UTC)).astimezone(UTC).replace(microsecond=0)
+    if pointer_version is not None:
+        if isinstance(pointer_version, bool) or pointer_version < 1:
+            fail(f"pointer version must be a positive integer, got {pointer_version!r}")
+        pointer["version"] = pointer_version
+    elif "version" not in pointer:
+        pointer["version"] = 1
+    if "expires" not in pointer:
+        pointer["expires"] = (instant + timedelta(days=ttl_days)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+
     seed = _decode_seed(env.get(seed_env) or "", where=seed_env)
     try:
         pinned = parse_root_keys(root_keys)
         signed = sign_document(pointer, seed)
-        verified_kid = verify_pointer(signed, pinned, keys_doc=keys_doc)
+        verified_kid = verify_pointer(signed, pinned, keys_doc=keys_doc, now=instant)
     except SignatureError as error:
         fail(f"{target_dir}: {error}")
 
@@ -383,6 +402,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="",
         help="optional Cloudflare API base URL override",
     )
+    parser.add_argument(
+        "--ttl-days",
+        type=int,
+        default=DEFAULT_POINTER_TTL_DAYS,
+        help=(
+            f"pointer.json expiry window in days (default: {DEFAULT_POINTER_TTL_DAYS})"
+        ),
+    )
     parsed = parser.parse_args(list(argv) if argv is not None else None)
     try:
         ws_root = Path(parsed.root).expanduser().resolve()
@@ -422,6 +449,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             delete_stale=delete_stale,
             dry_run=parsed.dry_run,
             api_base=parsed.api_base,
+            ttl_days=parsed.ttl_days,
         )
     except Failed as error:
         print(f"toolroom-publish: {error}", file=sys.stderr)

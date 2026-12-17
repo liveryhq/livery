@@ -655,14 +655,31 @@ class DelegatedKey:
         }
 
 
+def _parse_version(document: Mapping[str, Any], *, where: str) -> int | None:
+    """Read optional positive integer ``version`` from a signed document."""
+    if "version" not in document:
+        return None
+    raw = document["version"]
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise SignatureError(f"{where}: version must be a positive integer")
+    return raw
+
+
 def sign_keys_document(
-    root_seed: bytes, delegated: Sequence[DelegatedKey]
+    root_seed: bytes,
+    delegated: Sequence[DelegatedKey],
+    *,
+    version: int | None = None,
 ) -> dict[str, Any]:
     """Build and sign a `keys.json` delegation document using *root_seed*."""
     doc: dict[str, Any] = {
         "schema": KEYS_SCHEMA,
         "keys": [item.to_json() for item in delegated],
     }
+    if version is not None:
+        if isinstance(version, bool) or version < 1:
+            raise SignatureError(f"{KEYS_FILE}: version must be a positive integer")
+        doc["version"] = version
     return sign_document(doc, root_seed)
 
 
@@ -672,6 +689,7 @@ def _verify_envelope(
     *,
     where: str,
     expected_namespace: str = SSHSIG_POINTER_NAMESPACE,
+    expired_keys: Mapping[str, str] | None = None,
 ) -> str:
     """Verify at least one signature in *document* against *trusted* keys."""
     sigs = document.get("signatures")
@@ -679,6 +697,7 @@ def _verify_envelope(
         raise SignatureError(f"{where}: unsigned document (no signatures)")
     payload = _canonical_unsigned(document)
     saw_supported = False
+    expired_hits: list[tuple[str, str]] = []
     for entry in sigs:
         if not isinstance(entry, dict):
             raise SignatureError(f"{where}: malformed signature entry")
@@ -698,6 +717,8 @@ def _verify_envelope(
         saw_supported = True
         pub_encoded = trusted.get(kid)
         if pub_encoded is None:
+            if expired_keys and kid in expired_keys:
+                expired_hits.append((kid, expired_keys[kid]))
             continue
         try:
             sig_bytes = base64.b64decode(sig_b64, validate=True)
@@ -733,19 +754,25 @@ def _verify_envelope(
         raise SignatureError(f"{where}: invalid {alg} signature for {kid}")
     if not saw_supported:
         raise SignatureError(f"{where}: no supported signature algorithm found")
+    if expired_hits:
+        kid, expired_at = expired_hits[0]
+        raise SignatureError(
+            f"{where}: delegated signing key {kid} expired at {expired_at}"
+            " (no signature matches a trusted active key)"
+        )
     raise SignatureError(f"{where}: no signature matches a trusted active key")
 
 
-def verify_keys_document(
+def _verify_keys_with_expired(
     document: Mapping[str, Any],
-    root_key: str | Sequence[str],
+    roots: Sequence[str],
     *,
     now: datetime | None = None,
-) -> dict[str, str]:
-    """Verify `keys.json` against *root_key* (1-of-N) and return active pointer keys."""
+    min_version: int = 0,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Verify `keys.json` and return ``(active_pointer_keys, expired_pointer_keys)``."""
     if document.get("schema") != KEYS_SCHEMA:
         raise SignatureError(f"{KEYS_FILE}: expected schema {KEYS_SCHEMA}")
-    roots = parse_root_keys(root_key)
     trusted_roots = {key_id(k): k for k in roots}
     _verify_envelope(
         document,
@@ -753,11 +780,24 @@ def verify_keys_document(
         where=KEYS_FILE,
         expected_namespace=SSHSIG_KEYS_NAMESPACE,
     )
+    doc_version = _parse_version(document, where=KEYS_FILE)
+    if min_version > 0:
+        if doc_version is None:
+            raise SignatureError(
+                f"{KEYS_FILE}: unversioned keys document refused"
+                f" (minimum required version is {min_version})"
+            )
+        if doc_version < min_version:
+            raise SignatureError(
+                f"{KEYS_FILE}: version rollback refused"
+                f" (version {doc_version} < high-water mark {min_version})"
+            )
     entries = document.get("keys")
     if not isinstance(entries, list):
         raise SignatureError(f"{KEYS_FILE}: keys must be a list")
     instant = now or datetime.now(tz=UTC)
     active: dict[str, str] = {}
+    expired: dict[str, str] = {}
     for entry in entries:
         if not isinstance(entry, dict):
             raise SignatureError(f"{KEYS_FILE}: key entry must be an object")
@@ -777,8 +817,26 @@ def verify_keys_document(
         if key_id(key_str) != kid:
             raise SignatureError(f"{KEYS_FILE}: keyid {kid} does not match key")
         exp_dt = _parse_utc(expires, where=f"{KEYS_FILE} {kid}")
-        if role == "pointer" and exp_dt > instant:
-            active[kid] = key_str
+        if role == "pointer":
+            if exp_dt > instant:
+                active[kid] = key_str
+            else:
+                expired[kid] = expires
+    return active, expired
+
+
+def verify_keys_document(
+    document: Mapping[str, Any],
+    root_key: str | Sequence[str],
+    *,
+    now: datetime | None = None,
+    min_version: int = 0,
+) -> dict[str, str]:
+    """Verify `keys.json` against *root_key* (1-of-N) and return active pointer keys."""
+    roots = parse_root_keys(root_key)
+    active, _expired = _verify_keys_with_expired(
+        document, roots, now=now, min_version=min_version
+    )
     return active
 
 
@@ -788,18 +846,50 @@ def verify_pointer(
     *,
     keys_doc: Mapping[str, Any] | None = None,
     now: datetime | None = None,
+    min_version: int = 0,
+    min_keys_version: int = 0,
 ) -> str:
     """Verify *pointer* against *root_key* (1-of-N) and optional *keys_doc* delegation.
 
+    Enforces monotonic ``version`` against *min_version* / *min_keys_version*
+    when positive, and refuses an expired ``expires`` timestamp on *pointer*.
     Returns the verified signing ``keyid``.
     """
+    instant = now or datetime.now(tz=UTC)
     roots = parse_root_keys(root_key)
     trusted: dict[str, str] = {key_id(k): k for k in roots}
+    expired_delegated: dict[str, str] = {}
     if keys_doc is not None:
-        trusted.update(verify_keys_document(keys_doc, roots, now=now))
-    return _verify_envelope(
+        active, expired_delegated = _verify_keys_with_expired(
+            keys_doc, roots, now=instant, min_version=min_keys_version
+        )
+        trusted.update(active)
+    verified_kid = _verify_envelope(
         pointer,
         trusted,
         where="pointer.json",
         expected_namespace=SSHSIG_POINTER_NAMESPACE,
+        expired_keys=expired_delegated,
     )
+    ptr_version = _parse_version(pointer, where="pointer.json")
+    if min_version > 0:
+        if ptr_version is None:
+            raise SignatureError(
+                "pointer.json: unversioned pointer refused"
+                f" (minimum required version is {min_version})"
+            )
+        if ptr_version < min_version:
+            raise SignatureError(
+                "pointer.json: version rollback refused"
+                f" (version {ptr_version} < high-water mark {min_version})"
+            )
+    if "expires" in pointer:
+        raw_expires = pointer["expires"]
+        if not isinstance(raw_expires, str):
+            raise SignatureError(
+                "pointer.json: expires must be an RFC 3339 UTC timestamp string"
+            )
+        exp_dt = _parse_utc(raw_expires, where="pointer.json")
+        if exp_dt <= instant:
+            raise SignatureError(f"pointer.json: pointer expired at {raw_expires}")
+    return verified_kid

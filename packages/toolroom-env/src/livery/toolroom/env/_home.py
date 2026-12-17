@@ -13,6 +13,7 @@ Reach for [livery.toolroom.env.Home][] and its `open_store`.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import uuid
 from collections.abc import Iterable
@@ -121,6 +122,21 @@ class Home:
     def graphs(self) -> Path:
         """Content-addressed materialised delegated dependency graphs."""
         return self.root / "graphs"
+
+    @property
+    def indexes(self) -> Path:
+        """Cached verified index pointers, keys, and rollback high-water state."""
+        return self.root / "indexes"
+
+    def index_dir(self, source: str) -> Path:
+        """Per-index cache directory under ``self.indexes`` for *source*."""
+        normalized = (
+            source.rstrip("/")
+            if "://" in source
+            else Path(source).expanduser().resolve().as_posix()
+        )
+        tag = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
+        return self.indexes / tag
 
     @property
     def envs(self) -> Path:

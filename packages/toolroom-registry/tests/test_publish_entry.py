@@ -196,7 +196,7 @@ def test_index_keygen_and_delegate_refusals_and_modes(
     root_seed, root_pub = generate_keypair()
     monkeypatch.setenv("ROOT_SEED_HEX", root_seed.hex())
     keys_out = tmp_path / "keys.json"
-    with pytest.raises(Failed, match="no active non-expired pointer key"):
+    with pytest.raises(Failed, match="already expired"):
         _tasks.index_delegate(
             public_key=ci_pub,
             expires="2020-01-01T00:00:00Z",
@@ -404,6 +404,7 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
 
     unsigned_keys = {
         "schema": 1,
+        "version": 1,
         "keys": [
             {
                 "key": ci_pub,
@@ -785,3 +786,224 @@ def test_cloudflare_child_env_allowlists_and_excludes_signing_seed(
     assert "TOOLROOM_SIGNING_SEED" not in captured_envs[0]
     assert "FORGE_ADMIN_TOKEN" not in captured_envs[0]
     assert captured_envs[0]["CLOUDFLARE_R2_TOKEN"] == "cf-r2-secret"
+
+
+def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Keygen git guard, delegate --append verification/versioning, and expiry gate."""
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from livery.toolroom.env import DelegatedKey, sign_keys_document
+
+    # 1. index_keygen refuses destinations inside a git repository.
+    git_repo = tmp_path / "repo"
+    (git_repo / ".git").mkdir(parents=True)
+    with pytest.raises(Failed, match="inside git repository"):
+        _tasks.index_keygen(out=str(git_repo / "sub" / "seed.hex"))
+
+    # 2. index_delegate validates --expires BEFORE invoking ssh-keygen,
+    #    refuses tampered keys.json on --append, bumps version, and prints keys.
+    root_seed, root_pub = generate_keypair()
+    ci1_seed, ci1_pub = generate_keypair()
+    _ci2_seed, ci2_pub = generate_keypair()
+    _rogue_seed, rogue_pub = generate_keypair()
+    monkeypatch.setenv("ROOT_SEED_T3", root_seed.hex())
+
+    ssh_calls: list[list[str]] = []
+
+    def _never_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        ssh_calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="should not run")
+
+    monkeypatch.setattr(subprocess, "run", _never_run)
+    with pytest.raises(Failed, match="RFC 3339 UTC"):
+        _tasks.index_delegate(
+            public_key=ci1_pub,
+            expires="2099-01-01",
+            out=str(tmp_path / "k.json"),
+            root_ssh_key="ssh-ed25519 AAAA",
+        )
+    assert ssh_calls == []
+    with pytest.raises(Failed, match="already expired"):
+        _tasks.index_delegate(
+            public_key=ci1_pub,
+            expires="2020-01-01T00:00:00Z",
+            out=str(tmp_path / "k.json"),
+            root_ssh_key="ssh-ed25519 AAAA",
+        )
+    assert ssh_calls == []
+
+    keys_path = tmp_path / "keys.json"
+    _tasks.index_delegate(
+        public_key=ci1_pub,
+        expires="2099-01-01T00:00:00Z",
+        out=str(keys_path),
+        root_seed_env="ROOT_SEED_T3",
+    )
+    out1 = capsys.readouterr().out
+    assert key_id(ci1_pub) in out1
+    assert "2099-01-01T00:00:00Z" in out1
+    doc1 = json.loads(keys_path.read_text(encoding="utf-8"))
+    assert doc1["version"] == 1
+
+    # Tampering with keys.json causes --append to refuse before copying or signing!
+    tampered = dict(doc1)
+    tampered["keys"] = [
+        *doc1["keys"],
+        {
+            "key": rogue_pub,
+            "keyid": key_id(rogue_pub),
+            "expires": "2099-01-01T00:00:00Z",
+            "role": "pointer",
+        },
+    ]
+    tampered_path = tmp_path / "tampered-keys.json"
+    tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(Failed, match="refusing --append on untrusted or tampered"):
+        _tasks.index_delegate(
+            public_key=ci2_pub,
+            expires="2099-06-01T00:00:00Z",
+            out=str(tampered_path),
+            root_seed_env="ROOT_SEED_T3",
+            append=True,
+        )
+
+    # Valid --append verifies existing keys.json, keeps ci1, adds ci2, bumps version.
+    _tasks.index_delegate(
+        public_key=ci2_pub,
+        expires="2099-06-01T00:00:00Z",
+        out=str(keys_path),
+        root_seed_env="ROOT_SEED_T3",
+        append=True,
+        root_key=root_pub,
+    )
+    out2 = capsys.readouterr().out
+    assert key_id(ci1_pub) in out2 and key_id(ci2_pub) in out2
+    doc2 = json.loads(keys_path.read_text(encoding="utf-8"))
+    assert doc2["version"] == 2
+    assert set(verify_keys_document(doc2, root_pub, min_version=2)) == {
+        key_id(ci1_pub),
+        key_id(ci2_pub),
+    }
+
+    # 3. _index.build stamps monotonic version (1 -> 2) and signed expires, and
+    #    _publish_entry stamps version + 30d expires before signing.
+    records_dir = tmp_path / "records"
+    Record(
+        "demo",
+        kind="pypi",
+        layout=Layout(entry_points=("demo",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {},
+                surface=Surface(("Linux",), 1, "Demo."),
+                published_at="2026-01-01T00:00:00Z",
+            ),
+        ),
+    ).save(records_dir)
+    idx1 = tmp_path / "idx1"
+    fixed_now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+    _index.build(records_dir, idx1, sign_seed=ci1_seed, now=fixed_now)
+    ptr1 = json.loads((idx1 / POINTER).read_text(encoding="utf-8"))
+    assert ptr1["version"] == 1
+    assert ptr1["expires"] == "2026-07-01T12:00:00Z"
+
+    idx2 = tmp_path / "idx2"
+    _index.build(
+        records_dir,
+        idx2,
+        previous_index=idx1,
+        sign_seed=ci1_seed,
+        now=fixed_now,
+    )
+    ptr2 = json.loads((idx2 / POINTER).read_text(encoding="utf-8"))
+    assert ptr2["version"] == 2
+    assert ptr2["expires"] == "2026-07-01T12:00:00Z"
+
+    # _publish_entry stamps expires (30d TTL) and preserves version when signing.
+    idx3 = tmp_path / "idx3"
+    _index.build(records_dir, idx3, previous_index=idx2)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd, 0, stdout="ok\n", stderr=""
+        ),
+    )
+    _publish_entry.sign_and_publish_index(
+        idx3,
+        bucket="tools-bucket",
+        keys_path=keys_path,
+        root_keys=root_pub,
+        environ={"TOOLROOM_SIGNING_SEED": ci1_seed.hex()},
+        now=fixed_now,
+    )
+    ptr3 = json.loads((idx3 / POINTER).read_text(encoding="utf-8"))
+    assert ptr3["version"] == 3
+    assert ptr3["expires"] == "2026-07-01T12:00:00Z"
+
+    # 4. Key-expiry gate check fails within 30 days, passes beyond 30 days, and
+    #    fails on tampered signatures or missing file.
+    near_exp = (fixed_now + timedelta(days=29)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    safe_exp = (fixed_now + timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    near_keys = tmp_path / "near-keys.json"
+    safe_keys = tmp_path / "safe-keys.json"
+    near_keys.write_text(
+        json.dumps(
+            sign_keys_document(
+                root_seed, [DelegatedKey(ci1_pub, expires=near_exp)], version=1
+            )
+        ),
+        encoding="utf-8",
+    )
+    safe_keys.write_text(
+        json.dumps(
+            sign_keys_document(
+                root_seed, [DelegatedKey(ci1_pub, expires=safe_exp)], version=1
+            )
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        _tasks.validate_index_keys_file(safe_keys, root_keys=root_pub, now=fixed_now)
+        == []
+    )
+    near_problems = _tasks.validate_index_keys_file(
+        near_keys, root_keys=root_pub, now=fixed_now
+    )
+    assert len(near_problems) == 1 and "below 30-day gate floor" in near_problems[0]
+    tampered_problems = _tasks.validate_index_keys_file(
+        tampered_path, root_keys=root_pub, now=fixed_now
+    )
+    assert (
+        len(tampered_problems) == 1
+        and "invalid ed25519 signature" in tampered_problems[0]
+    )
+
+    # Gate step check_index_keys reads [toolroom-publish] keys + root-key.
+    gate_ws = tmp_path / "gate-ws"
+    gate_ws.mkdir()
+    (gate_ws / "keys.json").write_text(
+        safe_keys.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (gate_ws / "workshop.toml").write_text(
+        f'[toolroom-publish]\nkeys = "keys.json"\nroot-key = "{root_pub}"\n',
+        encoding="utf-8",
+    )
+    # Using a real future key passes check_index_keys; near-expiry key fails it.
+    (gate_ws / "keys.json").write_text(
+        keys_path.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    _tasks.check_index_keys(SimpleNamespace(root=gate_ws))
+    (gate_ws / "keys.json").write_text(
+        near_keys.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    with pytest.raises(Failed, match="toolroom index keys check failed"):
+        _tasks.check_index_keys(SimpleNamespace(root=gate_ws))
