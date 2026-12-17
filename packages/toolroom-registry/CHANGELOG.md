@@ -9,6 +9,13 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.6.1] - 2026-12-17
+
+### Fixed
+
+- Hash-pin Tier 1 jobs and harden isolated runtimes by @willemkokke
+- Enforce lock digests, deployment views, index-key, and layout containment by @willemkokke
+
 ## [0.6.0] - 2026-12-17
 
 ### Fixed
