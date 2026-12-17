@@ -1276,7 +1276,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-coverage"
-version = "0.4.0"
+version = "0.5.0"
 source = { editable = "packages/extensions/coverage" }
 dependencies = [
     { name = "livery-footman" },
