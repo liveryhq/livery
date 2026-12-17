@@ -2248,6 +2248,15 @@ combine = "livery.workshop._queries:merged"
 level = "workspace"
 combine = "livery.workshop._queries:merged"
 
+# Current valid proved-parts row file names for a platform leg at HEAD, keyed
+# by each answering extension's proved-parts namespace: each callable takes
+# ``(root: Path, *, leg: str) -> frozenset[str] | None``. Used when promoting
+# proved-parts to ``main`` so deleted or retired unit rows are demoted to kept
+# rows instead of lingering on ``main`` indefinitely.
+[queries."ci.proved-parts.valid-rows"]
+level = "workspace"
+combine = "livery.workshop._queries:merged"
+
 # What a change reaches beyond its own packages and their dependents:
 # each listed extension answers with functions, each called with the
 # run's livery.workshop.Changes, that map each changed path they widen

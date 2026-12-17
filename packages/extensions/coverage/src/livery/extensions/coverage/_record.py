@@ -317,8 +317,29 @@ class Record:
     read_kept: Callable[[str], Unit | None] | None = field(
         default=None, compare=False, repr=False
     )
+    preload_kept: Callable[[Collection[str]], None] | None = field(
+        default=None, compare=False, repr=False
+    )
     facts: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
     held_facts: tuple[str, ...] = ()
+
+    def warm_kept(self, wanted: Iterable[tuple[str, str]]) -> None:
+        """Batch-load the newest kept row for each ``(path, closure)`` miss."""
+        if self.preload_kept is None or not self.kept:
+            return
+        needed_pairs = {
+            (git.slug(path), closure)
+            for path, closure in wanted
+            if closure
+            and ((cur := self.units.get(path)) is None or cur.closure != closure)
+        }
+        newest_by_pair = {
+            (item.slug, item.closure): item.name
+            for item in sorted(self.kept, key=attrgetter("name"))
+            if item.unit is None and (item.slug, item.closure) in needed_pairs
+        }
+        if newest_by_pair:
+            self.preload_kept(frozenset(newest_by_pair.values()))
 
     def at(self, path: str, closure: str) -> Unit | None:
         """The measurement of *path* at *closure*: the current row's, else a kept one's.
@@ -348,10 +369,11 @@ class Record:
         """The names of the kept rows to drop at *now*.
 
         Drops rows older than `KEPT_FOR`, rows with an unparseable stamp or
-        shape, and aged rows (at least `PARTS_MIN_KEPT_AGE` old) beyond
-        `KEEP_PARTS_CLOSURES` distinct closures per unit or duplicating a
-        newer stamp for the same `(unit, closure)`. Rows younger than
-        `PARTS_MIN_KEPT_AGE` are always retained.
+        shape, duplicate older stamps for the same `(unit, closure)` (even
+        within `PARTS_MIN_KEPT_AGE`), and aged rows (at least
+        `PARTS_MIN_KEPT_AGE` old) beyond `KEEP_PARTS_CLOSURES` distinct
+        closures per unit. The newest row for each distinct closure younger
+        than `PARTS_MIN_KEPT_AGE` is always retained.
         """
         drop = _expired_kept_names(self.kept, now)
         return [kept.name for kept in self.kept if kept.name in drop]
@@ -486,13 +508,20 @@ def _expired_kept_names(kept_items: Sequence[Kept], now: datetime) -> set[str]:
         by_slug.setdefault(slug, []).append((when, closure_key, item.name))
 
     for entries in by_slug.values():
-        young_closures: set[str] = set()
+        young: list[tuple[datetime, str, str]] = []
         aged: list[tuple[datetime, str, str]] = []
-        for when, closure_key, name in entries:
-            if moment - when < PARTS_MIN_KEPT_AGE:
-                young_closures.add(closure_key)
+        for entry in entries:
+            if moment - entry[0] < PARTS_MIN_KEPT_AGE:
+                young.append(entry)
             else:
-                aged.append((when, closure_key, name))
+                aged.append(entry)
+        young.sort(key=lambda item: (item[0], item[2]), reverse=True)
+        young_closures: set[str] = set()
+        for _when, closure_key, name in young:
+            if closure_key in young_closures:
+                drop.add(name)
+            else:
+                young_closures.add(closure_key)
         budget = max(0, KEEP_PARTS_CLOSURES - len(young_closures))
         seen = set(young_closures)
         added = 0
@@ -1069,6 +1098,32 @@ def folders(
     return {RUN_FILE: fold_leg}
 
 
+def valid_row_names(root: Path, *, leg: str) -> frozenset[str] | None:
+    """Current valid coverage row file names on *leg* for *root*'s workspace.
+
+    Used by ``ci.proved-parts.valid-rows`` when promoting branch coverage parts
+    onto ``main`` so deleted test files and retired package-level units are
+    demoted to kept rows instead of lingering on ``main``. Returns ``None``
+    when *root* holds no workspace contract.
+    """
+    from livery.extensions.coverage._leg import expand_units, leg_units_of
+    from livery.workshop import discover_packages
+
+    if not (root / "workshop.toml").is_file():
+        return None
+    packages = discover_packages(root)
+    units = expand_units(root, leg_units_of(root, packages, leg=leg), leg=leg)
+    return frozenset(row_name(unit.path) for unit in units)
+
+
+def valid_rows_providers(
+    root: Path,
+) -> dict[str, Callable[..., frozenset[str] | None]]:
+    """Answer ``ci.proved-parts.valid-rows`` for `EXTENSION`."""
+    del root
+    return {EXTENSION: valid_row_names}
+
+
 def run_legs(root: Path, run: RunContext) -> tuple[list[Leg], str]:
     """Every check leg's coverage file collected under ``.workshop/run-legs/``.
 
@@ -1236,18 +1291,41 @@ def recorded(
             skipped.append(git.Skipped(row_name(path), _no_facts(unit, missing[0])))
             del units[path]
 
+    kept_cache: dict[str, Unit | None] = {}
+
+    def preload_kept(names: Collection[str]) -> None:
+        missing_names = {name for name in names if name not in kept_cache}
+        if not missing_names:
+            return
+        batch = series.rows(store, only=missing_names.__contains__)
+        if batch.failed:
+            return
+        parsed_units = {
+            row.name: unit
+            for row in batch.rows
+            if (unit := _parse_unit(row.data, facts=facts)[0]) is not None
+        }
+        if parsed_units and _read_facts(series, store, facts, parsed_units.values()):
+            return
+        for name in missing_names:
+            unit = parsed_units.get(name)
+            kept_cache[name] = (
+                unit
+                if unit is not None and all(fname in facts for fname in unit.named)
+                else None
+            )
+
     def read_kept(name: str) -> Unit | None:
-        row, _why = series.row(store, name)
-        unit = None if row is None else _parse_unit(row.data, facts=facts)[0]
-        if unit is None or _read_facts(series, store, facts, [unit]):
-            return None
-        return unit if all(name in facts for name in unit.named) else None
+        if name not in kept_cache:
+            preload_kept((name,))
+        return kept_cache.get(name)
 
     return Record(
         units,
         tuple(skipped),
         kept=kept,
         read_kept=read_kept,
+        preload_kept=preload_kept,
         facts=facts,
         held_facts=held,
     )
@@ -1469,11 +1547,12 @@ def put_record(
     removed = list(remove)
     rows: dict[str, dict[str, Any]] = {}
     for path, unit in sorted(fresh.items()):
-        existing = current.units.get(path)
-        same_closure = (
-            existing is not None and existing.closure == unit.closure and existing.since
+        prior = current.units.get(path) or like.get(path)
+        since = (
+            prior.since
+            if prior is not None and prior.closure == unit.closure and prior.since
+            else (unit.since or stamp)
         )
-        since = existing.since if same_closure and existing is not None else stamp
         rows[row_name(path)] = unit_fields(replace(unit, since=since))
     named: dict[str, str] = {}
     for unit in fresh.values():

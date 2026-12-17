@@ -784,6 +784,127 @@ def test_the_store_is_read_only_where_the_pages_draw_main_s_record(
     assert "  coverage: main/check-b: nothing recorded\n" in capsys.readouterr().out
 
 
+def test_main_s_record_omits_deleted_files_in_ci_without_failing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _workspace(tmp_path, monkeypatch, '["docs", "coverage"]')
+    gone = "packages/core/src/acme/core/gone.py"
+    held = {
+        "check-a": {
+            "packages/core": _unit(
+                "packages/core",
+                Part(
+                    "packages/core",
+                    COVERAGE_PY,
+                    {MODULE: _entry(root), gone: Entry(digest="")},
+                ),
+            )
+        }
+    }
+    monkeypatch.setattr(_pages, "_stored", lambda _root: (held, []))
+    monkeypatch.setattr("livery.workshop.ci_run", lambda: object())
+    # Publishing from main's stored record must not fail CI when a stale leg
+    # or unpromoted record still names a deleted file.
+    assert _redraw_pages(root) == ["core"]
+    out = capsys.readouterr().out
+    assert (
+        f"  coverage: main's record names {gone}, which the checkout no longer"
+        " has; omitted from the published pages"
+    ) in out
+    index = read_page(root / "packages/core/htmlcov/index.html")
+    assert index.absent == []
+    assert [row["File"] for row in index.rows] == [MODULE, "Total"]
+
+
+def test_stored_skips_degraded_legs_under_livery_skip_runners(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    from datetime import UTC, datetime, timedelta
+
+    from livery.workshop._contract import forget_contracts
+
+    root = _workspace(tmp_path, monkeypatch, '["docs", "coverage"]')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "coverage"]\n\n'
+        '[ci]\nrunners = ["ubuntu", "ubuntu-latest",'
+        ' "macos-latest", "windows-latest"]\n'
+    )
+    forget_contracts()
+    calls: list[list[str]] = []
+    fetches: list[tuple[str, ...]] = []
+
+    def _rows(_root: Path, labels: list[str]) -> tuple[dict[str, Any], list[str]]:
+        calls.append(list(labels))
+        return {label: {} for label in labels}, []
+
+    def _snapshot(*_args: Any, **kwargs: Any) -> Any:
+        fetches.append(tuple(kwargs.get("fetch", ())))
+        return contextlib.nullcontext()
+
+    monkeypatch.setattr(_pages, "stored_rows", _rows)
+    monkeypatch.setattr(
+        "livery.workshop._triggers.check_legs",
+        lambda _root: [
+            "check-ubuntu-3.14",
+            "check-ubuntu-latest-3.14",
+            "check-macos-latest-3.14",
+            "check-windows-latest-3.14",
+        ],
+    )
+    monkeypatch.setattr("livery.git.remote_snapshot", _snapshot)
+    until = (datetime.now(UTC) + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    monkeypatch.setenv("LIVERY_SKIP_RUNNERS", f"ubuntu@{until},macos-latest@{until}")
+
+    held, misses = _pages._stored(root)  # pyright: ignore[reportPrivateUsage]
+    assert calls == [["check-ubuntu-latest-3.14", "check-windows-latest-3.14"]]
+    assert fetches == [
+        (
+            "proved-parts/coverage/main/check-ubuntu-latest-3-14",
+            "proved-parts/coverage/main/check-windows-latest-3-14",
+        )
+    ]
+    assert sorted(held) == ["check-ubuntu-latest-3.14", "check-windows-latest-3.14"]
+    assert misses == [
+        "main/check-ubuntu-3.14: skipped"
+        " (degraded mode / LIVERY_SKIP_RUNNERS); the pages draw without it",
+        "main/check-macos-latest-3.14: skipped"
+        " (degraded mode / LIVERY_SKIP_RUNNERS); the pages draw without it",
+    ]
+
+
+def test_valid_row_names_matches_current_workspace_units(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from extensions_coverage_steps import records
+    from livery.extensions.coverage._record import (
+        EXTENSION,
+        row_name,
+        valid_rows_providers,
+    )
+    from livery.workshop._steps import register_step, restore, snapshot
+
+    root = _workspace(tmp_path, monkeypatch, '["docs", "python", "coverage"]')
+    (root / "packages" / "core" / "tests").mkdir()
+    (root / "packages" / "core" / "tests" / "test_mod.py").write_text(
+        "def test_ok() -> None:\n    assert True\n"
+    )
+    (root / "tests").mkdir()
+    (root / "tests" / "test_root.py").write_text(
+        "def test_root_ok() -> None:\n    assert True\n"
+    )
+    provider = valid_rows_providers(root)[EXTENSION]
+    assert provider(tmp_path / "missing", leg="check-ubuntu-latest-3.14") is None
+    saved = snapshot()
+    try:
+        for rec in records():
+            register_step(rec)
+        valid = provider(root, leg="check-ubuntu-latest-3.14")
+    finally:
+        restore(saved)
+    assert valid == frozenset({row_name("packages/core"), row_name("tests")})
+
+
 # --- what the pages draw -----------------------------------------------------
 
 

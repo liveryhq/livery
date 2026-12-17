@@ -119,10 +119,14 @@ def render_coverage_pages(
     without it. A package no measurement reaches gets no tree, and its
     coverage page states the absence.
 
-    A measured file the checkout no longer has is red inside CI, where
-    the measurement is the record of the tree being built; on a
-    machine, whose data outlives a moved file until the next gate run,
-    the package's index names it and the rest is drawn. A file whose
+    A freshly measured file (``merged=False``) the checkout no longer
+    has is red inside CI, where the measurement is the record of the
+    tree being built; when drawing from main's stored record
+    (``merged=True``), a file the checkout no longer has is named and
+    omitted from the published pages so an unpromoted or skipped leg
+    never breaks ``docs.publish``; on a machine, whose data outlives a
+    moved file until the next gate run, the package's index names it and
+    the rest is drawn. A file whose
     content differs from the content measured keeps its numbers, and
     its page says it was measured at other content; a file measured at
     the checkout's content with a range outside its text refuses,
@@ -148,18 +152,24 @@ def render_coverage_pages(
     for line in combined.left_out:
         print(f"  coverage: {line}")
     gone = sorted(name for name in combined.files if name not in digests)
-    if gone and ci_run() is not None:
+    if gone and ci_run() is not None and not merged:
         fail(
             f"coverage: the measured data names {', '.join(gone)}, which the"
             " checkout does not have; inside CI the data is the record of the"
             " tree being built, so a file it names and the tree lacks is red"
         )
     for name in gone:
-        print(
-            f"  coverage: the local data names {name}, which the checkout no"
-            " longer has; its package's index states the absence until"
-            f" `{footman.prog()} check` measures again"
-        )
+        if merged:
+            print(
+                f"  coverage: main's record names {name}, which the checkout no"
+                " longer has; omitted from the published pages"
+            )
+        else:
+            print(
+                f"  coverage: the local data names {name}, which the checkout no"
+                " longer has; its package's index states the absence until"
+                f" `{footman.prog()} check` measures again"
+            )
     head = _head(root)
     marks = _marks_read(root, packages) if merged else None
     rendered: list[str] = []
@@ -185,7 +195,9 @@ def render_coverage_pages(
                 files=drawn,
                 contexts=combined.contexts,
                 notes=notes,
-                absent=tuple(name for name in gone if name.startswith(prefix)),
+                absent=()
+                if merged
+                else tuple(name for name in gone if name.startswith(prefix)),
                 floor=floor_status(package, marks),
             ),
         )
@@ -247,20 +259,52 @@ def _marks_read(root: Path, packages: tuple[Package, ...]) -> Mapping[str, Mark]
 
 
 def _stored(root: Path) -> tuple[dict[str, dict[str, Unit]], list[str]]:
-    """Main's record on every check leg: the units by leg, and the misses.
+    """Main's record on every active check leg: the units by leg, and the misses.
 
     Read for the deploy phase's step alone, which the merge trigger's
     gate job runs after its union wrote the record, for the site it
-    publishes. The docs phase's step pulls nothing: a pull request's
-    docs job builds without the legs' data by design, and a machine's
-    build draws the local data a gate run left, or states the absence.
+    publishes. Legs matching active degraded runners (``LIVERY_SKIP_RUNNERS``)
+    are skipped with a named miss, so a frozen degraded leg does not pollute
+    the published site. The docs phase's step pulls nothing: a pull request's
+    docs job builds without the legs' data by design, and a machine's build
+    draws the local data a gate run left, or states the absence.
     """
-    from livery.extensions.coverage._record import MAIN, record_prefixes
+    from livery.extensions.coverage._record import (
+        MAIN,
+        record_prefixes,
+        record_series,
+    )
     from livery.git import remote_snapshot
-    from livery.workshop import check_legs, state_store
+    from livery.workshop import (
+        active_degraded_runners,
+        allowed_runners,
+        check_legs,
+        read_contract,
+        runner_of_leg,
+        state_store,
+    )
 
-    with remote_snapshot(state_store(root), fetch=record_prefixes(MAIN)):
-        return stored_rows(root, check_legs(root))
+    labels = check_legs(root)
+    degraded = {entry.runner for entry in active_degraded_runners(root)}
+    known = allowed_runners(read_contract(root).get("ci") or {})
+    active_labels: list[str] = []
+    skipped_misses: list[str] = []
+    for label in labels:
+        if degraded and runner_of_leg(label, known) in degraded:
+            skipped_misses.append(
+                f"{MAIN}/{label}: skipped (degraded mode / LIVERY_SKIP_RUNNERS);"
+                " the pages draw without it"
+            )
+            continue
+        active_labels.append(label)
+    fetch = (
+        tuple(record_series(label, MAIN).name for label in active_labels)
+        if degraded
+        else record_prefixes(MAIN)
+    )
+    with remote_snapshot(state_store(root), fetch=fetch):
+        found, misses = stored_rows(root, active_labels)
+    return found, [*skipped_misses, *misses]
 
 
 def stored_rows(

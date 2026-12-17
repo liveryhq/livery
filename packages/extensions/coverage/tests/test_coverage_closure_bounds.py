@@ -444,11 +444,15 @@ def test_record_expired_enforces_24h_ttl_2h_inflight_floor_and_5_closure_cap() -
     )
     malformed_a = "notastamp.bad.packages-a.json"
 
-    # Unit B: 2 distinct closures <2h (yb1, yb2), plus aged rows:
+    # Unit B: 2 distinct closures <2h (yb1 + older <2h dup, yb2), plus aged rows:
+    # - older <2h duplicate of yb1 at 45m -> dropped (newer 30m stamp wins)
     # - duplicate of yb1 at 3h -> dropped (already supplied by <2h)
     # - duplicate of ab1 at 5h and 7h -> newer 5h kept, older 7h dropped
     # - ab2 (4h), ab3 (6h), ab4 (8h) -> budget 5-2=3 -> ab2, ab1(5h), ab3 stay; ab4 goes
     yb1 = coverage_record.kept_name("packages/b", "yb1", now - timedelta(minutes=30))
+    dup_young_yb1 = coverage_record.kept_name(
+        "packages/b", "yb1", now - timedelta(minutes=45)
+    )
     yb2 = coverage_record.kept_name("packages/b", "yb2", now - timedelta(minutes=60))
     dup_yb1 = coverage_record.kept_name("packages/b", "yb1", now - timedelta(hours=3))
     ab2 = coverage_record.kept_name("packages/b", "ab2", now - timedelta(hours=4))
@@ -462,6 +466,7 @@ def test_record_expired_enforces_24h_ttl_2h_inflight_floor_and_5_closure_cap() -
         *aged_a,
         expired_a,
         malformed_a,
+        dup_young_yb1,
         yb1,
         yb2,
         dup_yb1,
@@ -485,7 +490,7 @@ def test_record_expired_enforces_24h_ttl_2h_inflight_floor_and_5_closure_cap() -
 
     # Unit B expectations
     assert {yb1, yb2, ab2, ab1_new, ab3}.isdisjoint(dropped)
-    assert {dup_yb1, ab1_old, ab4} <= dropped
+    assert {dup_young_yb1, dup_yb1, ab1_old, ab4} <= dropped
 
 
 def test_put_record_enforces_kept_cap_and_prunes_dropped_kept_facts(
@@ -559,6 +564,74 @@ def test_put_record_enforces_kept_cap_and_prunes_dropped_kept_facts(
         for fact_name in u.named
     }
     assert held_fact_files == expected_fact_files
+
+
+def test_put_record_preserves_since_on_first_branch_write_from_numbered_like(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """First branch write preserves main's `since` on carried unchanged closures."""
+    from dataclasses import replace
+
+    from livery.workshop import RunContext
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITEA_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", RUN.run_id)
+    monkeypatch.setenv("WORKSHOP_LEG", LEG)
+
+    work, _pkgs = _init_repo(tmp_path)
+    t0 = datetime(2026, 12, 15, 1, 0, 0, tzinfo=UTC)
+    t1 = t0 + timedelta(minutes=30)
+
+    c_alpha = "a" * 64
+    c_beta = "b" * 64
+    alpha_main = _unit(
+        "packages/alpha",
+        closure=c_alpha,
+        run="2000",
+        lines={"packages/alpha/src/alpha/f0.py": "1-2"},
+    )
+    assert (
+        coverage_record.put_record(
+            work, RUN, leg=LEG, fresh={"packages/alpha": alpha_main}, now=t0
+        )
+        == ""
+    )
+    main_rec = coverage_record.recorded(work, leg=LEG)
+    assert main_rec.units["packages/alpha"].since == t0.isoformat()
+
+    pr_run = RunContext(
+        "gitea",
+        "2001",
+        "pull_request",
+        "refs/pull/1/merge",
+        head_ref="feat/demo",
+        leg=LEG,
+    )
+    # Alpha is carried at the same closure (even with empty unit.since, numbered_like
+    # supplies main's since); beta is newly measured at c_beta.
+    alpha_carried = replace(main_rec.units["packages/alpha"], since="")
+    beta_fresh = _unit(
+        "packages/beta",
+        closure=c_beta,
+        run="2001",
+        lines={"packages/beta/src/beta/f0.py": "1-2"},
+    )
+    assert (
+        coverage_record.put_record(
+            work,
+            pr_run,
+            leg=LEG,
+            base="feat/demo",
+            fresh={"packages/alpha": alpha_carried, "packages/beta": beta_fresh},
+            numbered_like=main_rec.units,
+            now=t1,
+        )
+        == ""
+    )
+    branch_rec = coverage_record.recorded(work, leg=LEG, base="feat/demo")
+    assert branch_rec.units["packages/alpha"].since == t0.isoformat()
+    assert branch_rec.units["packages/beta"].since == t1.isoformat()
 
 
 def test_closure_id_root_pin_edge_shapes_and_cache_eviction(

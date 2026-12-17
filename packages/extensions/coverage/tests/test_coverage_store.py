@@ -1694,3 +1694,57 @@ def test_unrecorded_bounds_sharded_leg_reads_by_checkout_time(
     seen.clear()
     _leg.unrecorded(work.parent, sharded, (base, top), (base,), bases=("main",))
     assert seen == [None]
+
+
+def test_warm_kept_batch_preloads_kept_rows_and_handles_store_failures(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c0 = "0" * 64
+    c1 = "1" * 64
+    t0 = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+    t1 = t0 + timedelta(minutes=20)
+    first = {
+        "packages/a": _unit("packages/a", closure=c0, run="1"),
+        "packages/b": _unit("packages/b", closure=c0, run="1"),
+    }
+    assert coverage_record.put_record(work, RUN, leg=LEG, fresh=first, now=t0) == ""
+    moved = {
+        "packages/a": _unit("packages/a", closure=c1, run="2"),
+        "packages/b": _unit("packages/b", closure=c1, run="2"),
+    }
+    assert coverage_record.put_record(work, RUN, leg=LEG, fresh=moved, now=t1) == ""
+
+    # No-op when preload_kept is None or kept is empty.
+    coverage_record.Record({}).warm_kept([("packages/a", c0)])
+    held = coverage_record.recorded(work, leg=LEG)
+    # Matching current closure needs no kept preload.
+    held.warm_kept([("packages/a", c1)])
+
+    # Transient remote or facts failure during warm_kept does not poison cache.
+    origin = _git(work, "remote", "get-url", "origin").strip()
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "missing-origin.git"))
+    held.warm_kept([("packages/a", c0), ("packages/b", c0)])
+    _git(work, "remote", "set-url", "origin", origin)
+    with monkeypatch.context() as mp:
+        mp.setattr(coverage_record, "_read_facts", lambda *_a, **_k: "transient")
+        held.warm_kept([("packages/a", c0)])
+        assert held.at("packages/a", c0) is None
+
+    # Batch preload fetches both kept units in a single series.rows call, and a
+    # repeat warm_kept call hits kept_cache with zero extra store reads.
+    rows_calls = 0
+    real_rows = git.Series.rows
+
+    def counting_rows(self: git.Series, *args: Any, **kwargs: Any) -> git.Rows:
+        nonlocal rows_calls
+        rows_calls += 1
+        return real_rows(self, *args, **kwargs)
+
+    monkeypatch.setattr(git.Series, "rows", counting_rows)
+    held.warm_kept([("packages/a", c0), ("packages/b", c0)])
+    assert rows_calls <= 2  # 1 rows read + at most 1 facts read
+    before_calls = rows_calls
+    held.warm_kept([("packages/a", c0), ("packages/b", c0)])
+    assert held.at("packages/a", c0) is not None
+    assert held.at("packages/b", c0) is not None
+    assert rows_calls == before_calls

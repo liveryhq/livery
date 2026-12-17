@@ -218,6 +218,300 @@ def test_merge_parts_entries_enforces_kept_cap_floor_and_orphan_blobs() -> None:
     }
 
 
+def test_merge_parts_entries_for_promotion_prunes_rows_outside_valid_rows() -> None:
+    """valid_rows demotes stale current rows and drops closureless ones."""
+    now = datetime(2026, 12, 16, 12, 0, 0, tzinfo=UTC)
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    texts: dict[bytes, str] = {}
+
+    def _oid(label: str, text: str) -> bytes:
+        raw = label.encode("utf-8")
+        texts[raw] = text
+        return raw
+
+    def _read_text(oid: bytes) -> str:
+        return texts[oid]
+
+    existing: dict[str, bytes] = {
+        "packages-live.json": _oid("live_old", _cov_row("c_live_1", ("f_live_1",))),
+        "packages-deleted.json": _oid("del_row", _cov_row("c_del", ("f_del",))),
+        "tests.json": _oid("legacy_row", json.dumps({"unit": "tests", "parts": []})),
+        "blobs/facts/f_live_1.json": b"blob-live-1",
+        "blobs/facts/f_del.json": b"blob-del",
+        "blobs/facts/f_orphan.json": b"blob-orphan",
+    }
+    incoming: dict[str, bytes] = {
+        "packages-live.json": _oid("live_new", _cov_row("c_live_2", ("f_live_2",))),
+        "packages-stale-incoming.json": _oid(
+            "stale_in", _cov_row("c_stale_in", ("f_stale_in",))
+        ),
+        "blobs/facts/f_live_2.json": b"blob-live-2",
+        "blobs/facts/f_stale_in.json": b"blob-stale-in",
+    }
+
+    # Without valid_rows, existing rows absent from incoming remain current.
+    unpruned, _ = _proved._merge_parts_entries_for_promotion(
+        existing, incoming, _read_text, stamp=stamp, now=now
+    )
+    assert "packages-deleted.json" in unpruned
+    assert "tests.json" in unpruned
+
+    # With valid_rows, only valid current rows stay current; rows with a closure
+    # demote to kept rows (preserving their blobs while kept) and rows without a
+    # closure drop outright.
+    pruned, new_texts = _proved._merge_parts_entries_for_promotion(
+        existing,
+        incoming,
+        _read_text,
+        stamp=stamp,
+        now=now,
+        valid_rows=frozenset({"packages-live.json"}),
+    )
+    assert new_texts == {}
+    current_names = {
+        name
+        for name in pruned
+        if not name.startswith("blobs/") and name.count(".") == 1
+    }
+    assert current_names == {"packages-live.json"}
+    assert f"{stamp}.c_del.packages-deleted.json" in pruned
+    assert f"{stamp}.c_stale_in.packages-stale-incoming.json" in pruned
+    assert not any(name.endswith("tests.json") for name in pruned)
+    assert "blobs/facts/f_del.json" in pruned
+    assert "blobs/facts/f_stale_in.json" in pruned
+    assert "blobs/facts/f_orphan.json" not in pruned
+
+
+def test_merge_parts_entries_skips_unchanged_closures_branch_kept_and_young_dups() -> (
+    None
+):
+    """Unchanged closures never demote, branch kept rows drop, young dups collapse."""
+    now = datetime(2026, 12, 16, 15, 0, 0, tzinfo=UTC)
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    texts: dict[bytes, str] = {}
+    read_calls: list[bytes] = []
+
+    def _oid(label: str, text: str) -> bytes:
+        raw = label.encode("utf-8")
+        texts[raw] = text
+        return raw
+
+    def _read_text(oid: bytes) -> str:
+        read_calls.append(oid)
+        return texts[oid]
+
+    def _ts(delta: timedelta) -> str:
+        return (now - delta).strftime("%Y%m%dT%H%M%SZ")
+
+    # Main holds:
+    # - packages-carried.json at c_same with fact_same (carried untouched on PR, only
+    #   outer `when` metadata differs -> main's exact OID must stand, zero demotion)
+    # - packages-remeasured.json at c_rem with fact_rem_old (re-measured at same closure
+    #   c_rem with fact_rem_new -> incoming OID wins, still zero kept-row demotion)
+    # - 3 young (<2h) duplicate stamps of (packages-alpha, c_dup) -> newest survives
+    existing: dict[str, bytes] = {
+        "packages-carried.json": _oid(
+            "carried_main",
+            json.dumps(
+                {
+                    "unit": "packages/carried",
+                    "closure": "c_same",
+                    "when": "t0",
+                    "parts": [
+                        {
+                            "format": 3,
+                            "files": {"a.py": {"facts": "fact_same", "lines": [1, 2]}},
+                        }
+                    ],
+                }
+            ),
+        ),
+        "packages-remeasured.json": _oid(
+            "rem_main", _cov_row("c_rem", ("fact_rem_old",))
+        ),
+        f"{_ts(timedelta(minutes=10))}.c_dup.packages-alpha.json": _oid(
+            "dup_newest", _cov_row("c_dup", ("fact_dup",))
+        ),
+        f"{_ts(timedelta(minutes=25))}.c_dup.packages-alpha.json": _oid(
+            "dup_mid", _cov_row("c_dup", ("fact_dup",))
+        ),
+        f"{_ts(timedelta(minutes=40))}.c_dup.packages-alpha.json": _oid(
+            "dup_oldest", _cov_row("c_dup", ("fact_dup",))
+        ),
+        "blobs/facts/fact_same.json": b"blob-same",
+        "blobs/facts/fact_rem_old.json": b"blob-rem-old",
+        "blobs/facts/fact_dup.json": b"blob-dup",
+    }
+    incoming: dict[str, bytes] = {
+        "packages-carried.json": _oid(
+            "carried_pr",
+            json.dumps(
+                {
+                    "unit": "packages/carried",
+                    "closure": "c_same",
+                    "when": "t1",
+                    "parts": [
+                        {
+                            "format": 3,
+                            "files": {"a.py": {"facts": "fact_same", "lines": [1, 2]}},
+                        }
+                    ],
+                }
+            ),
+        ),
+        "packages-remeasured.json": _oid(
+            "rem_pr", _cov_row("c_rem", ("fact_rem_new",))
+        ),
+        # Branch-local draft kept row and its exclusive draft facts blob must NOT land.
+        f"{_ts(timedelta(minutes=5))}.c_pr_draft.packages-carried.json": _oid(
+            "pr_draft_kept", _cov_row("c_pr_draft", ("fact_pr_draft",))
+        ),
+        "blobs/facts/fact_rem_new.json": b"blob-rem-new",
+        "blobs/facts/fact_pr_draft.json": b"blob-pr-draft",
+    }
+
+    merged, new_texts = _proved._merge_parts_entries_for_promotion(
+        existing, incoming, _read_text, stamp=stamp, now=now
+    )
+    assert new_texts == {}
+    # Main's existing OID preserved for unchanged payload; incoming OID used when
+    # payload changed at same closure; neither created a kept row!
+    assert merged["packages-carried.json"] == b"carried_main"
+    assert merged["packages-remeasured.json"] == b"rem_pr"
+    kept_names = [
+        name for name in merged if not name.startswith("blobs/") and name.count(".") > 1
+    ]
+    assert kept_names == [f"{_ts(timedelta(minutes=10))}.c_dup.packages-alpha.json"]
+    # Draft PR blob and replaced rem_old blob are pruned; live blobs stay.
+    surviving_blobs = {name for name in merged if name.startswith("blobs/")}
+    assert surviving_blobs == {
+        "blobs/facts/fact_same.json",
+        "blobs/facts/fact_rem_new.json",
+        "blobs/facts/fact_dup.json",
+    }
+
+    # Early-exit check: when current rows already reference every blob, kept rows are
+    # never even decoded.
+    read_calls.clear()
+    no_orphan_existing = {
+        "packages-carried.json": existing["packages-carried.json"],
+        f"{_ts(timedelta(minutes=10))}.c_dup.packages-alpha.json": b"untracked_kept",
+        "blobs/facts/fact_same.json": b"blob-same",
+    }
+    fast_merged, _ = _proved._merge_parts_entries_for_promotion(
+        no_orphan_existing, {}, _read_text, stamp=stamp, now=now
+    )
+    assert b"untracked_kept" not in read_calls
+    assert "blobs/facts/fact_same.json" in fast_merged
+
+
+def test_sweep_proved_store_demotes_stale_main_rows_and_dedups_young_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sweep_proved_store demotes stale main rows via valid-rows and dedups <2h kept."""
+    from livery.workshop import _queries
+
+    work, store = _init_repo_with_remote(tmp_path)
+    leg = "check-ubuntu-latest-3.14"
+    main_ref = _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
+    branch_ref = _proved.PROVED_PARTS.series("coverage", "feat-demo", leg).ref
+    now = datetime(2026, 12, 16, 16, 0, 0, tzinfo=UTC)
+
+    def _ts(delta: timedelta) -> str:
+        return (now - delta).strftime("%Y%m%dT%H%M%SZ")
+
+    assert (
+        git.put(
+            store,
+            main_ref,
+            {
+                "packages-alpha.json": _cov_row("c_live", ("f_live",)),
+                "packages-deleted.json": _cov_row("c_del", ("f_del",)),
+                "tests.json": json.dumps({"unit": "tests", "parts": []}),
+                f"{_ts(timedelta(minutes=10))}.c_dup.packages-alpha.json": _cov_row(
+                    "c_dup", ("f_dup",)
+                ),
+                f"{_ts(timedelta(minutes=25))}.c_dup.packages-alpha.json": _cov_row(
+                    "c_dup", ("f_dup_old",)
+                ),
+                "blobs/facts/f_live.json": '{"live":1}',
+                "blobs/facts/f_del.json": '{"del":1}',
+                "blobs/facts/f_dup.json": '{"dup":1}',
+                "blobs/facts/f_dup_old.json": '{"dup_old":1}',
+            },
+            message="seed main parts with stale and young-dup rows",
+        )
+        == ""
+    )
+    # Branch ref has an extra unit not on main; sweep must NOT apply main's valid_rows
+    # to feature-branch refs.
+    assert (
+        git.put(
+            store,
+            branch_ref,
+            {
+                "packages-new-on-branch.json": _cov_row("c_br", ("f_br",)),
+                "blobs/facts/f_br.json": '{"br":1}',
+            },
+            message="seed branch parts",
+        )
+        == ""
+    )
+
+    real_answer = _queries.answer
+
+    def _fake_answer(root: Path, query: object) -> object:
+        if query is _queries.PROVED_PARTS_VALID_ROWS:
+            return {"coverage": lambda _r, *, leg: frozenset({"packages-alpha.json"})}
+        return real_answer(root, query)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(_queries, "answer", _fake_answer)
+
+    dry = _proved.sweep_proved_store(
+        work, remote=True, dry_run=True, now=now, store=store
+    )
+    assert any("would demote 1 stale current part(s)" in ln for ln in dry)
+    assert any("would drop 1 stale current part(s)" in ln for ln in dry)
+    assert any("would drop 1 expired kept part(s)" in ln for ln in dry)
+    assert any("would drop 1 unreferenced part blob(s)" in ln for ln in dry)
+
+    lines = _proved.sweep_proved_store(
+        work, remote=True, dry_run=False, now=now, store=store
+    )
+    assert any("demoted 1 stale current part(s)" in ln for ln in lines)
+    assert any("dropped 1 stale current part(s)" in ln for ln in lines)
+    assert any("dropped 1 expired kept part(s)" in ln for ln in lines)
+    assert any("dropped 1 unreferenced part blob(s)" in ln for ln in lines)
+
+    after_main = git.read(store, main_ref)
+    assert after_main.files is not None
+    main_current = {
+        n for n in after_main.files if not n.startswith("blobs/") and n.count(".") == 1
+    }
+    assert main_current == {"packages-alpha.json"}
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    assert f"{stamp}.c_del.packages-deleted.json" in after_main.files
+    assert f"{_ts(timedelta(minutes=10))}.c_dup.packages-alpha.json" in after_main.files
+    assert (
+        f"{_ts(timedelta(minutes=25))}.c_dup.packages-alpha.json"
+        not in after_main.files
+    )
+    assert "blobs/facts/f_del.json" in after_main.files
+    assert "blobs/facts/f_dup_old.json" not in after_main.files
+
+    after_branch = git.read(store, branch_ref)
+    assert after_branch.files is not None
+    assert "packages-new-on-branch.json" in after_branch.files
+
+    # Immediate second sweep is a no-op.
+    assert (
+        _proved.sweep_proved_store(
+            work, remote=True, dry_run=False, now=now, store=store
+        )
+        == []
+    )
+
+
 def test_sweep_proved_store_caps_kept_parts_and_prunes_orphan_part_blobs(
     tmp_path: Path,
 ) -> None:

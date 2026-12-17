@@ -89,6 +89,7 @@ judges = ["coverage.union"]
 "ci.fold" = "livery.extensions.coverage._record:folders"
 "ci.fold.partial" = "livery.extensions.coverage._union:partial_persisters"
 "ci.leg.extra-items" = "livery.extensions.coverage._leg:extra_items_providers"
+"ci.proved-parts.valid-rows" = "livery.extensions.coverage._record:valid_rows_providers"
 
 # While python is listed, a machine's run of the python suites prints
 # this extension's preview: each package's figure beside its floor,
