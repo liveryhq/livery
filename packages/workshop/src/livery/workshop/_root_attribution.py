@@ -39,6 +39,14 @@ from livery.workshop._packages import (
 LOCK = "uv.lock"
 
 
+def _normalize_relpath(raw: str) -> str:
+    """Normalise a relative path without stripping leading dots from dotfiles."""
+    norm = raw.replace("\\", "/")
+    while norm.startswith(("./", "/")):
+        norm = norm[2:] if norm.startswith("./") else norm[1:]
+    return "" if norm == "." else norm
+
+
 @dataclass(frozen=True)
 class Delta:
     """The packages that exist on one side of a change and not the other.
@@ -244,7 +252,7 @@ def _closures(
     for entry in entries:
         source = cast("dict[str, Any]", entry.get("source") or {})
         if "editable" in source:
-            path = str(source["editable"]).replace("\\", "/").lstrip("./")
+            path = _normalize_relpath(str(source["editable"]))
             members[path] = _traverse_closure((entry,), by_name)
         elif "virtual" in source:
             root = _traverse_closure((entry,), by_name)

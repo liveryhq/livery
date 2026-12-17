@@ -670,3 +670,38 @@ other = ["pytest"]
     _git(work, "commit", "-qam", "no root pins")
     no_pins = coverage_record.closure_id(work, pkgs, alpha)
     assert no_pins and no_pins != only_pp
+
+
+def test_filter_workspace_members_preserves_dotfiles_and_strips_dot_slash() -> None:
+    """Member path normalisation keeps leading `.` while stripping leading `./`."""
+    closure = frozenset(
+        {
+            ".coveragerc",
+            ".gitignore",
+            ".github/workflows/ci.yml",
+            "packages/foo",
+            "packages/bar",
+        }
+    )
+    kept = coverage_record._filter_workspace_members(
+        [
+            ".coveragerc",
+            "./.coveragerc",
+            ".gitignore",
+            ".github/workflows/ci.yml",
+            "./packages/foo",
+            "././packages/bar",
+        ],
+        closure,
+    )
+    assert kept == [
+        ".coveragerc",
+        ".coveragerc",
+        ".github/workflows/ci.yml",
+        ".gitignore",
+        "packages/bar",
+        "packages/foo",
+    ]
+    assert coverage_record._normalize_relpath("/.coveragerc") == ".coveragerc"
+    assert coverage_record._normalize_relpath(".\\packages\\foo") == "packages/foo"
+    assert coverage_record._normalize_relpath(".") == ""

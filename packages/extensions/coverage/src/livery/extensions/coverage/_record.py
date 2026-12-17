@@ -656,6 +656,14 @@ def _lock_closure_digest(
     return digest, reachable
 
 
+def _normalize_relpath(raw: str) -> str:
+    """Normalise a relative path without stripping leading dots from dotfiles."""
+    norm = raw.replace("\\", "/")
+    while norm.startswith(("./", "/")):
+        norm = norm[2:] if norm.startswith("./") else norm[1:]
+    return "" if norm == "." else norm
+
+
 def _filter_workspace_members(
     raw_members: list[Any], closure_paths: frozenset[str]
 ) -> list[Any]:
@@ -665,7 +673,7 @@ def _filter_workspace_members(
         if not isinstance(item, str) or any(ch in item for ch in "*?["):
             kept.append(item)
         else:
-            norm_path = item.replace("\\", "/").lstrip("./")
+            norm_path = _normalize_relpath(item)
             if norm_path in closure_paths:
                 kept.append(norm_path)
     return sorted(kept, key=lambda val: (not isinstance(val, str), str(val)))
@@ -802,7 +810,7 @@ def closure_id(root: Path, packages: tuple[Package, ...], package: Package) -> s
                     parts.append(f"pyproject.toml={pyproject_oid}")
                 else:
                     closure_paths = frozenset(
-                        m.path.replace("\\", "/").lstrip("./") for m in members
+                        _normalize_relpath(m.path) for m in members
                     )
                     closure_names = frozenset(
                         _norm_dist_name(m.name) for m in members if m.name

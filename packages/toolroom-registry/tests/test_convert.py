@@ -1072,3 +1072,44 @@ packages:
     assert delta.provenance["hosts"]["linux-x64"]["algorithm"] == "sha512"
     assert delta.provenance["hosts"]["linux-x64"]["sha512"] == raw_sha512
     assert delta.provenance["hosts"]["linux-x64"]["sha256"] == raw_sha256
+
+
+def test_archive_members_preserve_dotfiles_and_strip_dot_slash() -> None:
+    """Archive member normalisation keeps leading `.` while stripping leading `./`."""
+    zip_blob = _zip(
+        {
+            ".coveragerc": b"[run]\n",
+            "./.gitignore": b"*.pyc\n",
+            ".github/workflows/ci.yml": b"name: ci\n",
+            "./packages/foo": b"bin",
+            "././packages/bar": b"bin",
+        }
+    )
+    zip_res = _convert._archive_members(zip_blob, "demo.zip", "zip")
+    assert zip_res is not None
+    zip_members, _ = zip_res
+    expected = [
+        ".coveragerc",
+        ".github/workflows/ci.yml",
+        ".gitignore",
+        "packages/bar",
+        "packages/foo",
+    ]
+    assert sorted(zip_members) == expected
+
+    tar_blob = _targz(
+        {
+            ".coveragerc": (b"[run]\n", 0o644),
+            "./.gitignore": (b"*.pyc\n", 0o644),
+            ".github/workflows/ci.yml": (b"name: ci\n", 0o644),
+            "./packages/foo": (b"#!/bin/sh\n", 0o755),
+            "././packages/bar": (b"#!/bin/sh\n", 0o755),
+        }
+    )
+    tar_res = _convert._archive_members(tar_blob, "demo.tar.gz", "tar")
+    assert tar_res is not None
+    tar_members, _ = tar_res
+    assert sorted(tar_members) == expected
+    assert _convert._normalize_relpath("/.coveragerc") == ".coveragerc"
+    assert _convert._normalize_relpath(".\\packages\\foo") == "packages/foo"
+    assert _convert._normalize_relpath(".") == ""

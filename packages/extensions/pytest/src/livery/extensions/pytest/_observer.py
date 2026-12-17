@@ -59,7 +59,8 @@ def _is_ignored_entry(name: str) -> bool:
     return (
         name in _IGNORED_DIRS
         or name.endswith("_cache")
-        or name.startswith(".coverage")
+        or name == ".coverage"
+        or name.startswith(".coverage.")
         or name.startswith("fm-profile")
     )
 
@@ -691,6 +692,14 @@ def _dir_digest(root: Path, relative: str) -> str:
     return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
 
 
+def _normalize_relpath(raw: str) -> str:
+    """Normalise a relative path without stripping leading dots from dotfiles."""
+    norm = raw.replace("\\", "/")
+    while norm.startswith(("./", "/")):
+        norm = norm[2:] if norm.startswith("./") else norm[1:]
+    return "" if norm == "." else norm
+
+
 def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
     """Merge every process trace in *out_dir* into one `RawReads` for *item*."""
     import hashlib
@@ -742,7 +751,7 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
     if total_spawned > 0 and len(alive_pids) < 1 + total_spawned:
         unrecorded = True
 
-    norm_item = item.replace("\\", "/").lstrip("./")
+    norm_item = _normalize_relpath(item)
     all_files.add(norm_item)
 
     present_files: dict[str, str] = {}
