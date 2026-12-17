@@ -1172,3 +1172,156 @@ def test_resolve_destinations_refuses_path_traversal_in_name_and_prefix(
         )
         with pytest.raises(_FAILURES, match=r"must not contain '\.' or '\.\.'"):
             resolve_destinations(ws)
+
+
+def test_destination_hosts_trigger_and_build_task_validation(tmp_path: Path) -> None:
+    """Validate target-level trigger, build-task, and hosts allowlist."""
+    _register_sample_kind_and_provider()
+
+    ws_bad_trigger = _write_ws(
+        tmp_path / "bad-trigger",
+        '[[destinations.bundle]]\nname = "s"\npath = "dist"\n'
+        'provider = "cloud-a"\ntrigger = "pull-request"\n',
+    )
+    with pytest.raises(_FAILURES, match="merge, scheduled"):
+        resolve_destinations(ws_bad_trigger)
+
+    ws_bad_task = _write_ws(
+        tmp_path / "bad-task",
+        '[[destinations.bundle]]\nname = "s"\npath = "dist"\n'
+        'provider = "cloud-a"\nbuild-task = "status collect"\n',
+    )
+    with pytest.raises(_FAILURES, match="single dotted task name"):
+        resolve_destinations(ws_bad_task)
+
+    ws_bad_host = _write_ws(
+        tmp_path / "bad-host",
+        '[[destinations.bundle]]\nname = "s"\npath = "dist"\n'
+        'provider = "cloud-a"\nhosts = ["bitbucket"]\n',
+    )
+    with pytest.raises(_FAILURES, match="bitbucket"):
+        resolve_destinations(ws_bad_host)
+
+    register_destination_provider(
+        DestinationProviderSpec(name="cloud-all", kind="bundle")
+    )
+    ws_hosts = _write_ws(
+        tmp_path / "host-filter",
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[forge]\nkind = "gitlab"\nowner = "acme"\n'
+        '[ci]\nhost = "gitlab-ci"\n'
+        '[[destinations.bundle]]\nname = "gh-only"\npath = "dist/site"\n'
+        'provider = "cloud-all"\nhosts = ["github-actions"]\n'
+        '[[destinations.bundle]]\nname = "all-forges"\npath = "dist/status"\n'
+        'provider = "cloud-all"\ntrigger = "scheduled"\n'
+        'build-task = "status.collect"\n',
+    )
+    by_name = {item.name: item for item in resolve_destinations(ws_hosts)}
+    assert by_name["gh-only"].mode == "skipped"
+    assert "gitlab-ci" in by_name["gh-only"].skip_reason
+    assert by_name["all-forges"].mode == "normal"
+    assert by_name["all-forges"].trigger == "scheduled"
+    assert by_name["all-forges"].build_task == "status.collect"
+
+
+def test_scheduled_destination_with_build_task_renders_and_gates_due_jobs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scheduled destinations synthesize unprivileged build + Tier-1 deploy jobs."""
+    import yaml
+
+    from livery.workshop._ci_generate import generate
+    from livery.workshop._triggers import due_jobs
+
+    register_destination_kind(DestinationKindSpec(kind="bucket"))
+    register_destination_provider(
+        DestinationProviderSpec(
+            name="cloud-r2",
+            kind="bucket",
+            isolated="livery.extensions.cloudflare._entry",
+            isolated_package="livery-extensions-cloudflare",
+            isolated_args=("--kind=r2",),
+            environment="cloudflare",
+            credentials=("CLOUDFLARE_API_TOKEN",),
+            vars=("CLOUDFLARE_ACCOUNT_ID",),
+        )
+    )
+    monkeypatch.setattr("livery.workshop._contract_keys.judge", lambda *_a, **_k: ())
+    monkeypatch.setattr(
+        "livery.workshop._forge_config.resolve_forge_config", lambda *_a, **_k: None
+    )
+
+    body = (
+        '[[destinations.bucket]]\nname = "site"\npath = "dist/site"\n'
+        'provider = "cloud-r2"\nhosts = ["github-actions"]\n'
+        '[[destinations.bucket]]\nname = "status"\npath = "dist/status"\n'
+        'provider = "cloud-r2"\ntrigger = "scheduled"\nbuild-task = "status.collect"\n'
+    )
+    gh_root = _write_ws(
+        tmp_path / "gh",
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n' + body,
+    )
+    gh_files = generate(gh_root)
+    gh_ci = yaml.safe_load(gh_files[".github/workflows/ci.yml"])
+    gh_sched = yaml.safe_load(gh_files[".github/workflows/scheduled.yml"])
+
+    # Merge workflow deploys only --target=site (not status).
+    merge_deploy = gh_ci["jobs"]["deploy-cloud-r2"]
+    assert any(
+        "--target=site" in str(step.get("run", "")) for step in merge_deploy["steps"]
+    )
+    assert not any(
+        "--target=status" in str(step.get("run", "")) for step in merge_deploy["steps"]
+    )
+
+    # Scheduled workflow has unprivileged build + Tier-1 isolated deploy.
+    assert "scheduled-build-status" in gh_sched["jobs"]
+    assert "scheduled-deploy-cloud-r2" in gh_sched["jobs"]
+    assert "scheduled-build-status" in gh_sched["jobs"]["due"]["outputs"]
+    assert "scheduled-deploy-cloud-r2" in gh_sched["jobs"]["due"]["outputs"]
+
+    build_job = gh_sched["jobs"]["scheduled-build-status"]
+    build_yaml = yaml.safe_dump(build_job)
+    assert "CLOUDFLARE_API_TOKEN" not in build_yaml
+    assert "dest-scheduled-status" in build_yaml
+    assert "dist/status" in build_yaml
+
+    deploy_job = gh_sched["jobs"]["scheduled-deploy-cloud-r2"]
+    assert deploy_job["needs"] == ["due", "scheduled-build-status"]
+    assert deploy_job["if"] == "needs.due.outputs.scheduled-deploy-cloud-r2 == 'true'"
+    assert deploy_job["environment"] == "cloudflare"
+    deploy_yaml = yaml.safe_dump(deploy_job)
+    assert "CLOUDFLARE_API_TOKEN" in deploy_yaml
+    assert "--kind=r2 --target=status" in deploy_yaml
+    assert "dest-scheduled-status" in deploy_yaml
+
+    # due_jobs propagates build due state to the isolated deploy job.
+    due_all = due_jobs(gh_root, "scheduled")
+    assert due_all["scheduled-build-status"] is True
+    assert due_all["scheduled-deploy-cloud-r2"] is True
+
+    due_only_status = due_jobs(gh_root, "scheduled", only="status.collect")
+    assert due_only_status["scheduled-build-status"] is True
+    assert due_only_status["scheduled-deploy-cloud-r2"] is True
+
+    due_only_other = due_jobs(gh_root, "scheduled", only="doctor")
+    assert due_only_other["scheduled-build-status"] is False
+    assert due_only_other["scheduled-deploy-cloud-r2"] is False
+
+    # GitLab skips github-actions-only 'site' and renders scheduled jobs cleanly.
+    gl_root = _write_ws(
+        tmp_path / "gl",
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[forge]\nkind = "gitlab"\nowner = "acme"\n'
+        '[ci]\nhost = "gitlab-ci"\n' + body,
+    )
+    gl_doc = yaml.safe_load(generate(gl_root)[".gitlab-ci.yml"])
+    assert "deploy-cloud-r2" not in gl_doc
+    assert "scheduled-build-status" in gl_doc
+    assert "scheduled-deploy-cloud-r2" in gl_doc
+    assert any(
+        "--target=status" in str(line)
+        for line in gl_doc["scheduled-deploy-cloud-r2"]["script"]
+    )
