@@ -358,7 +358,8 @@ class GitlabConformanceDriver:
         while time.monotonic() < deadline:
             if repo.branch_exists(branch) == present:
                 return
-            time.sleep(1)
+            if self._live:
+                time.sleep(1)
         raise AssertionError(f"{branch} existence never became {present} within 60s")
 
     def await_head_change(

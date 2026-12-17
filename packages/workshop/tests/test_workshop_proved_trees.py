@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import atexit
 import dataclasses
 import json
+import shutil
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -13,20 +16,32 @@ import pytest
 from livery import git
 from livery.workshop import _ci_tasks, _fold, _legs, _proved, _shard
 from livery.workshop._ci_context import RunContext, state_store
+from workshop_seeds import copy_seed
+
+_SEED_HOME: Path | None = None
 
 
-def _init_repo_with_remote(tmp_path: Path) -> tuple[Path, git.StateStore]:
-    """Create a minimal workspace repository with a local bare ``origin`` remote."""
-    bare = tmp_path / "origin.git"
+def _seed_home_dir() -> Path:
+    global _SEED_HOME
+    if _SEED_HOME is None:
+        _SEED_HOME = Path(tempfile.mkdtemp(prefix="livery-proved-trees-seed-"))
+        atexit.register(shutil.rmtree, _SEED_HOME, True)
+    return _SEED_HOME
+
+
+def _build_remote_repo_seed(base: Path) -> None:
+    bare = base / "origin.git"
     bare.mkdir()
     git.run(bare, "init", "--bare", "-b", "main")
 
-    work = tmp_path / "work"
+    work = base / "work"
     work.mkdir()
     git.run(work, "init", "-b", "main")
-    git.run(work, "config", "user.name", "Test User")
-    git.run(work, "config", "user.email", "test@example.com")
-    git.run(work, "config", "commit.gpgsign", "false")
+    with (work / ".git" / "config").open("a", encoding="utf-8") as cfg:
+        cfg.write(
+            "[user]\n\tname = Test User\n\temail = test@example.com\n"
+            "[commit]\n\tgpgsign = false\n"
+        )
     git.run(work, "remote", "add", "origin", str(bare))
 
     (work / "workshop.toml").write_text(
@@ -54,6 +69,14 @@ def _init_repo_with_remote(tmp_path: Path) -> tuple[Path, git.StateStore]:
     git.run(work, "add", ".")
     git.run(work, "commit", "-m", "init")
     git.run(work, "push", "-u", "origin", "main")
+
+
+def _init_repo_with_remote(tmp_path: Path) -> tuple[Path, git.StateStore]:
+    """Create a minimal workspace repository with a local bare ``origin`` remote."""
+    dest = copy_seed(
+        _seed_home_dir(), "remote-repo", _build_remote_repo_seed, tmp_path / "rig"
+    )
+    work = dest / "work"
     store = dataclasses.replace(state_store(work), in_ci=True)
     return work, store
 
