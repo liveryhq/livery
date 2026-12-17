@@ -802,6 +802,14 @@ def load_aqua_package(
 _WINDOWS_EXE_SUFFIXES = (".exe", ".cmd", ".bat", ".com")
 
 
+def _normalize_relpath(raw: str) -> str:
+    """Normalise a relative path without stripping leading dots from dotfiles."""
+    norm = raw.replace("\\", "/")
+    while norm.startswith(("./", "/")):
+        norm = norm[2:] if norm.startswith("./") else norm[1:]
+    return "" if norm == "." else norm
+
+
 def _archive_members(
     data: bytes, url: str, fmt: str, *, windows: bool = False
 ) -> tuple[list[str], set[str]] | None:
@@ -816,7 +824,7 @@ def _archive_members(
             for info in zf.infolist():
                 if info.is_dir():
                     continue
-                path = info.filename.replace("\\", "/").lstrip("./")
+                path = _normalize_relpath(info.filename)
                 members.append(path)
                 is_exec = (
                     path.lower().endswith(_WINDOWS_EXE_SUFFIXES)
@@ -833,7 +841,7 @@ def _archive_members(
             for member in tf.getmembers():
                 if not (member.isfile() or member.issym() or member.islnk()):
                     continue
-                path = member.name.replace("\\", "/").lstrip("./")
+                path = _normalize_relpath(member.name)
                 members.append(path)
                 is_exec = (
                     path.lower().endswith(_WINDOWS_EXE_SUFFIXES)
@@ -925,7 +933,9 @@ def _host_layout_from_artifact(
             fname = str(file_spec.get("name") or exe_name)
             raw_src = str(file_spec.get("src") or fname)
             link_spec = str(file_spec.get("link") or "").strip()
-            rendered_src = _render_aqua_template(raw_src, template_vars).lstrip("./")
+            rendered_src = _normalize_relpath(
+                _render_aqua_template(raw_src, template_vars)
+            )
             dst_base = (
                 f"{fname}.exe" if windows and not fname.endswith(".exe") else fname
             )

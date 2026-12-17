@@ -1,6 +1,6 @@
 # Repository cleanup before review fixes
 
-Status: Phases C1 to C5 done 2026-12-16; Phase C6 pending (derived from `../livery-review/CLEANUP.md` against `5c7fcc897`).
+Status: Done 2026-12-16 (Phases C1 to C6 complete; derived from `../livery-review/CLEANUP.md` against `5c7fcc897`).
 
 ## Ground-truth contracts (do not violate)
 
@@ -142,9 +142,9 @@ Each phase is small enough to land gate-green and merge alone.
 - Add regression tests written first in `packages/workshop/tests/`, `packages/extensions/pytest/tests/`, `packages/extensions/coverage/tests/`, and `packages/toolroom-registry/tests/` proving `.coveragerc`, `.gitignore`, `.github/workflows/ci.yml`, and `./.coveragerc` retain their leading dot while `./packages/foo` and `././packages/foo` normalise to `packages/foo`.
 
 **Acceptance:**
-- [ ] `git grep -n 'lstrip("\./")\|lstrip('\''\./'\'')' packages/` prints 0 lines.
-- [ ] `fm test packages/workshop packages/extensions/pytest packages/extensions/coverage packages/toolroom-registry` exits 0, with the new dotfile regression tests passing.
-- [ ] `fm check` exits 0.
+- [x] `git grep -n 'lstrip("\./")\|lstrip('\''\./'\'')' packages/` prints 0 lines (0 hits across `packages/` and `tests/`).
+- [x] `fm test` across `packages/workshop`, `packages/extensions/pytest`, `packages/extensions/coverage`, and `packages/toolroom-registry` exits 0, with all 4 new dotfile regression tests written first (confirmed failing 4/4 before the fix, passing 4/4 after).
+- [x] `fm -C=.claude/worktrees/cleanup-c6 check` exits 0 (`ok check (5m09s)`, 371 units proved green).
 
 ## Temporary, replaced by
 
@@ -166,6 +166,7 @@ None introduced by this plan. Phase C3 retires the temporary `LEGACY_ABOUT` and 
 - **2026-12-16 (Phase C1 execution):** Renamed public `livery.workshop.point_runs` to `livery.workshop.trigger_runs` (alongside removing `POINT_VARIABLE`) and renamed `PROJECT_SEEDS` to `PROJECT_STARTERS` and the `"seed"` provenance channel to `"starter"` so no trigger-point or retired-seed API names remain.
 - **2026-12-16 (Phase C2 execution):** Removed `livery.workshop.RELEASE_MANIFEST` from `__all__` and exported `MANIFESTS_DIR`, `MANIFEST_TRAILER`, `format_manifest_trailer`, `manifest_at`, `manifest_from_message`, `manifest_paths_in_commit`, and `release_manifest_path` from `livery.workshop` so `livery.extensions.workflow._release_driver` calls them directly without private reaches or duplicated implementations.
 - **2026-12-16 (Phase C3 execution):** Verified on `origin` before deleting code that `refs/workshop/metrics` already had 0 rows above 16 KiB shrinkable by `_slim_persisted_row` (multi-job compacted rows legitimately exceed 16 KiB, so `compact_legacy_metrics(..., dry_run=True)` returned `[]`) and swept all 1,198 legacy `refs/workshop-trace/about/*` refs from `origin` (0 remaining). Kept active `unrecorded_fallback_fingerprint` in `_proved.py` intact and cleaned only its two "legacy" docstring mentions.
+- **2026-12-16 (Phase C6 execution):** Fixing `.lstrip("./")` surfaced two adjacent dotfile bugs in the same modules: `_is_ignored_dir_entry` (`_proved.py`) and `_is_ignored_entry` (`_observer.py`) matched `name.startswith(".coverage")` (dropping `.coveragerc`), narrowed to `name == ".coverage" or name.startswith(".coverage.")`; and `unrecorded_fallback_fingerprint` (`_proved.py`) began hashing `.workshop-rendered` once dotfiles stopped being stripped, defeating O(1) closure isolation when adding a sibling package, fixed by excluding `RENDERED_MANIFEST` via `_FALLBACK_ROOT_IGNORED`.
 
 ## Audit
 
@@ -239,7 +240,21 @@ None introduced by this plan. Phase C3 retires the temporary `LEGACY_ABOUT` and 
   - Internal helpers outlive removed CLI wrappers: `prepare_release()`, `python -m livery.lodge._credential` (`_credential.main` / `_lifecycle.credential_helper`), and internal `pages()` (called by `fm toolroom.docs`) remain intact and tested.
   - `UpdateDriver._reexec` now invokes `workflow.update` instead of retired `workflow.update.dependencies`.
   - No `livery/__init__.py` exists; `livery.forge` untouched; public `__all__` surfaces unchanged.
-- **Verdict:** Phase C5 complete and gate-green.
+- **Verdict:** Phase C5 complete and gate-green; landed as PR #2259 (`8bdd6d3f`).
+
+### Phase C6 audit (2026-12-16)
+
+- **Worktree:** `.claude/worktrees/cleanup-c6` on branch `refactor/cleanup-c6` (branched from `8bdd6d3f`).
+- **Acceptance evidence:**
+  - `git grep -n 'lstrip("\./")\|lstrip('\''\./'\'')' packages/` (and across `tests/`): 0 lines.
+  - All 4 new dotfile regression tests across `packages/workshop/tests/test_workshop_proved.py`, `packages/extensions/pytest/tests/test_pytest_observer_runner.py`, `packages/extensions/coverage/tests/test_coverage_closure_bounds.py`, and `packages/toolroom-registry/tests/test_convert.py` failed 4/4 before the fix and passed 4/4 after, covering `.coveragerc`, `./.coveragerc`, `/.coveragerc`, `.gitignore`, `.github/workflows/ci.yml`, `./packages/foo`, `././packages/foo`, `.\packages\foo`, and root `.`.
+  - `fm -C=.claude/worktrees/cleanup-c6 layering`: exit 0 (`ok layering`, all 6 checks green).
+  - `fm -C=.claude/worktrees/cleanup-c6 check`: exit 0 (`ok check (5m09s)`, 371 units proved green, including `test_workshop_scale_benchmark.py` proving O(1) closure isolation across 42 and 200 packages).
+- **Contracts verified:**
+  - Dotfiles and dot-directories keep their leading `.` while repeated leading `./` and `/` prefixes strip cleanly and bare `.` normalises to `""`.
+  - Ephemeral `.coverage` and `.coverage.*` files stay ignored while tracked `.coveragerc` is preserved.
+  - No `livery/__init__.py` exists; `livery.forge` untouched; public `__all__` surfaces unchanged.
+- **Verdict:** Phase C6 complete and gate-green.
 
 ## Open
 

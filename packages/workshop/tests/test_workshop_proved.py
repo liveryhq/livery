@@ -1292,3 +1292,68 @@ def test_write_batch_provenance_writes_outside_ci_like_queue_state(
     assert why == ""
     assert found is not None
     assert found.extra_bases == ("livery-queue/batch-upstream0000",)
+
+
+def test_relpath_normalisation_preserves_dotfiles_and_strips_dot_slash(
+    tmp_path: Path,
+) -> None:
+    """Workspace file listing, git diffs, and lock closures preserve leading dots."""
+    from livery.workshop import _root_attribution
+
+    repo = tmp_path / "repo"
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / "packages" / "foo").mkdir(parents=True)
+    (repo / ".coveragerc").write_text("[run]\n", encoding="utf-8")
+    (repo / ".coverage").write_text("ephemeral\n", encoding="utf-8")
+    (repo / ".coverage.worker1").write_text("ephemeral\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
+    (repo / ".github" / "workflows" / "ci.yml").write_text(
+        "name: ci\n", encoding="utf-8"
+    )
+    (repo / "packages" / "foo" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+
+    git.run(repo, "init", "-b", "main")
+    git.run(repo, "config", "user.name", "Test")
+    git.run(repo, "config", "user.email", "test@example.com")
+    git.run(repo, "add", ".")
+    git.run(repo, "commit", "-m", "init")
+    base_sha = git.head_sha(repo)
+
+    listed = _proved._workspace_nonignored_files(repo)
+    assert ".coveragerc" in listed
+    assert ".coverage" not in listed
+    assert ".coverage.worker1" not in listed
+    assert ".gitignore" in listed
+    assert ".github/workflows/ci.yml" in listed
+    assert "packages/foo/mod.py" in listed
+
+    (repo / ".coveragerc").write_text("[run]\nbranch = true\n", encoding="utf-8")
+    (repo / ".github" / "workflows" / "ci.yml").write_text(
+        "name: ci2\n", encoding="utf-8"
+    )
+    git.run(repo, "add", ".")
+    git.run(repo, "commit", "-m", "edit dotfiles")
+    changed = _proved._changed_since_sha(repo, base_sha)
+    assert changed == (".coveragerc", ".github/workflows/ci.yml")
+
+    members, _ = _root_attribution._closures(
+        {
+            "package": [
+                {
+                    "name": "dotpkg",
+                    "version": "0.1.0",
+                    "source": {"editable": "./.pkg"},
+                },
+                {
+                    "name": "foopkg",
+                    "version": "0.1.0",
+                    "source": {"editable": "././packages/foo"},
+                },
+                {"name": "rootpkg", "version": "0.1.0", "source": {"editable": "."}},
+            ]
+        }
+    )
+    assert set(members) == {".pkg", "packages/foo", ""}
+    assert _root_attribution._normalize_relpath("/.coveragerc") == ".coveragerc"
+    assert _root_attribution._normalize_relpath(".\\packages\\foo") == "packages/foo"
+    assert _root_attribution._normalize_relpath("./.") == ""

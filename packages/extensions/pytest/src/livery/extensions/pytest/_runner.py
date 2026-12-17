@@ -34,6 +34,7 @@ from livery.extensions.pytest._observer import (
     RawReads,
     _dir_digest,
     _is_ignored_relative,
+    _normalize_relpath,
     collect_raw_reads,
     ensure_pth,
 )
@@ -280,11 +281,11 @@ def _changed_test_items(
     if completed.returncode != 0:
         return frozenset()
     changed = {
-        line.strip().replace("\\", "/").lstrip("./")
+        _normalize_relpath(line.strip())
         for line in completed.stdout.splitlines()
         if line.strip()
     }
-    normalized = {item.replace("\\", "/").lstrip("./") for item in items}
+    normalized = {_normalize_relpath(item) for item in items}
     return frozenset(normalized & changed)
 
 
@@ -361,9 +362,7 @@ def order_items(
     file (sorted alphabetically among unmeasured files). Measured files
     follow in descending duration order, tie-broken alphabetically.
     """
-    normalized = tuple(
-        dict.fromkeys(item.replace("\\", "/").lstrip("./") for item in items)
-    )
+    normalized = tuple(dict.fromkeys(_normalize_relpath(item) for item in items))
     unknown = sorted(item for item in normalized if item not in durations)
     known = sorted(
         (item for item in normalized if item in durations),
@@ -504,7 +503,7 @@ def runner_config_reads(
     package's ``workshop.toml`` and ``pyproject.toml``. Missing paths land
     in ``absent`` so creating one invalidates the item.
     """
-    norm_item = item.replace("\\", "/").lstrip("./")
+    norm_item = _normalize_relpath(item)
     candidates: list[str] = list(RUNNER_CONFIG_FILES)
     parent = PurePosixPath(norm_item).parent
     while True:
@@ -658,7 +657,7 @@ def _merge_extra_reads(
 
 def _package_for_item(item: str, packages: Sequence[Package]) -> Package | None:
     """The owning package for *item*, by longest matching package path prefix."""
-    norm = item.replace("\\", "/").lstrip("./")
+    norm = _normalize_relpath(item)
     best: Package | None = None
     for pkg in packages:
         if norm.startswith(pkg.path + "/") and (
@@ -930,9 +929,7 @@ def run_items(
                 stale.unlink(missing_ok=True)
             item_cov_files[item] = cov_dir / DATA_FILE
 
-    norm_repeats = frozenset(
-        item.replace("\\", "/").lstrip("./") for item in repeat_items
-    )
+    norm_repeats = frozenset(_normalize_relpath(item) for item in repeat_items)
     jobs: list[tuple[int, str, int, str | None]] = []
     for idx, item in enumerate(to_run):
         count = repeat_count if (item in norm_repeats and repeat_count > 1) else 1
@@ -1132,7 +1129,7 @@ def _expand_targets(root: Path, targets: Sequence[str]) -> tuple[str, ...]:
     """Expand test directories in *targets* to sorted repo-relative test files."""
     found: list[str] = []
     for raw in targets:
-        rel = raw.replace("\\", "/").lstrip("./")
+        rel = _normalize_relpath(raw)
         candidate = root / rel
         if candidate.is_file():
             found.append(rel)

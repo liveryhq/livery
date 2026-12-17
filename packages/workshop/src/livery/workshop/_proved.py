@@ -39,6 +39,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 from livery import git
+from livery.workshop._fragment_engine import RENDERED_MANIFEST
+from livery.workshop._root_attribution import _normalize_relpath
 from livery.workshop._shipped_files import PROJECT_FILE
 
 if TYPE_CHECKING:
@@ -180,6 +182,10 @@ _FALLBACK_ROOT_CONFIG_SUFFIXES: tuple[str, ...] = (
 #: Top-level directories excluded from transitive dependency packages in closure mode.
 _FALLBACK_DEP_IGNORED: frozenset[str] = frozenset({"tests", "docs"})
 
+#: Top-level bookkeeping manifests excluded from unrecorded closure fallbacks
+#: (they mirror raw hashes of rendered root files already hashed closure-scoped).
+_FALLBACK_ROOT_IGNORED: frozenset[str] = frozenset({RENDERED_MANIFEST})
+
 
 @dataclass(frozen=True)
 class ItemReadSet:
@@ -283,7 +289,8 @@ def _is_ignored_dir_entry(name: str) -> bool:
             "node_modules",
         )
         or name.endswith("_cache")
-        or name.startswith(".coverage")
+        or name == ".coverage"
+        or name.startswith(".coverage.")
         or name.startswith("fm-profile")
     )
 
@@ -360,7 +367,7 @@ def _workspace_nonignored_files(root: Path) -> tuple[str, ...]:
             for raw in res.stdout.split("\0"):
                 if not raw:
                     continue
-                rel = raw.replace("\\", "/").lstrip("./")
+                rel = _normalize_relpath(raw)
                 if any(_is_ignored_dir_entry(part) for part in rel.split("/")):
                     continue
                 if (root / rel).is_file():
@@ -387,7 +394,7 @@ def _workspace_nonignored_files(root: Path) -> tuple[str, ...]:
 
 def _owning_package(item: str, packages: Sequence[Package]) -> Package | None:
     """The workspace package owning *item* by longest path prefix, or None."""
-    norm = item.replace("\\", "/").lstrip("./")
+    norm = _normalize_relpath(item)
     best: Package | None = None
     for pkg in packages:
         if norm.startswith(pkg.path + "/") and (
@@ -480,8 +487,12 @@ def unrecorded_fallback_fingerprint(
         own_prefix = owner.path + "/"
         dep_prefixes = tuple(dep.path + "/" for dep in _transitive_depends(pkgs, owner))
         for rel in all_files:
-            if "/" not in rel and (
-                rel.endswith(_FALLBACK_ROOT_CONFIG_SUFFIXES) or rel.startswith(".")
+            if (
+                "/" not in rel
+                and rel not in _FALLBACK_ROOT_IGNORED
+                and (
+                    rel.endswith(_FALLBACK_ROOT_CONFIG_SUFFIXES) or rel.startswith(".")
+                )
             ):
                 selected_paths.add(rel)
                 continue
@@ -1842,7 +1853,7 @@ def item_read_details(
     from livery.workshop._ci_context import state_store
 
     target_store = state_store(root) if store is None else store
-    normalized = item.replace("\\", "/").lstrip("./")
+    normalized = _normalize_relpath(item)
     matched: list[tuple[str, str, UnitRow, ReadSetEntry, ItemReadSet | None]] = []
 
     def _scan_series(base: str, leg: str, series: git.Series) -> str:
@@ -3511,9 +3522,7 @@ def shadow_select_items(
     """
     from livery.workshop._ci_context import run_context
 
-    normalized = tuple(
-        dict.fromkeys(item.replace("\\", "/").lstrip("./") for item in items)
-    )
+    normalized = tuple(dict.fromkeys(_normalize_relpath(item) for item in items))
     if not normalized:
         return ItemSelection(selected=(), skipped=(), reasons={}), ""
     active_run = run_context() if run is None else run
@@ -3840,7 +3849,7 @@ def _changed_since_sha(root: Path, since_sha: str) -> tuple[str, ...]:
     return tuple(
         sorted(
             {
-                line.strip().replace("\\", "/").lstrip("./")
+                _normalize_relpath(line.strip())
                 for line in completed.stdout.splitlines()
                 if line.strip()
             }
@@ -3850,7 +3859,7 @@ def _changed_since_sha(root: Path, since_sha: str) -> tuple[str, ...]:
 
 def _owner_package_path(item: str, packages: Sequence[Package]) -> str:
     """Longest matching package path for *item*, or ``"."``."""
-    norm = item.replace("\\", "/").lstrip("./")
+    norm = _normalize_relpath(item)
     best = ""
     for pkg in packages:
         if norm.startswith(pkg.path + "/") and len(pkg.path) > len(best):
@@ -3873,9 +3882,7 @@ def detect_item_escapes(
 
     skipped = set(selection.skipped)
     escaped_items = [
-        item.replace("\\", "/").lstrip("./")
-        for item in red_items
-        if item.replace("\\", "/").lstrip("./") in skipped
+        norm for item in red_items if (norm := _normalize_relpath(item)) in skipped
     ]
     if not escaped_items:
         return ()
@@ -4143,7 +4150,7 @@ def _filter_root_pyproject(
                         if not isinstance(item, str) or any(ch in item for ch in "*?["):
                             kept_members.append(item)
                             continue
-                        norm_path = item.replace("\\", "/").lstrip("./")
+                        norm_path = _normalize_relpath(item)
                         if norm_path in closure_paths:
                             kept_members.append(norm_path)
                     ws["members"] = sorted(
@@ -4250,7 +4257,7 @@ def _filter_ini_path_list(
             entry = piece.strip()
             if not entry:
                 continue
-            norm = entry.replace("\\", "/").lstrip("./")
+            norm = _normalize_relpath(entry)
             if any(norm == p or norm.startswith(p + "/") for p in closure_paths):
                 kept.append(norm)
             elif any(
@@ -4308,7 +4315,7 @@ def _unrecorded_lock_digest(root: Path, closure_paths: frozenset[str]) -> str:
         return _file_digest(root, "uv.lock")
     nodes: set[Node] = set()
     for path in closure_paths:
-        norm = path.replace("\\", "/").lstrip("./")
+        norm = _normalize_relpath(path)
         member_nodes = parsed.members.get(norm)
         if member_nodes:
             nodes.update(member_nodes)
@@ -4472,7 +4479,7 @@ class FingerprintContext:
             return self.digest("uv.lock")
         nodes: set[Node] = set()
         for path in paths:
-            norm = path.replace("\\", "/").lstrip("./")
+            norm = _normalize_relpath(path)
             member_nodes = parsed.members.get(norm)
             if member_nodes:
                 nodes.update(member_nodes)

@@ -783,3 +783,47 @@ def test_worker_cap_cgroup_quota_blas_pinning_and_session_config(
         env=clean_env,
     )
     assert [o.verdict for o in outcomes] == ["green"]
+
+
+def test_dotfile_and_prefix_normalisation_preserves_leading_dot(
+    tmp_path: Path,
+) -> None:
+    """Path normalisation strips leading `./` without stripping leading `.`."""
+    repo = tmp_path / "repo"
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "test_ci.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    (repo / ".coveragerc").write_text("[run]\n", encoding="utf-8")
+    (repo / "packages" / "foo").mkdir(parents=True)
+    (repo / "packages" / "foo" / "test_mod.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
+
+    expanded = _runner._expand_targets(
+        repo,
+        [
+            ".coveragerc",
+            "./.coveragerc",
+            ".github/workflows/test_ci.py",
+            "./packages/foo/test_mod.py",
+            "././packages/foo/test_mod.py",
+        ],
+    )
+    assert expanded == (
+        ".coveragerc",
+        ".github/workflows/test_ci.py",
+        "packages/foo/test_mod.py",
+    )
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    reads = _observer.collect_raw_reads(out_dir, repo, "./.github/workflows/test_ci.py")
+    assert ".github/workflows/test_ci.py" in reads.files
+    assert "github/workflows/test_ci.py" not in reads.absent
+    assert _observer._normalize_relpath("/.coveragerc") == ".coveragerc"
+    assert _observer._normalize_relpath(".\\packages\\foo") == "packages/foo"
+    assert _observer._normalize_relpath(".") == ""
+    assert _observer._is_ignored_relative(".coveragerc") is False
+    assert _observer._is_ignored_relative(".coverage") is True
+    assert _observer._is_ignored_relative(".coverage.worker1") is True
