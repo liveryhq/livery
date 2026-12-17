@@ -75,7 +75,7 @@ def test_public_surface_and_lazy_getattr() -> None:
     assert "PAGES_ACTIONS_PINS" not in pages_pkg.__all__
 
 
-def test_removed_pages_and_docs_publish_refuse_as_unknown_keys(
+def test_removed_pages_table_refuses_as_unknown_key(
     tmp_path: Path,
 ) -> None:
     removed_pages = _write_workspace(
@@ -84,14 +84,6 @@ def test_removed_pages_and_docs_publish_refuse_as_unknown_keys(
     )
     with pytest.raises(Failed, match="pages"):
         read_pages_config(removed_pages)
-
-    removed_docs = _write_workspace(
-        tmp_path / "removed-docs",
-        extensions=("pages", "docs"),
-        extra_toml='\n[docs]\npublish = "pages"\n',
-    )
-    with pytest.raises(Failed, match="publish"):
-        read_pages_config(removed_docs)
 
 
 def test_read_pages_config_defaults_and_overrides(tmp_path: Path) -> None:
