@@ -916,18 +916,18 @@ def test_security_derives_extension_and_registry_credentials_dynamically(
     root = _make_workspace(tmp_path, kind="gitlab", approvals=1)
     ws_toml = root / "workshop.toml"
     ws_toml.write_text(
-        ws_toml.read_text("utf-8") + "\n[[registries.conan]]\n"
-        'url = "https://conan.corp.example"\n'
-        'token-env = "CONAN_PUBLISH_TOKEN"\n',
+        ws_toml.read_text("utf-8") + "\n[[registries.python]]\n"
+        'url = "https://pypi.corp.example/simple"\n'
+        'token-env = "CORP_PYPI_TOKEN"\n',
         encoding="utf-8",
     )
 
     priv = declared_privileged_secrets(root)
     assert "ACME_DEPLOY_TOKEN" in priv
-    assert "CONAN_PUBLISH_TOKEN" in priv
+    assert "CORP_PYPI_TOKEN" in priv
     env_map = secret_environment_map(root)
     assert env_map["ACME_DEPLOY_TOKEN"] == "automation"
-    assert env_map["CONAN_PUBLISH_TOKEN"] == "publish"
+    assert env_map["CORP_PYPI_TOKEN"] == "publish"
 
     # GitLab live check flags BOTH extension and registry secrets when unprotected.
     fake = FakeForge()
@@ -937,21 +937,21 @@ def test_security_derives_extension_and_registry_credentials_dynamically(
         RepoConfig(
             secrets={
                 "ACME_DEPLOY_TOKEN": "unprotected-ext",
-                "CONAN_PUBLISH_TOKEN": "unprotected-conan",
+                "CORP_PYPI_TOKEN": "unprotected-pypi",
             }
         )
     )
     live_msgs = [f.found for f in live_security_findings(root, fake, repo) if f.found]
     assert any("ACME_DEPLOY_TOKEN is unprotected" in m for m in live_msgs)
-    assert any("CONAN_PUBLISH_TOKEN is unprotected" in m for m in live_msgs)
+    assert any("CORP_PYPI_TOKEN is unprotected" in m for m in live_msgs)
 
     # GitHub place_secret routes both automatically without --environment.
     gh_root = _make_workspace(tmp_path / "gh", kind="github", approvals=1)
     gh_ws = gh_root / "workshop.toml"
     gh_ws.write_text(
-        gh_ws.read_text("utf-8") + "\n[[registries.conan]]\n"
-        'url = "https://conan.corp.example"\n'
-        'token-env = "CONAN_PUBLISH_TOKEN"\n',
+        gh_ws.read_text("utf-8") + "\n[[registries.python]]\n"
+        'url = "https://pypi.corp.example/simple"\n'
+        'token-env = "CORP_PYPI_TOKEN"\n',
         encoding="utf-8",
     )
     gh_fake = FakeForge()
@@ -961,7 +961,7 @@ def test_security_derives_extension_and_registry_credentials_dynamically(
         gh_root, "ACME_DEPLOY_TOKEN", "v1", forge=gh_fake, repo=gh_repo
     )
     assert "publish" in place_secret(
-        gh_root, "CONAN_PUBLISH_TOKEN", "v2", forge=gh_fake, repo=gh_repo
+        gh_root, "CORP_PYPI_TOKEN", "v2", forge=gh_fake, repo=gh_repo
     )
 
 
