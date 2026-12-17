@@ -1926,7 +1926,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-toolroom-env"
-version = "0.5.1"
+version = "0.5.2"
 source = { editable = "packages/toolroom-env" }
 dependencies = [
     { name = "livery-strongroom" },
