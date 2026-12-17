@@ -32,7 +32,7 @@ from livery.extensions.workflow._workflow_state import (
     workspace_package_roots,
 )
 from livery.extensions.workflow._workflow_tasks import workflow
-from livery.footman import doc, fail
+from livery.footman import Failed, doc, fail
 from livery.forge import ForgeError, Repository, Run
 from livery.workshop import (
     FollowTimedOut,
@@ -1718,7 +1718,14 @@ def pending_release_waves(
     for sha, subject in git.recent_commits(root, 50, ref=_base_ref(root, base)):
         if not subject.startswith("chore(release): released"):
             continue
-        released = discover_release(root, sha)
+        try:
+            released = discover_release(root, sha)
+        except Failed:
+            # Historical pre-migration release squashes (or non-manifest
+            # commits sharing the subject prefix) have no per-wave manifest
+            # or Release-Manifest trailer; skip them rather than stalling
+            # every subsequent release train run.
+            continue
         missing = tuple(
             f"{package.path}/v{version}"
             for package, version in released

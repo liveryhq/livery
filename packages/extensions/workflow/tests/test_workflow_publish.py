@@ -191,6 +191,13 @@ def test_pending_release_wave_sees_only_an_unwaved_squash(train) -> None:
         _git(root, "tag", "-a", tag, "-m", tag, sha)
     _git(root, "push", "origin", "--tags")
     assert pending_release_wave(root) is None
+    # A historical pre-migration release squash without a per-wave manifest or
+    # Release-Manifest trailer is skipped cleanly rather than failing the scan.
+    (root / ".release-manifest.json").write_text('{"members":[]}\n', encoding="utf-8")
+    _git(root, "add", ".release-manifest.json")
+    _git(root, "commit", "-m", "chore(release): released legacy v0.0.1")
+    _git(root, "push", "origin", "main")
+    assert pending_release_wave(root) is None
 
 
 def test_abandon_refuses_without_a_died_wave_and_prepares_over_one(
