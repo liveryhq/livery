@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 import json
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,9 @@ LICENSES_FILE = "THIRD-PARTY-LICENSES"
 
 SCHEMA = 1
 """The pointer document's shape. Bumped when a reader must know."""
+
+DEFAULT_POINTER_TTL_DAYS = 30
+"""Default validity window in days stamped onto signed `pointer.json` documents."""
 
 BY = Subject("call", "toolroom.index.build")
 """Who moves the index refs: the build, named by its verb."""
@@ -264,16 +268,29 @@ def _published_digests(
     return out
 
 
-def _published_digests_from_url(
+def _pointer_version_of(pointer: Mapping[str, Any] | None) -> int:
+    """Return positive integer ``version`` from *pointer*, or ``0`` when unversioned."""
+    if pointer is None:
+        return 0
+    raw = pointer.get("version")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+        return raw
+    return 0
+
+
+def _pointer_expires_iso(*, ttl_days: int, now: datetime | None = None) -> str:
+    """Compute an RFC 3339 UTC expiry timestamp *ttl_days* after *now*."""
+    if ttl_days < 1:
+        raise ValueError("pointer_ttl_days must be at least 1")
+    instant = (now or datetime.now(tz=UTC)).astimezone(UTC).replace(microsecond=0)
+    return (instant + timedelta(days=ttl_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _published_state_from_url(
     base_url: str,
     current_digests: Mapping[str, str],
-) -> dict[str, dict[tuple[str, str], str]]:
-    """Fetch changed tools' published digests from a live HTTP(S) index base URL.
-
-    Returns an empty mapping on HTTP 404 for ``pointer.json`` (first-time
-    bootstrap publish). Tools whose record digest matches the live pointer
-    require zero object fetches.
-    """
+) -> tuple[dict[str, dict[tuple[str, str], str]], int]:
+    """Fetch changed tools' published digests and live pointer version from HTTP(S)."""
     import hashlib
     import urllib.error
     import urllib.request
@@ -290,11 +307,12 @@ def _published_digests_from_url(
     except urllib.error.HTTPError as error:
         if error.code == 404:
             print(f"bootstrap: {pointer_url} not yet live")
-            return {}
+            return {}, 0
         raise ValueError(f"{pointer_url}: HTTP {error.code}") from error
     if not isinstance(pointer, dict) or not isinstance(pointer.get("tools"), dict):
         raise ValueError(f"{pointer_url}: pointer carries no tools object")
 
+    prior_version = _pointer_version_of(pointer)
     out: dict[str, dict[tuple[str, str], str]] = {}
     for name, entry in pointer["tools"].items():
         if not isinstance(entry, dict) or not isinstance(entry.get("core"), str):
@@ -327,7 +345,21 @@ def _published_digests_from_url(
         per_tool = _extract_tool_digests(data)
         if per_tool:
             out[str(name)] = per_tool
-    return out
+    return out, prior_version
+
+
+def _published_digests_from_url(
+    base_url: str,
+    current_digests: Mapping[str, str],
+) -> dict[str, dict[tuple[str, str], str]]:
+    """Fetch changed tools' published digests from a live HTTP(S) index base URL.
+
+    Returns an empty mapping on HTTP 404 for ``pointer.json`` (first-time
+    bootstrap publish). Tools whose record digest matches the live pointer
+    require zero object fetches.
+    """
+    digests, _prior_version = _published_state_from_url(base_url, current_digests)
+    return digests
 
 
 def _check_immutability(
@@ -360,6 +392,10 @@ def build(
     sign_seed: bytes | None = None,
     keys_doc: Mapping[str, Any] | None = None,
     extra_licenses: Iterable[str] = (),
+    pointer_version: int | None = None,
+    pointer_ttl_days: int = DEFAULT_POINTER_TTL_DAYS,
+    expires: str = "",
+    now: datetime | None = None,
 ) -> Built:
     """Materialise every record under *records* into the index at *into*.
 
@@ -402,6 +438,9 @@ def build(
         and sign_seed is None
         and keys_doc is None
         and not list(extra_licenses)
+        and pointer_version is None
+        and not expires
+        and now is None
     )
     if can_stand and build_current(into):
         answer = _standing(into)
@@ -413,10 +452,11 @@ def build(
         for record in loaded
     }
     previous: dict[str, Any] = {}
+    prior_version = 0
     if isinstance(previous_index, str) and previous_index.startswith(
         ("http://", "https://")
     ):
-        published = _published_digests_from_url(previous_index, digests)
+        published, prior_version = _published_state_from_url(previous_index, digests)
     else:
         prev_path = Path(previous_index) if previous_index is not None else None
         baseline_dir = prev_path if prev_path is not None else into
@@ -431,6 +471,7 @@ def build(
                 baseline_pointer = read_pointer(into)
             except ValueError:
                 baseline_pointer = None
+        prior_version = _pointer_version_of(baseline_pointer)
         published = _published_digests(baseline_dir, baseline_pointer)
     _check_immutability(loaded, published)
 
@@ -504,11 +545,19 @@ def build(
         if record.name in surfaces:
             entry["surface"] = surfaces[record.name]
         pointer_tools[record.name] = entry
+    next_version = pointer_version if pointer_version is not None else prior_version + 1
+    if isinstance(next_version, bool) or next_version < 1:
+        raise ValueError("pointer_version must be a positive integer")
     document: dict[str, Any] = {
         "schema": SCHEMA,
+        "version": next_version,
         "algorithm": store.algorithm.name,
         "tools": pointer_tools,
     }
+    if expires:
+        document["expires"] = expires
+    elif sign_seed is not None or now is not None:
+        document["expires"] = _pointer_expires_iso(ttl_days=pointer_ttl_days, now=now)
     if sign_seed is not None:
         document = sign_document(document, sign_seed)
     (into / POINTER).write_text(

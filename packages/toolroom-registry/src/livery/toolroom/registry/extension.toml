@@ -7,6 +7,11 @@ description = "Toolroom registry publisher: generates the Tier-1 isolated tools-
 api-version = 1
 plugin = "livery.toolroom.registry"
 
+# Gate step verifying keys.json against pinned root keys and failing if the
+# active delegated pointer signing key is expired or within 30 days of expiry.
+[phases.security.toolroom-keys]
+main = "livery.toolroom.registry._tasks:check_index_keys"
+
 [contract.root.toolroom-publish]
 types = ["table"]
 doc = "Toolroom index publishing settings for the generated tools-publish CI trigger"

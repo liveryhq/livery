@@ -1484,7 +1484,8 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
     }
     pointer: dict[str, Any] = {"schema": 1, "tools": tools_entries}
 
-    local_store = Home(tmp_path / "local").open_store()
+    local_home = Home(tmp_path / "local")
+    local_store = local_home.open_store()
     skips: list[str] = []
     attempts = 0
 
@@ -1497,7 +1498,9 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
         return source_store.object_path(digest)
 
     monkeypatch.setattr(local_store, "fetch", propagating_fetch)
-    monkeypatch.setattr(_catalogue, "_read_verified_pointer", lambda src, key: pointer)
+    monkeypatch.setattr(
+        _catalogue, "_read_verified_pointer", lambda src, key, **_kw: pointer
+    )
 
     deployments: dict[tuple[str, str, str], Deployment] = {}
     lazy = _catalogue._LazyTools(
@@ -1505,6 +1508,7 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
         dict(tools_entries),
         "https://index.test",
         deployments,
+        home=local_home,
         retry_http=True,
         skips=skips,
     )
@@ -1516,7 +1520,8 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
     # When the object never propagates, retries stop cleanly after TRIES - 1 pauses.
     pauses.clear()
     skips_always: list[str] = []
-    local_store2 = Home(tmp_path / "local2").open_store()
+    local_home2 = Home(tmp_path / "local2")
+    local_store2 = local_home2.open_store()
 
     def always_404(digest: Digest) -> Path:
         skips_always.append("skipped http https://index.test: HTTP 404")
@@ -1529,6 +1534,7 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
         dict(tools_entries),
         "https://index.test",
         deployments2,
+        home=local_home2,
         retry_http=True,
         skips=skips_always,
     )

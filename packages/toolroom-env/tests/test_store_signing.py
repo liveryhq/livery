@@ -1030,3 +1030,278 @@ def test_catalogue_from_table_and_at_enforce_index_key_with_custom_readers(
     ).save(raw_dir)
     with pytest.raises(CatalogueError, match="requires a signed index"):
         Catalogue.at(str(raw_dir), home=home, index_key=root_pub)
+
+
+def test_signed_index_rollback_expiry_offline_cache_and_keys_fetch_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Version rollback, expiry, offline pointer cache, ssh-ed25519 keys lookup, and 5xx errors."""
+    from livery.toolroom.env import (
+        SSHSIG_POINTER_NAMESPACE,
+        FetchError,
+        attach_sshsig,
+        build_ssh_sshsig_blob,
+    )
+    from livery.toolroom.env._catalogue import (
+        _INDEX_STATE_FILE,
+        _LazyTools,
+        _needs_keys_doc,
+    )
+
+    root_seed, root_pub = generate_keypair()
+    ci1_seed, ci1_pub = generate_keypair()
+    ci2_seed, ci2_pub = generate_keypair()
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+
+    # Invalid versions and pointer expiry refusals in signing primitives.
+    with pytest.raises(SignatureError, match="positive integer"):
+        sign_keys_document(root_seed, [], version=0)
+    with pytest.raises(SignatureError, match="positive integer"):
+        sign_keys_document(root_seed, [], version=True)
+
+    bad_ver_keys = sign_document({"schema": 1, "version": 0, "keys": []}, root_seed)
+    with pytest.raises(SignatureError, match="positive integer"):
+        verify_keys_document(bad_ver_keys, root_pub, now=now)
+
+    keys_v1 = sign_keys_document(
+        root_seed,
+        [DelegatedKey(ci1_pub, expires="2099-01-01T00:00:00Z")],
+        version=1,
+    )
+    keys_v2 = sign_keys_document(
+        root_seed,
+        [
+            DelegatedKey(ci2_pub, expires="2099-01-01T00:00:00Z"),
+            DelegatedKey(ci1_pub, expires="2099-01-01T00:00:00Z", role="other"),
+        ],
+        version=2,
+    )
+    keys_unversioned = sign_keys_document(
+        root_seed, [DelegatedKey(ci2_pub, expires="2099-01-01T00:00:00Z")]
+    )
+    assert verify_keys_document(keys_v2, root_pub, now=now, min_version=2) == {
+        key_id(ci2_pub): ci2_pub
+    }
+    with pytest.raises(SignatureError, match="version rollback refused"):
+        verify_keys_document(keys_v1, root_pub, now=now, min_version=2)
+    with pytest.raises(SignatureError, match="unversioned keys document refused"):
+        verify_keys_document(keys_unversioned, root_pub, now=now, min_version=1)
+
+    # Distinct expired delegated key error.
+    expired_keys = sign_keys_document(
+        root_seed,
+        [DelegatedKey(ci1_pub, expires="2025-01-01T00:00:00Z")],
+        version=1,
+    )
+    ptr_by_expired = sign_document(
+        {"schema": 1, "version": 1, "expires": "2099-01-01T00:00:00Z", "tools": {}},
+        ci1_seed,
+    )
+    with pytest.raises(SignatureError, match=r"delegated signing key .* expired at"):
+        verify_pointer(ptr_by_expired, root_pub, keys_doc=expired_keys, now=now)
+
+    # Pointer expiry and rollback refusals.
+    expired_ptr = sign_document(
+        {"schema": 1, "version": 1, "expires": "2026-06-01T00:00:00Z", "tools": {}},
+        root_seed,
+    )
+    with pytest.raises(SignatureError, match="pointer expired at"):
+        verify_pointer(expired_ptr, root_pub, now=now)
+
+    non_str_exp = sign_document(
+        {"schema": 1, "version": 1, "expires": 12345, "tools": {}},
+        root_seed,
+    )
+    with pytest.raises(SignatureError, match="RFC 3339 UTC timestamp string"):
+        verify_pointer(non_str_exp, root_pub, now=now)
+
+    unversioned_ptr = sign_document({"schema": 1, "tools": {}}, root_seed)
+    with pytest.raises(SignatureError, match="unversioned pointer refused"):
+        verify_pointer(unversioned_ptr, root_pub, now=now, min_version=1)
+
+    ptr_v1 = sign_document(
+        {"schema": 1, "version": 1, "expires": "2099-01-01T00:00:00Z", "tools": {}},
+        root_seed,
+    )
+    with pytest.raises(SignatureError, match="version rollback refused"):
+        verify_pointer(ptr_v1, root_pub, now=now, min_version=2)
+
+    # _needs_keys_doc recognizes delegated ssh-ed25519 (SSH_SIGNATURE_ALG) signatures.
+    delegated_ssh_sig = build_ssh_sshsig_blob(
+        ci1_seed,
+        canonical({"schema": 1, "tools": {}}),
+        namespace=SSHSIG_POINTER_NAMESPACE,
+    )
+    delegated_ssh_ptr = attach_sshsig(
+        {"schema": 1, "tools": {}},
+        ci1_pub,
+        delegated_ssh_sig,
+        expected_namespace=SSHSIG_POINTER_NAMESPACE,
+    )
+    assert _needs_keys_doc(delegated_ssh_ptr, (root_pub,)) is True
+
+    # End-to-end HTTP index caching, rollback enforcement, HTTP 503 reporting, and --offline.
+    origin = tmp_path / "origin"
+    store = ObjectStore.create(origin)
+    core = store.put(
+        canonical(
+            {
+                "tool": {
+                    "name": "ruff",
+                    "description": "",
+                    "kind": "pypi",
+                    "hosts": [],
+                },
+                "versions": [{"version": "1.0.0", "date": ""}],
+            }
+        )
+    )
+    base_tools = {"ruff": {"core": str(core), "record": "x"}}
+    ptr_http_v1 = sign_document(
+        {
+            "schema": 1,
+            "version": 1,
+            "expires": "2099-01-01T00:00:00Z",
+            "tools": base_tools,
+        },
+        ci1_seed,
+    )
+    ptr_http_v2 = sign_document(
+        {
+            "schema": 1,
+            "version": 2,
+            "expires": "2099-01-01T00:00:00Z",
+            "tools": base_tools,
+        },
+        ci2_seed,
+    )
+    ptr_revoked_v3 = sign_document(
+        {
+            "schema": 1,
+            "version": 3,
+            "expires": "2099-01-01T00:00:00Z",
+            "tools": base_tools,
+        },
+        ci1_seed,
+    )
+
+    url = "https://rollback.test"
+    served: dict[str, bytes] = {
+        f"{url}/pointer.json": json.dumps(ptr_http_v2).encode("utf-8"),
+        f"{url}/keys.json": json.dumps(keys_v2).encode("utf-8"),
+    }
+    fail_keys_503 = [False]
+    download_calls: list[str] = []
+
+    def fake_download(target_url: str) -> bytes:
+        download_calls.append(target_url)
+        if fail_keys_503[0] and target_url.endswith("/keys.json"):
+            raise FetchError(f"{target_url}: HTTP 503", status=503)
+        if target_url not in served:
+            raise FetchError(f"{target_url}: HTTP 404", status=404)
+        return served[target_url]
+
+    monkeypatch.setattr(_engine, "download", fake_download)
+    home = Home(tmp_path / "home")
+
+    # Offline before any online read refuses cleanly without calling download().
+    with pytest.raises(CatalogueError, match=r"no cached verified pointer\.json"):
+        Catalogue.at(url, home=home, offline=True, index_key=root_pub)
+    assert download_calls == []
+
+    # HTTP 503 fetching keys.json surfaces fetch failure rather than key mismatch.
+    fail_keys_503[0] = True
+    with pytest.raises(CatalogueError, match=r"keys\.json fetch failed"):
+        Catalogue.at(url, home=home, index_key=root_pub)
+    fail_keys_503[0] = False
+
+    # Online read verifies v2 pointer + v2 keys and caches them under home.index_dir(url).
+    cat_online = Catalogue.at(url, home=home, index_key=root_pub)
+    assert list(cat_online.tools) == ["ruff"]
+    idx_dir = home.index_dir(url)
+    assert (idx_dir / "pointer.json").is_file()
+    assert (idx_dir / KEYS_FILE).is_file()
+    assert json.loads((idx_dir / _INDEX_STATE_FILE).read_text(encoding="utf-8")) == {
+        "keys_version": 2,
+        "pointer_version": 2,
+        "source": url,
+    }
+
+    # Offline read succeeds from cached verified pointer/keys without calling download().
+    download_calls.clear()
+    cat_offline = Catalogue.at(url, home=home, offline=True, index_key=root_pub)
+    assert list(cat_offline.tools) == ["ruff"]
+    assert download_calls == []
+    assert isinstance(cat_offline.tools, _LazyTools)
+    assert cat_offline.tools.refresh("ruff") is False
+    assert download_calls == []
+
+    # Replaying older pointer v1 after observing v2 is refused.
+    served[f"{url}/pointer.json"] = json.dumps(ptr_http_v1).encode("utf-8")
+    served[f"{url}/keys.json"] = json.dumps(
+        sign_keys_document(
+            root_seed,
+            [
+                DelegatedKey(ci1_pub, expires="2099-01-01T00:00:00Z"),
+                DelegatedKey(ci2_pub, expires="2099-01-01T00:00:00Z"),
+            ],
+            version=2,
+        )
+    ).encode("utf-8")
+    with pytest.raises(CatalogueError, match="version rollback refused"):
+        Catalogue.at(url, home=home, index_key=root_pub)
+
+    # Replaying older keys.json v1 (revoked ci1 key signing pointer v3) is refused.
+    served[f"{url}/pointer.json"] = json.dumps(ptr_revoked_v3).encode("utf-8")
+    served[f"{url}/keys.json"] = json.dumps(keys_v1).encode("utf-8")
+    with pytest.raises(CatalogueError, match=r"keys\.json: version rollback refused"):
+        Catalogue.at(url, home=home, index_key=root_pub)
+
+    # Corrupt cached files and invalid root key error paths under offline / online reads.
+    (idx_dir / "pointer.json").write_text("{broken", encoding="utf-8")
+    with pytest.raises(CatalogueError, match=r"cached pointer\.json cannot be read"):
+        Catalogue.at(url, home=home, offline=True, index_key=root_pub)
+    (idx_dir / "pointer.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(CatalogueError, match=r"not a pointer document"):
+        Catalogue.at(url, home=home, offline=True, index_key=root_pub)
+    (idx_dir / "pointer.json").write_text(json.dumps(ptr_http_v2), encoding="utf-8")
+    (idx_dir / KEYS_FILE).write_text("{broken", encoding="utf-8")
+    with pytest.raises(CatalogueError, match=r"cached keys\.json cannot be read"):
+        Catalogue.at(url, home=home, offline=True, index_key=root_pub)
+    (idx_dir / KEYS_FILE).write_text("[]", encoding="utf-8")
+    with pytest.raises(CatalogueError, match=r"cached keys\.json is not a JSON object"):
+        Catalogue.at(url, home=home, offline=True, index_key=root_pub)
+    (idx_dir / KEYS_FILE).write_text(json.dumps(keys_v2), encoding="utf-8")
+    with pytest.raises(CatalogueError, match="no signature matches"):
+        Catalogue.at(url, home=home, offline=True, index_key=ci1_pub)
+    with pytest.raises(CatalogueError, match="unsupported public key format"):
+        Catalogue.at(url, home=home, index_key="rsa:invalid")
+
+    # Corrupt state.json resets gracefully to (0, 0) on fresh verification.
+    (idx_dir / _INDEX_STATE_FILE).write_text("{broken", encoding="utf-8")
+    served[f"{url}/pointer.json"] = json.dumps(ptr_http_v2).encode("utf-8")
+    served[f"{url}/keys.json"] = json.dumps(keys_v2).encode("utf-8")
+    assert list(Catalogue.at(url, home=home, index_key=root_pub).tools) == ["ruff"]
+    (idx_dir / _INDEX_STATE_FILE).write_text("[]", encoding="utf-8")
+    assert list(Catalogue.at(url, home=home, index_key=root_pub).tools) == ["ruff"]
+
+    # Root-signed HTTP index without keys.json also caches and reads cleanly offline.
+    direct_url = "https://direct-root.test"
+    direct_ptr = sign_document(
+        {
+            "schema": 1,
+            "version": 1,
+            "expires": "2099-01-01T00:00:00Z",
+            "tools": base_tools,
+        },
+        root_seed,
+    )
+    served[f"{direct_url}/pointer.json"] = json.dumps(direct_ptr).encode("utf-8")
+    assert list(Catalogue.at(direct_url, home=home, index_key=root_pub).tools) == [
+        "ruff"
+    ]
+    download_calls.clear()
+    assert list(
+        Catalogue.at(direct_url, home=home, offline=True, index_key=root_pub).tools
+    ) == ["ruff"]
+    assert download_calls == []

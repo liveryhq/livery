@@ -14,6 +14,7 @@ file:
 ```json
 {
   "algorithm": "sha256",
+  "expires": "2027-01-16T00:00:00Z",
   "schema": 1,
   "tools": {
     "<name>": {
@@ -22,6 +23,7 @@ file:
       "surface": "sha256:<surface-tree-digest>"
     }
   },
+  "version": 1,
   "signatures": [
     {
       "alg": "ed25519",
@@ -31,6 +33,16 @@ file:
   ]
 }
 ```
+
+Signed `pointer.json` documents carry a positive monotonic integer `version`
+and an RFC 3339 UTC `expires` timestamp inside the signed payload, and
+`keys.json` documents carry a positive monotonic integer `version`. Consumers
+persist verified `pointer.json`, `keys.json`, and per-index high-water marks
+`(keys_version, pointer_version)` under `<home>/indexes/<index-hash>/`: any
+lower `keys.json` or `pointer.json` version, expired `pointer.json`, or
+unversioned document after a version `>= 1` has been observed is refused, and
+`--offline` reads verify from the local cached documents without touching the
+network.
 
 Core tool data and CLI surface/stub data are strictly separated:
 

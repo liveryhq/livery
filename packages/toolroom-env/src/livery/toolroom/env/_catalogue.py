@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import re
+import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -38,6 +40,7 @@ from livery.strongroom import (
     digest_of,
 )
 from livery.strongroom import Store as ObjectStore
+from livery.toolroom.env._exclusive import exclusive
 from livery.toolroom.env._fingerprint import tree_fingerprint
 from livery.toolroom.env._home import Home
 from livery.toolroom.env._record import (
@@ -54,6 +57,7 @@ from livery.toolroom.env._signing import (
     KEYS_FILE,
     SIGNATURE_ALG,
     SK_SIGNATURE_ALG,
+    SSH_SIGNATURE_ALG,
     SignatureError,
     key_id,
     parse_root_keys,
@@ -435,7 +439,9 @@ class Catalogue:
                 signature verification, or is malformed.
         """
         verify_keys = _effective_index_keys(source, index_key)
-        pointer = _read_verified_pointer(source, verify_keys)
+        pointer = _read_verified_pointer(
+            source, verify_keys, home=home, offline=offline
+        )
         entries = _parse_pointer_entries(source, pointer)
         tier = _source_of(source)
         skips: list[str] = []
@@ -448,7 +454,9 @@ class Catalogue:
                 entries,
                 source,
                 deployments,
+                home=home,
                 verify_key=verify_keys,
+                offline=offline,
                 retry_http=isinstance(tier, HttpSource),
                 skips=skips,
             ),
@@ -494,7 +502,9 @@ class _LazyTools(Mapping[str, Listed]):
         source: str,
         deployments: dict[tuple[str, str, str], Deployment],
         *,
+        home: Home,
         verify_key: tuple[str, ...] = (),
+        offline: bool = False,
         retry_http: bool = False,
         skips: list[str] | None = None,
     ) -> None:
@@ -503,6 +513,8 @@ class _LazyTools(Mapping[str, Listed]):
         self._source = source
         self._deployments = deployments
         self._verify_key = verify_key
+        self._home = home
+        self._offline = offline
         self.retry_http = retry_http
         self.skips = skips if skips is not None else []
         self._read: dict[str, Listed] = {}
@@ -522,12 +534,16 @@ class _LazyTools(Mapping[str, Listed]):
         """
         from livery.toolroom.env import _fetch
 
+        if self._offline:
+            return False
         if name not in self._refreshed:
             self._refreshed.add(name)
             try:
                 fresh = _parse_pointer_entries(
                     self._source,
-                    _read_verified_pointer(self._source, self._verify_key),
+                    _read_verified_pointer(
+                        self._source, self._verify_key, home=self._home
+                    ),
                 )
             except CatalogueError:
                 return False
@@ -874,6 +890,16 @@ def _read_pointer(source: str) -> dict[str, Any]:
     return found
 
 
+_INDEX_STATE_FILE = "state.json"
+
+
+def _is_not_found(error: BaseException) -> bool:
+    """Whether *error* represents an HTTP 404 (absent file) rather than a 5xx/fault."""
+    if isinstance(error, Unreachable):
+        return error.status == 404
+    return "404" in str(error)
+
+
 def _read_keys(source: str) -> dict[str, Any] | None:
     """Read optional `keys.json` beside `pointer.json`, or `None` when absent."""
     parsed = urlparse(source)
@@ -883,14 +909,20 @@ def _read_keys(source: str) -> dict[str, Any] | None:
 
             try:
                 text = download(source.rstrip("/") + "/" + KEYS_FILE).decode("utf-8")
-            except (OSError, Unreachable):
-                return None
+            except (OSError, Unreachable) as error:
+                if _is_not_found(error):
+                    return None
+                raise CatalogueError(
+                    f"{source}: {KEYS_FILE} fetch failed ({error})"
+                ) from None
         else:
             path = Path(source) / KEYS_FILE
             if not path.is_file():
                 return None
             text = path.read_text(encoding="utf-8")
         found = json.loads(text)
+    except CatalogueError:
+        raise
     except (OSError, ValueError) as error:
         raise CatalogueError(
             f"{source}: {KEYS_FILE} cannot be read ({error})"
@@ -909,23 +941,168 @@ def _needs_keys_doc(pointer: Mapping[str, Any], root_keys: Sequence[str]) -> boo
     for entry in sigs:
         if (
             isinstance(entry, dict)
-            and entry.get("alg") in (SIGNATURE_ALG, SK_SIGNATURE_ALG)
+            and entry.get("alg") in (SIGNATURE_ALG, SSH_SIGNATURE_ALG, SK_SIGNATURE_ALG)
             and entry.get("keyid") not in root_kids
         ):
             return True
     return False
 
 
-def _read_verified_pointer(source: str, verify_keys: tuple[str, ...]) -> dict[str, Any]:
-    """Read `pointer.json` from *source* and verify its signature when keyed."""
+def _doc_version(document: Mapping[str, Any] | None) -> int:
+    if document is None:
+        return 0
+    raw = document.get("version")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+        return raw
+    return 0
+
+
+def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.{uuid.uuid4().hex[:8]}"
+    tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_index_state(index_dir: Path) -> tuple[int, int]:
+    path = index_dir / _INDEX_STATE_FILE
+    if not path.is_file():
+        return 0, 0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0, 0
+    if not isinstance(data, dict):
+        return 0, 0
+    raw_k = data.get("keys_version", 0)
+    raw_p = data.get("pointer_version", 0)
+    keys_ver = (
+        raw_k
+        if isinstance(raw_k, int) and not isinstance(raw_k, bool) and raw_k > 0
+        else 0
+    )
+    ptr_ver = (
+        raw_p
+        if isinstance(raw_p, int) and not isinstance(raw_p, bool) and raw_p > 0
+        else 0
+    )
+    return keys_ver, ptr_ver
+
+
+def _read_cached_index(
+    source: str, index_dir: Path
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    ptr_path = index_dir / POINTER
+    if not ptr_path.is_file():
+        raise CatalogueError(
+            f"{source}: offline mode has no cached verified {POINTER} in {index_dir};"
+            " run online once to populate the local cache"
+        )
+    try:
+        pointer = json.loads(ptr_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise CatalogueError(
+            f"{source}: cached {POINTER} cannot be read ({error})"
+        ) from None
+    if (
+        not isinstance(pointer, dict)
+        or pointer.get("schema") != POINTER_SCHEMA
+        or not isinstance(pointer.get("tools"), dict)
+    ):
+        raise CatalogueError(
+            f"{source}: cached {POINTER} is not a pointer document of schema"
+            f" {POINTER_SCHEMA}"
+        )
+    keys_path = index_dir / KEYS_FILE
+    keys_doc: dict[str, Any] | None = None
+    if keys_path.is_file():
+        try:
+            loaded_keys = json.loads(keys_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise CatalogueError(
+                f"{source}: cached {KEYS_FILE} cannot be read ({error})"
+            ) from None
+        if not isinstance(loaded_keys, dict):
+            raise CatalogueError(f"{source}: cached {KEYS_FILE} is not a JSON object")
+        keys_doc = loaded_keys
+    return pointer, keys_doc
+
+
+def _write_cached_index(
+    source: str,
+    index_dir: Path,
+    pointer: Mapping[str, Any],
+    keys_doc: Mapping[str, Any] | None,
+    *,
+    prev_keys_version: int,
+    prev_pointer_version: int,
+) -> None:
+    _atomic_write_json(index_dir / POINTER, pointer)
+    if keys_doc is not None:
+        _atomic_write_json(index_dir / KEYS_FILE, keys_doc)
+    _atomic_write_json(
+        index_dir / _INDEX_STATE_FILE,
+        {
+            "source": source.rstrip("/") if "://" in source else source,
+            "keys_version": max(prev_keys_version, _doc_version(keys_doc)),
+            "pointer_version": max(prev_pointer_version, _doc_version(pointer)),
+        },
+    )
+
+
+def _read_verified_pointer(
+    source: str,
+    verify_keys: tuple[str, ...],
+    *,
+    home: Home,
+    offline: bool = False,
+) -> dict[str, Any]:
+    """Read `pointer.json` from *source* or *home*'s cache when offline and verify."""
+    is_http = urlparse(source).scheme in ("http", "https")
+    if offline and is_http:
+        idx_dir = home.index_dir(source)
+        pointer, keys_doc = _read_cached_index(source, idx_dir)
+        min_keys_ver, min_ptr_ver = _read_index_state(idx_dir)
+        try:
+            verify_pointer(
+                pointer,
+                verify_keys,
+                keys_doc=keys_doc if _needs_keys_doc(pointer, verify_keys) else None,
+                min_version=min_ptr_ver,
+                min_keys_version=min_keys_ver,
+            )
+        except SignatureError as error:
+            raise CatalogueError(f"{source}: {error}") from error
+        return pointer
+
     pointer = _read_pointer(source)
     if not verify_keys:
         return pointer
     try:
         keys_doc = _read_keys(source) if _needs_keys_doc(pointer, verify_keys) else None
-        verify_pointer(pointer, verify_keys, keys_doc=keys_doc)
     except SignatureError as error:
         raise CatalogueError(f"{source}: {error}") from error
+    idx_dir = home.index_dir(source)
+    with exclusive(home.locks / f"index-{idx_dir.name}.lock"):
+        min_keys_ver, min_ptr_ver = _read_index_state(idx_dir)
+        try:
+            verify_pointer(
+                pointer,
+                verify_keys,
+                keys_doc=keys_doc,
+                min_version=min_ptr_ver,
+                min_keys_version=min_keys_ver,
+            )
+        except SignatureError as error:
+            raise CatalogueError(f"{source}: {error}") from error
+        _write_cached_index(
+            source,
+            idx_dir,
+            pointer,
+            keys_doc,
+            prev_keys_version=min_keys_ver,
+            prev_pointer_version=min_ptr_ver,
+        )
     return pointer
 
 
