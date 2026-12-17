@@ -29,7 +29,7 @@ required-contexts = ["gate"]
 judges = ["workflow.release.check-title"]
 entries = ["workflow.release.check-fresh"]
 
-[ci.jobs.merge.gate]
+[ci.jobs.merge.release-dispatch]
 entries = ["workflow.release.dispatch"]
 
 [ci.jobs.merge.govern]

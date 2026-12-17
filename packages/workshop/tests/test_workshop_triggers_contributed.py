@@ -280,9 +280,13 @@ def test_the_trigger_renders_as_its_own_workflow_on_github_and_gitea(
         'ci.run --trigger=host-audit --job=host-audit --os="${{ matrix.os }}"'
         ' --python="${{ matrix.python }}"' in runs
     )
-    # The job token and nothing more: no grant, no environment, no
-    # secret beyond the run's own.
-    assert "permissions" not in job and "environment" not in job
+    # The job token and nothing more: read-only permissions on GitHub, no
+    # write grant, no environment, no secret beyond the run's own.
+    assert "environment" not in job
+    if kind == "github":
+        assert job["permissions"] == {"contents": "read"}
+    else:
+        assert "permissions" not in job
     assert set(re.findall(r"secrets\.([A-Za-z_]+)", yaml.safe_dump(job))) <= {
         "GITHUB_TOKEN"
     }

@@ -872,3 +872,57 @@ def test_isolated_publish_orders_new_projects_by_fanout_and_collects_failures(
     assert "packages/aaa_leaf: iso-aaa_leaf upload rejected" in msg2
     assert "packages/child:" in msg2
     assert "receipts already cut: packages/sibling" in msg2
+
+
+def test_workshop_driver_version_validation_and_shell_guard(tmp_path: Path) -> None:
+    """WORKSHOP_DRIVER rejects comma injection and shell metacharacters."""
+    import shutil
+
+    from livery.workshop._isolated import (
+        isolated_override_shell_command,
+        validate_workshop_version,
+    )
+
+    for good in ("0.12.5", "1.0.0", "1.2.3a1", "2.0.0.dev0", "1.0.0+local"):
+        assert validate_workshop_version(good) == good
+
+    bad_payloads = (
+        "",
+        "1.0,evil-pkg",
+        "1.0; touch pwned",
+        "1.0$(touch pwned)",
+        "1.0`touch pwned`",
+        "1.0 @ https://evil.example/pkg.whl",
+        "--extra-index-url=https://evil.example",
+        "1.0'quote",
+        '1.0"quote',
+    )
+    for bad in bad_payloads:
+        with pytest.raises(ValueError, match="invalid workshop driver version"):
+            validate_workshop_version(bad)
+        if bad:
+            with pytest.raises(ValueError, match="invalid workshop driver version"):
+                isolated_command(
+                    tmp_path, "livery.workshop._publish_entry", workshop_version=bad
+                )
+
+    override_cmd = isolated_override_shell_command(
+        "livery.workshop._publish_entry", version_var="WORKSHOP_DRIVER"
+    )
+    # Single-quote-free so GitLab CI single-quoted script entries parse cleanly.
+    assert "'" not in override_cmd
+
+    shell = shutil.which("bash") or shutil.which("sh")
+    assert shell is not None
+    marker = tmp_path / "pwned"
+    for bad in ("1.0,evil-pkg", f"1.0; touch {marker}", f"1.0$(touch {marker})"):
+        res = subprocess.run(
+            [shell, "-c", override_cmd],
+            cwd=tmp_path,
+            env={**os.environ, "WORKSHOP_DRIVER": bad},
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 1, (bad, res.stdout, res.stderr)
+        assert "invalid workshop version" in res.stderr
+        assert not marker.exists()

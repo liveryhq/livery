@@ -13,6 +13,7 @@ transitive editable closure of that package (self-hosting repositories).
 
 from __future__ import annotations
 
+import re
 import shlex
 import tomllib
 from collections.abc import Sequence
@@ -24,6 +25,26 @@ DRIVER_DIST = "livery-workshop"
 
 #: The default PyPI simple index; omitted when it is the locked source.
 _PYPI_SIMPLE = "https://pypi.org/simple"
+
+#: Strict bare version pattern accepted for ``--workshop`` recovery overrides.
+#: Rejects commas (which ``uv --with`` splits into extra packages), whitespace,
+#: quotes, URLs, extras, markers, and all shell metacharacters.
+WORKSHOP_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*(?:[a-z0-9.+-]*)?$")
+
+
+def validate_workshop_version(version: str) -> str:
+    """Validate *version* as a single bare release version and return it.
+
+    Raises `ValueError` on any non-version payload (commas, whitespace,
+    URLs, extras, or shell metacharacters).
+    """
+    cleaned = version.strip()
+    if not cleaned or not WORKSHOP_VERSION_RE.fullmatch(cleaned):
+        raise ValueError(
+            f"invalid workshop driver version {version!r}; expected a bare"
+            " release version such as 0.12.5"
+        )
+    return cleaned
 
 
 def _lock_packages(lock_path: Path) -> list[dict[str, Any]]:
@@ -249,7 +270,8 @@ def isolated_command(
     """
     cmd = ["uv", "run", "--isolated", "--no-project"]
     if workshop_version:
-        cmd.extend(["--with", _with_extras(f"{package}=={workshop_version}", extras)])
+        safe_version = validate_workshop_version(workshop_version)
+        cmd.extend(["--with", _with_extras(f"{package}=={safe_version}", extras)])
     else:
         packages = _lock_packages(root / "uv.lock")
         seen_with: set[str] = set()
@@ -364,4 +386,14 @@ def isolated_override_shell_command(
     """Render the single-line version-override command for ``--workshop`` runs."""
     tail = shlex.join(["--", "python", "-I", "-m", module, *args])
     spec = _with_extras(package, extras)
-    return f'uv run --isolated --no-project --with "{spec}==${{{version_var}}}" {tail}'
+    # Single-quote-free POSIX case guard: safe inside GitLab single-quoted
+    # script entries and blocks uv --with comma injection and shell payloads.
+    guard = (
+        f'case "${{{version_var}}}" in'
+        ' ""|[!0-9]*|*[!0-9a-z.+-]*)'
+        ' echo "refused invalid workshop version" >&2; exit 1 ;; esac'
+    )
+    return (
+        f"{guard} && uv run --isolated --no-project"
+        f' --with "{spec}==${{{version_var}}}" {tail}'
+    )

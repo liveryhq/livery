@@ -824,12 +824,15 @@ def test_release_workflow_verifies_ref_ancestry_before_entering_workspace(
     _git(work, "push", "origin", "evil-branch")
 
     cmd = (
-        'git fetch --no-tags origin "${GITHUB_REF_NAME:-main}" && '
+        'git fetch --no-tags origin "main" && '
         "git merge-base --is-ancestor HEAD FETCH_HEAD || "
         '(echo "refused: $TARGET_REF is not an ancestor of '
-        '${GITHUB_REF_NAME:-main}" >&2; exit 1)'
+        'main" >&2; exit 1)'
     )
-    # Non-ancestor feature branch commit must be refused.
+    assert 'git fetch --no-tags origin "main"' in release
+    assert "GITHUB_REF_NAME" not in release
+    # Non-ancestor feature branch commit must be refused even if GITHUB_REF_NAME
+    # is set to the attacker's branch (dispatched via --ref evil-branch).
     import os
     import shutil
     import sys
@@ -850,7 +853,7 @@ def test_release_workflow_verifies_ref_ancestry_before_entering_workspace(
         cwd=work,
         env={
             **os.environ,
-            "GITHUB_REF_NAME": "main",
+            "GITHUB_REF_NAME": "evil-branch",
             "TARGET_REF": evil_sha,
         },
         capture_output=True,

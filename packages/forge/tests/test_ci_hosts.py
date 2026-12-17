@@ -1025,3 +1025,104 @@ def test_gitlab_image_uses_trixie_and_gate_python() -> None:
     )
     rendered_fallback = ci_host("gitlab-ci").render(fallback)[".gitlab-ci.yml"]
     assert "image: ghcr.io/astral-sh/uv:python3.13-trixie" in rendered_fallback
+
+
+def test_run_only_host_step_and_parenthesised_if_precedence() -> None:
+    """Run-only HostStepSpec keeps its own if/env, and joined || if clauses wrap."""
+    spec = CIWorkspaceSpec(
+        prog="fm",
+        default_branch="trunk",
+        due_triggers=("deploy",),
+        triggers=(
+            CITriggerSpec(
+                name="deploy",
+                workflow="deploy.yml",
+                events=("schedule", "workflow_dispatch"),
+                cron="0 4 * * *",
+                ref_input="ref",
+                inputs=(
+                    WorkflowInputSpec("ref", "commit", required=True),
+                    WorkflowInputSpec("workshop", "driver", required=False),
+                ),
+                jobs=(
+                    CIJobSpec(
+                        name="ship",
+                        trigger="deploy",
+                        if_condition=(
+                            "github.event_name == 'schedule'"
+                            " || github.event_name == 'workflow_dispatch'"
+                        ),
+                        host_steps=(
+                            HostStepSpec(
+                                run="echo ok",
+                                if_condition="success()",
+                                env=(("FLAG", "enabled"),),
+                            ),
+                        ),
+                    ),
+                    CIJobSpec(
+                        name="iso",
+                        trigger="deploy",
+                        isolated_command=(
+                            "uv run --isolated --no-project -- python -I -m demo"
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+    rendered = ci_host("github-actions").render(spec)[".github/workflows/deploy.yml"]
+    doc = yaml.safe_load(rendered)
+    # Joined job if: wraps the top-level || clause so && does not steal precedence.
+    assert doc["jobs"]["ship"]["if"] == (
+        "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
+        " && needs.due.outputs.ship == 'true'"
+    )
+    # Every job declares explicit permissions, including due and read-only jobs.
+    assert doc["jobs"]["due"]["permissions"] == {"contents": "read"}
+    assert doc["jobs"]["ship"]["permissions"] == {"contents": "read"}
+    assert doc["jobs"]["iso"]["permissions"] == {"contents": "read"}
+    # Run-only host step stays a separate list item with its own if and env.
+    last_step = doc["jobs"]["ship"]["steps"][-1]
+    assert last_step == {
+        "if": "success()",
+        "env": {"FLAG": "enabled"},
+        "run": "echo ok",
+    }
+    # Verify ref checks spec.default_branch, never GITHUB_REF_NAME.
+    by_name = {s.get("name"): s for s in doc["jobs"]["ship"]["steps"]}
+    assert (
+        'git fetch --no-tags origin "trunk"'
+        in by_name["Verify ref is on default branch"]["run"]
+    )
+    assert "GITHUB_REF_NAME" not in by_name["Verify ref is on default branch"]["run"]
+    # Pin the driver passes inputs.workshop through env:, never inside run:.
+    driver_step = by_name["Pin the driver"]
+    assert driver_step["env"] == {"WORKSHOP_DRIVER": "${{ inputs.workshop }}"}
+    assert driver_step["shell"] == "bash"
+    assert "${{ inputs." not in driver_step["run"]
+    # Isolated non-push job without ref_input sets persist-credentials: false.
+    iso_only = CIWorkspaceSpec(
+        prog="fm",
+        triggers=(
+            CITriggerSpec(
+                name="govern",
+                workflow="govern.yml",
+                events=("push",),
+                jobs=(
+                    CIJobSpec(
+                        name="govern",
+                        trigger="govern",
+                        isolated_command=(
+                            "uv run --isolated --no-project -- python -I -m demo"
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+    iso_doc = yaml.safe_load(
+        ci_host("github-actions").render(iso_only)[".github/workflows/govern.yml"]
+    )
+    co = iso_doc["jobs"]["govern"]["steps"][0]
+    assert co["with"]["persist-credentials"] is False

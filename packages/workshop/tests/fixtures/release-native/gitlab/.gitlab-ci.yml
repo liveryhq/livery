@@ -58,9 +58,9 @@ check:
 # forge for the jobs it needs, and stamp the tree a green run proved; a
 # red run is judged too. The stamp composes a narrowed run with the record
 # of the tree its legs measured from, and names the two commits a merge
-# checkout joined. On a push to main the same job then dispatches the
-# release wave, runs what the extensions add to the merge trigger, and
-# runs the janitor.
+# checkout joined. On a push to main the same job runs what the extensions
+# add to the merge gate and the janitor; the merge trigger's release-
+# dispatch job starts the release wave after the gate succeeds.
 gate:
   stage: check
   image: ghcr.io/astral-sh/uv:python3.13-trixie
@@ -80,6 +80,22 @@ gate:
     - git remote set-url origin "${CI_SERVER_PROTOCOL}://oauth2:${GITLAB_PUSH_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/${CI_PROJECT_PATH}.git"
     - source setup.sh gitlab
     - fm ci.run --trigger=pull-request --job=gate
+
+# Dispatch the release wave after a green merge to main. Kept off the
+# pull-request gate so no pull-request job carries actions: write.
+release-dispatch:
+  stage: release
+  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  needs: [gate]
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
+  script:
+    - source setup.sh gitlab
+    - fm ci.run --trigger=merge --job=release-dispatch
 
 # The repository settings reconciled when the merge changed a contract or
 # the owners file. The commit's own file list decides whether anything is
@@ -150,7 +166,7 @@ build:
       when: never
     - if: '$FORGE_WORKFLOW == "release.yml"'
   script:
-    - 'git merge-base --is-ancestor "$ref" HEAD || (echo "refused: $ref is not an ancestor of $CI_COMMIT_REF_NAME" >&2; exit 1)'
+    - '[ "$CI_COMMIT_REF_NAME" = "$CI_DEFAULT_BRANCH" ] && git merge-base --is-ancestor "$ref" HEAD || (echo "refused: $ref is not an ancestor of $CI_DEFAULT_BRANCH" >&2; exit 1)'
     - git checkout --quiet "$ref"
     - source setup.sh gitlab
     - fm release.driver --workshop="$workshop"
@@ -171,7 +187,7 @@ wheels:
       when: never
     - if: '$FORGE_WORKFLOW == "release.yml"'
   script:
-    - 'git merge-base --is-ancestor "$ref" HEAD || (echo "refused: $ref is not an ancestor of $CI_COMMIT_REF_NAME" >&2; exit 1)'
+    - '[ "$CI_COMMIT_REF_NAME" = "$CI_DEFAULT_BRANCH" ] && git merge-base --is-ancestor "$ref" HEAD || (echo "refused: $ref is not an ancestor of $CI_DEFAULT_BRANCH" >&2; exit 1)'
     - git checkout --quiet "$ref"
     - source setup.sh gitlab
     - fm release.driver --workshop="$workshop"
@@ -197,10 +213,10 @@ publish:
       when: never
     - if: '$FORGE_WORKFLOW == "release.yml"'
   script:
-    - 'git merge-base --is-ancestor "$ref" HEAD || (echo "refused: $ref is not an ancestor of $CI_COMMIT_REF_NAME" >&2; exit 1)'
+    - '[ "$CI_COMMIT_REF_NAME" = "$CI_DEFAULT_BRANCH" ] && git merge-base --is-ancestor "$ref" HEAD || (echo "refused: $ref is not an ancestor of $CI_DEFAULT_BRANCH" >&2; exit 1)'
     - git checkout --quiet "$ref"
     - git fetch --tags
     - git remote set-url origin "${CI_SERVER_PROTOCOL}://oauth2:${GITLAB_PUSH_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/${CI_PROJECT_PATH}.git"
     - 'if ! command -v uv >/dev/null 2>&1; then _uv_dir="${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/any"; [ -x "$_uv_dir/uv" ] || curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2; export PATH="$_uv_dir:$PATH"; fi'
-    - 'if [ -n "${workshop:-}" ]; then uv run --isolated --no-project --with "livery-workshop==${workshop}" -- python -I -m livery.workshop._publish_entry; else uv run --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._publish_entry; fi'
+    - 'if [ -n "${workshop:-}" ]; then case "${workshop}" in ""|[!0-9]*|*[!0-9a-z.+-]*) echo "refused invalid workshop version" >&2; exit 1 ;; esac && uv run --isolated --no-project --with "livery-workshop==${workshop}" -- python -I -m livery.workshop._publish_entry; else uv run --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._publish_entry; fi'
 
