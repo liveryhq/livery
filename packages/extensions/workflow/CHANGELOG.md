@@ -2,6 +2,12 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.6.1] - 2026-12-17
+
+### Fixed
+
+- Run apply_project in freshly synced venv after uv sync by @willemkokke
+
 ## [0.6.0] - 2026-12-17
 
 ### Added
