@@ -138,7 +138,7 @@ if TYPE_CHECKING:
     from livery.forge._types import StateFilter as StateFilter
     from livery.forge._types import Step as Step
 
-__version__ = "0.15.0"
+__version__ = "0.15.1"
 
 __all__ = [
     "ACTION_PINS",
