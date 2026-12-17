@@ -704,3 +704,46 @@ def test_github_app_manifest_output_dir_dry_run_personal_and_refusals(
     assert meta["app_id"] == 555
     assert meta["secret"] == "FORGE_ADMIN_APP_KEY"
     assert "pem" not in meta
+
+
+def test_non_python_registry_routes_token_into_publish_env_and_omits_pypi_token(
+    tmp_path: Path,
+) -> None:
+    """Non-Python registry token-env routes into publish and omits PYPI_TOKEN."""
+    import yaml
+
+    from livery.workshop._ci_generate import generate
+    from workshop_installed import ensure_example_registries
+
+    ensure_example_registries("conan")
+    root = _workspace(
+        tmp_path / "cpp-only",
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n\n'
+        '[[registries.conan]]\nurl = "https://conan.example"\n'
+        'token-env = "CONAN_PUBLISH_TOKEN"\n',
+    )
+    pkg = root / "packages" / "native-lib"
+    pkg.mkdir(parents=True)
+    (pkg / "workshop.toml").write_text(
+        'name = "acme-native-lib"\nextensions = ["conan"]\n', encoding="utf-8"
+    )
+
+    creds = {c.name: c for c in all_credentials(root)}
+    assert creds["registry-conan"].secret == "CONAN_PUBLISH_TOKEN"
+    assert creds["registry-conan"].environment == "publish"
+
+    release_doc = yaml.safe_load(generate(root)[".github/workflows/release.yml"])
+    publish_job = release_doc["jobs"]["publish"]
+    assert publish_job["environment"] == "publish"
+    assert "id-token" not in publish_job.get("permissions", {})
+    publish_step = next(
+        s for s in publish_job["steps"] if s.get("name") == "Publish the wave"
+    )
+    step_env = publish_step["env"]
+    assert step_env["CONAN_PUBLISH_TOKEN"] == "${{ secrets.CONAN_PUBLISH_TOKEN }}"
+    assert step_env["FORGE_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
+    assert "UV_PUBLISH_TOKEN" not in step_env
+    assert "PYPI_TOKEN" not in str(step_env)
+    assert "secrets.FORGE_TOKEN" not in str(publish_job)

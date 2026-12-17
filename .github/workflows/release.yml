@@ -69,16 +69,64 @@ jobs:
           include-hidden-files: true
           retention-days: 1
   # The wave: verify prebuilt distributions in isolation, publish the ref,
-  # and cut the receipt tags after the index confirms each member. The
-  # receipt push carries the automation token where there is one: the
-  # default job token may not push a ref whose commit carries a workflow
-  # file that differs from the tip's.
+  # and cut the receipt tags after the index confirms each member. Uses
+  # the default job token on GitHub so the publish environment never holds
+  # a workflows-scoped FORGE_TOKEN; if GitHub rejects a tag push over a
+  # workflow-file diff, deferred receipts hand off to the conditional
+  # receipts job.
   publish:
     needs: [build]
     permissions:
       id-token: write
       contents: write
     environment: pypi
+    runs-on: ubuntu-latest
+    outputs:
+      pending_receipts: ${{ steps.publish.outputs.pending_receipts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          filter: blob:none
+      - name: Verify ref is on default branch
+        shell: bash
+        env:
+          TARGET_REF: ${{ inputs.ref }}
+        run: >-
+          git fetch --no-tags origin "main" &&
+          git merge-base --is-ancestor HEAD FETCH_HEAD ||
+          (echo "refused: $TARGET_REF is not an ancestor of main" >&2; exit 1)
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.13.12"
+          enable-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: dists*
+          path: packages
+          merge-multiple: true
+      - id: publish
+        name: Publish the wave
+        env:
+          FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
+          TARGET_REF: ${{ inputs.ref }}
+          WORKSHOP_DRIVER: ${{ inputs.workshop }}
+          GIT_COMMITTER_NAME: fm
+          GIT_COMMITTER_EMAIL: fm@fm.invalid
+        shell: bash
+        run: if [ -n "${WORKSHOP_DRIVER:-}" ]; then case "${WORKSHOP_DRIVER}" in ""|[!0-9]*|*[!0-9a-z.+-]*) echo "refused invalid workshop version" >&2; exit 1 ;; esac && uv run --no-config --isolated --no-project --default-index https://pypi.org/simple --with "livery-workshop==${WORKSHOP_DRIVER}" -- python -I -m livery.workshop._publish_entry; else _t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$" && uv venv --no-config "$_t1" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-workshop.txt && uv pip install --no-config --no-deps --no-index --python "$_t1" ./packages/footman ./packages/forge ./packages/toolroom ./packages/git ./packages/strongroom ./packages/toolroom-env ./packages/workshop && uv run --no-config --no-project --python "$_t1" -- python -I -m livery.workshop._publish_entry; fi
+  # Fallback receipt tag push: runs only when publish hit GitHub's
+  # workflow-file restriction on GITHUB_TOKEN. Re-verifies each version is
+  # served on the index before cutting receipt tags with the automation
+  # token.
+  receipts:
+    if: needs.publish.outputs.pending_receipts == 'true'
+    needs: [build, publish]
+    permissions:
+      contents: write
+    environment: automation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,13 +152,12 @@ jobs:
           pattern: dists*
           path: packages
           merge-multiple: true
-      - name: Publish the wave
+      - name: Push deferred receipt tags
         env:
           FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}
-          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
           TARGET_REF: ${{ inputs.ref }}
           WORKSHOP_DRIVER: ${{ inputs.workshop }}
           GIT_COMMITTER_NAME: fm
           GIT_COMMITTER_EMAIL: fm@fm.invalid
         shell: bash
-        run: if [ -n "${WORKSHOP_DRIVER:-}" ]; then case "${WORKSHOP_DRIVER}" in ""|[!0-9]*|*[!0-9a-z.+-]*) echo "refused invalid workshop version" >&2; exit 1 ;; esac && uv run --isolated --no-project --with "livery-workshop==${WORKSHOP_DRIVER}" -- python -I -m livery.workshop._publish_entry; else uv run --isolated --no-project --with ./packages/footman --with ./packages/forge --with ./packages/toolroom --with ./packages/git --with ./packages/strongroom --with ./packages/toolroom-env --with ./packages/workshop -- python -I -m livery.workshop._publish_entry; fi
+        run: if [ -n "${WORKSHOP_DRIVER:-}" ]; then case "${WORKSHOP_DRIVER}" in ""|[!0-9]*|*[!0-9a-z.+-]*) echo "refused invalid workshop version" >&2; exit 1 ;; esac && uv run --no-config --isolated --no-project --default-index https://pypi.org/simple --with "livery-workshop==${WORKSHOP_DRIVER}" -- python -I -m livery.workshop._publish_entry --receipts-only; else _t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$" && uv venv --no-config "$_t1" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-workshop.txt && uv pip install --no-config --no-deps --no-index --python "$_t1" ./packages/footman ./packages/forge ./packages/toolroom ./packages/git ./packages/strongroom ./packages/toolroom-env ./packages/workshop && uv run --no-config --no-project --python "$_t1" -- python -I -m livery.workshop._publish_entry --receipts-only; fi

@@ -198,7 +198,7 @@ class GovernanceContribution:
 DEFAULT_ENVIRONMENTS: dict[str, str] = {
     "govern": "govern",
     "automation": "automation",
-    "pypi": "pypi",
+    "publish": "publish",
 }
 
 
@@ -279,9 +279,12 @@ _PRIVILEGED_ROOT_PATHS: tuple[str, ...] = (
     "/setup.sh",
     "/tasks.py",
     f"/{PROJECT_FILE}",
+    "/uv.toml",
     "/uv.lock",
     "/toolroom.lock",
     "/.repo.env",
+    f"/{GOVERNANCE_MANIFEST}",
+    "/.workshop-pins/",
 )
 
 
@@ -335,6 +338,37 @@ def _isolated_closure_paths(root: Path) -> tuple[str, ...]:
     return tuple(patterns)
 
 
+def _governance_extension_paths(root: Path) -> tuple[str, ...]:
+    """Local workspace packages whose ``extension.toml`` declares ``[governance]``."""
+    import tomllib
+
+    from livery.workshop._packages import discover_packages
+
+    try:
+        packages = discover_packages(root)
+    except Exception:
+        return ()
+    patterns: list[str] = []
+    for pkg in packages:
+        src_root = pkg.directory / "src"
+        search_root = src_root if src_root.is_dir() else pkg.directory
+        decl_files = sorted(
+            search_root.rglob("extension.toml"), key=lambda path: path.as_posix()
+        )
+        for decl in decl_files:
+            try:
+                data = tomllib.loads(decl.read_text("utf-8"))
+            except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+                continue
+            gov = data.get("governance")
+            if isinstance(gov, dict) and gov:
+                pattern = _repo_dir_pattern(pkg.path)
+                if pattern and pattern not in patterns:
+                    patterns.append(pattern)
+                break
+    return tuple(patterns)
+
+
 def _runner_guarded_package_contracts(root: Path) -> tuple[str, ...]:
     """Package contracts declaring ``[ci] runners`` or ``[[ci.test-routes]]``."""
     from livery.workshop._packages import discover_packages
@@ -378,6 +412,7 @@ def privileged_paths(root: Path) -> tuple[str, ...]:
         if pattern:
             paths.append(pattern)
     paths.extend(_isolated_closure_paths(root))
+    paths.extend(_governance_extension_paths(root))
     paths.extend(_runner_guarded_package_contracts(root))
     return tuple(dict.fromkeys(paths))
 
@@ -1342,6 +1377,7 @@ GOVERNED_PATHS = (
     "CODEOWNERS",
     ".gitea/CODEOWNERS",
     ".github/CODEOWNERS",
+    ".gitlab/CODEOWNERS",
 )
 
 

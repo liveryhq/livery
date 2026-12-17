@@ -40,4 +40,5 @@ jobs:
           FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}
           GIT_COMMITTER_NAME: fm
           GIT_COMMITTER_EMAIL: fm@fm.invalid
-        run: uv run --isolated --no-project --with ./packages/footman --with ./packages/forge --with ./packages/toolroom --with ./packages/git --with ./packages/strongroom --with ./packages/toolroom-env --with ./packages/workshop --with ./packages/extensions/queue -- python -I -m livery.extensions.queue._entry
+        shell: bash
+        run: _t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$" && uv venv --no-config "$_t1" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-extensions-queue.txt && uv pip install --no-config --no-deps --no-index --python "$_t1" ./packages/footman ./packages/forge ./packages/toolroom ./packages/git ./packages/strongroom ./packages/toolroom-env ./packages/workshop ./packages/extensions/queue && uv run --no-config --no-project --python "$_t1" -- python -I -m livery.extensions.queue._entry

@@ -135,6 +135,7 @@ def test_a_job_another_job_of_its_point_waits_for_sits_before_it() -> None:
         assert [job.name for job in trigger_by_name(None)["release"].jobs] == [
             "build",
             "publish",
+            "receipts",
             "book",
         ]
         # A join of the publish job on its own point adds its needs to the
@@ -149,6 +150,7 @@ def test_a_job_another_job_of_its_point_waits_for_sits_before_it() -> None:
             "build",
             "book",
             "publish",
+            "receipts",
         ]
         publish = next(job for job in release.jobs if job.name == "publish")
         assert publish.needs == ("build", "book")

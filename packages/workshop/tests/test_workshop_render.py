@@ -487,9 +487,12 @@ def test_the_release_shell_is_dispatched_with_a_ref_and_publishes_it(
     assert inputs["workshop"]["required"] is False
     assert inputs["workshop"]["default"] == ""
     # A pure workspace that is not a home: unprivileged build followed
-    # by isolated publish, no wheels job, no templates job.
+    # by isolated publish (plus GitHub's conditional receipts fallback job),
+    # no wheels job, no templates job.
     jobs = doc["jobs"]
-    assert list(jobs) == ["build", "publish"]
+    assert list(jobs) == (
+        ["build", "publish", "receipts"] if kind == "github" else ["build", "publish"]
+    )
     build = jobs["build"]
     assert "needs" not in build and "if" not in build
     assert "environment" not in build
@@ -530,12 +533,33 @@ def test_the_release_shell_is_dispatched_with_a_ref_and_publishes_it(
     )
     assert checkout["ref"] == "${{ inputs.ref }}"
     assert checkout["fetch-depth"] == 0
-    # The receipt push rides the checkout's credential.
+    # On GitHub, publish uses only GITHUB_TOKEN (never FORGE_TOKEN) and hands off
+    # workflow-diff tag refusals to the conditional receipts job; on Gitea,
+    # protected tags still require FORGE_TOKEN on publish directly.
     if kind == "github":
-        assert checkout["token"] == "${{ secrets.FORGE_TOKEN || github.token }}"
-        assert publish["environment"] == "pypi"
+        assert "token" not in checkout
+        assert publish["environment"] == "publish"
         assert publish["permissions"] == {"id-token": "write", "contents": "write"}
-        assert _secrets(publish) == {"FORGE_TOKEN", "GITHUB_TOKEN", "PYPI_TOKEN"}
+        assert _secrets(publish) == {"GITHUB_TOKEN", "PYPI_TOKEN"}
+        assert publish["outputs"] == {
+            "pending_receipts": "${{ steps.publish.outputs.pending_receipts }}"
+        }
+        receipts = jobs["receipts"]
+        assert receipts["needs"] == ["build", "publish"]
+        assert receipts["if"] == "needs.publish.outputs.pending_receipts == 'true'"
+        assert receipts["environment"] == "automation"
+        assert receipts["permissions"] == {"contents": "write"}
+        receipts_checkout = next(
+            step["with"]
+            for step in receipts["steps"]
+            if str(step.get("uses", "")).startswith("actions/checkout")
+        )
+        assert (
+            receipts_checkout["token"] == "${{ secrets.FORGE_TOKEN || github.token }}"
+        )
+        assert _secrets(receipts) == {"FORGE_TOKEN", "GITHUB_TOKEN"}
+        receipts_runs = "\n".join(str(s.get("run", "")) for s in receipts["steps"])
+        assert "--receipts-only" in receipts_runs
     else:
         assert checkout["token"] == "${{ secrets.FORGE_TOKEN }}"
         assert "permissions" not in publish and "environment" not in publish
@@ -568,7 +592,7 @@ def test_wheel_platforms_render_the_wheels_job_before_the_wave(
     (member / "pyproject.toml").write_text('[project]\nname = "acme-native"\n')
     text = generate(root)[".github/workflows/release.yml"]
     jobs = _doc(text)["jobs"]
-    assert list(jobs) == ["build", "wheels", "publish"]
+    assert list(jobs) == ["build", "wheels", "publish", "receipts"]
     wheels = jobs["wheels"]
     assert wheels["strategy"]["matrix"] == {"os": ["ubuntu-latest", "macos-latest"]}
     assert _calls(wheels) == [

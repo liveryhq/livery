@@ -21,17 +21,21 @@ import pytest
 from workshop_extension_fakes import fake_extensions
 from workshop_installed import skip_unless_installed
 
-LOCK = """\
-version = 1
-
-[[package]]
-name = "something"
-version = "1.0.0"
-
-[[package]]
-name = "uv"
-version = "0.12.7"
-"""
+LOCK = (
+    "version = 1\n\n"
+    "[[package]]\n"
+    'name = "something"\n'
+    'version = "1.0.0"\n\n'
+    "[[package]]\n"
+    'name = "uv"\n'
+    'version = "0.12.7"\n\n'
+    "[[package]]\n"
+    'name = "livery-workshop"\n'
+    'version = "0.12.0"\n'
+    'source = { registry = "https://pypi.org/simple" }\n'
+    'wheels = [{ url = "https://files.pythonhosted.org/'
+    'livery_workshop-0.12.0-py3-none-any.whl", hash = "sha256:' + "a" * 64 + '" }]\n'
+)
 
 LOCK_WITHOUT_UV = """\
 version = 1
@@ -123,8 +127,10 @@ def test_no_rendered_workflow_spells_uv_run(tmp_path: Path) -> None:
                 continue
             # Workspace jobs enter through setup.sh and call fm bare; the only
             # permitted `uv run` in a rendered workflow is a static Tier 1
-            # isolated invocation (`uv run --isolated --no-project`).
-            scrubbed = content.replace("uv run --isolated --no-project", "")
+            # isolated invocation (`uv run --no-config ...`).
+            scrubbed = content.replace(
+                "uv run --no-config --isolated --no-project", ""
+            ).replace("uv run --no-config --no-project", "")
             assert "uv run" not in scrubbed, f"{kind}: {path}"
             assert "uv sync" not in content, f"{kind}: {path}"
             assert "tomllib" not in content, f"{kind}: {path}"

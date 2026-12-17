@@ -144,4 +144,4 @@ jobs:
             fi
             export PATH="$_uv_dir:$PATH"
           fi
-          uv run --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._govern_entry --if-changed
+          uv run --no-config --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._govern_entry --if-changed

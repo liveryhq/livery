@@ -736,7 +736,7 @@ def test_privileged_jobs_use_default_and_overridden_environments_without_extra_o
     assert "id-token: write" not in scheduled_block
 
     release_block = files[".github/workflows/release.yml"]
-    assert "    environment: pypi\n" in release_block
+    assert "    environment: publish\n" in release_block
     assert "      id-token: write\n" in release_block
 
     cfg = contract_config(root)
@@ -744,14 +744,14 @@ def test_privileged_jobs_use_default_and_overridden_environments_without_extra_o
     assert [(e.name, e.protected_branches_only) for e in cfg.environments] == [
         ("govern", True),
         ("automation", True),
-        ("pypi", True),
+        ("publish", True),
     ]
 
     # Custom overrides under [ci.environments] flow into both YAML and configure.
     (root / "workshop.toml").write_text(
         (root / "workshop.toml").read_text()
         + '\n[ci.environments]\ngovern = "sec-admin"\nautomation = "sec-automation"\n'
-        'pypi = "sec-pypi"\n'
+        'publish = "sec-pypi"\n'
     )
     files = generate(root)
     assert "    environment: sec-admin\n" in files[".github/workflows/ci.yml"]
@@ -967,7 +967,12 @@ def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
         "[[package]]\n"
         'name = "livery-workshop"\n'
         'version = "0.12.0"\n'
-        'source = { registry = "https://pypi.org/simple" }\n\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        'wheels = [{ url = "https://files.pythonhosted.org/'
+        'livery_workshop-0.12.0-py3-none-any.whl", hash = "sha256:'
+        + "a"
+        * 64
+        + '" }]\n\n'
         "[[package]]\n"
         'name = "demo-helper"\n'
         'version = "0.1.0"\n'
@@ -1041,7 +1046,7 @@ def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
             )
             assert "/packages/unrelated/ @alice" not in lines
 
-        # Rendered workflow uses a single-line static uv run --isolated command.
+        # Rendered workflow uses config-isolated uv venv + --no-deps --no-index.
         (root / "workshop.toml").write_text(
             '[workspace]\nextensions = []\n\n[forge]\nkind = "github"\n'
             'owner = "acme"\n\n'
@@ -1052,10 +1057,15 @@ def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
         files = generate(root)
         queue_yml = files[".github/workflows/queue.yml"]
         assert "tomllib" not in queue_yml
+        assert "uv venv --no-config" in queue_yml
         assert (
-            "uv run --isolated --no-project --with ./packages/helper"
-            " --with ./packages/queue -- python -I -m demo_queue._entry"
+            'uv pip install --no-config --no-deps --no-index --python "$_t1"'
+            " ./packages/helper ./packages/queue"
         ) in queue_yml
+        assert (
+            'uv run --no-config --no-project --python "$_t1"'
+            " -- python -I -m demo_queue._entry" in queue_yml
+        )
         assert "./packages/unrelated" not in queue_yml
 
         # On GitLab, the governance guard renders both in [governance][2].
@@ -1372,3 +1382,43 @@ def test_strict_when_conditional_protection_resolves_purely_from_data(
     rendered_batched = render_governance_manifest(resolved_batched)
     assert rendered_batched is not None and "strict = false" in rendered_batched
     assert "strict-when" not in rendered_batched
+
+
+def test_privileged_paths_includes_uv_toml_pins_manifest_and_governance_extensions(
+    tmp_path: Path,
+) -> None:
+    """privileged_paths guards uv.toml, manifest, pins, and [governance] extensions."""
+    from livery.workshop._governance import GOVERNED_PATHS, privileged_paths
+
+    root = tmp_path / "ws"
+    (root / "packages" / "gov-ext" / "src" / "gov_ext").mkdir(parents=True)
+    (root / "packages" / "plain-ext" / "src" / "plain_ext").mkdir(parents=True)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = []\n\n[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+    (root / "packages" / "gov-ext" / "workshop.toml").write_text(
+        'name = "gov-ext"\n', encoding="utf-8"
+    )
+    (root / "packages" / "gov-ext" / "src" / "gov_ext" / "extension.toml").write_text(
+        '[extension]\ndescription = "governs labels"\napi-version = 1\n\n'
+        "[governance]\nlabels = []\n",
+        encoding="utf-8",
+    )
+    (root / "packages" / "plain-ext" / "workshop.toml").write_text(
+        'name = "plain-ext"\n', encoding="utf-8"
+    )
+    (
+        root / "packages" / "plain-ext" / "src" / "plain_ext" / "extension.toml"
+    ).write_text(
+        '[extension]\ndescription = "no governance"\napi-version = 1\n',
+        encoding="utf-8",
+    )
+
+    paths = privileged_paths(root)
+    assert "/uv.toml" in paths
+    assert "/.workshop-governance.toml" in paths
+    assert "/.workshop-pins/" in paths
+    assert "/packages/gov-ext/" in paths
+    assert "/packages/plain-ext/" not in paths
+    assert ".gitlab/CODEOWNERS" in GOVERNED_PATHS

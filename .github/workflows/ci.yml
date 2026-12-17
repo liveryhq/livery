@@ -262,7 +262,8 @@ jobs:
       - name: Govern
         env:
           FORGE_ADMIN_TOKEN: ${{ secrets.FORGE_ADMIN_TOKEN }}
-        run: uv run --isolated --no-project --with ./packages/footman --with ./packages/forge --with ./packages/toolroom --with ./packages/git --with ./packages/strongroom --with ./packages/toolroom-env --with ./packages/workshop -- python -I -m livery.workshop._govern_entry --if-changed
+        shell: bash
+        run: _t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$" && uv venv --no-config "$_t1" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-workshop.txt && uv pip install --no-config --no-deps --no-index --python "$_t1" ./packages/footman ./packages/forge ./packages/toolroom ./packages/git ./packages/strongroom ./packages/toolroom-env ./packages/workshop && uv run --no-config --no-project --python "$_t1" -- python -I -m livery.workshop._govern_entry --if-changed
   # The forge's pages deploy of the site the gate job uploaded: no
   # checkout and no entry, the pages environment alone.
   pages:
@@ -341,4 +342,5 @@ jobs:
           CLOUDFLARE_WORKERS_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: uv run --isolated --no-project --with ./packages/footman --with ./packages/forge --with ./packages/toolroom --with ./packages/git --with ./packages/strongroom --with ./packages/toolroom-env --with ./packages/workshop --with ./packages/extensions/cloudflare -- python -I -m livery.extensions.cloudflare._entry --kind=workers
+        shell: bash
+        run: _t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$" && uv venv --no-config "$_t1" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-extensions-cloudflare.txt && uv pip install --no-config --no-deps --no-index --python "$_t1" ./packages/footman ./packages/forge ./packages/toolroom ./packages/git ./packages/strongroom ./packages/toolroom-env ./packages/workshop ./packages/extensions/cloudflare && uv run --no-config --no-project --python "$_t1" -- python -I -m livery.extensions.cloudflare._entry --kind=workers

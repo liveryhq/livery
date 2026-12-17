@@ -209,6 +209,10 @@ profile = true
 # channel stays bounded to ~15-20 MiB packed instead of accumulating 100 runs.
 profile-window = 20
 
+[ci.environments]
+# Keep livery's existing live GitHub `pypi` environment until migrated to `publish`.
+publish = "pypi"
+
 [toolroom-publish]
 # Settings for the generated Tier-1 isolated tools-publish.yml workflow
 # publishing https://tools.livery.sh to Cloudflare R2.

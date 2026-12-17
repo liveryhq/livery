@@ -1148,3 +1148,30 @@ def test_extension_enabled_false_skips_destination_and_omits_ci_job(
 
     ci = yaml.safe_load(generate(root)[".github/workflows/ci.yml"])
     assert "deploy-cloud-ssh" not in ci["jobs"]
+
+
+def test_resolve_destinations_refuses_path_traversal_in_name_and_prefix(
+    tmp_path: Path,
+) -> None:
+    """Core destination resolution refuses traversal in name and prefix."""
+    import json
+
+    _register_sample_kind_and_provider()
+
+    for bad_name in ("../../outside", "..", ".", "sub/dir", "sub\\dir"):
+        ws = _write_ws(
+            tmp_path / f"bad-name-{abs(hash(bad_name))}",
+            f"[[destinations.bundle]]\nname = {json.dumps(bad_name)}\n"
+            'path = "dist"\nprovider = "cloud-a"\n',
+        )
+        with pytest.raises(_FAILURES, match="must be a single path segment"):
+            resolve_destinations(ws)
+
+    for bad_prefix in ("../../outside", "ok/../escape", "./sub"):
+        ws = _write_ws(
+            tmp_path / f"bad-prefix-{abs(hash(bad_prefix))}",
+            '[[destinations.bundle]]\nname = "docs"\n'
+            f'path = "dist"\nprovider = "cloud-a"\nprefix = {json.dumps(bad_prefix)}\n',
+        )
+        with pytest.raises(_FAILURES, match=r"must not contain '\.' or '\.\.'"):
+            resolve_destinations(ws)

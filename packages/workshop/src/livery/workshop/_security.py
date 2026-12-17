@@ -54,9 +54,9 @@ IDENTITY_ROLES: tuple[str, ...] = ("default", "automation", "admin", "org")
 SECRET_ROLES: dict[str, str] = {
     "FORGE_ADMIN_TOKEN": "govern",
     "FORGE_TOKEN": "automation",
-    "PYPI_TOKEN": "pypi",
-    "UV_PUBLISH_TOKEN": "pypi",
-    "RELEASE_SIGNING_KEY": "pypi",
+    "PYPI_TOKEN": "publish",
+    "UV_PUBLISH_TOKEN": "publish",
+    "RELEASE_SIGNING_KEY": "publish",
 }
 
 _RUNG_SECRET_RE = re.compile(r"RUNG_[A-Z0-9_]+\s*:\s*\$\{\{\s*secrets\.")
@@ -156,7 +156,7 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
     else:
         govern_scope = f"environment {envs['govern']!r} (protected branches)"
         automation_scope = f"environment {envs['automation']!r} (protected branches)"
-        pypi_scope = f"environment {envs['pypi']!r} (protected branches)"
+        pypi_scope = f"environment {envs['publish']!r} (protected branches)"
     from livery.workshop._release_store import (
         RELEASE_SIGNING_KEY_ENV,
         release_sign_mode,
@@ -396,9 +396,19 @@ def _gitlab_job_block(text: str, job_name: str) -> str:
 
 def _isolated_block_ok(block: str, module: str) -> bool:
     """Whether rendered job *block* runs *module* via static Tier 1 isolation."""
+    has_hash_pinned = (
+        "uv venv --no-config" in block
+        and "uv pip install --no-config" in block
+        and "--no-deps" in block
+        and ("--require-hashes" in block or "--no-index" in block)
+    )
+    has_uv_isolated = (
+        "uv run --no-config --isolated --no-project" in block
+        or "uv run --isolated --no-project" in block
+    )
     return (
         module in block
-        and "uv run --isolated --no-project" in block
+        and (has_hash_pinned or has_uv_isolated)
         and ("python -I" in block or "python3 -I" in block)
         and "setup.sh" not in block
         and "tomllib" not in block
@@ -847,13 +857,13 @@ def _check_workflows(root: Path) -> list[Finding]:
         if publish:
             if (
                 host_kind == "github-actions"
-                and f"    environment: {envs['pypi']}\n" not in publish
+                and f"    environment: {envs['publish']}\n" not in publish
             ):
                 findings.append(
                     Finding(
                         "security: workflows",
                         f"publish job in {release_path.relative_to(root)} does"
-                        f" not declare environment: {envs['pypi']}",
+                        f" not declare environment: {envs['publish']}",
                         f"run `{prog} sync` to regenerate workflows",
                     )
                 )

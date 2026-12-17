@@ -196,12 +196,12 @@ def test_assert_configuration_provisions_declared_and_prunes_stale_environments(
     assert set(env_map) == {
         "govern",
         "automation",
-        "pypi",
+        "publish",
         "tools-publish",
         "cf-prod",
         "github-pages",
     }
-    for managed in ("govern", "automation", "pypi", "tools-publish", "cf-prod"):
+    for managed in ("govern", "automation", "publish", "tools-publish", "cf-prod"):
         assert env_map[managed].protected_branches_only is True
     # Unmanaged github-pages kept its original policy untouched.
     assert env_map["github-pages"].protected_branches_only is False

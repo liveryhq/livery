@@ -10,9 +10,12 @@
 /setup.sh @willemkokke
 /tasks.py @willemkokke
 /pyproject.toml @willemkokke
+/uv.toml @willemkokke
 /uv.lock @willemkokke
 /toolroom.lock @willemkokke
 /.repo.env @willemkokke
+/.workshop-governance.toml @willemkokke
+/.workshop-pins/ @willemkokke
 /packages/toolroom-registry/records/ @willemkokke
 /packages/footman/ @willemkokke
 /packages/forge/ @willemkokke
@@ -24,3 +27,7 @@
 /packages/extensions/cloudflare/ @willemkokke
 /packages/extensions/queue/ @willemkokke
 /packages/toolroom-registry/ @willemkokke
+/packages/extensions/issues/ @willemkokke
+/packages/extensions/pages/ @willemkokke
+/packages/extensions/ssh/ @willemkokke
+/packages/extensions/workflow/ @willemkokke

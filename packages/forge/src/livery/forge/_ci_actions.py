@@ -547,7 +547,7 @@ class _ActionsHostBase:
             and not trigger.ref_input
         ):
             with_lines.append("          persist-credentials: false")
-        if job.pushes:
+        if job.pushes and job.token != "job":
             secret = job.token_secret or "FORGE_TOKEN"
             if job.token_var and job.token_var != "FORGE_TOKEN":
                 token = "${{ github.token }}" if self._kind == "github-actions" else ""
@@ -1012,7 +1012,8 @@ class _ActionsHostBase:
         else:
             cmd = job.isolated_command
         if self.supports("action_caches"):
-            shell = "        shell: bash\n" if has_override else ""
+            needs_bash = has_override or " && " in cmd or "$_t1" in cmd
+            shell = "        shell: bash\n" if needs_bash else ""
             if ": " in cmd or "\n" in cmd:
                 indented = "\n".join(f"          {line}" for line in cmd.splitlines())
                 return f"{shell}        run: |\n{indented}\n"
@@ -1215,6 +1216,10 @@ class _ActionsHostBase:
 
         if spec.timeout_minutes is not None:
             lines.append(f"    timeout-minutes: {spec.timeout_minutes}\n")
+        if job.outputs:
+            lines.append("    outputs:\n")
+            for out_key, out_val in job.outputs:
+                lines.append(f"      {out_key}: {out_val}\n")
         lines.append("    steps:\n")
         if job.host_only:
             for host_step in job.host_steps:
@@ -1230,7 +1235,11 @@ class _ActionsHostBase:
             lines.append(self._collect_step(collect))
 
         if job.isolated_command:
-            lines.append(f"      - name: {job.step or job.name.capitalize()}\n")
+            if job.step_id:
+                lines.append(f"      - id: {job.step_id}\n")
+                lines.append(f"        name: {job.step or job.name.capitalize()}\n")
+            else:
+                lines.append(f"      - name: {job.step or job.name.capitalize()}\n")
             lines.append(
                 self._env_block(
                     self._credential_env_lines(
@@ -1260,7 +1269,11 @@ class _ActionsHostBase:
             )
         )
         lines.append(self._driver_step(spec.prog, trigger))
-        lines.append(f"      - name: {job.step or job.name.capitalize()}\n")
+        if job.step_id:
+            lines.append(f"      - id: {job.step_id}\n")
+            lines.append(f"        name: {job.step or job.name.capitalize()}\n")
+        else:
+            lines.append(f"      - name: {job.step or job.name.capitalize()}\n")
         lines.append(
             self._env_block(self._credential_env_lines(trigger, job, isolated=False))
         )
