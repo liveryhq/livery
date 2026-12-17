@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-queue"
-version = "0.3.0"
+version = "0.3.1"
 description = "Cross-forge merge queue for the livery workshop: orders labelled pull requests FIFO (serial, batched, or speculative), updates behind-base heads, evicts conflicts and red CI, and merges green entries."
 readme = "README.md"
 license = "MIT"
