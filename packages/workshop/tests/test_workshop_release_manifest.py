@@ -125,14 +125,14 @@ def _wire_fake(
     for other_owner, other_name in extra_repos:
         fake.create_repo(other_owner, other_name)
     repository = fake.repository(owner, repo_name)
+    monkeypatch.setattr("livery.workshop.this_repository", lambda _r: repository)
+    monkeypatch.setattr("livery.workshop.this_forge", lambda _r, **_kw: fake)
     monkeypatch.setattr(
         "livery.workshop._forge_lane.this_forge", lambda _r, **_kw: fake
     )
     monkeypatch.setattr(
         "livery.workshop._forge_lane.this_repository", lambda _r: repository
     )
-    monkeypatch.setattr("livery.workshop.this_repository", lambda _r: repository)
-    monkeypatch.setattr("livery.workshop.this_forge", lambda _r, **_kw: fake)
     return fake, repository
 
 

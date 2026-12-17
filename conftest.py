@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Generator
+
 import pytest
 
 #: pytest's own plugin for running an inner pytest, which the workshop's
@@ -27,3 +30,31 @@ def _unsigned_commits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
     monkeypatch.setenv("GIT_CONFIG_KEY_1", "tag.gpgsign")
     monkeypatch.setenv("GIT_CONFIG_VALUE_1", "false")
+
+
+def clear_leaked_lazy_exports() -> None:
+    """Drop lazy ``_EXPORTS`` names that ``monkeypatch`` cached on ``__dict__``."""
+    for name, module in list(sys.modules.items()):
+        if not name.startswith("livery.") or module is None:
+            continue
+        exports = module.__dict__.get("_EXPORTS")
+        if not isinstance(exports, dict):
+            continue
+        for exported in exports:
+            module.__dict__.pop(exported, None)
+
+
+@pytest.fixture(autouse=True)
+def _clear_leaked_lazy_exports() -> Generator[None]:
+    """Remove lazy ``_EXPORTS`` names pytest's ``monkeypatch`` wrote on teardown.
+
+    Livery packages serve ``_EXPORTS`` through PEP 562 ``__getattr__``
+    without caching in ``module.__dict__``, so patching an underlying
+    private module is visible through the public package. ``pytest``'s
+    ``MonkeyPatch.setattr`` reads ``getattr(pkg, name)`` and writes that
+    value directly into ``pkg.__dict__`` on undo, which shadows
+    ``__getattr__`` and leaks a fake permanently into the xdist worker
+    whenever the private module was patched first.
+    """
+    yield
+    clear_leaked_lazy_exports()
