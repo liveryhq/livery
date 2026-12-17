@@ -869,6 +869,7 @@ def build_workspace_spec(
         every_runner_label=EVERY_RUNNER_LABEL,
         rung_prefix=RUNG_PREFIX,
         workshop_config_repo=str(answers.get("workshop_config_repo", "")),
+        default_branch=str(answers.get("default_branch", "") or "main"),
         conan_recipe_globs=recipe_globs,
         header=header,
     )

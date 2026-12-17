@@ -105,9 +105,17 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
     # Gitea's container seam publishes from the gate job itself.
     pages = ["pages"] if kind == "github" else []
     legs = ["legs"] if kind == "github" else []
-    assert list(jobs) == [*legs, "check", "docs", "gate", "govern", *pages]
-    # The one call per job, its point and its job; the isolated govern
-    # job runs python3 -I directly and the pages deploy calls nothing.
+    assert list(jobs) == [
+        *legs,
+        "check",
+        "docs",
+        "gate",
+        "release-dispatch",
+        "govern",
+        *pages,
+    ]
+    # The one call per job, its trigger and its job; the isolated govern
+    # job runs python -I directly and the pages deploy calls nothing.
     assert {name: _calls(job) for name, job in jobs.items()} == {
         **{name: [] for name in legs},
         "check": [
@@ -116,6 +124,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         ],
         "docs": ["ci.run --trigger=pull-request --job=docs"],
         "gate": ["ci.run --trigger=pull-request --job=gate"],
+        "release-dispatch": ["ci.run --trigger=merge --job=release-dispatch"],
         "govern": [],
         **{name: [] for name in pages},
     }
@@ -130,6 +139,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         "check": legs,
         "docs": [],
         "gate": ["check", "docs"],
+        "release-dispatch": ["gate"],
         "govern": [],
         **{name: ["gate"] for name in pages},
     }
@@ -144,6 +154,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         "check": "" if kind == "github" else pr_guard,
         "docs": "",
         "gate": "always()",
+        "release-dispatch": main_push,
         "govern": main_push,
         **dict.fromkeys(
             pages,
@@ -161,7 +172,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         assert "include" in jobs["check"]["strategy"]["matrix"]
         assert "fromJSON" not in str(jobs["check"]["strategy"]["matrix"])
     assert jobs["check"]["runs-on"] == "${{ matrix.os }}"
-    for name in (*legs, "docs", "gate", "govern", *pages):
+    for name in (*legs, "docs", "gate", "release-dispatch", "govern", *pages):
         assert jobs[name]["runs-on"] == "ubuntu-latest", name
     # The secrets each job names, and no other.
     assert {name: _secrets(job) for name, job in jobs.items()} == {
@@ -169,6 +180,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         "check": set(),
         "docs": set(),
         "gate": {"GITHUB_TOKEN"},
+        "release-dispatch": {"GITHUB_TOKEN"},
         "govern": {"FORGE_ADMIN_TOKEN"},
         **{name: set() for name in pages},
     }
@@ -237,14 +249,21 @@ def test_the_github_gate_grants_the_store_writes_and_the_pages_deploy(
     tmp_path: Path,
 ) -> None:
     skip_unless_installed("docs", "pages")
-    # The grants are GitHub's words: organisation defaults are
-    # read-only, so a job that pushes says so. Starting the wave
-    # through the API needs the actions grant on the gate job, which
-    # dispatches it after its verdict; the workflow token answers 403
-    # without it, and the wave never starts.
+    # Every GitHub job declares explicit least-privilege permissions:
+    # read-only jobs declare contents: read; gate holds contents: write alone
+    # (never actions: write on pull-request runs); release-dispatch runs only
+    # on push to main and holds contents: read + actions: write.
     jobs = _doc(generate(_root(tmp_path, "github"))[".github/workflows/ci.yml"])["jobs"]
-    assert "permissions" not in jobs["check"]
-    assert jobs["gate"]["permissions"] == {"contents": "write", "actions": "write"}
+    assert jobs["check"]["permissions"] == {"contents": "read"}
+    assert jobs["gate"]["permissions"] == {"contents": "write"}
+    assert jobs["release-dispatch"]["permissions"] == {
+        "contents": "read",
+        "actions": "write",
+    }
+    assert (
+        jobs["release-dispatch"]["if"]
+        == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    )
     # The pages seam: the gate job uploads the site it collected and
     # refreshed, on a push alone, and the pages job deploys it with
     # the environment's grant and nothing else.
@@ -269,10 +288,10 @@ def test_the_github_gate_grants_the_store_writes_and_the_pages_deploy(
     }
     uses = [str(step.get("uses", "")) for step in jobs["pages"]["steps"]]
     assert len(uses) == 1 and uses[0].startswith("actions/deploy-pages")
-    for name in ("docs", "govern", "pages"):
+    for name in ("check", "docs", "gate", "govern", "pages"):
         assert "actions" not in str(jobs[name].get("permissions")), name
     for name in ("docs", "govern"):
-        assert "permissions" not in jobs[name], name
+        assert jobs[name]["permissions"] == {"contents": "read"}, name
 
 
 def test_the_gitea_gate_carries_no_grant_and_runs_on_the_first_runner(
@@ -425,7 +444,7 @@ def test_a_job_of_a_point_without_a_workshop_input_pins_no_driver(
     # its one call.
     taken = Input("workshop", "a released livery-workshop version to drive the run")
     pinned = _rendered(root, kind, _shipping(_two_labels, taken))
-    value = "$workshop" if kind == "gitlab" else "${{ inputs.workshop }}"
+    value = "$workshop" if kind == "gitlab" else "$WORKSHOP_DRIVER"
     assert {name: _job_calls(job) for name, job in pinned.items()} == {
         "build": [
             f'release.driver --workshop="{value}"',
@@ -473,10 +492,14 @@ def test_the_release_shell_is_dispatched_with_a_ref_and_publishes_it(
     assert list(jobs) == ["build", "publish"]
     build = jobs["build"]
     assert "needs" not in build and "if" not in build
-    assert "environment" not in build and "permissions" not in build
+    assert "environment" not in build
+    if kind == "github":
+        assert build["permissions"] == {"contents": "read"}
+    else:
+        assert "permissions" not in build
     assert _secrets(build) == set()
     assert _calls(build) == [
-        'release.driver --workshop="${{ inputs.workshop }}"',
+        'release.driver --workshop="$WORKSHOP_DRIVER"',
         "ci.run --trigger=release --job=build",
     ]
     build_upload = next(
@@ -549,7 +572,7 @@ def test_wheel_platforms_render_the_wheels_job_before_the_wave(
     wheels = jobs["wheels"]
     assert wheels["strategy"]["matrix"] == {"os": ["ubuntu-latest", "macos-latest"]}
     assert _calls(wheels) == [
-        'release.driver --workshop="${{ inputs.workshop }}"',
+        'release.driver --workshop="$WORKSHOP_DRIVER"',
         "ci.run --trigger=release --job=wheels",
     ]
     upload = next(
@@ -640,6 +663,7 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         "check",
         "docs",
         "gate",
+        "release-dispatch",
         "govern",
         "pages",
         "scheduled",
@@ -658,6 +682,7 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         ],
         "docs": [f"{prog} ci.run --trigger=pull-request --job=docs"],
         "gate": [f"{prog} ci.run --trigger=pull-request --job=gate"],
+        "release-dispatch": [f"{prog} ci.run --trigger=merge --job=release-dispatch"],
         "pages": [],
         "govern": [],
         "scheduled": [
@@ -681,6 +706,7 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         "check": "check",
         "docs": "check",
         "gate": "check",
+        "release-dispatch": "release",
         "pages": "release",
         "govern": "release",
         "scheduled": "check",
@@ -1144,7 +1170,10 @@ def test_check_uploads_ephemeral_run_legs_artifact_without_write_permission(
     )
     jobs = _doc(generate(root)[f".{kind}/workflows/ci.yml"])["jobs"]
     check = jobs["check"]
-    assert "permissions" not in check
+    if kind == "github":
+        assert check["permissions"] == {"contents": "read"}
+    else:
+        assert "permissions" not in check
     uploads = [
         step for step in check["steps"] if "upload-artifact" in str(step.get("uses"))
     ]

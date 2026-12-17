@@ -89,7 +89,9 @@ CONAN_HOME = "${{ runner.temp }}/conan"
 _SKIP_NATIVE_SYNC_VAR = "WORKSHOP_SKIP_NATIVE_SYNC"
 
 #: Non-matrix CI jobs that do not execute native package suites.
-_NO_NATIVE_JOBS: frozenset[str] = frozenset({"legs", "due", "docs", "gate"})
+_NO_NATIVE_JOBS: frozenset[str] = frozenset(
+    {"legs", "due", "docs", "gate", "release-dispatch"}
+)
 
 #: Canonical Actions event ordering when rendering ``on:``.
 _EVENT_ORDER: tuple[str, ...] = (
@@ -273,31 +275,70 @@ def _render_concurrency(spec: ConcurrencySpec, *, indent: str) -> str:
     )
 
 
+def _has_top_level_or(expr: str) -> bool:
+    """Whether *expr* contains ``||`` at parenthesis depth 0 outside quotes."""
+    depth = 0
+    in_quote = False
+    i = 0
+    length = len(expr)
+    while i < length:
+        ch = expr[i]
+        if in_quote:
+            if ch == "'":
+                if i + 1 < length and expr[i + 1] == "'":
+                    i += 2
+                    continue
+                in_quote = False
+            i += 1
+            continue
+        if ch == "'":
+            in_quote = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch == "|" and i + 1 < length and expr[i + 1] == "|":
+            return True
+        i += 1
+    return False
+
+
+def _join_if_conditions(conditions: Sequence[str]) -> str:
+    """Join GitHub Actions ``if:`` clauses with ``&&``, preserving precedence."""
+    if len(conditions) == 1:
+        return conditions[0]
+    wrapped = [f"({cond})" if _has_top_level_or(cond) else cond for cond in conditions]
+    return " && ".join(wrapped)
+
+
 def _render_host_step(step: HostStepSpec) -> str:
     lines: list[str] = []
     first_prefix = "      - "
     cont_prefix = "        "
+
+    def emit(body: str) -> None:
+        nonlocal first_prefix
+        lines.append(f"{first_prefix}{body}\n")
+        first_prefix = cont_prefix
+
     if step.step_id:
-        lines.append(f"{first_prefix}id: {step.step_id}\n")
-        first_prefix = cont_prefix
+        emit(f"id: {step.step_id}")
     if step.name:
-        lines.append(f"{first_prefix}name: {step.name}\n")
-        first_prefix = cont_prefix
+        emit(f"name: {step.name}")
     if step.uses:
-        lines.append(f"{first_prefix}uses: {step.uses}\n")
-        first_prefix = cont_prefix
+        emit(f"uses: {step.uses}")
     if step.if_condition:
-        lines.append(f"{cont_prefix}if: {step.if_condition}\n")
+        emit(f"if: {step.if_condition}")
     if step.with_inputs:
-        lines.append(f"{cont_prefix}with:\n")
+        emit("with:")
         for key, value in step.with_inputs:
             lines.append(f"{cont_prefix}  {key}: {value}\n")
     if step.env:
-        lines.append(f"{cont_prefix}env:\n")
+        emit("env:")
         for key, value in step.env:
             lines.append(f"{cont_prefix}  {key}: {value}\n")
     if step.run:
-        lines.append(f"{first_prefix}run: {step.run}\n")
+        emit(f"run: {step.run}")
     return "".join(lines)
 
 
@@ -498,6 +539,14 @@ class _ActionsHostBase:
             with_lines.append("          fetch-tags: true")
         elif job.fetch:
             with_lines.append(f"          fetch-depth: {job.fetch}")
+        if (
+            "persist-credentials" not in spec.checkout_inputs
+            and bool(job.isolated_command)
+            and not job.pushes
+            and not job.writes
+            and not trigger.ref_input
+        ):
+            with_lines.append("          persist-credentials: false")
         if job.pushes:
             secret = job.token_secret or "FORGE_TOKEN"
             if job.token_var and job.token_var != "FORGE_TOKEN":
@@ -550,19 +599,20 @@ class _ActionsHostBase:
             ' >> "$GITHUB_ENV"\n'
         )
 
-    def _verify_ref_step(self, trigger: CITriggerSpec) -> str:
+    def _verify_ref_step(self, spec: CIWorkspaceSpec, trigger: CITriggerSpec) -> str:
         if not trigger.ref_input:
             return ""
+        branch = spec.default_branch or "main"
         return (
             "      - name: Verify ref is on default branch\n"
             "        shell: bash\n"
             "        env:\n"
             f"          TARGET_REF: ${{{{ inputs.{trigger.ref_input} }}}}\n"
             "        run: >-\n"
-            '          git fetch --no-tags origin "${GITHUB_REF_NAME:-main}" &&\n'
+            f'          git fetch --no-tags origin "{branch}" &&\n'
             "          git merge-base --is-ancestor HEAD FETCH_HEAD ||\n"
-            '          (echo "refused: $TARGET_REF is not an ancestor of'
-            ' ${GITHUB_REF_NAME:-main}" >&2; exit 1)\n'
+            f'          (echo "refused: $TARGET_REF is not an ancestor of'
+            f' {branch}" >&2; exit 1)\n'
         )
 
     def _collect_step(self, collect: ArtifactCollect) -> str:
@@ -626,8 +676,10 @@ class _ActionsHostBase:
             return ""
         return (
             "      - name: Pin the driver\n"
-            f"        run: {prog} release.driver"
-            ' --workshop="${{ inputs.workshop }}"\n'
+            "        shell: bash\n"
+            "        env:\n"
+            "          WORKSHOP_DRIVER: ${{ inputs.workshop }}\n"
+            f'        run: {prog} release.driver --workshop="$WORKSHOP_DRIVER"\n'
         )
 
     def _grants(self, job: CIJobSpec) -> str:
@@ -650,8 +702,9 @@ class _ActionsHostBase:
                 add("actions", "write")
         for key, value in job.host_permissions:
             add(key, value)
-        if not perms:
-            return ""
+        if "contents" not in seen:
+            perms.insert(0, ("contents", "read"))
+            seen.add("contents")
         return "    permissions:\n" + "".join(
             f"      {key}: {value}\n" for key, value in perms
         )
@@ -782,6 +835,11 @@ class _ActionsHostBase:
             f"github.event.pull_request.labels.*.name, '{spec.every_runner_label}')"
         )
         push_guard = f"    if: {_NOT_MAIN_PUSH}\n" if skip_push else ""
+        perms = (
+            "    permissions:\n      contents: read\n"
+            if self._kind == "github-actions"
+            else ""
+        )
         first_runs_on = _runs_on_yaml(runners[0], spec.runner_labels)
         return (
             _comment(
@@ -794,6 +852,7 @@ class _ActionsHostBase:
             )
             + "  legs:\n"
             + push_guard
+            + perms
             + f"    runs-on: {first_runs_on}\n"
             + (
                 f"    timeout-minutes: {spec.timeout_minutes}\n"
@@ -883,6 +942,11 @@ class _ActionsHostBase:
                 "  ",
             ),
             "  due:\n",
+            *(
+                ["    permissions:\n      contents: read\n"]
+                if self._kind == "github-actions"
+                else []
+            ),
             f"    runs-on: {first}\n",
             *(
                 [f"    timeout-minutes: {spec.timeout_minutes}\n"]
@@ -949,6 +1013,9 @@ class _ActionsHostBase:
             cmd = job.isolated_command
         if self.supports("action_caches"):
             shell = "        shell: bash\n" if has_override else ""
+            if ": " in cmd or "\n" in cmd:
+                indented = "\n".join(f"          {line}" for line in cmd.splitlines())
+                return f"{shell}        run: |\n{indented}\n"
             return f"{shell}        run: {cmd}\n"
         # Self-hosted / Gitea runners skip setup-uv and Tier-1 isolated jobs
         # never source setup.sh; bootstrap uv at the locked pin inline so each
@@ -1013,7 +1080,7 @@ class _ActionsHostBase:
             else:
                 conditions.append("needs.legs.outputs.skip_docs != 'true'")
         if conditions:
-            lines.append(f"    if: {' && '.join(conditions)}\n")
+            lines.append(f"    if: {_join_if_conditions(conditions)}\n")
 
         needs = list(job.needs)
         if self._needs_due(trigger, spec):
@@ -1157,7 +1224,7 @@ class _ActionsHostBase:
         lines.append(self._checkout_step(spec, trigger, job))
         lines.append(self._windows_bash_step(spec, job))
         lines.append(self._workshop_config_step(spec, job))
-        lines.append(self._verify_ref_step(trigger))
+        lines.append(self._verify_ref_step(spec, trigger))
         lines.append(self._setup_uv_step(spec))
         for collect in job.collects:
             lines.append(self._collect_step(collect))

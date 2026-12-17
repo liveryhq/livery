@@ -1497,7 +1497,14 @@ def dispatch_flow(
         MANIFESTS_DIR,
         manifest_from_message,
         read_manifest,
+        validate_workshop_version,
     )
+
+    if workshop:
+        try:
+            workshop = validate_workshop_version(workshop)
+        except ValueError as error:
+            fail(str(error))
 
     where = at or _base_ref(root, base)
     if at:

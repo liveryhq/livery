@@ -200,13 +200,18 @@ def release_driver(
     if not workshop:
         print("  driver: the checkout's own workshop drives the wave")
         return
-    from livery.workshop import DRIVER_DIST
+    from livery.workshop import DRIVER_DIST, validate_workshop_version
+
+    try:
+        safe_version = validate_workshop_version(workshop)
+    except ValueError as error:
+        fail(str(error))
 
     tools.uv(
         "pip",
         "install",
         "--refresh-package",
         DRIVER_DIST,
-        f"{DRIVER_DIST}=={workshop}",
+        f"{DRIVER_DIST}=={safe_version}",
     )
-    print(f"  driver: {DRIVER_DIST} {workshop} installed over the checkout's")
+    print(f"  driver: {DRIVER_DIST} {safe_version} installed over the checkout's")

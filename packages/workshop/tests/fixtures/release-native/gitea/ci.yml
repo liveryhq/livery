@@ -73,9 +73,10 @@ jobs:
   # the forge for the jobs it needs, and stamp the tree a green run
   # proved; a red run is judged too. The stamp composes a narrowed run
   # with the record of the tree its legs measured from, and names the two
-  # commits a merge checkout joined. On a push to main the same job then
-  # dispatches the release wave, runs what the extensions add to the merge
-  # trigger, and runs the janitor.
+  # commits a merge checkout joined. On a push to main the same job runs
+  # what the extensions add to the merge gate and the janitor; the merge
+  # trigger's release-dispatch job starts the release wave after the gate
+  # succeeds.
   gate:
     if: always()
     needs: [check]
@@ -100,6 +101,25 @@ jobs:
           FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LIVERY_SKIP_RUNNERS: ${{ vars.LIVERY_SKIP_RUNNERS }}
         run: fm ci.run --trigger=pull-request --job=gate
+  # Dispatch the release wave after a green merge to main. Kept off the
+  # pull-request gate so no pull-request job carries actions: write.
+  release-dispatch:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [gate]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Enter the workspace
+        env:
+          WORKSHOP_SKIP_NATIVE_SYNC: "1"
+        run: bash setup.sh github
+      - name: Dispatch release wave
+        env:
+          FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: fm ci.run --trigger=merge --job=release-dispatch
   # The repository settings reconciled when the merge changed a contract
   # or the owners file. The commit's own file list decides whether
   # anything is governed; a depth of one would read a squash as a root.
@@ -110,6 +130,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 2
+          persist-credentials: false
       - name: Govern
         env:
           FORGE_ADMIN_TOKEN: ${{ secrets.FORGE_ADMIN_TOKEN }}

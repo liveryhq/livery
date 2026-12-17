@@ -605,8 +605,9 @@ def test_security_check_refuses_privileged_job_reachable_from_queue_branch(
     # 1a. Weakening govern's if: to bare push makes environment: govern /
     # FORGE_ADMIN_TOKEN reachable from livery-queue/** -> MUST FAIL.
     weak_govern = clean_ci.replace(
+        "  govern:\n"
         "    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n",
-        "    if: github.event_name == 'push'\n",
+        "  govern:\n    if: github.event_name == 'push'\n",
         1,
     )
     ci_path.write_text(weak_govern, encoding="utf-8")
@@ -634,11 +635,11 @@ def test_security_check_refuses_privileged_job_reachable_from_queue_branch(
 
     # 1c. A step uploading pages artifact inside gate without main-ref guard -> FAIL.
     weak_gate_pages = clean_ci.replace(
-        "  govern:\n",
+        "  # Dispatch the release wave",
         "      - uses: actions/upload-pages-artifact@"
         "7b1f4a764d45c48632c6b24a0339c27f5614fb0b\n"
         "        if: github.event_name == 'push'\n"
-        "  govern:\n",
+        "  # Dispatch the release wave",
     )
     ci_path.write_text(weak_gate_pages, encoding="utf-8")
     gate_findings = [f.found for f in offline_security_findings(gh_root) if f.found]
@@ -689,7 +690,8 @@ def test_security_check_refuses_privileged_job_reachable_from_queue_branch(
         "    - if: '$CI_COMMIT_BRANCH =~ /^livery-queue\\//"
         ' && $CI_PIPELINE_SOURCE == "push"\'\n'
     )
-    bad_gl = gl_files[".gitlab-ci.yml"].replace(
+    prefix, govern_tail = gl_files[".gitlab-ci.yml"].split("\ngovern:\n", 1)
+    bad_govern_tail = govern_tail.replace(
         "  rules:\n"
         "    - if: $CI_COMMIT_TAG\n"
         "      when: never\n"
@@ -700,6 +702,7 @@ def test_security_check_refuses_privileged_job_reachable_from_queue_branch(
         + "  script:\n",
         1,
     )
+    bad_gl = f"{prefix}\ngovern:\n{bad_govern_tail}"
     gl_path.write_text(bad_gl, encoding="utf-8")
     with unjudged():
         gl_findings = [f.found for f in offline_security_findings(gl_root) if f.found]

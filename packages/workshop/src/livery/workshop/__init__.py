@@ -342,6 +342,9 @@ if TYPE_CHECKING:
     from livery.workshop._graph import order_topologically as order_topologically
     from livery.workshop._influence import Changes as Changes
     from livery.workshop._invoke import run_batched as run_batched
+    from livery.workshop._isolated import (
+        validate_workshop_version as validate_workshop_version,
+    )
     from livery.workshop._lifecycle import build_release as build_release
     from livery.workshop._lifecycle import current_version as current_version
     from livery.workshop._lifecycle import distributions as distributions
@@ -1108,6 +1111,7 @@ __all__ = [
     "unrecorded_fallback_mode",
     "upload_release_assets",
     "validate_package_test_routes",
+    "validate_workshop_version",
     "venv_python",
     "verified_branch",
     "verify_asset_digest",
@@ -1510,6 +1514,7 @@ _EXPORTS: dict[str, str] = {
     "unrecorded_fallback_mode": "livery.workshop._proved",
     "upload_release_assets": "livery.workshop._release_store",
     "validate_package_test_routes": "livery.workshop._runners",
+    "validate_workshop_version": "livery.workshop._isolated",
     "venv_python": "livery.workshop._pythons",
     "verified_branch": "livery.workshop._scope",
     "verify_asset_digest": "livery.workshop._release_store",

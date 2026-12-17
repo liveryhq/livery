@@ -387,8 +387,10 @@ def test_the_rendered_release_workflow_carries_the_driver_pin(tmp_path: Path) ->
     assert 'default: ""' in release
     # The pin is a verb that decides for itself on an empty input: no
     # condition in the shell.
-    assert release.count("- name: Pin the driver") == 1  # the publish job
-    assert release.count('fm release.driver --workshop="${{ inputs.workshop }}"') == 1
+    assert release.count("- name: Pin the driver") == 1  # the build job
+    assert "WORKSHOP_DRIVER: ${{ inputs.workshop }}" in release
+    assert release.count('fm release.driver --workshop="$WORKSHOP_DRIVER"') == 1
+    assert 'inputs.workshop }}"' not in release
     assert "if: inputs.workshop" not in release
     assert "uv pip install" not in release
     # The receipt push needs a credential with the workflows scope at
@@ -396,6 +398,45 @@ def test_the_rendered_release_workflow_carries_the_driver_pin(tmp_path: Path) ->
     assert "token: ${{ secrets.FORGE_TOKEN" in release
     # A token when the repository has one, trusted publishing otherwise.
     assert "UV_PUBLISH_TOKEN: ${{ secrets." in release
+
+
+def test_release_driver_and_dispatch_refuse_injected_workshop_versions(
+    rig: tuple[FakeForge, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """release.driver and dispatch_flow reject non-version --workshop payloads."""
+    from livery.extensions.workflow import _release, _release_driver
+    from livery.footman import Failed
+    from livery.toolroom import tools
+
+    called: list[tuple[str, ...]] = []
+    monkeypatch.setattr(tools, "uv", lambda *args, **_kw: called.append(args))
+
+    for bad in ("1.0,evil-pkg", "1.0; id", "1.0$(whoami)", "1.0 @ https://evil/x.whl"):
+        with pytest.raises(Failed, match="invalid workshop driver version"):
+            _release.release_driver(workshop=bad)
+    assert called == []
+
+    _release.release_driver(workshop="0.12.5")
+    assert called == [
+        (
+            "pip",
+            "install",
+            "--refresh-package",
+            "livery-workshop",
+            "livery-workshop==0.12.5",
+        )
+    ]
+
+    _fake, root = rig
+    repo = _fake.repository("owner", "repo")
+    monkeypatch.setattr(
+        _release_driver,
+        "pending_release_waves",
+        lambda _root: (("a" * 40, ("pkg/v1.0.0",)),),
+    )
+    monkeypatch.setattr(_release_driver, "_wave_runs", lambda _repo: ())
+    with pytest.raises(Failed, match="invalid workshop driver version"):
+        _release_driver.dispatch_flow(root, repo, workshop="1.0,evil-pkg", again=True)
 
 
 def test_await_wave_retries_an_unreadable_poll_and_names_a_spent_budget(

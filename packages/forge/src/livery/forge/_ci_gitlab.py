@@ -368,9 +368,10 @@ class GitlabCIHost:
 
         if trigger.ref_input:
             lines.append(
-                f'    - \'git merge-base --is-ancestor "${trigger.ref_input}" HEAD ||'
+                f'    - \'[ "$CI_COMMIT_REF_NAME" = "$CI_DEFAULT_BRANCH" ] &&'
+                f' git merge-base --is-ancestor "${trigger.ref_input}" HEAD ||'
                 f' (echo "refused: ${trigger.ref_input} is not an ancestor of'
-                " $CI_COMMIT_REF_NAME\" >&2; exit 1)'\n"
+                " $CI_DEFAULT_BRANCH\" >&2; exit 1)'\n"
             )
             lines.append(f'    - git checkout --quiet "${trigger.ref_input}"\n')
         if job.pushes:

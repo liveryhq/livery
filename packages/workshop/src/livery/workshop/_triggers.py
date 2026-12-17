@@ -438,7 +438,6 @@ DECLARED: tuple[Trigger, ...] = (
                 token="job",
                 writes=True,
                 collects="run-legs",
-                dispatches=True,
                 vars=("LIVERY_SKIP_RUNNERS",),
                 step="Verdict",
                 note=(
@@ -450,9 +449,10 @@ DECLARED: tuple[Trigger, ...] = (
                     " run proved; a red run is judged too. The stamp composes"
                     " a narrowed run with the record of the tree its legs"
                     " measured from, and names the two commits a merge"
-                    " checkout joined. On a push to main the same job then"
-                    " dispatches the release wave, runs what the extensions"
-                    " add to the merge trigger, and runs the janitor."
+                    " checkout joined. On a push to main the same job runs"
+                    " what the extensions add to the merge gate and the"
+                    " janitor; the merge trigger's release-dispatch job"
+                    " starts the release wave after the gate succeeds."
                 ),
             ),
         ),
@@ -463,6 +463,19 @@ DECLARED: tuple[Trigger, ...] = (
         ("push",),
         inherits="pull-request",
         jobs=(
+            Job(
+                "release-dispatch",
+                needs=("gate",),
+                fetch="full",
+                token="job",
+                dispatches=True,
+                step="Dispatch release wave",
+                note=(
+                    "Dispatch the release wave after a green merge to main."
+                    " Kept off the pull-request gate so no pull-request job"
+                    " carries actions: write."
+                ),
+            ),
             Job(
                 "govern",
                 fetch="2",
@@ -601,6 +614,82 @@ DECLARED: tuple[Trigger, ...] = (
 )
 
 
+#: Write-level host permissions that an untrusted trigger or minimal-access
+#: host contribution may never request.
+_UNTRUSTED_FORBIDDEN_WRITE_PERMISSIONS: frozenset[str] = frozenset(
+    {
+        "actions",
+        "administration",
+        "attestations",
+        "deployments",
+        "id-token",
+        "packages",
+        "pages",
+        "security-events",
+        "workflows",
+    }
+)
+
+
+def _check_untrusted_permissions(
+    permissions: Sequence[tuple[str, str]], *, where: str
+) -> None:
+    """Refuse privileged write permissions on untrusted triggers or minimal jobs."""
+    for perm, level in permissions:
+        key = perm.strip().lower()
+        val = level.strip().lower()
+        if val == "write" and key in _UNTRUSTED_FORBIDDEN_WRITE_PERMISSIONS:
+            fail(
+                f"{where}: untrusted trigger / minimal access may not request"
+                f" privileged host permission {key}: {val}"
+            )
+
+
+def _effective_trust(trigger: Trigger) -> TrustLevel:
+    """Any trigger on ``pull_request`` is untrusted regardless of declared trust."""
+    if trigger.trust == "untrusted" or "pull_request" in trigger.events:
+        return "untrusted"
+    return "trusted"
+
+
+def _verify_job_trust(
+    trigger_name: str,
+    job: Job,
+    *,
+    where: str,
+    trust: TrustLevel,
+) -> None:
+    """Enforce trust-boundary invariants for *job* on *trigger_name*."""
+    verify_access(
+        trigger_name,
+        job.access,
+        where=where,
+        trust=trust,
+        has_oidc=bool(job.oidc_audiences),
+    )
+    if trust == "untrusted":
+        if job.dispatches:
+            fail(
+                f"{where}: untrusted trigger {trigger_name!r} may not set"
+                " dispatches=True (actions: write is restricted to trusted"
+                " triggers)"
+            )
+        if job.credentials:
+            names = ", ".join(cred.name for cred in job.credentials)
+            fail(
+                f"{where}: untrusted trigger {trigger_name!r} may not carry"
+                f" credentials ({names})"
+            )
+        if job.oidc_audiences:
+            fail(
+                f"{where}: untrusted trigger {trigger_name!r} may not request"
+                " OIDC identity tokens"
+            )
+        _check_untrusted_permissions(job.host_permissions, where=where)
+        for host_item in job.per_host:
+            _check_untrusted_permissions(host_item.permissions, where=where)
+
+
 def verify_access(
     trigger: str,
     access: str,
@@ -688,12 +777,11 @@ def verify_triggers(triggers: tuple[Trigger, ...]) -> None:
         inherited = by_name[trigger.inherits].jobs if trigger.inherits else ()
         names: list[str] = [job.name for job in inherited if not job.joins]
         for job in trigger.jobs:
-            verify_access(
+            _verify_job_trust(
                 trigger.name,
-                job.access,
+                job,
                 where=f"{trigger.name}/{job.name}",
-                trust=trigger.trust,
-                has_oidc=bool(job.oidc_audiences),
+                trust=_effective_trust(trigger),
             )
             if (
                 "pull_request_target" in trigger.events
@@ -1039,6 +1127,11 @@ def declared_oidc(extension: str | None = None) -> tuple[OidcAudience, ...]:
 
 def contribute_host(item: HostContribution) -> None:
     """Register a host-keyed contribution for an extension's jobs."""
+    if item.access == "minimal":
+        _check_untrusted_permissions(
+            item.permissions,
+            where=f"{item.extension} ({item.host}, access='minimal')",
+        )
     _HOST_CONTRIBUTIONS[(item.extension, item.host, item.access)] = item
 
 
@@ -1158,12 +1251,12 @@ def contribute_job(
             f" not a builtin trigger; the triggers are {', '.join(by_name)}"
         )
     target_trigger = by_name[trigger]
-    verify_access(
+    effective_trust = _effective_trust(target_trigger)
+    _verify_job_trust(
         trigger,
-        job.access,
+        job,
         where=f"{extension} {trigger}/{job.name}",
-        trust=target_trigger.trust,
-        has_oidc=bool(job.oidc_audiences),
+        trust=effective_trust,
     )
     if (
         "pull_request_target" in target_trigger.events
@@ -1186,6 +1279,12 @@ def contribute_job(
         if why:
             fail(f"{extension} {why}")
     resolved_job = _apply_access_defaults(job, extension=extension)
+    _verify_job_trust(
+        trigger,
+        resolved_job,
+        where=f"{extension} {trigger}/{resolved_job.name}",
+        trust=effective_trust,
+    )
     if resolved_job.joins:
         if not trigger_has_job(trigger, resolved_job.name):
             fail(

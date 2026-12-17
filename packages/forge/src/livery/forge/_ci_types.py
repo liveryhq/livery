@@ -315,6 +315,7 @@ class CIWorkspaceSpec:
     every_runner_label: str = "ci:every-runner"
     rung_prefix: str = "RUNG_"
     workshop_config_repo: str = ""
+    default_branch: str = "main"
     conan_recipe_globs: tuple[str, ...] = DEFAULT_CONAN_RECIPE_GLOBS
     header: str = ""
 
