@@ -9,6 +9,16 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.6.0] - 2026-12-17
+
+### Fixed
+
+- Replace lstrip('./') calls with prefix-safe relative path normalisation by @willemkokke
+
+### Changed
+
+- Finish point to trigger rename and retire seeds by @willemkokke
+
 ## [0.5.0] - 2026-12-15
 
 ### Added
