@@ -37,9 +37,11 @@ _WORKSPACE_TOML = (
 def _init_git(root: Path) -> None:
     """Initialize a clean git repo with local test identity and commit."""
     git.run(root, "init", "-b", "main")
-    git.run(root, "config", "user.name", "Test User")
-    git.run(root, "config", "user.email", "test@acme.test")
-    git.run(root, "config", "commit.gpgsign", "false")
+    with (root / ".git" / "config").open("a", encoding="utf-8") as cfg:
+        cfg.write(
+            "[user]\n\tname = Test User\n\temail = test@acme.test\n"
+            "[commit]\n\tgpgsign = false\n"
+        )
     git.commit_all(root, "initial")
 
 

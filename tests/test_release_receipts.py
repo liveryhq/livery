@@ -29,13 +29,20 @@ def _git(*args: str) -> str:
     return result.stdout
 
 
-def _dist_name(tag: str, package: str) -> str:
-    """The distribution name the package's contract carried at *tag*.
+def _working_tree_dist_name(package: str, cache: dict[str, str]) -> str:
+    """Distribution name from the current working tree's contract, cached."""
+    if package not in cache:
+        contract = ROOT / "packages" / package / "workshop.toml"
+        cache[package] = (
+            str(tomllib.loads(contract.read_text("utf-8")).get("name", ""))
+            if contract.is_file()
+            else ""
+        )
+    return cache[package]
 
-    Read from the tag's own tree first, so a package that has since
-    left the workspace still names its receipts; then the working
-    tree's, for a tag older than the contract.
-    """
+
+def _dist_name_at_tag(tag: str, package: str) -> str:
+    """Distribution name the package's contract carried at *tag*, or empty."""
     shown = subprocess.run(
         ["git", "show", f"{tag}:packages/{package}/workshop.toml"],
         cwd=ROOT,
@@ -45,27 +52,36 @@ def _dist_name(tag: str, package: str) -> str:
     )
     if shown.returncode == 0:
         return str(tomllib.loads(shown.stdout).get("name", ""))
-    # A tag older than the package contract: the working tree's
-    # contract names the package, and a package gone from both is
-    # its tag's own receipt.
-    contract = ROOT / "packages" / package / "workshop.toml"
-    if contract.is_file():
-        return str(tomllib.loads(contract.read_text("utf-8")).get("name", ""))
     return ""
 
 
 def test_every_release_tag_is_an_annotated_train_receipt() -> None:
-    tags = _git("tag", "-l", "packages/*").split()
-    for tag in tags:
-        kind = _git("cat-file", "-t", _git("rev-parse", tag).strip()).strip()
+    listed = _git(
+        "for-each-ref",
+        "--format=%(refname:short)\t%(objecttype)\t%(contents:lines=1)",
+        "refs/tags/packages/",
+    )
+    tree_names: dict[str, str] = {}
+    for line in listed.splitlines():
+        if not line:
+            continue
+        tag, kind, first_line = line.split("\t", 2)
+        first_line = first_line.strip()
         if tag in GRANDFATHERED_LIGHTWEIGHT:
             assert kind == "commit", f"{tag}: the grandfather list is stale"
             continue
         assert kind == "tag", f"{tag}: lightweight; the train cuts annotated tags"
+        if first_line == tag:
+            continue
         _, package, version = tag.rsplit("/", 2)
-        first_line = _git("tag", "-l", "--format=%(contents:lines=1)", tag).strip()
-        name = _dist_name(tag, package)
-        receipts = {tag} | ({f"{name} {version.lstrip('v')}"} if name else set())
+        bare_version = version.lstrip("v")
+        tree_name = _working_tree_dist_name(package, tree_names)
+        if tree_name and first_line == f"{tree_name} {bare_version}":
+            continue
+        historical_name = _dist_name_at_tag(tag, package)
+        receipts = {tag} | (
+            {f"{historical_name} {bare_version}"} if historical_name else set()
+        )
         assert first_line in receipts, (
             f"{tag}: message {first_line!r} is not a train receipt"
         )

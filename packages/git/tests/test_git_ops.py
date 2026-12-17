@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from collections import Counter
 from collections.abc import Iterator
@@ -24,13 +25,12 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def _identify(cwd: Path) -> None:
-    for key, value in (
-        ("user.name", "tester"),
-        ("user.email", "tester@example.invalid"),
-        ("commit.gpgsign", "false"),
-        ("tag.gpgsign", "false"),
-    ):
-        _git(cwd, "config", key, value)
+    with (cwd / ".git" / "config").open("a", encoding="utf-8") as cfg:
+        cfg.write(
+            "[user]\n\tname = tester\n\temail = tester@example.invalid\n"
+            "[commit]\n\tgpgsign = false\n"
+            "[tag]\n\tgpgsign = false\n"
+        )
 
 
 def _commit(cwd: Path, name: str, text: str, message: str) -> str:
@@ -40,18 +40,40 @@ def _commit(cwd: Path, name: str, text: str, message: str) -> str:
     return _git(cwd, "rev-parse", "HEAD").strip()
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> tuple[Path, Path]:
-    """A bare origin and a clone on main with one pushed commit."""
-    origin = tmp_path / "origin.git"
+@pytest.fixture(scope="module")
+def _repo_seed(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """One bare origin + pushed clone built once per module and copied per test."""
+    base = tmp_path_factory.mktemp("git-ops-seed")
+    origin = base / "origin.git"
     origin.mkdir()
     _git(origin, "init", "-q", "--bare", "--initial-branch=main")
-    clone = tmp_path / "clone"
-    _git(tmp_path, "clone", "-q", str(origin), "clone")
+    clone = base / "clone"
+    _git(base, "clone", "-q", str(origin), "clone")
     _identify(clone)
     _commit(clone, "seed.txt", "seed\n", "chore: seed")
     _git(clone, "push", "-q", "-u", "origin", "main")
-    return clone, origin
+    return base
+
+
+@pytest.fixture
+def repo(_repo_seed: Path, tmp_path: Path) -> tuple[Path, Path]:
+    """A bare origin and a clone on main with one pushed commit."""
+    dest = tmp_path / "rig"
+    shutil.copytree(_repo_seed, dest)
+    spellings = (
+        (str(_repo_seed), str(dest)),
+        (_repo_seed.as_posix(), dest.as_posix()),
+        (
+            str(_repo_seed).replace("\\", "\\\\"),
+            str(dest).replace("\\", "\\\\"),
+        ),
+    )
+    config = dest / "clone" / ".git" / "config"
+    text = config.read_text("utf-8")
+    for old, new in spellings:
+        text = text.replace(old, new)
+    config.write_text(text, "utf-8")
+    return dest / "clone", dest / "origin.git"
 
 
 def _second_clone(tmp_path: Path, origin: Path) -> Path:

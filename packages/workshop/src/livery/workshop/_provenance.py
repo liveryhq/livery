@@ -199,7 +199,7 @@ def _materialised(root: Path, relative: Path) -> Provenance | None:
     return None
 
 
-@dataclass(frozen=True)
+@dataclass
 class _WorkspaceScan:
     """Precomputed workspace provenance lookups shared across a batch of paths."""
 
@@ -210,6 +210,7 @@ class _WorkspaceScan:
     pkg_rendered: frozenset[str]
     group_cache: dict[tuple[str, ...], str]
     package_roots: tuple[str, ...] = ("packages",)
+    emitted: frozenset[str] | None = None
 
 
 _SCAN_CACHE: ContextVar[_WorkspaceScan | None] = ContextVar(
@@ -385,6 +386,10 @@ def emitted_paths(root: Path) -> frozenset[str]:
     paths computes this once and hands it to
     [livery.workshop._provenance.classify][].
     """
+    scan = _SCAN_CACHE.get()
+    if scan is not None and scan.root == root and scan.emitted is not None:
+        return scan.emitted
+
     from livery.workshop._ci_generate import generate
     from livery.workshop._governance import (
         GOVERNANCE_MANIFEST,
@@ -398,7 +403,10 @@ def emitted_paths(root: Path) -> frozenset[str]:
         generated.add(owners.path)
     if governance_manifest_file(root) is not None:
         generated.add(GOVERNANCE_MANIFEST)
-    return frozenset(generated)
+    result = frozenset(generated)
+    if scan is not None and scan.root == root:
+        scan.emitted = result
+    return result
 
 
 def classify(
@@ -862,31 +870,32 @@ def describe(root: Path, relative: Path) -> list[str]:
     if unit is not None:
         category = category_of(unit, inside)
         lines.append(f"    category: {category.name} ({category.supplier})")
-    found = channel_of(root, relative)
-    answer = found.provenance if found is not None else classify(root, relative)
-    supplier = found.supplier if found is not None else "livery.workshop"
-    lines.append(f"    channel: {answer.channel} ({supplier})")
-    named = sorted(sets_of(root, posix, packages=packages))
-    if named:
-        lines.append(f"    sets: {', '.join(named)}")
-    lines.append(f"    source: {answer.source}")
-    lines.append(f"    edit: {answer.edit}")
-    from livery.workshop._steps import claimants, readers_of
+    with _workspace_scan_cache(root):
+        found = channel_of(root, relative)
+        answer = found.provenance if found is not None else classify(root, relative)
+        supplier = found.supplier if found is not None else "livery.workshop"
+        lines.append(f"    channel: {answer.channel} ({supplier})")
+        named = sorted(sets_of(root, posix, packages=packages))
+        if named:
+            lines.append(f"    sets: {', '.join(named)}")
+        lines.append(f"    source: {answer.source}")
+        lines.append(f"    edit: {answer.edit}")
+        from livery.workshop._steps import claimants, readers_of
 
-    claims = list(claimants(unit, inside)) if unit is not None else []
-    for step_name in readers_of(root, posix):
-        if step_name not in claims:
-            claims.append(step_name)
-    claims.sort()
-    claims.extend(jobs_reading(root, posix))
-    if claims:
-        lines.append(f"    claimed by: {', '.join(claims)}")
-    from livery.workshop._schema import judged_by
+        claims = list(claimants(unit, inside)) if unit is not None else []
+        for step_name in readers_of(root, posix):
+            if step_name not in claims:
+                claims.append(step_name)
+        claims.sort()
+        claims.extend(jobs_reading(root, posix))
+        if claims:
+            lines.append(f"    claimed by: {', '.join(claims)}")
+        from livery.workshop._schema import judged_by
 
-    schema = judged_by(root, relative)
-    if schema:
-        lines.append(f"    {schema}")
-    lines.extend(f"    {line}" for line in owned_lines(root, relative))
+        schema = judged_by(root, relative)
+        if schema:
+            lines.append(f"    {schema}")
+        lines.extend(f"    {line}" for line in owned_lines(root, relative))
     return lines
 
 

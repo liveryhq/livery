@@ -5,8 +5,11 @@ Refusals, edge cases, and CI safety invariants come first.
 
 from __future__ import annotations
 
+import atexit
 import json
+import shutil
 import subprocess
+import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -18,6 +21,18 @@ from livery.workshop._ci_context import RunContext
 from livery.workshop._packages import discover_packages
 from livery.workshop._phases import PhaseContext
 from livery.workshop._steps import PACKAGE, StepRecord
+from workshop_seeds import copy_seed
+
+_SEED_HOME: Path | None = None
+
+
+def _seed_home_dir() -> Path:
+    global _SEED_HOME
+    if _SEED_HOME is None:
+        _SEED_HOME = Path(tempfile.mkdtemp(prefix="livery-bounds-seed-"))
+        atexit.register(shutil.rmtree, _SEED_HOME, True)
+    return _SEED_HOME
+
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Test",
@@ -54,13 +69,14 @@ def _clean_ci_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def _init_repo_with_remote(tmp_path: Path) -> tuple[Path, git.StateStore]:
-    bare = tmp_path / "origin.git"
+def _build_bounds_seed(base: Path) -> None:
+    bare = base / "origin.git"
     bare.mkdir()
     _git(bare, "init", "--bare", "-q", "-b", "main")
-    work = tmp_path / "work"
-    _git(tmp_path, "clone", "-q", str(bare), str(work))
-    _git(work, "config", "commit.gpgsign", "false")
+    work = base / "work"
+    _git(base, "clone", "-q", str(bare), str(work))
+    with (work / ".git" / "config").open("a", encoding="utf-8") as cfg:
+        cfg.write("[commit]\n\tgpgsign = false\n")
     (work / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     (work / "pyproject.toml").write_text('[project]\nname = "demo"\n')
     pkg = work / "packages" / "alpha"
@@ -76,6 +92,13 @@ def _init_repo_with_remote(tmp_path: Path) -> tuple[Path, git.StateStore]:
     _git(work, "add", ".")
     _git(work, "commit", "-qm", "seed")
     _git(work, "push", "-qu", "origin", "main")
+
+
+def _init_repo_with_remote(tmp_path: Path) -> tuple[Path, git.StateStore]:
+    dest = copy_seed(
+        _seed_home_dir(), "bounds-rig", _build_bounds_seed, tmp_path / "rig"
+    )
+    work = dest / "work"
     store = git.StateStore(
         work,
         in_ci=True,

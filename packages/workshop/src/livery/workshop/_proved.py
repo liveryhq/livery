@@ -36,7 +36,7 @@ from collections.abc import Callable, Collection, Generator, Iterable, Mapping, 
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, TypeVar
 
 from livery import git
 from livery.workshop._fragment_engine import RENDERED_MANIFEST
@@ -4244,6 +4244,20 @@ def _parse_ini_config(
     return defaults, sections
 
 
+def _matches_any_prefix(norm: str, prefixes: frozenset[str]) -> bool:
+    """Whether *norm* equals or lies under any slash-delimited path in *prefixes*."""
+    if not prefixes:
+        return False
+    if norm in prefixes:
+        return True
+    idx = norm.rfind("/")
+    while idx > 0:
+        if norm[:idx] in prefixes:
+            return True
+        idx = norm.rfind("/", 0, idx)
+    return False
+
+
 def _filter_ini_path_list(
     raw: str,
     *,
@@ -4259,11 +4273,11 @@ def _filter_ini_path_list(
             if not entry:
                 continue
             norm = _normalize_relpath(entry)
-            if any(norm == p or norm.startswith(p + "/") for p in closure_paths):
+            if _matches_any_prefix(norm, closure_paths):
                 kept.append(norm)
-            elif any(
-                norm == p or norm.startswith(p + "/") for p in all_package_paths
-            ) or any(norm.startswith(r + "/") for r in pkg_roots):
+            elif _matches_any_prefix(norm, all_package_paths) or (
+                "/" in norm and norm.partition("/")[0] in pkg_roots
+            ):
                 continue
             else:
                 kept.append(norm)
@@ -4300,6 +4314,26 @@ def _ini_closure_digest(
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+#: Bounded content-addressed caches for unrecorded fallback root-file parsing.
+_UNRECORDED_CACHE_MAX = 16
+_UNRECORDED_LOCK_CACHE: dict[str, LockClosures | None] = {}
+_UNRECORDED_PYPROJECT_CACHE: dict[str, dict[str, Any] | None] = {}
+_UNRECORDED_INI_CACHE: dict[
+    str, tuple[dict[str, str], dict[str, dict[str, str]]] | None
+] = {}
+
+
+_CacheVal = TypeVar("_CacheVal")
+
+
+def _cache_put(cache: dict[str, _CacheVal], key: str, value: _CacheVal) -> _CacheVal:
+    """Insert *key* into bounded FIFO *cache* and return *value*."""
+    if len(cache) >= _UNRECORDED_CACHE_MAX and key not in cache:
+        cache.pop(next(iter(cache)))
+    cache[key] = value
+    return value
+
+
 def _unrecorded_lock_digest(root: Path, closure_paths: frozenset[str]) -> str:
     """Closure-scoped ``uv.lock`` digest for unrecorded fallback, with raw fallback."""
     from livery.workshop._root_attribution import parse_lock_closures
@@ -4308,12 +4342,22 @@ def _unrecorded_lock_digest(root: Path, closure_paths: frozenset[str]) -> str:
     if not lock_path.is_file():
         return "missing"
     try:
-        text = lock_path.read_text("utf-8")
-    except (OSError, UnicodeDecodeError):
+        raw = lock_path.read_bytes()
+    except OSError:
         return _file_digest(root, "uv.lock")
-    parsed = parse_lock_closures(text)
+    raw_digest = hashlib.sha256(raw).hexdigest()
+    if raw_digest in _UNRECORDED_LOCK_CACHE:
+        parsed = _UNRECORDED_LOCK_CACHE[raw_digest]
+    else:
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            parsed = None
+        else:
+            parsed = parse_lock_closures(text)
+        _cache_put(_UNRECORDED_LOCK_CACHE, raw_digest, parsed)
     if parsed is None:
-        return _file_digest(root, "uv.lock")
+        return raw_digest
     nodes: set[Node] = set()
     for path in closure_paths:
         norm = _normalize_relpath(path)
@@ -4335,9 +4379,20 @@ def _unrecorded_pyproject_digest(
     if not pyproject_path.is_file():
         return "missing"
     try:
-        data = tomllib.loads(pyproject_path.read_text("utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        raw = pyproject_path.read_bytes()
+    except OSError:
         return _file_digest(root, PROJECT_FILE)
+    raw_digest = hashlib.sha256(raw).hexdigest()
+    if raw_digest in _UNRECORDED_PYPROJECT_CACHE:
+        data = _UNRECORDED_PYPROJECT_CACHE[raw_digest]
+    else:
+        try:
+            data = tomllib.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+            data = None
+        _cache_put(_UNRECORDED_PYPROJECT_CACHE, raw_digest, data)
+    if data is None:
+        return raw_digest
     return _pyproject_closure_digest(
         data,
         closure_paths=closure_paths,
@@ -4358,12 +4413,22 @@ def _unrecorded_ini_digest(
     if not ini_path.is_file():
         return "missing"
     try:
-        text = ini_path.read_text("utf-8")
-    except (OSError, UnicodeDecodeError):
+        raw = ini_path.read_bytes()
+    except OSError:
         return _file_digest(root, rel)
-    parsed = _parse_ini_config(text)
+    raw_digest = hashlib.sha256(raw).hexdigest()
+    if raw_digest in _UNRECORDED_INI_CACHE:
+        parsed = _UNRECORDED_INI_CACHE[raw_digest]
+    else:
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            parsed = None
+        else:
+            parsed = _parse_ini_config(text)
+        _cache_put(_UNRECORDED_INI_CACHE, raw_digest, parsed)
     if parsed is None:
-        return _file_digest(root, rel)
+        return raw_digest
     defaults, sections = parsed
     return _ini_closure_digest(
         defaults,
@@ -4409,6 +4474,13 @@ class FingerprintContext:
     _files_by_package: dict[str, tuple[str, ...]] | None = field(
         default=None, repr=False
     )
+    _extension_providers: dict[str, str] = field(default_factory=dict, repr=False)
+    _resolved_packages: tuple[tuple[Path, str], ...] | None = field(
+        default=None, repr=False
+    )
+    _all_package_paths: frozenset[str] | None = field(default=None, repr=False)
+    _all_member_names: frozenset[str] | None = field(default=None, repr=False)
+    _member_names_by_path: dict[str, str] | None = field(default=None, repr=False)
 
     @classmethod
     def for_root(cls, root: Path, packages: tuple[Package, ...]) -> FingerprintContext:
@@ -4530,20 +4602,58 @@ class FingerprintContext:
             return "missing"
         if data is None:
             return self.digest(PROJECT_FILE)
+        if self._member_names_by_path is None:
+            self._member_names_by_path = {
+                pkg.path: _norm_dist_name(pkg.name) for pkg in self.packages if pkg.name
+            }
+            self._all_member_names = frozenset(self._member_names_by_path.values())
+        assert self._all_member_names is not None
         closure_names = frozenset(
-            _norm_dist_name(pkg.name)
-            for pkg in self.packages
-            if pkg.path in closure_paths and pkg.name
-        )
-        all_member_names = frozenset(
-            _norm_dist_name(pkg.name) for pkg in self.packages if pkg.name
+            self._member_names_by_path[path]
+            for path in closure_paths
+            if path in self._member_names_by_path
         )
         return _pyproject_closure_digest(
             data,
             closure_paths=closure_paths,
             closure_names=closure_names,
-            all_member_names=all_member_names,
+            all_member_names=self._all_member_names,
         )
+
+    def extension_provider(self, extension: str) -> str:
+        """Cached member package path shipping *extension*, or ``""`` when none."""
+        cached = self._extension_providers.get(extension)
+        if cached is not None:
+            return cached
+        import importlib.util
+
+        from livery.workshop._extensions import extension_package
+
+        module_name = extension_package(extension)
+        provider = ""
+        try:
+            spec = importlib.util.find_spec(module_name)
+        except (ImportError, ValueError):
+            spec = None
+        if spec is not None:
+            places = [*(spec.submodule_search_locations or ())]
+            if spec.origin:
+                places.append(str(Path(spec.origin).parent))
+            if places:
+                if self._resolved_packages is None:
+                    self._resolved_packages = tuple(
+                        (pkg.directory.resolve(), pkg.path) for pkg in self.packages
+                    )
+                for place in places:
+                    resolved = Path(place).resolve()
+                    for pkg_dir, pkg_path in self._resolved_packages:
+                        if resolved.is_relative_to(pkg_dir):
+                            provider = pkg_path
+                            break
+                    if provider:
+                        break
+        self._extension_providers[extension] = provider
+        return provider
 
     def _load_ini_config(
         self,
@@ -4576,12 +4686,13 @@ class FingerprintContext:
         if parsed is None:
             return self.digest(rel)
         defaults, sections = parsed
-        all_package_paths = frozenset(pkg.path for pkg in self.packages)
+        if self._all_package_paths is None:
+            self._all_package_paths = frozenset(pkg.path for pkg in self.packages)
         return _ini_closure_digest(
             defaults,
             sections,
             closure_paths=closure_paths,
-            all_package_paths=all_package_paths,
+            all_package_paths=self._all_package_paths,
         )
 
     def files_under(self, package_path: str) -> tuple[str, ...]:
@@ -4794,7 +4905,7 @@ def step_fingerprint(
     cache: FingerprintContext | None = None,
 ) -> str:
     """Deterministic SHA-256 fingerprint of what *record* reads on *target*."""
-    from livery.workshop._extensions import distribution_of, extension_provider
+    from livery.workshop._extensions import distribution_of
     from livery.workshop._steps import option_value
 
     fp_cache = (
@@ -4821,7 +4932,7 @@ def step_fingerprint(
         feed(f"tool:{tool_name}", fp_cache.tool_version(tool_name))
 
     # Provider's own code or resolved lock closure for installed extensions.
-    provider = extension_provider(record.extension, ctx.packages)
+    provider = fp_cache.extension_provider(record.extension)
     if provider:
         prefix = f"{provider}/src/"
         for path in fp_cache.files_under(provider):
