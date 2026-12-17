@@ -1243,3 +1243,55 @@ def test_always_fanin_guards_direct_needs_on_actions_not_gitlab() -> None:
         ci_host("github-actions").render(small_spec)[".github/workflows/ci.yml"]
     )
     assert "legs" not in small_gh["jobs"]
+
+
+def test_gitlab_omits_self_referential_token_variables_but_keeps_aliases() -> None:
+    """GitLab job-level FOO: $FOO shadows group/project secrets; emit aliases only."""
+    spec = CIWorkspaceSpec(
+        prog="fm",
+        triggers=(
+            CITriggerSpec(
+                name="merge",
+                workflow="ci.yml",
+                events=("push",),
+                jobs=(
+                    CIJobSpec(
+                        name="govern",
+                        trigger="merge",
+                        fetch="2",
+                        token="admin",
+                    ),
+                    CIJobSpec(
+                        name="govern-aliased",
+                        trigger="merge",
+                        fetch="2",
+                        token="admin",
+                        token_var="FORGE_ADMIN_TOKEN",
+                        token_secret="CUSTOM_ADMIN_SECRET",
+                    ),
+                    CIJobSpec(
+                        name="bot-same",
+                        trigger="merge",
+                        token="repository",
+                        token_var="MY_BOT_TOKEN",
+                        token_secret="MY_BOT_TOKEN",
+                    ),
+                    CIJobSpec(
+                        name="bot-aliased",
+                        trigger="merge",
+                        token="repository",
+                        token_var="FORGE_TOKEN",
+                        token_secret="CUSTOM_BOT_TOKEN",
+                    ),
+                ),
+            ),
+        ),
+    )
+    gl_doc = yaml.safe_load(ci_host("gitlab-ci").render(spec)[".gitlab-ci.yml"])
+    assert gl_doc["govern"]["variables"] == {"GIT_DEPTH": "2"}
+    assert gl_doc["govern-aliased"]["variables"] == {
+        "GIT_DEPTH": "2",
+        "FORGE_ADMIN_TOKEN": "$CUSTOM_ADMIN_SECRET",
+    }
+    assert "variables" not in gl_doc["bot-same"]
+    assert gl_doc["bot-aliased"]["variables"] == {"FORGE_TOKEN": "$CUSTOM_BOT_TOKEN"}

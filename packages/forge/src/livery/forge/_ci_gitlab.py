@@ -328,13 +328,14 @@ class GitlabCIHost:
             if job.token == "admin":
                 var = job.token_var or "FORGE_ADMIN_TOKEN"
                 secret = job.token_secret or "FORGE_ADMIN_TOKEN"
-                add_var(var, f"${secret}")
+                if var != secret:
+                    add_var(var, f"${secret}")
             elif job.token in ("repository", "secret") and (
                 job.token_var or job.token_secret
             ):
                 var = job.token_var or "FORGE_TOKEN"
                 secret = job.token_secret or "FORGE_TOKEN"
-                if var != secret or var != "FORGE_TOKEN":
+                if var != secret:
                     add_var(var, f"${secret}")
         for cred in job.credentials:
             if cred.env_var != cred.secret_name:

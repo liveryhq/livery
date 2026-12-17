@@ -105,7 +105,6 @@ govern:
   image: ghcr.io/astral-sh/uv:python3.13-trixie
   variables:
     GIT_DEPTH: "2"
-    FORGE_ADMIN_TOKEN: $FORGE_ADMIN_TOKEN
   rules:
     - if: $CI_COMMIT_TAG
       when: never
