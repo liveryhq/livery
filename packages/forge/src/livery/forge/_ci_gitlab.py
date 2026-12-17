@@ -354,7 +354,11 @@ class GitlabCIHost:
             _gitlab_rules_for_events(
                 events,
                 trigger.workflow,
-                always=job.always and not job.host_only,
+                always=(
+                    job.always
+                    and not job.host_only
+                    and "needs." not in job.if_condition
+                ),
                 push_paths=trigger.push_paths,
                 queue_batch_branches=(
                     spec.queue_batch_branches and trigger.trust == "untrusted"

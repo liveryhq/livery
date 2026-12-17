@@ -48,8 +48,6 @@ needs = ["gate"]
 access = "write"
 host-only = true
 deploy = true
-always = true
-if = "needs.gate.result == 'success'"
 environment = "github-pages"
 environment-url = "${{ steps.deployment.outputs.page_url }}"
 concurrency = { group = "pages", cancel-in-progress = false }

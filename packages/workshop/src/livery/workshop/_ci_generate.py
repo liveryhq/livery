@@ -149,6 +149,7 @@ def _facts(root: Path, everything: tuple[Trigger, ...] | None = None) -> dict[st
             effective_package_runners(pkg, ci)
         if pkg.test_routes:
             validate_package_test_routes(pkg, ci)
+    has_suites = any((pkg.directory / "tests").is_dir() for pkg in packages)
     selection_enabled = any(pkg.test_selection == "on" for pkg in packages)
     forge_cfg = active_forge_config(root)
     workshop_config_repo = (
@@ -168,6 +169,7 @@ def _facts(root: Path, everything: tuple[Trigger, ...] | None = None) -> dict[st
         "runner_labels": runner_labels,
         "shards": shards,
         "pull_request_shards": pull_request_shards,
+        "affected_legs": bool(ci.get("affected-legs", False)) and has_suites,
         "selection_enabled": selection_enabled,
         "main_check": main_check_policy(root),
         "timeout_minutes": ci_timeout_minutes(root),
@@ -944,6 +946,7 @@ def build_workspace_spec(
         checkout_inputs=checkout,
         env_keys=tuple(str(k) for k in answers.get("env_keys", ())),
         environments=env_map,
+        affected_legs=bool(answers.get("affected_legs", False)),
         selection_enabled=bool(answers.get("selection_enabled", False)),
         due_triggers=tuple(str(p) for p in answers.get("due_triggers", ())),
         main_check=answers.get("main_check", "if-unproved"),
