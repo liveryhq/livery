@@ -3,9 +3,8 @@
 The train: push a tag shaped `packages/<pkg>/v<semver>` and only
 that package releases. Tags are immutable and pushed alone.
 
-`fm release.prepare <path>` without a version derives the next one
-from the conventional commits under the package's paths since its
-last release tag. The version rules are footman's: after 1.0 a break
+`fm workflow.release` derives each package's next version from the
+conventional commits under its paths since its last release tag. The version rules are footman's: after 1.0 a break
 bumps major, a feature minor, everything else patch; before 1.0 a
 feature bumps minor with breaks riding along. A package with nothing
 unreleased is refused rather than given a new number.
@@ -18,11 +17,9 @@ writes each package's `CHANGELOG.md` with
 extension answering releases without notes, and the train says so
 where it would have written them.
 
-`fm release.prepare` stamps the version into the three places that
-must agree, and `fm release.check-tag` refuses the tag when they do
-not, or when a dependency floor names an unreleased version; the
-release wave runs the same check for every member before anything
-uploads.
+`fm workflow.release` stamps the version into the three places that
+must agree, and the release wave verifies that they match and every
+dependency floor names a released version before anything uploads.
 
 An entry is written for review, never for trust: read it before the
 tag, and edit what a reader needs said differently.

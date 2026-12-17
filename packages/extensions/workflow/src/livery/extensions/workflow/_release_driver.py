@@ -191,7 +191,7 @@ def derive_plans(root: Path, members: tuple[Package, ...]) -> tuple[MemberPlan, 
     index already has is refused with the options. The tag is the
     judge, never the stamped version: a stamp can land without its
     release cutting, and judging by it would strand that release
-    (the same rule livery.workshop._release.prepare_release keeps).
+    (the same rule livery.extensions.workflow._release.prepare_release keeps).
     """
     from livery.extensions.workflow._release import _last_released
 
@@ -208,9 +208,8 @@ def derive_plans(root: Path, members: tuple[Package, ...]) -> tuple[MemberPlan, 
         names = ", ".join(unchanged)
         fail(
             f"nothing unreleased touches: {names}. Options: drop them from"
-            " the set (release the rest now); or, if a hollow re-release is"
-            " truly meant, stamp a version explicitly with"
-            f" `{footman.prog()} release.prepare <path> <version>`."
+            " the set (release the rest now), or land a commit touching them"
+            f" before running `{footman.prog()} workflow.release`."
         )
     return tuple(plans)
 

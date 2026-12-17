@@ -1,13 +1,12 @@
-"""``workflow.update``: the update family on the engine.
+"""``workflow.update``: the update driver on the engine.
 
-One update: ``workflow.update.dependencies [names...]`` brings
-dependencies current in both of their homes, the lock for external
-dependencies and the floors for workspace siblings, which the lock
-cannot move because they resolve from source; the bare
-``workflow.update`` runs it for every dependency. The extensions are
-dependencies like any other: the update installs what the lock moved
-to and writes the files the new wheels compose, so a new workshop
-and its files arrive in one pull request.
+``workflow.update [names...]`` brings dependencies current in both of
+their homes, the lock for external dependencies and the floors for
+workspace siblings, which the lock cannot move because they resolve
+from source; bare ``workflow.update`` runs it for every dependency. The
+extensions are dependencies like any other: the update installs what
+the lock moved to and writes the files the new wheels compose, so a new
+workshop and its files arrive in one pull request.
 
 An update prepared while a release flies parks unarmed and waits,
 watching the releases; when the last completes it re-runs itself,
@@ -196,7 +195,6 @@ class UpdateDriver:
 
     def _reexec(self) -> None:
         """Finish in a fresh process running the just-synced toolchain."""
-        flavor = self.name.split("/", 1)[1]
         print(
             "  the update moved livery-workshop itself; finishing in a"
             " fresh interpreter running the new code"
@@ -205,7 +203,7 @@ class UpdateDriver:
             "uv",
             "run",
             footman.prog(),
-            f"workflow.update.{flavor}",
+            "workflow.update",
         ]
         command += list(self._names)
         if self.armed:
@@ -349,11 +347,8 @@ def _drive(
     )
 
 
-update_group = workflow.group("update", help="Bring the workspace current")
-
-
-@update_group.task(name="dependencies")
-def update_dependencies(
+@workflow.task(name="update")
+def workflow_update(
     *names: str,
     armed: Annotated[bool, doc("arm the update's PR to merge on green")] = False,
 ) -> None:
@@ -366,14 +361,6 @@ def update_dependencies(
     floor, since the lock cannot move what resolves from source.
     """
     _drive("dependencies", armed=armed, names=names)
-
-
-@update_group.default
-def update_default(
-    armed: Annotated[bool, doc("arm the update's PR to merge on green")] = False,
-) -> None:
-    """Bring every dependency current: the bare `workflow.update.dependencies`."""
-    _drive("dependencies", armed=armed)
 
 
 def _locked_workshop(root: pathlib.Path) -> str:

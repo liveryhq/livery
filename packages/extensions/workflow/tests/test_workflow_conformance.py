@@ -190,7 +190,7 @@ def test_workspace_without_workflow_mounts_neutral_core_and_neutral_governance(
             "workflow.abort",
             "workflow.configure",
             "workflow.release",
-            "release.prepare",
+            "workflow.update",
             "release.verify",
             "issue.list",
         ):

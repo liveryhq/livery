@@ -3,7 +3,7 @@
 # lists. Every authored page must appear here, and every entry must
 # name a real page; the changelog and API entries are appended by
 # the emitter. The tool entries are authored with the curated
-# driver set: `fm toolroom.pages` writes the pages, and a driver
+# driver set: `fm toolroom.docs` writes the pages, and a driver
 # added without its entry goes red in the strict build.
 nav = [
     { "Index" = "index.md" },

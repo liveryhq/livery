@@ -1696,9 +1696,10 @@ absence.
   `fm sync` as the remedy;
   `fm new.package.<template> <name>` creates a member from an
   installed template and wires it in.
-- `fm release.prepare` and `fm release.check-tag` run the path-tag
-  train (`packages/<pkg>/v<semver>`); a workshop release also
-  publishes the template snapshot, tagged in lockstep.
+- `fm workflow.release` runs the path-tag train
+  (`packages/<pkg>/v<semver>`), verifying versions, floors, and tags
+  before anything uploads; a workshop release also publishes the
+  template snapshot, tagged in lockstep.
   `fm release.verify` tests a member's released version from the
   index against its own tests at the release tag.
 - `fm janitor` sweeps the runner's directories and the state store:

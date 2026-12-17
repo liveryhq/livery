@@ -3184,81 +3184,6 @@ def index_build(
     return built
 
 
-@index_tasks.task(name="sign")
-def index_sign(
-    into: Annotated[str, doc("built index directory containing pointer.json")],
-    seed_env: Annotated[
-        str,
-        doc("environment variable holding the hex or base64 32-byte Ed25519 seed"),
-    ] = "TOOLROOM_SIGNING_SEED",
-    keys: Annotated[
-        str,
-        doc("optional path to signed keys.json delegation file beside pointer"),
-    ] = "",
-    root_key: Annotated[
-        str,
-        doc("optional ed25519:<base64> root public key to verify pointer against"),
-    ] = "",
-) -> str:
-    """Sign an already-built index's `pointer.json` in an isolated publish step.
-
-    Designed for the Tier 1 split (`build -> artifact -> isolated
-    publish`): the build job produces the unsigned index artifact without
-    holding signing credentials, and a separate protected publish job
-    signs `pointer.json` using the rotating online CI signing key from
-    *seed_env*.
-    """
-    import base64
-    import os
-
-    from livery.toolroom.env import (
-        KEYS_FILE,
-        SignatureError,
-        sign_document,
-        verify_pointer,
-    )
-
-    target = Path(into).expanduser().resolve()
-    pointer = _index.read_pointer(target)
-    if pointer is None:
-        fail(f"{target}: no {_index.POINTER} to sign")
-    raw_seed = os.environ.get(seed_env, "").strip()
-    if not raw_seed:
-        fail(f"signing seed environment variable {seed_env!r} is unset or empty")
-    try:
-        seed = (
-            bytes.fromhex(raw_seed)
-            if len(raw_seed) == 64
-            else base64.b64decode(raw_seed, validate=True)
-        )
-    except ValueError as error:
-        fail(f"{seed_env}: malformed Ed25519 seed ({error})")
-    keys_doc: dict[str, Any] | None = None
-    if keys:
-        keys_path = Path(keys).expanduser().resolve()
-        try:
-            keys_doc = json.loads(keys_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            fail(f"{keys_path}: cannot read keys document ({error})")
-        (target / KEYS_FILE).write_text(
-            json.dumps(keys_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
-    elif (target / KEYS_FILE).is_file():
-        keys_doc = json.loads((target / KEYS_FILE).read_text(encoding="utf-8"))
-    try:
-        signed = sign_document(pointer, seed)
-        if root_key:
-            verify_pointer(signed, root_key, keys_doc=keys_doc)
-    except SignatureError as error:
-        fail(f"{target}: {error}")
-    (target / _index.POINTER).write_text(
-        json.dumps(signed, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    keyid = str(signed["signatures"][-1]["keyid"])
-    print(f"signed {target / _index.POINTER} ({keyid})")
-    return keyid
-
-
 @index_tasks.task(name="keygen")
 def index_keygen(
     out: Annotated[
@@ -3940,15 +3865,10 @@ def _verbs_of(path: Path) -> list[str]:
     return sorted(found)
 
 
-@tasks.task
 def pages(
-    out: Annotated[Path, doc("directory to write the reference pages into")],
-    nav: Annotated[
-        Path | None, doc("the generated docs tree to emit the Tools nav block into")
-    ] = None,
-    stubs: Annotated[
-        Path | None, doc("directory to render the pages' stubs into")
-    ] = None,
+    out: Path,
+    nav: Path | None = None,
+    stubs: Path | None = None,
 ) -> None:
     """Write one reference page per tool, plus the index table.
 
@@ -4009,7 +3929,7 @@ def write_tools_nav(generated: Path, keys: list[str]) -> Path:
     generated.mkdir(parents=True, exist_ok=True)
     path = generated / "nav.tools.toml"
     path.write_text(
-        "# The 'tools' nav block, emitted by toolroom.pages; the authored"
+        "# The 'tools' nav block, emitted by toolroom.docs; the authored"
         f" nav.toml places it.\nnav = [\n{entries}]\n",
         encoding="utf-8",
     )

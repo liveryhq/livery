@@ -23,7 +23,7 @@ its own packages, and its own files.
   `docs`, `mkdocstrings`, `changelog`, `agents`, `lfs`). An unlisted
   extension is never imported and adds zero cost.
 - **Every forge:** the same verbs (`fm start`, `fm check`,
-  `fm submit --armed`, `fm ci.status`, `fm release.prepare`) run on
+  `fm submit --armed`, `fm ci.status`, `fm workflow.release`) run on
   GitHub, Gitea, and GitLab through
   [livery-forge](https://pypi.org/project/livery-forge/).
 - **Built for people and coding agents equally:** every built-in
