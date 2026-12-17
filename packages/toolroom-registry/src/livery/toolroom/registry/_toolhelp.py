@@ -37,7 +37,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -1044,6 +1044,117 @@ def subcommands(text: str) -> dict[str, str]:
     return found
 
 
+# Explicit OS and runtime plumbing allowlist for executing observed upstream
+# tool binaries and installers. Excludes GH_TOKEN, GITHUB_TOKEN, FORGE_TOKEN,
+# signing seeds, cloud tokens, and all ambient developer secrets.
+_OBSERVED_ENV_EXACT: frozenset[str] = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TERM",
+        "COLUMNS",
+        "LINES",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)",
+        "OS",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "PSMODULEPATH",
+        "LANG",
+        "LANGUAGE",
+        "TZ",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "all_proxy",
+        "PYTHONUTF8",
+        "PYTHONIOENCODING",
+        "PYTHONNOUSERSITE",
+        "VIRTUAL_ENV",
+        "UV_CACHE_DIR",
+        "UV_PYTHON_INSTALL_DIR",
+        "UV_NO_CACHE",
+        "UV_TOOL_DIR",
+        "UV_TOOL_BIN_DIR",
+        "UV_PYTHON_PREFERENCE",
+        "UV_LINK_MODE",
+        "BUN_INSTALL",
+        "DOTNET_ROOT",
+        "DOTNET_CLI_HOME",
+        "DOTNET_NOLOGO",
+        "DOTNET_CLI_TELEMETRY_OPTOUT",
+        "DOTNET_SKIP_FIRST_TIME_EXPERIENCE",
+        "DOCKER_BUILDKIT",
+        "NO_COLOR",
+        "FORCE_COLOR",
+        "CLICOLOR",
+        "CLICOLOR_FORCE",
+        "FOOTMAN_MANPATH",
+        "MANPATH",
+        "MANPAGER",
+        "PAGER",
+        "GIT_PAGER",
+        "MAN_KEEP_FORMATTING",
+        "GH_NO_UPDATE_NOTIFIER",
+    }
+)
+_OBSERVED_ENV_PREFIXES: tuple[str, ...] = ("LC_",)
+
+
+def observed_tool_env(
+    base_env: Mapping[str, str] | None = None, /, **extra: str
+) -> dict[str, str]:
+    """Build an allowlisted subprocess environment for an observed upstream binary.
+
+    Keeps only OS/runtime plumbing variables required to run tool CLIs and
+    installers cleanly across Linux, macOS, and Windows, stripping all tokens
+    (`GH_TOKEN`, `GITHUB_TOKEN`, `FORGE_TOKEN`, cloud/registry secrets) and
+    unrelated developer environment variables.
+    """
+    source = os.environ if base_env is None else base_env
+    child = {
+        key: value
+        for key, value in source.items()
+        if key in _OBSERVED_ENV_EXACT
+        or key.upper() in _OBSERVED_ENV_EXACT
+        or key.upper().startswith(_OBSERVED_ENV_PREFIXES)
+    }
+    child.update(extra)
+    return child
+
+
 def run_help(
     argv: list[str], *, flag: str = "--help", man: bool = False, timeout: float = 30.0
 ) -> str:
@@ -1079,13 +1190,12 @@ def run_help(
             # A wide, dumb, colourless terminal: every family honours one
             # of these, and a narrow wrap costs nothing but re-joined prose
             # while a wide one keeps `[default: …]` on the line it belongs to.
-            env={
-                **os.environ,
+            env=observed_tool_env(
                 **DECIDED,
-                "COLUMNS": "200",
-                "TERM": "dumb",
-                "NO_COLOR": "1",
-            },
+                COLUMNS="200",
+                TERM="dumb",
+                NO_COLOR="1",
+            ),
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -1118,13 +1228,12 @@ def _decoded(text: str, argv: list[str], flag: str, timeout: float) -> str:
             timeout=timeout,
             nofail=True,
             encoding=None,  # the locale codec: what the tool actually spoke
-            env={
-                **os.environ,
+            env=observed_tool_env(
                 **DECIDED,
-                "COLUMNS": "200",
-                "TERM": "dumb",
-                "NO_COLOR": "1",
-            },
+                COLUMNS="200",
+                TERM="dumb",
+                NO_COLOR="1",
+            ),
         )
     except (OSError, subprocess.SubprocessError):
         return text
@@ -1242,22 +1351,21 @@ def _run_man(argv: list[str], timeout: float) -> str:
         rest = [part for part in argv[1:] if part != tool]
         return _render_page(tree, "-".join([tool, *rest]), timeout)
 
-    env = {
-        **os.environ,
-        "GIT_PAGER": "cat",
-        "PAGER": "cat",
-        "MANPAGER": "cat",
-        "MAN_KEEP_FORMATTING": "",
-        "COLUMNS": "200",
+    env = observed_tool_env(
+        GIT_PAGER="cat",
+        PAGER="cat",
+        MANPAGER="cat",
+        MAN_KEEP_FORMATTING="",
+        COLUMNS="200",
         # `git help` honours `help.format`, and on Windows it defaults to
         # html — which *opens a browser tab per verb* instead of printing
         # anything. Pin the format to man: a POSIX box reads the same text
         # it always did, and a box with no man viewer fails quietly into
         # the empty-text fallback rather than launching twenty tabs.
-        "GIT_CONFIG_COUNT": "1",
-        "GIT_CONFIG_KEY_0": "help.format",
-        "GIT_CONFIG_VALUE_0": "man",
-    }
+        GIT_CONFIG_COUNT="1",
+        GIT_CONFIG_KEY_0="help.format",
+        GIT_CONFIG_VALUE_0="man",
+    )
     try:
         done = _run(
             [argv[0], "help", *argv[1:]],
@@ -1284,13 +1392,12 @@ def _render_page(tree: str, page: str, timeout: float) -> str:
             recorded=False,
             timeout=timeout,
             nofail=True,
-            env={
-                **os.environ,
-                "MANPAGER": "cat",
-                "PAGER": "cat",
-                "MAN_KEEP_FORMATTING": "",
-                "COLUMNS": "200",
-            },
+            env=observed_tool_env(
+                MANPAGER="cat",
+                PAGER="cat",
+                MAN_KEEP_FORMATTING="",
+                COLUMNS="200",
+            ),
         )
     except (OSError, subprocess.SubprocessError):
         return ""

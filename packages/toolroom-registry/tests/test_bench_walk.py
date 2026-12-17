@@ -1931,3 +1931,194 @@ def test_github_token_fallback_and_restoration(monkeypatch) -> None:
     assert result.ok and seen_in_run == ["tok-from-gh"]
     assert "environ-write" not in result.stderr and "popen-inject" not in result.stderr
     assert "GH_TOKEN" not in os.environ
+
+
+def test_observed_tool_env_strips_tokens_across_help_version_fetch_and_gather(
+    tmp_path, monkeypatch
+) -> None:
+    """Observed upstream binaries receive an allowlisted env with zero tokens."""
+    import os
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+
+    from livery.toolroom.registry import _drivers, _tasks, _toolfetch, _toolhelp
+    from toolroom_registry_readings import tools_run
+
+    secrets = {
+        "GH_TOKEN": "ghp_secret",
+        "GITHUB_TOKEN": "ghs_secret",
+        "FORGE_TOKEN": "forge_secret",
+        "FORGE_ADMIN_TOKEN": "admin_secret",
+        "TOOLROOM_SIGNING_SEED": "deadbeef" * 8,
+        "CLOUDFLARE_API_TOKEN": "cf_secret",
+        "PYPI_TOKEN": "pypi_secret",
+        "AWS_SECRET_ACCESS_KEY": "aws_secret",
+    }
+    allowed_sample = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/home/test",
+        "TMPDIR": "/tmp",
+        "LC_ALL": "C.UTF-8",
+        "UV_NO_CACHE": "1",
+        "DOTNET_ROOT": "/opt/dotnet",
+        "BUN_INSTALL": "/opt/bun",
+    }
+    built = _toolhelp.observed_tool_env({**allowed_sample, **secrets}, COLUMNS="200")
+    for key, val in allowed_sample.items():
+        assert built[key] == val
+    assert built["COLUMNS"] == "200"
+    for forbidden in secrets:
+        assert forbidden not in built
+
+    for key, val in secrets.items():
+        monkeypatch.setenv(key, val)
+
+    # 1. _toolhelp.run_help strips secrets from spawned child env.
+    seen_envs: list[dict[str, str]] = []
+
+    def capture_fm_run(argv, **kwargs):
+        seen_envs.append(dict(kwargs["env"]))
+        return SimpleNamespace(
+            code=0,
+            stdout="Usage: tool\n  --quiet  Quiet\n",
+            stderr="",
+            timed_out=False,
+        )
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(_toolhelp, "_run", capture_fm_run)
+    assert _toolhelp.run_help(["ruff"])
+    assert len(seen_envs) == 1
+    for forbidden in secrets:
+        assert forbidden not in seen_envs[0]
+
+    # 2. _drivers._read_version strips secrets from spawned child env.
+    seen_envs.clear()
+    import livery.footman as footman
+
+    monkeypatch.setattr(footman, "run", capture_fm_run)
+    _drivers._read_version("ruff")
+    assert len(seen_envs) == 1
+    for forbidden in secrets:
+        assert forbidden not in seen_envs[0]
+
+    # 3. _toolfetch._run and _capture strip secrets when env=None.
+    seen_envs.clear()
+    assert _toolfetch._run(["uv", "--version"]) is True
+    _toolfetch._capture(["uv", "--version"])
+    assert len(seen_envs) == 2
+    for env_dict in seen_envs:
+        for forbidden in secrets:
+            assert forbidden not in env_dict
+
+    # 4. _tasks._run_entry strips secrets from verify-host binary execution.
+    entry_envs: list[dict[str, str]] = []
+
+    def fake_subproc_run(argv, **kwargs):
+        entry_envs.append(dict(kwargs["env"]))
+        return SimpleNamespace(returncode=0, stdout="1.0.0\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_subproc_run)
+    assert _tasks._run_entry(["/bin/demo", "--help"])[0] == 0
+    assert len(entry_envs) == 1
+    for forbidden in secrets:
+        assert forbidden not in entry_envs[0]
+
+    # 5. gather scopes _github_token strictly to _work_to_do, NOT _gather.
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(_tasks, "_gh_auth_token", lambda: "tok-list-only")
+    token_during_list: list[str] = []
+    token_during_gather: list[str] = []
+
+    def fake_work(only, count, fetch):
+        token_during_list.append(os.environ.get("GH_TOKEN", ""))
+        drv = _drivers.find("ruff")
+        assert drv is not None
+        return [(drv, _toolfetch.Release("1.0.0", date="2026-01-01"))], [], {}
+
+    def fake_gather(work, scratch):
+        token_during_gather.append(os.environ.get("GH_TOKEN", ""))
+        return {"ruff": {"1.0.0": with_options("quiet")}}
+
+    monkeypatch.setattr(_tasks, "_work_to_do", fake_work)
+    monkeypatch.setattr(_tasks, "_gather", fake_gather)
+    res = tools_run("gather --only=ruff")
+    assert res.ok, res.stderr
+    assert token_during_list == ["tok-list-only"]
+    assert token_during_gather == [""]
+
+
+def test_plan_gather_enforces_release_age_cooldown_and_workspace_config(
+    tmp_path, monkeypatch
+) -> None:
+    """`_plan_gather` skips releases inside cooldown and honors workspace config."""
+    from datetime import UTC, datetime
+
+    from livery.toolroom.registry import _tasks, _toolfetch
+    from toolroom_registry_readings import history, platform
+
+    now = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
+    surface = with_options("quiet")
+    record = history("ruff", ("1.0.0", "2026-01-01", surface, [platform()]))
+    listing = [
+        _toolfetch.Release("1.3.0", date="2026-12-17"),  # today: inside 7d cooldown
+        _toolfetch.Release(
+            "1.2.0", date="2026-12-12"
+        ),  # 5 days ago: inside 7d cooldown
+        _toolfetch.Release("1.1.0", date="2026-12-01"),  # 16 days ago: past 7d cooldown
+        _toolfetch.Release("1.0.5", date=""),  # undated unseen: skipped fail-closed
+        _toolfetch.Release("1.0.0", date="2026-01-01"),  # already known
+    ]
+
+    # Default 7d cooldown admits only 1.1.0.
+    planned = _tasks._plan_gather(record, listing, 0, now=now)
+    assert [r.version for r in planned] == ["1.1.0"]
+
+    # Tighter 2d cooldown admits 1.2.0 and 1.1.0, still skipping today's 1.3.0.
+    planned_2d = _tasks._plan_gather(record, listing, 0, exclude_newer="2d", now=now)
+    assert [r.version for r in planned_2d] == ["1.2.0", "1.1.0"]
+
+    # Explicit 'none' disables cooldown and admits all unseen versions.
+    planned_none = _tasks._plan_gather(
+        record, listing, 0, exclude_newer="none", now=now
+    )
+    assert [r.version for r in planned_none] == ["1.3.0", "1.2.0", "1.1.0", "1.0.5"]
+
+    # Workspace config resolution: [dependencies] -> [toolroom] override -> default.
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    assert (
+        _tasks._resolve_refresh_cooldown("", root=ws) == _tasks.DEFAULT_REFRESH_COOLDOWN
+    )
+    (ws / "workshop.toml").write_text(
+        '[dependencies]\nexclude-newer = "14d"\n', encoding="utf-8"
+    )
+    assert _tasks._resolve_refresh_cooldown("", root=ws) == "14d"
+    (ws / "workshop.toml").write_text(
+        '[dependencies]\nexclude-newer = "14d"\n[toolroom]\nexclude-newer = "3d"\n',
+        encoding="utf-8",
+    )
+    assert _tasks._resolve_refresh_cooldown("", root=ws) == "3d"
+    assert _tasks._resolve_refresh_cooldown("none", root=ws) is None
+    assert _tasks._resolve_refresh_cooldown("5d", root=ws) == "5d"
+
+    # Full RFC 3339 timestamps and invalid dates in _release_timestamp.
+    ts_rfc = _tasks._release_timestamp(
+        _toolfetch.Release("1.4.0", published="2026-12-01T10:30:00Z")
+    )
+    assert ts_rfc == datetime(2026, 12, 1, 10, 30, 0, tzinfo=UTC)
+    assert (
+        _tasks._release_timestamp(_toolfetch.Release("1.5.0", date="not-a-date"))
+        is None
+    )
+    assert (
+        _tasks._release_timestamp(_toolfetch.Release("1.6.0", date="2026-99-99"))
+        is None
+    )
+    # Direct datetime cutoff works in _plan_gather too.
+    planned_dt = _tasks._plan_gather(
+        record, listing, 0, exclude_newer=datetime(2026, 12, 5, 0, 0, 0, tzinfo=UTC)
+    )
+    assert [r.version for r in planned_dt] == ["1.1.0"]

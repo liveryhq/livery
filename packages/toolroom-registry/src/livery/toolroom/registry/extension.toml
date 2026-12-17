@@ -12,6 +12,11 @@ plugin = "livery.toolroom.registry"
 [phases.security.toolroom-keys]
 main = "livery.toolroom.registry._tasks:check_index_keys"
 
+# Gate step verifying record artifact digests and published-at timestamps
+# against the committed append-only immutability ledger.
+[phases.security.toolroom-immutability]
+main = "livery.toolroom.registry._tasks:check_index_immutability"
+
 [contract.root.toolroom-publish]
 types = ["table"]
 doc = "Toolroom index publishing settings for the generated tools-publish CI trigger"
@@ -31,6 +36,10 @@ doc = "whether remote keys absent from the built index are deleted after pointer
 [contract.root.toolroom-publish.environment]
 types = ["str"]
 doc = "protected deployment environment name for tools-publish; \"tools-publish\" when absent"
+
+[contract.root.toolroom-publish.immutability]
+types = ["str"]
+doc = "workspace-relative path to the append-only artifact immutability ledger JSONL file"
 
 [contract.root.toolroom-publish.index]
 types = ["str"]

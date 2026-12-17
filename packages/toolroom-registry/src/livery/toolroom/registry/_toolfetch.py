@@ -36,6 +36,7 @@ from typing import Any
 
 from livery.toolroom.env import fetch_bytes
 from livery.toolroom.registry._drivers import Driver, Plugin, Provision
+from livery.toolroom.registry._toolhelp import observed_tool_env
 
 PYPI = "https://pypi.org/pypi/{package}/json"
 TIMEOUT = 30
@@ -532,7 +533,7 @@ def _install_nuget(driver: Driver, version: str, into: Path) -> Path | None:
     bindir = into / "bin"
     argv = [dotnet, "tool", "install", package, "--version", version]
     argv += ["--tool-path", str(bindir)]
-    if not _run(argv, env={**os.environ, **_dotnet_env(into)}):
+    if not _run(argv, env=observed_tool_env(**_dotnet_env(into))):
         return None
     return bindir
 
@@ -1013,7 +1014,7 @@ def _install_python(version: str, into: Path) -> Path | None:
     name, the run's own `.venv` included when its python is the version
     asked.
     """
-    env = {**os.environ, "UV_PYTHON_INSTALL_DIR": str(into / "store")}
+    env = observed_tool_env(UV_PYTHON_INSTALL_DIR=str(into / "store"))
     if not _run(["uv", "python", "install", version], env=env):
         return None
     # --no-project: `uv python find` consults the nearest pyproject, and the
@@ -1104,10 +1105,9 @@ def _install_npm(driver: Driver, version: str, into: Path) -> Path | None:
     from livery.toolroom.env import bun_global_project, npm_cli
 
     package = driver.provision.target(driver.name)
-    env = {
-        **os.environ,
-        "PATH": f"{into / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
-    }
+    env = observed_tool_env(
+        PATH=f"{into / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+    )
     # Spawned by the path `which` resolved, never the bare name: the task
     # router's PATH overlay is visible to in-process lookups but not to
     # Windows CreateProcess, whose executable search reads the real process
@@ -1211,7 +1211,7 @@ def _capture(argv: list[str], env: dict[str, str] | None = None) -> str:
             # deliberate — and so the prefix `prime` puts on `PATH` is what
             # picks the uv that carries the index. A captured spawn gets the
             # hidden console for free now.
-            env=env if env is not None else dict(os.environ),
+            env=env if env is not None else observed_tool_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -1223,7 +1223,13 @@ def _run(argv: list[str], env: dict[str, str] | None = None) -> bool:
     from livery.footman import run as _fm_run
 
     try:
-        done = _fm_run(argv, recorded=False, timeout=300, nofail=True, env=env)
+        done = _fm_run(
+            argv,
+            recorded=False,
+            timeout=300,
+            nofail=True,
+            env=env if env is not None else observed_tool_env(),
+        )
     except (OSError, subprocess.SubprocessError):
         return False
     return done.code == 0

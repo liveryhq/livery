@@ -139,56 +139,93 @@ def test_verify_checksum_minisign_attestation_cosign_and_pin_on_first_sight() ->
     bad_ms, detail = _verify.verify_minisign_bytes(b"tampered", ms_sig_ed, ms_pub)
     assert not bad_ms and "verification failed" in detail
 
-    # 4. attestation (offline DSSE bundle + gh subprocess seam)
-    statement = {
+    # 4. attestation always runs gh attestation verify (never accepts unsigned DSSE)
+    unsigned_statement = {
         "subject": [{"name": asset, "digest": {"sha256": sha}}],
         "predicate": {"buildDefinition": {"repo": "acme/demo"}},
     }
-    bundle = json.dumps(
+    unsigned_bundle = json.dumps(
         {
             "dsseEnvelope": {
-                "payload": base64.b64encode(json.dumps(statement).encode()).decode()
+                "payload": base64.b64encode(
+                    json.dumps(unsigned_statement).encode()
+                ).decode(),
+                "signatures": [],
             }
         }
     ).encode()
-    res_att = _verify.verify_artifact(
+    seen_cmd: list[list[str]] = []
+
+    def fail_unsigned_runner(argv: Any, cwd: Path) -> tuple[int, str]:
+        seen_cmd.append(list(argv))
+        return 1, "failed to verify attestation: no valid signatures in bundle"
+
+    refused_att = _verify.verify_artifact(
         payload,
         url=url,
         asset_name=asset,
         rule={"method": "attestation", "repo": "acme/demo"},
         release_assets=[(asset + ".sigstore.json", url + ".sigstore.json")],
-        fetch=lambda u: bundle,
+        fetch=lambda u: unsigned_bundle,
+        runner=fail_unsigned_runner,
         now=NOW,
     )
-    assert res_att.passed and res_att.provenance["repo"] == "acme/demo"
+    assert not refused_att.passed
+    assert "gh attestation verify failed" in refused_att.detail
+    assert seen_cmd[-1][:3] == ["gh", "attestation", "verify"]
+    assert "--repo" in seen_cmd[-1] and "acme/demo" in seen_cmd[-1]
+    assert "--bundle" in seen_cmd[-1]
 
-    bad_att = _verify.verify_artifact(
-        payload,
-        url=url,
-        asset_name=asset,
-        rule={"method": "attestation", "repo": "other/repo"},
-        release_assets=[(asset + ".sigstore.json", url + ".sigstore.json")],
-        fetch=lambda u: bundle,
-        now=NOW,
-    )
-    assert not bad_att.passed and "other/repo" in bad_att.detail
-
-    # Subprocess runner seam for gh attestation verify
-    seen_cmd: list[list[str]] = []
+    # Passing gh attestation verify with --bundle and --signer-workflow
+    seen_cmd.clear()
 
     def ok_runner(argv: Any, cwd: Path) -> tuple[int, str]:
         seen_cmd.append(list(argv))
         return 0, "Verified"
 
+    res_gh_bundle = _verify.verify_artifact(
+        payload,
+        url=url,
+        asset_name=asset,
+        rule={
+            "method": "attestation",
+            "repo": "acme/demo",
+            "signer_workflow": "acme/demo/.github/workflows/release.yml",
+        },
+        release_assets=[(asset + ".sigstore.json", url + ".sigstore.json")],
+        fetch=lambda u: unsigned_bundle,
+        runner=ok_runner,
+        now=NOW,
+    )
+    assert res_gh_bundle.passed
+    assert res_gh_bundle.provenance["repo"] == "acme/demo"
+    assert res_gh_bundle.provenance["bundle-url"] == url + ".sigstore.json"
+    assert (
+        res_gh_bundle.provenance["signer-workflow"]
+        == "acme/demo/.github/workflows/release.yml"
+    )
+    assert "--bundle" in seen_cmd[0]
+    wf_idx = seen_cmd[0].index("--signer-workflow")
+    assert seen_cmd[0][wf_idx + 1] == "acme/demo/.github/workflows/release.yml"
+
+    # Without companion bundle, gh attestation verify still runs with --signer-workflow
+    seen_cmd.clear()
     res_gh = _verify.verify_artifact(
         payload,
         url=url,
         asset_name=asset,
-        rule={"method": "attestation", "repo": "acme/demo"},
+        rule={
+            "method": "attestation",
+            "repo": "acme/demo",
+            "signer-workflow": "acme/demo/.github/workflows/build.yml",
+        },
         runner=ok_runner,
         now=NOW,
     )
     assert res_gh.passed and seen_cmd[0][:3] == ["gh", "attestation", "verify"]
+    assert "--bundle" not in seen_cmd[0]
+    wf_idx2 = seen_cmd[0].index("--signer-workflow")
+    assert seen_cmd[0][wf_idx2 + 1] == "acme/demo/.github/workflows/build.yml"
 
     # 5. cosign (subprocess runner seam: pass + fail)
     res_cos = _verify.verify_artifact(
@@ -697,24 +734,19 @@ def test_verify_and_ingest_refusal_branches(tmp_path: Path) -> None:
     def _bundle_fetcher(blob: bytes) -> Any:
         return lambda u: blob
 
-    for bad_bundle in (
-        b"{bad",
-        b"[]",
-        b'{"dsseEnvelope":{"payload":"!!!"}}',
-        b'{"subject":"no"}',
-        b'{"subject":[]}',
-    ):
-        assert not _verify.verify_artifact(
-            payload,
-            url=url,
-            asset_name="a.zip",
-            rule={
-                "method": "attestation",
-                "repo": "acme/a",
-                "bundle_url": "{url}.json",
-            },
-            fetch=_bundle_fetcher(bad_bundle),
-        ).passed
+    # Malformed or unsigned companion bundle is still passed to gh and refused.
+    assert not _verify.verify_artifact(
+        payload,
+        url=url,
+        asset_name="a.zip",
+        rule={
+            "method": "attestation",
+            "repo": "acme/a",
+            "bundle_url": "{url}.json",
+        },
+        fetch=_bundle_fetcher(b"{bad"),
+        runner=lambda argv, cwd: (1, "invalid bundle"),
+    ).passed
     assert not _verify.verify_artifact(
         payload,
         url=url,
@@ -830,3 +862,121 @@ def test_verify_and_ingest_refusal_branches(tmp_path: Path) -> None:
     ):
         with pytest.raises(RecordError):
             _ingest.load_declarative_surface(bad_surf)
+
+
+def test_version_placeholder_renders_across_verify_artifacts_and_ingest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rules containing `{version}` render properly in verify, artifacts, and ingest."""
+    from livery.toolroom.registry import _provision
+
+    payload = _zip_bytes({"demo": b"#!/bin/sh\necho 2.3.4\n"})
+    sha = hashlib.sha256(payload).hexdigest()
+    origin = "https://vendor.example/demo/"
+    art_url = f"{origin}2.3.4/demo_linux_x86_64.zip"
+    sums_url = f"{origin}2.3.4/demo_2.3.4_SHA256SUMS"
+    manifest = f"{sha}  demo_linux_x86_64.zip\n".encode()
+    served = {art_url: payload, sums_url: manifest}
+
+    # 1. verify_artifact renders {version} for minisign, attestation, cosign too.
+    seed, _ = generate_keypair()
+    ms_pub, ms_sig = _minisign_pack(seed, payload, prehashed=True)
+    ms_url = f"{origin}2.3.4/demo_2.3.4.minisig"
+    res_ms = _verify.verify_artifact(
+        payload,
+        url=art_url,
+        asset_name="demo_linux_x86_64.zip",
+        rule={
+            "method": "minisign",
+            "public_key": ms_pub,
+            "sig_url": f"{origin}{{version}}/demo_{{version}}.minisig",
+        },
+        fetch=lambda u: (
+            ms_sig.encode() if u == ms_url else (_ for _ in ()).throw(AssertionError(u))
+        ),
+        version="2.3.4",
+        now=NOW,
+    )
+    assert res_ms.passed and res_ms.provenance["signature-url"] == ms_url
+
+    # 2. _ingest.ingest_release threads version= into verify_artifact.
+    pinned = Record(
+        "demo",
+        kind="download",
+        hosts=("linux-x64",),
+        verify={
+            "method": "checksum",
+            "url": f"{origin}{{version}}/demo_{{version}}_SHA256SUMS",
+        },
+        allowed_origins=(origin,),
+        layout=Layout(entry_points=("demo",), paths=(".",)),
+    )
+    ingested = _ingest.ingest_release(
+        pinned,
+        "2.3.4",
+        {"linux-x64": ("demo_linux_x86_64.zip", art_url)},
+        fetch=lambda u: served[u],
+        now=NOW,
+    )
+    assert ingested.passed and ingested.admitted == ("2.3.4",)
+
+    # 3. _ingest.poll_upstream threads delta.version into verify_artifact.
+    raw_up = (
+        json.dumps(
+            {
+                "name": "demo",
+                "kind": "download",
+                "hosts": ["linux-x64"],
+                "layout": {"entry_points": ["demo"], "paths": ["."]},
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "version": "2.3.4",
+                "date": "2026-06-15",
+                "artifacts": {"linux-x64": {"url": art_url, "sha256": sha}},
+            }
+        )
+        + "\n"
+    ).encode()
+    polled = _ingest.poll_upstream(pinned, raw_up, fetch=lambda u: served[u], now=NOW)
+    assert polled.passed and polled.admitted == ("2.3.4",)
+
+    # 4. _artifacts.record_version threads version= into verify_artifact.
+    rec_for_art = Record(
+        "demo",
+        kind="download",
+        hosts=("linux-x64",),
+        verify={
+            "method": "checksum",
+            "url": f"{origin}{{version}}/demo_{{version}}_SHA256SUMS",
+        },
+        allowed_origins=(origin,),
+        layout=Layout(entry_points=("demo",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1, "2.3.4", "2026-06-15", surface=Surface(("Linux",), 1, "Demo.")
+            ),
+        ),
+    )
+    drv = _drivers.Driver(
+        "demo", provision=_drivers.Provision(kind="github", repo="acme/demo")
+    )
+    monkeypatch.setattr(
+        _provision,
+        "assets_for",
+        lambda forge, repo, tag="": [("demo_linux_x86_64.zip", art_url)],
+    )
+    monkeypatch.setattr(_artifacts, "_fetch", lambda u: served[u])
+    updated, recorded = _artifacts.record_version(
+        rec_for_art,
+        drv,
+        "2.3.4",
+        "v2.3.4",
+        store=Store(Home(tmp_path / "h"), host="linux-x64"),
+        hosts=("linux-x64",),
+        now=NOW,
+    )
+    assert "linux-x64" in recorded.found
+    assert updated.delta_for("2.3.4").artifacts["linux-x64"].sha256 == sha

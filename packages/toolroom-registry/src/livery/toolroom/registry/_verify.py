@@ -4,14 +4,15 @@ Verification runs at ingestion time on the registry side, never on
 consumer machines. Each tool record may declare a `verify` trust anchor
 naming one of `VERIFY_METHODS`:
 
-- `attestation`: GitHub build provenance attestation (verified offline
-  when a Sigstore/in-toto bundle asset is provided, or via `gh
-  attestation verify --repo <repo>`).
+- `attestation`: GitHub build provenance attestation verified via `gh
+  attestation verify --repo <repo>` (passing `--bundle <path>` when a
+  companion bundle asset is provided and `--signer-workflow <value>`
+  when declared).
 - `cosign`: Sigstore cosign blob verification against a pinned
   certificate `identity` (or `identity_regexp`) and `oidc_issuer`.
-- `minisign`: pure-stdlib Ed25519 verification of a `.minisig` detached
-  signature (both legacy `Ed` and BLAKE2b-512 prehashed `ED` modes)
-  against a pinned minisign or `ed25519:` public key.
+- `minisign`: Ed25519 verification of a `.minisig` detached signature
+  (both legacy `Ed` and BLAKE2b-512 prehashed `ED` modes) against a
+  pinned minisign or `ed25519:` public key.
 - `checksum`: SHA-256 verification against a vendor checksum manifest
   (`SHA256SUMS`, `<asset>.sha256`, or a configured URL/pattern).
 - `pin-on-first-sight`: explicit trust-on-first-use admission when
@@ -23,7 +24,6 @@ from __future__ import annotations
 import base64
 import fnmatch
 import hashlib
-import json
 import os
 import re
 import subprocess
@@ -225,49 +225,6 @@ def verify_minisign_bytes(
     return True, "minisign signature verified"
 
 
-def _verify_offline_attestation_bundle(
-    bundle_bytes: bytes, *, expected_sha256: str, expected_repo: str
-) -> tuple[bool, str]:
-    """Verify an in-toto/Sigstore attestation JSON bundle against digest and repo."""
-    try:
-        doc = json.loads(bundle_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as error:
-        return False, f"malformed attestation bundle JSON: {error}"
-    if not isinstance(doc, dict):
-        return False, "attestation bundle is not a JSON object"
-    dsse = doc.get("dsseEnvelope")
-    if isinstance(dsse, dict) and isinstance(dsse.get("payload"), str):
-        try:
-            statement = json.loads(base64.b64decode(dsse["payload"]).decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as error:
-            return False, f"malformed DSSE payload in attestation bundle: {error}"
-    else:
-        statement = doc
-    if not isinstance(statement, dict):
-        return False, "attestation statement is not a JSON object"
-    subjects = statement.get("subject", [])
-    if not isinstance(subjects, list):
-        return False, "attestation statement carries no subject list"
-    matched_digest = any(
-        isinstance(item, dict)
-        and isinstance(item.get("digest"), dict)
-        and str(item["digest"].get("sha256", "")).lower() == expected_sha256
-        for item in subjects
-    )
-    if not matched_digest:
-        return (
-            False,
-            f"attestation subjects do not include sha256:{expected_sha256}",
-        )
-    repo_text = json.dumps(statement.get("predicate", {}), sort_keys=True)
-    if expected_repo.lower() not in repo_text.lower():
-        return (
-            False,
-            f"attestation predicate does not match pinned repo {expected_repo!r}",
-        )
-    return True, f"attestation bundle verified for {expected_repo}"
-
-
 def verify_artifact(
     data: bytes,
     *,
@@ -393,6 +350,7 @@ def verify_artifact(
             explicit_url=str(rule.get("sig_url", "") or rule.get("sig-url", "")),
             file_pattern=str(rule.get("file", "")),
             suffixes=(".minisig",),
+            version=version,
         )
         if not sig_url:
             return VerificationResult(
@@ -429,6 +387,9 @@ def verify_artifact(
             return VerificationResult(
                 False, "attestation", "verify rule names no GitHub repo"
             )
+        signer_workflow = str(
+            rule.get("signer_workflow", "") or rule.get("signer-workflow", "")
+        ).strip()
         bundle_url = _find_asset_url(
             asset_name,
             url,
@@ -436,7 +397,9 @@ def verify_artifact(
             explicit_url=str(rule.get("bundle_url", "") or rule.get("bundle-url", "")),
             file_pattern=str(rule.get("file", "")),
             suffixes=(".sigstore.json", ".attestation.json", ".intoto.jsonl"),
+            version=version,
         )
+        bundle_bytes: bytes | None = None
         if bundle_url:
             try:
                 bundle_bytes = do_fetch(bundle_url)
@@ -446,48 +409,47 @@ def verify_artifact(
                     "attestation",
                     f"failed to fetch attestation bundle {bundle_url}: {error}",
                 )
-            ok, detail = _verify_offline_attestation_bundle(
-                bundle_bytes, expected_sha256=actual_sha, expected_repo=repo
-            )
-            if not ok:
-                return VerificationResult(False, "attestation", detail)
-            return VerificationResult(
-                True,
-                "attestation",
-                detail,
-                {
-                    "method": "attestation",
-                    "verified-at": stamp,
-                    "repo": repo,
-                    "bundle-url": bundle_url,
-                    "sha256": actual_sha,
-                },
-            )
         with tempfile.TemporaryDirectory(prefix="toolroom-attest-") as scratch:
             artifact_path = Path(scratch) / (
                 asset_name.rsplit("/", 1)[-1] or "artifact"
             )
             artifact_path.write_bytes(data)
-            code, output = do_run(
-                ["gh", "attestation", "verify", str(artifact_path), "--repo", repo],
-                Path(scratch),
-            )
+            cmd = [
+                "gh",
+                "attestation",
+                "verify",
+                str(artifact_path),
+                "--repo",
+                repo,
+            ]
+            if bundle_bytes is not None:
+                bundle_path = Path(scratch) / "bundle.json"
+                bundle_path.write_bytes(bundle_bytes)
+                cmd.extend(["--bundle", str(bundle_path)])
+            if signer_workflow:
+                cmd.extend(["--signer-workflow", signer_workflow])
+            code, output = do_run(cmd, Path(scratch))
         if code != 0:
             return VerificationResult(
                 False,
                 "attestation",
                 f"gh attestation verify failed for {repo} (exit {code}): {output}",
             )
+        prov = {
+            "method": "attestation",
+            "verified-at": stamp,
+            "repo": repo,
+            "sha256": actual_sha,
+        }
+        if bundle_url:
+            prov["bundle-url"] = bundle_url
+        if signer_workflow:
+            prov["signer-workflow"] = signer_workflow
         return VerificationResult(
             True,
             "attestation",
             f"GitHub attestation verified for {repo}",
-            {
-                "method": "attestation",
-                "verified-at": stamp,
-                "repo": repo,
-                "sha256": actual_sha,
-            },
+            prov,
         )
 
     # method == "cosign"
@@ -509,6 +471,7 @@ def verify_artifact(
         explicit_url=str(rule.get("bundle_url", "") or rule.get("bundle-url", "")),
         file_pattern=str(rule.get("file", "")),
         suffixes=(".bundle", ".sigstore.json"),
+        version=version,
     )
     if not bundle_url:
         return VerificationResult(

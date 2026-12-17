@@ -619,16 +619,25 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
         )
         assert "publish dry-run (tools-livery-sh)" in capsys.readouterr().out
 
-        # HTTP previous_index: 404 bootstrap succeeds cleanly; live URL enforces
-        # immutability when a published artifact SHA-256 mutates.
+        # HTTP previous_index: 404 refuses unless bootstrap=True is explicit;
+        # live URL verifies pointer.json signature and enforces immutability.
+        with pytest.raises(ValueError, match=r"HTTP 404.*--bootstrap"):
+            _index.build(
+                records_dir,
+                tmp_path / "boot-index-refused",
+                previous_index=f"{public_url}/missing-bootstrap",
+                root_keys=(primary_root, backup_root),
+            )
         built_boot = _index.build(
             records_dir,
             tmp_path / "boot-index",
             previous_index=f"{public_url}/missing-bootstrap",
+            root_keys=(primary_root, backup_root),
+            bootstrap=True,
         )
         assert list(built_boot.tools) == ["demo"]
 
-        from livery.toolroom.env import Artifact
+        from livery.toolroom.env import Artifact, SignatureError
 
         mutated_dir = tmp_path / "mutated-records"
         Record(
@@ -663,12 +672,22 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
             root_keys=(primary_root, backup_root),
             api_base=api_base,
         )
-        # Unchanged record against live HTTP URL succeeds.
+        # Unchanged record against live HTTP URL succeeds with trusted root keys
+        # and refuses when verified against an untrusted root key.
         _index.build(
             mutated_dir,
             tmp_path / "dl-index-2",
             previous_index=f"{public_url}/dl",
+            root_keys=(primary_root, backup_root),
         )
+        _, bogus_root = generate_keypair()
+        with pytest.raises(SignatureError):
+            _index.build(
+                mutated_dir,
+                tmp_path / "dl-index-untrusted",
+                previous_index=f"{public_url}/dl",
+                root_keys=bogus_root,
+            )
         # Mutating the artifact SHA-256 against the live HTTP URL refuses.
         Record(
             "demo",
@@ -696,6 +715,7 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
                 mutated_dir,
                 tmp_path / "dl-index-3",
                 previous_index=f"{public_url}/dl",
+                root_keys=(primary_root, backup_root),
             )
 
 
@@ -705,18 +725,26 @@ def test_published_digests_from_url_sends_explicit_user_agent(
     import io
     import urllib.request
 
+    from livery.toolroom.env import sign_document
     from livery.toolroom.registry import _index
 
+    seed, pub = generate_keypair()
+    signed_ptr = json.dumps(sign_document({"schema": 1, "tools": {}}, seed)).encode()
     seen_headers: list[dict[str, str]] = []
 
     def _fake_urlopen(req: object, timeout: float = 0) -> io.BytesIO:
         del timeout
         assert isinstance(req, urllib.request.Request)
         seen_headers.append(dict(req.header_items()))
-        return io.BytesIO(b'{"tools": {}}')
+        return io.BytesIO(signed_ptr)
 
     monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
-    assert _index._published_digests_from_url("https://tools.example.test", {}) == {}
+    assert (
+        _index._published_digests_from_url(
+            "https://tools.example.test", {}, root_keys=pub
+        )
+        == {}
+    )
     assert len(seen_headers) == 1
     assert seen_headers[0].get("User-agent", "").startswith("livery-toolroom-registry/")
 
@@ -1007,3 +1035,240 @@ def test_phase_t3_keygen_git_guard_delegate_append_and_expiry_gate(
     )
     with pytest.raises(Failed, match="toolroom index keys check failed"):
         _tasks.check_index_keys(SimpleNamespace(root=gate_ws))
+
+
+def test_phase_t4_immutability_ledger_gate_yank_and_non_leaking_build_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Immutability ledger, yank, and relative build.json enforce Phase T4 rules."""
+    from types import SimpleNamespace
+
+    from livery.toolroom.env import BUILD_FILE, Artifact, build_current
+
+    sha_a = "a" * 64
+    sha_b = "b" * 64
+    ws = tmp_path / "ws"
+    records_dir = ws / "packages" / "toolroom-registry" / "records"
+    ledger_path = ws / "packages" / "toolroom-registry" / _index.IMMUTABILITY_LEDGER
+
+    def make_rec(
+        sha: str = sha_a,
+        *,
+        version: str = "1.0.0",
+        published_at: str = "2026-06-01T00:00:00Z",
+        extra_v2: bool = False,
+    ) -> Record:
+        deltas = [
+            RecordDelta(
+                1,
+                version,
+                "2026-06-01",
+                {"linux-x64": Artifact("https://example.invalid/demo-1.zip", sha)},
+                published_at=published_at,
+            )
+        ]
+        if extra_v2:
+            deltas.append(
+                RecordDelta(
+                    2,
+                    "2.0.0",
+                    "2026-06-02",
+                    {
+                        "linux-x64": Artifact(
+                            "https://example.invalid/demo-2.zip", sha_b
+                        )
+                    },
+                    published_at="2026-06-02T00:00:00Z",
+                )
+            )
+        return Record(
+            "demo",
+            kind="download",
+            hosts=("linux-x64",),
+            layout=Layout(entry_points=("demo",), paths=(".",)),
+            deltas=tuple(deltas),
+        )
+
+    make_rec().save(records_dir)
+
+    # 1. Gate fails before ledger exists, succeeds once ledger is synced.
+    monkeypatch.setattr(_tasks, "_RECORDS", records_dir)
+    assert _index.validate_immutability_ledger(records_dir, ledger_path)
+    out = _tasks.index_ledger()
+    assert out == {"added": 1, "total": 1}
+    assert _index.validate_immutability_ledger(records_dir, ledger_path) == []
+    _tasks.check_index_immutability(SimpleNamespace(root=ws))
+    assert _tasks.index_ledger(check=True) == {"added": 0, "total": 1}
+
+    # 2. In-place SHA-256 mutation fails gate, ledger sync, and index build.
+    make_rec(sha=sha_b).save(records_dir)
+    problems = _index.validate_immutability_ledger(records_dir, ledger_path)
+    assert len(problems) == 1 and "immutable" in problems[0]
+    with pytest.raises(Failed, match="toolroom immutability check failed"):
+        _tasks.check_index_immutability(SimpleNamespace(root=ws))
+    with pytest.raises(_index.ImmutabilityError, match="immutable"):
+        _index.build(records_dir, ws / "dist" / "idx")
+
+    # 3. Delete-then-readd with different bytes STILL caught by append-only ledger!
+    (records_dir / "demo.jsonl").unlink()
+    assert _index.validate_immutability_ledger(records_dir, ledger_path) == []
+    make_rec(sha=sha_b).save(records_dir)
+    problems_readd = _index.validate_immutability_ledger(records_dir, ledger_path)
+    assert len(problems_readd) == 1 and "immutable" in problems_readd[0]
+
+    # 4. published-at tampering is caught by gate.
+    make_rec(sha=sha_a, published_at="2020-01-01T00:00:00Z").save(records_dir)
+    problems_ts = _index.validate_immutability_ledger(records_dir, ledger_path)
+    assert len(problems_ts) == 1 and "published-at is immutable" in problems_ts[0]
+
+    # 5. Baseline append-only check catches deletion of an existing ledger line.
+    make_rec(sha=sha_a).save(records_dir)
+    baseline = _index.read_immutability_ledger(ledger_path)
+    ledger_path.write_text("", encoding="utf-8")
+    problems_del = _index.validate_immutability_ledger(
+        records_dir, ledger_path, baseline_entries=baseline
+    )
+    assert any("was removed" in p for p in problems_del)
+    # Restore ledger cleanly.
+    _index.sync_immutability_ledger(records_dir, ledger_path)
+
+    # 6. fm toolroom.yank marks yanked without altering digest; ledger stays green.
+    with pytest.raises(Failed, match="--reason must be non-empty"):
+        _tasks.tools_yank("demo", "1.0.0", "   ")
+    with pytest.raises(Failed, match="no record of missing"):
+        _tasks.tools_yank("missing", "1.0.0", "CVE-2026-0001")
+    with pytest.raises(Failed, match=r"does not track version 9\.9\.9"):
+        _tasks.tools_yank("demo", "9.9.9", "CVE-2026-0001")
+    _tasks.tools_yank("demo", "1.0.0", "CVE-2026-1234 compromised binary")
+    assert (
+        "yanked demo 1.0.0: CVE-2026-1234 compromised binary" in capsys.readouterr().out
+    )
+    reloaded = Record.load(records_dir / "demo.jsonl")
+    assert reloaded.delta_for("1.0.0").yanked == "CVE-2026-1234 compromised binary"
+    assert reloaded.delta_for("1.0.0").artifacts["linux-x64"].sha256 == sha_a
+    assert _index.validate_immutability_ledger(records_dir, ledger_path) == []
+
+    # 7. build.json never leaks absolute host paths and still satisfies build_current.
+    idx_dir = ws / "dist" / "tools-index"
+    _index.build(records_dir, idx_dir)
+    build_meta = json.loads((idx_dir / BUILD_FILE).read_text(encoding="utf-8"))
+    rec_path = build_meta["records"].get("path", "")
+    assert not Path(rec_path).is_absolute()
+    assert rec_path == "../../packages/toolroom-registry/records"
+    assert build_current(idx_dir) is True
+    assert build_current(idx_dir, records=records_dir) is True
+
+    # Outside a shared local ancestor, _safe_relative_records_path omits path.
+    assert _index._safe_relative_records_path(records_dir, Path("/")) is None
+    fake_home = tmp_path / "fake-home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    assert (
+        _index._safe_relative_records_path(fake_home / "a" / "r", fake_home / "b" / "i")
+        is None
+    )
+
+    # 8. Ledger parser, baseline mutation, sync conflict, and gate contract paths.
+    for bad_line in (
+        "{not json\n",
+        "[]\n",
+        '{"tool": "", "version": "1", "host": "h", "sha256": "' + sha_a + '"}\n',
+        '{"tool": "t", "version": "1", "host": "h", "sha256": "short"}\n',
+        '{"tool": "t", "version": "1", "host": "h", "sha256": "'
+        + sha_a
+        + '", "published-at": 123}\n',
+    ):
+        with pytest.raises(_index.ImmutabilityError):
+            _index.parse_immutability_ledger("\n" + bad_line)
+
+    dup_conflict = (
+        json.dumps(
+            {
+                "tool": "t",
+                "version": "1",
+                "host": "linux-x64",
+                "sha256": sha_a,
+                "published-at": "",
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "tool": "t",
+                "version": "1",
+                "host": "linux-x64",
+                "sha256": sha_b,
+                "published-at": "",
+            }
+        )
+        + "\n"
+    )
+    with pytest.raises(_index.ImmutabilityError, match="conflicting duplicate"):
+        _index.parse_immutability_ledger(dup_conflict)
+    with pytest.raises(_index.ImmutabilityError, match="cannot read ledger"):
+        _index.read_immutability_ledger(tmp_path / "missing-ledger.jsonl")
+
+    # Malformed ledger reported cleanly by validate_immutability_ledger.
+    bad_ledger = tmp_path / "bad-ledger.jsonl"
+    bad_ledger.write_text("{bad\n", encoding="utf-8")
+    assert _index.validate_immutability_ledger(records_dir, bad_ledger)
+
+    # Baseline digest & published-at mutation checks.
+    mutated_base_sha = {
+        ("demo", "1.0.0", "linux-x64"): _index.LedgerEntry(
+            "demo", "1.0.0", "linux-x64", sha_b, "2026-06-01T00:00:00Z"
+        )
+    }
+    assert any(
+        "ledger digest" in p
+        for p in _index.validate_immutability_ledger(
+            records_dir, ledger_path, baseline_entries=mutated_base_sha
+        )
+    )
+    mutated_base_ts = {
+        ("demo", "1.0.0", "linux-x64"): _index.LedgerEntry(
+            "demo", "1.0.0", "linux-x64", sha_a, "2025-01-01T00:00:00Z"
+        )
+    }
+    assert any(
+        "ledger published-at" in p
+        for p in _index.validate_immutability_ledger(
+            records_dir, ledger_path, baseline_entries=mutated_base_ts
+        )
+    )
+
+    # sync_immutability_ledger & _check_ledger_immutability refuse conflicts.
+    make_rec(sha=sha_b).save(records_dir)
+    with pytest.raises(_index.ImmutabilityError, match="digest is immutable"):
+        _index.sync_immutability_ledger(records_dir, ledger_path)
+    with pytest.raises(Failed, match="digest is immutable"):
+        _tasks.index_ledger()
+    with pytest.raises(Failed, match="toolroom immutability check failed"):
+        _tasks.index_ledger(check=True)
+    make_rec(sha=sha_a, published_at="2025-01-01T00:00:00Z").save(records_dir)
+    with pytest.raises(_index.ImmutabilityError, match="published-at is immutable"):
+        _index.sync_immutability_ledger(records_dir, ledger_path)
+    with pytest.raises(_index.ImmutabilityError, match="published-at is immutable"):
+        _index.build(records_dir, ws / "dist" / "ts-fail")
+
+    # Restored + new version v2 appends cleanly and gate passes via [toolroom-publish].
+    make_rec(sha=sha_a, extra_v2=True).save(records_dir)
+    assert any(
+        "not yet recorded" in p
+        for p in _index.validate_immutability_ledger(records_dir, ledger_path)
+    )
+    _tasks._maybe_sync_ledger(records_dir)
+    assert _index.validate_immutability_ledger(records_dir, ledger_path) == []
+
+    (ws / "workshop.toml").write_text(
+        "[toolroom-publish]\n"
+        'immutability = "packages/toolroom-registry/immutability.jsonl"\n',
+        encoding="utf-8",
+    )
+    _tasks.check_index_immutability(SimpleNamespace(root=ws))
+    # Consumer workspace with no ledger skips silently.
+    empty_ws = tmp_path / "consumer-ws"
+    empty_ws.mkdir()
+    _tasks.check_index_immutability(SimpleNamespace(root=empty_ws))

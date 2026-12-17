@@ -1172,8 +1172,9 @@ def _run_entry(argv: list[str]) -> tuple[int, str]:
     context and note the injection, and a probe of an entry point says
     where it runs.
     """
-    import os
     import subprocess
+
+    from livery.toolroom.registry import _toolhelp
 
     done = subprocess.run(
         argv,
@@ -1183,7 +1184,7 @@ def _run_entry(argv: list[str]) -> tuple[int, str]:
         check=False,
         errors="replace",
         cwd=Path.cwd(),
-        env=dict(os.environ),
+        env=_toolhelp.observed_tool_env(),
     )
     lines = (done.stdout + done.stderr).strip().splitlines()
     return done.returncode, (lines[-1] if lines else "no output")[:200]
@@ -1322,9 +1323,10 @@ def prime(
     scratch = Path(tempfile.mkdtemp(prefix="footman-prime-"))
     lines: list[str] = []
     try:
-        with _github_token(), _on_path(prefix), _sandboxed(scratch):
+        with _on_path(prefix), _sandboxed(scratch):
             drivers, skipped = _curated(only, _toolfetch)
-            listings, unreachable = _list_phase(drivers, _toolfetch)
+            with _github_token():
+                listings, unreachable = _list_phase(drivers, _toolfetch)
             skipped += [f"{key} ({why})" for key, why in sorted(unreachable.items())]
 
             plans: dict[str, list[_toolfetch.Release]] = {}
@@ -1404,6 +1406,13 @@ def gather(
     prefix: Annotated[str, doc("drive the tiers from this prefix's bin/")] = "",
     out: Annotated[str, doc("write the observation document here")] = "",
     count: Annotated[int, doc("also reach this many releases below the floor")] = 0,
+    exclude_newer: Annotated[
+        str,
+        doc(
+            "minimum release age or UTC cutoff before observing new releases"
+            " (default: workspace exclude-newer or 7d; 'none' disables)"
+        ),
+    ] = "",
 ) -> Gathered:
     """Observe every release this platform has not yet accounted for.
 
@@ -1434,8 +1443,13 @@ def gather(
     observations: dict[str, dict[str, dict[str, Any]]] = {}
     holes: dict[str, list[str]] = {}
     try:
-        with _github_token(), _on_path(prefix), _sandboxed(scratch):
-            work, skipped, unreachable = _work_to_do(only, count, _toolfetch)
+        with _on_path(prefix), _sandboxed(scratch):
+            with _github_token():
+                work, skipped, unreachable = (
+                    _work_to_do(only, count, _toolfetch, exclude_newer=exclude_newer)
+                    if exclude_newer
+                    else _work_to_do(only, count, _toolfetch)
+                )
             surfaces = _gather(work, scratch)
             for driver, release in work:
                 surface = surfaces.get(driver.key, {}).get(release.version)
@@ -1469,8 +1483,74 @@ def gather(
     return found
 
 
+DEFAULT_REFRESH_COOLDOWN = "7d"
+"""Default minimum release age before automated refreshes observe a new release."""
+
+
+def _resolve_refresh_cooldown(raw: str = "", *, root: Path | None = None) -> str | None:
+    """Resolve the release-age cooldown for `gather`/`owed`/`refresh`.
+
+    Precedence: explicit CLI *raw* (`'none'`/`'off'`/`'0'` disables), then
+    workspace `[toolroom] exclude-newer`, then `[dependencies] exclude-newer`,
+    then `DEFAULT_REFRESH_COOLDOWN`.
+    """
+    cleaned = raw.strip()
+    if cleaned:
+        if cleaned.lower() in ("none", "off", "0"):
+            return None
+        return cleaned
+    ws = root if root is not None else project_root()
+    if ws is not None:
+        contract_file = ws / "workshop.toml"
+        if contract_file.is_file():
+            import tomllib
+
+            try:
+                data = tomllib.loads(contract_file.read_text(encoding="utf-8"))
+            except (OSError, tomllib.TOMLDecodeError):
+                data = {}
+            for section in ("toolroom", "dependencies"):
+                table = data.get(section)
+                if isinstance(table, dict):
+                    val = str(table.get("exclude-newer") or "").strip()
+                    if val:
+                        return val
+    return DEFAULT_REFRESH_COOLDOWN
+
+
+def _release_timestamp(release: _toolfetch.Release) -> Any:
+    """UTC publication timestamp for *release*, or None when undated."""
+    from datetime import UTC, datetime
+
+    raw = (release.published or release.date).strip()
+    if not raw:
+        return None
+    if len(raw) == 10 and raw[4] == "-" and raw[7] == "-":
+        try:
+            return datetime.strptime(raw, "%Y-%m-%d").replace(
+                hour=23, minute=59, second=59, tzinfo=UTC
+            )
+        except ValueError:
+            return None
+    try:
+        iso = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
+        parsed = datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+    return (
+        parsed.astimezone(UTC)
+        if parsed.tzinfo is not None
+        else parsed.replace(tzinfo=UTC)
+    )
+
+
 def _work_to_do(
-    only: str, count: int, fetch: ModuleType
+    only: str,
+    count: int,
+    fetch: ModuleType,
+    *,
+    exclude_newer: str = "",
+    now: Any = None,
 ) -> tuple[list[tuple[_drivers.Driver, _toolfetch.Release]], list[str], dict[str, str]]:
     """Every (driver, release) this platform still owes a reading of.
 
@@ -1478,6 +1558,7 @@ def _work_to_do(
     read — what `gather` does before it starts working, and all a caller
     needs to know whether there is any work at all.
     """
+    cooldown = _resolve_refresh_cooldown(exclude_newer)
     drivers, skipped = _curated(only, fetch)
     listings, unreachable = _list_phase(drivers, fetch)
     work = []
@@ -1495,6 +1576,8 @@ def _work_to_do(
                 listings[driver.key],
                 count,
                 extractor=_surfaces.extractor_for(driver.extractor),
+                exclude_newer=cooldown,
+                now=now,
             )
         ]
     return work, skipped, unreachable
@@ -1522,6 +1605,13 @@ def owed(
     only: Annotated[str, doc("ask about just this tool")] = "",
     prefix: Annotated[str, doc("drive the tiers from this prefix's bin/")] = "",
     count: Annotated[int, doc("also reach this many releases below the floor")] = 0,
+    exclude_newer: Annotated[
+        str,
+        doc(
+            "minimum release age or UTC cutoff before observing new releases"
+            " (default: workspace exclude-newer or 7d; 'none' disables)"
+        ),
+    ] = "",
 ) -> Owed:
     """What this platform would read, without installing anything.
 
@@ -1543,7 +1633,11 @@ def owed(
 
     _bounce_bare_call("owed")
     with _github_token(), _on_path(prefix):
-        work, skipped, unreachable = _work_to_do(only, count, _toolfetch)
+        work, skipped, unreachable = (
+            _work_to_do(only, count, _toolfetch, exclude_newer=exclude_newer)
+            if exclude_newer
+            else _work_to_do(only, count, _toolfetch)
+        )
     releases: dict[str, list[str]] = {}
     for driver, release in work:
         releases.setdefault(driver.key, []).append(release.version)
@@ -1604,33 +1698,49 @@ def _plan_gather(
     count: int,
     *,
     extractor: int | None = None,
+    exclude_newer: Any = DEFAULT_REFRESH_COOLDOWN,
+    now: Any = None,
 ) -> list[_toolfetch.Release]:
     """Everything this platform still owes an answer on, newest first.
 
-    Four kinds. Releases the chain has never seen; releases it has seen but
+    Four kinds. Releases the chain has never seen (subject to the minimum
+    release-age cooldown *exclude_newer*); releases it has seen but
     *this* platform has not (the base above all, since that is the version
     people run); releases whose reading predates the current extractor; and
-    — when asked — releases below the floor, the way `prime` reaches back.
-
-    The third is what makes the store self-healing. `EXTRACTOR` was recorded
-    against every observation from the start and nothing ever read it, so an
-    extractor that learned to see more had no way to say so: three twine
-    releases sat in the store with no options at all, recorded when the tool
-    died before argparse ran, and the only thing that noticed was another
-    platform reading them correctly and appearing to disagree. A reading is
-    only as good as the extractor that took it, and this is where that is
-    acted on rather than merely noted.
+    when asked, releases below the floor, the way `prime` reaches back.
     """
+    from datetime import UTC, datetime
+
+    from livery.toolroom.env import parse_exclude_newer
+
+    cutoff: datetime | None = None
+    if isinstance(exclude_newer, datetime):
+        cutoff = (
+            exclude_newer.astimezone(UTC)
+            if exclude_newer.tzinfo is not None
+            else exclude_newer.replace(tzinfo=UTC)
+        )
+    elif isinstance(exclude_newer, str):
+        cleaned = exclude_newer.strip()
+        if cleaned and cleaned.lower() not in ("none", "off", "0"):
+            cutoff = parse_exclude_newer(
+                cleaned, now=now, where="toolroom.gather --exclude-newer"
+            )
+
     here = _platform()
     target_extractor = _surfaces.EXTRACTOR if extractor is None else extractor
     known = set(_surfaces.versions(record))
     floor = _surfaces.floor(record)
-    wanted = [
-        release
-        for release in listing
-        if release.version not in known
-        and _version_tuple(release.version) >= _version_tuple(floor)
-    ]
+    wanted = []
+    for release in listing:
+        if release.version not in known and _version_tuple(
+            release.version
+        ) >= _version_tuple(floor):
+            if cutoff is not None:
+                published = _release_timestamp(release)
+                if published is None or published > cutoff:
+                    continue
+            wanted.append(release)
     for release in listing:
         found = _surfaces.observation(record, release.version)
         if found is None:
@@ -1692,33 +1802,58 @@ def _additions_only(events: dict[str, list[str]]) -> bool:
     return True
 
 
-def _ingest_events(events: dict[str, list[str]]) -> tuple[dict[str, list[str]], bool]:
-    """Verify every event version that has a host; the lines per tool, and the verdict.
+def _ingest_versions(
+    versions_by_tool: dict[str, list[str]],
+) -> tuple[dict[str, list[str]], bool, int]:
+    """Verify every listed version that has a host or is a download record.
 
-    Every host of the version is staged through the machine's store
-    from any machine, so the checks run wherever the refresh runs. A
-    tool whose event versions have no host contributes nothing and
-    passes; a version whose staging fails is a finding, never a
-    crash, so the refresh reports it and holds the pull request.
+    Every host of the version is staged through the machine's store from any
+    machine, so the checks run wherever the refresh runs. A fresh download
+    version with zero hosts is a failing finding rather than a silent skip.
     """
+    from livery.toolroom.env import DOWNLOAD_KINDS
     from livery.toolroom.registry import _ingest
 
     lines: dict[str, list[str]] = {}
     ok = True
+    checked = 0
     store: Store | None = None
-    for key, versions in sorted(events.items()):
+    for key, versions in sorted(versions_by_tool.items()):
         record = _surfaces.load(_record_path(key))
         if record is None:
             continue
         for version in versions:
-            if not record.hosts_of(version):
+            if not record.hosts_of(version) and record.kind not in DOWNLOAD_KINDS:
                 continue
             if store is None:
                 store = _bench_store()
             report = _ingest.verify(record, version, store=store)
+            checked += 1
             lines.setdefault(key, []).extend(_ingest.summary(report))
             ok = ok and report.passed
+    return lines, ok, checked
+
+
+def _ingest_events(events: dict[str, list[str]]) -> tuple[dict[str, list[str]], bool]:
+    """Verify every event version that has a host or is a download record."""
+    lines, ok, _checked = _ingest_versions(events)
     return lines, ok
+
+
+def _merged_versions(
+    primary: dict[str, list[str]], secondary: dict[str, list[str]]
+) -> dict[str, list[str]]:
+    """Ordered deduplicated union of two ``{tool: [version, ...]}`` mappings."""
+    merged: dict[str, list[str]] = {}
+    for key in sorted({*primary, *secondary}):
+        combined: list[str] = []
+        for source in (primary, secondary):
+            for version in source.get(key, ()):
+                if version not in combined:
+                    combined.append(version)
+        if combined:
+            merged[key] = combined
+    return merged
 
 
 def _finish(found: Refreshed, changelog: bool) -> Refreshed:
@@ -1728,13 +1863,16 @@ def _finish(found: Refreshed, changelog: bool) -> Refreshed:
     nested task buffers its own output, and the report belongs to whichever
     of the two the caller actually asked for.
     """
-    if found.events:
-        found = replace(found, additions_only=_additions_only(found.events))
-        ingest, ingest_ok = _ingest_events(found.events)
+    to_check = _merged_versions(found.read, found.events)
+    if to_check:
+        additions = _additions_only(found.events) if found.events else True
+        ingest, ingest_ok, checked = _ingest_versions(to_check)
         found = replace(
             found,
+            additions_only=additions,
             ingest=ingest,
             ingest_ok=ingest_ok and not found.rejected,
+            ingest_checked=checked,
         )
     elif found.rejected:
         found = replace(found, ingest_ok=False)
@@ -1818,6 +1956,7 @@ def _assemble_documents(documents: list[dict[str, Any]]) -> Refreshed:
     events: dict[str, list[str]] = {}
     artifacts: dict[str, list[str]] = {}
     rejected: dict[str, list[str]] = {}
+    any_saved = False
     for tool, versions in sorted(by_release.items()):
         driver = _drivers.find(tool)
         record = _surfaces.load(_record_path(tool))
@@ -1856,8 +1995,11 @@ def _assemble_documents(documents: list[dict[str, Any]]) -> Refreshed:
             # is exactly the week whose findings would otherwise be
             # recomputed from scratch every Monday.
             _surfaces.save(record, _record_path(tool))
+            any_saved = True
         if fresh and (moved := _events_of(record, fresh, above=highest)):
             events[tool] = moved
+    if any_saved:
+        _maybe_sync_ledger(_records_dir())
     return Refreshed(
         read=read,
         events=events,
@@ -2014,9 +2156,11 @@ class Refreshed:
     whose versions have no host, since there is nothing to stage."""
 
     ingest_ok: bool = True
-    """Whether every ingest check passed on every host of every event
+    """Whether every ingest check passed on every host of every checked
     version: the other half of the green light. True when nothing had a
     host to check, so a tool read but never downloaded arms as before."""
+    ingest_checked: int = 0
+    """How many (tool, version) pairs ran through `_ingest.verify`."""
     artifacts: dict[str, list[str]] = field(default_factory=dict)
     """Per tool read from a forge tier, the artifact step's lines: the
     hosts each fresh version gained, the assets they came from, and any
@@ -2042,6 +2186,13 @@ def refresh(
     submit: Annotated[
         bool, doc("commit what moved on a branch and open its pull request")
     ] = False,
+    exclude_newer: Annotated[
+        str,
+        doc(
+            "minimum release age or UTC cutoff before observing new releases"
+            " (default: workspace exclude-newer or 7d; 'none' disables)"
+        ),
+    ] = "",
 ) -> Refreshed:
     """Observe what is new on this platform, and fold it into the store.
 
@@ -2057,16 +2208,15 @@ def refresh(
     would otherwise make a tool silently untracked while the job kept
     reporting success.
 
-    With `--submit`, a refresh that moved a tool's surface is
-    committed on the day's branch and submitted as a pull request:
-    armed when every change only added to a surface, the graded
-    trigger's green light, and left for a person otherwise. A day's
-    branch that origin already holds with every file this refresh
-    wrote means the day's refresh is already submitted. Nothing moved
-    means no branch and no pull request. A refresh asked to submit
-    submits from the history of origin's default branch alone, so on
-    another checkout, a branch a rehearsal runs on among them, it
-    observes nothing and says so.
+    With `--submit`, a refresh that recorded any new version is committed on
+    the day's branch and submitted as a pull request: armed when every change
+    only added to a surface and every ingest check passed, and left for a
+    person otherwise. A day's branch that origin already holds with every file
+    this refresh wrote means the day's refresh is already submitted. Nothing
+    moved means no branch and no pull request. A refresh asked to submit
+    submits from the history of origin's default branch alone, so on another
+    checkout, a branch a rehearsal runs on among them, it observes nothing and
+    says so.
     """
     import livery.toolroom.tools as toolroom
 
@@ -2078,8 +2228,12 @@ def refresh(
             " observes nothing: it submits from the default branch alone"
         )
         return Refreshed(read={}, events={}, unreachable={}, skipped=[])
+    found = (
+        gather(only=only, prefix=prefix, exclude_newer=exclude_newer)
+        if exclude_newer
+        else gather(only=only, prefix=prefix)
+    )
     with _github_token():
-        found = gather(only=only, prefix=prefix)
         finished = _finish(_assemble_documents([found.document()]), changelog)
     if submit:
         for line in submit_refresh(finished):
@@ -2133,11 +2287,17 @@ def submit_refresh(
     """
     import livery.toolroom.tools as tools
 
-    if not found.release:
+    updated = sorted(
+        {
+            *(key for key, versions in found.events.items() if versions),
+            *(key for key, versions in found.read.items() if versions),
+        }
+    )
+    if not updated:
         return ["  nothing moved: no branch, no pull request"]
     when = on or date.today()
     branch = f"chore/tools-refresh-{when:%Y%m%d}"
-    moved = ", ".join(sorted(found.events))
+    moved = ", ".join(updated)
     title = f"chore(toolroom): tool refresh {when:%Y-%m-%d}"
     reason = (
         "additions only, every ingest check passed"
@@ -2156,6 +2316,7 @@ def submit_refresh(
     body = "\n".join(
         [
             moved,
+            f"ingest checks: {found.ingest_checked} version(s) checked",
             *(
                 line.strip()
                 for key in sorted(found.ingest)
@@ -2509,12 +2670,14 @@ def _report_refresh(found: Refreshed) -> None:
     for key in sorted(found.ingest):
         for line in found.ingest[key]:
             print(line)
-    if found.events:
-        print(
-            "ingest checks: every check passed"
+    if found.events or found.read or found.rejected:
+        checked_note = f" ({found.ingest_checked} version(s) checked)"
+        status = (
+            "every check passed"
             if found.ingest_ok
-            else "ingest checks: a finding holds the pull request for a person"
+            else "a finding holds the pull request for a person"
         )
+        print(f"ingest checks: {status}{checked_note}")
     for key, missing in sorted(found.holes.items()):
         print(f"holes in {key}: {', '.join(missing)} — a later run fills them")
     for key, why in sorted(found.unreachable.items()):
@@ -3018,6 +3181,7 @@ def tools_artifacts(
         except _artifacts.ArtifactError as error:
             fail(str(error))
     _surfaces.save(record, _record_path(tool))
+    _maybe_sync_ledger(_records_dir())
     for line in done.lines(tool):
         print(line)
     report = _ingest.verify(record, chosen, store=store)
@@ -3084,6 +3248,8 @@ def tools_convert(
         except _convert.ConversionError as error:
             fail(str(error))
 
+    if not dry_run and report.converted:
+        _maybe_sync_ledger(out_path)
     for item in report.converted:
         print(
             f"converted {item.name} {item.version}"
@@ -3112,6 +3278,78 @@ def tools_convert(
     }
 
 
+@tasks.task(name="yank")
+def tools_yank(
+    tool: Annotated[str, doc("the curated tool, as its record is named")],
+    version: Annotated[str, doc("the published version to mark yanked")],
+    reason: Annotated[
+        str, doc("non-empty reason explaining why this release is yanked")
+    ],
+) -> str:
+    """Mark a published version yanked without mutating its artifact digests."""
+    cleaned = reason.strip()
+    if not cleaned:
+        fail("--reason must be non-empty")
+    path = _record_path(tool)
+    record = _surfaces.load(path)
+    if record is None:
+        fail(f"no record of {tool}; the records are {', '.join(_record_names())}")
+    if version not in record.versions:
+        fail(f"{tool} does not track version {version}")
+    deltas = tuple(
+        replace(delta, yanked=cleaned) if delta.version == version else delta
+        for delta in record.deltas
+    )
+    updated = replace(record, deltas=deltas)
+    _surfaces.save(updated, path)
+    print(f"yanked {tool} {version}: {cleaned}")
+    return f"{tool} {version}: {cleaned}"
+
+
+def _maybe_sync_ledger(records_dir: Path) -> None:
+    """Append newly recorded artifact tuples when an adjacent ledger exists."""
+    ledger_path = records_dir.parent / _index.IMMUTABILITY_LEDGER
+    if not ledger_path.is_file():
+        return
+    try:
+        _index.sync_immutability_ledger(records_dir, ledger_path)
+    except _index.ImmutabilityError as error:
+        fail(str(error))
+
+
+@index_tasks.task(name="ledger")
+def index_ledger(
+    check: Annotated[
+        bool, doc("verify records against the immutability ledger without writing")
+    ] = False,
+    out: Annotated[
+        str, doc("ledger file path; omitted = immutability.jsonl beside records/")
+    ] = "",
+) -> dict[str, int]:
+    """Update or check the append-only artifact immutability ledger."""
+    records_dir = _records_dir()
+    ledger_path = (
+        Path(out).expanduser().resolve()
+        if out
+        else records_dir.parent / _index.IMMUTABILITY_LEDGER
+    )
+    if check:
+        problems = _index.validate_immutability_ledger(records_dir, ledger_path)
+        if problems:
+            fail("toolroom immutability check failed:\n  " + "\n  ".join(problems))
+        total = len(_index.read_immutability_ledger(ledger_path))
+        print(f"immutability ledger ok: {total} tuple(s) verified ({ledger_path})")
+        return {"added": 0, "total": total}
+    try:
+        added, total = _index.sync_immutability_ledger(records_dir, ledger_path)
+    except _index.ImmutabilityError as error:
+        fail(str(error))
+    print(
+        f"immutability ledger updated: +{added} tuple(s), {total} total ({ledger_path})"
+    )
+    return {"added": added, "total": total}
+
+
 @index_tasks.task(name="build")
 def index_build(
     into: Annotated[
@@ -3130,8 +3368,22 @@ def index_build(
     from_contract: Annotated[
         bool,
         doc(
-            "read [toolroom-publish] index-url from root workshop.toml as"
-            " --previous when --previous is omitted"
+            "read [toolroom-publish] index-url and root-key from root workshop.toml"
+            " when omitted"
+        ),
+    ] = False,
+    root_key: Annotated[
+        str,
+        doc(
+            "comma-separated root public key(s) verifying live --previous"
+            " pointer.json (default: DEFAULT_INDEX_KEYS)"
+        ),
+    ] = "",
+    bootstrap: Annotated[
+        bool,
+        doc(
+            "allow HTTP 404 on live --previous pointer.json for first-time index"
+            " bootstrap"
         ),
     ] = False,
 ) -> _index.Built:
@@ -3155,7 +3407,8 @@ def index_build(
     else:
         target = workspace / "docs" / "tools"
     prev_arg = previous.strip()
-    if not prev_arg and from_contract:
+    root_key_arg = root_key.strip()
+    if from_contract and (not prev_arg or not root_key_arg):
         contract_file = workspace / "workshop.toml"
         if contract_file.is_file():
             import tomllib
@@ -3163,7 +3416,10 @@ def index_build(
             raw_contract = tomllib.loads(contract_file.read_text(encoding="utf-8"))
             pub = raw_contract.get("toolroom-publish")
             if isinstance(pub, dict):
-                prev_arg = str(pub.get("index-url") or "").strip()
+                if not prev_arg:
+                    prev_arg = str(pub.get("index-url") or "").strip()
+                if not root_key_arg:
+                    root_key_arg = str(pub.get("root-key") or "").strip()
     prev_ref: Path | str | None
     if not prev_arg:
         prev_ref = None
@@ -3172,7 +3428,12 @@ def index_build(
     else:
         prev_ref = Path(prev_arg).expanduser().resolve()
     built = _index.build(
-        _records_dir(), target, from_genesis=from_genesis, previous_index=prev_ref
+        _records_dir(),
+        target,
+        from_genesis=from_genesis,
+        previous_index=prev_ref,
+        root_keys=root_key_arg or None,
+        bootstrap=bootstrap,
     )
     for name in built.rebuilt:
         print(f"built {name} {built.tools[name]}")
@@ -3776,6 +4037,81 @@ def check_index_keys(ctx: Any) -> None:
     problems = validate_index_keys_file(keys_path, root_keys=root_key_cfg)
     if problems:
         fail("toolroom index keys check failed:\n  " + "\n  ".join(problems))
+
+
+def _git_baseline_ledger(
+    root: Path, ledger_path: Path
+) -> dict[tuple[str, str, str], _index.LedgerEntry] | None:
+    """Read the baseline immutability ledger from `origin/main` when available."""
+    import os
+    import subprocess
+
+    try:
+        rel = ledger_path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return None
+    git_env = dict(os.environ)
+    try:
+        base = subprocess.run(
+            ["git", "merge-base", "HEAD", "origin/main"],
+            cwd=root,
+            env=git_env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if base.returncode != 0 or not base.stdout.strip():
+            return None
+        commit = base.stdout.strip()
+        blob = subprocess.run(
+            ["git", "show", f"{commit}:{rel}"],
+            cwd=root,
+            env=git_env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if blob.returncode != 0:
+            return None
+        return _index.parse_immutability_ledger(blob.stdout, label=f"{commit}:{rel}")
+    except (OSError, subprocess.SubprocessError, _index.ImmutabilityError):
+        return None
+
+
+def check_index_immutability(ctx: Any) -> None:
+    """Gate step enforcing the append-only artifact immutability ledger."""
+    import tomllib
+
+    root = Path(ctx.root)
+    contract_path = root / "workshop.toml"
+    ledger_rel = ""
+    if contract_path.is_file():
+        try:
+            raw = tomllib.loads(contract_path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            raw = {}
+        pub = raw.get("toolroom-publish")
+        if isinstance(pub, dict):
+            ledger_rel = str(pub.get("immutability") or "").strip()
+    if ledger_rel:
+        ledger_path = (root / ledger_rel).resolve()
+    else:
+        ledger_path = (
+            root / "packages" / "toolroom-registry" / _index.IMMUTABILITY_LEDGER
+        )
+        if not ledger_path.is_file():
+            return
+    records_dir = ledger_path.parent / "records"
+    if not records_dir.is_dir():
+        records_dir = root / "packages" / "toolroom-registry" / "records"
+    baseline = _git_baseline_ledger(root, ledger_path)
+    problems = _index.validate_immutability_ledger(
+        records_dir, ledger_path, baseline_entries=baseline
+    )
+    if problems:
+        fail("toolroom immutability check failed:\n  " + "\n  ".join(problems))
 
 
 # The golden records and the stubs they render to, checked in beside the

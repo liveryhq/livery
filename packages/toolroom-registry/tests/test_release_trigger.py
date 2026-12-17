@@ -570,3 +570,136 @@ def test_a_day_origin_has_no_branch_for_starts_one_from_the_checkout(
         _run_git(runner, "branch", "--show-current") == "chore/tools-refresh-20261013"
     )
     assert _run_git(runner, "rev-parse", "HEAD~1") == main
+
+
+def test_fresh_download_with_unchanged_help_runs_ingest_and_submits_pr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fresh download versions with unchanged help run ingest, fail hostless, submit."""
+    from datetime import date
+
+    from livery.toolroom.env import Artifact, Layout, Record, RecordDelta, Surface
+    from livery.toolroom.registry import _ingest
+
+    sha = "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
+    surf = Surface(("Linux",), 1, "Tool.")
+    hosted = Record(
+        "ruff",
+        kind="download",
+        hosts=("linux-x64",),
+        layout=Layout(entry_points=("ruff",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {"linux-x64": Artifact("https://x/1.zip", sha)},
+            ),
+            RecordDelta(
+                2,
+                "1.0.1",
+                "2026-01-02",
+                {"linux-x64": Artifact("https://x/2.zip", sha)},
+            ),
+        ),
+    )
+    hostless_fresh = Record(
+        "ty",
+        kind="download",
+        hosts=("linux-x64",),
+        layout=Layout(entry_points=("ty",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {"linux-x64": Artifact("https://x/1.zip", sha)},
+            ),
+            RecordDelta(2, "1.0.1", "2026-01-02", {}, surface=surf),
+        ),
+    )
+    records = {"ruff": hosted, "ty": hostless_fresh}
+    monkeypatch.setattr(_surfaces, "load", lambda path: records.get(path.stem))
+    monkeypatch.setattr(_tasks, "_bench_store", lambda: "fake-store")
+
+    checked: list[tuple[str, str]] = []
+
+    def fake_verify(record, version, *, store):
+        checked.append((record.name, version))
+        if not record.hosts_of(version):
+            return _ingest.Report(
+                record.name,
+                version,
+                "1.0.0",
+                (),
+                (
+                    _ingest.Finding(
+                        "hosts-kept",
+                        "linux-x64",
+                        "1.0.0 had a build and 1.0.1 has none",
+                    ),
+                ),
+            )
+        return _ingest.Report(record.name, version, "1.0.0", ("linux-x64",))
+
+    monkeypatch.setattr(_ingest, "verify", fake_verify)
+
+    # 1. Patch release (read non-empty, events empty): ingest runs, PR submits armed.
+    patch_only = _tasks.Refreshed(
+        read={"ruff": ["1.0.1"]}, events={}, unreachable={}, skipped=[]
+    )
+    done_ok = _tasks._finish(patch_only, changelog=False)
+    assert checked == [("ruff", "1.0.1")]
+    assert done_ok.ingest_ok is True
+    assert done_ok.ingest_checked == 1
+    assert done_ok.additions_only is True
+    assert done_ok.armed is True
+    assert "1 version(s) checked" in capsys.readouterr().out
+
+    calls: list[tuple[str, ...]] = []
+    argvs: list[list[str]] = []
+
+    def _record_submit(argv: list[str]) -> int:
+        argvs.append(argv)
+        return 0
+
+    lines = _tasks.submit_refresh(
+        done_ok,
+        git=_git(calls),
+        submit=_record_submit,
+        on=date(2026, 9, 14),
+        dry_run=False,
+    )
+    assert lines[0] == "  refreshed ruff on chore/tools-refresh-20260914"
+    assert "--armed" in argvs[0]
+    assert "ingest checks: 1 version(s) checked" in calls[5][2]
+
+    # 2. Hostless fresh download version fails ingest and holds PR unarmed.
+    checked.clear()
+    with_hostless = _tasks.Refreshed(
+        read={"ruff": ["1.0.1"], "ty": ["1.0.1"]},
+        events={"ruff": ["1.0.1"]},
+        unreachable={},
+        skipped=[],
+    )
+    monkeypatch.setattr(_tasks, "_additions_only", lambda ev: True)
+    done_bad = _tasks._finish(with_hostless, changelog=False)
+    assert checked == [("ruff", "1.0.1"), ("ty", "1.0.1")]
+    assert done_bad.ingest_checked == 2
+    assert done_bad.ingest_ok is False
+    assert done_bad.armed is False
+    assert "2 version(s) checked" in capsys.readouterr().out
+
+    calls.clear()
+    argvs.clear()
+    lines_bad = _tasks.submit_refresh(
+        done_bad,
+        git=_git(calls),
+        submit=_record_submit,
+        on=date(2026, 9, 14),
+        dry_run=False,
+    )
+    assert "ruff, ty" in lines_bad[0]
+    assert "--armed" not in argvs[0]
+    assert "ruff, ty" in calls[5][2]
+    assert "ingest checks: 2 version(s) checked" in calls[5][2]

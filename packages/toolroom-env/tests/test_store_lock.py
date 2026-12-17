@@ -1024,7 +1024,14 @@ def test_the_fingerprint_moves_with_a_file_and_the_build_record_gates_on_it(tmp_
     (index / BUILD_FILE).write_text('{"schema": 1}')
     assert build_current(index) is False  # a record, no pointer
     (index / "pointer.json").write_text('{"schema": 1, "tools": {}}')
-    for off_shape in ("not json", "[]", '{"schema": 1}', '{"records": {"path": 3}}'):
+    for off_shape in (
+        "not json",
+        "[]",
+        '{"schema": 1}',
+        '{"records": "bad"}',
+        '{"records": {"path": 3}}',
+        '{"records": {"path": ""}}',
+    ):
         (index / BUILD_FILE).write_text(off_shape)
         assert build_current(index) is False, off_shape
     document = {
@@ -1033,7 +1040,24 @@ def test_the_fingerprint_moves_with_a_file_and_the_build_record_gates_on_it(tmp_
     }
     (index / BUILD_FILE).write_text(json.dumps(document))
     assert build_current(index) is True
+    # Relative records path resolves against the index directory.
+    rel_document = {
+        "schema": 1,
+        "records": {"path": "../records", "fingerprint": tree_fingerprint([records])},
+    }
+    (index / BUILD_FILE).write_text(json.dumps(rel_document))
+    assert build_current(index) is True
+    # Fingerprint-only build.json (no leaked path) verifies when records is supplied.
+    no_path_document = {
+        "schema": 1,
+        "records": {"fingerprint": tree_fingerprint([records])},
+    }
+    (index / BUILD_FILE).write_text(json.dumps(no_path_document))
+    assert build_current(index) is False
+    assert build_current(index, records=records) is True
     (records / "extra.jsonl").write_text("{}")
+    assert build_current(index, records=records) is False
+    (index / BUILD_FILE).write_text(json.dumps(document))
     assert build_current(index) is False
 
 
