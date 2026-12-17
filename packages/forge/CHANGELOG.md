@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.15.0] - 2026-12-17
+
+### Changed
+
+- Remove legacy config refusals, compat wrappers, and root release manifest by @willemkokke
+
 ## [0.14.1] - 2026-12-16
 
 ### Fixed
