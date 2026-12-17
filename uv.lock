@@ -1046,7 +1046,7 @@ docs = [
 
 [[package]]
 name = "livery-extensions-agents"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/extensions/agents" }
 dependencies = [
     { name = "livery-footman" },
