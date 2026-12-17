@@ -52,7 +52,7 @@ from livery.forge import (
     Run,
     Unsupported,
 )
-from livery.workshop._ci_context import state_store
+from livery.workshop._ci_context import RunContext, state_store
 from livery.workshop._extensions import workspace_root
 from livery.workshop._triggers import TRACE
 from livery.workshop._verdict import (
@@ -1359,6 +1359,49 @@ _VERDICT_SETTLE_INTERVAL = 5.0
 _VERDICT_SETTLE_TIMEOUT = 60.0
 
 
+def _matrix_tokens(job_name: str, needed: str) -> frozenset[str]:
+    """Comma-separated matrix values from ``check (a, b)`` or ``check: [a, b]``."""
+    for prefix, suffix in ((f"{needed} (", ")"), (f"{needed}: [", "]")):
+        if job_name.startswith(prefix) and job_name.endswith(suffix):
+            inner = job_name[len(prefix) : -len(suffix)]
+            return frozenset(part.strip() for part in inner.split(",") if part.strip())
+    return frozenset()
+
+
+def _excluded_pr_runner_tokens(root: Path | None, run: RunContext) -> frozenset[str]:
+    """Matrix tokens for check legs excluded by ``[ci] pull-request-runners``.
+
+    On static-matrix forges (such as Gitea), runners outside
+    ``[ci] pull-request-runners`` still appear in the ``check`` matrix with
+    ``pr_runner: false`` and are intentionally skipped on ``pull_request``
+    runs unless the pull request carries the every-runner label.
+    """
+    from livery.workshop._contract import load_contract
+    from livery.workshop._runners import platform_runners, root_runners
+    from livery.workshop._triggers import EVERY_RUNNER_LABEL, pull_request_runners
+
+    if root is None or run.event != "pull_request" or EVERY_RUNNER_LABEL in run.labels:
+        return frozenset()
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return frozenset()
+    contract = load_contract(contract_path)
+    ci = contract.get("ci") or {}
+    included = set(pull_request_runners(ci))
+    excluded = set(root_runners(ci)) - included
+    if not excluded:
+        return frozenset()
+    labels = platform_runners(contract)
+    included_tokens = set(included)
+    for runner in included:
+        included_tokens.update(labels.get(runner, ()))
+    excluded_tokens: set[str] = set()
+    for runner in excluded:
+        excluded_tokens.add(runner)
+        excluded_tokens.update(labels.get(runner, ()))
+    return frozenset(excluded_tokens - included_tokens)
+
+
 def _judge_jobs(
     repo: Repository,
     forge_run: Run,
@@ -1369,6 +1412,7 @@ def _judge_jobs(
     require_legs: bool,
     check_skipped: bool,
     docs_skipped: bool,
+    excluded_pr_runners: frozenset[str] = frozenset(),
 ) -> tuple[list[str], tuple[str, ...]]:
     """Judge one ``jobs`` snapshot: ``(red_lines, unsettled_needed_names)``.
 
@@ -1412,8 +1456,19 @@ def _judge_jobs(
         if not matching:
             terminal_red = True
             red.append(f"{needed}: not among the run's jobs")
+        has_pr_runner = False
         for found in matching:
-            _record(found)
+            is_excluded_pr = bool(
+                needed == "check"
+                and excluded_pr_runners
+                and (_matrix_tokens(found.name, needed) & excluded_pr_runners)
+            )
+            if not is_excluded_pr:
+                has_pr_runner = True
+            _record(found, allow_skipped=is_excluded_pr)
+        if needed == "check" and excluded_pr_runners and matching and not has_pr_runner:
+            terminal_red = True
+            red.append(f"{needed}: no pull-request runner among the run's jobs")
     for found in jobs:
         if found.name == job or any(line.startswith(found.name) for line in red):
             continue
@@ -1476,6 +1531,9 @@ def _evaluate_verdict(
     require_legs = (verified_skip and not main_check_never) or (
         narrowed is not None and (narrowed.skip_check or narrowed.skip_docs)
     )
+    excluded_pr_runners = (
+        frozenset() if check_skipped else _excluded_pr_runner_tokens(root, run)
+    )
     last_red: list[str] = []
     last_jobs: tuple[Job, ...] = ()
 
@@ -1491,6 +1549,7 @@ def _evaluate_verdict(
             require_legs=require_legs,
             check_skipped=check_skipped,
             docs_skipped=docs_skipped,
+            excluded_pr_runners=excluded_pr_runners,
         )
         last_red, last_jobs = red, jobs
         if unsettled and settle_timeout > 0:
