@@ -795,13 +795,14 @@ def read_pointer(source: str) -> dict[str, Any]:
     return _read_pointer(source)
 
 
-def build_current(index: Path) -> bool:
+def build_current(index: Path, records: Path | None = None) -> bool:
     """Whether the index at *index* stands as its build record fingerprints it.
 
-    The build writes `build.json` beside the pointer, naming the records
-    directory with a stat fingerprint. Current means the pointer is
-    there, the record reads, and the fingerprint stands; anything else,
-    an absent record included, is not current. Stats alone are read, so the answer costs
+    The build writes `build.json` beside the pointer with a stat fingerprint
+    (and an optional relative records path when *records* shares a local
+    ancestor with *index*). Current means the pointer is there, the record
+    reads, and the fingerprint stands; anything else, an absent record
+    included, is not current. Stats alone are read, so the answer costs
     milliseconds and a caller can skip a build, or the spawn of one,
     without reading a record.
     """
@@ -811,10 +812,18 @@ def build_current(index: Path) -> bool:
         return False
     if not isinstance(held, dict) or not (index / POINTER).is_file():
         return False
-    records = held.get("records")
-    if not isinstance(records, dict) or not isinstance(records.get("path"), str):
+    rec = held.get("records")
+    if not isinstance(rec, dict):
         return False
-    return bool(tree_fingerprint([records["path"]]) == records.get("fingerprint"))
+    if records is not None:
+        target = records
+    else:
+        raw_path = rec.get("path")
+        if not isinstance(raw_path, str) or not raw_path:
+            return False
+        candidate = Path(raw_path)
+        target = candidate if candidate.is_absolute() else (index / candidate).resolve()
+    return bool(tree_fingerprint([target]) == rec.get("fingerprint"))
 
 
 def _invoke_catalogue_reader(

@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from livery.toolroom.tools.stub import ToolSpec
 
-import os
 import re
 import shutil
 import subprocess
@@ -918,7 +917,7 @@ def _read_version(name: str, *, timeout: float = 30.0) -> tuple[str, str]:
             recorded=False,
             timeout=timeout,
             nofail=True,
-            env=dict(os.environ),
+            env=_toolhelp.observed_tool_env(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return "", f"spawn failed: {type(exc).__name__}: {exc}"

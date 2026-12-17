@@ -167,7 +167,7 @@ def record_version(
         except _provision.ProvisionError:
             absent.append(host)
             continue
-        from livery.toolroom.env import origin_matches
+        from livery.toolroom.env import FetchError, origin_matches
 
         if record.allowed_origins and not any(
             origin_matches(url, origin) for origin in record.allowed_origins
@@ -178,7 +178,7 @@ def record_version(
             )
         try:
             data = _fetch(url)
-        except OSError as error:
+        except (OSError, FetchError) as error:
             raise ArtifactError(f"{record.name} {version}: {url}: {error}") from None
         verdict = _verify.verify_artifact(
             data,
@@ -189,6 +189,7 @@ def record_version(
             fetch=_fetch,
             runner=runner,
             now=now,
+            version=version,
         )
         if not verdict.passed:
             raise VerificationRejectedError(

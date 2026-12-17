@@ -429,3 +429,73 @@ def test_a_universal_asset_is_recorded_for_every_host_without_a_listing(
     assert set(record.delta_for("0.19.0").artifacts) == set(HOSTS)
     assert all(a.url == url for a in record.delta_for("0.19.0").artifacts.values())
     assert done.absent == ()
+
+
+def test_fetch_error_converts_to_artifact_error_without_aborting_siblings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`record_version` turns `FetchError` into `ArtifactError` per tool."""
+    from livery.toolroom.env import FetchError
+
+    records = isolate(tools, monkeypatch, tmp_path)
+    save(_record("1.0.0"), records)
+    sibling = replace(_record("1.0.0"), name="other")
+    save(sibling, records)
+    payloads = _payloads("1.1.0")
+
+    def assets_for(forge: str, repo: str, tag: str = "") -> list[tuple[str, str]]:
+        return [(name, f"https://forge.test/{repo}/{tag}/{name}") for name in payloads]
+
+    monkeypatch.setattr(_provision, "assets_for", assets_for)
+
+    def flaky_fetch(url: str) -> bytes:
+        if "/o/tool/" in url:
+            raise FetchError("HTTP 502 Bad Gateway")
+        return payloads[url.rsplit("/", 1)[1]]
+
+    monkeypatch.setattr(_artifacts, "_fetch", flaky_fetch)
+    store = Store(Home(tmp_path / "h"), host=LINUX)
+
+    # Direct record_version raises ArtifactError (never raw FetchError).
+    with pytest.raises(_artifacts.ArtifactError, match="HTTP 502 Bad Gateway"):
+        _artifacts.record_version(
+            _record("1.1.0"), _driver(), "1.1.0", "v1.1.0", store=store
+        )
+
+    # Inside _assemble_documents, `tool`'s FetchError does not abort `other`.
+    drivers = {
+        "tool": _driver(),
+        "other": _drivers.Driver(
+            "other", provision=_drivers.Provision(kind="github", repo="o/other")
+        ),
+    }
+    monkeypatch.setattr(_drivers, "find", drivers.get)
+    monkeypatch.setattr(tools, "_bench_store", lambda: store)
+    doc = {
+        "platform": "Linux",
+        "observations": {
+            "tool": {
+                "1.1.0": {
+                    "date": "2026-02-01",
+                    "tag": "v1.1.0",
+                    "surface": with_flags("--q"),
+                }
+            },
+            "other": {
+                "1.1.0": {
+                    "date": "2026-02-01",
+                    "tag": "v1.1.0",
+                    "surface": with_flags("--q"),
+                }
+            },
+        },
+    }
+    found = tools._assemble_documents([doc])
+    assert found.read == {"other": ["1.1.0"], "tool": ["1.1.0"]}
+    assert any("HTTP 502 Bad Gateway" in line for line in found.artifacts["tool"])
+    saved_other = _surfaces.load(records / "other.jsonl")
+    assert saved_other is not None and saved_other.hosts_of("1.1.0") == (
+        MAC,
+        LINUX,
+        WIN,
+    )

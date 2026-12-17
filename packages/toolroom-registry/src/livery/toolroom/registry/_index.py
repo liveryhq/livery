@@ -32,12 +32,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Mapping, Sequence
 
     from livery.strongroom import Digest, Entry, Store
     from livery.toolroom.env import Record
 
 import json
+import os
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -56,6 +58,11 @@ POINTER = "pointer.json"
 
 LICENSES_FILE = "THIRD-PARTY-LICENSES"
 """Third-party license attribution file emitted at the index root."""
+
+IMMUTABILITY_LEDGER = "immutability.jsonl"
+"""Committed append-only JSON Lines ledger of published artifact digests."""
+
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 SCHEMA = 1
 """The pointer document's shape. Bumped when a reader must know."""
@@ -129,6 +136,290 @@ SOFTWARE.
 
 class ImmutabilityError(ValueError):
     """A build attempted to mutate an already-published version's artifact digest."""
+
+
+@dataclass(frozen=True)
+class LedgerEntry:
+    """One immutable published `(tool, version, host)` tuple in the ledger."""
+
+    tool: str
+    version: str
+    host: str
+    sha256: str
+    published_at: str = ""
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.tool, self.version, self.host)
+
+    def to_json(self) -> dict[str, str]:
+        return {
+            "host": self.host,
+            "published-at": self.published_at,
+            "sha256": self.sha256,
+            "tool": self.tool,
+            "version": self.version,
+        }
+
+
+def parse_immutability_ledger(
+    text: str, *, label: str = IMMUTABILITY_LEDGER
+) -> dict[tuple[str, str, str], LedgerEntry]:
+    """Parse an append-only immutability ledger JSONL document.
+
+    Raises:
+        ImmutabilityError: on malformed JSON, invalid fields, or conflicting
+            duplicate `(tool, version, host)` entries inside the ledger.
+    """
+    entries: dict[tuple[str, str, str], LedgerEntry] = {}
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        try:
+            row = json.loads(stripped)
+        except ValueError as error:
+            raise ImmutabilityError(
+                f"{label} line {lineno}: not JSON ({error})"
+            ) from None
+        if not isinstance(row, dict):
+            raise ImmutabilityError(
+                f"{label} line {lineno}: entry must be a JSON object"
+            )
+        tool = row.get("tool")
+        version = row.get("version")
+        host = row.get("host")
+        sha256 = row.get("sha256")
+        published_at = row.get("published-at", "")
+        if (
+            not isinstance(tool, str)
+            or not tool
+            or not isinstance(version, str)
+            or not version
+            or not isinstance(host, str)
+            or not host
+        ):
+            raise ImmutabilityError(
+                f"{label} line {lineno}: requires non-empty string tool, version, host"
+            )
+        if not isinstance(sha256, str) or not _HEX64.fullmatch(sha256):
+            raise ImmutabilityError(
+                f"{label} line {lineno}: sha256 must be 64 lowercase hex characters"
+            )
+        if not isinstance(published_at, str):
+            raise ImmutabilityError(
+                f"{label} line {lineno}: published-at must be a string"
+            )
+        entry = LedgerEntry(tool, version, host, sha256, published_at)
+        prior = entries.get(entry.key)
+        if prior is not None and (
+            prior.sha256 != entry.sha256 or prior.published_at != entry.published_at
+        ):
+            raise ImmutabilityError(
+                f"{label} line {lineno}: conflicting duplicate entry for"
+                f" {tool} {version} ({host})"
+            )
+        entries[entry.key] = entry
+    return entries
+
+
+def read_immutability_ledger(path: Path) -> dict[tuple[str, str, str], LedgerEntry]:
+    """Read and validate an append-only immutability ledger file."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ImmutabilityError(f"{path}: cannot read ledger ({error})") from None
+    return parse_immutability_ledger(text, label=str(path))
+
+
+def record_ledger_entries(records: Path) -> dict[tuple[str, str, str], LedgerEntry]:
+    """Extract all `(tool, version, host)` artifact tuples from *records*."""
+    entries: dict[tuple[str, str, str], LedgerEntry] = {}
+    for record in load_records(records):
+        for delta in record.deltas:
+            for host, artifact in delta.artifacts.items():
+                entry = LedgerEntry(
+                    record.name,
+                    delta.version,
+                    host,
+                    artifact.sha256,
+                    delta.published_at,
+                )
+                entries[entry.key] = entry
+    return entries
+
+
+def validate_immutability_ledger(
+    records: Path,
+    ledger_path: Path,
+    *,
+    baseline_entries: Mapping[tuple[str, str, str], LedgerEntry] | None = None,
+) -> list[str]:
+    """Validate *records* against the append-only immutability ledger.
+
+    Returns a list of human-readable problems (empty when valid). Catches:
+    - missing or malformed ledger files,
+    - removal or mutation of rows present in *baseline_entries*,
+    - in-place or delete-then-readd artifact `sha256` mutation,
+    - `published-at` tampering on previously recorded tuples, and
+    - newly added record artifacts not yet appended to the ledger.
+    """
+    if not ledger_path.is_file():
+        return [
+            f"{ledger_path}: immutability ledger not found;"
+            " run `fm toolroom.index.ledger` to generate it"
+        ]
+    try:
+        ledger = read_immutability_ledger(ledger_path)
+    except ImmutabilityError as error:
+        return [str(error)]
+
+    problems: list[str] = []
+    if baseline_entries is not None:
+        for key, base in sorted(baseline_entries.items()):
+            current = ledger.get(key)
+            if current is None:
+                problems.append(
+                    f"{ledger_path}: entry for {base.tool} {base.version}"
+                    f" ({base.host}) was removed; immutability ledger is append-only"
+                )
+            elif current.sha256 != base.sha256:
+                problems.append(
+                    f"{ledger_path}: ledger digest for {base.tool} {base.version}"
+                    f" ({base.host}) mutated from sha256:{base.sha256} to"
+                    f" sha256:{current.sha256}"
+                )
+            elif current.published_at != base.published_at:
+                problems.append(
+                    f"{ledger_path}: ledger published-at for {base.tool}"
+                    f" {base.version} ({base.host}) mutated from"
+                    f" {base.published_at!r} to {current.published_at!r}"
+                )
+
+    current_records = record_ledger_entries(records)
+    missing: list[str] = []
+    for key, rec in sorted(current_records.items()):
+        recorded = ledger.get(key)
+        if recorded is None:
+            missing.append(f"{rec.tool} {rec.version} ({rec.host})")
+            continue
+        if rec.sha256 != recorded.sha256:
+            problems.append(
+                f"{rec.tool} {rec.version} ({rec.host}): published artifact"
+                f" digest is immutable; ledger holds sha256:{recorded.sha256},"
+                f" record has sha256:{rec.sha256} (run `fm toolroom.yank` instead"
+                " of mutating it)"
+            )
+        if rec.published_at != recorded.published_at:
+            problems.append(
+                f"{rec.tool} {rec.version} ({rec.host}): published-at is"
+                f" immutable; ledger holds {recorded.published_at!r}, record has"
+                f" {rec.published_at!r}"
+            )
+    if missing:
+        sample = ", ".join(missing[:5])
+        extra = f" (+{len(missing) - 5} more)" if len(missing) > 5 else ""
+        problems.append(
+            f"{ledger_path}: {len(missing)} record artifact(s) not yet recorded"
+            f" in ledger ({sample}{extra}); run `fm toolroom.index.ledger`"
+        )
+    return problems
+
+
+def sync_immutability_ledger(records: Path, ledger_path: Path) -> tuple[int, int]:
+    """Append newly recorded artifact tuples from *records* to *ledger_path*.
+
+    Refuses with `ImmutabilityError` if any existing ledger tuple conflicts with
+    *records*. Preserves all existing lines verbatim and appends new rows sorted
+    deterministically.
+
+    Returns:
+        ``(added_count, total_count)``.
+    """
+    existing: dict[tuple[str, str, str], LedgerEntry] = {}
+    existing_text = ""
+    if ledger_path.is_file():
+        existing_text = ledger_path.read_text(encoding="utf-8")
+        existing = parse_immutability_ledger(existing_text, label=str(ledger_path))
+
+    current = record_ledger_entries(records)
+    to_append: list[LedgerEntry] = []
+    for key, entry in sorted(current.items()):
+        prior = existing.get(key)
+        if prior is None:
+            to_append.append(entry)
+            continue
+        if prior.sha256 != entry.sha256:
+            raise ImmutabilityError(
+                f"{entry.tool} {entry.version} ({entry.host}): published artifact"
+                f" digest is immutable; ledger holds sha256:{prior.sha256},"
+                f" attempted sha256:{entry.sha256} (yank the version instead of"
+                " mutating it)"
+            )
+        if prior.published_at != entry.published_at:
+            raise ImmutabilityError(
+                f"{entry.tool} {entry.version} ({entry.host}): published-at is"
+                f" immutable; ledger holds {prior.published_at!r}, attempted"
+                f" {entry.published_at!r}"
+            )
+    if to_append or not ledger_path.is_file():
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        new_lines = "".join(
+            json.dumps(item.to_json(), sort_keys=True) + "\n" for item in to_append
+        )
+        prefix = existing_text
+        if prefix and not prefix.endswith("\n"):
+            prefix += "\n"
+        ledger_path.write_text(prefix + new_lines, encoding="utf-8")
+    return len(to_append), len(existing) + len(to_append)
+
+
+def _check_ledger_immutability(loaded: list[Record], ledger_path: Path) -> None:
+    """Refuse any loaded record contradicting an existing entry in *ledger_path*."""
+    ledger = read_immutability_ledger(ledger_path)
+    for record in loaded:
+        for delta in record.deltas:
+            for host, artifact in delta.artifacts.items():
+                prior = ledger.get((record.name, delta.version, host))
+                if prior is None:
+                    continue
+                if prior.sha256 != artifact.sha256:
+                    raise ImmutabilityError(
+                        f"{record.name} {delta.version} ({host}): published artifact"
+                        f" digest is immutable; ledger holds sha256:{prior.sha256},"
+                        f" attempted sha256:{artifact.sha256} (yank the version"
+                        " instead of mutating it)"
+                    )
+                if prior.published_at != delta.published_at:
+                    raise ImmutabilityError(
+                        f"{record.name} {delta.version} ({host}): published-at is"
+                        f" immutable; ledger holds {prior.published_at!r}, attempted"
+                        f" {delta.published_at!r}"
+                    )
+
+
+def _safe_relative_records_path(records: Path, into: Path) -> str | None:
+    """Return a portable relative path from *into* to *records*, or None.
+
+    Only emits a relative path when *records* and *into* share a local
+    ancestor strictly beneath filesystem root and the user's home directory,
+    so `build.json` never leaks absolute build-machine paths or usernames.
+    """
+    rec = records.resolve()
+    dst = into.resolve()
+    try:
+        common = Path(os.path.commonpath([rec, dst]))
+    except ValueError:
+        return None
+    if common == common.parent:
+        return None
+    home = Path.home().resolve()
+    if common == home or home.is_relative_to(common):
+        return None
+    rel = os.path.relpath(rec, dst).replace("\\", "/")
+    if rel.startswith("/") or (len(rel) >= 2 and rel[1] == ":"):
+        return None
+    return rel
 
 
 @dataclass(frozen=True)
@@ -289,13 +580,23 @@ def _pointer_expires_iso(*, ttl_days: int, now: datetime | None = None) -> str:
 def _published_state_from_url(
     base_url: str,
     current_digests: Mapping[str, str],
+    *,
+    root_keys: str | Sequence[str] | None = None,
+    bootstrap: bool = False,
 ) -> tuple[dict[str, dict[tuple[str, str], str]], int]:
-    """Fetch changed tools' published digests and live pointer version from HTTP(S)."""
+    """Fetch changed tools' verified digests and pointer version over HTTP(S)."""
     import hashlib
     import urllib.error
     import urllib.request
 
     from livery.strongroom import Digest
+    from livery.toolroom.env import (
+        DEFAULT_INDEX_KEYS,
+        KEYS_FILE,
+        key_id,
+        parse_root_keys,
+        verify_pointer,
+    )
 
     base = base_url.rstrip("/")
     pointer_url = f"{base}/{POINTER}"
@@ -306,11 +607,44 @@ def _published_state_from_url(
             pointer = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         if error.code == 404:
-            print(f"bootstrap: {pointer_url} not yet live")
-            return {}, 0
+            if bootstrap:
+                print(f"bootstrap: {pointer_url} not yet live")
+                return {}, 0
+            raise ValueError(
+                f"{pointer_url}: HTTP 404 (live {POINTER} not found; pass"
+                " --bootstrap only for first-time index bootstrap)"
+            ) from error
         raise ValueError(f"{pointer_url}: HTTP {error.code}") from error
     if not isinstance(pointer, dict) or not isinstance(pointer.get("tools"), dict):
         raise ValueError(f"{pointer_url}: pointer carries no tools object")
+
+    pinned = parse_root_keys(DEFAULT_INDEX_KEYS if root_keys is None else root_keys)
+    pinned_ids = {key_id(k) for k in pinned}
+    keys_doc: dict[str, Any] | None = None
+    sigs = pointer.get("signatures")
+    needs_keys = isinstance(sigs, list) and any(
+        isinstance(sig, dict) and str(sig.get("keyid", "")) not in pinned_ids
+        for sig in sigs
+    )
+    if needs_keys:
+        keys_url = f"{base}/{KEYS_FILE}"
+        try:
+            keys_req = urllib.request.Request(keys_url, headers=headers)
+            with urllib.request.urlopen(keys_req, timeout=30) as response:
+                parsed_keys = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise ValueError(
+                    f"{keys_url}: could not fetch {KEYS_FILE} (HTTP {error.code})"
+                ) from error
+            parsed_keys = None
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            raise ValueError(
+                f"{keys_url}: could not fetch {KEYS_FILE} ({error})"
+            ) from error
+        if isinstance(parsed_keys, dict):
+            keys_doc = parsed_keys
+    verify_pointer(pointer, pinned, keys_doc=keys_doc)
 
     prior_version = _pointer_version_of(pointer)
     out: dict[str, dict[tuple[str, str], str]] = {}
@@ -351,14 +685,14 @@ def _published_state_from_url(
 def _published_digests_from_url(
     base_url: str,
     current_digests: Mapping[str, str],
+    *,
+    root_keys: str | Sequence[str] | None = None,
+    bootstrap: bool = False,
 ) -> dict[str, dict[tuple[str, str], str]]:
-    """Fetch changed tools' published digests from a live HTTP(S) index base URL.
-
-    Returns an empty mapping on HTTP 404 for ``pointer.json`` (first-time
-    bootstrap publish). Tools whose record digest matches the live pointer
-    require zero object fetches.
-    """
-    digests, _prior_version = _published_state_from_url(base_url, current_digests)
+    """Fetch changed tools' verified published digests from a live HTTP(S) index."""
+    digests, _prior_version = _published_state_from_url(
+        base_url, current_digests, root_keys=root_keys, bootstrap=bootstrap
+    )
     return digests
 
 
@@ -396,6 +730,9 @@ def build(
     pointer_ttl_days: int = DEFAULT_POINTER_TTL_DAYS,
     expires: str = "",
     now: datetime | None = None,
+    root_keys: str | Sequence[str] | None = None,
+    bootstrap: bool = False,
+    ledger: Path | None = None,
 ) -> Built:
     """Materialise every record under *records* into the index at *into*.
 
@@ -406,8 +743,9 @@ def build(
     ignores cached reuse and materialises every tool.
 
     Published versions are immutable: comparing against *previous_index*
-    (or *into* when it already holds a valid pointer) refuses any change
-    to an existing `(tool, version, host)` artifact digest.
+    (or *into* when it already holds a valid pointer) and *ledger* (or an
+    adjacent `immutability.jsonl`) refuses any change to an existing
+    `(tool, version, host)` artifact digest.
 
     When *sign_seed* is provided, `pointer.json` is signed with Ed25519
     using an algorithm-tagged multi-signature envelope. When *keys_doc*
@@ -419,9 +757,9 @@ def build(
     Raises:
         RecordError: for a record that does not validate.
         ImmutabilityError: when an existing version's artifact digest changed.
-        ValueError: for a corrupt existing pointer.
+        ValueError: for a corrupt existing pointer or missing live pointer
+            without *bootstrap*.
     """
-    from livery.strongroom import Digest
     from livery.toolroom.env import (
         BUILD_FILE,
         KEYS_FILE,
@@ -441,8 +779,11 @@ def build(
         and pointer_version is None
         and not expires
         and now is None
+        and root_keys is None
+        and not bootstrap
+        and ledger is None
     )
-    if can_stand and build_current(into):
+    if can_stand and build_current(into, records=records):
         answer = _standing(into)
         if answer is not None:
             return answer
@@ -456,7 +797,12 @@ def build(
     if isinstance(previous_index, str) and previous_index.startswith(
         ("http://", "https://")
     ):
-        published, prior_version = _published_state_from_url(previous_index, digests)
+        published, prior_version = _published_state_from_url(
+            previous_index,
+            digests,
+            root_keys=root_keys,
+            bootstrap=bootstrap,
+        )
     else:
         prev_path = Path(previous_index) if previous_index is not None else None
         baseline_dir = prev_path if prev_path is not None else into
@@ -474,6 +820,9 @@ def build(
         prior_version = _pointer_version_of(baseline_pointer)
         published = _published_digests(baseline_dir, baseline_pointer)
     _check_immutability(loaded, published)
+    ledger_path = ledger if ledger is not None else records.parent / IMMUTABILITY_LEDGER
+    if ledger is not None or ledger_path.is_file():
+        _check_ledger_immutability(loaded, ledger_path)
 
     store = open_index(into)
     tools: dict[str, str] = {}
@@ -571,14 +920,17 @@ def build(
     (into / LICENSES_FILE).write_text(
         third_party_licenses(extra_licenses), encoding="utf-8"
     )
+    records_meta: dict[str, str] = {"fingerprint": fingerprint}
+    rel_records = _safe_relative_records_path(records, into)
+    if rel_records is not None:
+        records_meta["path"] = rel_records
     built_from = {
         "schema": SCHEMA,
-        "records": {"path": str(records.resolve()), "fingerprint": fingerprint},
+        "records": records_meta,
     }
     (into / BUILD_FILE).write_text(
         json.dumps(built_from, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    _ = Digest  # keep runtime import symmetrical
     return Built(
         str(into), tools, tuple(rebuilt), tuple(reused), tuple(dropped), surfaces
     )

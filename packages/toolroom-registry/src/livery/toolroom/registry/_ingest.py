@@ -160,7 +160,7 @@ def verify(
     Raises:
         RecordError: when the record does not track *version*.
     """
-    from livery.toolroom.env import StoreError, resolve
+    from livery.toolroom.env import DOWNLOAD_KINDS, StoreError, resolve
 
     delta = record.delta_for(version)
     before = previous_with_hosts(record, version) if previous is None else previous
@@ -177,6 +177,14 @@ def verify(
                         f"{before} had a build and {version} has none",
                     )
                 )
+    if record.kind in DOWNLOAD_KINDS and not delta.hosts and not findings:
+        findings.append(
+            Finding(
+                "hosts-kept",
+                "",
+                f"download version {version} has no host artifacts recorded",
+            )
+        )
     for host in wanted:
         deployment = resolve(record, version, host)
         earlier = (
@@ -565,6 +573,7 @@ def ingest_release(
             fetch=do_fetch,
             runner=runner,
             now=now,
+            version=version,
         )
         if not result.passed:
             return AdmissionReport(
@@ -715,6 +724,7 @@ def poll_upstream(
                 fetch=do_fetch,
                 runner=runner,
                 now=now,
+                version=delta.version,
             )
             if not result.passed:
                 failure = (

@@ -305,3 +305,50 @@ def test_the_verify_verb_prints_the_report_and_is_red_on_a_finding(
 
 def _root_verb() -> dict[str, object]:
     return {"help": "", "wraps": False, "positional": "any", "lead": "", "options": {}}
+
+
+def test_hostless_download_version_is_a_failing_finding(tmp_path, monkeypatch):
+    """A download version with zero host artifacts fails ingest even with no prior."""
+    rig = _Rig(tmp_path, monkeypatch)
+    hostless = Record(
+        "tool",
+        kind="download",
+        hosts=(LINUX,),
+        layout=Layout(entry_points=("bin/tool",), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {},
+                surface=Surface(("Linux",), 1, "Tool.", {"": _root_verb()}),
+            ),
+        ),
+    )
+    report = _ingest.verify(hostless, "1.0.0", store=rig.store)
+    assert not report.passed
+    assert _checks(report) == [("hosts-kept", "")]
+    assert "no host artifacts recorded" in report.findings[0].detail
+
+    # With a prior hosted version, every lost host is named as hosts-kept.
+    base = rig.record(second_hosts=(LINUX,))
+    dropped_all = Record(
+        base.name,
+        kind=base.kind,
+        hosts=base.hosts,
+        layout=base.layout,
+        host_layouts=base.host_layouts,
+        deltas=(
+            base.deltas[0],
+            RecordDelta(
+                2,
+                "1.1.0",
+                "2026-02-01",
+                {},
+                surface=Surface(("Linux",), 1, "Tool.", {"": _root_verb()}),
+            ),
+        ),
+    )
+    report2 = _ingest.verify(dropped_all, "1.1.0", store=rig.store)
+    assert not report2.passed
+    assert _checks(report2) == [("hosts-kept", LINUX), ("hosts-kept", WINDOWS)]
