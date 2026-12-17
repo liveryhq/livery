@@ -599,12 +599,18 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
     assert "runs-on: host-linux" in gov
     assert "setup-uv" not in gov
 
-    gitlab = generate(_contract_root(tmp_path, "gitlab", floor="3.12"))
+    from livery.workshop._pythons import gate_pythons
+
+    gitlab_root = _contract_root(tmp_path, "gitlab", floor="3.12")
+    gitlab = generate(gitlab_root)
     # GitLab's govern job is the merge trigger's, like the other two
     # forges: isolated under python -I without setup.sh, on the uv
     # image where both python and uv exist.
     section = gitlab[".gitlab-ci.yml"].split("\ngovern:")[1].split("\nscheduled:")[0]
-    assert "image: ghcr.io/astral-sh/uv:python3.12-bookworm" in section
+    assert (
+        f"image: ghcr.io/astral-sh/uv:python{gate_pythons(gitlab_root)[0]}-trixie"
+        in section
+    )
     assert "setup.sh" not in section
     assert "python -I" in section
     assert "livery.workshop._govern_entry" in section

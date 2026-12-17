@@ -35,7 +35,7 @@ stages: [check, release]
 # each needs history a shallow clone lacks.
 check:
   stage: check
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   variables:
     GIT_DEPTH: "0"
   rules:
@@ -63,7 +63,7 @@ check:
 # runs the janitor.
 gate:
   stage: check
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   needs: [check]
   variables:
     GIT_DEPTH: "0"
@@ -86,7 +86,7 @@ gate:
 # governed; a depth of one would read a squash as a root.
 govern:
   stage: release
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   variables:
     GIT_DEPTH: "2"
     FORGE_ADMIN_TOKEN: $FORGE_ADMIN_TOKEN
@@ -106,7 +106,7 @@ govern:
 # the check legs' puts do.
 scheduled:
   stage: check
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   variables:
     GIT_DEPTH: "0"
   rules:
@@ -124,7 +124,7 @@ scheduled:
 # the due job when the head has not moved since the last verdict.
 suite:
   stage: check
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   variables:
     GIT_DEPTH: "0"
   rules:
@@ -142,7 +142,7 @@ suite:
 # the isolated publish job as an artifact.
 build:
   stage: release
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   variables:
     GIT_DEPTH: "0"
   rules:
@@ -163,7 +163,7 @@ build:
 # publish job through artifacts, so one release ships the complete set.
 wheels:
   stage: release
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   variables:
     GIT_DEPTH: "0"
   rules:
@@ -186,7 +186,7 @@ wheels:
 # file that differs from the tip's.
 publish:
   stage: release
-  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  image: ghcr.io/astral-sh/uv:python3.13-trixie
   needs: [build, wheels]
   variables:
     GIT_DEPTH: "0"
