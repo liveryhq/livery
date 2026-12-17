@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.1] - 2026-12-17
+
+### Fixed
+
+- Replace hand-rolled Ed25519 and RS256 with PyCA pynacl and cryptography by @willemkokke
+- Omit self-referential GitLab job token variables by @willemkokke
+- Allow pull-request-runners skipped matrix legs in ci.verdict by @willemkokke
+
 ## [0.21.0] - 2026-12-17
 
 ### Added
