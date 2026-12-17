@@ -9,6 +9,7 @@ import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -833,3 +834,87 @@ def test_local_proved_green_reuses_historically_flaky_main_unit_but_ci_reruns(
     )
     assert d_local_red.proved == frozenset()
     assert d_local_red.running == ((step, "packages/alpha", "verdict is red"),)
+
+
+def test_sweep_proved_store_preserves_counterparts_on_degraded_main_leg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Degraded main legs keep live counterparts while demoting deleted files."""
+    from livery.workshop import _degrade, _queries
+
+    work, store = _init_repo_with_remote(tmp_path)
+    (work / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n',
+        encoding="utf-8",
+    )
+    alpha_dir = work / "packages" / "alpha"
+    (alpha_dir / "tests").mkdir(parents=True, exist_ok=True)
+    (alpha_dir / "workshop.toml").write_text('name = "alpha"\nextensions = []\n')
+    live_item = "packages/alpha/tests/test_live.py"
+    (work / live_item).write_text("def test_live(): pass\n", encoding="utf-8")
+
+    mac_leg = "check-macos-latest-3.14"
+    mac_ref = _proved.PROVED_PARTS.series("coverage", _proved.MAIN, mac_leg).ref
+    now = datetime(2026, 12, 17, 4, 0, 0, tzinfo=UTC)
+
+    assert (
+        git.put(
+            store,
+            mac_ref,
+            {
+                "packages-alpha-tests-test_live-py.json": json.dumps(
+                    {
+                        "unit": live_item,
+                        "closure": "c_item",
+                        "parts": [
+                            {
+                                "format": 3,
+                                "files": {"a.py": {"facts": "f_item"}},
+                            }
+                        ],
+                    }
+                ),
+                "packages-alpha-tests-test_deleted-py.json": json.dumps(
+                    {
+                        "unit": "packages/alpha/tests/test_deleted.py",
+                        "closure": "c_gone",
+                        "parts": [
+                            {
+                                "format": 3,
+                                "files": {"a.py": {"facts": "f_gone"}},
+                            }
+                        ],
+                    }
+                ),
+                "blobs/facts/f_item.json": '{"item":1}',
+                "blobs/facts/f_gone.json": '{"gone":1}',
+            },
+            message="seed degraded macos main ref",
+        )
+        == ""
+    )
+
+    monkeypatch.setenv("LIVERY_SKIP_RUNNERS", "macos-latest@2099-01-01T00:00:00Z")
+    assert _degrade.active_degraded_runners(work)
+
+    real_answer = _queries.answer
+
+    def _valid_rows_only_whole_suite(subject: Any, query: Any, **kw: Any) -> Any:
+        if query == _queries.PROVED_PARTS_VALID_ROWS:
+            return {"coverage": lambda _r, leg="": frozenset({"packages-alpha.json"})}
+        return real_answer(subject, query, **kw)
+
+    monkeypatch.setattr(_queries, "answer", _valid_rows_only_whole_suite)
+    _proved.sweep_proved_store(work, store=store, now=now)
+
+    listing = git.read(store, mac_ref, only=lambda _n: False)
+    assert not listing.failed
+    names = set(listing.names)
+    # Live item counterpart stayed as a current row on the degraded leg; deleted item
+    # was demoted to a stamped kept row!
+    assert "packages-alpha-tests-test_live-py.json" in names
+    assert "packages-alpha-tests-test_deleted-py.json" not in names
+    assert any(
+        n.endswith(".c_gone.packages-alpha-tests-test_deleted-py.json") for n in names
+    )

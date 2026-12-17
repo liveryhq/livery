@@ -5949,6 +5949,55 @@ def sweep_proved_store(
         for name in kept_names:
             yield _parse_named_row(name, files_map, cache)
 
+    degraded_leg_slugs: set[str] = set()
+    live_suite_slugs: set[str] = set()
+    if (root / "workshop.toml").is_file():
+        from livery.workshop._contract import read_contract
+        from livery.workshop._degrade import active_degraded_runners
+        from livery.workshop._packages import (
+            WORKSPACE_TESTS,
+            discover_packages,
+            workspace_suite,
+        )
+        from livery.workshop._runners import allowed_runners, runner_of_leg
+        from livery.workshop._triggers import (
+            check_legs,
+            optional_check_legs,
+        )
+
+        active_deg = {entry.runner for entry in active_degraded_runners(root)}
+        if active_deg:
+            ci_cfg = read_contract(root).get("ci") or {}
+            known_runners = allowed_runners(ci_cfg)
+            for candidate_leg in (*check_legs(root), *optional_check_legs(root)):
+                if runner_of_leg(candidate_leg, known_runners) in active_deg:
+                    degraded_leg_slugs.add(git.slug(candidate_leg))
+            if degraded_leg_slugs:
+                try:
+                    ws_pkgs = discover_packages(root)
+                except ValueError:
+                    ws_pkgs = ()
+                for pkg in ws_pkgs:
+                    if (pkg.directory / "tests").is_dir():
+                        live_suite_slugs.add(f"{git.slug(pkg.path)}.json")
+                if workspace_suite(root) is not None:
+                    live_suite_slugs.add(f"{git.slug(WORKSPACE_TESTS)}.json")
+
+    def _keep_degraded_counterpart(
+        row_name: str, parsed_row: Mapping[str, Any] | None
+    ) -> bool:
+        if row_name in live_suite_slugs:
+            return True
+        unit_path = (
+            str(parsed_row.get("unit", "") or "")
+            if isinstance(parsed_row, Mapping)
+            else ""
+        )
+        if not unit_path:
+            return False
+        candidate = root / unit_path
+        return candidate.is_file() or (candidate / "tests").is_dir()
+
     ops: list[git.RefMerge] = []
     with git.remote_snapshot(
         target_store, fetch=(f"{FAMILY.name}/", f"{PROVED_PARTS.name}/")
@@ -5986,6 +6035,14 @@ def sweep_proved_store(
                 raw_files = dict(raw_rows.files)
 
             parsed_cache: dict[str, Mapping[str, Any] | None] = {}
+            if stale_current and base == MAIN and leg_slug in degraded_leg_slugs:
+                stale_current = frozenset(
+                    name
+                    for name in stale_current
+                    if not _keep_degraded_counterpart(
+                        name, _parse_named_row(name, raw_files, parsed_cache)
+                    )
+                )
             demoted_by_old: dict[str, str] = {}
             dropped_stale: set[str] = set()
             for name in sorted(stale_current):

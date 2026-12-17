@@ -1258,3 +1258,206 @@ def test_a_content_without_a_final_newline_carries_its_last_line() -> None:
     assert combined.carried == 1
     # Old line 2, the last, is new line 3.
     assert combined.files["packages/x/a.py"].entry.executed == {1, 3}
+
+
+def test_fast_from_stored_and_stored_caches_preserve_refusals_and_cut_decodes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fast-path `from_stored`, `stored`, and `renumbered` keep refusals intact."""
+    part = _rich()
+    native = _native()
+    unread = Part("packages/n", LLVM, {"packages/n/gone.cpp": Entry(digest="")})
+
+    # 1. Refusals first on `from_stored(..., contexts=False)`:
+    kept, facts = fmt.stored(part)
+    entry_raw = kept["files"]["packages/x/a.py"]
+    for bad_reached, pattern in (
+        ("not-a-table", "is 'not-a-table', and a table is wanted"),
+        ({"sets": [], "lines": [], "extra": 1}, "holds extra"),
+        ({"sets": ["bad"], "lines": []}, "no whole number in decimal"),
+        ({"sets": ["5"], "lines": []}, "names context 5, and the part names 2"),
+        ({"sets": ["0"], "lines": [[1]]}, r"is no \[line, set\] pair"),
+        ({"sets": ["0"], "lines": [[1, 4]]}, "is 4, and the part has 1 sets"),
+    ):
+        broken = {
+            **kept,
+            "files": {"packages/x/a.py": {**entry_raw, "reached": bad_reached}},
+        }
+        with pytest.raises(PartError, match=pattern):
+            fmt.from_stored(broken, facts, source="the row", contexts=False)
+
+    # Opposite `ran` keys, stray lines, and `branch-counts` overflow refuse alike.
+    with pytest.raises(PartError, match="holds counts, which format 3 has no key for"):
+        fmt.from_stored(
+            {
+                **kept,
+                "files": {"packages/x/a.py": {**entry_raw, "counts": [[1, 1]]}},
+            },
+            facts,
+            source="the row",
+            contexts=False,
+        )
+    with pytest.raises(PartError, match="names lines that are no statements: 4"):
+        fmt.from_stored(
+            {**kept, "files": {"packages/x/a.py": {**entry_raw, "hits": "4"}}},
+            facts,
+            source="the row",
+            contexts=False,
+        )
+
+    nat_kept, nat_facts = fmt.stored(native)
+    nat_entry = nat_kept["files"]["packages/n/a.cpp"]
+    with pytest.raises(PartError, match="holds hits, which format 3 has no key for"):
+        fmt.from_stored(
+            {**nat_kept, "files": {"packages/n/a.cpp": {**nat_entry, "hits": "1"}}},
+            nat_facts,
+            source="the row",
+            contexts=False,
+        )
+    with pytest.raises(PartError, match="names lines that are no statements: 99"):
+        fmt.from_stored(
+            {
+                **nat_kept,
+                "files": {"packages/n/a.cpp": {**nat_entry, "counts": [[99, 1]]}},
+            },
+            nat_facts,
+            source="the row",
+            contexts=False,
+        )
+    with pytest.raises(PartError, match="is 9, more than the line's"):
+        fmt.from_stored(
+            {
+                **nat_kept,
+                "files": {"packages/n/a.cpp": {**nat_entry, "counted": [[1, 9]]}},
+            },
+            nat_facts,
+            source="the row",
+            contexts=False,
+        )
+
+    # Non-standard key inside fixed facts falls back cleanly to `_joined` (refusal on
+    # unknown key, or valid decode when a dynamic entry key sits inside `facts`).
+    (fkey,) = facts
+    with pytest.raises(PartError, match="holds bogus"):
+        fmt.from_stored(
+            kept,
+            {fkey: {**facts[fkey], "bogus": 1}},
+            source="the row",
+            contexts=False,
+        )
+    fallback_part = fmt.from_stored(
+        {
+            **kept,
+            "files": {
+                "packages/x/a.py": {
+                    k: v for k, v in entry_raw.items() if k not in ("hits", "taken")
+                }
+            },
+        },
+        {fkey: {**facts[fkey], "hits": "1"}},
+        source="the row",
+        contexts=False,
+    )
+    assert fallback_part.files["packages/x/a.py"].executed == {1}
+
+    # 2. Deterministic work-count proof: 5 parts sharing `facts` parse ranges for
+    #    static statements/excluded/regions only once when `facts_cache` is supplied.
+    parse_calls: list[str] = []
+    real_parse = fmt.parse_ranges
+
+    def _counting_parse(text: str) -> fmt.Lines:
+        parse_calls.append(text)
+        return real_parse(text)
+
+    no_hits_kept = {
+        **kept,
+        "files": {
+            "packages/x/a.py": {
+                k: v for k, v in entry_raw.items() if k not in ("hits", "taken")
+            }
+        },
+    }
+    monkeypatch.setattr(fmt, "parse_ranges", _counting_parse)
+    decode_cache: dict[tuple[str, int, fmt.Measurer], fmt._DecodedFacts] = {}
+    decoded_parts = [
+        fmt.from_stored(
+            no_hits_kept,
+            facts,
+            source=f"p{i}",
+            contexts=False,
+            facts_cache=decode_cache,
+        )
+        for i in range(5)
+    ]
+    # Static statements ("1-3,5-6"), excluded ("8-9"), and region ("2-3") parsed once!
+    assert len(parse_calls) == 3
+    assert all(p.contexts == () for p in decoded_parts)
+    assert all(p.files["packages/x/a.py"].reached == {} for p in decoded_parts)
+
+    # Native empty-counts / empty-counted / empty-calls / empty-range-counts reuse too.
+    nat_bare = {
+        **nat_kept,
+        "files": {
+            "packages/n/a.cpp": {
+                k: v
+                for k, v in nat_entry.items()
+                if k not in ("counts", "taken", "counted", "calls", "range-counts")
+            }
+        },
+    }
+    nat_decoded = fmt.from_stored(
+        nat_bare, nat_facts, source="n0", contexts=False, facts_cache=decode_cache
+    )
+    assert nat_decoded.files["packages/n/a.cpp"].counts == {}
+    assert nat_decoded.files["packages/n/a.cpp"].branch_counts == ((4, 2, 0),)
+    mixed_unread = Part(
+        "packages/n", LLVM, {"packages/n/gone.cpp": Entry(digest=""), **native.files}
+    )
+    mixed_kept, mixed_facts = fmt.stored(mixed_unread)
+    mixed_decoded = fmt.from_stored(
+        mixed_kept, mixed_facts, source="u0", contexts=False, facts_cache=decode_cache
+    )
+    assert mixed_decoded.files["packages/n/gone.cpp"].digest == ""
+
+    # 3. `stored(..., facts_cache=...)` computes `facts_name` once per static shape
+    #    and produces identical stored dicts across presence, native, and unread files.
+    facts_name_calls = 0
+    real_facts_name = fmt.facts_name
+
+    def _counting_facts_name(fixed: dict[str, object]) -> str:
+        nonlocal facts_name_calls
+        facts_name_calls += 1
+        return real_facts_name(fixed)
+
+    monkeypatch.setattr(fmt, "facts_name", _counting_facts_name)
+    store_cache: dict[tuple[object, ...], tuple[str, dict[str, object]]] = {}
+    for candidate in (part, part, native, native, unread, unread):
+        assert fmt.stored(candidate, facts_cache=store_cache) == fmt.stored(candidate)
+    # 2 non-empty static shapes (`part` and `native`) cached + 4 without cache = 8 total
+    # (`part` hit and `native` hit did 0 extra `facts_name` calls; `unread` did 0).
+    assert facts_name_calls == 6
+
+    # File with `reached` set to empty set `""` and append-only identity `renumbered`
+    # invokes `pack_set` 0 times.
+    empty_set_raw = {
+        **kept,
+        "files": {
+            "packages/x/a.py": {
+                **entry_raw,
+                "reached": {"sets": ["", "0,0"], "lines": [[1, 1]]},
+            }
+        },
+    }
+    monkeypatch.setattr(
+        fmt,
+        "pack_set",
+        lambda *_a: pytest.fail("identity renumbered must not repack sets"),
+    )
+    extended = fmt.renumbered(
+        empty_set_raw, [*kept["contexts"], "t_appended"], source="row"
+    )
+    assert extended["contexts"] == [*kept["contexts"], "t_appended"]
+    assert (
+        extended["files"]["packages/x/a.py"]
+        is empty_set_raw["files"]["packages/x/a.py"]
+    )

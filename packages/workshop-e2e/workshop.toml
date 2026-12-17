@@ -67,3 +67,6 @@ name = "workshop.e2e"
 [release]
 # Internal workshop self-testing tooling, never published to PyPI.
 publish = false
+
+[tests]
+selection = "on"
