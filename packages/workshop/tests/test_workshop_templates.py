@@ -323,7 +323,7 @@ def test_the_gitea_shell_is_one_verb_per_job_and_only_event_filters(
     assert ".gitea/workflows/docs.yml" not in files
     workflow = yaml.safe_load(files[".gitea/workflows/ci.yml"])
     jobs = workflow["jobs"]
-    assert list(jobs) == ["check", "docs", "gate", "govern"]
+    assert list(jobs) == ["check", "docs", "gate", "release-dispatch", "govern"]
     for name, job in jobs.items():
         runs = [step["run"] for step in job["steps"] if "run" in step]
         # One verb per workspace job; isolated govern runs python3 -I directly.
@@ -400,7 +400,14 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
     files = generate(_contract_root(tmp_path, "github"))
     workflow = yaml.safe_load(files[".github/workflows/ci.yml"])
     jobs = workflow["jobs"]
-    assert list(jobs) == ["check", "docs", "gate", "govern", "pages"]
+    assert list(jobs) == [
+        "check",
+        "docs",
+        "gate",
+        "release-dispatch",
+        "govern",
+        "pages",
+    ]
     assert ".github/workflows/governance.yml" not in files
     assert ".github/workflows/docs.yml" not in files
     # The scheduled trigger's shell: the clock, a dispatch, one verb per
@@ -497,10 +504,15 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
         "FORGE_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
         "LIVERY_SKIP_RUNNERS": "${{ vars.LIVERY_SKIP_RUNNERS }}",
     }
-    # Check runs least-privilege without contents: write; gate holds
-    # contents: write and actions: write.
-    assert "permissions" not in check
-    assert gate["permissions"] == {"contents": "write", "actions": "write"}
+    # Check runs read-only with explicit contents: read; gate holds
+    # contents: write alone, while release-dispatch holds actions: write
+    # on push to main only.
+    assert check["permissions"] == {"contents": "read"}
+    assert gate["permissions"] == {"contents": "write"}
+    assert jobs["release-dispatch"]["permissions"] == {
+        "contents": "read",
+        "actions": "write",
+    }
     docs_runs = [s for s in jobs["docs"]["steps"] if "run" in s]
     assert docs_runs[-1]["run"] == "fm ci.run --trigger=pull-request --job=docs"
     # The merge trigger's jobs, on the push alone, as the Gitea shell

@@ -187,7 +187,10 @@ def test_a_join_rides_the_point_and_its_entries_run_before_the_jobs_last() -> No
         joined = [job for job in merge.jobs if job.joins and job.name == "gate"]
         assert [job.collects for job in joined][-1] == "book"
         # The merge trigger still renders no job of that name of its own.
-        assert [job.name for job in merge.jobs if not job.joins] == ["govern"]
+        assert [job.name for job in merge.jobs if not job.joins] == [
+            "release-dispatch",
+            "govern",
+        ]
         gate_entries = [
             entry.task
             for entry in builtin_schedule()

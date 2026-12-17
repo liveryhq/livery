@@ -20,6 +20,8 @@ jobs:
   # off cadence or whose if-changed head has not moved since the last
   # verdict does not start; a dispatch by hand runs regardless.
   due:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     outputs:
       scheduled: ${{ steps.due.outputs.scheduled }}

@@ -779,7 +779,13 @@ def test_the_builtin_jobs_of_each_trigger(tmp_path: Path) -> None:
     root = _root(tmp_path)
     assert _triggers.jobs_of(root, "pull-request") == ("check", "docs", "gate")
     # The merge trigger inherits the pull-request's jobs and adds its own.
-    assert _triggers.jobs_of(root, "merge") == ("check", "docs", "gate", "govern")
+    assert _triggers.jobs_of(root, "merge") == (
+        "check",
+        "docs",
+        "gate",
+        "release-dispatch",
+        "govern",
+    )
     # The scheduled trigger runs the doctor, mending what footman can, then
     # the whole check, its own tests selected in, then records its row:
     # a trigger with no gate job has no other writer of the run's row.
@@ -1866,3 +1872,103 @@ def test_run_trigger_forwards_forge_token_as_gh_token_on_github_alone(
     seen.clear()
     _triggers.run_trigger(root, "scheduled", "scheduled", python="3.14", spawn=capture)
     assert seen and all(token == "explicit-gh-token" for token in seen)
+
+
+def test_untrusted_triggers_refuse_dispatches_secrets_oidc_and_write_permissions() -> (
+    None
+):
+    """Trust-boundary checks refuse privileged settings on pull-request triggers."""
+    from livery.forge import CredentialSpec, OidcAudience
+    from livery.workshop._triggers import (
+        HostContribution,
+        Job,
+        Trigger,
+        contribute_host,
+        contribute_job,
+        verify_triggers,
+    )
+
+    # Direct declaration in verify_triggers: dispatches=True refused on pull_request
+    # even if trust was left at its default.
+    with pytest.raises(_FAILURES, match="dispatches=True"):
+        verify_triggers(
+            (
+                Trigger(
+                    "pr",
+                    "pr.yml",
+                    ("pull_request",),
+                    jobs=(Job("bad", dispatches=True),),
+                ),
+            )
+        )
+
+    # Credentials and privileged host permissions refused on untrusted trigger.
+    with pytest.raises(_FAILURES, match="credentials"):
+        verify_triggers(
+            (
+                Trigger(
+                    "pr",
+                    "pr.yml",
+                    ("pull_request",),
+                    trust="untrusted",
+                    jobs=(
+                        Job(
+                            "bad",
+                            credentials=(
+                                CredentialSpec(name="secret", access="write"),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        )
+
+    for perm in ("actions", "id-token", "packages", "pages", "security-events"):
+        with pytest.raises(_FAILURES, match=f"{perm}: write"):
+            verify_triggers(
+                (
+                    Trigger(
+                        "pr",
+                        "pr.yml",
+                        ("pull_request",),
+                        trust="untrusted",
+                        jobs=(Job("bad", host_permissions=((perm, "write"),)),),
+                    ),
+                )
+            )
+
+    # Extension contributions via contribute_job and contribute_host are refused too.
+    snap = _triggers.snapshot()
+    try:
+        with pytest.raises(_FAILURES, match="dispatches=True"):
+            contribute_job(
+                "pull-request",
+                Job("evil", dispatches=True),
+                extension="evil-ext",
+            )
+        with pytest.raises(_FAILURES, match=r"OIDC|minimal"):
+            contribute_job(
+                "pull-request",
+                Job(
+                    "evil-oidc",
+                    oidc_audiences=(OidcAudience("pypi", "PYPI_ID_TOKEN"),),
+                ),
+                extension="evil-ext",
+            )
+        with pytest.raises(_FAILURES, match="actions: write"):
+            contribute_job(
+                "pull-request",
+                Job("evil-perm", host_permissions=(("actions", "write"),)),
+                extension="evil-ext",
+            )
+        with pytest.raises(_FAILURES, match="actions: write"):
+            contribute_host(
+                HostContribution(
+                    host="github-actions",
+                    access="minimal",
+                    permissions=(("actions", "write"),),
+                    extension="evil-ext",
+                )
+            )
+    finally:
+        _triggers.restore(snap)
