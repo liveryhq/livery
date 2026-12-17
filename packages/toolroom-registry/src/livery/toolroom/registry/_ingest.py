@@ -422,8 +422,10 @@ def _utc_stamp(now: datetime | None = None) -> str:
 
 
 def _origin_ok(url: str, allowed_origins: tuple[str, ...]) -> bool:
+    from livery.toolroom.env import origin_matches
+
     return not allowed_origins or any(
-        url.startswith(origin) for origin in allowed_origins
+        origin_matches(url, origin) for origin in allowed_origins
     )
 
 

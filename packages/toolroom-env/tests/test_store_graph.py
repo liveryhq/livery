@@ -241,3 +241,95 @@ def test_probe_version_passes_explicit_cwd_and_env(
     assert _graph._probe_version(["uv", "--version"]) == "0.13.12"
     assert isinstance(seen.get("cwd"), Path)
     assert isinstance(seen.get("env"), dict)
+
+
+def test_graph_resolution_propagates_exclude_newer_to_uv_and_npm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`exclude_newer` passes `--exclude-newer` to uv and `--before` to npm."""
+    uv_calls: list[list[str]] = []
+
+    def fake_uv(argv: list[str], cwd: Path) -> int:
+        _ = cwd
+        uv_calls.append(argv)
+        out = next(a.split("=", 1)[1] for a in argv if a.startswith("--output-file="))
+        Path(out).write_text('lock-version = "1.0"\n', encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(_graph, "run_resolver", fake_uv)
+    graph, why = resolve_pypi_graph(
+        "pytest",
+        "9.1.1",
+        uv_version="0.13.0",
+        exclude_newer="2026-11-01",
+    )
+    assert why == "" and graph is not None
+    assert "--exclude-newer=2026-11-01T00:00:00Z" in uv_calls[0]
+
+    # datetime (naive and UTC-aware) and blank strings normalise cleanly too.
+    from datetime import UTC, datetime
+
+    resolve_pypi_graph(
+        "pytest", "9.1.1", uv_version="0.13.0", exclude_newer=datetime(2026, 11, 1)
+    )
+    assert "--exclude-newer=2026-11-01T00:00:00Z" in uv_calls[1]
+    resolve_pypi_graph(
+        "pytest",
+        "9.1.1",
+        uv_version="0.13.0",
+        exclude_newer=datetime(2026, 11, 1, tzinfo=UTC),
+    )
+    assert "--exclude-newer=2026-11-01T00:00:00Z" in uv_calls[2]
+    resolve_pypi_graph("pytest", "9.1.1", uv_version="0.13.0", exclude_newer="   ")
+    assert not any(a.startswith("--exclude-newer=") for a in uv_calls[3])
+
+    node_bin = tmp_path / "bin" / "node"
+    node_bin.parent.mkdir(parents=True)
+    node_bin.write_text("", encoding="utf-8")
+    cli = tmp_path / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("", encoding="utf-8")
+    npm_calls: list[list[str]] = []
+
+    def fake_npm(argv: list[str], cwd: Path) -> int:
+        npm_calls.append(argv)
+        (cwd / "package-lock.json").write_text('{"lockfileVersion": 3}\n')
+        return 0
+
+    monkeypatch.setattr(_graph, "run_resolver", fake_npm)
+    npm_graph, npm_why = resolve_npm_graph(
+        "cspell",
+        "2.0.0",
+        node=node_bin,
+        node_version="24.0.0",
+        exclude_newer="2026-11-01",
+    )
+    assert npm_why == "" and npm_graph is not None
+    assert "--before=2026-11-01T00:00:00Z" in npm_calls[0]
+
+    # with_graphs forwards exclude_newer to the resolver callback.
+    surface = Surface(platforms=("Linux",), extractor=1, help="", verbs={})
+    cat = _records(
+        tmp_path / "recs",
+        Record(
+            "ruff",
+            kind="pypi",
+            deltas=(RecordDelta(1, "1.0.0", "2026-01-01", {}, surface=surface),),
+        ),
+    )
+    seen_cutoffs: list[object] = []
+
+    def capture(
+        package: str, version: str, **kwargs: object
+    ) -> tuple[Graph | None, str]:
+        _ = (package, version)
+        seen_cutoffs.append(kwargs.get("exclude_newer"))
+        return Graph("pylock", digest_of(b"x"), "x", by="uv"), ""
+
+    with_graphs(
+        Lock(("linux-x64",), {"ruff": Locked("1.0.0")}),
+        cat,
+        exclude_newer="2026-11-01",
+        resolver=capture,
+    )
+    assert seen_cutoffs == ["2026-11-01"]

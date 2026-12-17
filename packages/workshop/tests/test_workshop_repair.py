@@ -327,12 +327,14 @@ def test_current_names_the_first_receipt_that_is_off(tmp_path: Path) -> None:
     assert _reconcile.current(tmp_path) == moved
     _reconcile.record_receipt(tmp_path)
     tool_lock(tmp_path, "ruff", "2.0")
-    assert _reconcile.current(tmp_path) == "ruff is at 1.0, the lock holds 2.0"
+    assert _reconcile.current(tmp_path) == "ruff: receipt 1.0, lock 2.0"
     (receipts_dir(tmp_path) / "ruff.json").unlink()
     assert _reconcile.current(tmp_path) == "no receipt for ruff"
     gone = tmp_path / "store" / "ruff"
     tool_receipt(tmp_path, "ruff", "2.0", tool_dir=str(gone))
-    assert _reconcile.current(tmp_path) == "the store no longer holds ruff"
+    assert _reconcile.current(tmp_path) == (
+        f"ruff: MISSING (the store no longer holds {gone})"
+    )
     gone.mkdir(parents=True)
     (tmp_path / LOCAL_RECEIPT).unlink()
     never = "this checkout's own files were never delivered"

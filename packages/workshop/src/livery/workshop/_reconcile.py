@@ -213,37 +213,34 @@ def current(root: Path) -> str:
 def tools_current(root: Path) -> str:
     """Why the tool receipts do not match ``toolroom.lock``; empty when they do.
 
-    A receipt matches when it names the locked version and the
-    directory it points into is still in the store; a receipt whose
-    tool the store has lost reads as off, so a sync supplies it again.
-    The stubs the checkers read stand beside the receipts: a checkout
-    locked for this host with no ``typings/`` is off too. A checkout
-    with no ``toolroom.lock`` has nothing to match and is current here.
+    Delegates to [livery.toolroom.env.Toolenv.check][] so version
+    mismatches, deployment or graph digest drift, missing views, and
+    broken entry points all trigger reconciliation. The stubs the
+    checkers read stand beside the receipts: a checkout locked for this
+    host with no ``typings/`` is off too. A checkout with no
+    ``toolroom.lock`` has nothing to match and is current here.
     """
     import platform
 
-    from livery.toolroom.env import LOCK_FILE, Lock, LockError, host_key
-    from livery.workshop._tools import tool_artifacts_current, tool_receipts
+    from livery.toolroom.env import LOCK_FILE, Lock, LockError, Toolenv, host_key
+    from livery.workshop._tools import tool_artifacts_current
 
     if not (root / LOCK_FILE).is_file():
         return ""
     try:
         lock = Lock.load(root / LOCK_FILE)
-        held = tool_receipts(root)
+        results = Toolenv.for_project(root).check(
+            lock, host=host_key(platform.system(), platform.machine())
+        )
     except (LockError, ValueError, OSError):
         # An unreadable lock or receipt is the sync's to name, not
         # the hook's to judge: the sync reads both and refuses by name.
         return f"{LOCK_FILE} or a receipt could not be read"
-    host = host_key(platform.system(), platform.machine())
-    for name in lock.on_host(host):
-        receipt = held.get(name)
-        if receipt is None:
-            return f"no receipt for {name}"
-        if receipt.version != lock.tools[name].version:
-            locked = lock.tools[name].version
-            return f"{name} is at {receipt.version}, the lock holds {locked}"
-        if receipt.tool_dir and not Path(receipt.tool_dir).is_dir():
-            return f"the store no longer holds {name}"
+    for name, problem in results.items():
+        if problem:
+            if problem.startswith("no receipt"):
+                return f"no receipt for {name}"
+            return f"{name}: {problem}"
     return tool_artifacts_current(root)
 
 

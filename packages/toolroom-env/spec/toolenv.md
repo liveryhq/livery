@@ -2,7 +2,7 @@
 
 A `Toolenv` is a self-contained directory (`.toolenv/` in a project root
 or `<home>/envs/<name>` for named environments) referencing immutable
-tool views under `<home>/tools/<name>@<version>/`.
+tool views under `<home>/tools/<name>@<version>-<short-deployment>/`.
 
 ## Directory layout
 
@@ -44,8 +44,9 @@ Any mode outside `link`, `path`, `none` is refused.
 Each receipt is UTF-8 JSON with `schema = 1` and fields:
 
 - `tool`, `version`, `host`, `kind`, `mode`
-- `deployment`: canonical deployment digest (`""` for delegated/system
-  kinds)
+- `deployment`: canonical deployment digest for download kinds, or
+  embedded graph digest for delegated kinds with a locked graph (`""`
+  for unpinned delegated/system kinds)
 - `tool_dir`: absolute path to the materialised tool directory
 - `paths`: list of directories added to `PATH` (for `path` mode)
 - `env`: map of environment variables exported on activation (`$package`

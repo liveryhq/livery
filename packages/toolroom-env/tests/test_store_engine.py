@@ -259,7 +259,7 @@ def test_a_directory_the_store_did_not_make_is_never_removed(
     artifacts, _data = _tool()
     spec = _record("tool", artifacts)
     _serve(origin, spec, artifacts)
-    mine = home.tool_dir("tool", "1.0.0")
+    mine = home.tool_dir("tool", "1.0.0", resolve(spec, "1.0.0", HOST).digest())
     mine.mkdir(parents=True)
     (mine / "precious").write_text("mine")
     with pytest.raises(
@@ -281,47 +281,63 @@ def test_a_ref_that_recorded_no_deployment_is_supplied_once_more(
     spec = _record("tool", artifacts)
     _serve(origin, spec, artifacts)
     store = Store(home, host=HOST)
+    dep = resolve(spec, "1.0.0", HOST)
+    key = _engine._tool_key("tool", "1.0.0", dep)
     other = store.objects.put(b"{}")
-    store.objects.set_ref("tools", "tool@1.0.0", other, previous=None, by=_engine.BY)
+    store.objects.set_ref("tools", key, other, previous=None, by=_engine.BY)
+    # Even when a view already sits at tool_dir, a ref with no deployment
+    # metadata is behind and probes as absent.
+    scratch = home.root / "seed-view"
+    scratch.mkdir()
+    (scratch / "old").write_text("old", encoding="utf-8")
+    old_tree = store.objects.collect(scratch, ["old"]).digest()
+    store.objects.set_ref("tools", key, old_tree, previous=other, by=_engine.BY)
+    store.objects.view(old_tree, home.tool_dir("tool", "1.0.0", dep.digest()))
+    assert store.probe(spec, "1.0.0") is None
     made = store.ensure(spec, "1.0.0")
-    assert made.installed and store.objects.ref("tools", "tool@1.0.0") == made.tree
-    moved = store.objects.record("tools", "tool@1.0.0")
-    assert moved is not None and moved.previous == other
-    assert moved.meta == {
-        _engine.DEPLOYMENT: str(resolve(spec, "1.0.0", HOST).digest())
-    }
+    assert made.installed and store.objects.ref("tools", key) == made.tree
+    moved = store.objects.record("tools", key)
+    assert moved is not None and moved.previous == old_tree
+    assert moved.meta == {_engine.DEPLOYMENT: str(dep.digest())}
     assert not store.ensure(spec, "1.0.0").installed
 
 
-def test_a_layout_change_under_a_pinned_version_moves_the_ref_and_the_view(
+def test_a_layout_change_under_a_pinned_version_coexists_in_a_distinct_view(
     home: Home, origin: dict[str, bytes]
 ) -> None:
-    """The artifact stays; the tree follows the record's layout for the version."""
+    """Distinct deployments of one version get distinct refs and views and coexist."""
     artifacts, _data = _tool()
     first = _record("tool", artifacts)
     _serve(origin, first, artifacts)
     store = Store(home, host=HOST)
     made = store.ensure(first, "1.0.0")
-    tool_dir = home.tool_dir("tool", "1.0.0")
-    assert (tool_dir / "tool-1.0.0" / "bin" / f"tool{EXE}").is_file()
+    first_dir = home.tool_dir("tool", "1.0.0", resolve(first, "1.0.0", HOST).digest())
+    assert made.tool_dir == first_dir
+    assert (first_dir / "tool-1.0.0" / "bin" / f"tool{EXE}").is_file()
     assert not store.ensure(first, "1.0.0").installed  # the same layout: a probe
-    # The root hoisted: a new tree from the same artifact.
+    # The root hoisted: a new deployment and view from the same artifact,
+    # leaving the first checkout's view untouched.
     second = _record("tool", artifacts, root="tool-1.0.0")
     moved = store.ensure(second, "1.0.0")
+    second_dir = home.tool_dir("tool", "1.0.0", resolve(second, "1.0.0", HOST).digest())
     assert moved.installed and moved.tree != made.tree
-    record = store.objects.record("tools", "tool@1.0.0")
+    assert moved.tool_dir == second_dir and second_dir != first_dir
+    first_key = _engine._tool_key("tool", "1.0.0", resolve(first, "1.0.0", HOST))
+    second_key = _engine._tool_key("tool", "1.0.0", resolve(second, "1.0.0", HOST))
+    assert first_key != second_key
+    record = store.objects.record("tools", second_key)
     assert record is not None
-    assert record.digest == moved.tree and record.previous == made.tree
+    assert record.digest == moved.tree and record.previous is None
     assert record.meta == {
         _engine.DEPLOYMENT: str(resolve(second, "1.0.0", HOST).digest())
     }
-    assert (tool_dir / "bin" / f"tool{EXE}").is_file()
-    assert not (tool_dir / "tool-1.0.0").exists()
+    assert (second_dir / "bin" / f"tool{EXE}").is_file()
+    assert (first_dir / "tool-1.0.0" / "bin" / f"tool{EXE}").is_file()
+    assert not store.ensure(first, "1.0.0").installed
     assert not store.ensure(second, "1.0.0").installed
-    # The old tree is unreached and goes with a sweep, as does the landed
-    # artifact, which nothing roots; the tree the ref names stays.
-    report = store.objects.sweep()
-    assert made.tree in report.removed
+    # Both trees stay rooted by their respective deployment-keyed refs.
+    store.objects.sweep()
+    assert made.tree is not None and store.objects.state(made.tree) == "present"
     assert moved.tree is not None and store.objects.state(moved.tree) == "present"
 
 
@@ -392,7 +408,7 @@ def test_a_second_supply_of_a_version_waits_for_the_first_and_finds_it_present(
     assert second_found.tree == first_made.tree
     assert [e.action for e in first_events] == ["probe", "fetch", "install"]
     assert [e.action for e in second_events] == ["wait", "probe"]
-    assert home.lock("tool", "1.0.0").exists()
+    assert home.lock("tool", "1.0.0", resolve(spec, "1.0.0", HOST).digest()).exists()
 
 
 # --- the shapes -----------------------------------------------------------------
@@ -422,7 +438,8 @@ def test_an_install_lands_extracts_hoists_collects_and_views(
     else:
         assert (ensured.tool_dir / "alias.exe").read_bytes() == tool.read_bytes()
     assert (ensured.tool_dir / "README").read_text() == "r"
-    assert store.objects.ref("tools", "tool@1.0.0") == ensured.tree
+    ref_key = _engine._tool_key("tool", "1.0.0", resolve(spec, "1.0.0", HOST))
+    assert store.objects.ref("tools", ref_key) == ensured.tree
     assert ensured.paths == (ensured.tool_dir / "bin",)
     assert ensured.env == {
         "TOOL_HOME": str(ensured.tool_dir / "lib"),
@@ -457,7 +474,7 @@ def test_an_install_lands_extracts_hoists_collects_and_views(
     store.mend_view("tool", "1.0.0")
     assert tool.exists() and events == []
     assert store.audit("tool", "1.0.0") == () and store.audit_views() == ()
-    assert store.objects.ref("tools", "tool@1.0.0") == ensured.tree
+    assert store.objects.ref("tools", ref_key) == ensured.tree
     with pytest.raises(StoreError, match="no view"):
         store.mend_view("tool", "9.9.9")
     # A view whose record is gone, the directory with it, is absent to the
@@ -470,7 +487,7 @@ def test_an_install_lands_extracts_hoists_collects_and_views(
     events.clear()
     again = store.ensure(spec, spec.versions[-1])
     assert again.installed and tool.exists()
-    assert store.objects.ref("tools", "tool@1.0.0") == ensured.tree
+    assert store.objects.ref("tools", ref_key) == ensured.tree
     # The artifact landed already: nothing is fetched for it.
     assert [e.action for e in events] == ["probe", "install"]
 
@@ -1059,7 +1076,9 @@ def test_a_pypi_graph_refuses_an_artifact_that_does_not_match_it(
     graph.write_text("ruff==1.0.0 --hash=sha256:00\n", encoding="utf-8")
     record = _uv_tool("ruff", "1.0.0")
     store = Store(home, host=HOST)
-    tool_dir = home.uv / "tools" / "ruff@1.0.0"
+    tool_dir = store._delegated_dir(
+        "ruff", "pypi", "1.0.0", _engine._graph_marker(graph)
+    )
 
     monkeypatch.setattr(_engine, "run_installer", lambda argv, env: 1)
     with pytest.raises(StoreError, match="made no environment"):
@@ -1124,7 +1143,7 @@ def test_what_a_graph_install_reads_of_a_package_and_what_it_refuses(
     monkeypatch.setattr(_engine, "read_version", lambda argv: '["ruff"]')
     with pytest.raises(StoreError, match=r"declares ruff, which its install did"):
         store_of(home).ensure(_uv_tool("ruff", "1.0.0"), "1.0.0", graph=graph)
-    assert not (home.uv / "tools" / "ruff@1.0.0").exists()
+    assert not list((home.uv / "tools").glob("ruff@1.0.0*"))
 
     # And an npm install whose manifest promises a command it did not write.
     lock = tmp_path / "cspell.json"
@@ -1144,7 +1163,7 @@ def test_what_a_graph_install_reads_of_a_package_and_what_it_refuses(
         store_of(home).ensure(
             _npm("cspell", "1.0.0"), "1.0.0", runtime=_node(home), graph=lock
         )
-    assert not (home.npm / "tools" / "cspell@1.0.0").exists()
+    assert not list((home.npm / "tools").glob("cspell@1.0.0*"))
 
 
 def test_a_pypi_graph_installs_into_its_own_venv_and_places_its_own_scripts(
@@ -1158,7 +1177,10 @@ def test_a_pypi_graph_installs_into_its_own_venv_and_places_its_own_scripts(
     graph = tmp_path / "ruff.txt"
     graph.write_text("ruff==1.0.0 --hash=sha256:00\n", encoding="utf-8")
     record = _uv_tool("ruff", "1.0.0")
-    tool_dir = home.uv / "tools" / "ruff@1.0.0"
+    store = store_of(home)
+    tool_dir = store._delegated_dir(
+        "ruff", "pypi", "1.0.0", _engine._graph_marker(graph)
+    )
     calls: list[list[str]] = []
 
     def installing(argv: list[str], env: dict[str, str]) -> int:
@@ -1377,7 +1399,10 @@ def test_an_npm_graph_installs_the_lockfile_and_resolves_nothing(
     graph.write_text('{"lockfileVersion": 3}\n', encoding="utf-8")
     node = _node(home)
     record = _npm("basedpyright", "1.0.0")
-    tool_dir = home.npm / "tools" / "basedpyright@1.0.0"
+    store = store_of(home)
+    tool_dir = store._delegated_dir(
+        "basedpyright", "npm", "1.0.0", _engine._graph_marker(graph)
+    )
     calls: list[tuple[list[str], Path]] = []
 
     def installing(argv: list[str], env: dict[str, str], where: Path) -> int:
@@ -1388,7 +1413,7 @@ def test_an_npm_graph_installs_the_lockfile_and_resolves_nothing(
         return 0
 
     monkeypatch.setattr(_engine, "run_installer_in", installing)
-    ensured = store_of(home).ensure(record, "1.0.0", runtime=node, graph=graph)
+    ensured = store.ensure(record, "1.0.0", runtime=node, graph=graph)
     argv, where = calls[0]
     assert argv[2:] == ["ci", "--no-audit", "--no-fund"] and where == tool_dir
     # The manifest beside the lockfile is what npm ci judges it against.
@@ -1400,8 +1425,8 @@ def test_an_npm_graph_installs_the_lockfile_and_resolves_nothing(
     monkeypatch.setattr(_engine, "run_installer_in", lambda argv, env, where: 1)
     other = _npm("cspell", "1.0.0")
     with pytest.raises(StoreError, match=r"the graph at .* is what this version"):
-        store_of(home).ensure(other, "1.0.0", runtime=node, graph=graph)
-    assert not (home.npm / "tools" / "cspell@1.0.0").exists()
+        store.ensure(other, "1.0.0", runtime=node, graph=graph)
+    assert not list((home.npm / "tools").glob("cspell@1.0.0*"))
 
 
 def test_a_uv_tool_is_installed_once_into_its_own_directory(
@@ -1625,7 +1650,7 @@ def test_windows_npm_graph_wraps_cmd_launchers_instead_of_linking_posix_shims(
         store_of(home).ensure(
             _npm("cspell", "1.0.0"), "1.0.0", runtime=node, graph=graph
         )
-    assert not (home.npm / "tools" / "cspell@1.0.0").exists()
+    assert not list((home.npm / "tools").glob("cspell@1.0.0*"))
 
     # Manifest names bare commands; only the package's `.cmd` wrappers reach `bin`.
     def install_manifest(argv: list[str], env: dict[str, str], where: Path) -> int:
@@ -1646,11 +1671,14 @@ def test_windows_npm_graph_wraps_cmd_launchers_instead_of_linking_posix_shims(
     monkeypatch.setattr(_engine, "run_installer_in", install_manifest)
     # A pre-existing Windows install with only extensionless POSIX shims is
     # treated as stale and reinstalled with `.cmd` launchers.
-    stale_bin = home.npm / "tools" / "basedpyright@1.0.0" / "bin"
-    stale_bin.mkdir(parents=True)
-    (stale_bin / "basedpyright").write_text("#!/bin/sh\n", encoding="utf-8")
     events: list[Event] = []
     store = Store(home, host=HOST, progress=events.append)
+    marker = _engine._graph_marker(graph)
+    stale_dir = store._delegated_dir("basedpyright", "npm", "1.0.0", marker)
+    stale_bin = stale_dir / "bin"
+    stale_bin.mkdir(parents=True)
+    (stale_bin / "basedpyright").write_text("#!/bin/sh\n", encoding="utf-8")
+    _engine._write_delegated_marker(stale_dir, marker)
     ensured = store.ensure(
         _npm("basedpyright", "1.0.0"), "1.0.0", runtime=node, graph=graph
     )
@@ -1717,7 +1745,7 @@ def test_windows_pypi_graph_copies_exe_console_scripts(
     monkeypatch.setattr(_engine, "read_version", lambda argv: '["missing"]')
     with pytest.raises(StoreError, match=r"declares missing, which its install did"):
         store_of(home).ensure(_uv_tool("missing", "1.0.0"), "1.0.0", graph=graph)
-    assert not (home.uv / "tools" / "missing@1.0.0").exists()
+    assert not list((home.uv / "tools").glob("missing@1.0.0*"))
 
     def installing(argv: list[str], env: dict[str, str]) -> int:
         if argv[1] == "venv":
@@ -2081,3 +2109,244 @@ def test_rename_layout_installs_links_and_refuses_missing_or_escaping_paths(
     )
     with pytest.raises(StoreError, match=r"escapes the install directory"):
         _engine._apply_renames("mytool-esc", "1.0.0", escaping, tmp_path / "scratch")
+
+
+def test_interrupted_download_view_recovers_via_intent_marker(
+    home: Home, origin: dict[str, bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A half-made view marked by the store's intent file is cleaned up and rebuilt."""
+    artifacts, _data = _tool()
+    spec = _record("tool", artifacts)
+    _serve(origin, spec, artifacts)
+    dep_digest = resolve(spec, "1.0.0", HOST).digest()
+    target = home.tool_dir("tool", "1.0.0", dep_digest)
+    target.mkdir(parents=True)
+    partial = target / "partial-bin"
+    partial.write_text("half", encoding="utf-8")
+    partial.chmod(stat.S_IRUSR)
+    if sys.platform != "win32":
+        os.symlink("partial-bin", target / "partial-link")
+    intent = _engine._view_intent(target)
+    intent.write_text("sha256:" + "0" * 64, encoding="utf-8")
+
+    ensured = Store(home, host=HOST).ensure(spec, "1.0.0")
+    assert ensured.installed and ensured.tool_dir == target
+    assert not intent.exists()
+    assert not partial.exists()
+    assert (target / "tool-1.0.0" / "bin" / f"tool{EXE}").is_file()
+
+    # Failed view fill cleans up partial target and removes the intent file.
+    store = Store(home, host=HOST)
+    fresh_target = home.tools / "failing@1.0.0"
+
+    def explode(tree_digest: Any, at: Path) -> Any:
+        _ = tree_digest
+        at.mkdir(parents=True, exist_ok=True)
+        (at / "half").write_text("partial", encoding="utf-8")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store.objects, "view", explode)
+    assert ensured.tree is not None
+    with pytest.raises(OSError, match="disk full"):
+        store._populate_view("failing", "1.0.0", ensured.tree, fresh_target)
+    assert not fresh_target.exists()
+    assert not _engine._view_intent(fresh_target).exists()
+
+    def explode_early(tree_digest: Any, at: Path) -> Any:
+        _ = (tree_digest, at)
+        raise OSError("missing blob")
+
+    monkeypatch.setattr(store.objects, "view", explode_early)
+    with pytest.raises(OSError, match="missing blob"):
+        store._populate_view("failing", "1.0.0", ensured.tree, fresh_target)
+    assert not _engine._view_intent(fresh_target).exists()
+
+    # Legacy view names (without deployment suffix) and non-tool views parse cleanly.
+    assert _engine._parse_view_name("plain") is None
+    assert _engine._parse_view_name("@1.0.0") is None
+    assert _engine._parse_view_name("tool@1.0.0") == ("tool", "1.0.0", "")
+    monkeypatch.undo()
+    store.objects.view(ensured.tree, home.tools / "not-a-tool-view")
+    assert store.audit_views() == ()
+
+
+def test_delegated_install_requires_completion_marker_and_coexists_across_graphs(
+    home: Home, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Partial installs without the marker are ignored; distinct graphs coexist."""
+    graph_a = tmp_path / "a.toml"
+    graph_a.write_text("ruff==1.0.0 --hash=sha256:aa\n", encoding="utf-8")
+    graph_b = tmp_path / "b.toml"
+    graph_b.write_text("ruff==1.0.0 --hash=sha256:bb\n", encoding="utf-8")
+    record = _uv_tool("ruff", "1.0.0")
+    store = Store(home, host=HOST)
+    dir_a = store._delegated_dir(
+        "ruff", "pypi", "1.0.0", _engine._graph_marker(graph_a)
+    )
+
+    # Partial install: bin/ has a launcher, but DELEGATED_MARKER is missing.
+    (dir_a / "bin").mkdir(parents=True)
+    (dir_a / "bin" / f"ruff{EXE}").write_text("stale", encoding="utf-8")
+    (dir_a / "leftover").write_text("garbage", encoding="utf-8")
+    assert store.probe(record, "1.0.0", graph=graph_a) is None
+
+    # A wrong marker value or a missing graph file also probes absent / refuses supply.
+    _engine._write_delegated_marker(dir_a, "sha256:" + "0" * 64)
+    assert store.probe(record, "1.0.0", graph=graph_a) is None
+    missing_graph = tmp_path / "does-not-exist.toml"
+    assert store.probe(record, "1.0.0", graph=missing_graph) is None
+    with pytest.raises(StoreError, match=r"graph file .* cannot be read"):
+        store.ensure(record, "1.0.0", graph=missing_graph)
+
+    calls: list[list[str]] = []
+
+    def installing(argv: list[str], env: dict[str, str]) -> int:
+        calls.append(argv)
+        if argv[1] == "venv":
+            made = _engine._venv_bin(Path(argv[-1]))
+            made.mkdir(parents=True, exist_ok=True)
+            (made / f"ruff{EXE}").write_text("#!/bin/sh\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(_engine, "run_installer", installing)
+    monkeypatch.setattr(_engine, "read_version", lambda argv: f'["ruff{EXE}"]')
+
+    ensured_a = store.ensure(record, "1.0.0", graph=graph_a)
+    assert ensured_a.installed and ensured_a.tool_dir == dir_a
+    assert not (dir_a / "leftover").exists()
+    assert (dir_a / _engine.DELEGATED_MARKER).read_text(encoding="utf-8").strip() == (
+        _engine._graph_marker(graph_a)
+    )
+    assert store.probe(record, "1.0.0", graph=graph_a) is not None
+
+    # A changed graph installs into its own directory while keeping graph_a intact.
+    ensured_b = store.ensure(record, "1.0.0", graph=graph_b)
+    assert ensured_b.installed and ensured_b.tool_dir != dir_a
+    assert (dir_a / "bin" / f"ruff{EXE}").is_file()
+    assert (ensured_b.tool_dir / "bin" / f"ruff{EXE}").is_file()
+    assert not store.ensure(record, "1.0.0", graph=graph_a).installed
+    assert not store.ensure(record, "1.0.0", graph=graph_b).installed
+
+    # A partial dotnet directory without a marker is wiped and reinstalled cleanly.
+    sdk = _sdk(home)
+    dotnet_rec = _dotnet("dotnet-coverage", "18.11.2")
+    partial_dn = home.dotnet / "tools" / "dotnet-coverage@18.11.2"
+    (partial_dn / "bin").mkdir(parents=True)
+    (partial_dn / "stale").write_text("old", encoding="utf-8")
+
+    def fake_dotnet(argv: list[str], env: dict[str, str]) -> int:
+        _ = env
+        bin_dir = Path(argv[argv.index("--tool-path") + 1])
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        (bin_dir / f"dotnet-coverage{EXE}").write_text("shim", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(_engine, "run_installer", fake_dotnet)
+    dn_ensured = store.ensure(dotnet_rec, "18.11.2", runtime=sdk)
+    assert dn_ensured.installed and not (partial_dn / "stale").exists()
+
+
+def test_engine_containment_refuses_escaping_file_root_shim_and_entry_point(
+    home: Home, tmp_path: Path
+) -> None:
+    """Engine enforces install-directory containment even on synthetic Deployments."""
+    from livery.toolroom.env import Deployment
+
+    store = Store(home, host=HOST)
+    into = tmp_path / "scratch"
+    into.mkdir()
+    artifact = tmp_path / "payload.bin"
+    artifact.write_bytes(b"payload")
+    archive = make_zip({"ok/tool": b"x"})
+    archive_path = tmp_path / "a.zip"
+    archive_path.write_bytes(archive)
+
+    bad_file = Deployment(
+        "https://origin.test/tool",
+        sha(b"payload"),
+        "",
+        "../escape",
+        "file",
+        (),
+        (),
+        {},
+        {},
+        (),
+    )
+    with pytest.raises(StoreError, match=r"file '\.\./escape' escapes"):
+        store._unpack("t", "download", bad_file, artifact, into)
+
+    bad_root = Deployment(
+        "https://origin.test/a.zip",
+        sha(archive),
+        "../../../victim",
+        "",
+        "zip",
+        (),
+        (),
+        {},
+        {},
+        (),
+    )
+    with pytest.raises(StoreError, match=r"root '\.\./\.\./\.\./victim' escapes"):
+        store._unpack("t", "download", bad_root, archive_path, into)
+
+    bad_shim_link = Deployment(
+        "https://origin.test/a.zip",
+        sha(archive),
+        "",
+        "",
+        "zip",
+        (),
+        (),
+        {},
+        {"../../escape": "tool"},
+        (),
+    )
+    with pytest.raises(StoreError, match=r"shim '\.\./\.\./escape' -> 'tool' escapes"):
+        _engine._apply_shims("t", "1.0.0", bad_shim_link, into)
+
+    bad_shim_target = Deployment(
+        "https://origin.test/a.zip",
+        sha(archive),
+        "",
+        "",
+        "zip",
+        (),
+        (),
+        {},
+        {"alias": "/bin/sh"},
+        (),
+    )
+    with pytest.raises(StoreError, match=r"shim 'alias' -> '/bin/sh' escapes"):
+        _engine._apply_shims("t", "1.0.0", bad_shim_target, into)
+
+    bad_shim_rel = Deployment(
+        "https://origin.test/a.zip",
+        sha(archive),
+        "",
+        "",
+        "zip",
+        (),
+        (),
+        {},
+        {"alias": "../escape"},
+        (),
+    )
+    with pytest.raises(StoreError, match=r"shim 'alias' -> '\.\./escape' escapes"):
+        _engine._apply_shims("t", "1.0.0", bad_shim_rel, into)
+
+    bad_entry = Deployment(
+        "https://origin.test/a.zip",
+        sha(archive),
+        "",
+        "",
+        "zip",
+        ("/bin/sh",),
+        (".",),
+        {},
+        {},
+        (),
+    )
+    with pytest.raises(StoreError, match=r"entry point '/bin/sh' escapes"):
+        _engine._require_entry_points("t", "1.0.0", HOST, bad_entry, into)

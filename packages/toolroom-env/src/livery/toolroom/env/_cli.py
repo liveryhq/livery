@@ -185,7 +185,10 @@ def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
             if listed.kind not in ("pypi", "npm"):
                 continue
             graph, note = resolve_graph(
-                listed.package or name, locked.version, kind=listed.kind
+                listed.package or name,
+                locked.version,
+                kind=listed.kind,
+                exclude_newer=cutoff,
             )
             if graph is not None:
                 updated[name] = replace(locked, graph=graph)

@@ -720,6 +720,161 @@ def test_rename_verify_origins_and_release_metadata_round_trip_and_validate(
         )
 
 
+def test_layout_containment_env_keys_and_allowed_origins_boundaries() -> None:
+    """Layout paths, env keys, and allowed-origins enforce strict containment."""
+    # Record validation refusals across root, file, paths, entry_points, shims, env.
+    bad_layouts: list[tuple[Layout, str, str]] = [
+        (
+            Layout(root="../../../victim", entry_points=("t",), paths=(".",)),
+            "a.zip",
+            "root",
+        ),
+        (
+            Layout(root="pkg-{version}", entry_points=("t",), paths=(".",)),
+            "a.zip",
+            "root",
+        ),
+        (
+            Layout(file="../x", format="file", entry_points=("../x",), paths=(".",)),
+            "t",
+            "file",
+        ),
+        (
+            Layout(
+                file="/etc/passwd",
+                format="file",
+                entry_points=("/etc/passwd",),
+                paths=(".",),
+            ),
+            "t",
+            "file",
+        ),
+        (Layout(entry_points=("t",), paths=("../bin",)), "a.zip", "paths"),
+        (Layout(entry_points=("t",), paths=("/bin",)), "a.zip", "paths"),
+        (Layout(entry_points=("/bin/sh",), paths=(".",)), "a.zip", "entry_points"),
+        (Layout(entry_points=("../sh",), paths=(".",)), "a.zip", "entry_points"),
+        (
+            Layout(entry_points=("t",), paths=(".",), shims={"../../x": "t"}),
+            "a.zip",
+            "shims link",
+        ),
+        (
+            Layout(entry_points=("t",), paths=(".",), shims={"x": "/bin/sh"}),
+            "a.zip",
+            "shims target",
+        ),
+        (
+            Layout(entry_points=("t",), paths=(".",), shims={"x": "../y"}),
+            "a.zip",
+            "shims target",
+        ),
+        (
+            Layout(entry_points=("t",), paths=(".",), env={"BAD;rm -rf /": "1"}),
+            "a.zip",
+            "env key",
+        ),
+        (
+            Layout(entry_points=("t",), paths=(".",), env={"1BAD": "1"}),
+            "a.zip",
+            "env key",
+        ),
+    ]
+    for layout, asset, expected in bad_layouts:
+        ver = "../../victim" if layout.root == "pkg-{version}" else "1.0.0"
+        with pytest.raises(RecordError, match=expected):
+            Record(
+                "bad",
+                hosts=("linux-x64",),
+                layout=layout,
+                deltas=(
+                    RecordDelta(
+                        1,
+                        ver,
+                        artifacts={
+                            "linux-x64": Artifact(f"https://example.test/{asset}", SHA)
+                        },
+                    ),
+                ),
+            )
+
+    # Deployment.from_json refuses the exact same unsafe fields from index blobs.
+    base_dep = {
+        "url": "https://example.test/a.zip",
+        "sha256": SHA,
+        "root": "",
+        "file": "",
+        "format": "zip",
+        "entry_points": ["tool"],
+        "paths": ["."],
+        "env": {},
+        "shims": {},
+        "exclude": [],
+    }
+    for patch, expected in (
+        ({"root": "../../../victim"}, "root"),
+        ({"file": "../x"}, "file"),
+        ({"file": "a\x00b"}, "file"),
+        ({"paths": ["../bin"]}, "paths"),
+        ({"entry_points": ["/bin/sh"]}, "entry_points"),
+        ({"shims": {"../../x": "/bin/sh"}}, "shims"),
+        ({"env": {"BAD;echo pwn": "1"}}, "env key"),
+        ({"rename": {"../a": "b"}}, "rename"),
+    ):
+        with pytest.raises(RecordError, match=expected):
+            Deployment.from_json({**base_dep, **patch}, where="blob")
+
+    # allowed-origins requires https:// and enforces exact origin/path boundaries.
+    with pytest.raises(RecordError, match=r"must start with https://"):
+        Record("bad", allowed_origins=("http://example.test/",))
+    with pytest.raises(RecordError, match=r"no credentials"):
+        Record("bad", allowed_origins=("https://user:pass@example.test/",))
+    with pytest.raises(RecordError, match=r"query or fragment"):
+        Record("bad", allowed_origins=("https://example.test/releases/?a=1",))
+
+    from livery.toolroom.env import origin_matches
+
+    assert origin_matches("https://example.test/v1/tool.zip", "https://example.test")
+    assert origin_matches(
+        "https://example.test/releases/", "https://example.test/releases/"
+    )
+    assert origin_matches(
+        "https://github.com/acme/demo/releases/v1/a.zip",
+        "https://github.com/acme/demo/releases",
+    )
+    # Host prefix bypass, path prefix bypass, dot-segment traversal, userinfo, HTTP.
+    for bad_url, origin in (
+        ("https://example.test.evil.example/tool.zip", "https://example.test"),
+        (
+            "https://github.com/acme/demo-evil/releases/a.zip",
+            "https://github.com/acme/demo",
+        ),
+        (
+            "https://github.com/acme/demo/releases/../../evil/repo/a.zip",
+            "https://github.com/acme/demo/releases/",
+        ),
+        (
+            "https://github.com@evil.example/acme/demo/a.zip",
+            "https://github.com/acme/demo/",
+        ),
+        ("http://example.test/tool.zip", "https://example.test/"),
+    ):
+        assert not origin_matches(bad_url, origin), (bad_url, origin)
+        with pytest.raises(RecordError, match=r"outside allowed-origins"):
+            Record(
+                "bad",
+                hosts=("linux-x64",),
+                allowed_origins=(origin,),
+                layout=Layout(entry_points=("bad",), paths=(".",)),
+                deltas=(
+                    RecordDelta(
+                        1,
+                        "1.0.0",
+                        artifacts={"linux-x64": Artifact(bad_url, SHA)},
+                    ),
+                ),
+            )
+
+
 # --- this repository's records ------------------------------------------------
 
 

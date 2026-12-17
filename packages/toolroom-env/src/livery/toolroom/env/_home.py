@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from livery.strongroom import (
+    Digest,
     LockTimeout,
     ManifestError,
     Namespace,
@@ -53,6 +54,14 @@ layout for the version changes; the deployment that produced the tree
 is recorded beside the ref. The artifact never changes under a
 version, since landing verifies its bytes."""
 """The namespaces the home's store is created and opened with."""
+
+
+def short_digest(value: Digest | str) -> str:
+    """First 12 lowercase hex characters of *value*, used in view and ref names."""
+    raw = value.encoded if isinstance(value, Digest) else value
+    if ":" in raw:
+        _, _, raw = raw.partition(":")
+    return raw[:12]
 
 
 @dataclass(frozen=True)
@@ -97,8 +106,10 @@ class Home:
         """The dotnet tool installs, one directory per `<name>@<version>`."""
         return self.root / "dotnet"
 
-    def tool_dir(self, name: str, version: str) -> Path:
-        """The view of *name* at *version*."""
+    def tool_dir(self, name: str, version: str, deployment: Digest | str = "") -> Path:
+        """The view of *name* at *version*, qualified by *deployment* when given."""
+        if deployment:
+            return self.tools / f"{name}@{version}-{short_digest(deployment)}"
         return self.tools / f"{name}@{version}"
 
     @property
@@ -164,8 +175,10 @@ class Home:
         os.replace(tmp, target)
         return target
 
-    def lock(self, name: str, version: str) -> Path:
+    def lock(self, name: str, version: str, deployment: Digest | str = "") -> Path:
         """The file a supply of *name* at *version* holds while it works."""
+        if deployment:
+            return self.locks / f"{name}@{version}-{short_digest(deployment)}.lock"
         return self.locks / f"{name}@{version}.lock"
 
     def open_store(

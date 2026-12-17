@@ -553,8 +553,26 @@ def resolve_lock(
                 f" {', '.join(absent)}; left out there"
             )
         scope = on if on != locked_hosts else ()
+        fresh = _locked(listed, version, on, scope)
+        if (
+            held is not None
+            and held.version == version
+            and listed.kind in DOWNLOAD_KINDS
+        ):
+            moved_hosts = sorted(
+                host
+                for host in on
+                if host in held.hosts
+                and host in fresh.hosts
+                and held.hosts[host] != fresh.hosts[host]
+            )
+            if moved_hosts:
+                notes.append(
+                    f"{name} {version}: deployment digest moved in the catalogue for"
+                    f" {', '.join(moved_hosts)}"
+                )
         tools[name] = replace(
-            _locked(listed, version, on, scope),
+            fresh,
             allow_host=name in allowed,
             optional=not required,
             source=catalogue.source_of(name),

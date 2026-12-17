@@ -115,6 +115,7 @@ if TYPE_CHECKING:
     from livery.toolroom.env._record import export_schema as export_schema
     from livery.toolroom.env._record import host_key as host_key
     from livery.toolroom.env._record import observations as observations
+    from livery.toolroom.env._record import origin_matches as origin_matches
     from livery.toolroom.env._record import records_in as records_in
     from livery.toolroom.env._record import resolve as resolve
     from livery.toolroom.env._record import schema as schema
@@ -320,6 +321,7 @@ __all__ = [
     "mode_of",
     "npm_cli",
     "observations",
+    "origin_matches",
     "parse_exclude_newer",
     "parse_hosts",
     "parse_openssh_public_key",
@@ -458,6 +460,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "key_id": ("livery.toolroom.env._signing", "key_id"),
     "npm_cli": ("livery.toolroom.env._engine", "npm_cli"),
     "observations": ("livery.toolroom.env._record", "observations"),
+    "origin_matches": ("livery.toolroom.env._record", "origin_matches"),
     "parse_exclude_newer": ("livery.toolroom.env._table", "parse_exclude_newer"),
     "parse_hosts": ("livery.toolroom.env._table", "parse_hosts"),
     "read_pointer": ("livery.toolroom.env._catalogue", "read_pointer"),

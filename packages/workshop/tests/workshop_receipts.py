@@ -51,6 +51,10 @@ def tool_receipt(root: Path, name: str, version: str, *, tool_dir: str = "") -> 
     """A receipt saying *name* is installed at *version*, in *tool_dir* when given."""
     host = host_key(platform.system(), platform.machine())
     receipts_dir(root).mkdir(parents=True, exist_ok=True)
+    if not tool_dir:
+        default_dir = root / ".toolenv" / "_store" / name
+        default_dir.mkdir(parents=True, exist_ok=True)
+        tool_dir = str(default_dir)
     receipt = ToolReceipt(
         tool=name,
         version=version,
@@ -58,6 +62,7 @@ def tool_receipt(root: Path, name: str, version: str, *, tool_dir: str = "") -> 
         kind="download",
         mode="path",
         tool_dir=tool_dir,
+        paths=(tool_dir,),
     )
     (receipts_dir(root) / f"{name}.json").write_text(json.dumps(receipt.to_json()))
 

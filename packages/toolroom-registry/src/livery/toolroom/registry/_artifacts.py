@@ -167,8 +167,10 @@ def record_version(
         except _provision.ProvisionError:
             absent.append(host)
             continue
+        from livery.toolroom.env import origin_matches
+
         if record.allowed_origins and not any(
-            url.startswith(origin) for origin in record.allowed_origins
+            origin_matches(url, origin) for origin in record.allowed_origins
         ):
             raise VerificationRejectedError(
                 f"{record.name} {version} ({host}): url {url!r} is outside"

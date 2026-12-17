@@ -45,11 +45,12 @@ from livery.strongroom import (
     Unreachable,
     Value,
     ViewRecord,
+    digest_of,
 )
 from livery.strongroom import Store as ObjectStore
 from livery.toolroom.env._exclusive import exclusive
 from livery.toolroom.env._fetch import UnpackError, fetch_bytes, unpack
-from livery.toolroom.env._home import TOOLS, Home
+from livery.toolroom.env._home import TOOLS, Home, short_digest
 from livery.toolroom.env._record import (
     DOWNLOAD_KINDS,
     HOSTS,
@@ -86,7 +87,14 @@ DEFAULT_WORKERS = 6
 """Default maximum number of concurrent tool supplies or mirror downloads."""
 
 _BUILD = ".build-"
+_VIEWING_PREFIX = ".viewing-"
 _ARCHIVES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2")
+_DEPLOYMENT_VIEW_SUFFIX = re.compile(r"^(?P<version>.+)-(?P<short>[0-9a-f]{12})$")
+
+DELEGATED_MARKER = ".toolroom-complete"
+"""Completion marker written last into a delegated tool directory."""
+
+_UNPINNED_MARKER = "unpinned"
 
 
 class StoreError(Exception):
@@ -555,6 +563,65 @@ class DamagedView(NamedTuple):
     name: str
     version: str
     missing: tuple[str, ...]
+    deployment: str = ""
+
+
+def _tool_key(name: str, version: str, deployment: Deployment) -> str:
+    """Ref key under `TOOLS` for *name* at *version* and *deployment*."""
+    return f"{name}@{version}-{short_digest(deployment.digest())}"
+
+
+def _parse_view_name(dirname: str) -> tuple[str, str, str] | None:
+    """Split a view directory name into ``(name, version, deployment_short)``."""
+    if "@" not in dirname:
+        return None
+    name, _, tail = dirname.rpartition("@")
+    if not name or not tail:
+        return None
+    match = _DEPLOYMENT_VIEW_SUFFIX.match(tail)
+    if match is not None:
+        return name, match.group("version"), match.group("short")
+    return name, tail, ""
+
+
+def _view_intent(tool_dir: Path) -> Path:
+    """Sibling marker written while the store is populating *tool_dir*."""
+    return tool_dir.parent / f"{_VIEWING_PREFIX}{tool_dir.name}"
+
+
+def _rmtree_writable(path: Path) -> None:
+    """Remove directory *path* recursively, making read-only entries writable."""
+    for entry in (path, *sorted(path.rglob("*"), key=lambda p: p.as_posix())):
+        if entry.is_symlink():
+            continue
+        with contextlib.suppress(OSError):
+            if entry.is_dir():
+                entry.chmod(stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+            else:
+                entry.chmod(stat.S_IWRITE | stat.S_IREAD)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _graph_marker(graph: Path | None) -> str:
+    """Completion marker value for a delegated install: graph digest or 'unpinned'."""
+    if graph is None:
+        return _UNPINNED_MARKER
+    return str(digest_of(graph.read_bytes()))
+
+
+def _write_delegated_marker(tool_dir: Path, marker: str) -> None:
+    """Atomically write *marker* to *tool_dir*'s completion marker file."""
+    tmp = tool_dir / f"{DELEGATED_MARKER}.{uuid.uuid4().hex[:8]}"
+    tmp.write_text(f"{marker}\n", encoding="utf-8")
+    os.replace(tmp, tool_dir / DELEGATED_MARKER)
+
+
+def _fresh_delegated_bin(tool_dir: Path) -> Path:
+    """Wipe any partial *tool_dir* and return a fresh `bin` directory inside it."""
+    shutil.rmtree(tool_dir, ignore_errors=True)
+    bin_dir = tool_dir / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    return bin_dir
 
 
 class Store:
@@ -603,21 +670,24 @@ class Store:
 
     # --- ensure ------------------------------------------------------------
 
-    def probe(self, record: Record, version: str) -> Ensured | None:
+    def probe(
+        self, record: Record, version: str, *, graph: Path | None = None
+    ) -> Ensured | None:
         """The tool version when it is present here, else None; no source is consulted.
 
         Present means the ref names a tree made from this host's
         deployment and a view of it was made at the tool's directory;
-        for a delegated kind, that its installer's directory holds what
-        it installed. Whether the view's files are all still on disk is
-        `audit`'s question, asked by `fm doctor` and not on every sync.
+        for a delegated kind, that its installer's directory holds a
+        complete install matching *graph*. Whether the view's files are
+        all still on disk is `audit`'s question, asked by `fm doctor`
+        and not on every sync.
 
         Raises:
             RecordError: for a version the record does not track, or a
                 version without this host.
         """
         if record.kind not in DOWNLOAD_KINDS:
-            return self._probe_delegated(record.name, record.kind, version)
+            return self._probe_delegated(record.name, record.kind, version, graph=graph)
         deployment = resolve(record, version, self.host)
         return self._probe_download(record.name, version, deployment)
 
@@ -711,7 +781,17 @@ class Store:
         waiting = partial(
             self._progress, Event(name, version, "wait", "another process supplies it")
         )
-        with exclusive(self.home.lock(name, version), waiting=waiting):
+        lock_key: Digest | str = ""
+        if deployment is not None:
+            lock_key = deployment.digest()
+        elif graph is not None:
+            try:
+                lock_key = _graph_marker(graph)
+            except OSError as error:
+                raise StoreError(
+                    f"{name} {version}: graph file {graph} cannot be read ({error})"
+                ) from None
+        with exclusive(self.home.lock(name, version, lock_key), waiting=waiting):
             return self._supply(
                 name,
                 kind,
@@ -861,8 +941,9 @@ class Store:
     def _probe_download(
         self, name: str, version: str, deployment: Deployment
     ) -> Ensured | None:
-        tool_dir = self.home.tool_dir(name, version)
-        key = f"{name}@{version}"
+        dep_digest = deployment.digest()
+        tool_dir = self.home.tool_dir(name, version, dep_digest)
+        key = _tool_key(name, version, deployment)
         tree = self._objects.ref(TOOLS, key)
         if tree is None or self._view_of(tool_dir) is None:
             return None
@@ -870,9 +951,7 @@ class Store:
         # another layout of the version, or one that recorded none, is
         # behind the catalogue and supplied again.
         made_from = self._objects.record(TOOLS, key)
-        if made_from is None or made_from.meta.get(DEPLOYMENT) != str(
-            deployment.digest()
-        ):
+        if made_from is None or made_from.meta.get(DEPLOYMENT) != str(dep_digest):
             return None
         return Ensured(name, version, False, tool_dir, deployment, tree)
 
@@ -884,12 +963,13 @@ class Store:
         if present is not None:
             return present
         digest = Digest("sha256", deployment.sha256)
+        dep_digest = deployment.digest()
         scratch = self._scratch(name, version)
         try:
             self.stage(name, kind, version, deployment, scratch)
             self._progress(Event(name, version, "install", str(digest)))
             _apply_renames(name, version, deployment, scratch)
-            _apply_shims(deployment, scratch)
+            _apply_shims(name, version, deployment, scratch)
             _require_entry_points(name, version, self.host, deployment, scratch)
             _annotate_modes(deployment, scratch)
             tree = self._objects.collect(
@@ -899,37 +979,55 @@ class Store:
             )
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
-        key = f"{name}@{version}"
+        key = _tool_key(name, version, deployment)
         current = self._objects.ref(TOOLS, key)
         made_from = self._objects.record(TOOLS, key)
-        produced: dict[str, Value] = {DEPLOYMENT: str(deployment.digest())}
+        produced: dict[str, Value] = {DEPLOYMENT: str(dep_digest)}
         if (
             current != tree.digest()
             or made_from is None
             or made_from.meta.get(DEPLOYMENT) != produced[DEPLOYMENT]
         ):
-            # The ref follows the record's layout for the version, by
-            # compare-and-swap from what it named: a changed layout is
-            # a new tree from the same artifact, and the old tree is
-            # unreached once the ref has moved.
             self._objects.set_ref(
                 TOOLS, key, tree.digest(), previous=current, by=BY, meta=produced
             )
-        tool_dir = self.home.tool_dir(name, version)
+        tool_dir = self.home.tool_dir(name, version, dep_digest)
+        self._populate_view(name, version, tree.digest(), tool_dir)
+        return Ensured(name, version, True, tool_dir, deployment, tree.digest())
+
+    def _populate_view(
+        self, name: str, version: str, tree_digest: Digest, tool_dir: Path
+    ) -> None:
+        """Populate *tool_dir* from *tree_digest*, recovering interrupted views."""
+        intent = _view_intent(tool_dir)
         stale = self._view_of(tool_dir)
         if stale is not None:
-            # A view the store made, of the old tree or since damaged:
+            # A view the store made, of an old tree or since damaged:
             # dropped through its record, which removes only what the
             # store created, then filled again.
             self._objects.drop_view(stale.id)
+            intent.unlink(missing_ok=True)
+        elif intent.is_file():
+            # A previous view fill was interrupted before its view
+            # record was written; the intent marker proves the store
+            # created this partial directory.
+            _rmtree_writable(tool_dir)
+            intent.unlink(missing_ok=True)
         if tool_dir.exists() and any(tool_dir.iterdir()):
             raise StoreError(
                 f"{name} {version}: {tool_dir} exists and is not the store's"
                 " view; the store never removes what it did not create"
             )
         tool_dir.parent.mkdir(parents=True, exist_ok=True)
-        self._objects.view(tree.digest(), tool_dir)
-        return Ensured(name, version, True, tool_dir, deployment, tree.digest())
+        intent.write_text(str(tree_digest), encoding="utf-8")
+        try:
+            self._objects.view(tree_digest, tool_dir)
+        except BaseException:
+            if self._view_of(tool_dir) is None and tool_dir.exists():
+                _rmtree_writable(tool_dir)
+            intent.unlink(missing_ok=True)
+            raise
+        intent.unlink(missing_ok=True)
 
     def stage(
         self,
@@ -970,9 +1068,27 @@ class Store:
 
     # --- the delegated kinds --------------------------------------------------
 
-    def _probe_delegated(self, name: str, kind: str, version: str) -> Ensured | None:
+    def _probe_delegated(
+        self,
+        name: str,
+        kind: str,
+        version: str,
+        *,
+        graph: Path | None = None,
+    ) -> Ensured | None:
         if kind in ("pypi", "npm", "dotnet"):
-            tool_dir = self._delegated_dir(name, kind, version)
+            if graph is not None and not graph.is_file():
+                return None
+            marker = _graph_marker(graph)
+            tool_dir = self._delegated_dir(name, kind, version, marker)
+            try:
+                recorded = (
+                    (tool_dir / DELEGATED_MARKER).read_text(encoding="utf-8").strip()
+                )
+            except OSError:
+                return None
+            if recorded != marker:
+                return None
             launchers = _launchers(tool_dir / "bin")
             if not launchers:
                 return None
@@ -986,10 +1102,17 @@ class Store:
             )
         return None
 
-    def _delegated_dir(self, name: str, kind: str, version: str) -> Path:
+    def _delegated_dir(
+        self, name: str, kind: str, version: str, graph_digest: str = ""
+    ) -> Path:
         """Where a delegated kind's install lives: under `uv/`, `npm/` or `dotnet/`."""
         homes = {"pypi": self.home.uv, "npm": self.home.npm, "dotnet": self.home.dotnet}
-        return homes[kind] / "tools" / f"{name}@{version}"
+        suffix = (
+            f"-{short_digest(graph_digest)}"
+            if graph_digest and graph_digest != _UNPINNED_MARKER
+            else ""
+        )
+        return homes[kind] / "tools" / f"{name}@{version}{suffix}"
 
     def _supply_npm(
         self,
@@ -1021,7 +1144,9 @@ class Store:
         since the store runs nothing it did not place.
         """
         self._progress(Event(name, version, "probe"))
-        present = self._probe_delegated(name, "npm", version)
+        effective_graph = graph if runtime == "node" else None
+        marker = _graph_marker(effective_graph)
+        present = self._probe_delegated(name, "npm", version, graph=effective_graph)
         if present is not None:
             if sys.platform == "win32" and not _has_windows_launcher(
                 present.deployment.entry_points
@@ -1033,13 +1158,12 @@ class Store:
             else:
                 return present
         cli = npm_cli(exe) if runtime == "node" else None
-        tool_dir = self._delegated_dir(name, "npm", version)
-        bin_dir = tool_dir / "bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
+        tool_dir = self._delegated_dir(name, "npm", version, marker)
+        bin_dir = _fresh_delegated_bin(tool_dir)
         env = {"PATH": os.pathsep.join([str(exe.parent), os.environ.get("PATH", "")])}
-        if graph is not None and cli is not None:
+        if effective_graph is not None and cli is not None:
             return self._supply_npm_graph(
-                name, version, package, graph, tool_dir, exe, cli, env
+                name, version, package, effective_graph, tool_dir, exe, cli, env, marker
             )
         if cli is not None:
             prefix = bin_dir if self.host.startswith("windows") else tool_dir
@@ -1074,6 +1198,7 @@ class Store:
                     f" {tool_dir}, at {target}; the store runs nothing it did not"
                     " place"
                 )
+        _write_delegated_marker(tool_dir, marker)
         return Ensured(name, version, True, tool_dir, _delegated(launchers), None)
 
     def _supply_dotnet(
@@ -1095,8 +1220,7 @@ class Store:
         if present is not None:
             return present
         tool_dir = self._delegated_dir(name, "dotnet", version)
-        bin_dir = tool_dir / "bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
+        bin_dir = _fresh_delegated_bin(tool_dir)
         root = exe.parent
         env = {
             "PATH": os.pathsep.join([str(root), os.environ.get("PATH", "")]),
@@ -1125,6 +1249,7 @@ class Store:
                 f"{name} {version}: `{' '.join(argv)}` exited {code} and left"
                 f" {'no launcher' if code == 0 else 'nothing'} in {bin_dir}"
             )
+        _write_delegated_marker(tool_dir, _UNPINNED_MARKER)
         return Ensured(name, version, True, tool_dir, _delegated(launchers), None)
 
     def _supply_uv_tool(
@@ -1149,7 +1274,8 @@ class Store:
         removed and installed again.
         """
         self._progress(Event(name, version, "probe"))
-        present = self._probe_delegated(name, "pypi", version)
+        marker = _graph_marker(graph)
+        present = self._probe_delegated(name, "pypi", version, graph=graph)
         if present is not None:
             stale = next(
                 (why for why in map(_stale_venv, _tool_venvs(present.tool_dir)) if why),
@@ -1159,11 +1285,12 @@ class Store:
                 return present
             self._progress(Event(name, version, "stale", stale))
             shutil.rmtree(present.tool_dir, ignore_errors=True)
-        tool_dir = self.home.uv / "tools" / f"{name}@{version}"
-        bin_dir = tool_dir / "bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
+        tool_dir = self._delegated_dir(name, "pypi", version, marker)
+        bin_dir = _fresh_delegated_bin(tool_dir)
         if graph is not None:
-            return self._supply_uv_graph(name, version, package, graph, tool_dir)
+            return self._supply_uv_graph(
+                name, version, package, graph, tool_dir, marker
+            )
         argv = ["uv", "tool", "install", f"{package}=={version}"]
         if self.offline:
             argv.append("--offline")
@@ -1182,6 +1309,7 @@ class Store:
                 f"{name} {version}: `{' '.join(argv)}` exited {code} and left"
                 f" {'no launcher' if code == 0 else 'nothing'} in {bin_dir}"
             )
+        _write_delegated_marker(tool_dir, marker)
         return Ensured(name, version, True, tool_dir, _delegated(launchers), None)
 
     def _supply_npm_graph(
@@ -1194,6 +1322,7 @@ class Store:
         node: Path,
         cli: Path,
         env: dict[str, str],
+        marker: str,
     ) -> Ensured:
         """Install the recorded lockfile with `npm ci`; the tool.
 
@@ -1249,12 +1378,19 @@ class Store:
                     f"{name} {version}: {package} declares {script}, which the"
                     f" install did not write to {made}"
                 )
+        _write_delegated_marker(tool_dir, marker)
         return Ensured(
             name, version, True, tool_dir, _delegated(_launchers(bin_dir)), None
         )
 
     def _supply_uv_graph(
-        self, name: str, version: str, package: str, graph: Path, tool_dir: Path
+        self,
+        name: str,
+        version: str,
+        package: str,
+        graph: Path,
+        tool_dir: Path,
+        marker: str,
     ) -> Ensured:
         """Install the resolved graph into a venv of the tool's own; the tool.
 
@@ -1318,6 +1454,7 @@ class Store:
                 )
             shutil.copy2(source, bin_dir / source.name)
         launchers = _launchers(bin_dir)
+        _write_delegated_marker(tool_dir, marker)
         return Ensured(name, version, True, tool_dir, _delegated(launchers), None)
 
     def _supply_system(self, name: str, version: str, min_version: str) -> Ensured:
@@ -1384,9 +1521,15 @@ class Store:
     def _unpack(
         self, name: str, kind: str, deployment: Deployment, artifact: Path, into: Path
     ) -> None:
+        base = into.resolve()
         form = deployment.format or artifact_format(deployment.url)
         if form == "file":
-            placed = into / deployment.file
+            placed = (base / deployment.file).resolve()
+            if not placed.is_relative_to(base) or placed == base:
+                raise StoreError(
+                    f"{name}: file {deployment.file!r} escapes the install directory"
+                )
+            placed.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(artifact, placed)
             if deployment.entry_points:  # a bare program, not a bare file
                 placed.chmod(
@@ -1400,7 +1543,11 @@ class Store:
                 f"{name}: the archive at {deployment.url} will not extract: {error}"
             ) from None
         if deployment.root:
-            root = into / deployment.root
+            root = (base / deployment.root).resolve()
+            if not root.is_relative_to(base) or root == base:
+                raise StoreError(
+                    f"{name}: root {deployment.root!r} escapes the install directory"
+                )
             if not root.is_dir():
                 found = ", ".join(sorted(p.name for p in into.iterdir())) or "nothing"
                 raise StoreError(
@@ -1419,7 +1566,27 @@ class Store:
                 return record
         return None
 
-    def audit(self, name: str, version: str) -> tuple[str, ...] | None:
+    def _views_for(
+        self, name: str, version: str, deployment: Digest | str = ""
+    ) -> list[tuple[Path, ViewRecord]]:
+        """Every recorded view matching *name*, *version*, and optional *deployment*."""
+        if deployment:
+            tool_dir = self.home.tool_dir(name, version, deployment)
+            record = self._view_of(tool_dir)
+            return [(tool_dir, record)] if record is not None else []
+        matched: list[tuple[Path, ViewRecord]] = []
+        for record in self._objects.views():
+            at = Path(record.at)
+            if at.parent != self.home.tools:
+                continue
+            parsed = _parse_view_name(at.name)
+            if parsed is not None and parsed[0] == name and parsed[1] == version:
+                matched.append((at, record))
+        return matched
+
+    def audit(
+        self, name: str, version: str, *, deployment: Digest | str = ""
+    ) -> tuple[str, ...] | None:
         """The paths of *name*'s view at *version* the disk lacks; None without a view.
 
         A walk of every path the view's record names, the check a sync
@@ -1429,15 +1596,15 @@ class Store:
         directory, a delegated kind or one never supplied, which is the
         sync's to supply and nothing to audit.
         """
-        tool_dir = self.home.tool_dir(name, version)
-        record = self._view_of(tool_dir)
-        if record is None:
+        matched = self._views_for(name, version, deployment)
+        if not matched:
             return None
-        return tuple(
-            entry.path
-            for entry in record.entries
-            if entry.rung != "parked" and not (tool_dir / entry.path).exists()
-        )
+        missing: list[str] = []
+        for tool_dir, record in matched:
+            for entry in record.entries:
+                if entry.rung != "parked" and not (tool_dir / entry.path).exists():
+                    missing.append(entry.path)
+        return tuple(missing)
 
     def audit_views(self) -> tuple[DamagedView, ...]:
         """Every view under the home that lacks files on disk, by tool and version.
@@ -1450,19 +1617,24 @@ class Store:
         found: list[DamagedView] = []
         for record in self._objects.views():
             at = Path(record.at)
-            if at.parent != self.home.tools or "@" not in at.name:
+            if at.parent != self.home.tools:
                 continue
-            name, _, version = at.name.rpartition("@")
+            parsed = _parse_view_name(at.name)
+            if parsed is None:
+                continue
+            name, version, dep_short = parsed
             missing = tuple(
                 entry.path
                 for entry in record.entries
                 if entry.rung != "parked" and not (at / entry.path).exists()
             )
             if missing:
-                found.append(DamagedView(name, version, missing))
+                found.append(DamagedView(name, version, missing, dep_short))
         return tuple(found)
 
-    def mend_view(self, name: str, version: str) -> None:
+    def mend_view(
+        self, name: str, version: str, *, deployment: Digest | str = ""
+    ) -> None:
         """Make *name*'s view at *version* whole again from the tree the store holds.
 
         The repair for a view `audit` or `audit_views` found damaged: the
@@ -1475,13 +1647,12 @@ class Store:
         Raises:
             StoreError: when no view of the tool exists at the directory.
         """
-        tool_dir = self.home.tool_dir(name, version)
-        stale = self._view_of(tool_dir)
-        if stale is None:
+        matched = self._views_for(name, version, deployment)
+        if not matched:
+            tool_dir = self.home.tool_dir(name, version, deployment)
             raise StoreError(f"{name} {version}: no view at {tool_dir} to mend")
-        self._objects.drop_view(stale.id)
-        tool_dir.parent.mkdir(parents=True, exist_ok=True)
-        self._objects.view(stale.tree, tool_dir)
+        for tool_dir, stale in matched:
+            self._populate_view(name, version, stale.tree, tool_dir)
 
     # --- the bin directory ---------------------------------------------------
 
@@ -1664,8 +1835,15 @@ def _require_entry_points(
     name: str, version: str, host: str, deployment: Deployment, into: Path
 ) -> None:
     """Refuse an entry point the extracted tree does not carry, naming it whole."""
+    base = into.resolve()
     for entry in deployment.entry_points:
-        if not (into / entry).is_file():
+        target = (base / entry).resolve()
+        if not target.is_relative_to(base) or target == base:
+            raise StoreError(
+                f"{name} {version} on {host}: entry point {entry!r} escapes the"
+                " install directory"
+            )
+        if not target.is_file():
             raise StoreError(
                 f"{name} {version} on {host}: the declared entry point"
                 f" {entry!r} is not in the extracted tree; the record's"
@@ -1712,18 +1890,47 @@ def _apply_renames(name: str, version: str, deployment: Deployment, into: Path) 
         shutil.move(str(source), str(target))
 
 
-def _apply_shims(deployment: Deployment, into: Path) -> None:
+def _apply_shims(name: str, version: str, deployment: Deployment, into: Path) -> None:
     """Make the deployment's shims inside the install: a link name to an executable."""
+    base = into.resolve()
     for link_name, target_name in deployment.shims.items():
         if sys.platform == "win32":
-            source = into / f"{target_name}.exe"
-            link = into / f"{link_name}.exe"
+            source = (base / f"{target_name}.exe").resolve()
+            link = (base / f"{link_name}.exe").resolve()
+            if (
+                not source.is_relative_to(base)
+                or source == base
+                or not link.is_relative_to(base)
+                or link == base
+            ):
+                raise StoreError(
+                    f"{name} {version}: shim {link_name!r} -> {target_name!r}"
+                    " escapes the install directory"
+                )
             if not link.exists():
+                link.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, link)
             continue
-        link = into / link_name
+        link = (base / link_name).resolve()
+        if not link.is_relative_to(base) or link == base:
+            raise StoreError(
+                f"{name} {version}: shim {link_name!r} -> {target_name!r}"
+                " escapes the install directory"
+            )
+        if Path(target_name).is_absolute():
+            raise StoreError(
+                f"{name} {version}: shim {link_name!r} -> {target_name!r}"
+                " escapes the install directory"
+            )
+        resolved_target = (link.parent / target_name).resolve()
+        if not resolved_target.is_relative_to(base) or resolved_target == base:
+            raise StoreError(
+                f"{name} {version}: shim {link_name!r} -> {target_name!r}"
+                " escapes the install directory"
+            )
         if link.is_symlink() or link.exists():
             continue
+        link.parent.mkdir(parents=True, exist_ok=True)
         symlink(Path(target_name), link)
 
 
