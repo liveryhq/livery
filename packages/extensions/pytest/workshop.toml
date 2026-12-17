@@ -12,12 +12,12 @@ description = "pytest as a check of the livery workshop: each python package's s
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.18.0"
+floor = "0.20.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "test"
-floor = "0.64.0"
+floor = "0.65.0"
 
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
@@ -31,20 +31,20 @@ floor = "0.6.0"
 [[depends]]
 path = "packages/extensions/cmake"
 kind = "test"
-floor = "0.2.0"
+floor = "0.3.0"
 
 [[depends]]
 path = "packages/extensions/docs"
 kind = "test"
-floor = "0.4.0"
+floor = "0.5.0"
 
 [[depends]]
 path = "packages/extensions/coverage"
 kind = "test"
-floor = "0.4.0"
+floor = "0.5.0"
 
 # The suite runs the suites and the examples through python's runners.
 [[depends]]
 path = "packages/extensions/python"
 kind = "test"
-floor = "0.5.0"
+floor = "0.6.0"

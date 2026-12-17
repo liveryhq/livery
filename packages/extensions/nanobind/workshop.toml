@@ -9,17 +9,17 @@ description = "A python package whose extension module is C++, bound through nan
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.17.0"
+floor = "0.20.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.64.0"
+floor = "0.65.0"
 
 [[depends]]
 path = "packages/toolroom"
 kind = "runtime"
-floor = "0.14.0"
+floor = "0.15.0"
 
 [[depends]]
 path = "packages/git"
@@ -29,7 +29,7 @@ floor = "0.6.0"
 [[depends]]
 path = "packages/extensions/conan"
 kind = "runtime"
-floor = "0.1.1"
+floor = "0.2.0"
 
 [[depends]]
 path = "packages/extensions/cpp"
@@ -39,13 +39,13 @@ floor = "0.1.1"
 [[depends]]
 path = "packages/extensions/python"
 kind = "runtime"
-floor = "0.4.0"
+floor = "0.6.0"
 
 # The suite publishes through the forge's fake.
 [[depends]]
 path = "packages/forge"
 kind = "test"
-floor = "0.14.0"
+floor = "0.15.0"
 
 # The suite stands an empty tool store in for the machine's.
 [[depends]]
@@ -56,7 +56,7 @@ floor = "0.5.1"
 [[depends]]
 path = "packages/extensions/workflow"
 kind = "test"
-floor = "0.4.0"
+floor = "0.5.0"
 
 [coverage]
 # The coverage high-water mark the gate enforces; raise it as the

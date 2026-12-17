@@ -19,9 +19,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-footman>=0.63.0",
-    "livery-toolroom>=0.13.0",
-    "livery-workshop>=0.13.0",
+    "livery-footman>=0.65.0",
+    "livery-toolroom>=0.15.0",
+    "livery-workshop>=0.20.0",
 ]
 
 [project.urls]

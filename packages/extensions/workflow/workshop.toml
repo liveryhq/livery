@@ -9,12 +9,12 @@ description = "Trunk-based + pull-request + release-train workflow extension for
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.19.1"
+floor = "0.20.0"
 
 [[depends]]
 path = "packages/forge"
 kind = "runtime"
-floor = "0.14.0"
+floor = "0.15.0"
 
 [[depends]]
 path = "packages/git"
@@ -24,12 +24,12 @@ floor = "0.6.0"
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.64.0"
+floor = "0.65.0"
 
 [[depends]]
 path = "packages/toolroom"
 kind = "runtime"
-floor = "0.14.0"
+floor = "0.15.0"
 
 [[depends]]
 path = "packages/strongroom"
