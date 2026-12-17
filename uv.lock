@@ -1499,7 +1499,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-pages"
-version = "0.0.2"
+version = "0.1.0"
 source = { editable = "packages/extensions/pages" }
 dependencies = [
     { name = "livery-footman" },
