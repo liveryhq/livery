@@ -37,6 +37,17 @@ from livery.strongroom import (
 if TYPE_CHECKING:
     from livery.toolroom.env._lock import Graph
 
+LAYOUT_VERSION: int = 2
+"""Version of the on-disk directory layout under [livery.toolroom.env.Home][].
+
+Bump whenever a change to `Home`'s directory naming, ref metadata, or
+delegated-tool placement makes an earlier cache tree miss or rebuild on
+restore (version 2 introduced deployment-digest qualified view and
+delegated-tool directories). CI workflow renderers embed
+``v{LAYOUT_VERSION}`` in the tool store cache key so a layout change
+starts a fresh cache instead of staying pinned to a stale primary hit.
+"""
+
 TOOLS = "tools"
 """The namespace of installed tools: `tools/<name>@<version>` names the
 extracted archive's tree; write-once, so a version never changes under

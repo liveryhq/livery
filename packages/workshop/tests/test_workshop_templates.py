@@ -1043,8 +1043,12 @@ def test_a_github_job_restores_the_tool_store_and_caches_nothing_of_uv(
     # nothing else, and setup-uv's own discards on any dependency
     # change. No shell in the YAML: the placement is the entry script's
     # and the sweep is ci.run's, so the run lines stay the entry and the verb.
+    from livery.forge import CIWorkspaceSpec
+    from livery.toolroom.env import LAYOUT_VERSION
     from livery.workshop._ci_generate import generate
 
+    version = f"v{LAYOUT_VERSION}"
+    assert CIWorkspaceSpec(prog="fm", triggers=()).tool_store_cache_version == version
     ci = generate(_contract_root(tmp_path, "github"))[".github/workflows/ci.yml"]
     assert "cache-suffix" not in ci
     assert "enable-cache: false" in ci
@@ -1055,10 +1059,13 @@ def test_a_github_job_restores_the_tool_store_and_caches_nothing_of_uv(
     ) + ci.count("path: .workshop/.cache/zensical")
     assert "path: ${{ runner.temp }}/footman/toolroom" in ci
     assert (
-        "key: tools-${{ runner.os }}-${{ runner.arch }}-"
+        f"key: tools-{version}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-"
         "${{ hashFiles('toolroom.lock') }}" in ci
     )
-    assert "restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-" in ci
+    assert (
+        f"restore-keys: tools-{version}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-"
+        in ci
+    )
     store = ci.index("path: ${{ runner.temp }}/footman/toolroom")
     assert store < ci.index("Enter the workspace")
 

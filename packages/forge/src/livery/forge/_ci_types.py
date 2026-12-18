@@ -19,6 +19,9 @@ DEFAULT_CONAN_RECIPE_GLOBS: tuple[str, ...] = (
     "packages/*/*/conanfile.py",
 )
 
+#: Default cache-key version segment for the toolroom store layout.
+DEFAULT_TOOL_STORE_CACHE_VERSION: str = "v2"
+
 CIHostKind: TypeAlias = Literal["github-actions", "gitlab-ci", "gitea-actions"]
 """Canonical CI-host backend identifiers."""
 
@@ -320,6 +323,7 @@ class CIWorkspaceSpec:
     workshop_config_repo: str = ""
     default_branch: str = "main"
     conan_recipe_globs: tuple[str, ...] = DEFAULT_CONAN_RECIPE_GLOBS
+    tool_store_cache_version: str = DEFAULT_TOOL_STORE_CACHE_VERSION
     header: str = ""
 
     @staticmethod
