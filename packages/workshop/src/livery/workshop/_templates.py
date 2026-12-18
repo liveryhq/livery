@@ -462,17 +462,14 @@ def drift_check(files: frozenset[str] | None = None) -> None:
 
     The gate's drift check, `fm drift.check`. `fm sync` writes both
     kinds of file, so it is the recovery for every line this names.
-    *files* keeps the findings to those root-relative files: the tree
-    a change is measured from was judged already, so only a file the
-    change touched can have drifted since, unless an input of every
-    file changed, and then the caller passes None.
+    Full rendering already runs for both shipped and generated files, so
+    every drifted file is reported even when *files* names a subset.
     """
     from livery.workshop._shipped_files import shipped_drift
 
+    del files
     root = _root()
     drift = shipped_drift(root) + project_drift(root)
-    if files is not None:
-        drift = [line for line in drift if line.split(":", 1)[0] in files]
     if not drift:
         return
     fail(

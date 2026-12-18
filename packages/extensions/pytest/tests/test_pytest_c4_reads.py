@@ -405,3 +405,53 @@ def test_extension_test_reads_handles_missing_contract_empty_and_dedup(
         "//b.hpp",
         "//c.hpp",
     )
+
+
+def test_native_tool_versions_recorded_merged_and_invalidated_on_lock_bump(
+    tmp_path: Path,
+) -> None:
+    """_merge_extra_reads and _union_read_sets pin toolroom.lock tool versions."""
+    (tmp_path / "pytest.toml").write_text("[pytest]\n")
+    (tmp_path / "toolroom.lock").write_text(
+        "schema = 1\nhosts = []\n\n"
+        '[tools.node]\nversion = "24.1.0"\n\n'
+        '[tools.git]\nversion = "2.48.0"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "test_node.py").write_text("def test_ok(): pass\n")
+    raw_node = _observer.RawReads(
+        files={"test_node.py": _runner._file_sha256(tmp_path / "test_node.py")},
+        absent=(),
+        dirs={},
+        dists={},
+        native_tools=("node", "sh"),
+        unrecorded=False,
+    )
+    raw_git = _observer.RawReads(
+        files={"test_node.py": _runner._file_sha256(tmp_path / "test_node.py")},
+        absent=(),
+        dirs={},
+        dists={},
+        native_tools=("git",),
+        unrecorded=False,
+    )
+    rs_node = _runner._merge_extra_reads(raw_node, tmp_path, "test_node.py")
+    rs_git = _runner._merge_extra_reads(raw_git, tmp_path, "test_node.py")
+    assert rs_node.native_tool_versions == {"node": "24.1.0"}
+    assert rs_git.native_tool_versions == {"git": "2.48.0"}
+
+    merged = _runner._union_read_sets([rs_node, rs_git])
+    assert merged.native_tools == ("git", "node", "sh")
+    assert merged.native_tool_versions == {"git": "2.48.0", "node": "24.1.0"}
+    assert item_read_set_matches(rs_node, tmp_path) == (True, "")
+    assert item_read_set_matches(rs_git, tmp_path) == (True, "")
+
+    # Bumping node invalidates only the node-spawning read-set, not the git one.
+    (tmp_path / "toolroom.lock").write_text(
+        "schema = 1\nhosts = []\n\n"
+        '[tools.node]\nversion = "24.2.0"\n\n'
+        '[tools.git]\nversion = "2.48.0"\n',
+        encoding="utf-8",
+    )
+    assert item_read_set_matches(rs_node, tmp_path) == (False, "tool:node")
+    assert item_read_set_matches(rs_git, tmp_path) == (True, "")

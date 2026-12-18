@@ -195,7 +195,7 @@ def test_a_root_file_every_gate_reads_still_reaches_them(path: str) -> None:
 # --- each step judges what it was handed -------------------------------------
 
 
-def test_drift_judges_only_the_files_it_was_handed(
+def test_drift_reports_all_stale_outputs_even_when_narrowed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from livery.workshop import _templates
@@ -210,13 +210,14 @@ def test_drift_judges_only_the_files_it_was_handed(
         "project_drift",
         lambda root: [".github/workflows/ci.yml: differs from its generation"],
     )
-    _templates.drift_check(files=frozenset({"tasks.py"}))
     with pytest.raises(_FAILURES) as caught:
-        _templates.drift_check(files=frozenset({"pyproject.toml"}))
+        _templates.drift_check(files=frozenset({"tasks.py"}))
     assert "pyproject.toml: differs" in str(caught.value)
-    assert "ci.yml" not in str(caught.value)
-    with pytest.raises(_FAILURES):
+    assert "ci.yml: differs" in str(caught.value)
+    with pytest.raises(_FAILURES) as caught_whole:
         _templates.drift_check()
+    assert "pyproject.toml: differs" in str(caught_whole.value)
+    assert "ci.yml: differs" in str(caught_whole.value)
 
 
 def test_the_rule_steps_judge_the_files_they_were_handed(

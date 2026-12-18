@@ -176,6 +176,7 @@ UNRECORDED_FALLBACK_MODES: tuple[str, ...] = ("closure", "tree", "never")
 _FALLBACK_ROOT_PINS: tuple[str, ...] = (
     PROJECT_FILE,
     "uv.lock",
+    "toolroom.lock",
     "workshop.toml",
 )
 
@@ -212,6 +213,8 @@ class ItemReadSet:
             their installed version string.
         native_tools: Sorted basenames of non-Python executables spawned
             while the item ran.
+        native_tool_versions: Pinned ``toolroom.lock`` version tokens for
+            entries in ``native_tools`` that were locked at observation time.
         unrecorded: ``True`` when a child process lost the observer hook, so
             the recorded reads cannot prove the item on their own.
         fallback_fingerprint: Coarse SHA-256 fallback digest recorded when
@@ -225,6 +228,7 @@ class ItemReadSet:
     dirs: Mapping[str, str] = field(default_factory=dict)
     dists: Mapping[str, str] = field(default_factory=dict)
     native_tools: tuple[str, ...] = ()
+    native_tool_versions: Mapping[str, str] = field(default_factory=dict)
     unrecorded: bool = False
     fallback_fingerprint: str = ""
 
@@ -238,6 +242,10 @@ class ItemReadSet:
             "native-tools": sorted(self.native_tools),
             "unrecorded": self.unrecorded,
         }
+        if self.native_tool_versions:
+            out["native-tool-versions"] = dict(
+                sorted(self.native_tool_versions.items())
+            )
         if self.fallback_fingerprint:
             out["fallback-fingerprint"] = self.fallback_fingerprint
         return out
@@ -250,6 +258,7 @@ class ItemReadSet:
         raw_dists = data.get("dists")
         raw_absent = data.get("absent")
         raw_tools = data.get("native-tools")
+        raw_tool_versions = data.get("native-tool-versions")
         return cls(
             files={str(k): str(v) for k, v in raw_files.items()}
             if isinstance(raw_files, Mapping)
@@ -266,6 +275,9 @@ class ItemReadSet:
             native_tools=tuple(sorted(str(item) for item in raw_tools))
             if isinstance(raw_tools, list)
             else (),
+            native_tool_versions={str(k): str(v) for k, v in raw_tool_versions.items()}
+            if isinstance(raw_tool_versions, Mapping)
+            else {},
             unrecorded=bool(data.get("unrecorded", False)),
             fallback_fingerprint=str(data.get("fallback-fingerprint", "")),
         )
@@ -570,6 +582,95 @@ def unrecorded_fallback_fingerprint(
     return result
 
 
+def _receipt_tool_aliases(root: Path) -> dict[str, str]:
+    """Map executable basenames from ``.toolenv/receipts/*.json`` to tool names."""
+    receipts_dir = root / ".toolenv" / "receipts"
+    if not receipts_dir.is_dir():
+        return {}
+    aliases: dict[str, str] = {}
+    for path in sorted(receipts_dir.glob("*.json"), key=lambda p: p.as_posix()):
+        try:
+            data = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, Mapping):
+            continue
+        tool = str(data.get("tool") or path.stem).strip()
+        if not tool:
+            continue
+        raw_eps = data.get("entry_points")
+        if isinstance(raw_eps, list):
+            for ep in raw_eps:
+                ep_name = str(ep).strip().lower()
+                if ep_name:
+                    aliases.setdefault(ep_name, tool)
+        raw_paths = data.get("paths")
+        if isinstance(raw_paths, list):
+            for entry in raw_paths:
+                bin_dir = Path(str(entry))
+                if not bin_dir.is_dir():
+                    continue
+                try:
+                    for child in sorted(bin_dir.iterdir(), key=lambda p: p.as_posix()):
+                        stem = child.name.lower()
+                        for suffix in (".exe", ".cmd", ".bat"):
+                            if stem.endswith(suffix):
+                                stem = stem[: -len(suffix)]
+                                break
+                        if stem:
+                            aliases.setdefault(stem, tool)
+                except OSError:
+                    continue
+    return aliases
+
+
+def _lookup_tool_version(
+    name: str,
+    versions: Mapping[str, str],
+    aliases: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve executable basename *name* against *versions* from ``toolroom.lock``."""
+    stem = name.strip().lower()
+    for suffix in (".exe", ".cmd", ".bat"):
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    alias = aliases.get(stem, "") if aliases is not None else ""
+    for candidate in (
+        stem,
+        stem.replace("-", "_"),
+        stem.replace("_", "-"),
+        alias,
+        alias.replace("-", "_") if alias else "",
+        alias.replace("_", "-") if alias else "",
+    ):
+        if candidate and candidate in versions:
+            return versions[candidate]
+    return ""
+
+
+def native_tool_versions_for(
+    root: Path,
+    native_tools: Sequence[str],
+    *,
+    tool_versions: Mapping[str, str] | None = None,
+    tool_aliases: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Pinned ``toolroom.lock`` version tokens for locked tools in *native_tools*."""
+    if not native_tools:
+        return {}
+    versions = _read_toolroom_versions(root) if tool_versions is None else tool_versions
+    if not versions:
+        return {}
+    aliases = _receipt_tool_aliases(root) if tool_aliases is None else tool_aliases
+    out: dict[str, str] = {}
+    for tool in sorted(set(native_tools)):
+        token = _lookup_tool_version(tool, versions, aliases)
+        if token:
+            out[tool] = token
+    return out
+
+
 def item_read_set_matches(
     read_set: ItemReadSet,
     root: Path,
@@ -578,6 +679,7 @@ def item_read_set_matches(
     unrecorded_fallback: str | None = None,
     packages: Sequence[Package] | None = None,
     installed_dists: Mapping[str, str] | None = None,
+    tool_versions: Mapping[str, str] | None = None,
 ) -> tuple[bool, str]:
     """Whether *read_set* still matches *root* on disk, and the first mismatch.
 
@@ -585,8 +687,8 @@ def item_read_set_matches(
     fingerprint when *item* is given, ``fallback_fingerprint`` is non-empty,
     and ``unrecorded_fallback != "never"``; fails closed otherwise. For
     recorded read-sets, checks opened files, absent paths (a created file
-    invalidates the item), listed directories, and imported third-party
-    distributions.
+    invalidates the item), listed directories, imported third-party
+    distributions, and pinned native tool versions from ``toolroom.lock``.
     """
     return _item_read_set_matches_cached(
         read_set,
@@ -594,6 +696,7 @@ def item_read_set_matches(
         file_cache={},
         dir_cache={},
         installed_dists=installed_dists,
+        tool_versions=tool_versions,
         item=item,
         unrecorded_fallback=unrecorded_fallback,
         packages=packages,
@@ -607,6 +710,7 @@ def _item_read_set_matches_cached(
     file_cache: dict[str, str],
     dir_cache: dict[str, str],
     installed_dists: Mapping[str, str] | None = None,
+    tool_versions: Mapping[str, str] | None = None,
     check_missing_dists: bool = True,
     item: str = "",
     unrecorded_fallback: str | None = None,
@@ -665,6 +769,20 @@ def _item_read_set_matches_cached(
                 continue
             if actual_ver != expected:
                 return False, f"dist:{dist}"
+    if read_set.native_tools or read_set.native_tool_versions:
+        current_tools = (
+            tool_versions
+            if tool_versions is not None
+            else _read_toolroom_versions(root)
+        )
+        aliases = _receipt_tool_aliases(root) if current_tools else {}
+        for tool in sorted(
+            set(read_set.native_tools) | set(read_set.native_tool_versions)
+        ):
+            expected_tool = read_set.native_tool_versions.get(tool, "")
+            actual_tool = _lookup_tool_version(tool, current_tools, aliases)
+            if actual_tool != expected_tool:
+                return False, f"tool:{tool}"
     return True, ""
 
 
@@ -2173,6 +2291,7 @@ def collect_flaky_records(
     file_cache: dict[str, str] = {}
     dir_cache: dict[str, str] = {}
     installed_dists: dict[str, str] | None = None
+    tool_versions: dict[str, str] | None = None
     fp_cache: FingerprintContext | None = None
     phase_ctx: PhaseContext | None = None
     computed_fps: dict[tuple[str, str], str] = {}
@@ -2224,12 +2343,15 @@ def collect_flaky_records(
             else:
                 if installed_dists is None:
                     installed_dists = _installed_distributions()
+                if tool_versions is None:
+                    tool_versions = _read_toolroom_versions(root)
                 active, mismatch = _item_read_set_matches_cached(
                     read_set,
                     root,
                     file_cache=file_cache,
                     dir_cache=dir_cache,
                     installed_dists=installed_dists,
+                    tool_versions=tool_versions,
                     check_missing_dists=False,
                     item=bucket.target,
                 )
@@ -3374,6 +3496,7 @@ def _check_item_proved(
     file_cache: dict[str, str] | None = None,
     dir_cache: dict[str, str] | None = None,
     installed_dists: Mapping[str, str] | None = None,
+    tool_versions: Mapping[str, str] | None = None,
     check_missing_dists: bool = True,
     item: str = "",
     unrecorded_fallback: str | None = None,
@@ -3425,6 +3548,7 @@ def _check_item_proved(
                     file_cache=f_cache,
                     dir_cache=d_cache,
                     installed_dists=installed_dists,
+                    tool_versions=tool_versions,
                     check_missing_dists=check_missing_dists,
                     item=item,
                     unrecorded_fallback=unrecorded_fallback,
@@ -3444,6 +3568,7 @@ def _check_item_proved(
                     file_cache=f_cache,
                     dir_cache=d_cache,
                     installed_dists=installed_dists,
+                    tool_versions=tool_versions,
                     check_missing_dists=check_missing_dists,
                     item=item,
                     unrecorded_fallback=unrecorded_fallback,
@@ -3465,6 +3590,7 @@ def _check_item_proved(
             file_cache=f_cache,
             dir_cache=d_cache,
             installed_dists=installed_dists,
+            tool_versions=tool_versions,
             check_missing_dists=check_missing_dists,
             item=item,
             unrecorded_fallback=unrecorded_fallback,
@@ -3497,6 +3623,7 @@ def is_item_proved(
     file_cache: dict[str, str] | None = None,
     dir_cache: dict[str, str] | None = None,
     installed_dists: Mapping[str, str] | None = None,
+    tool_versions: Mapping[str, str] | None = None,
     check_missing_dists: bool = True,
     item: str = "",
     unrecorded_fallback: str | None = None,
@@ -3508,7 +3635,7 @@ def is_item_proved(
     red observed across refs), missing read-sets, unrecorded read-sets whose
     coarse fallback does not match (or is empty / under ``"never"``),
     non-green verdicts, and any changed file, created absent path, modified
-    listed directory, or moved third-party distribution.
+    listed directory, moved third-party distribution, or moved native tool pin.
     """
     proved, reason, _fp = _check_item_proved(
         candidates,
@@ -3518,6 +3645,7 @@ def is_item_proved(
         file_cache=file_cache,
         dir_cache=dir_cache,
         installed_dists=installed_dists,
+        tool_versions=tool_versions,
         check_missing_dists=check_missing_dists,
         item=item,
         unrecorded_fallback=unrecorded_fallback,
@@ -3599,6 +3727,7 @@ def shadow_select_items(
     dists_memo = (
         _installed_distributions() if installed_dists is None else installed_dists
     )
+    tools_memo = _read_toolroom_versions(root)
     fallback_mode = (
         unrecorded_fallback_mode(root)
         if unrecorded_fallback is None
@@ -3646,6 +3775,7 @@ def shadow_select_items(
             file_cache=files_memo,
             dir_cache=dirs_memo,
             installed_dists=dists_memo,
+            tool_versions=tools_memo,
             check_missing_dists=check_missing_dists,
             item=item,
             unrecorded_fallback=fallback_mode,
@@ -4568,6 +4698,21 @@ class FingerprintContext:
     _all_package_paths: frozenset[str] | None = field(default=None, repr=False)
     _all_member_names: frozenset[str] | None = field(default=None, repr=False)
     _member_names_by_path: dict[str, str] | None = field(default=None, repr=False)
+    _runtime_dep_paths: dict[str, tuple[str, ...]] = field(
+        default_factory=dict, repr=False
+    )
+    _provider_digests: dict[str, str] = field(default_factory=dict, repr=False)
+    _extension_tools: dict[str, tuple[str, ...]] = field(
+        default_factory=dict, repr=False
+    )
+    _workspace_ext_tools: dict[str, tuple[str, ...]] | None = field(
+        default=None, repr=False
+    )
+    _item_steps: frozenset[str] | None = field(default=None, repr=False)
+    _target_ext_sets: dict[str, frozenset[str]] = field(
+        default_factory=dict, repr=False
+    )
+    _drift_shape_digest: str | None = field(default=None, repr=False)
 
     @classmethod
     def for_root(cls, root: Path, packages: tuple[Package, ...]) -> FingerprintContext:
@@ -4588,6 +4733,7 @@ class FingerprintContext:
             if path != MARKER
             and not path.startswith("fm-profile")
             and not path.startswith(".workshop/")
+            and not path.startswith(".toolenv/")
         )
         return cls(root=root, packages=packages, files=listed)
 
@@ -4885,6 +5031,140 @@ class FingerprintContext:
             self._dep_paths[target] = found
         return found
 
+    def runtime_dependency_paths(self, target: str) -> tuple[str, ...]:
+        """Sorted paths of upstream non-test workspace dependencies of *target*."""
+        found = self._runtime_dep_paths.get(target)
+        if found is None:
+            by_path = {pkg.path: pkg for pkg in self.packages}
+            needed: set[str] = set()
+            frontier = [target]
+            while frontier:
+                pkg = by_path.get(frontier.pop())
+                if pkg is None:
+                    continue
+                for edge in pkg.depends:
+                    if edge.kind == "test":
+                        continue
+                    if edge.path != target and edge.path not in needed:
+                        needed.add(edge.path)
+                        frontier.append(edge.path)
+            found = tuple(sorted(needed))
+            self._runtime_dep_paths[target] = found
+        return found
+
+    def provider_code_digest(self, provider: str) -> str:
+        """Cached SHA-256 over *provider* ``src/`` and its runtime dep closure."""
+        cached = self._provider_digests.get(provider)
+        if cached is not None:
+            return cached
+        hasher = hashlib.sha256()
+        closure = sorted({provider, *self.runtime_dependency_paths(provider)})
+        for pkg_path in closure:
+            prefix = f"{pkg_path}/src/"
+            for path in self.files_under(pkg_path):
+                if path.startswith(prefix):
+                    hasher.update(f"{path}:{self.digest(path)}\n".encode())
+        digest = hasher.hexdigest()
+        self._provider_digests[provider] = digest
+        return digest
+
+    def extension_required_tools(self, extension: str) -> tuple[str, ...]:
+        """Tool requirements declared under ``[toolroom] requires`` for *extension*."""
+        if not extension:
+            return ()
+        cached = self._extension_tools.get(extension)
+        if cached is not None:
+            return cached
+        from livery.workshop._extensions import (
+            _installed_meta,  # pyright: ignore[reportPrivateUsage]
+            extension_tools,
+        )
+
+        if self._workspace_ext_tools is None:
+            if (self.root / "workshop.toml").is_file():
+                try:
+                    self._workspace_ext_tools = extension_tools(self.root)
+                except Exception:
+                    self._workspace_ext_tools = {}
+            else:
+                self._workspace_ext_tools = {}
+        tools = self._workspace_ext_tools.get(extension)
+        if tools is None:
+            meta = _installed_meta(extension)
+            tools = tuple(meta.tools) if meta is not None else ()
+        self._extension_tools[extension] = tools
+        return tools
+
+    def is_item_step(self, step_name: str) -> bool:
+        """Whether *step_name* selects per-item via recorded `ItemReadSet`s."""
+        if self._item_steps is None:
+            if (self.root / "workshop.toml").is_file():
+                from livery.workshop._queries import TEST_ITEMS, answer
+
+                try:
+                    listers = answer(self.root, TEST_ITEMS)
+                except Exception:
+                    listers = {}
+                self._item_steps = frozenset(listers)
+            else:
+                self._item_steps = frozenset()
+        return step_name in self._item_steps
+
+    def target_extension_set(
+        self, package: Package | None, target: str
+    ) -> frozenset[str]:
+        """Cached active extension set for *package* or workspace *target*."""
+        cached = self._target_ext_sets.get(target)
+        if cached is not None:
+            return cached
+        from livery.workshop._composition import extension_set
+        from livery.workshop._extensions import extension_names
+        from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
+
+        if package is not None:
+            resolved = frozenset(extension_set(package))
+        elif target == WORKSPACE_TESTS:
+            suite = workspace_suite(self.root)
+            resolved = (
+                frozenset(extension_set(suite)) if suite is not None else frozenset()
+            )
+        elif (self.root / "workshop.toml").is_file():
+            try:
+                resolved = frozenset(extension_names(self.root))
+            except Exception:
+                resolved = frozenset()
+        else:
+            resolved = frozenset()
+        self._target_ext_sets[target] = resolved
+        return resolved
+
+    def drift_shape_digest(self) -> str:
+        """Digest of directory shapes read by renders (root_tests, python_dirs)."""
+        if self._drift_shape_digest is None:
+            from livery.workshop._packages import holds_runtime_language
+
+            has_root_tests = (
+                any(p.startswith("tests/") for p in self.files)
+                or (self.root / "tests").is_dir()
+            )
+            py_dirs: list[str] = []
+            for pkg in self.packages:
+                if not holds_runtime_language(pkg):
+                    continue
+                pkg_files = self.files_under(pkg.path)
+                for sub in ("src", "tests"):
+                    prefix = f"{pkg.path}/{sub}/"
+                    if any(
+                        p.startswith(prefix) and p.endswith((".py", ".pyi"))
+                        for p in pkg_files
+                    ):
+                        py_dirs.append(f"{pkg.path}/{sub}")
+            payload = f"root_tests={int(has_root_tests)}\n" + "\n".join(sorted(py_dirs))
+            self._drift_shape_digest = hashlib.sha256(
+                payload.encode("utf-8")
+            ).hexdigest()
+        return self._drift_shape_digest
+
     def dependency_files(self, dep_path: str) -> tuple[str, ...]:
         """Sorted non-test, non-doc files under upstream dependency *dep_path*."""
         found = self._dep_files.get(dep_path)
@@ -5017,6 +5297,8 @@ def _matches_entry(
     cache: FingerprintContext,
 ) -> bool:
     """Whether *path* is matched by an input entry under *target*."""
+    from livery.workshop._packages import WORKSPACE_TESTS
+
     if not entry.matches_suffix(path):
         return False
     in_target = target == "." or path.startswith(target + "/")
@@ -5028,6 +5310,8 @@ def _matches_entry(
     if entry.channel:
         return in_target and cache.channel_of_path(path) == entry.channel
     if entry.set:
+        if not in_target and target == WORKSPACE_TESTS:
+            in_target = cache.category_of_path(path)[0] == WORKSPACE_TESTS
         return in_target and entry.set in cache.sets_of_path(path)
     return False
 
@@ -5083,7 +5367,8 @@ def step_fingerprint(
 ) -> str:
     """Deterministic SHA-256 fingerprint of what *record* reads on *target*."""
     from livery.workshop._extensions import distribution_of
-    from livery.workshop._steps import option_value
+    from livery.workshop._packages import WORKSPACE_TESTS
+    from livery.workshop._steps import option_value, root_option_value
 
     fp_cache = (
         cache
@@ -5101,31 +5386,82 @@ def step_fingerprint(
     feed("target", target)
     feed("extension", record.extension)
 
-    # Pinned tool versions.
+    package = next((p for p in ctx.packages if p.path == target), None)
+
+    # Governing extensions: the step's own extension plus any extension from
+    # ``record.extensions`` active on *target*.
+    governing_extensions: list[str] = []
+    if record.extension:
+        governing_extensions.append(record.extension)
+    if record.extensions:
+        active_set = fp_cache.target_extension_set(package, target)
+        for ext in sorted(record.extensions):
+            if active_set and ext not in active_set:
+                continue
+            if ext not in governing_extensions:
+                governing_extensions.append(ext)
+
+    # Pinned tool versions from ``record.tools`` and governing extensions'
+    # ``[toolroom] requires``.
     from livery.toolroom.env import Requirement
 
-    for tool in sorted(record.tools):
-        tool_name = Requirement.parse(tool, site=f"step {record.name}").name
+    raw_tools: list[str] = list(record.tools)
+    for ext in governing_extensions:
+        raw_tools.extend(fp_cache.extension_required_tools(ext))
+    tool_names = sorted(
+        {Requirement.parse(tool, site=f"step {record.name}").name for tool in raw_tools}
+    )
+    for tool_name in tool_names:
         feed(f"tool:{tool_name}", fp_cache.tool_version(tool_name))
 
-    # Provider's own code or resolved lock closure for installed extensions.
-    provider = fp_cache.extension_provider(record.extension)
-    if provider:
-        prefix = f"{provider}/src/"
-        for path in fp_cache.files_under(provider):
-            if path.startswith(prefix):
-                feed(f"provider:{path}", fp_cache.digest(path))
-    else:
-        dist_name = distribution_of(record.extension) if record.extension else ""
-        feed("lock:uv.lock", fp_cache.lock_digest_for_dist(dist_name))
+    # Item-tracked steps (answered by ``ci.test-items``) include
+    # ``toolroom.lock``'s digest in their unit key so any tool pin bump wakes
+    # up per-item selection, which then re-runs only items whose
+    # ``native_tools`` pin moved.
+    if fp_cache.is_item_step(record.name):
+        feed("root:toolroom.lock", fp_cache.digest("toolroom.lock"))
 
-    # Step options for the target package (if package target).
-    package = next((p for p in ctx.packages if p.path == target), None)
+    # ``drift.check`` depends on ``root_tests`` and ``python_dirs`` directory
+    # shapes rendered into root tool configurations.
+    if record.name == "drift.check":
+        feed("drift:shape", fp_cache.drift_shape_digest())
+
+    # Provider code (including runtime workspace dependency closure) or
+    # resolved ``uv.lock`` closure for every governing extension.
+    seen_providers: set[str] = set()
+    seen_dists: set[str] = set()
+    for ext in governing_extensions:
+        if ext != record.extension and not record.reads_dependencies:
+            continue
+        provider = fp_cache.extension_provider(ext)
+        if provider:
+            if provider not in seen_providers:
+                seen_providers.add(provider)
+                feed(f"provider:{provider}", fp_cache.provider_code_digest(provider))
+        else:
+            dist_name = distribution_of(ext)
+            if dist_name not in seen_dists:
+                seen_dists.add(dist_name)
+                feed(
+                    f"lock:{dist_name or 'uv.lock'}",
+                    fp_cache.lock_digest_for_dist(dist_name),
+                )
+    if not governing_extensions:
+        feed("lock:uv.lock", fp_cache.lock_digest_for_dist(""))
+
+    # Step options for the target package (or root options for the tests unit).
     exclude_categories: frozenset[str] = frozenset()
     if package is not None:
         feed("opt:enabled", str(option_value(record, package, "enabled")))
         for opt in sorted(record.options, key=lambda o: o.name):
             val = option_value(record, package, opt.name)
+            feed(f"opt:{opt.name}", repr(val))
+            if opt.name == "check-tests" and val is False:
+                exclude_categories = frozenset({"test", "test-support"})
+    elif target == WORKSPACE_TESTS:
+        feed("opt:enabled", str(root_option_value(record, ctx.root, "enabled")))
+        for opt in sorted(record.options, key=lambda o: o.name):
+            val = root_option_value(record, ctx.root, opt.name)
             feed(f"opt:{opt.name}", repr(val))
             if opt.name == "check-tests" and val is False:
                 exclude_categories = frozenset({"test", "test-support"})
@@ -5140,8 +5476,6 @@ def step_fingerprint(
     # and upstream workspace dependencies (so changing a dependency's source
     # invalidates its consumers without invalidating unrelated packages).
     if target != ".":
-        from livery.workshop._packages import WORKSPACE_TESTS
-
         if target == WORKSPACE_TESTS:
             for path in fp_cache.root_config_files():
                 if not _reads_root_config(record, path, fp_cache):

@@ -54,6 +54,7 @@ before any step runs ([livery.workshop._phases.phase_problems][]);
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import threading
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
@@ -1094,10 +1095,10 @@ def walk_steps(
                     outcomes.append(StepOutcome(record, package.path, "skipped"))
                 continue
             if not option_value(record, package, "enabled"):
-                print(
-                    f"  {record.name}: {package.path} skips (turned off in"
-                    f" {package.path}/workshop.toml)"
-                )
+                from livery.workshop._steps import disabled_in
+
+                source = disabled_in(record, package)
+                print(f"  {record.name}: {package.path} skips (turned off in {source})")
                 if outcomes is not None:
                     outcomes.append(StepOutcome(record, package.path, "skipped"))
                 continue
@@ -1508,6 +1509,19 @@ def _link(units: list[_Unit], ordered: tuple[StepRecord, ...], *, after: bool) -
                     unit.needs.append(other)
 
 
+#: Per-unit skip flag set when a step body explicitly decides it judged nothing.
+_UNIT_SKIPPED: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar(
+    "_UNIT_SKIPPED", default=None
+)
+
+
+def mark_unit_skipped() -> None:
+    """Mark the currently executing unit ``skipped`` instead of ``green``."""
+    flag = _UNIT_SKIPPED.get()
+    if flag is not None:
+        flag[0] = True
+
+
 def _resolved(unit: _Unit, fixing: bool) -> Callable[[PhaseContext], None]:
     """The body *unit* runs, its module imported now, on the calling thread.
 
@@ -1564,8 +1578,13 @@ def _body(
                 print(
                     f"  {record.name}: {unit.package.path} runs (a {matched} package)"
                 )
-            body(view)
-            unit.verdict = "green"
+            skipped_flag = [False]
+            token = _UNIT_SKIPPED.set(skipped_flag)
+            try:
+                body(view)
+            finally:
+                _UNIT_SKIPPED.reset(token)
+            unit.verdict = "skipped" if skipped_flag[0] else "green"
         except (KeyboardInterrupt, GeneratorExit):
             unit.failed = True
             unit.verdict = "unfinished"

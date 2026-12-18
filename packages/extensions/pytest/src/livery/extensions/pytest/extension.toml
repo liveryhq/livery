@@ -23,7 +23,8 @@ flags = ["trigger", "shard"]
 reads = [
     { category = "test" },
     { category = "test-support" },
-    { category = "source", suffixes = [".py", ".pyi"] },
+    { category = "source" },
+    { category = "configuration" },
 ]
 
 [phases.test.pytest.options.parallel]

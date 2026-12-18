@@ -54,6 +54,7 @@ from livery.workshop import (
     detect_item_escapes,
     discover_packages,
     item_selection_disabled,
+    native_tool_versions_for,
     read_durations,
     record_escapes,
     record_item_observations,
@@ -360,6 +361,7 @@ def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
     dirs: dict[str, str] = {}
     dists: dict[str, str] = {}
     tools: set[str] = set()
+    tool_versions: dict[str, str] = {}
     unrecorded = False
     fallback_fp = ""
     for rs in read_sets:
@@ -368,6 +370,7 @@ def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
         dirs.update(rs.dirs)
         dists.update(rs.dists)
         tools.update(rs.native_tools)
+        tool_versions.update(rs.native_tool_versions)
         unrecorded = unrecorded or rs.unrecorded
         if rs.fallback_fingerprint and not fallback_fp:
             fallback_fp = rs.fallback_fingerprint
@@ -377,6 +380,7 @@ def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
         dirs=dirs,
         dists=dists,
         native_tools=tuple(sorted(tools)),
+        native_tool_versions=tool_versions,
         unrecorded=unrecorded,
         fallback_fingerprint=fallback_fp if unrecorded else "",
     )
@@ -683,6 +687,7 @@ def _merge_extra_reads(
         dirs=dirs,
         dists=raw.dists,
         native_tools=raw.native_tools,
+        native_tool_versions=native_tool_versions_for(root, raw.native_tools),
         unrecorded=raw.unrecorded,
         fallback_fingerprint=fallback_fp,
     )

@@ -27,6 +27,7 @@ reads = [
     { category = "source", suffixes = [".py", ".pyi"] },
     { category = "test", suffixes = [".py", ".pyi"] },
     { category = "test-support", suffixes = [".py", ".pyi"] },
+    { set = "tasks" },
 ]
 
 # mypy reads the members' own stubs from the venv, so it rides the dev

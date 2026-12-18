@@ -25,6 +25,7 @@ reads = [
     { category = "source", suffixes = [".py", ".pyi"] },
     { category = "test", suffixes = [".py", ".pyi"] },
     { category = "test-support", suffixes = [".py", ".pyi"] },
+    { set = "tasks" },
 ]
 
 # The type checker that answers in the editor is the one this workspace
