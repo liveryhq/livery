@@ -1222,7 +1222,12 @@ def test_a_second_run_of_the_step_on_the_shard_adds_to_its_record(
     # that does not read, is replaced, never added to.
     _sharded(monkeypatch, durations=durations, rows=rows, leg=f"{LEG}-2of2")
     sets.parent.mkdir(parents=True)
-    key = {"shard": "2of2", "before": BOUND.isoformat(), "rows": list(rows)}
+    key = {
+        "shard": "2of2",
+        "before": BOUND.isoformat(),
+        "rows": list(rows),
+        "head": 0.0,
+    }
     for stale in (
         "{not json",
         json.dumps([1, 2]),

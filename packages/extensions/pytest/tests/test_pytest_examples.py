@@ -53,7 +53,15 @@ def test_an_example_that_raises_reports_its_own_file_and_line(
     base = _examples(pytester.path)
     (base / "bad.py").write_text("x = 1\ny = 2\nz = x / 0\n")
     monkeypatch.setenv("LIVERY_PYTEST", "1")
-    result = pytester.runpytest("-p", "no:cacheprovider", "-p", PLUGIN, str(base))
+    result = pytester.runpytest(
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:livery-extensions-pytest-contexts",
+        "-p",
+        PLUGIN,
+        str(base),
+    )
     result.assert_outcomes(passed=1, failed=1)
     out = result.stdout.str()
     assert "bad.py:3" in out and "ZeroDivisionError" in out
@@ -89,6 +97,8 @@ def test_a_named_example_runs_whole_once_and_its_test_functions_never(
         "-p",
         "no:cacheprovider",
         "-p",
+        "no:livery-extensions-pytest-contexts",
+        "-p",
         PLUGIN,
         "-v",
         str(base / "guide.py"),
@@ -103,7 +113,16 @@ def test_a_named_example_runs_whole_once_and_its_test_functions_never(
     assert "test_boom" not in out
     assert ran.read_text() == "ran\nran\n"
     ran.unlink()
-    result = pytester.runpytest("-p", "no:cacheprovider", "-p", PLUGIN, "-v", str(base))
+    result = pytester.runpytest(
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:livery-extensions-pytest-contexts",
+        "-p",
+        PLUGIN,
+        "-v",
+        str(base),
+    )
     result.assert_outcomes(passed=3)
     assert "test_boom" not in result.stdout.str()
     assert ran.read_text() == "ran\nran\n"
@@ -126,7 +145,16 @@ def test_only_example_files_are_collected_and_a_conftest_never_is(
     )
     base = _examples(pytester.path)
     monkeypatch.setenv("LIVERY_PYTEST", "1")
-    result = pytester.runpytest("-p", "no:cacheprovider", "-p", PLUGIN, "-v", str(base))
+    result = pytester.runpytest(
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:livery-extensions-pytest-contexts",
+        "-p",
+        PLUGIN,
+        "-v",
+        str(base),
+    )
     result.assert_outcomes(passed=1)
     out = result.stdout.str()
     assert "collected 1 item" in out

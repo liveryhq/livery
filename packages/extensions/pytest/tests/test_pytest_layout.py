@@ -54,7 +54,9 @@ def test_a_helper_without_its_packages_name_is_refused_before_any_test(
         ("rig.py", "tool_room_rig.py"),
         ("helper.py", "x_helper.py"),
     ]
-    result = pytester.runpytest("-p", "no:cacheprovider")
+    result = pytester.runpytest(
+        "-p", "no:cacheprovider", "-p", "no:livery-extensions-pytest-contexts"
+    )
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     result.stderr.fnmatch_lines(["*helper.py: rename to x_helper.py*"])
     result.stderr.fnmatch_lines(["*rig.py: rename to tool_room_rig.py*"])
@@ -74,7 +76,9 @@ def test_helpers_with_their_packages_name_and_suffix_test_files_pass(
         "def test_b(): pass\n"
     )
     assert offenders(pytester.path) == []
-    result = pytester.runpytest("-p", "no:cacheprovider")
+    result = pytester.runpytest(
+        "-p", "no:cacheprovider", "-p", "no:livery-extensions-pytest-contexts"
+    )
     result.assert_outcomes(passed=2)
 
 
@@ -89,10 +93,22 @@ def test_two_packages_may_share_a_test_files_name_in_importlib_mode(
     # The default import mode names a test module by its basename, so
     # the second file is a mismatch: the reason the template sets the
     # importlib mode.
-    result = pytester.runpytest("-p", "no:cacheprovider", "--import-mode=prepend")
+    result = pytester.runpytest(
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:livery-extensions-pytest-contexts",
+        "--import-mode=prepend",
+    )
     assert result.ret != 0
     result.stdout.fnmatch_lines(["*import file mismatch*"])
-    result = pytester.runpytest("-p", "no:cacheprovider", "--import-mode=importlib")
+    result = pytester.runpytest(
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:livery-extensions-pytest-contexts",
+        "--import-mode=importlib",
+    )
     result.assert_outcomes(passed=2)
 
 
@@ -201,12 +217,20 @@ def test_scoped_pytest_invocation_ignores_unrelated_package_helpers(
     )
     monkeypatch.setenv("LIVERY_PYTEST", "1")
     scoped = pytester.runpytest(
-        "-p", "no:cacheprovider", "packages/alpha/tests/test_ok.py"
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:livery-extensions-pytest-contexts",
+        "packages/alpha/tests/test_ok.py",
     )
     scoped.assert_outcomes(passed=1)
     # Targeting beta directly still catches beta's offending helper.
     beta = pytester.runpytest(
-        "-p", "no:cacheprovider", "packages/beta/tests/test_beta.py"
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:livery-extensions-pytest-contexts",
+        "packages/beta/tests/test_beta.py",
     )
     assert beta.ret == pytest.ExitCode.USAGE_ERROR
     beta.stderr.fnmatch_lines(["*helper.py: rename to beta_helper.py*"])

@@ -132,6 +132,45 @@ def test_aggregate_repeats_handles_all_skipped_and_flaky() -> None:
     assert agg_flaky.repeats == 2
     assert agg_flaky.repeat_verdicts == ("green", "red")
 
+    merged_fb = _runner._union_read_sets(
+        [
+            ItemReadSet(
+                files={"a.py": "1" * 64},
+                unrecorded=True,
+                fallback_fingerprint="fp-1",
+            ),
+            ItemReadSet(
+                files={"b.py": "2" * 64},
+                unrecorded=True,
+                fallback_fingerprint="fp-2",
+            ),
+        ]
+    )
+    assert merged_fb.unrecorded is True
+    assert merged_fb.fallback_fingerprint == "fp-1"
+
+
+def test_run_items_ignores_workspace_suite_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """run_items proceeds cleanly if workspace_suite raises ValueError/OSError."""
+
+    def _boom(_root: Path) -> object:
+        raise ValueError("broken root contract")
+
+    monkeypatch.setattr(_runner, "workspace_suite", _boom)
+    monkeypatch.setattr(
+        _runner,
+        "_run_one_item",
+        lambda root, item, scratch, **kwargs: _runner.ItemOutcome(
+            item, 0, True, "green", "", "", None, 0.01
+        ),
+    )
+    outcomes = _runner.run_items(
+        tmp_path, ["tests/test_a.py"], max_workers=1, record=False
+    )
+    assert [o.verdict for o in outcomes] == ["green"]
+
 
 # --- Acceptance: repeats with distinct seeds catch a flaky test on PR --------
 
