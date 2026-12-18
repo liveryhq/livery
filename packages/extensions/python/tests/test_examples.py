@@ -9,7 +9,8 @@ import pytest
 from livery.extensions.python import _backend as _python
 from livery.footman import Failed
 from livery.workshop._packages import Package
-from livery.workshop._pytest_examples import MARKER
+
+MARKER = "example"
 
 
 def _examples(tmp_path: Path) -> Path:

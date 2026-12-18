@@ -62,6 +62,9 @@ MEASURED_FOR = "coverage"
 TEST = "test.pytest"
 EXAMPLES = "examples.pytest"
 
+#: The opt-in examples collector plugin, loaded via ``-p`` by ``examples.pytest``.
+EXAMPLES_PLUGIN = "livery.extensions.pytest._examples"
+
 #: How the suites of several packages run in one call: the function the
 #: python extension answers with, called with the words for pytest, then
 #: the packages, the workspace root, the test files that stand for each
@@ -193,4 +196,4 @@ def judge_examples(ctx: PhaseContext) -> None:
             if ctx.files
             else ()
         )
-        run(package, ctx.root, named, (FLAG, *ctx.arguments))
+        run(package, ctx.root, named, ("-p", EXAMPLES_PLUGIN, FLAG, *ctx.arguments))

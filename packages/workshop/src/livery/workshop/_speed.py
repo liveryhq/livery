@@ -12,16 +12,16 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from livery.workshop._pytest_common import (
+from livery.workshop._roots import (
     PACKAGE_TREES as PACKAGE_TREES,
 )
-from livery.workshop._pytest_common import (
+from livery.workshop._roots import (
     PACKAGES_DIR as PACKAGES_DIR,
 )
-from livery.workshop._pytest_common import (
+from livery.workshop._roots import (
     package_of as package_of,
 )
-from livery.workshop._pytest_common import (
+from livery.workshop._roots import (
     raw_package_roots as raw_package_roots,
 )
 from livery.workshop._shard import ONE, Shard

@@ -35,8 +35,7 @@ from livery.workshop._packages import (
     receipt_member,
     release_tag,
 )
-from livery.workshop._pytest_common import raw_package_roots
-from livery.workshop._pytest_layout import offenders
+from livery.workshop._roots import raw_package_roots
 from livery.workshop._shipped_files import outputs
 from workshop_installed import skip_unless_installed
 
@@ -184,25 +183,6 @@ def test_nested_fixture_workshop_toml_under_tests_is_allowed(tmp_path: Path) -> 
     assert [p.path for p in packages] == ["apps/billing"]
     problems = graph_problems(tmp_path, packages)
     assert not any("fixtures" in p for p in problems), problems
-
-
-def test_multi_root_helper_prefix_refuses_ambiguous_names(tmp_path: Path) -> None:
-    _write_root(tmp_path, package_roots_toml='["apps", "libs"]')
-    apps_tests = _write_package(tmp_path, "apps/auth", with_tests=True) / "tests"
-    libs_tests = _write_package(tmp_path, "libs/auth", with_tests=True) / "tests"
-    (apps_tests / "auth_helper.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (libs_tests / "auth_helper.py").write_text("VALUE = 2\n", encoding="utf-8")
-
-    bad = offenders(tmp_path)
-    assert bad == [
-        (apps_tests / "auth_helper.py", "apps_auth_auth_helper.py"),
-        (libs_tests / "auth_helper.py", "libs_auth_auth_helper.py"),
-    ]
-
-    # Disambiguated helper names pass cleanly.
-    (apps_tests / "auth_helper.py").rename(apps_tests / "apps_auth_helper.py")
-    (libs_tests / "auth_helper.py").rename(libs_tests / "libs_auth_helper.py")
-    assert offenders(tmp_path) == []
 
 
 def test_contract_schema_accepts_package_roots_and_subtrees(tmp_path: Path) -> None:

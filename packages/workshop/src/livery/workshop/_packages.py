@@ -25,22 +25,22 @@ from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 from livery.workshop._contract import CONTRACT, load_contract
-from livery.workshop._pytest_common import (
+from livery.workshop._roots import (
     PACKAGE_TREES as PACKAGE_TREES,
 )
-from livery.workshop._pytest_common import (
+from livery.workshop._roots import (
     PACKAGES_DIR as PACKAGES_DIR,
 )
-from livery.workshop._pytest_common import (
+from livery.workshop._roots import (
     SKIP_DIRS as SKIP_DIRS,
 )
-from livery.workshop._pytest_common import (
+from livery.workshop._roots import (
     is_group as is_group,
 )
-from livery.workshop._pytest_common import (
+from livery.workshop._roots import (
     package_directories as package_directories,
 )
-from livery.workshop._pytest_common import (
+from livery.workshop._roots import (
     raw_package_roots as raw_package_roots,
 )
 

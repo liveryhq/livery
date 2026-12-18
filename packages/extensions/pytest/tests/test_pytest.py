@@ -754,8 +754,9 @@ def test_the_examples_run_by_python_s_runner(
     record = registry.step_for("examples.pytest")
     assert record.phase == "examples" and record.extensions == ("python",)
     assert [entry.category for entry in record.category_reads] == ["example"]
+    examples_args = ("-p", "livery.extensions.pytest._examples", "--as-livery")
     record.run(PhaseContext(root=tmp_path, packages=(one,)))
-    assert ran == [("packages/one", tmp_path, (), ("--as-livery",))]
+    assert ran == [("packages/one", tmp_path, (), examples_args)]
     # A scoped run whose change is the package's tests alone runs none;
     # one whose change is its examples alone runs them.
     ran.clear()
@@ -766,7 +767,7 @@ def test_the_examples_run_by_python_s_runner(
     record.run(
         PhaseContext(root=tmp_path, packages=(one,), subset=(one,), examples=alone)
     )
-    assert ran == [("packages/one", tmp_path, (), ("--as-livery",))]
+    assert ran == [("packages/one", tmp_path, (), examples_args)]
     ran.clear()
     # A run over named files runs the named examples alone.
     example = "packages/one/docs/examples/first.py"
@@ -779,11 +780,11 @@ def test_the_examples_run_by_python_s_runner(
     )
     record.run(ctx)
     assert ran == [
-        ("packages/one", tmp_path, (str(tmp_path / example),), ("--as-livery",))
+        ("packages/one", tmp_path, (str(tmp_path / example),), examples_args)
     ]
     # The words after -- on the step's own verb reach the runner.
     record.run(PhaseContext(root=tmp_path, packages=(one,), arguments=("-x",)))
-    assert ran[-1][3] == ("--as-livery", "-x")
+    assert ran[-1][3] == (*examples_args, "-x")
 
 
 # The sharded check leg: the test step runs its shard's share of the
@@ -1221,7 +1222,12 @@ def test_a_second_run_of_the_step_on_the_shard_adds_to_its_record(
     # that does not read, is replaced, never added to.
     _sharded(monkeypatch, durations=durations, rows=rows, leg=f"{LEG}-2of2")
     sets.parent.mkdir(parents=True)
-    key = {"shard": "2of2", "before": BOUND.isoformat(), "rows": list(rows)}
+    key = {
+        "shard": "2of2",
+        "before": BOUND.isoformat(),
+        "rows": list(rows),
+        "head": 0.0,
+    }
     for stale in (
         "{not json",
         json.dumps([1, 2]),

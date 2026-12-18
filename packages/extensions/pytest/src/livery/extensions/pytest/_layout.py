@@ -61,8 +61,7 @@ def _raw_package_roots(root: Path) -> tuple[str, ...]:
             return (_PACKAGES_DIR,)
         parts = norm.split("/")
         if (
-            not parts
-            or "//" in norm
+            "//" in norm
             or any(part in ("", ".", "..") or part.startswith(".") for part in parts)
             or norm in seen
         ):
@@ -93,7 +92,11 @@ def _offenders_in(root: Path, packages: Iterable[Path]) -> list[tuple[Path, str]
             continue
         prefix = _helper_prefix(root, package, roots=roots)
         for module in sorted(tests.glob("*.py")):
-            if module.name.startswith("test_") or module.name in UNNAMED:
+            if (
+                module.name.startswith("test_")
+                or module.name.endswith("_test.py")
+                or module.name in UNNAMED
+            ):
                 continue
             if not module.name.startswith(prefix):
                 found.append((module, prefix + module.name))
@@ -112,11 +115,11 @@ def offenders(root: Path) -> list[tuple[Path, str]]:
 
     Each entry is the module and the name it wants. A directory under a
     configured package root counts when it carries a ``workshop.toml``;
-    test files and the files every directory may hold are never
-    offenders. In a default ``packages/`` workspace the prefix is the
-    package's path under ``packages/`` (``extensions_widgets_``); with
-    multiple or custom package roots the prefix includes the root too
-    (``apps_auth_``, ``libs_auth_``).
+    test files (``test_*.py`` and ``*_test.py``) and the files every
+    directory may hold are never offenders. In a default ``packages/``
+    workspace the prefix is the package's path under ``packages/``
+    (``extensions_widgets_``); with multiple or custom package roots
+    the prefix includes the root too (``apps_auth_``, ``libs_auth_``).
     """
     from livery.workshop import package_directories
 
@@ -176,9 +179,6 @@ def _scoped_packages(root: Path, args: Sequence[str]) -> tuple[Path, ...] | None
         pkg_root_dir = _enclosing_root(candidate, root_dirs)
         if pkg_root_dir is None:
             continue
-        rel = candidate.relative_to(pkg_root_dir)
-        if not rel.parts:
-            return None
         # Walk up to find the nearest enclosing package directory (holding
         # workshop.toml) without scanning sibling packages.
         probe = candidate if candidate.is_dir() else candidate.parent
@@ -252,10 +252,10 @@ def _dependency_closure(root: Path, targets: Sequence[Path]) -> tuple[Path, ...]
 
 def _test_sys_paths(root: Path, args: Sequence[str]) -> tuple[Path, ...]:
     """The existing package ``tests/`` directories to insert on ``sys.path``."""
-    from livery.workshop import package_directories
-
     scoped = _scoped_packages(root, args)
     if scoped is None or not scoped or _targets_outside_packages(root, args):
+        from livery.workshop import package_directories
+
         packages: tuple[Path, ...] = package_directories(root)
     else:
         packages = _dependency_closure(root, scoped)

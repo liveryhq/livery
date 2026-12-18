@@ -87,17 +87,6 @@ github-app = ["livery-forge[github-app]"]
 [project.entry-points."footman.test_guards"]
 "livery.workshop" = "livery.workshop._test_guard:guard"
 
-# The workshop's pytest plugins: every pytest this venv starts carries
-# them.
-[project.entry-points.pytest11]
-# A package's documentation examples, the files under docs/examples/,
-# collected as tests when pytest is pointed at them.
-livery-workshop-examples = "livery.workshop._pytest_examples"
-livery-workshop-console = "livery.workshop._pytest_console"
-# A helper module in a package's tests directory carries the package's
-# name; the session refuses one that does not, before any test runs.
-livery-workshop-layout = "livery.workshop._pytest_layout"
-
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 

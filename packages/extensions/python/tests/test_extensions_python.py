@@ -1866,8 +1866,8 @@ def test_isolated_marker_skips_scheduled_without_workshop_plugins(
         "    raise AssertionError('must not run in isolated leg')\n",
         encoding="utf-8",
     )
-    # Run plain pytest with `-p no:livery-workshop-layout` and no workshop
-    # triggers plugin; only default + merge tests execute.
+    # Run plain pytest without workshop triggers plugins; only default +
+    # merge tests execute.
     completed = subprocess.run(
         [
             sys.executable,

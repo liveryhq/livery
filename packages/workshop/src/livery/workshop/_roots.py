@@ -1,10 +1,8 @@
-"""Pure-stdlib helpers shared by the workshop's ``pytest11`` plugins.
+"""Pure-stdlib package-root and path-discovery leaf helpers.
 
-Every pytest session in an environment with ``livery-workshop``
-installed loads its ``pytest11`` entry points before any test runs.
-Keeping these constants and path helpers in a leaf module with no
-workshop imports keeps the workshop's module graph out of every
-test session's startup and out of every test file's recorded reads.
+Kept in a leaf module with no other workshop imports so callers that
+only need package roots, directory discovery, or node-to-package
+mapping never pull in the workshop's wider module graph.
 """
 
 from __future__ import annotations
@@ -93,8 +91,8 @@ def raw_package_roots(root: Path) -> tuple[str, ...]:
     """Read ``[workspace] package-roots`` from *root*'s contract without raising.
 
     Falls back to ``("packages",)`` when ``workshop.toml`` is absent,
-    malformed, or leaves ``package-roots`` unset or invalid, so pytest
-    startup never crashes before contract validation runs.
+    malformed, or leaves ``package-roots`` unset or invalid, so early
+    discovery never crashes before contract validation runs.
     """
     abs_contract = os.path.abspath(os.path.join(str(root), "workshop.toml"))
     try:

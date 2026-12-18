@@ -183,7 +183,7 @@ def _contract_path_strings(root_str: str) -> tuple[str, ...]:
         sparse_head_snapshot,
         sparse_state_stamp,
     )
-    from livery.workshop._pytest_common import SKIP_DIRS, raw_package_roots
+    from livery.workshop._roots import SKIP_DIRS, raw_package_roots
 
     root_path = Path(root_str)
     root_contract = os.path.join(root_str, CONTRACT)
@@ -287,7 +287,7 @@ def _contract_key(
 
 def forget_contracts() -> None:
     """Drop every contract this process loaded, so the next load parses again."""
-    from livery.workshop._pytest_common import (
+    from livery.workshop._roots import (
         _RAW_PACKAGE_ROOTS_CACHE,  # pyright: ignore[reportPrivateUsage]
     )
 
@@ -554,7 +554,7 @@ def _package_workspace(path: Path) -> Path | None:
     ``packages``), with no enclosing package directory holding a
     ``workshop.toml`` between the package root and *path*.
     """
-    from livery.workshop._pytest_common import PACKAGES_DIR, raw_package_roots
+    from livery.workshop._roots import PACKAGES_DIR, raw_package_roots
 
     pkg_dir = path.parent
     for ancestor in pkg_dir.parents:

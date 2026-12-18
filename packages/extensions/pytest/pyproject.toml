@@ -31,6 +31,9 @@ dependencies = [
 # listed, this extension's own lines of the workspace's dev group
 # install it.
 coverage = ["coverage>=7.13"]
+# pytest, imported lazily by the opt-in examples collector loaded via
+# `-p livery.extensions.pytest._examples` from `fm examples.pytest`.
+examples = ["pytest>=8.0"]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
 test = [
@@ -52,13 +55,15 @@ Repository = "https://github.com/liveryhq/livery"
 [project.entry-points."workshop.extensions"]
 pytest = "livery.extensions.pytest"
 
-# Every pytest this venv starts carries the context and guard plugins:
-# in a metered CI leg the context plugin names each test's coverage
-# context by node id, and the guard refuses direct runs outside fm or
-# the rendered VS Code configuration.
+# Every pytest this venv starts carries the context, guard, and layout
+# plugins: in a metered CI leg the context plugin names each test's
+# coverage context by node id, the guard refuses direct runs outside fm
+# or the rendered VS Code configuration, and the layout plugin keeps
+# helper modules prefixed and on sys.path.
 [project.entry-points.pytest11]
 livery-extensions-pytest-contexts = "livery.extensions.pytest._contexts"
 livery-extensions-pytest-guard = "livery.extensions.pytest._guard"
+livery-extensions-pytest-layout = "livery.extensions.pytest._layout"
 
 [tool.uv.build-backend]
 # PEP 420 namespace: the importable package is livery.extensions.pytest and

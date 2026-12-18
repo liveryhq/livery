@@ -1,6 +1,6 @@
 # Extracting pytest plugins out of `livery-workshop`
 
-Status: Phase 2 complete, Phase 3 next (2026-12-18; completes `#1736` P2b and closes `PP1`).
+Status: Complete (2026-12-18; completes `#1736` P2b and closes `PP1`).
 
 ## Ground-truth contracts (do not violate)
 
@@ -9,7 +9,7 @@ Status: Phase 2 complete, Phase 3 next (2026-12-18; completes `#1736` P2b and cl
 3. **No false-green proved rows (`PP1`).** Item-mode proved-changes never records a file green when pytest deselected tests via `-m`, `-k`, `--deselect`, `--setup-plan`, `--sw`, or a non-default trigger. Exit code 5 (`NO_TESTS_COLLECTED`) is accepted only at `--trigger=release` and is handled by the runner, never by mutating `session.exitstatus` inside a plugin.
 4. **CI metrics, `proved`, `ci.balance`, and `ci.timings` keep working.** Retiring `_pytest_speed` and all speed-marks machinery (`[ci] speed-marks`, `fm speed.judge`, `fm speed.accept`, `speed/marks` series) leaves `proved`, `_fold`, `_metrics`, `ci.timings`, and `ci.balance` intact via the remaining leg/shard/package helpers (`leg_label`, `display_shard`, `platform_display`, `forge_shard_row`, `leg_of`, `package_of`).
 5. **Opt-in / minimal `pytest11` footprint.** After Phase 3, `livery-extensions-pytest` registers only `_contexts`, `_guard`, and `_layout` under `pytest11`. `_examples.py` is loaded explicitly via `-p livery.extensions.pytest._examples` from `fm examples.pytest` (never on ordinary `fm test` / `pytest` sessions), and `_pytest_console.py` is deleted outright.
-6. **One `package-roots` parser and consistent test-file matching.** Moving `_pytest_layout.py` into `livery-extensions-pytest` removes duplicated `_raw_package_roots` copies (calling `livery.workshop.raw_package_roots`) and treats both `test_*.py` and `*_test.py` as test modules rather than helper offenders.
+6. **Consistent test-file matching and zero workshop imports on single-item runs.** Moving `_pytest_layout.py` into `livery-extensions-pytest` keeps its inline stdlib `_raw_package_roots` helper (and moves `from livery.workshop import package_directories` inside the unscoped branch) so single-item pytest runs never pull `livery.workshop` into unrelated `ItemReadSet`s (see `#2317`), and treats both `test_*.py` and `*_test.py` as test modules rather than helper offenders.
 7. **Coordinated release wave.** `livery-workshop`, `livery-extensions-pytest`, `livery-extensions-python`, and `livery-workshop-e2e` ship together in one release wave once Phase 3 lands (after removing `speed-marks = true` from `example-python/workshop.toml` across all forges) so downstream repositories never receive a `livery-workshop` wheel without the moved plugins in `livery-extensions-pytest`.
 
 ## Phases
@@ -71,15 +71,15 @@ Status: Phase 2 complete, Phase 3 next (2026-12-18; completes `#1736` P2b and cl
 - Move `packages/workshop/src/livery/workshop/_pytest_examples.py` to `packages/extensions/pytest/src/livery/extensions/pytest/_examples.py` **without** registering it in `pytest11`; load it explicitly via `-p livery.extensions.pytest._examples` from `fm examples.pytest` so normal `fm test` / `pytest` sessions never load it.
 - Move `packages/workshop/src/livery/workshop/_pytest_layout.py` to `packages/extensions/pytest/src/livery/extensions/pytest/_layout.py` and register `livery-extensions-pytest-layout = "livery.extensions.pytest._layout"` as the only new `pytest11` entry point in `packages/extensions/pytest/pyproject.toml`.
 - Remove `[project.entry-points.pytest11]` from `packages/workshop/pyproject.toml`.
-- Remove duplicated `_raw_package_roots` from `_layout.py` (call `livery.workshop.raw_package_roots`) and accept both `test_*.py` and `*_test.py` as test files.
-- Move remaining non-pytest constants and helpers (`LEG_VARIABLE`, `TRIGGER_VARIABLE`, `PACKAGES_DIR`, `PACKAGE_TREES`, `SKIP_DIRS`, `is_group`, `package_directories`, `package_of`, `raw_package_roots`, `set_active_package_roots`) out of `_pytest_common.py` into `_ci_context.py` / `_packages.py` / `_speed.py` and delete `_pytest_common.py`.
+- Keep `_layout.py`'s inline stdlib `_raw_package_roots` (and defer `from livery.workshop import package_directories` to the unscoped branch) so single-item runs never import `livery.workshop` (aligning with `#2317`), and accept both `test_*.py` and `*_test.py` as test files.
+- Relocate remaining non-pytest constants and helpers (`LEG_VARIABLE`, `TRIGGER_VARIABLE`, `PACKAGES_DIR`, `PACKAGE_TREES`, `SKIP_DIRS`, `is_group`, `package_directories`, `package_of`, `raw_package_roots`, `set_active_package_roots`) from `_pytest_common.py` into `packages/workshop/src/livery/workshop/_roots.py` and delete `_pytest_common.py`.
 - Move plugin unit tests to `packages/extensions/pytest/tests/` and add a test in `packages/workshop/tests/test_workshop_package.py` pinning zero `pytest11` entry points and zero `import pytest` in `packages/workshop/src/`.
 
 **Acceptance:**
-- [ ] `git grep -n 'import pytest\|from pytest' packages/workshop/src/` prints 0 matches.
-- [ ] `packages/workshop/pyproject.toml` has no `pytest11` entry-point table.
-- [ ] `packages/extensions/pytest/pyproject.toml` registers only `_contexts`, `_guard`, and `_layout` under `pytest11`, and `fm examples.pytest` still runs example tests via `-p livery.extensions.pytest._examples`.
-- [ ] `fm check` exits 0.
+- [x] `git grep -n 'import pytest\|from pytest' packages/workshop/src/` prints 0 matches.
+- [x] `packages/workshop/pyproject.toml` has no `pytest11` entry-point table.
+- [x] `packages/extensions/pytest/pyproject.toml` registers only `_contexts`, `_guard`, and `_layout` under `pytest11`, and `fm examples.pytest` still runs example tests via `-p livery.extensions.pytest._examples`.
+- [x] `fm check` exits 0.
 
 ## Temporary, replaced by
 

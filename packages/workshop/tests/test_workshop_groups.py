@@ -22,7 +22,6 @@ from livery.workshop._packages import (
     receipt_member,
     release_tag,
 )
-from livery.workshop._pytest_layout import offenders
 from livery.workshop._scaffolding import derived
 
 _FAILURES = (BaseException,)
@@ -274,18 +273,6 @@ def test_a_grouped_member_named_like_a_package_tree_names_itself() -> None:
     assert package_of("packages/forge/docs/examples/first.py::first") == (
         "packages/forge"
     )
-
-
-def test_a_grouped_helper_module_carries_the_group_in_its_prefix(
-    tmp_path: Path,
-) -> None:
-    tests = _package(tmp_path, "extensions/ruff") / "tests"
-    tests.mkdir()
-    (tests / "ruff_seeds.py").write_text("")
-    (tests / "extensions_ruff_ok.py").write_text("")
-    assert offenders(tmp_path) == [
-        (tests / "ruff_seeds.py", "extensions_ruff_ruff_seeds.py")
-    ]
 
 
 def test_each_hyphen_in_the_name_is_a_namespace_level() -> None:

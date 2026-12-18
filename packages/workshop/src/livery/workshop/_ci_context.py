@@ -19,8 +19,8 @@ from typing import TYPE_CHECKING, Any
 
 import livery.footman as footman
 from livery import git
-from livery.workshop._pytest_common import LEG_VARIABLE as LEG_VARIABLE
-from livery.workshop._pytest_common import TRIGGER_VARIABLE as TRIGGER_VARIABLE
+from livery.workshop._roots import LEG_VARIABLE as LEG_VARIABLE
+from livery.workshop._roots import TRIGGER_VARIABLE as TRIGGER_VARIABLE
 
 if TYPE_CHECKING:
     from livery.workshop._shard import Shard
