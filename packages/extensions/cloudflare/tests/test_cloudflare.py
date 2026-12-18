@@ -910,8 +910,11 @@ def test_entry_cli_and_tasks_end_to_end(
             called.append((r, target_name, dry_run))
             return ()
 
+        from livery.footman import Context, use_context
+
         monkeypatch.setattr(tasks_mod, "deploy_r2_targets", _fake_deploy)
-        tasks_mod.cloudflare_r2_deploy(target="idx", dry_run=True)
+        with use_context(Context(dry_run=True)):
+            tasks_mod.cloudflare_r2_deploy(target="idx")
         assert called == [(root, "idx", True)]
 
 

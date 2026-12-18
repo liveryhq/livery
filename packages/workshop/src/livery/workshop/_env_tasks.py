@@ -728,7 +728,7 @@ def github_persist(
     return written
 
 
-@env.task(name="emit")
+@env.task(name="emit", effect="query")
 def env_emit(
     target: Arg[Literal["posix", "pwsh", ""]] = "",
     agent: Annotated[
@@ -799,7 +799,7 @@ def _mask(key: str, value: str, *, extra_secrets: Collection[str] = ()) -> str:
     return f"({len(value)} chars, masked)"
 
 
-@env.task(name="show")
+@env.task(name="show", effect="query")
 def env_show(
     full: Annotated[bool, doc("show secret values unmasked")] = False,
 ) -> None:
@@ -1073,7 +1073,7 @@ def _set_ci_secret(root: Path, key: str, value: str) -> None:
         )
 
 
-@env.task(name="check")
+@env.task(name="check", effect="query")
 def env_check() -> int:
     """Verify this shell against the tools the sites require.
 

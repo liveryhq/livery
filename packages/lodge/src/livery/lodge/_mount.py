@@ -103,7 +103,7 @@ def lodge_open(
         print(f"  deploy:  {item.repo}/{item.name} ({item.kind}) -> {item.url}")
 
 
-@lodge_group.task(name="logs")
+@lodge_group.task(name="logs", effect="query")
 def lodge_logs(
     name: Annotated[
         Arg[str], doc("lodge name (inferred from current checkout if omitted)")
@@ -123,7 +123,7 @@ def lodge_logs(
         print(line)
 
 
-@lodge_group.task(name="config")
+@lodge_group.task(name="config", effect="query")
 def lodge_config(
     name: Annotated[
         Arg[str], doc("lodge name (inferred from current checkout if omitted)")
@@ -135,7 +135,7 @@ def lodge_config(
     print(_lifecycle.config_text(name), end="")
 
 
-@lodge_group.task(name="ls")
+@lodge_group.task(name="ls", effect="query")
 def lodge_ls() -> None:
     """List every lodge with mode, forge, URL, running processes, and checkout."""
     from livery.lodge import _lifecycle

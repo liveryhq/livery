@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from livery.footman import Arg, doc, fail, group
+from livery.footman import Arg, doc, dry_run, fail, group
 from livery.workshop._contract import load_contract
 from livery.workshop._destinations import (
     deploy_destinations,
@@ -19,21 +19,18 @@ deploy = group(
 )
 
 
-@deploy.default
+@deploy.default(rehearse=True)
 def deploy_default(
     target: Annotated[
         Arg[str], doc("optional single destination name (all targets when omitted)")
     ] = "",
     kind: Annotated[str, doc("optional destination kind filter")] = "",
-    dry_run: Annotated[
-        bool, doc("validate and preview without copying or uploading")
-    ] = False,
 ) -> None:
     """Deploy matching declared ``[[destinations.<kind>]]`` targets."""
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    results = deploy_destinations(root, target=target, kind=kind, dry_run=dry_run)
+    results = deploy_destinations(root, target=target, kind=kind, dry_run=dry_run())
     if not results:
         print("  deploy: no [[destinations.*]] targets declared")
         return
@@ -55,7 +52,7 @@ def deploy_default(
         )
 
 
-@deploy.task(name="status")
+@deploy.task(name="status", effect="query")
 def deploy_status(
     kind: Annotated[str, doc("optional destination kind filter")] = "",
 ) -> None:

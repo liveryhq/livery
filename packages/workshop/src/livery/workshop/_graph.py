@@ -537,7 +537,7 @@ def _reached(
     return seeds
 
 
-@graph.task(name="affected")
+@graph.task(name="affected", effect="query")
 def graph_affected(base: str = "main") -> None:
     """Print the affected packages for this branch, one per line.
 

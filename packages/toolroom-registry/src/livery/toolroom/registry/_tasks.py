@@ -55,6 +55,7 @@ from livery.footman import (
     current,
     data_dir,
     doc,
+    dry_run,
     fail,
     project_root,
     styled,
@@ -283,6 +284,8 @@ def _gh_auth_token() -> str:
     import shutil
     import subprocess
 
+    if dry_run():
+        return ""
     gh = shutil.which("gh")
     if not gh:
         return ""
@@ -544,7 +547,7 @@ def _class_name(key: str) -> str:
     return class_name(key)
 
 
-@tasks.task(name="list")
+@tasks.task(name="list", effect="query")
 def list_(
     show: Annotated[
         Literal["all", "installed", "missing"],
@@ -554,8 +557,8 @@ def list_(
     """The curated tools: version, in-process capability, stub state.
 
     Every curated tool is listed by default, absent ones included — the
-    version column says `not installed`. `--show installed` narrows to what
-    this machine can actually run, `--show missing` to what it can't.
+    version column says `not installed`. `--show=installed` narrows to what
+    this machine can actually run, `--show=missing` to what it can't.
 
     A *present* tool whose version will not read is a different fact from an
     absent one, and the column says which: `unreadable (timed out after
@@ -594,7 +597,7 @@ def list_(
         print(f"{key.ljust(width)}  {version:<12} {mode:<11} {record}")
 
 
-@tasks.task
+@tasks.task(effect="query")
 def spec(
     name: Annotated[str, doc("a curated tool: ruff, uv, mkdocs, …")],
     verb: Annotated[str, doc("one verb, dotted for nesting (compose.up)")] = "",
@@ -737,7 +740,7 @@ def _sync(only: str, root: Path | None = None) -> None:
         print(f"left alone: {', '.join(skipped)}")
 
 
-@tasks.task
+@tasks.task(effect="query")
 def audit(
     only: Annotated[str, doc("check just this tool")] = "",
     fix: Annotated[bool, doc("take a fresh snapshot instead of reporting")] = False,
@@ -887,7 +890,7 @@ def _audit(
     return report
 
 
-@tasks.task
+@tasks.task(effect="query")
 def color(
     only: Annotated[str, doc("probe just this tool")] = "",
     write: Annotated[bool, doc("regenerate toolroom's _colordata.py")] = True,
@@ -1600,7 +1603,7 @@ class Owed:
         return sum(len(v) for v in self.releases.values())
 
 
-@tasks.task
+@tasks.task(effect="query")
 def owed(
     only: Annotated[str, doc("ask about just this tool")] = "",
     prefix: Annotated[str, doc("drive the tiers from this prefix's bin/")] = "",
@@ -2178,7 +2181,7 @@ class Refreshed:
         object.__setattr__(self, "release", any(self.events.values()))
 
 
-@tasks.task
+@tasks.task(rehearse=True)
 def refresh(
     only: Annotated[str, doc("refresh just this tool")] = "",
     prefix: Annotated[str, doc("drive the tiers from this prefix's bin/")] = "",
@@ -3095,7 +3098,7 @@ def _discard(release: Path) -> None:
 index_tasks = tasks.group("index", help="The published index of the tool records")
 
 
-@tasks.task(name="verify")
+@tasks.task(name="verify", effect="query")
 def tools_verify(
     tool: Annotated[str, doc("the curated tool, as its record is named")],
     version: Annotated[
@@ -3191,7 +3194,7 @@ def tools_artifacts(
         fail(f"{tool} {chosen}: {len(report.findings)} finding(s)")
 
 
-@tasks.task(name="convert")
+@tasks.task(name="convert", rehearse=True)
 def tools_convert(
     only: Annotated[
         str, doc("convert only this tool (or comma-separated tool names)")
@@ -3208,9 +3211,6 @@ def tools_convert(
     version: Annotated[
         str, doc("convert a specific release version instead of the latest")
     ] = "",
-    dry_run: Annotated[
-        bool, doc("validate and report without writing record files")
-    ] = False,
     overwrite: Annotated[
         bool, doc("replace existing record files under out instead of skipping them")
     ] = False,
@@ -3233,6 +3233,7 @@ def tools_convert(
     aqua_path = Path(aqua).expanduser().resolve() if aqua else None
     out_path = Path(out).expanduser().resolve() if out else _records_dir()
     wanted = [item.strip() for item in only.split(",") if item.strip()]
+    is_dry = dry_run()
     with _github_token():
         try:
             report = _convert.convert_mise_directory(
@@ -3241,14 +3242,14 @@ def tools_convert(
                 only=wanted,
                 version=version,
                 out_dir=out_path,
-                dry_run=dry_run,
+                dry_run=is_dry,
                 overwrite=overwrite,
                 store=_bench_store(),
             )
         except _convert.ConversionError as error:
             fail(str(error))
 
-    if not dry_run and report.converted:
+    if not is_dry and report.converted:
         _maybe_sync_ledger(out_path)
     for item in report.converted:
         print(

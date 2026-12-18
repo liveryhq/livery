@@ -20,12 +20,12 @@ def deploy(
 
 
 @task
-def build(release: bool = False, jobs: int = 4):
+def build(release: bool = False, workers: int = 4):
     """Compile and bundle.
 
     Args:
         release: optimise and strip symbols
-        jobs: parallel compile jobs
+        workers: parallel compile workers
     """
 
 

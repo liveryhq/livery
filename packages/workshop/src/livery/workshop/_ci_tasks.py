@@ -933,7 +933,7 @@ def list_runs_flow(
     return 0
 
 
-@ci.task(name="runs")
+@ci.task(name="runs", effect="query")
 def ci_runs(
     limit: Annotated[int, doc("maximum number of runs to show")] = 10,
     active: Annotated[bool, doc("only queued or in-progress runs")] = False,
@@ -962,7 +962,7 @@ def ci_runs(
         raise SystemExit(code)
 
 
-@ci.task(name="status")
+@ci.task(name="status", effect="query")
 def ci_status(
     pr: PullRef = "",
     wait: Annotated[bool, doc("poll until the runs are no longer pending")] = False,
@@ -1134,7 +1134,7 @@ def logs_flow(
         print(f"  no {which}jobs for {subject}")
 
 
-@ci.task(name="logs")
+@ci.task(name="logs", effect="query")
 def ci_logs(
     pr: PullRef = "",
     lines: Annotated[int, doc("log lines per job, from the tail")] = 80,
@@ -1163,7 +1163,7 @@ def ci_logs(
     )
 
 
-@ci.task(name="due")
+@ci.task(name="due", effect="query")
 def ci_due(
     *,
     trigger: Annotated[
@@ -1199,7 +1199,7 @@ def ci_due(
     )
 
 
-@ci.task(name="legs")
+@ci.task(name="legs", effect="query")
 def ci_legs(
     *,
     trigger: Annotated[
@@ -2116,7 +2116,7 @@ def timings_flow(root: Path, *, since: int, base: int) -> None:
             print(line)
 
 
-@ci.task(name="timings")
+@ci.task(name="timings", effect="query")
 def ci_timings(
     since: Annotated[int, doc("the recent runs the movers judge")] = 1,
     base: Annotated[int, doc("the runs before them the movers compare against")] = 20,
@@ -2162,7 +2162,7 @@ def balance_flow(root: Path, *, cap: int, write: bool) -> None:
             )
 
 
-@ci.task(name="balance")
+@ci.task(name="balance", effect="query")
 def ci_balance(
     max_: Annotated[
         int,
@@ -2298,7 +2298,7 @@ def footprint_flow(root: Path, repo: Repository, *, since: int) -> None:
             print(line)
 
 
-@ci.task(name="footprint")
+@ci.task(name="footprint", effect="query")
 def ci_footprint(
     since: Annotated[int, doc("the newest runs read; 0 reads the whole window")] = 0,
 ) -> None:
@@ -2330,17 +2330,14 @@ def ci_footprint(
     footprint_flow(root, repo, since=since)
 
 
-def flaky_flow(
+def _flaky_data(
     root: Path,
     *,
     include_all: bool = False,
     leg: str = "",
-    as_json: bool = False,
     store: git.StateStore | None = None,
-) -> list[str]:
-    """Return formatted lines for ``fm ci.flaky``."""
-    import json as _json
-
+) -> tuple[list[str], list[dict[str, object]]]:
+    """Compute both human output lines and structured records for ``ci.flaky``."""
     from livery.workshop._proved import collect_flaky_records
 
     all_records, why = collect_flaky_records(root, leg=leg, store=store)
@@ -2349,22 +2346,18 @@ def flaky_flow(
     active_records = [rec for rec in all_records if rec.active]
     resolved_count = len(all_records) - len(active_records)
     selected = list(all_records) if include_all else active_records
-
-    if as_json:
-        return [
-            _json.dumps([rec.to_dict() for rec in selected], indent=1, sort_keys=True)
-        ]
+    payload = [rec.to_dict() for rec in selected]
 
     qualifier = f" ({leg})" if leg else ""
     if not selected:
         if include_all:
-            return [f"  no flaky tests recorded{qualifier}"]
+            return [f"  no flaky tests recorded{qualifier}"], payload
         suffix = (
             f" ({resolved_count} resolved; pass --all to list)"
             if resolved_count
             else ""
         )
-        return [f"  no active flaky tests{qualifier}{suffix}"]
+        return [f"  no active flaky tests{qualifier}{suffix}"], payload
 
     if include_all:
         header = (
@@ -2388,17 +2381,33 @@ def flaky_flow(
             f"  {rec.unit}  [{rec.leg}]  green={rec.green} red={rec.red}"
             f"  {rec.status}{detail}  {rec.last_seen or '(unstamped)'}"
         )
+    return lines, payload
+
+
+def flaky_flow(
+    root: Path,
+    *,
+    include_all: bool = False,
+    leg: str = "",
+    as_json: bool = False,
+    store: git.StateStore | None = None,
+) -> list[str]:
+    """Return formatted lines for ``fm ci.flaky``."""
+    import json as _json
+
+    lines, payload = _flaky_data(root, include_all=include_all, leg=leg, store=store)
+    if as_json:
+        return [_json.dumps(payload, indent=1, sort_keys=True)]
     return lines
 
 
-@ci.task(name="flaky")
+@ci.task(name="flaky", effect="query")
 def ci_flaky(
     all_: Annotated[
         bool, doc("include historical resolved flakes whose fingerprint moved")
     ] = False,
     leg: Annotated[str, doc("filter to one platform leg")] = "",
-    json: Annotated[bool, doc("emit structured JSON output")] = False,
-) -> None:
+) -> list[dict[str, object]]:
     """List flaky tests recorded in the proved store.
 
     Aggregates ``green`` and ``red`` verdict counts across loaded ``proved``
@@ -2407,16 +2416,19 @@ def ci_flaky(
     only active flakes whose recorded read-set or unit fingerprint still
     matches the current checkout on disk; fixing a flaky test moves its
     fingerprint and clears it automatically. Pass ``--all`` to include
-    historical resolved flakes still inside the proved window.
+    historical resolved flakes still inside the proved window. Pass global
+    ``fm --json ci.flaky`` to read the structured payload in ``returned``.
     """
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    for line in flaky_flow(root, include_all=all_, leg=leg, as_json=json):
+    lines, payload = _flaky_data(root, include_all=all_, leg=leg)
+    for line in lines:
         print(line)
+    return payload
 
 
-@ci.task(name="narrowing")
+@ci.task(name="narrowing", effect="query")
 def ci_narrowing(
     leg: Annotated[
         str, doc("main leg to inspect; defaults to the Linux check leg")
@@ -2429,8 +2441,7 @@ def ci_narrowing(
         bool, doc("explain which tests the current branch diff would select")
     ] = False,
     base: Annotated[str, doc("base branch for --diff")] = "main",
-    json: Annotated[bool, doc("emit structured JSON output")] = False,
-) -> None:
+) -> dict[str, object]:
     """Inspect test-narrowing blast radius, undeclared coupling, and diff selection.
 
     Reads per-item read-sets from ``proved/main/<leg>`` and item durations
@@ -2440,26 +2451,27 @@ def ci_narrowing(
     by out-of-closure reads. ``--undeclared`` focuses purely on accidental
     reads outside declared ``[[depends]]`` closures; ``--diff`` explains
     which recorded test items the current branch's changes against ``--base``
-    would trigger.
+    would trigger. Pass global ``fm --json ci.narrowing`` to read the
+    structured payload in ``returned``.
     """
-    from livery.workshop._narrowing_report import narrowing_flow
+    from livery.workshop._narrowing_report import narrowing_data
 
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    lines, why = narrowing_flow(
+    lines, payload, why = narrowing_data(
         root,
         leg=leg,
         top=top,
         undeclared=undeclared,
         diff=diff,
         base=base,
-        as_json=json,
     )
     if why:
         fail(why)
     for line in lines:
         print(line)
+    return payload if payload is not None else {}
 
 
 def degrade_flow(
@@ -2472,7 +2484,7 @@ def degrade_flow(
     status: bool = False,
     as_json: bool = False,
     now: object = None,
-) -> None:
+) -> dict[str, object]:
     """Manage the time-bounded ``LIVERY_SKIP_RUNNERS`` CI outage valve.
 
     ``--skip=<runner>`` validates that every named runner is listed in
@@ -2521,19 +2533,16 @@ def degrade_flow(
             repo.variables.delete(SKIP_RUNNERS_VAR)
         except ForgeError as exc:
             fail(f"could not clear {SKIP_RUNNERS_VAR}: {exc}")
+        clear_payload: dict[str, object] = {
+            "variable": SKIP_RUNNERS_VAR,
+            "cleared": True,
+            "degraded": [],
+        }
         if as_json:
-            print(
-                _json.dumps(
-                    {
-                        "variable": SKIP_RUNNERS_VAR,
-                        "cleared": True,
-                        "degraded": [],
-                    }
-                )
-            )
+            print(_json.dumps(clear_payload))
         else:
             print(f"  cleared {SKIP_RUNNERS_VAR} (no runners degraded)")
-        return
+        return clear_payload
 
     if skip:
         requested = list(
@@ -2581,16 +2590,13 @@ def degrade_flow(
             repo.variables.set(SKIP_RUNNERS_VAR, encoded)
         except ForgeError as exc:
             fail(f"could not set {SKIP_RUNNERS_VAR}: {exc}")
+        skip_payload: dict[str, object] = {
+            "variable": SKIP_RUNNERS_VAR,
+            "value": encoded,
+            "degraded": [_entry_dict(entry) for entry in merged],
+        }
         if as_json:
-            print(
-                _json.dumps(
-                    {
-                        "variable": SKIP_RUNNERS_VAR,
-                        "value": encoded,
-                        "degraded": [_entry_dict(entry) for entry in merged],
-                    }
-                )
-            )
+            print(_json.dumps(skip_payload))
         else:
             for entry in merged:
                 rem = format_duration(entry.remaining(now=current))
@@ -2599,7 +2605,7 @@ def degrade_flow(
                     f" {entry.format_expiry()} ({rem} remaining)"
                 )
             print(f"  set {SKIP_RUNNERS_VAR}={encoded}")
-        return
+        return skip_payload
 
     # Status mode (explicit --status or invoked with no action flags).
     try:
@@ -2607,25 +2613,23 @@ def degrade_flow(
     except ForgeError as exc:
         fail(f"could not read {SKIP_RUNNERS_VAR}: {exc}")
     active = parse_degraded_runners(raw or "", now=current)
+    status_payload: dict[str, object] = {
+        "variable": SKIP_RUNNERS_VAR,
+        "degraded": [_entry_dict(entry) for entry in active],
+    }
     if as_json:
-        print(
-            _json.dumps(
-                {
-                    "variable": SKIP_RUNNERS_VAR,
-                    "degraded": [_entry_dict(entry) for entry in active],
-                }
-            )
-        )
-        return
+        print(_json.dumps(status_payload))
+        return status_payload
     if not active:
         print("  no runners degraded")
-        return
+        return status_payload
     for entry in active:
         rem = format_duration(entry.remaining(now=current))
         print(
             f"  DEGRADED: skipping {entry.runner} until"
             f" {entry.format_expiry()} ({rem} remaining)"
         )
+    return status_payload
 
 
 @ci.task(name="degrade")
@@ -2646,29 +2650,25 @@ def ci_degrade(
         bool,
         doc("show active degraded runners and remaining TTL"),
     ] = False,
-    json: Annotated[
-        bool,
-        doc("emit machine-readable JSON output"),
-    ] = False,
-) -> None:
+) -> dict[str, object]:
     """Temporarily bypass an outaged CI runner platform with automatic TTL expiry.
 
     Stores a time-bounded ``LIVERY_SKIP_RUNNERS`` repository CI variable on the
     forge (``<runner>@<iso-utc-expiry>``, capped at 24h) so pull requests keep
     merging during a hosted runner outage with zero commits. Scheduled audits
     and manual ``workflow_dispatch`` runs ignore degraded mode. At least one
-    runner from ``[ci] runners`` always remains active.
+    runner from ``[ci] runners`` always remains active. Pass global
+    ``fm --json ci.degrade`` to read the structured payload in ``returned``.
     """
     if skip or clear:
         repo, root = _resolved_admin()
     else:
         repo, root = _resolved()
-    degrade_flow(
+    return degrade_flow(
         repo,
         root,
         skip=skip,
         duration=for_,
         clear=clear,
         status=status,
-        as_json=json,
     )

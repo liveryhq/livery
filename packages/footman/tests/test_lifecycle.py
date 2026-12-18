@@ -1113,7 +1113,7 @@ def test_a_bind_failure_still_fires_the_posts():
 
     @reg.task
     def build(
-        jobs: Annotated[int, env("LADDER_JOBS"), between(1, 10)] = 1,
+        workers: Annotated[int, env("LADDER_JOBS"), between(1, 10)] = 1,
     ):
         raise AssertionError("never runs")
 
@@ -1378,7 +1378,7 @@ def test_a_bind_failure_on_a_body_call_fires_the_posts():
 
     @reg.task
     def build(
-        jobs: Annotated[int, env("CALLBIND_JOBS"), between(1, 10)] = 1,
+        workers: Annotated[int, env("CALLBIND_JOBS"), between(1, 10)] = 1,
     ):
         raise AssertionError("never runs")
 
@@ -1772,7 +1772,7 @@ def test_one_reference_is_asked_once_however_many_ways_it_is_reached(monkeypatch
 
     asked: list[str] = []
 
-    def fake_ask(message, *, no_input):
+    def fake_ask(message, *, no_input, machine_read=False, dry_run=False):
         asked.append(message)
         return True
 

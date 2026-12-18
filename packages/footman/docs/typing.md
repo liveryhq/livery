@@ -29,46 +29,50 @@ top: `list[T]`/`Many[T]` take one-or-many (a positional one needs at least
 one), and `*args` sweeps up the variadic tail. But the default is still what
 sorts each parameter into a position or a flag.
 
-!!! note "One reserved parameter name: `help`"
+!!! note "Reserved option names: `help` and run-mode globals"
 
-    A parameter named `help` with a default is the one name the signature
-    can't turn into a working option. It would map to `--help`, but `--help`
-    (and `-h`) is intercepted **anywhere before `--`** and turns the whole line
-    into a help request that never executes anything, so the option could never
-    be reached. Footman **refuses the file** rather than shadow the parameter
-    quietly, and a refusal at load time takes the whole tasks file with it:
-    every task in it, `fm --list` and `fm --help` included, exits 64 with the
-    reserved-name message until the parameter is renamed (`show_help`,
-    `explain`).
+    A parameter named `help` with a default is refused because `--help` (and
+    `-h`) is intercepted **anywhere before `--`** and never executes a task.
+    Run-mode globals (`dry-run`, `yes`, `no-input`, `keep-going`, `fail-fast`,
+    `quiet`, `verbose`, `sequential`, `jobs`, `plan`, `json`) are also
+    reserved as task option names so every run-mode flag has one global
+    spelling before the first task (`fm --dry-run deploy`, `fm --json status`,
+    `fm -y clean`). Read `footman.dry_run()`, `footman.keep_going()`, or
+    `footman.current()` inside a task body instead of declaring a shadowing
+    parameter.
 
-    The reservation is exactly as wide as the problem. A `help` with **no**
-    default is a required positional, and `*help` a variadic; neither ever
-    spells `--help`, so both stay legal. Every other global name is free to
-    reuse: the rest (`--json`, `--version`, `-s`, `-j`, …) must come before the
-    first task, so `fm deploy --json` binds `--json` to `deploy`, not to
-    footman; only `--help`/`-h` win wherever they land on the line.
+    The reservation applies only to options/flags: required positionals,
+    `Arg[T]` optional positionals, `*args` variadics, and domain-distinct
+    option names such as `all` and `version` stay legal.
 
 ## Naming an option without a value
 
-Every option may be named on its own:
+Value-taking options require `=` by default, so a forgotten `=` such as
+`fm build --profile check` is refused at parse time rather than silently
+taking the default and running `check` as a second task.
+
+When an option genuinely has a three-way meaning (omitted, named bare for its
+default, or given an explicit value), opt in with `bare()`:
 
 ```sh
-fm build --target        # the default, and asked for on purpose
-fm build                 # the default, with no opinion expressed
-fm build --target=prod   # a value
+fm build --profile              # the default, and asked for on purpose
+fm build                        # the default, with no opinion expressed
+fm build --profile=other.json   # an explicit value
 ```
 
-A bare `--target` binds exactly what absence would have bound, since the same
+A bare `--profile` binds exactly what absence would have bound, since the same
 `env()`-then-default ladder runs, so on its own it changes nothing. What it
 adds is that somebody named it, which `given()` reports:
 
 
 ```python
-from livery.footman import task, given
+from pathlib import Path
+from typing import Annotated
+from livery.footman import bare, given, task
 
 
 @task
-def build(*, profile: Path = Path("build-profile.json")):
+def build(*, profile: Annotated[Path, bare()] = Path("build-profile.json")):
     """Build, and write a trace when asked for one."""
     if given("profile"):
         trace_to(profile)
@@ -79,16 +83,17 @@ def build(*, profile: Path = Path("build-profile.json")):
 default. A value alone could never separate the first two, because both hand
 the body the same path.
 
-**Supplied means the caller**: an option on the line (bare or attached), a
-keyword on a body call, a piped `stdin` payload, an answered `ask()` prompt.
+**Supplied means the caller**: an option on the line (bare on a `bare()`
+option, or attached with `=`), a keyword on a body call, a piped `stdin`
+payload, an answered `ask()` prompt.
 **Not supplied means footman worked it out**: an `env()` fallback, which is
 ambient and answers for nobody in particular, or the declared default. A body
 call says the same thing a command line does (`build(profile=…)` reads as
 given, `build()` does not) and a called task never inherits its caller's
 answer.
 
-A parameter with no default has no absence to mean, so naming it bare is still
-the taught `=`-attachment error.
+A parameter with no default, or a value-taking option without `bare()`, refuses
+bare mentions with the taught `=`-attachment error.
 
 ## A default computed when the task runs
 
@@ -156,8 +161,8 @@ annotation. This is a working CLI:
 --8<-- "packages/footman/docs/examples/typing.py:part-1"
 ```
 
-`fm ship prod --port=9000 --verbose` gives you a required positional, three
-options, and a `--verbose`/`--no-verbose` flag pair, completed, listed, and
+`fm ship prod --port=9000 --detailed` gives you a required positional, three
+options, and a `--detailed`/`--no-detailed` flag pair, completed, listed, and
 documented like any other task. The four basic types read from their
 defaults: `port` arrives as an `int`, `ratio` as a `float`, `name` as a
 `str`, and a `bool` default becomes a flag. Passing `--port=abc` is refused

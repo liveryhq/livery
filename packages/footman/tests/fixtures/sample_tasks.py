@@ -155,7 +155,7 @@ dns = group("dns", help="DNS management")
 
 
 @dns.task(name="list")
-def dns_list(json: bool = False):
+def dns_list(raw: bool = False):
     """List DNS records."""
 
 
@@ -168,5 +168,5 @@ def prepare(version: str = ""):
 
 
 @rel.task
-def publish(dry_run: bool = False):
+def publish(preview: bool = False):
     """Tag and publish the release."""

@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from livery.footman import _complete, _manifest, _paths, task
+from livery.footman import _complete, _manifest, _paths, bare, task
 from livery.footman import _registry as registry
 from livery.footman._complete import _tasks_file_from, complete, complete_cli
 from livery.footman._params import Many, doc, matching, nosplit, suggest
@@ -193,17 +193,17 @@ def test_options_and_choices_have_no_description(tree):
 
 
 def test_a_valued_option_offers_both_of_its_spellings(tree):
-    """Both shapes are legal and the menu shows both.
+    """A plain value-taking option offers `--opt=` alone; an option opting into
+    `bare()` offers both `--opt` (default) and `--opt=`."""
+    assert complete(tree, ["lint", "--mo"]) == ["--mode="]
 
-    `--mode` is the bare mention that stands for the option's default;
-    `--mode=` is the only way to pass a value, because every value in this
-    grammar is attached. Offering the bare name alone made the value path —
-    and any dynamic completer behind it — reachable only by knowing to type
-    `=` first, which is the internal knowledge completion exists to spare.
-    """
-    # And they must not read as the same row twice: the bare one names the
-    # value it stands for, which is the whole difference between them.
-    assert complete(tree, ["lint", "--mo"]) == [
+    with registry.capture() as root:
+
+        @task
+        def build(mode: Annotated[str, bare()] = "loose"): ...
+
+    bare_tree = _manifest.build_manifest(root)["tree"]
+    assert complete(bare_tree, ["build", "--mo"]) == [
         "--mode\tdefault: loose",
         "--mode=",
     ]
@@ -1003,7 +1003,7 @@ def test_a_runnable_groups_arity_walks_like_the_splitter_reads():
             "Deploy."
 
         @rg.task
-        def status(verbose: bool = False):
+        def status(detailed: bool = False):
             "Status."
 
         z = registry.group("z")
@@ -1013,15 +1013,15 @@ def test_a_runnable_groups_arity_walks_like_the_splitter_reads():
             "No positionals."
 
         @z.task
-        def member(verbose: bool = False):
+        def member(detailed: bool = False):
             "Member."
 
     built = _manifest.build_manifest(root)["tree"]
-    # `rg status` binds status → target: the default's tail, not the child's.
+    # `rg status` binds status -> target: the default's tail, not the child's.
     assert "--flag" in complete(built, ["rg", "status", "--"])
-    assert "--verbose" not in complete(built, ["rg", "status", "--"])
+    assert "--detailed" not in complete(built, ["rg", "status", "--"])
     # The dotted spelling is the child.
-    assert "--verbose" in complete(built, ["rg.status", "--"])
+    assert "--detailed" in complete(built, ["rg.status", "--"])
     # Arity exhausted: `z member` is the refused spelling — silence, like
     # the splitter's ChainError, never the member's (or anyone's) options.
     assert complete(built, ["z", "member", "--"]) == []
@@ -1380,9 +1380,7 @@ def test_cold_evidence_reports_the_childs_own_words(tmp_path, monkeypatch):
 def test_second_segment_options_are_the_second_tasks(tree):
     # `check` has no --mode; the --mo must complete against lint's options.
     out = complete(tree, ["check", "lint", "--mo"])
-    # Both spellings: the bare mention that stands for the default, and the
-    # `=` that is the only way to pass a value.
-    assert [c.split("\t", 1)[0] for c in out] == ["--mode", "--mode="]
+    assert [c.split("\t", 1)[0] for c in out] == ["--mode="]
 
 
 def test_next_task_name_completes_after_a_chain(tree):

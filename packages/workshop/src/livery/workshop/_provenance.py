@@ -682,7 +682,7 @@ def _declared_step(root: Path, name: str) -> StepRecord | None:
     return None
 
 
-@task
+@task(effect="query")
 def explain(
     path: Annotated[
         Arg[str],

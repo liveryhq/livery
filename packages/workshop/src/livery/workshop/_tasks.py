@@ -43,7 +43,7 @@ from livery.workshop import (  # noqa: F401
 from livery.workshop import _steps as _steps_module
 
 
-@task
+@task(effect="query")
 def extensions(
     all_: Annotated[
         bool, doc("include every installed extension, not just this workspace's")
@@ -57,44 +57,46 @@ def extensions(
     origin: Annotated[
         str, doc("filter by origin: official, third-party, or local")
     ] = "",
-    json: Annotated[bool, doc("emit structured JSON output")] = False,
-) -> None:
+) -> list[dict[str, object]]:
     """Print or query extensions.
 
     With no flags, prints this workspace's extensions in mount order. Pass
-    ``--all`` to include every installed extension, ``--tag``, ``--search``,
-    or ``--origin`` to filter, and ``--json`` for machine-readable output.
+    ``--all`` to include every installed extension, or ``--tag``, ``--search``,
+    and ``--origin`` to filter. Pass global ``fm --json extensions`` to read
+    the structured list in ``returned``.
     """
     from livery.workshop._extensions import (
         describe_extensions,
+        extension_query_payload,
         format_extension_query,
         missing_list,
         query_extensions,
         workspace_root,
     )
 
-    if not any((all_, tag, search, origin, json)):
+    if not any((all_, tag, search, origin)):
         root = workspace_root()
         if root is None:
             print("  no workspace: no workshop.toml above the working directory")
-            return
+            return []
         if why := missing_list(root):
             fail(why)
 
         try:
             lines = describe_extensions()
+            items = query_extensions()
         except RuntimeError as error:
             fail(str(error))
         for line in lines:
             print(line)
         print("  ... then the instance's own files, which always win")
-        return
+        return extension_query_payload(items)
 
     if not all_:
         root = workspace_root()
         if root is None:
             print("  no workspace: no workshop.toml above the working directory")
-            return
+            return []
         if why := missing_list(root):
             fail(why)
 
@@ -104,8 +106,9 @@ def extensions(
         )
     except (RuntimeError, ValueError) as error:
         fail(str(error))
-    for line in format_extension_query(items, as_json=json):
+    for line in format_extension_query(items):
         print(line)
+    return extension_query_payload(items)
 
 
 @pre_tasks

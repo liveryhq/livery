@@ -17,7 +17,7 @@ from livery.extensions.cloudflare._entry import (
     deploy_r2_targets,
     deploy_workers_targets,
 )
-from livery.footman import doc, fail, group
+from livery.footman import doc, dry_run, fail, group
 from livery.workshop import workspace_root
 
 cloudflare = group(
@@ -51,7 +51,7 @@ def _token_summary(service: str) -> str:
     return f"{var} (fallback)"
 
 
-@cloudflare.task(name="status")
+@cloudflare.task(name="status", effect="query")
 def cloudflare_status() -> None:
     """Report the workspace's Cloudflare destination configuration and credentials."""
     root = workspace_root()
@@ -101,25 +101,21 @@ def cloudflare_status() -> None:
             )
 
 
-@cloudflare_r2.task(name="deploy")
+@cloudflare_r2.task(name="deploy", rehearse=True)
 def cloudflare_r2_deploy(
     target: Annotated[
         str,
         doc("Single cloudflare-r2 target name to deploy; all targets when omitted."),
     ] = "",
-    dry_run: Annotated[
-        bool,
-        doc("Plan uploads and deletions without mutating the R2 bucket."),
-    ] = False,
 ) -> None:
     """Deploy configured ``cloudflare-r2`` targets to Cloudflare R2."""
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    deploy_r2_targets(root, target_name=target, dry_run=dry_run)
+    deploy_r2_targets(root, target_name=target, dry_run=dry_run())
 
 
-@cloudflare_workers.task(name="deploy")
+@cloudflare_workers.task(name="deploy", rehearse=True)
 def cloudflare_workers_deploy(
     target: Annotated[
         str,
@@ -127,33 +123,23 @@ def cloudflare_workers_deploy(
             "Single cloudflare-workers target name to deploy; all targets when omitted."
         ),
     ] = "",
-    dry_run: Annotated[
-        bool,
-        doc(
-            "Open the upload session and report counts without uploading or deploying."
-        ),
-    ] = False,
 ) -> None:
     """Deploy configured ``cloudflare-workers`` Static Assets targets."""
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    deploy_workers_targets(root, target_name=target, dry_run=dry_run)
+    deploy_workers_targets(root, target_name=target, dry_run=dry_run())
 
 
-@cloudflare_pages.task(name="deploy")
+@cloudflare_pages.task(name="deploy", rehearse=True)
 def cloudflare_pages_deploy(
     target: Annotated[
         str,
         doc("Single cloudflare-pages target name to deploy; all targets when omitted."),
     ] = "",
-    dry_run: Annotated[
-        bool,
-        doc("Check missing assets and report counts without creating a deployment."),
-    ] = False,
 ) -> None:
     """Deploy configured ``cloudflare-pages`` Direct Upload targets."""
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    deploy_pages_targets(root, target_name=target, dry_run=dry_run)
+    deploy_pages_targets(root, target_name=target, dry_run=dry_run())

@@ -206,13 +206,13 @@ def _close_with_record(
     print(f"  closed #{number}: {reason}")
 
 
-@issue.default
+@issue.default(effect="query")
 def issue_default() -> None:
     """List the open issues (the bare ``fm issue``)."""
     issue_list()
 
 
-@issue.task(name="list")
+@issue.task(name="list", effect="query")
 def issue_list() -> None:
     """The open issues: number, title, who is on them."""
     root = _workspace()
@@ -225,7 +225,7 @@ def issue_list() -> None:
         print(f"  #{row.number}  {row.title}{holders}")
 
 
-@issue.task(name="show")
+@issue.task(name="show", effect="query")
 def issue_show(
     ref: Annotated[Arg[str], ask(), suggest(_open_numbers, strict=False)] = "",
 ) -> None:
@@ -269,7 +269,7 @@ def issue_show(
         print(comment.body.rstrip("\n"))
 
 
-@issue.task(name="search")
+@issue.task(name="search", effect="query")
 def issue_search(text: Arg[str] = "") -> None:
     """The open issues whose title or body contains *text*."""
     if not text:

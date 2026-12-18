@@ -1239,9 +1239,9 @@ def test_a_hidden_parameter_is_out_of_the_listings_and_nothing_else():
         f for _, f in usage_parts("fm", ["deploy"], task, show_hidden=True)
     )
 
-    # Hiding and completing are different questions — a long machine-facing
+    # Hiding and completing are different questions: a long machine-facing
     # flag is the one you most want spelled for you.
-    assert "--legacy" in complete(tree, ["fm", "deploy", "x", "--"])
+    assert "--legacy=" in complete(tree, ["fm", "deploy", "x", "--"])
 
     run(tasks, "deploy prod --legacy=old")
     assert seen == {"target": "prod", "legacy": "old"}
@@ -1254,13 +1254,13 @@ def test_a_hidden_parameter_stays_out_of_the_synthesised_example():
     def tasks(reg):
         @reg.task
         def deploy(
-            target: str, token: Annotated[str, hidden] = "", verbose: bool = False
+            target: str, token: Annotated[str, hidden] = "", force: bool = False
         ): ...
 
     _, tree = build_tree(tasks)
     parts = example_parts(["deploy"], tree["tasks"]["deploy"], "fm")
     assert "--token" not in " ".join(f for _, f in parts)
-    assert "--verbose" in " ".join(f for _, f in parts)  # the shown flag still is
+    assert "--force" in " ".join(f for _, f in parts)  # the shown flag still is
 
 
 def test_the_synthesised_example_is_a_line_footman_accepts():

@@ -99,6 +99,7 @@ def test_the_surface_is_declared() -> None:
         "alive",
         "ask",
         "attended",
+        "bare",
         "between",
         "builtins",
         "cache_dir",
