@@ -1,0 +1,1 @@
+{"base_sha": "fa07a0758501771ba35fe0643da253e4cb664a33", "batch_id": "fb3483cb4317", "branch": "livery-queue/batch-fb3483cb4317", "expected_trees": ["a17a91e687320a9619f9f1058ccc4dbcd94632c7"], "extra_bases": [], "member_bases": ["fix-windows-lodge-conformance"], "members": [2143], "parent_batch": "", "schema": 1, "when": "2026-12-11T22:50:48.915547+00:00"}

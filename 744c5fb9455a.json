@@ -1,0 +1,1 @@
+{"base_sha": "78e17a017cdaac3a0605d4eb69077b9ec170d44d", "batch_id": "744c5fb9455a", "branch": "livery-queue/batch-744c5fb9455a", "expected_trees": ["f117fe00dd235c99d51ada5182c15b1d1d59f65c"], "extra_bases": [], "member_bases": ["feat-footman-fail-fast-and-kill-zero-lint"], "members": [2307], "parent_batch": "", "schema": 1, "when": "2026-12-18T05:03:25.317249+00:00"}

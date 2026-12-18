@@ -1,0 +1,1 @@
+{"base_sha": "584afb8a47657b2e4785b37acc3cdce0219506b1", "batch_id": "6827a3570e0c", "branch": "livery-queue/batch-6827a3570e0c", "expected_trees": ["b421e850ee6cc0e6d5c3c2b0af15a4757e6647cf"], "extra_bases": [], "member_bases": ["fix-gitlab-trixie-image"], "members": [2268], "parent_batch": "", "schema": 1, "when": "2026-12-17T05:33:28.843406+00:00"}

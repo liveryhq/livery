@@ -1,0 +1,1 @@
+{"base_sha": "c4cf9ce337ad0c6ad4a0c219334ff9ffb86c6626", "batch_id": "6e5b44181a44", "branch": "livery-queue/batch-6e5b44181a44", "expected_trees": ["02aaf9b247077650ba1cfbca1e348b0449b4355c"], "extra_bases": [], "member_bases": ["feat-coverage-speed-and-balance"], "members": [2269], "parent_batch": "", "schema": 1, "when": "2026-12-17T05:23:27.789436+00:00"}

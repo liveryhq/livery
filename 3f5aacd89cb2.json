@@ -1,0 +1,1 @@
+{"base_sha": "a6982297c2e165e92734f0c8468b730a8aefe7af", "batch_id": "3f5aacd89cb2", "branch": "livery-queue/batch-3f5aacd89cb2", "expected_trees": ["b9192f13d986c71bd62fbac31649f7a045ba89c3"], "extra_bases": [], "member_bases": ["feat-platform-independent-steps"], "members": [2319], "parent_batch": "", "schema": 1, "when": "2026-12-18T07:34:48.547972+00:00"}

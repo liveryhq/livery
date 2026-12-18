@@ -1,0 +1,1 @@
+{"base_sha": "d41816a268caa9684e3cdeab027ae535838b6e26", "batch_id": "9ee8c6fd01a3", "branch": "livery-queue/batch-9ee8c6fd01a3", "expected_trees": ["115f01e4eed488053dc3c857769b7dabbd74ffde"], "extra_bases": [], "member_bases": ["feat-footman-effects-plan-dry-run"], "members": [2300], "parent_batch": "", "schema": 1, "when": "2026-12-18T01:23:14.910320+00:00"}

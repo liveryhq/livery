@@ -1,0 +1,1 @@
+{"base_sha": "61bccf09426d7d12a80cfc50e1ad87116896309f", "batch_id": "9e8011411a2d", "branch": "livery-queue/batch-9e8011411a2d", "expected_trees": ["604818a31653fea1a5c0adddd2605979e8d87b1f"], "extra_bases": [], "member_bases": ["fix-pending-release-waves-legacy-squash"], "members": [2263], "parent_batch": "", "schema": 1, "when": "2026-12-17T01:08:05.640993+00:00"}

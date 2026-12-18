@@ -1,0 +1,1 @@
+{"base_sha": "c5190a0a847a8fd742d95b9aad50217c432d05fb", "batch_id": "881b622fee90", "branch": "livery-queue/batch-881b622fee90", "expected_trees": ["053ade5b6cce245bdcefcdd023c3c2d8c2d0e0c1"], "extra_bases": [], "member_bases": ["feat-ci-runner-env"], "members": [2136], "parent_batch": "", "schema": 1, "when": "2026-12-11T02:36:33.672792+00:00"}
