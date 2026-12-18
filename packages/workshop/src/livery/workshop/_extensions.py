@@ -1973,27 +1973,33 @@ def query_extensions(
     return results
 
 
+def extension_query_payload(
+    items: Iterable[ExtensionSummary],
+) -> list[dict[str, object]]:
+    """Serialize queried extensions as JSON-ready dictionaries."""
+    return [
+        {
+            "name": item.name,
+            "description": item.description,
+            "tags": list(item.tags),
+            "origin": item.origin,
+            "distribution": item.distribution,
+            "listed": item.listed,
+            "requires": list(item.requires),
+            "for_targets": list(item.for_targets),
+            "tools": list(item.tools),
+        }
+        for item in items
+    ]
+
+
 def format_extension_query(
     items: Iterable[ExtensionSummary], *, as_json: bool = False
 ) -> list[str]:
     """Render queried extensions as human-readable lines or JSON."""
     entries = list(items)
     if as_json:
-        payload = [
-            {
-                "name": item.name,
-                "description": item.description,
-                "tags": list(item.tags),
-                "origin": item.origin,
-                "distribution": item.distribution,
-                "listed": item.listed,
-                "requires": list(item.requires),
-                "for_targets": list(item.for_targets),
-                "tools": list(item.tools),
-            }
-            for item in entries
-        ]
-        return [json.dumps(payload, indent=2)]
+        return [json.dumps(extension_query_payload(entries), indent=2)]
     if not entries:
         return ["  (no matching extensions)"]
     lines: list[str] = []

@@ -36,6 +36,51 @@ function esc(value: unknown): string {
     .replace(/"/g, "&quot;");
 }
 
+const OCTOCAT_SVG = `<svg class="inline-emoji" viewBox="0 0 16 16" fill="currentColor" aria-label="octocat" role="img"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>`;
+
+const EMOJI_SHORTCODES: Record<string, string> = {
+  octocat: OCTOCAT_SVG,
+  octopus: "🐙",
+  rocket: "🚀",
+  zap: "⚡",
+  sparkles: "✨",
+  package: "📦",
+  wrench: "🔧",
+  hammer: "🔨",
+  gear: "⚙️",
+  crab: "🦀",
+  snake: "🐍",
+  whale: "🐳",
+  lock: "🔒",
+  shield: "🛡️",
+  mag: "🔍",
+  bug: "🐛",
+  book: "📖",
+  books: "📚",
+  memo: "📝",
+  art: "🎨",
+  fire: "🔥",
+  star: "⭐",
+  checkered_flag: "🏁",
+  white_check_mark: "✅",
+  warning: "⚠️",
+  computer: "💻",
+  globe_with_meridians: "🌐",
+  link: "🔗",
+  bulb: "💡",
+  label: "🏷️",
+  stopwatch: "⏱️",
+  tada: "🎉",
+  wave: "👋",
+  heart: "❤️",
+};
+
+function formatDescription(value: string): string {
+  return esc(value).replace(/:([a-z0-9_+-]+):/g, (match, code: string) => {
+    return EMOJI_SHORTCODES[code] ?? match;
+  });
+}
+
 function hostShort(host: string): string {
   return host
     .replace("macos-", "mac/")
@@ -274,7 +319,7 @@ export function mountToolsApp(): void {
               </span>
               <span class="mono tabular muted" style="font-size:0.71rem;">${esc(t.latest || "-")}</span>
             </div>
-            <div class="tool-desc">${esc(descText)}</div>
+            <div class="tool-desc">${formatDescription(descText)}</div>
             <div class="tool-row-foot">
               <span class="host-dots">${hostsPreview}</span>
               <span class="mono tabular">${t.version_count ? `${t.version_count} ver` : ""} ${t.latest_date ? `· ${esc(t.latest_date.slice(0, 10))}` : ""}</span>
@@ -611,7 +656,7 @@ export function mountToolsApp(): void {
             ${meta.has_surface ? `<a class="btn-ghost mono" href="https://docs.livery.sh/packages/toolroom/tools/${esc(meta.name)}/" target="_blank" rel="noopener">Docs &#8599;</a>` : ""}
           </div>
         </div>
-        <p class="inspector-desc">${esc(meta.description || "No description recorded.")}</p>
+        <p class="inspector-desc">${formatDescription(meta.description || "No description recorded.")}</p>
       </div>
 
       <div class="snippet-box">

@@ -353,6 +353,15 @@ button.stat-pill:hover {
   text-overflow: ellipsis;
 }
 
+.inline-emoji {
+  display: inline-block;
+  width: 1.05em;
+  height: 1.05em;
+  vertical-align: -0.16em;
+  margin-right: 0.15em;
+  flex-shrink: 0;
+}
+
 .tool-row-foot {
   display: flex;
   align-items: center;

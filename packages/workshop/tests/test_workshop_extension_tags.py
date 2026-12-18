@@ -259,9 +259,9 @@ def test_extensions_task_cli_flags(
     monkeypatch.setattr(_extensions, "_declared", lambda: entries)
     monkeypatch.chdir(root)
 
-    _tasks.extensions(json=True, tag="python")
+    payload = _tasks.extensions(tag="python")
     out = capsys.readouterr().out
-    payload = json.loads(out)
+    assert "ruff [official]" in out
     assert len(payload) == 1
     assert payload[0]["name"] == "ruff"
     assert payload[0]["tags"] == ["python", "linter"]
