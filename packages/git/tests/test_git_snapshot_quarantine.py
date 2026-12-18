@@ -57,8 +57,8 @@ def test_quarantine_and_leases_handle_non_git_directories_cleanly(
         snap = store_module._snapshot(store)
         assert snap is not None and snap.quarantine is None
     assert _ops._common_git_dir(bare_dir) is None
-    assert _ops._acquire_active_lease(bare_dir, tmp_path / "cache") is None
-    assert _ops._other_active_leases(bare_dir, tmp_path / "cache") == []
+    assert git.acquire_active_lease(bare_dir, tmp_path / "cache") is None
+    assert git.other_active_leases(bare_dir, tmp_path / "cache") == []
 
 
 def test_active_leases_detect_live_siblings_ignore_self_and_prune_stale_pids(
@@ -67,13 +67,13 @@ def test_active_leases_detect_live_siblings_ignore_self_and_prune_stale_pids(
     _, work = repos
     cache = tmp_path / "cache"
     # No lease directory yet -> empty.
-    assert _ops._other_active_leases(work, cache) == []
+    assert git.other_active_leases(work, cache) == []
 
     # Acquire own lease: own PID is never reported as another active session.
-    own = _ops._acquire_active_lease(work, cache)
+    own = git.acquire_active_lease(work, cache)
     assert own is not None and own.is_file()
     assert own.read_text(encoding="utf-8").strip() == str(os.getpid())
-    assert _ops._other_active_leases(work, cache) == []
+    assert git.other_active_leases(work, cache) == []
 
     # Unrelated prefix and malformed suffix files are ignored.
     lease_dir = cache / "git-active"
@@ -82,7 +82,7 @@ def test_active_leases_detect_live_siblings_ignore_self_and_prune_stale_pids(
     prefix = _ops._lease_prefix(common)
     (lease_dir / "deadbeefdeadbeef-99999").write_text("99999", encoding="utf-8")
     (lease_dir / f"{prefix}-notapid").write_text("bad", encoding="utf-8")
-    assert _ops._other_active_leases(work, cache) == []
+    assert git.other_active_leases(work, cache) == []
 
     # Live sibling PID (succeeds or raises PermissionError) is detected;
     # dead PID (ProcessLookupError) is unlinked automatically.
@@ -102,8 +102,9 @@ def test_active_leases_detect_live_siblings_ignore_self_and_prune_stale_pids(
         if pid != 515151:
             raise OSError("unexpected")
 
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(os, "kill", fake_kill)
-    assert _ops._other_active_leases(work, cache) == [515151, 616161]
+    assert git.other_active_leases(work, cache) == [515151, 616161]
     assert not stale_file.exists()
     assert live_file.exists() and eperm_file.exists()
 
@@ -116,7 +117,82 @@ def test_active_leases_detect_live_siblings_ignore_self_and_prune_stale_pids(
     # Read-only / failing cache mkdir returns None without raising.
     blocking = tmp_path / "blocker"
     blocking.write_text("file-not-dir", encoding="utf-8")
-    assert _ops._acquire_active_lease(work, blocking) is None
+    assert git.acquire_active_lease(work, blocking) is None
+
+
+def test_windows_liveness_probe_never_calls_os_kill_and_supports_custom_probe(
+    repos: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Kernel32:
+        def __init__(self, handle: int, code: int | None) -> None:
+            self.handle = handle
+            self.code = code
+            self.closed: list[int] = []
+
+        def OpenProcess(self, access: int, inherit: bool, pid: int) -> int:
+            assert access == 0x1000 and inherit is False and pid == 4242
+            return self.handle
+
+        def GetExitCodeProcess(self, handle: int, out: Any) -> int:
+            if self.code is None:
+                return 0
+            out._obj.value = self.code
+            return 1
+
+        def CloseHandle(self, handle: int) -> None:
+            self.closed.append(handle)
+
+    def probe(dll: _Kernel32, error: int = 0) -> bool:
+        return _ops._pid_alive_windows(4242, kernel32=dll, last_error=lambda: error)
+
+    # No handle: ERROR_ACCESS_DENIED means the process exists; anything else is gone.
+    assert probe(_Kernel32(0, None), error=5) is True
+    assert probe(_Kernel32(0, None), error=87) is False
+    # Open handle: STILL_ACTIVE is alive, exited code is dead, query failure is alive.
+    for dll, expected in ((_Kernel32(7, 259), True), (_Kernel32(7, 0), False)):
+        assert probe(dll) is expected
+        assert dll.closed == [7]
+    failing = _Kernel32(7, None)
+    assert probe(failing) is True
+    assert failing.closed == [7]
+
+    if sys.platform == "win32":
+        assert _ops._pid_alive_windows(os.getpid()) is True
+    else:
+        with pytest.raises(AttributeError):
+            _ops._pid_alive_windows(os.getpid())
+        with pytest.raises(AttributeError):
+            _ops._last_error()
+
+    # On win32, _pid_alive dispatches to _pid_alive_windows and never calls os.kill.
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    def forbid_kill(pid: int, sig: int) -> None:
+        raise AssertionError(f"os.kill({pid}, {sig}) must not be called on Windows")
+
+    monkeypatch.setattr(os, "kill", forbid_kill)
+    seen: list[int] = []
+
+    def fake_win_probe(pid: int) -> bool:
+        seen.append(pid)
+        return pid == 7777
+
+    monkeypatch.setattr(_ops, "_pid_alive_windows", fake_win_probe)
+    assert _ops._pid_alive(7777) is True
+    assert _ops._pid_alive(8888) is False
+    assert seen == [7777, 8888]
+
+    # Custom alive= callback overrides the default OS probe cleanly.
+    _, work = repos
+    cache = tmp_path / "cache-custom"
+    live_lease = git.acquire_active_lease(work, cache, pid=91001)
+    dead_lease = git.acquire_active_lease(work, cache, pid=91002)
+    assert live_lease is not None and dead_lease is not None
+    assert git.other_active_leases(work, cache, alive=lambda pid: pid == 91001) == [
+        91001
+    ]
+    assert live_lease.exists()
+    assert not dead_lease.exists()
 
 
 def test_linked_worktree_shares_active_lease_key_with_main_checkout(
@@ -127,8 +203,8 @@ def test_linked_worktree_shares_active_lease_key_with_main_checkout(
     git.worktree_add(work, wt, "HEAD", detach=True)
     cache = tmp_path / "cache"
 
-    main_lease = _ops._acquire_active_lease(work, cache, pid=70001)
-    wt_lease = _ops._acquire_active_lease(wt, cache, pid=70002)
+    main_lease = git.acquire_active_lease(work, cache, pid=70001)
+    wt_lease = git.acquire_active_lease(wt, cache, pid=70002)
     assert main_lease is not None and wt_lease is not None
     # Both share the exact same resolved common-dir hash prefix.
     assert main_lease.name.split("-")[0] == wt_lease.name.split("-")[0]

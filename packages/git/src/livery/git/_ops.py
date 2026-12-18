@@ -22,12 +22,13 @@ import hashlib
 import os
 import re
 import shutil
+import sys
 import tempfile
-from collections.abc import Collection, Generator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import livery.toolroom.tools as tools
@@ -1452,10 +1453,51 @@ def _lease_prefix(common_dir: Path) -> str:
     return hashlib.sha256(str(common_dir.resolve()).encode("utf-8")).hexdigest()[:16]
 
 
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_ERROR_ACCESS_DENIED = 5
+_STILL_ACTIVE = 259
+
+
+def _kernel32() -> Any:
+    # Windows only: elsewhere ctypes has no WinDLL and this raises. Looked
+    # up by name because type stubs define it on Windows alone.
+    import ctypes
+
+    return getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)  # noqa: B009
+
+
+def _last_error() -> int:
+    import ctypes
+
+    return int(getattr(ctypes, "get_last_error")())  # noqa: B009
+
+
+def _pid_alive_windows(
+    pid: int, *, kernel32: Any = None, last_error: Callable[[], int] = _last_error
+) -> bool:
+    # Windows os.kill terminates the process or sends CTRL_C_EVENT for signal 0,
+    # so probe the kernel handle and exit code instead.
+    import ctypes
+
+    dll = kernel32 if kernel32 is not None else _kernel32()
+    handle = dll.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return last_error() == _ERROR_ACCESS_DENIED
+    try:
+        code = ctypes.c_ulong()
+        if not dll.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return True
+        return code.value == _STILL_ACTIVE
+    finally:
+        dll.CloseHandle(handle)
+
+
 def _pid_alive(pid: int) -> bool:
     """Whether process *pid* currently exists on this machine."""
     if pid <= 0:
         return False
+    if sys.platform == "win32":
+        return _pid_alive_windows(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -1467,7 +1509,7 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _acquire_active_lease(
+def acquire_active_lease(
     root: Path, cache_dir: Path, *, pid: int | None = None
 ) -> Path | None:
     """Create a PID lease file for *root*'s common git dir under *cache_dir*.
@@ -1489,12 +1531,19 @@ def _acquire_active_lease(
     return lease_path
 
 
-def _other_active_leases(
-    root: Path, cache_dir: Path, *, self_pid: int | None = None
+def other_active_leases(
+    root: Path,
+    cache_dir: Path,
+    *,
+    self_pid: int | None = None,
+    alive: Callable[[int], bool] | None = None,
 ) -> list[int]:
     """Sorted PIDs of other live processes holding an active lease for *root*.
 
     Stale lease files belonging to dead processes are unlinked as a side effect.
+    Pass *alive* to supply a custom process-liveness probe (such as
+    ``livery.footman.alive``); defaults to an OS-appropriate probe that uses
+    Win32 ``OpenProcess`` on Windows and ``os.kill(pid, 0)`` on POSIX.
     """
     common = _common_git_dir(root)
     if common is None:
@@ -1504,7 +1553,8 @@ def _other_active_leases(
         return []
     prefix = f"{_lease_prefix(common)}-"
     me = os.getpid() if self_pid is None else self_pid
-    alive: list[int] = []
+    probe = _pid_alive if alive is None else alive
+    live: list[int] = []
     for entry in lease_dir.iterdir():
         if not entry.name.startswith(prefix):
             continue
@@ -1514,9 +1564,9 @@ def _other_active_leases(
         pid = int(suffix)
         if pid == me:
             continue
-        if _pid_alive(pid):
-            alive.append(pid)
+        if probe(pid):
+            live.append(pid)
         else:
             with suppress(OSError):
                 entry.unlink(missing_ok=True)
-    return sorted(alive)
+    return sorted(live)

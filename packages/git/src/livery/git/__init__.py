@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from livery.git._marks import identity as identity
     from livery.git._marks import unsigned as unsigned
     from livery.git._ops import GitError as GitError
+    from livery.git._ops import acquire_active_lease as acquire_active_lease
     from livery.git._ops import add as add
     from livery.git._ops import add_remote as add_remote
     from livery.git._ops import amend_all as amend_all
@@ -97,6 +98,7 @@ if TYPE_CHECKING:
     from livery.git._ops import object_id as object_id
     from livery.git._ops import object_ids as object_ids
     from livery.git._ops import oneline as oneline
+    from livery.git._ops import other_active_leases as other_active_leases
     from livery.git._ops import position as position
     from livery.git._ops import push as push
     from livery.git._ops import push_force as push_force
@@ -187,6 +189,7 @@ __all__ = [
     "Skipped",
     "StateStore",
     "__version__",
+    "acquire_active_lease",
     "add",
     "add_remote",
     "amend_all",
@@ -255,6 +258,7 @@ __all__ = [
     "object_id",
     "object_ids",
     "oneline",
+    "other_active_leases",
     "position",
     "push",
     "push_force",
@@ -322,6 +326,7 @@ _EXPORTS: dict[str, str] = {
     "Series": "livery.git._store",
     "Skipped": "livery.git._store",
     "StateStore": "livery.git._store",
+    "acquire_active_lease": "livery.git._ops",
     "add": "livery.git._ops",
     "add_remote": "livery.git._ops",
     "amend_all": "livery.git._ops",
@@ -390,6 +395,7 @@ _EXPORTS: dict[str, str] = {
     "object_id": "livery.git._ops",
     "object_ids": "livery.git._ops",
     "oneline": "livery.git._ops",
+    "other_active_leases": "livery.git._ops",
     "position": "livery.git._ops",
     "push": "livery.git._ops",
     "push_force": "livery.git._ops",

@@ -308,10 +308,11 @@ def _pump(item: WorkItem[Any]) -> Any:
     error: BaseException | None = None
     stack_text = ""
     timed_out = False
+    cancelled = False
     out_buf, err_buf = io.StringIO(), io.StringIO()
 
     def drive() -> Any:
-        nonlocal timed_out
+        nonlocal timed_out, cancelled
         if not maker._is_gen:
             produced = maker._fn(*item._args, **item._kwargs)
             if inspect.iscoroutine(produced):
@@ -371,7 +372,8 @@ def _pump(item: WorkItem[Any]) -> Any:
                 timed_out = True
                 gen.close()
                 return None
-            if _context._aborting.is_set() and not ctx.keep_going:
+            if _context.abort_reaches(ctx.keep_going):
+                cancelled = True
                 gen.close()
                 return None
 
@@ -451,6 +453,8 @@ def _pump(item: WorkItem[Any]) -> Any:
     duration = time.perf_counter() - start
     if timed_out:
         code = 124
+    elif cancelled:
+        code = 130 if _context._abort_full.is_set() else 1
     elif exit_code is not None:
         code = exit_code
     elif error is not None:
@@ -480,6 +484,7 @@ def _pump(item: WorkItem[Any]) -> Any:
                         stderr=err_buf.getvalue(),
                         duration=duration,
                         timed_out=timed_out,
+                        cancelled=cancelled,
                         address=addr,
                         audit=(*audit, _audit_entry("review", name, None)),
                     )
@@ -507,6 +512,7 @@ def _pump(item: WorkItem[Any]) -> Any:
         stderr=err_buf.getvalue(),
         duration=duration,
         timed_out=timed_out,
+        cancelled=cancelled,
         address=addr,
         audit=audit,
         started=start,
@@ -562,6 +568,7 @@ def _pump(item: WorkItem[Any]) -> Any:
                     stderr=result.stderr,
                     duration=result.duration,
                     timed_out=result.timed_out,
+                    cancelled=result.cancelled,
                     address=result.address,
                     audit=(*result.audit, _audit_entry("observe", name, exc.code)),
                 )
@@ -576,6 +583,7 @@ def _pump(item: WorkItem[Any]) -> Any:
                     stderr=result.stderr,
                     duration=result.duration,
                     timed_out=result.timed_out,
+                    cancelled=result.cancelled,
                     address=result.address,
                     audit=(*result.audit, _audit_entry("observe", name, None)),
                 )
