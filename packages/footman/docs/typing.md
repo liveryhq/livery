@@ -50,25 +50,32 @@ sorts each parameter into a position or a flag.
 
 ## Naming an option without a value
 
-Every option may be named on its own:
+Value-taking options require `=` by default, so a forgotten `=` such as
+`fm build --profile check` is refused at parse time rather than silently
+taking the default and running `check` as a second task.
+
+When an option genuinely has a three-way meaning (omitted, named bare for its
+default, or given an explicit value), opt in with `bare()`:
 
 ```sh
-fm build --target        # the default, and asked for on purpose
-fm build                 # the default, with no opinion expressed
-fm build --target=prod   # a value
+fm build --profile              # the default, and asked for on purpose
+fm build                        # the default, with no opinion expressed
+fm build --profile=other.json   # an explicit value
 ```
 
-A bare `--target` binds exactly what absence would have bound, since the same
+A bare `--profile` binds exactly what absence would have bound, since the same
 `env()`-then-default ladder runs, so on its own it changes nothing. What it
 adds is that somebody named it, which `given()` reports:
 
 
 ```python
-from livery.footman import task, given
+from pathlib import Path
+from typing import Annotated
+from livery.footman import bare, given, task
 
 
 @task
-def build(*, profile: Path = Path("build-profile.json")):
+def build(*, profile: Annotated[Path, bare()] = Path("build-profile.json")):
     """Build, and write a trace when asked for one."""
     if given("profile"):
         trace_to(profile)
@@ -79,16 +86,17 @@ def build(*, profile: Path = Path("build-profile.json")):
 default. A value alone could never separate the first two, because both hand
 the body the same path.
 
-**Supplied means the caller**: an option on the line (bare or attached), a
-keyword on a body call, a piped `stdin` payload, an answered `ask()` prompt.
+**Supplied means the caller**: an option on the line (bare on a `bare()`
+option, or attached with `=`), a keyword on a body call, a piped `stdin`
+payload, an answered `ask()` prompt.
 **Not supplied means footman worked it out**: an `env()` fallback, which is
 ambient and answers for nobody in particular, or the declared default. A body
 call says the same thing a command line does (`build(profile=…)` reads as
 given, `build()` does not) and a called task never inherits its caller's
 answer.
 
-A parameter with no default has no absence to mean, so naming it bare is still
-the taught `=`-attachment error.
+A parameter with no default, or a value-taking option without `bare()`, refuses
+bare mentions with the taught `=`-attachment error.
 
 ## A default computed when the task runs
 

@@ -1239,9 +1239,9 @@ def test_a_hidden_parameter_is_out_of_the_listings_and_nothing_else():
         f for _, f in usage_parts("fm", ["deploy"], task, show_hidden=True)
     )
 
-    # Hiding and completing are different questions — a long machine-facing
+    # Hiding and completing are different questions: a long machine-facing
     # flag is the one you most want spelled for you.
-    assert "--legacy" in complete(tree, ["fm", "deploy", "x", "--"])
+    assert "--legacy=" in complete(tree, ["fm", "deploy", "x", "--"])
 
     run(tasks, "deploy prod --legacy=old")
     assert seen == {"target": "prod", "legacy": "old"}

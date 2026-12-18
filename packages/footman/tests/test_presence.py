@@ -10,7 +10,7 @@ import pytest
 
 from livery.footman import _manifest, given
 from livery.footman._executor import run_chain
-from livery.footman._params import ask, env, forward
+from livery.footman._params import ask, bare, env, forward
 from livery.footman._registry import Group
 from livery.footman._split import split_chain
 
@@ -18,8 +18,10 @@ from livery.footman._split import split_chain
 # annotation into a string resolved against module globals — a name local to a
 # test or helper silently fails to resolve and the parameter falls back to text.
 Target = Annotated[str, env("BUILD_TARGET")]
+BareTarget = Annotated[str, bare()]
 Fix = Annotated[bool, forward]
 Asked = Annotated[str, ask()]
+BareAsked = Annotated[str, ask(), bare()]
 ForwardedTarget = Annotated[str, forward]
 
 
@@ -59,9 +61,18 @@ def test_a_value_equal_to_the_default_is_still_given():
 
 
 def test_a_bare_mention_is_the_default_asked_for():
-    # The spelling the whole change exists to allow: `--target` with no value
-    # binds what absence would have bound, and says someone wanted it.
-    assert _string_target("build --target") == ("fallback", True)
+    # Opt-in bare(): `--target` with no value binds what absence would have
+    # bound, and says someone wanted it.
+    seen: dict[str, object] = {}
+
+    def tasks(reg):
+        @reg.task
+        def build(*, target: BareTarget = "fallback") -> None:
+            seen["value"] = target
+            seen["given"] = given("target")
+
+    _run(tasks, "build --target")
+    assert (seen["value"], seen["given"]) == ("fallback", True)
 
 
 def test_a_flag_is_given_however_it_is_spelled():
@@ -219,7 +230,7 @@ def test_a_bare_mention_skips_the_question(monkeypatch):
 
     def tasks(reg):
         @reg.task
-        def release(*, version: Asked = "patch") -> None:
+        def release(*, version: BareAsked = "patch") -> None:
             seen["value"] = version
             seen["given"] = given("version")
 

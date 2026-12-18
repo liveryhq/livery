@@ -512,11 +512,14 @@ class NotConfirmed(Exception):
         super().__init__(f"{task}: not confirmed")
 
 
-def _ask_confirm(message: str, *, no_input: bool) -> bool:
-    """The `@task(confirm=)` gate. Off a terminal or under `--no-input` the
-    answer is no — like just and go-task, a confirm fails without `--yes`
-    rather than proceeding unasked. Asked on stderr before output routing."""
-    if no_input or not context._stdin_is_tty():
+def _ask_confirm(
+    message: str, *, no_input: bool, dry_run: bool = False, machine_read: bool = False
+) -> bool:
+    """The `@task(confirm=)` gate. Off a terminal or under `--no-input`,
+    `--dry-run`, or `--json`, the answer is no — a confirm fails without
+    `--yes` rather than proceeding unasked or blocking. Asked on stderr before
+    output routing."""
+    if no_input or dry_run or machine_read or not context._stdin_is_tty():
         return False
     reply = context._prompt_core(f"{message} [y/N] ", default="n")
     return reply.strip().lower() in ("y", "yes")
@@ -539,6 +542,7 @@ def _gate_confirms(
     assume_yes = bool(cfg.get("assume_yes"))
     no_input = bool(cfg.get("no_input"))
     dry_run = bool(cfg.get("dry_run"))
+    machine_read = bool(cfg.get("machine_read"))
     kept: list[Segment] = []
     denied: list[_executor.TaskResult] = []
     answers: dict[Any, bool] = {}
@@ -556,6 +560,7 @@ def _gate_confirms(
                 assume_yes=assume_yes,
                 no_input=no_input,
                 dry_run=dry_run,
+                machine_read=machine_read,
             )
         if answers[key]:
             kept.append(seg)
@@ -567,7 +572,13 @@ def _gate_confirms(
 
 
 def _answer_confirm(
-    task: str, message: str, *, assume_yes: bool, no_input: bool, dry_run: bool
+    task: str,
+    message: str,
+    *,
+    assume_yes: bool,
+    no_input: bool,
+    dry_run: bool,
+    machine_read: bool = False,
 ) -> bool:
     """The one confirm ladder, whichever moment asks — a segment gate, a
     node gate, a body call: `--yes` answers first, a rehearsal assumes yes
@@ -576,7 +587,9 @@ def _answer_confirm(
     return (
         assume_yes
         or (dry_run and _dry_confirm(task, message))
-        or _ask_confirm(message, no_input=no_input)
+        or _ask_confirm(
+            message, no_input=no_input, dry_run=dry_run, machine_read=machine_read
+        )
     )
 
 
@@ -606,6 +619,7 @@ def _gate_node_confirms(
     assume_yes = bool(cfg.get("assume_yes"))
     no_input = bool(cfg.get("no_input"))
     dry_run = bool(cfg.get("dry_run"))
+    machine_read = bool(cfg.get("machine_read"))
     for n in _toposort(nodes):
         message = task_confirm(n.fn)
         if not message or n.result is not None:
@@ -618,6 +632,7 @@ def _gate_node_confirms(
                 assume_yes=assume_yes,
                 no_input=no_input,
                 dry_run=dry_run,
+                machine_read=machine_read,
             )
         if not answers[key]:
             n.result = _not_confirmed(n.seg)
@@ -720,6 +735,7 @@ def confirm_gate(
         assume_yes=ctx.assume_yes,
         no_input=ctx.no_input,
         dry_run=ctx.dry_run,
+        machine_read=ctx.machine_read,
     ):
         return None
     return _not_confirmed(seg)

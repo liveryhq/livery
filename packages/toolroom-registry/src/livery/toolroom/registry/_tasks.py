@@ -554,8 +554,8 @@ def list_(
     """The curated tools: version, in-process capability, stub state.
 
     Every curated tool is listed by default, absent ones included — the
-    version column says `not installed`. `--show installed` narrows to what
-    this machine can actually run, `--show missing` to what it can't.
+    version column says `not installed`. `--show=installed` narrows to what
+    this machine can actually run, `--show=missing` to what it can't.
 
     A *present* tool whose version will not read is a different fact from an
     absent one, and the column says which: `unreadable (timed out after

@@ -304,7 +304,7 @@ def _validate_value(value: Any, peeled: _coerce.Peeled, label: str) -> Any:
     for a CLI token (choices, bounds, path)."""
     choices = _coerce.all_choices(peeled.element)
     if choices is not None:
-        shown = str(value.value) if isinstance(value, enum.Enum) else str(value)
+        shown = _coerce.token_of(value) if isinstance(value, enum.Enum) else str(value)
         tags = _coerce.element_tags(peeled.element)
         # A mixed union (`Literal['a','b'] | int`) accepts a choice member OR a
         # value that coerces to one of its tags — reject only when neither fits.
@@ -631,12 +631,13 @@ def _prompt_param(
     one pipeline."""
     marker = peeled.ask
     assert marker is not None  # bind only calls this when ask() is present
-    if (ctx is not None and ctx.no_input) or not context._stdin_is_tty():
+    if not context._is_attended(ctx):
         if default is not _MISSING:
             return "", default
         raise ValueError(
             f"--{cli} is required and nothing supplied it — pass --{cli} "
-            f"(a terminal is needed to prompt; --no-input and --json never ask)."
+            f"(a terminal is needed to prompt; --no-input, --dry-run, and "
+            f"--json never ask)."
         )
 
     def note(text: str) -> None:
@@ -661,7 +662,7 @@ def _prompt_param(
                         label,
                         options,
                         multiple=peeled.multiple,
-                        no_input=ctx is not None and ctx.no_input,
+                        no_input=not context._is_attended(ctx),
                     )
                 except RuntimeError as exc:  # a bad number: say so, re-show
                     note(f"  {exc}")

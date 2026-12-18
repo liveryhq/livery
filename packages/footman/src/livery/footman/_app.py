@@ -150,33 +150,48 @@ def _print_version(json_mode: bool) -> int:
     return 0
 
 
+_CORE_GLOBAL_KEYS: frozenset[str] = frozenset(
+    name.lstrip("-").replace("-", "_") for name in _split._GLOBAL_KIND
+)
+
+
 def _globals_to_dict(tokens: list[str]) -> dict[str, object]:
     """Interpret the splitter's canonical global tokens into a flat mapping."""
     result: dict[str, object] = {}
     for tok in tokens:
         name = tok.split("=", 1)[0]
-        if not name.startswith("--") and name not in _split._GLOBAL_KIND:
-            # A lenient pre-discovery walk carries unknown dash tokens
-            # through for the authoritative parse to teach — but stripping
-            # the dashes here quietly made the misspelling ACT first:
-            # `-version=1` drove `--version` and exited 0, and
-            # `-install-completion=zsh` would have edited a shell rc, all
-            # before the parse that refuses `-version` ever ran. An unknown
-            # spelling populates nothing; the refusal stays the answer.
+        if name in _split._GLOBAL_KIND:
+            key = name.lstrip("-").replace("-", "_")
+            if "=" in tok:  # a value attached by the splitter (--name=value)
+                result[key] = tok.split("=", 1)[1]
+            elif _split._GLOBAL_KIND.get(name) == "flag":
+                result[key] = True
+            else:
+                # A value-taking global named bare. It carries presence and no
+                # value, so it reads as the empty string and the consumer resolves
+                # what that means — `--describe` the whole tree, `--color` the
+                # ambient decision. It used to read as `True`, which made every
+                # consumer test the *type* of the value to learn how it was
+                # spelled; that union is what this removes.
+                result[key] = ""
             continue
-        key = name.lstrip("-").replace("-", "_")
-        if "=" in tok:  # a value attached by the splitter (--name=value)
-            result[key] = tok.split("=", 1)[1]
-        elif _split._GLOBAL_KIND.get(name) == "flag":
-            result[key] = True
-        else:
-            # A value-taking global named bare. It carries presence and no
-            # value, so it reads as the empty string and the consumer resolves
-            # what that means — `--describe` the whole tree, `--color` the
-            # ambient decision. It used to read as `True`, which made every
-            # consumer test the *type* of the value to learn how it was
-            # spelled; that union is what this removes.
-            result[key] = ""
+        # A lenient pre-discovery walk carries unknown dash tokens through for
+        # the authoritative parse to teach. Only well-formed kebab-case plugin
+        # globals (`--env-file`, `--profile`) that do not collide with a core
+        # key enter `inv.cli`; malformed or misspelled spellings (`-version=1`,
+        # `--install_completion=zsh`, `---version=1`) are skipped so they never
+        # trigger core actions before strict parsing refuses them.
+        if (
+            not name.startswith("--")
+            or name.startswith("---")
+            or "_" in name
+            or len(name) <= 2
+        ):
+            continue
+        key = name[2:].replace("-", "_")
+        if key in _CORE_GLOBAL_KEYS:
+            continue
+        result[key] = tok.split("=", 1)[1] if "=" in tok else ""
     return result
 
 
@@ -400,7 +415,11 @@ def _base_tree(
 
 
 def _discover_files(
-    g: dict[str, object], wants_help: bool, bare: bool
+    g: dict[str, object],
+    wants_help: bool,
+    bare: bool,
+    argv: list[str] | None = None,
+    after: int = 0,
 ) -> Discovery | int:
     """Resolve the task files to load and the merged config for this cwd.
 
@@ -433,6 +452,21 @@ def _discover_files(
         # (`-f` names a file that wasn't there — total control includes the
         # miss, so it keeps today's teaching rather than a surprise base.)
         return found
+
+    json_mode = bool(g.get("json"))
+    if argv:
+        try:
+            _split._parse_globals(argv, 0)
+        except _split.ChainError as exc:
+            return _refuse(json_mode, str(exc))
+    if (g.get("list") or g.get("tree")) and argv and after < len(argv):
+        flag = "--tree" if g.get("tree") else "--list"
+        target = argv[after]
+        return _refuse(
+            json_mode,
+            f"{flag} lists tasks and does not run them (got {target!r}); "
+            f"use `{_brand.prog} --help {target}` to inspect a task or group",
+        )
 
     cfg = found.cfg
     looked = g.get("tasks_file") or cfg.get("tasks") or _brand.tasks_file
@@ -1196,7 +1230,13 @@ def _plugins_report(reg: registry.Group) -> int:
     return 0
 
 
-def _where(root: registry.Group, tree: dict[str, Any], dotted: str) -> int:
+def _where(
+    root: registry.Group,
+    tree: dict[str, Any],
+    dotted: str,
+    *,
+    json_mode: bool = False,
+) -> int:
     # Strict, like every address surface: `docs..serve` or a trailing dot is
     # an error, never silently normalised away.
     path = dotted.split(".")
@@ -1206,8 +1246,10 @@ def _where(root: registry.Group, tree: dict[str, Any], dotted: str) -> int:
         fn = _executor.resolve(root, path)
     except (KeyError, IndexError):
         names = _split.flat_addresses(tree)
-        _error(f"--where: unknown task {dotted!r}{_split._did_you_mean(dotted, names)}")
-        return EX_USAGE
+        return _refuse(
+            json_mode,
+            f"--where: unknown task {dotted!r}{_split._did_you_mean(dotted, names)}",
+        )
     chain = _discover.shadow_chain(fn)
     lines = []
     for index, member in enumerate(chain):
@@ -1219,8 +1261,7 @@ def _where(root: registry.Group, tree: dict[str, Any], dotted: str) -> int:
         # "am I overriding something, and where is it?" is one command.
         lines.append(where if index == 0 else f"{where}   (shadowed)")
     if not lines:
-        _error(f"--where: cannot locate source for {dotted!r}")
-        return EX_USAGE
+        return _refuse(json_mode, f"--where: cannot locate source for {dotted!r}")
     print("\n".join(lines))
     return 0
 
@@ -1248,6 +1289,10 @@ def _contract_entry(address: str, task: dict[str, Any]) -> dict[str, Any]:
             # the completer saw at build time), not contract — a snapshot
             # that pinned them would flap between machines.
             spec.pop("choices", None)
+        if spec.get("computed"):
+            # A computed default is machine/environment-dependent runtime data,
+            # not static contract; omit it so `--describe` stays reproducible.
+            spec.pop("default", None)
         params.append(spec)
     entry: dict[str, Any] = {
         "task": address,
@@ -1271,7 +1316,13 @@ def _contract_entry(address: str, task: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
-def _describe_contract(tree: dict[str, Any], target: object, argv_rest: bool) -> int:
+def _describe_contract(
+    tree: dict[str, Any],
+    target: object,
+    argv_rest: bool,
+    *,
+    json_mode: bool = False,
+) -> int:
     """`--describe[=ADDR]`: the input+output contract as one JSON document.
 
     Bare, it hands an agent the entire API — every task's params and declared
@@ -1288,8 +1339,10 @@ def _describe_contract(tree: dict[str, Any], target: object, argv_rest: bool) ->
             # `fm --describe check` reads as bare --describe plus a run of
             # `check` — surely not what was meant. Teach the `=` spelling
             # rather than silently describing everything.
-            _error("--describe: name the address in the value — --describe=<addr>")
-            return EX_USAGE
+            return _refuse(
+                json_mode,
+                "--describe: name the address in the value — --describe=<addr>",
+            )
         entries = [
             _contract_entry(address, node)
             for address, node in sorted(_iter_task_nodes(tree, ""))
@@ -1314,11 +1367,11 @@ def _describe_contract(tree: dict[str, Any], target: object, argv_rest: bool) ->
                 ]
         except (KeyError, IndexError):
             names = _split.flat_addresses(tree) + list(_describe.iter_group_paths(tree))
-            _error(
+            return _refuse(
+                json_mode,
                 f"--describe: unknown task or group {dotted!r}"
-                f"{_split._did_you_mean(dotted, names)}"
+                f"{_split._did_you_mean(dotted, names)}",
             )
-            return EX_USAGE
     print(json.dumps({"schema": 1, "tasks": entries}, indent=2))
     return 0
 
@@ -2347,7 +2400,9 @@ def _execute(
         return _refuse(bool(g.get("json")), str(exc))
     # "Bare" means no chain was asked for — globals-only lines (`fm --json`,
     # `fm -k`) are listing-shaped, exactly like they are when tasks exist.
-    found = _discover_files(g, wants_help, bare=after >= len(argv))
+    found = _discover_files(
+        g, wants_help, bare=after >= len(argv), argv=argv, after=after
+    )
     if isinstance(found, int):
         return found
     files, cfg = found.files, found.cfg
@@ -2648,20 +2703,61 @@ def _run_tree_body(
 
     show_hidden = bool(g.get("all"))
 
+    # Validate leading globals strictly against core and mounted plugin globals
+    # before dispatching inspection surfaces (`--help`, `--plugins`, `--where`,
+    # `--describe`, `--list`, `--tree`), so unknown globals never slip past
+    # the lenient pre-discovery parse.
+    plugin_flags: dict[str, str] = {}
+    for opt in tree.get("globals", ()):
+        if opt["kind"] == "flag":
+            plugin_flags["--" + opt["name"]] = "flag"
+            plugin_flags["--no-" + opt["name"]] = "flag"
+        else:
+            plugin_flags["--" + opt["name"]] = "option?"
+    try:
+        _split._parse_globals(argv, 0, tree=tree, plugin=plugin_flags)
+    except _split.ChainError as exc:
+        return _refuse(json_mode, str(exc))
+
     live = _choices_resolver(reg)
     if _wants_help(argv):
-        return _print_help(tree, argv, after, show_hidden, live)
+        try:
+            return _print_help(tree, argv, after, show_hidden, live)
+        except _manifest.CompleterError as exc:
+            return _refuse(json_mode, str(exc))
 
     if g.get("plugins"):
         return _plugins_report(reg)
 
     if g.get("where"):
-        # Deliberately plain under --json too: `file:line` already is the
-        # machine format.
-        return _where(reg, tree, str(g["where"]))
+        # Deliberately plain under --json on success (`file:line` already is
+        # the machine format); refusals honour the --json error envelope.
+        return _where(reg, tree, str(g["where"]), json_mode=json_mode)
 
     if (describe := g.get("describe")) is not None:
-        return _describe_contract(tree, describe, after < len(argv))
+        return _describe_contract(
+            tree, describe, after < len(argv), json_mode=json_mode
+        )
+
+    if g.get("list") or g.get("tree"):
+        if after < len(argv):
+            flag = "--tree" if g.get("tree") else "--list"
+            target = argv[after]
+            return _refuse(
+                json_mode,
+                f"{flag} lists tasks and does not run them (got {target!r}); "
+                f"use `{_brand.prog} --help {target}` to inspect a task or group",
+            )
+        if json_mode:
+            print(json.dumps({"schema": 1, "tree": tree}, indent=2))
+            return 0
+        if g.get("tree"):
+            _print_tree(tree, show_hidden)
+        else:
+            _print_list(tree, show_hidden)
+        if tree["tasks"] or tree["groups"]:
+            _print_footer()
+        return 0
 
     try:
         globals_, segments = _split.split_chain(tree, argv, live)

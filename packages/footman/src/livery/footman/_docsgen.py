@@ -352,6 +352,7 @@ _API_SECTIONS: list[tuple[str, str, list[str]]] = [
             "check",
             "default",
             "doc",
+            "bare",
             "ask",
             "Secret",
         ],
