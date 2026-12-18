@@ -1,6 +1,6 @@
 # Extracting pytest plugins out of `livery-workshop`
 
-Status: Phase 1 complete, Phase 2 next (2026-12-18; completes `#1736` P2b and closes `PP1`).
+Status: Phase 2 complete, Phase 3 next (2026-12-18; completes `#1736` P2b and closes `PP1`).
 
 ## Ground-truth contracts (do not violate)
 
@@ -59,10 +59,10 @@ Status: Phase 1 complete, Phase 2 next (2026-12-18; completes `#1736` P2b and cl
   - Update docs and golden `pytest.toml` fixtures.
 
 **Acceptance:**
-- [ ] `git grep -n '_pytest_triggers\|livery-workshop-triggers\|--workshop-trigger\|only_at\|also_at' packages/ tests/ docs/` prints 0 production/docs matches.
-- [ ] Regression test proves `fm test --trigger=release` and `fm test -- --setup-plan` write 0 proved-green rows (`PP1`).
-- [ ] Regression test proves isolated wheel test skips `@pytest.mark.scheduled` without installing `livery-extensions-pytest` or `livery-workshop`.
-- [ ] `fm check` exits 0.
+- [x] `git grep -n '_pytest_triggers\|livery-workshop-triggers\|--workshop-trigger\|only_at\|also_at' packages/ tests/ docs/` prints 0 production/docs matches.
+- [x] Regression test proves `fm test --trigger=release` and `fm test -- --setup-plan` write 0 proved-green rows (`PP1`).
+- [x] Regression test proves isolated wheel test skips `@pytest.mark.scheduled` without installing `livery-extensions-pytest` or `livery-workshop`.
+- [x] `fm check` exits 0.
 
 ### Phase 3: Move `_pytest_layout` & opt-in `_pytest_examples`, delete `_pytest_console` & `_pytest_common` (`#1736` P2b)
 

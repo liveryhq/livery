@@ -108,7 +108,10 @@ def run_tests(venv: Path, tree: Path, package_path: str, module: str) -> int:
         )
         return probe.code
     ignores: list[str] = []
-    from livery.extensions.python._backend import _routed_test_ignores
+    from livery.extensions.python._backend import (
+        ISOLATED_TEST_MARKER,
+        _routed_test_ignores,
+    )
     from livery.workshop import discover_packages
 
     if (tree / "workshop.toml").is_file():
@@ -127,6 +130,8 @@ def run_tests(venv: Path, tree: Path, package_path: str, module: str) -> int:
             "pytest",
             f"{package_path}/tests",
             *ignores,
+            "-m",
+            ISOLATED_TEST_MARKER,
             "-p",
             "no:cacheprovider",
         ],

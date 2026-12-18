@@ -447,12 +447,20 @@ def test_without_coverage_the_tests_run_unmetered_and_print_no_preview(
     # On a machine the run takes no meter's options.
     _python.run_test(packages=(thing,), root=tmp_path)
     args, _env = fake.calls[-1]
-    assert args == ("packages/thing/tests",)
+    assert args == (
+        "packages/thing/tests",
+        "-m",
+        _python.TRIGGER_MARKERS["pull-request"],
+    )
     # Inside CI no meter is armed in pytest's environment.
     _in_ci(monkeypatch, "check-a")
     _python.run_test(packages=(thing,), root=tmp_path)
     args, env = fake.calls[-1]
-    assert args == ("packages/thing/tests",)
+    assert args == (
+        "packages/thing/tests",
+        "-m",
+        _python.TRIGGER_MARKERS["pull-request"],
+    )
     assert env is not None and "COVERAGE_PROCESS_START" not in env
 
 
@@ -475,7 +483,12 @@ def test_inside_ci_the_tests_run_metered_and_the_gate_itself_does_not(
     # The meter is armed in pytest's environment alone, with the
     # config's absolute path, and never in the gate's own.
     assert [args for args, _env in fake.calls] == [
-        ("packages/thing/tests", "packages/other/tests")
+        (
+            "packages/thing/tests",
+            "packages/other/tests",
+            "-m",
+            _python.TRIGGER_MARKERS["pull-request"],
+        )
     ]
     env = fake.calls[0][1]
     assert env is not None
@@ -495,8 +508,13 @@ def test_inside_ci_the_tests_run_metered_and_the_gate_itself_does_not(
         packages=(thing, unit), root=tmp_path, trigger="merge", measured=True
     )
     assert [args for args, _env in fake.calls] == [
-        ("packages/thing/tests",),
-        ("packages/thing/tests", "tests", "--workshop-trigger=merge"),
+        ("packages/thing/tests", "-m", _python.TRIGGER_MARKERS["pull-request"]),
+        (
+            "packages/thing/tests",
+            "tests",
+            "-m",
+            _python.TRIGGER_MARKERS["merge"],
+        ),
     ]
     assert not any("--cov" in args for args, _env in fake.calls)
 
@@ -775,10 +793,18 @@ def test_a_machines_run_takes_the_runners_shape_and_a_selection_stands_in(
     # selection, with no meter: measuring is the test extension's to ask.
     fake.calls.clear()
     _python.test(thing, tmp_path, selection=("tests/test_b.py",))
-    assert fake.calls[0][0] == ("packages/thing/tests/test_b.py",)
+    assert fake.calls[0][0] == (
+        "packages/thing/tests/test_b.py",
+        "-m",
+        _python.TRIGGER_MARKERS["pull-request"],
+    )
     fake.calls.clear()
     _python.test(thing, tmp_path)
-    assert fake.calls[0][0] == ("packages/thing/tests",)
+    assert fake.calls[0][0] == (
+        "packages/thing/tests",
+        "-m",
+        _python.TRIGGER_MARKERS["pull-request"],
+    )
 
 
 # --- the leg: its refusals, then what it leaves -------------------------------

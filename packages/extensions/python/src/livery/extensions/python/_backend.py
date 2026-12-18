@@ -310,8 +310,22 @@ SESSION_CONFIG: Query[
     | None
 ] = Query("python.test.session-config")
 
-#: Pytest flags that indicate a narrowed manual invocation rather than a
-#: full item run suitable for per-item recording.
+#: Pytest exit code when no tests were collected.
+EXIT_NO_TESTS = 5
+
+#: Standard pytest ``-m`` marker expressions for each CI trigger.
+TRIGGER_MARKERS: Mapping[str, str] = {
+    "pull-request": "not merge and not scheduled and not release",
+    "merge": "(not scheduled and not release) or merge",
+    "scheduled": "not release or scheduled",
+    "release": "release",
+}
+
+#: Marker expression used by isolated release/verify wheel-test legs.
+ISOLATED_TEST_MARKER = "not scheduled and not release"
+
+#: Pytest flags that indicate a narrowed or dry-run manual invocation rather
+#: than a full item run suitable for per-item proved recording (PP1).
 _ITEM_BYPASS_FLAGS: frozenset[str] = frozenset(
     {
         "-k",
@@ -322,15 +336,66 @@ _ITEM_BYPASS_FLAGS: frozenset[str] = frozenset(
         "--failed-first",
         "--co",
         "--collect-only",
+        "--deselect",
+        "--setup-plan",
+        "--setup-only",
+        "--sw",
+        "--stepwise",
+        "--stepwise-skip",
+        "--sw-skip",
+        "--sw-reset",
     }
 )
 
 
 def _wants_single_session(args: tuple[str, ...]) -> bool:
-    """Whether *args* asks for filtered/manual pytest flags rather than item mode."""
+    """Whether *args* asks for filtered/dry-run pytest flags over item mode."""
     return any(
-        word in _ITEM_BYPASS_FLAGS or word.startswith(("-k=", "-m=")) for word in args
+        word in _ITEM_BYPASS_FLAGS
+        or word.startswith("--deselect=")
+        or (not word.startswith("--") and word.startswith(("-k", "-m")))
+        for word in args
     )
+
+
+def _resolve_trigger(trigger: str, env: Mapping[str, str]) -> str:
+    """Resolve and validate the active CI trigger from *trigger* or *env*."""
+    from livery.workshop import TRIGGER_VARIABLE
+
+    resolved = trigger or env.get(TRIGGER_VARIABLE, "") or "pull-request"
+    if resolved not in TRIGGER_MARKERS:
+        valid = ", ".join(sorted(TRIGGER_MARKERS))
+        fail(f"{resolved!r} is not a CI trigger; the triggers are {valid}")
+    return resolved
+
+
+def _apply_trigger_marker(args: tuple[str, ...], trigger: str) -> tuple[str, ...]:
+    """Return *args* with *trigger*'s ``-m`` applied (combining any user ``-m``)."""
+    expr = TRIGGER_MARKERS[trigger]
+    user_exprs: list[str] = []
+    cleaned: list[str] = []
+    idx = 0
+    while idx < len(args):
+        word = args[idx]
+        if word == "-m" and idx + 1 < len(args):
+            user_exprs.append(args[idx + 1])
+            idx += 2
+            continue
+        if word.startswith("-m="):
+            user_exprs.append(word[3:])
+            idx += 1
+            continue
+        if word.startswith("-m") and not word.startswith("--") and len(word) > 2:
+            user_exprs.append(word[2:])
+            idx += 1
+            continue
+        cleaned.append(word)
+        idx += 1
+    combined = expr
+    for user in user_exprs:
+        if user:
+            combined = f"({combined}) and ({user})"
+    return (*cleaned, "-m", combined)
 
 
 def _is_serial_args(args: tuple[str, ...]) -> bool:
@@ -429,8 +494,8 @@ def run_test(
     the package's directory. When *pytest_args* already names an
     explicit test path or node id under *root*, those targets stand in
     for the package directories so pytest collects only what was named.
-    *trigger* selects that CI trigger's tests,
-    through the workshop's triggers plugin. A *measured* run measures
+    *trigger* selects that CI trigger's tests through pytest's ``-m``
+    marker selection (`TRIGGER_MARKERS`). A *measured* run measures
     coverage over the namespace the configuration names: inside CI the
     tests run metered for the gate job's union, and on a machine the
     run prints the preview a listed extension answers
@@ -443,10 +508,15 @@ def run_test(
     packages no pytest starts, since one handed no path would collect
     the whole configuration.
     """
-    from livery.workshop import WORKSPACE_TESTS
+    from livery.workshop import TRIGGER_VARIABLE, WORKSPACE_TESTS
 
+    env = dict(os.environ)
+    effective_trigger = _resolve_trigger(trigger, env)
     if trigger:
-        pytest_args = (*pytest_args, f"--workshop-trigger={trigger}")
+        env[TRIGGER_VARIABLE] = effective_trigger
+    single_session = (
+        _wants_single_session(pytest_args) or effective_trigger == "release"
+    )
     chosen = selection or {}
     picked: list[str] = []
     item_picked: list[str] = []
@@ -472,10 +542,10 @@ def run_test(
         names = ", ".join(package.path for package in packages)
         print(f"  tests: no test directory in {names}; nothing to collect")
         return
+    pytest_args = _apply_trigger_marker(pytest_args, effective_trigger)
     from livery.workshop import ci_run
 
     run = ci_run()
-    env = dict(os.environ)
     if run is not None:
         # Inside CI a measured run meters the tests, and only
         # them. Coverage's own subprocess variable is armed in
@@ -499,9 +569,7 @@ def run_test(
         from livery.workshop import answer as _answer
 
         item_runner = (
-            _answer(root, ITEM_RUNNER)
-            if not explicit and not _wants_single_session(pytest_args)
-            else None
+            _answer(root, ITEM_RUNNER) if not explicit and not single_session else None
         )
         if item_runner is not None and item_dirs:
             if session_dirs:
@@ -549,7 +617,11 @@ def run_test(
             result = pytest.opts(in_process=False, env=sess_env, nofail=True)(
                 *target_dirs, *sess_args
             )
-            if result.code != 0:
+            if result.code == EXIT_NO_TESTS and effective_trigger == "release":
+                print(
+                    "no test declares the release trigger: nothing to run there, green"
+                )
+            elif result.code != 0:
                 print(result.stdout, end="")
                 print(result.stderr, end="")
                 fail(f"pytest exited {result.code}")
@@ -559,7 +631,7 @@ def run_test(
         desk_item_runner = (
             _answer(root, ITEM_RUNNER)
             if not explicit
-            and not _wants_single_session(pytest_args)
+            and not single_session
             and any(p.test_selection == "on" for p in packages)
             else None
         )
@@ -610,7 +682,21 @@ def run_test(
             sess_env, sess_args = _apply_session_config(
                 root, runner_shaped(env), pytest_args
             )
-            pytest.opts(in_process=False, env=sess_env)(*dirs, *metered, *sess_args)
+            if effective_trigger == "release":
+                result = pytest.opts(in_process=False, env=sess_env, nofail=True)(
+                    *dirs, *metered, *sess_args
+                )
+                if result.code == EXIT_NO_TESTS:
+                    print(
+                        "no test declares the release trigger:"
+                        " nothing to run there, green"
+                    )
+                elif result.code != 0:
+                    print(result.stdout, end="")
+                    print(result.stderr, end="")
+                    fail(f"pytest exited {result.code}")
+            else:
+                pytest.opts(in_process=False, env=sess_env)(*dirs, *metered, *sess_args)
     if run is None and measured:
         import inspect
 
@@ -622,7 +708,7 @@ def run_test(
                 explicit
                 or chosen
                 or trigger not in ("", "pull-request")
-                or _wants_single_session(pytest_args)
+                or single_session
             )
             if "partial" in inspect.signature(preview).parameters:
                 preview(root, packages, partial=narrowed)
@@ -1934,6 +2020,8 @@ def run_isolated_test(
                         str(tests),
                         *ignores,
                         "-q",
+                        "-m",
+                        ISOLATED_TEST_MARKER,
                         "-p",
                         "no:cacheprovider",
                         # pytest derives its rootdir from the test paths and
