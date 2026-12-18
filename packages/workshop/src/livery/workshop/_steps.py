@@ -41,6 +41,7 @@ earlier one ran, and the gate brings the earlier one in
 from __future__ import annotations
 
 import inspect
+import os
 import weakref
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -723,6 +724,27 @@ def option_problems(
     return problems
 
 
+def disabled_in(record: StepRecord, package: Package) -> str:
+    """Which contract file disabled *record* for *package*."""
+    source = f"{package.path}/workshop.toml"
+    try:
+        root: Path | None = package.root
+    except ValueError:
+        root = None
+    if root is not None:
+        root_tables = dict(root_step_options(root))
+        for address in option_addresses(record):
+            for key, value in root_tables.get(address, ()):
+                if key == "enabled" and isinstance(value, bool):
+                    source = "workshop.toml"
+    pkg_tables = dict(package.step_options)
+    for address in option_addresses(record):
+        for key, value in pkg_tables.get(address, ()):
+            if key == "enabled" and isinstance(value, bool):
+                source = f"{package.path}/workshop.toml"
+    return source
+
+
 def enabled(name: str, packages: tuple[Package, ...]) -> tuple[Package, ...]:
     """*packages* minus those that turned the step *name* off, each skip printed."""
     record = step_for(name)
@@ -731,10 +753,8 @@ def enabled(name: str, packages: tuple[Package, ...]) -> tuple[Package, ...]:
         if option_value(record, package, "enabled"):
             kept.append(package)
         else:
-            print(
-                f"  {name}: {package.path} skips (turned off in"
-                f" {package.path}/workshop.toml)"
-            )
+            source = disabled_in(record, package)
+            print(f"  {name}: {package.path} skips (turned off in {source})")
     return tuple(kept)
 
 
@@ -1739,7 +1759,10 @@ def reads_files(
         ):
             return True
     entries = record.category_reads
-    if not entries:
+    reads_tasks = record.inputs is not None and any(
+        e.set == "tasks" for e in record.inputs.reads
+    )
+    if not entries and not reads_tasks:
         return not ctx.files
     if ctx.catalogue is None:
         return True
@@ -1752,14 +1775,26 @@ def reads_files(
         unit_files = ctx.catalogue.get(unit, ())
         if not unit_files and unit == WORKSPACE_TESTS:
             prefix = f"{WORKSPACE_TESTS}/"
-            unit_files = tuple(
-                item
-                for item in ctx.catalogue.get(ROOT_UNIT, ())
-                if item[0].startswith(prefix)
-            )
+            for relative, category in ctx.catalogue.get(ROOT_UNIT, ()):
+                if relative.startswith(prefix):
+                    if category in ("test", "test-support") and not tests_on:
+                        continue
+                    if any(
+                        e.category == category and _reaches(e, relative)
+                        for e in entries
+                    ):
+                        return True
+                elif (reads_tasks and relative == "tasks.py") or any(
+                    e.category == category and e.suffixes and _reaches(e, relative)
+                    for e in entries
+                ):
+                    return True
+            continue
         for relative, category in unit_files:
             if category in ("test", "test-support") and not tests_on:
                 continue
+            if reads_tasks and unit == ROOT_UNIT and relative == "tasks.py":
+                return True
             if any(e.category == category and _reaches(e, relative) for e in entries):
                 return True
     return False
@@ -1774,6 +1809,9 @@ def claimed_files(
     one package's alone, for a package step.
     """
     entries = record.category_reads
+    reads_tasks = record.inputs is not None and any(
+        e.set == "tasks" for e in record.inputs.reads
+    )
     by_path = {package.path: package for package in ctx.packages}
     found: list[str] = []
     for key, files in (ctx.catalogue or {}).items():
@@ -1785,7 +1823,9 @@ def claimed_files(
         for relative, category in files:
             if category in ("test", "test-support") and not tests_on:
                 continue
-            if any(e.category == category and _reaches(e, relative) for e in entries):
+            if (reads_tasks and key == ROOT_UNIT and relative == "tasks.py") or any(
+                e.category == category and _reaches(e, relative) for e in entries
+            ):
                 found.append(str(base / relative))
     return tuple(sorted(found))
 
@@ -1898,41 +1938,207 @@ WHOLE = (".",)
 
 def _workspace_unit(ctx: PhaseContext) -> tuple[Package, ...]:
     """The workspace's own tests, when this run judges them as a unit."""
+    from livery.workshop._ci_context import run_context
+    from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
+    from livery.workshop._runners import suite_runs_on_leg
+
+    explicit = tuple(p for p in ctx.judged if p.path == WORKSPACE_TESTS)
+    if explicit or ctx.subset is not None:
+        return explicit
+    suite = workspace_suite(ctx.root)
+    if suite is None or not suite_runs_on_leg(ctx.root, run=run_context()):
+        return ()
+    return (suite,)
+
+
+def _directory_files(directory: Path) -> tuple[str, ...]:
+    """Sorted files under *directory*: git-held in a git repo, else walked."""
+    if not directory.is_dir():
+        return ()
+    try:
+        names = git.ls_files(directory, others=True)
+    except git.GitError:
+        skip = frozenset({".git", "__pycache__", ".venv", ".workshop", "node_modules"})
+        found: list[str] = []
+        for current, dirnames, filenames in os.walk(directory):
+            dirnames[:] = sorted(d for d in dirnames if d not in skip)
+            cur = Path(current)
+            for fname in sorted(filenames):
+                if fname.endswith(".pyc"):
+                    continue
+                found.append((cur / fname).relative_to(directory).as_posix())
+        return tuple(sorted(found))
+    return tuple(name for name in names if (directory / name).is_file())
+
+
+def _root_nonpackage_files(ctx: PhaseContext) -> tuple[tuple[str, str], ...]:
+    """``(relative, category)`` for files under ``ctx.root`` outside every package."""
+    if ctx.catalogue is not None:
+        return ctx.catalogue.get(ROOT_UNIT, ())
+    from livery.workshop._categories import category_of
+    from livery.workshop._packages import WORKSPACE_TESTS, Package, workspace_suite
+
+    pkg_prefixes = tuple(
+        f"{p.path}/" for p in ctx.packages if p.path != WORKSPACE_TESTS
+    )
+    pkg_dirs = frozenset(p.path for p in ctx.packages if p.path != WORKSPACE_TESTS)
+    root_unit = workspace_suite(ctx.root) or Package(
+        directory=ctx.root, path=".", name="workspace", depends=()
+    )
+    try:
+        names = git.ls_files(ctx.root, others=True)
+    except git.GitError:
+        skip = frozenset({".git", "__pycache__", ".venv", ".workshop", "node_modules"})
+        raw: list[str] = []
+        for current, dirnames, filenames in os.walk(ctx.root):
+            cur = Path(current)
+            rel_dir = "" if cur == ctx.root else cur.relative_to(ctx.root).as_posix()
+            kept_dirs: list[str] = []
+            for d in sorted(dirnames):
+                if d in skip:
+                    continue
+                child_rel = f"{rel_dir}/{d}" if rel_dir else d
+                if child_rel in pkg_dirs:
+                    continue
+                kept_dirs.append(d)
+            dirnames[:] = kept_dirs
+            for fname in sorted(filenames):
+                if fname.endswith(".pyc"):
+                    continue
+                raw.append(f"{rel_dir}/{fname}" if rel_dir else fname)
+        names = sorted(raw)
+    found: list[tuple[str, str]] = []
+    for rel in names:
+        if rel.startswith(pkg_prefixes):
+            continue
+        if not (ctx.root / rel).is_file():
+            continue
+        found.append((rel, category_of(root_unit, rel).name))
+    return tuple(found)
+
+
+def _claimed_package_paths(
+    record: StepRecord,
+    ctx: PhaseContext,
+    package: Package,
+    *,
+    wants_source: bool,
+) -> tuple[str, ...]:
+    """Directories and non-``src``/``tests`` claimed files for *package*."""
+    from livery.workshop._categories import category_of
+    from livery.workshop._packages import holds_runtime_language, package_paths
+
+    if not package.directory.is_dir():
+        return ()
+    tests_on = _checks_tests(record, ctx.root, package)
+    entries = record.category_reads
+    result: list[str] = []
+    covered_src = False
+    covered_tests = False
+    if holds_runtime_language(package):
+        for path in package_paths(
+            (package,),
+            include_source=wants_source,
+            include_tests=tests_on,
+        ):
+            if _holds_claimed(record, ctx.root / path):
+                result.append(path)
+                if path == f"{package.path}/src":
+                    covered_src = True
+                elif path == f"{package.path}/tests":
+                    covered_tests = True
+    if not entries:
+        return tuple(result)
+    if ctx.catalogue is not None and package.path in ctx.catalogue:
+        pkg_files = ctx.catalogue[package.path]
+    else:
+        pkg_files = tuple(
+            (rel, category_of(package, rel).name)
+            for rel in _directory_files(package.directory)
+        )
+    for relative, category in pkg_files:
+        if covered_src and relative.startswith("src/"):
+            continue
+        if covered_tests and relative.startswith("tests/"):
+            continue
+        if category in ("test", "test-support") and not tests_on:
+            continue
+        if category == "source" and not wants_source:
+            continue
+        if any(e.category == category and _reaches(e, relative) for e in entries):
+            result.append(f"{package.path}/{relative}")
+    return tuple(result)
+
+
+def _claimed_root_paths(record: StepRecord, ctx: PhaseContext) -> tuple[str, ...]:
+    """Root ``tests`` directory (when checked) plus root claimed files outside it."""
     from livery.workshop._packages import WORKSPACE_TESTS
 
-    return tuple(p for p in ctx.judged if p.path == WORKSPACE_TESTS)
+    tests_on = _checks_tests(record, ctx.root, None)
+    entries = record.category_reads
+    reads_tasks = record.inputs is not None and any(
+        e.set == "tasks" for e in record.inputs.reads
+    )
+    result: list[str] = []
+    tests_dir = ctx.root / WORKSPACE_TESTS
+    covered_tests = False
+    if tests_on and tests_dir.is_dir() and _holds_claimed(record, tests_dir):
+        result.append(WORKSPACE_TESTS)
+        covered_tests = True
+    if not entries and not reads_tasks:
+        return tuple(result)
+    prefix = f"{WORKSPACE_TESTS}/"
+    for relative, category in _root_nonpackage_files(ctx):
+        if relative.startswith(prefix):
+            if covered_tests or not tests_on:
+                continue
+            if any(e.category == category and _reaches(e, relative) for e in entries):
+                result.append(relative)
+            continue
+        if category in ("test", "test-support") and not tests_on:
+            continue
+        if (reads_tasks and relative == "tasks.py") or any(
+            e.category == category and _reaches(e, relative) for e in entries
+        ):
+            result.append(relative)
+    return tuple(result)
 
 
-def _claimed(name: str, natives: tuple[Package, ...]) -> tuple[str, ...]:
-    """The files of the native members the step *name* claims, by path.
-
-    A native member's directories are not a python step's to walk, so
-    its files come by name: its ``conanfile.py``, say.
-    """
-    record = step_for(name)
-    return tuple(f"{p.path}/{f}" for p in natives for f in judged_files(record, p))
-
-
-def _every_unit_reached(ctx: PhaseContext, record: StepRecord, chosen: int) -> bool:
+def _every_unit_reached(
+    ctx: PhaseContext, record: StepRecord, chosen: int, *, root_reached: bool = False
+) -> bool:
     """Whether a scoped run over *chosen* units reaches every unit *record* judges.
 
-    Every member the step judges, the workspace's tests unit among
+    Every member the step judges, the workspace's tests/root unit among
     them while the step judges it, with none turned off anywhere: the
     whole would reach the same, so the step runs over its configured
     whole instead of a list naming every unit.
     """
-    from livery.workshop._packages import WORKSPACE_TESTS
+    from livery.workshop._ci_context import run_context
+    from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
+    from livery.workshop._runners import suite_runs_on_leg
 
+    if not root_option_value(record, ctx.root, "enabled"):
+        return False
     everyone = tuple(p for p in ctx.packages if p.path != WORKSPACE_TESTS)
     gated_all = judged_by(record, everyone, quiet=True)
-    # The workspace's tests unit rides in the scope, not always among
-    # the packages: counted once from either, only while the step checks tests.
-    suites = tuple(p for p in (*ctx.packages, *ctx.judged) if p.path == WORKSPACE_TESTS)
+    suites = [p for p in (*ctx.packages, *ctx.judged) if p.path == WORKSPACE_TESTS]
+    if not suites and suite_runs_on_leg(ctx.root, run=run_context()):
+        ws = workspace_suite(ctx.root)
+        if ws is not None:
+            suites.append(ws)
     tests_unit = (
-        {p.path for p in judged_by(record, suites, quiet=True)}
+        {p.path for p in judged_by(record, tuple(suites), quiet=True)}
         if _checks_tests(record, ctx.root, None)
+        or (
+            record.inputs is not None
+            and any(e.set == "tasks" for e in record.inputs.reads)
+            and (ctx.root / "tasks.py").is_file()
+        )
         else set()
     )
+    if not record.extensions and not root_reached and _claimed_root_paths(record, ctx):
+        return False
     units = len(gated_all) + len(tests_unit)
     on = all(option_value(record, p, "enabled") for p in gated_all)
     return on and 0 < units <= chosen
@@ -1942,64 +2148,55 @@ def scoped_paths(ctx: PhaseContext, name: str) -> tuple[str, ...]:
     """The paths the path-narrowing step *name* judges in this run.
 
     The files the run names, when it names any. Otherwise the whole
-    tree, ``.``, when the run reaches every member the step judges;
-    else the directories the step's categories and ``check-tests``
-    option include for reached members holding the runtime's language,
-    the workspace's own tests when the run and the step judge them,
-    and the files the step's claims give it in the other reached members.
+    tree, ``.``, when the run reaches every unit the step judges with
+    none turned off; else every directory and file the step claims in
+    each reached package plus the workspace's ``tests``/root files when
+    included. Returns ``()`` when every unit is turned off or claims no
+    paths (never falling back to ``WHOLE``).
     """
-    from livery.workshop._packages import holds_runtime_language, package_paths
+    from livery.workshop._packages import WORKSPACE_TESTS
 
     record = step_for(name)
     if ctx.files:
         return claimed_files(record, ctx)
     gated_members = judged_by(record, members_for_step(ctx, record))
     chosen_members = enabled(name, gated_members)
-    pythons = tuple(p for p in chosen_members if holds_runtime_language(p))
-    natives = tuple(p for p in chosen_members if not holds_runtime_language(p))
-    unit = (
-        judged_by(record, _workspace_unit(ctx), quiet=True)
-        if _checks_tests(record, ctx.root, None)
-        else ()
-    )
+    root_enabled = bool(root_option_value(record, ctx.root, "enabled"))
     wants_source = _checks_source(record)
+    ws_units = (
+        judged_by(record, _workspace_unit(ctx), quiet=True) if root_enabled else ()
+    )
 
-    def holding(packages: tuple[Package, ...]) -> tuple[str, ...]:
-        # A directory with no file the claims reach has nothing to
-        # judge, and a tool such as mypy refuses one it is handed.
-        return tuple(
-            path
-            for path in package_paths(
-                packages,
-                include_source=wants_source,
-                include_tests=lambda p: _checks_tests(record, ctx.root, p),
+    def collect(
+        packages: tuple[Package, ...], *, include_root: bool
+    ) -> tuple[str, ...]:
+        paths: list[str] = []
+        for pkg in packages:
+            paths.extend(
+                _claimed_package_paths(record, ctx, pkg, wants_source=wants_source)
             )
-            if _holds_claimed(record, ctx.root / path)
-        )
+        if include_root:
+            paths.extend(_claimed_root_paths(record, ctx))
+        return tuple(dict.fromkeys(paths))
 
     if ctx.subset is None:
-        if len(chosen_members) == len(gated_members):
+        if root_enabled and len(chosen_members) == len(gated_members):
             return WHOLE
-        chosen = holding(pythons + unit) + _claimed(name, natives)
-        return chosen or WHOLE
+        include_root = root_enabled and (bool(ws_units) or not record.extensions)
+        return collect(chosen_members, include_root=include_root)
+
     judged = tuple(
         p
         for p in ctx.subset
-        if (
-            p in pythons
-            and not (p.path in ctx.tests and not _checks_tests(record, ctx.root, p))
-        )
-        or p in unit
-    )
-    present = tuple(
-        p
-        for p in natives
-        if p in ctx.subset
+        if p in chosen_members
         and not (p.path in ctx.tests and not _checks_tests(record, ctx.root, p))
     )
-    if _every_unit_reached(ctx, record, len(judged) + len(present)):
+    suite_in_subset = any(p.path == WORKSPACE_TESTS for p in ctx.subset)
+    include_root = root_enabled and suite_in_subset and bool(ws_units)
+    reached_count = len(judged) + (1 if include_root else 0)
+    if _every_unit_reached(ctx, record, reached_count, root_reached=include_root):
         return WHOLE
-    return holding(judged) + _claimed(name, present)
+    return collect(judged, include_root=include_root)
 
 
 def _holds_claimed(record: StepRecord, directory: Path) -> bool:
@@ -2323,6 +2520,55 @@ def _register_builtin() -> None:
             lines = [f"{finding.what}: {finding.found}" for finding in problems]
             fail("security checks failed:\n  " + "\n  ".join(lines))
 
+    def _drift_widen(changes: Changes) -> bool:
+        """Widen ``drift.check`` on ``pyproject.toml`` or directory-shape changes."""
+        from livery.workshop._shipped_files import PROJECT_FILE
+
+        if PROJECT_FILE in changes.paths:
+            return True
+        root = changes.root
+        baseline = changes.before or ("HEAD" if (root / ".git").exists() else "")
+        if not baseline:
+            return False
+        if any(path.startswith("tests/") for path in changes.paths):
+            before_tree = git.call(
+                root, "ls-tree", "--name-only", baseline, "--", "tests"
+            )
+            if before_tree.code == 0:
+                had_before = bool(before_tree.stdout.strip())
+                now_has = (root / "tests").is_dir() and any(
+                    p.is_file() for p in (root / "tests").rglob("*")
+                )
+                if had_before != now_has:
+                    return True
+        touched_py_dirs: set[str] = set()
+        for path in changes.paths:
+            if not path.endswith((".py", ".pyi")):
+                continue
+            parts = path.split("/")
+            for idx in range(1, len(parts) - 1):
+                if parts[idx] in ("src", "tests"):
+                    touched_py_dirs.add("/".join(parts[: idx + 1]))
+                    break
+        for rel_dir in sorted(touched_py_dirs):
+            before_ls = git.call(
+                root, "ls-tree", "-r", "--name-only", baseline, "--", rel_dir
+            )
+            if before_ls.code != 0:
+                continue
+            had_before_py = any(
+                line.endswith((".py", ".pyi")) for line in before_ls.stdout.splitlines()
+            )
+            target_dir = root / rel_dir
+            now_has_py = target_dir.is_dir() and any(
+                p.is_file()
+                for suffix in (".py", ".pyi")
+                for p in target_dir.rglob(f"*{suffix}")
+            )
+            if had_before_py != now_has_py:
+                return True
+        return False
+
     for record in (
         StepRecord(
             "check",
@@ -2340,6 +2586,7 @@ def _register_builtin() -> None:
                     InputEntry(channel="toolchain"),
                     InputEntry(set="extension-sources"),
                 ),
+                widen=_drift_widen,
             ),
         ),
         StepRecord(

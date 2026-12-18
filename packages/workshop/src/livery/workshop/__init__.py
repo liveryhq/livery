@@ -381,6 +381,7 @@ if TYPE_CHECKING:
     from livery.workshop._packages import verify_workspace as verify_workspace
     from livery.workshop._packages import workspace_suite as workspace_suite
     from livery.workshop._phases import PhaseContext as PhaseContext
+    from livery.workshop._phases import mark_unit_skipped as mark_unit_skipped
     from livery.workshop._phases import run_phase as run_phase
     from livery.workshop._prose import AGENT as AGENT
     from livery.workshop._prose import HUMAN as HUMAN
@@ -418,6 +419,9 @@ if TYPE_CHECKING:
     from livery.workshop._proved import item_read_set_matches as item_read_set_matches
     from livery.workshop._proved import (
         item_selection_disabled as item_selection_disabled,
+    )
+    from livery.workshop._proved import (
+        native_tool_versions_for as native_tool_versions_for,
     )
     from livery.workshop._proved import proved_parts_prefixes as proved_parts_prefixes
     from livery.workshop._proved import proved_parts_series as proved_parts_series
@@ -958,12 +962,14 @@ __all__ = [
     "manifest_at",
     "manifest_from_message",
     "manifest_paths_in_commit",
+    "mark_unit_skipped",
     "match_route_path",
     "merge_branch",
     "merge_in_progress",
     "mined_at",
     "mirrored_prefixes",
     "mirrored_series",
+    "native_tool_versions_for",
     "nearest_extensions",
     "neighbours",
     "optional_check_legs",
@@ -1359,12 +1365,14 @@ _EXPORTS: dict[str, str] = {
     "manifest_at": "livery.workshop._publish",
     "manifest_from_message": "livery.workshop._publish",
     "manifest_paths_in_commit": "livery.workshop._publish",
+    "mark_unit_skipped": "livery.workshop._phases",
     "match_route_path": "livery.workshop._runners",
     "merge_branch": "livery.workshop._rebase",
     "merge_in_progress": "livery.workshop._rebase",
     "mined_at": "livery.workshop._publish",
     "mirrored_prefixes": "livery.workshop._series",
     "mirrored_series": "livery.workshop._series",
+    "native_tool_versions_for": "livery.workshop._proved",
     "nearest_extensions": "livery.workshop._composition",
     "neighbours": "livery.workshop._packages",
     "optional_check_legs": "livery.workshop._triggers",

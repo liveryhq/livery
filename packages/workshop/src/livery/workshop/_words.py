@@ -154,6 +154,7 @@ def run_words(command: Command, ctx: PhaseContext) -> None:
     Raises:
         Failed: when a call exits non-zero, every call's reason merged.
     """
+    from livery.workshop._phases import mark_unit_skipped
     from livery.workshop._steps import (
         PACKAGE,
         PACKAGES,
@@ -172,27 +173,37 @@ def run_words(command: Command, ctx: PhaseContext) -> None:
         if ctx.package is None:
             fail(f"{record.name} judges one package at a time, and this run names none")
         files = tuple(str(path) for path in scoped_files(ctx, record.name))
-        if files:
-            _calls(record, command.words, argv, ctx, ctx.package, files)
+        if not files or not _calls(
+            record, command.words, argv, ctx, ctx.package, files
+        ):
+            mark_unit_skipped()
         return
     if record.narrowing == PATHS:
         chosen = scoped_paths(ctx, record.name)
         if not chosen:
+            mark_unit_skipped()
             return  # the run reaches nothing the step reads
         if chosen == WHOLE and any(not p.directory.is_dir() for p in ctx.packages):
             materialized = tuple(p for p in ctx.judged if p.directory.is_dir())
             chosen = scoped_paths(replace(ctx, subset=materialized), record.name)
             if not chosen:
+                mark_unit_skipped()
                 return
-        _calls(
+        if not _calls(
             record, command.words, argv, ctx, None, () if chosen == WHOLE else chosen
-        )
+        ):
+            mark_unit_skipped()
         return
     if record.narrowing == PACKAGES:
+        ran_any = False
         for package in scoped_packages(ctx, record.name):
-            _calls(record, command.words, argv, ctx, package, ())
+            if _calls(record, command.words, argv, ctx, package, ()):
+                ran_any = True
+        if not ran_any:
+            mark_unit_skipped()
         return
-    _calls(record, command.words, argv, ctx, None, ())
+    if not _calls(record, command.words, argv, ctx, None, ()):
+        mark_unit_skipped()
 
 
 def _calls(
@@ -202,14 +213,14 @@ def _calls(
     ctx: PhaseContext,
     package: Package | None,
     paths: tuple[str, ...],
-) -> None:
-    """Run *argv* once per matrix combination, in parallel when there are several."""
+) -> bool:
+    """Run *argv* once per matrix combination, returning whether any call ran."""
     from livery.footman import parallel, step
 
     cwd = package.directory if package is not None else ctx.root
     found = _answers(record, words, ctx.root, cwd, package)
     if found is None:
-        return
+        return False
     combinations = _combinations(words.matrix)
 
     def one(varied: dict[str, str]) -> None:
@@ -226,13 +237,14 @@ def _calls(
 
     if len(combinations) == 1:
         one(combinations[0])
-        return
+        return True
     parallel(
         *(
             step(one, title="_".join((record.step, *varied.values())))(varied)
             for varied in combinations
         )
     )
+    return True
 
 
 def _answers(

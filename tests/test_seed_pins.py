@@ -468,8 +468,8 @@ PYTHON_ROOT_SET = (
 #: tests alone, in a workspace whose one member is a C++ library and
 #: whose root lists python.
 ROOT_TESTS_READ = {
-    "format.ruff": ("tests",),
-    "lint.ruff": ("tests",),
+    "format.ruff": ("tests", "tasks.py"),
+    "lint.ruff": ("tests", "tasks.py"),
     "typecheck.basedpyright": (".",),
     "typecheck.mypy": (".",),
 }
@@ -579,8 +579,8 @@ def test_a_root_listing_no_python_runs_no_suite_of_its_own_tests_and_says_why(
     # alone. ruff names conan too, for a recipe, and the root's set holds
     # conan, which the library's template needs, so ruff reads them.
     assert _python_reads(root, lib, unit) == {
-        "format.ruff": ("tests",),
-        "lint.ruff": ("tests",),
+        "format.ruff": ("tests", "tasks.py"),
+        "lint.ruff": ("tests", "tasks.py"),
         "typecheck.basedpyright": (),
         "typecheck.mypy": (),
     }
@@ -1096,7 +1096,7 @@ NANOBIND_CATEGORIES = {
     "CMakeLists.txt": ("configuration", "livery.workshop"),
     "CMakePresets.json": ("configuration", "livery.workshop"),
     "LICENSE": ("configuration", "livery.workshop"),
-    "README.md": ("configuration", "livery.workshop"),
+    "README.md": ("readme", "livery.workshop"),
     "conanfile.py": ("configuration", "livery.workshop"),
     "docs/index.md": ("prose", "livery.workshop"),
     "docs/nav.toml": ("nav", "livery.workshop"),

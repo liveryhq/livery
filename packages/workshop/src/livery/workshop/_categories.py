@@ -176,6 +176,8 @@ BASE_RULES: tuple[CategoryRule, ...] = tuple(
         ("docs/assets/**", "asset"),
         ("docs/examples/**/*.py", EXAMPLE),
         ("docs/_generated/**", "generated"),
+        ("README.md", "readme"),
+        ("CHANGELOG.md", "prose"),
         ("**", CONFIGURATION),
     )
 )
@@ -192,6 +194,7 @@ WORKSPACE_RULES: tuple[CategoryRule, ...] = tuple(
         ("docs/**", "site"),
         ("zensical.toml", "site"),
         ("README.md", "readme"),
+        ("CHANGELOG.md", "prose"),
         ("**", CONFIGURATION),
     )
 )
