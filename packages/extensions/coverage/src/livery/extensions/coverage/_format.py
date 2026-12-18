@@ -1393,16 +1393,26 @@ def merge(
     files: dict[str, Merged] = {}
     left_out: list[str] = []
     carried = 0
+    line_maps: dict[tuple[str, str], dict[int, int] | None] = {}
     for name in sorted(readings):
         at_checkout = (current or {}).get(name)
         chosen, others = _chosen(readings[name], at_checkout)
         kept = _reading(*chosen[0])
         kept_entry = chosen[0][1]
-        at_current = [entry for _, entry in chosen]
+        can_carry = (
+            bool(others) and source is not None and kept_entry.digest == at_checkout
+        )
+        target = (
+            _carry_target(chosen[0][0], [entry for _, entry in chosen])
+            if can_carry
+            else None
+        )
         for part, entry in others:
-            moved = None
-            if source is not None and kept_entry.digest == at_checkout:
-                moved = _carried(part, entry, chosen[0][0], at_current, source)
+            moved = (
+                _carried(part, entry, target, source, line_maps)
+                if target is not None and source is not None
+                else None
+            )
             if moved is None:
                 left_out.append(
                     f"{name}: left out the reading of {_reading(part, entry)}; the"
@@ -1460,29 +1470,67 @@ def _chosen(
     return groups[best], [item for key in groups if key != best for item in groups[key]]
 
 
+@dataclass(frozen=True)
+class _CarryTarget:
+    """Pre-indexed facts of a file's kept readings, reused across every carried part."""
+
+    digest: str
+    measurer_identity: tuple[str, str, str]
+    statements: frozenset[int]
+    by_target: Mapping[tuple[int, int], Branch]
+    by_index: Mapping[tuple[int, int], Branch]
+    totals: Mapping[int, int]
+
+
+def _carry_target(kept: Part, held: Sequence[Entry]) -> _CarryTarget:
+    """Index *held* once so carrying many stale parts stays O(|held| + |others|)."""
+    return _CarryTarget(
+        digest=held[0].digest,
+        measurer_identity=kept.measurer.identity,
+        statements=frozenset(line for item in held for line in item.statements),
+        by_target={
+            (branch.source, branch.target): branch
+            for item in held
+            for branch in item.branches
+            if branch.target is not None
+        },
+        by_index={
+            (branch.source, branch.index): branch
+            for item in held
+            for branch in item.branches
+            if branch.target is None
+        },
+        totals={line: total for item in held for line, total, _ in item.branch_counts},
+    )
+
+
 def _carried(
     part: Part,
     entry: Entry,
-    kept: Part,
-    held: Sequence[Entry],
+    target: _CarryTarget,
     source: Callable[[str], str],
+    line_maps: dict[tuple[str, str], dict[int, int] | None],
 ) -> tuple[Entry, int, int] | None:
-    """*entry* carried across the change to *held*'s content, when the carry applies.
+    """*entry* carried across the change to *target*'s content, when the carry applies.
 
-    *held* are the kept readings, at the checkout's content, and
-    *kept* the part of the first. Returns the carried reading, how
-    many lines *entry* measured, and how many of them were dropped;
-    ``None`` when *part*'s measurer identity is not *kept*'s, or when
-    *source* lacks either content's text.
+    *target* holds the kept readings' pre-indexed facts at the checkout's
+    content, and *line_maps* memoises `_line_map` by ``(old_digest,
+    new_digest)`` so many per-item parts at one stale digest diff the
+    file once. Returns the carried reading, how many lines *entry*
+    measured, and how many of them were dropped; ``None`` when *part*'s
+    measurer identity is not *target*'s, or when *source* lacks either
+    content's text.
     """
-    if part.measurer.identity != kept.measurer.identity:
+    if part.measurer.identity != target.measurer_identity:
         return None
-    digest = held[0].digest
-    old, new = source(entry.digest), source(digest)
-    if not old or not new:
+    pair = (entry.digest, target.digest)
+    if pair not in line_maps:
+        old, new = source(entry.digest), source(target.digest)
+        line_maps[pair] = _line_map(old, new) if old and new else None
+    mapped = line_maps[pair]
+    if mapped is None:
         return None
-    mapped = _line_map(old, new)
-    statements = {line for item in held for line in item.statements}
+    statements = target.statements
     counts = {
         mapped[line]: runs
         for line, runs in entry.counts.items()
@@ -1493,18 +1541,8 @@ def _carried(
         for line, held_by in entry.reached.items()
         if line in mapped and mapped[line] in statements
     }
-    by_target = {
-        (branch.source, branch.target): branch
-        for item in held
-        for branch in item.branches
-        if branch.target is not None
-    }
-    by_index = {
-        (branch.source, branch.index): branch
-        for item in held
-        for branch in item.branches
-        if branch.target is None
-    }
+    by_target = target.by_target
+    by_index = target.by_index
     branches: list[Branch] = []
     for branch in entry.branches:
         line = mapped.get(branch.source)
@@ -1515,22 +1553,22 @@ def _carried(
         else:
             # A negative target names the exit of the function that
             # starts on that line: the line maps, the sign stays.
-            target = mapped.get(abs(branch.target))
-            if target is None:
+            dest = mapped.get(abs(branch.target))
+            if dest is None:
                 continue
-            known = by_target.get((line, -target if branch.target < 0 else target))
+            known = by_target.get((line, -dest if branch.target < 0 else dest))
         if known is not None:
             branches.append(
                 Branch(known.source, known.target, known.index, branch.taken)
             )
-    totals = {line: total for item in held for line, total, _ in item.branch_counts}
+    totals = target.totals
     branch_counts = tuple(
         (mapped[line], total, taken)
         for line, total, taken in entry.branch_counts
         if line in mapped and totals.get(mapped[line]) == total
     )
     reading = Entry(
-        digest=digest,
+        digest=target.digest,
         counts=counts,
         branches=tuple(sorted(branches, key=_branch_order)),
         branch_counts=branch_counts,

@@ -2384,6 +2384,44 @@ def test_two_legs_a_pull_request_does_not_run_carry_their_readings_across_a_chan
     assert [leg for _base, leg, *_ in written] == ["check-a", "check-b", "check-c"]
 
 
+def test_write_merged_batches_stale_blobs_and_handles_non_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stale blobs are read in one `git.blobs_at` batch; non-repos stay empty."""
+    from livery import git
+    from livery.extensions.coverage._format import digest
+
+    old = b"a = 1\nb = 2\nc = 3\nd = 4\n"
+    new = b"z = 0\n" + old
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    x, source, _ = _carried_across(
+        repo_dir, monkeypatch, old=old, new=new, recorded=[3, 4], fresh=[1, 2, 3]
+    )
+    monkeypatch.setattr(
+        coverage_union,
+        "expected_legs",
+        lambda root, run: (["check-a", "check-b", "check-c"], ["check-a"]),
+    )
+    batch_calls: list[set[str]] = []
+    real_blobs_at = git.blobs_at
+
+    def counted_blobs_at(root: Path, digests: object) -> dict[str, str]:
+        assert isinstance(digests, set | list | tuple | frozenset)
+        batch_calls.append(set(digests))
+        return real_blobs_at(root, digests)
+
+    monkeypatch.setattr(git, "blobs_at", counted_blobs_at)
+    assert coverage_union.combine_union(repo_dir, (x,)) == (x,)
+    assert batch_calls == [{digest(old)}]
+    assert _unioned(repo_dir)[source].entry.executed == {1, 2, 3, 4, 5}
+
+    # Outside a git repository, `_stored_texts` returns empty strings cleanly.
+    plain = tmp_path / "not-a-repo"
+    plain.mkdir()
+    assert coverage_union._stored_texts(plain, {digest(old)}) == {digest(old): ""}
+
+
 def test_a_record_that_cannot_be_read_numbers_no_row_and_the_write_goes_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

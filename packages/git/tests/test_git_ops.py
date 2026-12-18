@@ -409,6 +409,35 @@ def test_blob_at_reads_a_blob_by_its_id_after_a_change_replaced_it(
     assert git.blob_at(clone, seed) == "seed\n"
 
 
+def test_blobs_at_reads_many_blobs_and_maps_invalid_or_missing_to_empty(
+    repo: tuple[Path, Path], tmp_path: Path
+) -> None:
+    clone, _ = repo
+    seed = git.object_id(clone, "HEAD:seed.txt")
+    _commit(clone, "seed.txt", "changed\n", "feat: change")
+    changed = git.object_id(clone, "HEAD:seed.txt")
+    head = git.head_sha(clone)
+    tree = git.object_id(clone, "HEAD^{tree}")
+    missing = "0" * 40
+
+    assert git.blobs_at(clone, ()) == {}
+    assert git.blobs_at(clone, ("", "nonesuch", seed[:12])) == {
+        "": "",
+        "nonesuch": "",
+        seed[:12]: "",
+    }
+    assert git.blobs_at(clone, (seed, changed, seed, missing, head, tree, "bad")) == {
+        seed: "seed\n",
+        changed: "changed\n",
+        missing: "",
+        head: "",
+        tree: "",
+        "bad": "",
+    }
+    with pytest.raises(git.GitError, match="not a git repository"):
+        git.blobs_at(tmp_path / "nowhere", (missing,))
+
+
 def test_sha_of_resolves_names_and_answers_empty_for_nothing(
     repo: tuple[Path, Path],
 ) -> None:
