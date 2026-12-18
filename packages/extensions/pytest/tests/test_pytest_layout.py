@@ -172,34 +172,60 @@ def test_grouped_and_multi_root_helper_prefixes_and_collisions(tmp_path: Path) -
     assert _layout._offenders_in(collide, [pkg_ab, pkg_ab]) == []
 
 
-def test_pytest_session_loads_no_workshop_cycle_modules(
+def test_pytest_session_loads_no_workshop_footman_or_git_modules(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Every pytest session in this environment loads livery-extensions-pytest's
-    # pytest11 plugins and workshop's test guard. None of them may pull
-    # livery.workshop's non-leaf modules (the workshop cycle) into another
-    # package's session.
+    # Every pytest session in this environment loads the pytest11 plugins
+    # (footman, git, pytest extension) and workshop's test guard. On a scoped
+    # single-item run of an unrelated package, none of them may import
+    # livery.footman, livery.workshop, or livery.git (or their __init__.py).
     _workspace(pytester.path, "other")
     (pytester.path / "packages" / "other" / "tests" / "test_clean.py").write_text(
         "import sys\n"
-        "def test_workshop_stays_leaf():\n"
+        "def test_unrelated_session_loads_no_footman_workshop_or_git():\n"
+        "    forbidden = ('livery.footman', 'livery.workshop', 'livery.git')\n"
         "    loaded = sorted(\n"
         "        name for name in sys.modules\n"
-        "        if name == 'livery.workshop' or name.startswith('livery.workshop.')\n"
+        "        if any(name == p or name.startswith(p + '.') for p in forbidden)\n"
         "    )\n"
-        "    allowed = {\n"
-        "        'livery.workshop',\n"
-        "        'livery.workshop._roots',\n"
-        "        'livery.workshop._test_guard',\n"
-        "    }\n"
-        "    extra = [name for name in loaded if name not in allowed]\n"
-        "    assert extra == [], f'unexpected workshop modules loaded: {extra}'\n"
+        "    assert loaded == [], f'unexpected modules loaded: {loaded}'\n"
     )
     monkeypatch.setenv("LIVERY_PYTEST", "1")
     result = pytester.runpytest_subprocess(
         "-p", "no:cacheprovider", "-q", "packages/other/tests/test_clean.py"
     )
     result.assert_outcomes(passed=1)
+
+
+def test_unrelated_item_read_set_excludes_footman_workshop_and_git_init() -> None:
+    """Observed ItemReadSet of a pure package test excludes footman/workshop/git."""
+    from livery.extensions.pytest import _runner
+
+    repo_root = Path(__file__).resolve().parents[4]
+    # Run an actual pure unit test from packages/git under the observer runner
+    # and verify neither footman/__init__.py nor workshop/__init__.py enters its
+    # ItemReadSet (nor any livery/footman/* or livery/workshop/* source file).
+    outcomes = _runner.run_items(
+        repo_root,
+        ["packages/git/tests/test_git_marks.py"],
+        max_workers=1,
+        record=False,
+    )
+    assert len(outcomes) == 1
+    outcome = outcomes[0]
+    assert outcome.verdict == "green", outcome.stdout + outcome.stderr
+    assert outcome.read_set is not None
+    leaked = sorted(
+        path
+        for path in outcome.read_set.files
+        if path.startswith(
+            (
+                "packages/footman/src/livery/footman/",
+                "packages/workshop/src/livery/workshop/",
+            )
+        )
+    )
+    assert leaked == [], f"unexpected footman/workshop files in ItemReadSet: {leaked}"
 
 
 def test_scoped_pytest_invocation_ignores_unrelated_package_helpers(

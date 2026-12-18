@@ -46,13 +46,15 @@ def test_the_public_surface_is_every_function_of_the_root() -> None:
 
 
 def test_importing_pytest_isolation_loads_no_other_git_module() -> None:
-    """Loading the pytest11 plugin leaves `_store`, `_ops`, and peers unimported."""
+    """Loading the pytest11 plugin leaves ``livery.git`` completely unimported."""
     import subprocess
     import sys
 
     code = (
-        "import sys, livery.git._pytest_isolation; "
-        "loaded = sorted(m for m in sys.modules if m.startswith('livery.git.')); "
-        "assert loaded == ['livery.git._pytest_isolation'], loaded"
+        "import sys, livery.git_pytest._isolation; "
+        "loaded = sorted("
+        "    m for m in sys.modules if m == 'livery.git' or m.startswith('livery.git.')"
+        "); "
+        "assert loaded == [], loaded"
     )
     subprocess.run([sys.executable, "-c", code], check=True)

@@ -84,14 +84,18 @@ github-app = ["livery-forge[github-app]"]
 
 # The workshop's test guard: footman's pytest plugin enters it around
 # every test, so what an extension mount writes goes back after each.
+# Hosted in a PEP 420 namespace (no __init__.py) so loading the guard
+# never imports livery.workshop into unrelated tests.
 [project.entry-points."footman.test_guards"]
-"livery.workshop" = "livery.workshop._test_guard:guard"
+"livery.workshop" = "livery.workshop_guard._guard:guard"
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 
 [tool.uv.build-backend]
-# The wheel ships the base alone: livery.workshop, whose entry module is
-# its __init__.py, under the PEP 420 namespace livery, which has no
-# __init__.py. Every extension ships in a distribution of its own.
-module-name = "livery.workshop"
+# The wheel ships the base (livery.workshop) and its PEP 420 namespace
+# test guard (livery.workshop_guard, no __init__.py) under the PEP 420
+# namespace livery, which has no __init__.py. Every extension ships in
+# a distribution of its own.
+module-name = ["livery.workshop", "livery.workshop_guard"]
+namespace = true

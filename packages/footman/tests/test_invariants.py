@@ -17,7 +17,8 @@ import sys
 import tomllib
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parent.parent / "src" / "livery" / "footman"
+SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "livery"
+SRC = SRC_ROOT / "footman"
 PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"
 
 # The lazily-imported optional friends a module may reach for *inside* a
@@ -54,21 +55,23 @@ def test_zero_runtime_dependencies_is_declared_and_true():
     # One module is imported BY its dependency, never the other way round:
     # the pytest plugin loads through the `pytest11` entry point, so pytest
     # is present by construction whenever this file executes. Nothing else
-    # gets the pass, and nothing under footman may import _pytest_plugin.
-    per_file = {"_pytest_plugin.py": {"pytest"}}
+    # gets the pass, and nothing under footman (except the thin compat shim)
+    # may import the pytest plugin.
+    per_file = {"footman_pytest/_plugin.py": {"pytest"}}
     offenders: list[str] = []
-    for path in sorted(SRC.rglob("*.py")):
-        extra = per_file.get(str(path.relative_to(SRC)), set())
+    for path in sorted(SRC_ROOT.rglob("*.py")):
+        rel = path.relative_to(SRC_ROOT).as_posix()
+        extra = per_file.get(rel, set())
         for name in _module_level_imports(path):
             if name not in allowed and name not in extra:
-                offenders.append(f"{path.relative_to(SRC)}: import {name}")
+                offenders.append(f"{rel}: import {name}")
     assert not offenders, "\n".join(offenders)
     importers = [
         str(path.relative_to(SRC))
         for path in sorted(SRC.rglob("*.py"))
         if path.name != "_pytest_plugin.py"
         and any(
-            "pytest_plugin" in ln
+            ("pytest_plugin" in ln or "footman_pytest" in ln)
             for ln in path.read_text(encoding="utf-8").splitlines()
             if ln.lstrip().startswith(("import ", "from "))
         )
