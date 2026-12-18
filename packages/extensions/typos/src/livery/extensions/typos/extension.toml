@@ -8,6 +8,7 @@
 
 [extension]
 description = "The Rust source-code spell checker typos, over the workspace's sources, tests, and documentation, configured by the root typos.toml; under --fix it rewrites unambiguous corrections."
+tags = ["linter", "docs", "markdown"]
 api-version = 1
 
 [phases.lint.typos]

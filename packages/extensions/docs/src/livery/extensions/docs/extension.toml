@@ -4,6 +4,7 @@
 
 [extension]
 description = "The documentation site: its verbs build, serve and publish it from the workspace's docs/ and each package's docs/, and a lint step judges the links in the authored pages."
+tags = ["docs", "linter"]
 api-version = 1
 # The footman plugin that carries the site's verbs.
 plugin = "livery.extensions.docs"

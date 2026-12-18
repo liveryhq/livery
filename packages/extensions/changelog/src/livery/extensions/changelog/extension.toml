@@ -6,6 +6,7 @@
 
 [extension]
 description = "Each package's CHANGELOG.md: at each release, git-cliff writes the entry from the commits since the package's last release tag, as the package's cliff.toml says."
+tags = ["workflow", "docs", "git"]
 api-version = 1
 
 # The release notes' writer, which the release train asks for each

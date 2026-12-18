@@ -4,6 +4,7 @@
 
 [extension]
 description = "Cloudflare destination extension: pure-stdlib incremental R2 publishing, Workers Static Assets, and Pages Direct Upload over one scoped CLOUDFLARE_API_TOKEN."
+tags = ["deploy", "web"]
 api-version = 1
 plugin = "livery.extensions.cloudflare"
 

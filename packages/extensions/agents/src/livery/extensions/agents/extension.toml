@@ -6,6 +6,7 @@
 
 [extension]
 description = "What coding agents read in a workspace: AGENTS.md for project facts, and the guidance rules, skills, hooks and settings under .claude/ and .agents/, with the hook verbs those settings run."
+tags = ["ai", "workflow", "dx"]
 api-version = 1
 # The footman plugin that carries the `fm hooks.*` verbs.
 plugin = "livery.extensions.agents"
