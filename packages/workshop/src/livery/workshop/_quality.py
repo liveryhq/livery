@@ -663,7 +663,7 @@ def ci_changes(root: Path) -> Changes | None:
     return Changes(root, paths, before)
 
 
-@task
+@task(rehearse=True)
 def check(
     *paths: str,
     full: Annotated[bool, doc("run everything, whatever the record proves")] = False,

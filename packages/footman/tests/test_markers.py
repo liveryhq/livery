@@ -134,23 +134,23 @@ def test_between_bounds_are_inclusive():
 
     def tasks(reg):
         @reg.task
-        def test_(jobs: Annotated[int, between(1, 32)] = 4):
-            seen["jobs"] = jobs
+        def test_(workers: Annotated[int, between(1, 32)] = 4):
+            seen["workers"] = workers
 
-    run(tasks, "test --jobs=32")
-    assert seen["jobs"] == 32
-    run(tasks, "test --jobs=1")
-    assert seen["jobs"] == 1
+    run(tasks, "test --workers=32")
+    assert seen["workers"] == 32
+    run(tasks, "test --workers=1")
+    assert seen["workers"] == 1
 
 
 def test_between_teaches_out_of_range():
     def tasks(reg):
         @reg.task
-        def test_(jobs: Annotated[int, between(1, 32)] = 4): ...
+        def test_(workers: Annotated[int, between(1, 32)] = 4): ...
 
     _, tree = build_tree(tasks)
     with pytest.raises(ChainError, match="between 1 and 32"):
-        split_chain(tree, ["test", "--jobs=99"])
+        split_chain(tree, ["test", "--workers=99"])
 
 
 def test_a_marker_inside_a_container_element_applies_per_element(capsys):
@@ -277,12 +277,12 @@ def test_env_value_is_coerced_and_bounded(monkeypatch):
 
     def tasks(reg):
         @reg.task
-        def test_(jobs: Annotated[int, between(1, 32), env("JOBS")] = 4):
-            seen["jobs"] = jobs
+        def test_(workers: Annotated[int, between(1, 32), env("JOBS")] = 4):
+            seen["workers"] = workers
 
     monkeypatch.setenv("JOBS", "8")
     run(tasks, "test")
-    assert seen["jobs"] == 8  # coerced to int
+    assert seen["workers"] == 8  # coerced to int
 
     monkeypatch.setenv("JOBS", "99")
     results = run(tasks, "test")
@@ -293,7 +293,7 @@ def test_env_value_is_coerced_and_bounded(monkeypatch):
 def test_env_uncoercible_value_is_rejected(monkeypatch):
     def tasks(reg):
         @reg.task
-        def test_(jobs: Annotated[int, between(1, 32), env("JOBS")] = 4): ...
+        def test_(workers: Annotated[int, between(1, 32), env("JOBS")] = 4): ...
 
     monkeypatch.setenv("JOBS", "abc")
     results = run(tasks, "test")
@@ -852,7 +852,7 @@ def test_marker_manifest_keys():
         @reg.task
         def deploy(
             config: Annotated[Path, isfile],
-            jobs: Annotated[int, between(1, 32)] = 4,
+            workers: Annotated[int, between(1, 32)] = 4,
             target: Annotated[str, env("DEPLOY_ENV")] = "staging",
             version: Annotated[str, check(_semver)] = "0.0.0",
         ): ...
@@ -860,7 +860,7 @@ def test_marker_manifest_keys():
     _, tree = build_tree(tasks)
     by_name = {p["name"]: p for p in tree["tasks"]["deploy"]["params"]}
     assert by_name["config"]["path"] == "file"
-    assert by_name["jobs"]["min"] == 1 and by_name["jobs"]["max"] == 32
+    assert by_name["workers"]["min"] == 1 and by_name["workers"]["max"] == 32
     assert by_name["target"]["env"] == "DEPLOY_ENV"
     assert "check" not in by_name["version"]  # functions never serialize
 

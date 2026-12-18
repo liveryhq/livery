@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Annotated
 
 from livery.extensions.workflow._release_driver import release_group
-from livery.footman import doc, fail
+from livery.footman import doc, dry_run, fail
 from livery.forge import (
     Forge,
     ForgeError,
@@ -195,14 +195,11 @@ def render_prune_result(result: PruneResult) -> None:
             print(f"    [{kind}] {name}=={version}")
 
 
-@release_group.task(name="prune")
+@release_group.task(name="prune", rehearse=True)
 def workflow_release_prune(
     keep: Annotated[
         int, doc("newest forge releases and package versions to retain per package")
     ] = 5,
-    dry_run: Annotated[
-        bool, doc("report what would be pruned without deleting anything")
-    ] = False,
 ) -> None:
     """Prune old forge releases and forge package versions, keeping git tags intact."""
     root = workspace_root()
@@ -210,5 +207,5 @@ def workflow_release_prune(
         fail("no workspace: no workshop.toml above the working directory")
     repo = this_repository(root)
     forge = this_forge(root)
-    result = prune_releases(repo, root, forge=forge, keep=keep, dry_run=dry_run)
+    result = prune_releases(repo, root, forge=forge, keep=keep, dry_run=dry_run())
     render_prune_result(result)

@@ -739,7 +739,7 @@ def add(
     )
 
 
-@sparse.task(name="status")
+@sparse.task(name="status", effect="query")
 def status() -> None:
     """Show the active sparse cone, materialized packages, and disk footprint."""
     root = workspace_root()

@@ -41,7 +41,7 @@ from livery.workshop import (  # noqa: F401
 from livery.workshop import _steps as _steps_module
 
 
-@task
+@task(effect="query")
 def extensions() -> None:
     """Print the workspace's extensions in mount order.
 

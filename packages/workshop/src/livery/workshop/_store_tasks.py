@@ -189,7 +189,7 @@ def _select_row(rows: tuple[git.Row, ...], name: str, ref: str) -> git.Row:
     fail(f"no row matching {name!r} in {ref}{hint}")
 
 
-def show_flow(
+def show_data(
     root: Path,
     name: str,
     *,
@@ -201,19 +201,8 @@ def show_flow(
     flaky: bool = False,
     escapes: bool = False,
     limit: int = 0,
-    as_json: bool = False,
-) -> list[str]:
-    """A series' rows newest first, a single row in full, or the rows as JSON.
-
-    Refuses an unknown name (naming the known ones), a negative
-    *limit*, combining *row* and *limit*, a family without its key
-    (listing the keys it holds, unless *run*, *item* or *differences*
-    inspects the ``proved`` family), a key of the wrong shape, an unknown
-    or ambiguous *row*, and a series the store cannot read (with the
-    store's reason). Local series read directly from the checkout's git
-    directory; remote series go through one listing of the remote
-    namespace.
-    """
+) -> tuple[list[str], object]:
+    """Return ``(human_lines, structured_payload)`` for ``fm store.show``."""
     if limit < 0:
         fail("limit must be non-negative")
     if row and limit:
@@ -254,56 +243,95 @@ def show_flow(
         with git.remote_snapshot(
             target_store, fetch=(SHADOW_DIFFS.name,), quarantine=quarantine
         ):
-            return _show_proved_differences(root, limit=limit, as_json=as_json)
+            return _show_proved_differences_data(root, limit=limit)
     if flaky:
         with git.remote_snapshot(target_store, fetch=(name,), quarantine=quarantine):
-            return _show_proved_flaky(root, limit=limit, as_json=as_json)
+            return _show_proved_flaky_data(root, limit=limit)
     if escapes:
         from livery.workshop._proved import ESCAPES
 
         with git.remote_snapshot(
             target_store, fetch=(ESCAPES.name,), quarantine=quarantine
         ):
-            return _show_proved_escapes(root, limit=limit, as_json=as_json)
+            return _show_proved_escapes_data(root, limit=limit)
     if item:
         with git.remote_snapshot(target_store, fetch=(name,), quarantine=quarantine):
-            return _show_proved_item(root, item, limit=limit, as_json=as_json)
+            return _show_proved_item_data(root, item, limit=limit)
     if name == "measures" and not row and not key:
         with git.remote_snapshot(target_store, fetch=(name,), quarantine=quarantine):
-            return _show_measures(root, limit=limit, as_json=as_json)
+            return _show_measures_data(root, limit=limit)
     if series_decl.local:
-        return _show_item(
+        return _show_item_data(
             root,
             series_decl,
             key=key,
             row=row,
             run=run,
             limit=limit,
-            as_json=as_json,
         )
     with git.remote_snapshot(target_store, fetch=(name,), quarantine=quarantine):
-        return _show_item(
+        return _show_item_data(
             root,
             series_decl,
             key=key,
             row=row,
             run=run,
             limit=limit,
-            as_json=as_json,
         )
 
 
-def _show_proved_escapes(root: Path, *, limit: int, as_json: bool) -> list[str]:
+def show_flow(
+    root: Path,
+    name: str,
+    *,
+    key: str = "",
+    row: str = "",
+    run: str = "",
+    item: str = "",
+    differences: bool = False,
+    flaky: bool = False,
+    escapes: bool = False,
+    limit: int = 0,
+    as_json: bool = False,
+) -> list[str]:
+    """A series' rows newest first, a single row in full, or the rows as JSON.
+
+    Refuses an unknown name (naming the known ones), a negative
+    *limit*, combining *row* and *limit*, a family without its key
+    (listing the keys it holds, unless *run*, *item* or *differences*
+    inspects the ``proved`` family), a key of the wrong shape, an unknown
+    or ambiguous *row*, and a series the store cannot read (with the
+    store's reason). Local series read directly from the checkout's git
+    directory; remote series go through one listing of the remote
+    namespace.
+    """
+    lines, payload = show_data(
+        root,
+        name,
+        key=key,
+        row=row,
+        run=run,
+        item=item,
+        differences=differences,
+        flaky=flaky,
+        escapes=escapes,
+        limit=limit,
+    )
+    if as_json and payload is not None:
+        return [_json.dumps(payload, indent=1, sort_keys=True)]
+    return lines
+
+
+def _show_proved_escapes_data(root: Path, *, limit: int) -> tuple[list[str], object]:
     """Format recorded selection escapes caught by scheduled full runs."""
     from livery.workshop._proved import read_escapes
 
     found, why = read_escapes(root, limit=limit)
     if why:
         fail(why)
-    if as_json:
-        return [_json.dumps([e.to_dict() for e in found], indent=1, sort_keys=True)]
+    payload = [e.to_dict() for e in found]
     if not found:
-        return ["  proved: no escapes recorded"]
+        return ["  proved: no escapes recorded"], payload
     lines = [f"  proved (escapes): {len(found)} record(s)"]
     for esc in found:
         changed = ", ".join(esc.changed_files[:5]) or "(unknown)"
@@ -313,10 +341,10 @@ def _show_proved_escapes(root: Path, *, limit: int, as_json: bool) -> list[str]:
             f"  {esc.unit}  [{esc.leg}]  package={esc.package}"
             f"  changed={changed}  {esc.when or '(unstamped)'}"
         )
-    return lines
+    return lines, payload
 
 
-def _show_proved_flaky(root: Path, *, limit: int, as_json: bool) -> list[str]:
+def _show_proved_flaky_data(root: Path, *, limit: int) -> tuple[list[str], object]:
     """Format flagged flaky unit entries across proved refs."""
     from livery.workshop._proved import GREEN, RED, flaky_units
 
@@ -324,22 +352,20 @@ def _show_proved_flaky(root: Path, *, limit: int, as_json: bool) -> list[str]:
     if why:
         fail(why)
     selected = matched[:limit] if limit else matched
-    if as_json:
-        payload = [
-            {
-                "base": base,
-                "leg": leg,
-                "platform": unit_row.platform.to_dict(),
-                "step": unit_row.step,
-                "target": unit_row.target,
-                "unit": unit_row.unit,
-                **entry.to_dict(),
-            }
-            for base, leg, unit_row, entry in selected
-        ]
-        return [_json.dumps(payload, indent=1, sort_keys=True)]
+    payload = [
+        {
+            "base": base,
+            "leg": leg,
+            "platform": unit_row.platform.to_dict(),
+            "step": unit_row.step,
+            "target": unit_row.target,
+            "unit": unit_row.unit,
+            **entry.to_dict(),
+        }
+        for base, leg, unit_row, entry in selected
+    ]
     if not selected:
-        return ["  proved: no flaky units recorded"]
+        return ["  proved: no flaky units recorded"], payload
     lines = [f"  proved (flaky): {len(selected)} record(s)"]
     for base, leg, unit_row, entry in selected:
         greens = entry.counts.get(GREEN, 0)
@@ -348,12 +374,12 @@ def _show_proved_flaky(root: Path, *, limit: int, as_json: bool) -> list[str]:
             f"  {unit_row.unit}  [{base}/{leg}]  [flaky]  green={greens} red={reds}"
             f"  fp={entry.fingerprint[:12]}  {entry.when or '(unstamped)'}"
         )
-    return lines
+    return lines, payload
 
 
-def _show_proved_item(
-    root: Path, item_path: str, *, limit: int, as_json: bool
-) -> list[str]:
+def _show_proved_item_data(
+    root: Path, item_path: str, *, limit: int
+) -> tuple[list[str], object]:
     """Format recorded reads for one test *item_path* across proved refs."""
     from livery.workshop._proved import item_read_details
 
@@ -361,23 +387,21 @@ def _show_proved_item(
     if why:
         fail(why)
     selected = matched[:limit] if limit else matched
-    if as_json:
-        payload = [
-            {
-                "base": base,
-                "leg": leg,
-                "platform": unit_row.platform.to_dict(),
-                "reads": decoded.to_dict() if decoded is not None else None,
-                "step": unit_row.step,
-                "target": unit_row.target,
-                "unit": unit_row.unit,
-                **entry.to_dict(),
-            }
-            for base, leg, unit_row, entry, decoded in selected
-        ]
-        return [_json.dumps(payload, indent=1, sort_keys=True)]
+    payload = [
+        {
+            "base": base,
+            "leg": leg,
+            "platform": unit_row.platform.to_dict(),
+            "reads": decoded.to_dict() if decoded is not None else None,
+            "step": unit_row.step,
+            "target": unit_row.target,
+            "unit": unit_row.unit,
+            **entry.to_dict(),
+        }
+        for base, leg, unit_row, entry, decoded in selected
+    ]
     if not selected:
-        return [f"  proved: no rows for item {item_path}"]
+        return [f"  proved: no rows for item {item_path}"], payload
     lines = [f"  proved (item {item_path}): {len(selected)} record(s)"]
     for base, leg, unit_row, entry, decoded in selected:
         flaky = " [flaky]" if entry.flaky else ""
@@ -407,20 +431,19 @@ def _show_proved_item(
                 lines.append(f"      {dist}=={ver}")
         if decoded.native_tools:
             lines.append(f"    native-tools: {', '.join(decoded.native_tools)}")
-    return lines
+    return lines, payload
 
 
-def _show_measures(root: Path, *, limit: int, as_json: bool) -> list[str]:
+def _show_measures_data(root: Path, *, limit: int) -> tuple[list[str], object]:
     """Format recorded ``measures`` rows (including ``selected`` share per run)."""
     from livery.workshop._proved import read_measures
 
     rows, why = read_measures(root, limit=limit)
     if why:
         fail(why)
-    if as_json:
-        return [_json.dumps(list(rows), indent=1, sort_keys=True)]
+    payload = list(rows)
     if not rows:
-        return ["  measures: no rows recorded yet"]
+        return ["  measures: no rows recorded yet"], payload
     selected_rows = [r for r in rows if r.get("measure") == "selected"]
     summary = f"  measures: {len(rows)} row(s)"
     if selected_rows:
@@ -457,22 +480,23 @@ def _show_measures(root: Path, *, limit: int, as_json: bool) -> list[str]:
             )
         else:
             lines.append(f"  run={run_id}  {leg}  {_compact(entry)}")
-    return lines
+    return lines, payload
 
 
-def _show_proved_differences(root: Path, *, limit: int, as_json: bool) -> list[str]:
+def _show_proved_differences_data(
+    root: Path, *, limit: int
+) -> tuple[list[str], object]:
     """Format recorded shadow differences across CI runs."""
     from livery.workshop._proved import read_shadow_differences
 
     total, rows, why = read_shadow_differences(root, limit=limit)
     if why:
         fail(why)
-    if as_json:
-        return [_json.dumps(list(rows), indent=1, sort_keys=True)]
+    payload = list(rows)
     if total == 0:
-        return ["  proved: no shadow runs recorded yet"]
+        return ["  proved: no shadow runs recorded yet"], payload
     if not rows:
-        return [f"  proved: 0 differences across {total} run(s)"]
+        return [f"  proved: 0 differences across {total} run(s)"], payload
     lines = [
         f"  proved: {len(rows)} run(s) with differences (of {total} shadow run(s))"
     ]
@@ -490,12 +514,12 @@ def _show_proved_differences(root: Path, *, limit: int, as_json: bool) -> list[s
                 f"    {diff.get('unit', '?')}: today={diff.get('today', '?')},"
                 f" proved={diff.get('proved', '?')} ({diff.get('reason', '')})"
             )
-    return lines
+    return lines, payload
 
 
-def _show_proved_run(
-    root: Path, run_id: str, *, limit: int, as_json: bool
-) -> list[str]:
+def _show_proved_run_data(
+    root: Path, run_id: str, *, limit: int
+) -> tuple[list[str], object]:
     """Format every proved unit entry written by *run_id* across legs."""
     from livery.workshop._proved import rows_for_run
 
@@ -503,22 +527,20 @@ def _show_proved_run(
     if why:
         fail(why)
     selected = matched[:limit] if limit else matched
-    if as_json:
-        payload = [
-            {
-                "base": base,
-                "leg": leg,
-                "platform": unit_row.platform.to_dict(),
-                "step": unit_row.step,
-                "target": unit_row.target,
-                "unit": unit_row.unit,
-                **entry.to_dict(),
-            }
-            for base, leg, unit_row, entry in selected
-        ]
-        return [_json.dumps(payload, indent=1, sort_keys=True)]
+    payload = [
+        {
+            "base": base,
+            "leg": leg,
+            "platform": unit_row.platform.to_dict(),
+            "step": unit_row.step,
+            "target": unit_row.target,
+            "unit": unit_row.unit,
+            **entry.to_dict(),
+        }
+        for base, leg, unit_row, entry in selected
+    ]
     if not selected:
-        return [f"  proved: no rows for run {run_id}"]
+        return [f"  proved: no rows for run {run_id}"], payload
     header = (
         f"  proved (run {run_id}): showing {len(selected)} of {len(matched)} row(s)"
         if limit and len(selected) < len(matched)
@@ -531,10 +553,10 @@ def _show_proved_run(
             f"  {unit_row.unit}  [{base}/{leg}]  {entry.verdict}{flaky}"
             f"  fp={entry.fingerprint[:12]}  {entry.when or '(unstamped)'}"
         )
-    return lines
+    return lines, payload
 
 
-def _show_item(
+def _show_item_data(
     root: Path,
     item: git.Series | git.Keyed,
     *,
@@ -542,10 +564,9 @@ def _show_item(
     row: str = "",
     run: str = "",
     limit: int = 0,
-    as_json: bool = False,
-) -> list[str]:
+) -> tuple[list[str], object]:
     if run and item.name == "proved":
-        return _show_proved_run(root, run, limit=limit, as_json=as_json)
+        return _show_proved_run_data(root, run, limit=limit)
     parts = tuple(part for part in key.split(",") if part) if key else ()
     if isinstance(item, git.Keyed):
         if not parts:
@@ -557,7 +578,9 @@ def _show_item(
             spelled = ",".join(f"<{part}>" for part in item.keys)
             lines = [f"  {item.name} is keyed; --key={spelled} picks one of:"]
             lines += [f"    {','.join(found)}" for found in keys] or ["    (none yet)"]
-            return lines
+            # Keep `as_json=True` on show_flow returning human lines when no key
+            # was given (existing behavior), while store_show exposes the keys.
+            return lines, None
         if len(parts) != len(item.keys):
             fail(
                 f"{item.name} is keyed by {', '.join(item.keys)}; --key names"
@@ -573,15 +596,10 @@ def _show_item(
         fail(found.reason)
     if row:
         matched = _select_row(found.rows, row, series.ref)
-        return [
-            _json.dumps(
-                {"name": matched.name, **matched.data}, indent=1, sort_keys=True
-            )
-        ]
+        row_payload = {"name": matched.name, **matched.data}
+        return [_json.dumps(row_payload, indent=1, sort_keys=True)], row_payload
     selected = found.rows[:limit] if limit else found.rows
-    if as_json:
-        rows = [{"name": entry.name, **entry.data} for entry in selected]
-        return [_json.dumps(rows, indent=1, sort_keys=True)]
+    rows_payload = [{"name": entry.name, **entry.data} for entry in selected]
     if limit and len(selected) < len(found.rows):
         header = f"  {series.ref}: showing {len(selected)} of {len(found.rows)} row(s)"
     else:
@@ -592,10 +610,10 @@ def _show_item(
         lines.append(f"  {entry.name}  {entry.when or '(unstamped)'}")
         lines.append(f"    {_compact(fields)}")
     lines.extend(f"  {skipped}" for skipped in found.skipped)
-    return lines
+    return lines, rows_payload
 
 
-@store.task(name="ls")
+@store.task(name="ls", effect="query")
 def store_ls(
     sizes: Annotated[
         bool, doc("include reachable and unreachable git object sizes")
@@ -611,7 +629,7 @@ def store_ls(
         print(line)
 
 
-@store.task(name="show")
+@store.task(name="show", effect="query")
 def store_show(
     series: Annotated[str, doc("the series' name, as store.ls lists it")],
     key: Annotated[str, doc("a family's key, its parts comma-separated")] = "",
@@ -628,8 +646,7 @@ def store_show(
         bool, doc("list selection escapes caught on scheduled audit runs")
     ] = False,
     limit: Annotated[int, doc("maximum number of newest rows to show (0 for all)")] = 0,
-    json: Annotated[bool, doc("the rows as JSON, newest first")] = False,
-) -> None:
+) -> object:
     """Print a series' rows newest first, through the reader the verdicts use.
 
     Each row prints as its file name and stamp, then its fields on one
@@ -640,13 +657,13 @@ def store_show(
     ``proved`` family, ``--differences`` lists shadow comparison
     disagreements recorded for the ``proved`` family, ``--flaky`` lists
     units flagged flaky in the ``proved`` family, ``--escapes`` lists
-    selection escapes recorded for the ``proved`` family, ``--limit``
-    caps how many newest rows print, and ``--json`` prints every
-    selected row as JSON. A family (``store.ls`` shows its key parts) is
-    shown one key at a time, and without ``--key`` lists the keys it
-    holds.
+    selection escapes recorded for the ``proved`` family, and ``--limit``
+    caps how many newest rows print. Pass global ``fm --json store.show``
+    to read the selected rows as structured data in ``returned``. A family
+    (``store.ls`` shows its key parts) is shown one key at a time, and
+    without ``--key`` lists the keys it holds.
     """
-    for line in show_flow(
+    lines, payload = show_data(
         _root(),
         series,
         key=key,
@@ -657,6 +674,7 @@ def store_show(
         flaky=flaky,
         escapes=escapes,
         limit=limit,
-        as_json=json,
-    ):
+    )
+    for line in lines:
         print(line)
+    return payload

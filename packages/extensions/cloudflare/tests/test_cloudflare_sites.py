@@ -793,10 +793,13 @@ def test_entry_dispatch_and_tasks_for_workers_and_pages(
             p_calls.append((r, target_name, dry_run))
             return ()
 
+        from livery.footman import Context, use_context
+
         monkeypatch.setattr(tasks_mod, "deploy_workers_targets", _fake_w)
         monkeypatch.setattr(tasks_mod, "deploy_pages_targets", _fake_p)
-        tasks_mod.cloudflare_workers_deploy(target="web", dry_run=True)
-        tasks_mod.cloudflare_pages_deploy(target="docs", dry_run=False)
+        with use_context(Context(dry_run=True)):
+            tasks_mod.cloudflare_workers_deploy(target="web")
+        tasks_mod.cloudflare_pages_deploy(target="docs")
         assert w_calls == [(root, "web", True)]
         assert p_calls == [(root, "docs", False)]
 

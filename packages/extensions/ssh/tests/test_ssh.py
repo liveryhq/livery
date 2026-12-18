@@ -1218,8 +1218,11 @@ def test_entry_cli_tasks_and_deploy_destination_seam(
         called.append((r, target_name, dry_run))
         return ()
 
+    from livery.footman import Context, use_context
+
     monkeypatch.setattr(tasks_mod, "deploy_ssh_targets", _fake_deploy)
-    tasks_mod.ssh_deploy(target="docs", dry_run=True)
+    with use_context(Context(dry_run=True)):
+        tasks_mod.ssh_deploy(target="docs")
     assert called == [(root, "docs", True)]
 
 

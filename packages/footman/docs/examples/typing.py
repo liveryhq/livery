@@ -3,9 +3,9 @@ from livery.footman import task
 
 
 @task
-def ship(target, port=8000, ratio=1.5, name="web", verbose=False):
+def ship(target, port=8000, ratio=1.5, name="web", detailed=False):
     "Ship it."
-    print(target, port + 1, ratio, name, verbose)
+    print(target, port + 1, ratio, name, detailed)
 # --8<-- [end:part-1]
 
 # --8<-- [start:part-2]
@@ -123,7 +123,7 @@ def semver(value: str) -> None: ...  # your validator: raise ValueError to refus
 @task
 def deploy(
     config: Annotated[Path, isfile],  # must exist, be a file
-    jobs: Annotated[int, between(1, 32)] = 4,  # inclusive bounds
+    workers: Annotated[int, between(1, 32)] = 4,  # inclusive bounds
     target: Annotated[
         str, env("DEPLOY_ENV")
     ] = "staging",  # CLI > $DEPLOY_ENV > default

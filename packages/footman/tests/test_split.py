@@ -187,11 +187,11 @@ def test_a_bare_mention_does_not_disturb_the_tokens_around_it():
 
 
 def test_the_attachment_hint_is_said_once_when_a_task_option_shadows_a_global():
-    # `--jobs` is deploy's own option here and a value-taking global too;
+    # `--config` is deploy's own option here and a value-taking global too;
     # refusing the bare option leads cleanly with the attachment hint once.
     def tasks(reg):
         @reg.task
-        def deploy(jobs: str = "one"): ...
+        def deploy(config: str = "one"): ...
 
         @reg.task
         def ship(mode: str = "fast"): ...
@@ -199,9 +199,12 @@ def test_the_attachment_hint_is_said_once_when_a_task_option_shadows_a_global():
     _, tree = build_tree(tasks)
 
     with pytest.raises(ChainError) as excinfo:
-        split_chain(tree, ["deploy", "--jobs", "4"])
+        split_chain(tree, ["deploy", "--config", "prod.toml"])
     message = str(excinfo.value)
-    assert "--jobs takes its value attached — did you mean --jobs=4?" in message
+    assert (
+        "--config takes its value attached — did you mean --config=prod.toml?"
+        in message
+    )
     assert message.count("did you mean") == 1
 
     # An option shadowing nothing leads cleanly with the attachment hint

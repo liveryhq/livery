@@ -192,7 +192,7 @@ def _print_degraded_banner(repo: Repository) -> None:
         )
 
 
-@queue.task(name="status")
+@queue.task(name="status", effect="query")
 def status() -> None:
     """List queued pull requests in FIFO order with their current state."""
     root_dir, repo, cfg, base = _context()

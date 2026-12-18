@@ -1003,7 +1003,7 @@ def test_a_runnable_groups_arity_walks_like_the_splitter_reads():
             "Deploy."
 
         @rg.task
-        def status(verbose: bool = False):
+        def status(detailed: bool = False):
             "Status."
 
         z = registry.group("z")
@@ -1013,15 +1013,15 @@ def test_a_runnable_groups_arity_walks_like_the_splitter_reads():
             "No positionals."
 
         @z.task
-        def member(verbose: bool = False):
+        def member(detailed: bool = False):
             "Member."
 
     built = _manifest.build_manifest(root)["tree"]
-    # `rg status` binds status → target: the default's tail, not the child's.
+    # `rg status` binds status -> target: the default's tail, not the child's.
     assert "--flag" in complete(built, ["rg", "status", "--"])
-    assert "--verbose" not in complete(built, ["rg", "status", "--"])
+    assert "--detailed" not in complete(built, ["rg", "status", "--"])
     # The dotted spelling is the child.
-    assert "--verbose" in complete(built, ["rg.status", "--"])
+    assert "--detailed" in complete(built, ["rg.status", "--"])
     # Arity exhausted: `z member` is the refused spelling — silence, like
     # the splitter's ChainError, never the member's (or anyone's) options.
     assert complete(built, ["z", "member", "--"]) == []

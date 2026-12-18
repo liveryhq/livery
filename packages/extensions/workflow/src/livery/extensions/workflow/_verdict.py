@@ -512,7 +512,7 @@ PullRef = Annotated[
 ]
 
 
-@task
+@task(effect="query")
 def status(
     pr: PullRef = "",
     all: Annotated[

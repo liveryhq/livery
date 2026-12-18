@@ -1046,9 +1046,9 @@ def test_a_call_reads_the_env_fallback_when_the_parameter_is_omitted(monkeypatch
     got: list[int] = []
 
     @reg.task
-    def build(jobs: Annotated[int, env("FUTURES_JOBS")] = 1) -> int:
-        got.append(jobs)
-        return jobs
+    def build(workers: Annotated[int, env("FUTURES_JOBS")] = 1) -> int:
+        got.append(workers)
+        return workers
 
     @reg.task
     def go():
@@ -1141,8 +1141,8 @@ def test_an_explicit_value_is_validated_but_never_coerced():
     got: list[object] = []
 
     @reg.task
-    def build(jobs: Annotated[int, env("FUTURES_UNSET_VAR")] = 1) -> None:
-        got.append(jobs)
+    def build(workers: Annotated[int, env("FUTURES_UNSET_VAR")] = 1) -> None:
+        got.append(workers)
 
     @reg.task
     def go():
@@ -1159,7 +1159,9 @@ def test_a_bad_env_value_fails_the_caller_with_the_env_label(monkeypatch):
     reg = Group("root")
 
     @reg.task
-    def build(jobs: Annotated[int, env("FUTURES_JOBS"), between(1, 10)] = 1) -> None:
+    def build(
+        workers: Annotated[int, env("FUTURES_JOBS"), between(1, 10)] = 1,
+    ) -> None:
         raise AssertionError("never runs")
 
     @reg.task

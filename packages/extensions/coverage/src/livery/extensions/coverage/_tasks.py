@@ -129,7 +129,7 @@ def coverage_enforce() -> None:
     enforce_coverage(root, discover_packages(root))
 
 
-@coverage_group.task(name="report")
+@coverage_group.task(name="report", effect="query")
 def coverage_report(
     *paths: Annotated[
         str,

@@ -1254,13 +1254,13 @@ def test_a_hidden_parameter_stays_out_of_the_synthesised_example():
     def tasks(reg):
         @reg.task
         def deploy(
-            target: str, token: Annotated[str, hidden] = "", verbose: bool = False
+            target: str, token: Annotated[str, hidden] = "", force: bool = False
         ): ...
 
     _, tree = build_tree(tasks)
     parts = example_parts(["deploy"], tree["tasks"]["deploy"], "fm")
     assert "--token" not in " ".join(f for _, f in parts)
-    assert "--verbose" in " ".join(f for _, f in parts)  # the shown flag still is
+    assert "--force" in " ".join(f for _, f in parts)  # the shown flag still is
 
 
 def test_the_synthesised_example_is_a_line_footman_accepts():
