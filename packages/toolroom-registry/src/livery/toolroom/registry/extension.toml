@@ -11,11 +11,13 @@ plugin = "livery.toolroom.registry"
 # active delegated pointer signing key is expired or within 30 days of expiry.
 [phases.security.toolroom-keys]
 main = "livery.toolroom.registry._tasks:check_index_keys"
+platform-independent = true
 
 # Gate step verifying record artifact digests and published-at timestamps
 # against the committed append-only immutability ledger.
 [phases.security.toolroom-immutability]
 main = "livery.toolroom.registry._tasks:check_index_immutability"
+platform-independent = true
 
 [contract.root.toolroom-publish]
 types = ["table"]

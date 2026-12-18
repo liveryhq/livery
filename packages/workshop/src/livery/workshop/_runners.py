@@ -869,3 +869,91 @@ def targeted_optional_runners(
             if runner in opt:
                 targeted.add(runner)
     return tuple(runner for runner in opt if runner in targeted)
+
+
+def primary_ci_runner(
+    root: Path,
+    *,
+    run: RunContext | None,
+) -> str:
+    """The primary active logical runner for *run* (first non-degraded runner).
+
+    Returns ``""`` outside CI or when no ``workshop.toml`` exists at *root*.
+    Honours active ``LIVERY_SKIP_RUNNERS`` (and degraded runners recorded on
+    ``plan/<run_id>`` when already readable) on degradable runs so that if
+    ``runners[0]`` is outaged, the next active runner owns
+    ``platform-independent`` steps automatically.
+    """
+    if run is None:
+        return ""
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return ""
+    import contextlib
+
+    from livery.workshop._degrade import (
+        active_degraded_runners,
+        apply_degraded_runners,
+        is_degradable_run,
+    )
+
+    ci = load_contract(contract_path).get("ci") or {}
+    if (
+        run.event == "pull_request"
+        and "ci:every-runner" not in run.labels
+        and ci.get("pull-request-runners")
+    ):
+        runners = tuple(str(r) for r in ci["pull-request-runners"])
+    else:
+        runners = root_runners(ci)
+    if not runners:
+        return ""
+    if is_degradable_run(run.event, run.ref):
+        degraded = active_degraded_runners(root)
+        if degraded:
+            kept, _ = apply_degraded_runners(runners, degraded)
+            if kept:
+                return kept[0]
+        if run.run_id and not run.is_fork_pr:
+            from livery.workshop._shard import read_degraded_runners
+
+            planned_degraded: tuple[str, ...] = ()
+            with contextlib.suppress(Exception):
+                planned_degraded, _ = read_degraded_runners(root, run.run_id)
+            if planned_degraded:
+                degraded_set = set(planned_degraded)
+                remaining = tuple(r for r in runners if r not in degraded_set)
+                if remaining:
+                    return remaining[0]
+    return runners[0]
+
+
+def runs_platform_independent_on_leg(
+    root: Path,
+    *,
+    run: RunContext | None,
+    leg: str = "",
+) -> tuple[bool, str]:
+    """Whether ``platform-independent`` steps run on this leg, plus primary runner.
+
+    Returns ``(True, "")`` outside CI, on the primary CI runner, or whenever
+    the active runner cannot be identified (failing closed). Returns
+    ``(False, primary)`` on non-primary CI runners.
+    """
+    if run is None and not leg:
+        return True, ""
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return True, ""
+    ci = load_contract(contract_path).get("ci") or {}
+    active = _active_ci_runner(ci, run=run, leg=leg)
+    if not active:
+        return True, ""
+    primary = (
+        primary_ci_runner(root, run=run)
+        if run is not None
+        else (root_runners(ci)[0] if root_runners(ci) else "")
+    )
+    if not primary or active == primary:
+        return True, primary
+    return False, primary

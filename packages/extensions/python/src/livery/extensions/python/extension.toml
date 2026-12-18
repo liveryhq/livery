@@ -132,6 +132,7 @@ source = ["src/**"]
 # root contract's [[python.private-reaches]] lists the reaches allowed.
 [phases.layering.private-reaches]
 main = "livery.extensions.python._reaches:private_reaches"
+platform-independent = true
 
 [phases.layering.private-reaches.inputs]
 reads = [
@@ -147,6 +148,7 @@ widens = [{ set = "graph" }]
 # the runner's own.
 [phases.layering.runner-terminal]
 main = "livery.extensions.python._terminal:runner_terminal"
+platform-independent = true
 
 [phases.layering.runner-terminal.inputs]
 reads = [
@@ -163,6 +165,7 @@ widens = [{ set = "graph" }]
 # plugin module's also what the program that loads it brings.
 [phases.layering.declared-imports]
 main = "livery.extensions.python._declared:declared_imports"
+platform-independent = true
 
 [phases.layering.declared-imports.inputs]
 reads = [
@@ -176,6 +179,7 @@ widens = [{ set = "graph" }]
 # sort POSIX strings so Windows case-insensitive Path ordering cannot diverge.
 [phases.lint.path-sort]
 main = "livery.extensions.python._path_sort:path_sort"
+platform-independent = true
 
 [phases.lint.path-sort.inputs]
 reads = [
@@ -188,6 +192,7 @@ widens = [{ set = "graph" }]
 # liveness; callers must use livery.footman.alive(pid).
 [phases.lint.no-kill-zero]
 main = "livery.extensions.python._kill_zero:no_kill_zero"
+platform-independent = true
 
 [phases.lint.no-kill-zero.inputs]
 reads = [

@@ -16,6 +16,7 @@ scope = "package"
 extensions = ["cpp"]
 tools = ["clang_format"]
 reads-dependencies = false
+platform-independent = true
 
 [phases.format.clang-format.inputs]
 reads = [

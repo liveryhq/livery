@@ -586,3 +586,259 @@ def test_ci_partial_proved_skip_sets_affected_marker_for_running_tests_only(
     scope = _scope.leg_scope(clone)
     assert scope.scope == _scope.AFFECTED
     assert scope.packages == ("packages/alone",)
+
+
+def test_platform_independent_steps_run_only_on_primary_ci_runner_and_honor_degrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Platform-independent steps skip non-primary CI runners and promote on degrade."""
+    _, clone = _make_workspace(tmp_path)
+    (clone / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["python"]\n'
+        '[ci]\nrunners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n',
+        encoding="utf-8",
+    )
+    packages = discover_packages(clone)
+    ctx = PhaseContext(root=clone, packages=packages)
+    s_pi = StepRecord(
+        "pi",
+        "lint",
+        lambda _c: None,
+        scope=PACKAGE,
+        platform_independent=True,
+    )
+    s_host = StepRecord(
+        "host",
+        "test",
+        lambda _c: None,
+        scope=PACKAGE,
+        platform_independent=False,
+    )
+    monkeypatch.setattr(_steps, "judges", lambda _c: ("lint.pi", "test.host"))
+    monkeypatch.setattr(
+        _steps,
+        "_STEPS",
+        {"lint.pi": s_pi, "test.host": s_host},
+    )
+    monkeypatch.setattr(
+        _steps,
+        "step_for",
+        lambda name: {"lint.pi": s_pi, "test.host": s_host}[name],
+    )
+    monkeypatch.setattr(_steps, "judges_unit", lambda _r, _p: True)
+    monkeypatch.setattr(_steps, "reads_files", lambda _r, _c, _t: True)
+
+    # Local desk (run=None): both steps stay.
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: None)
+    assert _steps.on_this_runner(("lint.pi", "test.host"), ctx) == (
+        "lint.pi",
+        "test.host",
+    )
+    assert {r.name for r, _ in _quality._candidate_units(ctx)} == {
+        "lint.pi",
+        "test.host",
+    }
+
+    # Primary CI runner (ubuntu-latest): both steps run.
+    ubuntu_run = RunContext(
+        "github",
+        "500",
+        "pull_request",
+        "refs/pull/1/merge",
+        leg="check-ubuntu-latest-3.14",
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: ubuntu_run)
+    assert _steps.on_this_runner(("lint.pi", "test.host"), ctx) == (
+        "lint.pi",
+        "test.host",
+    )
+    assert {r.name for r, _ in _quality._candidate_units(ctx)} == {
+        "lint.pi",
+        "test.host",
+    }
+
+    # Non-primary CI runners (macos-latest, windows-latest): lint.pi skips.
+    for leg in ("check-macos-latest-3.14", "check-windows-latest-3.14"):
+        other_run = RunContext(
+            "github", "500", "pull_request", "refs/pull/1/merge", leg=leg
+        )
+        monkeypatch.setattr(
+            "livery.workshop._ci_context.run_context", lambda r=other_run: r
+        )
+        assert _steps.on_this_runner(("lint.pi", "test.host"), ctx) == ("test.host",)
+        assert {r.name for r, _ in _quality._candidate_units(ctx)} == {"test.host"}
+
+    # Degraded ubuntu-latest promotes macos-latest to primary for lint.pi.
+    monkeypatch.setenv("LIVERY_SKIP_RUNNERS", "ubuntu-latest@2099-01-01T00:00:00Z")
+    mac_run = RunContext(
+        "github",
+        "501",
+        "pull_request",
+        "refs/pull/1/merge",
+        leg="check-macos-latest-3.14",
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: mac_run)
+    assert _steps.on_this_runner(("lint.pi", "test.host"), ctx) == (
+        "lint.pi",
+        "test.host",
+    )
+    win_run = RunContext(
+        "github",
+        "501",
+        "pull_request",
+        "refs/pull/1/merge",
+        leg="check-windows-latest-3.14",
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: win_run)
+    assert _steps.on_this_runner(("lint.pi", "test.host"), ctx) == ("test.host",)
+
+
+def test_platform_independent_desk_reuses_linux_ci_proved_rows(
+    tmp_path: Path,
+) -> None:
+    """A macOS desk reuses Linux CI proved rows only for platform-independent steps."""
+    _, clone = _make_workspace(tmp_path)
+    packages = discover_packages(clone)
+    ctx = PhaseContext(root=clone, packages=packages)
+    s_pi = StepRecord(
+        "pi",
+        "lint",
+        lambda _c: None,
+        scope=PACKAGE,
+        platform_independent=True,
+    )
+    s_host = StepRecord(
+        "host",
+        "test",
+        lambda _c: None,
+        scope=PACKAGE,
+        platform_independent=False,
+    )
+    linux_plat = _proved.Platform(os="Linux", image="ubuntu26", python="3.14.4")
+    mac_plat = _proved.Platform(os="darwin", image="25.5.0", python="3.14.6")
+    old_mac = _proved.Platform(os="darwin", image="25.5.0", python="3.13.2")
+
+    fp_cache = _proved.FingerprintContext.for_root(clone, packages)
+    store = _ci_store(clone)
+    obs = [
+        _proved.Observation(
+            step=rec.name,
+            target="packages/base",
+            verdict=_proved.GREEN,
+            fingerprint=_proved.step_fingerprint(
+                rec, ctx, "packages/base", cache=fp_cache
+            ),
+            platform=linux_plat,
+            run="600",
+            sha="a" * 40,
+            branch="main",
+        )
+        for rec in (s_pi, s_host)
+    ]
+    assert (
+        _proved.write_observations(
+            clone,
+            obs,
+            base=_proved.MAIN,
+            leg="check-ubuntu-latest-3-14",
+            store=store,
+        )
+        == ""
+    )
+
+    desk_store = _desk_store(clone)
+    candidates = [(s_pi, "packages/base"), (s_host, "packages/base")]
+    primary, branch_rows, why = _proved.lookup_proved_rows_for_decision(
+        clone,
+        run=None,
+        platform=mac_plat,
+        store=desk_store,
+        platform_independent_steps={"lint.pi"},
+    )
+    assert why == ""
+    decision = _proved.decide_units(
+        ctx,
+        candidate_units=candidates,
+        primary_rows=primary,
+        branch_rows=branch_rows,
+        platform=mac_plat,
+        exact_image=False,
+        fp_cache=fp_cache,
+    )
+    assert decision.proved == frozenset({"lint.pi@packages/base"})
+    assert [(r.name, t) for r, t, _ in decision.running] == [
+        ("test.host", "packages/base")
+    ]
+
+    # Different Python minor (3.13 vs 3.14) does NOT match even platform-independent.
+    primary_old, branch_old, why_old = _proved.lookup_proved_rows_for_decision(
+        clone,
+        run=None,
+        platform=old_mac,
+        store=desk_store,
+        platform_independent_steps={"lint.pi"},
+    )
+    assert why_old == ""
+    dec_old = _proved.decide_units(
+        ctx,
+        candidate_units=candidates,
+        primary_rows=primary_old,
+        branch_rows=branch_old,
+        platform=old_mac,
+        exact_image=False,
+        fp_cache=fp_cache,
+    )
+    assert dec_old.proved == frozenset()
+
+
+def test_installed_platform_independent_step_declarations() -> None:
+    """OS-independent steps opt into platform-independent; host steps stay false."""
+    from livery.workshop._extensions import installed_declaration
+
+    # Built-in steps in workshop base.
+    assert _steps.step_for("drift.check").platform_independent is False
+    for name in (
+        "provenance.check",
+        "security.check",
+        "layering.graph",
+        "layering.base-imports-no-extension",
+        "layering.sibling-references",
+    ):
+        assert _steps.step_for(name).platform_independent is True, name
+
+    expected: dict[str, dict[str, bool]] = {
+        "ruff": {"format.ruff": True, "lint.ruff": True},
+        "clang-format": {"format.clang-format": True},
+        "clang-tidy": {"lint.clang-tidy": False},
+        "ty": {"typecheck.ty": True},
+        "pyrefly": {"typecheck.pyrefly": True},
+        "mypy": {"typecheck.mypy": True},
+        "basedpyright": {
+            "typecheck.basedpyright": False,
+            "typecomplete.basedpyright": False,
+        },
+        "rumdl": {"format.rumdl": True, "lint.rumdl": True},
+        "typos": {"lint.typos": True},
+        "docs": {"lint.doclinks": True},
+        "mkdocstrings": {"lint.docrefs": True, "lint.docstrings": False},
+        "pytest": {"test.pytest": False, "examples.pytest": False},
+        "python": {
+            "layering.private-reaches": True,
+            "layering.runner-terminal": True,
+            "layering.declared-imports": True,
+            "lint.path-sort": True,
+            "lint.no-kill-zero": True,
+            "test.python": False,
+            "build.python": False,
+        },
+        "toolroom-registry": {
+            "security.toolroom-keys": True,
+            "security.toolroom-immutability": True,
+        },
+    }
+    for ext, checks in expected.items():
+        decl = installed_declaration(ext)
+        assert decl is not None, ext
+        by_name = {rec.name: rec for recs in decl.phases.values() for rec in recs}
+        for step_name, want in checks.items():
+            assert by_name[step_name].platform_independent is want, (ext, step_name)

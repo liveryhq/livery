@@ -111,6 +111,7 @@ async = { types = ["bool"], doc = "whether the script runs as soon as it loads" 
 # deleted or moved page runs the step over every page.
 [phases.lint.doclinks]
 main = "livery.extensions.docs._steps:doclinks_run"
+platform-independent = true
 
 [phases.lint.doclinks.inputs]
 reads = [

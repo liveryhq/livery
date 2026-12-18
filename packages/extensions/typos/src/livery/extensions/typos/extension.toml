@@ -17,6 +17,7 @@ main = ["typos", "--force-exclude", "{arguments}", "{paths}"]
 # ambiguous ones to report, so --safe-fix uses the same command.
 fix = ["typos", "--force-exclude", "--write-changes", "{arguments}", "{paths}"]
 tools = ["typos"]
+platform-independent = true
 
 [phases.lint.typos.inputs]
 reads = [

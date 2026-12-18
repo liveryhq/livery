@@ -235,7 +235,8 @@ def walk(
     def kept(names: tuple[str, ...]) -> tuple[str, ...]:
         if only is not None:
             names = tuple(n for n in names if n in only)
-        return _steps.on_this_shard(_steps.with_files(names, ctx), ctx)
+        selected = _steps.on_this_shard(_steps.with_files(names, ctx), ctx)
+        return _steps.on_this_runner(selected, ctx) if only is None else selected
 
     for name in kept(_steps.rewriters(ctx)):
         walk_steps(ctx, (_steps.step_for(name),), inputs=inputs, fixing=True)
@@ -258,8 +259,11 @@ def walk(
     after_files = _steps.with_files(candidates, ctx)
     dropped_by_files = tuple(n for n in candidates if n not in after_files)
     # Record steps skipped for having no matching files only on the shard
-    # that owns them (shard 1 for unsharded steps), never as green.
-    for name in _steps.on_this_shard(dropped_by_files, ctx):
+    # and runner that own them (shard 1 / primary runner), never as green.
+    dropped_here = _steps.on_this_shard(dropped_by_files, ctx)
+    if only is None:
+        dropped_here = _steps.on_this_runner(dropped_here, ctx)
+    for name in dropped_here:
         record = _steps.step_for(name)
         if record.scope == _steps.PACKAGE or record.extensions:
             matched = [p for p in ctx.judged if _steps.judges_unit(record, p)]
@@ -271,6 +275,8 @@ def walk(
         if f"{record.name}@." not in skip_units:
             outcomes.append(StepOutcome(record, ".", "skipped"))
     running = _steps.on_this_shard(after_files, ctx)
+    if only is None:
+        running = _steps.on_this_runner(running, ctx)
     try:
         walk_steps(
             ctx,
@@ -373,25 +379,34 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
         print(f"  proved: recording failed ({error})")
 
 
-def _candidate_units(ctx: PhaseContext) -> list[tuple[_steps.StepRecord, str]]:
-    """Every applicable judge unit owned by this shard for *ctx*'s judged packages."""
+def _candidate_units(
+    ctx: PhaseContext,
+    *,
+    leg: str = "",
+) -> list[tuple[_steps.StepRecord, str]]:
+    """Every applicable judge unit owned by this runner for *ctx*'s judged packages."""
     from dataclasses import replace
 
     from livery.workshop._ci_context import run_context
     from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
     from livery.workshop._phases import superseded_steps
-    from livery.workshop._runners import suite_runs_on_leg
+    from livery.workshop._runners import (
+        runs_platform_independent_on_leg,
+        suite_runs_on_leg,
+    )
 
     if ctx.catalogue is None:
         cat = _steps.catalogue(ctx)
         if cat is not None:
             ctx = replace(ctx, catalogue=cat)
+    active_run = run_context()
+    runs_pi, _ = runs_platform_independent_on_leg(ctx.root, run=active_run, leg=leg)
     ws_in_subset = ctx.subset is not None and any(
         p.path == WORKSPACE_TESTS for p in ctx.subset
     )
     suite = (
         workspace_suite(ctx.root)
-        if (ctx.subset is None and suite_runs_on_leg(ctx.root, run=run_context()))
+        if (ctx.subset is None and suite_runs_on_leg(ctx.root, run=active_run))
         or ws_in_subset
         else None
     )
@@ -413,6 +428,8 @@ def _candidate_units(ctx: PhaseContext) -> list[tuple[_steps.StepRecord, str]]:
     units: list[tuple[_steps.StepRecord, str]] = []
     for name in _steps.judges(ctx):
         record = _steps.step_for(name)
+        if not runs_pi and record.platform_independent:
+            continue
         if ctx.is_test_routes_only and record.phase != "test":
             continue
         if record.scope == _steps.PACKAGE or record.extensions:
@@ -459,8 +476,16 @@ def _proved_decision(
         if not candidates:
             return None
         plat = _proved.current_platform(run.leg if run is not None else "")
+        pi_steps = frozenset(
+            rec.name
+            for rec, _ in candidates
+            if getattr(rec, "platform_independent", False)
+        )
         primary, branch_rows, why = _proved.lookup_proved_rows_for_decision(
-            root, run=run, platform=plat
+            root,
+            run=run,
+            platform=plat,
+            platform_independent_steps=pi_steps,
         )
         if not primary and not branch_rows:
             if why and run is not None:

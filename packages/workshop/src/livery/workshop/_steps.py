@@ -146,6 +146,10 @@ class StepRecord:
             on its package's upstream workspace dependencies. True by
             default; single-package formatters and AST linters that
             never inspect upstream packages declare False.
+        platform_independent: Whether the step produces the same verdict
+            on every OS. False by default; when True, CI runs the step
+            on the primary runner alone and desks on any OS reuse those
+            proved rows.
         inputs: The files a workspace step reads, so a run judges it
             only when one of them, or what widens it, changed, and then
             only the changed ones when it judges per file
@@ -235,6 +239,7 @@ class StepRecord:
     enabled: bool = True
     outputs: tuple[str, ...] = ()
     reads_dependencies: bool = True
+    platform_independent: bool = False
 
     @property
     def name(self) -> str:
@@ -1838,6 +1843,32 @@ def on_this_shard(names: tuple[str, ...], ctx: PhaseContext) -> tuple[str, ...]:
     return tuple(kept)
 
 
+def on_this_runner(names: tuple[str, ...], ctx: PhaseContext) -> tuple[str, ...]:
+    """*names* less ``platform-independent`` steps left to CI's primary runner.
+
+    Outside CI, and on CI's primary runner (the first active runner in
+    ``[ci] runners``), every step stays and nothing is said. On any other
+    CI runner (for example macOS or Windows when Linux is primary), steps
+    declaring ``platform-independent = true`` are left out and named.
+    """
+    from livery.workshop._ci_context import run_context
+    from livery.workshop._runners import runs_platform_independent_on_leg
+
+    run = run_context()
+    if run is None:
+        return names
+    runs_here, primary = runs_platform_independent_on_leg(ctx.root, run=run)
+    if runs_here:
+        return names
+    kept: list[str] = []
+    for name in names:
+        if not _STEPS[name].platform_independent:
+            kept.append(name)
+            continue
+        print(f"  {name}: left to {primary} (platform-independent)")
+    return tuple(kept)
+
+
 def _gated(record: StepRecord) -> bool:
     """Whether the gate runs *record*: its phase declares itself gated."""
     from livery.workshop import _phases
@@ -2348,6 +2379,7 @@ def _register_builtin() -> None:
             provenance_run,
             fix=provenance_fix,
             inputs=Inputs(reads=(InputEntry(channel="extension-content"),)),
+            platform_independent=True,
         ),
         StepRecord(
             "check",
@@ -2366,6 +2398,7 @@ def _register_builtin() -> None:
                 ),
                 per_file=False,
             ),
+            platform_independent=True,
         ),
         StepRecord(
             "graph",
@@ -2373,6 +2406,7 @@ def _register_builtin() -> None:
             graph_run,
             fix=graph_fix,
             inputs=Inputs(reads=(InputEntry(set="graph"),), per_file=False),
+            platform_independent=True,
         ),
         # The base's rules over the sources, one step each; the sibling
         # step's fix is the one rewrite among them.
@@ -2391,6 +2425,7 @@ def _register_builtin() -> None:
                     ),
                     widens=(InputEntry(set="graph"),),
                 ),
+                platform_independent=True,
             )
             for step in RULES
         ),

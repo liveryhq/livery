@@ -36,6 +36,7 @@ doc = "the directories, relative to the package, the python handler also reads m
 # so a change to any of them runs the step over every source.
 [phases.lint.docrefs]
 main = "livery.extensions.mkdocstrings._refs:docrefs_run"
+platform-independent = true
 
 [phases.lint.docrefs.inputs]
 reads = [{ category = "source", suffixes = [".py"] }]
