@@ -165,7 +165,7 @@ _API_SECTIONS: list[tuple[str, str, list[str]]] = [
     (
         "Defining tasks",
         "",
-        ["task", "group", "Group", "expose", "root_group", "task_tree"],
+        ["task", "group", "Group", "Effect", "expose", "root_group", "task_tree"],
     ),
     (
         "Availability gates",
@@ -269,9 +269,9 @@ _API_SECTIONS: list[tuple[str, str, list[str]]] = [
     (
         "The task context",
         "`given()` answers whether the caller supplied a parameter or footman "
-        "filled it in — the difference between asking for the default and "
-        "having no opinion, which the value alone cannot tell you.",
-        ["Context", "current", "given", "use_context"],
+        "filled it in, `dry_run()` reports whether `--dry-run` is active, and "
+        "`keep_going()` reports whether `--keep-going` is active.",
+        ["Context", "current", "given", "dry_run", "keep_going", "use_context"],
     ),
     ("Composing tasks", "", ["include", "plugin", "capture"]),
     (

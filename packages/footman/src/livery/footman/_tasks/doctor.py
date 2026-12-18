@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, NamedTuple
 
+from livery.footman import _context as context
 from livery.footman import _entries, _gc, _paths
 from livery.footman._context import fail
 from livery.footman._params import doc
@@ -172,12 +173,13 @@ def _lines(finding: Any, *, repaired: str = "") -> list[str]:
     return lines
 
 
-def run_doctors(*, fix: bool) -> tuple[list[str], int]:
+def run_doctors(*, fix: bool, dry_run: bool = False) -> tuple[list[str], int]:
     """footman's own checks, then every doctor; the lines, and how many findings stand.
 
     Under *fix* each standing finding's repair runs, then every doctor
     is asked again and the second answer is what prints, with each
-    repair's fate beside the finding it addressed.
+    repair's fate beside the finding it addressed. Under *dry_run*,
+    repairs are reported as `would repair` without calling `finding.repair()`.
     """
     facts: dict[str, Any] = {
         "data_dir": _paths.footman_data_dir(),
@@ -187,6 +189,21 @@ def run_doctors(*, fix: bool) -> tuple[list[str], int]:
     }
     findings, failed = _collect(facts)
     lines: list[str] = []
+    if fix and dry_run:
+        for _name, finding in findings:
+            found_text = _text(finding, "found")
+            if found_text and getattr(finding, "repair", None) is not None:
+                what = _text(finding, "what")
+                lines.append(f"  {what}: {found_text}; would repair")
+            else:
+                lines.extend(_lines(finding))
+        lines.extend(failed)
+        standing = sum(
+            1
+            for _n, f in findings
+            if _text(f, "found") and getattr(f, "repair", None) is None
+        ) + len(failed)
+        return lines, standing
     if fix:
         repaired: list[str] = []
         broken: dict[str, str] = {}
@@ -219,7 +236,7 @@ def run_doctors(*, fix: bool) -> tuple[list[str], int]:
     return lines, standing
 
 
-@tasks.default(expose="always")
+@tasks.default(expose="always", rehearse=True)
 def doctor(
     fix: Annotated[bool, doc("run every finding's repair, then check again")] = False,
 ) -> None:
@@ -229,7 +246,7 @@ def doctor(
     and the fix. A finding that stands at the end is red. Idempotent:
     a second ``--fix`` finds nothing to repair.
     """
-    lines, standing = run_doctors(fix=fix)
+    lines, standing = run_doctors(fix=fix, dry_run=context.dry_run())
     for line in lines:
         print(line)
     if standing:

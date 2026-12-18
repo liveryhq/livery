@@ -1104,6 +1104,8 @@ def test_fork_copies_every_group_field():
         "help",
         "hidden",
         "expose",
+        "effect",
+        "rehearse",
         "tasks",
         "groups",
         "contributions",

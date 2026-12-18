@@ -329,6 +329,21 @@ def _install_popen() -> None:
 
     def __init__(self: Any, args: Any, *pa: Any, **kw: Any) -> None:
         ctx, guarded = _managed_task()
+        if (
+            bool(_installs)
+            and not _is_internal()
+            and ctx.in_task
+            and ctx.dry_run
+            and not _is_stdlib_probe(subprocess_file)
+        ):
+            from livery.footman import _notes
+
+            prog = _notes.program_name(args)
+            raise RuntimeError(
+                f"task {ctx.task or '?'} attempted to spawn raw subprocess "
+                f"{prog!r} under --dry-run; route commands through footman.run() "
+                f"or guard with footman.dry_run()"
+            )
         # Inject only for a managed parallel task, only into kwargs left at
         # their defaults, and never when positionals reach as far as cwd
         # (the 10-positional spelling is antique; leave it alone entirely).

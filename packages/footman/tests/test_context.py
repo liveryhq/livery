@@ -803,7 +803,7 @@ def test_subprocess_encoding_override():
 
 def test_dry_run_prints_not_executes(capsys):
     def tasks(reg):
-        @reg.task
+        @reg.task(rehearse=True)
         def build():
             run("echo SHOULD-NOT-RUN")
 
@@ -812,6 +812,7 @@ def test_dry_run_prints_not_executes(capsys):
     # Not executed, but recorded — dry-run steps are the testing surface.
     assert [s.command for s in results[0].steps] == ["echo SHOULD-NOT-RUN"]
     assert results[0].steps[0].code == 0
+    assert results[0].steps[0].dry_run is True
 
 
 def test_passthrough_accessor():
@@ -981,7 +982,7 @@ def test_run_list_form_allows_a_literal_operator():
 )
 def test_tools_build_commands(make, expected, capsys):
     def tasks(reg):
-        @reg.task
+        @reg.task(rehearse=True)
         def go():
             make()
 
@@ -992,7 +993,7 @@ def test_tools_build_commands(make, expected, capsys):
 def test_tools_python_uses_interpreter():
     # `tools.python` shows the clean name `python` but runs `sys.executable`.
     def tasks(reg):
-        @reg.task
+        @reg.task(rehearse=True)
         def go():
             tools.python("-V")
 
@@ -1208,7 +1209,7 @@ def test_windows_string_commands_are_not_shlex_split(monkeypatch):
 
 def test_dry_run_quiet_is_silent_capture(capsys):
     def tasks(reg):
-        @reg.task
+        @reg.task(rehearse=True)
         def build():
             run("echo NOPE")
 
@@ -1981,7 +1982,7 @@ def test_confirm_gate_runs_when_confirmed(monkeypatch):
     ran = {}
 
     def build(reg):
-        @reg.task(confirm="deploy to prod?")
+        @reg.task(confirm="deploy to prod?", rehearse=True)
         def deploy():
             ran["it"] = True
 
@@ -2000,7 +2001,7 @@ def test_confirm_gate_denied_skips_the_task(monkeypatch):
     ran = {}
 
     def build(reg):
-        @reg.task(confirm="deploy to prod?")
+        @reg.task(confirm="deploy to prod?", rehearse=True)
         def deploy():
             ran["it"] = True
 
@@ -2033,7 +2034,7 @@ def test_confirm_gate_under_dry_run_assumes_yes(monkeypatch, capsys):
     ran = {}
 
     def build(reg):
-        @reg.task(confirm="deploy to prod?")
+        @reg.task(confirm="deploy to prod?", rehearse=True)
         def deploy():
             ran["it"] = True
 

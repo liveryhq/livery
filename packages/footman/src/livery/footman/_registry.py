@@ -37,6 +37,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Final,
+    Literal,
     ParamSpec,
     Protocol,
     TypedDict,
@@ -494,6 +495,15 @@ while a person's own tasks file rides everywhere.
 EXPOSE_VALUES = ("always", "global_only", "project_only")
 """What `expose=` accepts. `global_only` means outside a project only."""
 
+Effect = Literal["action", "query", "derivation"]
+"""Declared task effect: `"action"` (mutating), `"query"` (read-only),
+or `"derivation"` (pure build/compute)."""
+EFFECT_VALUES: tuple[Effect, ...] = ("action", "query", "derivation")
+"""What `effect=` accepts. Undeclared defaults to `"action"` (maximally gated)."""
+
+_EFFECT = "_footman_effect"
+_REHEARSE = "_footman_rehearse"
+
 
 _HIDDEN = "_footman_hidden"
 _LANES = "_footman_lanes"
@@ -598,6 +608,22 @@ def _checked_expose(value: str) -> str:
         raise RegistrationError(
             f"expose={value!r} is not one of {', '.join(EXPOSE_VALUES)}"
         )
+    return value
+
+
+def _checked_effect(value: str) -> Effect:
+    """*value* if it is one of `EFFECT_VALUES`, else a taught refusal."""
+    if value not in EFFECT_VALUES:
+        raise RegistrationError(
+            f"effect={value!r} is not one of {', '.join(EFFECT_VALUES)}"
+        )
+    return value
+
+
+def _checked_rehearse(value: object) -> bool:
+    """*value* as a bool, refusing non-bool declarations loudly."""
+    if not isinstance(value, bool):
+        raise RegistrationError(f"rehearse={value!r} must be a bool (True or False)")
     return value
 
 
@@ -1026,6 +1052,8 @@ def _apply_policy(
     exclusive: bool = False,
     hidden: bool | None = None,
     expose: str | None = None,
+    effect: Effect | None = None,
+    rehearse: bool | None = None,
     lanes: Sequence[Any] = (),
     override: bool = False,
 ) -> None:
@@ -1055,6 +1083,10 @@ def _apply_policy(
         # `expose="always"` on a child of a project-scoped group is a real
         # override rather than indistinguishable from silence.
         setattr(fn, _EXPOSE, _checked_expose(expose))
+    if effect is not None:
+        setattr(fn, _EFFECT, _checked_effect(effect))
+    if rehearse is not None:
+        setattr(fn, _REHEARSE, _checked_rehearse(rehearse))
     if confirm:
         setattr(fn, _CONFIRM, confirm)
     if interactive:
@@ -1357,6 +1389,8 @@ class TaskDecorator(Protocol):
         exclusive: bool = False,
         hidden: bool | None = None,
         expose: str | None = None,
+        effect: Effect | None = None,
+        rehearse: bool | None = None,
         lanes: Sequence[Lane] = (),
         uses: Sequence[GlobalOption] = (),
         override: bool = False,
@@ -1433,6 +1467,8 @@ class GroupFactory(Protocol):
         help: str = "",
         hidden: bool | None = None,
         expose: str | None = None,
+        effect: Effect | None = None,
+        rehearse: bool | None = None,
     ) -> Group: ...
 
 
@@ -1453,6 +1489,8 @@ class Group:
         help: str = "",
         hidden: bool | None = None,
         expose: str | None = None,
+        effect: Effect | None = None,
+        rehearse: bool | None = None,
     ) -> None:
         self.name = name
         self.help = help
@@ -1464,6 +1502,15 @@ class Group:
         # `group("ci", expose="project_only")` answers for everything under it,
         # and a child can still say otherwise. `None` asks whoever encloses.
         self.expose = expose
+        # Inherited job effect and dry-run rehearsal capability; unset inherits
+        # from enclosing group, defaulting at root to effect="action",
+        # rehearse=False (maximally gated by construction).
+        self.effect: Effect | None = (
+            _checked_effect(effect) if effect is not None else None
+        )
+        self.rehearse: bool | None = (
+            _checked_rehearse(rehearse) if rehearse is not None else None
+        )
         self.tasks: dict[str, Task] = {}
         self.groups: dict[str, Group] = {}
         # Lifecycle contributions, one bucket per hook kind (root registry
@@ -1589,6 +1636,8 @@ class Group:
         exclusive: bool = False,
         hidden: bool | None = None,
         expose: str | None = None,
+        effect: Effect | None = None,
+        rehearse: bool | None = None,
         lanes: Sequence[Lane] = (),
         uses: Sequence[GlobalOption] = (),
         override: bool = False,
@@ -1616,6 +1665,8 @@ class Group:
         exclusive: bool = False,
         hidden: bool | None = None,
         expose: str | None = None,
+        effect: Effect | None = None,
+        rehearse: bool | None = None,
         lanes: Sequence[Lane] = (),
         uses: Sequence[GlobalOption] = (),
         override: bool = False,
@@ -1714,6 +1765,10 @@ class Group:
         no-op and registers the task normally; workspace `tasks.py`
         definitions still win over mounted tasks.
         """
+        if effect is not None:
+            _checked_effect(effect)
+        if rehearse is not None:
+            _checked_rehearse(rehearse)
 
         def register(fn: Callable[_P, _R_co]) -> TaskFn[_P, _R_co]:
             key = cli_name(name or task_name(fn))
@@ -1748,6 +1803,8 @@ class Group:
                 exclusive=exclusive,
                 hidden=hidden,
                 expose=expose,
+                effect=effect,
+                rehearse=rehearse,
                 lanes=lanes,
                 override=override,
             )
@@ -1780,6 +1837,8 @@ class Group:
         help: str = "",
         hidden: bool | None = None,
         expose: str | None = None,
+        effect: Effect | None = None,
+        rehearse: bool | None = None,
     ) -> Group:
         """Create and register a nested command group, returning it.
 
@@ -1817,10 +1876,14 @@ class Group:
                 adopted.hidden = hidden
             if expose is not None:
                 adopted.expose = expose
+            if effect is not None:
+                adopted.effect = _checked_effect(effect)
+            if rehearse is not None:
+                adopted.rehearse = _checked_rehearse(rehearse)
             return adopted
         self._shadow_pulled(key)
         self._claim(key)
-        sub = Group(key, help, hidden, expose)
+        sub = Group(key, help, hidden, expose, effect=effect, rehearse=rehearse)
         self.groups[key] = sub
         return sub
 
@@ -2188,6 +2251,8 @@ class Group:
         exclusive: bool = False,
         hidden: bool | None = None,
         expose: str | None = None,
+        effect: Effect | None = None,
+        rehearse: bool | None = None,
         override: bool = False,
     ) -> Callable[[Callable[_P, _R_co]], TaskFn[_P, _R_co]]: ...
 
@@ -2212,6 +2277,8 @@ class Group:
         exclusive: bool = False,
         hidden: bool | None = None,
         expose: str | None = None,
+        effect: Effect | None = None,
+        rehearse: bool | None = None,
         override: bool = False,
     ) -> Task | Callable[[Task], Task]:
         """Register *fn* as this group's default action — what a bare
@@ -2242,6 +2309,10 @@ class Group:
         idiomatic spelling, the way `GET /` serves `/index.html`. The name is
         the mechanism — `@group.default` is sugar for a task named `default`.
         """
+        if effect is not None:
+            _checked_effect(effect)
+        if rehearse is not None:
+            _checked_rehearse(rehearse)
 
         def register(fn: Callable[_P, _R_co]) -> TaskFn[_P, _R_co]:
             shadowed_task = self._shadow_pulled("default")
@@ -2269,6 +2340,8 @@ class Group:
                 exclusive=exclusive,
                 hidden=hidden,
                 expose=expose,
+                effect=effect,
+                rehearse=rehearse,
                 override=override,
             )
             if shadowed_task is not None and shadowed_task is not task:
@@ -2472,6 +2545,53 @@ def declared_expose(fn: Task) -> str | None:
     said — so the enclosing group answers for it, exactly as `hidden` does."""
     value = getattr(fn, _EXPOSE, None)
     return value if isinstance(value, str) else None
+
+
+def declared_effect(fn: Task) -> Effect | None:
+    """*fn*'s own `effect=` declaration, or `None` when it inherits."""
+    value = getattr(fn, _EFFECT, None)
+    return cast("Effect", value) if value in EFFECT_VALUES else None
+
+
+def declared_rehearse(fn: Task) -> bool | None:
+    """*fn*'s own `rehearse=` declaration, or `None` when it inherits."""
+    value = getattr(fn, _REHEARSE, None)
+    return value if isinstance(value, bool) else None
+
+
+def resolve_policies(root: Group) -> dict[int, tuple[Effect, bool]]:
+    """Map each task function's `id(fn)` in *root* to its resolved `(effect, rehearse)`.
+
+    Inherits `Group.effect` and `Group.rehearse` down the tree, with root
+    defaults `("action", False)` so undeclared tasks stay maximally gated.
+    """
+    resolved: dict[int, tuple[Effect, bool]] = {}
+
+    def walk(
+        node: Group, inherited_effect: Effect | None, inherited_rehearse: bool | None
+    ) -> None:
+        eff = node.effect if node.effect is not None else inherited_effect
+        reh = node.rehearse if node.rehearse is not None else inherited_rehearse
+        for fn in node.tasks.values():
+            fn_eff = declared_effect(fn) or eff or "action"
+            own_reh = declared_rehearse(fn)
+            fn_reh = (False if reh is None else reh) if own_reh is None else own_reh
+            resolved[id(fn)] = (fn_eff, fn_reh)
+        for sub in node.groups.values():
+            walk(sub, eff, reh)
+
+    walk(root, root.effect, root.rehearse)
+    return resolved
+
+
+def policy_for(
+    fn: Task, policies: dict[int, tuple[Effect, bool]] | None = None
+) -> tuple[Effect, bool]:
+    """Resolved `(effect, rehearse)` for *fn* using *policies* if present."""
+    base = fn._opted_base if isinstance(fn, _Opted) else fn
+    if policies is not None and id(base) in policies:
+        return policies[id(base)]
+    return (declared_effect(fn) or "action", bool(declared_rehearse(fn)))
 
 
 def seal_expose(group: Group, default: str = "project_only") -> None:
@@ -2811,6 +2931,16 @@ class TaskView:
         hides a group wants to know whether this task overrode it.
         """
         return declared_hidden(self.fn)
+
+    @property
+    def effect(self) -> Effect | None:
+        """The task's own `effect=` declaration, or `None` when it inherits."""
+        return declared_effect(self.fn)
+
+    @property
+    def rehearse(self) -> bool | None:
+        """The task's own `rehearse=` declaration, or `None` when it inherits."""
+        return declared_rehearse(self.fn)
 
     @property
     def timed(self) -> bool:

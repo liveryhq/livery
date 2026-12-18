@@ -228,12 +228,15 @@ exactly that reason. You can of course write an empty task and give it a
 grand name — footman polices its own honesty, not yours — but the
 machinery itself never writes fiction.
 
-One consequence worth spelling out: `--dry-run` fakes precisely the
-things footman owns and records (the recorded subprocess calls, the
-deferred steps) and nothing else. Your own inline code still runs,
-because it was never footman's to fake; an off-the-record call runs
-too, because it is how a task learns something, and faking the learning
-would corrupt the recorded story downstream of it.
+One consequence worth spelling out: `--plan` never runs task bodies at all,
+and `--dry-run` runs bodies only for tasks declaring `effect="query"` or
+`rehearse=True` (undeclared tasks default to `effect="action", rehearse=False`
+and refuse). For tasks that opt into rehearsal, `--dry-run` fakes the things
+footman owns and records (the recorded subprocess calls with `Result.dry_run
+= True`, deferred steps, fetches) and refuses raw unguarded `subprocess.Popen`
+spawns; an off-the-record call (`recorded=False`) still runs so a rehearsing
+task can read state honestly, while checking `footman.dry_run()` before any
+in-process side effect.
 
 ## The verdict is decided in the open
 

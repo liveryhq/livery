@@ -1075,6 +1075,26 @@ def _hide(node: dict[str, Any], own: bool | None, inherited: bool) -> dict[str, 
     return node
 
 
+def _policy(
+    node: dict[str, Any],
+    fn: Any,
+    inherited_effect: registry.Effect | None,
+    inherited_rehearse: bool | None,
+) -> dict[str, Any]:
+    """Stamp resolved `effect` and `rehearse` onto a task node."""
+    eff = registry.declared_effect(fn) or inherited_effect or "action"
+    own_reh = registry.declared_rehearse(fn)
+    reh = (
+        (False if inherited_rehearse is None else inherited_rehearse)
+        if own_reh is None
+        else own_reh
+    )
+    node["effect"] = eff
+    if reh:
+        node["rehearse"] = True
+    return node
+
+
 def _node(
     g: Group,
     memo: dict[int, list[str]],
@@ -1082,6 +1102,8 @@ def _node(
     *,
     bake: bool = False,
     expose: str | None = None,
+    effect: registry.Effect | None = None,
+    rehearse: bool | None = None,
     project: bool = True,
     user_dir: str | None = None,
 ) -> dict[str, Any]:
@@ -1094,21 +1116,27 @@ def _node(
     if own is None and g.default_task is not None:
         own = registry.declared_hidden(g.default_task)
     mine = hidden if own is None else own
-    # The same inheritance for scope, one line down: a group's answer covers
-    # its subtree, a child overrides it, and silence asks whoever encloses it.
+    # The same inheritance for scope, effect, and rehearsal capability.
     here = g.expose if g.expose is not None else expose
+    here_effect = g.effect if g.effect is not None else effect
+    here_rehearse = g.rehearse if g.rehearse is not None else rehearse
     node: dict[str, Any] = {
         "help": g.help,
         "tasks": {
-            name: _scoped(
-                _hide(
-                    _task_node(fn, memo, bake=bake, user_dir=user_dir),
-                    registry.declared_hidden(fn),
-                    mine,
+            name: _policy(
+                _scoped(
+                    _hide(
+                        _task_node(fn, memo, bake=bake, user_dir=user_dir),
+                        registry.declared_hidden(fn),
+                        mine,
+                    ),
+                    fn,
+                    here,
+                    project,
                 ),
                 fn,
-                here,
-                project,
+                here_effect,
+                here_rehearse,
             )
             for name, fn in g.tasks.items()
         },
@@ -1119,6 +1147,8 @@ def _node(
                 mine,
                 bake=bake,
                 expose=here,
+                effect=here_effect,
+                rehearse=here_rehearse,
                 project=project,
                 user_dir=user_dir,
             )
@@ -1143,15 +1173,20 @@ def _node(
     # specs, and fan-out is a property of this default, not of the function)
     # so listings can *say* what an undocumented default does.
     if g.default_task is not None:
-        node["default"] = _scoped(
-            _hide(
-                _task_node(g.default_task, memo, bake=bake, user_dir=user_dir),
-                registry.declared_hidden(g.default_task),
-                mine,
+        node["default"] = _policy(
+            _scoped(
+                _hide(
+                    _task_node(g.default_task, memo, bake=bake, user_dir=user_dir),
+                    registry.declared_hidden(g.default_task),
+                    mine,
+                ),
+                g.default_task,
+                here,
+                project,
             ),
             g.default_task,
-            here,
-            project,
+            here_effect,
+            here_rehearse,
         )
         node["default_fanout"] = registry.fans_out(g.default_task)
         # The bare group name IS this action's other spelling, so the group
