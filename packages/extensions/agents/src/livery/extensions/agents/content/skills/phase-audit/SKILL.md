@@ -15,7 +15,10 @@ After a phase is declared done:
    graph step: `fm layering.graph`.
 3. Sweep for undeclared temporaries: anything scaffolded that is
    missing from the plan's temporary table gets added to it.
-4. Append a dated audit block to the plan's decision record: items
-   verified, evidence, drift found.
+4. Write a dated audit block (`**Audit (YYYY-MM-DD):**`) inside the
+   audited phase's own section: items verified, command evidence,
+   contracts checked, and drift found. Do not append routine phase
+   audits to the shared decision record, so concurrent phase PRs merge
+   without conflicts.
 5. Drift is reported, never silently fixed. The fix is its own change
    with its own gate run.
