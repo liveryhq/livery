@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from livery.git._ops import delete_branch as delete_branch
     from livery.git._ops import detach as detach
     from livery.git._ops import dirty_paths as dirty_paths
+    from livery.git._ops import dry_run_guard as dry_run_guard
     from livery.git._ops import fetch as fetch
     from livery.git._ops import fetch_tag as fetch_tag
     from livery.git._ops import fetch_tags as fetch_tags
@@ -81,6 +82,7 @@ if TYPE_CHECKING:
     from livery.git._ops import integrate as integrate
     from livery.git._ops import is_ancestor as is_ancestor
     from livery.git._ops import is_clean as is_clean
+    from livery.git._ops import is_dry_run as is_dry_run
     from livery.git._ops import is_sparse_checkout as is_sparse_checkout
     from livery.git._ops import last_commit_touching as last_commit_touching
     from livery.git._ops import local_branch_exists as local_branch_exists
@@ -214,6 +216,7 @@ __all__ = [
     "dirty_paths",
     "drop",
     "drop_many",
+    "dry_run_guard",
     "fetch",
     "fetch_store",
     "fetch_tag",
@@ -234,6 +237,7 @@ __all__ = [
     "integrate",
     "is_ancestor",
     "is_clean",
+    "is_dry_run",
     "is_sparse_checkout",
     "last_commit_touching",
     "list_refs",
@@ -347,6 +351,7 @@ _EXPORTS: dict[str, str] = {
     "dirty_paths": "livery.git._ops",
     "drop": "livery.git._store",
     "drop_many": "livery.git._store",
+    "dry_run_guard": "livery.git._ops",
     "fetch": "livery.git._ops",
     "fetch_store": "livery.git._store",
     "fetch_tag": "livery.git._ops",
@@ -367,6 +372,7 @@ _EXPORTS: dict[str, str] = {
     "integrate": "livery.git._ops",
     "is_ancestor": "livery.git._ops",
     "is_clean": "livery.git._ops",
+    "is_dry_run": "livery.git._ops",
     "is_sparse_checkout": "livery.git._ops",
     "last_commit_touching": "livery.git._ops",
     "list_refs": "livery.git._store",

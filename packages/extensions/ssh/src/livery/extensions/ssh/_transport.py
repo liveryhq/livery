@@ -21,12 +21,14 @@ import secrets
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from livery.extensions.ssh._contract import (
     DEFAULT_PORT,
@@ -208,6 +210,18 @@ def _write_secret_file(path: Path, data: bytes) -> None:
     os.chmod(path, 0o600)
 
 
+def _active_footman_run() -> Callable[..., Any] | None:
+    """Return ``footman.run`` when executing inside an active Footman context."""
+    mod = sys.modules.get("livery.footman")
+    if mod is None:
+        return None
+    ctx = mod.current()
+    if not (ctx.in_task or ctx.dry_run):
+        return None
+    runner: Callable[..., Any] = mod.run
+    return runner
+
+
 def _run_subprocess(
     cmd: Sequence[str],
     *,
@@ -215,6 +229,28 @@ def _run_subprocess(
     secret_values: Sequence[str],
     label: str,
 ) -> subprocess.CompletedProcess[bytes]:
+    fm_run = _active_footman_run()
+    if fm_run is not None:
+        try:
+            res = fm_run(
+                list(cmd),
+                capture=True,
+                nofail=True,
+                input=input_bytes,
+                encoding="utf-8",
+            )
+        except OSError as error:
+            safe = redact_secrets(str(error), secret_values)
+            safe_exe = redact_secrets(cmd[0], secret_values)
+            raise SshError(f"failed to execute {label} ({safe_exe}): {safe}") from error
+        if res.dry_run:
+            raise SshError(f"SSH command refused under --dry-run ({label}: {cmd[0]})")
+        return subprocess.CompletedProcess(
+            args=list(cmd),
+            returncode=int(res.code),
+            stdout=str(res.stdout).encode("utf-8", "surrogateescape"),
+            stderr=str(res.stderr).encode("utf-8", "surrogateescape"),
+        )
     try:
         return subprocess.run(
             list(cmd),

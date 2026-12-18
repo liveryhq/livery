@@ -19,7 +19,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.message import Message
 from http.client import HTTPMessage
@@ -40,6 +42,35 @@ PAGE_CAP = 40
 #: at most two hops (the API, then the signed store URL); more is a
 #: loop, not a route.
 REDIRECT_HOPS = 5
+
+_DRY_RUN: ContextVar[bool] = ContextVar("livery_forge_dry_run", default=False)
+_READ_ONLY_HTTP_METHODS = frozenset({"GET", "HEAD"})
+
+
+def is_dry_run() -> bool:
+    """Whether the forge dry-run HTTP write fence is armed in this context."""
+    return _DRY_RUN.get()
+
+
+@contextmanager
+def dry_run_guard(active: bool = True) -> Generator[None]:
+    """Arm or disarm the forge dry-run HTTP write fence for the enclosed block."""
+    token = _DRY_RUN.set(active)
+    try:
+        yield
+    finally:
+        _DRY_RUN.reset(token)
+
+
+def _assert_read_only_if_dry_run(method: str, endpoint: str) -> None:
+    """Refuse non-GET/HEAD HTTP requests whenever the dry-run fence is armed."""
+    verb = method.upper()
+    if is_dry_run() and verb not in _READ_ONLY_HTTP_METHODS:
+        raise ForgeError(
+            f"forge HTTP write refused under --dry-run: {verb} {endpoint}",
+            method=verb,
+            endpoint=endpoint,
+        )
 
 
 class Opener(Protocol):
@@ -412,6 +443,7 @@ class JsonClient:
         raw_body: bytes | None = None,
         content_type: str = "",
     ) -> bytes | None:
+        _assert_read_only_if_dry_run(method, endpoint)
         url = endpoint if endpoint.startswith("http") else f"{self.api_base}{endpoint}"
         payload = json.dumps(data).encode() if data is not None else raw_body
         headers = self._resolve_headers()

@@ -25,6 +25,7 @@ import shutil
 import tempfile
 from collections.abc import Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -42,6 +43,197 @@ _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 class GitError(RuntimeError):
     """A git command failed; the message carries git's words verbatim."""
+
+
+_DRY_RUN: ContextVar[bool] = ContextVar("livery_git_dry_run", default=False)
+
+#: Leading git global flags that consume the following argument token.
+_GIT_VALUE_GLOBALS = frozenset(
+    {
+        "-C",
+        "-c",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--config-env",
+        "--super-prefix",
+        "--exec-path",
+    }
+)
+
+#: Git subcommands that never mutate the repository, working tree, index, or remotes.
+_READ_ONLY_GIT_COMMANDS = frozenset(
+    {
+        "blame",
+        "cat-file",
+        "check-attr",
+        "check-ignore",
+        "check-ref-format",
+        "describe",
+        "diff",
+        "diff-files",
+        "diff-index",
+        "diff-tree",
+        "for-each-ref",
+        "grep",
+        "help",
+        "log",
+        "ls-files",
+        "ls-remote",
+        "ls-tree",
+        "merge-base",
+        "name-rev",
+        "rev-list",
+        "rev-parse",
+        "shortlog",
+        "show",
+        "show-ref",
+        "status",
+        "var",
+        "version",
+    }
+)
+
+_BRANCH_WRITE_FLAGS = frozenset(
+    {
+        "-d",
+        "-D",
+        "-m",
+        "-M",
+        "-c",
+        "-C",
+        "-f",
+        "--delete",
+        "--move",
+        "--copy",
+        "--force",
+        "--set-upstream-to",
+        "--unset-upstream",
+        "--edit-description",
+    }
+)
+
+_BRANCH_READ_FLAGS = frozenset(
+    {
+        "-l",
+        "--list",
+        "--show-current",
+        "--contains",
+        "--no-contains",
+        "--merged",
+        "--no-merged",
+    }
+)
+
+_BRANCH_DISPLAY_FLAGS = frozenset(
+    {"-v", "-vv", "--verbose", "-a", "--all", "-r", "--remotes"}
+)
+
+_CONFIG_READ_FLAGS = frozenset(
+    {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l"}
+)
+
+_CONFIG_WRITE_FLAGS = frozenset(
+    {
+        "--unset",
+        "--unset-all",
+        "--add",
+        "--replace-all",
+        "--rename-section",
+        "--remove-section",
+        "--edit",
+        "-e",
+    }
+)
+
+
+def is_dry_run() -> bool:
+    """Whether the dry-run write fence is currently armed in this context."""
+    return _DRY_RUN.get()
+
+
+@contextmanager
+def dry_run_guard(active: bool = True) -> Generator[None]:
+    """Arm or disarm the dry-run write fence for the enclosed block."""
+    token = _DRY_RUN.set(active)
+    try:
+        yield
+    finally:
+        _DRY_RUN.reset(token)
+
+
+def _is_read_only_git_command(args: Sequence[str]) -> bool:
+    """Whether git *args* invoke an allowlisted read-only subcommand."""
+    idx = 0
+    total = len(args)
+    while idx < total:
+        tok = args[idx]
+        if tok in ("--version", "-v", "--help", "-h"):
+            return True
+        if tok in _GIT_VALUE_GLOBALS:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        break
+    if idx >= total:
+        return False
+    cmd = args[idx]
+    rest = args[idx + 1 :]
+    if cmd in _READ_ONLY_GIT_COMMANDS:
+        return True
+    if cmd == "worktree":
+        return bool(rest) and rest[0] == "list"
+    if cmd == "sparse-checkout":
+        return bool(rest) and rest[0] == "list"
+    if cmd == "remote":
+        return not rest or rest[0] in ("get-url", "show", "-v", "--verbose")
+    if cmd == "branch":
+        if not rest:
+            return True
+        if any(
+            tok in _BRANCH_WRITE_FLAGS
+            or tok.startswith(("--set-upstream-to=", "--delete="))
+            for tok in rest
+        ):
+            return False
+        if any(
+            tok in _BRANCH_READ_FLAGS
+            or tok.startswith(
+                ("--contains=", "--no-contains=", "--merged=", "--no-merged=")
+            )
+            for tok in rest
+        ):
+            return True
+        return all(
+            tok in _BRANCH_DISPLAY_FLAGS or tok.startswith(("--format=", "--sort="))
+            for tok in rest
+        )
+    if cmd == "tag":
+        return not rest or rest[0] in ("-l", "--list", "-v", "--verify")
+    if cmd == "config":
+        return any(tok in _CONFIG_READ_FLAGS for tok in rest) and not any(
+            tok in _CONFIG_WRITE_FLAGS for tok in rest
+        )
+    if cmd == "symbolic-ref":
+        if any(tok in ("-d", "--delete") for tok in rest):
+            return False
+        positionals = [tok for tok in rest if not tok.startswith("-")]
+        return len(positionals) <= 1
+    if cmd == "hash-object":
+        return not any(tok in ("-w", "--write") for tok in rest)
+    if cmd == "clean":
+        return any(
+            tok == "--dry-run"
+            or (tok.startswith("-") and not tok.startswith("--") and "n" in tok[1:])
+            for tok in rest
+        )
+    if cmd == "submodule":
+        return bool(rest) and rest[0] == "status"
+    if cmd == "lfs":
+        return bool(rest) and rest[0] in ("ls-files", "env", "version")
+    return False
 
 
 @contextmanager
@@ -145,6 +337,8 @@ def call(
     replaces the process environment for the call. When *input* is given
     it is fed to git's standard input.
     """
+    if is_dry_run() and not _is_read_only_git_command(args):
+        raise GitError(f"git write refused under --dry-run: git {_spelled(args)}")
     return tools.git.opts(
         cwd=root,
         nofail=True,

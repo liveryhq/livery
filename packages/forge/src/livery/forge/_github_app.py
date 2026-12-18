@@ -23,7 +23,7 @@ from typing import Any, Literal, TypeAlias
 from urllib.parse import quote
 
 from livery.forge._errors import ForgeError
-from livery.forge._http import JsonClient, Opener
+from livery.forge._http import JsonClient, Opener, dry_run_guard
 
 IdentityRole: TypeAlias = Literal["default", "automation", "admin", "org"]
 """Canonical forge identity roles across all backends."""
@@ -401,11 +401,12 @@ class GithubAppAuth:
             body["repositories"] = list(scoped_repos)
 
         client = self._app_client()
-        data = client.request(
-            f"/app/installations/{inst_id}/access_tokens",
-            method="POST",
-            data=body,
-        )
+        with dry_run_guard(False):
+            data = client.request(
+                f"/app/installations/{inst_id}/access_tokens",
+                method="POST",
+                data=body,
+            )
         token_value = str(data.get("token", ""))
         if not token_value:
             raise ForgeError(

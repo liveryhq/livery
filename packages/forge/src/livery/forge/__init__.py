@@ -78,6 +78,8 @@ if TYPE_CHECKING:
     from livery.forge._gitlab import (
         gitlab_is_configured_host as gitlab_is_configured_host,
     )
+    from livery.forge._http import dry_run_guard as dry_run_guard
+    from livery.forge._http import is_dry_run as is_dry_run
     from livery.forge._merge_state import MergeCategory as MergeCategory
     from livery.forge._merge_state import MergeState as MergeState
     from livery.forge._merge_state import (
@@ -231,11 +233,13 @@ __all__ = [
     "classify_gitlab_detailed_status",
     "classify_merge_refusal",
     "default_ci_host",
+    "dry_run_guard",
     "exchange_manifest_code",
     "gitea_configured_host",
     "gitea_is_configured_host",
     "gitlab_configured_host",
     "gitlab_is_configured_host",
+    "is_dry_run",
     "manifest_form_url",
     "merge_state",
     "parse_rsa_private_key_pem",
@@ -335,11 +339,13 @@ _EXPORTS: dict[str, str] = {
     "classify_gitlab_detailed_status": "livery.forge._merge_state",
     "classify_merge_refusal": "livery.forge._merge_state",
     "default_ci_host": "livery.forge._ci_hosts",
+    "dry_run_guard": "livery.forge._http",
     "exchange_manifest_code": "livery.forge._github_app",
     "gitea_configured_host": "livery.forge._gitea",
     "gitea_is_configured_host": "livery.forge._gitea",
     "gitlab_configured_host": "livery.forge._gitlab",
     "gitlab_is_configured_host": "livery.forge._gitlab",
+    "is_dry_run": "livery.forge._http",
     "manifest_form_url": "livery.forge._github_app",
     "merge_state": "livery.forge._merge_state",
     "parse_rsa_private_key_pem": "livery.forge._github_app",

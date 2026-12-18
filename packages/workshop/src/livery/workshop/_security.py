@@ -10,8 +10,12 @@ derives its expectations dynamically from ``all_credentials(root)``,
 
 from __future__ import annotations
 
+import ast
+import inspect
 import re
+import textwrap
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
@@ -59,6 +63,59 @@ _SPEC_CLAUSE_RE = re.compile(
     r"^(===|==|~=|!=|<=|>=|<|>)\s*([0-9]+(?:\.[0-9]+)*(?:\.\*)?)$"
 )
 _VERSION_PARTS_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)*)")
+
+_SHUTIL_MUTATORS = frozenset(
+    {
+        "chown",
+        "copy",
+        "copy2",
+        "copyfile",
+        "copymode",
+        "copystat",
+        "copytree",
+        "move",
+        "rmtree",
+    }
+)
+_OS_MUTATORS = frozenset(
+    {
+        "chmod",
+        "chown",
+        "link",
+        "makedirs",
+        "mkdir",
+        "popen",
+        "remove",
+        "removedirs",
+        "rename",
+        "renames",
+        "replace",
+        "rmdir",
+        "symlink",
+        "system",
+        "truncate",
+        "unlink",
+    }
+)
+_PATH_MUTATOR_METHODS = frozenset(
+    {
+        "hardlink_to",
+        "mkdir",
+        "rmdir",
+        "symlink_to",
+        "touch",
+        "unlink",
+        "write_bytes",
+        "write_text",
+    }
+)
+_SUBPROCESS_MUTATORS = frozenset({"Popen", "call", "check_call", "check_output", "run"})
+_MUTATOR_MODULES = {
+    "shutil": _SHUTIL_MUTATORS,
+    "os": _OS_MUTATORS,
+    "subprocess": _SUBPROCESS_MUTATORS,
+}
+_WRITE_OPEN_FLAGS = ("w", "a", "x", "+")
 
 
 @dataclass(frozen=True)
@@ -1241,6 +1298,297 @@ def _check_identities(root: Path) -> list[Finding]:
     return [Finding(f"security: identities: {', '.join(declared)}")]
 
 
+def _collect_import_aliases(
+    node: ast.AST,
+    mod_aliases: dict[str, str],
+    fn_aliases: dict[str, tuple[str, str]],
+) -> None:
+    """Record module and function import aliases for mutator modules under *node*."""
+    for stmt in ast.walk(node):
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if alias.name in _MUTATOR_MODULES:
+                    mod_aliases[alias.asname or alias.name] = alias.name
+        elif isinstance(stmt, ast.ImportFrom) and stmt.module in _MUTATOR_MODULES:
+            for alias in stmt.names:
+                if alias.name in _MUTATOR_MODULES[stmt.module]:
+                    fn_aliases[alias.asname or alias.name] = (stmt.module, alias.name)
+
+
+def _open_write_mode(call: ast.Call, *, mode_pos: int) -> str | None:
+    """Return the string literal write mode of an ``open`` call, or ``None``."""
+    mode_node: ast.expr | None = None
+    if len(call.args) > mode_pos:
+        mode_node = call.args[mode_pos]
+    for kw in call.keywords:
+        if kw.arg == "mode":
+            mode_node = kw.value
+    if (
+        isinstance(mode_node, ast.Constant)
+        and isinstance(mode_node.value, str)
+        and any(flag in mode_node.value for flag in _WRITE_OPEN_FLAGS)
+    ):
+        return mode_node.value
+    return None
+
+
+def _direct_mutator_calls(
+    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    mod_aliases: Mapping[str, str],
+    fn_aliases: Mapping[str, tuple[str, str]],
+) -> list[tuple[int, str]]:
+    """Return ``(lineno, call_description)`` for direct mutator calls in *fn_node*."""
+    local_mods = dict(mod_aliases)
+    local_fns = dict(fn_aliases)
+    _collect_import_aliases(fn_node, local_mods, local_fns)
+    hits: list[tuple[int, str]] = []
+    for node in ast.walk(fn_node):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            attr = func.attr
+            if isinstance(func.value, ast.Name):
+                target_mod = local_mods.get(func.value.id)
+                if target_mod is not None and attr in _MUTATOR_MODULES[target_mod]:
+                    hits.append((node.lineno, f"{target_mod}.{attr}()"))
+                    continue
+            if attr in _PATH_MUTATOR_METHODS:
+                hits.append((node.lineno, f"Path.{attr}()"))
+                continue
+            if attr == "open":
+                mode = _open_write_mode(node, mode_pos=0)
+                if mode is not None:
+                    hits.append((node.lineno, f"Path.open(mode={mode!r})"))
+        elif isinstance(func, ast.Name):
+            name = func.id
+            if name == "open":
+                mode = _open_write_mode(node, mode_pos=1)
+                if mode is not None:
+                    hits.append((node.lineno, f"open(..., {mode!r})"))
+            elif name in local_fns:
+                mod_name, orig = local_fns[name]
+                hits.append((node.lineno, f"{mod_name}.{orig}()"))
+    return sorted(hits)
+
+
+def _references_dry_run(node: ast.AST) -> bool:
+    """Whether *node* mentions ``dry_run`` anywhere in its AST."""
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and sub.id == "dry_run":
+            return True
+        if isinstance(sub, ast.Attribute) and sub.attr == "dry_run":
+            return True
+        if isinstance(sub, ast.keyword) and sub.arg == "dry_run":
+            return True
+    return False
+
+
+def _locate_function_ast(
+    fn: object,
+    module_cache: dict[
+        str, tuple[ast.Module, dict[str, str], dict[str, tuple[str, str]]]
+    ],
+) -> (
+    tuple[
+        ast.FunctionDef | ast.AsyncFunctionDef,
+        dict[str, str],
+        dict[str, tuple[str, str]],
+        str,
+    ]
+    | None
+):
+    """Locate the parsed AST node and import aliases for callable *fn*."""
+    if not callable(fn):
+        return None
+    target = inspect.unwrap(fn)
+    fn_name = getattr(target, "__name__", "")
+    try:
+        src_file = inspect.getsourcefile(target)
+        _lines, first_line = inspect.getsourcelines(target)
+    except (OSError, TypeError):
+        return None
+    if src_file:
+        cached = module_cache.get(src_file)
+        if cached is None:
+            try:
+                tree = ast.parse(Path(src_file).read_text(encoding="utf-8"))
+            except (OSError, SyntaxError, UnicodeDecodeError):
+                tree = None
+            if tree is not None:
+                m_aliases: dict[str, str] = {}
+                f_aliases: dict[str, tuple[str, str]] = {}
+                for stmt in tree.body:
+                    if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                        _collect_import_aliases(stmt, m_aliases, f_aliases)
+                cached = (tree, m_aliases, f_aliases)
+                module_cache[src_file] = cached
+        if cached is not None:
+            tree, m_aliases, f_aliases = cached
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name == fn_name
+                    and (
+                        node.lineno == first_line
+                        or any(d.lineno == first_line for d in node.decorator_list)
+                    )
+                ):
+                    return node, m_aliases, f_aliases, f"{src_file}:{node.lineno}"
+    try:
+        snippet = textwrap.dedent(inspect.getsource(target))
+        parsed = ast.parse(snippet)
+    except (OSError, TypeError, SyntaxError):
+        return None
+    for stmt in parsed.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return stmt, {}, {}, f"{src_file or '<memory>'}:{first_line}"
+    return None
+
+
+_ACTIVE_TASKS: footman.Tasks | None = None
+
+
+def set_active_tasks(tasks: footman.Tasks | None) -> None:
+    """Store the running invocation's composed ``footman.Tasks`` view."""
+    global _ACTIVE_TASKS
+    _ACTIVE_TASKS = tasks
+
+
+def _tree_policies(tree: Mapping[str, object]) -> dict[str, tuple[str, bool]]:
+    """Map task address -> ``(effect, rehearse)`` from ``footman.task_tree()``."""
+    out: dict[str, tuple[str, bool]] = {}
+
+    def _walk_node(node: Mapping[str, object], prefix: str) -> None:
+        tasks = node.get("tasks")
+        if isinstance(tasks, Mapping):
+            for name, spec in tasks.items():
+                if not isinstance(name, str) or not isinstance(spec, Mapping):
+                    continue
+                addr = f"{prefix}.{name}" if prefix else name
+                eff = str(spec.get("effect") or "action")
+                reh = bool(spec.get("rehearse", False))
+                out[addr] = (eff, reh)
+        groups = node.get("groups")
+        if isinstance(groups, Mapping):
+            for name, sub in groups.items():
+                if not isinstance(name, str) or not isinstance(sub, Mapping):
+                    continue
+                sub_prefix = f"{prefix}.{name}" if prefix else name
+                if sub.get("default") is not None and isinstance(
+                    sub.get("default"), Mapping
+                ):
+                    dspec = sub["default"]
+                    out[sub_prefix] = (
+                        str(dspec.get("effect") or "action"),
+                        bool(dspec.get("rehearse", False)),
+                    )
+                _walk_node(sub, sub_prefix)
+
+    _walk_node(tree, "")
+    return out
+
+
+def task_effect_findings(root_group: footman.Group | None = None) -> list[Finding]:
+    """AST disprover over registered ``effect='query'`` and ``rehearse=True`` tasks.
+
+    Flags ``effect="query"`` tasks whose body directly invokes filesystem or
+    subprocess mutators, and flags ``rehearse=True`` tasks directly invoking
+    those non-Footman mutators without referencing ``dry_run``.
+    """
+    module_cache: dict[
+        str, tuple[ast.Module, dict[str, str], dict[str, tuple[str, str]]]
+    ] = {}
+    candidates: list[tuple[str, object, str, bool]] = []
+
+    if root_group is None and _ACTIVE_TASKS is not None:
+        policies = _tree_policies(footman.task_tree())
+        for view in _ACTIVE_TASKS:
+            addr = view.address
+            fn = view.fn
+            if addr in policies:
+                t_eff, t_reh = policies[addr]
+            else:
+                grp_eff = view.group.effect if view.group is not None else None
+                grp_reh = view.group.rehearse if view.group is not None else None
+                t_eff = getattr(fn, "_footman_effect", None) or grp_eff or "action"
+                raw_reh = getattr(fn, "_footman_rehearse", None)
+                t_reh = bool(grp_reh) if raw_reh is None else bool(raw_reh)
+            candidates.append((addr, fn, t_eff, t_reh))
+    else:
+        tree = footman.root_group if root_group is None else root_group
+
+        def _walk(
+            grp: footman.Group,
+            prefix: str,
+            parent_effect: str,
+            parent_rehearse: bool,
+        ) -> None:
+            eff = grp.effect if grp.effect is not None else parent_effect
+            reh = grp.rehearse if grp.rehearse is not None else parent_rehearse
+            for name, task_fn in sorted(grp.tasks.items()):
+                full_name = (
+                    prefix
+                    if name == "default" and prefix
+                    else (f"{prefix}.{name}" if prefix else name)
+                )
+                t_eff = getattr(task_fn, "_footman_effect", None) or eff
+                raw_reh = getattr(task_fn, "_footman_rehearse", None)
+                t_reh = reh if raw_reh is None else bool(raw_reh)
+                candidates.append((full_name, task_fn, t_eff, t_reh))
+            for name, sub in sorted(grp.groups.items()):
+                sub_prefix = f"{prefix}.{name}" if prefix else name
+                _walk(sub, sub_prefix, eff, reh)
+
+        _walk(tree, "", "action", False)
+
+    findings: list[Finding] = []
+    checked = 0
+    for full_name, task_fn, t_eff, t_reh in candidates:
+        if t_eff != "query" and not t_reh:
+            continue
+        located = _locate_function_ast(task_fn, module_cache)
+        if located is None:
+            continue
+        checked += 1
+        fn_node, m_aliases, f_aliases, location = located
+        hits = _direct_mutator_calls(fn_node, m_aliases, f_aliases)
+        if not hits:
+            continue
+        calls_text = ", ".join(f"{desc} (line {ln})" for ln, desc in hits)
+        if t_eff == "query":
+            findings.append(
+                Finding(
+                    "security: task-effects",
+                    f"query task {full_name!r} ({location}) directly calls"
+                    f" mutator(s): {calls_text}",
+                    "change effect to 'action' or move the mutation out of"
+                    " the query task",
+                )
+            )
+        elif not _references_dry_run(fn_node):
+            findings.append(
+                Finding(
+                    "security: task-effects",
+                    f"rehearse=True task {full_name!r} ({location}) calls"
+                    f" non-Footman mutator(s) without checking dry_run:"
+                    f" {calls_text}",
+                    "gate the mutation behind footman.dry_run() or remove"
+                    " rehearse=True",
+                )
+            )
+
+    if findings:
+        return findings
+    if checked > 0:
+        return [
+            Finding(
+                f"security: task-effects: verified {checked} query/rehearsal task(s)"
+            )
+        ]
+    return []
+
+
 def offline_security_findings(root: Path) -> list[Finding]:
     """Run all offline admin-secret isolation checks against *root*."""
     contract = load_contract(root / "workshop.toml")
@@ -1275,6 +1623,7 @@ def offline_security_findings(root: Path) -> list[Finding]:
     findings.extend(_check_codeowners(root))
     findings.extend(_check_workflows(root))
     findings.extend(_check_uv_build_ranges(root))
+    findings.extend(task_effect_findings())
     return findings
 
 
