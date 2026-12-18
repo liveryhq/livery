@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from livery import git
 from livery.extensions.coverage._format import (
+    DecodeCache,
     Part,
     PartError,
     decode,
@@ -494,9 +495,14 @@ def _reduced_parts(
                 f"coverage: {source} returned {len(raw)} part(s) for {len(asked)}"
                 " suite(s); it returns one part per suite"
             )
+        decode_cache = DecodeCache()
         for unit, item in zip(units, raw, strict=True):
             try:
-                part = decode(item, source=f"the {name} reduction of {unit.path}")
+                part = decode(
+                    item,
+                    source=f"the {name} reduction of {unit.path}",
+                    cache=decode_cache,
+                )
             except PartError as error:
                 fail(f"coverage: {error}")
             if part.unit != unit.path:

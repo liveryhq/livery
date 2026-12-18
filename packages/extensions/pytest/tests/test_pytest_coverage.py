@@ -709,3 +709,94 @@ def test_leg_isolates_per_item_coverage_directories(tmp_path: Path) -> None:
     line_data.close(force=True)
     (line_part,) = _coverage.Arcs().left(line_ws)
     assert line_part["files"]["packages/demo/src/demo/mod.py"]["hits"] == "1"
+
+
+def test_leg_fast_reduction_matches_coverage_py_and_isolates_flat_units(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fast arc reduction matches coverage.py, and flat units skip unrelated items."""
+    from coverage import CoverageData
+
+    pkg = tmp_path / "packages" / "demo"
+    (pkg / "src" / "demo").mkdir(parents=True)
+    source = pkg / "src" / "demo" / "mod.py"
+    source.write_text(
+        "def walk(items: list[int], flag: bool) -> int:\n"
+        "    total = 0\n"
+        "    for item in items:\n"
+        "        total += item\n"
+        "    if flag:  # pragma: no branch\n"
+        "        return total\n"
+        "    return -1  # pragma: no cover\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".coveragerc").write_text(
+        "[run]\nbranch = true\nrelative_files = true\n", encoding="utf-8"
+    )
+    item_a = "packages/demo/tests/test_a.py"
+    rel = "packages/demo/src/demo/mod.py"
+    # Self-loop arc (3, 3) plus normal arcs exercises self-loop translation.
+    item_arcs = [(-1, 1), (1, 2), (2, 3), (3, 3), (3, 5), (5, 6), (6, -1)]
+    cov_dir = _coverage.item_coverage_dir(tmp_path, item_a)
+    cov_dir.mkdir(parents=True, exist_ok=True)
+    data = CoverageData(basename=str(cov_dir / ".coverage.1"))
+    data.set_context("")
+    data.add_arcs({rel: item_arcs, "packages/demo/src/demo/gone.py": [(-1, 1)]})
+    data.write()
+    data.close(force=True)
+
+    # 1. part_from_arcs matches CoverageData + analysis_from_file_reporter bit-for-bit.
+    reducer = _coverage._Reducer(tmp_path)
+    fast = reducer.part_from_arcs(
+        item_a,
+        {rel: set(item_arcs), "packages/demo/src/demo/gone.py": {(-1, 1)}},
+    )
+    mem = CoverageData(no_disk=True)
+    try:
+        mem.add_arcs({rel: item_arcs, "packages/demo/src/demo/gone.py": [(-1, 1)]})
+        legacy = reducer.part(
+            item_a,
+            mem,
+            {
+                rel: rel,
+                "packages/demo/src/demo/gone.py": "packages/demo/src/demo/gone.py",
+            },
+        )
+    finally:
+        mem.close(force=True)
+    assert fast == legacy
+    assert fast["files"]["packages/demo/src/demo/gone.py"] == {"digest": ""}
+
+    # 2. A flat unit with no matching item dir and no flat files returns empty files
+    #    without loading unrelated per-item databases.
+    loaded: list[tuple[Path, ...]] = []
+    real_load = _coverage._load_coverage_data
+
+    def _spy_load(paths: list[Path] | tuple[Path, ...]) -> CoverageData:
+        loaded.append(tuple(paths))
+        return real_load(paths)
+
+    monkeypatch.setattr(_coverage, "_load_coverage_data", _spy_load)
+    (empty_part,) = _coverage.Arcs().leg(
+        tmp_path, [{"unit": "tests", "tests": "tests/"}]
+    )
+    assert empty_part["files"] == {}
+    assert loaded == []
+
+    # 3. With a flat .coverage file present, `tests` loads ONLY flat (never item_a).
+    flat_data = CoverageData(basename=str(tmp_path / ".coverage.flat"))
+    flat_data.set_context("tests/test_root.py::test_ok")
+    flat_data.add_arcs({rel: [(-1, 1), (1, 2)]})
+    flat_data.write()
+    flat_data.close(force=True)
+    parts = _coverage.Arcs().leg(
+        tmp_path,
+        [
+            {"unit": item_a, "tests": f"{item_a}::", "within": ["packages/demo/"]},
+            {"unit": "tests", "tests": "tests/"},
+        ],
+    )
+    assert len(loaded) == 2
+    assert loaded[1] == (tmp_path / ".coverage.flat",)
+    # `tests` did not inherit item_a's empty-context arcs (lines 3, 5, 6).
+    assert parts[1]["files"][rel]["hits"] == "1-2"

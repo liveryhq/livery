@@ -140,6 +140,7 @@ def _context(
     filter_runners: bool = True,
     announce_runner_skips: bool = False,
     test_only_packages: frozenset[str] = frozenset(),
+    include_workspace_tests: bool = True,
 ) -> PhaseContext:
     """This workspace's gate context: the root, every package, and the run's scope."""
     resolved_root = workspace_root() if root is None else root
@@ -177,6 +178,7 @@ def _context(
         changes=changes,
         arguments=arguments,
         test_only_packages=effective_test_only,
+        include_workspace_tests=include_workspace_tests,
     )
 
 
@@ -1129,6 +1131,7 @@ def run_phase_over(
     reads it without the flag.
     """
     from livery.workshop import _proved
+    from livery.workshop._packages import WORKSPACE_TESTS
 
     names = tuple(
         record.name
@@ -1137,9 +1140,15 @@ def run_phase_over(
     )
     if not names:
         return
+    include_workspace_tests = any(pkg.path == WORKSPACE_TESTS for pkg in packages)
     with _proved.without_item_selection():
         walk(
-            _context(subset=packages, shard=_current_shard(), tests=tests),
+            _context(
+                subset=packages,
+                shard=_current_shard(),
+                tests=tests,
+                include_workspace_tests=include_workspace_tests,
+            ),
             only=frozenset(names),
         )
 

@@ -612,3 +612,51 @@ def test_caches_group_and_clear_are_removed() -> None:
     """The redundant `caches` group and `caches.clear` verb are gone."""
     assert not hasattr(_quality, "caches")
     assert not hasattr(_quality, "caches_clear")
+
+
+def test_run_phase_over_skips_workspace_tests_unless_requested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, python_steps: object
+) -> None:
+    """run_phase_over omits root tests/ from scoped_suite unless explicitly passed."""
+    from livery.workshop import _packages, _steps
+
+    del python_steps
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["python"]\n',
+        encoding="utf-8",
+    )
+    pkg_dir = tmp_path / "packages" / "alpha"
+    (pkg_dir / "tests").mkdir(parents=True)
+    (pkg_dir / "workshop.toml").write_text(
+        'name = "demo-alpha"\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    (pkg_dir / "pyproject.toml").write_text(
+        '[project]\nname = "demo-alpha"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_root.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(_quality, "workspace_root", lambda: tmp_path)
+    pkgs = _packages.discover_packages(tmp_path)
+    ws = _packages.workspace_suite(tmp_path)
+    assert ws is not None
+
+    seen_suites: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        fake_steps,
+        "run_test",
+        lambda *, packages, **_kw: seen_suites.append(tuple(p.path for p in packages)),
+    )
+
+    _quality.run_phase_over("test", pkgs)
+    assert seen_suites == [("packages/alpha",)]
+
+    seen_suites.clear()
+    _quality.run_phase_over("test", (*pkgs, ws))
+    assert seen_suites == [("packages/alpha", _packages.WORKSPACE_TESTS)]
+
+    # Default scoped gate context still includes root tests/.
+    ctx = _quality._context(root=tmp_path, subset=pkgs)
+    suite = _steps.scoped_suite(ctx, "test.fake")
+    assert suite is not None and suite.path == _packages.WORKSPACE_TESTS

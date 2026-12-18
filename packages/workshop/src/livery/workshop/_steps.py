@@ -2298,6 +2298,8 @@ def scoped_suite(ctx: PhaseContext, name: str) -> Package | None:
     from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
     from livery.workshop._runners import suite_runs_on_leg
 
+    if not ctx.include_workspace_tests:
+        return None
     record = step_for(name)
     unit = workspace_suite(ctx.root)
     if unit is None or not suite_runs_on_leg(ctx.root, run=run_context()):
