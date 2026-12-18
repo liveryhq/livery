@@ -382,6 +382,9 @@ if TYPE_CHECKING:
     from livery.workshop._packages import workspace_suite as workspace_suite
     from livery.workshop._phases import PhaseContext as PhaseContext
     from livery.workshop._phases import mark_unit_skipped as mark_unit_skipped
+    from livery.workshop._phases import (
+        record_target_verdicts as record_target_verdicts,
+    )
     from livery.workshop._phases import run_phase as run_phase
     from livery.workshop._prose import AGENT as AGENT
     from livery.workshop._prose import HUMAN as HUMAN
@@ -1432,6 +1435,7 @@ _EXPORTS: dict[str, str] = {
     "record_ran_items": "livery.workshop._proved",
     "record_selection_measure": "livery.workshop._proved",
     "record_stack": "livery.workshop._stack",
+    "record_target_verdicts": "livery.workshop._phases",
     "refresh_forge_config": "livery.workshop._forge_config",
     "register_destination_kind": "livery.workshop._destinations",
     "register_destination_provider": "livery.workshop._destinations",

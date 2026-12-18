@@ -70,6 +70,7 @@ main = "livery.extensions.astro._steps:lint_links"
 scope = "package"
 extensions = ["astro"]
 after = ["build.astro"]
+platform-independent = true
 
 [phases.lint.astro-links.inputs]
 reads = [{ category = "source" }]

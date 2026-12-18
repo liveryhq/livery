@@ -27,7 +27,6 @@ from livery.workshop._degrade import (
     parse_duration,
 )
 from livery.workshop._legs import (
-    main_expected_legs,
     plan_legs,
     promote_main_from_proved_tree,
 )
@@ -41,6 +40,7 @@ from livery.workshop._proved import (
     Observation,
     Platform,
     ProvedTree,
+    base_proved,
     head_tree_id,
     read_proved_tree,
     read_unit_rows,
@@ -423,7 +423,9 @@ def test_proved_tree_degraded_roundtrip_and_main_narrowing_promotion(
     stamped, why = read_proved_tree(root, tree_id, store=store)
     assert not why and stamped is not None
     assert stamped.degraded == ("macos-latest",)
-    assert set(stamped.legs) == set(main_expected_legs(root))
+    # Degraded runners' unrun legs are never fabricated into stamped.legs.
+    assert stamped.legs == ("check-ubuntu-latest-3.14",)
+    assert base_proved(root, "main", store=store) == (False, "")
 
     # Main push promotes ubuntu-latest, logs degraded note, and keeps macos-latest.
     monkeypatch.delenv(SKIP_RUNNERS_VAR, raising=False)

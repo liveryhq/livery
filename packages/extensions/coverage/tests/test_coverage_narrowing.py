@@ -60,9 +60,9 @@ def _make_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
 
 @pytest.mark.parametrize(
     ("tier", "skip_docs"),
-    [("notes-only", True), ("docs-only", False)],
+    [("no-check", True), ("no-check", False)],
 )
-def test_combine_union_skips_cleanly_for_notes_and_docs_only_prs(
+def test_combine_union_skips_cleanly_for_no_check_prs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     tier: str,

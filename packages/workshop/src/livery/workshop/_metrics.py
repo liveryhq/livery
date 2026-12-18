@@ -651,14 +651,31 @@ def run_file(run_id: str, *, attempt: str = "") -> str:
     return f"{stem}.json"
 
 
-def _run_verdict(jobs: Mapping[str, Job], explicit: str = "") -> str:
-    """The run's verdict: *explicit* when given, else read from *jobs*."""
+def _run_verdict(
+    jobs: Mapping[str, Job],
+    explicit: str = "",
+    *,
+    current_job: str = "",
+) -> str:
+    """The run's verdict: *explicit* when given, else read from *jobs*.
+
+    Returns ``"unfinished"`` when *jobs* is empty or when any sibling job
+    (other than *current_job*) has not completed, so a mid-run metrics write
+    never records ``"green"`` and blocks later jobs or reruns under
+    ``if-changed``.
+    """
     if explicit:
         return explicit
+    if not jobs:
+        return "unfinished"
     conclusions = {job.conclusion for job in jobs.values() if job.status == "completed"}
     if conclusions & {"failure", "timed_out", "action_required"}:
         return "red"
     if "cancelled" in conclusions:
+        return "unfinished"
+    if any(
+        job.status != "completed" for name, job in jobs.items() if name != current_job
+    ):
         return "unfinished"
     return "green"
 
@@ -883,6 +900,7 @@ def collect(
     sha: str,
     verdict: str = "",
     trigger: str = "",
+    current_job: str = "",
 ) -> list[str]:
     """Join the legs' halves with the forge's times into the run's file; what happened.
 
@@ -928,8 +946,9 @@ def collect(
         halves[str(found.get("job", slug))] = found
     head = run.head_sha or sha
     forge_run, jobs, looked = _forge_jobs(repo, run, sha=sha)
-    resolved_verdict = _run_verdict(jobs, verdict)
-    if not halves and (not jobs or resolved_verdict == "green"):
+    resolved_job = current_job or os.environ.get("GITHUB_JOB", "gate")
+    resolved_verdict = _run_verdict(jobs, verdict, current_job=resolved_job)
+    if not halves and (not jobs or resolved_verdict != "red"):
         lines.append(f"  run {run.run_id}: no leg left a row; nothing collected")
         return lines
     lines.extend(looked)

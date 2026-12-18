@@ -60,6 +60,7 @@ from livery.workshop import (
     record_item_observations,
     record_ran_items,
     record_selection_measure,
+    record_target_verdicts,
     shadow_select_items,
     unrecorded_fallback_fingerprint,
     unrecorded_fallback_mode,
@@ -879,18 +880,7 @@ def run_items(
     ordered = order_items(items, durations or {})
     if not ordered:
         return ()
-    packages: tuple[Package, ...] = ()
-    if (root / "packages").is_dir():
-        try:
-            packages = discover_packages(root)
-        except (ValueError, OSError):
-            packages = ()
-    try:
-        ws_suite = workspace_suite(root)
-    except (ValueError, OSError):
-        ws_suite = None
-    if ws_suite is not None:
-        packages = (*packages, ws_suite)
+    packages = _discover_suites(root)
 
     fallback_mode = unrecorded_fallback_mode(root)
     selection: ItemSelection | None = None
@@ -1168,6 +1158,53 @@ def _expand_targets(root: Path, targets: Sequence[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
+def _discover_suites(root: Path) -> tuple[Package, ...]:
+    """Discover member packages plus workspace suite under *root* (failing open)."""
+    packages: tuple[Package, ...] = ()
+    if (root / "packages").is_dir():
+        try:
+            packages = discover_packages(root)
+        except (ValueError, OSError):
+            packages = ()
+    try:
+        ws_suite = workspace_suite(root)
+    except (ValueError, OSError):
+        ws_suite = None
+    return (*packages, ws_suite) if ws_suite is not None else packages
+
+
+def _record_package_verdicts(
+    root: Path,
+    items: Sequence[str],
+    outcomes: Sequence[ItemOutcome],
+) -> None:
+    """Attribute per-package verdicts from *outcomes* and proved-skipped *items*."""
+    packages = _discover_suites(root)
+    if not packages:
+        return
+    outcome_by_item = {_normalize_relpath(o.item): o.verdict for o in outcomes}
+    per_pkg: dict[str, set[str]] = {}
+    for raw_item in items:
+        norm = _normalize_relpath(raw_item)
+        pkg = _package_for_item(norm, packages)
+        if pkg is None:
+            continue
+        # An item handed to run_items that did not execute was proved green by
+        # live item selection; ran items carry their observed verdict.
+        verdict = outcome_by_item.get(norm, "green")
+        per_pkg.setdefault(pkg.path, set()).add(verdict)
+    verdicts: dict[str, str] = {}
+    for pkg_path, seen in per_pkg.items():
+        if "red" in seen:
+            verdicts[pkg_path] = "red"
+        elif "green" in seen:
+            verdicts[pkg_path] = "green"
+        else:
+            verdicts[pkg_path] = "skipped"
+    if verdicts:
+        record_target_verdicts(verdicts)
+
+
 def item_runner(root: Path) -> Callable[..., list[str]]:
     """Answer ``python.test.item-runner`` with `ci_item_runner`."""
     del root
@@ -1221,6 +1258,7 @@ def ci_item_runner(
         audit=is_scheduled,
         repeat_items=changed_items,
     )
+    _record_package_verdicts(root, items, outcomes)
     failures: list[str] = []
     for outcome in outcomes:
         if outcome.verdict == "red":

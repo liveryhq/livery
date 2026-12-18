@@ -39,6 +39,8 @@ from livery.workshop import (
     Query,
     answer,
     contributions_for,
+    mark_unit_skipped,
+    record_target_verdicts,
     scoped_files,
     scoped_packages,
     scoped_suite,
@@ -103,6 +105,7 @@ def judge_test(ctx: PhaseContext) -> None:
     suites = (*members, unit) if unit is not None else members
     if not suites:
         print(f"  {TEST}: no python package and no workspace tests to run")
+        mark_unit_skipped()
         return
     run = answer(ctx.root, SUITE_RUNNER)
     if run is None:
@@ -111,6 +114,7 @@ def judge_test(ctx: PhaseContext) -> None:
             " the python extension answers while the root's set or a package's"
             " holds python"
         )
+        mark_unit_skipped()
         return
     # A suite that is not worker-safe runs in a call of its own under
     # -n 0, after the words from the verb, so they cannot undo it. Each
@@ -136,6 +140,9 @@ def judge_test(ctx: PhaseContext) -> None:
                 omitted.add(suite.path)
             elif skipped:
                 routed[suite.path] = kept
+    if omitted:
+        record_target_verdicts(dict.fromkeys(omitted, "skipped"))
+    ran_any = False
     for group, extra in ((parallel, ()), (serial, ("-n", "0"))):
         packages, selection = group, ctx.tests
         if chosen is not None:
@@ -148,6 +155,7 @@ def judge_test(ctx: PhaseContext) -> None:
                 **{p.path: routed[p.path] for p in packages if p.path in routed},
             }
         if packages:
+            ran_any = True
             run(
                 FLAG,
                 *ctx.arguments,
@@ -158,6 +166,8 @@ def judge_test(ctx: PhaseContext) -> None:
                 trigger=ctx.trigger,
                 measured=measured,
             )
+    if not ran_any:
+        mark_unit_skipped()
 
 
 def judge_examples(ctx: PhaseContext) -> None:

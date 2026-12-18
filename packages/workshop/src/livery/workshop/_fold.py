@@ -229,17 +229,15 @@ def expected_shards(root: Path, run: RunContext) -> dict[str, tuple[str, ...]]:
         pull_request_shards(root) if run.event == "pull_request" else check_shards(root)
     )
     from livery.workshop._degrade import active_degraded_runners, is_degradable_run
+    from livery.workshop._proved import _known_runners_for_root
+    from livery.workshop._runners import runner_of_leg
 
     if is_degradable_run(run.event, run.ref):
         degraded_names = {entry.runner for entry in active_degraded_runners(root)}
         if degraded_names:
+            known = _known_runners_for_root(root)
             kept_legs = [
-                leg
-                for leg in legs
-                if not any(
-                    platform_leg(leg).startswith(f"check-{runner}-")
-                    for runner in degraded_names
-                )
+                leg for leg in legs if runner_of_leg(leg, known) not in degraded_names
             ]
             if kept_legs:
                 legs = kept_legs
@@ -347,10 +345,11 @@ def fold_run(
         shards = [ref for ref in held if ref.sharded]
         wanted = expected.get(platform, ())
         if not shards and not wanted and not any(ref.folded for ref in held):
-            # Flush proved observations spooled by unsharded check legs.
+            # Flush proved observations spooled by unsharded check legs (both
+            # green legs and failed legs that spooled proved-sharded.json).
             _flush_deferred_proved(root, store, held, run=run)
             flushed_refs.extend(held)
-            if held:
+            if any(ref.row is not None for ref in held):
                 completed_platforms.append(platform)
             continue
         folded += 1
@@ -370,6 +369,11 @@ def fold_run(
             )
             completed_platforms.append(platform)
         except Failed as error:
+            # Flush completed/partial shards' red observations, per-item
+            # observations, and unsharded step observations while withholding
+            # green package-level observations of sharded steps.
+            if held:
+                _flush_deferred_proved(root, store, held, run=run, partial=True)
             errors.append(str(error))
     _flush_deferred_measures(root, store, flushed_refs, run=run)
     if errors:
@@ -434,14 +438,33 @@ def _flush_deferred_measures(
         print(f"  fold: flushed {len(merged)} selection measure(s)")
 
 
+def _is_sharded_step(step_name: str) -> bool:
+    """Whether *step_name* declares the ``shard`` flag (slices work across shards)."""
+    from livery.workshop import _extensions, _steps
+
+    record = _steps.steps_by_name().get(step_name)
+    if record is None:
+        record = _extensions.installed_record(step_name)
+    if record is None:
+        return step_name.startswith("test.")
+    return "shard" in record.flags
+
+
 def _flush_deferred_proved(
     root: Path,
     store: git.StateStore,
     chosen: Sequence[_Ref],
     *,
     run: RunContext | None = None,
+    partial: bool = False,
 ) -> None:
-    """Publish spooled proved observations once collected in the gate job."""
+    """Publish spooled proved observations once collected in the gate job.
+
+    When *partial* is true (a sharded leg failed to fold cleanly), flushes all
+    red observations, all per-item observations (carrying a ``read_set``), and
+    all unsharded-step observations while dropping green package-level
+    observations of sharded steps so half-tested suites are never marked green.
+    """
     from livery.workshop import _proved
 
     if run is not None and run.is_fork_pr:
@@ -453,6 +476,7 @@ def _flush_deferred_proved(
     branches_by_target: dict[tuple[str, str], set[str]] = {}
     platform_by_target: dict[tuple[str, str], _proved.Platform | None] = {}
     exact_by_target: dict[tuple[str, str], bool] = {}
+    sharded_cache: dict[str, bool] = {}
     for ref in chosen:
         payload = ref.deferred_proved
         if not payload:
@@ -471,12 +495,20 @@ def _flush_deferred_proved(
                 obs = _proved.Observation.from_dict(item)
             except ValueError:
                 continue
+            if partial and obs.verdict == _proved.GREEN and obs.read_set is None:
+                is_sharded = sharded_cache.get(obs.step)
+                if is_sharded is None:
+                    is_sharded = _is_sharded_step(obs.step)
+                    sharded_cache[obs.step] = is_sharded
+                if is_sharded:
+                    continue
             bucket.append(obs)
-        raw_branches = payload.get("matched_branches")
-        if isinstance(raw_branches, list):
-            branches_by_target.setdefault(target, set()).update(
-                str(b) for b in raw_branches if b
-            )
+        if not partial:
+            raw_branches = payload.get("matched_branches")
+            if isinstance(raw_branches, list):
+                branches_by_target.setdefault(target, set()).update(
+                    str(b) for b in raw_branches if b
+                )
         raw_plat = payload.get("platform")
         if isinstance(raw_plat, Mapping) and target not in platform_by_target:
             platform_by_target[target] = _proved.Platform.from_dict(raw_plat)
@@ -489,7 +521,7 @@ def _flush_deferred_proved(
         branches = sorted(branches_by_target.get(target, ()))
         if not observations and not branches:
             continue
-        if base == _proved.MAIN and branches:
+        if not partial and base == _proved.MAIN and branches:
             why = _proved.copy_branch_rows_to_main(
                 root,
                 observations=observations,
@@ -506,8 +538,9 @@ def _flush_deferred_proved(
         if why:
             print(f"  fold: proved flush ({base}/{leg}) failed ({why})")
         else:
+            kind = "partial " if partial else ""
             print(
-                f"  fold: flushed {len(observations)} proved sharded unit(s) to"
+                f"  fold: flushed {len(observations)} {kind}proved sharded unit(s) to"
                 f" {_proved.FAMILY.name}/{base}/{leg}"
             )
 

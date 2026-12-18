@@ -1649,38 +1649,35 @@ def _stamp_green_tree(
     if not tree_id:
         return
     narrowed_plan = narrowed if isinstance(narrowed, NarrowedPlan) else None
-    if narrowed_plan is not None and narrowed_plan.skip_check:
-        proved_legs = list(main_expected_legs(root))
-    else:
-        from livery.workshop._speed import platform_display
-
-        proved_legs = sorted(
-            {
-                platform_leg(leg_label(platform_display(j.name)))
-                for j in jobs
-                if (j.name == "check" or j.name.startswith(("check (", "check: [")))
-                and j.status == "completed"
-                and j.conclusion == "success"
-            }
-        )
-        if "check" in proved_legs:
-            proved_legs = sorted(set(proved_legs) | set(main_expected_legs(root)))
-        if (
-            proved_legs
-            and narrowed_plan is not None
-            and narrowed_plan.tier == "platform-neutral"
-        ):
-            proved_legs = sorted(set(proved_legs) | set(main_expected_legs(root)))
-    if not proved_legs:
-        return
-    degraded_runners: tuple[str, ...] = ()
-    stamp_legs = list(proved_legs)
     from livery.workshop._degrade import active_degraded_runners, is_degradable_run
+    from livery.workshop._proved import (
+        _known_runners_for_root,
+        non_degraded_legs,
+        read_proved_tree,
+    )
+    from livery.workshop._runners import runner_of_leg
+    from livery.workshop._speed import platform_display
 
+    known_runners = _known_runners_for_root(root)
+    all_main_legs = main_expected_legs(root)
+    actually_proved: set[str] = set()
+    if narrowed_plan is None or not narrowed_plan.skip_check:
+        actually_proved = {
+            platform_leg(leg_label(platform_display(j.name)))
+            for j in jobs
+            if (j.name == "check" or j.name.startswith(("check (", "check: [")))
+            and j.status == "completed"
+            and j.conclusion == "success"
+        }
+        if "check" in actually_proved:
+            actually_proved.discard("check")
+            actually_proved.update(all_main_legs)
+
+    degraded_runners: tuple[str, ...] = ()
+    degraded_set: set[str] = set()
     if is_degradable_run(run.event, run.ref):
         from livery.workshop._shard import read_degraded_runners
 
-        degraded_set: set[str] = set()
         planned_degraded, _plan_why = read_degraded_runners(
             root, run.run_id, expected_tree=tree_id
         )
@@ -1690,20 +1687,57 @@ def _stamp_green_tree(
             sorted(
                 runner
                 for runner in degraded_set
-                if not any(leg.startswith(f"check-{runner}-") for leg in proved_legs)
+                if not any(
+                    runner_of_leg(leg, known_runners) == runner
+                    for leg in actually_proved
+                )
             )
         )
-        if degraded_runners:
-            all_main = main_expected_legs(root)
-            non_degraded_main = {
-                leg
-                for leg in all_main
-                if not any(
-                    leg.startswith(f"check-{runner}-") for runner in degraded_runners
+
+    # Carry unrun legs onto proved/trees for narrowed PRs (no-check or
+    # platform-neutral) ONLY when the merge base's git tree is already proved
+    # and non-degraded for those legs, and never carry degraded runners' legs.
+    carried_legs: set[str] = set()
+    if narrowed_plan is not None and (
+        narrowed_plan.skip_check or narrowed_plan.tier == "platform-neutral"
+    ):
+        unrun_candidates = {
+            leg
+            for leg in all_main_legs
+            if leg not in actually_proved
+            and runner_of_leg(leg, known_runners) not in degraded_set
+        }
+        if unrun_candidates and run.base_ref:
+            base_tree = ""
+            try:
+                base_sha = git.merge_base(root, run.base_ref)
+                base_tree = git.run(root, "rev-parse", f"{base_sha}:").strip()
+            except git.GitError:
+                base_tree = ""
+            if base_tree:
+                target_store = state_store(root)
+                base_stamp, base_why = read_proved_tree(
+                    root, base_tree, store=target_store
                 )
-            }
-            if non_degraded_main.issubset(set(proved_legs)):
-                stamp_legs = sorted(set(proved_legs) | set(all_main))
+                if base_stamp is None and not base_why:
+                    with git.remote_snapshot(target_store, fetch=(TREES.name,)):
+                        base_stamp, base_why = read_proved_tree(
+                            root, base_tree, store=target_store
+                        )
+                if base_stamp is not None and not base_why:
+                    base_valid = non_degraded_legs(
+                        base_stamp, known_runners=known_runners
+                    )
+                    carried_legs = unrun_candidates & base_valid
+
+    stamp_legs = sorted(actually_proved | carried_legs)
+    if not stamp_legs:
+        if narrowed_plan is not None and narrowed_plan.skip_check:
+            print(
+                f"  proved: tree {tree_id[:12]} not stamped"
+                " (merge base tree is not proved for unrun legs)"
+            )
+        return
     branch = leg_base(run)
     sha = run.head_sha or git.head_sha(root)
     raw_branch = run.head_ref or run.ref.removeprefix("refs/heads/")
@@ -1882,7 +1916,12 @@ metrics = ci.group("metrics", help="The timing rows CI writes", hidden=True)
 
 
 def metrics_collect_flow(
-    root: Path, repo: Repository, *, verdict: str = "", trigger: str = ""
+    root: Path,
+    repo: Repository,
+    *,
+    verdict: str = "",
+    trigger: str = "",
+    current_job: str = "",
 ) -> None:
     """Collect the run's rows into the metrics series; print every line."""
     from livery.git import remote_snapshot
@@ -1895,7 +1934,13 @@ def metrics_collect_flow(
         return
     with remote_snapshot(state_store(root), fetch=(f"run/{run.run_id}/", "metrics")):
         for line in collect(
-            root, repo, run, sha=git.head_sha(root), verdict=verdict, trigger=trigger
+            root,
+            repo,
+            run,
+            sha=git.head_sha(root),
+            verdict=verdict,
+            trigger=trigger,
+            current_job=current_job,
         ):
             print(line)
 
@@ -1926,7 +1971,15 @@ def ci_metrics_collect(
     if found is None:
         return
     repo, root = found
-    metrics_collect_flow(root, repo, verdict=verdict, trigger=trigger)
+    import os as _os
+
+    metrics_collect_flow(
+        root,
+        repo,
+        verdict=verdict,
+        trigger=trigger,
+        current_job=_os.environ.get("GITHUB_JOB", "gate"),
+    )
 
 
 def drop_flow(root: Path, repo: Repository, *, trigger: str, job: str) -> None:
@@ -1975,7 +2028,14 @@ def ci_metrics_drop(
     drop_flow(root, repo, trigger=trigger, job=job)
 
 
-def record_flow(root: Path, repo: Repository, *, trigger: str, job: str) -> None:
+def record_flow(
+    root: Path,
+    repo: Repository,
+    *,
+    trigger: str,
+    job: str,
+    verdict: str = "",
+) -> None:
     """Put this job's half from its box, collect the run's row, drop when last.
 
     Every line is printed and none is a verdict: the row is a record
@@ -2016,7 +2076,13 @@ def record_flow(root: Path, repo: Repository, *, trigger: str, job: str) -> None
                     f"  {job}: the half could not be put ({why}); the row goes"
                     " without it"
                 )
-        metrics_collect_flow(root, repo)
+        metrics_collect_flow(
+            root,
+            repo,
+            verdict=verdict,
+            trigger=trigger,
+            current_job=job,
+        )
         drop_flow(root, repo, trigger=trigger, job=job)
 
 
@@ -2025,6 +2091,9 @@ def ci_metrics_record(
     *,
     trigger: Annotated[str, doc("the trigger this job belongs to")] = "",
     job: Annotated[str, doc("this job's name as the forge lists it")] = "",
+    verdict: Annotated[
+        str, doc("explicit run verdict (green, red, unfinished); inferred when empty")
+    ] = "",
 ) -> None:
     """Record this job's run: its half, the run's row, the refs dropped when last.
 
@@ -2040,7 +2109,7 @@ def ci_metrics_record(
     if found is None:
         return
     repo, root = found
-    record_flow(root, repo, trigger=trigger, job=job)
+    record_flow(root, repo, trigger=trigger, job=job, verdict=verdict)
 
 
 profile = ci.group("profile", help="A run as one timeline")

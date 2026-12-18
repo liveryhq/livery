@@ -562,7 +562,7 @@ class NarrowedPlan:
     """PR narrowing metadata recorded on ``plan/<run_id>`` by ``fm ci.legs``.
 
     Attributes:
-        tier: Narrowing tier (``notes-only``, ``docs-only``, or ``platform-neutral``).
+        tier: Narrowing tier (``no-check``, ``platform-neutral``, or ``full``).
         tree: Git tree object id (``HEAD:``) the narrowing decision was made on.
         skip_check: Whether the ``check`` matrix was skipped on this run.
         skip_docs: Whether the ``docs`` job was skipped on this run.
