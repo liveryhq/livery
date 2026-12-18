@@ -161,9 +161,9 @@ def _without_pytest(body: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_the_names_python_reads_need_no_pytest() -> None:
-    # The block bites first: a pytest plugin of the workshop cannot load
-    # in that interpreter, so a name served from one would fail there.
-    refused = _without_pytest("import livery.workshop._pytest_examples\n")
+    # The block bites first: importing pytest fails in that interpreter,
+    # so any workshop API that touches pytest would fail there.
+    refused = _without_pytest("import pytest\n")
     assert refused.returncode != 0
     assert "ImportError: pytest is blocked" in refused.stderr
     found = _without_pytest(
@@ -178,37 +178,80 @@ def test_the_names_python_reads_need_no_pytest() -> None:
     assert set(PYTHON_READS) <= set(workshop_module.__all__)
 
 
-#: The workshop's pytest plugins that read only its public names, so
-#: they import the same names from another distribution.
-PLUGINS = (
-    "_pytest_console",
-    "_pytest_examples",
-    "_pytest_layout",
-)
-
-#: What those plugins read of the workshop.
+#: What the pytest extension's plugins read of the workshop.
 PLUGINS_READ = (
     "is_example",
     "package_directories",
 )
 
 
-def test_the_pytest_plugins_read_only_public_names_of_the_workshop() -> None:
-    # Every import counts, the ones inside a function as well: the
-    # layout plugin reads its name only when a session starts.
-    source = Path(workshop_module.__file__).parent
-    read: set[str] = set()
-    for plugin in PLUGINS:
-        tree = ast.parse((source / f"{plugin}.py").read_text(encoding="utf-8"))
+def test_the_workshop_ships_no_pytest_plugins_or_pytest_imports() -> None:
+    import tomllib
+    from importlib.metadata import entry_points
+
+    member = Path(__file__).resolve().parents[1]
+    project = tomllib.loads((member / "pyproject.toml").read_text(encoding="utf-8"))
+    ep_table = project.get("project", {}).get("entry-points", {})
+    assert "pytest11" not in ep_table
+    workshop_pytest11 = [
+        ep
+        for ep in entry_points(group="pytest11")
+        if ep.value == "livery.workshop" or ep.value.startswith("livery.workshop.")
+    ]
+    assert workshop_pytest11 == []
+
+    source_dir = Path(workshop_module.__file__).parent
+    for py_file in sorted(source_dir.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
-                imported = [alias.name for alias in node.names]
-                assert not [name for name in imported if "workshop" in name], plugin
-            elif isinstance(node, ast.ImportFrom) and "workshop" in (node.module or ""):
-                assert node.module == "livery.workshop", (plugin, node.module)
-                read.update(alias.name for alias in node.names)
-    assert read == set(PLUGINS_READ)
-    assert read <= set(workshop_module.__all__)
+                for alias in node.names:
+                    assert alias.name != "pytest" and not alias.name.startswith(
+                        "pytest."
+                    ), (py_file, alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert node.module != "pytest" and not node.module.startswith(
+                    "pytest."
+                ), (py_file, node.module)
+    assert set(PLUGINS_READ) <= set(workshop_module.__all__)
+
+
+def test_cycle_breaking_imports_stay_absent() -> None:
+    source_dir = Path(workshop_module.__file__).parent
+
+    def _runtime_imported_modules(filename: str) -> set[str]:
+        tree = ast.parse((source_dir / filename).read_text(encoding="utf-8"))
+        found: set[str] = set()
+
+        def _walk(stmts: list[ast.stmt]) -> None:
+            for node in stmts:
+                if (
+                    isinstance(node, ast.If)
+                    and isinstance(node.test, ast.Name)
+                    and node.test.id == "TYPE_CHECKING"
+                ):
+                    continue
+                if isinstance(node, ast.Import):
+                    found.update(alias.name for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    found.add(node.module)
+                else:
+                    for field in ("body", "orelse", "finalbody"):
+                        children = getattr(node, field, None)
+                        if isinstance(children, list):
+                            _walk([c for c in children if isinstance(c, ast.stmt)])
+                    for handler in getattr(node, "handlers", ()):
+                        _walk(handler.body)
+
+        _walk(tree.body)
+        return found
+
+    assert "livery.workshop._tool_tasks" not in _runtime_imported_modules(
+        "_templates.py"
+    )
+    assert "livery.workshop._registries" not in _runtime_imported_modules(
+        "_lifecycle.py"
+    )
 
 
 def test_the_names_the_pytest_plugins_read_need_no_pytest() -> None:

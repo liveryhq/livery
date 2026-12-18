@@ -245,7 +245,7 @@ def run_examples(
 
     Pytest over the package's ``docs/examples/`` directory, or over
     *files* alone when every one of them is an example, whose files
-    the workshop's examples plugin collects
+    the pytest extension's examples plugin collects
     ([livery.workshop.is_example][]), from the workspace root so
     the workspace's pytest configuration applies. A named file that is
     no example, the examples' ``conftest.py``, is every example's

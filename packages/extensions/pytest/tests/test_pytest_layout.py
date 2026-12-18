@@ -1,0 +1,376 @@
+"""The layout plugin: helpers carry their package's name; test names may repeat.
+
+The plugin rides the ``pytest11`` entry point, so the inner sessions
+carry it without a conftest.
+"""
+
+from __future__ import annotations
+
+import sys
+from importlib.metadata import entry_points
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from livery.extensions.pytest import _layout
+from livery.extensions.pytest._layout import offenders
+
+pytest_plugins = ("pytester",)
+
+
+def _workspace(root: Path, *packages: str) -> None:
+    for name in packages:
+        package = root / "packages" / name
+        (package / "tests").mkdir(parents=True)
+        (package / "workshop.toml").write_text(
+            f'extensions = ["python"]\nname = "{name}"\n'
+        )
+
+
+def test_the_plugin_rides_the_entry_point() -> None:
+    names = {point.name: point.value for point in entry_points(group="pytest11")}
+    assert names.get("livery-extensions-pytest-layout") == (
+        "livery.extensions.pytest._layout"
+    )
+
+
+def test_a_helper_without_its_packages_name_is_refused_before_any_test(
+    pytester: pytest.Pytester,
+) -> None:
+    _workspace(pytester.path, "x", "tool-room")
+    (pytester.path / "packages" / "x" / "tests" / "helper.py").write_text("HELP = 1\n")
+    (pytester.path / "packages" / "x" / "tests" / "test_a.py").write_text(
+        "def test_a(): pass\n"
+    )
+    (pytester.path / "packages" / "tool-room" / "tests" / "rig.py").write_text(
+        "R = 1\n"
+    )
+    # The files every tests directory may hold under any name.
+    (pytester.path / "packages" / "x" / "tests" / "conftest.py").write_text("")
+    (pytester.path / "packages" / "x" / "tests" / "__init__.py").write_text("")
+    found = offenders(pytester.path)
+    assert [(path.name, wanted) for path, wanted in found] == [
+        ("rig.py", "tool_room_rig.py"),
+        ("helper.py", "x_helper.py"),
+    ]
+    result = pytester.runpytest("-p", "no:cacheprovider")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(["*helper.py: rename to x_helper.py*"])
+    result.stderr.fnmatch_lines(["*rig.py: rename to tool_room_rig.py*"])
+
+
+def test_helpers_with_their_packages_name_and_suffix_test_files_pass(
+    pytester: pytest.Pytester,
+) -> None:
+    _workspace(pytester.path, "x")
+    (pytester.path / "packages" / "x" / "tests" / "x_helper.py").write_text(
+        "HELP = 1\n"
+    )
+    (pytester.path / "packages" / "x" / "tests" / "test_a.py").write_text(
+        "def test_a(): pass\n"
+    )
+    (pytester.path / "packages" / "x" / "tests" / "b_test.py").write_text(
+        "def test_b(): pass\n"
+    )
+    assert offenders(pytester.path) == []
+    result = pytester.runpytest("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=2)
+
+
+def test_two_packages_may_share_a_test_files_name_in_importlib_mode(
+    pytester: pytest.Pytester,
+) -> None:
+    _workspace(pytester.path, "x", "y")
+    for name in ("x", "y"):
+        (pytester.path / "packages" / name / "tests" / "test_lifecycle.py").write_text(
+            f"def test_{name}(): pass\n"
+        )
+    # The default import mode names a test module by its basename, so
+    # the second file is a mismatch: the reason the template sets the
+    # importlib mode.
+    result = pytester.runpytest("-p", "no:cacheprovider", "--import-mode=prepend")
+    assert result.ret != 0
+    result.stdout.fnmatch_lines(["*import file mismatch*"])
+    result = pytester.runpytest("-p", "no:cacheprovider", "--import-mode=importlib")
+    result.assert_outcomes(passed=2)
+
+
+def test_grouped_and_multi_root_helper_prefixes_and_collisions(tmp_path: Path) -> None:
+    # Grouped package under default packages/ carries the group in its prefix.
+    grouped = tmp_path / "grouped"
+    tests = grouped / "packages" / "extensions" / "ruff" / "tests"
+    tests.mkdir(parents=True)
+    (grouped / "packages" / "extensions" / "ruff" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "livery-extensions-ruff"\n'
+    )
+    (tests / "ruff_seeds.py").write_text("")
+    (tests / "extensions_ruff_ok.py").write_text("")
+    assert offenders(grouped) == [
+        (tests / "ruff_seeds.py", "extensions_ruff_ruff_seeds.py")
+    ]
+
+    # Multi-root workspace carries the root prefix in helper names.
+    multi = tmp_path / "multi"
+    multi.mkdir()
+    (multi / "workshop.toml").write_text(
+        '[workspace]\npackage-roots = ["apps", "libs"]\n'
+    )
+    for rel in ("apps/auth", "libs/auth"):
+        pkg = multi / rel
+        (pkg / "tests").mkdir(parents=True)
+        (pkg / "workshop.toml").write_text(f'extensions = ["python"]\nname = "{rel}"\n')
+        (pkg / "tests" / "auth_helper.py").write_text("VALUE = 1\n")
+    assert offenders(multi) == [
+        (multi / "apps/auth/tests/auth_helper.py", "apps_auth_auth_helper.py"),
+        (multi / "libs/auth/tests/auth_helper.py", "libs_auth_auth_helper.py"),
+    ]
+    (multi / "apps/auth/tests/auth_helper.py").rename(
+        multi / "apps/auth/tests/apps_auth_helper.py"
+    )
+    (multi / "libs/auth/tests/auth_helper.py").rename(
+        multi / "libs/auth/tests/libs_auth_helper.py"
+    )
+    assert offenders(multi) == []
+
+    # Packages without workshop.toml or without tests/ are skipped, and two
+    # packages whose normalised prefixes collide are reported.
+    collide = tmp_path / "collide"
+    for rel in ("a-b", "a_b", "notests", "nocontract"):
+        pkg = collide / "packages" / rel
+        pkg.mkdir(parents=True)
+        if rel != "nocontract":
+            (pkg / "workshop.toml").write_text(
+                f'extensions = ["python"]\nname = "{rel}"\n'
+            )
+        if rel != "notests":
+            (pkg / "tests").mkdir()
+    (collide / "packages" / "a-b" / "tests" / "a_b_shared.py").write_text("")
+    (collide / "packages" / "a_b" / "tests" / "a_b_shared.py").write_text("")
+    bad = offenders(collide)
+    assert len(bad) == 1
+    assert bad[0][0] == collide / "packages" / "a_b" / "tests" / "a_b_shared.py"
+    assert "collides with packages/a-b/tests/a_b_shared.py" in bad[0][1]
+    # Duplicate package entry in _offenders_in does not collide with itself.
+    pkg_ab = collide / "packages" / "a-b"
+    assert _layout._offenders_in(collide, [pkg_ab, pkg_ab]) == []
+
+
+def test_pytest_session_loads_no_workshop_cycle_modules(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every pytest session in this environment loads livery-extensions-pytest's
+    # pytest11 plugins and workshop's test guard. None of them may pull
+    # livery.workshop's non-leaf modules (the workshop cycle) into another
+    # package's session.
+    _workspace(pytester.path, "other")
+    (pytester.path / "packages" / "other" / "tests" / "test_clean.py").write_text(
+        "import sys\n"
+        "def test_workshop_stays_leaf():\n"
+        "    loaded = sorted(\n"
+        "        name for name in sys.modules\n"
+        "        if name == 'livery.workshop' or name.startswith('livery.workshop.')\n"
+        "    )\n"
+        "    allowed = {\n"
+        "        'livery.workshop',\n"
+        "        'livery.workshop._roots',\n"
+        "        'livery.workshop._test_guard',\n"
+        "    }\n"
+        "    extra = [name for name in loaded if name not in allowed]\n"
+        "    assert extra == [], f'unexpected workshop modules loaded: {extra}'\n"
+    )
+    monkeypatch.setenv("LIVERY_PYTEST", "1")
+    result = pytester.runpytest_subprocess(
+        "-p", "no:cacheprovider", "-q", "packages/other/tests/test_clean.py"
+    )
+    result.assert_outcomes(passed=1)
+
+
+def test_scoped_pytest_invocation_ignores_unrelated_package_helpers(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Running a single package's test file only checks that package's layout."""
+    _workspace(pytester.path, "alpha", "beta")
+    (pytester.path / "packages" / "alpha" / "tests" / "test_ok.py").write_text(
+        "def test_ok(): pass\n"
+    )
+    # Offending helper in an unrelated package must not pull beta into alpha's run.
+    (pytester.path / "packages" / "beta" / "tests" / "helper.py").write_text("X = 1\n")
+    (pytester.path / "packages" / "beta" / "tests" / "test_beta.py").write_text(
+        "def test_beta(): pass\n"
+    )
+    monkeypatch.setenv("LIVERY_PYTEST", "1")
+    scoped = pytester.runpytest(
+        "-p", "no:cacheprovider", "packages/alpha/tests/test_ok.py"
+    )
+    scoped.assert_outcomes(passed=1)
+    # Targeting beta directly still catches beta's offending helper.
+    beta = pytester.runpytest(
+        "-p", "no:cacheprovider", "packages/beta/tests/test_beta.py"
+    )
+    assert beta.ret == pytest.ExitCode.USAGE_ERROR
+    beta.stderr.fnmatch_lines(["*helper.py: rename to beta_helper.py*"])
+
+
+def test_dynamic_sys_path_resolves_package_and_dependency_helpers(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Packages' tests/ dirs join sys.path dynamically without pytest.toml."""
+    _workspace(pytester.path, "base", "consumer", "unrelated")
+    (pytester.path / "packages" / "base" / "tests" / "base_helper.py").write_text(
+        "VALUE = 42\n"
+    )
+    (pytester.path / "packages" / "consumer" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "consumer"\n\n'
+        '[[depends]]\npath = "packages/base"\nkind = "runtime"\nfloor = "0.1.0"\n'
+    )
+    (
+        pytester.path / "packages" / "consumer" / "tests" / "consumer_helper.py"
+    ).write_text("LOCAL = 7\n")
+    (pytester.path / "packages" / "consumer" / "tests" / "test_uses.py").write_text(
+        "import base_helper\n"
+        "import consumer_helper\n\n"
+        "def test_imports():\n"
+        "    assert base_helper.VALUE == 42\n"
+        "    assert consumer_helper.LOCAL == 7\n"
+    )
+    # Offending helper in an unrelated package must not block a scoped consumer run.
+    (pytester.path / "packages" / "unrelated" / "tests" / "helper.py").write_text(
+        "BAD = 1\n"
+    )
+    monkeypatch.setenv("LIVERY_PYTEST", "1")
+    scoped = pytester.runpytest_subprocess(
+        "-p",
+        "no:cacheprovider",
+        "--import-mode=importlib",
+        "packages/consumer/tests/test_uses.py",
+    )
+    scoped.assert_outcomes(passed=1)
+    # Root tests/ can also import package helpers when targeted directly.
+    (pytester.path / "tests").mkdir()
+    (pytester.path / "tests" / "test_root.py").write_text(
+        "import base_helper\n\ndef test_root():\n    assert base_helper.VALUE == 42\n"
+    )
+    (pytester.path / "packages" / "unrelated" / "tests" / "helper.py").unlink()
+    root_run = pytester.runpytest_subprocess(
+        "-p", "no:cacheprovider", "--import-mode=importlib", "tests/test_root.py"
+    )
+    root_run.assert_outcomes(passed=1)
+
+
+def test_raw_package_roots_falls_back_on_malformed_or_invalid_contracts(
+    tmp_path: Path,
+) -> None:
+    assert _layout._raw_package_roots(tmp_path) == ("packages",)
+    cases = [
+        "not = [valid toml",
+        'workspace = "not-a-table"\n',
+        "[workspace]\npackage-roots = []\n",
+        "[workspace]\npackage-roots = [123]\n",
+        '[workspace]\npackage-roots = ["/abs"]\n',
+        '[workspace]\npackage-roots = ["C:/drive"]\n',
+        '[workspace]\npackage-roots = ["a//b"]\n',
+        '[workspace]\npackage-roots = ["../escape"]\n',
+        '[workspace]\npackage-roots = ["apps", "apps"]\n',
+    ]
+    for content in cases:
+        (tmp_path / "workshop.toml").write_text(content, encoding="utf-8")
+        assert _layout._raw_package_roots(tmp_path) == ("packages",), content
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\npackage-roots = ["apps", "libs/sub"]\n', encoding="utf-8"
+    )
+    assert _layout._raw_package_roots(tmp_path) == ("apps", "libs/sub")
+
+
+def test_layout_scoping_and_dependency_closure_edge_cases(tmp_path: Path) -> None:
+    _workspace(tmp_path, "a", "b")
+    pkg_a = (tmp_path / "packages" / "a").resolve()
+    pkg_b = (tmp_path / "packages" / "b").resolve()
+    # Nested roots prefer the deepest matching root regardless of order.
+    assert _layout._enclosing_root(
+        tmp_path / "a" / "b" / "c",
+        (tmp_path / "a", tmp_path / "a" / "b", tmp_path / "other"),
+    ) == (tmp_path / "a" / "b")
+    assert _layout._enclosing_root(
+        tmp_path / "a" / "b" / "c",
+        (tmp_path / "a" / "b", tmp_path / "a", tmp_path / "other"),
+    ) == (tmp_path / "a" / "b")
+    assert _layout._enclosing_root(tmp_path / "z", (tmp_path / "a",)) is None
+
+    # Scoping edge cases: empty args, bare ::node, root dir, package root dir,
+    # absolute file path, group dir, duplicate target, and outside target.
+    assert _layout._scoped_packages(tmp_path, ["-q"]) is None
+    assert _layout._scoped_packages(tmp_path, ["::test_only"]) is None
+    assert _layout._scoped_packages(tmp_path, ["."]) is None
+    assert _layout._scoped_packages(tmp_path, ["packages"]) is None
+    assert _layout._scoped_packages(tmp_path, ["packages/nonexistent_group"]) is None
+    abs_test = str((pkg_a / "tests" / "test_one.py").resolve())
+    assert _layout._scoped_packages(tmp_path, [abs_test, abs_test]) == (pkg_a,)
+    assert _layout._scoped_packages(tmp_path, ["tests/test_root.py"]) == ()
+
+    # _targets_outside_packages edge cases.
+    assert _layout._targets_outside_packages(tmp_path, ["-q", "::test"]) is True
+    assert (
+        _layout._targets_outside_packages(tmp_path, [str(tmp_path / "tests")]) is True
+    )
+    assert _layout._targets_outside_packages(tmp_path, [abs_test]) is False
+
+    # _dependency_closure edge cases: duplicate target, missing contract,
+    # malformed TOML, non-list depends, non-dict edge, invalid path, valid edge,
+    # and missing dep directory.
+    (pkg_a / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "a"\n'
+        'depends = ["not-a-dict", {path = 123}, {path = "packages/missing"}, '
+        '{path = "packages/b"}]\n',
+        encoding="utf-8",
+    )
+    (pkg_b / "workshop.toml").write_text("invalid = [toml", encoding="utf-8")
+    no_contract = (tmp_path / "packages" / "empty").resolve()
+    no_contract.mkdir()
+    bad_depends = (tmp_path / "packages" / "bad_dep").resolve()
+    bad_depends.mkdir()
+    (bad_depends / "workshop.toml").write_text('depends = "nope"\n', encoding="utf-8")
+    closure = _layout._dependency_closure(
+        tmp_path, [pkg_a, pkg_a, no_contract, bad_depends]
+    )
+    assert closure == tuple(
+        sorted([pkg_a, pkg_b, no_contract, bad_depends], key=lambda p: p.as_posix())
+    )
+
+    # _test_sys_paths and pytest_configure cleanup (including when an entry is
+    # already on sys.path or removed before cleanup runs).
+    paths = _layout._test_sys_paths(tmp_path, [abs_test])
+    assert paths == (pkg_a / "tests", pkg_b / "tests")
+    cleanups: list[object] = []
+    cfg = SimpleNamespace(
+        rootpath=tmp_path,
+        args=[abs_test],
+        add_cleanup=cleanups.append,
+    )
+    existing = str(pkg_a / "tests")
+    sys.path.insert(0, existing)
+    try:
+        _layout.pytest_configure(cfg)  # type: ignore[arg-type]
+        assert str(pkg_b / "tests") in sys.path
+        assert len(cleanups) == 1
+        # Remove entry before cleanup to cover the `if entry in sys.path:` false branch.
+        sys.path.remove(str(pkg_b / "tests"))
+        cleanups[0]()  # type: ignore[operator]
+        # Second configure adds and cleans up normally.
+        cleanups.clear()
+        _layout.pytest_configure(cfg)  # type: ignore[arg-type]
+        assert str(pkg_b / "tests") in sys.path
+        cleanups[0]()  # type: ignore[operator]
+        assert str(pkg_b / "tests") not in sys.path
+    finally:
+        if existing in sys.path:
+            sys.path.remove(existing)
+    # When nothing new is added, no cleanup is registered.
+    cleanups.clear()
+    empty_cfg = SimpleNamespace(
+        rootpath=tmp_path / "nonexistent",
+        args=[],
+        add_cleanup=cleanups.append,
+    )
+    _layout.pytest_configure(empty_cfg)  # type: ignore[arg-type]
+    assert cleanups == []

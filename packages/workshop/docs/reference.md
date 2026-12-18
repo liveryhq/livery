@@ -1738,12 +1738,7 @@ local `fm check` selects for `pull-request`, and
 A `[[ci.tasks]]` entry in `workshop.toml` attaches a task to a
 trigger's job; `every = "1w"` or `"2w"` runs it on Mondays, or on the
 Monday of an even ISO week, and any other run of the trigger skips it
-naming the day it runs next. On Windows, a test whose child exits with
-`STATUS_CONTROL_C_EXIT`, the status a console control event leaves,
-gets a section in its failure report: the command, the process and
-its worker, the run, every control event the process itself saw, and
-every process attached to the console, so one sighting carries what
-the next reader needs.
+naming the day it runs next.
 The `scheduled` trigger runs the whole check with its own tests selected
 in, and never skips on the verified record or narrows.
 `fm ci.dispatch --trigger=scheduled` starts a scheduled run now, on `main`

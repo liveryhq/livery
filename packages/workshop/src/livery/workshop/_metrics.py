@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any
 
 from livery import git
 from livery.workshop._ci_context import TRIGGER_VARIABLE, RunContext, state_store
-from livery.workshop._pytest_common import raw_package_roots
+from livery.workshop._roots import raw_package_roots
 from livery.workshop._shard import (
     DURATIONS,
     Shard,

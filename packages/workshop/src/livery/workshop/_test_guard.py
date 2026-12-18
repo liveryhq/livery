@@ -95,7 +95,7 @@ def guard(**facts: object) -> Callable[[], AbstractContextManager[None]]:
         [mount_state_stays][livery.workshop._test_guard.mount_state_stays],
         which footman enters around every test.
     """
-    from livery.workshop._pytest_common import LEG_VARIABLE
+    from livery.workshop._roots import LEG_VARIABLE
 
     del facts
     os.environ.pop(LEG_VARIABLE, None)
@@ -161,7 +161,7 @@ def mount_state_stays() -> Generator[None, None, None]:
     loaded them itself, they go back as a process starts with them. A
     session that loads none of them imports nothing here.
     """
-    from livery.workshop._pytest_common import TRIGGER_VARIABLE
+    from livery.workshop._roots import TRIGGER_VARIABLE
 
     scrubbed = (
         SCRUBBED_CI_VARIABLES
