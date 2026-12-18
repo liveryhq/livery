@@ -243,7 +243,7 @@ def test_a_base_exception_from_a_body_is_a_task_failure(project, capsys):
     # along. Catching only `Exception` let an `asyncio.CancelledError` past the
     # report entirely: a raw traceback out of `main()`, no row for the task,
     # and the sibling that succeeded never reported either.
-    assert _app.run(["hi", "cancelled"]) == 1
+    assert _app.run(["-k", "hi", "cancelled"]) == 1
     captured = capsys.readouterr()
     assert "hello world" in captured.out  # the sibling ran
     assert "ok   hi" in captured.err  # and still has its row
@@ -254,7 +254,7 @@ def test_a_base_exception_reaches_the_json_envelope(project, capsys):
     # The envelope is the whole story for a log or a dashboard, so the row and
     # its stack must be there — an exception nobody planned is exactly what the
     # `traceback` field exists for.
-    assert _app.run(["--json", "hi", "cancelled"]) == 1
+    assert _app.run(["--json", "-k", "hi", "cancelled"]) == 1
     rows = {item["task"]: item for item in json.loads(capsys.readouterr().out)["items"]}
     assert rows["hi"]["ok"]
     assert rows["cancelled"]["ok"] is False
