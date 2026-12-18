@@ -131,6 +131,10 @@ the files a narrowed run reaches or every source:
   (such as `key=lambda p: p.as_posix()`) or sort POSIX strings, because
   Windows `Path` comparisons are case-insensitive and diverge from POSIX
   lexicographic order.
+- `lint.no-kill-zero`: raw `os.kill(..., 0)` process-liveness probes under
+  `src` and root `tasks.py` are refused outside the guarded low-level
+  liveness helpers, because `os.kill(pid, 0)` sends `CTRL_C_EVENT` to the
+  console group on Windows; callers must use `livery.footman.alive(pid)`.
 
 An allowed reach is a table of the root contract:
 

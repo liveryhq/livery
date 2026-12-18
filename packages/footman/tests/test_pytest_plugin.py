@@ -865,6 +865,116 @@ def test_a_module_first_imported_under_a_patch_keeps_the_original_after_it(
     _run(pytester).assert_outcomes(passed=2)
 
 
+def test_restore_copies_leaves_unrelated_modules_and_stand_in_owners_intact(
+    pytester: pytest.Pytester,
+) -> None:
+    """Stand-in defining modules and unrelated stdlib/third-party modules stay untouched.
+
+    Covers all four cases where identity-only teardown corrupted unrelated globals:
+    ``csv.StringIO``, ``fakes.FakeClient``, ``net.fetch_offline``, and ``PurePosixPath``,
+    while still restoring genuine imported and attribute-assigned copies.
+    """
+    pytester.syspathinsert()
+    pkg = pytester.mkpydir("acme_pkg")
+    (pkg / "__init__.py").write_text(
+        "def __getattr__(name):\n"
+        "    if name == 'target':\n"
+        "        from . import _impl\n"
+        "        return _impl.target\n"
+        "    raise AttributeError(name)\n",
+        encoding="utf-8",
+    )
+    (pkg / "_impl.py").write_text(
+        "def target():\n    return 'orig-target'\n",
+        encoding="utf-8",
+    )
+    (pkg / "relative_copier.py").write_text(
+        "from ._impl import target\n"
+        "from . import _impl as impl_mod\n"
+        "via_attr = impl_mod.target\n"
+        "annotated_attr: object = impl_mod.target\n",
+        encoding="utf-8",
+    )
+    pytester.makepyfile(
+        acme_prod=(
+            "class Client:\n"
+            "    pass\n\n"
+            "def fetch():\n"
+            "    return 'live'\n\n"
+            "class Buffer:\n"
+            "    pass\n\n"
+            "class PathLike:\n"
+            "    pass\n"
+        ),
+        acme_fakes=("class FakeClient:\n    pass\n"),
+        acme_net=("def fetch_offline():\n    return 'offline'\n"),
+        acme_posix_user=("from pathlib import PurePosixPath\n"),
+        acme_star_copier=("from acme_prod import *\n"),
+        acme_pkg_consumer=("from acme_pkg import target\n"),
+    )
+    pytester.makepyfile(
+        """
+        import io
+        import pathlib
+        import sys
+
+        import acme_prod
+        import acme_pkg._impl as pkg_impl
+
+        def test_patches_and_imports_unrelated_modules(monkeypatch):
+            # Ensure csv is freshly imported during this test so _restore_copies sees it.
+            sys.modules.pop("csv", None)
+            import acme_fakes
+            import acme_net
+
+            monkeypatch.setattr(acme_prod, "Client", acme_fakes.FakeClient)
+            monkeypatch.setattr(acme_prod, "fetch", acme_net.fetch_offline)
+            monkeypatch.setattr(acme_prod, "Buffer", io.StringIO)
+            monkeypatch.setattr(acme_prod, "PathLike", pathlib.PurePosixPath)
+            monkeypatch.setattr(pkg_impl, "target", lambda: "patched-target")
+
+            import csv
+            import acme_posix_user
+            import acme_star_copier
+            import acme_pkg.relative_copier as rel_copier
+            import acme_pkg_consumer
+
+            assert csv.StringIO is io.StringIO
+            assert acme_posix_user.PurePosixPath is pathlib.PurePosixPath
+            assert acme_star_copier.fetch is acme_net.fetch_offline
+            assert rel_copier.target() == "patched-target"
+            assert rel_copier.via_attr() == "patched-target"
+            assert rel_copier.annotated_attr() == "patched-target"
+            assert acme_pkg_consumer.target() == "patched-target"
+
+        def test_after_unrelated_modules_are_uncorrupted_and_true_copies_restored():
+            import csv
+            import io
+            import pathlib
+            import acme_fakes
+            import acme_net
+            import acme_posix_user
+            import acme_star_copier
+            import acme_pkg.relative_copier as rel_copier
+            import acme_pkg_consumer
+
+            # Unrelated modules and stand-in owners were NEVER corrupted.
+            assert csv.StringIO is io.StringIO
+            assert acme_fakes.FakeClient.__name__ == "FakeClient"
+            assert acme_net.fetch_offline() == "offline"
+            assert acme_posix_user.PurePosixPath is pathlib.PurePosixPath
+
+            # True copies of patched attributes WERE restored to originals.
+            assert acme_star_copier.fetch() == "live"
+            assert rel_copier.target() == "orig-target"
+            assert rel_copier.via_attr() == "orig-target"
+            assert rel_copier.annotated_attr() == "orig-target"
+            assert acme_pkg_consumer.target() == "orig-target"
+        """
+    )
+    _run(pytester).assert_outcomes(passed=2)
+
+
 def test_fixtures_asking_for_monkeypatch_sort_after_the_environment_restore() -> None:
     # pytest sets a plugin's autouse fixtures up in name order, and an
     # autouse fixture that asks for `monkeypatch` sets it up with it.

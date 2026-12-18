@@ -2336,6 +2336,19 @@ def run_task(
     caller's job via `ctx.sink`; here we just capture its final value.
     *forwarded* carries `forward`-marked values from a dispatching task.
     """
+    if context.abort_reaches(ctx.keep_going):
+        active = _futures.active_session()
+        eff, reh = registry.policy_for(
+            fn, active.policies if active is not None else None
+        )
+        return TaskResult(
+            task=seg.task,
+            address=ctx.address,
+            ok=False,
+            state="skipped",
+            effect=eff,
+            rehearse=reh,
+        )
     if (refusal := unavailable(fn, seg)) is not None:
         return refusal
     # The managed window opens before binding: with `ctx` current and
@@ -2523,6 +2536,7 @@ def run_bound(
     else:
         handle = None
     lane_waits: list[tuple[str, float]] = []
+    aborted_before_start = False
     try:
         error: BaseException | None
         if hook_error is not None:
@@ -2537,7 +2551,10 @@ def run_bound(
                 console=console,
                 named=named,
             ) as lane_waits:
-                if lane_policy is not None:
+                if context.abort_reaches(ctx.keep_going):
+                    aborted_before_start = True
+                    code, returned, error = 0, None, None
+                elif lane_policy is not None:
                     with _serial_globals(ctx):
                         code, returned, error = _call(fn, args, kwargs, as_call)
                 elif any(ln.name == "cwd" for ln in named):
@@ -2549,7 +2566,7 @@ def run_bound(
                         code, returned, error = _call(fn, args, kwargs, as_call)
                 else:
                     code, returned, error = _call(fn, args, kwargs, as_call)
-        if error is None:
+        if error is None and not aborted_before_start:
             # The body finished and had every chance to read what it declared.
             _advise_unread_uses(ctx, fn)
     except BaseException as exc:
@@ -2573,6 +2590,35 @@ def run_bound(
         worker.name = born
     duration = time.perf_counter() - start
     output = ctx.sink.getvalue() if isinstance(ctx.sink, io.StringIO) else ""
+    if aborted_before_start:
+        active = _futures.active_session()
+        eff, reh = registry.policy_for(
+            fn, active.policies if active is not None else None
+        )
+        result = TaskResult(
+            task=seg.task,
+            address=ctx.address,
+            ok=False,
+            code=0,
+            state="skipped",
+            duration=duration,
+            output=output,
+            effect=eff,
+            rehearse=reh,
+            started=started,
+            thread=born,
+            thread_id=threading.get_native_id(),
+            lane_waits=lane_waits,
+        )
+        if handle is not None:
+            _exit_task_hooks(life, handle, result)
+        _futures.resolve(
+            cell,
+            None,
+            RuntimeError(f"{seg.task}: skipped after fail-fast"),
+            record=result,
+        )
+        return result
     result = _result(seg, code, returned, error, duration, output, ctx.steps)
     active = _futures.active_session()
     eff, reh = registry.policy_for(fn, active.policies if active is not None else None)

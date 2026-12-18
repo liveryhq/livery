@@ -26,7 +26,7 @@ from livery.git._environment import (
     tool_identity,
 )
 from livery.git._marks import IDENTITY_MARK, UNSIGNED_MARK
-from livery.git._ops import _acquire_active_lease, config_get, dry_run_guard
+from livery.git._ops import acquire_active_lease, config_get, dry_run_guard
 from livery.git._ssh import ssh_environment, ssh_sockets
 
 #: How long a master lingers after the verb that opened it exits.
@@ -59,7 +59,7 @@ def _ensure_lease() -> None:
     if _LEASE_CHECKED:
         return
     _LEASE_CHECKED = True
-    path = _acquire_active_lease(footman.cwd(), footman.cache_dir())
+    path = acquire_active_lease(footman.cwd(), footman.cache_dir())
     if path is not None:
         _LEASE = path
         atexit.register(_release_lease, path)

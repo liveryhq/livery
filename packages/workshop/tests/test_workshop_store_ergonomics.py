@@ -18,6 +18,7 @@ from typing import Any, cast
 
 import pytest
 
+import livery.footman as footman
 from livery import git
 from livery.forge import Repository
 from livery.workshop import (
@@ -377,11 +378,9 @@ def test_cruft_pruning_defers_silently_on_active_pid_locks_or_worktree_ops(
     # 1. Live sibling fm PID lease defers silently.
     common = _sweep._common_git_dir(repo)
     assert common is not None
-    lease_dir = cache / "git-active"
-    lease_dir.mkdir(parents=True)
-    live_lease = lease_dir / f"{_sweep._lease_prefix(common)}-987654"
-    live_lease.write_text("987654", encoding="utf-8")
-    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+    live_lease = git.acquire_active_lease(repo, cache, pid=987654)
+    assert live_lease is not None
+    monkeypatch.setattr(footman, "alive", lambda pid: pid == 987654)
     assert _sweep.prune_unreachable_objects(repo, dry_run=False, cache_dir=cache) == []
     assert git.call(repo, "cat-file", "-e", old_blob).code == 0
     live_lease.unlink()
@@ -436,19 +435,9 @@ def test_cruft_pruning_reclaims_old_cruft_and_preserves_reflogs_and_fresh_object
     cache = tmp_path / "cache"
 
     # Seed a dead stale PID lease to prove it is cleaned up rather than blocking.
-    common = _sweep._common_git_dir(repo)
-    assert common is not None
-    lease_dir = cache / "git-active"
-    lease_dir.mkdir(parents=True)
-    stale_lease = lease_dir / f"{_sweep._lease_prefix(common)}-888888"
-    stale_lease.write_text("888888", encoding="utf-8")
-
-    def _dead(pid: int, sig: int) -> None:
-        if pid == 888888:
-            raise ProcessLookupError("dead")
-        raise ProcessLookupError("dead")
-
-    monkeypatch.setattr(os, "kill", _dead)
+    stale_lease = git.acquire_active_lease(repo, cache, pid=888888)
+    assert stale_lease is not None
+    monkeypatch.setattr(footman, "alive", lambda _pid: False)
 
     lines = _sweep.sweep_store(
         repo, dry_run=False, now=datetime.now(UTC), cache_dir=cache

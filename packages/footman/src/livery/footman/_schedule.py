@@ -1084,13 +1084,20 @@ def _run_plan(
                     rehearse=reh,
                 )
             )
+        elif n.result is not None and n.result.state == "skipped":
+            eff, reh = policy_for(n.fn, resolved_policies)
+            n.result.effect = eff
+            n.result.rehearse = reh
+            if not n.result.blocked_by:
+                n.result.blocked_by = _blocked_by(n)
+            skipped.append(n.result)
     # A retried task contributes its earlier attempts ahead of its terminal
     # row, so the report reads in the order the work happened: attempt, then
     # attempt, then the outcome. They are ordinary rows — real timing, real
     # output, their own audit — distinguished only by `state="retried"`.
     ran_rows: list[_executor.TaskResult] = []
     for n in ordered:
-        if n.result is None:
+        if n.result is None or n.result.state == "skipped":
             continue
         eff, reh = policy_for(n.fn, resolved_policies)
         for earlier in n.attempts:
@@ -1231,7 +1238,9 @@ def _run_attempts(node: _Node, ctx: Any) -> _executor.TaskResult:
             frozenset(node.forwarded_given),
             attempt=attempt,
         )
-        if result.ok or left <= 0:
+        if result.ok or result.state == "skipped" or left <= 0:
+            return result
+        if context.abort_reaches(node.keep_going):
             return result
         if result.timed_out and result.after_deadline != "stopped":
             # Only a *stopped* timeout is retriable — cut off mid-flight, so
@@ -1317,6 +1326,9 @@ def _run_parallel(
         return any(lost(by_key[d]) for d in n.deps if d in by_key)
 
     def run_node(n: _Node) -> None:
+        if context.abort_reaches(n.keep_going):
+            n.state = "skipped"
+            return
         ctx = _make_ctx(
             n.seg,
             ctx_config,
@@ -1381,8 +1393,9 @@ def _run_parallel(
     # runs a plan — `--list`, `--help`, a refusal — should not pay it.
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
+    max_workers = jobs if jobs > 0 else min(32, (os.cpu_count() or 1) + 4)
     with ThreadPoolExecutor(
-        max_workers=jobs if jobs > 0 else None, thread_name_prefix="fm-worker"
+        max_workers=max_workers, thread_name_prefix="fm-worker"
     ) as pool:
         futures: dict[Any, _Node] = {}
         try:
@@ -1395,6 +1408,8 @@ def _run_parallel(
                         if status is not None:
                             status.unit_skipped(n.seg.task)
                 for n in nodes:
+                    if len(futures) >= max_workers:
+                        break
                     if n.state == "pending" and dep_ok(n):
                         n.state = "running"
                         if status is not None:
@@ -1411,6 +1426,13 @@ def _run_parallel(
                     exc = fut.exception()
                     if exc is not None:
                         raise exc
+                    if node.state == "skipped" or (
+                        node.result is not None and node.result.state == "skipped"
+                    ):
+                        node.state = "skipped"
+                        if status is not None:
+                            status.unit_skipped(node.seg.task)
+                        continue
                     node.state = "done"
                     ok = bool(node.result and node.result.ok)
                     if status is not None:
