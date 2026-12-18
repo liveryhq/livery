@@ -14,6 +14,7 @@ present by construction.
 from __future__ import annotations
 
 import atexit
+from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from livery.git._environment import (
     tool_identity,
 )
 from livery.git._marks import IDENTITY_MARK, UNSIGNED_MARK
-from livery.git._ops import _acquire_active_lease, config_get
+from livery.git._ops import _acquire_active_lease, config_get, dry_run_guard
 from livery.git._ssh import ssh_environment, ssh_sockets
 
 #: How long a master lingers after the verb that opened it exits.
@@ -95,3 +96,14 @@ def git_environment(inv: footman.Invocation, task: Any) -> None:
     # stops, a merge commit, a `commit --no-edit` take the message as it
     # stands. A person's own GIT_EDITOR is kept.
     task.env.setdefault("GIT_EDITOR", "true")
+
+
+@footman.wrap_task
+def git_dry_run_fence(inv: footman.Invocation, task: Any) -> Iterator[None]:
+    """Arm livery.git's dry-run write fence around tasks executed under --dry-run."""
+    del inv, task
+    if not footman.dry_run():
+        yield
+        return
+    with dry_run_guard(True):
+        yield

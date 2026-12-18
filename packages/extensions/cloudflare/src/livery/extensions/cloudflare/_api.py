@@ -14,11 +14,14 @@ import http.client
 import json
 import queue
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Self
 
@@ -35,6 +38,27 @@ _RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
 
 #: Upper bound in seconds for honoring a server ``Retry-After`` header.
 _MAX_RETRY_AFTER = 30.0
+
+_DRY_RUN: ContextVar[bool] = ContextVar("livery_cloudflare_dry_run", default=False)
+_READ_ONLY_HTTP_METHODS = frozenset({"GET", "HEAD"})
+
+
+def is_dry_run() -> bool:
+    """Whether Cloudflare API writes are currently refused for dry-run."""
+    if _DRY_RUN.get():
+        return True
+    mod = sys.modules.get("livery.footman")
+    return bool(mod is not None and mod.dry_run())
+
+
+@contextmanager
+def dry_run_guard(active: bool = True) -> Generator[None]:
+    """Arm or disarm the Cloudflare API dry-run write fence."""
+    token = _DRY_RUN.set(active)
+    try:
+        yield
+    finally:
+        _DRY_RUN.reset(token)
 
 
 class CloudflareError(RuntimeError):
@@ -309,7 +333,13 @@ class CloudflareClient:
         body: bytes | None = None,
         headers: dict[str, str] | None = None,
         bearer: str | None = None,
+        read_only_probe: bool = False,
     ) -> tuple[int, bytes]:
+        verb = method.upper()
+        if is_dry_run() and not read_only_probe and verb not in _READ_ONLY_HTTP_METHODS:
+            raise CloudflareError(
+                f"Cloudflare API write refused under --dry-run: {verb} {path}"
+            )
         auth_token = self._token if bearer is None else bearer
         secrets = (self._token, auth_token)
         req_headers = {
@@ -360,10 +390,16 @@ class CloudflareClient:
         body: bytes | None = None,
         headers: dict[str, str] | None = None,
         bearer: str | None = None,
+        read_only_probe: bool = False,
     ) -> dict[str, Any]:
         secrets = (self._token, bearer or "")
         _status, raw = self._request(
-            method, path, body=body, headers=headers, bearer=bearer
+            method,
+            path,
+            body=body,
+            headers=headers,
+            bearer=bearer,
+            read_only_probe=read_only_probe,
         )
         if not raw:
             return {"success": True, "result": None}
@@ -486,6 +522,7 @@ class CloudflareClient:
             path,
             body=body,
             headers={"Content-Type": "application/json"},
+            read_only_probe=True,
         )
         result = payload.get("result")
         if not isinstance(result, dict):
@@ -609,6 +646,7 @@ class CloudflareClient:
             body=body,
             headers={"Content-Type": "application/json"},
             bearer=upload_jwt,
+            read_only_probe=True,
         )
         result = payload.get("result")
         if isinstance(result, list):

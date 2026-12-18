@@ -288,7 +288,7 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
     from livery.workshop import _proved
     from livery.workshop._ci_context import run_context
 
-    if not outcomes:
+    if footman.dry_run() or not outcomes:
         return
     run = run_context()
     if run is None and ctx.shard != ONE:
@@ -1099,10 +1099,11 @@ def _run_check(
             f"sparse cone active: cannot run `{footman.prog()} check --full` on a"
             f" partial checkout; run `{footman.prog()} sparse.reset` first"
         )
-    if root_for_ci is not None:
+    dry = footman.dry_run()
+    if root_for_ci is not None and not dry:
         _proved.clear_ran_items(root_for_ci)
     run = run_context()
-    if root_for_ci is not None and run is not None:
+    if root_for_ci is not None and run is not None and not dry:
         _leave_empty_share(root_for_ci, shard, attempt=run.attempt)
     # The scheduled trigger and a manual dispatch pay the whole gate: the
     # proved record is set aside so a scheduled audit or an explicit
@@ -1135,20 +1136,21 @@ def _run_check(
                         ),
                         "",
                     )
-                    _proved.spool_proved_observations(
-                        root_for_ci,
-                        decision.copied,
-                        base=_proved.MAIN,
-                        leg=_proved.leg_key(run),
-                        matched_branches=decision.matched_branches,
-                        platform=plat,
-                        exact_image=shard == ONE,
-                    )
-                    print(
-                        f"  proved: spooled {len(decision.copied)} unit(s) from"
-                        f" branch record for {_proved.FAMILY.name}/{_proved.MAIN}/"
-                        f"{_proved.leg_key(run)}"
-                    )
+                    if not dry:
+                        _proved.spool_proved_observations(
+                            root_for_ci,
+                            decision.copied,
+                            base=_proved.MAIN,
+                            leg=_proved.leg_key(run),
+                            matched_branches=decision.matched_branches,
+                            platform=plat,
+                            exact_image=shard == ONE,
+                        )
+                        print(
+                            f"  proved: spooled {len(decision.copied)} unit(s) from"
+                            f" branch record for {_proved.FAMILY.name}/{_proved.MAIN}/"
+                            f"{_proved.leg_key(run)}"
+                        )
                 proved_units = decision.proved
                 running_units = decision.running
             else:
@@ -1181,20 +1183,22 @@ def _run_check(
                     say_skipped(
                         "proved: passing sibling proved the gate; skipping the gate"
                     )
+                    if not dry:
+                        _scope.write_marker(
+                            root_for_ci,
+                            _scope.VERIFIED,
+                            leg=run.leg,
+                            branch=marker_branch,
+                        )
+                    return
+                if not dry:
                     _scope.write_marker(
                         root_for_ci,
-                        _scope.VERIFIED,
+                        marker_scope,
+                        marker_pkgs,
                         leg=run.leg,
                         branch=marker_branch,
                     )
-                    return
-                _scope.write_marker(
-                    root_for_ci,
-                    marker_scope,
-                    marker_pkgs,
-                    leg=run.leg,
-                    branch=marker_branch,
-                )
                 walk(ctx_all, skip_units=skip_units, record_proved=True)
                 return
             total_units = len(proved_units) + len(running_units)
@@ -1202,12 +1206,13 @@ def _run_check(
                 say_skipped(
                     f"proved: all {total_units} unit(s) proved green; skipping the gate"
                 )
-                _scope.write_marker(
-                    root_for_ci,
-                    _scope.VERIFIED,
-                    leg=run.leg,
-                    branch=proving_branch,
-                )
+                if not dry:
+                    _scope.write_marker(
+                        root_for_ci,
+                        _scope.VERIFIED,
+                        leg=run.leg,
+                        branch=proving_branch,
+                    )
                 return
             print(
                 f"  proved: {len(proved_units)}/{total_units} unit(s) proved"
@@ -1223,28 +1228,29 @@ def _run_check(
             running_test_pkgs = {
                 tgt for rec, tgt, _ in running_units if rec.phase == "test"
             }
-            if not running_test_pkgs:
-                _scope.write_marker(
-                    root_for_ci,
-                    _scope.NOTHING,
-                    leg=run.leg,
-                    branch=proving_branch,
-                )
-            elif all_test_pkgs and running_test_pkgs >= all_test_pkgs:
-                _scope.write_marker(
-                    root_for_ci,
-                    _scope.FULL,
-                    leg=run.leg,
-                    branch=proving_branch,
-                )
-            else:
-                _scope.write_marker(
-                    root_for_ci,
-                    _scope.AFFECTED,
-                    tuple(sorted(running_test_pkgs)),
-                    leg=run.leg,
-                    branch=proving_branch,
-                )
+            if not dry:
+                if not running_test_pkgs:
+                    _scope.write_marker(
+                        root_for_ci,
+                        _scope.NOTHING,
+                        leg=run.leg,
+                        branch=proving_branch,
+                    )
+                elif all_test_pkgs and running_test_pkgs >= all_test_pkgs:
+                    _scope.write_marker(
+                        root_for_ci,
+                        _scope.FULL,
+                        leg=run.leg,
+                        branch=proving_branch,
+                    )
+                else:
+                    _scope.write_marker(
+                        root_for_ci,
+                        _scope.AFFECTED,
+                        tuple(sorted(running_test_pkgs)),
+                        leg=run.leg,
+                        branch=proving_branch,
+                    )
             walk(ctx_all, skip_units=proved_units, record_proved=True)
             return
     announced_skips = False
@@ -1291,7 +1297,7 @@ def _run_check(
                     record_proved=shard == ONE,
                 )
                 return
-    if root_for_ci is not None and run is not None:
+    if root_for_ci is not None and run is not None and not dry:
         _scope.write_marker(root_for_ci, _scope.FULL, leg=run.leg)
 
     walk(

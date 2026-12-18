@@ -97,7 +97,7 @@ from dulwich.objects import ObjectID
 from dulwich.repo import Repo
 
 import livery.toolroom.tools as tools
-from livery.git import _objects
+from livery.git import _objects, _ops
 
 #: Every state ref lives under this prefix. A push here matches no
 #: push trigger on any forge, so a store write can never start a
@@ -1608,6 +1608,8 @@ def put(
     times. *ci_only* refuses a write from outside CI, naming the rule.
     Every refusal is the returned reason; nothing here raises or prints.
     """
+    if _ops.is_dry_run():
+        return f"refusing {ref}: state store writes are refused under --dry-run"
     if not ref.startswith((NAMESPACE, LOCAL_NAMESPACE, TRACE_NAMESPACE)):
         return (
             f"refusing {ref}: the state store writes only under {NAMESPACE},"
@@ -1735,6 +1737,8 @@ def put_many(
     """
     if not ops:
         return ""
+    if _ops.is_dry_run():
+        return f"refusing {ops[0].ref}: state store writes are refused under --dry-run"
     for op in ops:
         if not op.ref.startswith((NAMESPACE, LOCAL_NAMESPACE, TRACE_NAMESPACE)):
             return (
@@ -1874,6 +1878,10 @@ def merge_refs(
     """
     if not ops:
         return ""
+    if _ops.is_dry_run():
+        return (
+            f"refusing {ops[0].target}: state store writes are refused under --dry-run"
+        )
     for op in ops:
         if not op.target.startswith((NAMESPACE, LOCAL_NAMESPACE, TRACE_NAMESPACE)):
             return (
@@ -2042,6 +2050,8 @@ def drop(store: StateStore, ref: str) -> str:
     A ref that is already absent counts as gone: the janitor re-runs
     as its own recovery, and a second sweep must find nothing to do.
     """
+    if _ops.is_dry_run():
+        return f"refusing {ref}: state store writes are refused under --dry-run"
     if not ref.startswith((NAMESPACE, LOCAL_NAMESPACE, TRACE_NAMESPACE)):
         return (
             f"refusing {ref}: the state store deletes only under {NAMESPACE},"
@@ -2080,6 +2090,11 @@ def drop_many(store: StateStore, refs: Sequence[str]) -> dict[str, str]:
     chunk so every ref gets an accurate result.
     """
     unique = list(dict.fromkeys(refs))
+    if _ops.is_dry_run():
+        return {
+            ref: f"refusing {ref}: state store writes are refused under --dry-run"
+            for ref in unique
+        }
     results: dict[str, str] = {}
     remote_refs: list[str] = []
     for ref in unique:

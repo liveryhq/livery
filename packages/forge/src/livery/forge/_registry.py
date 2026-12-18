@@ -23,7 +23,7 @@ from http.client import HTTPMessage
 from typing import IO
 
 from livery.forge._errors import ForgeError
-from livery.forge._http import Opener, _origin
+from livery.forge._http import Opener, _assert_read_only_if_dry_run, _origin
 
 _SDIST_SUFFIXES = (".tar.gz", ".zip")
 _PEP503_RUN_RE = re.compile(r"[-_.]+")
@@ -179,6 +179,7 @@ class SimpleRegistry:
         opener = (
             self._opener if self._opener is not None else _default_registry_opener()
         )
+        _assert_read_only_if_dry_run(request.get_method(), request.full_url)
         try:
             with opener.open(request, timeout=30) as answer:
                 body = answer.read()
