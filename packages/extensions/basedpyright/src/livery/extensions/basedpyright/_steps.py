@@ -17,6 +17,7 @@ its runner on this module when it runs, so a test that replaces
 from __future__ import annotations
 
 import livery.toolroom.tools as tools
+from livery.footman import parallel, step
 from livery.workshop import PUBLIC_MODULES, PhaseContext, answer, scoped_packages
 
 
@@ -27,13 +28,29 @@ def run_typecomplete(modules: tuple[str, ...], arguments: tuple[str, ...] = ()) 
     verdict. The verifier reads the ``py.typed`` at the distribution's
     root and follows what a module declares public, so a public package
     a root's ``__init__`` declares is verified through it.
-    *arguments* go to basedpyright in each module's call.
+    *arguments* go to basedpyright in each module's call. Multiple
+    modules run concurrently through [livery.footman.parallel][].
     """
-    for module in modules:
+    if not modules:
+        return
+
+    def _verify(module: str) -> None:
         tools.basedpyright(*arguments, verifytypes=module, ignoreexternal=True)
+
+    if len(modules) == 1:
+        _verify(modules[0])
+        return
+    parallel(
+        *(step(_verify, title=f"typecomplete.{module}")(module) for module in modules)
+    )
 
 
 def judge_typecomplete(ctx: PhaseContext) -> None:
     """Verify the public modules of each package the run reaches."""
-    for package in scoped_packages(ctx, "typecomplete.basedpyright"):
-        run_typecomplete(answer(package, PUBLIC_MODULES), ctx.arguments)
+    modules = tuple(
+        module
+        for package in scoped_packages(ctx, "typecomplete.basedpyright")
+        for module in answer(package, PUBLIC_MODULES)
+    )
+    if modules:
+        run_typecomplete(modules, ctx.arguments)

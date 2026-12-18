@@ -1088,6 +1088,7 @@ name = "livery-extensions-basedpyright"
 version = "0.6.0"
 source = { editable = "packages/extensions/basedpyright" }
 dependencies = [
+    { name = "livery-footman" },
     { name = "livery-toolroom" },
     { name = "livery-workshop" },
 ]
@@ -1097,7 +1098,6 @@ test = [
     { name = "livery-extensions-cmake" },
     { name = "livery-extensions-conan" },
     { name = "livery-extensions-python" },
-    { name = "livery-footman" },
 ]
 
 [package.metadata]
@@ -1105,7 +1105,7 @@ requires-dist = [
     { name = "livery-extensions-cmake", marker = "extra == 'test'", editable = "packages/extensions/cmake" },
     { name = "livery-extensions-conan", marker = "extra == 'test'", editable = "packages/extensions/conan" },
     { name = "livery-extensions-python", marker = "extra == 'test'", editable = "packages/extensions/python" },
-    { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
+    { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-toolroom", editable = "packages/toolroom" },
     { name = "livery-workshop", editable = "packages/workshop" },
 ]

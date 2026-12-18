@@ -10,8 +10,10 @@ description = "The type checker basedpyright, warnings as errors, over the pytho
 tags = ["python", "typechecker"]
 api-version = 1
 
+# `--threads` takes an optional count argument, so it must precede
+# `--warnings` (another option) and never sit immediately before `{paths}`.
 [phases.typecheck.basedpyright]
-main = ["basedpyright", "--warnings", "{arguments}", "{paths}"]
+main = ["basedpyright", "--threads", "--warnings", "{arguments}", "{paths}"]
 extensions = ["python"]
 tools = ["basedpyright"]
 

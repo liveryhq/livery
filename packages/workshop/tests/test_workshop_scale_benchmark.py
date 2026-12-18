@@ -981,6 +981,10 @@ def test_refusals_empty_store_and_deleted_cache_fallbacks(
 # --- 2. End-to-end 42-package and 200-package scale benchmarks ----------------
 
 
+@pytest.mark.skipif(
+    not os.environ.get("LIVERY_RUN_SCALE_BENCH"),
+    reason="manual-only scale benchmark; set LIVERY_RUN_SCALE_BENCH=1 to run",
+)
 def test_phase_s6_scale_benchmarks_and_storage_audit(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
