@@ -185,30 +185,31 @@ Removes manual upload steps for the new R2 sites and brings
   Playground match `livery.sh` chrome across `system`, `light`, and
   `dark` themes.
 
-### Stage 2: Dedicated product pages (`footman`, `toolroom`, `workshop`) and docs overhaul
+### Stage 2: Dedicated product sites (`footman.livery.sh`, `toolroom.livery.sh`, `workshop.livery.sh`) and docs overhaul
 
 Runs immediately after Toolroom Stage 2
 (`notes/20261217-toolroom-roadmap.md`: `livery-tools`,
 `livery-toolroom`, `livery-toolroom-registry`, `.toolroom/`), so
-dedicated product pages, playgrounds, and rewritten docs land once on
+dedicated product sites, playgrounds, and rewritten docs land once on
 the final product names and layout.
 
 **Deliverables:**
-- **Dedicated product pages beside the `livery.sh` overview:** keep
-  `livery.sh` as a concise ecosystem overview and add focused pages
-  giving each product its own story, install path, and interactive
-  surfaces (URL shape decided in Open #1 below):
-  - **`footman`:** standalone Python task runner and CLI framework,
-    owning the **Footman Playground** as a first-class interactive
-    demo and removing the contextless global `playground` link from
-    unrelated sites.
-  - **`toolroom`:** standalone verified developer-tool manager,
-    linking directly into `tools.livery.sh` and introducing a
+- **Dedicated product subdomains beside the `livery.sh` overview:**
+  keep `livery.sh` as a concise ecosystem overview and launch focused
+  sites giving each product its own story, install path, and
+  interactive surfaces (sharing chrome and `.livery.sh` theme state):
+  - **`footman.livery.sh`:** standalone Python task runner and CLI
+    framework, owning the **Footman Playground** as a first-class
+    interactive demo and removing the contextless global `playground`
+    link from unrelated sites.
+  - **`toolroom.livery.sh`:** standalone verified developer-tool
+    manager, linking directly into `tools.livery.sh` and introducing a
     **Toolroom Playground** (interactive `toolroom.toml`, lockfile,
     and CLI explorer tailored to toolroom).
-  - **`workshop`:** workspace contract, cross-forge CI, merge queue,
-    and extension ecosystem, linking directly into `livery.sh/start/`
-    (onboarding wizard), `extensions.livery.sh`, and
+  - **`workshop.livery.sh`:** workspace contract, cross-forge CI, merge
+    queue, and extension ecosystem, linking directly into the
+    onboarding wizard (`/start/`, keeping `livery.sh/start/`
+    redirecting or bridged cleanly), `extensions.livery.sh`, and
     `examples.livery.sh`, without dragging along unrelated playgrounds.
 - **Consumer-first `docs.livery.sh` restructure:** rewrite the docs
   landing page and top-level guides around the three-product entry
@@ -216,11 +217,11 @@ the final product names and layout.
   `footman` as the task runner, `workshop` as the workspace contract),
   separating consumer guides from contributor internals.
 - **Post-split terminology and snippet sweep:** update `livery.sh`,
-  the three product pages, `livery.sh/start/`, `tools.livery.sh`
-  (Python snippets to `from livery.tools import ...`, `toolroom.toml`,
-  `.toolroom/`), `extensions.livery.sh`, and `docs.livery.sh` in the
-  same wave, removing retired `toolroom-env`, `.toolenv/`, and
-  `toolroom.store` references.
+  `footman.livery.sh`, `toolroom.livery.sh`, `workshop.livery.sh`,
+  `tools.livery.sh` (Python snippets to `from livery.tools import ...`,
+  `toolroom.toml`, `.toolroom/`), `extensions.livery.sh`, and
+  `docs.livery.sh` in the same wave, removing retired `toolroom-env`,
+  `.toolenv/`, and `toolroom.store` references.
 - **Extension authoring and submission guide:** publish a dedicated
   guide on `docs.livery.sh` covering `extension.toml`, `[extension]
   tags`, the core tag vocabulary, `fm extensions` querying, and how
@@ -228,11 +229,12 @@ the final product names and layout.
   `extensions.livery.sh`.
 
 **Acceptance:**
-- Dedicated `footman`, `toolroom`, and `workshop` pages are live, with
-  the Footman Playground anchored to `footman`, the Toolroom Playground
-  and `tools.livery.sh` anchored to `toolroom`, and `/start/`,
-  `extensions.livery.sh`, and `examples.livery.sh` anchored to
-  `workshop`.
+- `footman.livery.sh`, `toolroom.livery.sh`, and `workshop.livery.sh`
+  are live with shared chrome and `.livery.sh` theme sync, with the
+  Footman Playground anchored to `footman.livery.sh`, the Toolroom
+  Playground and `tools.livery.sh` anchored to `toolroom.livery.sh`,
+  and the onboarding wizard, `extensions.livery.sh`, and
+  `examples.livery.sh` anchored to `workshop.livery.sh`.
 - `fm lint.doclinks`, `fm lint.astro-links`, `fm docs.build`, and
   `fm check` exit 0.
 - Grep across `packages/website`, `packages/tools-site`,
@@ -365,7 +367,7 @@ surfaces (paired with Toolroom Stage 6 and Workshop Stage 7).
 | Scaffold | Replaced by | Target |
 | --- | --- | --- |
 | Manual R2 uploads for `tools.livery.sh` and `extensions.livery.sh` | `[[destinations.bucket]]` entries in root `workshop.toml` deployed via `deploy-cloudflare-r2` | Stage 1 |
-| Single `livery.sh` landing page plus generic global `playground` footer link | Ecosystem overview on `livery.sh` plus dedicated `footman`, `toolroom`, and `workshop` product pages owning their own playgrounds and directories | Stage 2 |
+| Single `livery.sh` landing page plus generic global `playground` footer link | Ecosystem overview on `livery.sh` plus dedicated `footman.livery.sh`, `toolroom.livery.sh`, and `workshop.livery.sh` sites owning their own playgrounds and directories | Stage 2 |
 | Pre-split docs references (`toolroom-env`, `.toolenv/`, `toolroom.store`) | Rewritten consumer docs aligned with `livery-tools`, `livery-toolroom`, and `.toolroom/` | Stage 2 |
 | Workspace-local `packages/website/src/chrome`, copied `example-web` chrome, and hand-synced Zensical partials | Published `@livery/chrome` npm package and generated Zensical partial/CSS bundle | Stage 3 |
 | `alpha` `/start/` wizard with hand-maintained config templates | Schema-validated `/start/` covering full polyglot presets and `fm adopt` | Stage 4 |
@@ -405,19 +407,22 @@ surfaces (paired with Toolroom Stage 6 and Workshop Stage 7).
   with single-click / Shift+click multi-filtering on both
   `extensions.livery.sh` and `tools.livery.sh`; publish shared chrome
   to npm once `npm` is extracted from `astro` and publishing is wired
-  up; give `footman`, `toolroom`, and `workshop` dedicated product
-  pages beside the `livery.sh` overview so playgrounds belong to
-  `footman` and `toolroom` rather than `workshop`; track web and
-  documentation direction in this roadmap alongside the toolroom and
-  workshop roadmaps.
+  up; give `footman.livery.sh`, `toolroom.livery.sh`, and
+  `workshop.livery.sh` dedicated product subdomains beside the
+  `livery.sh` overview so playgrounds belong to `footman` and
+  `toolroom` rather than `workshop`; track web and documentation
+  direction in this roadmap alongside the toolroom and workshop
+  roadmaps.
 
 ## Open
 
-1. **Product page URL shape (Stage 2, Owner: Willem):** whether the
-   dedicated `footman`, `toolroom`, and `workshop` pages live as paths
-   on `livery.sh` (`/footman/`, `/toolroom/`, `/workshop/`) or as
-   separate subdomains (`footman.livery.sh`, `toolroom.livery.sh`,
-   `workshop.livery.sh`), and how top-level navigation adapts cleanly.
+1. **Top-level navigation layout across product and directory
+   subdomains (Stage 2, Owner: Willem):** how the shared header groups
+   or orders the three product subdomains (`footman.livery.sh`,
+   `toolroom.livery.sh`, `workshop.livery.sh`) alongside the directory
+   subdomains (`tools.livery.sh`, `extensions.livery.sh`,
+   `examples.livery.sh`) and `docs.livery.sh` without overcrowding the
+   top bar.
 2. **npm scope and Zensical export shape for shared chrome (Stage 3,
    Owner: Willem):** whether to publish under `@livery/chrome` or
    `@liveryhq/chrome` (depending on npm org availability) and whether
