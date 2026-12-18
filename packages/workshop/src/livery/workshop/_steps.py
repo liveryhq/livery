@@ -1291,6 +1291,13 @@ def generate_verbs(
     it makes what is new, remakes a verb whose flags changed, and
     removes a verb whose step is gone.
     """
+    if into is None:
+        # Ensure built-in hand-written phase tasks (`provenance`) claim their
+        # root address before generated phase groups are created, regardless
+        # of module import order (e.g. a fresh pytest-xdist worker).
+        from livery.workshop import _provenance as _provenance_mod
+
+        del _provenance_mod
     target = into if into is not None else root_group
     tree = verb_tree(within=within)
     _prune(target, tree)
