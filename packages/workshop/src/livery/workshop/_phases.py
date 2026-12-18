@@ -370,6 +370,11 @@ class PhaseContext:
             ``phase == "test"`` steps apply to these packages.
         offline: Whether the run must not touch the network (for
             example ``fm sync --offline``).
+        include_workspace_tests: Whether steps that call
+            [livery.workshop.scoped_suite][] include the workspace's own
+            ``tests/`` suite. True by default;
+            [livery.workshop.run_phase_over][] sets it to False unless
+            ``WORKSPACE_TESTS`` is among the explicitly requested units.
     """
 
     root: Path
@@ -393,6 +398,7 @@ class PhaseContext:
     phase: str = ""
     test_only_packages: frozenset[str] = frozenset()
     offline: bool = False
+    include_workspace_tests: bool = True
     _steps: Mapping[str, StepRecord] = field(
         default_factory=dict[str, "StepRecord"], repr=False
     )

@@ -1509,3 +1509,96 @@ def test_fast_from_stored_and_stored_caches_preserve_refusals_and_cut_decodes(
         extended["files"]["packages/x/a.py"]
         is empty_set_raw["files"]["packages/x/a.py"]
     )
+
+
+def test_decode_cache_reuses_static_structures_and_handles_unsorted_branches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DecodeCache reuses static structures and sorts out-of-order branches."""
+    shared_spans = [[1, 3]]
+    shared_regions = [["function", "f", 1, "1-3"]]
+    row_a = [2, 3, 0, 1, "line 2 didn't jump to 3"]
+    row_b = [2, 5, 1, 0, "line 2 didn't jump to 5"]
+    raw_one = {
+        "format": fmt.FORMAT,
+        "unit": "packages/x/tests/test_one.py",
+        "measurer": fmt.encode(Part("u", COVERAGE_PY, {}))["measurer"],
+        "contexts": ["", "t1"],
+        "files": {
+            "packages/x/a.py": {
+                "digest": "a" * 40,
+                "statements": "1-3,5",
+                "hits": "1-3",
+                "excluded": "8",
+                "spans": shared_spans,
+                "branches": [row_a, row_b],
+                "regions": shared_regions,
+                "reached": {"sets": ["0", "0,0"], "lines": [[1, 0], [2, 1]]},
+            }
+        },
+    }
+    raw_two = {
+        **raw_one,
+        "unit": "packages/x/tests/test_two.py",
+        "files": {
+            "packages/x/a.py": {
+                **raw_one["files"]["packages/x/a.py"],
+                "hits": "1-2",
+            }
+        },
+    }
+    calls: list[str] = []
+    real_parse = fmt.parse_ranges
+
+    def _counting_parse(text: str) -> fmt.Lines:
+        calls.append(text)
+        return real_parse(text)
+
+    monkeypatch.setattr(fmt, "parse_ranges", _counting_parse)
+    cache = fmt.DecodeCache()
+    one = fmt.decode(raw_one, source="u1", cache=cache)
+    two = fmt.decode(raw_two, source="u2", cache=cache)
+    # "1-3,5", "1-3", "8" parsed on first; region "1-3" hit cache; on second only "1-2".
+    assert calls == ["1-3,5", "1-3", "8", "1-2"]
+    e1 = one.files["packages/x/a.py"]
+    e2 = two.files["packages/x/a.py"]
+    assert e1.spans is e2.spans
+    assert e1.regions is e2.regions
+    assert e1.branches[0] is e2.branches[0]
+    assert e1.branches[1] is e2.branches[1]
+    assert two == fmt.decode(raw_two, source="u2")
+
+    # Out-of-order branches (3+ items) sort canonically; duplicates still refuse.
+    unsorted = {
+        **raw_one,
+        "files": {
+            "packages/x/a.py": {
+                **raw_one["files"]["packages/x/a.py"],
+                "branches": [
+                    [5, -1, 0, 1, "exit"],
+                    [2, 5, 1, 0, "b1"],
+                    [2, 3, 0, 1, "b0"],
+                ],
+            }
+        },
+    }
+    dec_unsorted = fmt.decode(unsorted, source="unsorted")
+    assert [
+        (b.source, b.index) for b in dec_unsorted.files["packages/x/a.py"].branches
+    ] == [(2, 0), (2, 1), (5, 0)]
+
+    dup = {
+        **raw_one,
+        "files": {
+            "packages/x/a.py": {
+                **raw_one["files"]["packages/x/a.py"],
+                "branches": [
+                    [5, -1, 0, 1, "exit"],
+                    [2, 3, 0, 1, "b0"],
+                    [2, 5, 0, 0, "dup"],
+                ],
+            }
+        },
+    }
+    with pytest.raises(fmt.PartError, match="repeats branch 0 of line 2"):
+        fmt.decode(dup, source="dup")

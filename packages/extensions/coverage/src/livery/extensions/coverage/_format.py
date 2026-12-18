@@ -714,11 +714,18 @@ def _encoded_entry(
     if include_static and entry.spans:
         found["spans"] = [list(span) for span in sorted(entry.spans)]
     if entry.branches:
-        found["branches"] = [
-            [branch.source, branch.target, branch.index, branch.taken]
-            + ([branch.why] if branch.why else [])
-            for branch in sorted(entry.branches, key=_branch_order)
-        ]
+        ordered = sorted(entry.branches, key=_branch_order)
+        if include_static:
+            found["branches"] = [
+                [branch.source, branch.target, branch.index, branch.taken]
+                + ([branch.why] if branch.why else [])
+                for branch in ordered
+            ]
+        else:
+            found["branches"] = [
+                [branch.source, branch.target, branch.index, branch.taken]
+                for branch in ordered
+            ]
     if entry.branch_counts:
         found["branch-counts"] = [list(item) for item in sorted(entry.branch_counts)]
     if entry.regions and (
@@ -760,17 +767,39 @@ def _range_order(item: Range) -> tuple[int, int, int, int]:
 # --- decoding -------------------------------------------------------------------
 
 
-def decode(raw: object, *, source: str) -> Part:
+@dataclass
+class DecodeCache:
+    """Reusable validated static fields shared across a batch of `decode` calls.
+
+    Holding references to cached raw list objects ensures object ids
+    cannot be recycled during the batch.
+    """
+
+    lines: dict[str, Lines] = field(default_factory=dict)
+    spans: dict[int, tuple[object, tuple[tuple[int, int], ...]]] = field(
+        default_factory=dict
+    )
+    regions: dict[tuple[tuple[str, ...], int], tuple[object, tuple[Region, ...]]] = (
+        field(default_factory=dict)
+    )
+    branch_rows: dict[tuple[str, int], tuple[object, Branch]] = field(
+        default_factory=dict
+    )
+
+
+def decode(raw: object, *, source: str, cache: DecodeCache | None = None) -> Part:
     """Read *raw*, a part as JSON loads it, refusing one off the format.
 
     *source* names where the part came from in every refusal, beside
-    the key at fault: ``files["a.py"].branches[2]``.
+    the key at fault: ``files["a.py"].branches[2]``. Pass a shared
+    `DecodeCache` across a batch of parts from the same reduction to
+    reuse validated static range strings, spans, and regions.
 
     Raises:
         OtherVersion: when the part is of another format version.
         PartError: when the part is off the format.
     """
-    reader = _Reader(source)
+    reader = _Reader(source, cache=cache)
     table = reader.table(raw, ())
     version = table.get("format")
     if version != FORMAT:
@@ -804,8 +833,9 @@ def _key(path: KeyPath) -> str:
 class _Reader:
     """Read a part's values, refusing one off the format at its key."""
 
-    def __init__(self, source: str) -> None:
+    def __init__(self, source: str, *, cache: DecodeCache | None = None) -> None:
         self.source = source
+        self.cache = cache
 
     def refuse(self, path: KeyPath, problem: str) -> PartError:
         return PartError(f"{self.source}: {_key(path)}: {problem}")
@@ -877,10 +907,18 @@ class _Reader:
 
     def lines(self, raw: object, path: KeyPath) -> Lines:
         text = self.text(raw, path)
+        cache = self.cache
+        if cache is not None:
+            cached = cache.lines.get(text)
+            if cached is not None:
+                return cached
         try:
-            return parse_ranges(text)
+            parsed = parse_ranges(text)
         except ValueError as error:
             raise self.refuse(path, str(error)) from None
+        if cache is not None:
+            cache.lines[text] = parsed
+        return parsed
 
     def choice(self, raw: object, path: KeyPath, values: Sequence[str]) -> str:
         if raw not in values:
@@ -982,15 +1020,24 @@ class _Reader:
         return found
 
     def spans(self, raw: object, path: KeyPath) -> tuple[tuple[int, int], ...]:
+        items = self.listed(raw, path)
+        cache = self.cache
+        if cache is not None:
+            cached = cache.spans.get(id(items))
+            if cached is not None and cached[0] is items:
+                return cached[1]
         found: list[tuple[int, int]] = []
-        for index, item in enumerate(self.listed(raw, path)):
+        for index, item in enumerate(items):
             pair = self.listed(item, (*path, index))
             if len(pair) != 2:
                 raise self.refuse((*path, index), "is no [first, last] pair")
             first = self.number(pair[0], (*path, index, 0), least=1)
             last = self.number(pair[1], (*path, index, 1), least=first)
             found.append((first, last))
-        return tuple(found)
+        result = tuple(found)
+        if cache is not None:
+            cache.spans[id(items)] = (items, result)
+        return result
 
     def branches(
         self, raw: object, path: KeyPath, measurer: Measurer
@@ -999,38 +1046,60 @@ class _Reader:
         if items and measurer.branches == NO_BRANCHES:
             raise self.refuse(path, f"names branches, and {measurer.name} reads none")
         found: list[Branch] = []
-        seen: set[tuple[int, int]] = set()
+        prev: tuple[int, int] = (-1, -1)
+        seen: set[tuple[int, int]] | None = None
+        branch_cache = self.cache.branch_rows if self.cache is not None else None
+        branch_mode = measurer.branches
         for index, item in enumerate(items):
-            at = (*path, index)
-            fields = self.listed(item, at)
-            if len(fields) not in (4, 5):
-                raise self.refuse(at, "is no [from, to, index, taken, why?] branch")
-            source = self.number(fields[0], (*at, 0), least=1)
-            target = fields[1]
-            if measurer.branches == INDEXES and target is not None:
-                raise self.refuse(
-                    (*at, 1), f"is {target!r}, and {measurer.name} numbers branches"
-                )
-            if measurer.branches == TARGETS and (
-                isinstance(target, bool) or not isinstance(target, int) or target == 0
-            ):
-                raise self.refuse(
-                    (*at, 1), f"is {target!r}, and a line or a negative exit is wanted"
-                )
-            place = self.number(fields[2], (*at, 2), least=0)
-            if (source, place) in seen:
-                raise self.refuse((*at, 2), f"repeats branch {place} of line {source}")
-            seen.add((source, place))
-            found.append(
-                Branch(
+            branch: Branch | None = None
+            if branch_cache is not None:
+                cached = branch_cache.get((branch_mode, id(item)))
+                if cached is not None and cached[0] is item:
+                    branch = cached[1]
+            if branch is None:
+                at = (*path, index)
+                fields = self.listed(item, at)
+                if len(fields) not in (4, 5):
+                    raise self.refuse(at, "is no [from, to, index, taken, why?] branch")
+                source = self.number(fields[0], (*at, 0), least=1)
+                target = fields[1]
+                if branch_mode == INDEXES and target is not None:
+                    raise self.refuse(
+                        (*at, 1), f"is {target!r}, and {measurer.name} numbers branches"
+                    )
+                if branch_mode == TARGETS and (
+                    isinstance(target, bool)
+                    or not isinstance(target, int)
+                    or target == 0
+                ):
+                    raise self.refuse(
+                        (*at, 1),
+                        f"is {target!r}, and a line or a negative exit is wanted",
+                    )
+                place = self.number(fields[2], (*at, 2), least=0)
+                branch = Branch(
                     source=source,
                     target=cast("int | None", target),
                     index=place,
                     taken=self.number(fields[3], (*at, 3), least=0),
                     why=self.text(fields[4], (*at, 4)) if len(fields) == 5 else "",
                 )
-            )
-        return tuple(sorted(found, key=_branch_order))
+                if branch_cache is not None:
+                    branch_cache[(branch_mode, id(item))] = (item, branch)
+            order = (branch.source, branch.index)
+            if seen is None and order > prev:
+                prev = order
+            else:
+                if seen is None:
+                    seen = {(existing.source, existing.index) for existing in found}
+                if order in seen:
+                    raise self.refuse(
+                        (*path, index, 2),
+                        f"repeats branch {branch.index} of line {branch.source}",
+                    )
+                seen.add(order)
+            found.append(branch)
+        return tuple(found) if seen is None else tuple(sorted(found, key=_branch_order))
 
     def branch_counts(
         self, raw: object, path: KeyPath
@@ -1052,8 +1121,15 @@ class _Reader:
     def regions(
         self, raw: object, path: KeyPath, measurer: Measurer
     ) -> tuple[Region, ...]:
+        items = self.listed(raw, path)
+        cache = self.cache
+        if cache is not None:
+            rkey = (measurer.regions, id(items))
+            cached = cache.regions.get(rkey)
+            if cached is not None and cached[0] is items:
+                return cached[1]
         found: list[Region] = []
-        for index, item in enumerate(self.listed(raw, path)):
+        for index, item in enumerate(items):
             at = (*path, index)
             fields = self.listed(item, at)
             if len(fields) not in (4, 5):
@@ -1075,7 +1151,10 @@ class _Reader:
                     else None,
                 )
             )
-        return tuple(found)
+        result = tuple(found)
+        if cache is not None:
+            cache.regions[(measurer.regions, id(items))] = (items, result)
+        return result
 
     def ranges(
         self, raw: object, path: KeyPath, measurer: Measurer
@@ -1187,21 +1266,30 @@ class _Reader:
         table = self.table(raw, path)
         self.known(table, path, ("sets", "lines"))
         sets = self.sets(table, path, contexts)
+        num_sets = len(sets)
         found: dict[int, Lines] = {}
         for index, item in enumerate(
             self.listed(table.get("lines", []), (*path, "lines"))
         ):
+            if (
+                type(item) is list
+                and len(item) == 2
+                and type(item[0]) is int
+                and item[0] >= 1
+                and type(item[1]) is int
+                and 0 <= item[1] < num_sets
+            ):
+                found[item[0]] = sets[item[1]]
+                continue
             at = (*path, "lines", index)
             pair = self.listed(item, at)
             if len(pair) != 2:
                 raise self.refuse(at, "is no [line, set] pair")
-            line = self.number(pair[0], (*at, 0), least=1)
+            self.number(pair[0], (*at, 0), least=1)
             held_at = self.number(pair[1], (*at, 1), least=0)
-            if held_at >= len(sets):
-                raise self.refuse(
-                    (*at, 1), f"is {held_at}, and the part has {len(sets)} sets"
-                )
-            found[line] = sets[held_at]
+            raise self.refuse(
+                (*at, 1), f"is {held_at}, and the part has {num_sets} sets"
+            )
         return found
 
 
@@ -1843,6 +1931,7 @@ def stored(
             _, ran = _split(
                 _encoded_entry(entry_obj, measurer, include_static=False),
                 presence=presence,
+                need_fixed=False,
             )
         else:
             fixed, ran = _split(_encoded_entry(entry_obj, measurer), presence=presence)
@@ -1875,12 +1964,14 @@ def stored(
 
 
 def _split(
-    entry: Mapping[str, Any], *, presence: bool
+    entry: Mapping[str, Any], *, presence: bool, need_fixed: bool = True
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """An encoded entry's fixed facts, and what ran with the file's digest."""
-    fixed = {
-        key: entry[key] for key in ("statements", "excluded", "spans") if key in entry
-    }
+    fixed = (
+        {key: entry[key] for key in ("statements", "excluded", "spans") if key in entry}
+        if need_fixed
+        else {}
+    )
     ran = {
         key: entry[key]
         for key in ("digest", "hits", "counts", "reached")
@@ -1888,7 +1979,8 @@ def _split(
     }
     branches: list[list[Any]] = entry.get("branches", [])
     if branches:
-        fixed["branches"] = [[*item[:3], *item[4:]] for item in branches]
+        if need_fixed:
+            fixed["branches"] = [[*item[:3], *item[4:]] for item in branches]
         taken = [[place, item[3]] for place, item in enumerate(branches, 1) if item[3]]
         if taken and presence and all(runs == 1 for _, runs in taken):
             ran["taken"] = ranges(place for place, _ in taken)
@@ -1902,7 +1994,8 @@ def _split(
         items: list[list[Any]] = entry.get(key, [])
         if not items:
             continue
-        fixed[key] = [item[:kept] for item in items]
+        if need_fixed:
+            fixed[key] = [item[:kept] for item in items]
         pairs = [
             [place, item[kept]]
             for place, item in enumerate(items, 1)

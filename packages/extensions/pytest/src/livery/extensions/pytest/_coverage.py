@@ -33,7 +33,7 @@ import hashlib
 import platform
 import re
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -70,15 +70,32 @@ WAIVED = "waived"
 LEFT_UNIT = "."
 
 
+def _unit_name(unit: Mapping[str, Any], index: int) -> str:
+    """Return *unit*'s non-empty path or refuse naming *index*."""
+    name = unit.get("unit")
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"unit {index} names no path; each names its suite's")
+    return name
+
+
+def _item_slug(item: str) -> str:
+    """Stable filesystem-safe slug for a test item or prefix."""
+    return re.sub(r"[^A-Za-z0-9_-]", "-", item)
+
+
 def item_coverage_dir(root: Path, item: str) -> Path:
     """The isolated directory holding coverage.py parallel data files for *item*."""
-    return root / ITEM_COVERAGE_ROOT / re.sub(r"[^A-Za-z0-9_-]", "-", item)
+    return root / ITEM_COVERAGE_ROOT / _item_slug(item)
 
 
 def _load_coverage_data(paths: Sequence[Path]) -> CoverageData:
-    """Combine parallel coverage.py data *paths* into one in-memory `CoverageData`."""
+    """Combine parallel coverage.py data *paths* into one `CoverageData`."""
     from coverage import CoverageData
 
+    if len(paths) == 1:
+        single = CoverageData(basename=str(paths[0]))
+        single.read()
+        return single
     combined = CoverageData(no_disk=True)
     for path in paths:
         piece = CoverageData(basename=str(path))
@@ -123,14 +140,13 @@ class Arcs:
                 that arms the meter; when a unit names no path; or when a
                 file's numbers differ from coverage.py's, naming it.
         """
-        from coverage import CoverageData
-
         flat = sorted(root.glob(f"{DATA_FILE}.*"))
         items_root = root / ITEM_COVERAGE_ROOT
-        item_all = (
-            sorted(items_root.glob(f"*/{DATA_FILE}.*")) if items_root.is_dir() else []
-        )
-        if not flat and not item_all:
+        item_dirs: dict[str, list[Path]] = {}
+        if items_root.is_dir():
+            for path in sorted(items_root.glob(f"*/{DATA_FILE}.*")):
+                item_dirs.setdefault(path.parent.name, []).append(path)
+        if not flat and not item_dirs:
             raise ValueError(
                 f"the leg left no coverage.py data ({DATA_FILE}.*) at {root}:"
                 f" inside CI the test runner arms {METER} in pytest's environment,"
@@ -139,16 +155,12 @@ class Arcs:
             )
         reducer = _Reducer(root)
         parts: list[dict[str, Any]] = []
-        shared: CoverageData | None = None
-        shared_named = False
+        flat_shared: CoverageData | None = None
+        flat_named = False
         try:
             for index, unit in enumerate(units):
-                raw_name = unit.get("unit")
-                per_item = (
-                    sorted(item_coverage_dir(root, raw_name).glob(f"{DATA_FILE}.*"))
-                    if isinstance(raw_name, str) and raw_name and items_root.is_dir()
-                    else []
-                )
+                raw_name = _unit_name(unit, index)
+                per_item = item_dirs.get(_item_slug(raw_name), [])
                 if per_item:
                     source = _load_coverage_data(per_item)
                     try:
@@ -159,29 +171,45 @@ class Arcs:
                     finally:
                         source.close(force=True)
                 else:
-                    if shared is None:
-                        shared = _load_coverage_data((*flat, *item_all))
-                        shared_named = bool(set(shared.measured_contexts()) - {""})
-                    named = shared_named
-                    name, files, reached = _unit_arcs(
-                        shared, root, unit, index, contexts=named
-                    )
-                data = CoverageData(no_disk=True)
-                try:
-                    data.add_arcs(files)
-                    parts.append(
-                        reducer.part(
-                            name,
-                            data,
-                            {each: each for each in files},
-                            reached if named else None,
+                    prefix_slug = _item_slug(str(unit.get("tests", f"{raw_name}/")))
+                    matching_items = [
+                        path
+                        for slug, paths in item_dirs.items()
+                        if slug.startswith(prefix_slug)
+                        for path in paths
+                    ]
+                    if matching_items:
+                        source = _load_coverage_data((*flat, *matching_items))
+                        try:
+                            named = bool(set(source.measured_contexts()) - {""})
+                            name, files, reached = _unit_arcs(
+                                source, root, unit, index, contexts=named
+                            )
+                        finally:
+                            source.close(force=True)
+                    elif flat:
+                        if flat_shared is None:
+                            flat_shared = _load_coverage_data(flat)
+                            flat_named = bool(
+                                set(flat_shared.measured_contexts()) - {""}
+                            )
+                        named = flat_named
+                        name, files, reached = _unit_arcs(
+                            flat_shared, root, unit, index, contexts=named
                         )
+                    else:
+                        named = False
+                        name, files, reached = raw_name, {}, {}
+                parts.append(
+                    reducer.part_from_arcs(
+                        name,
+                        files,
+                        reached if named else None,
                     )
-                finally:
-                    data.close(force=True)
+                )
         finally:
-            if shared is not None:
-                shared.close(force=True)
+            if flat_shared is not None:
+                flat_shared.close(force=True)
         return parts
 
     def left(self, root: Path) -> list[dict[str, Any]]:
@@ -264,9 +292,7 @@ def _unit_arcs(
     Raises:
         ValueError: when *unit* names no path, naming its place.
     """
-    name = unit.get("unit")
-    if not isinstance(name, str) or not name:
-        raise ValueError(f"unit {index} names no path; each names its suite's")
+    name = _unit_name(unit, index)
     tests = str(unit.get("tests", f"{name}/"))
     within = unit.get("within")
     prefixes = (
@@ -312,15 +338,25 @@ def _relative(filename: str, root: Path) -> str | None:
 class _Static:
     """What a file's source says, read once: its digest, reporter, spans and regions.
 
-    Each branch's sentence is the parser's, said once and kept in
-    ``sentences`` by the branch's line and target.
+    Statements, exclusions, single-exit arc targets, branch metadata,
+    and each branch's sentence are computed once per file and reused
+    across every unit that touches it.
     """
 
     digest: str
     reporter: PythonFileReporter
     spans: list[list[int]]
     regions: list[list[Any]]
-    kept_lines: frozenset[int] = field(default_factory=frozenset)
+    statements: frozenset[int] = frozenset()
+    statements_ranges: str = ""
+    excluded: frozenset[int] = frozenset()
+    excluded_ranges: str = ""
+    kept_lines: frozenset[int] = frozenset()
+    multiline: Mapping[int, int] = field(default_factory=dict)
+    single_dests: Mapping[int, int] = field(default_factory=dict)
+    branches_template: tuple[
+        tuple[tuple[int, int], bool, list[Any], list[Any]], ...
+    ] = ()
     sentences: dict[tuple[int, int], str] = field(default_factory=dict)
 
     def sentence(self, source: int, target: int) -> str:
@@ -379,21 +415,109 @@ class _Reducer:
                 [region.kind, region.name, region.start, _ranges(region.lines)]
                 for region in reporter.code_regions()
             ]
-            kept_lines = frozenset(reporter.lines() | reporter.excluded_lines())
+            statements = frozenset(reporter.lines())
+            excluded = frozenset(reporter.excluded_lines())
+            kept_lines = statements | excluded
+            arc_possibilities = reporter.arcs()
+            exit_counts = reporter.exit_counts()
+            no_branch = frozenset(reporter.no_branch_lines())
         except NotPython as error:
             raise ValueError(f"{name}: coverage.py cannot read it ({error})") from None
         last: dict[int, int] = {}
         for line, first in multiline.items():
             last[first] = max(last.get(first, first), line)
+        dests: dict[int, set[int]] = {}
+        for fromno, tono in arc_possibilities:
+            dests.setdefault(fromno, set()).add(tono)
+        single_dests = {
+            fromno: next(iter(tonos))
+            for fromno, tonos in dests.items()
+            if len(tonos) == 1
+        }
+        branching = {line for line, exits in exit_counts.items() if exits > 1}
+        possible = sorted(
+            arc
+            for arc in arc_possibilities
+            if arc[0] in branching and arc[1] not in excluded
+        )
+        place: dict[int, int] = {}
+        sentences: dict[tuple[int, int], str] = {}
+        template: list[tuple[tuple[int, int], bool, list[Any], list[Any]]] = []
+        for source, target in possible:
+            idx = place.get(source, 0)
+            place[source] = idx + 1
+            waived = source in no_branch
+            if waived:
+                why = WAIVED
+            else:
+                why = reporter.missing_arc_description(source, target)
+                sentences[(source, target)] = why
+            taken_row: list[Any] = [source, target, idx, 1, why]
+            untaken_row: list[Any] = [source, target, idx, 0, why]
+            template.append(((source, target), waived, taken_row, untaken_row))
         found = _Static(
             digest=_digest(path.read_bytes()),
             reporter=reporter,
             spans=[[first, end] for first, end in sorted(last.items()) if end > first],
             regions=regions,
+            statements=statements,
+            statements_ranges=_ranges(statements) if statements else "",
+            excluded=excluded,
+            excluded_ranges=_ranges(excluded) if excluded else "",
             kept_lines=kept_lines,
+            multiline=multiline,
+            single_dests=single_dests,
+            branches_template=tuple(template),
+            sentences=sentences,
         )
         self.known[name] = found
         return found
+
+    def _prepare_contexts(
+        self,
+        statics: Mapping[str, _Static | None],
+        reached: Mapping[str, Mapping[int, Iterable[str]]] | None,
+    ) -> tuple[dict[str, dict[int, Iterable[str]]], list[str], dict[str, int]]:
+        by_file = {
+            name: _drawn((reached or {}).get(name, {}), static)
+            for name, static in statics.items()
+            if static is not None
+        }
+        recorded = sorted(
+            {
+                context
+                for lines in by_file.values()
+                for held in lines.values()
+                for context in held
+            }
+        )
+        index_of = {context: index for index, context in enumerate(recorded)}
+        return by_file, recorded, index_of
+
+    def part_from_arcs(
+        self,
+        unit: str,
+        files: Mapping[str, set[tuple[int, int]]],
+        reached: Mapping[str, Mapping[int, Iterable[str]]] | None = None,
+    ) -> dict[str, Any]:
+        """The part of *unit* from executed *files* arcs, reusing static analysis."""
+        statics = {name: self.static(name) for name in sorted(files)}
+        by_file, recorded, index_of = self._prepare_contexts(statics, reached)
+        out: dict[str, Any] = {}
+        for name, static in statics.items():
+            if static is None:
+                out[name] = {"digest": ""}
+                continue
+            out[name] = self.entry_from_arcs(
+                files[name], static, by_file[name], index_of
+            )
+        return {
+            "format": FORMAT,
+            "unit": unit,
+            "measurer": self.measurer,
+            "contexts": recorded,
+            "files": out,
+        }
 
     def part(
         self,
@@ -413,20 +537,7 @@ class _Reducer:
         from coverage.results import analysis_from_file_reporter
 
         statics = {name: self.static(name) for name in sorted(names)}
-        by_file = {
-            name: _drawn((reached or {}).get(name, {}), static)
-            for name, static in statics.items()
-            if static is not None
-        }
-        recorded = sorted(
-            {
-                context
-                for lines in by_file.values()
-                for held in lines.values()
-                for context in held
-            }
-        )
-        index_of = {context: index for index, context in enumerate(recorded)}
+        by_file, recorded, index_of = self._prepare_contexts(statics, reached)
         files: dict[str, Any] = {}
         for name, static in statics.items():
             if static is None:
@@ -443,6 +554,38 @@ class _Reducer:
             "contexts": recorded,
             "files": files,
         }
+
+    def entry_from_arcs(
+        self,
+        raw_arcs: Iterable[tuple[int, int]],
+        static: _Static,
+        reached: Mapping[int, Iterable[str]],
+        index_of: Mapping[str, int],
+    ) -> dict[str, Any]:
+        """One file's entry from *raw_arcs* and precomputed *static* facts."""
+        ml_get = static.multiline.get
+        hits = {
+            ml_get(lineno, lineno)
+            for a, b in raw_arcs
+            for lineno in (a, b)
+            if lineno > 0
+        } & static.statements
+        arcs = static.reporter.translate_arcs(raw_arcs)
+        if any(a == b for a, b in arcs):
+            single_dests = static.single_dests
+            new_arcs = {
+                (a, b) if a != b else (a, single_dests[a])
+                for a, b in arcs
+                if a != b or a in single_dests
+            }
+            arcs_executed = static.reporter.translate_arcs(new_arcs)
+        else:
+            arcs_executed = arcs
+        branches = [
+            taken_row if (waived or arc in arcs_executed) else untaken_row
+            for arc, waived, taken_row, untaken_row in static.branches_template
+        ]
+        return _assemble_entry(static, hits, branches, reached, index_of)
 
     def entry(
         self,
@@ -472,22 +615,7 @@ class _Reducer:
             branches.append([source, target, index, int(taken), why])
         hits = analysis.executed & statements
         self.check(name, analysis, hits, branches)
-        found: dict[str, Any] = {"digest": static.digest}
-        if statements:
-            found["statements"] = _ranges(statements)
-        if hits:
-            found["hits"] = _ranges(hits)
-        if excluded:
-            found["excluded"] = _ranges(excluded)
-        if static.spans:
-            found["spans"] = static.spans
-        if branches:
-            found["branches"] = branches
-        if static.regions:
-            found["regions"] = static.regions
-        if reached:
-            found["reached"] = _reached(reached, index_of)
-        return found
+        return _assemble_entry(static, hits, branches, reached, index_of)
 
     def check(
         self, name: str, analysis: Analysis, hits: set[int], branches: list[list[Any]]
@@ -519,6 +647,32 @@ class _Reducer:
                 f" {self.version} reads {_counted(theirs)}; a part whose figure"
                 " is not coverage.py's is never handed over"
             )
+
+
+def _assemble_entry(
+    static: _Static,
+    hits: Collection[int],
+    branches: list[list[Any]],
+    reached: Mapping[int, Iterable[str]],
+    index_of: Mapping[str, int],
+) -> dict[str, Any]:
+    """Assemble one line-format file entry from *static* and dynamic hits/branches."""
+    found: dict[str, Any] = {"digest": static.digest}
+    if static.statements_ranges:
+        found["statements"] = static.statements_ranges
+    if hits:
+        found["hits"] = _ranges(hits)
+    if static.excluded_ranges:
+        found["excluded"] = static.excluded_ranges
+    if static.spans:
+        found["spans"] = static.spans
+    if branches:
+        found["branches"] = branches
+    if static.regions:
+        found["regions"] = static.regions
+    if reached:
+        found["reached"] = _reached(reached, index_of)
+    return found
 
 
 def _drawn(
@@ -566,8 +720,9 @@ def _reached(
     """The contexts that reached each line, as the line format keeps them."""
     sets: dict[frozenset[int], int] = {}
     lines: list[list[int]] = []
+    get_idx = index_of.__getitem__
     for line in sorted(by_line):
-        held = frozenset(index_of[context] for context in by_line[line])
+        held = frozenset(map(get_idx, by_line[line]))
         lines.append([line, sets.setdefault(held, len(sets))])
     return {"sets": [_packed(held) for held in sets], "lines": lines}
 
