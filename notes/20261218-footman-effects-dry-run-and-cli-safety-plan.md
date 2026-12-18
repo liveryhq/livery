@@ -1,6 +1,6 @@
 # Footman effects, `--plan`, safe `--dry-run`, and CLI execution safety
 
-Status: in progress (Phase D1 complete and audited 2026-12-18; Phases D2 to D5 pending; Plan 2 derived from `../livery-review/REVIEW.md`, `footman-cli.md`, `footman-exec.md`, `footman-cache.md`, `footman-docs.md`, `cli-ux.md`, `git-library.md`, and `ext-native-deploy.md`, aligned with `../livery-planning/docs/20260817-typed-call-fabric.md`).
+Status: in progress (Phases D1 and D2 complete and audited 2026-12-18; Phases D3 to D5 pending; Plan 2 derived from `../livery-review/REVIEW.md`, `footman-cli.md`, `footman-exec.md`, `footman-cache.md`, `footman-docs.md`, `cli-ux.md`, `git-library.md`, and `ext-native-deploy.md`, aligned with `../livery-planning/docs/20260817-typed-call-fabric.md`).
 
 ## Design principles
 
@@ -67,8 +67,13 @@ Each phase is small enough to land gate-green and merge alone.
   - Fix the `--show installed` typo in `toolroom.list` help text to `--show=installed`.
 
 **Acceptance:**
-- [ ] `fm test packages/footman` exits 0 with new tests pinning: bare value-taking options refuse without `bare()` and work with `bare()` + `given()`; `fm --list <task>` and `fm --tree <task>` refuse without executing; `fm check -n` / `fm start -n` / `fm abandon -y` refuse while negative numbers bind; `fm -C=`, `-f=`, `--config=`, `--where=` refuse; `--install_completion=zsh` and `---version=1` refuse; `--json --where=nope` emits a JSON error envelope; `ask()`, `confirm=`, and `prompt()` never block on a pty under `--json` or `--dry-run`; value-carrying Enums bind via token in variadics, env fallbacks, `GlobalOption`, config, and unions; `strict=False` completers are called 0 times on `split_chain` and `--help` handles `CompleterError` cleanly.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/footman` exits 0 with new tests pinning: bare value-taking options refuse without `bare()` and work with `bare()` + `given()`; `fm --list <task>` and `fm --tree <task>` refuse without executing; `fm check -n` / `fm start -n` / `fm abandon -y` refuse while negative numbers bind; `fm -C=`, `-f=`, `--config=`, `--where=` refuse; `--install_completion=zsh` and `---version=1` refuse; `--json --where=nope` emits a JSON error envelope; `ask()`, `confirm=`, and `prompt()` never block on a pty under `--json` or `--dry-run`; value-carrying Enums bind via token in variadics, env fallbacks, `GlobalOption`, config, and unions; `strict=False` completers are called 0 times on `split_chain` and `--help` handles `CompleterError` cleanly.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-18):**
+- Re-ran `fm -C=.claude/worktrees/plan2-d2 test packages/footman` -> exit 0 (2,491 tests passed, 93.1% coverage >= 92.0% floor).
+- Re-ran `fm -C=.claude/worktrees/plan2-d2 check` -> exit 0 (378/378 units green in 4m32s, including `format`, `lint`, `typecheck` across mypy/basedpyright/pyrefly/ty, `layering.*`, `security.check`, `drift.check`, `docs.*`, and all workspace pytest suites).
+- Verified Ground-Truth Contracts #3 (opt-in `bare()`), #5, and #7 hold with new contract suite `packages/footman/tests/test_cli_parsing_safety.py` (11 tests) and `toolroom.list` `--show=installed` check in `packages/toolroom-registry/tests/test_toolroom_registry_package.py`.
 
 ### Phase D3: Remove shadowed run-mode task options across Livery, annotate `effect="query"` / `rehearse=True`, and enforce Footman's shadowing refusal
 

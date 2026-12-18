@@ -590,6 +590,26 @@ class doc:
         self.text = text
 
 
+class bare:
+    """Allow a value-taking task option to be named bare (`--opt`), via `Annotated`:
+
+    ```python
+    def build(profile: Annotated[str, bare()] = "profile.json"): ...
+    ```
+
+    By default, value-taking task options require `=` (`--opt=VALUE`) so a
+    space-separated slip (`--opt value`) never silently binds the default and
+    interprets `value` as a positional or another task. Mark an option with
+    `bare()` when naming it without `=` is an intentional spelling;
+    `footman.given()` reports presence.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "bare()"
+
+
 class ask:
     """Prompt for a parameter's value when it isn't supplied, via `Annotated`:
 

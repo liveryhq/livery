@@ -302,29 +302,23 @@ def _cand(address: str, summary: str) -> str:
     return f"{address}\t{summary}" if summary else address
 
 
-def _opt_rows(name: str, spec: dict[str, Any], doc: str) -> list[tuple[str, str]]:
+def _opt_rows(
+    name: str, spec: dict[str, Any], doc: str, *, allow_bare: bool = False
+) -> list[tuple[str, str]]:
     """The spellings of one option, each with the text that tells them apart.
 
-    A value-taking option has two legal shapes and the menu shows both:
-    `--opt`, the bare mention that stands for its default, and `--opt=`,
-    which is the *only* way to pass a value, because every value in this
-    grammar is attached. Offering the bare name alone left the value path
-    undiscoverable — a dynamic completer's candidates could only be reached
-    by knowing to type `=` first, which is exactly the internal knowledge
-    completion exists to spare you. Offering `--opt=` alone would have hidden
-    bare mention, which is a feature, not an accident.
+    Every value in this grammar is attached (`--opt=VALUE`), so value-taking
+    options always offer `--opt=`. When bare mention is legal (a plugin
+    global, or a task option marked with `bare()` and not required), the bare
+    spelling `--opt` sits beside it carrying its default value.
 
-    They must not read as the same row twice, though. With one shared
-    `doc("…")` between them the menu showed a duplicate with nothing to
-    choose by — the first question anyone asked of it was why it was listed
-    twice. So the bare one names the value it stands for, which is the
-    difference, and is worth knowing on its own.
-
-    A flag takes no value at either default — `--fix=true` is a taught
-    refusal and `--no-fix` is the off spelling — so it has one shape only.
+    A flag takes no value at either default (`--fix=true` is a taught refusal
+    and `--no-fix` is the off spelling), so it has one shape only.
     """
     if spec.get("kind") != "option":
         return [(name, doc)]
+    if (not allow_bare and not spec.get("bare")) or spec.get("required"):
+        return [(f"{name}=", doc)]
     default = spec.get("default")
     # Only when there is something to name: an empty or absent default says
     # nothing, and "default: " is worse than silence.
@@ -613,7 +607,10 @@ def complete(tree: dict[str, Any], words: list[str]) -> list[str]:
             for g in tree.get("globals", ()):
                 summary = str(g.get("help", ""))
                 if (flag := "--" + g["name"]).startswith(partial):
-                    out += [_cand(t, d) for t, d in _opt_rows(flag, g, summary)]
+                    out += [
+                        _cand(t, d)
+                        for t, d in _opt_rows(flag, g, summary, allow_bare=True)
+                    ]
                 # A bool answers to `--no-x` too — offer the off spelling
                 # exactly as the splitter accepts it, described by what it
                 # turns off: one option, read from the other end.

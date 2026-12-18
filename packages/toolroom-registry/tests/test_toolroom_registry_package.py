@@ -21,6 +21,9 @@ def test_importing_the_bench_mounts_its_verbs() -> None:
     }
     assert package.tasks.name == "toolroom"
     assert "docs" in package.tasks.tasks
+    list_doc = package.tasks.tasks["list"].__doc__ or ""
+    assert "--show=installed" in list_doc
+    assert "--show installed" not in list_doc
 
 
 def test_mounting_the_bench_loads_no_store_engine() -> None:

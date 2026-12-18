@@ -106,6 +106,7 @@ if TYPE_CHECKING:
     from livery.footman._params import Stdin as Stdin
     from livery.footman._params import Stdout as Stdout
     from livery.footman._params import ask as ask
+    from livery.footman._params import bare as bare
     from livery.footman._params import between as between
     from livery.footman._params import check as check
     from livery.footman._params import default as default
@@ -205,6 +206,7 @@ __all__ = [
     "alive",
     "ask",
     "attended",
+    "bare",
     "between",
     "builtins",
     "cache_dir",
@@ -467,6 +469,7 @@ def __getattr__(name: str) -> object:
         "check",
         "default",
         "doc",
+        "bare",
         "ask",
         "forward",
         "Forward",

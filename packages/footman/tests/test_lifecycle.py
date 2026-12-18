@@ -1772,7 +1772,7 @@ def test_one_reference_is_asked_once_however_many_ways_it_is_reached(monkeypatch
 
     asked: list[str] = []
 
-    def fake_ask(message, *, no_input):
+    def fake_ask(message, *, no_input, machine_read=False, dry_run=False):
         asked.append(message)
         return True
 

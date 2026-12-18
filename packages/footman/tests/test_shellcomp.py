@@ -414,8 +414,9 @@ def fm_project_dir(home, tmp_path, monkeypatch):
     (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
     (tmp_path / "tasks.py").write_text(
         "from pathlib import Path\n"
-        "from livery.footman import group, task\n\n"
-        "@task\ndef lint(fix: bool = False, paths: list[Path] | None = None):\n"
+        "from typing import Annotated\n"
+        "from livery.footman import bare, group, task\n\n"
+        "@task\ndef lint(fix: bool = False, paths: Annotated[list[Path] | None, bare()] = None):\n"
         '    "Lint."\n\n'
         'docs = group("docs", help="Docs")\n\n'
         '@docs.task\ndef serve():\n    "Serve."\n\n'
@@ -830,8 +831,9 @@ def test_nushell_completion_functional(home, tmp_path, monkeypatch):
     (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
     (tmp_path / "tasks.py").write_text(
         "from pathlib import Path\n"
-        "from livery.footman import group, task\n\n"
-        "@task\ndef lint(fix: bool = False, paths: list[Path] | None = None):\n"
+        "from typing import Annotated\n"
+        "from livery.footman import bare, group, task\n\n"
+        "@task\ndef lint(fix: bool = False, paths: Annotated[list[Path] | None, bare()] = None):\n"
         '    "Lint."\n\n'
         'docs = group("docs", help="Docs")\n\n'
         '@docs.task\ndef serve():\n    "Serve."\n\n'
@@ -882,8 +884,9 @@ def test_pwsh_completion_functional(home, tmp_path, monkeypatch):
     (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
     (tmp_path / "tasks.py").write_text(
         "from pathlib import Path\n"
-        "from livery.footman import group, task\n\n"
-        "@task\ndef lint(fix: bool = False, paths: list[Path] | None = None):\n"
+        "from typing import Annotated\n"
+        "from livery.footman import bare, group, task\n\n"
+        "@task\ndef lint(fix: bool = False, paths: Annotated[list[Path] | None, bare()] = None):\n"
         '    "Lint."\n\n'
         'docs = group("docs", help="Docs")\n\n'
         '@docs.task\ndef serve():\n    "Serve."\n\n'

@@ -36,6 +36,7 @@ from livery.footman._params import (
 )
 from livery.footman._params import _arg as _ARG
 from livery.footman._params import ask as _ask_marker
+from livery.footman._params import bare as _bare_marker
 from livery.footman._params import default as _default_marker
 from livery.footman._params import forward as _FORWARD
 from livery.footman._params import hidden as _HIDDEN
@@ -118,6 +119,7 @@ class Peeled:
     optional: bool = False  # Arg[T]: an optional trailing positional
     stdin: _stdin_marker | None = None  # bind from the boundary's stdin read
     hidden: bool = False  # out of the listings; still binds, still completes
+    bare: bool = False  # opt in to bare value-taking option mentions (`--opt`)
     default_fn: _default_marker | None = None  # computed default (default(fn))
     container: type = list  # the collection named: list/tuple/set/frozenset
 
@@ -137,6 +139,7 @@ class _Markers(TypedDict):
     optional: bool
     stdin: _stdin_marker | None
     hidden: bool
+    bare: bool
     default_fn: _default_marker | None
 
 
@@ -175,6 +178,7 @@ def peel(ann: Any) -> Peeled:
     ask_marker: ask | None = None
     is_forward = False
     is_hidden = False
+    is_bare = False
     is_optional = False
     stdin_marker: _stdin_marker | None = None
     default_marker: _default_marker | None = None
@@ -212,6 +216,8 @@ def peel(ann: Any) -> Peeled:
                     ask_marker = mark
                 elif mark is _HIDDEN:
                     is_hidden = True
+                elif mark is _bare_marker or isinstance(mark, _bare_marker):
+                    is_bare = True
                 elif mark is _FORWARD:
                     is_forward = True
                 elif mark is _ARG:
@@ -259,6 +265,7 @@ def peel(ann: Any) -> Peeled:
         "optional": is_optional,
         "stdin": stdin_marker,
         "hidden": is_hidden,
+        "bare": is_bare,
         "default_fn": default_marker,
     }
 
@@ -285,6 +292,8 @@ def peel(ann: Any) -> Peeled:
             checks=(*checks, *value.checks),
             doc=doc_text,
             stdin=stdin_marker,
+            hidden=is_hidden,
+            bare=is_bare,
         )
 
     if (kind := collection_of(ann)) is not None:  # list/set/frozenset/tuple[T, ...]
@@ -836,9 +845,8 @@ def _coerce_union(value: str, element: Any) -> Any:
     for member in members:
         _, enum_cls, literal = element_choices(member)
         if enum_cls is not None:
-            for m in enum_cls:
-                if str(m.value) == value or m.name == value:
-                    return m
+            if (matched := enum_member_for(enum_cls, value)) is not None:
+                return matched
         elif literal is not None:
             for lit in literal:
                 if str(lit) == value:

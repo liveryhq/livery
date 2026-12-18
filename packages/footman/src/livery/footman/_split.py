@@ -770,17 +770,18 @@ completer offers right now, or `None` when it cannot be asked."""
 def live_choices(
     where: str, p: dict[str, Any], choices_for: ChoicesFor | None
 ) -> list[str] | None:
-    """A parameter's choices, resolving a dynamic one the first time a value
-    actually needs them.
+    """A parameter's choices, resolving a strict dynamic one on first need.
 
-    Nothing bakes these any more, so `choices` absent means "nobody asked
-    yet" and a present `[]` still means "the completer ran and offered
-    nothing" — the reading `_suggest_only` has always had. The resolved list
-    is written back into the spec, which is this invocation's own dict, so a
-    repeated option (`--tag=a --tag=b`) asks the completer once.
+    Soft completers (`strict=False`) never reject values and may perform
+    unbounded I/O (e.g. forge queries), so they are skipped during validation
+    and help rendering. The resolved strict list is written back into the
+    spec, which is this invocation's own dict, so a repeated option asks the
+    completer once.
     """
-    if "choices" in p or p.get("dynamic") is None or choices_for is None:
+    if "choices" in p or (dynamic := p.get("dynamic")) is None or choices_for is None:
         return p.get("choices")
+    if not dynamic.get("strict"):
+        return None
     fresh = choices_for(where, str(p["name"]))
     if fresh is None:
         return None
@@ -992,6 +993,14 @@ def _parse_globals(
                     None, name, _GLOBAL_HINT.get(canon, "VALUE"), _follower(argv, i)
                 )
             )
+        if (
+            known[name] == "option"
+            and "=" in argv[i]
+            and canon not in value_optional
+            and argv[i].split("=", 1)[1] == ""
+        ):
+            hint = _GLOBAL_HINT.get(canon, "VALUE")
+            raise ChainError(f"{name} requires a non-empty value: {name}={hint}")
         globals_.append(canon + argv[i][len(name) :])
         i += 1
     return globals_, i
@@ -1329,6 +1338,12 @@ def split_chain(
                 # that was going to error anyway can afford to say so.
                 bare_before = tok if len(seg.bare) > before else None
                 continue
+            if (
+                tok.startswith("-")
+                and len(tok) > 1
+                and (misplaced := _misplaced_global(tok)) is not None
+            ):
+                raise ChainError(f"{seg.task}: {misplaced}")
             with _hint_attachment(bare_before, tok):
                 if filled < len(fixed):
                     _consume_positional(seg, tree, fixed[filled], tok, choices_for)
@@ -1429,13 +1444,12 @@ def _consume_option(
         seg.values[cli] = not negated
         return i + 1
 
-    # A value is always `=`-attached, so a bare mention is unambiguous: it
-    # cannot be reading the next token, because that spelling is not in this
-    # grammar. It is legal wherever absence is legal, and records no value —
-    # only presence. A *required* option has no absence to mean, so it still
-    # refuses, with the same teaching it always gave.
+    # A value is always `=`-attached. A bare mention is legal only when the
+    # parameter explicitly opted in with `bare()` (and is not required);
+    # otherwise refuse eagerly with the attachment teaching so `--opt value`
+    # can never silently drop `value` or run it as another task.
     if "=" not in tok:
-        if p.get("required"):
+        if p.get("required") or not p.get("bare"):
             raise ChainError(
                 _expects_value(seg.task, name, "VALUE", _follower(argv, i))
             )

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import Annotated, NamedTuple
 
 import pytest
 
-from livery.footman import _manifest
+from livery.footman import _manifest, bare
 from livery.footman._registry import Group
 from livery.footman._split import ChainError, split_chain
 
@@ -144,25 +144,42 @@ def test_option_equals_form(tree):
     assert seg.values == {"mode": "strict"}
 
 
-def test_a_bare_mention_records_presence_and_no_value(tree):
-    # `--mode` alone is legal wherever absence is: it carries no value, so the
-    # binder runs the same ladder it would with no mention at all. What it adds
-    # is that someone asked, which `given()` reads.
-    (seg,) = segs(tree, "lint --mode")
+def test_a_bare_mention_records_presence_and_no_value():
+    # Opt-in bare(): `--mode` alone carries no value, so the binder runs the
+    # same ladder it would with no mention at all, while `given()` reads True.
+    def tasks(reg):
+        @reg.task
+        def lint(mode: Annotated[str, bare()] = "loose"): ...
+
+    _, bare_tree = build_tree(tasks)
+    (seg,) = segs(bare_tree, "lint --mode")
     assert seg.values == {}
     assert seg.bare == {"mode"}
 
 
-def test_a_bare_mention_before_a_passthrough(tree):
-    (seg,) = segs(tree, "lint --mode -- x")
+def test_a_bare_mention_before_a_passthrough():
+    def tasks(reg):
+        @reg.task
+        def lint(mode: Annotated[str, bare()] = "loose", *extra: str): ...
+
+    _, bare_tree = build_tree(tasks)
+    (seg,) = segs(bare_tree, "lint --mode -- x")
     assert seg.bare == {"mode"}
     assert seg.passthrough == ["x"]
 
 
-def test_a_bare_mention_does_not_disturb_the_tokens_around_it(tree):
-    # Four independent decisions: the task, a bare option, a positional, then a
-    # word with nowhere left to go — which starts the next segment.
-    first, second = segs(tree, "deploy --version prod lint")
+def test_a_bare_mention_does_not_disturb_the_tokens_around_it():
+    # Four independent decisions: the task, a bare()-enabled option, a
+    # positional, then a word with nowhere left to go (next segment).
+    def tasks(reg):
+        @reg.task
+        def deploy(env: str, version: Annotated[str, bare()] = "latest"): ...
+
+        @reg.task
+        def lint(): ...
+
+    _, bare_tree = build_tree(tasks)
+    first, second = segs(bare_tree, "deploy --version prod lint")
     assert first.task == "deploy"
     assert first.bare == {"version"}
     assert first.values == {"env": "prod"}
@@ -170,9 +187,8 @@ def test_a_bare_mention_does_not_disturb_the_tokens_around_it(tree):
 
 
 def test_the_attachment_hint_is_said_once_when_a_task_option_shadows_a_global():
-    # `--jobs` is deploy's own option here and a value-taking global too, so
-    # the resolver's refusal for the stranded `4` is already the attachment
-    # teaching — the wrapper used to append the same sentence a second time.
+    # `--jobs` is deploy's own option here and a value-taking global too;
+    # refusing the bare option leads cleanly with the attachment hint once.
     def tasks(reg):
         @reg.task
         def deploy(jobs: str = "one"): ...
@@ -193,9 +209,8 @@ def test_the_attachment_hint_is_said_once_when_a_task_option_shadows_a_global():
     with pytest.raises(ChainError) as excinfo:
         split_chain(tree, ["ship", "--mode", "quick"])
     message = str(excinfo.value)
-    assert message == (
-        "--mode takes its value attached — did you mean --mode=quick? "
-        "(or 'quick' is not a known task)"
+    assert (
+        message == "ship: --mode takes its value attached — did you mean --mode=quick?"
     )
     assert "(know:" not in message
     assert message.count("did you mean") == 1
@@ -209,6 +224,9 @@ def test_bare_option_followed_by_detached_value_leads_with_attachment_hint():
         @reg.task
         def submit(title: str = ""): ...
 
+        @reg.task
+        def note(title: Annotated[str, bare()] = ""): ...
+
         for index in range(20):
 
             @reg.task(name=f"extra_{index}")
@@ -220,6 +238,17 @@ def test_bare_option_followed_by_detached_value_leads_with_attachment_hint():
         with pytest.raises(ChainError) as excinfo:
             split_chain(tree, ["submit", "--title", value])
         message = str(excinfo.value)
+        assert message == (
+            f"submit: --title takes its value attached — did you mean --title={value}?"
+        )
+        assert "(know:" not in message
+        assert "extra_0" not in message
+
+        # A bare()-enabled option followed by a detached unknown word also
+        # leads cleanly with the attachment hint.
+        with pytest.raises(ChainError) as excinfo:
+            split_chain(tree, ["note", "--title", value])
+        message = str(excinfo.value)
         assert message.startswith(
             f"--title takes its value attached — did you mean --title={value}?"
         )
@@ -227,9 +256,11 @@ def test_bare_option_followed_by_detached_value_leads_with_attachment_hint():
         assert "(know:" not in message
         assert "extra_0" not in message
 
-    # Bare presence with no trailing unknown word still works (grammar intact).
-    (seg,) = split_chain(tree, ["submit", "--title"])[1]
-    assert seg.task == "submit"
+    # Bare presence refuses without bare(), and works with bare().
+    with pytest.raises(ChainError, match="--title expects a value"):
+        split_chain(tree, ["submit", "--title"])
+    (seg,) = split_chain(tree, ["note", "--title"])[1]
+    assert seg.task == "note"
     assert seg.bare == {"title"}
 
 

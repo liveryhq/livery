@@ -1345,9 +1345,20 @@ def given(name: str) -> bool:
     return name in ctx.given
 
 
+def _is_attended(ctx: Context | None) -> bool:
+    """Whether a prompt may safely read from a human on stdin.
+
+    Returns False off a terminal, or whenever `--no-input`, `--dry-run`, or
+    `--json` (`machine_read`) is active.
+    """
+    if ctx is not None and (ctx.no_input or ctx.dry_run or ctx.machine_read):
+        return False
+    return _stdin_is_tty()
+
+
 def attended() -> bool:
     """Whether a prompt would reach a human: stdin is a real terminal and the
-    run was not declared unattended (`--no-input`, `--dry-run`).
+    run was not declared unattended (`--no-input`, `--dry-run`, `--json`).
 
     The question `prompt()`/`confirm()`/`select()` already answer for
     themselves by degrading to their defaults — `attended()` is for changing
@@ -1359,8 +1370,7 @@ def attended() -> bool:
     requires `@task(interactive=True)`, because owning the terminal under
     parallelism is a separate question from someone being there to answer.
     """
-    ctx = current()
-    return not (ctx.no_input or ctx.dry_run) and _stdin_is_tty()
+    return _is_attended(current())
 
 
 def dry_run() -> bool:
@@ -2285,10 +2295,16 @@ def prompt(
                 "prompt() takes one value — for several, use "
                 "select(multiple=True) or declare a parameter (Many[…])"
             )
-    if ctx.no_input or ctx.dry_run:
+    if ctx.no_input or ctx.dry_run or ctx.machine_read:
         if default is not None:
             return Secret(default) if secret else default
-        why = "--no-input is set" if ctx.no_input else "a dry-run is unattended"
+        why = (
+            "--no-input is set"
+            if ctx.no_input
+            else "--json is set"
+            if ctx.machine_read
+            else "a dry-run is unattended"
+        )
         raise RuntimeError(
             f"prompt(): {why}, so nothing can be asked. Pass a "
             f"default, or supply the value as a task parameter (a CLI flag)."
@@ -2323,7 +2339,7 @@ def confirm(message: str, *, default: bool = False) -> bool:
     ctx = _guard_interactive("confirm()")
     if ctx.assume_yes:
         return True
-    if ctx.no_input or ctx.dry_run:
+    if not _is_attended(ctx):
         return default
     reply = _prompt_core(
         f"{message} {'[Y/n]' if default else '[y/N]'} ",
@@ -2389,7 +2405,7 @@ def select(
         options,
         multiple=multiple,
         default=default,
-        no_input=ctx.no_input or ctx.dry_run,
+        no_input=ctx.no_input or ctx.dry_run or ctx.machine_read,
     )
 
 

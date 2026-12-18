@@ -523,6 +523,8 @@ def _marker_keys(
         # machine reading the manifest is exactly who is meant to find it;
         # only the listing a human reads leaves it out.
         spec["hidden"] = True
+    if peeled.bare:
+        spec["bare"] = True
     if peeled.ask is not None and peeled.ask.secret:
         # A secret parameter never publishes values: no baked choices, no
         # completer run — the flag completes, its value stays yours.

@@ -35,9 +35,9 @@ A declared default becomes the **offer** rather than a reason not to ask:
 def release(version: Annotated[str, ask()] = "patch"): ...
 ```
 
-`fm release` asks `version [patch]:` and Enter takes `patch`. Naming the option
-bare, as `fm release --version`, skips the question entirely, because the caller
-has already said "the declared one".
+`fm release` asks `version [patch]:` and Enter takes `patch`. An option that
+opts into `bare()` can also be named bare (`fm release --version`) to accept
+the declared default without prompting.
 
 The choices can be computed at run time, too: pair `ask()` with a
 [`suggest()` completer](typing.md#dynamic-completion) and its values become a
