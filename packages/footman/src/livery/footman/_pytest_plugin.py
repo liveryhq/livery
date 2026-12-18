@@ -619,10 +619,172 @@ def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, object, object
     return (yield)
 
 
+def _resolve_relative(package: str, level: int, mod: str | None) -> str | None:
+    """Resolve a relative ``from`` import against *package*, or ``None`` if invalid."""
+    if level == 0:
+        return mod
+    if not package:
+        return None
+    parts = package.split(".")
+    up = level - 1
+    if up >= len(parts):
+        return None
+    base = parts[: len(parts) - up]
+    if mod:
+        base.append(mod)
+    return ".".join(base)
+
+
+def _attr_from_module(node: Any, mod_aliases: dict[str, str]) -> tuple[str, str] | None:
+    """If *node* reads ``<imported_module>.<attr>``, return ``(module_name, attr)``."""
+    import ast
+
+    if not isinstance(node, ast.Attribute):
+        return None
+    parts: list[str] = [node.attr]
+    cur: ast.expr = node.value
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if not isinstance(cur, ast.Name) or cur.id not in mod_aliases:
+        return None
+    parts.reverse()
+    base = mod_aliases[cur.id]
+    attr = parts[-1]
+    if len(parts) == 1:
+        return (base, attr)
+    return (f"{base}.{'.'.join(parts[:-1])}", attr)
+
+
+def _is_type_checking_guard(test: Any) -> bool:
+    """Whether an ``if`` test is ``TYPE_CHECKING`` or ``typing.TYPE_CHECKING``."""
+    import ast
+
+    if isinstance(test, ast.Name):
+        return test.id == "TYPE_CHECKING"
+    return isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+
+
+def _module_copy_origins(
+    module: Any,
+) -> tuple[dict[str, tuple[str, str]], set[str]]:
+    """Return module-level copy bindings ``{local: (src_mod, attr)}`` and star sources.
+
+    Only inspects module-level statements (including ``if`` / ``try`` / ``with``
+    blocks outside ``if TYPE_CHECKING:``), skipping functions and classes. Returns
+    empty collections when *module* has no readable Python source file.
+    """
+    import ast
+    from pathlib import Path
+
+    filename = getattr(module, "__file__", None)
+    if not isinstance(filename, str) or not filename.endswith(".py"):
+        return {}, set()
+    try:
+        tree = ast.parse(Path(filename).read_text(encoding="utf-8"), filename=filename)
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return {}, set()
+
+    package = getattr(module, "__package__", None)
+    pkg = package if isinstance(package, str) else ""
+    mod_aliases: dict[str, str] = {}
+    origins: dict[str, tuple[str, str]] = {}
+    stars: set[str] = set()
+
+    def walk(stmts: list[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    if alias.asname:
+                        mod_aliases[alias.asname] = alias.name
+                        origins.pop(alias.asname, None)
+                    else:
+                        top = alias.name.split(".", 1)[0]
+                        mod_aliases[top] = top
+                        origins.pop(top, None)
+            elif isinstance(stmt, ast.ImportFrom):
+                src = _resolve_relative(pkg, stmt.level, stmt.module)
+                if not src:
+                    continue
+                for alias in stmt.names:
+                    if alias.name == "*":
+                        stars.add(src)
+                    else:
+                        local = alias.asname or alias.name
+                        origins[local] = (src, alias.name)
+                        mod_aliases[local] = f"{src}.{alias.name}"
+            elif isinstance(stmt, ast.Assign):
+                origin = _attr_from_module(stmt.value, mod_aliases)
+                if origin is None and isinstance(stmt.value, ast.Name):
+                    origin = origins.get(stmt.value.id)
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name):
+                        if origin is not None:
+                            origins[target.id] = origin
+                        else:
+                            origins.pop(target.id, None)
+            elif isinstance(stmt, ast.AnnAssign):
+                if isinstance(stmt.target, ast.Name) and stmt.value is not None:
+                    origin = _attr_from_module(stmt.value, mod_aliases)
+                    if origin is None and isinstance(stmt.value, ast.Name):
+                        origin = origins.get(stmt.value.id)
+                    if origin is not None:
+                        origins[stmt.target.id] = origin
+                    else:
+                        origins.pop(stmt.target.id, None)
+            elif isinstance(
+                stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            ):
+                origins.pop(stmt.name, None)
+            elif isinstance(stmt, ast.If):
+                if not _is_type_checking_guard(stmt.test):
+                    walk(stmt.body)
+                walk(stmt.orelse)
+            elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                walk(stmt.body)
+                for handler in stmt.handlers:
+                    walk(handler.body)
+                walk(stmt.orelse)
+                walk(stmt.finalbody)
+            elif isinstance(stmt, ast.With):
+                walk(stmt.body)
+
+    walk(tree.body)
+    return origins, stars
+
+
+def _matches_origin(
+    binding_name: str,
+    origins: dict[str, tuple[str, str]],
+    stars: set[str],
+    owner_name: str,
+    attr_name: str,
+) -> bool:
+    """Whether *binding_name* was provably copied from ``owner_name.attr_name``."""
+    origin = origins.get(binding_name)
+    if origin is not None:
+        src_mod, orig_name = origin
+        if orig_name != attr_name:
+            return False
+        return src_mod == owner_name or owner_name.startswith(f"{src_mod}.")
+    if binding_name == attr_name:
+        return any(
+            src == owner_name or owner_name.startswith(f"{src}.") for src in stars
+        )
+    return False
+
+
 def _restore_copies(monkeypatch: pytest.MonkeyPatch, before: frozenset[str]) -> None:
-    """Put the originals back in the modules loaded since *before*."""
+    """Put the originals back in the modules loaded since *before*.
+
+    Only restores attributes that were provably copied from a patched module
+    owner (``from owner import name`` or module-attribute assignment), leaving
+    each stand-in's defining module and unrelated stdlib or third-party modules
+    untouched even when they share object identity.
+    """
     import contextlib
     import sys
+    import types
 
     try:
         # The value monkeypatch records for an attribute the owner did
@@ -643,25 +805,57 @@ def _restore_copies(monkeypatch: pytest.MonkeyPatch, before: frozenset[str]) -> 
     ]
     if not loaded:
         return
-    originals: dict[tuple[int, str], object] = {}
-    replaced: dict[int, object] = {}
+    originals: dict[tuple[int, str], tuple[types.ModuleType, str, object]] = {}
+    replaced: dict[int, list[tuple[types.ModuleType, str, object]]] = {}
+    patched_owners: set[int] = set()
     for owner, name, value in patches:
+        if not isinstance(owner, types.ModuleType):
+            continue
+        patched_owners.add(id(owner))
         key = (id(owner), name)
         if key in originals:
             # A later patch of the same attribute: the value it replaced
             # was an earlier patch's.
-            replaced[id(value)] = originals[key]
+            entry = originals[key]
+            if entry[2] is not NOTSET:
+                replaced.setdefault(id(value), []).append(entry)
         else:
-            originals[key] = value
-    for owner, name, _value in patches:
+            originals[key] = (owner, name, value)
+    for owner, name, orig in originals.values():
+        if orig is NOTSET:
+            continue
         with contextlib.suppress(AttributeError):
-            replaced[id(getattr(owner, name))] = originals[(id(owner), name)]
-    replaced = {key: value for key, value in replaced.items() if value is not NOTSET}
+            current = getattr(owner, name)
+            replaced.setdefault(id(current), []).append((owner, name, orig))
+    if not replaced:
+        return
     for module in loaded:
+        if id(module) in patched_owners:
+            continue
         names = getattr(module, "__dict__", {})
+        mod_name = getattr(module, "__name__", None)
+        candidates: list[
+            tuple[str, object, list[tuple[types.ModuleType, str, object]]]
+        ] = []
         for name, value in list(names.items()):
             if isinstance(value, _SHARED):
                 continue
-            original = replaced.get(id(value), value)
-            if original is not value:
-                names[name] = original
+            entries = replaced.get(id(value))
+            if not entries:
+                continue
+            # Never overwrite an object in its own defining module.
+            if mod_name and getattr(value, "__module__", None) == mod_name:
+                continue
+            candidates.append((name, value, entries))
+        if not candidates:
+            continue
+        origins, stars = _module_copy_origins(module)
+        if not origins and not stars:
+            continue
+        for name, value, entries in candidates:
+            for owner, attr_name, original in entries:
+                if original is not value and _matches_origin(
+                    name, origins, stars, owner.__name__, attr_name
+                ):
+                    names[name] = original
+                    break

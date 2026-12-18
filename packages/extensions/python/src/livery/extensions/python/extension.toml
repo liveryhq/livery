@@ -183,6 +183,18 @@ reads = [
 ]
 widens = [{ set = "graph" }]
 
+# os.kill(pid, 0) sends CTRL_C_EVENT on Windows instead of probing process
+# liveness; callers must use livery.footman.alive(pid).
+[phases.lint.no-kill-zero]
+main = "livery.extensions.python._kill_zero:no_kill_zero"
+
+[phases.lint.no-kill-zero.inputs]
+reads = [
+    { category = "source", suffixes = [".py"] },
+    { set = "tasks" },
+]
+widens = [{ set = "graph" }]
+
 # The root contract's [python] table.
 [contract.root.python]
 types = ["table"]

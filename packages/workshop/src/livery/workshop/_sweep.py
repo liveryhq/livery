@@ -12,9 +12,7 @@ loop workspace report belongs to ``livery-workshop-e2e``.
 
 from __future__ import annotations
 
-import hashlib
 import os
-from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -51,54 +49,6 @@ def _common_git_dir(root: Path) -> Path | None:
         return None
     raw = Path(res.stdout.strip())
     return (raw if raw.is_absolute() else (root / raw)).resolve()
-
-
-def _lease_prefix(common_dir: Path) -> str:
-    """Stable 16-hex-character filename prefix for *common_dir*'s active leases."""
-    return hashlib.sha256(str(common_dir.resolve()).encode("utf-8")).hexdigest()[:16]
-
-
-def _pid_alive(pid: int) -> bool:
-    """Whether process *pid* currently exists on this machine."""
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
-def _other_live_leases(common_dir: Path, cache_dir: Path) -> bool:
-    """Whether another live process holds an active lease for *common_dir*.
-
-    Stale lease files for dead processes are unlinked as a side effect.
-    """
-    lease_dir = cache_dir / "git-active"
-    if not lease_dir.is_dir():
-        return False
-    prefix = f"{_lease_prefix(common_dir)}-"
-    me = os.getpid()
-    found_live = False
-    for entry in lease_dir.iterdir():
-        if not entry.name.startswith(prefix):
-            continue
-        suffix = entry.name[len(prefix) :]
-        if not suffix.isdigit():
-            continue
-        pid = int(suffix)
-        if pid == me:
-            continue
-        if _pid_alive(pid):
-            found_live = True
-        else:
-            with suppress(OSError):
-                entry.unlink(missing_ok=True)
-    return found_live
 
 
 def _objects_disk_bytes(objects_dir: Path) -> int:
@@ -225,7 +175,9 @@ def _has_any_lock(common_dir: Path, gitdirs: list[Path]) -> bool:
 
 def _is_checkout_idle(root: Path, common_dir: Path, cache_dir: Path) -> bool:
     """Whether *root* and every linked worktree are completely idle for repacking."""
-    if _other_live_leases(common_dir, cache_dir):
+    import livery.footman as footman
+
+    if git.other_active_leases(root, cache_dir, alive=footman.alive):
         return False
     gitdirs = _worktree_gitdirs(root, common_dir)
     if gitdirs is None:

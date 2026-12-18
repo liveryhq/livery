@@ -175,6 +175,7 @@ class Result(int):
     _env: dict[str, str] | None
     _cwd: Path | None
     _dry_run: bool
+    _cancelled: bool
 
     def __new__(
         cls,
@@ -194,11 +195,13 @@ class Result(int):
         env: dict[str, str] | None = None,
         cwd: Path | None = None,
         dry_run: bool = False,
+        cancelled: bool = False,
     ) -> Result:
         self = super().__new__(cls, code)
         object.__setattr__(self, "_env", env)
         object.__setattr__(self, "_cwd", cwd)
         object.__setattr__(self, "_dry_run", dry_run)
+        object.__setattr__(self, "_cancelled", cancelled)
         object.__setattr__(self, "_timed_out", timed_out)
         object.__setattr__(self, "_address", address)
         object.__setattr__(self, "_started", started)
@@ -347,6 +350,11 @@ class Result(int):
     def dry_run(self) -> bool:
         """Whether this result was rehearsed under `--dry-run` rather than run live."""
         return self._dry_run
+
+    @property
+    def cancelled(self) -> bool:
+        """Whether this step was cut off at a checkpoint by fail-fast or Ctrl-C."""
+        return self._cancelled
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(

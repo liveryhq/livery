@@ -1,6 +1,6 @@
 # Footman effects, `--plan`, safe `--dry-run`, and CLI execution safety
 
-Status: in progress (Phases D1 to D4 complete and audited 2026-12-18; Phase D5 pending; Plan 2 derived from `../livery-review/REVIEW.md`, `footman-cli.md`, `footman-exec.md`, `footman-cache.md`, `footman-docs.md`, `cli-ux.md`, `git-library.md`, and `ext-native-deploy.md`, aligned with `../livery-planning/docs/20260817-typed-call-fabric.md`).
+Status: complete (Phases D1 to D5 complete and audited 2026-12-18; Plan 2 derived from `../livery-review/REVIEW.md`, `footman-cli.md`, `footman-exec.md`, `footman-cache.md`, `footman-docs.md`, `cli-ux.md`, `git-library.md`, and `ext-native-deploy.md`, aligned with `../livery-planning/docs/20260817-typed-call-fabric.md`).
 
 ## Design principles
 
@@ -138,8 +138,13 @@ Each phase is small enough to land gate-green and merge alone.
   - Add a `[phases.lint.no-kill-zero]` AST lint step (alongside `[phases.lint.path-sort]`, scanning `source` and `tasks` across every workspace using `livery-extensions-python`) that forbids `os.kill(..., 0)` (including `from os import kill` and `sig=0`) anywhere outside an explicit `sys.platform == "win32"`-guarded POSIX liveness helper (`livery.footman._gc`, `livery.strongroom._store`, `livery.git._ops`), pointing authors at `livery.footman.alive(pid)`.
 
 **Acceptance:**
-- [ ] `fm test packages/footman packages/git packages/workshop packages/extensions/python` exits 0 with new regression tests proving: `fm -j=1 test publish` skips `publish` when `test` fails; lane-waiting siblings and pending retries do not start after fail-fast; a generator step cancelled by fail-fast or Ctrl-C (including under `-k`) raises and never returns `None` with code `0`; `_restore_copies` leaves `csv.StringIO`, `fakes.FakeClient`, `net.fetch_offline`, and `PurePosixPath` intact while still restoring true imported copies; `livery.git` and `workshop._sweep` contain zero unguarded `os.kill(pid, 0)` calls on Windows; and `lint.no-kill-zero` refuses `os.kill(pid, 0)` / `from os import kill; kill(pid, 0)` while accepting `livery.footman.alive(pid)` and `os.kill(pid, signal.SIGTERM)`.
-- [ ] `fm check` exits 0 (including `lint.no-kill-zero`).
+- [x] `fm test packages/footman packages/git packages/workshop packages/extensions/python` exits 0 with new regression tests proving: `fm -j=1 test publish` skips `publish` when `test` fails; lane-waiting siblings and pending retries do not start after fail-fast; a generator step cancelled by fail-fast or Ctrl-C (including under `-k`) raises and never returns `None` with code `0`; `_restore_copies` leaves `csv.StringIO`, `fakes.FakeClient`, `net.fetch_offline`, and `PurePosixPath` intact while still restoring true imported copies; `livery.git` and `workshop._sweep` contain zero unguarded `os.kill(pid, 0)` calls on Windows; and `lint.no-kill-zero` refuses `os.kill(pid, 0)` / `from os import kill; kill(pid, 0)` while accepting `livery.footman.alive(pid)` and `os.kill(pid, signal.SIGTERM)`.
+- [x] `fm check` exits 0 (including `lint.no-kill-zero`).
+
+**Audit (2026-12-18):**
+- Re-ran `fm -C=.claude/worktrees/plan2-d5 test packages/footman packages/git packages/workshop packages/extensions/python` -> exit 0 (4,981 tests passed across all 4 packages: footman 2,510 at 93.1% >= 92.0%, git 198 at 99.7% local with 0 uncovered changed lines, extensions/python 150 at 99.6% local with `_kill_zero.py` at 100.0% line and branch coverage, workshop 2,123).
+- Re-ran `fm -C=.claude/worktrees/plan2-d5 check` -> exit 0 (all workspace units green, including `format`, `lint` with `lint.no-kill-zero`, `typecheck` across mypy/basedpyright/pyrefly/ty/astro, `layering.*`, `security.check`, `drift.check`, `docs.*`, `examples.pytest`, and full workspace `test.pytest`).
+- Verified Ground-Truth Contracts #6 and #7 hold (preserving `livery.git` zero-footman core and zero unguarded `os.kill(pid, 0)` calls) with new suites `packages/footman/tests/test_failfast_and_cancel.py` (5 tests), `packages/extensions/python/tests/test_kill_zero.py` (3 tests), expanded `packages/footman/tests/test_pytest_plugin.py`, `packages/git/tests/test_git_snapshot_quarantine.py`, and updated `packages/workshop/tests/test_workshop_store_ergonomics.py` + `python` capability-block goldens.
 
 ## Temporary, replaced by
 
