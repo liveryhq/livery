@@ -182,13 +182,17 @@ def test_the_clean_heal_reships_and_lands(
     # skipped, the re-push re-arms, and the merge lands on the healed
     # head.
     from livery.extensions.workflow._submit import submit_flow
-    from livery.workshop import _reconcile
+    from livery.workshop import _rebase, _reconcile
     from livery.workshop._verdict import EXIT_BEHIND
 
     calls = {"follows": 0}
 
-    def integrate(root: Path, base: str) -> None:
+    def fake_merge_branch(
+        root: Path, *, base: str = "main", remote: str = "origin", **_kw: Any
+    ) -> _rebase.RebaseResult:
+        del root
         calls["integrated"] = True
+        return _rebase.RebaseResult("completed", "feat/1-heal", f"{remote}/{base}")
 
     def head_sha(root: Path) -> str:
         return ("b" if calls.get("integrated") else "a") * 40
@@ -197,7 +201,8 @@ def test_the_clean_heal_reships_and_lands(
         git, "push", lambda root, branch: None
     )  # the fake owns the remote
     monkeypatch.setattr(git, "fetch", lambda root: None)
-    monkeypatch.setattr(git, "integrate", integrate)
+    monkeypatch.setattr(_rebase, "merge_branch", fake_merge_branch)
+    monkeypatch.setattr("livery.workshop.merge_branch", fake_merge_branch)
     monkeypatch.setattr(git, "head_sha", head_sha)
     monkeypatch.setattr(git, "current_branch", lambda root: "feat/1-heal")
     monkeypatch.setattr(git, "head_subject", lambda root: "feat: heal")
@@ -241,6 +246,58 @@ def test_the_clean_heal_reships_and_lands(
     assert calls.get("integrated") is True
     merged = repo.pr.get(number)
     assert merged is not None and merged.merged
+
+
+def test_self_heal_reports_unresolved_conflicts_when_merge_branch_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When `merge_branch` stops on authored conflicts in self-heal, submit fails."""
+    from livery.extensions.workflow._submit import submit_flow
+    from livery.workshop import _rebase
+    from livery.workshop._verdict import EXIT_CONFLICTS
+
+    def stopped_merge(
+        root: Path, *, base: str = "main", remote: str = "origin", **_kw: Any
+    ) -> _rebase.RebaseResult:
+        del root
+        return _rebase.RebaseResult(
+            "stopped",
+            "feat/1-conflict",
+            f"{remote}/{base}",
+            remaining_conflicts=("src/app.py",),
+        )
+
+    monkeypatch.setattr(git, "push", lambda root, branch: None)
+    monkeypatch.setattr(git, "fetch", lambda root: None)
+    monkeypatch.setattr(git, "head_sha", lambda root: "a" * 40)
+    monkeypatch.setattr(git, "current_branch", lambda root: "feat/1-conflict")
+    monkeypatch.setattr(git, "head_subject", lambda root: "feat: conflict")
+    monkeypatch.setattr(git, "head_body", lambda root: "")
+    monkeypatch.setattr(git, "head_message", lambda root: ("feat: conflict", ""))
+    monkeypatch.setattr(git, "subjects_ahead", lambda root, base: ["feat: conflict"])
+    monkeypatch.setattr(_rebase, "merge_branch", stopped_merge)
+    monkeypatch.setattr("livery.workshop.merge_branch", stopped_merge)
+
+    fake = FakeForge()
+    fake.create_repo(OWNER, NAME, private=True, description="t")
+    repo = fake.repository(OWNER, NAME)
+    fake.push(OWNER, NAME, "feat/1-conflict")
+
+    def conflict_follow(*_args: Any, **_kwargs: Any) -> Any:
+        raise SystemExit(EXIT_CONFLICTS)
+
+    monkeypatch.setattr(
+        "livery.extensions.workflow._submit.follow_pull_request", conflict_follow
+    )
+    with pytest.raises(_FAILURES, match=r"unresolved conflicts: src/app\.py"):
+        submit_flow(
+            repo,
+            tmp_path,
+            armed=True,
+            local_check=False,
+            interval=0,
+            timeout=5,
+        )
 
 
 def test_release_verify_refuses_each_malformed_shape(tmp_path: Path) -> None:

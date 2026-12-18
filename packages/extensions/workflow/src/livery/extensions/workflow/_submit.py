@@ -1259,22 +1259,21 @@ def submit_flow(
                 )
                 disarm_before_push(repo, root, plan.branch, head_repo=fork.fork_owner)
                 before = git.head_sha(root)
-                try:
-                    if fork.base_remote != "origin":
-                        git.integrate(root, plan.base, remote=fork.base_remote)
-                    else:
-                        git.integrate(root, plan.base)
-                except git.GitError as exc2:
+                from livery.workshop import continue_on_moved_code, merge_branch
+
+                result = merge_branch(root, base=plan.base, remote=fork.base_remote)
+                if result.status == "stopped":
+                    listed = ", ".join(result.remaining_conflicts)
+                    prog = footman.prog()
                     fail(
-                        f"the merge stopped on a conflict; resolve it, commit,"
-                        f" and re-run `{footman.prog()} submit`:\n{exc2}"
+                        f"the merge stopped on unresolved conflicts: {listed}\n"
+                        f"  resolve it, commit (via `{prog} rebase --continue` or"
+                        f" `{prog} commit`), and re-run `{prog} submit`"
                     )
                 # The merge can bring the code this process runs, and the
                 # gate must judge the merged tree with the code it carries:
                 # the rest is a fresh submit on that code. Re-running the
                 # verb is the recovery, so nothing is lost by the handoff.
-                from livery.workshop import continue_on_moved_code
-
                 continue_on_moved_code(root, before, git.head_sha(root), verb="submit")
                 if local_check:
                     _gate(root=root, base=plan.base)
