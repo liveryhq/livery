@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -72,39 +71,49 @@ def test_fail_fast_j1_skips_queued_successor_without_running_body(
     assert not (tmp_path / "published.txt").exists()
 
 
-def test_fail_fast_skips_lane_waiting_sibling() -> None:
+def test_fail_fast_skips_lane_waiting_sibling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A task blocked waiting on a lane never starts its body after fail-fast."""
+    from livery.footman import _globals
+
     ran: list[str] = []
     lane_entered = threading.Event()
-    release_lane = threading.Event()
+    waiter_parked = threading.Event()
     deploy_lane = lane("deploy", reason="serialise deploys")
+
+    real_wait_note = _globals._wait_note
+
+    def spy_wait_note(name: str, lane_name: str, what: str, holder: str | None) -> None:
+        if name == "waiter":
+            waiter_parked.set()
+        real_wait_note(name, lane_name, what, holder)
+
+    monkeypatch.setattr(_globals, "_wait_note", spy_wait_note)
 
     def tasks(reg: Group) -> None:
         @reg.task(lanes=(deploy_lane,), atomic=True)
         def holder() -> None:
             ran.append("holder")
             lane_entered.set()
-            release_lane.wait(timeout=5)
+            assert _context._aborting.wait(timeout=5)
 
-        @reg.task(lanes=(deploy_lane,))
+        @reg.task
+        def wait_for_holder() -> None:
+            assert lane_entered.wait(timeout=5)
+
+        @reg.task(pre=[wait_for_holder], lanes=(deploy_lane,))
         def waiter() -> None:
             ran.append("waiter")
 
-        @reg.task
+        @reg.task(pre=[wait_for_holder])
         def boom() -> None:
-            assert lane_entered.wait(timeout=5)
-            # Give waiter a moment to queue on the lane before failing.
-            time.sleep(0.05)
-            try:
-                raise SystemExit(1)
-            finally:
-                # Release holder shortly after fail-fast triggers so waiter wakes up.
-                threading.Timer(0.05, release_lane.set).start()
+            assert waiter_parked.wait(timeout=5)
+            raise SystemExit(1)
 
     reg, segs = _plan(tasks, "holder waiter boom")
     results = {r.task: r for r in run_plan(reg, segs, sequential=False, jobs=4)}
-    assert "holder" in ran
-    assert "waiter" not in ran
+    assert ran == ["holder"]
     assert not results["boom"].ok
     assert results["waiter"].state == "skipped"
 
@@ -119,7 +128,7 @@ def test_fail_fast_skips_pending_retry() -> None:
         def flaky() -> None:
             attempts.append(len(attempts) + 1)
             attempt1_done.set()
-            time.sleep(0.08)
+            assert _context._aborting.wait(timeout=5)
             raise SystemExit(1)
 
         @reg.task
