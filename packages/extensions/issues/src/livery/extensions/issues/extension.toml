@@ -4,6 +4,7 @@
 
 [extension]
 description = "Optional work-tracking extension: mounts `fm issue.*`, links `fm start` and `fm submit` to issues via task overrides, and enables repository issues via static governance."
+tags = ["workflow"]
 api-version = 1
 # Layers issue-linked start/submit overrides over the trunk+PR workflow.
 requires = ["workflow"]

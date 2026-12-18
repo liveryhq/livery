@@ -73,7 +73,7 @@ def test_an_unknown_key_in_extension_toml_refuses_naming_the_file_and_the_neares
     assert refused == (
         f"{package / 'extension.toml'}:\n"
         "  [extension] has no key 'levels': it takes api-version, description,"
-        " dormant-until, plugin, requires"
+        " dormant-until, plugin, requires, tags"
     )
     refused = _refusal(package, STEP + "input = {}\n")
     assert "[phases.lint.acme] has no key 'input'" in refused

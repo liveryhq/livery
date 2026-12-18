@@ -3,7 +3,7 @@
 # own; an edit anywhere else is drift.
 [src]
 include = ["packages/**/src"]
-exclude = ["packages/tools-site", "packages/website"]
+exclude = ["packages/extensions-site", "packages/tools-site", "packages/website"]
 
 [environment]
 # Every platform at once (ty checks the union), 3.11 floor.

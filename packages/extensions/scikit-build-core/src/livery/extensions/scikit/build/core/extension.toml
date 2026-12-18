@@ -12,6 +12,7 @@
 
 [extension]
 description = "A Python package with a C/C++ extension module built via scikit-build-core and CMake (no Conan required): deferred toolroom installs, dependency-aware editable rebuilds and test narrowing, host or cibuildwheel wheel releases, and optional pure fallbacks."
+tags = ["python", "cpp", "bindings", "build", "packaging"]
 api-version = 1
 plugin = "livery.extensions.scikit.build.core"
 requires = ["python", "cpp"]

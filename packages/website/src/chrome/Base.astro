@@ -6,6 +6,7 @@ interface Props {
   description: string;
   canonicalUrl: string;
   ogImage?: string;
+  bodyClass?: string;
 }
 
 const {
@@ -13,6 +14,7 @@ const {
   description,
   canonicalUrl,
   ogImage = "https://livery.sh/og-card.png",
+  bodyClass,
 } = Astro.props;
 ---
 <!DOCTYPE html>
@@ -47,7 +49,7 @@ const {
       } catch (_) {}
     </script>
   </head>
-  <body>
+  <body class={bodyClass}>
     <slot />
     <script>
       import { mountThemeSwitcher } from "./theme";

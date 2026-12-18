@@ -120,6 +120,32 @@ if TYPE_CHECKING:
 #: The declaration file's name, beside the package an entry point names.
 FILE = "extension.toml"
 
+#: Pattern every entry in ``[extension] tags`` must match: lowercase kebab-case.
+TAG_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+
+def _parse_tags(raw: Any, path: Path) -> tuple[str, ...]:
+    """Validate and deduplicate ``[extension] tags`` entries."""
+    if not raw:
+        return ()
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    for item in raw:
+        tag = str(item)
+        if not TAG_PATTERN.match(tag):
+            raise DeclarationError(
+                f"{path}: [extension] tags entry {tag!r} must be lowercase kebab-case"
+                f" (matching {TAG_PATTERN.pattern})"
+            )
+        if tag in seen_set:
+            raise DeclarationError(
+                f"{path}: [extension] tags lists {tag!r} more than once"
+            )
+        seen.append(tag)
+        seen_set.add(tag)
+    return tuple(seen)
+
+
 #: The workshop API version a declaration takes when it names none.
 API_VERSION = 1
 
@@ -305,6 +331,8 @@ class Declaration:
         description: What the extension does, in a sentence or two,
             which the agent's guidance and the site's development pages
             open its block with; empty for none.
+        tags: Lowercase kebab-case keywords from ``[extension] tags``,
+            in declared order.
         api_version: The workshop API version it is written for.
         plugin: The footman plugin carrying its verbs; empty for none.
         requires: The extensions it cannot work without.
@@ -354,6 +382,7 @@ class Declaration:
     package: str
     path: Path
     description: str = ""
+    tags: tuple[str, ...] = ()
     api_version: int = API_VERSION
     plugin: str = ""
     requires: tuple[str, ...] = ()
@@ -598,6 +627,8 @@ class DeclMeta:
     env: tuple[DeclaredVariable, ...]
     fragments: tuple[DeclaredOutput, ...]
     target_fragments: Mapping[str, tuple[DeclaredOutput, ...]]
+    description: str = ""
+    tags: tuple[str, ...] = ()
 
 
 _META_CACHE: dict[tuple[str, str, Path, str], DeclMeta] = {}
@@ -653,6 +684,8 @@ def declaration_meta(extension: str, package: str) -> DeclMeta | None:
             for target, held in raw_for.items()
             if isinstance(held, dict) and held.get("fragments")
         },
+        description=str(identity.get("description", "")).strip(),
+        tags=_parse_tags(identity.get("tags", ()), path),
     )
     _META_CACHE[key] = found
     return found
@@ -1050,6 +1083,7 @@ def _read(
         package,
         path,
         description=str(identity.get("description", "")).strip(),
+        tags=_parse_tags(identity.get("tags", ()), path),
         api_version=int(identity.get("api-version", API_VERSION)),
         plugin=str(identity.get("plugin", "")),
         requires=tuple(str(name) for name in identity.get("requires", ())),

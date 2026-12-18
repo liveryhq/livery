@@ -3,6 +3,7 @@
 
 [extension]
 description = "Cross-forge merge queue: orders labelled pull requests FIFO (serial, batched, or speculative), keeps heads up to date with base, evicts conflicts and red CI, and merges green entries."
+tags = ["workflow", "git"]
 api-version = 1
 # The footman plugin that carries the `fm queue.*` verbs.
 plugin = "livery.extensions.queue"

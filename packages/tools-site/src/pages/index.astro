@@ -13,17 +13,17 @@ import Footer from "@livery/chrome/Footer.astro";
     <div class="hero-grid" aria-hidden="true"></div>
     <div class="container hero-inner">
       <div class="hero-top">
-        <div>
-          <div class="eyebrow mono">
-            <span id="source-dot" class="dot-ok"></span>
-            <span id="source-mode-label">Loading index...</span>
-          </div>
-          <h1>Verified tool index for livery</h1>
+        <div class="hero-title-row">
+          <h1>Tools</h1>
           <p class="hero-sub">
-            Developer tools for toolroom. Every version is checked by SHA-256 and works reproducibly across Linux, macOS, and Windows.
+            Verified tool index for livery. Checked by SHA-256 across Linux, macOS, and Windows.
           </p>
         </div>
         <div class="stats-strip mono">
+          <span class="stat-pill">
+            <span id="source-dot" class="dot-ok"></span>
+            <span id="source-mode-label">Loading...</span>
+          </span>
           <span class="stat-pill" id="stat-tools"><strong>--</strong> tools</span>
           <span class="stat-pill" id="stat-versions"><strong>--</strong> versions</span>
           <button type="button" class="stat-pill" id="stat-licenses">Licenses</button>
@@ -33,14 +33,14 @@ import Footer from "@livery/chrome/Footer.astro";
       <div id="search-controls">
         <div class="search-row">
           <div class="search-box">
-            <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
             </svg>
-            <input id="search-input" type="search" placeholder="Search tools, descriptions, entry points, or hosts..." autocomplete="off" />
+            <input id="search-input" type="search" placeholder="Search tools, descriptions, entry points, or platforms..." autocomplete="off" />
             <span class="search-kbd mono">/</span>
           </div>
 
-          <select id="host-filter" class="select-ctl mono" aria-label="Filter by host">
+          <select id="host-filter" class="select-ctl mono" aria-label="Filter by platform">
             <option value="">All platforms</option>
             <option value="macos-arm">macos-arm</option>
             <option value="macos-x64">macos-x64</option>
@@ -63,12 +63,12 @@ import Footer from "@livery/chrome/Footer.astro";
   </section>
 
   <main id="workspace-main" class="container workspace">
-    <section aria-label="Tool list">
+    <section class="list-pane" aria-label="Tool list">
       <div class="list-meta">
         <span id="results-count" class="mono tabular">Loading tools...</span>
-        <button id="clear-filters" type="button" class="btn-ghost" style="display:none; padding: 0.2rem 0.55rem;">Clear filters</button>
+        <button id="clear-filters" type="button" class="btn-ghost" style="display:none; padding: 0.16rem 0.5rem; font-size:0.71rem;">Clear</button>
       </div>
-      <div id="tool-list" class="tool-list"></div>
+      <div id="tool-list" class="tool-list" tabindex="0" aria-label="Tools (use up and down arrows to browse)"></div>
     </section>
 
     <aside class="inspector" aria-label="Tool details" id="inspector">
@@ -76,7 +76,7 @@ import Footer from "@livery/chrome/Footer.astro";
     </aside>
   </main>
 
-  <Footer active="tools" siteName="tools.livery.sh" />
+  <Footer active="tools" siteName="tools.livery.sh" compact={true} />
 
   <dialog id="info-modal">
     <div class="modal-head">

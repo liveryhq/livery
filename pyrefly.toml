@@ -7,7 +7,7 @@
 # spell it without the typing_extensions backport as a runtime dependency.
 preset = "default"
 project-includes = ["packages/**/src"]
-project-excludes = ["packages/tools-site", "packages/website"]
+project-excludes = ["packages/extensions-site", "packages/tools-site", "packages/website"]
 # Both path heuristics off: a checkout under a dot-directory (a
 # `.claude/worktrees/` worktree) silently skips every include, and the
 # check fails on "no files matched". At the root neither setting

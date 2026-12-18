@@ -6,6 +6,7 @@
 
 [extension]
 description = "The Rust Markdown formatter and linter rumdl, over the workspace's Markdown files, configured by the root .rumdl.toml; under --fix they rewrite the files."
+tags = ["markdown", "linter", "formatter"]
 api-version = 1
 
 [phases.format.rumdl]

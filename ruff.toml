@@ -4,7 +4,7 @@
 line-length = 88
 target-version = "py311"
 src = ["packages/**/src", "packages/**/tests", "tests"]
-extend-exclude = ["packages/tools-site", "packages/website"]
+extend-exclude = ["packages/extensions-site", "packages/tools-site", "packages/website"]
 # The cache lives with the workshop's state, never in the root.
 cache-dir = ".workshop/.cache/ruff"
 

@@ -4,6 +4,7 @@
 
 [extension]
 description = "Astro static sites: dependencies synced on pinned Node, typechecked with astro check, built into a named static output, link-checked over the built HTML, and previewed through fm run."
+tags = ["web", "build", "linter", "typechecker"]
 api-version = 1
 
 # Astro checks (Node/npm/astro check/build/link-check) are platform-neutral;

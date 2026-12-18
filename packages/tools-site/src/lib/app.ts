@@ -36,6 +36,51 @@ function esc(value: unknown): string {
     .replace(/"/g, "&quot;");
 }
 
+const OCTOCAT_SVG = `<svg class="inline-emoji" viewBox="0 0 16 16" fill="currentColor" aria-label="octocat" role="img"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>`;
+
+const EMOJI_SHORTCODES: Record<string, string> = {
+  octocat: OCTOCAT_SVG,
+  octopus: "🐙",
+  rocket: "🚀",
+  zap: "⚡",
+  sparkles: "✨",
+  package: "📦",
+  wrench: "🔧",
+  hammer: "🔨",
+  gear: "⚙️",
+  crab: "🦀",
+  snake: "🐍",
+  whale: "🐳",
+  lock: "🔒",
+  shield: "🛡️",
+  mag: "🔍",
+  bug: "🐛",
+  book: "📖",
+  books: "📚",
+  memo: "📝",
+  art: "🎨",
+  fire: "🔥",
+  star: "⭐",
+  checkered_flag: "🏁",
+  white_check_mark: "✅",
+  warning: "⚠️",
+  computer: "💻",
+  globe_with_meridians: "🌐",
+  link: "🔗",
+  bulb: "💡",
+  label: "🏷️",
+  stopwatch: "⏱️",
+  tada: "🎉",
+  wave: "👋",
+  heart: "❤️",
+};
+
+function formatDescription(value: string): string {
+  return esc(value).replace(/:([a-z0-9_+-]+):/g, (match, code: string) => {
+    return EMOJI_SHORTCODES[code] ?? match;
+  });
+}
+
 function hostShort(host: string): string {
   return host
     .replace("macos-", "mac/")
@@ -79,7 +124,7 @@ export function mountToolsApp(): void {
     licenses: string | null;
     hasCatalog: boolean;
     query: string;
-    kind: string;
+    selectedKinds: Set<string>;
     host: string;
     onlyTyped: boolean;
     sort: "name" | "date" | "versions";
@@ -97,7 +142,7 @@ export function mountToolsApp(): void {
     licenses: null,
     hasCatalog: false,
     query: "",
-    kind: "",
+    selectedKinds: new Set(),
     host: "",
     onlyTyped: false,
     sort: "name",
@@ -132,6 +177,19 @@ export function mountToolsApp(): void {
     byId("stat-versions").innerHTML = `<strong>${totalVersions}</strong> versions`;
   }
 
+  function toggleKind(kind: string, multi: boolean): void {
+    if (multi) {
+      if (state.selectedKinds.has(kind)) state.selectedKinds.delete(kind);
+      else state.selectedKinds.add(kind);
+    } else if (state.selectedKinds.size === 1 && state.selectedKinds.has(kind)) {
+      state.selectedKinds.clear();
+    } else {
+      state.selectedKinds.clear();
+      state.selectedKinds.add(kind);
+    }
+    renderAll();
+  }
+
   function renderChips(): void {
     const counts: Record<string, number> = {};
     for (const t of state.tools) {
@@ -141,15 +199,15 @@ export function mountToolsApp(): void {
     const kinds = Object.entries(counts).sort((a, b) => b[1] - a[1]);
 
     const row = byId("kind-chips");
-    row.innerHTML = "";
+    row.innerHTML = `<span class="chip-label mono" title="Click to filter; Shift+click to combine multiple kinds">Source</span>`;
 
     const allBtn = document.createElement("button");
     allBtn.type = "button";
     allBtn.className = "chip mono";
-    allBtn.setAttribute("aria-pressed", String(state.kind === ""));
+    allBtn.setAttribute("aria-pressed", String(state.selectedKinds.size === 0));
     allBtn.textContent = `all (${state.tools.length})`;
     allBtn.onclick = () => {
-      state.kind = "";
+      state.selectedKinds.clear();
       renderAll();
     };
     row.appendChild(allBtn);
@@ -158,11 +216,11 @@ export function mountToolsApp(): void {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "chip mono";
-      btn.setAttribute("aria-pressed", String(state.kind === k));
+      btn.setAttribute("aria-pressed", String(state.selectedKinds.has(k)));
+      btn.title = "Click to filter · Shift+click to combine";
       btn.textContent = `${k} (${n})`;
-      btn.onclick = () => {
-        state.kind = state.kind === k ? "" : k;
-        renderAll();
+      btn.onclick = (e) => {
+        toggleKind(k, e.shiftKey);
       };
       row.appendChild(btn);
     }
@@ -189,7 +247,7 @@ export function mountToolsApp(): void {
   function filteredTools(): CatalogTool[] {
     const q = state.query.trim().toLowerCase();
     let list = state.tools.filter((t) => {
-      if (state.kind && t.kind !== state.kind) return false;
+      if (state.selectedKinds.size > 0 && !state.selectedKinds.has(t.kind)) return false;
       if (state.host && !t.hosts.includes(state.host)) return false;
       if (state.onlyTyped && !t.has_surface) return false;
       if (!q) return true;
@@ -224,9 +282,11 @@ export function mountToolsApp(): void {
   function renderList(): void {
     const list = filteredTools();
     const container = byId("tool-list");
-    byId("results-count").textContent = `Showing ${list.length} of ${state.tools.length} tools`;
+    byId("results-count").textContent = `${list.length} of ${state.tools.length} tools`;
 
-    const hasFilters = Boolean(state.query || state.kind || state.host || state.onlyTyped);
+    const hasFilters = Boolean(
+      state.query || state.selectedKinds.size > 0 || state.host || state.onlyTyped,
+    );
     byId("clear-filters").style.display = hasFilters ? "inline-flex" : "none";
 
     if (!list.length) {
@@ -250,17 +310,17 @@ export function mountToolsApp(): void {
           (t.hydrated === false ? "Loading..." : "No description recorded.");
 
         return `
-          <button type="button" class="tool-card${active}" data-tool="${esc(t.name)}">
-            <div class="tool-card-top">
+          <button type="button" class="tool-row${active}" data-tool="${esc(t.name)}">
+            <div class="tool-row-top">
               <span class="tool-name-wrap">
                 <span class="tool-name">${esc(t.name)}</span>
                 ${t.kind !== "loading" ? `<span class="badge ${esc(t.kind)}">${esc(t.kind)}</span>` : ""}
                 ${t.has_surface ? `<span class="badge typed">typed</span>` : ""}
               </span>
-              <span class="mono tabular muted" style="font-size:0.78rem;">${esc(t.latest || "-")}</span>
+              <span class="mono tabular muted" style="font-size:0.71rem;">${esc(t.latest || "-")}</span>
             </div>
-            <div class="tool-desc">${esc(descText)}</div>
-            <div class="tool-card-foot">
+            <div class="tool-desc">${formatDescription(descText)}</div>
+            <div class="tool-row-foot">
               <span class="host-dots">${hostsPreview}</span>
               <span class="mono tabular">${t.version_count ? `${t.version_count} ver` : ""} ${t.latest_date ? `· ${esc(t.latest_date.slice(0, 10))}` : ""}</span>
             </div>
@@ -269,10 +329,10 @@ export function mountToolsApp(): void {
       })
       .join("");
 
-    container.querySelectorAll<HTMLButtonElement>(".tool-card").forEach((btn) => {
+    container.querySelectorAll<HTMLButtonElement>(".tool-row").forEach((btn) => {
       btn.addEventListener("click", () => {
         const name = btn.dataset.tool;
-        if (name) void selectTool(name);
+        if (name) void selectTool(name, true, false);
       });
     });
   }
@@ -290,7 +350,7 @@ export function mountToolsApp(): void {
     return `[toolroom]\nrequires = ["${req}"]`;
   }
 
-  async function selectTool(name: string, updateHash = true): Promise<void> {
+  async function selectTool(name: string, updateHash = true, scrollRow = false): Promise<void> {
     const idx = state.tools.findIndex((t) => t.name === name);
     if (idx < 0) return;
     const meta = state.tools[idx];
@@ -304,6 +364,10 @@ export function mountToolsApp(): void {
       history.replaceState(null, "", `#${name}`);
     }
     renderList();
+    if (scrollRow) {
+      const active = document.querySelector(`.tool-row[data-tool="${CSS.escape(name)}"]`);
+      active?.scrollIntoView({ block: "nearest" });
+    }
 
     const inspector = byId("inspector");
     inspector.innerHTML = `<div class="empty-state" style="border:0;">Loading <span class="mono">${esc(name)}</span>...</div>`;
@@ -592,7 +656,7 @@ export function mountToolsApp(): void {
             ${meta.has_surface ? `<a class="btn-ghost mono" href="https://docs.livery.sh/packages/toolroom/tools/${esc(meta.name)}/" target="_blank" rel="noopener">Docs &#8599;</a>` : ""}
           </div>
         </div>
-        <p class="inspector-desc">${esc(meta.description || "No description recorded.")}</p>
+        <p class="inspector-desc">${formatDescription(meta.description || "No description recorded.")}</p>
       </div>
 
       <div class="snippet-box">
@@ -702,6 +766,7 @@ export function mountToolsApp(): void {
   };
 
   function showAwaitingPublish(): void {
+    document.body.classList.remove("app-shell");
     byId("source-dot").className = "dot-warn";
     byId("source-mode-label").textContent = "Index publishing soon";
     byId("search-controls").style.display = "none";
@@ -772,7 +837,7 @@ export function mountToolsApp(): void {
     });
     byId<HTMLButtonElement>("clear-filters").addEventListener("click", () => {
       state.query = "";
-      state.kind = "";
+      state.selectedKinds.clear();
       state.host = "";
       state.onlyTyped = false;
       searchInput.value = "";
@@ -782,7 +847,8 @@ export function mountToolsApp(): void {
 
     window.addEventListener("keydown", (e) => {
       const activeTag = document.activeElement?.tagName;
-      if (e.key === "/" && document.activeElement !== searchInput && activeTag !== "INPUT") {
+      if (modal.open) return;
+      if (e.key === "/" && document.activeElement !== searchInput && activeTag !== "INPUT" && activeTag !== "TEXTAREA") {
         e.preventDefault();
         searchInput.focus();
       } else if (e.key === "Escape" && document.activeElement === searchInput) {
@@ -790,6 +856,14 @@ export function mountToolsApp(): void {
         state.query = "";
         renderList();
         searchInput.blur();
+      } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && activeTag !== "SELECT" && activeTag !== "TEXTAREA") {
+        const list = filteredTools();
+        if (!list.length) return;
+        e.preventDefault();
+        const curIdx = list.findIndex((x) => x.name === state.selectedName);
+        const delta = e.key === "ArrowDown" ? 1 : -1;
+        const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(list.length - 1, curIdx + delta));
+        void selectTool(list[nextIdx].name, true, true);
       }
     });
 

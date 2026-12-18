@@ -4,6 +4,7 @@
 
 [extension]
 description = "Pages site-hosting destination: deploys built sites to GitHub Pages and GitLab Pages via host-keyed CI contributions, refusing on Gitea."
+tags = ["deploy", "web", "docs"]
 api-version = 1
 plugin = "livery.extensions.pages"
 

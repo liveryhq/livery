@@ -5,6 +5,7 @@
 
 [extension]
 description = "SSH static-site destination extension: pure-stdlib tar-over-SSH deployment with atomic swaps and key redaction."
+tags = ["deploy", "web"]
 api-version = 1
 plugin = "livery.extensions.ssh"
 

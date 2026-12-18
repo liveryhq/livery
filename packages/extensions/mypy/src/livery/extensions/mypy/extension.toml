@@ -7,6 +7,7 @@
 
 [extension]
 description = "The type checker mypy, run once for each of linux, darwin and win32, over the python files the root mypy.ini names."
+tags = ["python", "typechecker"]
 api-version = 1
 
 [phases.typecheck.mypy]

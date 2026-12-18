@@ -204,7 +204,7 @@ def test_a_declaration_with_an_unknown_key_or_a_dangling_reference_breaks_the_cl
     assert _names(Subject("acme_kit_extension"), "declaration-validates") == [
         f"declaration-validates: extension acme_kit_extension: {declaration}:\n"
         "  [extension] has no key 'level': it takes api-version, description,"
-        " dormant-until, plugin, requires; the mount refuses the extension"
+        " dormant-until, plugin, requires, tags; the mount refuses the extension"
     ]
     declaration.write_text(
         '[phases.lint.acme]\nmain = "acme_kit_extension._steps:judge"\n'

@@ -3,6 +3,7 @@
 
 [extension]
 description = "Python distributions: each package's version stamped, its wheel and sdist built, published and verified, its suite run against the installed wheel, and the layering rules over the python sources. Its run phase starts the scripts a pyproject.toml names."
+tags = ["python", "packaging", "build", "linter"]
 api-version = 1
 
 # Python package registry metadata ([registries.python]) lives in base

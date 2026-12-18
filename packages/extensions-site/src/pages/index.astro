@@ -1,0 +1,128 @@
+---
+import Footer from "@livery/chrome/Footer.astro";
+import Header from "@livery/chrome/Header.astro";
+import Base from "../layouts/Base.astro";
+import { CORE_TAGS, loadExtensionsCatalog } from "../lib/catalog";
+
+const extensions = loadExtensionsCatalog();
+const officialCount = extensions.filter((e) => e.origin === "official").length;
+const thirdPartyCount = extensions.filter((e) => e.origin === "third-party").length;
+const catalogJson = JSON.stringify({
+  core_tags: CORE_TAGS,
+  extensions,
+}).replace(/</g, "\\u003c");
+---
+<Base
+  title="extensions.livery.sh: Official and community integrations for livery workshop"
+  description="Browse and filter official and community extensions for livery workshop by language, check, tool, and package type."
+>
+  <Header active="extensions" />
+
+  <section id="top" class="hero-band">
+    <div class="hero-grid" aria-hidden="true"></div>
+    <div class="container hero-inner">
+      <div class="hero-top">
+        <div class="hero-title-row">
+          <h1>Extensions</h1>
+          <p class="hero-sub">Official and community integrations for livery workshop.</p>
+        </div>
+        <div class="hero-right">
+          <span class="stat-pill mono"><strong>{officialCount}</strong> official</span>
+          {thirdPartyCount > 0 && (
+            <span class="stat-pill mono"><strong>{thirdPartyCount}</strong> third-party</span>
+          )}
+          <button type="button" class="btn-primary" id="open-submit">+ Submit extension</button>
+        </div>
+      </div>
+
+      <div class="search-row">
+        <div class="search-box">
+          <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" />
+          </svg>
+          <input id="search-input" type="search" placeholder="Search by language, tool, check, or package type..." autocomplete="off" />
+          <span class="search-kbd mono">/</span>
+        </div>
+
+        <div class="origin-seg" role="group" aria-label="Filter by source">
+          <button type="button" class="origin-btn" data-origin="all" aria-pressed="true">All</button>
+          <button type="button" class="origin-btn" data-origin="official" aria-pressed="false">Official</button>
+          <button type="button" class="origin-btn" data-origin="third-party" aria-pressed="false">Third-party</button>
+        </div>
+
+        <select id="sort-select" class="select-ctl" aria-label="Sort extensions">
+          <option value="official">Sort: Official first</option>
+          <option value="name">Sort: Name (A-Z)</option>
+          <option value="package-types">Sort: Package types first</option>
+        </select>
+      </div>
+
+      <div class="tag-bar" id="tag-bar"></div>
+    </div>
+  </section>
+
+  <main class="container workspace">
+    <section class="list-pane" aria-label="Extension list">
+      <div class="list-meta">
+        <span id="results-count" class="mono tabular">{extensions.length} of {extensions.length} extensions</span>
+        <div class="list-meta-actions">
+          <button id="toggle-pkg-types" type="button" class="chip mono" aria-pressed="false" title="Show extensions that define new package types">package types</button>
+          <button id="clear-filters" type="button" class="btn-ghost" style="display:none; padding: 0.16rem 0.5rem; font-size:0.71rem;">Clear</button>
+        </div>
+      </div>
+      <div id="ext-list" class="ext-list" tabindex="0" aria-label="Extensions (use up and down arrows to browse)"></div>
+    </section>
+
+    <aside class="inspector" aria-label="Extension details" id="inspector"></aside>
+  </main>
+
+  <Footer active="extensions" siteName="extensions.livery.sh" compact={true} />
+
+  <dialog id="submit-modal">
+    <div class="modal-head">
+      <div>
+        <strong class="mono" style="font-size:0.95rem;">Submit a third-party extension</strong>
+        <div class="muted" style="font-size:0.74rem;">Public Git repository URL &rarr; tag check &rarr; maintainer review</div>
+      </div>
+      <button type="button" class="btn-ghost mono" id="close-submit">Close</button>
+    </div>
+    <div class="modal-body">
+      <div>
+        <label class="field-lbl" for="sub-repo">Public repository URL</label>
+        <input id="sub-repo" class="field-in mono" type="url" placeholder="https://github.com/your-org/livery-ext-rust" />
+      </div>
+
+      <div>
+        <label class="field-lbl" for="sub-tags">Check tags before submitting (comma-separated)</label>
+        <input id="sub-tags" class="field-in mono" type="text" placeholder="e.g. rust, linter, build, testing" />
+        <div class="muted" style="font-size:0.74rem; margin-top:0.25rem;">
+          Syntax: lowercase kebab-case (<span class="mono">^[a-z0-9]+(?:-[a-z0-9]+)*$</span>). Close matches to core tags are highlighted automatically.
+        </div>
+        <div id="fuzzy-results" class="fuzzy-results"></div>
+      </div>
+
+      <div class="review-steps">
+        <strong>How review works</strong>
+        <ol>
+          <li>Include <span class="mono">extension.toml</span> (with <span class="mono">description</span> and <span class="mono">tags</span>) and a <span class="mono">workshop.extensions</span> entry point in <span class="mono">pyproject.toml</span>.</li>
+          <li>Prefer documented core tags where they fit, and add custom kebab-case domain tags (such as <span class="mono">rust</span> or <span class="mono">unreal</span>) when needed.</li>
+          <li>Submissions are reviewed manually before listing. Third-party extensions always display their repository author and a <span class="mono">third-party</span> badge.</li>
+        </ol>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn-ghost" id="btn-apply-suggestions">Apply all tag fixes</button>
+        <div class="modal-btn-group">
+          <button type="button" class="btn-ghost" id="btn-copy-submission">Copy summary</button>
+          <button type="button" class="btn-primary" id="btn-open-issue">Open review issue on GitHub &#8599;</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <script id="extensions-catalog-data" type="application/json" set:html={catalogJson}></script>
+  <script>
+    import { mountExtensionsApp } from "../lib/app";
+    mountExtensionsApp();
+  </script>
+</Base>

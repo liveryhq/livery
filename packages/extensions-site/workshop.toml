@@ -1,0 +1,10 @@
+extensions = ["astro"]
+name = "livery-extensions-site"
+description = "The extensions.livery.sh extension directory: an Astro static site listing official and reviewed third-party livery workshop extensions."
+
+[docs]
+api = false
+
+[[depends]]
+path = "packages/website"
+kind = "tool"
