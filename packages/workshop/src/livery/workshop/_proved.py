@@ -5684,6 +5684,162 @@ def proved_unit_keys(
     return result
 
 
+def _known_runners_for_root(root: Path) -> tuple[str, ...]:
+    """Configured default and optional runners for *root*, or empty when absent."""
+    from livery.workshop._contract import load_contract
+    from livery.workshop._runners import allowed_runners
+
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return ()
+    return allowed_runners(load_contract(contract_path).get("ci") or {})
+
+
+def non_degraded_legs(
+    proved_tree: ProvedTree,
+    *,
+    known_runners: Sequence[str] = (),
+) -> frozenset[str]:
+    """Legs in *proved_tree.legs* whose runner is not in *proved_tree.degraded*."""
+    if not proved_tree.degraded:
+        return frozenset(proved_tree.legs)
+    from livery.workshop._runners import runner_of_leg
+
+    degraded_set = set(proved_tree.degraded)
+    return frozenset(
+        leg
+        for leg in proved_tree.legs
+        if runner_of_leg(leg, known_runners) not in degraded_set
+    )
+
+
+def affected_recorded_items(
+    root: Path,
+    changed_paths: Sequence[str],
+    *,
+    store: git.StateStore | None = None,
+    bases: Sequence[str] = (MAIN,),
+    legs: Sequence[str] = (),
+    fetch_on_miss: bool = False,
+    local: bool = False,
+) -> tuple[dict[str, tuple[str, ...]], str]:
+    """Map ``step -> sorted affected items`` from base item read-sets.
+
+    Scans recorded item-level rows under ``proved/<base>/<leg>`` (and
+    ``proved-local`` when *local* is true) for any item whose newest
+    read-set's ``files`` or ``absent`` intersects *changed_paths*, or
+    whose recorded ``dirs`` digest changed for an ancestor of a changed
+    path. Missing refs return ``({}, "")``; a real store read failure
+    returns ``({}, reason)`` so callers fail open.
+    """
+    if not changed_paths:
+        return {}, ""
+    from livery.workshop._ci_context import state_store
+
+    changed_set = {_normalize_relpath(p) for p in changed_paths if p}
+    if not changed_set:
+        return {}, ""
+    changed_ancestors: set[str] = set()
+    for rel in changed_set:
+        cur = rel.rpartition("/")[0]
+        while cur:
+            changed_ancestors.add(cur)
+            cur = cur.rpartition("/")[0]
+        changed_ancestors.add(".")
+    target_store = state_store(root) if store is None else store
+    dir_cache: dict[str, str] = {}
+
+    def _dir_digest(directory: str) -> str:
+        cached = dir_cache.get(directory)
+        if cached is None:
+            cached = dir_listing_digest(root, directory)
+            dir_cache[directory] = cached
+        return cached
+
+    def _scan_rows(
+        found: git.Rows,
+        hits: dict[str, set[str]],
+    ) -> None:
+        blob_hits: dict[str, bool] = {}
+        for raw in found.rows:
+            row = UnitRow.from_dict(raw.data)
+            entry = next((e for e in row.entries if e.read_set), None)
+            if entry is None:
+                continue
+            blob_key = entry.read_set
+            matched = blob_hits.get(blob_key)
+            if matched is None:
+                text = found.blobs.get(read_set_blob_name(blob_key))
+                if text is None:
+                    matched = False
+                else:
+                    try:
+                        blob_data = json.loads(text)
+                    except ValueError:
+                        blob_data = None
+                    if isinstance(blob_data, Mapping):
+                        rs = ItemReadSet.from_dict(blob_data)
+                        matched = bool(changed_set & set(rs.files)) or bool(
+                            changed_set & set(rs.absent)
+                        )
+                        if not matched and rs.dirs:
+                            overlap = changed_ancestors & set(rs.dirs)
+                            if overlap:
+                                matched = any(
+                                    _dir_digest(d) != rs.dirs[d] for d in overlap
+                                )
+                    else:
+                        matched = False
+                blob_hits[blob_key] = matched
+            if matched:
+                hits.setdefault(row.step, set()).add(row.target)
+
+    def _scan() -> tuple[dict[str, tuple[str, ...]], str]:
+        hits: dict[str, set[str]] = {}
+        if local:
+            local_found = LOCAL.rows(target_store)
+            if not local_found.failed and local_found.rows:
+                _scan_rows(local_found, hits)
+        series_keys: list[tuple[str, str]] = []
+        if legs:
+            for base in bases:
+                base_slug = git.slug(base)
+                for leg in legs:
+                    series_keys.append((base_slug, git.slug(leg)))
+        else:
+            for base in bases:
+                listed = FAMILY.listed(target_store, base)
+                if listed is None:
+                    return {}, "proved store unavailable"
+                series_keys.extend(
+                    (parts[0], parts[1]) for parts in listed if len(parts) == 2
+                )
+        for base_slug, leg_slug in sorted(set(series_keys)):
+            found = FAMILY.at(base_slug, leg_slug).rows(target_store)
+            if found.failed:
+                return {}, found.reason
+            if found.rows:
+                _scan_rows(found, hits)
+        return {step: tuple(sorted(items)) for step, items in sorted(hits.items())}, ""
+
+    if fetch_on_miss:
+        prefixes = (
+            tuple(
+                f"{FAMILY.name}/{git.slug(base)}/{git.slug(leg)}"
+                for base in bases
+                for leg in legs
+            )
+            if legs
+            else tuple(f"{FAMILY.name}/{git.slug(base)}/" for base in bases)
+        )
+        with (
+            contextlib.suppress(git.GitError),
+            git.remote_snapshot(target_store, fetch=prefixes),
+        ):
+            return _scan()
+    return _scan()
+
+
 def _tree_proved_for_legs(
     root: Path,
     sha: str,
@@ -5692,7 +5848,7 @@ def _tree_proved_for_legs(
     store: git.StateStore,
     fetch_on_miss: bool,
 ) -> bool:
-    """Whether `TREES` records *sha*'s git tree as proved across every leg in *legs*."""
+    """Whether `TREES` records *sha*'s tree as proved and non-degraded across *legs*."""
     try:
         tree_id = git.run(root, "rev-parse", f"{sha}:").strip()
     except git.GitError:
@@ -5706,13 +5862,16 @@ def _tree_proved_for_legs(
             git.remote_snapshot(store, fetch=(TREES.name,)),
         ):
             stamped, _ = read_proved_tree(root, tree_id, store=store)
-    return stamped is not None and set(legs).issubset(set(stamped.legs))
+    if stamped is None:
+        return False
+    known = _known_runners_for_root(root)
+    return set(legs).issubset(non_degraded_legs(stamped, known_runners=known))
 
 
 def base_proved(
     root: Path, base: str, *, store: git.StateStore | None = None
 ) -> tuple[bool, str]:
-    """Whether ``proved/main/*`` or ``proved/trees`` vouches for ``origin/<base>``."""
+    """Whether ``proved/trees`` vouches for ``origin/<base>`` on non-degraded legs."""
     from livery.workshop._ci_context import state_store
     from livery.workshop._triggers import check_legs
 
@@ -5730,17 +5889,7 @@ def base_proved(
         root, sha, legs, store=target_store, fetch_on_miss=store is None
     ):
         return True, ""
-    for leg in legs:
-        found = FAMILY.series(MAIN, git.slug(leg)).rows(target_store)
-        if found.failed:
-            return False, found.reason
-        if not any(
-            entry.sha == sha and entry.counts.get(GREEN, 0) > 0 and not entry.flaky
-            for raw in found.rows
-            for entry in UnitRow.from_dict(raw.data).entries
-        ):
-            return False, ""
-    return True, ""
+    return False, ""
 
 
 #: Provenance kind on a `ProvedTree` stamp in ``proved/trees``.
@@ -6843,19 +6992,14 @@ def promote_proved_tree_to_main(
     if proved_tree.branch == MAIN:
         return True, ""
     from livery.workshop._ci_context import state_store
-    from livery.workshop._contract import read_contract
-    from livery.workshop._runners import allowed_runners, runner_of_leg
+    from livery.workshop._runners import runner_of_leg
     from livery.workshop._shard import platform_leg
 
     target_store = state_store(root) if store is None else store
     branch_slug = git.slug(proved_tree.branch.strip().removeprefix("refs/heads/"))
     if proved_tree.degraded:
         degraded_set = set(proved_tree.degraded)
-        known_runners = (
-            allowed_runners(read_contract(root).get("ci") or {})
-            if (root / PROJECT_FILE).is_file()
-            else ()
-        )
+        known_runners = _known_runners_for_root(root)
         effective_legs = [
             leg
             for leg in expected_legs

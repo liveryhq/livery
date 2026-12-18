@@ -508,7 +508,12 @@ def run_test(
     packages no pytest starts, since one handed no path would collect
     the whole configuration.
     """
-    from livery.workshop import TRIGGER_VARIABLE, WORKSPACE_TESTS
+    from livery.workshop import (
+        TRIGGER_VARIABLE,
+        WORKSPACE_TESTS,
+        mark_unit_skipped,
+        record_target_verdicts,
+    )
 
     env = dict(os.environ)
     effective_trigger = _resolve_trigger(trigger, env)
@@ -521,6 +526,7 @@ def run_test(
     picked: list[str] = []
     item_picked: list[str] = []
     session_picked: list[str] = []
+    session_pkgs: list[str] = []
     for package in packages:
         # The workspace's own tests are a unit whose directory is its
         # own: the leg stores them keyed by the whole tree.
@@ -532,6 +538,7 @@ def run_test(
             picked.extend(targets)
             if package.test_selection == "off":
                 session_picked.extend(targets)
+                session_pkgs.append(package.path)
             else:
                 item_picked.extend(targets)
     explicit = _has_explicit_targets(root, pytest_args)
@@ -541,6 +548,7 @@ def run_test(
     if not dirs and not explicit:
         names = ", ".join(package.path for package in packages)
         print(f"  tests: no test directory in {names}; nothing to collect")
+        mark_unit_skipped()
         return
     pytest_args = _apply_trigger_marker(pytest_args, effective_trigger)
     from livery.workshop import ci_run
@@ -588,6 +596,12 @@ def run_test(
                 result = pytest.opts(in_process=False, env=sess_env, nofail=True)(
                     *session_dirs, *sess_args
                 )
+                sess_verdict = (
+                    "green"
+                    if result.code == 0
+                    else ("skipped" if result.code == EXIT_NO_TESTS else "red")
+                )
+                record_target_verdicts(dict.fromkeys(session_pkgs, sess_verdict))
                 if result.code != 0:
                     print(result.stdout, end="")
                     print(result.stderr, end="")
@@ -658,9 +672,14 @@ def run_test(
                     desk_env,
                     pytest_args,
                 )
-                pytest.opts(in_process=False, env=sess_env)(
-                    *session_dirs, *metered, *sess_args
-                )
+                try:
+                    pytest.opts(in_process=False, env=sess_env)(
+                        *session_dirs, *metered, *sess_args
+                    )
+                except BaseException:
+                    record_target_verdicts(dict.fromkeys(session_pkgs, "red"))
+                    raise
+                record_target_verdicts(dict.fromkeys(session_pkgs, "green"))
             else:
                 failures = desk_item_runner(
                     *pytest_args,

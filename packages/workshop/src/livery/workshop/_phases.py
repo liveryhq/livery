@@ -900,6 +900,7 @@ class _Unit:
         "package",
         "record",
         "subset",
+        "target_verdicts",
         "title",
         "verdict",
     )
@@ -918,6 +919,7 @@ class _Unit:
         self.done = threading.Event()
         self.failed = False
         self.verdict = "unfinished"
+        self.target_verdicts: dict[str, str] = {}
         self.needs: list[_Unit] = []
 
 
@@ -1012,6 +1014,11 @@ def walk_steps(
     held = replace(
         ctx, _steps={record.name: record for record in records}, _given=given
     )
+    effective_skip = (
+        _unskip_needed_prerequisites(held, ordered, skip_units, given=given)
+        if skip_units and not fixing
+        else skip_units
+    )
     units: list[_Unit] = []
     superseded_cache: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
     for record in ordered:
@@ -1022,7 +1029,7 @@ def walk_steps(
         if record.scope != PACKAGE:
             if held.is_test_routes_only and record.phase != "test":
                 continue
-            if skip_units:
+            if effective_skip:
                 if record.extensions:
                     judged_pkgs = tuple(
                         p
@@ -1047,12 +1054,12 @@ def walk_steps(
                         unproved_pkgs = tuple(
                             p
                             for p in judged_pkgs
-                            if f"{record.name}@{p.path}" not in skip_units
+                            if f"{record.name}@{p.path}" not in effective_skip
                         )
                         suite_needs_run = (
                             suite_judged
                             and suite is not None
-                            and f"{record.name}@{suite.path}" not in skip_units
+                            and f"{record.name}@{suite.path}" not in effective_skip
                         )
                         if not unproved_pkgs and not suite_needs_run:
                             continue
@@ -1066,16 +1073,16 @@ def walk_steps(
                             )
                             units.append(_Unit(record, None, subset=unit_subset))
                             continue
-                    elif f"{record.name}@." in skip_units:
+                    elif f"{record.name}@." in effective_skip:
                         continue
-                elif f"{record.name}@." in skip_units:
+                elif f"{record.name}@." in effective_skip:
                     continue
             units.append(_Unit(record, None))
             continue
         for package in members(held):
             if not judges_package(record, held, package):
                 continue
-            if skip_units and f"{record.name}@{package.path}" in skip_units:
+            if effective_skip and f"{record.name}@{package.path}" in effective_skip:
                 continue
             cache_key = (package.path, record.phase)
             if cache_key not in superseded_cache:
@@ -1133,9 +1140,24 @@ def _collect_unit_outcomes(
         reads_files,
     )
 
+    def _verdict_for(unit: _Unit, target: str) -> str:
+        if not unit.target_verdicts:
+            return unit.verdict
+        if target in unit.target_verdicts:
+            return unit.target_verdicts[target]
+        if unit.verdict == "red":
+            return "unfinished"
+        return unit.verdict
+
     for unit in units:
         if unit.package is not None:
-            outcomes.append(StepOutcome(unit.record, unit.package.path, unit.verdict))
+            outcomes.append(
+                StepOutcome(
+                    unit.record,
+                    unit.package.path,
+                    _verdict_for(unit, unit.package.path),
+                )
+            )
             continue
         record = unit.record
         if record.extensions:
@@ -1154,7 +1176,11 @@ def _collect_unit_outcomes(
                 ):
                     outcomes.append(StepOutcome(record, package.path, "skipped"))
                 else:
-                    outcomes.append(StepOutcome(record, package.path, unit.verdict))
+                    outcomes.append(
+                        StepOutcome(
+                            record, package.path, _verdict_for(unit, package.path)
+                        )
+                    )
             from livery.workshop._ci_context import run_context
             from livery.workshop._runners import suite_runs_on_leg
 
@@ -1175,7 +1201,9 @@ def _collect_unit_outcomes(
                 ):
                     outcomes.append(StepOutcome(record, suite.path, "skipped"))
                 else:
-                    outcomes.append(StepOutcome(record, suite.path, unit.verdict))
+                    outcomes.append(
+                        StepOutcome(record, suite.path, _verdict_for(unit, suite.path))
+                    )
             if not matched_any:
                 outcomes.append(StepOutcome(record, ".", unit.verdict))
         else:
@@ -1485,6 +1513,117 @@ def _filter_missing_inputs(
     return [unit for unit in units if id(unit) not in dropped]
 
 
+def _prerequisite_needs_rerun(
+    ctx: PhaseContext,
+    prereq: StepRecord,
+    consumer: StepRecord,
+    package: Package | None,
+) -> bool:
+    """Whether proved prerequisite *prereq* must re-run before *consumer*."""
+    from livery.workshop._queries import COMPILE_COMMANDS, answer
+
+    if prereq.phase == consumer.phase and any(
+        key in consumer.reads for key, _kind in prereq.provides
+    ):
+        return True
+    if prereq.provides:
+        return True
+    if prereq.outputs:
+        for output in prereq.outputs:
+            inner = output.removeprefix(IN_EACH_PACKAGE)
+            if inner != output:
+                if package is not None and not (package.directory / inner).exists():
+                    return True
+            elif not (ctx.root / inner).exists():
+                return True
+        return False
+    if prereq.phase == "build" and package is not None:
+        if consumer.phase in ("build", "test"):
+            return True
+        database = answer(package, COMPILE_COMMANDS)
+        return database is None or not database.is_file()
+    return False
+
+
+def _unskip_needed_prerequisites(
+    ctx: PhaseContext,
+    ordered: tuple[StepRecord, ...],
+    skip_units: frozenset[str],
+    *,
+    given: Mapping[str, Mapping[str, object]],
+) -> frozenset[str]:
+    """Remove proved prerequisites from *skip_units* when a running step needs them."""
+    from livery.workshop._steps import (
+        PACKAGE,
+        judges_package,
+        judges_unit,
+        members,
+        option_value,
+        reads_files,
+    )
+
+    by_name = {
+        rec.name: rec
+        for rec in ordered
+        if rec.run is not None and serves(rec, given.get(rec.phase, {}))
+    }
+    providers = _providers(by_name.values())
+    pkg_by_path = {pkg.path: pkg for pkg in ctx.judged}
+    pkg_members = members(ctx)
+
+    active: set[tuple[str, str]] = set()
+    for rec in by_name.values():
+        if rec.scope != PACKAGE:
+            if ctx.is_test_routes_only and rec.phase != "test":
+                continue
+            if rec.extensions:
+                for pkg in ctx.judged:
+                    if not judges_unit(rec, pkg):
+                        continue
+                    if rec.phase != "test" and pkg.path in ctx.test_only_packages:
+                        continue
+                    if f"{rec.name}@{pkg.path}" not in skip_units:
+                        active.add((rec.name, pkg.path))
+            elif f"{rec.name}@." not in skip_units:
+                active.add((rec.name, "."))
+        else:
+            for pkg in pkg_members:
+                if not judges_package(rec, ctx, pkg):
+                    continue
+                if f"{rec.name}@{pkg.path}" in skip_units:
+                    continue
+                if not reads_files(rec, ctx, (pkg.path,)):
+                    continue
+                if not option_value(rec, pkg, "enabled"):
+                    continue
+                active.add((rec.name, pkg.path))
+
+    kept_skip = set(skip_units)
+    frontier = list(active)
+    while frontier:
+        name, target = frontier.pop()
+        consumer = by_name.get(name)
+        if consumer is None:
+            continue
+        target_pkg = pkg_by_path.get(target)
+        earlier_names = _earlier(consumer, by_name, providers, after=True)
+        for prereq_name in earlier_names:
+            prereq = by_name.get(prereq_name)
+            if prereq is None:
+                continue
+            prereq_target = target if prereq.scope == PACKAGE else "."
+            uid = f"{prereq_name}@{prereq_target}"
+            if uid not in kept_skip:
+                continue
+            if _prerequisite_needs_rerun(ctx, prereq, consumer, target_pkg):
+                kept_skip.discard(uid)
+                pair = (prereq_name, prereq_target)
+                if pair not in active:
+                    active.add(pair)
+                    frontier.append(pair)
+    return frozenset(kept_skip)
+
+
 def _link(units: list[_Unit], ordered: tuple[StepRecord, ...], *, after: bool) -> None:
     """Give each of *units* the units it waits on: its earlier steps, same package.
 
@@ -1514,12 +1653,42 @@ _UNIT_SKIPPED: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVa
     "_UNIT_SKIPPED", default=None
 )
 
+#: Per-target verdict map populated by multi-package workspace steps (e.g. test steps).
+_UNIT_TARGET_VERDICTS: contextvars.ContextVar[dict[str, str] | None] = (
+    contextvars.ContextVar("_UNIT_TARGET_VERDICTS", default=None)
+)
+
+#: Verdict severity order when merging multiple batches for the same target.
+_VERDICT_RANK: Mapping[str, int] = {
+    "skipped": 0,
+    "green": 1,
+    "unfinished": 2,
+    "red": 3,
+}
+
 
 def mark_unit_skipped() -> None:
     """Mark the currently executing unit ``skipped`` instead of ``green``."""
     flag = _UNIT_SKIPPED.get()
     if flag is not None:
         flag[0] = True
+
+
+def record_target_verdicts(verdicts: Mapping[str, str]) -> None:
+    """Record per-target verdicts for the currently executing multi-package step.
+
+    Merges into the active unit's map using severity order
+    ``red > unfinished > green > skipped`` so one failing package in a
+    multi-package step marks only that package ``red`` while passing siblings
+    keep ``green``.
+    """
+    held = _UNIT_TARGET_VERDICTS.get()
+    if held is None:
+        return
+    for target, verdict in verdicts.items():
+        prev = held.get(target)
+        if prev is None or _VERDICT_RANK.get(verdict, 0) >= _VERDICT_RANK.get(prev, 0):
+            held[target] = verdict
 
 
 def _resolved(unit: _Unit, fixing: bool) -> Callable[[PhaseContext], None]:
@@ -1579,11 +1748,16 @@ def _body(
                     f"  {record.name}: {unit.package.path} runs (a {matched} package)"
                 )
             skipped_flag = [False]
+            target_verdicts: dict[str, str] = {}
             token = _UNIT_SKIPPED.set(skipped_flag)
+            verdicts_token = _UNIT_TARGET_VERDICTS.set(target_verdicts)
             try:
                 body(view)
             finally:
                 _UNIT_SKIPPED.reset(token)
+                _UNIT_TARGET_VERDICTS.reset(verdicts_token)
+                if target_verdicts:
+                    unit.target_verdicts.update(target_verdicts)
             unit.verdict = "skipped" if skipped_flag[0] else "green"
         except (KeyboardInterrupt, GeneratorExit):
             unit.failed = True

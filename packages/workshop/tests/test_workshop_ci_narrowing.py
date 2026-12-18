@@ -1,4 +1,4 @@
-"""Tests for 4-tier PR CI narrowing (notes-only, docs-only, platform-neutral, full)."""
+"""Tests for input-driven PR CI narrowing (no-check, platform-neutral, full)."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ def _init_narrowing_workspace(
     tmp_path: Path,
     *,
     with_queue: bool = True,
+    extra_extensions: tuple[str, ...] = (),
 ) -> tuple[Path, git.StateStore]:
     """Create a multi-runner sharded workspace with python and neutral packages."""
     bare = tmp_path / "origin.git"
@@ -44,7 +45,8 @@ def _init_narrowing_workspace(
     git.run(work, "config", "commit.gpgsign", "false")
     git.run(work, "remote", "add", "origin", str(bare))
 
-    extensions = '["queue"]' if with_queue else "[]"
+    ext_list = [*(["queue"] if with_queue else []), *extra_extensions]
+    extensions = "[" + ", ".join(f'"{name}"' for name in ext_list) + "]"
     (work / "workshop.toml").write_text(
         "[workspace]\n"
         'name = "demo"\n'
@@ -145,12 +147,32 @@ def _fake_repo(run_id: str, sha: str, jobs: tuple[Job, ...]) -> Any:
     )
 
 
-def test_classify_pr_changes_all_four_tiers(tmp_path: Path) -> None:
-    """Every path category maps accurately to one of the 4 CI narrowing tiers."""
+def _stamp_main_proved(work: Path, store: git.StateStore) -> None:
+    """Stamp ``main``'s current tree as proved across all configured main legs."""
+    tree = _proved.head_tree_id(work)
+    sha = git.head_sha(work)
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree,
+            branch="main",
+            run_id="700",
+            sha=sha,
+            legs=_legs.main_expected_legs(work),
+            store=store,
+        )
+        == ""
+    )
+
+
+def test_classify_pr_changes_input_driven_tiers(tmp_path: Path) -> None:
+    """Every path category maps accurately from registered inputs and neutrality."""
     from workshop_installed import skip_unless_installed
 
-    skip_unless_installed("astro")
-    work, _store = _init_narrowing_workspace(tmp_path)
+    skip_unless_installed("astro", "docs", "rumdl", "mkdocstrings")
+    work, _store = _init_narrowing_workspace(
+        tmp_path, extra_extensions=("docs", "rumdl", "mkdocstrings")
+    )
     packages = _packages.discover_packages(work)
     by_path = {pkg.path: pkg for pkg in packages}
 
@@ -162,73 +184,114 @@ def test_classify_pr_changes_all_four_tiers(tmp_path: Path) -> None:
     ws = _packages.workspace_suite(work)
     assert ws is not None and _packages.is_platform_neutral(ws) is False
 
-    # Tier 1: notes/-only skips both check and docs.
-    t1 = _graph.classify_pr_changes(work, packages, ["notes/20261208-plan.md"])
-    assert t1.tier == "notes-only"
+    # Pure notes/ edit: 0 affected gated units and nothing docs reads -> skip both.
+    t1 = _graph.classify_pr_changes(work, packages, ["notes/init.md"])
+    assert t1.tier == "no-check"
     assert t1.skip_check is True
     assert t1.skip_docs is True
     assert t1.single_runner is False
 
-    # Tier 2: docs/, package docs/*.md, zensical.toml, README.md, notes+docs.
+    # Deleting a file wakes lint.doclinks (on-removal = true, platform-neutral).
+    t1_del = _graph.classify_pr_changes(work, packages, ["notes/deleted.md"])
+    assert t1_del.tier == "platform-neutral"
+    assert t1_del.skip_check is False
+    assert t1_del.skip_docs is True
+    assert t1_del.single_runner is True
+
+    # Non-markdown site assets/config: 0 affected gated steps, docs still runs.
+    (work / "docs" / "assets").mkdir(parents=True, exist_ok=True)
+    (work / "docs" / "assets" / "og.svg").write_text("<svg/>\n", encoding="utf-8")
+    (work / "zensical.toml").write_text("site_name = 'demo'\n", encoding="utf-8")
+    for asset_paths in (["docs/assets/og.svg"], ["zensical.toml"]):
+        t_asset = _graph.classify_pr_changes(work, packages, asset_paths)
+        assert t_asset.tier == "no-check", (
+            f"expected no-check for {asset_paths}, got {t_asset}"
+        )
+        assert t_asset.skip_check is True
+        assert t_asset.skip_docs is False
+        assert t_asset.single_runner is False
+
+    # Authored markdown/docs: platform-neutral doc/markdown steps + docs build.
+    (work / "README.md").write_text("# Demo\n", encoding="utf-8")
     for docs_paths in (
         ["docs/index.md"],
-        ["docs/assets/og.svg"],
         ["packages/alpha/docs/usage.md"],
-        ["zensical.toml"],
         ["README.md"],
-        ["notes/plan.md", "docs/index.md"],
+        ["notes/init.md", "docs/index.md"],
     ):
         t2 = _graph.classify_pr_changes(work, packages, docs_paths)
-        assert t2.tier == "docs-only", f"expected docs-only for {docs_paths}, got {t2}"
-        assert t2.skip_check is True
+        assert t2.tier == "platform-neutral", (
+            f"expected platform-neutral for {docs_paths}, got {t2}"
+        )
+        assert t2.skip_check is False
         assert t2.skip_docs is False
-        assert t2.single_runner is False
+        assert t2.single_runner is True
 
-    # Tier 3: platform-neutral packages (explicit or inherited from astro).
+    # Platform-neutral packages without docs changes: 1 runner, skip docs.
     for neutral_paths in (
         ["packages/site/src/index.astro"],
         ["packages/astro-site/src/page.astro"],
         ["packages/site/src/index.astro", "packages/astro-site/src/page.astro"],
-        ["packages/astro-site/src/page.astro", "notes/plan.md", "docs/index.md"],
+        ["packages/astro-site/src/page.astro", "notes/init.md"],
     ):
         t3 = _graph.classify_pr_changes(work, packages, neutral_paths)
         assert t3.tier == "platform-neutral", f"expected neutral for {neutral_paths}"
         assert t3.skip_check is False
-        assert t3.skip_docs is False
+        assert t3.skip_docs is True
         assert t3.single_runner is True
 
-    # Tier 4: code, examples, .py docs scripts, test fixtures, opt-out, root config.
-    for full_paths in (
-        [],
-        ["packages/alpha/src/alpha/mod.py"],
-        ["packages/alpha/docs/examples/demo.py"],
-        ["docs/scripts/generate.py"],
-        ["packages/alpha/docs/generate.py"],
-        ["packages/alpha/tests/fixtures/sample.md"],
-        ["packages/astro-native/src/page.astro"],
-        ["packages/astro-site/src/page.astro", "packages/alpha/src/alpha/mod.py"],
-        ["packages/astro-site/src/page.astro", "tests/test_root.py"],
-        ["packages/astro-site/src/page.astro", ".github/workflows/ci.yml"],
-        ["workshop.toml"],
-        [".github/workflows/ci.yml"],
+    # Platform-neutral package + docs page: 1 runner and docs runs.
+    t3_docs = _graph.classify_pr_changes(
+        work, packages, ["packages/astro-site/src/page.astro", "docs/index.md"]
+    )
+    assert t3_docs.tier == "platform-neutral"
+    assert t3_docs.skip_check is False
+    assert t3_docs.skip_docs is False
+    assert t3_docs.single_runner is True
+
+    # Full matrix: code, examples, .py docs scripts, fixtures, opt-out, root config.
+    for full_paths, expect_skip_docs in (
+        ([], False),
+        (["packages/alpha/src/alpha/mod.py"], True),
+        (["packages/alpha/docs/examples/demo.py"], False),
+        (["docs/scripts/generate.py"], False),
+        (["packages/alpha/docs/generate.py"], True),
+        (["packages/alpha/tests/fixtures/sample.md"], True),
+        (["packages/astro-native/src/page.astro"], True),
+        (
+            ["packages/astro-site/src/page.astro", "packages/alpha/src/alpha/mod.py"],
+            True,
+        ),
+        (["packages/astro-site/src/page.astro", "tests/test_root.py"], True),
+        (["packages/astro-site/src/page.astro", ".github/workflows/ci.yml"], True),
+        (["workshop.toml"], True),
+        ([".github/workflows/ci.yml"], True),
     ):
         t4 = _graph.classify_pr_changes(work, packages, full_paths)
         assert t4.tier == "full", f"expected full for {full_paths}, got {t4}"
         assert t4.skip_check is False
-        assert t4.skip_docs is False
+        assert t4.skip_docs is expect_skip_docs, (
+            f"skip_docs mismatch for {full_paths}: got {t4}"
+        )
         assert t4.single_runner is False
 
 
 def test_notes_only_pr_end_to_end_to_main_queue_narrowing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Notes-only PR skips check+docs, stamps proved/trees, passes main narrowing."""
-    work, store = _init_narrowing_workspace(tmp_path, with_queue=True)
+    """Pure notes PR skips check+docs, carries proved base legs, passes main."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("docs", "rumdl")
+    work, store = _init_narrowing_workspace(
+        tmp_path, with_queue=True, extra_extensions=("docs", "rumdl")
+    )
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._fold.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
+    _stamp_main_proved(work, store)
 
     git.run(work, "checkout", "-q", "-b", "docs/add-note")
     (work / "notes" / "20261208-design.md").write_text("# Design\n", encoding="utf-8")
@@ -257,7 +320,7 @@ def test_notes_only_pr_end_to_end_to_main_queue_narrowing(
     narrowed, why = _shard.read_narrowed_plan(work, "801", store=store)
     assert why == ""
     assert narrowed == _shard.NarrowedPlan(
-        tier="notes-only", tree=pr_tree, skip_check=True, skip_docs=True
+        tier="no-check", tree=pr_tree, skip_check=True, skip_docs=True
     )
 
     # Gate: fold and ci.verdict succeed cleanly with check+docs skipped.
@@ -277,7 +340,7 @@ def test_notes_only_pr_end_to_end_to_main_queue_narrowing(
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo, work))
     _ci_tasks.ci_verdict(needs="check,docs")
 
-    # Proved tree was stamped with all main_expected_legs.
+    # Proved tree carried all main_expected_legs from the proved merge base.
     stamped, stamp_why = _proved.read_proved_tree(work, pr_tree, store=store)
     assert stamp_why == ""
     assert stamped is not None
@@ -306,21 +369,25 @@ def test_notes_only_pr_end_to_end_to_main_queue_narrowing(
 def test_docs_only_pr_skips_check_requires_docs_and_stamps_tree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Docs-only PR skips check, still requires docs job, and passes main narrowing."""
-    work, store = _init_narrowing_workspace(tmp_path, with_queue=True)
+    """Site asset PR skips check, requires docs job, and carries proved base legs."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("docs")
+    work, store = _init_narrowing_workspace(
+        tmp_path, with_queue=True, extra_extensions=("docs",)
+    )
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._fold.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
+    _stamp_main_proved(work, store)
 
-    git.run(work, "checkout", "-q", "-b", "docs/update-guide")
-    (work / "docs" / "index.md").write_text("# Updated Home\n", encoding="utf-8")
-    (work / "packages" / "alpha" / "docs" / "usage.md").write_text(
-        "# Updated Usage\n", encoding="utf-8"
-    )
+    git.run(work, "checkout", "-q", "-b", "docs/update-asset")
+    (work / "docs" / "assets").mkdir(parents=True, exist_ok=True)
+    (work / "docs" / "assets" / "logo.svg").write_text("<svg/>\n", encoding="utf-8")
     git.run(work, "add", ".")
-    git.run(work, "commit", "-q", "-m", "docs: update guide")
+    git.run(work, "commit", "-q", "-m", "docs: add logo asset")
     pr_sha = git.head_sha(work)
     pr_tree = _proved.head_tree_id(work)
 
@@ -331,7 +398,7 @@ def test_docs_only_pr_skips_check_requires_docs_and_stamps_tree(
         ref="refs/pull/11/merge",
         head_sha=pr_sha,
         base_ref="main",
-        head_ref="docs/update-guide",
+        head_ref="docs/update-asset",
         pull_request=11,
     )
     out = tmp_path / "docs_pr_output.txt"
@@ -344,7 +411,7 @@ def test_docs_only_pr_skips_check_requires_docs_and_stamps_tree(
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: pr_run)
     _fold.fold_run(work, pr_run)
 
-    # If docs was skipped on a docs-only PR, verdict MUST be red!
+    # If docs was skipped on a PR that touches docs inputs, verdict MUST be red!
     repo_bad = _fake_repo(
         "811",
         pr_sha,
@@ -359,7 +426,7 @@ def test_docs_only_pr_skips_check_requires_docs_and_stamps_tree(
     )
     assert any("docs: skipped" in line for line in red)
 
-    # With docs=success, ci.verdict passes and stamps proved/trees for main.
+    # With docs=success, ci.verdict passes and carries proved base legs.
     repo_ok = _fake_repo(
         "811",
         pr_sha,
@@ -380,16 +447,19 @@ def test_docs_only_pr_skips_check_requires_docs_and_stamps_tree(
 def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Platform-neutral PR plans ubuntu-latest alone and stamps all main legs."""
+    """Platform-neutral PR plans 1 runner (1 shard) and carries proved base legs."""
     from workshop_installed import skip_unless_installed
 
-    skip_unless_installed("astro")
-    work, store = _init_narrowing_workspace(tmp_path, with_queue=True)
+    skip_unless_installed("astro", "docs")
+    work, store = _init_narrowing_workspace(
+        tmp_path, with_queue=True, extra_extensions=("docs",)
+    )
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
     monkeypatch.setattr(_legs, "answer", lambda _r, _q: {})
+    _stamp_main_proved(work, store)
 
     git.run(work, "checkout", "-q", "-b", "feat/astro-page")
     (work / "packages" / "astro-site" / "src" / "page.astro").write_text(
@@ -412,13 +482,14 @@ def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
     )
     out = tmp_path / "neutral_output.txt"
     matrix, planned = _legs.plan_legs(work, run=pr_run, output=out, store=store)
-    assert list(planned) == ["check-ubuntu-latest-3.14"]
-    assert all(entry["os"] == "ubuntu-latest" for entry in matrix["include"])
+    assert planned == {"check-ubuntu-latest-3.14": 1}
+    assert len(matrix["include"]) == 1
+    assert matrix["include"][0]["os"] == "ubuntu-latest"
     lines = out.read_text("utf-8").splitlines()
     assert "skip_check=false" in lines
-    assert "skip_docs=false" in lines
+    assert "skip_docs=true" in lines
 
-    # ci.verdict with ubuntu-latest green stamps all main_expected_legs on proved/trees.
+    # ci.verdict with ubuntu-latest green carries proved base legs onto proved/trees.
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: pr_run)
     repo = _fake_repo(
         "821",
@@ -427,17 +498,11 @@ def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
             Job(id=1, name="legs", status="completed", conclusion="success"),
             Job(
                 id=2,
-                name="check (ubuntu-latest, 3.14, 1of2)",
+                name="check (ubuntu-latest, 3.14)",
                 status="completed",
                 conclusion="success",
             ),
-            Job(
-                id=3,
-                name="check (ubuntu-latest, 3.14, 2of2)",
-                status="completed",
-                conclusion="success",
-            ),
-            Job(id=4, name="docs", status="completed", conclusion="success"),
+            Job(id=3, name="docs", status="completed", conclusion="skipped"),
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo, work))

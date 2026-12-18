@@ -512,6 +512,65 @@ def _proved_decision(
             platform=plat,
             exact_image=run is not None and shard == ONE,
         )
+        if decision.proved:
+            proved_tests = [
+                (rec, tgt)
+                for rec, tgt in candidates
+                if rec.phase == "test"
+                and _proved.unit_id(rec.name, tgt) in decision.proved
+            ]
+            if proved_tests:
+                changed_paths: tuple[str, ...] = ()
+                if run is not None and run.event == "pull_request" and run.base_ref:
+                    try:
+                        changed_paths = tuple(git.changed_paths(root, run.base_ref))
+                    except git.GitError:
+                        changed_paths = ()
+                elif run is None:
+                    try:
+                        changed_paths = tuple(git.changed_paths(root, "main"))
+                    except git.GitError:
+                        changed_paths = ()
+                if changed_paths:
+                    bases = (
+                        tuple(dict.fromkeys((_proved.MAIN, _proved.leg_base(run))))
+                        if run is not None
+                        else ()
+                    )
+                    legs = (_proved.leg_key(run),) if run is not None else ()
+                    item_hits, item_why = _proved.affected_recorded_items(
+                        root,
+                        changed_paths,
+                        bases=bases,
+                        legs=legs,
+                        local=run is None,
+                    )
+                    woke: list[tuple[_steps.StepRecord, str, str]] = []
+                    if item_why:
+                        woke = [
+                            (
+                                rec,
+                                tgt,
+                                f"recorded item read-sets unavailable ({item_why})",
+                            )
+                            for rec, tgt in proved_tests
+                        ]
+                    elif item_hits:
+                        for rec, tgt in proved_tests:
+                            hit_items = item_hits.get(rec.name, ())
+                            if any(item.startswith(tgt + "/") for item in hit_items):
+                                woke.append(
+                                    (rec, tgt, "recorded item read changed path")
+                                )
+                    if woke:
+                        woke_ids = {
+                            _proved.unit_id(rec.name, tgt) for rec, tgt, _ in woke
+                        }
+                        decision = replace(
+                            decision,
+                            proved=frozenset(decision.proved - woke_ids),
+                            running=(*decision.running, *woke),
+                        )
         return ctx_all, decision, plat
     except Exception as error:
         print(f"  proved: decision failed ({error}); falling back")

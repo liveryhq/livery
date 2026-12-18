@@ -2337,12 +2337,15 @@ def last_verdict_sha(
     trigger: str,
     ref: str = "",
     rows: Sequence[Row] | None = None,
+    exclude_run: str = "",
 ) -> tuple[str, str, str]:
     """The commit SHA, verdict and run id of *trigger*'s latest finished row on *ref*.
 
     A finished row carries ``verdict`` in `VERDICTS` (``green`` or ``red``).
-    A cancelled or incomplete row has no verdict and is skipped. Returns
-    ``("", "", "")`` when no finished row exists or the store cannot be read.
+    A cancelled or incomplete row has no verdict and is skipped. Rows matching
+    *exclude_run* are skipped so a job or rerun never reads its own run's row.
+    Returns ``("", "", "")`` when no finished row exists or the store cannot
+    be read.
     """
     from livery import git
     from livery.workshop._metrics import SERIES as METRICS
@@ -2357,6 +2360,8 @@ def last_verdict_sha(
         rows = found.rows
     for row in rows:
         data = row.data
+        if exclude_run and str(data.get("run") or "") == exclude_run:
+            continue
         if not _row_matches_trigger(data, trigger):
             continue
         row_ref = str(data.get("ref") or "")
@@ -2414,7 +2419,10 @@ def entry_due(
         if sha:
             if last_verdict is None:
                 ref = run.ref if run is not None else ""
-                last_verdict = last_verdict_sha(root, trigger=trigger, ref=ref)
+                exclude_run = run.run_id if run is not None else ""
+                last_verdict = last_verdict_sha(
+                    root, trigger=trigger, ref=ref, exclude_run=exclude_run
+                )
             last_sha, verdict, run_id = last_verdict
             if last_sha and last_sha == sha:
                 return (
@@ -2470,8 +2478,11 @@ def due_jobs(
     )
     head_sha = _safe_head_sha(root) if needs_head else ""
     ref = current.ref if current is not None else ""
+    exclude_run = current.run_id if current is not None else ""
     last_verdict = (
-        last_verdict_sha(root, trigger=trigger, ref=ref) if needs_head else ("", "", "")
+        last_verdict_sha(root, trigger=trigger, ref=ref, exclude_run=exclude_run)
+        if needs_head
+        else ("", "", "")
     )
     result: dict[str, bool] = {}
     for job, entries in job_entries.items():
@@ -3392,6 +3403,35 @@ def effective_trigger(trigger: str) -> str:
     return trigger
 
 
+def _spool_red_leg_proved(root: Path, label: str) -> None:
+    """Copy a failed check leg's spooled proved observations into ``run-legs``."""
+    if not label:
+        return
+    import json
+
+    from livery import git
+    from livery.workshop._metrics import LEG_SPOOL, RUN_LEGS, write_leg_bundle
+    from livery.workshop._proved import PROVED_SHARDED_FILE
+
+    spool_file = root / LEG_SPOOL / PROVED_SHARDED_FILE
+    if not spool_file.is_file():
+        return
+    dest = root / RUN_LEGS / git.slug(label) / PROVED_SHARDED_FILE
+    if dest.is_file():
+        return
+    try:
+        payload = json.loads(spool_file.read_text("utf-8"))
+        if not isinstance(payload, dict):
+            return
+        write_leg_bundle(root, label, {PROVED_SHARDED_FILE: payload})
+        print(
+            f"  {label}: spooled {PROVED_SHARDED_FILE} to"
+            f" {RUN_LEGS}/{git.slug(label)} after failure"
+        )
+    except Exception as error:
+        print(f"  {label}: failed to spool {PROVED_SHARDED_FILE} ({error})")
+
+
 def _spawn(argv: list[str], env: dict[str, str]) -> int:
     """Run one entry as a child of the runner's own command; its exit code.
 
@@ -3561,13 +3601,15 @@ def run_trigger(
             env[DROP] = str(drop)
         red: list[str] = []
         failed = False
+        record_ran = False
         needs_head = (run is None or run.event != "workflow_dispatch") and any(
             entry.if_changed for entry in entries
         )
         head_sha = _safe_head_sha(root) if needs_head else ""
         ref = run.ref if run is not None else ""
+        exclude_run = run.run_id if run is not None else ""
         last_verdict = (
-            last_verdict_sha(root, trigger=resolved, ref=ref)
+            last_verdict_sha(root, trigger=resolved, ref=ref, exclude_run=exclude_run)
             if needs_head
             else ("", "", "")
         )
@@ -3656,6 +3698,9 @@ def run_trigger(
                 handed = env
                 if entry.task == RECORD_TASK:
                     handed = {k: v for k, v in env.items() if k != SNAPSHOT_VARIABLE}
+                    if red:
+                        argv.append("--verdict=red")
+                    record_ran = True
                 code = spawn(argv, handed)
                 if code != 0:
                     reason = f"{resolved}/{job}: {entry.task} exited {code}"
@@ -3680,6 +3725,26 @@ def run_trigger(
                     spawn(collect_argv, env)
                 except Exception as error:
                     print(f"  {resolved}/{job}: red metrics collect failed ({error})")
+            # A red job of a trigger without a gate job still records its red
+            # verdict if RECORD_TASK did not already run.
+            if failed and not record_ran:
+                rec_entry = next(
+                    (entry for entry in entries if entry.task == RECORD_TASK), None
+                )
+                if rec_entry is not None:
+                    rec_argv = [
+                        prog,
+                        RECORD_TASK,
+                        *(arg.format(**facts) for arg in rec_entry.args),
+                        "--verdict=red",
+                    ]
+                    rec_env = {k: v for k, v in env.items() if k != SNAPSHOT_VARIABLE}
+                    try:
+                        spawn(rec_argv, rec_env)
+                    except Exception as error:
+                        print(
+                            f"  {resolved}/{job}: red metrics record failed ({error})"
+                        )
             # A red job's timeline is the one most worth having, so the
             # handoff happens whatever the entries did. Jobs without write
             # permission never push to origin: check legs spool their trace
@@ -3689,6 +3754,8 @@ def run_trigger(
             can_write = decl is None or decl.writes
             spools_legs = decl is not None and decl.publishes == "run-legs"
             collects_legs = decl is not None and decl.collects == "run-legs"
+            if failed and spools_legs:
+                _spool_red_leg_proved(root, label)
             if pushing:
                 if can_write and collects_legs:
                     _push_spooled(root, drop, job=display, leg=label)

@@ -18,14 +18,19 @@ the reflex and the CI legs scope work to it.
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
 
 from livery import git
 from livery.footman import group
 from livery.workshop._packages import Package, discover_packages, is_platform_neutral
+
+if TYPE_CHECKING:
+    from livery.git import StateStore
+    from livery.workshop._influence import Inputs
+    from livery.workshop._steps import StepRecord
 
 graph = group("graph", help="The workspace dependency graph")
 
@@ -139,7 +144,7 @@ def is_prose(path: str) -> bool:
 
 
 #: Pull-request CI narrowing tier produced by `classify_pr_changes`.
-PRTier: TypeAlias = Literal["notes-only", "docs-only", "platform-neutral", "full"]
+PRTier: TypeAlias = Literal["no-check", "platform-neutral", "full"]
 
 
 @dataclass(frozen=True)
@@ -147,7 +152,7 @@ class PRNarrowing:
     """How a pull request's changed files narrow CI jobs and runners.
 
     Attributes:
-        tier: One of ``notes-only``, ``docs-only``, ``platform-neutral``, or ``full``.
+        tier: One of ``no-check``, ``platform-neutral``, or ``full``.
         skip_check: Whether the ``check`` matrix can be skipped entirely.
         skip_docs: Whether the ``docs`` build job can be skipped entirely.
         single_runner: Whether the ``check`` matrix narrows to the first runner alone.
@@ -161,33 +166,188 @@ class PRNarrowing:
     reason: str = ""
 
 
-def is_notes_only(paths: Sequence[str]) -> bool:
-    """Whether *paths* is non-empty and every changed file lives under ``notes/``."""
-    return bool(paths) and all(path.startswith(NOTES) for path in paths)
+def _active_gated_steps(root: Path) -> tuple[StepRecord, ...]:
+    """Every active gated step for *root*, from mounted steps and declarations."""
+    from livery.workshop._extensions import (
+        enabled_steps,
+        extension_names,
+        installed_declaration,
+        ships_declaration,
+    )
+    from livery.workshop._phases import declared_phases
+    from livery.workshop._steps import (
+        BASE_EXTENSION,
+        option_addresses,
+        root_step_options,
+        steps_by_name,
+    )
+
+    has_contract = (root / "workshop.toml").is_file()
+    listed = extension_names(root) if has_contract else ()
+    scope = frozenset(listed)
+    phases = declared_phases(scope if listed else None)
+    enabled_in_root = enabled_steps(root) if has_contract else frozenset()
+    root_tables = dict(root_step_options(root)) if has_contract else {}
+
+    def _root_disabled(record: StepRecord) -> bool:
+        disabled = False
+        for address in option_addresses(record):
+            for key, value in root_tables.get(address, ()):
+                if key == "enabled" and isinstance(value, bool):
+                    disabled = not value
+        return disabled
+
+    by_name: dict[str, StepRecord] = {}
+    for record in steps_by_name().values():
+        spec = phases.get(record.phase)
+        if spec is None or not spec.gated or record.isolated is True:
+            continue
+        if (
+            record.extension != BASE_EXTENSION
+            and record.extension not in scope
+            and ships_declaration(record.extension)
+        ):
+            continue
+        if _root_disabled(record):
+            continue
+        by_name[record.name] = record
+
+    for ext in listed:
+        decl = installed_declaration(ext, within=scope)
+        if decl is None:
+            continue
+        records: list[StepRecord] = [
+            rec for held in decl.phases.values() for rec in held
+        ]
+        for target, additions in decl.targets.items():
+            if target in scope:
+                records.extend(additions.steps)
+        for record in records:
+            if record.name in by_name or record.isolated is True:
+                continue
+            spec = phases.get(record.phase)
+            if spec is None or not spec.gated:
+                continue
+            if not record.enabled and record.name not in enabled_in_root:
+                continue
+            if _root_disabled(record):
+                continue
+            by_name[record.name] = record
+    return tuple(by_name.values())
 
 
-def is_docs_path(packages: tuple[Package, ...], path: str) -> bool:
-    """Whether *path* is purely documentation, site assets, or prose.
+def _docs_job_spec(root: Path) -> tuple[bool, Inputs | None, str]:
+    """Return ``(exists, inputs, contributor_extension)`` for ``pull-request/docs``."""
+    from livery.workshop._extensions import extension_names, installed_declaration
+    from livery.workshop._triggers import contributed_jobs
 
-    Excludes Python files (including docs-generating scripts), anything under
-    ``examples/``, ``tests/``, or ``src/``, and hidden dot-directories so
-    executable code, examples, test fixtures, and workflow/agent templates are
-    never misclassified as docs-only.
-    """
-    if path.endswith(".py"):
+    has_contract = (root / "workshop.toml").is_file()
+    listed = extension_names(root) if has_contract else ()
+    scope = frozenset(listed)
+    for item in contributed_jobs("pull-request"):
+        if item.job.name == "docs" and (not has_contract or item.extension in scope):
+            return True, item.job.inputs, item.extension
+    for ext in listed:
+        decl = installed_declaration(ext, within=scope)
+        if decl is None:
+            continue
+        for item in decl.additions.jobs:
+            if item.trigger == "pull-request" and item.job.name == "docs":
+                return True, item.job.inputs, ext
+        for target, additions in decl.targets.items():
+            if target not in scope:
+                continue
+            for item in additions.jobs:
+                if item.trigger == "pull-request" and item.job.name == "docs":
+                    return True, item.job.inputs, ext
+    return False, None, ""
+
+
+def _provider_closure_touched(
+    packages: tuple[Package, ...],
+    provider_path: str,
+    changed: tuple[str, ...],
+) -> bool:
+    """Whether any changed path lies under *provider_path* or its workspace deps."""
+    if not provider_path:
         return False
-    parts = path.split("/")
-    if "examples" in parts or "tests" in parts or "src" in parts:
+    closure_pkgs = dependencies_closure(packages, {provider_path})
+    prefixes = tuple(f"{pkg.path}/src/" for pkg in closure_pkgs)
+    return any(path.startswith(prefixes) for path in changed)
+
+
+def _docs_should_skip(
+    root: Path,
+    packages: tuple[Package, ...],
+    changed: tuple[str, ...],
+    *,
+    resolve_before: Callable[[], str],
+) -> bool:
+    """Whether ``docs`` can be skipped from ``[ci.jobs.pull-request.docs.inputs]``."""
+    from livery.workshop._extensions import (
+        extension_names,
+        extension_provider,
+        installed_declaration,
+    )
+    from livery.workshop._influence import Changes, select
+
+    exists, docs_inputs, contributor = _docs_job_spec(root)
+    if not exists:
         return False
-    if any(part.startswith(".") for part in parts):
+    if docs_inputs is None:
         return False
-    if path.startswith(NOTES):
-        return True
-    if path == SITE_CONFIG or path.startswith(SITE_DOCS):
-        return True
-    if docs_page(packages, path) is not None:
-        return True
-    return path.endswith(".md")
+    provider = extension_provider(contributor, packages) if contributor else ""
+    before_val = resolve_before() if docs_inputs.widen is not None else ""
+    changes = Changes(root, changed, before_val)
+    try:
+        if select(docs_inputs, changes, provider=provider, packages=packages).runs:
+            return False
+    except Exception:
+        return False
+    if _provider_closure_touched(packages, provider, changed):
+        return False
+    # Extensions contributing steps to the docs phase or docs.config query also
+    # drive the site build when their own sources move.
+    listed = extension_names(root) if (root / "workshop.toml").is_file() else ()
+    scope = frozenset(listed)
+    for ext in listed:
+        decl = installed_declaration(ext, within=scope)
+        if decl is None:
+            continue
+        contributes_docs = (
+            "docs" in decl.phases
+            or any(q.startswith("docs.") for q in decl.queries)
+            or any(
+                any(rec.phase == "docs" for rec in t_add.steps)
+                or any(q.startswith("docs.") for q in decl.target_queries.get(t, ()))
+                for t, t_add in decl.targets.items()
+                if t in scope
+            )
+        )
+        if contributes_docs:
+            ext_provider = extension_provider(ext, packages)
+            if _provider_closure_touched(packages, ext_provider, changed):
+                return False
+    return True
+
+
+def _item_owner_package(
+    root: Path, packages: tuple[Package, ...], item: str
+) -> Package | None:
+    """Owning package (or workspace test suite) for recorded test *item*."""
+    from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
+
+    best: Package | None = None
+    for pkg in packages:
+        if item.startswith(pkg.path + "/") and (
+            best is None or len(pkg.path) > len(best.path)
+        ):
+            best = pkg
+    if best is not None:
+        return best
+    if item.startswith(WORKSPACE_TESTS + "/"):
+        return workspace_suite(root)
+    return None
 
 
 def classify_pr_changes(
@@ -196,21 +356,30 @@ def classify_pr_changes(
     paths: Iterable[str],
     *,
     before: str | Callable[[], str] = "",
+    store: StateStore | None = None,
+    fetch_reads: bool = False,
 ) -> PRNarrowing:
-    """Classify a pull request's changed *paths* into one of the 4 CI tiers.
+    """Derive PR CI narrowing directly from registered step inputs and item read-sets.
 
-    1. ``notes-only``: every changed file is under ``notes/`` -> skips ``check``
-       and ``docs``.
-    2. ``docs-only``: every changed file is documentation/site/prose (and no
-       package, example, or Python script is affected) -> skips ``check``,
-       still runs ``docs``.
-    3. ``platform-neutral``: every affected package declares (or inherits from
-       its extensions) ``[ci] platform-neutral = true`` and every changed path
-       belongs to those packages or docs -> runs ``check`` on the first runner
-       alone.
-    4. ``full``: code, examples, docs-generating Python scripts, workspace
-       tests, or root configuration -> runs the full configured matrix.
+    1. ``skip_docs`` follows ``[ci.jobs.pull-request.docs.inputs]`` directly
+       (skipping ``docs`` iff nothing the docs job or its providers read moved).
+    2. Affected gated units come from `affected_from_paths`, every active
+       workspace gated step's declared inputs, and base recorded test item
+       read-sets (`livery.workshop._proved.affected_recorded_items`).
+    3. ``no-check``: 0 affected gated units and 0 affected recorded items ->
+       ``skip_check = True``.
+    4. ``platform-neutral``: at least 1 affected unit/item and every affected
+       unit is ``platform-independent = true`` (step) or ``platform-neutral =
+       true`` (package) -> runs ``check`` on the first runner alone.
+    5. ``full``: any unexplained root change, store read error, or
+       non-platform-neutral unit/item -> runs the full configured matrix.
     """
+    from livery.workshop import _proved
+    from livery.workshop._extensions import extension_provider
+    from livery.workshop._influence import Changes, select
+    from livery.workshop._steps import BASE_EXTENSION, WORKSPACE
+    from livery.workshop._triggers import all_check_legs
+
     changed = tuple(paths)
     if not changed:
         return PRNarrowing(
@@ -220,51 +389,136 @@ def classify_pr_changes(
             single_runner=False,
             reason="no changed paths",
         )
-    if is_notes_only(changed):
+    if isinstance(before, str):
+        before_str = before
+
+        def resolve_before() -> str:
+            return before_str
+    else:
+        resolve_before = functools.cache(before)
+    skip_docs = _docs_should_skip(
+        root, packages, changed, resolve_before=resolve_before
+    )
+
+    scope = affected_from_paths(root, packages, changed, before=resolve_before)
+    if scope is None:
         return PRNarrowing(
-            "notes-only",
-            skip_check=True,
-            skip_docs=True,
+            "full",
+            skip_check=False,
+            skip_docs=skip_docs,
             single_runner=False,
-            reason=f"{len(changed)} path(s) under {NOTES}",
+            reason="root or unexplained change",
         )
-    scope = affected_from_paths(root, packages, changed, before=before)
-    if (
-        scope is not None
-        and not scope.packages
-        and not scope.examples
-        and all(is_docs_path(packages, path) for path in changed)
-    ):
+
+    affected_units: list[tuple[str, bool]] = []
+    for package in scope.packages:
+        affected_units.append((package.path, is_platform_neutral(package)))
+
+    gated_steps = _active_gated_steps(root)
+    steps_by_name = {record.name: record for record in gated_steps}
+    plain_changes = Changes(root, changed, "")
+    widen_changes: Changes | None = None
+
+    for record in gated_steps:
+        if record.scope != WORKSPACE or record.extensions:
+            continue
+        if record.inputs is None:
+            affected_units.append((record.name, record.platform_independent))
+            continue
+        provider = (
+            extension_provider(record.extension, packages)
+            if record.extension != BASE_EXTENSION
+            else ""
+        )
+        if _provider_closure_touched(packages, provider, changed):
+            affected_units.append((record.name, record.platform_independent))
+            continue
+        if record.inputs.widen is not None:
+            if widen_changes is None:
+                widen_changes = Changes(root, changed, resolve_before())
+            step_changes = widen_changes
+        else:
+            step_changes = plain_changes
+        try:
+            sel = select(
+                record.inputs, step_changes, provider=provider, packages=packages
+            )
+        except Exception:
+            return PRNarrowing(
+                "full",
+                skip_check=False,
+                skip_docs=skip_docs,
+                single_runner=False,
+                reason=f"{record.name} input selection failed",
+            )
+        if sel.runs:
+            affected_units.append((record.name, record.platform_independent))
+
+    # Whenever narrowing would skip checks or narrow to a single runner, also
+    # verify no base recorded test item read any changed file (for example a
+    # test reading docs/ethos.md). Fail open to full on any store read error.
+    if not affected_units or all(neutral for _, neutral in affected_units):
+        has_contract = (root / "workshop.toml").is_file()
+        legs = tuple(all_check_legs(root)) if has_contract else ()
+        can_query_store = (
+            store is not None
+            or fetch_reads
+            or (
+                (root / ".git").exists()
+                and git.call(root, "remote", "get-url", "origin").code == 0
+            )
+        )
+        if can_query_store:
+            item_hits, item_why = _proved.affected_recorded_items(
+                root,
+                changed,
+                store=store,
+                legs=legs,
+                fetch_on_miss=fetch_reads,
+            )
+            if item_why:
+                return PRNarrowing(
+                    "full",
+                    skip_check=False,
+                    skip_docs=skip_docs,
+                    single_runner=False,
+                    reason=f"recorded item read-sets unavailable ({item_why})",
+                )
+            for step_name, items in item_hits.items():
+                step_record = steps_by_name.get(step_name)
+                step_neutral = (
+                    step_record.platform_independent
+                    if step_record is not None
+                    else False
+                )
+                for item in items:
+                    owner = _item_owner_package(root, packages, item)
+                    neutral = step_neutral or (
+                        owner is not None and is_platform_neutral(owner)
+                    )
+                    affected_units.append((f"{step_name}@{item}", neutral))
+
+    if not affected_units:
         return PRNarrowing(
-            "docs-only",
+            "no-check",
             skip_check=True,
-            skip_docs=False,
+            skip_docs=skip_docs,
             single_runner=False,
-            reason=f"{len(changed)} documentation path(s)",
+            reason=f"0 affected gated units ({len(changed)} path(s) changed)",
         )
-    if (
-        scope is not None
-        and scope.packages
-        and not scope.examples
-        and all(is_platform_neutral(package) for package in scope.packages)
-        and all(
-            is_docs_path(packages, path)
-            or any(path.startswith(package.path + "/") for package in scope.packages)
-            for path in changed
-        )
-    ):
-        names = ", ".join(package.path for package in scope.packages)
+    if all(neutral for _, neutral in affected_units):
+        labels = ", ".join(dict.fromkeys(label for label, _ in affected_units))
         return PRNarrowing(
             "platform-neutral",
             skip_check=False,
-            skip_docs=False,
+            skip_docs=skip_docs,
             single_runner=True,
-            reason=f"platform-neutral package(s) only: {names}",
+            reason=f"platform-neutral unit(s) only: {labels}",
         )
     return PRNarrowing(
         "full",
         skip_check=False,
-        skip_docs=False,
+        skip_docs=skip_docs,
         single_runner=False,
     )
 
@@ -387,18 +641,18 @@ def affected_from_paths(
     inside = False
     outside: list[str] = []
     for path in paths:
-        if docs_page(packages, path) is not None:
-            continue
-        if is_prose(path) or is_site(path) or reaches_no_package(path):
-            continue
         if path.startswith(WORKSPACE_TESTS + "/"):
             tests_changed = True
             continue
+        if docs_page(packages, path) is not None:
+            continue
         for package in packages:
             if path.startswith(package.path + "/"):
-                inside = True
                 relative = path[len(package.path) + 1 :]
                 category = category_of(package, relative).name
+                if category in ("prose", "readme", "notes"):
+                    break
+                inside = True
                 if category == EXAMPLE:
                     examples.add(package.path)
                 elif category == TEST:
@@ -407,6 +661,12 @@ def affected_from_paths(
                     seeds.add(package.path)
                 break
         else:
+            if (
+                is_prose(path)
+                or (is_site(path) and not path.endswith(".py"))
+                or reaches_no_package(path)
+            ):
+                continue
             outside.append(path)
     if outside:
         attributed = _attribute(root, packages, outside, before=before)
@@ -465,9 +725,13 @@ def _attribute(
     for path in paths:
         if delta.holds(path):
             continue  # a removed package's own files: nothing depends on it now
-        old = git.file_at(root, point, path)
-        target = root / path
-        new = target.read_text("utf-8") if target.is_file() else ""
+        try:
+            old = git.file_at(root, point, path)
+            target = root / path
+            new = target.read_bytes().decode("utf-8") if target.is_file() else ""
+        except UnicodeDecodeError:
+            print(f"  {path}: non-UTF-8 file outside the packages; everything runs")
+            return None
         if path == LOCK:
             moved = lock_affected(old, new, delta)
             if moved is None:

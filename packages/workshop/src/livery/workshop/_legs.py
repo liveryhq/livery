@@ -56,7 +56,9 @@ from livery.workshop._proved import (
     Platform,
     ProvedTree,
     _installed_distributions,
+    _known_runners_for_root,
     active_escaped_packages,
+    affected_recorded_items,
     current_platform,
     decide_units,
     head_tree_id,
@@ -64,6 +66,7 @@ from livery.workshop._proved import (
     is_superseded_on_main,
     leg_base,
     lookup_proved_rows_for_decision,
+    non_degraded_legs,
     promote_proved_tree_to_main,
     read_batch_provenance,
     read_proved_tree,
@@ -81,6 +84,7 @@ from livery.workshop._runners import (
     package_test_route_runners,
     platform_runners,
     root_runners,
+    runner_of_leg,
     test_file_runners,
     validate_package_test_routes,
 )
@@ -338,6 +342,7 @@ def _selected_items_for_leg(
     store: StateStore | None = None,
     installed_dists: Mapping[str, str] | None = None,
     extra_bases: Sequence[str] = (),
+    changed_paths: tuple[str, ...] = (),
 ) -> tuple[tuple[str, ...], str, str, tuple[str, ...], dict[str, str]]:
     """Compute selected test items and pinned scope for *leg*; fails open."""
     from livery.footman import Failed
@@ -393,6 +398,36 @@ def _selected_items_for_leg(
                 exact_image=False,
             )
             skipped_units.update(decision.proved)
+            if changed_paths and skipped_units:
+                bases = tuple(
+                    dict.fromkeys(
+                        (
+                            PROVED_MAIN,
+                            leg_base(leg_run) if leg_run is not None else PROVED_MAIN,
+                            *extra_bases,
+                        )
+                    )
+                )
+                item_hits, item_why = affected_recorded_items(
+                    root,
+                    changed_paths,
+                    store=store,
+                    bases=bases,
+                    legs=(leg,),
+                )
+                if item_why:
+                    skipped_units.clear()
+                elif item_hits:
+                    for step_name, hit_items in item_hits.items():
+                        for item in hit_items:
+                            owner = ""
+                            for s in suites:
+                                if item.startswith(s.path + "/") and len(s.path) > len(
+                                    owner
+                                ):
+                                    owner = s.path
+                            if owner:
+                                skipped_units.discard(unit_id(step_name, owner))
 
     all_test_pkgs = {tgt for _, tgt in candidates}
     running_test_pkgs = {
@@ -474,26 +509,21 @@ def _pr_narrowing(
     root: Path,
     packages: tuple[Package, ...],
     run: RunContext | None,
-) -> PRNarrowing | None:
+    *,
+    store: StateStore | None = None,
+) -> tuple[PRNarrowing | None, tuple[str, ...]]:
     """Classify a pull request's changed files into its narrowing tier, or ``None``.
 
     Applies only on non-fork ``pull_request`` runs without
     ``EVERY_RUNNER_LABEL`` in a workspace declaring ``[ci] affected-legs``.
     Fails open to ``None`` (full matrix) if the base ref is absent or git
-    cannot diff against it.
+    cannot diff against it. Returns ``(narrowing, changed_paths)``.
     """
     from livery.workshop._graph import classify_pr_changes
     from livery.workshop._quality import affected_legs
 
-    if (
-        run is None
-        or run.event != "pull_request"
-        or run.is_fork_pr
-        or EVERY_RUNNER_LABEL in run.labels
-        or not run.base_ref
-        or not affected_legs(root)
-    ):
-        return None
+    if run is None or run.event != "pull_request" or run.is_fork_pr or not run.base_ref:
+        return None, ()
     base = run.base_ref
     try:
         paths = tuple(git.changed_paths(root, base))
@@ -502,15 +532,27 @@ def _pr_narrowing(
             git.fetch(root)
             paths = tuple(git.changed_paths(root, base))
         except git.GitError as error:
-            print(f"  legs: no diff against origin/{base} ({error}); full matrix")
-            return None
+            if EVERY_RUNNER_LABEL not in run.labels and affected_legs(root):
+                print(f"  legs: no diff against origin/{base} ({error}); full matrix")
+            return None, ()
+    if EVERY_RUNNER_LABEL in run.labels or not affected_legs(root):
+        return None, paths
     narrowing = classify_pr_changes(
         root,
         packages,
         paths,
         before=lambda: git.merge_base(root, base),
+        store=store,
+        fetch_reads=store is None,
     )
-    return None if narrowing.tier == "full" else narrowing
+    if (
+        narrowing.tier == "full"
+        and not narrowing.skip_check
+        and not narrowing.skip_docs
+        and not narrowing.single_runner
+    ):
+        return None, paths
+    return narrowing, paths
 
 
 def main_expected_legs(root: Path) -> tuple[str, ...]:
@@ -530,6 +572,7 @@ def _verify_batch_member_tree(
     *,
     expected_legs: tuple[str, ...],
     store: StateStore | None = None,
+    allow_degraded: bool = False,
 ) -> tuple[ProvedTree | None, str]:
     """Verify a ``batch-member`` tree references a directly proved ``batch_tree``."""
     if not proved_tree.batch_tree:
@@ -553,7 +596,24 @@ def _verify_batch_member_tree(
             f"referenced batch_tree {proved_tree.batch_tree[:12]} has kind"
             f" {batch_tip.kind!r}, expected {PROVED_TREE_DIRECT!r}",
         )
-    missing = sorted(set(expected_legs) - set(batch_tip.legs))
+    known = _known_runners_for_root(root)
+    valid_legs = non_degraded_legs(batch_tip, known_runners=known)
+    if allow_degraded and batch_tip.degraded:
+        degraded_set = set(batch_tip.degraded)
+        required = {
+            leg
+            for leg in expected_legs
+            if runner_of_leg(leg, known) not in degraded_set
+        }
+        if not required:
+            return (
+                None,
+                f"referenced batch_tree {proved_tree.batch_tree[:12]} has no"
+                " non-degraded proved leg",
+            )
+    else:
+        required = set(expected_legs)
+    missing = sorted(required - valid_legs)
     if missing:
         return (
             None,
@@ -569,14 +629,32 @@ def _validate_proved_main_tree(
     *,
     expected_legs: tuple[str, ...],
     store: StateStore | None = None,
+    allow_degraded: bool = False,
 ) -> str:
     """Return ``""`` when *proved_tree* covers *expected_legs*, else a reason."""
     if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
         _batch_tip, member_why = _verify_batch_member_tree(
-            root, proved_tree, expected_legs=expected_legs, store=store
+            root,
+            proved_tree,
+            expected_legs=expected_legs,
+            store=store,
+            allow_degraded=allow_degraded,
         )
         return member_why
-    missing = sorted(set(expected_legs) - set(proved_tree.legs))
+    known = _known_runners_for_root(root)
+    valid_legs = non_degraded_legs(proved_tree, known_runners=known)
+    if allow_degraded and proved_tree.degraded:
+        degraded_set = set(proved_tree.degraded)
+        required = {
+            leg
+            for leg in expected_legs
+            if runner_of_leg(leg, known) not in degraded_set
+        }
+        if not required:
+            return "no non-degraded leg proved"
+    else:
+        required = set(expected_legs)
+    missing = sorted(required - valid_legs)
     if missing:
         return f"missing proved leg(s): {', '.join(missing)}"
     return ""
@@ -611,7 +689,11 @@ def _promote_main_never(
             )
             return False, False
         invalid_why = _validate_proved_main_tree(
-            root, proved_tree, expected_legs=expected_legs, store=store
+            root,
+            proved_tree,
+            expected_legs=expected_legs,
+            store=store,
+            allow_degraded=True,
         )
         if invalid_why:
             print(
@@ -677,15 +759,11 @@ def _promote_main_never(
                     f"  fold: main-check=never; plan/{run.run_id} not written"
                     f" ({plan_why})"
                 )
+    known = _known_runners_for_root(root)
+    degraded_set = set(proved_tree.degraded)
     promoted_count = (
-        sum(
-            1
-            for leg in expected_legs
-            if not any(
-                leg.startswith(f"check-{runner}-") for runner in proved_tree.degraded
-            )
-        )
-        if proved_tree.degraded
+        sum(1 for leg in expected_legs if runner_of_leg(leg, known) not in degraded_set)
+        if degraded_set
         else len(expected_legs)
     )
     degraded_note = (
@@ -789,7 +867,10 @@ def _try_verified_main_early_out(
             return None
         proved_tree = found_tree
         invalid_why = _validate_proved_main_tree(
-            root, proved_tree, expected_legs=expected_legs, store=store
+            root,
+            proved_tree,
+            expected_legs=expected_legs,
+            store=store,
         )
         if invalid_why:
             return None
@@ -1190,9 +1271,10 @@ def plan_legs(
             effective_package_runners(pkg, ci)
         if pkg.test_routes:
             validate_package_test_routes(pkg, ci)
-    narrowing = _pr_narrowing(root, packages, active_run)
+    narrowing, pr_changed_paths = _pr_narrowing(root, packages, active_run, store=store)
     narrowed_tier = ""
     narrowed_tree = ""
+    skip_docs = narrowing.skip_docs if narrowing is not None else False
     if narrowing is not None and narrowing.skip_check:
         tree_id = head_tree_id(root)
         if tree_id:
@@ -1229,7 +1311,11 @@ def plan_legs(
                 return placeholder_matrix, {}
 
     all_runners = list(runners)
-    if narrowing is not None and narrowing.single_runner and len(runners) > 1:
+    if (
+        narrowing is not None
+        and narrowing.single_runner
+        and (len(runners) > 1 or configured.get(runners[0], 1) > 1)
+    ):
         tree_id = head_tree_id(root)
         if tree_id:
             runners = runners[:1]
@@ -1237,8 +1323,15 @@ def plan_legs(
             narrowed_tree = tree_id
             print(
                 f"  legs: {narrowing.tier} PR ({narrowing.reason});"
-                f" running {runners[0]} alone"
+                f" running {runners[0]} alone (1 shard)"
             )
+    if skip_docs and not narrowed_tier:
+        tree_id = head_tree_id(root)
+        if tree_id:
+            narrowed_tier = narrowing.tier if narrowing is not None else "full"
+            narrowed_tree = tree_id
+        else:
+            skip_docs = False
 
     ws_suite = workspace_suite(root)
     suites = (*packages, ws_suite) if ws_suite is not None else packages
@@ -1355,7 +1448,9 @@ def plan_legs(
         split_specs: list[tuple[str, str, int, str]] = []
         is_fork = active_run is not None and active_run.is_fork_pr
         for runner in active_runners:
-            max_shards = configured.get(runner, 1)
+            max_shards = (
+                1 if narrowed_tier == "platform-neutral" else configured.get(runner, 1)
+            )
             for version in versions:
                 leg = f"check-{runner}-{version}"
                 if max_shards <= 1 or not items_by_step or is_fork:
@@ -1386,6 +1481,7 @@ def plan_legs(
                     store=store,
                     installed_dists=installed_dists,
                     extra_bases=batch_extra_bases,
+                    changed_paths=pr_changed_paths,
                 )
             )
             selected_set = frozenset(selected)
@@ -1510,6 +1606,7 @@ def plan_legs(
     )
     if active_run is not None and active_run.is_fork_pr:
         print("  fork PR: read-only mode, skipping state-store writes")
+        skip_docs = False
     elif record and active_run is not None and active_run.run_id:
         skipped_names = tuple(entry.runner for entry in degraded_skipped)
         why = write_shard_plan(
@@ -1520,12 +1617,21 @@ def plan_legs(
             scopes=planned_scopes or None,
             narrowed_tier=narrowed_tier,
             narrowed_tree=narrowed_tree,
+            skip_docs=skip_docs,
             degraded_runners=skipped_names or None,
             degraded_tree=head_tree_id(root) if skipped_names else "",
         )
         if why:
             print(f"  legs: plan/{active_run.run_id} not written ({why})")
-            if narrowed_tier == "platform-neutral" and len(all_runners) > len(runners):
+            skip_docs = False
+            if narrowed_tier == "platform-neutral" and (
+                len(all_runners) > len(runners)
+                or any(
+                    configured.get(runner, 1) > planned.get(f"check-{runner}-{v}", 1)
+                    for runner in runners
+                    for v in versions
+                )
+            ):
                 # Without plan/<run_id>, coverage.union cannot know the
                 # non-first runners were intentionally skipped; fail open.
                 fallback_runners = [
@@ -1562,5 +1668,5 @@ def plan_legs(
                     include_runs_on=include_runs_on,
                 )
                 planned = fallback_planned
-    _write_legs_output(output, matrix, skip_check=False, skip_docs=False)
+    _write_legs_output(output, matrix, skip_check=False, skip_docs=skip_docs)
     return matrix, planned

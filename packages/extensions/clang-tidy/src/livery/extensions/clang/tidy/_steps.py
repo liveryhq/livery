@@ -27,6 +27,7 @@ from livery.workshop import (
     Package,
     PhaseContext,
     answer,
+    mark_unit_skipped,
     scoped_files,
 )
 
@@ -80,10 +81,12 @@ def run_lint(
         Failed: when clang-tidy finds anything, with its own output.
     """
     if not files:
+        mark_unit_skipped()
         return
     toolchain, reason = toolchain_arguments()
     if reason:
         print(f"  {package.name}: clang-tidy skips, {reason}")
+        mark_unit_skipped()
         return
     result = tools.clang_tidy.opts(cwd=package.directory, nofail=True, recorded=False)(
         "-p",
@@ -108,5 +111,6 @@ def judge_lint(ctx: PhaseContext) -> None:
             f"  {package.name}: clang-tidy skips, its build writes no"
             " compilation database"
         )
+        mark_unit_skipped()
         return
     run_lint(package, scoped_files(ctx, "lint.clang-tidy"), database, ctx.arguments)
