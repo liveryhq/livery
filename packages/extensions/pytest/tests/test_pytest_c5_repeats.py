@@ -136,10 +136,10 @@ def test_aggregate_repeats_handles_all_skipped_and_flaky() -> None:
 # --- Acceptance: repeats with distinct seeds catch a flaky test on PR --------
 
 
-def test_changed_clean_item_runs_with_distinct_hash_seeds_and_merges_speed_once(
+def test_changed_clean_item_runs_with_distinct_hash_seeds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A repeated clean item runs with distinct PYTHONHASHSEEDs and 1x speed merge."""
+    """A repeated clean item runs with distinct PYTHONHASHSEEDs."""
     for marker in ("CI", "GITHUB_ACTIONS", "GITEA_ACTIONS", "GITLAB_CI"):
         monkeypatch.delenv(marker, raising=False)
     repo = _clone_repo(tmp_path)
@@ -154,7 +154,6 @@ def test_changed_clean_item_runs_with_distinct_hash_seeds_and_merges_speed_once(
         "        f.write(os.environ.get('PYTHONHASHSEED', '') + '\\n')\n"
         "    assert True\n"
     )
-    sums = tmp_path / "sums.json"
     store = _desk_store(repo)
 
     # Run in serial mode (workers=1) with 3 repeats.
@@ -165,7 +164,6 @@ def test_changed_clean_item_runs_with_distinct_hash_seeds_and_merges_speed_once(
         record=True,
         local=True,
         store=store,
-        sums_file=sums,
         repeat_items=frozenset({item}),
         repeat_count=3,
     )

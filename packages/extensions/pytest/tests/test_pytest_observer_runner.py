@@ -396,7 +396,7 @@ def test_observer_and_runner_internals_cover_edge_cases(
     )
     assert _observer.start() is False
 
-    # _runner helpers: _strip_xdist_args, _merge_speed_files, _expand_targets,
+    # _runner helpers: _strip_xdist_args, _expand_targets,
     # parallel pool (max_workers=2), red items, ci_item_runner.
     assert _runner._strip_xdist_args(
         (
@@ -410,21 +410,6 @@ def test_observer_and_runner_internals_cover_edge_cases(
         )
     ) == ("-q", "--tb=short")
     assert _runner.run_items(repo, ()) == ()
-
-    s1 = tmp_path / "s1.json"
-    s2 = tmp_path / "s2.json"
-    s3 = tmp_path / "s3.json"
-    s4 = tmp_path / "s4.json"
-    s1.write_text(json.dumps({"packages/a": {"seconds": 1.2, "tests": 2}, "bad": 1}))
-    s2.write_text("{bad")
-    s3.write_text("[]")
-    merged_speed = tmp_path / "merged.json"
-    _runner._merge_speed_files((), merged_speed)
-    assert not merged_speed.exists()
-    _runner._merge_speed_files((s1, s2, s3, s4), merged_speed)
-    assert json.loads(merged_speed.read_text()) == {
-        "packages/a": {"seconds": 1.2, "tests": 2}
-    }
 
     # _merge_profile_fragments edge cases: missing dir, bad json, non-dict,
     # non-list traceEvents, non-dict entries, metadata filtering, empty events.
@@ -500,7 +485,6 @@ def test_observer_and_runner_internals_cover_edge_cases(
         pytest_args=("--as-livery", "-o", "addopts="),
         max_workers=2,
         record=True,
-        sums_file=tmp_path / "ci_speed.json",
     )
 
 
@@ -617,9 +601,8 @@ def test_run_items_leaves_unrecorded_item_ran_key_empty(
     monkeypatch.setattr(
         _runner,
         "_run_one_item",
-        lambda root, item, scratch, **kw: (
-            _runner.ItemOutcome(item, 0, True, "green", "", "", unrecorded_rs, 0.05),
-            scratch / "speed.json",
+        lambda root, item, scratch, **kw: _runner.ItemOutcome(
+            item, 0, True, "green", "", "", unrecorded_rs, 0.05
         ),
     )
     outcomes = _runner.run_items(

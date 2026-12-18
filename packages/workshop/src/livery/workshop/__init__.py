@@ -156,20 +156,11 @@ a root ``src/`` changed.
 
 An extension that runs python in a venv names its interpreter with
 [livery.workshop.venv_python][] and its executables directory with
-[livery.workshop.scripts_dir][]. A runner that starts pytest shares two
-names with the workshop's pytest plugins: [livery.workshop.is_example][]
-says which files the examples plugin collects as documentation
-examples, and the speed plugin sums each package's test time into the
-file the runner names in the variable
-[livery.workshop.SPEED_FILE_VARIABLE][]. The plugins read three more
-names of the workshop: the speed plugin sums by the package
-[livery.workshop.package_of][] names for a test's node id, the triggers
-plugin selects the tests of the CI trigger named in
-[livery.workshop.TRIGGER_VARIABLE][], and the layout plugin checks the
-tests directory of each directory
-[livery.workshop.package_directories][] lists. Each package's mark on
-each check leg, a [livery.workshop.SpeedMark][], is what
-[livery.workshop.speed_marks][] reads.
+[livery.workshop.scripts_dir][]. A runner that starts pytest shares
+[livery.workshop.is_example][] with the examples plugin, which says
+which files are collected as documentation examples. The plugins also
+read [livery.workshop.package_of][], [livery.workshop.TRIGGER_VARIABLE][],
+and [livery.workshop.package_directories][].
 
 An extension adds steps to a package's lifecycle phases under
 ``[phases.<phase>.<step>]``, with the keys every step takes;
@@ -648,11 +639,8 @@ if TYPE_CHECKING:
     from livery.workshop._shard import read_verified_plan as read_verified_plan
     from livery.workshop._shard import shard_of as shard_of
     from livery.workshop._shell import launch_shell as launch_shell
-    from livery.workshop._speed import SPEED_FILE_VARIABLE as SPEED_FILE_VARIABLE
-    from livery.workshop._speed import SpeedMark as SpeedMark
     from livery.workshop._speed import forge_shard_row as forge_shard_row
     from livery.workshop._speed import package_of as package_of
-    from livery.workshop._speed import speed_marks as speed_marks
     from livery.workshop._stack import record_stack as record_stack
     from livery.workshop._stack import stack as stack
     from livery.workshop._steps import NONE as NONE
@@ -787,7 +775,6 @@ __all__ = [
     "SETUP_BRANCH",
     "SIGSTORE_BUNDLE_ASSET",
     "SKIP_RUNNERS_VAR",
-    "SPEED_FILE_VARIABLE",
     "SSH_SIG_ASSET",
     "START_PATH_VARIABLE",
     "STATUS_VERDICT",
@@ -854,7 +841,6 @@ __all__ = [
     "Shard",
     "ShardMarker",
     "SourceReferences",
-    "SpeedMark",
     "SyncBranchHook",
     "TestRoute",
     "ToolReceipt",
@@ -1081,7 +1067,6 @@ __all__ = [
     "skipped_destinations",
     "sources",
     "sparse_head_blobs",
-    "speed_marks",
     "stack",
     "stale_locks",
     "stamp_batch_proved_trees",
@@ -1244,7 +1229,6 @@ _EXPORTS: dict[str, str] = {
     "SETUP_BRANCH": "livery.workshop._new_project",
     "SIGSTORE_BUNDLE_ASSET": "livery.workshop._release_store",
     "SKIP_RUNNERS_VAR": "livery.workshop._degrade",
-    "SPEED_FILE_VARIABLE": "livery.workshop._pytest_common",
     "SSH_SIG_ASSET": "livery.workshop._release_store",
     "START_PATH_VARIABLE": "livery.workshop._env_tasks",
     "STATUS_VERDICT": "livery.workshop._queries",
@@ -1253,7 +1237,6 @@ _EXPORTS: dict[str, str] = {
     "Shard": "livery.workshop._shard",
     "ShardMarker": "livery.workshop._shard",
     "SourceReferences": "livery.workshop._packages",
-    "SpeedMark": "livery.workshop._speed",
     "SyncBranchHook": "livery.workshop._queries",
     "TEST_ITEMS": "livery.workshop._queries",
     "TRIGGER_VARIABLE": "livery.workshop._pytest_common",
@@ -1485,7 +1468,6 @@ _EXPORTS: dict[str, str] = {
     "skipped_destinations": "livery.workshop._destinations",
     "sources": "livery.workshop._tools",
     "sparse_head_blobs": "livery.workshop._packages",
-    "speed_marks": "livery.workshop._speed",
     "stack": "livery.workshop._stack",
     "stale_locks": "livery.workshop._sync",
     "stamp_batch_proved_trees": "livery.workshop._proved",

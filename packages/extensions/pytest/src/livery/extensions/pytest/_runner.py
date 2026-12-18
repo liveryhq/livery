@@ -40,7 +40,6 @@ from livery.extensions.pytest._observer import (
 )
 from livery.footman import fail
 from livery.workshop import (
-    SPEED_FILE_VARIABLE,
     TRIGGER_VARIABLE,
     ItemReadSet,
     ItemSelection,
@@ -390,39 +389,6 @@ def _strip_xdist_args(args: Sequence[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
-def _merge_speed_files(speed_files: Sequence[Path], target: Path) -> None:
-    """Sum per-item speed JSON files into *target* for `speed_lines`."""
-    totals: dict[str, dict[str, float]] = {}
-    for path in speed_files:
-        if not path.is_file():
-            continue
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(loaded, dict):
-            continue
-        for package, entry in loaded.items():
-            if not isinstance(entry, dict):
-                continue
-            bucket = totals.setdefault(str(package), {"seconds": 0.0, "tests": 0.0})
-            bucket["seconds"] += float(entry.get("seconds", 0.0))
-            bucket["tests"] += float(entry.get("tests", 0))
-    if totals:
-        target.write_text(
-            json.dumps(
-                {
-                    package: {
-                        "seconds": round(data["seconds"], 1),
-                        "tests": int(data["tests"]),
-                    }
-                    for package, data in sorted(totals.items())
-                }
-            ),
-            encoding="utf-8",
-        )
-
-
 def _merge_profile_fragments(
     slot_dirs: Sequence[tuple[int, Path]], target_dir: Path
 ) -> Path | None:
@@ -683,7 +649,7 @@ def _run_one_item(
     fallback_cache: dict[str, str] | None = None,
     hash_seed: str | None = None,
     coverage_file: Path | None = None,
-) -> tuple[ItemOutcome, Path]:
+) -> ItemOutcome:
     """Execute one *item* in an isolated pytest subprocess with observer armed."""
     item_scratch.mkdir(parents=True, exist_ok=True)
     obs_out = item_scratch / "obs"
@@ -693,12 +659,10 @@ def _run_one_item(
         json.dumps({"item": item, "out": str(obs_out), "root": str(root.resolve())}),
         encoding="utf-8",
     )
-    speed_file = item_scratch / "speed.json"
 
     env = dict(base_env)
     env[OBSERVER_VARIABLE] = str(config_file)
     env[GUARD_VARIABLE] = "1"
-    env[SPEED_FILE_VARIABLE] = str(speed_file)
     if hash_seed is not None:
         env["PYTHONHASHSEED"] = hash_seed
     if profile_dir is not None:
@@ -732,18 +696,15 @@ def _run_one_item(
     elapsed = time.monotonic() - started
 
     if completed.returncode == EXIT_NO_TESTS:
-        return (
-            ItemOutcome(
-                item=item,
-                code=completed.returncode,
-                collected=False,
-                verdict="skipped",
-                stdout=completed.stdout,
-                stderr=completed.stderr,
-                read_set=None,
-                duration=elapsed,
-            ),
-            speed_file,
+        return ItemOutcome(
+            item=item,
+            code=completed.returncode,
+            collected=False,
+            verdict="skipped",
+            stdout=completed.stdout,
+            stderr=completed.stderr,
+            read_set=None,
+            duration=elapsed,
         )
 
     raw = collect_raw_reads(obs_out, root, item)
@@ -757,18 +718,15 @@ def _run_one_item(
         fallback_cache=fallback_cache,
     )
     verdict = "green" if completed.returncode == 0 else "red"
-    return (
-        ItemOutcome(
-            item=item,
-            code=completed.returncode,
-            collected=True,
-            verdict=verdict,
-            stdout=completed.stdout,
-            stderr=completed.stderr,
-            read_set=read_set,
-            duration=elapsed,
-        ),
-        speed_file,
+    return ItemOutcome(
+        item=item,
+        code=completed.returncode,
+        collected=True,
+        verdict=verdict,
+        stdout=completed.stdout,
+        stderr=completed.stderr,
+        read_set=read_set,
+        duration=elapsed,
     )
 
 
@@ -824,7 +782,6 @@ def run_items(
     select: bool = False,
     audit: bool = False,
     local: bool = False,
-    sums_file: Path | None = None,
     step: str = "test.pytest",
     store: git.StateStore | None = None,
     python_exe: str = "",
@@ -947,7 +904,6 @@ def run_items(
 
     fallback_cache: dict[str, str] = {}
     runs_by_index: dict[int, list[tuple[int, ItemOutcome]]] = {}
-    speed_files: list[Path] = []
     outer_profile = base_env.get(PROFILE_DIR_VARIABLE, "").strip()
     profile_fragments: list[tuple[int, Path]] = []
     tmp_root = Path(tempfile.mkdtemp(prefix="livery-items-"))
@@ -956,7 +912,7 @@ def run_items(
             for idx, item, rep, seed in jobs:
                 item_scratch = tmp_root / f"item-{idx}-r{rep}"
                 item_profile = (item_scratch / "profile") if outer_profile else None
-                outcome, speed_file = _run_one_item(
+                outcome = _run_one_item(
                     root,
                     item,
                     item_scratch,
@@ -973,8 +929,6 @@ def run_items(
                     coverage_file=item_cov_files.get(item),
                 )
                 runs_by_index.setdefault(idx, []).append((rep, outcome))
-                if rep == 0:
-                    speed_files.append(speed_file)
                 if item_profile is not None:
                     profile_fragments.append((0, item_profile))
         else:
@@ -984,12 +938,12 @@ def run_items(
 
             def _run_slotted(
                 idx: int, item: str, rep: int, seed: str | None
-            ) -> tuple[int, int, ItemOutcome, Path, Path | None]:
+            ) -> tuple[int, int, ItemOutcome, Path | None]:
                 slot = slots.get()
                 try:
                     item_scratch = tmp_root / f"item-{idx}-r{rep}"
                     item_profile = (item_scratch / "profile") if outer_profile else None
-                    outcome, speed_file = _run_one_item(
+                    outcome = _run_one_item(
                         root,
                         item,
                         item_scratch,
@@ -1005,7 +959,7 @@ def run_items(
                         hash_seed=seed,
                         coverage_file=item_cov_files.get(item),
                     )
-                    return slot, rep, outcome, speed_file, item_profile
+                    return slot, rep, outcome, item_profile
                 finally:
                     slots.put(slot)
 
@@ -1015,14 +969,10 @@ def run_items(
                     for idx, item, rep, seed in jobs
                 ]
                 for idx, future in futures:
-                    slot, rep, outcome, speed_file, item_profile = future.result()
+                    slot, rep, outcome, item_profile = future.result()
                     runs_by_index.setdefault(idx, []).append((rep, outcome))
-                    if rep == 0:
-                        speed_files.append(speed_file)
                     if item_profile is not None:
                         profile_fragments.append((slot, item_profile))
-        if sums_file is not None:
-            _merge_speed_files(speed_files, sums_file)
         if outer_profile and profile_fragments:
             _merge_profile_fragments(profile_fragments, Path(outer_profile))
     finally:
@@ -1154,7 +1104,6 @@ def ci_item_runner(
     root: Path,
     env: Mapping[str, str],
     serial: bool = False,
-    sums_file: Path | None = None,
 ) -> list[str]:
     """Answer ``python.test.item-runner``: run CI test items one process per file.
 
@@ -1195,7 +1144,6 @@ def ci_item_runner(
         shadow=run is not None,
         select=not is_scheduled and not no_select,
         audit=is_scheduled,
-        sums_file=sums_file,
         repeat_items=changed_items,
     )
     failures: list[str] = []

@@ -2104,15 +2104,12 @@ def ci_profile(
 
 
 def timings_flow(root: Path, *, since: int, base: int) -> None:
-    """Print the rendered timings, then the speed marks beside the newest run."""
+    """Print the rendered timings."""
     from livery.git import remote_snapshot
     from livery.workshop._metrics import render
-    from livery.workshop._speed import render_marks
 
-    with remote_snapshot(state_store(root), fetch=("metrics", "speed/marks")):
+    with remote_snapshot(state_store(root), fetch=("metrics",)):
         for line in render(root, since=since, base=base):
-            print(line)
-        for line in render_marks(root):
             print(line)
 
 

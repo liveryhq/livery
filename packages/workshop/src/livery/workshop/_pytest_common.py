@@ -25,10 +25,6 @@ LEG_VARIABLE = "WORKSHOP_LEG"
 #: ``pull-request``, ``merge``, ``scheduled`` or ``release``.
 TRIGGER_VARIABLE = "WORKSHOP_TRIGGER"
 
-#: The environment variable a test runner sets to the file the speed
-#: plugin writes each package's summed test time into, as JSON.
-SPEED_FILE_VARIABLE = "WORKSHOP_SPEED_FILE"
-
 #: The directories a package's tests or sources live under: the path before
 #: the first of them names the package at any folder depth.
 PACKAGE_TREES = frozenset({"tests", "src", "docs"})

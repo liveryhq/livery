@@ -1557,7 +1557,7 @@ absence.
   extension concatenates its parts per suite). The shards' refs are
   dropped once the folded ref is put, so a fold that dies midway is
   re-run as its own recovery. Below the fold the coverage records, the
-  verified stamp, the speed marks and the janitor's key set see one
+  verified stamp and the janitor's key set see one
   leg per platform; the forge's rows of the shards stay in the run's
   `metrics` file, times alone, and `fm ci.timings` prints each
   shard's wall and queue times under the platform's section. A
@@ -1799,31 +1799,6 @@ table: pytest the python suites, cmake the native builds. Its page
 describes the floors, the record that carries each suite's parts
 across runs, and the site's coverage pages.
 
-## Test speed
-
-The speed marks are off until the contract declares
-`[ci] speed-marks = true`: a hosted runner's test time varies by tens
-of seconds between two runs of one tree, so a mark taken from such
-runs says nothing about the suite. Declare the key on runners that
-keep a steady clock. While the key is absent the gate job drops any
-marks left from before, so a later opt-in starts from the recorded
-timings alone. On, the gate job judges each check leg's summed
-test time per package against a mark on the state store. The mark is the median of the
-leg's last five green runs for the package, recorded once five are
-seen; it moves down when that median beats it by more than five per
-cent, so a suite cannot regress slowly. A run over the mark by more
-than fifteen per cent and twenty seconds warns in the gate job's
-output, naming the leg's slowest tests and the ones that grew most
-against their own medians; the second run over in a row on the
-ubuntu leg is red, and the other legs warn only. A new heavy test is
-a cost someone chose: `fm speed.accept <package> <seconds>
---reason=<why>` raises the mark, on the ubuntu leg unless `--leg`
-names another. The marks are judged on the CI legs alone: a
-machine's clock is not a leg they were taken on, so `fm check` on a
-machine prints each package's summed time and reads no mark, and
-`fm speed.judge` is unavailable outside CI. `fm ci.timings` shows
-the marks beside the timings.
-
 ## Balancing the check legs
 
 `fm ci.balance` reads the same timing rows and proposes how many
@@ -1958,7 +1933,7 @@ clone or fetch never downloads the remote namespace, no refspec
 names the local one, and every row carries the schema the store
 stamped and the time it wrote it. A machine's gate never reaches
 origin: `fm sync` and `fm start` mirror the remote row series the
-workspace declares, `metrics`, `verified`, `speed/marks` and the listed
+workspace declares, `metrics`, `verified` and the listed
 extensions' own, into `refs/workshop-origin/*`, one ref per series and
 never a keyed family, and stamp the fetch with the names; `fm check`
 reads those series from the mirror alone, so a hung SSH agent cannot
@@ -1969,7 +1944,7 @@ that gate of any other remote ref, a family's key or a listing of its
 keys, fails naming the ref and the mirror's scope, never as an
 absence: a verb that needs a family opens a live snapshot. `fm store.ls`
 says which of the two each remote item is. The remote series are written by
-CI only, `fm coverage.accept` and `fm speed.accept` the exceptions;
+CI only, `fm coverage.accept` the exception;
 a local run reads them and writes only the local ones, which the
 checkout's worktrees share and a fresh clone starts without. Only the
 wire is a git process: every row is read, and every commit written,
@@ -2010,7 +1985,6 @@ present, and the refs dropped by the last job to finish.
 | `proved/<unit>/<platform>` | the unit-level proved record: fingerprint, recorded inputs, and provenance for one step unit on one platform | 200 | the gate job |
 | `proved-parts/<extension>/<base>/<leg>` | opaque per-extension unit parts kept beside proved rows on refs of their own so legs asking what is proved fetch no parts; the coverage extension stores each suite's parts and fixed facts under `proved-parts/coverage/<base>/<leg>` | none | the gate job |
 | `coverage/marks` | the coverage extension's mark of a package, and who set it | 400 | the gate job, `fm coverage.accept` |
-| `speed/marks` | a package's test time mark on one check leg and who set it | 400 | the gate job, `fm speed.accept` |
 | `proved-local` (local) | units this checkout's `fm check` proved green | 200, 7 days | a green local gate |
 | `fetched` (local) | when origin's row series were last mirrored into `refs/workshop-origin/*`, which series, and how many refs | 1 | `fm sync`, `fm start` |
 | `diagnostics` (local) | the follow classifier's inputs for an unmerged ending | 20 | every unmerged follow |
@@ -2046,7 +2020,7 @@ and `--json` for the rows as they are. `fm ci.timings` renders the
 the window, then the movers. A platform that ran as shards is one
 section, its folded row, with a line per shard under it giving the
 shard's wall and queue times from the newest run; the shards' own
-rows are no sections, and the movers and the speed and coverage
+rows are no sections, and the movers and the coverage
 sections read the platform legs alone. `fm janitor` bounds every series in the
 scope it runs in, windows, ages, and orphans, the remote ones from
 the merge trigger's gate job after every green run. The site's deploy

@@ -8,14 +8,12 @@ one pytest call.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
 import sys
-import tempfile
 import tomllib
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -27,7 +25,7 @@ from livery.toolroom.tools import pytest
 from livery.workshop import Neighbours, Package, Query, SourceReferences
 
 if TYPE_CHECKING:
-    from livery.workshop import Changes, RegistryTarget, SpeedMark
+    from livery.workshop import Changes, RegistryTarget
 
 #: The name a package lists this extension by.
 EXTENSION = "python"
@@ -402,39 +400,6 @@ def _has_explicit_targets(root: Path, args: tuple[str, ...]) -> bool:
     return False
 
 
-def _merge_speed_jsons(sources: Sequence[Path], target: Path) -> None:
-    """Merge one or more pytest speed JSON files into *target*."""
-    totals: dict[str, dict[str, float]] = {}
-    for path in sources:
-        if not path.is_file():
-            continue
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(loaded, dict):
-            continue
-        for package, entry in loaded.items():
-            if not isinstance(entry, dict):
-                continue
-            bucket = totals.setdefault(str(package), {"seconds": 0.0, "tests": 0.0})
-            bucket["seconds"] += float(entry.get("seconds", 0.0))
-            bucket["tests"] += float(entry.get("tests", 0))
-    if totals:
-        target.write_text(
-            json.dumps(
-                {
-                    package: {
-                        "seconds": round(data["seconds"], 1),
-                        "tests": int(data["tests"]),
-                    }
-                    for package, data in sorted(totals.items())
-                }
-            ),
-            encoding="utf-8",
-        )
-
-
 def _apply_session_config(
     root: Path, env: Mapping[str, str], pytest_args: tuple[str, ...]
 ) -> tuple[dict[str, str], tuple[str, ...]]:
@@ -507,176 +472,145 @@ def run_test(
         names = ", ".join(package.path for package in packages)
         print(f"  tests: no test directory in {names}; nothing to collect")
         return
-    from livery.workshop import SPEED_FILE_VARIABLE, ci_run
+    from livery.workshop import ci_run
 
     run = ci_run()
-    with tempfile.TemporaryDirectory() as scratch:
-        # The workshop's speed plugin sums each package's test time
-        # into this file; the sums print beside the marks afterwards,
-        # on a red run too.
-        sums = Path(scratch) / "speed.json"
-        env = {**os.environ, SPEED_FILE_VARIABLE: str(sums)}
-        try:
-            if run is not None:
-                # Inside CI a measured run meters the tests, and only
-                # them. Coverage's own subprocess variable is armed in
-                # pytest's environment, never in the gate's own, so
-                # every python the tests start inherits it (the xdist
-                # workers, the runner's children a test spawns in a
-                # fixture workspace) and the driver that decides what
-                # to run records nothing: a line counts only when a
-                # test reached it, whatever the gate ran around the
-                # tests. The test extension's pytest plugin names each
-                # test's context in that run, the leg splits the one
-                # run's data per suite, and the floors are judged
-                # once, on the union, in the gate job. Captured, and
-                # printed on a red exit: the job's log is the run's
-                # evidence and nothing else in a runner shows a red
-                # test's words. Captured rather than streamed because a
-                # captured child gets its own hidden console on Windows,
-                # where a streamed one shares the runner's and a control
-                # event a worker raises would interrupt the runner too.
-                armed = {**env, METER: str(root / COVERAGE_CONFIG)} if measured else env
-                from livery.workshop import answer as _answer
+    env = dict(os.environ)
+    if run is not None:
+        # Inside CI a measured run meters the tests, and only
+        # them. Coverage's own subprocess variable is armed in
+        # pytest's environment, never in the gate's own, so
+        # every python the tests start inherits it (the xdist
+        # workers, the runner's children a test spawns in a
+        # fixture workspace) and the driver that decides what
+        # to run records nothing: a line counts only when a
+        # test reached it, whatever the gate ran around the
+        # tests. The test extension's pytest plugin names each
+        # test's context in that run, the leg splits the one
+        # run's data per suite, and the floors are judged
+        # once, on the union, in the gate job. Captured, and
+        # printed on a red exit: the job's log is the run's
+        # evidence and nothing else in a runner shows a red
+        # test's words. Captured rather than streamed because a
+        # captured child gets its own hidden console on Windows,
+        # where a streamed one shares the runner's and a control
+        # event a worker raises would interrupt the runner too.
+        armed = {**env, METER: str(root / COVERAGE_CONFIG)} if measured else env
+        from livery.workshop import answer as _answer
 
-                item_runner = (
-                    _answer(root, ITEM_RUNNER)
-                    if not explicit and not _wants_single_session(pytest_args)
-                    else None
+        item_runner = (
+            _answer(root, ITEM_RUNNER)
+            if not explicit and not _wants_single_session(pytest_args)
+            else None
+        )
+        if item_runner is not None and item_dirs:
+            if session_dirs:
+                item_failures = item_runner(
+                    *pytest_args,
+                    dirs=item_dirs,
+                    root=root,
+                    env=armed,
+                    serial=_is_serial_args(pytest_args),
                 )
-                if item_runner is not None and item_dirs:
-                    if session_dirs:
-                        sums_items = Path(scratch) / "speed-items.json"
-                        sums_session = Path(scratch) / "speed-session.json"
-                        item_failures = item_runner(
-                            *pytest_args,
-                            dirs=item_dirs,
-                            root=root,
-                            env={**armed, SPEED_FILE_VARIABLE: str(sums_items)},
-                            serial=_is_serial_args(pytest_args),
-                            sums_file=sums_items,
-                        )
-                        sess_env, sess_args = _apply_session_config(
-                            root,
-                            {**armed, SPEED_FILE_VARIABLE: str(sums_session)},
-                            pytest_args,
-                        )
-                        result = pytest.opts(
-                            in_process=False, env=sess_env, nofail=True
-                        )(*session_dirs, *sess_args)
-                        _merge_speed_jsons((sums_items, sums_session), sums)
-                        if result.code != 0:
-                            print(result.stdout, end="")
-                            print(result.stderr, end="")
-                        if item_failures:
-                            joined = ", ".join(item_failures)
-                            fail(
-                                f"pytest failed in {len(item_failures)} item(s):"
-                                f" {joined}"
-                            )
-                        if result.code != 0:
-                            fail(f"pytest exited {result.code}")
-                    else:
-                        failures = item_runner(
-                            *pytest_args,
-                            dirs=item_dirs,
-                            root=root,
-                            env=armed,
-                            serial=_is_serial_args(pytest_args),
-                            sums_file=sums,
-                        )
-                        if failures:
-                            joined = ", ".join(failures)
-                            fail(f"pytest failed in {len(failures)} item(s): {joined}")
-                else:
-                    target_dirs = (
-                        session_dirs
-                        if (not explicit and session_dirs and not item_dirs)
-                        else dirs
-                    )
-                    sess_env, sess_args = _apply_session_config(
-                        root, armed, pytest_args
-                    )
-                    result = pytest.opts(in_process=False, env=sess_env, nofail=True)(
-                        *target_dirs, *sess_args
-                    )
-                    if result.code != 0:
-                        print(result.stdout, end="")
-                        print(result.stderr, end="")
-                        fail(f"pytest exited {result.code}")
+                sess_env, sess_args = _apply_session_config(
+                    root,
+                    armed,
+                    pytest_args,
+                )
+                result = pytest.opts(in_process=False, env=sess_env, nofail=True)(
+                    *session_dirs, *sess_args
+                )
+                if result.code != 0:
+                    print(result.stdout, end="")
+                    print(result.stderr, end="")
+                if item_failures:
+                    joined = ", ".join(item_failures)
+                    fail(f"pytest failed in {len(item_failures)} item(s): {joined}")
+                if result.code != 0:
+                    fail(f"pytest exited {result.code}")
             else:
-                from livery.workshop import answer as _answer
-
-                desk_item_runner = (
-                    _answer(root, ITEM_RUNNER)
-                    if not explicit
-                    and not _wants_single_session(pytest_args)
-                    and any(p.test_selection == "on" for p in packages)
-                    else None
+                failures = item_runner(
+                    *pytest_args,
+                    dirs=item_dirs,
+                    root=root,
+                    env=armed,
+                    serial=_is_serial_args(pytest_args),
                 )
-                if desk_item_runner is not None and item_dirs:
-                    desk_env = runner_shaped(env)
-                    desk_armed = (
-                        {**desk_env, METER: str(root / COVERAGE_CONFIG)}
-                        if measured and (root / COVERAGE_CONFIG).is_file()
-                        else desk_env
-                    )
-                    if measured and not session_dirs:
-                        (root / ".coverage").unlink(missing_ok=True)
-                    if session_dirs:
-                        sums_items = Path(scratch) / "speed-items.json"
-                        sums_session = Path(scratch) / "speed-session.json"
-                        failures = desk_item_runner(
-                            *pytest_args,
-                            dirs=item_dirs,
-                            root=root,
-                            env={
-                                **desk_armed,
-                                SPEED_FILE_VARIABLE: str(sums_items),
-                            },
-                            serial=_is_serial_args(pytest_args),
-                            sums_file=sums_items,
-                        )
-                        metered = ("--cov", "--cov-report=") if measured else ()
-                        sess_env, sess_args = _apply_session_config(
-                            root,
-                            {**desk_env, SPEED_FILE_VARIABLE: str(sums_session)},
-                            pytest_args,
-                        )
-                        try:
-                            pytest.opts(in_process=False, env=sess_env)(
-                                *session_dirs, *metered, *sess_args
-                            )
-                        finally:
-                            _merge_speed_jsons((sums_items, sums_session), sums)
-                    else:
-                        failures = desk_item_runner(
-                            *pytest_args,
-                            dirs=item_dirs,
-                            root=root,
-                            env=desk_armed,
-                            serial=_is_serial_args(pytest_args),
-                            sums_file=sums,
-                        )
-                    if failures:
-                        joined = ", ".join(failures)
-                        fail(f"pytest failed in {len(failures)} item(s): {joined}")
-                else:
-                    # Bare --cov on a measured run: the measured source is
-                    # the configuration's `[run] source`, the namespace the
-                    # render derived, never a spelled module. The runner's
-                    # variables are set, so a test that reads them is
-                    # judged here as on the leg.
-                    metered = ("--cov", "--cov-report=") if measured else ()
-                    sess_env, sess_args = _apply_session_config(
-                        root, runner_shaped(env), pytest_args
-                    )
-                    pytest.opts(in_process=False, env=sess_env)(
-                        *dirs, *metered, *sess_args
-                    )
-        finally:
-            for line in speed_lines(root, sums, leg=run.leg if run else ""):
-                print(line)
+                if failures:
+                    joined = ", ".join(failures)
+                    fail(f"pytest failed in {len(failures)} item(s): {joined}")
+        else:
+            target_dirs = (
+                session_dirs
+                if (not explicit and session_dirs and not item_dirs)
+                else dirs
+            )
+            sess_env, sess_args = _apply_session_config(root, armed, pytest_args)
+            result = pytest.opts(in_process=False, env=sess_env, nofail=True)(
+                *target_dirs, *sess_args
+            )
+            if result.code != 0:
+                print(result.stdout, end="")
+                print(result.stderr, end="")
+                fail(f"pytest exited {result.code}")
+    else:
+        from livery.workshop import answer as _answer
+
+        desk_item_runner = (
+            _answer(root, ITEM_RUNNER)
+            if not explicit
+            and not _wants_single_session(pytest_args)
+            and any(p.test_selection == "on" for p in packages)
+            else None
+        )
+        if desk_item_runner is not None and item_dirs:
+            desk_env = runner_shaped(env)
+            desk_armed = (
+                {**desk_env, METER: str(root / COVERAGE_CONFIG)}
+                if measured and (root / COVERAGE_CONFIG).is_file()
+                else desk_env
+            )
+            if measured and not session_dirs:
+                (root / ".coverage").unlink(missing_ok=True)
+            if session_dirs:
+                failures = desk_item_runner(
+                    *pytest_args,
+                    dirs=item_dirs,
+                    root=root,
+                    env=desk_armed,
+                    serial=_is_serial_args(pytest_args),
+                )
+                metered = ("--cov", "--cov-report=") if measured else ()
+                sess_env, sess_args = _apply_session_config(
+                    root,
+                    desk_env,
+                    pytest_args,
+                )
+                pytest.opts(in_process=False, env=sess_env)(
+                    *session_dirs, *metered, *sess_args
+                )
+            else:
+                failures = desk_item_runner(
+                    *pytest_args,
+                    dirs=item_dirs,
+                    root=root,
+                    env=desk_armed,
+                    serial=_is_serial_args(pytest_args),
+                )
+            if failures:
+                joined = ", ".join(failures)
+                fail(f"pytest failed in {len(failures)} item(s): {joined}")
+        else:
+            # Bare --cov on a measured run: the measured source is
+            # the configuration's `[run] source`, the namespace the
+            # render derived, never a spelled module. The runner's
+            # variables are set, so a test that reads them is
+            # judged here as on the leg.
+            metered = ("--cov", "--cov-report=") if measured else ()
+            sess_env, sess_args = _apply_session_config(
+                root, runner_shaped(env), pytest_args
+            )
+            pytest.opts(in_process=False, env=sess_env)(*dirs, *metered, *sess_args)
     if run is None and measured:
         import inspect
 
@@ -694,53 +628,6 @@ def run_test(
                 preview(root, packages, partial=narrowed)
             else:
                 preview(root, packages)
-
-
-def speed_lines(root: Path, sums: Path, *, leg: str = "") -> list[str]:
-    """Each package's summed test time; on a check leg, beside its mark there.
-
-    *sums* is the file the speed plugin wrote; no file means the
-    plugin did not run. With *leg* the run is a check leg's, and each
-    line carries the package's mark on that leg or says there is
-    none; an unreadable store says so once and the times still print.
-    Without *leg* the run is a machine's: the times print alone,
-    since the marks are judged on the CI legs and a machine's clock
-    is not one of them, and nothing here reads the store.
-    """
-    from livery.workshop import speed_marks
-
-    if not sums.is_file():
-        return []
-    try:
-        loaded = json.loads(sums.read_text("utf-8"))
-    except (OSError, ValueError):
-        return []
-    if not isinstance(loaded, dict) or not loaded:
-        return []
-    current: dict[tuple[str, str], SpeedMark] | None = None
-    lines: list[str] = []
-    if leg:
-        current, why = speed_marks(root)
-        if current is None:
-            lines.append(f"  speed marks: not read ({why})")
-    for package, data in sorted(loaded.items()):
-        if not isinstance(data, dict):
-            continue
-        seconds = float(data.get("seconds", 0.0))
-        tests = int(data.get("tests", 0))
-        if not leg:
-            beside = "judged on the CI legs"
-        elif current is None:
-            beside = "mark unknown"
-        else:
-            mark = current.get((str(package), leg))
-            beside = (
-                f"mark {mark.seconds:.1f}s on {leg}"
-                if mark is not None
-                else f"no mark on {leg}"
-            )
-        lines.append(f"  speed {package}: {seconds:.1f}s over {tests} tests ({beside})")
-    return lines
 
 
 def module_roots(package: Package) -> tuple[str, ...]:

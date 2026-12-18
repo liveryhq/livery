@@ -468,8 +468,8 @@ def test_a_gitlab_pipeline_source_reads_in_the_one_event_vocabulary(
 def test_a_desk_reads_the_row_series_from_the_mirror_and_a_family_fails_naming_it(
     repos: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The gate's offline reads: metrics and marks answer, a family never does."""
-    from livery.workshop import _metrics, _speed
+    """The gate's offline reads: mirrored row series answer, a family never does."""
+    from livery.workshop import _metrics, _proved
     from livery.workshop._series import mirrored_series
     from livery.workshop._sync import fetch_store_lines
 
@@ -478,7 +478,7 @@ def test_a_desk_reads_the_row_series_from_the_mirror_and_a_family_fails_naming_i
     run = _ci_context.RunContext("github", "7", "push", "refs/heads/main")
     monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
     assert (
-        _speed.SERIES.put(state_store(other), {"t": {"package": "a"}}, message="s")
+        _proved.MEASURES.put(state_store(other), {"t": {"package": "a"}}, message="s")
         == ""
     )
     assert (
@@ -493,8 +493,8 @@ def test_a_desk_reads_the_row_series_from_the_mirror_and_a_family_fails_naming_i
     assert fetch_store_lines(work) == ["  store: 2 ref(s) changed, 2 mirrored"]
     mirrored = git.list_refs(state_store(work), git.FETCHED_NAMESPACE)
     assert mirrored is not None and set(mirrored) == {
+        git.FETCHED_NAMESPACE + "measures",
         git.FETCHED_NAMESPACE + "metrics",
-        git.FETCHED_NAMESPACE + "speed/marks",
     }
     _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
     with git.fetched_snapshot(state_store(work)):
@@ -504,7 +504,9 @@ def test_a_desk_reads_the_row_series_from_the_mirror_and_a_family_fails_naming_i
         assert ", ".join(mirrored_series(work)) in found.reason
         assert _metrics.RUNS.listed(state_store(work), "7") is None
         # The row series answer from the mirror, with no network.
-        assert [row.name for row in _speed.SERIES.rows(state_store(work)).rows] == ["t"]
+        assert [row.name for row in _proved.MEASURES.rows(state_store(work)).rows] == [
+            "t"
+        ]
         assert [row.name for row in _metrics.SERIES.rows(state_store(work)).rows] == [
             "7"
         ]

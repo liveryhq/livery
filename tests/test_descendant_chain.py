@@ -740,8 +740,7 @@ def _chain(
     # test calls fmt through the greeting and the sibling library
     # through its version, and the gate above ran it. Four tests,
     # the template's three and this one.
-    assert "speed packages/ext: " in child_gate.stdout
-    assert "over 4 tests" in child_gate.stdout
+    assert "4 passed" in child_gate.stdout
     # The profile grows by discovery, and only here: the home stays
     # pure python.
     probe = (
