@@ -283,6 +283,62 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+  # Build packages/extensions-site so merge destination jobs can deploy
+  # packages/extensions-site/dist.
+  build-extensions-site:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.13.12"
+          enable-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/footman/toolroom
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-
+      - name: Enter the workspace
+        run: bash setup.sh github
+      - name: Build-extensions-site
+        run: fm ci.run --trigger=merge --job=build-extensions-site
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dest-extensions-site
+          path: |
+            packages/extensions-site/dist
+          if-no-files-found: ignore
+  # Build packages/tools-site so merge destination jobs can deploy
+  # packages/tools-site/dist.
+  build-tools-site:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.13.12"
+          enable-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/footman/toolroom
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-
+      - name: Enter the workspace
+        run: bash setup.sh github
+      - name: Build-tools-site
+        run: fm ci.run --trigger=merge --job=build-tools-site
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dest-tools-site
+          path: |
+            packages/tools-site/dist
+          if-no-files-found: ignore
   # Build packages/website so merge destination jobs can deploy
   # packages/website/dist.
   build-website:
@@ -311,6 +367,43 @@ jobs:
           path: |
             packages/website/dist
           if-no-files-found: ignore
+  # Deploy cloudflare-r2 destination target(s) in Tier 1 isolation after
+  # the merge gate passes.
+  deploy-cloudflare-r2:
+    if: always() && needs.gate.result == 'success' && needs.build-tools-site.result == 'success' && needs.build-extensions-site.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [gate, build-tools-site, build-extensions-site]
+    permissions:
+      contents: read
+    environment: tools-publish
+    concurrency:
+      group: deploy-cloudflare-r2
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.13.12"
+          enable-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: dest-tools-site*
+          path: packages/tools-site/dist
+          merge-multiple: true
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: dest-extensions-site*
+          path: packages/extensions-site/dist
+          merge-multiple: true
+      - name: Deploy-cloudflare-r2
+        env:
+          CLOUDFLARE_R2_TOKEN: ${{ secrets.CLOUDFLARE_R2_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: _t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$" && uv venv --no-config "$_t1" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-extensions-cloudflare.txt && uv pip install --no-config --no-deps --no-index --python "$_t1" ./packages/footman ./packages/forge ./packages/toolroom ./packages/git ./packages/strongroom ./packages/toolroom-env ./packages/workshop ./packages/extensions/cloudflare && uv run --no-config --no-project --python "$_t1" -- python -I -m livery.extensions.cloudflare._entry --kind=r2
   # Deploy cloudflare-workers destination target(s) in Tier 1 isolation
   # after the merge gate passes.
   deploy-cloudflare-workers:
