@@ -140,14 +140,18 @@ def test_opts_keep_going_on_a_prerequisite_reaches_run_wide_resolution():
 
 
 def test_opts_atomic_on_a_prerequisite_survives_fail_fast(tmp_path):
+    import threading
+
     from livery.footman._context import run
 
     marker = tmp_path / "finished"
+    started = threading.Event()
     sleep = [sys.executable, "-c", "import time; time.sleep(0.4)"]
     reg = Group("root")
 
     @reg.task
     def slow():
+        started.set()
         run(sleep)
         marker.write_text("done")  # its subprocess must not be cut off
 
@@ -156,6 +160,7 @@ def test_opts_atomic_on_a_prerequisite_survives_fail_fast(tmp_path):
 
     @reg.task
     def boom():
+        started.wait(timeout=5)
         raise SystemExit(1)
 
     tree = _manifest.build_manifest(reg)["tree"]

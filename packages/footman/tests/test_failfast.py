@@ -270,21 +270,25 @@ def test_keep_going_lets_an_in_flight_sibling_finish(tmp_path):
 
 def test_atomic_task_is_not_killed_by_fail_fast(tmp_path):
     import sys
+    import threading
 
     from livery.footman._context import run
     from livery.footman._schedule import run_plan
 
     marker = tmp_path / "finished"
+    started = threading.Event()
     sleep = [sys.executable, "-c", "import time; time.sleep(0.4)"]
 
     def tasks(reg):
         @reg.task(atomic=True)
         def protected():
+            started.set()
             run(sleep)
             marker.write_text("done")  # its subprocess must not be cut off
 
         @reg.task
         def boom():
+            started.wait(timeout=5)
             raise SystemExit(1)
 
     reg, tree = _tree(tasks)
@@ -294,16 +298,22 @@ def test_atomic_task_is_not_killed_by_fail_fast(tmp_path):
 
 
 def test_a_killed_task_reports_cancelled_not_failed():
+    import threading
+
     from livery.footman._context import run
     from livery.footman._schedule import run_plan
+
+    started = threading.Event()
 
     def tasks(reg):
         @reg.task
         def slow():
+            started.set()
             run([sys.executable, "-c", "import time; time.sleep(30)"])
 
         @reg.task
         def boom():
+            started.wait(timeout=5)
             raise SystemExit(7)  # a genuine failure, code 7
 
     reg, tree = _tree(tasks)
