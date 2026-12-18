@@ -286,7 +286,7 @@ store.
 - `fm queue.watch [--interval=N]` — poll `queue.tick` repeatedly on `[queue]
   poll-seconds` (default `15`) until interrupted; useful for local or offline
   queue driving.
-- `fm ci.flaky [--all] [--json]` — inspect test units flagged flaky in the
+- `fm [--json] ci.flaky [--all]` - inspect test units flagged flaky in the
   proved store (`green > 0` and `red > 0` on the same fingerprint). Defaults to
   active flakes matching the current checkout so fixing a flaky test clears it
   automatically; pass `--all` for historical entries.

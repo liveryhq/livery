@@ -41,7 +41,7 @@ from livery.extensions.workflow._update_driver import UpdateDriver
 from livery.extensions.workflow._workflow_engine import run_workflow
 from livery.extensions.workflow._workflow_state import WorkflowState, workflow_states
 from livery.extensions.workflow._workflow_tasks import workflow
-from livery.footman import doc, fail
+from livery.footman import doc, dry_run, fail
 from livery.forge import Forge, Repository
 from livery.workshop import this_forge, this_repository, workspace_root
 
@@ -172,7 +172,7 @@ def canary_flow(
     return CanaryResult(action="idle", detail="everything current", pruned=pruned)
 
 
-@workflow.task(name="canary")
+@workflow.task(name="canary", rehearse=True)
 def workflow_canary(
     armed: Annotated[
         bool, doc("arm opened update or release PRs to merge on green")
@@ -184,9 +184,6 @@ def workflow_canary(
         int,
         doc("newest forge releases and packages to keep per package (0 disables)"),
     ] = 5,
-    dry_run: Annotated[
-        bool, doc("report actions without opening PRs or deleting releases")
-    ] = False,
 ) -> None:
     """Run one scheduled canary pass: update dependencies, release, and prune."""
     root = workspace_root()
@@ -201,5 +198,5 @@ def workflow_canary(
         armed=armed,
         release=release,
         keep_releases=keep_releases,
-        dry_run=dry_run,
+        dry_run=dry_run(),
     )

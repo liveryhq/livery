@@ -444,7 +444,7 @@ def _known_credential_names() -> tuple[str, ...]:
         return ("automation", "admin", "org")
 
 
-@credential.task(name="status")
+@credential.task(name="status", effect="query")
 def credential_status(
     live: Annotated[
         bool, doc("query the forge API to check whether CI secrets are stored")
@@ -1066,7 +1066,7 @@ def setup_credential(
     return f"{cred.name}: {summary}"
 
 
-@credential.task(name="setup", interactive=True)
+@credential.task(name="setup", interactive=True, rehearse=True)
 def credential_setup(
     name: Annotated[
         str,
@@ -1096,10 +1096,6 @@ def credential_setup(
             " or 'desk' (shared env)"
         ),
     ] = "repo",
-    dry_run: Annotated[
-        bool,
-        doc("print setup instructions and command without storing anything"),
-    ] = False,
     manifest: Annotated[
         bool,
         doc("create a private GitHub App via the 2-click browser manifest flow"),
@@ -1154,7 +1150,7 @@ def credential_setup(
         from_env=from_env,
         environment=environment,
         scope=scope,
-        dry_run=dry_run,
+        dry_run=footman.dry_run(),
         interactive=footman.attended(),
         manifest=manifest,
         org=org,

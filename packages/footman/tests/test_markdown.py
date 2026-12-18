@@ -17,7 +17,7 @@ def sample_tree():
     with registry.capture() as root:
 
         @task
-        def build(target: Literal["web", "api"], fix: bool = False, jobs: int = 4):
+        def build(target: Literal["web", "api"], fix: bool = False, workers: int = 4):
             """Build one target.
 
             The long story about building.
@@ -25,7 +25,7 @@ def sample_tree():
             Args:
                 target: which target to build
                 fix: repair as we go
-                jobs: parallel workers
+                workers: parallel workers
             """
 
         docs = group("docs", help="Documentation")
@@ -41,12 +41,12 @@ def test_page_whole_tree(sample_tree):
     page = markdown.render_page(sample_tree)
     assert page.startswith("# fm tasks\n")
     assert "## build" in page and "## docs" in page and "### docs.serve" in page
-    assert "```text\nfm build <target> [--fix] [--jobs=INT]\n```" in page
+    assert "```text\nfm build <target> [--fix] [--workers=INT]\n```" in page
     assert "| Parameter | Type | Default | Description |" in page
     assert (
         "| `<target>` | `web` \\| `api` | *required* | which target to build |" in page
     )
-    assert "| `--jobs=INT` | int | `4` | parallel workers |" in page
+    assert "| `--workers=INT` | int | `4` | parallel workers |" in page
     assert "The long story about building." in page
     assert "**Example:** `fm build web --fix`" in page
     assert "port to bind" in page  # the doc() marker text rides along

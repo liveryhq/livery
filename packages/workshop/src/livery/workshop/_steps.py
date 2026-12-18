@@ -45,7 +45,7 @@ import weakref
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Annotated, cast
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 from livery import git
 from livery.footman import Group, doc, fail, prog, root_group
@@ -1242,7 +1242,13 @@ def _flags_of(task: Callable[..., object]) -> frozenset[str]:
     )
 
 
-def _place(parent: Group, key: str, verb: Callable[..., None]) -> None:
+def _place(
+    parent: Group,
+    key: str,
+    verb: Callable[..., None],
+    *,
+    effect: Literal["action", "query", "derivation"] | None = None,
+) -> None:
     """Put *verb* at *key* in *parent*, unless a verb that serves it is there.
 
     A verb the generator made is remade when its flags changed, so a
@@ -1255,9 +1261,9 @@ def _place(parent: Group, key: str, verb: Callable[..., None]) -> None:
             return
         del parent.tasks[key]
     if key == "default":
-        parent.default(verb)
+        parent.default(effect=effect)(verb)
     else:
-        parent.task(name=key)(verb)
+        parent.task(name=key, effect=effect)(verb)
 
 
 def _prune(target: Group, tree: Mapping[str, Mapping[str, StepRecord]]) -> None:
@@ -1311,28 +1317,32 @@ def generate_verbs(
         owned = parent is None or (default is not None and _is_made(default))
         if parent is None:
             parent = target.group(phase, help=f"The {phase} steps, one task each")
+        phase_is_query = phase in ("drift", "layering", "security")
         if owned:
+            phase_fixes = any(r.fix is not None for r in steps.values())
             _place(
                 parent,
                 "default",
                 _verb(
                     _steps_of(phase),
-                    fixes=any(r.fix is not None for r in steps.values()),
+                    fixes=phase_fixes,
                     flags=frozenset(f for r in steps.values() for f in r.flags),
                     what=f"Run every {phase} step, over the named paths or the"
                     " workspace.",
                     refusal=arguments_refusal(f"{prog()} {phase}", steps.values()),
                 ),
+                effect="query" if (phase_is_query and not phase_fixes) else None,
             )
         for step, record in steps.items():
             if step in parent.groups:
                 continue
+            step_fixes = record.fix is not None
             _place(
                 parent,
                 step,
                 _verb(
                     _one_step(record.name),
-                    fixes=record.fix is not None,
+                    fixes=step_fixes,
                     flags=frozenset(record.flags),
                     what=f"Run the {record.name} step alone, over the named paths"
                     " or the workspace"
@@ -1346,6 +1356,7 @@ def generate_verbs(
                     else f"{record.name} wraps no tool, so it takes no arguments"
                     " after --",
                 ),
+                effect="query" if (phase_is_query and not step_fixes) else None,
             )
 
 

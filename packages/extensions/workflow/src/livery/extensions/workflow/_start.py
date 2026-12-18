@@ -570,16 +570,13 @@ def start(
     )
 
 
-@footman.task(serial=True)
+@footman.task(serial=True, rehearse=True)
 def finish(
     ref: Annotated[
         Arg[str], doc("worktree name, branch name, or issue number to clean up")
     ] = "",
     all: Annotated[
         bool, doc("clean up every merged worktree and branch in this repository")
-    ] = False,
-    dry_run: Annotated[
-        bool, doc("say what would be cleaned up, touch nothing")
     ] = False,
 ) -> None:
     """Clean up finished work: remove a landed worktree or step off a merged branch.
@@ -598,7 +595,7 @@ def finish(
     """
     from livery.extensions.workflow._sweep import finish_flow
 
-    finish_flow(_workspace(), ref, all_=all, dry_run=dry_run)
+    finish_flow(_workspace(), ref, all_=all, dry_run=footman.dry_run())
 
 
 def fetch_base(root: Path) -> None:

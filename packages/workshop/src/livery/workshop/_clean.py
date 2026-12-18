@@ -196,18 +196,17 @@ def clean_tree(
 @footman.task(interactive=True)
 def clean(
     all: Annotated[bool, doc("also remove gitignored files (build output)")] = False,
-    yes: Annotated[bool, doc("skip the confirmation")] = False,
 ) -> None:
     """Restore the working tree to a fresh checkout of HEAD.
 
-    Lists what a clean would discard, asks, then restores tracked
-    files and removes untracked ones. ``*.env.local`` files are kept
-    at any depth under any flag: a machine secret exists in no git
-    history, so removing one cannot be undone.
+    Lists what a clean would discard, asks (unless global ``-y`` / ``--yes``
+    is passed), then restores tracked files and removes untracked ones.
+    ``*.env.local`` files are kept at any depth under any flag: a machine
+    secret exists in no git history, so removing one cannot be undone.
     """
     from livery.workshop._extensions import workspace_root
 
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    clean_tree(root, everything=all, assume_yes=yes)
+    clean_tree(root, everything=all, assume_yes=footman.current().assume_yes)

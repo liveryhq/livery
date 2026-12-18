@@ -258,8 +258,8 @@ def test_an_unknown_parameter_name_is_an_error_not_a_silent_false():
 def test_a_dashed_spelling_is_taught_back_as_the_parameter_name():
     def tasks(reg):
         @reg.task
-        def build(*, dry_run: bool = False) -> None:
-            given("dry-run")
+        def build(*, fail_early: bool = False) -> None:
+            given("fail-early")
 
     results = _run(tasks, "build")
-    assert "did you mean 'dry_run'?" in str(results[0].error)
+    assert "did you mean 'fail_early'?" in str(results[0].error)

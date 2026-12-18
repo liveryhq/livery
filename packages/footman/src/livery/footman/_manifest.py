@@ -940,13 +940,10 @@ def _task_node(
     for spec in params:
         if spec["name"] == "help" and spec["kind"] in ("flag", "option"):
             raise SpecError(
-                "<help>: 'help' is a reserved parameter name — it maps to "
+                "<help>: 'help' is a reserved parameter name; it maps to "
                 "--help, which footman intercepts anywhere on the line to show "
                 "help and never run a task, so the option could never be "
-                "reached. Rename it (e.g. show_help). It is the only reserved "
-                "name: every other global must come before the first task, so a "
-                "task parameter may reuse it (fm deploy --json binds --json to "
-                "deploy)."
+                "reached. Rename it (e.g. show_help)."
             )
     known: set[str] = set()
     for spec in params:

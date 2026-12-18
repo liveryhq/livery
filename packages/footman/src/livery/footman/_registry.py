@@ -1032,6 +1032,80 @@ def task_source_file(fn: Any) -> str | None:
     return inspect.getsourcefile(inspect.unwrap(fn))
 
 
+_RESERVED_RUN_MODE_OPTIONS: frozenset[str] = frozenset(
+    {
+        "dry-run",
+        "yes",
+        "no-input",
+        "keep-going",
+        "fail-fast",
+        "quiet",
+        "verbose",
+        "sequential",
+        "jobs",
+        "plan",
+        "json",
+    }
+)
+
+
+def _is_arg_annotation(ann: Any) -> bool:
+    """Return True when *ann* carries Footman's optional-positional ``Arg`` marker."""
+    if isinstance(ann, str):
+        return "Arg[" in ann
+    meta = getattr(ann, "__metadata__", ())
+    return any(getattr(type(m), "__name__", "") == "_Arg" for m in meta)
+
+
+def _is_option_param(param: Any) -> bool:
+    """Return True when *param* maps to a ``--flag``/``--option`` on the CLI."""
+    import inspect
+
+    if param.kind in (
+        inspect.Parameter.VAR_POSITIONAL,
+        inspect.Parameter.VAR_KEYWORD,
+    ):
+        return False
+    if param.kind == inspect.Parameter.KEYWORD_ONLY:
+        return True
+    ann = param.annotation
+    if param.default is not inspect.Parameter.empty:
+        return not _is_arg_annotation(ann)
+    # Defaultless bool/dict/ask() parameters still render as required options.
+    if ann is bool or ann is dict or ann in ("bool", "dict"):
+        return True
+    if isinstance(ann, str) and (ann.startswith("dict[") or "ask(" in ann):
+        return True
+    origin = getattr(ann, "__origin__", None)
+    if origin is dict:
+        return True
+    meta = getattr(ann, "__metadata__", ())
+    return any(getattr(type(m), "__name__", "") == "ask" for m in meta)
+
+
+def _check_reserved_options(fn: Callable[..., Any]) -> None:
+    """Refuse task options that shadow Footman's run-mode global flags."""
+    import inspect
+
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return
+    for param in sig.parameters.values():
+        if not _is_option_param(param):
+            continue
+        opt = cli_name(param.name)
+        if opt in _RESERVED_RUN_MODE_OPTIONS:
+            fn_name = getattr(fn, "__name__", repr(fn))
+            raise RegistrationError(
+                f"{fn_name}: parameter {param.name!r} maps to --{opt}, which "
+                f"shadows a footman run-mode global. Use the global --{opt} "
+                f"before the task name (reading footman.dry_run(), "
+                f"footman.keep_going(), or footman.current()), or rename the "
+                f"parameter."
+            )
+
+
 def _apply_policy(
     fn: Task,
     *,
@@ -1771,6 +1845,7 @@ class Group:
             _checked_rehearse(rehearse)
 
         def register(fn: Callable[_P, _R_co]) -> TaskFn[_P, _R_co]:
+            _check_reserved_options(fn)
             key = cli_name(name or task_name(fn))
             if not override:
                 key = self._free_ephemeral_key(key)
@@ -2315,6 +2390,7 @@ class Group:
             _checked_rehearse(rehearse)
 
         def register(fn: Callable[_P, _R_co]) -> TaskFn[_P, _R_co]:
+            _check_reserved_options(fn)
             shadowed_task = self._shadow_pulled("default")
             if override and "default" in self.tasks:
                 shadowed_task = self.tasks.pop("default")

@@ -1348,10 +1348,6 @@ def test_all_unreleased_and_keep_going_cli_validation(
         "livery.workshop._extensions.workspace_root", lambda start=None: root
     )
 
-    # --keep-going without --local refuses cleanly.
-    with pytest.raises(_FAILURES, match="--keep-going applies only with --local"):
-        _release_driver.workflow_release("core", keep_going=True)
-
     # --all-unreleased combined with positional paths refuses cleanly.
     with pytest.raises(_FAILURES, match="either package names or --all-unreleased"):
         _release_driver.workflow_release("core", all_unreleased=True)
@@ -1364,7 +1360,7 @@ def test_all_unreleased_and_keep_going_cli_validation(
         capsys.readouterr().out
     )
 
-    # Grow core only: --all-unreleased selects only core and forwards keep_going.
+    # Grow core only: --all-unreleased selects only core and forwards global -k.
     _grow(root, "core", "feat: core grows (#1)")
     assert [p.member for p in _release_driver.unreleased_members(root)] == ["core"]
     seen: list[tuple[tuple[str, ...], bool]] = []
@@ -1374,8 +1370,11 @@ def test_all_unreleased_and_keep_going_cli_validation(
     ) -> None:
         seen.append((tuple(p.member for p in members), keep_going))
 
+    from livery.footman import Context, use_context
+
     monkeypatch.setattr(_release_driver, "local_release", _fake_local)
-    _release_driver.workflow_release(all_unreleased=True, local=True, keep_going=True)
+    with use_context(Context(keep_going=True)):
+        _release_driver.workflow_release(all_unreleased=True, local=True)
     assert seen == [(("core",), True)]
 
 

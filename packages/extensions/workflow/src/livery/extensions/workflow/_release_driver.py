@@ -1796,10 +1796,6 @@ def workflow_release(
     local: Annotated[
         bool, doc("derive, build, validate, report; nothing leaves the machine")
     ] = False,
-    keep_going: Annotated[
-        bool,
-        doc("with --local, validate every member and report all failures together"),
-    ] = False,
     all_unreleased: Annotated[
         bool,
         doc("select every releasable workspace package with unreleased commits"),
@@ -1832,8 +1828,8 @@ def workflow_release(
     branch at a dev version, published only to the configured custom
     index after a confirmation, no reserved branch, no PR, no tags.
     ``--local`` is everything that stays on this machine, on either
-    branch mode; ``--keep-going`` (with ``--local``) validates every
-    member in the set instead of stopping on the first failure.
+    branch mode; global ``-k`` / ``--keep-going`` (with ``--local``) validates
+    every member in the set instead of stopping on the first failure.
     ``--workshop`` applies only to the recovery of a
     died wave: the named release drives the wave in place of the
     squash's own workshop. ``--abandon`` gives up that recovery: when
@@ -1851,8 +1847,6 @@ def workflow_release(
             "sparse cone active: cannot run workflow.release from a partial"
             f" checkout; run '{footman.prog()} sparse.reset' first"
         )
-    if keep_going and not local:
-        fail("--keep-going applies only with --local")
     if all_unreleased and paths:
         fail("pass either package names or --all-unreleased, not both")
     if not all_unreleased and not paths:
@@ -1878,7 +1872,7 @@ def workflow_release(
         dev_release(root, members, local=local)
         return
     if local:
-        local_release(root, members, keep_going=keep_going)
+        local_release(root, members, keep_going=footman.keep_going())
         return
     print(f"  act: release train, from '{branch}'")
     pending = pending_release_wave_for(root, members)

@@ -867,7 +867,7 @@ def render_diff_report(report: DiffReport, *, top: int = 0) -> list[str]:
     return lines
 
 
-def narrowing_flow(
+def narrowing_data(
     root: Path,
     *,
     leg: str = "",
@@ -875,57 +875,54 @@ def narrowing_flow(
     undeclared: bool = False,
     diff: bool = False,
     base: str = "main",
-    as_json: bool = False,
     store: git.StateStore | None = None,
-) -> tuple[list[str], str]:
-    """Run the narrowing diagnostic and return ``(output_lines, error_reason)``."""
+) -> tuple[list[str], dict[str, Any] | None, str]:
+    """Run the narrowing diagnostic and return ``(human_lines, payload, error)``."""
     if top < 0:
-        return [], "top must be non-negative"
+        return [], None, "top must be non-negative"
     chosen_leg, items, durations_available, why = load_leg_items(
         root, leg=leg, store=store
     )
     if why:
-        return [], why
+        return [], None, why
     if not items:
-        if as_json:
-            empty_payload: dict[str, Any] = (
-                {
-                    "base": base,
-                    "changed_paths": [],
+        empty_payload: dict[str, Any] = (
+            {
+                "base": base,
+                "changed_paths": [],
+                "durations_available": False,
+                "leg": chosen_leg,
+                "selected": [],
+                "selected_items": 0,
+                "selected_seconds": 0.0,
+                "total_items": 0,
+                "total_seconds": 0.0,
+            }
+            if diff
+            else {
+                "blast_radius": [],
+                "summary": {
                     "durations_available": False,
+                    "items": 0,
                     "leg": chosen_leg,
-                    "selected": [],
-                    "selected_items": 0,
-                    "selected_seconds": 0.0,
-                    "total_items": 0,
+                    "max_files": 0,
+                    "median_files": 0.0,
+                    "total_reads": 0,
                     "total_seconds": 0.0,
-                }
-                if diff
-                else {
-                    "blast_radius": [],
-                    "summary": {
-                        "durations_available": False,
-                        "items": 0,
-                        "leg": chosen_leg,
-                        "max_files": 0,
-                        "median_files": 0.0,
-                        "total_reads": 0,
-                        "total_seconds": 0.0,
-                        "undeclared_read_pct": 0.0,
-                        "undeclared_reads": 0,
-                    },
-                    "undeclared_only": undeclared,
-                    "widest_tests": [],
-                }
-            )
-            return [json.dumps(empty_payload, indent=1, sort_keys=True)], ""
-        return ["  narrowing: no proved item rows recorded"], ""
+                    "undeclared_read_pct": 0.0,
+                    "undeclared_reads": 0,
+                },
+                "undeclared_only": undeclared,
+                "widest_tests": [],
+            }
+        )
+        return ["  narrowing: no proved item rows recorded"], empty_payload, ""
 
     if diff:
         try:
             changed = git.changed_paths(root, base)
         except git.GitError as error:
-            return [], f"cannot diff against {base!r}: {error}"
+            return [], None, f"cannot diff against {base!r}: {error}"
         changed_dirs = structural_changed_dirs(root, changed, base=base)
         diff_report = explain_diff(
             items,
@@ -935,9 +932,7 @@ def narrowing_flow(
             changed_dirs=changed_dirs,
             durations_available=durations_available,
         )
-        if as_json:
-            return [json.dumps(diff_report.to_dict(), indent=1, sort_keys=True)], ""
-        return render_diff_report(diff_report, top=top), ""
+        return render_diff_report(diff_report, top=top), diff_report.to_dict(), ""
 
     try:
         packages = discover_packages(root)
@@ -951,6 +946,32 @@ def narrowing_flow(
         undeclared_only=undeclared,
         durations_available=durations_available,
     )
+    return render_narrowing_report(report), report.to_dict(), ""
+
+
+def narrowing_flow(
+    root: Path,
+    *,
+    leg: str = "",
+    top: int = 20,
+    undeclared: bool = False,
+    diff: bool = False,
+    base: str = "main",
+    as_json: bool = False,
+    store: git.StateStore | None = None,
+) -> tuple[list[str], str]:
+    """Run the narrowing diagnostic and return ``(output_lines, error_reason)``."""
+    lines, payload, why = narrowing_data(
+        root,
+        leg=leg,
+        top=top,
+        undeclared=undeclared,
+        diff=diff,
+        base=base,
+        store=store,
+    )
+    if why:
+        return [], why
     if as_json:
-        return [json.dumps(report.to_dict(), indent=1, sort_keys=True)], ""
-    return render_narrowing_report(report), ""
+        return [json.dumps(payload, indent=1, sort_keys=True)], ""
+    return lines, ""

@@ -12,7 +12,7 @@ pages = group(
 )
 
 
-@pages.task(name="status")
+@pages.task(name="status", effect="query")
 def pages_status() -> None:
     """Report the workspace's Pages destination configuration and CI host support."""
     root = workspace_root()

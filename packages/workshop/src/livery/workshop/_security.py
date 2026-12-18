@@ -1612,7 +1612,7 @@ def format_tier_summary(root: Path) -> str:
     return "\n".join(lines)
 
 
-@security.task(name="check")
+@security.task(name="check", effect="query")
 def security_check(
     offline: Annotated[bool, doc("skip live forge API checks")] = False,
 ) -> None:

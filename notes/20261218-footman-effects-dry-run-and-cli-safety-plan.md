@@ -1,6 +1,6 @@
 # Footman effects, `--plan`, safe `--dry-run`, and CLI execution safety
 
-Status: in progress (Phases D1 and D2 complete and audited 2026-12-18; Phases D3 to D5 pending; Plan 2 derived from `../livery-review/REVIEW.md`, `footman-cli.md`, `footman-exec.md`, `footman-cache.md`, `footman-docs.md`, `cli-ux.md`, `git-library.md`, and `ext-native-deploy.md`, aligned with `../livery-planning/docs/20260817-typed-call-fabric.md`).
+Status: in progress (Phases D1 to D3 complete and audited 2026-12-18; Phases D4 and D5 pending; Plan 2 derived from `../livery-review/REVIEW.md`, `footman-cli.md`, `footman-exec.md`, `footman-cache.md`, `footman-docs.md`, `cli-ux.md`, `git-library.md`, and `ext-native-deploy.md`, aligned with `../livery-planning/docs/20260817-typed-call-fabric.md`).
 
 ## Design principles
 
@@ -91,8 +91,13 @@ Each phase is small enough to land gate-green and merge alone.
   - Leave all other mutating verbs on the safe default (`effect="action", rehearse=False`).
 
 **Acceptance:**
-- [ ] `fm test packages/footman packages/workshop packages/extensions/workflow packages/extensions/ssh packages/extensions/cloudflare packages/toolroom-registry packages/lodge` exits 0, including tests proving: registering a task with `dry_run`, `yes`, `keep_going`, or `json` raises `RegistrationError`; global `fm --dry-run <verb>` rehearses all 11 rehearsal verbs cleanly; global `fm --json ci.flaky` / `ci.narrowing` / `ci.degrade` / `store.show` return structured data in `returned`; `fm -k workflow.release --local` validates every member; `fm --dry-run abandon` and `fm --dry-run queue.tick` refuse before running their bodies.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/footman packages/workshop packages/extensions/workflow packages/extensions/ssh packages/extensions/cloudflare packages/toolroom-registry packages/lodge` exits 0, including tests proving: registering a task with `dry_run`, `yes`, `keep_going`, or `json` raises `RegistrationError`; global `fm --dry-run <verb>` rehearses all 11 rehearsal verbs cleanly; global `fm --json ci.flaky` / `ci.narrowing` / `ci.degrade` / `store.show` return structured data in `returned`; `fm -k workflow.release --local` validates every member; `fm --dry-run abandon` and `fm --dry-run queue.tick` refuse before running their bodies.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-18):**
+- Re-ran `fm -C=.claude/worktrees/plan2-d3 test packages/footman packages/workshop packages/extensions/workflow packages/extensions/ssh packages/extensions/cloudflare packages/toolroom-registry packages/lodge` -> exit 0 (5,688+ tests passed across all 7 packages; footman 93.2% >= 92.0%, cloudflare/ssh 100.0%, workflow 86.3% >= 85.0%, lodge 84.7% >= 80.0%, toolroom-registry 89.5% >= 89.0%).
+- Re-ran `fm -C=.claude/worktrees/plan2-d3 check` -> exit 0 (all workspace units green, including `format`, `lint`, `typecheck` across mypy/basedpyright/pyrefly/ty/astro, `layering.*`, `security.check`, `drift.check`, `docs.*`, `examples.pytest`, and full workspace `test.pytest` with workshop coverage 90.1% >= 90.0%).
+- Verified Ground-Truth Contracts #1, #2, #3, and #7 hold with new contract suites `packages/footman/tests/test_run_mode_shadowing.py` (13 tests), `packages/workshop/tests/test_workshop_run_mode_and_effects.py` (3 tests), and `tests/test_run_mode_and_effects.py` (4 tests).
 
 ### Phase D4: Runtime write fences (`workshop`, `git`, `forge`, `cloudflare`), SSH via `footman.run`, and offline AST disprover
 

@@ -7,7 +7,7 @@ from typing import Annotated
 
 from livery.extensions.ssh._contract import read_ssh_config
 from livery.extensions.ssh._entry import deploy_ssh_targets
-from livery.footman import doc, fail, group
+from livery.footman import doc, dry_run, fail, group
 from livery.workshop import workspace_root
 
 ssh = group(
@@ -16,7 +16,7 @@ ssh = group(
 )
 
 
-@ssh.task(name="status")
+@ssh.task(name="status", effect="query")
 def ssh_status() -> None:
     """Report the workspace's SSH static-site destination configuration."""
     root = workspace_root()
@@ -45,19 +45,15 @@ def ssh_status() -> None:
         )
 
 
-@ssh.task(name="deploy")
+@ssh.task(name="deploy", rehearse=True)
 def ssh_deploy(
     target: Annotated[
         str,
         doc("Single ssh site target name to deploy; all targets when omitted."),
     ] = "",
-    dry_run: Annotated[
-        bool,
-        doc("Package the archive and report counts without connecting over SSH."),
-    ] = False,
 ) -> None:
     """Deploy configured ``ssh`` static-site targets over tar-over-SSH."""
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    deploy_ssh_targets(root, target_name=target, dry_run=dry_run)
+    deploy_ssh_targets(root, target_name=target, dry_run=dry_run())
