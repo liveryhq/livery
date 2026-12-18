@@ -82,7 +82,7 @@ def test_github_creates_protected_env_and_distinguishes_scopes() -> None:
             ),
             _exchange(
                 "GET",
-                f"{repo_url}/environments",
+                f"{repo_url}/environments?per_page=100&page=1",
                 200,
                 {
                     "environments": [
@@ -102,7 +102,7 @@ def test_github_creates_protected_env_and_distinguishes_scopes() -> None:
             ),
             _exchange(
                 "GET",
-                f"{repo_url}/actions/secrets",
+                f"{repo_url}/actions/secrets?per_page=100&page=1",
                 200,
                 {"secrets": [{"name": "LEAKY_REPO_SECRET"}]},
             ),
@@ -120,7 +120,7 @@ def test_github_creates_protected_env_and_distinguishes_scopes() -> None:
             ),
             _exchange(
                 "GET",
-                f"{repo_url}/environments/govern/secrets",
+                f"{repo_url}/environments/govern/secrets?per_page=100&page=1",
                 200,
                 {"secrets": [{"name": "FORGE_ADMIN_TOKEN"}]},
             ),
@@ -370,9 +370,17 @@ def test_secret_names_and_environments_raise_on_403_across_forges() -> None:
     gh_cassette = Cassette()
     gh_cassette.exchanges.extend(
         [
-            _exchange("GET", f"{gh_repo_url}/environments", 403, {"message": "denied"}),
             _exchange(
-                "GET", f"{gh_repo_url}/actions/secrets", 403, {"message": "denied"}
+                "GET",
+                f"{gh_repo_url}/environments?per_page=100&page=1",
+                403,
+                {"message": "denied"},
+            ),
+            _exchange(
+                "GET",
+                f"{gh_repo_url}/actions/secrets?per_page=100&page=1",
+                403,
+                {"message": "denied"},
             ),
             _exchange(
                 "GET",
@@ -385,7 +393,7 @@ def test_secret_names_and_environments_raise_on_403_across_forges() -> None:
             ),
             _exchange(
                 "GET",
-                f"{gh_repo_url}/environments/govern/secrets",
+                f"{gh_repo_url}/environments/govern/secrets?per_page=100&page=1",
                 403,
                 {"message": "denied"},
             ),

@@ -35,7 +35,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
-from livery.forge._http import JsonClient, Opener, latest_timestamp
+from livery.forge._http import PAGE_CAP, JsonClient, Opener, latest_timestamp
 from livery.forge._protocol import (
     Admin,
     Checks,
@@ -180,6 +180,98 @@ def _job_from_entry(entry: dict[str, Any]) -> Job:
         completed_at=str(entry.get("completed_at") or ""),
         steps=_steps(entry.get("steps") or []),
     )
+
+
+def _paginate_wrapped(
+    client: JsonClient,
+    endpoint: str,
+    *,
+    key: str,
+    subject: str,
+    per_page: int = 100,
+    none_on: tuple[int, ...] = (),
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Collect every page of a GitHub wrapped-array endpoint, raising on truncation.
+
+    Walks ``page=1..PAGE_CAP`` asking for *per_page* items per page and reads the
+    list under *key* from each JSON object response. Returns ``(items, first_page)``
+    where ``first_page`` is the parsed dict of page 1 (or ``{}`` when page 1
+    answered a status in *none_on*).
+
+    Stops once ``total_count`` is satisfied (when reported) or a page is shorter
+    than *per_page* (when ``total_count`` is absent). Raises
+    `livery.forge.ForgeError` if ``PAGE_CAP`` is exhausted while more entries
+    remain or if the server stops early with fewer entries than ``total_count``.
+    """
+    sep = "&" if "?" in endpoint else "?"
+    items: list[dict[str, Any]] = []
+    first_page: dict[str, Any] = {}
+    expected_total: int | None = None
+    finished = False
+    for page in range(1, PAGE_CAP + 1):
+        data = client.request(
+            f"{endpoint}{sep}per_page={per_page}&page={page}",
+            none_on=none_on if page == 1 else (),
+        )
+        if not isinstance(data, dict):
+            finished = True
+            break
+        if page == 1:
+            first_page = data
+        raw_total = data.get("total_count")
+        if isinstance(raw_total, int) and not isinstance(raw_total, bool):
+            expected_total = raw_total
+        raw_batch = data.get(key)
+        batch = raw_batch if isinstance(raw_batch, list) else []
+        items.extend(entry for entry in batch if isinstance(entry, dict))
+        if not batch:
+            finished = True
+            break
+        if expected_total is not None:
+            if len(items) >= expected_total:
+                finished = True
+                break
+        elif len(batch) < per_page:
+            finished = True
+            break
+    if not finished:
+        raise ForgeError(
+            f"scanned {len(items)} entries of {subject} across {PAGE_CAP} pages"
+            " and the server has more: reporting a truncated listing would be a"
+            " guess. Narrow the query."
+        )
+    if expected_total is not None and len(items) < expected_total:
+        raise ForgeError(
+            f"{subject} returned {len(items)} of {expected_total} entries:"
+            " refusing a truncated listing"
+        )
+    return items, first_page
+
+
+def _dedupe_check_runs(check_runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep only the newest check run (highest ``id``) per non-empty ``name``.
+
+    GitHub's ``/commits/{sha}/check-runs`` returns earlier workflow attempts
+    alongside re-runs (#1705). A newer attempt of the same check name carries a
+    higher check-run ``id`` and supersedes earlier attempts; anonymous or
+    id-less entries remain distinct.
+    """
+    newest_by_name: dict[str, tuple[int, int, dict[str, Any]]] = {}
+    passthrough: list[tuple[int, dict[str, Any]]] = []
+    for index, run in enumerate(check_runs):
+        name = str(run.get("name") or "")
+        raw_id = run.get("id")
+        if name and isinstance(raw_id, int) and not isinstance(raw_id, bool):
+            existing = newest_by_name.get(name)
+            if existing is None or (raw_id, index) > (existing[0], existing[1]):
+                newest_by_name[name] = (raw_id, index, run)
+        else:
+            passthrough.append((index, run))
+    ordered = [
+        (index, run) for _raw_id, index, run in newest_by_name.values()
+    ] + passthrough
+    ordered.sort(key=lambda pair: pair[0])
+    return [run for _index, run in ordered]
 
 
 def _job_looks_stale(job: Job) -> bool:
@@ -743,7 +835,14 @@ class _GithubRepository:
                 {"type": "non_fast_forward"},
             ],
         }
-        existing = self._client.request(f"{self._base}/rulesets") or []
+        existing = self._client.paginate(
+            lambda page: (
+                self._client.request(f"{self._base}/rulesets?per_page=100&page={page}")
+                or []
+            ),
+            subject=f"{self._base}/rulesets",
+            size=100,
+        )
         found = next(
             (
                 entry
@@ -1037,12 +1136,17 @@ class _GithubRepository:
 
     def environments(self) -> tuple[EnvironmentInfo, ...]:
         """Deployment environments configured on this repository."""
-        data = self._client.request(f"{self._base}/environments", none_on=(404,))
-        if not isinstance(data, dict):
-            return ()
+        entries, _ = _paginate_wrapped(
+            self._client,
+            f"{self._base}/environments",
+            key="environments",
+            subject=f"{self._base}/environments",
+            per_page=100,
+            none_on=(404,),
+        )
         result: list[EnvironmentInfo] = []
-        for entry in data.get("environments") or []:
-            if not isinstance(entry, dict) or not entry.get("name"):
+        for entry in entries:
+            if not entry.get("name"):
                 continue
             policy = entry.get("deployment_branch_policy") or {}
             result.append(
@@ -1075,13 +1179,18 @@ class _GithubRepository:
     def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
         """Stored CI secret names at repository scope or within *environment*."""
         if not environment:
-            data = self._client.request(f"{self._base}/actions/secrets", none_on=(404,))
-            if not isinstance(data, dict):
-                return ()
+            entries, _ = _paginate_wrapped(
+                self._client,
+                f"{self._base}/actions/secrets",
+                key="secrets",
+                subject=f"{self._base}/actions/secrets",
+                per_page=100,
+                none_on=(404,),
+            )
             return tuple(
                 SecretInfo(name=str(item["name"]), environment="", protected=False)
-                for item in data.get("secrets") or []
-                if isinstance(item, dict) and item.get("name")
+                for item in entries
+                if item.get("name")
             )
         encoded_env = quote(environment, safe="")
         env_data = self._client.request(
@@ -1093,19 +1202,22 @@ class _GithubRepository:
             else None
         )
         protected = bool(isinstance(policy, dict) and policy.get("protected_branches"))
-        data = self._client.request(
-            f"{self._base}/environments/{encoded_env}/secrets", none_on=(404,)
+        entries, _ = _paginate_wrapped(
+            self._client,
+            f"{self._base}/environments/{encoded_env}/secrets",
+            key="secrets",
+            subject=f"{self._base}/environments/{environment}/secrets",
+            per_page=100,
+            none_on=(404,),
         )
-        if not isinstance(data, dict):
-            return ()
         return tuple(
             SecretInfo(
                 name=str(item["name"]),
                 environment=environment,
                 protected=protected,
             )
-            for item in data.get("secrets") or []
-            if isinstance(item, dict) and item.get("name")
+            for item in entries
+            if item.get("name")
         )
 
     def delete_secret(self, name: str, *, environment: str = "") -> None:
@@ -1513,9 +1625,18 @@ class _GithubPullRequests:
 
     def reviews(self, number: int) -> tuple[Review, ...]:
         """The submitted reviews on pull request *number*."""
-        rows = self._client.request(f"{self._base}/pulls/{number}/reviews?per_page=100")
+        rows = self._client.paginate(
+            lambda page: (
+                self._client.request(
+                    f"{self._base}/pulls/{number}/reviews?per_page=100&page={page}"
+                )
+                or []
+            ),
+            subject=f"{self._base}/pulls/{number}/reviews",
+            size=100,
+        )
         out: list[Review] = []
-        for row in rows or []:
+        for row in rows:
             author = str((row.get("user") or {}).get("login") or "")
             state = str(row.get("state") or "")
             verdicts: dict[str, ReviewState] = {
@@ -1532,8 +1653,15 @@ class _GithubPullRequests:
 
     def schedule_events(self, number: int) -> tuple[ScheduleEvent, ...]:
         """The merge-scheduling history, from the issue timeline."""
-        rows = self._client.request(
-            f"{self._base}/issues/{number}/timeline?per_page=100"
+        rows = self._client.paginate(
+            lambda page: (
+                self._client.request(
+                    f"{self._base}/issues/{number}/timeline?per_page=100&page={page}"
+                )
+                or []
+            ),
+            subject=f"{self._base}/issues/{number}/timeline",
+            size=100,
         )
         kinds: dict[str, ScheduleEventKind] = {
             # One schedule, three spellings: GitHub names the enable
@@ -1550,7 +1678,7 @@ class _GithubPullRequests:
             "head_ref_force_pushed": "pushed",
         }
         out: list[ScheduleEvent] = []
-        for row in rows or []:
+        for row in rows:
             kind = kinds.get(str(row.get("event") or ""))
             if kind is None:
                 continue
@@ -1681,25 +1809,30 @@ class _GithubChecks:
         """Commit statuses and check runs folded into the one verdict.
 
         GitHub keeps two reporting systems: the combined status covers
-        commit statuses only, and Actions reports check runs. The
-        caller gets one answer over both.
+        commit statuses only, and Actions reports check runs. Both
+        endpoints paginate across all pages (``per_page=100``, raising
+        on truncated listings), and check runs deduplicate by newest
+        ``id`` per check ``name`` so a re-run supersedes an earlier
+        attempt.
         """
-        combined = (
-            self._client.request(
-                f"{self._base}/commits/{quote(sha, safe='')}/status",
-                none_on=(404, 422),
-            )
-            or {}
+        quoted = quote(sha, safe="")
+        statuses, combined = _paginate_wrapped(
+            self._client,
+            f"{self._base}/commits/{quoted}/status",
+            key="statuses",
+            subject=f"{self._base}/commits/{sha}/status",
+            per_page=100,
+            none_on=(404, 422),
         )
-        statuses = combined.get("statuses") or []
-        runs_data = (
-            self._client.request(
-                f"{self._base}/commits/{quote(sha, safe='')}/check-runs",
-                none_on=(404, 422),
-            )
-            or {}
+        raw_check_runs, _runs_page = _paginate_wrapped(
+            self._client,
+            f"{self._base}/commits/{quoted}/check-runs",
+            key="check_runs",
+            subject=f"{self._base}/commits/{sha}/check-runs",
+            per_page=100,
+            none_on=(404, 422),
         )
-        check_runs = runs_data.get("check_runs") or []
+        check_runs = _dedupe_check_runs(raw_check_runs)
         # A skipped run is not a verdict (the GitLab fold's rule,
         # held here too): a workflow whose jobs all skip completes in
         # seconds, and counting it would report a commit green before
@@ -1716,10 +1849,20 @@ class _GithubChecks:
         if contexts == 0:
             return CombinedStatus(state="none", contexts=0)
         state: CheckState = "success"
-        if statuses and str(combined.get("state")) in ("failure", "error"):
-            state = "failure"
-        elif statuses and str(combined.get("state")) == "pending":
-            state = "pending"
+        if statuses:
+            status_states = [
+                str(entry.get("state") or "")
+                for entry in statuses
+                if entry.get("state")
+            ]
+            if any(st in ("failure", "error") for st in status_states) or (
+                not status_states and str(combined.get("state")) in ("failure", "error")
+            ):
+                state = "failure"
+            elif any(st == "pending" for st in status_states) or (
+                not status_states and str(combined.get("state")) == "pending"
+            ):
+                state = "pending"
         for run_state, conclusion in judged:
             if run_state != "completed":
                 if state != "failure":
@@ -1921,6 +2064,11 @@ class _GithubChecks:
         return None if run is None else int(run)
 
 
+#: Resolved at module scope: inside classes with a ``list`` method,
+#: that name shadows the builtin in annotation scope.
+_Rows = list[dict[str, Any]]
+
+
 class _GithubReleases:
     """The release operations of one GitHub repository."""
 
@@ -1982,6 +2130,20 @@ class _GithubReleases:
         )
         return result is not None
 
+    def _asset_rows(self, release_id: int) -> _Rows:
+        """Every asset JSON row of release *release_id*, paginated."""
+        return self._client.paginate(
+            lambda page: (
+                self._client.request(
+                    f"{self._base}/releases/{release_id}/assets"
+                    f"?per_page=100&page={page}"
+                )
+                or []
+            ),
+            subject=f"{self._base}/releases/{release_id}/assets",
+            size=100,
+        )
+
     def upload_asset(
         self,
         tag: str,
@@ -1996,7 +2158,9 @@ class _GithubReleases:
         release's number, with the file name as a query parameter.
         """
         release = self._released(tag)
-        if any(asset.name == name for asset in self.assets(tag)):
+        if any(
+            str(row.get("name", "")) == name for row in self._asset_rows(release.id)
+        ):
             raise ForgeError(
                 f"release {tag} already has an asset named {name}: probe with"
                 " release.assets before uploading",
@@ -2015,8 +2179,8 @@ class _GithubReleases:
     def assets(self, tag: str) -> tuple[Asset, ...]:
         """The files attached to *tag*'s release."""
         release = self._released(tag)
-        rows = self._client.request(f"{self._base}/releases/{release.id}/assets")
-        return tuple(_as_asset(row) for row in rows or [])
+        rows = self._asset_rows(release.id)
+        return tuple(_as_asset(row) for row in rows)
 
     def download_asset(self, tag: str, name: str) -> bytes:
         """The bytes of the asset *name*, from the API, redirects followed.
@@ -2027,8 +2191,8 @@ class _GithubReleases:
         follows without the token.
         """
         release = self._released(tag)
-        rows = self._client.request(f"{self._base}/releases/{release.id}/assets")
-        for row in rows or []:
+        rows = self._asset_rows(release.id)
+        for row in rows:
             if str(row.get("name", "")) == name:
                 return self._client.download(
                     f"{self._base}/releases/assets/{int(row.get('id') or 0)}",
@@ -2068,11 +2232,6 @@ def _as_asset(data: Mapping[str, Any]) -> Asset:
         size=int(data.get("size") or 0),
         digest=str(data.get("digest") or ""),
     )
-
-
-#: Resolved at module scope: inside the issues classes the method
-#: named `list` shadows the builtin in annotation scope.
-_Rows = list[dict[str, Any]]
 
 
 def _as_issue(data: Mapping[str, Any]) -> Issue:

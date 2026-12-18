@@ -313,7 +313,7 @@
     },
     {
       "method": "GET",
-      "url": "https://api.github.com/repos/livery-forge-e2e/livery-forge-conf-governance-reads-1/issues/1/timeline?per_page=100",
+      "url": "https://api.github.com/repos/livery-forge-e2e/livery-forge-conf-governance-reads-1/issues/1/timeline?per_page=100&page=1",
       "request_body": "",
       "status": 200,
       "reason": "OK",
@@ -323,7 +323,7 @@
     },
     {
       "method": "GET",
-      "url": "https://api.github.com/repos/livery-forge-e2e/livery-forge-conf-governance-reads-1/pulls/1/reviews?per_page=100",
+      "url": "https://api.github.com/repos/livery-forge-e2e/livery-forge-conf-governance-reads-1/pulls/1/reviews?per_page=100&page=1",
       "request_body": "",
       "status": 200,
       "reason": "OK",

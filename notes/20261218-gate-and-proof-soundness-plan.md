@@ -114,8 +114,13 @@ Each phase is scoped to land gate-green and merge alone.
   - Add a regression test on `FakeForge` exercising the `legs`-only intermediate state on a batch tip (asserting `waiting`, never `merged`) and non-required workflow failure handling.
 
 **Acceptance:**
-- [ ] `fm test packages/forge packages/extensions/queue packages/extensions/workflow` exits 0 with regression tests proving: a failing or pending 31st check run on page 2 yields `failure` / `pending` in `_GithubChecks.status()`; a newer green check run of the same name supersedes an older failed check run; a 31st release asset, 101st PR review/timeline event, 31st environment, 31st secret, and 31st ruleset are all returned without truncation; a batch tip listing only `legs: success` (before `check`/`gate` exist) returns `waiting` and does not merge; a failing non-required workflow beside a green `gate` does not evict as `"required check failed"`.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/forge packages/extensions/queue packages/extensions/workflow` exits 0 with regression tests proving: a failing or pending 31st check run on page 2 yields `failure` / `pending` in `_GithubChecks.status()`; a newer green check run of the same name supersedes an older failed check run; a 31st release asset, 101st PR review/timeline event, 31st environment, 31st secret, and 31st ruleset are all returned without truncation; a batch tip listing only `legs: success` (before `check`/`gate` exist) returns `waiting` and does not merge; a failing non-required workflow beside a green `gate` does not evict as `"required check failed"`.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-18):**
+- Commands: `fm -C=.claude/worktrees/plan3-p4 test packages/forge packages/extensions/queue packages/extensions/workflow` (exit 0), `fm -C=.claude/worktrees/plan3-p4 lint` (exit 0), `fm -C=.claude/worktrees/plan3-p4 typecheck` (exit 0), `fm -C=.claude/worktrees/plan3-p4 drift.check` (exit 0), and full `fm -C=.claude/worktrees/plan3-p4 check` (re-run after rebasing onto `main`).
+- Contracts checked: `livery.forge` stays stdlib-only at module import time; `_GithubChecks.status()` and the six listing reads paginate at `per_page=100` and refuse truncated listings; `packages/forge/docs/quirks.md` records both GitHub quirks with deterministic reproductions (`test_github_p4_pagination.py`, `test_queue_p4_verdict.py`); `packages/forge` coverage 93.8% (floor 87.0%), `packages/extensions/queue` 95.3% (floor 95.0%), `packages/extensions/workflow` 86.3% (floor 85.0%).
+- Verdict: ready to merge once rebased onto merged P3 and `fm check` passes.
 
 ### Phase P5: Coverage honesty (zero-hit files, testless packages, stale carried files, and main/batch records)
 

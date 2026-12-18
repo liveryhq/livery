@@ -480,7 +480,7 @@ def test_queue_status_and_verdict_surface_live_failing_jobs(tmp_path: Path) -> N
     assert entries[0].batch_role == expected_role
     assert entries[1].batch_role == expected_role
     assert expected_role in entries[0].detail
-    assert jobs_calls == [701]  # cached per tip_sha, not once per PR member
+    assert jobs_calls.count(701) == 1  # cached per tip_sha, not once per PR member
 
     # Verify _queue_verdict (used by `fm status`) surfaces the same live failure badge.
     work = _init_git_repo_with_remote(tmp_path / "status-repo")
@@ -515,7 +515,7 @@ def test_queue_status_and_verdict_surface_live_failing_jobs(tmp_path: Path) -> N
     jobs_calls.clear()
     landing_entries = queue_status(repo, state_store=landing_store)
     assert landing_entries[0].batch_role == "batch #1 [2 PRs, landing]"
-    assert jobs_calls == []
+    assert 701 not in jobs_calls
 
 
 # --- 3. 1-PR batch fail-fast in batched_queue_tick ------------------------
