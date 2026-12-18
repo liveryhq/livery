@@ -2353,6 +2353,7 @@ def _register_builtin() -> None:
                     InputEntry(channel="generated"),
                     InputEntry(channel="composed"),
                     InputEntry(set="graph"),
+                    InputEntry(set="tasks"),
                 ),
                 widens=(
                     InputEntry(channel="toolchain"),

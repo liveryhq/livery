@@ -13,7 +13,17 @@ invoked there.
 
 from __future__ import annotations
 
-from livery.footman import Invocation, fail, pre_tasks, task
+from collections.abc import Iterator
+
+from livery.footman import (
+    Invocation,
+    dry_run,
+    fail,
+    post_tasks,
+    pre_tasks,
+    task,
+    wrap_task,
+)
 from livery.workshop import (  # noqa: F401
     _ci_tasks,
     _clean,
@@ -87,6 +97,7 @@ def link_task_names(inv: Invocation) -> None:
 
     from livery.workshop._extensions import _note, _workspace_table, workspace_root
 
+    _security.set_active_tasks(inv.tasks)
     root = workspace_root()
     if inv.docs_url is not None or root is None:
         return
@@ -102,6 +113,26 @@ def link_task_names(inv: Invocation) -> None:
         inv.docs_url = template
     except ValueError as error:
         _note(f"workshop.toml [workspace] docs-url: {error}; no task links")
+
+
+@post_tasks
+def clear_active_tasks(inv: Invocation) -> None:
+    """Release the invocation's composed task view once the run completes."""
+    del inv
+    _security.set_active_tasks(None)
+
+
+@wrap_task
+def forge_dry_run_fence(inv: Invocation, task_handle: object) -> Iterator[None]:
+    """Arm livery.forge's dry-run HTTP write fence around tasks under --dry-run."""
+    del inv, task_handle
+    if not dry_run():
+        yield
+        return
+    from livery.forge import dry_run_guard
+
+    with dry_run_guard(True):
+        yield
 
 
 # The phase verbs, generated from the steps registered above: every

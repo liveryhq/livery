@@ -1,6 +1,6 @@
 # Footman effects, `--plan`, safe `--dry-run`, and CLI execution safety
 
-Status: in progress (Phases D1 to D3 complete and audited 2026-12-18; Phases D4 and D5 pending; Plan 2 derived from `../livery-review/REVIEW.md`, `footman-cli.md`, `footman-exec.md`, `footman-cache.md`, `footman-docs.md`, `cli-ux.md`, `git-library.md`, and `ext-native-deploy.md`, aligned with `../livery-planning/docs/20260817-typed-call-fabric.md`).
+Status: in progress (Phases D1 to D4 complete and audited 2026-12-18; Phase D5 pending; Plan 2 derived from `../livery-review/REVIEW.md`, `footman-cli.md`, `footman-exec.md`, `footman-cache.md`, `footman-docs.md`, `cli-ux.md`, `git-library.md`, and `ext-native-deploy.md`, aligned with `../livery-planning/docs/20260817-typed-call-fabric.md`).
 
 ## Design principles
 
@@ -115,8 +115,14 @@ Each phase is small enough to land gate-green and merge alone.
   - Add an AST disprover over registered workspace tasks that flags `effect="query"` tasks directly invoking mutators (`shutil.rmtree`/`move`/`copy*`, `os.remove`/`unlink`/`rmdir`/`rename`, `Path.write_text`/`write_bytes`/`unlink`/`mkdir`, `open(..., "w"/"a"/"x")`, raw `subprocess.*`) and flags `rehearse=True` tasks directly invoking those non-Footman mutators without referencing `dry_run`.
 
 **Acceptance:**
-- [ ] `fm test packages/git packages/forge packages/workshop packages/extensions/ssh packages/extensions/cloudflare` exits 0 with new tests proving: `fm --dry-run check` writes 0 proved records and prints planned units; `livery.git` refuses `git.delete_branch`, `git.commit`, `git.push`, and `StateStore.put`/`drop` under dry-run while permitting read-only queries (`rev-parse`, `status`, `log`, `ls-remote`); `livery.forge` refuses `POST`/`PUT`/`PATCH`/`DELETE` and GraphQL mutations under dry-run while permitting `GET`; `cloudflare._api` refuses non-GET writes under dry-run; `ssh.deploy` runs without raw-subprocess warnings; the AST disprover catches a synthetic `effect="query"` task calling `shutil.rmtree` and an unguarded `rehearse=True` task calling `Path.write_text`.
-- [ ] `fm check` exits 0 (including offline `security.check`).
+- [x] `fm test packages/git packages/forge packages/workshop packages/extensions/ssh packages/extensions/cloudflare` exits 0 with new tests proving: `fm --dry-run check` writes 0 proved records and prints planned units; `livery.git` refuses `git.delete_branch`, `git.commit`, `git.push`, and `StateStore.put`/`drop` under dry-run while permitting read-only queries (`rev-parse`, `status`, `log`, `ls-remote`); `livery.forge` refuses `POST`/`PUT`/`PATCH`/`DELETE` and GraphQL mutations under dry-run while permitting `GET`; `cloudflare._api` refuses non-GET writes under dry-run; `ssh.deploy` runs without raw-subprocess warnings; the AST disprover catches a synthetic `effect="query"` task calling `shutil.rmtree` and an unguarded `rehearse=True` task calling `Path.write_text`.
+- [x] `fm check` exits 0 (including offline `security.check`).
+
+**Audit (2026-12-18):**
+- Re-ran `fm -C=.claude/worktrees/plan2-d4 test packages/git packages/forge packages/workshop packages/extensions/ssh packages/extensions/cloudflare` -> exit 0 (2,994+ tests passed across all 5 packages; cloudflare 100.0%, ssh 100.0%, git 99.7% local with 0 uncovered changed lines, forge 93.1% >= 87.0%).
+- Re-ran `fm -C=.claude/worktrees/plan2-d4 security.check --offline` -> exit 0 (`security: task-effects: verified 59 query/rehearsal task(s)`).
+- Re-ran `fm -C=.claude/worktrees/plan2-d4 check` -> exit 0 (all workspace units green, including `format`, `lint`, `typecheck` across mypy/basedpyright/pyrefly/ty/astro, `layering.*`, `security.check`, `drift.check`, `docs.*`, `examples.pytest`, and full workspace `test.pytest`).
+- Verified Ground-Truth Contracts #4 and #7 hold (preserving `livery.forge` stdlib-only imports and `livery.git` zero-footman core) with new suites `packages/git/tests/test_git_dry_run_fence.py`, `packages/forge/tests/test_forge_dry_run_fence.py`, `packages/extensions/cloudflare/tests/test_cloudflare_dry_run_fence.py`, `packages/extensions/ssh/tests/test_ssh_dry_run_and_footman.py`, and `packages/workshop/tests/test_workshop_dry_run_fences_and_ast.py`.
 
 ### Phase D5: Fail-fast scheduler/step cancellation, `_pytest_plugin._restore_copies`, and Windows `os.kill(pid, 0)` lease-probe fix
 

@@ -61,7 +61,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from livery.footman import fail, parallel, step
+from livery.footman import dry_run, fail, parallel, step
 from livery.workshop._shard import ONE, Shard
 
 if TYPE_CHECKING:
@@ -1104,6 +1104,11 @@ def walk_steps(
             units.append(_Unit(record, package))
     units = _filter_missing_inputs(units, outcomes=outcomes)
     _link(units, ordered, after=not fixing)
+    if dry_run():
+        verb = "fix" if fixing else "run"
+        for unit in units:
+            print(f"  [dry-run] would {verb}: {unit.title}")
+        return held
     bodies = [_resolved(unit, fixing) for unit in units]
     try:
         with parallel() as block:
