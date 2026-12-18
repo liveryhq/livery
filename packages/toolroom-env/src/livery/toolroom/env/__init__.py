@@ -74,6 +74,7 @@ if TYPE_CHECKING:
     from livery.toolroom.env._graph import resolve_pypi_graph as resolve_pypi_graph
     from livery.toolroom.env._graph import runtime_of as runtime_of
     from livery.toolroom.env._graph import with_graphs as with_graphs
+    from livery.toolroom.env._home import LAYOUT_VERSION as LAYOUT_VERSION
     from livery.toolroom.env._home import TOOLS as TOOLS
     from livery.toolroom.env._home import URLS as URLS
     from livery.toolroom.env._home import Home as Home
@@ -224,6 +225,7 @@ __all__ = [
     "KEY_PREFIX",
     "KINDS",
     "LAYOUT_KEYS",
+    "LAYOUT_VERSION",
     "LINKS",
     "LOCK_FILE",
     "MODES",
@@ -395,6 +397,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "KEY_PREFIX": ("livery.toolroom.env._signing", "KEY_PREFIX"),
     "KINDS": ("livery.toolroom.env._record", "KINDS"),
     "LAYOUT_KEYS": ("livery.toolroom.env._record", "LAYOUT_KEYS"),
+    "LAYOUT_VERSION": ("livery.toolroom.env._home", "LAYOUT_VERSION"),
     "LINKS": ("livery.toolroom.env._engine", "LINKS"),
     "LOCK_FILE": ("livery.toolroom.env._lock", "LOCK_FILE"),
     "Layout": ("livery.toolroom.env._record", "Layout"),

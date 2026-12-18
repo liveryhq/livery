@@ -1295,3 +1295,38 @@ def test_gitlab_omits_self_referential_token_variables_but_keeps_aliases() -> No
     }
     assert "variables" not in gl_doc["bot-same"]
     assert gl_doc["bot-aliased"]["variables"] == {"FORGE_TOKEN": "$CUSTOM_BOT_TOKEN"}
+
+
+def test_github_actions_tool_store_cache_key_is_versioned() -> None:
+    """Tool store cache key and restore-keys include the store layout version."""
+    spec = CIWorkspaceSpec(
+        prog="fm",
+        affected_legs=True,
+        tool_store_cache_version="v9",
+        triggers=(
+            CITriggerSpec(
+                name="pull-request",
+                workflow="ci.yml",
+                events=("pull_request",),
+                trust="untrusted",
+                jobs=(CIJobSpec(name="check", trigger="pull-request", matrix="legs"),),
+            ),
+            CITriggerSpec(
+                name="scheduled",
+                workflow="scheduled.yml",
+                events=("schedule",),
+                cron="0 6 * * 1",
+                jobs=(CIJobSpec(name="audit", trigger="scheduled"),),
+            ),
+        ),
+    )
+    rendered = ci_host("github-actions").render(spec)
+    for workflow in (".github/workflows/ci.yml", ".github/workflows/scheduled.yml"):
+        text = rendered[workflow]
+        assert (
+            "key: tools-v9-${{ runner.os }}-${{ runner.arch }}-"
+            "${{ hashFiles('toolroom.lock') }}" in text
+        )
+        assert "restore-keys: tools-v9-${{ runner.os }}-${{ runner.arch }}-" in text
+        assert "key: tools-${{ runner.os }}" not in text
+        assert "restore-keys: tools-${{ runner.os }}" not in text

@@ -859,6 +859,7 @@ def build_workspace_spec(
     header: str = "",
 ) -> CIWorkspaceSpec:
     """Build the neutral `CIWorkspaceSpec` for *host_kind* from *answers* and *everything*."""
+    from livery.toolroom.env import LAYOUT_VERSION
     from livery.workshop._envfile import RUNG_PREFIX
 
     runners = tuple(str(r) for r in answers.get("runners", ["ubuntu-latest"]))
@@ -961,6 +962,7 @@ def build_workspace_spec(
         workshop_config_repo=str(answers.get("workshop_config_repo", "")),
         default_branch=str(answers.get("default_branch", "") or "main"),
         conan_recipe_globs=recipe_globs,
+        tool_store_cache_version=f"v{LAYOUT_VERSION}",
         header=header,
     )
 

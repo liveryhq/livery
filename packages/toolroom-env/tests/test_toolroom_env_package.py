@@ -36,6 +36,7 @@ def test_the_public_surface_is_pinned() -> None:
         "KINDS",
         "RUNTIMES",
         "LAYOUT_KEYS",
+        "LAYOUT_VERSION",
         "OPTION_KEYS",
         "PACKAGE_VAR",
         "VERSION_VAR",
@@ -165,3 +166,5 @@ def test_the_public_surface_is_pinned() -> None:
         "version_key",
         "with_graphs",
     }
+    assert isinstance(package.LAYOUT_VERSION, int)
+    assert package.LAYOUT_VERSION >= 2

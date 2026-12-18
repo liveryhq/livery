@@ -419,16 +419,18 @@ class _ActionsHostBase:
         lines.append("          enable-cache: false")
         return "\n".join(lines) + "\n"
 
-    def _store_cache_step(self) -> str:
+    def _store_cache_step(self, spec: CIWorkspaceSpec) -> str:
         if not self.supports("action_caches"):
             return ""
+        prefix = f"tools-{spec.tool_store_cache_version}"
         return (
             f"      - uses: {self._pins['cache']}\n"
             "        with:\n"
             f"          path: {STORE_HOME}\n"
-            "          key: tools-${{ runner.os }}-${{ runner.arch }}"
+            f"          key: {prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}"
             "-${{ hashFiles('toolroom.lock') }}\n"
-            "          restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-\n"
+            f"          restore-keys: {prefix}-"
+            "${{ runner.os }}-${{ runner.arch }}-\n"
         )
 
     def _conan_cache_step(self, spec: CIWorkspaceSpec) -> str:
@@ -928,7 +930,7 @@ class _ActionsHostBase:
             )
         )
         lines.append(self._setup_uv_step(spec))
-        lines.append(self._store_cache_step())
+        lines.append(self._store_cache_step(spec))
         lines.append(self._enter_step(spec, matrix_python=False, skip_native=True))
         lines.extend(
             [
@@ -981,7 +983,7 @@ class _ActionsHostBase:
             )
         )
         lines.append(self._setup_uv_step(spec))
-        lines.append(self._store_cache_step())
+        lines.append(self._store_cache_step(spec))
         lines.append(self._enter_step(spec, matrix_python=False, skip_native=True))
         lines.extend(
             [
@@ -1275,7 +1277,7 @@ class _ActionsHostBase:
             return "".join(lines)
 
         lines.append(self._installs_step(job.installs))
-        lines.append(self._store_cache_step())
+        lines.append(self._store_cache_step(spec))
         if job.conan_cache:
             lines.append(self._conan_cache_step(spec))
         if job.cache_dir:
