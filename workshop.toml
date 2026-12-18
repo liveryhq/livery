@@ -238,6 +238,32 @@ script = "livery-sh"
 compatibility-date = "2026-12-06"
 not-found-handling = "none"
 
+# Verified tool index frontend (https://tools.livery.sh/).
+# delete-stale stays false so signed pointer.json, keys.json, and objects/sha256/*
+# published by tools-publish.yml remain untouched.
+[[destinations.bucket]]
+name = "tools-site"
+provider = "cloudflare-r2"
+path = "packages/tools-site/dist"
+immutable = ["_astro/*"]
+last = ["index.html"]
+delete-stale = false
+
+[destinations.bucket.options]
+bucket = "tools-livery-sh"
+
+# Extension directory frontend and catalog (https://extensions.livery.sh/).
+[[destinations.bucket]]
+name = "extensions-site"
+provider = "cloudflare-r2"
+path = "packages/extensions-site/dist"
+immutable = ["_astro/*"]
+last = ["catalog.json", "index.html"]
+delete-stale = false
+
+[destinations.bucket.options]
+bucket = "extensions-livery-sh"
+
 # Batched merge queue: combines ready same-tier PRs on synthetic
 # livery-queue/* branches with cross-branch proved-unit reuse, bisect-on-red,
 # urgent preemption, and [skip ci] intermediate landings while inheriting
