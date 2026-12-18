@@ -4,6 +4,7 @@
 
 [extension]
 description = "The type checker pyrefly, over every platform at once, on the python files the root pyrefly.toml includes."
+tags = ["python", "typechecker"]
 api-version = 1
 
 [phases.typecheck.pyrefly]

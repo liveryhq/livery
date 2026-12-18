@@ -13,7 +13,9 @@ invoked there.
 
 from __future__ import annotations
 
-from livery.footman import Invocation, fail, pre_tasks, task
+from typing import Annotated
+
+from livery.footman import Invocation, doc, fail, pre_tasks, task
 from livery.workshop import (  # noqa: F401
     _ci_tasks,
     _clean,
@@ -42,35 +44,68 @@ from livery.workshop import _steps as _steps_module
 
 
 @task
-def extensions() -> None:
-    """Print the workspace's extensions in mount order.
+def extensions(
+    all_: Annotated[
+        bool, doc("include every installed extension, not just this workspace's")
+    ] = False,
+    tag: Annotated[
+        str, doc("filter to extensions with this tag (comma-separated for multiple)")
+    ] = "",
+    search: Annotated[
+        str, doc("filter by text across name, description, tags, and tools")
+    ] = "",
+    origin: Annotated[
+        str, doc("filter by origin: official, third-party, or local")
+    ] = "",
+    json: Annotated[bool, doc("emit structured JSON output")] = False,
+) -> None:
+    """Print or query extensions.
 
-    The lists are the whole of discovery: what shapes this repository
-    is exactly what it prints, and the instance's own files always
-    win last. The extensions a package's set holds come first, each
-    with the packages whose sets hold it, then ``[workspace]
-    extensions``.
+    With no flags, prints this workspace's extensions in mount order. Pass
+    ``--all`` to include every installed extension, ``--tag``, ``--search``,
+    or ``--origin`` to filter, and ``--json`` for machine-readable output.
     """
     from livery.workshop._extensions import (
         describe_extensions,
+        format_extension_query,
         missing_list,
+        query_extensions,
         workspace_root,
     )
 
-    root = workspace_root()
-    if root is None:
-        print("  no workspace: no workshop.toml above the working directory")
+    if not any((all_, tag, search, origin, json)):
+        root = workspace_root()
+        if root is None:
+            print("  no workspace: no workshop.toml above the working directory")
+            return
+        if why := missing_list(root):
+            fail(why)
+
+        try:
+            lines = describe_extensions()
+        except RuntimeError as error:
+            fail(str(error))
+        for line in lines:
+            print(line)
+        print("  ... then the instance's own files, which always win")
         return
-    if why := missing_list(root):
-        fail(why)
+
+    if not all_:
+        root = workspace_root()
+        if root is None:
+            print("  no workspace: no workshop.toml above the working directory")
+            return
+        if why := missing_list(root):
+            fail(why)
 
     try:
-        lines = describe_extensions()
-    except RuntimeError as error:
+        items = query_extensions(
+            include_all=all_, tag=tag, search=search, origin=origin
+        )
+    except (RuntimeError, ValueError) as error:
         fail(str(error))
-    for line in lines:
+    for line in format_extension_query(items, as_json=json):
         print(line)
-    print("  ... then the instance's own files, which always win")
 
 
 @pre_tasks

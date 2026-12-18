@@ -5,6 +5,7 @@
 
 [extension]
 description = "Git LFS for the workspace: the lock pins git-lfs, and every fm sync installs LFS's hooks and filter in the checkout and downloads any unsmudged LFS pointers."
+tags = ["git", "dx"]
 api-version = 1
 
 # git-lfs runs the hooks and the filter the sync step installs, so the

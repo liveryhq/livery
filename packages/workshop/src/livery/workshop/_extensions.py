@@ -17,11 +17,12 @@ lists and nothing else.
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from livery.footman import cwd, prog
 from livery.workshop._composition import OrderCycle, closure, order_or_sorted
@@ -33,6 +34,7 @@ from livery.workshop._declaration import (
     DeclarationError,
     RequiresDecl,
     declaration_file,
+    declaration_meta,
     read,
     requires_declaration,
 )
@@ -56,6 +58,15 @@ BASE_DISTRIBUTION = SELF.replace(".", "-")
 #: The entry point group an extension declares itself in: its name
 #: maps to the package that ships its declaration file.
 GROUP = "workshop.extensions"
+
+#: Distribution name prefix for official livery extensions.
+OFFICIAL_PREFIX = f"{SELF.partition('.')[0]}-extensions-"
+
+#: Where an installed extension comes from, derived from distribution metadata.
+ExtensionOrigin = Literal["official", "third-party", "local"]
+
+#: Valid values for ``ExtensionOrigin``.
+EXTENSION_ORIGINS: tuple[ExtensionOrigin, ...] = ("official", "third-party", "local")
 
 
 def workspace_root(start: Path | None = None) -> Path | None:
@@ -1797,6 +1808,202 @@ def describe_extensions(start: Path | None = None) -> list[str]:
                 f"    step {step} ({state}): declared off; the root contract turns"
                 f" it on with [phases.{phase}.{name_in_phase}] enabled = true"
             )
+    return lines
+
+
+@dataclass(frozen=True)
+class ExtensionSummary:
+    """One extension's queryable metadata for CLI and tooling inspection.
+
+    Attributes:
+        name: The extension's listed name.
+        description: Short description from ``[extension] description``.
+        tags: Lowercase kebab-case tags from ``[extension] tags``.
+        origin: Where the extension comes from: ``official``, ``third-party``,
+            or ``local``.
+        distribution: Distribution name shipping the extension.
+        listed: Whether the current workspace lists or requires this extension.
+        requires: Extensions this extension requires.
+        for_targets: Target extensions this extension contributes to.
+        tools: Toolroom requirements declared by this extension.
+    """
+
+    name: str
+    description: str
+    tags: tuple[str, ...]
+    origin: ExtensionOrigin
+    distribution: str
+    listed: bool
+    requires: tuple[str, ...]
+    for_targets: tuple[str, ...]
+    tools: tuple[str, ...]
+
+
+def extension_origin(extension: str, *, root: Path | None = None) -> ExtensionOrigin:
+    """Classify *extension* as ``official``, ``third-party``, or ``local``.
+
+    Derived from installed distribution metadata and path, never self-declared
+    in ``extension.toml``: distributions named ``livery-extensions-*`` (or the
+    base distribution) are ``official``; non-official extensions whose
+    declaration file lives inside the workspace outside ``.venv`` are
+    ``local``; everything else is ``third-party``.
+    """
+    dist = normal_name(distribution_of(extension))
+    if dist == BASE_DISTRIBUTION or dist.startswith(OFFICIAL_PREFIX):
+        return "official"
+    if root is not None:
+        entry = _declared().get(extension)
+        if entry is not None:
+            decl_path = declaration_file(entry.value.partition(":")[0])
+            if decl_path is not None:
+                resolved_root = root.resolve()
+                resolved_decl = decl_path.resolve()
+                try:
+                    rel = resolved_decl.relative_to(resolved_root)
+                except ValueError:
+                    pass
+                else:
+                    if ".venv" not in rel.parts and "site-packages" not in rel.parts:
+                        return "local"
+    return "third-party"
+
+
+def query_extensions(
+    start: Path | None = None,
+    *,
+    include_all: bool = False,
+    tag: str = "",
+    search: str = "",
+    origin: str = "",
+) -> list[ExtensionSummary]:
+    """Query listed or installed extensions by tag, text search, and origin.
+
+    Args:
+        start: Directory inside a workspace; defaults to the current task cwd.
+        include_all: When True, include every installed extension alongside
+            those listed by the workspace.
+        tag: Comma-separated tags; every requested tag must be present.
+        search: Case-insensitive substring matched against name, description,
+            tags, distribution, tools, and target extensions.
+        origin: Filter to ``official``, ``third-party``, or ``local``.
+
+    Raises:
+        ValueError: When *origin* is not one of the recognised values.
+    """
+    origin_filter = origin.strip().lower()
+    if origin_filter and origin_filter not in EXTENSION_ORIGINS:
+        expected = ", ".join(EXTENSION_ORIGINS)
+        raise ValueError(f"unknown origin {origin!r}; expected one of {expected}")
+    required_tags = {part.strip().lower() for part in tag.split(",") if part.strip()}
+    needle = search.strip().lower()
+
+    root = workspace_root(start)
+    listed_order: list[str] = []
+    if root is not None and not missing_list(root):
+        listed_order = list(extension_names(start))
+    listed_set = set(listed_order)
+
+    if include_all:
+        candidates = sorted(set(installed_extensions()) | listed_set)
+    else:
+        candidates = listed_order
+
+    entries = _declared()
+    results: list[ExtensionSummary] = []
+    for name in candidates:
+        description = ""
+        tags: tuple[str, ...] = ()
+        requires: tuple[str, ...] = ()
+        for_targets: tuple[str, ...] = ()
+        tools: tuple[str, ...] = ()
+
+        if declaration is _DECLARATION:
+            entry = entries.get(name)
+            if entry is not None:
+                meta = declaration_meta(name, entry.value.partition(":")[0])
+                if meta is not None:
+                    description = meta.description
+                    tags = meta.tags
+                    requires = meta.requires
+                    for_targets = tuple(sorted(meta.for_targets))
+                    tools = meta.tools
+        else:
+            decl = _readable(name)
+            if decl is not None:
+                description = decl.description
+                tags = decl.tags
+                requires = decl.requires
+                for_targets = tuple(sorted(decl.target_tables))
+                tools = decl.tools
+
+        ext_origin = extension_origin(name, root=root)
+        dist = distribution_of(name)
+
+        if origin_filter and ext_origin != origin_filter:
+            continue
+        if required_tags and not required_tags.issubset(tags):
+            continue
+        if needle:
+            haystack = " ".join(
+                (
+                    name,
+                    description,
+                    " ".join(tags),
+                    dist,
+                    " ".join(tools),
+                    " ".join(for_targets),
+                )
+            ).lower()
+            if needle not in haystack:
+                continue
+
+        results.append(
+            ExtensionSummary(
+                name=name,
+                description=description,
+                tags=tags,
+                origin=ext_origin,
+                distribution=dist,
+                listed=name in listed_set,
+                requires=requires,
+                for_targets=for_targets,
+                tools=tools,
+            )
+        )
+    return results
+
+
+def format_extension_query(
+    items: Iterable[ExtensionSummary], *, as_json: bool = False
+) -> list[str]:
+    """Render queried extensions as human-readable lines or JSON."""
+    entries = list(items)
+    if as_json:
+        payload = [
+            {
+                "name": item.name,
+                "description": item.description,
+                "tags": list(item.tags),
+                "origin": item.origin,
+                "distribution": item.distribution,
+                "listed": item.listed,
+                "requires": list(item.requires),
+                "for_targets": list(item.for_targets),
+                "tools": list(item.tools),
+            }
+            for item in entries
+        ]
+        return [json.dumps(payload, indent=2)]
+    if not entries:
+        return ["  (no matching extensions)"]
+    lines: list[str] = []
+    for item in entries:
+        status = "" if item.listed else " (available)"
+        lines.append(f"  {item.name} [{item.origin}]{status}")
+        if item.tags:
+            lines.append(f"    tags: {', '.join(item.tags)}")
+        if item.description:
+            lines.append(f"    {item.description}")
     return lines
 
 

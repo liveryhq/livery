@@ -344,3 +344,28 @@ button, input, select { font: inherit; color: inherit; }
     justify-content: space-between;
   }
 }
+
+/* Compact footer & viewport-bound split-pane shell (tools.livery.sh, extensions.livery.sh) */
+.site-footer--compact {
+  padding: 0.65rem 0;
+  font-size: 0.74rem;
+  flex-shrink: 0;
+}
+
+@media (min-width: 1020px) {
+  html:has(body.app-shell),
+  body.app-shell {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  body.app-shell {
+    display: flex;
+    flex-direction: column;
+  }
+
+  body.app-shell .site-header,
+  body.app-shell .site-footer {
+    flex-shrink: 0;
+  }
+}

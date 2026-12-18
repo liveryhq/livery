@@ -4,6 +4,7 @@
 
 [extension]
 description = "Cross-platform double-clickable shell and VS Code launchers at the repository root (Windows .bat + setup.ps1, macOS .command, Linux .sh), always syncing through setup before launching."
+tags = ["dx"]
 api-version = 1
 
 [contract.root.launchers]

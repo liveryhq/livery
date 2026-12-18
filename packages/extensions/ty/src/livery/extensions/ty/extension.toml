@@ -4,6 +4,7 @@
 
 [extension]
 description = "The type checker ty, over every platform at once, on the python files the root ty.toml includes."
+tags = ["python", "typechecker"]
 api-version = 1
 
 [phases.typecheck.ty]
