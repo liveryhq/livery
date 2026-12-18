@@ -101,6 +101,9 @@ NO_PACKAGE = (
     "setup.sh",
     ".release-manifests/**",
     "overrides/**",
+    ".taplo.toml",
+    ".workshop-governance.toml",
+    ".workshop-pins/**",
     ".workshop-rendered",
 )
 

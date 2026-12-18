@@ -175,6 +175,9 @@ def test_the_changed_files_a_step_reads_are_judged_alone(tmp_path: Path) -> None
         "setup.sh",
         ".release-manifests/base.json",
         "overrides/main.html",
+        ".taplo.toml",
+        ".workshop-governance.toml",
+        ".workshop-pins/livery-workshop.txt",
         ".workshop-rendered",
     ],
 )

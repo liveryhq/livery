@@ -1492,8 +1492,12 @@ def test_phase_s6_scale_benchmarks_and_storage_audit(
         f"42-pkg non-dependent invalidations on leaf bump: {changed_42_bump_non_leaf}"
     )
     assert (
+        step_fps_42_bump[("typecheck.mypy", leaf_42_path)]
+        != step_fps_42_after[("typecheck.mypy", leaf_42_path)]
+    )
+    assert (
         step_fps_42_bump[("lint.ruff", leaf_42_path)]
-        != step_fps_42_after[("lint.ruff", leaf_42_path)]
+        == step_fps_42_after[("lint.ruff", leaf_42_path)]
     )
     invalidation_stats[42] = (len(changed_42_add), len(changed_42_bump_non_leaf))
 
@@ -1584,8 +1588,12 @@ def test_phase_s6_scale_benchmarks_and_storage_audit(
         f"200-pkg non-dependent invalidations: {len(changed_200_bump_non_leaf)}"
     )
     assert (
+        step_fps_200_bump[("typecheck.mypy", leaf_200_path)]
+        != step_fps_200_after[("typecheck.mypy", leaf_200_path)]
+    )
+    assert (
         step_fps_200_bump[("lint.ruff", leaf_200_path)]
-        != step_fps_200_after[("lint.ruff", leaf_200_path)]
+        == step_fps_200_after[("lint.ruff", leaf_200_path)]
     )
     assert fb_fps_200_bump[leaf_200_path] != fb_fps_200_after[leaf_200_path]
     invalidation_stats[200] = (len(changed_200_add), len(changed_200_bump_non_leaf))

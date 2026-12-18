@@ -181,11 +181,13 @@ _FALLBACK_ROOT_CONFIG_SUFFIXES: tuple[str, ...] = (
 )
 
 #: Top-level directories excluded from transitive dependency packages in closure mode.
-_FALLBACK_DEP_IGNORED: frozenset[str] = frozenset({"tests", "docs"})
+_FALLBACK_DEP_IGNORED: frozenset[str] = frozenset({"tests", "docs", "notes"})
 
 #: Top-level bookkeeping manifests excluded from unrecorded closure fallbacks
 #: (they mirror raw hashes of rendered root files already hashed closure-scoped).
-_FALLBACK_ROOT_IGNORED: frozenset[str] = frozenset({RENDERED_MANIFEST})
+_FALLBACK_ROOT_IGNORED: frozenset[str] = frozenset(
+    {RENDERED_MANIFEST, ".taplo.toml", ".workshop-governance.toml"}
+)
 
 
 @dataclass(frozen=True)
@@ -504,7 +506,9 @@ def unrecorded_fallback_fingerprint(
                 if rel.startswith(dp):
                     rest = rel[len(dp) :]
                     top = rest.split("/", 1)[0]
-                    if top not in _FALLBACK_DEP_IGNORED:
+                    if top not in _FALLBACK_DEP_IGNORED and not (
+                        "/" not in rest and _is_ignored_dep_config(rest)
+                    ):
                         selected_paths.add(rel)
                     break
     else:
@@ -4069,8 +4073,29 @@ def _file_digest(root: Path, relative: str) -> str:
 
 #: Path categories of an upstream dependency that cannot affect downstream units.
 _DEP_IGNORED_CATEGORIES: frozenset[str] = frozenset(
-    {"test", "example", "prose", "site", "readme", "nav", "asset"}
+    {"test", "example", "prose", "site", "readme", "nav", "asset", "notes"}
 )
+
+#: Package-root metadata files under an upstream dependency that downstream
+#: consumers never import, compile, or execute against.
+_DEP_IGNORED_CONFIG_NAMES: frozenset[str] = frozenset(
+    {
+        "LICENSE",
+        RENDERED_MANIFEST,
+        ".gitignore",
+        ".gitattributes",
+    }
+)
+
+
+def _is_ignored_dep_config(rel_in_dep: str) -> bool:
+    """Whether a ``configuration``-categorised file in an upstream dep is prose/meta."""
+    return (
+        rel_in_dep.endswith(".md")
+        or rel_in_dep.startswith("notes/")
+        or rel_in_dep in _DEP_IGNORED_CONFIG_NAMES
+    )
+
 
 #: Pattern extracting the leading distribution name from a PEP 508 requirement.
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -4444,6 +4469,28 @@ def _reads_ini_config(record: StepRecord, rel: str) -> bool:
     return bool(stem) and stem in (record.extension, record.step)
 
 
+def _reads_root_config(
+    record: StepRecord,
+    rel: str,
+    cache: FingerprintContext,
+) -> bool:
+    """Whether *record* reads root configuration file *rel*.
+
+    Root config files shipped by an extension under ``content/root/`` or
+    ``content/for/*/root/`` (for example ``ruff.toml``, ``pyrightconfig.json``,
+    ``ty.toml``, ``pyrefly.toml``, ``mypy.ini``, ``pytest.toml``,
+    ``.coveragerc``) are hashed only for steps whose extension closure or
+    step name intersects the file's owners. Falls back to stem matching for
+    ``.ini`` files when the owning extension is not mounted in the workspace.
+    """
+    owners = cache.root_config_owners().get(rel)
+    if owners:
+        return bool(owners & cache.step_relevant_extensions(record))
+    if rel.endswith(".ini"):
+        return _reads_ini_config(record, rel)
+    return True
+
+
 @dataclass
 class FingerprintContext:
     """Shared per-walk cache for computing step unit fingerprints quickly."""
@@ -4461,6 +4508,12 @@ class FingerprintContext:
     _dep_paths: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False)
     _dep_files: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False)
     _root_configs: tuple[str, ...] | None = field(default=None, repr=False)
+    _root_config_owners: dict[str, frozenset[str]] | None = field(
+        default=None, repr=False
+    )
+    _step_relevant_exts: dict[tuple[str, tuple[str, ...], str], frozenset[str]] = field(
+        default_factory=dict, repr=False
+    )
     _lock_loaded: bool = field(default=False, repr=False)
     _lock_exists: bool = field(default=False, repr=False)
     _lock_closures: LockClosures | None = field(default=None, repr=False)
@@ -4802,10 +4855,13 @@ class FingerprintContext:
         """Sorted non-test, non-doc files under upstream dependency *dep_path*."""
         found = self._dep_files.get(dep_path)
         if found is None:
+            prefix_len = len(dep_path) + 1
             selected: list[str] = []
             for path in self.files_under(dep_path):
                 _, cat = self.category_of_path(path)
                 if cat in _DEP_IGNORED_CATEGORIES:
+                    continue
+                if cat == "configuration" and _is_ignored_dep_config(path[prefix_len:]):
                     continue
                 selected.append(path)
             found = tuple(selected)
@@ -4831,6 +4887,93 @@ class FingerprintContext:
                 configs.append(path)
             self._root_configs = tuple(configs)
         return self._root_configs
+
+    def root_config_owners(self) -> Mapping[str, frozenset[str]]:
+        """Map extension-shipped root config paths to their owning extension names."""
+        if self._root_config_owners is None:
+            from livery.workshop._composition import closure
+            from livery.workshop._extensions import (
+                SELF,
+                _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+                extension_content,
+                root_set,
+            )
+            from livery.workshop._shipped_files import (
+                FOR_CONTENT,
+                ROOT_CONTENT,
+                TEMPLATE,
+            )
+
+            owners: dict[str, set[str]] = {}
+            seeds: set[str] = set()
+            with contextlib.suppress(ValueError, OSError):
+                seeds.update(root_set(self.root))
+            for pkg in self.packages:
+                seeds.update(pkg.extensions)
+            exts = closure(sorted(seeds), _requires_lookup()) if seeds else ()
+            for ext in exts:
+                if ext == SELF:
+                    continue
+                content_dir = extension_content(ext)
+                if content_dir is None:
+                    continue
+                root_dir = content_dir / ROOT_CONTENT
+                if root_dir.is_dir():
+                    for candidate in sorted(
+                        root_dir.rglob("*"), key=lambda p: p.as_posix()
+                    ):
+                        if candidate.is_file():
+                            rel = candidate.relative_to(root_dir).as_posix()
+                            if rel.endswith(TEMPLATE):
+                                rel = rel[: -len(TEMPLATE)]
+                            owners.setdefault(rel, set()).add(ext)
+                for_dir = content_dir / FOR_CONTENT
+                if for_dir.is_dir():
+                    for target_dir in sorted(
+                        for_dir.iterdir(), key=lambda p: p.as_posix()
+                    ):
+                        target_root = target_dir / ROOT_CONTENT
+                        if not target_root.is_dir():
+                            continue
+                        for candidate in sorted(
+                            target_root.rglob("*"), key=lambda p: p.as_posix()
+                        ):
+                            if candidate.is_file():
+                                rel = candidate.relative_to(target_root).as_posix()
+                                if rel.endswith(TEMPLATE):
+                                    rel = rel[: -len(TEMPLATE)]
+                                owners.setdefault(rel, set()).update(
+                                    (ext, target_dir.name)
+                                )
+            self._root_config_owners = {
+                rel: frozenset(exts) for rel, exts in owners.items()
+            }
+        return self._root_config_owners
+
+    def step_relevant_extensions(self, record: StepRecord) -> frozenset[str]:
+        """Extension closure and step identity relevant to *record*'s root configs."""
+        key = (record.extension, record.extensions, record.step)
+        found = self._step_relevant_exts.get(key)
+        if found is None:
+            from livery.workshop._composition import closure
+            from livery.workshop._extensions import (
+                _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+            )
+            from livery.workshop._steps import BASE_EXTENSION
+
+            seeds = [
+                name
+                for name in (record.extension, *record.extensions)
+                if name and name != BASE_EXTENSION
+            ]
+            names: set[str] = set()
+            if seeds:
+                names.update(closure(seeds, _requires_lookup()))
+            if record.step:
+                names.add(record.step)
+            found = frozenset(names)
+            self._step_relevant_exts[key] = found
+        return found
 
 
 def _matches_entry(
@@ -4967,22 +5110,32 @@ def step_fingerprint(
 
         if target == WORKSPACE_TESTS:
             for path in fp_cache.root_config_files():
-                if path.endswith(".ini") and not _reads_ini_config(record, path):
+                if not _reads_root_config(record, path, fp_cache):
+                    continue
+                if path == "uv.lock" and not record.reads_dependencies:
                     continue
                 feed(f"root:{path}", fp_cache.digest(path))
-            dep_targets = tuple(sorted(p.path for p in ctx.packages))
+            dep_targets = (
+                tuple(sorted(p.path for p in ctx.packages))
+                if record.reads_dependencies
+                else ()
+            )
         else:
-            dep_targets = fp_cache.dependency_paths(target)
+            dep_targets = (
+                fp_cache.dependency_paths(target) if record.reads_dependencies else ()
+            )
             closure_paths = frozenset((target, *dep_targets))
             for path in fp_cache.root_config_files():
+                if not _reads_root_config(record, path, fp_cache):
+                    continue
                 if path.endswith(".ini"):
-                    if not _reads_ini_config(record, path):
-                        continue
                     feed(
                         f"root:{path}",
                         fp_cache.ini_config_digest(path, closure_paths),
                     )
                 elif path == "uv.lock":
+                    if not record.reads_dependencies:
+                        continue
                     feed(f"root:{path}", fp_cache.lock_digest_for_paths(closure_paths))
                 elif path == PROJECT_FILE:
                     feed(f"root:{path}", fp_cache.pyproject_digest(closure_paths))

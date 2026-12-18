@@ -142,6 +142,10 @@ class StepRecord:
         tests_only: Whether a package step still runs when the
             package's change is confined to its tests. A build and
             the tests do; a formatter does not.
+        reads_dependencies: Whether a package unit of the step depends
+            on its package's upstream workspace dependencies. True by
+            default; single-package formatters and AST linters that
+            never inspect upstream packages declare False.
         inputs: The files a workspace step reads, so a run judges it
             only when one of them, or what widens it, changed, and then
             only the changed ones when it judges per file
@@ -230,6 +234,7 @@ class StepRecord:
     isolated: bool | None = None
     enabled: bool = True
     outputs: tuple[str, ...] = ()
+    reads_dependencies: bool = True
 
     @property
     def name(self) -> str:

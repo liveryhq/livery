@@ -1848,8 +1848,8 @@ class _Reader:
         """The record from a step table's shared keys, its body resolved.
 
         ``scope``, ``claims``, ``extensions``, ``options``, ``fragments``,
-        ``inputs``, ``after``, ``tools``, ``tests-only``, ``flags`` and
-        ``outputs``;
+        ``inputs``, ``after``, ``tools``, ``tests-only``,
+        ``reads-dependencies``, ``flags`` and ``outputs``;
         ``step`` sets the step's own fields after.
         """
         from livery.workshop._fragments import verify
@@ -1869,6 +1869,7 @@ class _Reader:
             words=words,
             extensions=tuple(str(name) for name in entry.get("extensions", ())),
             tests_only=bool(entry.get("tests-only", False)),
+            reads_dependencies=bool(entry.get("reads-dependencies", True)),
             after=tuple(entry.get("after", ())),
             extension=self.extension,
             tools=tuple(entry.get("tools", ())),
