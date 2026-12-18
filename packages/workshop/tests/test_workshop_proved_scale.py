@@ -1144,3 +1144,293 @@ def test_write_observations_preserves_untouched_oids_without_reading_them(
     assert merged_entry.counts[_proved.RED] == 1
     assert merged_entry.flaky is True
     assert "test.pytest@packages/base/tests/test_99.py" in by_unit
+
+
+def test_upstream_dep_ignores_prose_notes_and_meta_but_keeps_src_md_and_test_support(
+    tmp_path: Path,
+) -> None:
+    """Upstream non-src prose/meta stay ignored; src/*.md and test-support do not."""
+    _, clone = _make_scale_workspace(tmp_path)
+    base_dir = clone / "packages" / "base"
+    (base_dir / "notes").mkdir(parents=True)
+    (base_dir / "src" / "base" / "content").mkdir(parents=True)
+    (base_dir / "CHANGELOG.md").write_text("# v1\n", encoding="utf-8")
+    (base_dir / "README.md").write_text("# Base\n", encoding="utf-8")
+    (base_dir / "LICENSE").write_text("MIT\n", encoding="utf-8")
+    (base_dir / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
+    (base_dir / ".workshop-rendered").write_text("{}\n", encoding="utf-8")
+    (base_dir / "notes" / "20261218-plan.md").write_text("draft 1\n", encoding="utf-8")
+    (base_dir / "src" / "base" / "content" / "rules.md").write_text(
+        "rule 1\n", encoding="utf-8"
+    )
+    (base_dir / "tests" / "base_helpers.py").write_text(
+        "HELPER = 1\n", encoding="utf-8"
+    )
+
+    test_step = StepRecord(
+        "pytest",
+        "test",
+        lambda _c: None,
+        scope=PACKAGE,
+        extension="pytest",
+        extensions=("python",),
+    )
+    dists = {"pytest": "9.0.0"}
+
+    def _consumer_fps() -> tuple[str, str]:
+        pkgs = discover_packages(clone)
+        ctx = PhaseContext(root=clone, packages=pkgs)
+        return (
+            _proved.step_fingerprint(test_step, ctx, "packages/consumer"),
+            _proved.unrecorded_fallback_fingerprint(
+                clone,
+                "packages/consumer/tests/test_consumer.py",
+                mode="closure",
+                packages=pkgs,
+                installed_dists=dists,
+            ),
+        )
+
+    before_step, before_fb = _consumer_fps()
+
+    # Non-code prose, notes, and package metadata under upstream base are ignored.
+    (base_dir / "CHANGELOG.md").write_text("# v2\n", encoding="utf-8")
+    (base_dir / "README.md").write_text("# Base updated\n", encoding="utf-8")
+    (base_dir / "LICENSE").write_text("Apache-2.0\n", encoding="utf-8")
+    (base_dir / ".gitignore").write_text("*.pyc\n*.pyo\n", encoding="utf-8")
+    (base_dir / ".workshop-rendered").write_text('{"a": 1}\n', encoding="utf-8")
+    (base_dir / "notes" / "20261218-plan.md").write_text("draft 2\n", encoding="utf-8")
+    after_meta_step, after_meta_fb = _consumer_fps()
+    assert after_meta_step == before_step
+    assert after_meta_fb == before_fb
+
+    # Shipped markdown under src/ (category=source) MUST still invalidate consumers.
+    (base_dir / "src" / "base" / "content" / "rules.md").write_text(
+        "rule 2\n", encoding="utf-8"
+    )
+    after_src_md_step, after_src_md_fb = _consumer_fps()
+    assert after_src_md_step != before_step
+    assert after_src_md_fb != before_fb
+
+    # Upstream test-support helpers (imported by downstream suites) MUST invalidate.
+    (base_dir / "tests" / "base_helpers.py").write_text(
+        "HELPER = 2\n", encoding="utf-8"
+    )
+    after_helper_step, _ = _consumer_fps()
+    assert after_helper_step != after_src_md_step
+
+
+def test_reads_dependencies_false_skips_upstream_sources_and_lock(
+    tmp_path: Path,
+) -> None:
+    """Steps with reads_dependencies=False ignore upstream source and uv.lock edits."""
+    _, clone = _make_scale_workspace(tmp_path)
+    (clone / "tests").mkdir(exist_ok=True)
+    (clone / "tests" / "test_root.py").write_text(
+        "def test_root() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    local_only = StepRecord(
+        "ruff",
+        "lint",
+        lambda _c: None,
+        scope=PACKAGE,
+        extension="livery.workshop",
+        extensions=("python",),
+        reads_dependencies=False,
+    )
+    dep_reading = StepRecord(
+        "mypy",
+        "typecheck",
+        lambda _c: None,
+        scope=PACKAGE,
+        extension="livery.workshop",
+        extensions=("python",),
+        reads_dependencies=True,
+    )
+
+    def _fps() -> dict[str, str]:
+        pkgs = discover_packages(clone)
+        ctx = PhaseContext(root=clone, packages=pkgs)
+        cache = _proved.FingerprintContext.for_root(clone, pkgs)
+        return {
+            "local:consumer": _proved.step_fingerprint(
+                local_only, ctx, "packages/consumer", cache=cache
+            ),
+            "dep:consumer": _proved.step_fingerprint(
+                dep_reading, ctx, "packages/consumer", cache=cache
+            ),
+            "local:tests": _proved.step_fingerprint(
+                local_only, ctx, "tests", cache=cache
+            ),
+            "dep:tests": _proved.step_fingerprint(
+                dep_reading, ctx, "tests", cache=cache
+            ),
+        }
+
+    before = _fps()
+
+    # Editing upstream base source invalidates dep-reading steps, not local-only steps.
+    (clone / "packages" / "base" / "src" / "base" / "mod.py").write_text(
+        "VALUE = 2\n", encoding="utf-8"
+    )
+    after_dep_src = _fps()
+    assert after_dep_src["local:consumer"] == before["local:consumer"]
+    assert after_dep_src["local:tests"] == before["local:tests"]
+    assert after_dep_src["dep:consumer"] != before["dep:consumer"]
+    assert after_dep_src["dep:tests"] != before["dep:tests"]
+
+    # Bumping base's PyPI dependency in uv.lock leaves local-only consumer untouched.
+    (clone / "uv.lock").write_text(
+        _build_uv_lock(six_version="1.17.0"), encoding="utf-8"
+    )
+    after_lock = _fps()
+    assert after_lock["local:consumer"] == after_dep_src["local:consumer"]
+    assert after_lock["local:tests"] == after_dep_src["local:tests"]
+    assert after_lock["dep:consumer"] != after_dep_src["dep:consumer"]
+
+    # Editing consumer's own source still invalidates the local-only step.
+    (clone / "packages" / "consumer" / "src" / "consumer" / "mod.py").write_text(
+        "VALUE = 99\n", encoding="utf-8"
+    )
+    after_own = _fps()
+    assert after_own["local:consumer"] != after_lock["local:consumer"]
+
+
+def test_root_config_files_scoped_to_owning_extension_and_ignore_governance_pins(
+    tmp_path: Path,
+) -> None:
+    """Extension-owned root configs scope to owners; pins/taplo invalidate nothing."""
+    _, clone = _make_scale_workspace(tmp_path)
+    (clone / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\n'
+        'extensions = ["basedpyright", "mypy", "pyrefly", "pytest", '
+        '"python", "ruff", "ty"]\n',
+        encoding="utf-8",
+    )
+    (clone / "ruff.toml").write_text("line-length = 88\n", encoding="utf-8")
+    (clone / "pyrightconfig.json").write_text('{"strict": []}\n', encoding="utf-8")
+    (clone / "ty.toml").write_text("[src]\n", encoding="utf-8")
+    (clone / "pyrefly.toml").write_text("project-includes = []\n", encoding="utf-8")
+    (clone / "pytest.toml").write_text("[pytest]\n", encoding="utf-8")
+    (clone / ".coveragerc").write_text("[run]\nbranch = true\n", encoding="utf-8")
+    (clone / ".taplo.toml").write_text("include = []\n", encoding="utf-8")
+    (clone / ".workshop-governance.toml").write_text("schema = 1\n", encoding="utf-8")
+    (clone / ".workshop-pins").mkdir()
+    (clone / ".workshop-pins" / "livery-workshop.txt").write_text(
+        "livery-workshop==0.1.0\n", encoding="utf-8"
+    )
+
+    steps = {
+        "ruff": StepRecord(
+            "ruff",
+            "lint",
+            lambda _c: None,
+            scope=PACKAGE,
+            extension="ruff",
+            extensions=("python",),
+            reads_dependencies=False,
+        ),
+        "basedpyright": StepRecord(
+            "basedpyright",
+            "typecheck",
+            lambda _c: None,
+            scope=PACKAGE,
+            extension="basedpyright",
+            extensions=("python",),
+        ),
+        "mypy": StepRecord(
+            "mypy",
+            "typecheck",
+            lambda _c: None,
+            scope=PACKAGE,
+            extension="mypy",
+            extensions=("python",),
+        ),
+        "ty": StepRecord(
+            "ty",
+            "typecheck",
+            lambda _c: None,
+            scope=PACKAGE,
+            extension="ty",
+            extensions=("python",),
+        ),
+        "pyrefly": StepRecord(
+            "pyrefly",
+            "typecheck",
+            lambda _c: None,
+            scope=PACKAGE,
+            extension="pyrefly",
+            extensions=("python",),
+        ),
+        "pytest": StepRecord(
+            "pytest",
+            "test",
+            lambda _c: None,
+            scope=PACKAGE,
+            extension="pytest",
+            extensions=("python",),
+        ),
+    }
+
+    def _fps() -> dict[str, str]:
+        pkgs = discover_packages(clone)
+        ctx = PhaseContext(root=clone, packages=pkgs)
+        cache = _proved.FingerprintContext.for_root(clone, pkgs)
+        return {
+            name: _proved.step_fingerprint(rec, ctx, "packages/base", cache=cache)
+            for name, rec in steps.items()
+        }
+
+    base = _fps()
+
+    # Non-package root files (.taplo.toml, governance, pins) invalidate no package step.
+    (clone / ".taplo.toml").write_text('include = ["*.toml"]\n', encoding="utf-8")
+    (clone / ".workshop-governance.toml").write_text("schema = 2\n", encoding="utf-8")
+    (clone / ".workshop-pins" / "livery-workshop.txt").write_text(
+        "livery-workshop==0.2.0\n", encoding="utf-8"
+    )
+    assert _fps() == base
+
+    # Each extension-owned root config invalidates ONLY its owning step.
+    edits: tuple[tuple[str, str, str], ...] = (
+        ("ruff.toml", "line-length = 100\n", "ruff"),
+        ("pyrightconfig.json", '{"strict": ["packages/base"]}\n', "basedpyright"),
+        ("ty.toml", '[src]\ninclude = ["packages"]\n', "ty"),
+        ("pyrefly.toml", 'project-includes = ["packages"]\n', "pyrefly"),
+        ("pytest.toml", '[pytest]\naddopts = "-q"\n', "pytest"),
+        (".coveragerc", "[run]\nbranch = false\n", "pytest"),
+    )
+    for rel, content, expected_owner in edits:
+        before = _fps()
+        (clone / rel).write_text(content, encoding="utf-8")
+        after = _fps()
+        changed = {name for name in steps if after[name] != before[name]}
+        assert changed == {expected_owner}, (rel, changed)
+
+
+def test_installed_single_package_steps_set_reads_dependencies_false() -> None:
+    """Installed ruff and clang-format opt out of upstream deps; others fail closed."""
+    from livery.workshop._extensions import installed_declaration
+
+    ruff_decl = installed_declaration("ruff")
+    assert ruff_decl is not None
+    ruff_steps = {
+        rec.name: rec for records in ruff_decl.phases.values() for rec in records
+    }
+    assert ruff_steps["format.ruff"].reads_dependencies is False
+    assert ruff_steps["lint.ruff"].reads_dependencies is False
+
+    cf_decl = installed_declaration("clang-format")
+    assert cf_decl is not None
+    cf_steps = {rec.name: rec for records in cf_decl.phases.values() for rec in records}
+    assert cf_steps["format.clang-format"].reads_dependencies is False
+
+    mk_decl = installed_declaration("mkdocstrings")
+    assert mk_decl is not None
+    mk_steps = {rec.name: rec for records in mk_decl.phases.values() for rec in records}
+    assert mk_steps["lint.docstrings"].reads_dependencies is True
+
+    ct_decl = installed_declaration("clang-tidy")
+    assert ct_decl is not None
+    ct_steps = {rec.name: rec for records in ct_decl.phases.values() for rec in records}
+    assert ct_steps["lint.clang-tidy"].reads_dependencies is True
