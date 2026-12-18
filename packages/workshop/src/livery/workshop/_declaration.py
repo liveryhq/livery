@@ -1849,7 +1849,8 @@ class _Reader:
 
         ``scope``, ``claims``, ``extensions``, ``options``, ``fragments``,
         ``inputs``, ``after``, ``tools``, ``tests-only``,
-        ``reads-dependencies``, ``flags`` and ``outputs``;
+        ``reads-dependencies``, ``platform-independent``, ``flags`` and
+        ``outputs``;
         ``step`` sets the step's own fields after.
         """
         from livery.workshop._fragments import verify
@@ -1870,6 +1871,7 @@ class _Reader:
             extensions=tuple(str(name) for name in entry.get("extensions", ())),
             tests_only=bool(entry.get("tests-only", False)),
             reads_dependencies=bool(entry.get("reads-dependencies", True)),
+            platform_independent=bool(entry.get("platform-independent", False)),
             after=tuple(entry.get("after", ())),
             extension=self.extension,
             tools=tuple(entry.get("tools", ())),

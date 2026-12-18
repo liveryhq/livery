@@ -375,7 +375,8 @@ def test_a_step_reads_every_key_it_takes(package: Path) -> None:
         STEP + 'fix = "acme_declared._steps:mend"\n'
         'scope = "workspace"\nextensions = ["acme-kind"]\ntools = ["acme"]\n'
         'after = ["lint.other"]\ntests-only = true\n'
-        'reads-dependencies = false\nflags = ["trigger"]\n'
+        "reads-dependencies = false\nplatform-independent = true\n"
+        'flags = ["trigger"]\n'
         'inputs = { reads = [{ category = "source", ignore = ["X1"],'
         ' suffixes = [".py"] }], widens = [{ set = "graph" }],'
         ' on-removal = true, widen = "acme_declared._steps:mend",'
@@ -400,6 +401,7 @@ def test_a_step_reads_every_key_it_takes(package: Path) -> None:
         record.after,
         record.tests_only,
         record.reads_dependencies,
+        record.platform_independent,
         record.flags,
     ) == (
         "workspace",
@@ -408,6 +410,7 @@ def test_a_step_reads_every_key_it_takes(package: Path) -> None:
         ("lint.other",),
         True,
         False,
+        True,
         ("trigger",),
     )
     assert [(c.category, c.ignore, c.suffixes) for c in record.category_reads] == [

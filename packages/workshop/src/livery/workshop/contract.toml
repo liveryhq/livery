@@ -1698,6 +1698,10 @@ values = ["bool", "str", "int", "strs"]
 types = ["strs"]
 doc = "the paths the step writes, each relative to the root, a directory ending in /, or package/<path> for the path in each package; never docs/ itself; when run_phase runs the phase, each output no running step declares is removed first, so a step that stops running leaves nothing behind wherever it wrote; none when absent"
 
+[contract.extension.phases."*"."*".platform-independent]
+types = ["bool"]
+doc = "whether the step produces the same verdict on every OS; false when absent. When true, CI runs it on the primary runner alone, and desks on any OS reuse those proved rows."
+
 [contract.extension.phases."*"."*".provides]
 types = ["table"]
 doc = "the typed outputs the step writes inside its phase, each to its type; one provider per output per package, where the step of the extension that requires the other wins and unrelated providers refuse"

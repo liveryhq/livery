@@ -104,14 +104,21 @@ class Platform:
         parts = self.python.strip().split(".")
         return ".".join(parts[:2]) if len(parts) >= 2 else self.python.strip()
 
-    def matches(self, other: Platform, *, exact_image: bool) -> bool:
+    def matches(
+        self,
+        other: Platform,
+        *,
+        exact_image: bool,
+        ignore_os: bool = False,
+    ) -> bool:
         """Whether *self* proves work for *other*.
 
         CI requires an exact OS family, runner image, and exact interpreter
         version; a desk reading CI's mirrored rows matches OS family and
-        major.minor interpreter version.
+        major.minor interpreter version. When *ignore_os* is true (for
+        ``platform-independent`` steps), OS family differences are ignored.
         """
-        if self.os_family != other.os_family:
+        if not ignore_os and self.os_family != other.os_family:
             return False
         if exact_image:
             return self.image == other.image and self.python == other.python
@@ -2558,6 +2565,7 @@ def is_proved_from_rows(
     platform: Platform,
     *,
     exact_image: bool,
+    ignore_os: bool = False,
 ) -> tuple[bool, str]:
     """Whether candidate *rows* for one unit prove *fingerprint* on *platform*.
 
@@ -2573,7 +2581,9 @@ def is_proved_from_rows(
         entry
         for row in rows
         for entry in row.entries
-        if _entry_platform(entry, row).matches(platform, exact_image=exact_image)
+        if _entry_platform(entry, row).matches(
+            platform, exact_image=exact_image, ignore_os=ignore_os
+        )
     ]
     if not platform_entries:
         return False, "platform differs"
@@ -2675,6 +2685,7 @@ def lookup_proved_rows_for_decision(
     platform: Platform,
     store: git.StateStore | None = None,
     extra_bases: Sequence[str] = (),
+    platform_independent_steps: Collection[str] = (),
 ) -> tuple[
     dict[str, list[UnitRow]],
     dict[str, list[tuple[str, UnitRow]]],
@@ -2706,6 +2717,7 @@ def lookup_proved_rows_for_decision(
         main_keys = FAMILY.listed(target_store, MAIN)
         if main_keys is None:
             return primary, branch_rows, "proved mirror unavailable"
+        pi_steps = set(platform_independent_steps)
         for key in main_keys:
             found = FAMILY.at(*key).rows(
                 target_store, only=lambda name: not name.startswith(READS_PREFIX)
@@ -2714,10 +2726,15 @@ def lookup_proved_rows_for_decision(
                 return primary, branch_rows, found.reason
             for raw in found.rows:
                 row = UnitRow.from_dict(raw.data)
+                ignore_os = row.step in pi_steps
                 if any(
-                    _entry_platform(entry, row).matches(platform, exact_image=False)
+                    _entry_platform(entry, row).matches(
+                        platform, exact_image=False, ignore_os=ignore_os
+                    )
                     for entry in row.entries
-                ) or row.platform.matches(platform, exact_image=False):
+                ) or row.platform.matches(
+                    platform, exact_image=False, ignore_os=ignore_os
+                ):
                     primary.setdefault(row.unit, []).append(row)
         return primary, branch_rows, ""
 
@@ -2815,10 +2832,15 @@ def decide_units(
             if not exact_image
             else list(branch_pairs)
         )
+        ignore_os = record.platform_independent
         local_reason = ""
         if local_rows:
             l_ok, local_reason = is_proved_from_rows(
-                local_rows, fp, platform, exact_image=False
+                local_rows,
+                fp,
+                platform,
+                exact_image=False,
+                ignore_os=ignore_os,
             )
             if l_ok:
                 proved_ids.add(unit)
@@ -2826,14 +2848,24 @@ def decide_units(
             if local_reason in ("flaky", f"verdict is {RED}"):
                 running.append((record, target, local_reason))
                 continue
-        ok, reason = is_proved_from_rows(own, fp, platform, exact_image=exact_image)
+        ok, reason = is_proved_from_rows(
+            own,
+            fp,
+            platform,
+            exact_image=exact_image,
+            ignore_os=ignore_os,
+        )
         if ok:
             proved_ids.add(unit)
             continue
         if remote_pairs:
             combined = (*own, *(row for _, row in remote_pairs))
             b_ok, b_reason = is_proved_from_rows(
-                combined, fp, platform, exact_image=exact_image
+                combined,
+                fp,
+                platform,
+                exact_image=exact_image,
+                ignore_os=ignore_os,
             )
             if b_ok:
                 best: tuple[str, UnitRow, ReadSetEntry] | None = None
@@ -2842,7 +2874,9 @@ def decide_units(
                         if entry.fingerprint != fp:
                             continue
                         if not _entry_platform(entry, row).matches(
-                            platform, exact_image=exact_image
+                            platform,
+                            exact_image=exact_image,
+                            ignore_os=ignore_os,
                         ):
                             continue
                         if entry.counts.get(GREEN, 0) <= 0:

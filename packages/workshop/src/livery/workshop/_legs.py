@@ -990,7 +990,9 @@ def _optional_runner_needed(
         shard=ONE,
     )
     candidates = [
-        (rec, tgt) for rec, tgt in _candidate_units(ctx) if tgt in leg_pkg_paths
+        (rec, tgt)
+        for rec, tgt in _candidate_units(ctx, leg=leg)
+        if tgt in leg_pkg_paths
     ]
     skipped_units: set[str] = set()
     running_units: list[tuple[Any, str]] = list(candidates)
