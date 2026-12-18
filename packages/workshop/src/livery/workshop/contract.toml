@@ -214,10 +214,6 @@ doc = "how many shards the check leg on this runner runs as, from 1 to [ci] shar
 types = ["int"]
 doc = "the most shards a runner's check leg may run as, which a count in [ci] shards or [ci] pull-request-shards stays within; 4 when absent"
 
-[contract.root.ci.speed-marks]
-types = ["bool"]
-doc = "whether the gate judges each leg's test time against its recorded mark, a second slow run in a row going red; false when absent"
-
 [contract.root.ci.timing]
 types = ["bool"]
 doc = "whether every CI job runs its entries profiled, so each check leg writes the trace its timing row is read from; true when absent, and false beside profile = true refuses"

@@ -2562,10 +2562,6 @@ BUILTIN: tuple[Entry, ...] = (
     # collect and the stamp read one leg per platform.
     Entry("pull-request", "gate", "ci.fold"),
     Entry("pull-request", "gate", COLLECT),
-    # The speed judge reads the run's row the collect just put: a
-    # suite over its mark for the second run in a row is red here,
-    # before the verdict, so the record never names a slow tree green.
-    Entry("pull-request", "gate", "speed.judge"),
     # The verdict waits for the check and for every contributed job that
     # gates; `schedule` writes the composed list into this entry.
     Entry("pull-request", "gate", "ci.verdict", ("--needs=check",)),

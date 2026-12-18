@@ -19,7 +19,6 @@ from livery.workshop import (
     _legs,
     _metrics,
     _proved,
-    _speed_tasks,
     _traces,
 )
 from livery.workshop._ci_context import RunContext, run_context, state_store
@@ -394,8 +393,6 @@ def test_fork_pr_performs_zero_state_store_writes_across_all_ci_steps(
         )
         == ""
     )
-    # 9. speed judge does not apply/push marks on fork PR.
-    assert _speed_tasks.judge_flow(work, fork_run) == []
 
 
 def test_non_fork_pr_still_reports_state_store_write_failures_loudly(

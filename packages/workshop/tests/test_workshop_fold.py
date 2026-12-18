@@ -873,7 +873,7 @@ def test_the_collect_writes_the_first_shard_s_head_from_the_folded_row(
     )
 
 
-def test_the_stamp_and_the_speed_judge_read_the_platform_leg_past_the_shards_rows(
+def test_the_collect_records_the_platform_leg_beside_the_shards_rows(
     work: Path,
 ) -> None:
     _two_shards(work)
@@ -892,16 +892,6 @@ def test_the_stamp_and_the_speed_judge_read_the_platform_leg_past_the_shards_row
     # Ephemeral leg artifacts expire automatically; drop_halves reports no ref to drop.
     lines = _metrics.drop_halves(work, repo, RUN, sha="d" * 40, job="gate", writers=())
     assert f"  run {RUN.run_id}: no per-run ref to drop" in lines
-    # The speed judge samples the platform leg with the shards' sums.
-    verdicts, why_not = _speed.judge_run(work, RUN)
-    assert why_not == []
-    assert sorted(
-        (v.sample.leg, v.sample.package, v.sample.seconds) for v in verdicts
-    ) == [
-        (UBUNTU, "packages/a", 0.0),
-        (WINDOWS, "packages/a", 1.5),
-        (WINDOWS, "packages/b", 0.2),
-    ]
 
 
 # --- shards that partitioned nothing ----------------------------------------

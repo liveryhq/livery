@@ -170,7 +170,7 @@ profile-keep = 10
 
 Two keys price two records. `timing` governs the profiled run: every entry
 of every job runs under `--profile`, and a check leg's timing row, the
-kilobytes `fm ci.timings`, the speed marks and `fm ci.balance` read, is read
+kilobytes `fm ci.timings` and `fm ci.balance` read, is read
 from the trace the gate wrote. `profile` governs the trace itself, megabytes
 a leg that only `fm ci.profile` reads: on, the job's box becomes one file
 pushed to the channel; off, the trace stays on the runner and goes with it,

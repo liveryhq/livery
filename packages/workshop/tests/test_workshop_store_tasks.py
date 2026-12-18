@@ -105,7 +105,6 @@ def test_the_sync_mirrors_the_remote_row_series_and_no_family_or_local_series(
         "proved/escapes",
         "proved/trees",
         "queue/batches",
-        "speed/marks",
     )
     for item in declared(work):
         if isinstance(item, git.Keyed) or item.local or item.namespace:
@@ -123,7 +122,6 @@ def test_the_sync_mirrors_the_remote_row_series_and_no_family_or_local_series(
         "proved/escapes",
         "proved/trees",
         "queue/batches",
-        "speed/marks",
     )
 
 

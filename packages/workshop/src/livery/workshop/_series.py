@@ -17,7 +17,6 @@ from livery.workshop import (
     _metrics,
     _proved,
     _shard,
-    _speed,
     _traces,
 )
 
@@ -46,7 +45,6 @@ BASE: tuple[git.Series | git.Keyed, ...] = (
     _proved.TREES,
     _proved.QUEUE_BATCHES,
     _proved.LOCAL_ESCAPES,
-    _speed.SERIES,
     _diagnostics.SERIES,
     _traces.TRACES,
     _traces.ABOUT,
@@ -84,7 +82,7 @@ def mirrored_series(root: Path) -> tuple[str, ...]:
     What [livery.git.fetch_store][] is told to mirror: every declared
     remote row series (`livery.workshop._series.mirrored`) and never
     a keyed family, so a desk's gate reads ``metrics``, ``verified``,
-    ``speed/marks`` and the listed extensions' own from the mirror,
+    and the listed extensions' own from the mirror,
     and a verb that needs a family opens a live snapshot.
     """
     return tuple(sorted(item.name for item in declared(root) if mirrored(item)))

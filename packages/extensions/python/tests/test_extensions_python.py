@@ -995,16 +995,14 @@ def test_the_wheel_side_docs_refresh_whole(tmp_path: Path) -> None:
 # The suites inside CI: one pytest call, its words printed on a red exit.
 
 
-def test_a_red_suite_inside_ci_prints_its_words_and_each_package_s_time(
+def test_a_red_suite_inside_ci_prints_its_words(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import json
     from types import SimpleNamespace
     from typing import Any
 
     import livery.workshop._ci_context as ci_context
     from livery.extensions.python import _backend
-    from livery.workshop import SPEED_FILE_VARIABLE
     from livery.workshop._packages import Package
 
     directory = tmp_path / "packages" / "core"
@@ -1016,14 +1014,11 @@ def test_a_red_suite_inside_ci_prints_its_words_and_each_package_s_time(
         depends=(),
         extensions=("python",),
     )
-    sums = json.dumps({"packages/core": {"seconds": 1.5, "tests": 3}})
     calls: list[tuple[tuple[str, ...], dict[str, Any]]] = []
 
     def _opts(**kwargs: Any) -> object:
         def _run(*args: str) -> object:
             calls.append((args, kwargs))
-            # What the workshop's speed plugin writes for the run.
-            Path(kwargs["env"][SPEED_FILE_VARIABLE]).write_text(sums)
             return SimpleNamespace(
                 code=1, stdout="FAILED tests/test_core.py\n", stderr="crashed\n"
             )
@@ -1035,15 +1030,9 @@ def test_a_red_suite_inside_ci_prints_its_words_and_each_package_s_time(
     with pytest.raises(Failed, match="pytest exited 1"):
         _backend.run_test(packages=(package,), root=tmp_path, measured=True)
     out = capsys.readouterr().out
-    # The job's log is the run's evidence: the red test's words, then the
-    # time the speed plugin summed for each package.
+    # The job's log is the run's evidence: the red test's words.
     assert "FAILED tests/test_core.py\n" in out
     assert "crashed\n" in out
-    twin = tmp_path / "speed.json"
-    twin.write_text(sums)
-    expected = _backend.speed_lines(tmp_path, twin)
-    assert expected
-    assert all(line in out for line in expected)
     ((args, kwargs),) = calls
     assert args == ("packages/core/tests",)
     # Measured inside CI, every python the tests start runs the meter.
@@ -1288,11 +1277,9 @@ def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """In CI, [tests] selection='off' bypasses item-runner and uses session-config."""
-    import json
     from types import SimpleNamespace
 
     from livery.extensions.python import _backend
-    from livery.workshop import SPEED_FILE_VARIABLE
     from livery.workshop import _ci_context as ci_context
     from livery.workshop._packages import Package
 
@@ -1326,12 +1313,6 @@ def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
         dirs_arg = kwargs["dirs"]
         assert isinstance(dirs_arg, tuple)
         item_calls.append(dirs_arg)
-        sums_file = kwargs.get("sums_file")
-        if isinstance(sums_file, Path):
-            sums_file.write_text(
-                json.dumps({"packages/core": {"seconds": 1.2, "tests": 3}}),
-                encoding="utf-8",
-            )
         return list(item_fail_list)
 
     def _fake_session_config(
@@ -1353,12 +1334,6 @@ def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
 
             def _call(*args: str) -> SimpleNamespace:
                 session_calls.append((args, env))
-                speed_path = env.get(SPEED_FILE_VARIABLE)
-                if speed_path:
-                    Path(speed_path).write_text(
-                        json.dumps({"packages/gui": {"seconds": 2.5, "tests": 7}}),
-                        encoding="utf-8",
-                    )
                 return SimpleNamespace(code=session_rc, stdout="out\n", stderr="err\n")
 
             return _call
@@ -1398,28 +1373,7 @@ def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
     with pytest.raises(Failed, match="pytest failed in 1 item"):
         _backend.run_test(packages=(core_pkg, gui_pkg), root=tmp_path, measured=False)
 
-    # 5. _merge_speed_jsons handles missing/corrupt/non-dict files cleanly.
-    bad_json = tmp_path / "bad.json"
-    bad_json.write_text("{not-json", encoding="utf-8")
-    list_json = tmp_path / "list.json"
-    list_json.write_text("[]", encoding="utf-8")
-    partial_json = tmp_path / "partial.json"
-    partial_json.write_text(
-        json.dumps({"packages/a": "skip", "packages/b": {"seconds": 1.5, "tests": 2}}),
-        encoding="utf-8",
-    )
-    merged_out = tmp_path / "merged.json"
-    _backend._merge_speed_jsons(
-        (tmp_path / "missing.json", bad_json, list_json, partial_json), merged_out
-    )
-    assert json.loads(merged_out.read_text("utf-8")) == {
-        "packages/b": {"seconds": 1.5, "tests": 2}
-    }
-    empty_out = tmp_path / "empty.json"
-    _backend._merge_speed_jsons((tmp_path / "missing.json", bad_json), empty_out)
-    assert not empty_out.exists()
-
-    # 6. Desk run with mixed selection="on" + "off" splits item_dirs and session_dirs.
+    # 5. Desk run with mixed selection="on" + "off" splits item_dirs and session_dirs.
     item_calls.clear()
     session_calls.clear()
     item_fail_list.clear()

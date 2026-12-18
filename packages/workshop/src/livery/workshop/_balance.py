@@ -50,8 +50,7 @@ back and forth between two readings that predict about the same
 wall. With ``--submit`` the change lands on the day's branch,
 ``chore/balance-<date>``, rendered, committed and submitted unarmed
 for a person to merge; the nightly runs that once a day. The
-constants here were chosen before the rows could set them, as the
-speed marks' margins were ([livery.workshop._speed][]).
+constants here were chosen before the rows could set them.
 
 Reach for `render` for what the verb prints, `read` for the same with
 the counts a write judges, `judge` for the write's decision, `write`

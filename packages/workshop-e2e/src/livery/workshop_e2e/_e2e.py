@@ -1797,13 +1797,6 @@ def _eat_dev_wheels(
         contract_text = contract_text.replace(
             'runners = ["ubuntu-latest"]', f'runners = ["{CURRENT.label}"]', 1
         )
-    if "speed-marks" not in contract_text:
-        # Seeded on its own: an adopted loop born before the key
-        # exists keeps its contract, and the judge stays off without
-        # it, which the scoped-leg proof pins.
-        contract_text = contract_text.replace(
-            "\n[ci]\n", "\n[ci]\nspeed-marks = true\n", 1
-        )
     if re.search(r"^shards *=", contract_text, re.MULTILINE) is None:
         # The check leg runs as shards on the environment's runner, the
         # one `[ci] runners` names, so every pass proves the slice, the

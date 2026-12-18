@@ -96,7 +96,6 @@ livery-workshop-examples = "livery.workshop._pytest_examples"
 # A test declares the CI triggers it runs at; the trigger in the job
 # runner's environment selects.
 livery-workshop-triggers = "livery.workshop._pytest_triggers"
-livery-workshop-speed = "livery.workshop._pytest_speed"
 livery-workshop-console = "livery.workshop._pytest_console"
 # A helper module in a package's tests directory carries the package's
 # name; the session refuses one that does not, before any test runs.

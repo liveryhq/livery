@@ -121,14 +121,11 @@ def test_the_surface_is_declared() -> None:
 PYTHON_READS = (
     "Neighbours",
     "ReferencedName",
-    "SPEED_FILE_VARIABLE",
     "SourceReferences",
-    "SpeedMark",
     "graph_changed",
     "is_example",
     "neighbours",
     "scripts_dir",
-    "speed_marks",
     "venv_python",
 )
 
@@ -170,8 +167,7 @@ def test_the_names_python_reads_need_no_pytest() -> None:
     assert refused.returncode != 0
     assert "ImportError: pytest is blocked" in refused.stderr
     found = _without_pytest(
-        "from livery.workshop import SPEED_FILE_VARIABLE, SpeedMark, is_example,"
-        " speed_marks\n"
+        "from livery.workshop import is_example\n"
         "import livery.workshop as workshop\n"
         f"for name in {PYTHON_READS!r}:\n"
         "    getattr(workshop, name)\n"
@@ -188,17 +184,14 @@ PLUGINS = (
     "_pytest_console",
     "_pytest_examples",
     "_pytest_layout",
-    "_pytest_speed",
     "_pytest_triggers",
 )
 
 #: What those plugins read of the workshop.
 PLUGINS_READ = (
-    "SPEED_FILE_VARIABLE",
     "TRIGGER_VARIABLE",
     "is_example",
     "package_directories",
-    "package_of",
 )
 
 

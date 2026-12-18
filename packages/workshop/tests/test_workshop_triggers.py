@@ -988,7 +988,6 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
         ["hse", "--profile=fm-profile-ci-fold.json", "ci.fold"],
         ["hse", "--profile=fm-profile-coverage-union.json", "coverage.union"],
         ["hse", "--profile=fm-profile-ci-metrics-collect.json", "ci.metrics.collect"],
-        ["hse", "--profile=fm-profile-speed-judge.json", "speed.judge"],
         [
             "hse",
             "--profile=fm-profile-ci-verdict.json",
@@ -1567,7 +1566,6 @@ def test_a_job_keeps_one_trace_of_every_entry_it_ran(
     assert [e["name"] for e in drawn] == [
         "ci.fold",
         "ci.metrics.collect",
-        "speed.judge",
         "--needs=check,docs",
         "--job=gate",
     ]
