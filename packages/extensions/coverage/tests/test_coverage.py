@@ -40,10 +40,19 @@ _FAILURES = (SystemExit, Failed)
 
 
 def _record(written: list[dict[str, object]]) -> Callable[..., str]:
-    """A stand-in for the store's write: it records the row and reports success."""
+    """A stand-in for the store's batched write: records each update and succeeds."""
 
-    def _write(root: Path, **kw: object) -> str:
-        written.append(kw)
+    def _write(root: Path, updates: object) -> str:
+        del root
+        for item in updates:  # type: ignore[attr-defined]
+            written.append(
+                {
+                    "package": item.package,
+                    "value": item.value,
+                    "kind": item.kind,
+                    "by": item.by,
+                }
+            )
         return ""
 
     return _write
@@ -109,7 +118,7 @@ def test_a_package_with_coverage_not_required_is_never_judged(
         raise AssertionError("a package nothing judges reads and writes no mark")
 
     monkeypatch.setattr(coverage_marks, "marks", _never)
-    monkeypatch.setattr(coverage_marks, "write_mark", _never)
+    monkeypatch.setattr(coverage_marks, "write_marks", _never)
     measured = {"packages/thing": 12.5}
     monkeypatch.setattr(
         coverage_floors, "measured_coverage", lambda root, packages, **_kw: measured
@@ -316,10 +325,10 @@ def test_under_auto_ratchet_an_unreadable_store_falls_open_and_writes_nothing(
     package = _ratchet(tmp_path, monkeypatch, 50.0)
     monkeypatch.setattr(coverage_marks, "marks", lambda root: (None, "remote down"))
 
-    def _never(root: Path, **kw: object) -> str:
+    def _never(*_args: object, **_kwargs: object) -> str:
         raise AssertionError("an unread store is never written")
 
-    monkeypatch.setattr(coverage_marks, "write_mark", _never)
+    monkeypatch.setattr(coverage_marks, "write_marks", _never)
     _in_ci(monkeypatch, "check-a")
     assert coverage_floors.enforce_coverage(tmp_path, (package,)) == {
         "packages/thing": 50.0
@@ -336,7 +345,7 @@ def test_the_first_run_records_the_mark_only_in_ci(
     package = _ratchet(tmp_path, monkeypatch, 80.0)
     monkeypatch.setattr(coverage_marks, "marks", lambda root: ({}, ""))
     written: list[dict[str, object]] = []
-    monkeypatch.setattr(coverage_marks, "write_mark", _record(written))
+    monkeypatch.setattr(coverage_marks, "write_marks", _record(written))
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.delenv("GITLAB_CI", raising=False)
     coverage_floors.enforce_coverage(tmp_path, (package,))
@@ -344,7 +353,16 @@ def test_the_first_run_records_the_mark_only_in_ci(
     assert "no mark yet; this run records it" in out
     assert "a CI run records the mark; this run does not" in out
     assert written == []
-    _in_ci(monkeypatch, "check-a")
+    # A pull-request CI run never mutates shared ratchet marks.
+    _in_ci(monkeypatch, "gate")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/42/merge")
+    coverage_floors.enforce_coverage(tmp_path, (package,))
+    assert "marks are recorded on main alone" in capsys.readouterr().out
+    assert written == []
+    # Only a push to main records the mark.
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     coverage_floors.enforce_coverage(tmp_path, (package,))
     assert "    recorded" in capsys.readouterr().out
     assert written == [
@@ -367,8 +385,10 @@ def test_a_clearing_run_ratchets_a_dip_passes_and_a_fall_names_the_accept_verb(
         coverage_marks, "marks", lambda root: ({mark.package: mark}, "")
     )
     written: list[dict[str, object]] = []
-    monkeypatch.setattr(coverage_marks, "write_mark", _record(written))
-    _in_ci(monkeypatch, "check-a")
+    monkeypatch.setattr(coverage_marks, "write_marks", _record(written))
+    _in_ci(monkeypatch, "gate")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     package = _ratchet(tmp_path, monkeypatch, 90.6)
     coverage_floors.enforce_coverage(tmp_path, (package,))
     assert "new mark: 90.6%" in capsys.readouterr().out
@@ -2647,7 +2667,7 @@ def test_a_branch_one_leg_took_is_covered_in_the_union_and_one_neither_took_is_p
     }
 
 
-def test_a_source_file_no_test_reached_is_left_out_of_the_figure(
+def test_a_source_file_no_test_reached_counts_at_zero_in_the_figure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from coverage import CoverageData
@@ -2659,10 +2679,9 @@ def test_a_source_file_no_test_reached_is_left_out_of_the_figure(
     reached = _source(tmp_path, "x")
     unreached = reached.with_name("unreached.py")
     unreached.write_text("e = 5\nf = 6\n")
-    # The meter names a file under its source that nothing imported,
-    # with no lines; coverage.py's own report counts such a file at 0%.
-    # The leg's reduction reads each file's name from the root itself,
-    # so no configuration of coverage.py's is needed for it.
+    # The leg's reduction stores only files its suites reached, and the
+    # figure enumerates every non-omitted on-disk source file so an
+    # unimported module counts at 0/N (4 of 6 statements covered).
     data = CoverageData(basename=str(tmp_path / ".coverage"), suffix="host.1.X")
     data.set_context("packages/x/tests/test_mod.py::test_one|run")
     data.add_arcs({str(reached): set(_arcs([1, 2, 3, 4]))})
@@ -2681,10 +2700,12 @@ def test_a_source_file_no_test_reached_is_left_out_of_the_figure(
     _in_ci(monkeypatch, "gate")
     _union(monkeypatch, [_leg("check-a", "full", units=units)])
     assert coverage_union.combine_union(tmp_path, (x,)) == (x,)
-    assert coverage_floors.measured_coverage(tmp_path, (x,)) == {"packages/x": 100.0}
+    assert coverage_floors.measured_coverage(tmp_path, (x,)) == {
+        "packages/x": 100.0 * 4 / 6
+    }
 
 
-def test_the_preview_and_the_union_leave_out_a_file_the_meter_named_with_no_lines(
+def test_the_preview_and_the_union_agree_on_an_unreached_source_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from coverage import CoverageData
@@ -2704,11 +2725,9 @@ def test_the_preview_and_the_union_leave_out_a_file_the_meter_named_with_no_line
     data.touch_files([str(unreached)])
     data.write()
     assert _coverage_json(tmp_path)["totals"]["percent_covered"] == 100.0 * 4 / 6
-    # The preview reads a machine's run through the one figure, which
-    # leaves the file out...
+    # The preview and the union both include the unreached source file at 0/N.
     preview = coverage_floors.measured_coverage(tmp_path, (x,))
-    assert preview == {"packages/x": 100.0}
-    # ...as the union of what a leg left of the same run does.
+    assert preview == {"packages/x": 100.0 * 4 / 6}
     (tmp_path / ".coverage").rename(tmp_path / ".coverage.host.1.X")
     write_marker(tmp_path, FULL, leg="check-a")
     put = _capture_leaves(monkeypatch)

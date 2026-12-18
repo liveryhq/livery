@@ -121,6 +121,30 @@ def reduced(
         fail(f"coverage: {source} refuses: {error}")
 
 
+def is_python_package(package: Package) -> bool:
+    """Whether *package* holds the Python runtime language extension."""
+    from livery.workshop import holds_runtime_language
+
+    return holds_runtime_language(package)
+
+
+def is_cpp_package(package: Package) -> bool:
+    """Whether *package* holds a C/C++ or CMake build extension."""
+    if "cpp" in package.extensions or "cmake" in package.extensions:
+        return True
+    if not (package.directory / "workshop.toml").is_file():
+        return False
+    from livery.workshop import extension_set
+
+    composed = extension_set(package)
+    return "cpp" in composed or "cmake" in composed
+
+
+def is_measurable_package(package: Package) -> bool:
+    """Whether *package* is a Python or C++ package judged by coverage."""
+    return is_python_package(package) or is_cpp_package(package)
+
+
 def native(package: Package) -> bool:
     """Whether *package*'s suite is native, measured by its build's measurer.
 
@@ -131,9 +155,7 @@ def native(package: Package) -> bool:
     set, so they are native while that set does not hold the runtime's
     language.
     """
-    from livery.workshop import holds_runtime_language
-
-    return not holds_runtime_language(package)
+    return not is_python_package(package)
 
 
 def part_files(root: Path) -> list[Path]:
@@ -166,11 +188,14 @@ class Unioned:
         files: Each file's merged reading, by its path from the root.
         units: The units whose parts the union merged.
         left_out: A line for each reading the merge left out.
+        stale_only: Workspace-relative paths whose only carried readings were
+            stale relative to the checkout content (dropped on normal runs).
     """
 
     files: Mapping[str, Merged]
     units: tuple[str, ...]
     left_out: tuple[str, ...] = ()
+    stale_only: tuple[str, ...] = ()
 
 
 def write_union(root: Path, combined: Combined, units: Sequence[str]) -> Path:
@@ -191,16 +216,16 @@ def write_union(root: Path, combined: Combined, units: Sequence[str]) -> Path:
     ]
     path = root / UNION
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "format": FORMAT,
+        "units": sorted(set(units)),
+        "parts": parts,
+        "left-out": list(combined.left_out),
+    }
+    if combined.stale_only:
+        payload["stale-only"] = list(combined.stale_only)
     path.write_text(
-        json.dumps(
-            {
-                "format": FORMAT,
-                "units": sorted(set(units)),
-                "parts": parts,
-                "left-out": list(combined.left_out),
-            },
-            sort_keys=True,
-        ),
+        json.dumps(payload, sort_keys=True),
         encoding="utf-8",
     )
     return path
@@ -230,8 +255,10 @@ def read_union(root: Path) -> Unioned | None:
         for name, entry in part.files.items():
             files[name] = Merged(part.measurer, entry, ())
     left_out: Any = raw.get("left-out", [])
+    stale_only: Any = raw.get("stale-only", [])
     return Unioned(
         files,
         tuple(str(unit) for unit in units),
         tuple(str(line) for line in left_out) if isinstance(left_out, list) else (),
+        tuple(str(name) for name in stale_only) if isinstance(stale_only, list) else (),
     )

@@ -14,8 +14,12 @@ package's floor in the words `floor_status` gives.
 
 from __future__ import annotations
 
+import configparser
+import fnmatch
+import os
+import re
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -23,7 +27,12 @@ from typing import TYPE_CHECKING, Any
 import livery.footman as footman
 from livery.extensions.coverage import _marks
 from livery.extensions.coverage._format import (
+    COUNTS,
+    LINES,
+    NO_BRANCHES,
+    PRESENCE,
     Entry,
+    Measurer,
     Merged,
     OtherVersion,
     Part,
@@ -38,6 +47,9 @@ from livery.extensions.coverage._leg import suites_of
 from livery.extensions.coverage._marks import AUTO_RATCHET, DEFAULT_EPSILON
 from livery.extensions.coverage._parts import (
     MEASURERS,
+    is_cpp_package,
+    is_measurable_package,
+    is_python_package,
     native,
     part_files,
     read_part,
@@ -80,28 +92,53 @@ class FloorPolicy:
     default: bool = False
 
 
-def _root_coverage(package: Package) -> dict[str, Any]:
-    """Return root ``workshop.toml`` ``[coverage]`` table for *package*, or empty."""
+def _package_root(package: Package) -> Path | None:
+    """Return the workspace root inferred from *package*'s path and directory."""
     parts = [p for p in PurePosixPath(package.path).parts if p not in ("", ".")]
     if not parts or len(parts) > len(package.directory.parents):
-        return {}
+        return None
     root = package.directory.parents[len(parts) - 1]
-    if root == package.directory or not (root / "workshop.toml").is_file():
+    return None if root == package.directory else root
+
+
+def _root_coverage(package: Package) -> dict[str, Any]:
+    """Return root ``workshop.toml`` ``[coverage]`` table for *package*, or empty."""
+    root = _package_root(package)
+    if root is None or not (root / "workshop.toml").is_file():
         return {}
     raw = read_contract(root).get("coverage")
     return raw if isinstance(raw, dict) else {}
+
+
+def _has_coverable_sources(package: Package) -> bool:
+    """Whether *package* holds at least one non-omitted coverable source file."""
+    if not is_measurable_package(package):
+        return False
+    root = _package_root(package)
+    if root is None:
+        return False
+    py_files, cpp_files = _package_source_files(root, package)
+    if not py_files and not cpp_files:
+        return False
+    entries = _unreached_entries(root, (package,), {})
+    return any(
+        numbers(reading.entry, reading.measurer).coverable > 0
+        for reading in entries.values()
+    )
 
 
 def coverage_policy(package: Package) -> FloorPolicy | None:
     """The package's ``[coverage]`` policy, or ``None`` when it has none.
 
     The floor is a percentage, or the mode ``"auto-ratchet"``; anything
-    else refuses by name. A package with tests that names no floor
-    inherits root ``[coverage] floor`` (default 100), and one without
-    tests that names none has no policy. ``required = false`` leaves the
-    package unjudged on purpose, and a floor beside it refuses.
-    ``epsilon`` is a number of percentage points, inheriting root
-    ``[coverage] epsilon`` (0.5 when absent); a negative one refuses.
+    else refuses by name. A measurable (Python or C++) package that has
+    tests or coverable source files and names no floor inherits root
+    ``[coverage] floor`` (default 100); a non-measurable package or one
+    with neither tests nor coverable source files has no policy.
+    ``required = false`` leaves the package unjudged on purpose, and a
+    floor beside it refuses. ``epsilon`` is a number of percentage points,
+    inheriting root ``[coverage] epsilon`` (0.5 when absent); a negative
+    one refuses.
     """
     table = read_contract(package.directory).get("coverage") or {}
     root_table = _root_coverage(package)
@@ -127,7 +164,9 @@ def coverage_policy(package: Package) -> FloorPolicy | None:
             )
         return FloorPolicy(None, False, epsilon, required=False)
     if raw is None:
-        if not suites_of((package,)):
+        if not is_measurable_package(package):
+            return None
+        if not suites_of((package,)) and not _has_coverable_sources(package):
             return None
         root_floor = root_table.get("floor")
         if root_floor is None:
@@ -205,42 +244,194 @@ def floor_status(
 #: The category of a package's files its figure counts.
 SOURCE = "source"
 
+_SKIP_DIRS = frozenset(
+    {
+        "__pycache__",
+        ".venv",
+        ".git",
+        "build",
+        "dist",
+        "node_modules",
+        ".pytest_cache",
+        "htmlcov",
+    }
+)
+_CPP_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx"})
+_CPP_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_CPP_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+_FALLBACK_PY_MEASURER = Measurer(
+    "coverage.py", counts=PRESENCE, branches=NO_BRANCHES, judges=(LINES,)
+)
+_FALLBACK_CPP_MEASURER = Measurer(
+    "native", counts=COUNTS, branches=NO_BRANCHES, judges=(LINES,)
+)
 
-def figures(
+
+@dataclass(frozen=True)
+class PackageFigure:
+    """One measured package's percentage and statement/branch totals."""
+
+    percent: float
+    covered: int
+    coverable: int
+
+
+def _package_source_files(root: Path, package: Package) -> tuple[list[str], list[str]]:
+    """On-disk ``source`` Python and C/C++ files in *package*, sorted by POSIX path."""
+    from livery.workshop import category_of
+
+    del root
+    want_py = is_python_package(package)
+    want_cpp = is_cpp_package(package)
+    if not (want_py or want_cpp) or not package.directory.is_dir():
+        return [], []
+    py_files: list[str] = []
+    cpp_files: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(package.directory):
+        dirnames[:] = sorted(name for name in dirnames if name not in _SKIP_DIRS)
+        base = Path(dirpath)
+        for filename in sorted(filenames):
+            path = base / filename
+            suffix = path.suffix.lower()
+            is_py = want_py and suffix == ".py"
+            is_cpp = want_cpp and suffix in _CPP_SUFFIXES
+            if not (is_py or is_cpp):
+                continue
+            rel_pkg = path.relative_to(package.directory).as_posix()
+            if category_of(package, rel_pkg).name != SOURCE:
+                continue
+            rel = f"{package.path}/{rel_pkg}"
+            if is_py:
+                py_files.append(rel)
+            else:
+                cpp_files.append(rel)
+    return sorted(py_files), sorted(cpp_files)
+
+
+def _parse_coveragerc_omits(root: Path) -> tuple[str, ...]:
+    """Read ``[run] omit`` patterns from ``.coveragerc`` at *root*, if present."""
+    config_path = root / ".coveragerc"
+    if not config_path.is_file():
+        return ()
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read(config_path, encoding="utf-8")
+    raw = parser.get("run", "omit", fallback="")
+    patterns: list[str] = []
+    for line in raw.splitlines():
+        for piece in line.split(","):
+            cleaned = piece.strip()
+            if cleaned:
+                patterns.append(cleaned)
+    return tuple(patterns)
+
+
+def _matches_omit(root: Path, rel: str, patterns: Sequence[str]) -> bool:
+    """Whether *rel* (or its path under *root*) matches any ``[run] omit`` pattern."""
+    full = (root / rel).as_posix()
+    for pat in patterns:
+        norm = pat.replace("\\", "/")
+        if fnmatch.fnmatch(rel, norm) or fnmatch.fnmatch(full, norm):
+            return True
+    return False
+
+
+def _cpp_statement_lines(source: str) -> frozenset[int]:
+    """Approximate executable lines of an unreached C/C++ source file."""
+    cleaned = _CPP_BLOCK_COMMENT_RE.sub(
+        lambda match: "\n" * match.group(0).count("\n"), source
+    )
+    cleaned = _CPP_LINE_COMMENT_RE.sub("", cleaned)
+    lines: set[int] = set()
+    for lineno, text in enumerate(cleaned.splitlines(), start=1):
+        stripped = text.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if any(ch.isalnum() for ch in stripped):
+            lines.add(lineno)
+    return frozenset(lines)
+
+
+def _unreached_entries(
+    root: Path,
+    packages: Iterable[Package],
+    existing_files: Mapping[str, Merged],
+) -> dict[str, Merged]:
+    """Build zero-hit readings for on-disk ``source`` files not in *existing_files*."""
+    from livery.extensions.coverage._local_diff import _ast_unimported_counts
+    from livery.workshop import answer
+
+    missing_py: list[str] = []
+    missing_cpp: list[str] = []
+    for package in packages:
+        if package.path == WORKSPACE_TESTS or not is_measurable_package(package):
+            continue
+        py_files, cpp_files = _package_source_files(root, package)
+        missing_py.extend(rel for rel in py_files if rel not in existing_files)
+        missing_cpp.extend(rel for rel in cpp_files if rel not in existing_files)
+    unreached: dict[str, Merged] = {}
+    if missing_py:
+        handled_py = False
+        reductions = (
+            answer(root, MEASURERS) if (root / "workshop.toml").is_file() else {}
+        )
+        for name, reduction in sorted(reductions.items()):
+            analyze_unreached = getattr(reduction, "unreached", None)
+            if not callable(analyze_unreached):
+                continue
+            source = f"the {name} measurer's unreached source files"
+            raw_part = analyze_unreached(root, missing_py)
+            if raw_part is not None:
+                part = decode(raw_part, source=source)
+                for rel, entry in part.files.items():
+                    unreached[rel] = Merged(part.measurer, entry, ())
+            handled_py = True
+            break
+        if not handled_py:
+            omits = _parse_coveragerc_omits(root)
+            for rel in missing_py:
+                if omits and _matches_omit(root, rel, omits):
+                    continue
+                content = (root / rel).read_bytes()
+                stmt_lines, _ = _ast_unimported_counts(
+                    content.decode("utf-8", errors="replace")
+                )
+                entry = Entry(digest=digest(content), statements=stmt_lines)
+                unreached[rel] = Merged(_FALLBACK_PY_MEASURER, entry, ())
+    for rel in missing_cpp:
+        content = (root / rel).read_bytes()
+        stmts = _cpp_statement_lines(content.decode("utf-8", errors="replace"))
+        entry = Entry(digest=digest(content), statements=stmts)
+        unreached[rel] = Merged(_FALLBACK_CPP_MEASURER, entry, ())
+    return unreached
+
+
+def package_figures(
     root: Path,
     files: Mapping[str, Merged],
     units: Iterable[str],
     packages: tuple[Package, ...],
-) -> dict[str, float]:
-    """Each measured package's figure over its source files in *files*.
-
-    A file counts in the package that holds it when its category there
-    is ``source`` and the checkout holds it, so a test's own lines and a
-    build script never dilute the figure, and a module a test built
-    under its temporary directory counts nowhere. Each file counts what
-    its measurer judges (`numbers`): coverage.py's statements and
-    branches, a native measurer's lines alone, the figure being what is
-    covered over what can be.
-
-    *units* are the units whose parts *files* merged. A native
-    package is measured only when its own suite's parts are among them,
-    since its suite's measurer leaves them; any other package is
-    measured when any unit that is not a native suite's is, and a
-    package measured with no source file reached is 100. A package not
-    measured has no figure.
-    """
+) -> dict[str, PackageFigure]:
+    """Each measured package's figure and totals over all non-omitted source files."""
     from livery.workshop import category_of
 
     held = set(units)
     natives = {package.path for package in packages if native(package)}
     others = any(unit not in natives for unit in held)
-    found: dict[str, float] = {}
-    for package in packages:
-        if (package.path not in held) if package.path in natives else not others:
-            continue
+    eligible = [
+        package
+        for package in packages
+        if is_measurable_package(package)
+        and not ((package.path not in held) if package.path in natives else not others)
+    ]
+    unreached = _unreached_entries(root, eligible, files)
+    combined_files: Mapping[str, Merged] = (
+        {**unreached, **files} if unreached else files
+    )
+    found: dict[str, PackageFigure] = {}
+    for package in eligible:
         prefix = f"{package.path}/"
         covered = coverable = 0
-        for name, reading in files.items():
+        for name, reading in combined_files.items():
             if not name.startswith(prefix) or not (root / name).is_file():
                 continue
             if category_of(package, name[len(prefix) :]).name != SOURCE:
@@ -248,8 +439,39 @@ def figures(
             counted = numbers(reading.entry, reading.measurer)
             covered += counted.covered
             coverable += counted.coverable
-        found[package.path] = 100.0 * covered / coverable if coverable else 100.0
+        percent = 100.0 * covered / coverable if coverable else 100.0
+        found[package.path] = PackageFigure(percent, covered, coverable)
     return found
+
+
+def figures(
+    root: Path,
+    files: Mapping[str, Merged],
+    units: Iterable[str],
+    packages: tuple[Package, ...],
+) -> dict[str, float]:
+    """Each measured package's figure over its source files in *files* and on disk.
+
+    A file counts in the package that holds it when its category there
+    is ``source`` and the checkout holds it, so a test's own lines and a
+    build script never dilute the figure, and a module a test built
+    under its temporary directory counts nowhere. Non-omitted on-disk
+    ``source`` files in Python and C++ packages that no test reached
+    count at zero hits against the package total. Each file counts what
+    its measurer judges (`numbers`): coverage.py's statements and
+    branches, a native measurer's lines alone, the figure being what is
+    covered over what can be. Non-Python/non-C++ packages are omitted.
+
+    *units* are the units whose parts *files* merged. A native
+    package is measured only when its own suite's parts are among them,
+    since its suite's measurer leaves them; any other package is
+    measured when any unit that is not a native suite's is. A package
+    not measured has no figure.
+    """
+    return {
+        path: fig.percent
+        for path, fig in package_figures(root, files, units, packages).items()
+    }
 
 
 def _measured_files(
@@ -281,16 +503,16 @@ def measured_coverage(
     records' made, which its judge wrote at *root*. Anywhere else it is
     what the last run on this machine left: the parts a native suite's
     measurer left, and the parts the listed reductions make of the rest
-    of the data. A machine's data is the whole run's, which names every
-    source under the meter's directory, one nothing imported among
-    them with no line run; the leg's units hold the files their suites
-    reached alone, so such a file is left out here too, and the preview
-    and the union agree on every file both measured. A run that left no
-    data for a package that is not native is empty under *none_ok*, and
-    refuses otherwise.
+    of the data. Both preview and union include every non-omitted
+    on-disk ``source`` file (counting unreached files at 0/N) so they
+    agree on every file. A run that left no data for a package that is
+    not native is empty under *none_ok*, and refuses otherwise.
     """
     files, units = _measured_files(root, packages, none_ok=none_ok)
     return figures(root, files, units, packages)
+
+
+_DEFAULT_MEASURED_COVERAGE = measured_coverage
 
 
 @dataclass(frozen=True)
@@ -359,14 +581,21 @@ def format_report(
     held = set(units)
     natives = {package.path for package in packages if native(package)}
     others = any(unit not in natives for unit in held)
+    eligible = [
+        package
+        for package in packages
+        if package.path != WORKSPACE_TESTS
+        and is_measurable_package(package)
+        and not ((package.path not in held) if package.path in natives else not others)
+    ]
+    unreached = _unreached_entries(root, eligible, files)
+    combined_files: Mapping[str, Merged] = (
+        {**unreached, **files} if unreached else files
+    )
 
     lines: list[str] = []
     matched_filters: set[str] = set()
-    for package in packages:
-        if package.path == WORKSPACE_TESTS:
-            continue
-        if (package.path not in held) if package.path in natives else not others:
-            continue
+    for package in eligible:
         prefix = f"{package.path}/"
         pkg_filter_hit = False
         if filters:
@@ -378,7 +607,7 @@ def format_report(
 
         reports: list[FileReport] = []
         covered = coverable = 0
-        for name, reading in sorted(files.items()):
+        for name, reading in sorted(combined_files.items()):
             if not name.startswith(prefix) or not (root / name).is_file():
                 continue
             if category_of(package, name[len(prefix) :]).name != SOURCE:
@@ -421,16 +650,19 @@ def format_report(
                 continue
             matched_filters.update(pkg_hits)
         pkg_pct = 100.0 * covered / coverable if coverable else 100.0
+        zero_note = ", 0 statements" if coverable == 0 else ""
         gaps = [
             item for item in reports if item.missed_statements or item.partial_branches
         ]
         if not gaps and not all_files:
             lines.append(
-                f"  {package.path}: {pkg_pct:.1f}% ({covered}/{coverable})"
-                " — no missing lines or branches"
+                f"  {package.path}: {pkg_pct:.1f}% ({covered}/{coverable}{zero_note})"
+                " - no missing lines or branches"
             )
             continue
-        lines.append(f"  {package.path}: {pkg_pct:.1f}% ({covered}/{coverable})")
+        lines.append(
+            f"  {package.path}: {pkg_pct:.1f}% ({covered}/{coverable}{zero_note})"
+        )
         shown = reports if all_files else gaps
         for item in shown:
             parts: list[str] = []
@@ -481,8 +713,7 @@ def _left_files(root: Path) -> tuple[Mapping[str, Merged], tuple[str, ...]]:
                 continue
             except PartError as error:
                 fail(f"coverage: {error}")
-            ran = {file: entry for file, entry in part.files.items() if entry.counts}
-            parts.append(replace(part, files=ran))
+            parts.append(part)
     names = sorted({name for part in parts for name in part.files})
     current = {
         name: digest((root / name).read_bytes())
@@ -510,7 +741,15 @@ def report_coverage(
     """
     from livery.extensions.coverage._local_diff import check_local_100_floors
 
-    measured = measured_coverage(root, packages, none_ok=True)
+    files: Mapping[str, Merged] = {}
+    zero_stmts: set[str] = set()
+    if measured_coverage is _DEFAULT_MEASURED_COVERAGE:
+        files, units = _measured_files(root, packages, none_ok=True)
+        figs = package_figures(root, files, units, packages)
+        measured = {path: fig.percent for path, fig in figs.items()}
+        zero_stmts = {path for path, fig in figs.items() if fig.coverable == 0}
+    else:
+        measured = measured_coverage(root, packages, none_ok=True)
     if not measured:
         print(
             "  coverage: nothing measured by this run (its tests reached no"
@@ -532,16 +771,18 @@ def report_coverage(
                 )
             continue
         percent = measured[package.path]
+        zero_tag = " (0 statements)" if package.path in zero_stmts else ""
         if not policy.required:
             judged = UNJUDGED
         elif policy.ratchet:
             judged = "the mark on the store judges the CI union"
         else:
             judged = f"{_floor_words(policy)} judges the CI union"
-        print(f"  coverage {package.path}: {percent:.1f}% here ({judged})")
+        print(f"  coverage {package.path}: {percent:.1f}%{zero_tag} here ({judged})")
     if not measured:
         return
-    files, _units = _measured_files(root, packages, none_ok=True)
+    if measured_coverage is not _DEFAULT_MEASURED_COVERAGE:
+        files, _units = _measured_files(root, packages, none_ok=True)
     hints, problems = check_local_100_floors(
         root, packages, policies, files, partial=partial
     )
@@ -573,16 +814,41 @@ def enforce_coverage(root: Path, packages: tuple[Package, ...]) -> dict[str, flo
     minus the package's epsilon. Under auto-ratchet the floor is the
     mark on the store minus epsilon: a run with no mark records one and
     passes, a run that clears the mark by more than epsilon raises it
-    (a CI run writes; a local run says it would), and a store that
-    cannot be read falls open with its reason and writes nothing. A
-    package whose contract sets ``required = false`` gets no verdict and
-    no mark, and its line says so. Every verdict prints with its
-    numbers, so the numbers on screen are the numbers enforced.
+    (only a main push CI run writes, in one batched put; a local or PR
+    run does not), and a store that cannot be read falls open with its
+    reason and writes nothing. A package whose contract sets
+    ``required = false`` gets no verdict and no mark, and its line says
+    so. Any judged package with stale-only carried files fails by name.
+    Every verdict prints with its numbers, so the numbers on screen are
+    the numbers enforced.
     """
-    from livery.workshop import ci_run
+    from livery.workshop import category_of, ci_run, is_main_push
 
-    measured = measured_coverage(root, packages)
+    stale_only: tuple[str, ...] = ()
+    zero_stmts: set[str] = set()
+    if measured_coverage is _DEFAULT_MEASURED_COVERAGE:
+        files, units = _measured_files(root, packages)
+        unioned = read_union(root)
+        stale_only = unioned.stale_only if unioned is not None else ()
+        figs = package_figures(root, files, units, packages)
+        measured = {path: fig.percent for path, fig in figs.items()}
+        zero_stmts = {path for path, fig in figs.items() if fig.coverable == 0}
+    else:
+        measured = measured_coverage(root, packages)
     policies = {package.path: coverage_policy(package) for package in packages}
+    stale_by_pkg: dict[str, list[str]] = {}
+    if stale_only:
+        for package in packages:
+            prefix = f"{package.path}/"
+            hits = [
+                name
+                for name in stale_only
+                if name.startswith(prefix)
+                and (root / name).is_file()
+                and category_of(package, name[len(prefix) :]).name == SOURCE
+            ]
+            if hits:
+                stale_by_pkg[package.path] = hits
     ratcheted = [
         p for p in packages if (policies[p.path] or FloorPolicy(None, False, 0)).ratchet
     ]
@@ -592,13 +858,15 @@ def enforce_coverage(root: Path, packages: tuple[Package, ...]) -> dict[str, flo
         current, marks_why = _marks.marks(root)
     run = ci_run()
     problems: list[str] = []
+    pending_marks: list[_marks.MarkUpdate] = []
     for package in packages:
         policy = policies[package.path]
         if policy is None:
             continue
+        zero_tag = " (0 statements)" if package.path in zero_stmts else ""
         if not policy.required:
             reached = measured.get(package.path)
-            figure = "not measured" if reached is None else f"{reached:.1f}%"
+            figure = "not measured" if reached is None else f"{reached:.1f}%{zero_tag}"
             print(f"  coverage {package.path}: {figure} ({UNJUDGED})")
             continue
         if package.path not in measured and native(package):
@@ -608,11 +876,18 @@ def enforce_coverage(root: Path, packages: tuple[Package, ...]) -> dict[str, flo
                 " measurer, or never ran, and an unmeasured suite never passes"
             )
             continue
+        pkg_stale = stale_by_pkg.get(package.path)
+        if pkg_stale:
+            problems.append(
+                f"{package.path}: stale carried coverage for {', '.join(pkg_stale)}"
+                " (no reading matches the checkout content; run"
+                f" `{footman.prog()} submit --every-runner` on narrowed PRs)"
+            )
         percent = measured.get(package.path, 0.0)
         if not policy.ratchet:
             assert policy.floor is not None
             print(
-                f"  coverage {package.path}: {percent:.1f}%"
+                f"  coverage {package.path}: {percent:.1f}%{zero_tag}"
                 f" ({_floor_words(policy)}, epsilon {policy.epsilon}%)"
             )
             if percent < policy.floor - policy.epsilon:
@@ -630,7 +905,7 @@ def enforce_coverage(root: Path, packages: tuple[Package, ...]) -> dict[str, flo
             continue
         if current is None:
             print(
-                f"  coverage {package.path}: {percent:.1f}% (auto-ratchet:"
+                f"  coverage {package.path}: {percent:.1f}%{zero_tag} (auto-ratchet:"
                 f" {marks_why}; the gate falls open and records nothing)"
             )
             continue
@@ -649,24 +924,30 @@ def enforce_coverage(root: Path, packages: tuple[Package, ...]) -> dict[str, flo
             )
             continue
         if verdict.raises:
-            if run is None or run.is_fork_pr:
-                if run is not None:
-                    print("  fork PR: read-only mode, skipping state-store writes")
-                else:
-                    print("    (a CI run records the mark; this run does not)")
+            if run is None:
+                print("    (a CI run records the mark; this run does not)")
                 continue
-            why = _marks.write_mark(
-                root,
-                package=package.path,
-                value=percent,
-                kind="first" if verdict.mark is None else "ratchet",
-                by=f"run {run.run_id}",
+            if run.is_fork_pr:
+                print("  fork PR: read-only mode, skipping state-store writes")
+                continue
+            if not is_main_push(run):
+                print("    (marks are recorded on main alone; this run does not write)")
+                continue
+            pending_marks.append(
+                _marks.MarkUpdate(
+                    package=package.path,
+                    value=percent,
+                    kind="first" if verdict.mark is None else "ratchet",
+                    by=f"run {run.run_id}",
+                )
             )
-            print(f"    {'recorded' if not why else 'not recorded: ' + why}")
     if problems:
         fail(
             "coverage fell below the floors:\n  "
             + "\n  ".join(problems)
             + "\n  raise the code, or lower a floor deliberately"
         )
+    if pending_marks:
+        why = _marks.write_marks(root, pending_marks)
+        print(f"    {'recorded' if not why else 'not recorded: ' + why}")
     return measured

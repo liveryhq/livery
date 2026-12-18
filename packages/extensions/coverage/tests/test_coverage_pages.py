@@ -397,11 +397,17 @@ def test_each_index_states_the_package_s_floor(
         (core,) = discover_packages(root)
         return floor_status(core, marks)
 
-    # The packages nothing judges first: on purpose, and for want of tests.
+    # The packages nothing judges first: on purpose, and a package with no
+    # tests and no coverable source files; a testless Python package that
+    # holds coverable source files inherits the default floor.
     assert stated("required = false\n") == (
         "Not judged: its [coverage] table sets required = false."
     )
+    saved_source = (root / MODULE).read_text(encoding="utf-8")
+    (root / MODULE).unlink()
     assert stated() == "Not judged: the package has no tests and names no floor."
+    (root / MODULE).write_text(saved_source, encoding="utf-8")
+    assert stated() == f"Floor: 100.0% by default, with an epsilon of 0.5%{_JUDGED}"
     (root / "packages/core/tests").mkdir()
     assert stated() == f"Floor: 100.0% by default, with an epsilon of 0.5%{_JUDGED}"
     assert stated("floor = 90\nepsilon = 1\n") == (

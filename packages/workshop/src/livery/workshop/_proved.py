@@ -6533,7 +6533,7 @@ def _resolve_valid_rows_lookup(
 ) -> Callable[[str, str], frozenset[str] | None]:
     """Build a cached ``(ext, leg_slug) -> valid_rows | None`` lookup for *root*."""
     providers: Mapping[str, ProvedPartsValidRows] = {}
-    if leg_by_slug and (root / PROJECT_FILE).is_file():
+    if leg_by_slug and (root / "workshop.toml").is_file():
         from livery.workshop._queries import PROVED_PARTS_VALID_ROWS, answer
 
         try:
@@ -6793,7 +6793,7 @@ def sweep_proved_store(
         return lines
 
     leg_by_slug: dict[str, str] = {}
-    if (root / PROJECT_FILE).is_file():
+    if (root / "workshop.toml").is_file():
         from livery.workshop._triggers import check_legs, optional_check_legs
 
         try:

@@ -219,8 +219,11 @@ def test_coverage_report_across_languages_filters_and_refusals(
     assert "packages/native/src/count.cpp" in joined
     assert "[cobertura]" in joined
     assert "branches 1 (1/2)" in joined
-    # Measured package with no gaps prints concise clean summary.
-    assert "packages/quiet: 100.0% (0/0) — no missing lines or branches" in joined
+    # Measured package with no gaps prints concise clean summary with 0 statements note.
+    assert (
+        "packages/quiet: 100.0% (0/0, 0 statements) - no missing lines or branches"
+        in joined
+    )
     # Unmeasured native package is omitted.
     assert "packages/unmeasured" not in joined
 

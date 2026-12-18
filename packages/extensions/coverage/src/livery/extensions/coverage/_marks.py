@@ -21,18 +21,19 @@ to decide a run.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from livery import git
 from livery.workshop import state_store
 
-#: The marks: one row per write, the newest kept by the window; anyone
-#: may write, since an accept is a person's act, and the ratchet's
-#: writer guards its own rule that only a CI run raises a mark.
-SERIES = git.Series("coverage/marks", window=400, ci_only=False)
+#: The marks: one row per package, replaced in place so marks are never
+#: evicted as package counts grow; anyone may write, since an accept is
+#: a person's act, and the ratchet's writer guards its own rule that only
+#: a main CI run raises marks.
+SERIES = git.Series("coverage/marks", window=None, ci_only=False)
 
 #: The floor value that selects the mode.
 AUTO_RATCHET = "auto-ratchet"
@@ -96,8 +97,20 @@ class Verdict:
         return self.mark is None or self.measured > self.mark.value + self.epsilon
 
 
-def _row_name(when: datetime, package: str) -> str:
-    return f"{when.strftime('%Y%m%dT%H%M%S.%fZ')}--{git.slug(package)}"
+@dataclass(frozen=True)
+class MarkUpdate:
+    """One pending mark write for *package*."""
+
+    package: str
+    value: float
+    kind: str
+    by: str
+    reason: str = ""
+
+
+def _package_row_name(package: str) -> str:
+    """Stable per-package row name on ``coverage/marks`` (one row per package)."""
+    return git.slug(package)
 
 
 def marks(root: Path) -> tuple[dict[str, Mark] | None, str]:
@@ -135,6 +148,32 @@ def _mark(data: dict[str, Any]) -> Mark | None:
         return None
 
 
+def write_marks(root: Path, updates: Sequence[MarkUpdate]) -> str:
+    """Write all *updates* to ``coverage/marks`` in a single put; ``""`` or error.
+
+    Each package writes to its stable row name (replacing its previous mark in
+    place) and stores the unrounded float value so ``epsilon = 0`` never fails
+    on an identical union.
+    """
+    if not updates:
+        return ""
+    rows: dict[str, dict[str, Any]] = {}
+    for item in updates:
+        rows[_package_row_name(item.package)] = {
+            "package": item.package,
+            "value": float(item.value),
+            "kind": item.kind,
+            "by": item.by,
+            "reason": item.reason,
+        }
+    if len(updates) == 1:
+        one = updates[0]
+        message = f"coverage mark: {one.package} {one.kind} {one.value:.2f} by {one.by}"
+    else:
+        message = f"coverage marks: {len(updates)} package(s) by {updates[0].by}"
+    return SERIES.put(state_store(root), rows, message=message)
+
+
 def write_mark(
     root: Path,
     *,
@@ -144,18 +183,18 @@ def write_mark(
     by: str,
     reason: str = "",
 ) -> str:
-    """Append one row setting *package*'s mark; ``""`` or why it was not written."""
-    row = {
-        "package": package,
-        "value": round(value, 2),
-        "kind": kind,
-        "by": by,
-        "reason": reason,
-    }
-    return SERIES.put(
-        state_store(root),
-        {_row_name(datetime.now(UTC), package): row},
-        message=f"coverage mark: {package} {kind} {value:.2f} by {by}",
+    """Write one row setting *package*'s mark; ``""`` or why it was not written."""
+    return write_marks(
+        root,
+        (
+            MarkUpdate(
+                package=package,
+                value=value,
+                kind=kind,
+                by=by,
+                reason=reason,
+            ),
+        ),
     )
 
 

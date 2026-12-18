@@ -1416,6 +1416,7 @@ class Combined:
     contexts: tuple[str, ...]
     left_out: tuple[str, ...]
     carried: int = 0
+    stale_only: tuple[str, ...] = ()
 
 
 def merge(
@@ -1424,6 +1425,8 @@ def merge(
     *,
     contexts: bool = True,
     source: Callable[[str], str] | None = None,
+    require_current: bool = False,
+    allow_stale_parts: set[int] | frozenset[int] | None = None,
 ) -> Combined:
     """Merge *parts*: each file's readings at one content and by one measurer.
 
@@ -1480,6 +1483,7 @@ def merge(
     index_of = {name: index for index, name in enumerate(numbered_by)}
     files: dict[str, Merged] = {}
     left_out: list[str] = []
+    stale_only: list[str] = []
     carried = 0
     line_maps: dict[tuple[str, str], dict[int, int] | None] = {}
     for name in sorted(readings):
@@ -1487,6 +1491,24 @@ def merge(
         chosen, others = _chosen(readings[name], at_checkout)
         kept = _reading(*chosen[0])
         kept_entry = chosen[0][1]
+        if require_current and at_checkout and kept_entry.digest != at_checkout:
+            degraded_hit = bool(
+                allow_stale_parts
+                and any(id(part) in allow_stale_parts for part, _ in chosen)
+            )
+            if not degraded_hit:
+                stale_only.append(name)
+                left_out.append(
+                    f"{name}: dropped stale carried reading of {kept} (checkout"
+                    f" content is {at_checkout[:12]}); treating file as uncovered"
+                    " until measured (run `fm submit --every-runner` on narrowed PRs)"
+                )
+                continue
+            left_out.append(
+                f"WARNING: {name}: kept stale carried reading of {kept} (checkout"
+                f" content is {at_checkout[:12]}) because its runner was skipped"
+                " by ci.degrade / LIVERY_SKIP_RUNNERS"
+            )
         can_carry = (
             bool(others) and source is not None and kept_entry.digest == at_checkout
         )
@@ -1530,7 +1552,7 @@ def merge(
             ),
             units=tuple(dict.fromkeys(part.unit for part, _ in chosen)),
         )
-    return Combined(files, numbered_by, tuple(left_out), carried)
+    return Combined(files, numbered_by, tuple(left_out), carried, tuple(stale_only))
 
 
 def _reading(part: Part, entry: Entry) -> str:

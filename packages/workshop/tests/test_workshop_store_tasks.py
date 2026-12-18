@@ -148,7 +148,7 @@ def test_ls_names_every_series_with_its_scope_window_and_count(work: Path) -> No
         "  proved-parts/<extension>/<base>/<leg>: remote, fetched on read,"
         " no window; 0 key(s)" in listed
     )
-    assert "  coverage/marks: remote, mirrored by sync, window 400; 0 row(s)" in listed
+    assert "  coverage/marks: remote, mirrored by sync, no window; 0 row(s)" in listed
     assert "  diagnostics: local, window 20; 0 row(s)" in listed
 
 

@@ -273,6 +273,45 @@ class Arcs:
         finally:
             data.close(force=True)
 
+    def unreached(self, root: Path, files: Sequence[str]) -> dict[str, Any] | None:
+        """Analyze unreached Python *files* with coverage.py, honoring ``[run] omit``.
+
+        Returns one line-format part dict holding zero-hit statement and branch
+        entries for every existing, non-omitted file in *files*, or ``None`` when
+        no file remains after filtering.
+        """
+        if not files:
+            return None
+        from coverage import CoverageData
+        from coverage.files import GlobMatcher, prep_patterns
+
+        reducer = _Reducer(root)
+        omit_patterns = list(reducer.coverage.config.run_omit or ())
+        omit_matcher = (
+            GlobMatcher(prep_patterns(omit_patterns)) if omit_patterns else None
+        )
+        kept: dict[str, str] = {}
+        for name in sorted(dict.fromkeys(files)):
+            full = root / name
+            if not full.is_file():
+                continue
+            if omit_matcher is not None and (
+                omit_matcher.match(str(full)) or omit_matcher.match(name)
+            ):
+                continue
+            kept[name] = name
+        if not kept:
+            return None
+        data = CoverageData(no_disk=True)
+        try:
+            if reducer.coverage.config.branch:
+                data.add_arcs({name: [] for name in kept})
+            else:
+                data.add_lines({name: [] for name in kept})
+            return reducer.part(LEFT_UNIT, data, kept)
+        finally:
+            data.close(force=True)
+
 
 def _unit_arcs(
     data: CoverageData,
