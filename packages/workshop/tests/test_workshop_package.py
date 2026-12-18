@@ -53,15 +53,16 @@ def test_the_workshop_wheel_ships_the_base_alone(tmp_path: Path) -> None:
     assert [
         line for line in required if "griffelib" in line or "pygments" in line
     ] == []
-    # The build ships the base's root alone, which has its __init__.py,
-    # so the build takes no namespace flag and refuses a root that
-    # lacks one.
+    # The build ships the base and its PEP 420 namespace test guard.
     member = Path(__file__).resolve().parents[1]
     project = tomllib.loads((member / "pyproject.toml").read_text("utf-8"))
     backend = project["tool"]["uv"]["build-backend"]
-    assert backend == {"module-name": "livery.workshop"}
-    # The wheel the build writes holds livery/workshop/ and its metadata,
-    # and nothing else.
+    assert backend == {
+        "module-name": ["livery.workshop", "livery.workshop_guard"],
+        "namespace": True,
+    }
+    # The wheel the build writes holds livery/workshop/, livery/workshop_guard/,
+    # and its metadata, and nothing else.
     built = tools.uv.opts(cwd=member, nofail=True, recorded=False)(
         "build", "--wheel", "--out-dir", str(tmp_path)
     )
@@ -73,7 +74,7 @@ def test_the_workshop_wheel_ships_the_base_alone(tmp_path: Path) -> None:
             for entry in archive.infolist()
             if not entry.is_dir() and ".dist-info/" not in entry.filename
         }
-    assert roots == {"livery/workshop"}
+    assert roots == {"livery/workshop", "livery/workshop_guard"}
     with zipfile.ZipFile(wheel) as archive:
         files = {entry.filename for entry in archive.infolist()}
     for extracted in (
@@ -200,7 +201,7 @@ def test_the_workshop_ships_no_pytest_plugins_or_pytest_imports() -> None:
     ]
     assert workshop_pytest11 == []
 
-    source_dir = Path(workshop_module.__file__).parent
+    source_dir = Path(workshop_module.__file__).parents[2]
     for py_file in sorted(source_dir.rglob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"))
         for node in ast.walk(tree):

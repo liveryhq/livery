@@ -35,7 +35,7 @@ def test_the_guard_rides_footman_s_test_guard_group() -> None:
     points = {
         point.name: point.value for point in entry_points(group="footman.test_guards")
     }
-    assert points["livery.workshop"] == "livery.workshop._test_guard:guard"
+    assert points["livery.workshop"] == "livery.workshop_guard._guard:guard"
 
 
 def test_the_legs_label_is_scrubbed_so_a_test_runs_as_no_shard(

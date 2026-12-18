@@ -72,7 +72,7 @@ fm = "livery.footman:main"
 # Auto-loaded pytest fixtures (fm, fm_project, fm_record) for testing tasks.
 # Zero runtime cost: only pytest itself ever imports the module.
 [project.entry-points.pytest11]
-footman = "livery.footman._pytest_plugin"
+footman = "livery.footman_pytest._plugin"
 
 # footman's own first-party tasks, advertised the way any plugin is: an
 # entry point is the console-script of task trees, a stable public identity
@@ -97,6 +97,8 @@ footman = "livery.footman._pytest_plugin"
 
 [tool.uv.build-backend]
 # The importable package is livery.footman, its entry module the root's
-# __init__.py; livery is a PEP 420 namespace with no __init__.py
-# anywhere in this repository.
-module-name = "livery.footman"
+# __init__.py; livery.footman_pytest is a PEP 420 namespace package (no
+# __init__.py) hosting the pytest11 plugin so pytest startup never imports
+# livery.footman into unrelated tests.
+module-name = ["livery.footman", "livery.footman_pytest"]
+namespace = true

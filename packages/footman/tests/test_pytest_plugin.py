@@ -119,22 +119,53 @@ def test_plugin_loads_from_its_entry_point(pytester: pytest.Pytester):
     pytester.runpytest_subprocess().assert_outcomes(passed=1)
 
 
-def test_importing_footman_stays_lazy_under_the_plugin():
-    """The plugin module must not import footman at module level: pytest
-    loads entry-point plugins before coverage starts, so an eager import
-    would make every downstream project's footman coverage look wrong."""
+def test_importing_footman_stays_lazy_under_the_plugin(tmp_path, monkeypatch):
+    """The plugin module must not import footman at module level or startup:
+    pytest loads entry-point plugins before coverage starts and records them
+    in every test's read-set, so importing ``livery.footman`` during startup
+    would pull ``livery/footman/__init__.py`` into every unrelated test."""
     import subprocess
     import sys
 
     probe = (
-        "import livery.footman._pytest_plugin, sys; "
-        "print('livery.footman.testing' in sys.modules"
-        " or 'livery.footman._context' in sys.modules)"
+        "import livery.footman_pytest._plugin as plugin, pytest, sys\n"
+        "cfg = type('C', (), {'stash': pytest.Stash(), 'pluginmanager': None})()\n"
+        "plugin._variables()\n"
+        "plugin._footman_dir('cache')\n"
+        "plugin._footman_dir('data')\n"
+        "plugin._footman_dir('config')\n"
+        "loaded = sorted(m for m in sys.modules if m == 'livery.footman' or m.startswith('livery.footman.'))\n"
+        "print(loaded)\n"
     )
     out = subprocess.run(
         [sys.executable, "-c", probe], capture_output=True, text=True, check=True
     )
-    assert out.stdout.strip() == "False"
+    assert out.stdout.strip() == "[]"
+
+    # Exercise stdlib _footman_dir branches when _paths is absent from sys.modules.
+    from livery.footman_pytest import _plugin
+
+    monkeypatch.delitem(sys.modules, "livery.footman._paths", raising=False)
+    for var in (
+        "FOOTMAN_CACHE_DIR",
+        "FOOTMAN_DATA_DIR",
+        "FOOTMAN_CONFIG_DIR",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    assert _plugin._footman_dir("cache") == Path.home() / ".cache" / "footman"
+    assert _plugin._footman_dir("data") == Path.home() / ".local" / "share" / "footman"
+    assert _plugin._footman_dir("config") == Path.home() / ".config" / "footman"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xc"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xd"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xg"))
+    assert _plugin._footman_dir("cache") == tmp_path / "xc" / "footman"
+    assert _plugin._footman_dir("data") == tmp_path / "xd" / "footman"
+    assert _plugin._footman_dir("config") == tmp_path / "xg" / "footman"
+    monkeypatch.setenv("FOOTMAN_CACHE_DIR", str(tmp_path / "ov"))
+    assert _plugin._footman_dir("cache") == tmp_path / "ov"
 
 
 # --- the profile fragment recorder -------------------------------------------

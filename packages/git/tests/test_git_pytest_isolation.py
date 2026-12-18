@@ -39,7 +39,7 @@ class _Config:
 
 def test_the_plugin_rides_the_entry_point() -> None:
     points = {point.name: point.value for point in entry_points(group="pytest11")}
-    assert points["livery-git-isolation"] == "livery.git._pytest_isolation"
+    assert points["livery-git-isolation"] == "livery.git_pytest._isolation"
 
 
 def test_an_outer_global_config_is_kept_and_nothing_is_left_to_remove(

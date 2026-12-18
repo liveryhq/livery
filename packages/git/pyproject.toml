@@ -52,12 +52,14 @@ test = ["livery-footman>=0.66.0"]
 # Every pytest session with livery-git installed gives its git a
 # global config of the session's own, with the tester identity.
 [project.entry-points.pytest11]
-livery-git-isolation = "livery.git._pytest_isolation"
+livery-git-isolation = "livery.git_pytest._isolation"
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 
 [tool.uv.build-backend]
 # PEP 420 namespace: the importable package is livery.git and
-# there is no livery/__init__.py anywhere in this repository.
-module-name = "livery.git"
+# livery.git_pytest (no __init__.py) hosts the pytest11 isolation plugin
+# so pytest startup never imports livery.git into unrelated tests.
+module-name = ["livery.git", "livery.git_pytest"]
+namespace = true
