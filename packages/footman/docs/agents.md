@@ -1,11 +1,11 @@
 # AI agents
 
 An agent can drive a project with three commands: `fm --json --list` to
-learn the surface, `fm --json --dry-run <chain>` to validate a line, and
-`fm --json <chain>` to run it: refusals teach, stdout stays one JSON
-document, and results carry the task's own data. This page packages that:
-a paste-ready instructions snippet, and agent hooks that keep an agent's
-work formatted, linted, and gated.
+learn the surface, `fm --json --plan <chain>` to validate a line without
+executing any task body, and `fm --json <chain>` to run it: refusals teach,
+stdout stays one JSON document, and results carry the task's own data. This
+page packages that: a paste-ready instructions snippet, and agent hooks that
+keep an agent's work formatted, linted, and gated.
 
 An agent-readable index of this whole site lives at
 [`llms.txt`](https://docs.livery.sh/llms.txt) (and the full
@@ -36,7 +36,12 @@ change done; it must exit 0.
   for one task. Nothing runs.
 - Inspect: `fm --help <task>` gives typed usage, options, and an example.
   `--help` anywhere on the line never executes anything.
-- Validate a command line: `fm --json --dry-run <chain>`. A typo refuses with exit 64; a valid chain rehearses (bodies run, footman's recorded work is faked) and answers in the items envelope.
+- Validate a command line: `fm --json --plan <chain>`. A typo or broken gate
+  refuses with exit 64; a valid chain resolves the DAG and bound arguments
+  with zero body execution and answers in `{"schema": 1, "plan": [...]}`.
+  Use `fm --json --dry-run <chain>` only to rehearse tasks that declare
+  `effect="query"` or `rehearse=True` (other tasks refuse cleanly and point
+  to `--plan`).
 - Run for machines: `fm --json <chain>`. stdout is exactly one JSON
   envelope: {"schema": 1, "total_ms", "items": [...]}, one flat list
   where a task row carries {task, ok, code, duration_ms, output, error,

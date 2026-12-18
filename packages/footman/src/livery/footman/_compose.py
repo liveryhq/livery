@@ -216,7 +216,14 @@ def _fork(tree: Group) -> Group:
     purpose: DEFINING_DIR is re-stamped on each load, so sharing them is safe
     and keeps `recording()`/identity checks meaningful.
     """
-    fork = Group(tree.name, tree.help, tree.hidden, tree.expose)
+    fork = Group(
+        tree.name,
+        tree.help,
+        tree.hidden,
+        tree.expose,
+        effect=tree.effect,
+        rehearse=tree.rehearse,
+    )
     fork.tasks.update(tree.tasks)  # share fns, but into a fresh dict
     for name, sub in tree.groups.items():
         fork.groups[name] = _fork(sub)  # recurse: fresh subgroup objects

@@ -29,7 +29,7 @@ def test_fm_project_scaffolds_and_runs(pytester: pytest.Pytester):
             fm = fm_project('''
                 from livery.footman import task, run
 
-                @task
+                @task(rehearse=True)
                 def release(version: str):
                     "Cut a release."
                     run(f"git tag v{version}")

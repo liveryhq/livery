@@ -381,7 +381,7 @@ def fetch(
     validators = {} if refresh else meta
 
     if ctx.dry_run:
-        ctx.steps.append(context.Result(0, command=label, raw=label))
+        ctx.steps.append(context.Result(0, command=label, raw=label, dry_run=True))
         if not ctx.quiet:
             print(f"$ {label}")
         # The cached path when there is one; otherwise the key's nominal

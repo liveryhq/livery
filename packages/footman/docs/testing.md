@@ -105,8 +105,9 @@ assert "UV_TOOL_DIR" not in steps[0].env
 assert steps[0].cwd == Path("packages/hse-devkit")
 ```
 
-`Runner.invoke` takes the same table and implies `--dry-run`, so a CLI
-drives end to end against a scripted world:
+`Runner.invoke` takes the same table and intercepts matching commands directly
+without toggling `--dry-run`, so a CLI drives end to end against a scripted
+world (even on default `effect="action"` tasks and with passthrough arguments):
 
 ```python
 result = fm.invoke("release 1.2.0", answers={"git describe": "v1.1.0\n"})

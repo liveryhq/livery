@@ -36,7 +36,7 @@ const DEFAULT_FILES = {
 from livery.footman import fail, run, task
 from livery.toolroom.tools import pytest, ruff
 
-@task
+@task(rehearse=True)
 def lint(fix: bool = False):
     "Lint the source tree."
     # a typed wrapper: keywords become flags, False is omitted

@@ -1,7 +1,7 @@
 # JSON output
 
 `--json` makes one promise: **stdout is exactly one JSON document, whatever
-happened.** A run, a refusal, a listing, a dry-run, a `--version`: if
+happened.** A run, a refusal, a listing, a `--plan`, a dry-run, a `--version`: if
 `--json` is on the line, the answer is a single envelope you can hand
 straight to `jq`, a CI dashboard, or an agent. Everything a task (or
 anything it spawned) writes is captured into the payload, so stdout never
@@ -56,7 +56,8 @@ Top-level, `total_ms` is wall-clock for the whole run: the human summary's
 `took` line, as a number.
 
 A **task row** carries `task` (the dotted name), its request address
-(`address`), `ok`, `code`, `duration_ms`, `output` (what the body itself
+(`address`), `effect` (`"action"`, `"query"`, or `"derivation"`, plus
+`rehearse: true` when opted in), `ok`, `code`, `duration_ms`, `output` (what the body itself
 printed; footman's own receipt lines stay out, since every step already
 has a row of its own below), `error` (`null`, or the exception as a
 string), and, when the task returns a value, `returned`. An exception

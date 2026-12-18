@@ -264,41 +264,84 @@ def remove(
     _rediscover()
 
 
-@tasks.task(expose="always")
+@tasks.task(
+    expose="always",
+    rehearse=True,
+    progress=False,
+    confirm=(
+        "Uninstall this runner and delete its shared data directory "
+        "(worktrees, credentials, plugin state)?"
+    ),
+)
 def uninstall(
     purge: Annotated[bool, doc("also delete your config directory")] = False,
 ) -> None:
     """Take this CLI off your PATH, and clear what it left behind.
 
     uv removes the tool environment; this removes what the runner placed
-    outside it — the completion hooks (the script *and* its line in your
+    outside it: the completion hooks (the script and its line in your
     shell's rc, or the rc would go on sourcing a file that is gone), the
     cache, and the data directory.
 
     **Your config is kept** unless you ask for `--purge`: it is your
     writing, and deleting it silently would be the one unforgivable step of
-    an uninstall. The data directory is shared, though — a plugin keeping
+    an uninstall. The data directory is shared, though: a plugin keeping
     state under `data_dir()` loses it here, which is the price of living in
     the runner's home instead of inventing one.
     """
-    run([_uv(), "tool", "uninstall", _dist()], nofail=True)
-    for line in _remove_hooks():
+    # Import before `uv tool uninstall` removes this package's files from disk,
+    # so cleanup never fails with ImportError mid-uninstall.
+    from livery.footman import _shellcomp
+
+    targets = [_paths.footman_cache_dir(), _paths.footman_data_dir()]
+    if purge:
+        targets.append(_paths.footman_config_dir())
+
+    if context.dry_run():
+        run([_uv(), "tool", "uninstall", _dist()])
+        prog = _paths.prog()
+        for shell in _shellcomp.SHELLS:
+            hook = _shellcomp.hook_path(shell, prog)
+            if hook.is_file():
+                print(f"would remove {shell} completion hook ({hook})")
+        for folder in targets:
+            if folder.exists() or folder.is_symlink():
+                print(f"would remove {folder}")
+        if not purge:
+            print(f"would keep {_paths.footman_config_dir()} (--purge removes it too)")
+        return
+
+    run([_uv(), "tool", "uninstall", _dist()])
+    for line in _remove_hooks(_shellcomp):
         print(line)
-    gone = []
-    for folder in (_paths.footman_cache_dir(), _paths.footman_data_dir()):
-        if folder.is_dir():
-            shutil.rmtree(folder, ignore_errors=True)
+    gone: list[str] = []
+    failed: list[str] = []
+    for folder in targets:
+        if not folder.exists() and not folder.is_symlink():
+            continue
+        try:
+            if folder.is_symlink():
+                folder.unlink()
+            elif folder.is_dir():
+                shutil.rmtree(folder)
+            else:
+                folder.unlink()
+        except OSError as exc:
+            failed.append(f"{folder}: {exc}")
+            continue
+        if folder.exists() or folder.is_symlink():
+            failed.append(f"{folder}: path still exists after removal")
+        else:
             gone.append(str(folder))
-    if purge and (config := _paths.footman_config_dir()).is_dir():
-        shutil.rmtree(config, ignore_errors=True)
-        gone.append(str(config))
     for where in gone:
         print(f"removed {where}")
     if not purge:
         print(f"kept {_paths.footman_config_dir()} (--purge removes it too)")
+    if failed:
+        fail("could not remove all runner directories: " + "; ".join(failed))
 
 
-def _remove_hooks() -> list[str]:
+def _remove_hooks(shellcomp: Any = None) -> list[str]:
     """Uninstall every shell completion hook this runner installed.
 
     The hooks do **not** live under `data_dir()` — they sit *beside* it, at
@@ -312,13 +355,15 @@ def _remove_hooks() -> list[str]:
     evidence an rc line was written, so nothing edits the rc of a shell this
     runner never installed into.
     """
-    from livery.footman import _shellcomp
+    mod: Any = shellcomp
+    if mod is None:
+        from livery.footman import _shellcomp as mod
 
     prog = _paths.prog()
     said: list[str] = []
-    for shell in _shellcomp.SHELLS:
-        if _shellcomp.hook_path(shell, prog).is_file():
-            said += _shellcomp.uninstall(shell, prog)
+    for shell in mod.SHELLS:
+        if mod.hook_path(shell, prog).is_file():
+            said += mod.uninstall(shell, prog)
     return said
 
 
@@ -347,7 +392,7 @@ Place = Literal[
 ]
 
 
-@tasks.task(expose="always")
+@tasks.task(expose="always", effect="query")
 def path(
     *which: Annotated[Place, doc("locations to print; none means every one")],
 ) -> dict[str, str] | None:

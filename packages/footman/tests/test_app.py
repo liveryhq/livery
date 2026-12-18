@@ -18,7 +18,7 @@ from typing import Annotated
 
 from livery.footman import doc, fail, task, group
 
-@task
+@task(effect="query")
 def hi(name: str = "world"):
     """Say hello."""
     print(f"hello {name}")
@@ -53,7 +53,7 @@ def refuse_fn_bare():
     """Fail via footman.fail with no reason."""
     fail()
 
-@task
+@task(rehearse=True)
 def flag(fix: bool = False):
     """A flag task."""
     print(f"fix={fix}")
@@ -111,7 +111,7 @@ def sync(force: bool = False):
 
 tools = group("tools", help="Extra tools")
 
-@tools.task
+@tools.task(effect="query")
 def echo(*words: str):
     """Echo words."""
     print(" ".join(words))
@@ -158,11 +158,11 @@ def test_list_with_no_segments(project, capsys):
 
 
 def test_dry_run_runs_bodies_and_fakes_footmans_work(project, capsys):
-    # The rehearsal: inline code executes (it was never footman's to fake);
+    # The rehearsal: inline code executes on rehearse=True tasks;
     # the recorded run() is faked into a receipt and no subprocess spawns.
     (project / "tasks.py").write_text(
         "from livery.footman import run, task\n"
-        "@task\n"
+        "@task(rehearse=True)\n"
         "def ship():\n"
         "    print('inline ran')\n"
         "    run('touch shipped.txt')\n"
@@ -1761,7 +1761,7 @@ def test_color_always_paints_when_piped(project, capsys):
     # (a pipe into `less -R`). capsys' stdout fails isatty, yet the rehearsed
     # receipt paints.
     (project / "tasks.py").write_text(
-        "from livery.footman import run, task\n@task\ndef ship():\n    run('touch x')\n"
+        "from livery.footman import run, task\n@task(rehearse=True)\ndef ship():\n    run('touch x')\n"
     )
     assert _app.run(["--color=always", "-n", "ship"]) == 0
     out = capsys.readouterr().out
@@ -1803,7 +1803,7 @@ def test_force_color_env_paints_when_piped(project, monkeypatch, capsys):
     # FORCE_COLOR is the environment rung of `always`; NO_COLOR (higher, and the
     # never rung) still wins over it.
     (project / "tasks.py").write_text(
-        "from livery.footman import run, task\n@task\ndef ship():\n    run('touch x')\n"
+        "from livery.footman import run, task\n@task(rehearse=True)\ndef ship():\n    run('touch x')\n"
     )
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setenv("FORCE_COLOR", "1")
@@ -2111,7 +2111,7 @@ _SCRIPT_BLOCK = '''\
 # ///
 from livery.footman import task
 
-@task
+@task(effect="query")
 def hi(name: str = "world"):
     """Say hello."""
     print(f"hello {name}")

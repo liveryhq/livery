@@ -1249,7 +1249,14 @@ def _contract_entry(address: str, task: dict[str, Any]) -> dict[str, Any]:
             # that pinned them would flap between machines.
             spec.pop("choices", None)
         params.append(spec)
-    entry: dict[str, Any] = {"task": address, "help": task["help"], "params": params}
+    entry: dict[str, Any] = {
+        "task": address,
+        "help": task["help"],
+        "effect": task.get("effect", "action"),
+        "params": params,
+    }
+    if task.get("rehearse"):
+        entry["rehearse"] = True
     if task.get("hidden"):
         entry["hidden"] = True
     returned = task.get("returned")
@@ -1533,6 +1540,7 @@ def _print_json(
         entry: dict[str, object] = {
             "task": r.task,
             "address": r.address,
+            "effect": r.effect,
             "ok": r.ok,
             "state": _executor.reported_state(r),
             "cancelled": r.cancelled,
@@ -1541,6 +1549,8 @@ def _print_json(
             "output": r.output,
             "error": None if r.error is None else str(r.error),
         }
+        if r.rehearse:
+            entry["rehearse"] = True
         if r.error is not None and not context._was_expected(r.error):
             # An exception nobody planned, so the reader's own bug: the stack
             # rides along whatever the terminal was doing. A consumer of this
@@ -1679,6 +1689,25 @@ def _print_json(
             default=_describe.json_default,
         )
     )
+
+
+def _print_plan(entries: list[dict[str, Any]]) -> None:
+    """Print the resolved `--plan` DAG and bound arguments in plain text."""
+    for index, item in enumerate(entries, start=1):
+        tags = [str(item["effect"])]
+        if item.get("rehearse"):
+            tags.append("rehearse")
+        if item.get("confirm"):
+            tags.append("confirm")
+        tag_str = ", ".join(tags)
+        args = item.get("args") or {}
+        arg_str = ""
+        if isinstance(args, dict) and args:
+            parts = [f"{k}={v!r}" for k, v in args.items()]
+            arg_str = "  " + " ".join(parts)
+        after = item.get("after") or []
+        after_str = f"  (after {', '.join(after)})" if after else ""
+        print(f"{index}. {item['task']} [{tag_str}]{arg_str}{after_str}")
 
 
 def _resolve_shell(shell: object, flag: str) -> str | None:
@@ -2684,6 +2713,8 @@ def _run_tree_body(
                 print(note.replace("{prog}", _brand.prog), file=sys.stderr)
 
     if not segments:
+        if g.get("plan"):
+            return _refuse(json_mode, "--plan requires at least one task to plan")
         if json_mode:
             # The catalog envelope: the manifest tree, params and all — the
             # machine twin of --list/--tree (and of bare `fm`).
@@ -2761,9 +2792,50 @@ def _run_tree_body(
         # refuses to prompt (a required prompt errors instead of hanging).
         "assume_yes": bool(g.get("yes")),
         "no_input": not _split.INPUT.value,
-        # The rehearsal switch: bodies run, footman's own work is faked.
+        # The rehearsal switch: bodies run only for effect="query" or
+        # rehearse=True tasks; footman's own work is faked.
         "dry_run": dry_run,
+        "enforce_rehearse": dry_run,
     }
+
+    # Tri-state on the command line: `-k` forces keep-going, `--fail-fast` forces
+    # fail-fast, neither leaves it to the invoked task's declared policy.
+    cli_keep_going = True if g.get("keep_going") else None
+    if g.get("fail_fast"):
+        cli_keep_going = False
+
+    # A mounted plugin's globals bind now — after every listing exit,
+    # before anything runs or plans — and freeze for the run; `.value` answers
+    # from here. Released by the caller's finally, so an outside-a-run read
+    # goes back to teaching.
+    if (
+        bad := _executor.bind_global_options(
+            reg.contributions["globals"], globals_, config=cfg
+        )
+    ) is not None:
+        return _refuse(json_mode, bad)
+
+    if g.get("plan"):
+        try:
+            plan_entries = _schedule.plan_chain(
+                reg,
+                segments,
+                keep_going=cli_keep_going,
+                ctx_config=ctx_config,
+            )
+        except _split.ChainError as exc:
+            return _refuse(json_mode, str(exc))
+        if json_mode:
+            print(
+                json.dumps(
+                    {"schema": 1, "plan": plan_entries},
+                    indent=2,
+                    default=_describe.json_default,
+                )
+            )
+        else:
+            _print_plan(plan_entries)
+        return 0
 
     # The timing story: `--no-progress` or `progress = false` in config turns
     # the whole apparatus off, and `--progress` turns it back on for one run —
@@ -2794,22 +2866,6 @@ def _run_tree_body(
         # No TTY (CI, a pipe): the one-line version of the bar, up front.
         print(f"  {'eta':>4}  ~{_progress.fmt_secs(est.typical)}", file=sys.stderr)
 
-    # Tri-state on the command line: `-k` forces keep-going, `--fail-fast` forces
-    # fail-fast, neither leaves it to the invoked task's declared policy.
-    cli_keep_going = True if g.get("keep_going") else None
-    if g.get("fail_fast"):
-        cli_keep_going = False
-
-    # A mounted plugin's globals bind now — after every listing exit,
-    # before anything runs — and freeze for the run; `.value` answers from
-    # here. Released by the caller's finally, so an outside-a-run read goes
-    # back to teaching.
-    if (
-        bad := _executor.bind_global_options(
-            reg.contributions["globals"], globals_, config=cfg
-        )
-    ) is not None:
-        return _refuse(json_mode, bad)
     start = time.perf_counter()
     try:
         results = _schedule.run_plan(

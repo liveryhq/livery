@@ -46,7 +46,7 @@ _GLOBALS = frozenset(
     {
         "--help", "-h", "--version", "-V", "--list", "-l", "--tree", "--sort",
         "--no-sort", "--all", "-a",
-        "--where", "--describe", "--plugins", "--dry-run", "-n",
+        "--where", "--describe", "--plugins", "--plan", "--dry-run", "-n",
         "--keep-going", "-k",
         "--fail-fast", "--sequential", "-s", "--no-sequential",
         "--jobs", "-j", "--yes", "-y",

@@ -329,9 +329,21 @@ def test_runner_group_chain_error_teaches():
 
 
 def test_runner_group_dry_run_matches_cli_semantics():
-    result = Runner().invoke("--dry-run greet --name=x", tasks=_demo_group())
+    g = Group("root")
+
+    @g.task(effect="query")
+    def greet(name: str = "world"):
+        """Say hello."""
+        print(f"hello {name}")
+
+    result = Runner().invoke("--dry-run greet --name=x", tasks=g)
     assert result.ok
-    assert "hello x" in result.stdout  # rehearsed: the body runs, bound
+    assert "hello x" in result.stdout  # rehearsed: the query body runs, bound
+
+    # Unannotated tasks default to effect="action", rehearse=False and refuse.
+    refused = Runner().invoke("--dry-run greet --name=x", tasks=_demo_group())
+    assert refused.exit_code == EX_USAGE
+    assert "--plan" in refused.stderr
 
 
 # Group mode now shares the real CLI's post-manifest tail (`run_group`), so

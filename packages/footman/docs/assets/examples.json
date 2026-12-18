@@ -12,7 +12,7 @@
           "from livery.footman import fail, run, task",
           "from livery.toolroom.tools import pytest, ruff",
           "",
-          "@task",
+          "@task(rehearse=True)",
           "def lint(fix: bool = False):",
           "    \"Lint the source tree.\"",
           "    # a typed wrapper: keywords become flags, False is omitted",
@@ -246,7 +246,7 @@
           "shows": ["building cli", "rendering docs"]
         },
         {
-          "line": "--dry-run ship",
+          "line": "--plan ship",
           "note": "the schedule as a plan, nothing runs",
           "exit": 0,
           "shows": ["ship"]
@@ -262,12 +262,12 @@
         "tasks.py": [
           "from livery.footman import run, task",
           "",
-          "@task",
+          "@task(effect=\"query\")",
           "def sizes():",
           "    \"A pipeline needs a shell; a plain command does not.\"",
           "    run(\"du -sh src | sort -h | tail -3\", shell=True)",
           "",
-          "@task",
+          "@task(rehearse=True)",
           "def clean(deep: bool = False):",
           "    \"Remove build litter.\"",
           "    run(f\"rm -rf build{' dist' if deep else ''}\")"

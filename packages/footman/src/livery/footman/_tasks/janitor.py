@@ -23,10 +23,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Any
 
+from livery.footman import _context as context
 from livery.footman import _entries, _gc, _paths
-from livery.footman._params import doc
 from livery.footman._registry import Group, group
 
 tasks: Group = group("janitor", help="Sweep the runner's directories")
@@ -87,16 +87,15 @@ def run_sweepers(*, dry_run: bool) -> list[str]:
     return lines
 
 
-@tasks.default(expose="always")
-def janitor(
-    dry_run: Annotated[bool, doc("say what would go, remove nothing")] = False,
-) -> None:
+@tasks.default(expose="always", rehearse=True)
+def janitor() -> None:
     """Sweep the runner's directories: footman's cache, then every plugin's state.
 
     Every line names what went or why it stayed. The same work runs
     wherever it is called from: what is safe to remove is decided by
-    each sweeper's rule, not by who is watching. Idempotent: a second
+    each sweeper's rule, not by who is watching. Pass global `--dry-run`
+    to say what would go without removing anything. Idempotent: a second
     sweep finds nothing to do.
     """
-    for line in run_sweepers(dry_run=dry_run):
+    for line in run_sweepers(dry_run=context.dry_run()):
         print(line)

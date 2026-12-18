@@ -4,17 +4,17 @@ from livery.footman.testing import Runner
 TASKS = """
 from livery.footman import task, run
 
-@task
+@task(rehearse=True)
 def format():
     "Format the tree."
     run("ruff format .")
 
-@task
+@task(rehearse=True)
 def lint(fix: bool = False):
     "Lint it."
     run("ruff check ." + (" --fix" if fix else ""))
 
-@task
+@task(rehearse=True)
 def test():
     "Run the suite."
     run("pytest -q")
@@ -34,7 +34,7 @@ def test_release_dry(fm_project):
     fm = fm_project("""
         from livery.footman import task, run
 
-        @task
+        @task(rehearse=True)
         def release(version: str, push: bool = False):
             "Tag and optionally push."
             run(f"git tag v{version}")

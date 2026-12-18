@@ -107,11 +107,21 @@ Everything after `--` is handed to the task as passthrough, reachable via a
 fm test -- -k my_test -x
 ```
 
-## Dry-run: the rehearsal
+## Plan and dry-run
 
-`-n/--dry-run` rehearses the run. Task bodies execute, and every command
-footman itself would have run is printed instead of run, so what you see
-is the real plan with real bound arguments:
+`--plan` validates the command line, resolves the dependency DAG and bound
+arguments, and prints the resolved plan without executing any task body or
+confirmation prompt:
+
+```console
+$ fm --plan release 1.2.0
+1. release [action]  version='1.2.0'
+```
+
+`-n/--dry-run` rehearses tasks that declare `effect="query"` (read-only) or
+`rehearse=True` (explicitly dry-run aware). Undeclared tasks default to
+`effect="action", rehearse=False` and refuse under `--dry-run`, pointing to
+`--plan`, so arbitrary Python bodies never mutate state accidentally:
 
 ```console
 $ fm --dry-run release 1.2.0
@@ -119,11 +129,10 @@ $ git tag v1.2.0
 $ git push origin v1.2.0
 ```
 
-Because bodies run, your own inline code runs too; it was never footman's
-to fake. Anything you hand to `run()` is exactly what a
-rehearsal fakes, which is one more reason to hand commands to it. Yes/no
-gates are assumed yes (with a note saying so), and prompts take their
-defaults, because a rehearsal is unattended by nature.
+Inside a `rehearse=True` task, commands handed to `run()` are printed instead
+of executed (returning a `Result` with `dry_run=True`), `footman.dry_run()`
+returns `True` for custom checks, confirmation gates are assumed yes with a
+note, and raw unguarded `subprocess.Popen` calls are refused.
 
 ## Make tasks safe to run twice
 

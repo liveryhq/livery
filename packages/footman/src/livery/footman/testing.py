@@ -193,8 +193,6 @@ class Runner:
         the `Result`; `KeyboardInterrupt` passes through.
         """
         argv = shlex.split(args) if isinstance(args, str) else list(args)
-        if answers is not None and not any(a in ("--dry-run", "-n") for a in argv):
-            argv = ["--dry-run", *argv]
         out, err = io.StringIO(), io.StringIO()
         collected: list[TaskResult] = []
         payload = stdin.encode("utf-8") if isinstance(stdin, str) else stdin

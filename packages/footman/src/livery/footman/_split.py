@@ -385,7 +385,13 @@ CORE_OPTIONS: tuple[_CoreOption, ...] = (
     ),
     _CoreOption("plugins", help="list installed footman.tasks plugins, mounted or not"),
     _CoreOption(
-        "dry-run", alias="-n", help="rehearse: bodies run, footman's work is faked"
+        "plan",
+        help="validate the line and show the resolved plan without running any task",
+    ),
+    _CoreOption(
+        "dry-run",
+        alias="-n",
+        help="rehearse query and rehearse=True tasks; refuse other actions",
     ),
     _CoreOption("keep-going", alias="-k", help="run every branch even if one fails"),
     _CoreOption("fail-fast", help="stop at the first failure"),

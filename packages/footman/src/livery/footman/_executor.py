@@ -186,6 +186,10 @@ class TaskResult:
     """The rows this one waited for, by address — the plan's edges into this
     node, stamped by the scheduler. What a profile draws dependency arrows
     from. Empty for a root, and for a row outside a managed run."""
+    effect: str = "action"
+    """Resolved task effect (`action`, `query`, or `derivation`)."""
+    rehearse: bool = False
+    """Whether the task explicitly opted into `--dry-run` rehearsal."""
 
     @property
     def failed_at(self) -> str | None:
@@ -865,6 +869,8 @@ def bind(
     ctx: Context | None = None,
     forwarded: dict[str, Any] | None = None,
     forwarded_given: frozenset[str] = frozenset(),
+    *,
+    plan_prompts: list[str] | None = None,
 ) -> tuple[list[Any], dict[str, Any], frozenset[str]]:
     """Turn a segment's string values into `(*args, **kwargs)` for *fn*.
 
@@ -954,6 +960,12 @@ def bind(
                 # ask(): prompt for a required (defaultless) param nothing
                 # else filled — the prompt is the last resort.
                 if peeled.ask is not None and cli not in seg.bare:
+                    if plan_prompts is not None:
+                        if param.default is not empty:
+                            kwargs[param.name] = param.default
+                        else:
+                            plan_prompts.append(param.name)
+                        continue
                     # A bare mention is the caller saying "the declared one" —
                     # they have answered already, so asking again would be
                     # footman not listening.
@@ -1085,6 +1097,10 @@ def bind(
             pos += hole
             hole = []
             pos.append(kwargs.pop(param.name))
+        elif plan_prompts is not None and param.name in plan_prompts:
+            pos += hole
+            hole = []
+            pos.append("<prompt>")
         elif param.default is not empty:
             hole.append(param.default)
     if var_args:
@@ -1093,6 +1109,38 @@ def bind(
     # `--` passthrough always has a home now: a task's *args, and/or the run
     # context (`passthrough()` / `ctx.passthrough`). So it is never an error.
     return [*pos, *var_args], kwargs, frozenset(supplied)
+
+
+def plan_bind(
+    seg: Segment,
+    fn: Task,
+    ctx: Context | None = None,
+    forwarded: dict[str, Any] | None = None,
+    forwarded_given: frozenset[str] = frozenset(),
+) -> tuple[dict[str, Any], list[str]]:
+    """Bind *seg* for `--plan` without prompting on stdin; redact secrets."""
+    from livery.footman import _describe
+    from livery.footman._manifest import call_signature
+
+    prompts: list[str] = []
+    pos_args, kw_args, _ = bind(
+        seg, fn, ctx, forwarded, forwarded_given, plan_prompts=prompts
+    )
+    sig = call_signature(fn)
+    bound = sig.bind_partial(*pos_args, **kw_args)
+    bound.apply_defaults()
+    values: dict[str, Any] = dict(bound.arguments)
+    for name in prompts:
+        values[name] = "<prompt>"
+    ordered: dict[str, Any] = {}
+    for param in sig.parameters.values():
+        if param.name not in values:
+            continue
+        val = values[param.name]
+        if param.kind is inspect.Parameter.VAR_POSITIONAL and not val:
+            continue
+        ordered[param.name] = _describe.redact(val)
+    return ordered, [registry.cli_name(p) for p in prompts]
 
 
 def forward_map(
@@ -2525,6 +2573,10 @@ def run_bound(
     duration = time.perf_counter() - start
     output = ctx.sink.getvalue() if isinstance(ctx.sink, io.StringIO) else ""
     result = _result(seg, code, returned, error, duration, output, ctx.steps)
+    active = _futures.active_session()
+    eff, reh = registry.policy_for(fn, active.policies if active is not None else None)
+    result.effect = eff
+    result.rehearse = reh
     result.address = ctx.address
     result.body_returned = returned
     result.started = started

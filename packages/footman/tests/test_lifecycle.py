@@ -932,7 +932,7 @@ def test_dry_run_is_a_rehearsal_hooks_included():
     def opened(inv, task):
         fired.append(task.name)
 
-    @reg.task
+    @reg.task(rehearse=True)
     def build(): ...
 
     result = Runner().invoke("--dry-run build", tasks=reg)

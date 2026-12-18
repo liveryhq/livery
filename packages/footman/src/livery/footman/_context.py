@@ -174,6 +174,7 @@ class Result(int):
     _started: float | None
     _env: dict[str, str] | None
     _cwd: Path | None
+    _dry_run: bool
 
     def __new__(
         cls,
@@ -192,10 +193,12 @@ class Result(int):
         started: float | None = None,
         env: dict[str, str] | None = None,
         cwd: Path | None = None,
+        dry_run: bool = False,
     ) -> Result:
         self = super().__new__(cls, code)
         object.__setattr__(self, "_env", env)
         object.__setattr__(self, "_cwd", cwd)
+        object.__setattr__(self, "_dry_run", dry_run)
         object.__setattr__(self, "_timed_out", timed_out)
         object.__setattr__(self, "_address", address)
         object.__setattr__(self, "_started", started)
@@ -339,6 +342,11 @@ class Result(int):
         like `env`. `None` on a record that ran, and for a call that opted
         out with `cwd="unmanaged"`."""
         return self._cwd
+
+    @property
+    def dry_run(self) -> bool:
+        """Whether this result was rehearsed under `--dry-run` rather than run live."""
+        return self._dry_run
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(
@@ -586,6 +594,8 @@ class Context:
     dry_run: bool = False
     """`--dry-run`: `run()` prints and records the command, executes
     nothing, and reports success."""
+    enforce_rehearse: bool = False
+    """Set by CLI `--dry-run` so body calls enforce `effect == 'query' or rehearse`."""
     quiet: bool = False
     """`--quiet`: suppress step lines and the per-task summary."""
     verbose: bool = False
@@ -1351,6 +1361,16 @@ def attended() -> bool:
     """
     ctx = current()
     return not (ctx.no_input or ctx.dry_run) and _stdin_is_tty()
+
+
+def dry_run() -> bool:
+    """Whether the current run is rehearsing under `--dry-run` (`-n`)."""
+    return current().dry_run
+
+
+def keep_going() -> bool:
+    """Whether the current task is running with keep-going enabled (`-k` or policy)."""
+    return current().keep_going
 
 
 def tty() -> bool:
@@ -3784,9 +3804,12 @@ def run(
 
     # A scripted answer is looked up before the recording branch decides,
     # because an explicit match wins even for an off-record call (below).
-    # The lookup itself may raise: an exception value, or a sequence run dry.
-    scripted = _scripted_answer(ctx, label) if ctx.dry_run else None
-    if ctx.dry_run and (recorded or scripted is not None):
+    # Scripted answers work independently of CLI `--dry-run`, so unit tests
+    # using `Runner.invoke(..., answers=...)` never mutate argv or trigger
+    # `--dry-run` refusals.
+    has_answers = ctx.answers is not None or _injected_answers is not None
+    scripted = _scripted_answer(ctx, label) if (ctx.dry_run or has_answers) else None
+    if (ctx.dry_run or has_answers) and (recorded or scripted is not None):
         # Record the step even when not executing: `dry_run` + `quiet` is the
         # silent-capture mode `footman.testing` builds on. The recorded label
         # is normalised; only the shown line colours or (under -v) goes exact.
@@ -3816,6 +3839,7 @@ def run(
                 tokens=tokens,
                 env=would_env,
                 cwd=would_cwd,
+                dry_run=ctx.dry_run,
             )
             ctx.steps.append(result)
             if not ctx.quiet:
@@ -3857,6 +3881,7 @@ def run(
             tokens=tokens,
             env=would_env,
             cwd=would_cwd,
+            dry_run=ctx.dry_run,
         )
         if recorded:
             ctx.steps.append(result)

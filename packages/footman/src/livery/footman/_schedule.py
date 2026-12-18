@@ -33,17 +33,21 @@ from livery.footman import (
 )
 from livery.footman._manifest import resolved_signature
 from livery.footman._registry import (
+    Effect,
     Group,
     Task,
     _Opted,
+    availability,
     cli_name,
     default_group,
     fans_out,
     is_infinite,
     is_interactive,
     keeps_going,
+    policy_for,
     post_deps,
     pre_deps,
+    resolve_policies,
     sharing,
     task_confirm,
     task_name,
@@ -519,7 +523,10 @@ def _ask_confirm(message: str, *, no_input: bool) -> bool:
 
 
 def _gate_confirms(
-    root: Group, segments: list[Segment], ctx_config: dict[str, Any] | None
+    root: Group,
+    segments: list[Segment],
+    ctx_config: dict[str, Any] | None,
+    policies: dict[int, tuple[Effect, bool]] | None = None,
 ) -> tuple[list[Segment], list[_executor.TaskResult], dict[Any, bool]]:
     """Resolve each invoked task's `@task(confirm=)` before the DAG is built —
     asked in invocation order, before any prerequisite runs. A confirmed task
@@ -553,7 +560,9 @@ def _gate_confirms(
         if answers[key]:
             kept.append(seg)
         else:
-            denied.append(_not_confirmed(seg))
+            row = _not_confirmed(seg)
+            row.effect, row.rehearse = policy_for(fn, policies)
+            denied.append(row)
     return kept, denied, answers
 
 
@@ -584,6 +593,7 @@ def _gate_node_confirms(
     nodes: list[_Node],
     ctx_config: dict[str, Any] | None,
     answers: dict[Any, bool],
+    policies: dict[int, tuple[Effect, bool]] | None = None,
 ) -> None:
     """Ask the plan's remaining `@task(confirm=)` gates — prerequisites and
     fan-out members — up front, in dependency order: a task that asks for
@@ -611,6 +621,7 @@ def _gate_node_confirms(
             )
         if not answers[key]:
             n.result = _not_confirmed(n.seg)
+            n.result.effect, n.result.rehearse = policy_for(n.fn, policies)
             n.result.address = n.address
             n.result.seq = n.seq
             n.state = "done"
@@ -714,6 +725,96 @@ def confirm_gate(
     return _not_confirmed(seg)
 
 
+def _is_empty_fanout(node: _Node) -> bool:
+    """True when *node* is an empty-body `@group.default` fan-out shell."""
+    group = node.group or default_group(node.fn)
+    return group is not None and fans_out(node.fn)
+
+
+def _check_dry_run_rehearse(
+    nodes: list[_Node], policies: dict[int, tuple[Effect, bool]]
+) -> None:
+    """Refuse `--dry-run` when any DAG node is neither a query nor rehearsable."""
+    blocked: list[tuple[str, Effect]] = []
+    for node in _toposort(nodes):
+        if _is_empty_fanout(node):
+            continue
+        eff, reh = policy_for(node.fn, policies)
+        if eff != "query" and not reh:
+            blocked.append((node.seg.task, eff))
+    if not blocked:
+        return
+    if len(blocked) == 1:
+        name, blocked_eff = blocked[0]
+        raise ChainError(
+            f"{name}: cannot rehearse under --dry-run (effect={blocked_eff!r}, "
+            f"rehearse=False). Use --plan to inspect the command without "
+            f"running task bodies, or mark the task with effect='query' or "
+            f"rehearse=True."
+        )
+    listed = ", ".join(f"{name} ({blocked_eff})" for name, blocked_eff in blocked)
+    raise ChainError(
+        f"cannot rehearse under --dry-run because these tasks do not declare "
+        f"effect='query' or rehearse=True: {listed}. Use --plan to inspect the "
+        f"command without running task bodies."
+    )
+
+
+def plan_chain(
+    root: Group,
+    segments: list[Segment],
+    *,
+    keep_going: bool | None = None,
+    ctx_config: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Resolve and validate the DAG and bound arguments without running bodies."""
+    policies = resolve_policies(root)
+    nodes = _build_dag(root, segments)
+    _check_cycles(nodes)
+    _scope_keep_going(nodes, keep_going)
+    ordered = _toposort(nodes)
+    by_key = {n.key: n for n in ordered}
+    plan_ctx = context.Context(**(ctx_config or {}))
+    plan_ctx.no_input = True
+    entries: list[dict[str, Any]] = []
+    for node in ordered:
+        reason = availability(node.fn)
+        if reason is not None:
+            raise ChainError(f"{node.seg.task}: {reason}")
+        try:
+            bound_args, prompts = _executor.plan_bind(
+                node.seg,
+                node.fn,
+                plan_ctx,
+                node.forwarded,
+                frozenset(node.forwarded_given),
+            )
+        except ChainError:
+            raise
+        except Exception as exc:
+            raise ChainError(f"{node.seg.task}: {exc}") from exc
+        eff, reh = policy_for(node.fn, policies)
+        after = [
+            by_key[d].address or by_key[d].seg.task for d in node.deps if d in by_key
+        ]
+        confirm = task_confirm(node.fn)
+        entry: dict[str, Any] = {
+            "task": node.seg.task,
+            "address": node.address or node.seg.task,
+            "effect": eff,
+            "rehearse": reh,
+            "args": bound_args,
+        }
+        if after:
+            entry["after"] = after
+        if confirm:
+            entry["confirm"] = confirm
+        if prompts:
+            entry["prompts"] = prompts
+        entries.append(entry)
+    return entries
+
+
 def run_plan(
     root: Group,
     segments: list[Segment],
@@ -727,7 +828,8 @@ def run_plan(
     jobs: int = 0,
 ) -> list[_executor.TaskResult]:
     """Build and run the DAG; return results in dependency order."""
-    with _futures.session():
+    policies = resolve_policies(root)
+    with _futures.session(policies=policies):
         results = _run_plan(
             root,
             segments,
@@ -738,6 +840,7 @@ def run_plan(
             estimate=estimate,
             progress=progress,
             jobs=jobs,
+            policies=policies,
         )
         # A task reached by a body call ran as a real task, so its result joins
         # the run's. Every execution the run performed is reported, however it
@@ -756,12 +859,25 @@ def _run_plan(
     estimate: _progress.Estimate | None = None,
     progress: bool = True,
     jobs: int = 0,
+    policies: dict[int, tuple[Effect, bool]] | None = None,
 ) -> list[_executor.TaskResult]:
     context.reset_abort()  # clear any latched fail-fast from a previous run
-    segments, denied, answers = _gate_confirms(root, segments, ctx_config)
+    resolved_policies = resolve_policies(root) if policies is None else policies
+    cfg = dict(ctx_config or {})
+    dry_run = bool(cfg.get("dry_run"))
+    enforce_rehearse = bool(cfg.get("enforce_rehearse", dry_run))
+    if dry_run:
+        cfg["enforce_rehearse"] = enforce_rehearse
+    if dry_run and enforce_rehearse:
+        # Check rehearsal capability before gating confirms so unannotated
+        # tasks refuse without assuming confirm= is yes or running hooks.
+        checked = _build_dag(root, segments)
+        _check_cycles(checked)
+        _check_dry_run_rehearse(checked, resolved_policies)
+    segments, denied, answers = _gate_confirms(root, segments, cfg, resolved_policies)
     nodes = _build_dag(root, segments)
     _check_cycles(nodes)
-    _gate_node_confirms(nodes, ctx_config, answers)
+    _gate_node_confirms(nodes, cfg, answers, resolved_policies)
     _scope_keep_going(nodes, keep_going)  # per-node failure policy (tri-state + scope)
     # Ask-serial, run-parallel — as early as correct: every promptable ask()
     # across the DAG answers up front (confirms were gated above), so the
@@ -769,7 +885,8 @@ def _run_plan(
     # for its prerequisites, resolving at node launch. Think-time can never
     # land inside any task's recorded duration, and an unanswerable question
     # (--no-input, no terminal) refuses the run before anything starts.
-    ask_ctx = context.Context(**(ctx_config or {}))
+    ask_ctx = context.Context(**cfg)
+    ctx_config = cfg
     try:
         for n in _toposort(nodes):
             if n.result is not None:  # denied its confirm: it will not run
@@ -933,20 +1050,24 @@ def _run_plan(
         ]
         if finishes:
             n.result.eligible = max(finishes)
-    skipped = [
-        _executor.TaskResult(
-            task=n.seg.task,
-            # Addresses are assigned when the plan is final, not when a task
-            # runs — so a row that never ran still has one, and `blocked_by`
-            # and `after` point at names a reader can look up.
-            address=n.address,
-            ok=False,
-            state="skipped",
-            blocked_by=_blocked_by(n),
-        )
-        for n in ordered
-        if n.result is None and n.seg.task not in already
-    ]
+    skipped = []
+    for n in ordered:
+        if n.result is None and n.seg.task not in already:
+            eff, reh = policy_for(n.fn, resolved_policies)
+            skipped.append(
+                _executor.TaskResult(
+                    task=n.seg.task,
+                    # Addresses are assigned when the plan is final, not when a task
+                    # runs — so a row that never ran still has one, and `blocked_by`
+                    # and `after` point at names a reader can look up.
+                    address=n.address,
+                    ok=False,
+                    state="skipped",
+                    blocked_by=_blocked_by(n),
+                    effect=eff,
+                    rehearse=reh,
+                )
+            )
     # A retried task contributes its earlier attempts ahead of its terminal
     # row, so the report reads in the order the work happened: attempt, then
     # attempt, then the outcome. They are ordinary rows — real timing, real
@@ -955,13 +1076,18 @@ def _run_plan(
     for n in ordered:
         if n.result is None:
             continue
+        eff, reh = policy_for(n.fn, resolved_policies)
         for earlier in n.attempts:
             # One request, so one stamp — the sort then falls to `started`,
             # which is chronological because a node's attempts run in
             # sequence on one thread.
             if earlier.seq is None:
                 earlier.seq = n.result.seq
+            earlier.effect = eff
+            earlier.rehearse = reh
             ran_rows.append(earlier)
+        n.result.effect = eff
+        n.result.rehearse = reh
         ran_rows.append(n.result)
     return denied + ran_rows + skipped
 

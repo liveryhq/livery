@@ -295,7 +295,7 @@ def _pump(item: WorkItem[Any]) -> Any:
     if ctx.dry_run and recorded:
         # Dry-run fakes what footman owns and records: a deferred maker is
         # exactly that. Declared, not executed — an empty audit says so.
-        result = Result(0, command=label, shown=shown, address=addr)
+        result = Result(0, command=label, shown=shown, address=addr, dry_run=True)
         ctx.steps.append(result)
         return None
 

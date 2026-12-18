@@ -56,9 +56,11 @@ if TYPE_CHECKING:
     from livery.footman._context import cwd as cwd
     from livery.footman._context import data_dir as data_dir
     from livery.footman._context import dist as dist
+    from livery.footman._context import dry_run as dry_run
     from livery.footman._context import fail as fail
     from livery.footman._context import given as given
     from livery.footman._context import inherited as inherited
+    from livery.footman._context import keep_going as keep_going
     from livery.footman._context import mark as mark
     from livery.footman._context import parallel as parallel
     from livery.footman._context import passthrough as passthrough
@@ -123,6 +125,7 @@ if TYPE_CHECKING:
     from livery.footman._paths import directory_variable as directory_variable
     from livery.footman._paths import tasks_file_name as tasks_file_name
     from livery.footman._refresh import refresh_completion as refresh_completion
+    from livery.footman._registry import Effect as Effect
     from livery.footman._registry import GlobalOption as GlobalOption
     from livery.footman._registry import Group as Group
     from livery.footman._registry import Tasks as Tasks
@@ -169,6 +172,7 @@ __all__ = [
     "Brand",
     "CommandView",
     "Context",
+    "Effect",
     "Exists",
     "Failed",
     "FetchError",
@@ -223,6 +227,7 @@ __all__ = [
     "doc",
     "docs",
     "docstrings",
+    "dry_run",
     "env",
     "exists",
     "expose",
@@ -239,6 +244,7 @@ __all__ = [
     "installed_entry_points",
     "isdir",
     "isfile",
+    "keep_going",
     "lane",
     "main",
     "mark",
@@ -379,6 +385,7 @@ def __getattr__(name: str) -> object:
         "task",
         "group",
         "Group",
+        "Effect",
         "capture",
         "config_section",
         "GlobalOption",
@@ -488,6 +495,8 @@ def __getattr__(name: str) -> object:
         "AuditEntry",
         "inherited",
         "given",
+        "dry_run",
+        "keep_going",
         "passthrough",
         "progress",
         "prompt",

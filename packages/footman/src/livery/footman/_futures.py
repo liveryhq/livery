@@ -106,7 +106,9 @@ class _Cell:
 class _Session:
     """The run's cells, plus the wait-for graph that keeps them honest."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self, *, policies: dict[int, tuple[registry.Effect, bool]] | None = None
+    ) -> None:
         self.lock = threading.Lock()
         self.cells: dict[Any, _Cell] = {}
         self.waits: dict[int, Any] = {}  # thread -> the key it is blocked on
@@ -118,6 +120,8 @@ class _Session:
         # Tasks defined *while this run was in flight* — `(group, name, what
         # was there before)` — put back the way they were when it ends.
         self.ephemeral: list[tuple[Any, str, Any]] = []
+        # Resolved `(effect, rehearse)` per task id(fn) for this run's tree.
+        self.policies: dict[int, tuple[registry.Effect, bool]] = policies or {}
 
 
 _active: _Session | None = None
@@ -135,7 +139,9 @@ _pending_seq: ContextVar[int | None] = ContextVar("footman_request_seq", default
 
 
 @contextmanager
-def session() -> Generator[_Session]:
+def session(
+    *, policies: dict[int, tuple[registry.Effect, bool]] | None = None
+) -> Generator[_Session]:
     """Install a fresh cell registry for the duration of one run.
 
     Run-scoped by construction: memoisation means "this work happened in *this*
@@ -144,9 +150,15 @@ def session() -> Generator[_Session]:
     """
     global _active
     if _active is not None:
-        yield _active
+        saved = _active.policies
+        if policies:
+            _active.policies = {**saved, **policies}
+        try:
+            yield _active
+        finally:
+            _active.policies = saved
         return
-    _active = _Session()
+    _active = _Session(policies=policies)
     try:
         yield _active
     finally:
@@ -383,6 +395,15 @@ def call(task: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     from livery.footman import _executor, _schedule
 
     label = _label(task)
+    parent_ctx = context._current.get()
+    if parent_ctx is not None and parent_ctx.dry_run and parent_ctx.enforce_rehearse:
+        eff, reh = registry.policy_for(task, run.policies)
+        if eff != "query" and not reh:
+            raise ChainError(
+                f"{label}: cannot run under --dry-run (effect={eff!r}, "
+                f"rehearse=False); use --plan to inspect the command, or mark "
+                f"the task with effect='query' or rehearse=True"
+            )
     seg = _schedule._default_seg(task)
     # Availability is a per-request gate on the declared path (`run_task`
     # checks it before the window opens), so a call checks it in the same
@@ -701,6 +722,8 @@ def _shared_result(
         row.returned = record.returned
         row.title = record.title
         row.audit = list(record.audit)
+        row.effect = record.effect
+        row.rehearse = record.rehearse
     # The share concluded after the execution it joined, and the tie-break
     # must never say otherwise: the row's stamp is floored just above its
     # record's, whatever number the request itself took.
@@ -864,6 +887,11 @@ def _run_now(
     if status is not None:
         status.unit_finished(label, result.ok)
     result.seq = seq
+    eff, reh = registry.policy_for(
+        task, _active.policies if _active is not None else None
+    )
+    result.effect = eff
+    result.rehearse = reh
     _record(result)
     if cell is not None:
         cell.record = result  # the sealed row, for later requests to reuse
