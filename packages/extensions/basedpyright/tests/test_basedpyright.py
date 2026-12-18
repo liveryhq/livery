@@ -150,11 +150,13 @@ def test_the_whole_is_a_call_with_no_path_and_a_narrowed_run_names_its_paths(
     # which a `.` would replace with every file under the root. Its
     # warnings gate as errors in every call.
     record.run(PhaseContext(root=tmp_path, packages=(one, two)))
-    assert calls == [("--warnings",)]
+    assert calls == [("--threads", "--warnings")]
     # One member of two: its own directories, in one call.
     calls.clear()
     record.run(PhaseContext(root=tmp_path, packages=(one, two), subset=(one,)))
-    assert calls == [("--warnings", "packages/one/src", "packages/one/tests")]
+    assert calls == [
+        ("--threads", "--warnings", "packages/one/src", "packages/one/tests")
+    ]
     # The words after -- on the step's own verb reach both calls.
     calls.clear()
     words = ("--level", "error")
@@ -163,8 +165,8 @@ def test_the_whole_is_a_call_with_no_path_and_a_narrowed_run_names_its_paths(
         PhaseContext(root=tmp_path, packages=(one, two), subset=(one,), arguments=words)
     )
     assert calls == [
-        ("--warnings", *words),
-        ("--warnings", *words, "packages/one/src", "packages/one/tests"),
+        ("--threads", "--warnings", *words),
+        ("--threads", "--warnings", *words, "packages/one/src", "packages/one/tests"),
     ]
 
 
@@ -196,6 +198,15 @@ def test_type_completeness_verifies_each_judged_member_s_public_modules(
         "typecomplete.basedpyright: packages/off skips (turned off in"
         " packages/off/workshop.toml)" in capsys.readouterr().out
     )
+    # Multiple enabled members batch into one parallel run_typecomplete call;
+    # zero enabled members make no call at all.
+    two = _member(tmp_path, "two")
+    verified.clear()
+    record.run(PhaseContext(root=tmp_path, packages=(one, two)))
+    assert verified == [(("acme.one", "acme.two"), ())]
+    verified.clear()
+    record.run(PhaseContext(root=tmp_path, packages=(off, unit)))
+    assert verified == []
     # The words after -- on the step's own verb reach each verification.
     verified.clear()
     record.run(
@@ -214,7 +225,7 @@ def test_each_public_module_is_verified_with_its_dependencies_external(
     _steps.run_typecomplete(())
     assert calls == []
     _steps.run_typecomplete(("acme.one", "acme.two"))
-    assert calls == [
+    assert sorted(calls, key=lambda item: str(item[1]["verifytypes"])) == [
         ((), {"verifytypes": "acme.one", "ignoreexternal": True}),
         ((), {"verifytypes": "acme.two", "ignoreexternal": True}),
     ]
