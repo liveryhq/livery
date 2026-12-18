@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, TypeAlias
 
 from livery import git
 from livery.forge import PullRequest
@@ -59,6 +59,11 @@ _CONFLICT_PATH_RE = re.compile(r"Merge conflict in (.+)$")
 BatchStatus = Literal["running", "landing"]
 BatchPriority = Literal["urgent", "normal"]
 ConflictKind = Literal["base-conflict", "cross-pr-conflict"]
+EvictionAction: TypeAlias = Literal["evicted-conflict", "evicted-red"]
+"""Eviction kind recorded in [livery.extensions.queue.EvictionRecord][]."""
+
+#: Maximum recent eviction records retained in ``refs/workshop/queue/state``.
+_MAX_EVICTIONS = 50
 
 
 def store_series(root: Path) -> tuple[git.Series | git.Keyed, ...]:
@@ -228,32 +233,119 @@ class BatchState:
 
 
 @dataclass(frozen=True)
+class EvictionRecord:
+    """Recorded queue eviction for a pull request at a specific head commit.
+
+    Persisted in ``refs/workshop/queue/state`` so ``fm status`` and
+    ``fm submit`` can distinguish a queue eviction from a manual disarm on
+    every forge without parsing pull request comments.
+
+    Attributes:
+        pr_number: Evicted pull request number.
+        head_sha: Pull request head SHA when evicted.
+        action: Eviction kind (``"evicted-conflict"`` or ``"evicted-red"``).
+        reason: Concise human-readable reason for the eviction.
+        evicted_at: ISO-8601 UTC timestamp when evicted.
+    """
+
+    pr_number: int
+    head_sha: str
+    action: EvictionAction
+    reason: str
+    evicted_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize for ``refs/workshop/queue/state``."""
+        return {
+            "action": self.action,
+            "evicted_at": self.evicted_at,
+            "head_sha": self.head_sha,
+            "pr_number": self.pr_number,
+            "reason": self.reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> EvictionRecord | None:
+        """Deserialize from JSON; returns ``None`` if malformed."""
+        raw_num = data.get("pr_number")
+        if not isinstance(raw_num, int) or isinstance(raw_num, bool) or raw_num <= 0:
+            return None
+        head_sha = str(data.get("head_sha", "") or "").strip()
+        raw_action = str(data.get("action", "") or "").strip()
+        if not head_sha or raw_action not in ("evicted-conflict", "evicted-red"):
+            return None
+        action: EvictionAction = (
+            "evicted-conflict" if raw_action == "evicted-conflict" else "evicted-red"
+        )
+        return cls(
+            pr_number=raw_num,
+            head_sha=head_sha,
+            action=action,
+            reason=str(data.get("reason", "") or ""),
+            evicted_at=str(data.get("evicted_at", "") or "").strip(),
+        )
+
+
+@dataclass(frozen=True)
 class BatchQueueState:
     """Multi-slot queue state persisted in ``refs/workshop/queue/state``.
 
     Stored as a ``slots`` list (``max_slots = 1`` in ``"batched"`` mode, up to
-    ``max_speculative`` in ``"speculative"`` mode).
+    ``max_speculative`` in ``"speculative"`` mode) plus a bounded ``evictions``
+    ring recording recent PR evictions keyed by ``(pr_number, head_sha)``.
     """
 
     slots: tuple[BatchState, ...] = ()
+    evictions: tuple[EvictionRecord, ...] = ()
+
+    def with_slots(self, slots: Sequence[BatchState]) -> BatchQueueState:
+        """Return a copy with *slots* replaced while keeping ``evictions``."""
+        return BatchQueueState(slots=tuple(slots), evictions=self.evictions)
+
+    def with_eviction(
+        self, record: EvictionRecord, *, limit: int = _MAX_EVICTIONS
+    ) -> BatchQueueState:
+        """Return a copy recording *record*, replacing any older entry for its PR."""
+        kept = [item for item in self.evictions if item.pr_number != record.pr_number]
+        kept.append(record)
+        return BatchQueueState(slots=self.slots, evictions=tuple(kept[-limit:]))
+
+    def eviction_for(self, pr_number: int, head_sha: str) -> EvictionRecord | None:
+        """The recorded eviction for *(pr_number, head_sha)*, or ``None``."""
+        if not head_sha:
+            return None
+        for record in reversed(self.evictions):
+            if record.pr_number == pr_number and record.head_sha == head_sha:
+                return record
+        return None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to JSON mapping."""
-        return {"slots": [slot.to_dict() for slot in self.slots]}
+        payload: dict[str, Any] = {"slots": [slot.to_dict() for slot in self.slots]}
+        if self.evictions:
+            payload["evictions"] = [record.to_dict() for record in self.evictions]
+        return payload
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> BatchQueueState:
         """Deserialize from JSON mapping, skipping malformed entries."""
         raw_slots = data.get("slots")
-        if not isinstance(raw_slots, list):
-            return cls()
-        parsed: list[BatchState] = []
-        for item in raw_slots:
-            if isinstance(item, Mapping):
-                slot = BatchState.from_dict(item)
-                if slot is not None:
-                    parsed.append(slot)
-        return cls(slots=tuple(parsed))
+        parsed_slots: list[BatchState] = []
+        if isinstance(raw_slots, list):
+            for item in raw_slots:
+                if isinstance(item, Mapping):
+                    slot = BatchState.from_dict(item)
+                    if slot is not None:
+                        parsed_slots.append(slot)
+        raw_evictions = data.get("evictions")
+        parsed_evictions: list[EvictionRecord] = []
+        if isinstance(raw_evictions, list):
+            for item in raw_evictions:
+                if isinstance(item, Mapping):
+                    rec = EvictionRecord.from_dict(item)
+                    if rec is not None:
+                        parsed_evictions.append(rec)
+        return cls(slots=tuple(parsed_slots), evictions=tuple(parsed_evictions))
 
 
 @dataclass(frozen=True)
@@ -463,6 +555,119 @@ def _is_healable_generated_path(path: str) -> bool:
         or _is_codeowners_path(path)
         or path == "pyproject.toml"
     )
+
+
+def _is_generated_workflow_path(path: str) -> bool:
+    """Whether *path* is a workshop-emitted CI workflow, pin, or entry file."""
+    return (
+        path in (".gitlab-ci.yml", "setup.sh")
+        or (
+            path.startswith((".github/workflows/", ".gitea/workflows/"))
+            and path.endswith(".yml")
+        )
+        or (path.startswith(".workshop-pins/") and path.endswith(".txt"))
+    )
+
+
+def _changed_paths(root: Path, base_sha: str, target_sha: str) -> frozenset[str]:
+    """Paths modified between *base_sha* and *target_sha*; empty when unavailable."""
+    if not base_sha or base_sha == target_sha:
+        return frozenset()
+    res = git.call(root, "diff", "--name-only", base_sha, target_sha)
+    if res.code != 0:
+        return frozenset()
+    return frozenset(line.strip() for line in res.stdout.splitlines() if line.strip())
+
+
+def _dual_edited_generated_workflows(
+    root: Path,
+    *,
+    ours_changed: frozenset[str],
+    theirs_changed: frozenset[str],
+    tree: str,
+) -> tuple[str, ...]:
+    """Workshop-generated workflow/entry files modified by both sides of a merge."""
+    shared = sorted(
+        path
+        for path in (ours_changed & theirs_changed)
+        if _is_generated_workflow_path(path)
+    )
+    drifted: list[str] = []
+    for path in shared:
+        cat = git.call(root, "cat-file", "-p", f"{tree}:{path}")
+        if cat.code == 0 and cat.stdout.startswith("# Generated by workshop."):
+            drifted.append(path)
+    return tuple(drifted)
+
+
+def _refresh_clean_receipts_in_tree(
+    root: Path,
+    *,
+    tree: str,
+    shared_paths: frozenset[str],
+) -> str:
+    """Recompute stale ``.workshop-rendered`` digests for clean shared files."""
+    candidates = sorted(
+        path for path in shared_paths if not _is_workshop_rendered_path(path)
+    )
+    if not candidates:
+        return tree
+    manifest_paths: set[str] = {".workshop-rendered"}
+    for path in candidates:
+        parent = PurePosixPath(path).parent.as_posix()
+        if parent not in ("", "."):
+            manifest_paths.add(f"{parent}/.workshop-rendered")
+    healed_blobs: dict[str, str] = {}
+    for mpath in sorted(manifest_paths):
+        res = git.call(root, "cat-file", "-p", f"{tree}:{mpath}")
+        if res.code != 0 or not res.stdout.strip():
+            continue
+        try:
+            manifest_obj = json.loads(res.stdout)
+        except ValueError:
+            continue
+        if not isinstance(manifest_obj, dict):
+            continue
+        parent = PurePosixPath(mpath).parent.as_posix()
+        prefix = "" if parent in ("", ".") else f"{parent}/"
+        updated = False
+        for path in candidates:
+            if prefix:
+                if not path.startswith(prefix):
+                    continue
+                rel = path.removeprefix(prefix)
+            else:
+                rel = path
+            if rel not in manifest_obj:
+                continue
+            blob = git.call(root, "cat-file", "-p", f"{tree}:{path}")
+            if blob.code != 0:
+                continue
+            digest = _owned_digest(blob.stdout.encode("utf-8"))
+            if manifest_obj[rel] != digest:
+                manifest_obj[rel] = digest
+                updated = True
+        if updated:
+            content = (
+                json.dumps(manifest_obj, indent=2, sort_keys=True) + "\n"
+            ).encode("utf-8")
+            healed_blobs[mpath] = _hash_blob_bytes(root, content)
+    if not healed_blobs:
+        return tree
+    with tempfile.TemporaryDirectory() as scratch:
+        index_path = Path(scratch) / "index"
+        env = {**os.environ, "GIT_INDEX_FILE": str(index_path)}
+        git.run(root, "read-tree", tree, env=env)
+        for path, blob_sha in healed_blobs.items():
+            git.run(
+                root,
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                f"100644,{blob_sha},{path}",
+                env=env,
+            )
+        return git.run(root, "write-tree", env=env).strip()
 
 
 def _three_way_merge_str_map(
@@ -1056,6 +1261,26 @@ def _heal_rendered_manifest_tree(
             for full, digest in recomputed_digests.items()
             if (not prefix and "/" not in full) or (prefix and full.startswith(prefix))
         }
+        # If both sides changed a tracked file's digest while the file itself
+        # merged cleanly in `conflict_tree`, recompute its digest from that tree.
+        for rel_key in sorted(set(ours_obj) & set(theirs_obj)):
+            if rel_key in local_overrides:
+                continue
+            o_val = ours_obj.get(rel_key)
+            t_val = theirs_obj.get(rel_key)
+            b_val = base_obj.get(rel_key)
+            if o_val in (t_val, b_val) or t_val == b_val:
+                continue
+            if not isinstance(o_val, str) or not isinstance(t_val, str):
+                continue
+            full_target = f"{prefix}{rel_key}"
+            clean_blob = git.call(
+                root, "cat-file", "-p", f"{conflict_tree}:{full_target}"
+            )
+            if clean_blob.code == 0:
+                local_overrides[rel_key] = _owned_digest(
+                    clean_blob.stdout.encode("utf-8")
+                )
         merged = _three_way_merge_json_map(
             base_obj, ours_obj, theirs_obj, overrides=local_overrides
         )
@@ -1178,6 +1403,26 @@ class GitBatchBuilder:
         res = git.call(self._root, *args)
         if res.code == 0:
             tree = res.stdout.splitlines()[0].strip()
+            if merge_base_sha and merge_base_sha not in (tip, head_sha):
+                ours_changed = _changed_paths(self._root, merge_base_sha, tip)
+                theirs_changed = _changed_paths(self._root, merge_base_sha, head_sha)
+                drift_paths = _dual_edited_generated_workflows(
+                    self._root,
+                    ours_changed=ours_changed,
+                    theirs_changed=theirs_changed,
+                    tree=tree,
+                )
+                if drift_paths:
+                    reason = (
+                        f"generated workflow drift in {', '.join(drift_paths)}"
+                        " (both sides modified a generated file)"
+                    )
+                    return None, reason, drift_paths
+                tree = _refresh_clean_receipts_in_tree(
+                    self._root,
+                    tree=tree,
+                    shared_paths=ours_changed & theirs_changed,
+                )
             return tree, "", ()
         combined = f"{res.stdout}\n{res.stderr}".strip()
         lines = [line.strip() for line in res.stdout.splitlines() if line.strip()]

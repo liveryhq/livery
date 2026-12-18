@@ -47,10 +47,11 @@ from livery.extensions.queue._batch import (
     BatchBuilder,
     BatchMember,
     BatchPriority,
-    BatchQueueState,
     BatchState,
     BatchStateStore,
     ConflictResult,
+    EvictionAction,
+    EvictionRecord,
     GitBatchBuilder,
     GitBatchStateStore,
     batch_provenance_for,
@@ -293,6 +294,38 @@ def _cancel_slots(
         builder.delete_branch(slot.branch)
 
 
+def _write_slots(
+    state_store: BatchStateStore,
+    slots: Sequence[BatchState],
+    *,
+    message: str,
+) -> None:
+    """Persist *slots* while preserving recorded recent evictions."""
+    current = state_store.read()
+    state_store.write(current.with_slots(slots), message=message)
+
+
+def _record_eviction(state_store: BatchStateStore, entry: QueueEntry) -> None:
+    """Persist an `EvictionRecord` for an evicted PR into ``state_store``."""
+    if entry.action not in ("evicted-conflict", "evicted-red") or not entry.head_sha:
+        return
+    action: EvictionAction = (
+        "evicted-conflict" if entry.action == "evicted-conflict" else "evicted-red"
+    )
+    record = EvictionRecord(
+        pr_number=entry.pr_number,
+        head_sha=entry.head_sha,
+        action=action,
+        reason=entry.detail,
+        evicted_at=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+    current = state_store.read()
+    state_store.write(
+        current.with_eviction(record),
+        message=f"queue: recorded {action} for PR #{entry.pr_number}",
+    )
+
+
 def _retire_slots(
     repo: Repository,
     active: BatchState,
@@ -309,8 +342,9 @@ def _retire_slots(
     builder.delete_branch(active.branch)
     if downstream:
         _cancel_slots(repo, downstream, builder=builder, cancel_runs=True)
-    state_store.write(
-        BatchQueueState(),
+    _write_slots(
+        state_store,
+        (),
         message=f"queue: cleared batch {active.batch_id} ({reason})",
     )
 
@@ -461,8 +495,9 @@ def _land_batch(
     actions: list[QueueEntry] = []
     if active.status != "landing":
         landing = replace(active, status="landing")
-        state_store.write(
-            BatchQueueState(slots=(landing, *downstream_slots)),
+        _write_slots(
+            state_store,
+            (landing, *downstream_slots),
             message=f"queue: landing batch {active.batch_id}",
         )
     else:
@@ -551,15 +586,15 @@ def _land_batch(
                     )
                 )
             elif exc.status == 409 and live_pr is not None:
-                actions.append(
-                    _evict_conflict(
-                        repo,
-                        live_pr,
-                        label=label,
-                        urgent_label=urgent_label,
-                        reason=str(exc),
-                    )
+                evicted = _evict_conflict(
+                    repo,
+                    live_pr,
+                    label=label,
+                    urgent_label=urgent_label,
+                    reason=str(exc),
                 )
+                _record_eviction(state_store, evicted)
+                actions.append(evicted)
             else:
                 actions.append(
                     QueueEntry(
@@ -584,8 +619,9 @@ def _land_batch(
 
     builder.delete_branch(landing.branch)
     if not downstream_slots:
-        state_store.write(
-            BatchQueueState(),
+        _write_slots(
+            state_store,
+            (),
             message=(
                 f"queue: cleared batch {landing.batch_id} (landed {landed_count} PR(s))"
             ),
@@ -642,15 +678,15 @@ def _launch_batch(
             if synthesized.kind == "base-conflict":
                 offending = pr_by_num.get(synthesized.pr_number)
                 if offending is not None:
-                    actions.append(
-                        _evict_conflict(
-                            repo,
-                            offending,
-                            label=label,
-                            urgent_label=urgent_label,
-                            reason=synthesized.reason,
-                        )
+                    evicted = _evict_conflict(
+                        repo,
+                        offending,
+                        label=label,
+                        urgent_label=urgent_label,
+                        reason=synthesized.reason,
                     )
+                    _record_eviction(state_store, evicted)
+                    actions.append(evicted)
             next_members = [m for m in members if m.number != synthesized.pr_number]
             if len(next_members) == len(members):
                 break
@@ -674,8 +710,9 @@ def _launch_batch(
         builder.push_branch(batch.branch, batch.tip_sha)
         new_slots = (*existing_slots, batch)
         slot_index = len(new_slots)
-        state_store.write(
-            BatchQueueState(slots=new_slots),
+        _write_slots(
+            state_store,
+            new_slots,
             message=(
                 f"queue: started slot {slot_index} batch {batch.batch_id}"
                 f" ({len(batch.members)} PR(s))"
@@ -711,6 +748,7 @@ def _collect_ready_prefix(
     root: Path | None,
     flaky_lookup: Callable[[str, str], Sequence[str]] | None,
     actions: list[QueueEntry],
+    state_store: BatchStateStore | None = None,
     emit_head_wait: bool = True,
 ) -> tuple[list[PullRequest], bool]:
     """Collect the longest ready same-tier non-fork FIFO prefix up to *max_batch_size*.
@@ -755,11 +793,12 @@ def _collect_ready_prefix(
             if not emit_head_wait:
                 break
             reason = f"merge conflict ({hold_raw})" if hold_raw else "merge conflict"
-            actions.append(
-                _evict_conflict(
-                    repo, pr, label=label, urgent_label=urgent_label, reason=reason
-                )
+            evicted = _evict_conflict(
+                repo, pr, label=label, urgent_label=urgent_label, reason=reason
             )
+            if state_store is not None:
+                _record_eviction(state_store, evicted)
+            actions.append(evicted)
             continue
         if hold_state in _COMPUTING_STATES:
             if not ready and emit_head_wait:
@@ -786,15 +825,16 @@ def _collect_ready_prefix(
                     actions.append(retried)
                     return [], True
                 break
-            actions.append(
-                _evict_red(
-                    repo,
-                    pr,
-                    label=label,
-                    urgent_label=urgent_label,
-                    failing=verdict.detail,
-                )
+            evicted_red = _evict_red(
+                repo,
+                pr,
+                label=label,
+                urgent_label=urgent_label,
+                failing=verdict.detail,
             )
+            if state_store is not None:
+                _record_eviction(state_store, evicted_red)
+            actions.append(evicted_red)
             continue
         if verdict.state == "unfinished":
             if not ready and emit_head_wait:
@@ -1075,8 +1115,9 @@ def batched_queue_tick(
                     downstream[0], base_sha=new_main or downstream[0].base_sha
                 )
                 slots = [promoted, *downstream[1:]]
-                state_store.write(
-                    BatchQueueState(slots=tuple(slots)),
+                _write_slots(
+                    state_store,
+                    slots,
                     message=f"queue: promoted train {promoted.batch_id} to slot 1",
                 )
                 continue
@@ -1152,8 +1193,9 @@ def batched_queue_tick(
                     downstream[0], base_sha=new_main or downstream[0].base_sha
                 )
                 slots = [promoted, *downstream[1:]]
-                state_store.write(
-                    BatchQueueState(slots=tuple(slots)),
+                _write_slots(
+                    state_store,
+                    slots,
                     message=f"queue: promoted train {promoted.batch_id} to slot 1",
                 )
                 continue
@@ -1190,8 +1232,9 @@ def batched_queue_tick(
                             )
                         else:
                             updated_slot = replace(active, flaky_retried=True)
-                            state_store.write(
-                                BatchQueueState(slots=(updated_slot, *downstream)),
+                            _write_slots(
+                                state_store,
+                                (updated_slot, *downstream),
                                 message=(
                                     f"queue: flaky rerun for batch {active.batch_id}"
                                 ),
@@ -1222,15 +1265,15 @@ def batched_queue_tick(
                     cancel_runs=True,
                     reason=f"evicted PR #{active.members[0].number} (early fail)",
                 )
-                actions.append(
-                    _evict_red(
-                        repo,
-                        early_culprit,
-                        label=label,
-                        urgent_label=urgent_label,
-                        failing=live_failure.detail,
-                    )
+                evicted_early = _evict_red(
+                    repo,
+                    early_culprit,
+                    label=label,
+                    urgent_label=urgent_label,
+                    failing=live_failure.detail,
                 )
+                _record_eviction(state_store, evicted_early)
+                actions.append(evicted_early)
                 queued = _queued_prs(
                     repo,
                     label=label,
@@ -1253,8 +1296,9 @@ def batched_queue_tick(
                 if ds_stale:
                     _cancel_slots(repo, slots[idx:], builder=builder, cancel_runs=True)
                     slots = slots[:idx]
-                    state_store.write(
-                        BatchQueueState(slots=tuple(slots)),
+                    _write_slots(
+                        state_store,
+                        slots,
                         message=(
                             f"queue: cancelled stale speculative slot(s) ({ds_stale})"
                         ),
@@ -1347,8 +1391,9 @@ def batched_queue_tick(
                     pass
                 else:
                     updated_slot = replace(active, flaky_retried=True)
-                    state_store.write(
-                        BatchQueueState(slots=(updated_slot, *downstream)),
+                    _write_slots(
+                        state_store,
+                        (updated_slot, *downstream),
                         message=f"queue: flaky rerun for batch {active.batch_id}",
                     )
                     names = _format_flaky_units(flaky)
@@ -1379,15 +1424,15 @@ def batched_queue_tick(
                 reason=f"evicted PR #{active.members[0].number}",
             )
             if culprit is not None:
-                actions.append(
-                    _evict_red(
-                        repo,
-                        culprit,
-                        label=label,
-                        urgent_label=urgent_label,
-                        failing=verdict.detail,
-                    )
+                evicted_culprit = _evict_red(
+                    repo,
+                    culprit,
+                    label=label,
+                    urgent_label=urgent_label,
+                    failing=verdict.detail,
                 )
+                _record_eviction(state_store, evicted_culprit)
+                actions.append(evicted_culprit)
             queued = _queued_prs(
                 repo,
                 label=label,
@@ -1477,6 +1522,7 @@ def batched_queue_tick(
             root=root,
             flaky_lookup=flaky_lookup,
             actions=actions,
+            state_store=state_store,
         )
         if halted:
             return QueueTickResult(actions=tuple(actions), remaining=_remaining_ids())
@@ -1515,6 +1561,7 @@ def batched_queue_tick(
                     root=root,
                     flaky_lookup=flaky_lookup,
                 )
+                _record_eviction(state_store, outcome)
                 actions.append(outcome)
                 if outcome.action not in ("merged", "evicted-conflict", "evicted-red"):
                     return QueueTickResult(

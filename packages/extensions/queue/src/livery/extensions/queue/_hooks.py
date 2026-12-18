@@ -14,10 +14,51 @@ from __future__ import annotations
 from pathlib import Path
 
 import livery.footman as footman
+from livery import git
+from livery.extensions.queue._batch import GitBatchStateStore
 from livery.extensions.queue._engine import queue_status, read_queue_config
 from livery.footman import fail
 from livery.forge import ForgeError, PullRequest, Repository, Unsupported
-from livery.workshop import ArmHandler, Verdict, VerdictContributor
+from livery.workshop import (
+    EXIT_BEHIND,
+    EXIT_CI_FAILED,
+    EXIT_CONFLICTS,
+    ArmHandler,
+    Verdict,
+    VerdictContributor,
+    fork_context,
+)
+
+
+def _pr_is_behind(repo: Repository, root: Path, pr: PullRequest) -> bool:
+    """Whether *pr* is behind its base branch locally or according to *repo*."""
+    fork = fork_context(root)
+    try:
+        standing, _head = git.position(root)
+        probe = (
+            "HEAD"
+            if standing == pr.head_branch
+            else (
+                git.sha_of(root, pr.head_sha)
+                or git.sha_of(root, f"origin/{pr.head_branch}")
+            )
+        )
+        if probe:
+            behind = (
+                git.behind_base(
+                    root, pr.base_branch, head=probe, remote=fork.base_remote
+                )
+                if fork.base_remote != "origin"
+                else git.behind_base(root, pr.base_branch, head=probe)
+            )
+            if behind > 0:
+                return True
+    except git.GitError:
+        pass
+    try:
+        return repo.pr.is_behind(pr.number)
+    except ForgeError:
+        return False
 
 
 def _queue_arm(
@@ -62,12 +103,43 @@ def arm_handler(root: Path) -> ArmHandler:
 
 
 def _queue_verdict(repo: Repository, root: Path, pr: PullRequest) -> Verdict | None:
-    """Classify a queued pull request with its position and urgent tier."""
+    """Classify a queued or recently queue-evicted pull request."""
     cfg = read_queue_config(root)
     in_normal = cfg.label in pr.labels
     in_urgent = bool(cfg.urgent_label and cfg.urgent_label in pr.labels)
     if not in_normal and not in_urgent:
-        return None
+        if (
+            pr.state != "open"
+            or pr.merged
+            or cfg.mode not in ("batched", "speculative")
+        ):
+            return None
+        eviction = GitBatchStateStore(root).read().eviction_for(pr.number, pr.head_sha)
+        if eviction is None:
+            return None
+        if _pr_is_behind(repo, root, pr):
+            if eviction.action == "evicted-conflict":
+                return Verdict(
+                    state="conflicts",
+                    exit_code=EXIT_CONFLICTS,
+                    detail=f"PR #{pr.number} evicted from queue: {eviction.reason}",
+                    pr_number=pr.number,
+                )
+            return Verdict(
+                state="behind",
+                exit_code=EXIT_BEHIND,
+                detail=(
+                    f"PR #{pr.number} evicted from queue while behind"
+                    f" {pr.base_branch}: {eviction.reason}"
+                ),
+                pr_number=pr.number,
+            )
+        return Verdict(
+            state="ci-failed",
+            exit_code=EXIT_CI_FAILED,
+            detail=f"PR #{pr.number} evicted from queue: {eviction.reason}",
+            pr_number=pr.number,
+        )
     entries = queue_status(
         repo,
         label=cfg.label,

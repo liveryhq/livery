@@ -37,6 +37,8 @@ if TYPE_CHECKING:
     from livery.extensions.queue._batch import BatchState as BatchState
     from livery.extensions.queue._batch import BatchStateStore as BatchStateStore
     from livery.extensions.queue._batch import ConflictResult as ConflictResult
+    from livery.extensions.queue._batch import EvictionAction as EvictionAction
+    from livery.extensions.queue._batch import EvictionRecord as EvictionRecord
     from livery.extensions.queue._batch import FakeBatchBuilder as FakeBatchBuilder
     from livery.extensions.queue._batch import GitBatchBuilder as GitBatchBuilder
     from livery.extensions.queue._batch import GitBatchStateStore as GitBatchStateStore
@@ -84,6 +86,8 @@ __all__ = [
     "BatchState",
     "BatchStateStore",
     "ConflictResult",
+    "EvictionAction",
+    "EvictionRecord",
     "FakeBatchBuilder",
     "GitBatchBuilder",
     "GitBatchStateStore",
@@ -117,6 +121,8 @@ _EXPORTS: dict[str, str] = {
     "DEFAULT_POLL_SECONDS": "livery.extensions.queue._engine",
     "DEFAULT_REQUIRED_CONTEXT": "livery.extensions.queue._engine",
     "DEFAULT_URGENT_LABEL": "livery.extensions.queue._engine",
+    "EvictionAction": "livery.extensions.queue._batch",
+    "EvictionRecord": "livery.extensions.queue._batch",
     "FakeBatchBuilder": "livery.extensions.queue._batch",
     "GitBatchBuilder": "livery.extensions.queue._batch",
     "GitBatchStateStore": "livery.extensions.queue._batch",

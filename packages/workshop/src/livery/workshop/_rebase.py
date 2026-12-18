@@ -479,6 +479,100 @@ def _both_sides_touched_manifests(
     )
 
 
+def _is_generated_trigger(path: str) -> bool:
+    """Whether editing *path* can affect workshop-emitted CI or governance files."""
+    name = PurePosixPath(path).name
+    if name in (
+        "workshop.toml",
+        PROJECT_FILE,
+        "uv.lock",
+        ".repo.shared.env",
+        "governance.toml",
+        "CODEOWNERS",
+        ".workshop-rendered",
+        "setup.sh",
+        ".gitlab-ci.yml",
+        "extension.toml",
+    ):
+        return True
+    if path.startswith((".github/workflows/", ".gitea/workflows/", ".workshop-pins/")):
+        return True
+    return path.startswith(
+        (
+            "packages/workshop/",
+            "packages/forge/",
+            "packages/toolroom-env/",
+            "packages/extensions/",
+        )
+    )
+
+
+def _both_sides_touched_generated_triggers(
+    root: Path, merge_base: str, ours: str, theirs: str
+) -> bool:
+    """Whether both sides changed generated inputs, outputs, or generators."""
+    if not merge_base or merge_base in (ours, theirs):
+        return False
+    ours_res = git.call(root, "diff", "--name-only", merge_base, ours)
+    theirs_res = git.call(root, "diff", "--name-only", merge_base, theirs)
+    if ours_res.code != 0 or theirs_res.code != 0:
+        return False
+    ours_hit = any(
+        _is_generated_trigger(line) for line in ours_res.stdout.splitlines() if line
+    )
+    if not ours_hit:
+        return False
+    return any(
+        _is_generated_trigger(line) for line in theirs_res.stdout.splitlines() if line
+    )
+
+
+def _refresh_generated_after_clean_merge(
+    root: Path,
+    *,
+    merge_base: str,
+    ours: str,
+    theirs: str,
+    auto_resolved: Sequence[str],
+) -> tuple[str, ...]:
+    """Refresh and amend drifted emitted CI/governance files after a clean merge."""
+    if not (root / "workshop.toml").is_file():
+        return tuple(auto_resolved)
+    if not _both_sides_touched_generated_triggers(root, merge_base, ours, theirs):
+        return tuple(auto_resolved)
+    try:
+        emitted, retired = _compute_emitted(root)
+    except Exception:
+        return tuple(auto_resolved)
+    if not any((root / path).is_file() for path in emitted):
+        return tuple(auto_resolved)
+    refreshed: list[str] = []
+    for path, body in sorted(emitted.items()):
+        target = root / path
+        if not target.is_file() or _lf(target.read_bytes()) != body:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(body)
+            git.add(root, path)
+            refreshed.append(path)
+    for path in sorted(retired):
+        target = root / path
+        if target.is_file():
+            target.unlink()
+            git.run(root, "rm", "--cached", "--ignore-unmatch", path)
+            refreshed.append(path)
+    if refreshed:
+        git.run(
+            root,
+            "commit",
+            "--amend",
+            "--no-edit",
+            env={**os.environ, "GIT_EDITOR": "true"},
+        )
+        print(f"  refreshed generated file(s) after merge: {', '.join(refreshed)}")
+        return tuple(dict.fromkeys((*auto_resolved, *refreshed)))
+    return tuple(auto_resolved)
+
+
 def _refresh_lock_after_clean_merge(
     root: Path,
     *,
@@ -860,6 +954,13 @@ def rebase_branch(
             offline=offline,
             auto_resolved=result.auto_resolved,
         )
+        updated_resolved = _refresh_generated_after_clean_merge(
+            root,
+            merge_base=merge_base,
+            ours=before,
+            theirs=onto_sha,
+            auto_resolved=updated_resolved,
+        )
         if updated_resolved != result.auto_resolved:
             return RebaseResult(
                 status=result.status,
@@ -1002,6 +1103,13 @@ def _continue_merge(root: Path, *, offline: bool = False) -> RebaseResult:
             ours=before,
             theirs=theirs,
             offline=offline,
+            auto_resolved=auto_resolved,
+        )
+        auto_resolved = _refresh_generated_after_clean_merge(
+            root,
+            merge_base=merge_base,
+            ours=before,
+            theirs=theirs,
             auto_resolved=auto_resolved,
         )
     print(f"  merged {onto} into {branch}")
@@ -1155,6 +1263,13 @@ def merge_branch(
         ours=before,
         theirs=onto_sha,
         offline=offline,
+        auto_resolved=auto_resolved,
+    )
+    auto_resolved = _refresh_generated_after_clean_merge(
+        root,
+        merge_base=merge_base,
+        ours=before,
+        theirs=onto_sha,
         auto_resolved=auto_resolved,
     )
     print(f"  merged {onto} into {branch}")
