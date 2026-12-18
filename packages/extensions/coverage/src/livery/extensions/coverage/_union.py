@@ -10,7 +10,7 @@ branch's record or main's.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -669,7 +669,7 @@ def _write_merged(root: Path, merged: list[tuple[Unit, str]]) -> None:
     checkout's digest of every file the parts name is read first. A
     reading at another digest is carried across the change when the
     checkout's object store holds the content it was taken at, read by
-    its blob id ([livery.git.blob_at][]); the checkout's own content
+    its blob id ([livery.git.blobs_at][]); the checkout's own content
     is read from the file, its CRLF line endings as LF, the bytes its
     digest names. Each part is read from its stored form with the
     fixed facts its unit holds. The union file holds what the floors
@@ -714,11 +714,27 @@ def _write_merged(root: Path, merged: list[tuple[Unit, str]]) -> None:
         if (root / name).is_file()
     }
     by_digest = {held: name for name, held in current.items()}
-    texts: dict[str, str] = {}
+    has_current = {
+        name
+        for part in parts
+        for name, entry in part.files.items()
+        if entry.digest and entry.digest == current.get(name)
+    }
+    stale = {
+        entry.digest
+        for part in parts
+        for name, entry in part.files.items()
+        if name in has_current
+        and entry.digest
+        and entry.digest != current[name]
+        and entry.digest not in by_digest
+    }
+    texts: dict[str, str] = _stored_texts(root, stale) if stale else {}
 
     def text_of(held: str) -> str:
         if held not in texts:
-            texts[held] = _content(root, by_digest.get(held), held)
+            name = by_digest.get(held)
+            texts[held] = _checkout_text(root, name) if name is not None else ""
         return texts[held]
 
     combined = merge(parts, current, contexts=False, source=text_of)
@@ -736,22 +752,18 @@ def _write_merged(root: Path, merged: list[tuple[Unit, str]]) -> None:
     )
 
 
-def _content(root: Path, name: str | None, held: str) -> str:
-    """The text whose blob id is *held*: the checkout's *name*, or the store's blob.
+def _checkout_text(root: Path, name: str) -> str:
+    """The checkout's text for *name*, its CRLF line endings read as LF."""
+    content = (root / name).read_bytes().replace(b"\r\n", b"\n")
+    return content.decode("utf-8", "replace")
 
-    The checkout's file is read with each CRLF as LF, the bytes its
-    digest was computed from. Without a *name* the blob is read from
-    the object store by its id; empty when the store does not hold it,
-    and when *root* is no repository, so the reading is left out as a
-    reading at other content is.
-    """
-    if name is not None:
-        content = (root / name).read_bytes().replace(b"\r\n", b"\n")
-        return content.decode("utf-8", "replace")
+
+def _stored_texts(root: Path, held: Collection[str]) -> dict[str, str]:
+    """Batch-read store blobs for *held*; empty strings when *root* is no repository."""
     try:
-        return git.blob_at(root, held)
+        return git.blobs_at(root, held)
     except git.GitError:
-        return ""
+        return dict.fromkeys(held, "")
 
 
 def _numbered_like(

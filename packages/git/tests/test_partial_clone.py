@@ -154,6 +154,45 @@ def test_partial_clone_faults_in_historical_blobs_and_trees(tmp_path: Path) -> N
     assert batch_spawns["git"] == 1
     assert packs_after <= packs_before + 1
 
+    # Fresh blobless clone for `blobs_at` batch fetch and mixed-bogus fallback.
+    p00_blob = _git(origin, "rev-parse", f"{c1}:packages/p00/workshop.toml").strip()
+    blobless4 = tmp_path / "blobless4"
+    _git(
+        tmp_path,
+        "clone",
+        "-q",
+        "--filter=blob:none",
+        origin.as_uri(),
+        str(blobless4),
+    )
+    pack_dir4 = blobless4 / ".git" / "objects" / "pack"
+    packs4_before = len(list(pack_dir4.glob("*.pack")))
+    with counting_spawns() as blobs_spawns:
+        got = git.blobs_at(blobless4, (old_blob, p00_blob))
+    packs4_after = len(list(pack_dir4.glob("*.pack")))
+    assert got == {
+        old_blob: '[workspace]\nname = "v1"\n',
+        p00_blob: 'name = "p00-v1"\n',
+    }
+    assert blobs_spawns["git"] == 1
+    assert packs4_after <= packs4_before + 1
+
+    blobless5 = tmp_path / "blobless5"
+    _git(
+        tmp_path,
+        "clone",
+        "-q",
+        "--filter=blob:none",
+        origin.as_uri(),
+        str(blobless5),
+    )
+    got_mixed = git.blobs_at(blobless5, (bogus, old_blob, p00_blob))
+    assert got_mixed == {
+        bogus: "",
+        old_blob: '[workspace]\nname = "v1"\n',
+        p00_blob: 'name = "p00-v1"\n',
+    }
+
     # Treeless partial clone (`--filter=tree:0 --no-checkout`) faults missing trees.
     treeless = tmp_path / "treeless"
     _git(

@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from livery.git._ops import author_email as author_email
     from livery.git._ops import behind_base as behind_base
     from livery.git._ops import blob_at as blob_at
+    from livery.git._ops import blobs_at as blobs_at
     from livery.git._ops import call as call
     from livery.git._ops import changed_between as changed_between
     from livery.git._ops import changed_paths as changed_paths
@@ -198,6 +199,7 @@ __all__ = [
     "author_email",
     "behind_base",
     "blob_at",
+    "blobs_at",
     "call",
     "changed_between",
     "changed_paths",
@@ -335,6 +337,7 @@ _EXPORTS: dict[str, str] = {
     "author_email": "livery.git._ops",
     "behind_base": "livery.git._ops",
     "blob_at": "livery.git._ops",
+    "blobs_at": "livery.git._ops",
     "call": "livery.git._ops",
     "changed_between": "livery.git._ops",
     "changed_paths": "livery.git._ops",

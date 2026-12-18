@@ -1367,6 +1367,36 @@ def blob_at(root: Path, digest: str) -> str:
         return _objects.blob_text(repo, sha)
 
 
+def blobs_at(root: Path, digests: Collection[str]) -> dict[str, str]:
+    """The texts of the blobs *digests* name in the object store, by digest.
+
+    Each digest is a full blob id, forty hex digits. Missing blobs on a
+    partial clone are faulted in together in one promisor fetch rather
+    than one network round-trip per blob; if the batch fetch fails (for
+    example because one requested id is absent on the remote), each still
+    missing id is tried individually so present blobs still succeed. Any
+    id that is not a full hex sha, is absent, or names a tree or commit
+    maps to ``""``.
+
+    Raises:
+        GitError: When *root* is not inside a repository.
+    """
+    unique = tuple(dict.fromkeys(digests))
+    out = dict.fromkeys(unique, "")
+    valid = [digest for digest in unique if _FULL_SHA.match(digest)]
+    if not valid:
+        return out
+    shas = [digest.encode("ascii") for digest in valid]
+    with _opened(root) as repo:
+        if _objects.fault_in(repo, shas):
+            for sha in shas:
+                _objects.fault_in(repo, (sha,))
+        for digest, sha in zip(valid, shas, strict=True):
+            if _objects.holds(repo, sha):
+                out[digest] = _objects.blob_text(repo, sha)
+    return out
+
+
 def commit_message(root: Path, ref: str) -> str:
     """*ref*'s full commit message, subject and body."""
     with _opened(root) as repo:
