@@ -695,9 +695,19 @@ class _ProcessObserver:
 
 
 def _install_stat_hooks(observer: _ProcessObserver) -> None:
-    """Wrap ``os.stat`` and ``os.lstat`` to capture missing-path probes under root."""
+    """Wrap ``os.stat``, ``os.lstat``, and ``os.path`` existence probes.
+
+    On Windows, Python 3.12+ binds ``ntpath.{exists,lexists,isfile,isdir}`` to
+    native ``nt._path_*`` C helpers that bypass ``os.stat`` and ``os.lstat``,
+    so wrapping ``os.path`` probes captures ``Path.exists()``/``is_file()``/
+    ``is_dir()`` misses uniformly across POSIX and Windows.
+    """
     orig_stat = _ORIG_STAT
     orig_lstat = _ORIG_LSTAT
+    orig_exists = os.path.exists
+    orig_lexists = os.path.lexists
+    orig_isfile = os.path.isfile
+    orig_isdir = os.path.isdir
 
     def _observed_stat(
         path: Any,
@@ -720,12 +730,27 @@ def _install_stat_hooks(observer: _ProcessObserver) -> None:
                 observer._on_stat_miss(path)
             raise
 
+    def _wrap_probe(fn: Any, *, check_exists: Any | None = None) -> Any:
+        def _observed(path: Any) -> bool:
+            found = bool(fn(path))
+            if not found and (check_exists is None or not check_exists(path)):
+                observer._on_stat_miss(path)
+            return found
+
+        _observed.__name__ = fn.__name__
+        _observed.__doc__ = fn.__doc__
+        return _observed
+
     _observed_stat.__name__ = orig_stat.__name__
     _observed_stat.__doc__ = orig_stat.__doc__
     _observed_lstat.__name__ = orig_lstat.__name__
     _observed_lstat.__doc__ = orig_lstat.__doc__
     os.__dict__["stat"] = _observed_stat
     os.__dict__["lstat"] = _observed_lstat
+    os.path.__dict__["exists"] = _wrap_probe(orig_exists)
+    os.path.__dict__["lexists"] = _wrap_probe(orig_lexists)
+    os.path.__dict__["isfile"] = _wrap_probe(orig_isfile, check_exists=orig_exists)
+    os.path.__dict__["isdir"] = _wrap_probe(orig_isdir, check_exists=orig_exists)
 
 
 def start() -> bool:

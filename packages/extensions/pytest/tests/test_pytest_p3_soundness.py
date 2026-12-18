@@ -348,6 +348,8 @@ def test_missing_file_exists_and_is_file_probes_invalidate_item(
         "def test_missing_probes() -> None:\n"
         '    assert not Path("cfg/optional.toml").exists()\n'
         '    assert not Path("cfg/extra.ini").is_file()\n'
+        '    assert not Path("cfg/missing_dir").is_dir()\n'
+        '    assert not Path("cfg").is_file()\n'
         '    assert not os.path.lexists("cfg/link.cfg")\n',
         encoding="utf-8",
     )
@@ -363,7 +365,9 @@ def test_missing_file_exists_and_is_file_probes_invalidate_item(
     assert outcome.read_set.unrecorded is False
     assert "cfg/optional.toml" in outcome.read_set.absent
     assert "cfg/extra.ini" in outcome.read_set.absent
+    assert "cfg/missing_dir" in outcome.read_set.absent
     assert "cfg/link.cfg" in outcome.read_set.absent
+    assert "cfg" not in outcome.read_set.absent
     assert item_read_set_matches(outcome.read_set, root) == (True, "")
 
     # Creating the probed file invalidates the recorded item read-set!
@@ -435,11 +439,37 @@ def test_observer_p3_edge_branches(
     obs2.audit("open", ("src/item.py", "r", 0))
     assert "src/item.py" in obs2.mutated_files
 
-    # _install_stat_hooks dir_fd pass-through on FileNotFoundError.
+    # _install_stat_hooks dir_fd pass-through and Windows nt._path_* fast-path.
     orig_stat = os.stat
     orig_lstat = os.lstat
+    orig_exists = os.path.exists
+    orig_lexists = os.path.lexists
+    orig_isfile = os.path.isfile
+    orig_isdir = os.path.isdir
     try:
+        # Simulate Windows nt._path_* probes that bypass os.stat completely.
+        def _win_exists(path: str | bytes | os.PathLike[str]) -> bool:
+            return os.fsdecode(path).endswith("src")
+
+        def _win_false(path: object) -> bool:
+            del path
+            return False
+
+        os.path.__dict__["exists"] = _win_exists
+        os.path.__dict__["lexists"] = _win_false
+        os.path.__dict__["isfile"] = _win_false
+        os.path.__dict__["isdir"] = _win_false
         _observer._install_stat_hooks(obs2)
+        assert not os.path.exists("win_exists.toml")
+        assert not os.path.lexists("win_lexists.toml")
+        assert not os.path.isfile("win_isfile.toml")
+        assert not os.path.isfile("src")  # exists as dir -> not absent
+        assert not os.path.isdir("win_isdir")
+        assert "win_exists.toml" in obs2.absent
+        assert "win_lexists.toml" in obs2.absent
+        assert "win_isfile.toml" in obs2.absent
+        assert "win_isdir" in obs2.absent
+        assert "src" not in obs2.absent
         with monkeypatch.context() as mp:
 
             def _boom_stat(path: object, **kw: object) -> os.stat_result:
@@ -455,6 +485,10 @@ def test_observer_p3_edge_branches(
     finally:
         os.stat = orig_stat
         os.lstat = orig_lstat
+        os.path.__dict__["exists"] = orig_exists
+        os.path.__dict__["lexists"] = orig_lexists
+        os.path.__dict__["isfile"] = orig_isfile
+        os.path.__dict__["isdir"] = orig_isdir
 
     # collect_raw_reads: conflicting file-stats across procs, malformed stat entry,
     # absent entry already in present_files or now existing on disk, and stat OSError.
