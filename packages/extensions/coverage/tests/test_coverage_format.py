@@ -1260,6 +1260,54 @@ def test_a_content_without_a_final_newline_carries_its_last_line() -> None:
     assert combined.files["packages/x/a.py"].entry.executed == {1, 3}
 
 
+def test_carry_memoises_line_map_and_reuses_target_index_across_many_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Many stale per-item parts diff each (old, new) content pair once."""
+    diff_calls: list[tuple[str, str]] = []
+    real_line_map = fmt._line_map
+
+    def counted_line_map(old: str, new: str) -> dict[int, int]:
+        diff_calls.append((old, new))
+        return real_line_map(old, new)
+
+    monkeypatch.setattr(fmt, "_line_map", counted_line_map)
+    source_calls: list[str] = []
+    missing = "e" * 40
+
+    def counted_source(digest: str) -> str:
+        source_calls.append(digest)
+        return "" if digest == missing else _source(digest)
+
+    kept_parts = [_kept(counts={1: 1, 2: 1}) for _ in range(5)]
+    stale_old = [
+        _at(
+            f"tests/t{i}.py",
+            OLD,
+            counts={1: 1, 5: 1},
+            branches=(Branch(2, 5, 0, 1),),
+        )
+        for i in range(12)
+    ]
+    stale_missing = [_at(f"tests/m{i}.py", missing, counts={1: 1}) for i in range(4)]
+    combined = fmt.merge(
+        [*kept_parts, *stale_old, *stale_missing],
+        {"packages/x/a.py": NEW},
+        source=counted_source,
+    )
+    assert combined.carried == 12
+    assert len(diff_calls) == 1
+    assert source_calls.count(OLD) == 1
+    assert source_calls.count(missing) == 1
+    merged = combined.files["packages/x/a.py"].entry
+    assert dict(merged.counts) == {1: 5, 2: 17, 6: 12}
+    assert merged.branches == (
+        Branch(3, 4, 0, 5),
+        Branch(3, 6, 1, 12, "line 3 didn't jump to line 6"),
+        Branch(6, -3, 0, 0, "line 6 didn't return from the function"),
+    )
+
+
 def test_fast_from_stored_and_stored_caches_preserve_refusals_and_cut_decodes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -18,6 +18,7 @@
       type="radio"
       name="__palette"
       id="__palette_{{ loop.index0 }}"
+      {% if loop.index0 == 0 %}checked{% endif %}
     >
     <span hidden></span>
   {% endfor %}
@@ -28,7 +29,6 @@
       role="radio"
       aria-checked="true"
       data-theme-option="system"
-      title="System theme"
       aria-label="System theme"
     >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -43,7 +43,6 @@
       role="radio"
       aria-checked="false"
       data-theme-option="light"
-      title="Light theme"
       aria-label="Light theme"
     >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -60,7 +59,6 @@
       role="radio"
       aria-checked="false"
       data-theme-option="dark"
-      title="Dark theme"
       aria-label="Dark theme"
     >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

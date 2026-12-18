@@ -10,8 +10,9 @@
     var cookieMatch = document.cookie.match(/(?:^|;\s*)livery-theme=(system|light|dark)(?:;|$)/);
     var cookieMode = cookieMatch ? cookieMatch[1] : null;
     var palette = __md_get("__palette");
-    if (cookieMode && modeMap.hasOwnProperty(cookieMode)) {
-      var idx = modeMap[cookieMode];
+    var desiredMode = cookieMode || (!palette ? "system" : null);
+    if (desiredMode && modeMap.hasOwnProperty(desiredMode)) {
+      var idx = modeMap[desiredMode];
       var target = document.getElementById("__palette_" + idx);
       if (target) {
         palette = {
@@ -23,7 +24,9 @@
             accent: target.getAttribute("data-md-color-accent"),
           },
         };
-        try { __md_set("__palette", palette); } catch (_) {}
+        if (cookieMode) {
+          try { __md_set("__palette", palette); } catch (_) {}
+        }
       }
     }
     var activeMode = cookieMode || (palette && typeof palette.index === "number" ? idxToMode[palette.index] : "system") || "system";

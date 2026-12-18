@@ -114,10 +114,65 @@
     });
   }
 
+  const SEARCH_MODAL_CSS = `
+    .e {
+      --alpha-light: 1 !important;
+      --alpha-lighter: 1 !important;
+    }
+    .p {
+      background-color: rgba(14, 16, 20, 0.52) !important;
+    }
+    .l {
+      background-color: var(--livery-surface) !important;
+      border-color: var(--livery-border-strong) !important;
+      border-radius: 10px !important;
+      box-shadow: 0 20px 54px rgba(0, 0, 0, 0.28) !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
+  `;
+
+  function patchSearchShadowRoots() {
+    if (!document.body) return false;
+    let patched = false;
+    for (const child of document.body.children) {
+      const sr = child.shadowRoot;
+      if (!sr) continue;
+      if (!sr.querySelector("style[data-livery-search]")) {
+        const style = document.createElement("style");
+        style.setAttribute("data-livery-search", "1");
+        style.textContent = SEARCH_MODAL_CSS;
+        sr.appendChild(style);
+      }
+      patched = true;
+    }
+    return patched;
+  }
+
+  let searchObserver = null;
+
+  function watchSearchModal() {
+    if (patchSearchShadowRoots() || searchObserver || !document.body) return;
+    searchObserver = new MutationObserver(() => {
+      if (patchSearchShadowRoots() && searchObserver) {
+        searchObserver.disconnect();
+        searchObserver = null;
+      }
+    });
+    searchObserver.observe(document.body, { childList: true });
+  }
+
   function init() {
     wireControls();
+    watchSearchModal();
     const mode = readStoredMode();
     selectMode(mode, false);
+    // Zensical's deferred bundle may settle palette radio state on the next tick.
+    window.setTimeout(() => {
+      patchSearchShadowRoots();
+      const current = readStoredMode();
+      selectMode(current, false);
+    }, 0);
   }
 
   if (document.readyState === "loading") {
