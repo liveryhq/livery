@@ -1,6 +1,6 @@
 # Gate, proof, merge-queue, and coverage soundness
 
-Status: in progress (P1 and P2 audited; P3 to P5 pending; Plan 3 derived from `../livery-review/REVIEW.md`, `workshop-proved.md`, `workshop-steps.md`, `workshop-ci.md`, `workshop-render.md`, `pytest-python.md`, `coverage.md`, `forge-github.md`, and `queue.md`; skips `PP1` which is owned by `notes/20261218-pytest-plugins-extraction-plan.md`).
+Status: in progress (P1, P2, and P3 audited; P4 and P5 pending; Plan 3 derived from `../livery-review/REVIEW.md`, `workshop-proved.md`, `workshop-steps.md`, `workshop-ci.md`, `workshop-render.md`, `pytest-python.md`, `coverage.md`, `forge-github.md`, and `queue.md`; skips `PP1` which is owned by `notes/20261218-pytest-plugins-extraction-plan.md`).
 
 ## Design principles
 
@@ -93,8 +93,13 @@ Each phase is scoped to land gate-green and merge alone.
   - Record `native_tool_versions` alongside `native_tools` using `toolroom.lock` versions so Phase P1's item-level `native_tools` comparison is populated on every observed run.
 
 **Acceptance:**
-- [ ] `fm test packages/workshop packages/extensions/pytest packages/extensions/python` exits 0 with regression tests proving: `unrecorded_fallback_fingerprint` keeps `.coveragerc`, `.github/workflows/*.yml`, and `scikit/build/core/**`; `_observer` and `_proved` produce identical directory digests for `.`, `packages/tools-site`, and `scikit/`; a terminated child process and a forked child calling `os._exit()` both set `unrecorded=True`; tracked `http_cache/` and `.coveragerc.jinja` stay in recorded read-sets; modifying a read file mid-test sets `unrecorded=True`; a shared PEP 420 third-party distribution appears in `dists`; creating a file probed via `Path.exists()`/`is_file()` invalidates the item.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/workshop packages/extensions/pytest packages/extensions/python` exits 0 with regression tests proving: `unrecorded_fallback_fingerprint` keeps `.coveragerc`, `.github/workflows/*.yml`, and `scikit/build/core/**`; `_observer` and `_proved` produce identical directory digests for `.`, `packages/tools-site`, and `scikit/`; a terminated child process and a forked child calling `os._exit()` both set `unrecorded=True`; tracked `http_cache/` and `.coveragerc.jinja` stay in recorded read-sets; modifying a read file mid-test sets `unrecorded=True`; a shared PEP 420 third-party distribution appears in `dists`; creating a file probed via `Path.exists()`/`is_file()` invalidates the item.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-18):**
+- Commands: `fm -C=.claude/worktrees/plan3-p3 test packages/extensions/pytest packages/workshop/tests/test_workshop_proved.py packages/workshop/tests/test_workshop_p3_soundness.py packages/extensions/python` (exit 0), `fm -C=.claude/worktrees/plan3-p3 check` (exit 0 after rebasing onto `main`).
+- Contracts checked: Ground-truth contracts 4 and 7 intact (`_observer.py` keeps zero top-level `livery.workshop` / `pathlib` / `importlib.metadata` imports; `dir_listing_digest` is the single canonical implementation shared by `_proved.py`, `_observer.py`, and `_runner.py`; `packages/extensions/pytest` coverage 99.6% locally with only Windows `not hasattr(os, "register_at_fork")` uncovered on macOS).
+- Verdict: ready to merge.
 
 ### Phase P4: GitHub pagination, check-run deduplication, and merge-queue batch verification
 

@@ -448,6 +448,7 @@ if TYPE_CHECKING:
     from livery.workshop._proved import (
         stamp_batch_proved_trees as stamp_batch_proved_trees,
     )
+    from livery.workshop._proved import tracked_repo_paths as tracked_repo_paths
     from livery.workshop._proved import (
         unrecorded_fallback_fingerprint as unrecorded_fallback_fingerprint,
     )
@@ -1099,6 +1100,7 @@ __all__ = [
     "this_host",
     "this_repository",
     "tool_receipts",
+    "tracked_repo_paths",
     "trigger_runs",
     "undeployed",
     "unrecorded_fallback_fingerprint",
@@ -1307,6 +1309,7 @@ _EXPORTS: dict[str, str] = {
     "derive_version": "livery.workshop._versions",
     "detect_item_escapes": "livery.workshop._proved",
     "dir_listing_digest": "livery.workshop._proved",
+    "tracked_repo_paths": "livery.workshop._proved",
     "discover_packages": "livery.workshop._packages",
     "discover_release": "livery.workshop._publish",
     "distribution_of": "livery.workshop._extensions",

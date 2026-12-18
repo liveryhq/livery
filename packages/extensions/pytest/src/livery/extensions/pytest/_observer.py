@@ -20,7 +20,7 @@ import threading
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
     from pathlib import Path, PureWindowsPath
     from types import FrameType
     from typing import Any
@@ -58,11 +58,24 @@ def _is_ignored_entry(name: str) -> bool:
     """Whether path component *name* is an ephemeral VCS, cache, or profile entry."""
     return (
         name in _IGNORED_DIRS
-        or name.endswith("_cache")
+        or (name.startswith(".") and name.endswith("_cache"))
         or name == ".coverage"
         or name.startswith(".coverage.")
         or name.startswith("fm-profile")
     )
+
+
+def _is_always_ignored_relative(relative: str) -> bool:
+    """Whether *relative* lives under a VCS or internal tool dir never tracked."""
+    return any(part in _IGNORED_DIRS for part in relative.split("/"))
+
+
+#: Original unpatched ``os.stat`` / ``os.lstat`` callables used internally by
+#: the observer so its own path checks never recurse through the probe wrapper.
+_ORIG_STAT = os.stat
+_ORIG_LSTAT = os.lstat
+
+_DIST_FILE_CACHE: dict[str, tuple[str, str]] | None = None
 
 
 #: Config filenames that pytest's own upward discovery probes before tests run.
@@ -333,6 +346,53 @@ def _env_has_observer(env: Any) -> bool:
     return False
 
 
+def _is_framework_stat_probe(*, max_depth: int = 12) -> bool:
+    """Whether the immediate caller of a missing-path stat probe is a framework.
+
+    Skips thin stdlib path wrapper frames (``posixpath``, ``ntpath``,
+    ``genericpath``, ``pathlib``, ``os``) to inspect the actual caller: if
+    that caller belongs to ``importlib``, ``_pytest``, ``pluggy``,
+    ``iniconfig``, ``coverage``, ``site``, ``pkgutil``, or ``linecache``,
+    the missing-file probe is internal framework machinery rather than user
+    or test code.
+    """
+    frame: FrameType | None = sys._getframe(2)
+    depth = 0
+    while frame is not None and depth < max_depth:
+        filename = frame.f_code.co_filename.replace("\\", "/").lower()
+        if (
+            filename.endswith(
+                (
+                    "/posixpath.py",
+                    "/ntpath.py",
+                    "/genericpath.py",
+                    "/os.py",
+                    "/pathlib.py",
+                    "/pathlib/__init__.py",
+                    "/pathlib/_local.py",
+                    "/pathlib/_abc.py",
+                    "/_observer.py",
+                )
+            )
+            or "/pathlib/" in filename
+        ):
+            frame = frame.f_back
+            depth += 1
+            continue
+        return (
+            "importlib._bootstrap" in filename
+            or "/importlib/" in filename
+            or "/importlib_metadata/" in filename
+            or "/_pytest/" in filename
+            or "/pluggy/" in filename
+            or "/iniconfig/" in filename
+            or "/coverage/" in filename
+            or filename.endswith(("/site.py", "/pkgutil.py", "/linecache.py"))
+            or "zipimport" in filename
+        )
+    return False
+
+
 class _ProcessObserver:
     """In-process audit collector for one observed Python process."""
 
@@ -347,20 +407,33 @@ class _ProcessObserver:
             self._root_prefix.lower() if _HOST_IS_NT else self._root_prefix
         )
         self.out_dir = os.fspath(out_dir)
+        out_real = os.path.realpath(_strip_windows_prefix(self.out_dir))
+        self._out_prefix_cmp = (
+            (out_real if out_real.endswith(sep) else out_real + sep).lower()
+            if _HOST_IS_NT
+            else (out_real if out_real.endswith(sep) else out_real + sep)
+        )
         self.pid = os.getpid()
         self.ppid = os.getppid()
         self.files: set[str] = set()
+        self.absent: set[str] = set()
         self.dirs: set[str] = set()
+        self.file_stats: dict[str, list[int]] = {}
         self.native_tools: set[str] = set()
         self.spawned_python_children = 0
         self.lost_child_hook = False
+        self.forked = False
+        self.mutated_files: set[str] = set()
         self._seen_open: set[str] = set()
+        self._seen_absent: set[str] = set()
         self._seen_dir: set[str] = set()
         self._dir_cache: dict[str, str] = {}
         self._lock = threading.Lock()
 
-    def _normalize(self, text: str, *, allow_root: bool) -> str | None:
-        """Fast path-to-repo-relative normalization using cached parent resolutions."""
+    def _normalize_with_resolved(
+        self, text: str, *, allow_root: bool
+    ) -> tuple[str | None, str]:
+        """Return ``(repo_relative_or_None, realpath)`` using cached parent dirs."""
         cleaned = _strip_windows_prefix(text)
         if not os.path.isabs(cleaned):
             cleaned = os.path.join(os.getcwd(), cleaned)
@@ -379,12 +452,19 @@ class _ProcessObserver:
         else:
             resolved = os.path.realpath(cleaned)
         cmp = resolved.lower() if _HOST_IS_NT else resolved
+        if cmp.startswith(self._out_prefix_cmp):
+            return None, resolved
         if cmp == self._root_cmp:
-            return "." if allow_root else None
+            return ("." if allow_root else None), resolved
         if not cmp.startswith(self._root_prefix_cmp):
-            return None
+            return None, resolved
         rel = resolved[len(self._root_prefix) :].replace("\\", "/")
-        return None if _is_ignored_relative(rel) else rel
+        return (None if _is_always_ignored_relative(rel) else rel), resolved
+
+    def _normalize(self, text: str, *, allow_root: bool) -> str | None:
+        """Fast path-to-repo-relative normalization using cached parent resolutions."""
+        rel, _resolved = self._normalize_with_resolved(text, allow_root=allow_root)
+        return rel
 
     def write_alive(self) -> None:
         """Record that this process loaded the observer hook at startup."""
@@ -395,8 +475,24 @@ class _ProcessObserver:
         except OSError:
             pass
 
+    def mark_forked(self) -> None:
+        """Record that this process called ``os.fork`` (or ``os.forkpty``)."""
+        prev_busy = getattr(_LOCAL, "busy", False)
+        _LOCAL.busy = True
+        try:
+            with self._lock:
+                self.forked = True
+            flag = os.path.join(self.out_dir, f"forked-{os.getpid()}.flag")
+            try:
+                with open(flag, "w", encoding="utf-8") as handle:
+                    handle.write("1")
+            except OSError:
+                pass
+        finally:
+            _LOCAL.busy = prev_busy
+
     def audit(self, event: str, args: tuple[Any, ...]) -> None:
-        """`sys.addaudithook` callback recording reads, listings, and spawns."""
+        """`sys.addaudithook` callback recording reads, listings, forks, and spawns."""
         if getattr(_LOCAL, "busy", False):
             return
         _LOCAL.busy = True
@@ -407,6 +503,32 @@ class _ProcessObserver:
                 self._on_listdir(args)
             elif event == "subprocess.Popen":
                 self._on_popen(args)
+            elif event in ("os.fork", "os.forkpty"):
+                self.mark_forked()
+        finally:
+            _LOCAL.busy = False
+
+    def _on_stat_miss(self, raw_path: Any) -> None:
+        """Record a missing-path existence probe under ``self.root``."""
+        if getattr(_LOCAL, "busy", False):
+            return
+        if not isinstance(raw_path, (str, bytes, os.PathLike)):
+            return
+        _LOCAL.busy = True
+        try:
+            text = os.fsdecode(raw_path)
+            if not text:
+                return
+            key = text if os.path.isabs(text) else f"{os.getcwd()}\0{text}"
+            if key in self._seen_absent:
+                return
+            if _is_framework_stat_probe():
+                return
+            rel = self._normalize(text, allow_root=False)
+            if rel is not None:
+                with self._lock:
+                    self._seen_absent.add(key)
+                    self.absent.add(rel)
         finally:
             _LOCAL.busy = False
 
@@ -414,29 +536,42 @@ class _ProcessObserver:
         raw_path, mode = args[0], args[1]
         if not isinstance(raw_path, (str, bytes, os.PathLike)):
             return
-        if (
-            isinstance(mode, str)
-            and mode
-            and mode[0] in ("w", "a", "x")
-            and "+" not in mode
-        ):
-            return
         text = os.fsdecode(raw_path)
         if not text or (text[0] == "<" and text[-1] == ">"):
             return
         is_abs = os.path.isabs(text)
-        if mode is None:
+        write_only = False
+        may_write = False
+        if isinstance(mode, str) and mode:
+            if mode[0] in ("w", "a", "x"):
+                may_write = True
+                write_only = "+" not in mode
+            elif "+" in mode:
+                may_write = True
+        elif mode is None:
             # Raw os.open(..., dir_fd=...) fires with mode=None and a bare
             # relative entry name whose base directory is not in the audit args.
             if not is_abs:
                 return
             flags = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
-            if flags & (os.O_WRONLY | os.O_CREAT | os.O_TRUNC) and not (
-                flags & os.O_RDWR
-            ):
-                return
+            if flags & (os.O_WRONLY | os.O_CREAT | os.O_TRUNC):
+                may_write = True
+                write_only = not (flags & os.O_RDWR)
+            elif flags & os.O_RDWR:
+                may_write = True
+        if write_only:
+            rel_w = self._normalize(text, allow_root=False)
+            if rel_w is not None and rel_w in self.file_stats:
+                with self._lock:
+                    self.mutated_files.add(rel_w)
+            return
         key = text if is_abs else f"{os.getcwd()}\0{text}"
         if key in self._seen_open:
+            if may_write:
+                rel_rw = self._normalize(text, allow_root=False)
+                if rel_rw is not None and rel_rw in self.file_stats:
+                    with self._lock:
+                        self.mutated_files.add(rel_rw)
             return
         if (
             os.path.basename(text) in _PYTEST_CONFIG_NAMES
@@ -445,10 +580,25 @@ class _ProcessObserver:
             return
         with self._lock:
             self._seen_open.add(key)
-        rel = self._normalize(text, allow_root=False)
+        rel, resolved = self._normalize_with_resolved(text, allow_root=False)
         if rel is not None:
+            stat_pair: list[int] | None = None
+            try:
+                st = _ORIG_STAT(resolved)
+            except OSError:
+                st = None
+            if st is not None:
+                stat_pair = [st.st_size, st.st_mtime_ns]
             with self._lock:
                 self.files.add(rel)
+                if stat_pair is not None:
+                    prev = self.file_stats.get(rel)
+                    if prev is None:
+                        self.file_stats[rel] = stat_pair
+                    elif prev != stat_pair:
+                        self.mutated_files.add(rel)
+                if may_write and rel in self.file_stats:
+                    self.mutated_files.add(rel)
 
     def _on_listdir(self, args: tuple[Any, ...]) -> None:
         raw_path = args[0] if args and args[0] is not None else os.getcwd()
@@ -506,21 +656,30 @@ class _ProcessObserver:
         try:
             first_party_roots: set[str] = set()
             imported_tops: set[str] = set()
+            external_files: set[str] = set()
             for mod_name, mod in list(sys.modules.items()):
                 top = mod_name.split(".", 1)[0]
                 mod_file = getattr(mod, "__file__", None)
                 if isinstance(mod_file, str) and mod_file:
-                    rel = self._normalize(mod_file, allow_root=False)
+                    rel, resolved = self._normalize_with_resolved(
+                        mod_file, allow_root=False
+                    )
                     if rel is not None:
                         self.files.add(rel)
                         first_party_roots.add(top)
                         continue
+                    external_files.add(resolved)
                 imported_tops.add(top)
             payload = {
+                "absent": sorted(self.absent),
                 "dirs": sorted(self.dirs),
+                "external-module-files": sorted(external_files),
+                "file-stats": dict(sorted(self.file_stats.items())),
                 "files": sorted(self.files),
+                "forked": self.forked,
                 "imported-tops": sorted(imported_tops - first_party_roots),
                 "lost-child-hook": self.lost_child_hook,
+                "mutated-files": sorted(self.mutated_files),
                 "native-tools": sorted(self.native_tools),
                 "pid": self.pid,
                 "ppid": self.ppid,
@@ -533,6 +692,65 @@ class _ProcessObserver:
             os.replace(tmp, target)
         finally:
             _LOCAL.busy = False
+
+
+def _install_stat_hooks(observer: _ProcessObserver) -> None:
+    """Wrap ``os.stat``, ``os.lstat``, and ``os.path`` existence probes.
+
+    On Windows, Python 3.12+ binds ``ntpath.{exists,lexists,isfile,isdir}`` to
+    native ``nt._path_*`` C helpers that bypass ``os.stat`` and ``os.lstat``,
+    so wrapping ``os.path`` probes captures ``Path.exists()``/``is_file()``/
+    ``is_dir()`` misses uniformly across POSIX and Windows.
+    """
+    orig_stat = _ORIG_STAT
+    orig_lstat = _ORIG_LSTAT
+    orig_exists = os.path.exists
+    orig_lexists = os.path.lexists
+    orig_isfile = os.path.isfile
+    orig_isdir = os.path.isdir
+
+    def _observed_stat(
+        path: Any,
+        *,
+        dir_fd: int | None = None,
+        follow_symlinks: bool = True,
+    ) -> os.stat_result:
+        try:
+            return orig_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+        except FileNotFoundError:
+            if dir_fd is None:
+                observer._on_stat_miss(path)
+            raise
+
+    def _observed_lstat(path: Any, *, dir_fd: int | None = None) -> os.stat_result:
+        try:
+            return orig_lstat(path, dir_fd=dir_fd)
+        except FileNotFoundError:
+            if dir_fd is None:
+                observer._on_stat_miss(path)
+            raise
+
+    def _wrap_probe(fn: Any, *, check_exists: Any | None = None) -> Any:
+        def _observed(path: Any) -> bool:
+            found = bool(fn(path))
+            if not found and (check_exists is None or not check_exists(path)):
+                observer._on_stat_miss(path)
+            return found
+
+        _observed.__name__ = fn.__name__
+        _observed.__doc__ = fn.__doc__
+        return _observed
+
+    _observed_stat.__name__ = orig_stat.__name__
+    _observed_stat.__doc__ = orig_stat.__doc__
+    _observed_lstat.__name__ = orig_lstat.__name__
+    _observed_lstat.__doc__ = orig_lstat.__doc__
+    os.__dict__["stat"] = _observed_stat
+    os.__dict__["lstat"] = _observed_lstat
+    os.path.__dict__["exists"] = _wrap_probe(orig_exists)
+    os.path.__dict__["lexists"] = _wrap_probe(orig_lexists)
+    os.path.__dict__["isfile"] = _wrap_probe(orig_isfile, check_exists=orig_exists)
+    os.path.__dict__["isdir"] = _wrap_probe(orig_isdir, check_exists=orig_exists)
 
 
 def start() -> bool:
@@ -559,6 +777,9 @@ def start() -> bool:
     observer = _ProcessObserver(root_raw, out_raw)
     _ACTIVE = True
     observer.write_alive()
+    if hasattr(os, "register_at_fork"):
+        os.register_at_fork(before=observer.mark_forked)
+    _install_stat_hooks(observer)
     sys.addaudithook(observer.audit)
     atexit.register(observer.flush)
     return True
@@ -680,16 +901,62 @@ def _expand_dist_closure(
     return resolved
 
 
-def _dir_digest(root: Path, relative: str) -> str:
-    import hashlib
+def _dist_by_file() -> dict[str, tuple[str, str]]:
+    """Cached map from resolved installed file path to ``(norm_dist, version)``.
 
-    target = root if relative in ("", ".") else root / relative
-    if not target.is_dir():
-        return "missing"
-    names = sorted(
-        entry.name for entry in target.iterdir() if not _is_ignored_entry(entry.name)
-    )
-    return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
+    Maps every file listed in each distribution's ``RECORD`` so modules in a
+    shared PEP 420 namespace (such as ``livery.*``) resolve to the exact
+    installed distribution owning that file rather than colliding on top-level
+    namespace names.
+    """
+    global _DIST_FILE_CACHE
+    if _DIST_FILE_CACHE is not None:
+        return _DIST_FILE_CACHE
+    import importlib.metadata
+
+    resolved: dict[str, tuple[str, str]] = {}
+    for dist in importlib.metadata.distributions():
+        name = dist.name
+        if not name:
+            continue
+        norm = name.lower().replace("_", "-")
+        ver = dist.version
+        for entry in dist.files or ():
+            raw = os.path.realpath(str(dist.locate_file(entry)))
+            key = raw.lower() if _HOST_IS_NT else raw
+            resolved.setdefault(key, (norm, ver))
+    _DIST_FILE_CACHE = resolved
+    return resolved
+
+
+def _lookup_external_dist(
+    path: str, by_file: dict[str, tuple[str, str]]
+) -> tuple[str, str] | None:
+    """Resolve an external module file path via *by_file* (handling ``.pyc`` too)."""
+    norm = os.path.realpath(path)
+    key = norm.lower() if _HOST_IS_NT else norm
+    hit = by_file.get(key)
+    if hit is not None:
+        return hit
+    parent, filename = os.path.split(norm)
+    if os.path.basename(parent) == "__pycache__" and filename.endswith(".pyc"):
+        stem = filename.split(".", 1)[0]
+        source = os.path.join(os.path.dirname(parent), f"{stem}.py")
+        src_key = source.lower() if _HOST_IS_NT else source
+        return by_file.get(src_key)
+    return None
+
+
+def _dir_digest(
+    root: Path,
+    relative: str,
+    *,
+    tracked: Collection[str] | None = None,
+) -> str:
+    """Delegate directory-listing digests to `livery.workshop.dir_listing_digest`."""
+    from livery.workshop import dir_listing_digest
+
+    return dir_listing_digest(root, relative, tracked=tracked)
 
 
 def _normalize_relpath(raw: str) -> str:
@@ -704,69 +971,148 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
     """Merge every process trace in *out_dir* into one `RawReads` for *item*."""
     import hashlib
 
+    from livery.workshop import tracked_repo_paths
+
     procs: list[dict[str, Any]] = []
     alive_pids: set[int] = set()
-    for flag in sorted(out_dir.glob("alive-*-*.flag")):
+    proc_pids: set[int] = set()
+    corrupt_trace = False
+    for flag in sorted(out_dir.glob("alive-*-*.flag"), key=lambda p: p.as_posix()):
         parts = flag.stem.split("-")
         if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
             alive_pids.add(int(parts[1]))
-    for trace in sorted(out_dir.glob("proc-*-*.json")):
+    for trace in sorted(out_dir.glob("proc-*-*.json"), key=lambda p: p.as_posix()):
         try:
             data = json.loads(trace.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            corrupt_trace = True
             continue
         if isinstance(data, dict):
             procs.append(data)
             pid = int(data.get("pid", 0))
             if pid:
-                alive_pids.add(pid)
+                proc_pids.add(pid)
+        else:
+            corrupt_trace = True
 
     all_files: set[str] = set()
+    all_absent: set[str] = set()
     all_dirs: set[str] = set()
     all_dists: dict[str, str] = {}
     all_tops: set[str] = set()
+    all_external_files: set[str] = set()
     all_tools: set[str] = set()
-    unrecorded = not procs
+    all_mutated: set[str] = set()
+    recorded_stats: dict[str, tuple[int, int]] = {}
+    unrecorded = (not procs) or corrupt_trace or any(out_dir.glob("forked*.flag"))
     total_spawned = 0
     for proc in procs:
         all_files.update(str(p) for p in proc.get("files", ()))
+        all_absent.update(str(p) for p in proc.get("absent", ()))
         all_dirs.update(str(d) for d in proc.get("dirs", ()))
         raw_tops = proc.get("imported-tops")
         if isinstance(raw_tops, list):
             all_tops.update(str(t) for t in raw_tops)
+        raw_ext = proc.get("external-module-files")
+        if isinstance(raw_ext, list):
+            all_external_files.update(str(p) for p in raw_ext)
+        raw_mut = proc.get("mutated-files")
+        if isinstance(raw_mut, list):
+            all_mutated.update(str(p) for p in raw_mut)
+        raw_stats = proc.get("file-stats")
+        if isinstance(raw_stats, dict):
+            for rel_key, raw_pair in raw_stats.items():
+                if (
+                    isinstance(raw_pair, list)
+                    and len(raw_pair) == 2
+                    and isinstance(raw_pair[0], int)
+                    and isinstance(raw_pair[1], int)
+                ):
+                    pair = (raw_pair[0], raw_pair[1])
+                    key_str = str(rel_key)
+                    prev = recorded_stats.get(key_str)
+                    if prev is None:
+                        recorded_stats[key_str] = pair
+                    elif prev != pair:
+                        all_mutated.add(key_str)
         all_tools.update(str(t) for t in proc.get("native-tools", ()))
-        if proc.get("lost-child-hook"):
+        if proc.get("lost-child-hook") or proc.get("forked"):
             unrecorded = True
         total_spawned += int(proc.get("spawned-python-children", 0))
+
+    if all_external_files:
+        by_file = _dist_by_file()
+        for ext_file in sorted(all_external_files):
+            hit = _lookup_external_dist(ext_file, by_file)
+            if hit is not None:
+                all_dists.setdefault(hit[0], hit[1])
     if all_tops:
         by_top = _dist_versions_by_top()
         for top in sorted(all_tops):
             for norm, ver in by_top.get(top, ()):
                 all_dists.setdefault(norm, ver)
-        if all_dists:
-            all_dists = _expand_dist_closure(all_dists, _dist_dependency_graph())
-    # Every spawned Python child must register in out_dir (counting by distinct
-    # alive PIDs rather than direct PPID so Windows venv launcher shims do not
-    # break the parent-child link).
-    if total_spawned > 0 and len(alive_pids) < 1 + total_spawned:
+    if all_dists:
+        all_dists = _expand_dist_closure(all_dists, _dist_dependency_graph())
+
+    # Every process that started (alive flag) must also have flushed a proc
+    # trace, and every spawned Python child must have completed and flushed.
+    if alive_pids - proc_pids:
+        unrecorded = True
+    if total_spawned > 0 and len(proc_pids) < 1 + total_spawned:
         unrecorded = True
 
+    tracked_files, tracked_dirs = tracked_repo_paths(root)
     norm_item = _normalize_relpath(item)
     all_files.add(norm_item)
 
+    if any(
+        rel == norm_item or rel in tracked_files or not _is_ignored_relative(rel)
+        for rel in all_mutated
+    ):
+        unrecorded = True
+
     present_files: dict[str, str] = {}
-    absent_files: list[str] = []
+    absent_files: set[str] = set()
     for rel in sorted(all_files):
+        if rel != norm_item and rel not in tracked_files and _is_ignored_relative(rel):
+            continue
         full = root / rel
         if full.is_file():
-            present_files[rel] = hashlib.sha256(full.read_bytes()).hexdigest()
+            try:
+                st = full.stat()
+                content = full.read_bytes()
+            except OSError:
+                unrecorded = True
+                continue
+            expected_stat = recorded_stats.get(rel)
+            if (
+                expected_stat is not None
+                and (st.st_size, st.st_mtime_ns) != expected_stat
+            ):
+                unrecorded = True
+            present_files[rel] = hashlib.sha256(content).hexdigest()
         elif not full.exists():
-            absent_files.append(rel)
+            if rel in recorded_stats:
+                unrecorded = True
+            else:
+                absent_files.add(rel)
 
-    dir_digests = {rel: _dir_digest(root, rel) for rel in sorted(all_dirs)}
+    for rel in sorted(all_absent):
+        if rel in present_files:
+            continue
+        if rel not in tracked_files and _is_ignored_relative(rel):
+            continue
+        if not (root / rel).exists():
+            absent_files.add(rel)
+
+    dir_digests = {
+        rel: _dir_digest(root, rel, tracked=tracked_files)
+        for rel in sorted(all_dirs)
+        if rel == "." or rel in tracked_dirs or not _is_ignored_relative(rel)
+    }
     return RawReads(
         files=present_files,
-        absent=tuple(absent_files),
+        absent=tuple(sorted(absent_files)),
         dirs=dir_digests,
         dists=dict(sorted(all_dists.items())),
         native_tools=tuple(sorted(all_tools)),
