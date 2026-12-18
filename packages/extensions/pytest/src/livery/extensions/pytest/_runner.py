@@ -33,7 +33,6 @@ from livery.extensions.pytest._guard import VARIABLE as GUARD_VARIABLE
 from livery.extensions.pytest._observer import (
     OBSERVER_VARIABLE,
     RawReads,
-    _dir_digest,
     _is_ignored_relative,
     _normalize_relpath,
     collect_raw_reads,
@@ -52,6 +51,7 @@ from livery.workshop import (
     checkout_time,
     ci_run,
     detect_item_escapes,
+    dir_listing_digest,
     discover_packages,
     item_selection_disabled,
     native_tool_versions_for,
@@ -62,6 +62,7 @@ from livery.workshop import (
     record_selection_measure,
     record_target_verdicts,
     shadow_select_items,
+    tracked_repo_paths,
     unrecorded_fallback_fingerprint,
     unrecorded_fallback_mode,
     workspace_suite,
@@ -575,6 +576,7 @@ def declared_test_reads(
     absent: set[str] = set()
     dirs: dict[str, str] = {}
     pkg_dir = root if package_path in ("", ".") else root / package_path
+    tracked_files, tracked_dirs = tracked_repo_paths(root)
 
     for raw in patterns:
         if raw.startswith("//"):
@@ -596,15 +598,21 @@ def declared_test_reads(
             if not parent_dir.is_dir():
                 absent.add(parent_rel)
                 continue
-            dirs[parent_rel] = _dir_digest(root, parent_rel)
-            for matched in sorted(base_dir.glob(sub)):
+            dirs[parent_rel] = dir_listing_digest(
+                root, parent_rel, tracked=tracked_files
+            )
+            for matched in sorted(base_dir.glob(sub), key=lambda p: p.as_posix()):
                 m_rel = matched.relative_to(root).as_posix()
-                if _is_ignored_relative(m_rel):
+                if (
+                    m_rel not in tracked_files
+                    and m_rel not in tracked_dirs
+                    and _is_ignored_relative(m_rel)
+                ):
                     continue
                 if matched.is_file():
                     present[m_rel] = _file_sha256(matched)
                 else:
-                    dirs[m_rel] = _dir_digest(root, m_rel)
+                    dirs[m_rel] = dir_listing_digest(root, m_rel, tracked=tracked_files)
             continue
 
         target = base_dir / sub
@@ -612,11 +620,11 @@ def declared_test_reads(
         if target.is_file():
             present[rel] = _file_sha256(target)
         elif target.is_dir():
-            dirs[rel] = _dir_digest(root, rel)
+            dirs[rel] = dir_listing_digest(root, rel, tracked=tracked_files)
             for child in sorted(target.rglob("*"), key=lambda p: p.as_posix()):
                 if child.is_file():
                     c_rel = child.relative_to(root).as_posix()
-                    if not _is_ignored_relative(c_rel):
+                    if c_rel in tracked_files or not _is_ignored_relative(c_rel):
                         present[c_rel] = _file_sha256(child)
         else:
             absent.add(rel)

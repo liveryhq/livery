@@ -310,11 +310,83 @@ def _is_ignored_dir_entry(name: str) -> bool:
             "site",
             "node_modules",
         )
-        or name.endswith("_cache")
+        or (name.startswith(".") and name.endswith("_cache"))
         or name == ".coverage"
         or name.startswith(".coverage.")
         or name.startswith("fm-profile")
     )
+
+
+_TRACKED_CACHE: dict[
+    Path, tuple[tuple[int, int, int], frozenset[str], frozenset[str]]
+] = {}
+
+
+def _git_index_stamp(root: Path) -> tuple[int, int, int] | None:
+    """Cache stamp ``(ino, mtime_ns, size)`` for *root*'s git index, or ``None``."""
+    dot_git = root / ".git"
+    if dot_git.is_dir():
+        index = dot_git / "index"
+    elif dot_git.is_file():
+        try:
+            text = dot_git.read_text("utf-8").strip()
+        except OSError:
+            return None
+        if not text.startswith("gitdir:"):
+            return None
+        raw_dir = text.partition(":")[2].strip()
+        gitdir = Path(raw_dir)
+        if not gitdir.is_absolute():
+            gitdir = (root / gitdir).resolve()
+        index = gitdir / "index"
+    else:
+        return None
+    try:
+        st = index.stat()
+    except OSError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _ancestor_dirs(paths: Iterable[str]) -> frozenset[str]:
+    """All non-empty POSIX ancestor directory paths of *paths*."""
+    dirs: set[str] = set()
+    for rel in paths:
+        cur = rel.rpartition("/")[0]
+        while cur and cur not in dirs:
+            dirs.add(cur)
+            cur = cur.rpartition("/")[0]
+    return frozenset(dirs)
+
+
+def tracked_repo_paths(root: Path) -> tuple[frozenset[str], frozenset[str]]:
+    """Return ``(tracked_files, tracked_dirs)`` for git repo *root*.
+
+    Returns empty sets when *root* is not a git repository or ``git ls-files``
+    cannot run. Cached per resolved root and git index stat stamp.
+    """
+    if not (root / ".git").exists():
+        return frozenset(), frozenset()
+    resolved = root.resolve()
+    stamp = _git_index_stamp(resolved)
+    if stamp is not None:
+        cached = _TRACKED_CACHE.get(resolved)
+        if cached is not None and cached[0] == stamp:
+            return cached[1], cached[2]
+    res = git.call(resolved, "ls-files", "-z", "--cached")
+    if res.code != 0:
+        return frozenset(), frozenset()
+    tracked_files = frozenset(
+        norm
+        for raw in res.stdout.split("\0")
+        if raw and (norm := _normalize_relpath(raw))
+    )
+    tracked_dirs = _ancestor_dirs(tracked_files)
+    if stamp is not None:
+        if len(_TRACKED_CACHE) >= 64:
+            _TRACKED_CACHE.clear()
+        _TRACKED_CACHE[resolved] = (stamp, tracked_files, tracked_dirs)
+    return tracked_files, tracked_dirs
 
 
 def _gitignore_dir_names(root: Path) -> frozenset[str]:
@@ -341,18 +413,42 @@ def _gitignore_dir_names(root: Path) -> frozenset[str]:
     return frozenset(names)
 
 
-def dir_listing_digest(root: Path, relative: str) -> str:
-    """SHA-256 of sorted direct entry names under ``root / relative``."""
-    target = root if relative in ("", ".") else root / relative
+def dir_listing_digest(
+    root: Path,
+    relative: str,
+    *,
+    tracked: Collection[str] | None = None,
+) -> str:
+    """SHA-256 of sorted direct entry names under ``root / relative``.
+
+    Drops only untracked ephemeral/ignored entries; tracked files and
+    directories containing tracked files (including names such as ``build``,
+    ``dist``, ``site``, or ``node_modules``) are always retained.
+    """
+    norm_rel = _normalize_relpath(relative)
+    target = root if not norm_rel else root / norm_rel
     if not target.is_dir():
         return "missing"
+    if tracked is not None:
+        tracked_files = frozenset(
+            norm for raw in tracked if raw and (norm := _normalize_relpath(raw))
+        )
+        tracked_dirs = _ancestor_dirs(tracked_files)
+    else:
+        tracked_files, tracked_dirs = tracked_repo_paths(root)
     extra_ignored = _gitignore_dir_names(root)
     try:
-        names = sorted(
-            entry.name
-            for entry in target.iterdir()
-            if not _is_ignored_dir_entry(entry.name) and entry.name not in extra_ignored
-        )
+        names: list[str] = []
+        for entry in target.iterdir():
+            name = entry.name
+            entry_rel = name if not norm_rel else f"{norm_rel}/{name}"
+            if (
+                entry_rel in tracked_files
+                or entry_rel in tracked_dirs
+                or (not _is_ignored_dir_entry(name) and name not in extra_ignored)
+            ):
+                names.append(name)
+        names.sort()
     except OSError:
         return "unreadable"
     return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
@@ -379,18 +475,37 @@ def unrecorded_fallback_mode(root: Path) -> str:
 
 
 def _workspace_nonignored_files(root: Path) -> tuple[str, ...]:
-    """Sorted repo-relative regular files in *root*, respecting ``.gitignore``."""
+    """Sorted repo-relative regular files in *root*, respecting ``.gitignore``.
+
+    Tracked files are never dropped by ephemeral directory-name filters (so
+    tracked paths such as ``scikit/build/core/**`` and dotfiles remain in
+    fallback fingerprints); ephemeral filters apply to untracked files alone.
+    """
     if (root / ".git").exists():
-        res = git.call(
-            root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"
+        tracked_res = git.call(root, "ls-files", "-z", "--cached")
+        untracked_res = git.call(
+            root, "ls-files", "-z", "--others", "--exclude-standard"
         )
-        if res.code == 0:
+        if tracked_res.code == 0 and untracked_res.code == 0:
             found: list[str] = []
-            for raw in res.stdout.split("\0"):
+            for raw in tracked_res.stdout.split("\0"):
                 if not raw:
                     continue
                 rel = _normalize_relpath(raw)
-                if any(_is_ignored_dir_entry(part) for part in rel.split("/")):
+                if not rel:
+                    continue
+                base = rel.rsplit("/", 1)[-1]
+                if base == ".coverage" or base.startswith(".coverage."):
+                    continue
+                if (root / rel).is_file():
+                    found.append(rel)
+            for raw in untracked_res.stdout.split("\0"):
+                if not raw:
+                    continue
+                rel = _normalize_relpath(raw)
+                if not rel or any(
+                    _is_ignored_dir_entry(part) for part in rel.split("/")
+                ):
                     continue
                 if (root / rel).is_file():
                     found.append(rel)
