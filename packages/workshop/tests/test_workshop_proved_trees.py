@@ -515,6 +515,96 @@ def test_sweep_proved_store_prunes_orphan_reads_and_expired_kept_parts(
     assert _proved.sweep_proved_store(work, dry_run=False, now=now, store=store) == []
 
 
+def test_sweep_proved_store_prunes_deleted_local_test_items(tmp_path: Path) -> None:
+    """Local sweep drops deleted .py item rows and their orphaned read-set blobs."""
+    work, store = _init_repo_with_remote(tmp_path)
+    (work / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    live_test = work / "packages" / "pkg" / "tests" / "test_live.py"
+    live_test.parent.mkdir(parents=True)
+    live_test.write_text("def test_ok() -> None:\n    assert True\n")
+
+    plat = _proved.Platform(os="darwin", image="local", python="3.14.0")
+    sha = git.head_sha(work)
+    live_rs = _proved.ItemReadSet(
+        files={"packages/pkg/tests/test_live.py": "1"}, dirs={}
+    )
+    dead_rs = _proved.ItemReadSet(
+        files={"packages/pkg/tests/test_gone.py": "2"}, dirs={}
+    )
+    observations = [
+        _proved.Observation(
+            step="test.pytest",
+            target="packages/pkg/tests/test_live.py",
+            verdict="green",
+            fingerprint=live_rs.fingerprint(),
+            platform=plat,
+            run="local",
+            sha=sha,
+            branch="main",
+            read_set=live_rs,
+        ),
+        _proved.Observation(
+            step="test.pytest",
+            target="packages/pkg/tests/test_gone.py",
+            verdict="green",
+            fingerprint=dead_rs.fingerprint(),
+            platform=plat,
+            run="local",
+            sha=sha,
+            branch="main",
+            read_set=dead_rs,
+        ),
+        _proved.Observation(
+            step="lint",
+            target="",
+            verdict="green",
+            fingerprint="lint-fp",
+            platform=plat,
+            run="local",
+            sha=sha,
+            branch="main",
+        ),
+    ]
+    assert _proved.write_observations(work, observations, local=True, store=store) == ""
+
+    dry = _proved.sweep_proved_store(work, remote=False, dry_run=True, store=store)
+    assert any("would drop 1 deleted test item row(s)" in ln for ln in dry)
+    assert any("would drop 1 unreferenced read-set blob(s)" in ln for ln in dry)
+
+    lines = _proved.sweep_proved_store(work, remote=False, dry_run=False, store=store)
+    assert any("dropped 1 deleted test item row(s)" in ln for ln in lines)
+    assert any("dropped 1 unreferenced read-set blob(s)" in ln for ln in lines)
+
+    after = git.read(store, _proved.LOCAL.ref)
+    assert after.files is not None
+    assert _proved.read_set_blob_name(live_rs.fingerprint()) in after.files
+    assert _proved.read_set_blob_name(dead_rs.fingerprint()) not in after.files
+    rows = _proved.LOCAL.rows(
+        store, only=lambda n: not n.startswith(_proved.READS_PREFIX)
+    )
+    units = {_proved.UnitRow.from_dict(r.data).unit for r in rows.rows}
+    assert units == {"test.pytest@packages/pkg/tests/test_live.py", "lint@"}
+
+    # A deleted .py item without a read-set blob drops cleanly with no orphans.
+    no_rs = _proved.Observation(
+        step="test.pytest",
+        target="packages/pkg/tests/test_gone_plain.py",
+        verdict="green",
+        fingerprint="plain-fp",
+        platform=plat,
+        run="local",
+        sha=sha,
+        branch="main",
+    )
+    assert _proved.write_observations(work, [no_rs], local=True, store=store) == ""
+    lines2 = _proved.sweep_proved_store(work, remote=False, dry_run=False, store=store)
+    assert any("dropped 1 deleted test item row(s)" in ln for ln in lines2)
+    assert not any("unreferenced read-set" in ln for ln in lines2)
+    assert (
+        _proved.sweep_proved_store(work, remote=False, dry_run=False, store=store) == []
+    )
+
+
 def test_main_check_policy_defaults_and_overrides(tmp_path: Path) -> None:
     """[ci] main-check defaults to never with queue enabled, if-unproved otherwise."""
     from livery.footman import Failed

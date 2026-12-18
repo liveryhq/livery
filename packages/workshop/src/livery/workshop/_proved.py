@@ -6754,36 +6754,55 @@ def sweep_proved_store(
 
         return _rewrite_entries
 
-    def _orphan_reads_op(series: git.Series) -> git.RefMerge | None:
+    def _orphan_reads_op(
+        series: git.Series, *, prune_missing_items: bool = False
+    ) -> git.RefMerge | None:
         found = series.rows(
             target_store, only=lambda name: not name.startswith(READS_PREFIX)
         )
         if found.failed or found.skipped:
             return None
-        referenced = {
-            read_set_blob_name(entry.read_set)
-            for raw in found.rows
-            for entry in UnitRow.from_dict(raw.data).entries
-            if entry.read_set
-        }
+        dead_rows: set[str] = set()
+        referenced: set[str] = set()
+        for raw in found.rows:
+            row = UnitRow.from_dict(raw.data)
+            if prune_missing_items and row.unit:
+                item_rel = row.unit.partition("@")[2]
+                if item_rel.endswith(".py") and not (root / item_rel).is_file():
+                    dead_rows.add(raw.name)
+                    continue
+            for entry in row.entries:
+                if entry.read_set:
+                    referenced.add(read_set_blob_name(entry.read_set))
         orphans = frozenset(
             name
             for name in found.unread
             if name.startswith(READS_PREFIX) and name not in referenced
         )
-        if not orphans:
+        drop = frozenset(dead_rows) | orphans
+        if not drop:
             return None
-        lines.append(
-            f"  {series.ref}: {verb} {len(orphans)} unreferenced read-set blob(s)"
-        )
+        if dead_rows:
+            lines.append(
+                f"  {series.ref}: {verb} {len(dead_rows)} deleted test item row(s)"
+            )
+        if orphans:
+            lines.append(
+                f"  {series.ref}: {verb} {len(orphans)} unreferenced read-set blob(s)"
+            )
         return git.RefMerge(
             source=series.ref,
             target=series.ref,
-            message=f"proved: prune {len(orphans)} unreferenced read-set(s)",
-            merge=_make_rewrite(orphans),
+            message=(
+                f"proved: prune {len(dead_rows)} dead row(s) and"
+                f" {len(orphans)} unreferenced read-set(s)"
+            ),
+            merge=_make_rewrite(drop),
         )
 
-    local_op = _orphan_reads_op(LOCAL)
+    local_op = _orphan_reads_op(
+        LOCAL, prune_missing_items=(root / "workshop.toml").is_file()
+    )
     if local_op is not None and not dry_run:
         local_why = git.merge_refs(target_store, [local_op], ci_only=False)
         if local_why:

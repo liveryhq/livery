@@ -1012,12 +1012,20 @@ def test_phase_s6_scale_benchmarks_and_storage_audit(
             if ref_sha is not None:
                 tree_map = git_objects.tree_entries(live_repo, ref_sha)
                 active_reads: set[str] = set()
+                dead_rows: set[str] = set()
                 for p_name, p_oid in tree_map.items():
                     if p_name.startswith(_proved.READS_PREFIX):
                         continue
                     row_obj = _proved.UnitRow.from_dict(
                         json.loads(git_objects.read_blob(live_repo, p_oid))
                     )
+                    item_rel = row_obj.unit.partition("@")[2]
+                    if (
+                        item_rel.endswith(".py")
+                        and not (LIVE_ROOT / item_rel).is_file()
+                    ):
+                        dead_rows.add(p_name)
+                        continue
                     for row_entry in row_obj.entries:
                         if row_entry.read_set:
                             active_reads.add(
@@ -1028,8 +1036,8 @@ def test_phase_s6_scale_benchmarks_and_storage_audit(
                 for p_name, p_oid in tree_map.items():
                     if (
                         not p_name.startswith(_proved.READS_PREFIX)
-                        or p_name in active_reads
-                    ):
+                        and p_name not in dead_rows
+                    ) or p_name in active_reads:
                         live_proved_files += 1
                         live_proved_bytes += len(
                             git_objects.read_blob(live_repo, p_oid)

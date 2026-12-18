@@ -361,12 +361,20 @@ def _is_framework_stat_probe(*, max_depth: int = 12) -> bool:
     while frame is not None and depth < max_depth:
         filename = frame.f_code.co_filename.replace("\\", "/").lower()
         if (
-            filename.endswith(
+            filename
+            in (
+                "<frozen posixpath>",
+                "<frozen ntpath>",
+                "<frozen genericpath>",
+                "<frozen os>",
+            )
+            or filename.endswith(
                 (
                     "/posixpath.py",
                     "/ntpath.py",
                     "/genericpath.py",
                     "/os.py",
+                    "/shutil.py",
                     "/pathlib.py",
                     "/pathlib/__init__.py",
                     "/pathlib/_local.py",
@@ -387,6 +395,7 @@ def _is_framework_stat_probe(*, max_depth: int = 12) -> bool:
             or "/pluggy/" in filename
             or "/iniconfig/" in filename
             or "/coverage/" in filename
+            or filename in ("<frozen site>", "<frozen zipimport>")
             or filename.endswith(("/site.py", "/pkgutil.py", "/linecache.py"))
             or "zipimport" in filename
         )
