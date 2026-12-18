@@ -368,6 +368,20 @@ def test_missing_file_exists_and_is_file_probes_invalidate_item(
     assert "cfg/missing_dir" in outcome.read_set.absent
     assert "cfg/link.cfg" in outcome.read_set.absent
     assert "cfg" not in outcome.read_set.absent
+    # Framework probes through Python 3.14 frozen genericpath/posixpath/ntpath
+    # and shutil (pytest cacheprovider) must not leak into absent read-sets.
+    assert not any(
+        p.endswith(
+            (
+                ".pytest.ini",
+                ".pytest.toml",
+                "pyvenv.cfg",
+                "conda-meta/history",
+            )
+        )
+        or p.startswith("pytest-cache-files-")
+        for p in outcome.read_set.absent
+    )
     assert item_read_set_matches(outcome.read_set, root) == (True, "")
 
     # Creating the probed file invalidates the recorded item read-set!

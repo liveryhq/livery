@@ -58,6 +58,7 @@ from livery.extensions.queue._batch import (
 )
 from livery.forge import (
     ForgeError,
+    Job,
     PullRequest,
     Repository,
     Run,
@@ -112,7 +113,11 @@ def _active_failing_jobs(
     required_context: str = "",
 ) -> _ActiveFailure | None:
     """Return completed failing check jobs on the newest active run for *tip_sha*."""
-    from livery.extensions.queue._engine import _deciding_runs, _run_attempts
+    from livery.extensions.queue._engine import (
+        _context_matches_job,
+        _deciding_runs,
+        _run_attempts,
+    )
 
     if not tip_sha:
         return None
@@ -124,9 +129,7 @@ def _active_failing_jobs(
     if not deciding:
         return None
 
-    failing_names: list[str] = []
-    details: list[str] = []
-    failed_runs: list[Run] = []
+    fetched: list[tuple[Run, tuple[Job, ...]]] = []
     for run in deciding:
         if run.status == "completed" and run.conclusion not in _FAILING_JOB_CONCLUSIONS:
             continue
@@ -134,6 +137,21 @@ def _active_failing_jobs(
             jobs = repo.checks.jobs(run.id)
         except (ForgeError, Unsupported):
             continue
+        fetched.append((run, jobs))
+
+    if required_context:
+        req_runs = [
+            (run, jobs)
+            for run, jobs in fetched
+            if any(_context_matches_job(required_context, run, job) for job in jobs)
+        ]
+        if req_runs:
+            fetched = req_runs
+
+    failing_names: list[str] = []
+    details: list[str] = []
+    failed_runs: list[Run] = []
+    for run, jobs in fetched:
         non_gate = [
             job
             for job in jobs
@@ -480,6 +498,7 @@ def _land_batch(
     forge_kind: str = "",
     sleep: Callable[[float], None] = time.sleep,
     downstream_slots: Sequence[BatchState] = (),
+    note: str = "",
 ) -> tuple[list[QueueEntry], bool]:
     """Land each member of green *active* in order via ``merge_now``.
 
@@ -608,11 +627,14 @@ def _land_batch(
 
         landed_count += 1
         expected_main = repo.branch_sha(base_branch) or ""
+        landed_detail = f"merged into {base_branch} (batch {landing.batch_id})"
+        if note:
+            landed_detail = f"{landed_detail} ({note})"
         actions.append(
             QueueEntry(
                 pr_number=member.number,
                 action="merged",
-                detail=f"merged into {base_branch} (batch {landing.batch_id})",
+                detail=landed_detail,
                 head_sha=member.head_sha,
             )
         )
@@ -765,7 +787,7 @@ def _collect_ready_prefix(
     from livery.extensions.queue._engine import (
         _COMPUTING_STATES,
         QueueEntry,
-        _check_verdict,
+        _check_verdict_for,
         _classify_hold,
         _evict_conflict,
         _evict_red,
@@ -813,7 +835,12 @@ def _collect_ready_prefix(
                 return [], True
             break
 
-        verdict = _check_verdict(repo, pr.head_sha, required_context=required_context)
+        verdict = _check_verdict_for(
+            repo,
+            pr.head_sha,
+            required_context=required_context,
+            base_branch=pr.base_branch,
+        )
         if verdict.state == "red":
             if not emit_head_wait:
                 break
@@ -1042,7 +1069,7 @@ def batched_queue_tick(
     from livery.extensions.queue._engine import (
         QueueEntry,
         QueueTickResult,
-        _check_verdict,
+        _check_verdict_for,
         _evict_red,
         _format_flaky_units,
         _handle_merge_refusal,
@@ -1160,8 +1187,11 @@ def batched_queue_tick(
             slots = []
             break
 
-        verdict = _check_verdict(
-            repo, active.tip_sha, required_context=required_context
+        verdict = _check_verdict_for(
+            repo,
+            active.tip_sha,
+            required_context=required_context,
+            base_branch=base_branch,
         )
         if verdict.state == "green":
             landed_actions, aborted = _land_batch(
@@ -1175,6 +1205,7 @@ def batched_queue_tick(
                 forge_kind=forge_kind,
                 sleep=sleep or time.sleep,
                 downstream_slots=downstream,
+                note=verdict.note,
             )
             actions.extend(landed_actions)
             if aborted:

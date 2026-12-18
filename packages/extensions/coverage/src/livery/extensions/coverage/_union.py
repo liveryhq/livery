@@ -76,12 +76,14 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
     from livery.workshop import (
         EVERY_RUNNER_LABEL,
         active_degraded_runners,
+        allowed_runners,
         check_legs,
         discover_packages,
         head_tree_id,
         is_degradable_run,
         optional_check_legs,
         pull_request_legs,
+        read_contract,
         read_degraded_runners,
         read_shard_plan,
         runner_of_leg,
@@ -115,12 +117,9 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
             degraded_names.update(planned_degraded)
         degraded_names.update(entry.runner for entry in active_degraded_runners(root))
         if degraded_names:
+            known = allowed_runners(read_contract(root).get("ci") or {})
             kept = [
-                leg
-                for leg in due
-                if not any(
-                    leg.startswith(f"check-{runner}-") for runner in degraded_names
-                )
+                leg for leg in due if runner_of_leg(leg, known) not in degraded_names
             ]
             if kept:
                 due = kept
@@ -283,8 +282,11 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     degraded_names: set[str] = set()
     from livery.workshop import (
         active_degraded_runners,
+        allowed_runners,
         is_degradable_run,
+        read_contract,
         read_degraded_runners,
+        runner_of_leg,
     )
 
     if is_degradable_run(run.event, run.ref):
@@ -294,12 +296,21 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             )
             degraded_names.update(planned_degraded)
         degraded_names.update(entry.runner for entry in active_degraded_runners(root))
+    known_runners = (
+        allowed_runners(read_contract(root).get("ci") or {})
+        if (root / "workshop.toml").is_file()
+        else ()
+    )
+    degraded_absent_legs: set[str] = set()
     for label in every:
         if label in present or label in due:
             continue
-        is_degraded = any(
-            label.startswith(f"check-{runner}-") for runner in degraded_names
+        is_degraded = (
+            bool(degraded_names)
+            and runner_of_leg(label, known_runners) in degraded_names
         )
+        if is_degraded:
+            degraded_absent_legs.add(label)
         cause = (
             "degraded mode / LIVERY_SKIP_RUNNERS"
             if is_degraded
@@ -356,6 +367,13 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         )
     # Every unit the union merges, with where its parts came from.
     merged: list[tuple[Unit, str]] = []
+    degraded_sources: set[str] = set()
+
+    def _add_merged(unit: Unit, src: str, *, degraded: bool = False) -> None:
+        merged.append((unit, src))
+        if degraded:
+            degraded_sources.add(src)
+
     reused = 0
     ran = 0
     writes: list[
@@ -484,14 +502,10 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                             for item_u in item_rows:
                                 carried[item_u.path] = (base, item_u)
                                 leg_valid.add(item_u.path)
-                                merged.append(
-                                    (
-                                        item_u,
-                                        (
-                                            f"{base}'s record on {leg.label},"
-                                            f" {item_u.path}"
-                                        ),
-                                    )
+                                _add_merged(
+                                    item_u,
+                                    f"{base}'s record on {leg.label}, {item_u.path}",
+                                    degraded=leg.label in degraded_absent_legs,
                                 )
                             reused += 1
                             print(
@@ -508,12 +522,11 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                                 carried_counterparts.add(suite.owner.path)
                                 carried[suite.owner.path] = (base, owner_row)
                                 leg_valid.add(suite.owner.path)
-                                merged.append(
-                                    (
-                                        owner_row,
-                                        f"{base}'s record on {leg.label},"
-                                        f" {suite.owner.path}",
-                                    )
+                                _add_merged(
+                                    owner_row,
+                                    f"{base}'s record on {leg.label},"
+                                    f" {suite.owner.path}",
+                                    degraded=leg.label in degraded_absent_legs,
                                 )
                                 reused += 1
                                 print(
@@ -551,7 +564,11 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             if counterpart_handled:
                 continue
             base, row = carried[suite.path]
-            merged.append((row, f"{base}'s record on {leg.label}, {suite.path}"))
+            _add_merged(
+                row,
+                f"{base}'s record on {leg.label}, {suite.path}",
+                degraded=leg.label in degraded_absent_legs,
+            )
             reused += 1
             print(
                 f"  coverage: {suite.path} on {leg.label}: reused from run"
@@ -574,7 +591,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     if not merged:
         print("  coverage: no unit to union; nothing judged")
         return ()
-    _write_merged(root, merged)
+    _write_merged(root, merged, degraded_sources=degraded_sources)
     print(f"  coverage: the union of {ran} leg(s) and {reused} reused suite(s)")
     if not target:
         if run.is_fork_pr:
@@ -662,7 +679,12 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     return tuple(packages)
 
 
-def _write_merged(root: Path, merged: list[tuple[Unit, str]]) -> None:
+def _write_merged(
+    root: Path,
+    merged: list[tuple[Unit, str]],
+    *,
+    degraded_sources: set[str] | frozenset[str] = frozenset(),
+) -> None:
     """Merge every unit's parts and write the union file; each left-out reading named.
 
     A file's readings merge at the content the checkout holds, so the
@@ -671,7 +693,11 @@ def _write_merged(root: Path, merged: list[tuple[Unit, str]]) -> None:
     checkout's object store holds the content it was taken at, read by
     its blob id ([livery.git.blobs_at][]); the checkout's own content
     is read from the file, its CRLF line endings as LF, the bytes its
-    digest names. Each part is read from its stored form with the
+    digest names. When no kept reading matches the checkout content,
+    stale-only readings are dropped (treating the edited file as uncovered)
+    unless supplied by a runner actively skipped under ``ci.degrade`` /
+    ``LIVERY_SKIP_RUNNERS``, in which case the reading stays carried with
+    an explicit warning. Each part is read from its stored form with the
     fixed facts its unit holds. The union file holds what the floors
     count, so the tests that reached each line stay in the parts: the
     pages read them from the record.
@@ -692,21 +718,24 @@ def _write_merged(root: Path, merged: list[tuple[Unit, str]]) -> None:
     from livery.extensions.coverage._parts import UNION, write_union
 
     parts: list[Part] = []
+    degraded_part_ids: set[int] = set()
     facts_cache: dict[Any, Any] = {}
     for unit, source in merged:
+        is_degraded = source in degraded_sources
         for index, raw in enumerate(unit.parts):
             try:
-                parts.append(
-                    from_stored(
-                        raw,
-                        unit.facts,
-                        source=f"{source}, part {index}",
-                        contexts=False,
-                        facts_cache=facts_cache,
-                    )
+                part = from_stored(
+                    raw,
+                    unit.facts,
+                    source=f"{source}, part {index}",
+                    contexts=False,
+                    facts_cache=facts_cache,
                 )
             except PartError as error:
                 fail(f"coverage: {error}")
+            parts.append(part)
+            if is_degraded:
+                degraded_part_ids.add(id(part))
     names = sorted({name for part in parts for name in part.files})
     current = {
         name: digest((root / name).read_bytes())
@@ -737,7 +766,14 @@ def _write_merged(root: Path, merged: list[tuple[Unit, str]]) -> None:
             texts[held] = _checkout_text(root, name) if name is not None else ""
         return texts[held]
 
-    combined = merge(parts, current, contexts=False, source=text_of)
+    combined = merge(
+        parts,
+        current,
+        contexts=False,
+        source=text_of,
+        require_current=True,
+        allow_stale_parts=degraded_part_ids,
+    )
     for line in combined.left_out:
         print(f"  coverage: {line}")
     write_union(root, combined, [unit.path for unit, _source in merged])

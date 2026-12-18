@@ -556,7 +556,7 @@ class JsonClient:
                 return
             page += 1
         raise ForgeError(
-            f"scanned {PAGE_CAP * PAGE_SIZE} entries of {subject} and the"
+            f"scanned {PAGE_CAP * size} entries of {subject} and the"
             " server has more: reporting a truncated listing would be a"
             " guess. Narrow the query."
         )

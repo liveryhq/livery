@@ -104,9 +104,10 @@ def test_the_figure_counts_source_lines_alone_and_the_union_adds_counts(
     (tmp_path / "packages" / "other" / "src").mkdir(parents=True)
     (tmp_path / "packages" / "other" / "src" / "y.cpp").write_text("int y;\n")
     assert figure(measured) == {"packages/n": 50.0}
-    # A suite measured with no source file reached is 100; one whose
-    # suite left no part is not measured.
-    assert figure() == {"packages/n": 100.0}
+    # A suite measured with no source file reached scores 0% when coverable
+    # source files exist on disk, 100% when the file has 0 statements, and is
+    # unmeasured when its suite left no part.
+    assert figure() == {"packages/n": 0.0}
     assert figure(_reading({"packages/n/src/x.cpp": {}})) == {"packages/n": 100.0}
     assert figure(measured, units=()) == {}
     # Two legs, each reaching one line: the union reaches both.

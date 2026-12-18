@@ -63,6 +63,7 @@ from livery.forge._types import (
     Review,
     ReviewState,
     Run,
+    RunStatus,
     Schedule,
     ScheduleEvent,
     SecretInfo,
@@ -235,6 +236,7 @@ class _RunState:
     failure_reason: str = ""
     annotations: list[Annotation] = field(default_factory=list)
     attempt: int = 1
+    jobs: tuple[Job, ...] | None = None
 
 
 @dataclass
@@ -594,6 +596,51 @@ class FakeForge:
                 run_state.status = "running"
                 run_state.started_at = _stamp(run_state.id * 60 + 3)
 
+    def set_run_jobs(
+        self, owner: str, name: str, run: int, jobs: tuple[Job, ...]
+    ) -> None:
+        """Test helper: override the jobs returned for *run* and its status fold.
+
+        Allows modeling multi-job workflows and intermediate states such as a
+        completed ``legs`` job before downstream ``check`` and ``gate`` jobs
+        have been created.
+        """
+        run_state = self._require_run(self._require_repo(owner, name), run)
+        run_state.jobs = tuple(jobs)
+
+    def add_workflow_run(
+        self,
+        owner: str,
+        name: str,
+        sha: str,
+        *,
+        workflow: str,
+        event: str = "push",
+        status: RunStatus = "completed",
+        conclusion: Conclusion = "success",
+        jobs: tuple[Job, ...] = (),
+        ref: str = "",
+    ) -> int:
+        """Test helper: add an extra workflow run (with optional explicit jobs)."""
+        state = self._require_repo(owner, name)
+        run = self._start_run(
+            state,
+            sha,
+            workflow=workflow,
+            event=event,
+            outcome="failure" if conclusion == "failure" else "success",
+            ref=ref,
+        )
+        run.status = status
+        run.conclusion = conclusion if status == "completed" else ""
+        if status != "queued":
+            run.started_at = _stamp(run.id * 60 + 3)
+        if status == "completed":
+            run.completed_at = _stamp(run.id * 60 + 33)
+        if jobs:
+            run.jobs = tuple(jobs)
+        return run.id
+
     def set_outcome(self, owner: str, name: str, sha: str, outcome: Outcome) -> None:
         """Change what CI will do with every run for *sha* that has not settled.
 
@@ -627,6 +674,7 @@ class FakeForge:
             )
             run_state.status = "completed"
             run_state.conclusion = conclusion
+            run_state.jobs = None
             run_state.log = f"job {run_state.job_id} concluded {conclusion}"
             # The settled run is timed like a real one: queued three
             # seconds, then a thirty-second job of one step.
@@ -733,11 +781,22 @@ class FakeForge:
         ]
         if not runs:
             return CombinedStatus(state="none", contexts=0)
-        if any(run.status != "completed" for run in runs):
-            return CombinedStatus(state="pending", contexts=len(runs))
-        if all(run.conclusion == "success" for run in runs):
-            return CombinedStatus(state="success", contexts=len(runs))
-        return CombinedStatus(state="failure", contexts=len(runs))
+        statuses: list[tuple[RunStatus, Conclusion]] = []
+        for run in runs:
+            if run.jobs is not None:
+                for job in run.jobs:
+                    if job.status == "completed" and job.conclusion == "skipped":
+                        continue
+                    statuses.append((job.status, job.conclusion))
+            else:
+                statuses.append((run.status, run.conclusion))
+        if not statuses:
+            return CombinedStatus(state="none", contexts=0)
+        if any(st != "completed" for st, _ in statuses):
+            return CombinedStatus(state="pending", contexts=len(statuses))
+        if all(conc == "success" for _, conc in statuses):
+            return CombinedStatus(state="success", contexts=len(statuses))
+        return CombinedStatus(state="failure", contexts=len(statuses))
 
     def _settle(self, state: _RepoState) -> None:
         """Merge every armed pull request whose checks are green.
@@ -1518,6 +1577,8 @@ class _FakeChecks:
                     failure_reason="",
                 ),
             )
+        if run_state.jobs is not None:
+            return run_state.jobs
         return (
             Job(
                 id=run_state.job_id,

@@ -1507,7 +1507,7 @@ def put_record(
         return "refusing: a fork pull request is read-only and never writes records"
     if not base:
         return "refusing: no branch to write a record for"
-    if base == MAIN and run.event != "push":
+    if base == MAIN and (run.event != "push" or is_queue_branch(run.ref)):
         return (
             f"refusing: a {run.event or 'local'} run reads {MAIN}'s record"
             " and never writes it"

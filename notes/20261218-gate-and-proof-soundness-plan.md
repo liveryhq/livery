@@ -1,6 +1,6 @@
 # Gate, proof, merge-queue, and coverage soundness
 
-Status: in progress (P1, P2, and P3 audited; P4 and P5 pending; Plan 3 derived from `../livery-review/REVIEW.md`, `workshop-proved.md`, `workshop-steps.md`, `workshop-ci.md`, `workshop-render.md`, `pytest-python.md`, `coverage.md`, `forge-github.md`, and `queue.md`; skips `PP1` which is owned by `notes/20261218-pytest-plugins-extraction-plan.md`).
+Status: complete (P1 through P5 implemented and audited; Plan 3 derived from `../livery-review/REVIEW.md`, `workshop-proved.md`, `workshop-steps.md`, `workshop-ci.md`, `workshop-render.md`, `pytest-python.md`, `coverage.md`, `forge-github.md`, and `queue.md`; skips `PP1` which is owned by `notes/20261218-pytest-plugins-extraction-plan.md`).
 
 ## Design principles
 
@@ -114,8 +114,13 @@ Each phase is scoped to land gate-green and merge alone.
   - Add a regression test on `FakeForge` exercising the `legs`-only intermediate state on a batch tip (asserting `waiting`, never `merged`) and non-required workflow failure handling.
 
 **Acceptance:**
-- [ ] `fm test packages/forge packages/extensions/queue packages/extensions/workflow` exits 0 with regression tests proving: a failing or pending 31st check run on page 2 yields `failure` / `pending` in `_GithubChecks.status()`; a newer green check run of the same name supersedes an older failed check run; a 31st release asset, 101st PR review/timeline event, 31st environment, 31st secret, and 31st ruleset are all returned without truncation; a batch tip listing only `legs: success` (before `check`/`gate` exist) returns `waiting` and does not merge; a failing non-required workflow beside a green `gate` does not evict as `"required check failed"`.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/forge packages/extensions/queue packages/extensions/workflow` exits 0 with regression tests proving: a failing or pending 31st check run on page 2 yields `failure` / `pending` in `_GithubChecks.status()`; a newer green check run of the same name supersedes an older failed check run; a 31st release asset, 101st PR review/timeline event, 31st environment, 31st secret, and 31st ruleset are all returned without truncation; a batch tip listing only `legs: success` (before `check`/`gate` exist) returns `waiting` and does not merge; a failing non-required workflow beside a green `gate` does not evict as `"required check failed"`.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-18):**
+- Commands: `fm -C=.claude/worktrees/plan3-p4 test packages/forge packages/extensions/queue packages/extensions/workflow` (exit 0), `fm -C=.claude/worktrees/plan3-p4 lint` (exit 0), `fm -C=.claude/worktrees/plan3-p4 typecheck` (exit 0), `fm -C=.claude/worktrees/plan3-p4 drift.check` (exit 0), and full `fm -C=.claude/worktrees/plan3-p4 check` (re-run after rebasing onto `main`).
+- Contracts checked: `livery.forge` stays stdlib-only at module import time; `_GithubChecks.status()` and the six listing reads paginate at `per_page=100` and refuse truncated listings; `packages/forge/docs/quirks.md` records both GitHub quirks with deterministic reproductions (`test_github_p4_pagination.py`, `test_queue_p4_verdict.py`); `packages/forge` coverage 93.8% (floor 87.0%), `packages/extensions/queue` 95.3% (floor 95.0%), `packages/extensions/workflow` 86.3% (floor 85.0%).
+- Verdict: ready to merge (combined with Phase P5).
 
 ### Phase P5: Coverage honesty (zero-hit files, testless packages, stale carried files, and main/batch records)
 
@@ -133,8 +138,13 @@ Each phase is scoped to land gate-green and merge alone.
 - Update the two old pinning tests in `packages/extensions/coverage/tests/test_coverage.py` and verify every package in this monorepo meets its floor cleanly under zero-hit accounting.
 
 **Acceptance:**
-- [ ] `fm test packages/extensions/coverage packages/extensions/pytest packages/workshop` exits 0 with regression tests proving: an unimported 500-line module lowers a package's coverage below 100% and appears in `fm coverage.report`; a package whose tests hit 0 statements scores `0.0%`; a testless Python package with source files fails an inherited floor unless `required = false`; an edited file with only a stale carried reading fails by name on a normal PR (and warns while staying carried when that runner is actively degraded via `LIVERY_SKIP_RUNNERS`); PR runs never mutate shared ratchet marks; 450 packages under auto-ratchet retain every package's mark in one put; `epsilon = 0` with `2/3` statements passes consistently across runs; `put_record` accepts a `livery-queue/batch-*` push run; promoting after deleting a test file removes its row from main's coverage record and `docs.publish` succeeds.
-- [ ] `fm check` exits 0 across the entire workspace under zero-hit coverage accounting.
+- [x] `fm test packages/extensions/coverage packages/extensions/pytest packages/workshop` exits 0 with regression tests proving: an unimported 500-line module lowers a package's coverage below 100% and appears in `fm coverage.report`; a package whose tests hit 0 statements scores `0.0%`; a testless Python package with source files fails an inherited floor unless `required = false`; an edited file with only a stale carried reading fails by name on a normal PR (and warns while staying carried when that runner is actively degraded via `LIVERY_SKIP_RUNNERS`); PR runs never mutate shared ratchet marks; 450 packages under auto-ratchet retain every package's mark in one put; `epsilon = 0` with `2/3` statements passes consistently across runs; `put_record` accepts a `livery-queue/batch-*` push run; promoting after deleting a test file removes its row from main's coverage record and `docs.publish` succeeds.
+- [x] `fm check` exits 0 across the entire workspace under zero-hit coverage accounting.
+
+**Audit (2026-12-18):**
+- Commands: `fm -C=.claude/worktrees/plan3-p5 test packages/extensions/coverage packages/extensions/pytest` (exit 0), `fm -C=.claude/worktrees/plan3-p5 test packages/extensions/coverage/tests/test_coverage_p5_honesty.py packages/workshop/tests/test_workshop_proved_trees.py` (exit 0), `fm -C=.claude/worktrees/plan3-p5 lint` (exit 0), `fm -C=.claude/worktrees/plan3-p5 typecheck` (exit 0), `fm -C=.claude/worktrees/plan3-p5 layering` (exit 0), `fm -C=.claude/worktrees/plan3-p5 drift.check` (exit 0), and full `fm -C=.claude/worktrees/plan3-p5 check` (re-run after rebasing onto `main`).
+- Contracts checked: Ground-truth contracts 6 and 7 intact (`livery.extensions.coverage` keeps zero dependency on `coverage` or `livery.extensions.pytest`, invoking `Arcs.unreached` through `coverage.measurers`; `_proved.py` `_resolve_valid_rows_lookup` and `sweep_proved` check `workshop.toml` rather than `pyproject.toml` so deleted test units prune on promotion; `packages/extensions/coverage` coverage 99.7% locally with zero uncovered changed lines, `packages/extensions/pytest` 99.7%).
+- Verdict: ready to merge (combined with Phase P4).
 
 ## Temporary, replaced by
 

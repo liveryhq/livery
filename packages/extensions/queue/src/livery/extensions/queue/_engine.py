@@ -25,6 +25,7 @@ from livery.extensions.queue._batched import (
 )
 from livery.forge import (
     ForgeError,
+    Job,
     PullRequest,
     Repository,
     ReviewState,
@@ -416,6 +417,7 @@ class _CheckVerdict:
     unfinished_run: Run | None = None
     failed_run: Run | None = None
     attempts: int = 1
+    note: str = ""
 
 
 def _run_attempts(all_runs: tuple[Run, ...], run: Run) -> int:
@@ -424,63 +426,195 @@ def _run_attempts(all_runs: tuple[Run, ...], run: Run) -> int:
     return max(same_workflow, run.attempt)
 
 
+def _context_matches_job(context: str, run: Run, job: Job) -> bool:
+    """Whether *job* of *run* satisfies required status check *context*.
+
+    Matches exact job names (GitHub, GitLab, FakeForge) as well as Gitea's
+    ``<workflow> / <job> (<event>)`` status-context spelling (treating a
+    branch-protection ``(pull_request)`` suffix as matching a ``push`` run
+    of the same workflow and job on a synthetic batch branch).
+    """
+    if not context:
+        return False
+    if context == job.name:
+        return True
+    wf_base = run.workflow.rsplit("/", 1)[-1]
+    wf_base = wf_base.removesuffix(".yml").removesuffix(".yaml")
+    if not wf_base:
+        return False
+    if context in (
+        f"{wf_base} / {job.name}",
+        f"{wf_base} / {job.name} ({run.event})",
+    ):
+        return True
+    return run.event == "push" and context == f"{wf_base} / {job.name} (pull_request)"
+
+
+def _protection_required_contexts(
+    repo: Repository, *, required_context: str, base_branch: str
+) -> tuple[str, ...]:
+    """Return protection's required contexts when they add beyond *required_context*."""
+    if not base_branch:
+        return ()
+    try:
+        protection = repo.protection(base_branch)
+    except (ForgeError, Unsupported):
+        return ()
+    if protection is None or not protection.required_contexts:
+        return ()
+    extra = tuple(
+        dict.fromkeys(
+            ctx
+            for ctx in protection.required_contexts
+            if ctx and ctx != required_context
+        )
+    )
+    if not extra:
+        return ()
+    base = (required_context,) if required_context else ()
+    return tuple(dict.fromkeys((*base, *extra)))
+
+
+def _classify_run_problem(
+    run: Run,
+    jobs: tuple[Job, ...],
+    *,
+    wanted_contexts: tuple[str, ...],
+) -> tuple[Literal["ok", "failed", "unfinished"], str]:
+    """Classify one deciding workflow *run* and its *jobs*."""
+    non_gate_failures = [
+        job
+        for job in jobs
+        if job.conclusion == "failure"
+        and not any(_context_matches_job(ctx, run, job) for ctx in wanted_contexts)
+    ]
+    gate_failures = [
+        job
+        for job in jobs
+        if job.conclusion == "failure"
+        and any(_context_matches_job(ctx, run, job) for ctx in wanted_contexts)
+    ]
+    unfinished_jobs = [job for job in jobs if job.conclusion in _UNFINISHED_CONCLUSIONS]
+    if non_gate_failures:
+        return ("failed", f"{run.workflow}: {non_gate_failures[0].name} (failure)")
+    if unfinished_jobs:
+        summary = ", ".join(f"{job.name} ({job.conclusion})" for job in unfinished_jobs)
+        return ("unfinished", f"{run.workflow}: {summary}")
+    if gate_failures:
+        return ("failed", f"{run.workflow}: {gate_failures[0].name} (failure)")
+    if run.conclusion == "failure":
+        return ("failed", f"{run.workflow} (failure)")
+    if run.conclusion in _UNFINISHED_CONCLUSIONS:
+        return ("unfinished", f"{run.workflow} ({run.conclusion})")
+    return ("ok", "")
+
+
+def _non_required_note(
+    other_runs: list[tuple[Run, tuple[Job, ...]]],
+    *,
+    wanted_contexts: tuple[str, ...],
+) -> str:
+    """Format an informational note for failing or unfinished non-required runs."""
+    problems: list[str] = []
+    for run, jobs in other_runs:
+        kind, detail = _classify_run_problem(run, jobs, wanted_contexts=wanted_contexts)
+        if kind != "ok" and detail:
+            problems.append(detail)
+    if not problems:
+        return ""
+    return f"non-required check failed: {'; '.join(problems)}"
+
+
+def _check_verdict_for(
+    repo: Repository,
+    head_sha: str,
+    *,
+    required_context: str,
+    base_branch: str = "",
+) -> _CheckVerdict:
+    """Evaluate checks for *head_sha* including any extra branch protection contexts."""
+    extra_contexts = _protection_required_contexts(
+        repo, required_context=required_context, base_branch=base_branch
+    )
+    if extra_contexts:
+        return _check_verdict(
+            repo,
+            head_sha,
+            required_context=required_context,
+            required_contexts=extra_contexts,
+        )
+    return _check_verdict(repo, head_sha, required_context=required_context)
+
+
 def _check_verdict(
     repo: Repository,
     head_sha: str,
     *,
     required_context: str,
+    required_contexts: tuple[str, ...] = (),
 ) -> _CheckVerdict:
     """Evaluate CI checks for *head_sha*: green, pending, unfinished, or red."""
+    wanted = tuple(
+        dict.fromkeys(ctx for ctx in (required_context, *required_contexts) if ctx)
+    )
     status = repo.checks.status(head_sha)
-    if status.state == "failure":
-        all_runs = repo.checks.runs(head_sha=head_sha)
-        deciding = _deciding_runs(all_runs)
-        if not deciding:
+    if status.state in ("pending", "none"):
+        short = head_sha[:10] if head_sha else "unknown"
+        return _CheckVerdict(
+            "pending", f"CI {status.state} for {short} ({required_context})"
+        )
+
+    all_runs = repo.checks.runs(head_sha=head_sha)
+    deciding = _deciding_runs(all_runs)
+    if not deciding:
+        if status.state == "failure":
             return _CheckVerdict("red", f"{required_context} failed")
+        if wanted:
+            return _CheckVerdict("pending", f"waiting for {', '.join(wanted)}")
+        return _CheckVerdict("green", "")
+
+    required_runs: list[tuple[Run, tuple[Job, ...]]] = []
+    other_runs: list[tuple[Run, tuple[Job, ...]]] = []
+    satisfied: set[str] = set()
+    for run in deciding:
+        jobs = repo.checks.jobs(run.id)
+        matched_here = [
+            ctx
+            for ctx in wanted
+            if any(_context_matches_job(ctx, run, job) for job in jobs)
+        ]
+        if matched_here:
+            required_runs.append((run, jobs))
+            if run.status == "completed":
+                for ctx in matched_here:
+                    if any(
+                        _context_matches_job(ctx, run, job)
+                        and job.status == "completed"
+                        and job.conclusion == "success"
+                        for job in jobs
+                    ):
+                        satisfied.add(ctx)
+        else:
+            other_runs.append((run, jobs))
+
+    if not wanted:
+        required_runs = other_runs
+        other_runs = []
+
+    def _verdict_from_runs(
+        runs_with_jobs: list[tuple[Run, tuple[Job, ...]]],
+    ) -> _CheckVerdict | None:
         failed_runs: list[Run] = []
         first_failure = ""
         unfinished: tuple[Run, str] | None = None
-        for run in deciding:
-            jobs = repo.checks.jobs(run.id)
-            non_gate_failures = [
-                job
-                for job in jobs
-                if job.conclusion == "failure" and job.name != required_context
-            ]
-            gate_failures = [
-                job
-                for job in jobs
-                if job.conclusion == "failure" and job.name == required_context
-            ]
-            unfinished_jobs = [
-                job for job in jobs if job.conclusion in _UNFINISHED_CONCLUSIONS
-            ]
-            if non_gate_failures:
+        for run, jobs in runs_with_jobs:
+            kind, detail = _classify_run_problem(run, jobs, wanted_contexts=wanted)
+            if kind == "failed":
                 if not first_failure:
-                    first_failure = (
-                        f"{run.workflow}: {non_gate_failures[0].name} (failure)"
-                    )
+                    first_failure = detail
                 failed_runs.append(run)
-                continue
-            if unfinished_jobs:
-                if unfinished is None:
-                    summary = ", ".join(
-                        f"{job.name} ({job.conclusion})" for job in unfinished_jobs
-                    )
-                    unfinished = (run, f"{run.workflow}: {summary}")
-                continue
-            if gate_failures:
-                if not first_failure:
-                    first_failure = f"{run.workflow}: {gate_failures[0].name} (failure)"
-                failed_runs.append(run)
-                continue
-            if run.conclusion == "failure":
-                if not first_failure:
-                    first_failure = f"{run.workflow} (failure)"
-                failed_runs.append(run)
-                continue
-            if unfinished is None and run.conclusion in _UNFINISHED_CONCLUSIONS:
-                unfinished = (run, f"{run.workflow} ({run.conclusion})")
+            elif kind == "unfinished" and unfinished is None:
+                unfinished = (run, detail)
         if failed_runs:
             target_run = failed_runs[0] if len(failed_runs) == 1 else None
             attempts = (
@@ -492,9 +626,11 @@ def _check_verdict(
                 failed_run=target_run,
                 attempts=attempts,
             )
-        if any(run.status != "completed" for run in deciding):
+        if any(run.status != "completed" for run, _jobs in runs_with_jobs):
+            suffix = " (re-run in progress)" if status.state == "failure" else ""
             return _CheckVerdict(
-                "pending", f"waiting for {required_context} (re-run in progress)"
+                "pending",
+                f"waiting for {', '.join(wanted) or required_context}{suffix}",
             )
         if unfinished is not None:
             run, detail = unfinished
@@ -504,13 +640,28 @@ def _check_verdict(
                 unfinished_run=run,
                 attempts=_run_attempts(all_runs, run),
             )
-        return _CheckVerdict("green", "")
-    if status.state in ("pending", "none"):
-        short = head_sha[:10] if head_sha else "unknown"
-        return _CheckVerdict(
-            "pending", f"CI {status.state} for {short} ({required_context})"
-        )
-    return _CheckVerdict("green", "")
+        return None
+
+    if required_runs:
+        req_verdict = _verdict_from_runs(required_runs)
+        if req_verdict is not None:
+            return req_verdict
+
+    missing = [ctx for ctx in wanted if ctx not in satisfied]
+    note = _non_required_note(other_runs, wanted_contexts=wanted)
+
+    if not missing:
+        return _CheckVerdict("green", "", note=note)
+
+    if any(run.status != "completed" for run, _jobs in other_runs):
+        return _CheckVerdict("pending", f"waiting for {', '.join(missing)}", note=note)
+
+    if not required_runs and other_runs:
+        fallback = _verdict_from_runs(other_runs)
+        if fallback is not None:
+            return fallback
+
+    return _CheckVerdict("pending", f"waiting for {', '.join(missing)}", note=note)
 
 
 def _review_hold(
@@ -740,7 +891,12 @@ def _evaluate_serial_pr(
         entry = _update_or_evict(repo, pr, label=label, urgent_label=urgent_label)
         return entry, entry.action == "evicted-conflict"
 
-    verdict = _check_verdict(repo, pr.head_sha, required_context=required_context)
+    verdict = _check_verdict_for(
+        repo,
+        pr.head_sha,
+        required_context=required_context,
+        base_branch=pr.base_branch,
+    )
     if verdict.state == "red":
         retried = _flaky_retry_entry(
             repo,
@@ -835,11 +991,14 @@ def _evaluate_serial_pr(
         )
         return outcome, outcome.action in ("merged", "evicted-conflict", "evicted-red")
 
+    merged_detail = f"merged into {pr.base_branch}"
+    if verdict.note:
+        merged_detail = f"{merged_detail} ({verdict.note})"
     return (
         QueueEntry(
             pr_number=pr.number,
             action="merged",
-            detail=f"merged into {pr.base_branch}",
+            detail=merged_detail,
             head_sha=pr.head_sha,
         ),
         True,
@@ -1018,7 +1177,12 @@ def _handle_merge_refusal(
     if classified.state == "behind":
         return _update_or_evict(repo, pr, label=label, urgent_label=urgent_label)
     if classified.state == "checks-red":
-        verdict = _check_verdict(repo, pr.head_sha, required_context=required_context)
+        verdict = _check_verdict_for(
+            repo,
+            pr.head_sha,
+            required_context=required_context,
+            base_branch=pr.base_branch,
+        )
         if verdict.state == "unfinished":
             return QueueEntry(
                 pr_number=pr.number,
@@ -1112,8 +1276,11 @@ def queue_status(
             state = "behind"
             detail = f"behind {pr.base_branch}"
         else:
-            verdict = _check_verdict(
-                repo, pr.head_sha, required_context=required_context
+            verdict = _check_verdict_for(
+                repo,
+                pr.head_sha,
+                required_context=required_context,
+                base_branch=pr.base_branch,
             )
             if verdict.state == "red":
                 state = "red"
@@ -1138,6 +1305,8 @@ def queue_status(
                 else:
                     state = "ready"
                     detail = f"green and up to date with {pr.base_branch}"
+                    if verdict.note:
+                        detail = f"{detail} ({verdict.note})"
         batch_info = active_batches.get(pr.number)
         batch_id = ""
         batch_role = ""
