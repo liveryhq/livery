@@ -769,6 +769,8 @@ def test_a_module_outside_site_packages_runs_no_test(
         "-m",
         "pytest",
         "packages/core/tests",
+        "-m",
+        "not scheduled and not release",
         "-p",
         "no:cacheprovider",
     ]
@@ -1034,7 +1036,11 @@ def test_a_red_suite_inside_ci_prints_its_words(
     assert "FAILED tests/test_core.py\n" in out
     assert "crashed\n" in out
     ((args, kwargs),) = calls
-    assert args == ("packages/core/tests",)
+    assert args == (
+        "packages/core/tests",
+        "-m",
+        _backend.TRIGGER_MARKERS["pull-request"],
+    )
     # Measured inside CI, every python the tests start runs the meter.
     assert kwargs["env"][_backend.METER] == str(tmp_path / _backend.COVERAGE_CONFIG)
 
@@ -1098,7 +1104,14 @@ def test_run_test_omits_default_dirs_when_pytest_args_name_explicit_targets(
         root=tmp_path,
         measured=False,
     )
-    assert calls == [("--as-livery", "packages/core/tests/test_one.py")]
+    assert calls == [
+        (
+            "--as-livery",
+            "packages/core/tests/test_one.py",
+            "-m",
+            _backend.TRIGGER_MARKERS["pull-request"],
+        )
+    ]
 
     # A node id (`file::test_fn`) replaces the package directory too.
     calls.clear()
@@ -1109,7 +1122,14 @@ def test_run_test_omits_default_dirs_when_pytest_args_name_explicit_targets(
         root=tmp_path,
         measured=False,
     )
-    assert calls == [("--as-livery", "packages/core/tests/test_one.py::test_ok")]
+    assert calls == [
+        (
+            "--as-livery",
+            "packages/core/tests/test_one.py::test_ok",
+            "-m",
+            _backend.TRIGGER_MARKERS["pull-request"],
+        )
+    ]
 
 
 # The venv's meter: coverage.py's own startup hook, armed by the runner.
@@ -1346,7 +1366,13 @@ def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
     _backend.run_test(packages=(gui_pkg,), root=tmp_path, measured=False)
     assert item_calls == []
     assert len(session_calls) == 1
-    assert session_calls[0][0] == ("packages/gui/tests", "-n", "2")
+    assert session_calls[0][0] == (
+        "packages/gui/tests",
+        "-m",
+        _backend.TRIGGER_MARKERS["pull-request"],
+        "-n",
+        "2",
+    )
     assert session_calls[0][1]["OMP_NUM_THREADS"] == "1"
 
     # 1b. Pure selection="off" failure raises Failed.
@@ -1360,7 +1386,13 @@ def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
     _backend.run_test(packages=(core_pkg, gui_pkg), root=tmp_path, measured=False)
     assert item_calls == [("packages/core/tests",)]
     assert len(session_calls) == 1
-    assert session_calls[0][0] == ("packages/gui/tests", "-n", "2")
+    assert session_calls[0][0] == (
+        "packages/gui/tests",
+        "-m",
+        _backend.TRIGGER_MARKERS["pull-request"],
+        "-n",
+        "2",
+    )
 
     # 3. Failure in session half of mixed batch raises Failed.
     session_rc = 1
@@ -1381,7 +1413,13 @@ def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
     _backend.run_test(packages=(core_pkg, gui_pkg), root=tmp_path, measured=False)
     assert item_calls == [("packages/core/tests",)]
     assert len(session_calls) == 1
-    assert session_calls[0][0] == ("packages/gui/tests", "-n", "2")
+    assert session_calls[0][0] == (
+        "packages/gui/tests",
+        "-m",
+        _backend.TRIGGER_MARKERS["pull-request"],
+        "-n",
+        "2",
+    )
     assert session_calls[0][1]["OMP_NUM_THREADS"] == "1"
 
     # 7. Desk run with no SESSION_CONFIG answer leaves env/args untouched.
@@ -1662,3 +1700,196 @@ def test_desk_item_runner_arms_meter_and_passes_partial_to_preview(
     _backend.run_test(packages=(core_pkg,), root=tmp_path, measured=True)
     none_partial: bool | None = None
     assert preview_calls[-1] == (tmp_path, ["packages/core"], none_partial)
+
+
+def test_trigger_marker_selection_exit_5_and_pp1_single_session_bypass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Trigger `-m` selection, exit-5 on release alone, and PP1 item-mode bypass."""
+    from types import SimpleNamespace
+
+    from livery.extensions.python import _backend
+    from livery.workshop import _ci_context as ci_context
+    from livery.workshop._packages import Package
+
+    # 1. Marker combination handles -m expr, -m=expr, -mexpr, and unknown triggers.
+    assert _backend._apply_trigger_marker(("-q",), "pull-request") == (
+        "-q",
+        "-m",
+        "not merge and not scheduled and not release",
+    )
+    assert _backend._apply_trigger_marker(("-m", "slow"), "merge") == (
+        "-m",
+        "((not scheduled and not release) or merge) and (slow)",
+    )
+    assert _backend._apply_trigger_marker(
+        ("-m=fast", "-msmoke", "-m="), "scheduled"
+    ) == (
+        "-m",
+        "((not release or scheduled) and (fast)) and (smoke)",
+    )
+    assert _backend._apply_trigger_marker(("-m",), "release") == ("-m", "-m", "release")
+    with pytest.raises(Failed, match="'nightly' is not a CI trigger"):
+        _backend._resolve_trigger("nightly", {})
+
+    # 2. PP1: filtering and dry-run flags bypass item mode.
+    for flag_args in (
+        ("--setup-plan",),
+        ("--setup-only",),
+        ("--deselect", "tests/test_a.py::test_1"),
+        ("--deselect=tests/test_a.py::test_1",),
+        ("--sw",),
+        ("--stepwise",),
+        ("-k", "foo"),
+        ("-kfoo",),
+        ("-m", "slow"),
+        ("-mslow",),
+    ):
+        assert _backend._wants_single_session(flag_args), flag_args
+    assert not _backend._wants_single_session(("-q", "-v", "--maxfail=1"))
+
+    # 3. `--trigger=release` bypasses item-runner (0 proved rows) and accepts exit 5
+    #    both in CI and on a desk; non-release exit 5 and release exit 1 still fail.
+    core = tmp_path / "packages" / "core"
+    (core / "tests").mkdir(parents=True)
+    core_pkg = Package(
+        directory=core,
+        path="packages/core",
+        name="demo-core",
+        depends=(),
+        extensions=("python",),
+        test_selection="on",
+    )
+    item_called: list[bool] = []
+    seen_args: list[tuple[str, ...]] = []
+    exit_code = 5
+
+    def _never_item_runner(*_args: str, **_kwargs: object) -> list[str]:
+        item_called.append(True)
+        return []
+
+    class _FakePytest:
+        def opts(self, **_opts: object) -> object:
+            def _run(*args: str) -> SimpleNamespace:
+                seen_args.append(args)
+                return SimpleNamespace(code=exit_code, stdout="out\n", stderr="err\n")
+
+            return _run
+
+    def _fake_answer(_root: Path, query: object) -> object:
+        if query == _backend.ITEM_RUNNER:
+            return _never_item_runner
+        return None
+
+    monkeypatch.setattr("livery.workshop.answer", _fake_answer)
+    monkeypatch.setattr(_backend, "pytest", _FakePytest())
+
+    # CI release exit 5 -> green, item-runner never invoked.
+    monkeypatch.setattr("livery.workshop.ci_run", lambda: SimpleNamespace(leg=""))
+    monkeypatch.setattr(ci_context, "ci_run", lambda: SimpleNamespace(leg=""))
+    _backend.run_test(
+        packages=(core_pkg,), root=tmp_path, trigger="release", measured=False
+    )
+    assert not item_called
+    assert seen_args[-1] == ("packages/core/tests", "-m", "release")
+    assert "no test declares the release trigger" in capsys.readouterr().out
+
+    # Desk release exit 5 -> green, item-runner never invoked.
+    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr(ci_context, "ci_run", lambda: None)
+    _backend.run_test(
+        packages=(core_pkg,), root=tmp_path, trigger="release", measured=False
+    )
+    assert not item_called
+    assert "no test declares the release trigger" in capsys.readouterr().out
+
+    # Desk release exit 0 -> green.
+    exit_code = 0
+    _backend.run_test(
+        packages=(core_pkg,), root=tmp_path, trigger="release", measured=False
+    )
+
+    # Desk release exit 1 -> still fails.
+    exit_code = 1
+    with pytest.raises(Failed, match="pytest exited 1"):
+        _backend.run_test(
+            packages=(core_pkg,), root=tmp_path, trigger="release", measured=False
+        )
+
+    # CI pull-request with `--setup-plan` bypasses item-runner; exit 5 still fails.
+    exit_code = 5
+    monkeypatch.setattr("livery.workshop.ci_run", lambda: SimpleNamespace(leg=""))
+    monkeypatch.setattr(ci_context, "ci_run", lambda: SimpleNamespace(leg=""))
+    with pytest.raises(Failed, match="pytest exited 5"):
+        _backend.run_test(
+            "--setup-plan",
+            packages=(core_pkg,),
+            root=tmp_path,
+            trigger="pull-request",
+            measured=False,
+        )
+    assert not item_called
+
+
+def test_isolated_marker_skips_scheduled_without_workshop_plugins(
+    tmp_path: Path,
+) -> None:
+    """Plain `pytest -m` with pytest.toml markers skips @pytest.mark.scheduled."""
+    from livery.extensions.python import _backend
+
+    (tmp_path / "pytest.toml").write_text(
+        "[pytest]\n"
+        "strict_markers = true\n"
+        "markers = [\n"
+        '  "merge: merge",\n'
+        '  "scheduled: scheduled",\n'
+        '  "release: release",\n'
+        "]\n",
+        encoding="utf-8",
+    )
+    test_file = tmp_path / "test_sample.py"
+    test_file.write_text(
+        "import pytest\n\n"
+        "def test_default():\n"
+        "    assert True\n\n"
+        "@pytest.mark.merge\n"
+        "def test_merge():\n"
+        "    assert True\n\n"
+        "@pytest.mark.scheduled\n"
+        "def test_scheduled():\n"
+        "    raise AssertionError('must not run in isolated leg')\n\n"
+        "@pytest.mark.release\n"
+        "def test_release():\n"
+        "    raise AssertionError('must not run in isolated leg')\n",
+        encoding="utf-8",
+    )
+    # Run plain pytest with `-p no:livery-workshop-layout` and no workshop
+    # triggers plugin; only default + merge tests execute.
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            str(test_file),
+            "-m",
+            _backend.ISOLATED_TEST_MARKER,
+            "-p",
+            "no:cacheprovider",
+            "-o",
+            "addopts=",
+            "-v",
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "LIVERY_PYTEST": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "test_default PASSED" in completed.stdout
+    assert "test_merge PASSED" in completed.stdout
+    assert "test_scheduled" not in completed.stdout
+    assert "test_release" not in completed.stdout
+    assert "2 passed, 2 deselected" in completed.stdout

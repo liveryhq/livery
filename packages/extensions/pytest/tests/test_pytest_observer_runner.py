@@ -810,3 +810,100 @@ def test_dotfile_and_prefix_normalisation_preserves_leading_dot(
     assert _observer._is_ignored_relative(".coveragerc") is False
     assert _observer._is_ignored_relative(".coverage") is True
     assert _observer._is_ignored_relative(".coverage.worker1") is True
+
+
+def test_pp1_filtered_or_mixed_trigger_items_never_write_proved_green_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PP1: dry-run/filtered runs and partially deselected files write 0 proved rows."""
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "pytest.toml").write_text(
+        '[pytest]\nmarkers = ["merge: m", "scheduled: s", "release: r"]\n',
+        encoding="utf-8",
+    )
+    mixed = repo / "tests" / "test_mixed.py"
+    mixed.write_text(
+        "import pytest\n\n"
+        "def test_fast() -> None:\n"
+        "    assert True\n\n"
+        "@pytest.mark.scheduled\n"
+        "def test_nightly_only() -> None:\n"
+        "    assert True\n",
+        encoding="utf-8",
+    )
+    recorded: list[object] = []
+
+    def _record(_root: Path, _step: str, results: list[object], **_kw: object) -> str:
+        recorded.extend(results)
+        return ""
+
+    monkeypatch.setattr(_runner, "record_item_observations", _record)
+
+    # 1. Dry-run / filtering flags disable recording even when record=True.
+    for args in (
+        ("--setup-plan",),
+        ("--setup-only",),
+        ("--deselect", "tests/test_mixed.py::test_nightly_only"),
+        ("--deselect=tests/test_mixed.py::test_nightly_only",),
+        ("--sw",),
+        ("-k", "fast"),
+        ("-kfast",),
+        ("-m", "custom"),
+        ("-m=custom",),
+        ("-mcustom",),
+    ):
+        assert _runner._args_disable_recording(args, {}), args
+    assert _runner._args_disable_recording((), {"WORKSHOP_TRIGGER": "release"})
+    assert not _runner._args_disable_recording(
+        ("-m", "not merge and not scheduled and not release"),
+        {"WORKSHOP_TRIGGER": "pull-request"},
+    )
+    assert not _runner._args_disable_recording(
+        ("-m=not release or scheduled",),
+        {"WORKSHOP_TRIGGER": "scheduled"},
+    )
+
+    # 2. `--setup-plan` writes 0 proved rows.
+    _runner.run_items(
+        repo,
+        ["tests/test_mixed.py"],
+        pytest_args=("-o", "addopts=", "--setup-plan"),
+        max_workers=1,
+        record=True,
+    )
+    assert recorded == []
+
+    # 3. Pull-request run over mixed-trigger file deselects @pytest.mark.scheduled:
+    #    outcome.deselected is True and 0 proved rows are written, so a later
+    #    scheduled audit cannot suffer a false ESCAPE reset.
+    outcomes = _runner.run_items(
+        repo,
+        ["tests/test_mixed.py"],
+        pytest_args=(
+            "-o",
+            "addopts=",
+            "-m",
+            "not merge and not scheduled and not release",
+        ),
+        max_workers=1,
+        record=True,
+    )
+    assert len(outcomes) == 1
+    assert outcomes[0].verdict == "green"
+    assert outcomes[0].deselected is True
+    assert recorded == []
+
+    # 4. Scheduled run executes ALL tests in test_mixed.py (0 deselected) and
+    #    records the proved row cleanly.
+    outcomes_sched = _runner.run_items(
+        repo,
+        ["tests/test_mixed.py"],
+        pytest_args=("-o", "addopts=", "-m", "not release or scheduled"),
+        max_workers=1,
+        record=True,
+    )
+    assert len(outcomes_sched) == 1
+    assert outcomes_sched[0].verdict == "green"
+    assert outcomes_sched[0].deselected is False
+    assert len(recorded) == 1

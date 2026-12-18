@@ -184,12 +184,10 @@ PLUGINS = (
     "_pytest_console",
     "_pytest_examples",
     "_pytest_layout",
-    "_pytest_triggers",
 )
 
 #: What those plugins read of the workshop.
 PLUGINS_READ = (
-    "TRIGGER_VARIABLE",
     "is_example",
     "package_directories",
 )

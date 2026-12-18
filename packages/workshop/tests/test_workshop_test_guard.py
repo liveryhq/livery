@@ -184,8 +184,8 @@ def test_ambient_ci_and_snapshot_variables_are_scrubbed_per_test_and_opt_in_work
 def test_a_scheduled_session_selects_scheduled_tests_without_leaking_trigger(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # End-to-end under WORKSHOP_TRIGGER=scheduled: collection still selects
-    # @pytest.mark.only_at("scheduled") tests, while inside every test body
+    # End-to-end under WORKSHOP_TRIGGER=scheduled: `-m "not release or scheduled"`
+    # selects @pytest.mark.scheduled tests, while inside every test body
     # WORKSHOP_TRIGGER is scrubbed and _current_trigger() returns pull-request.
     from livery.workshop._ci_context import TRIGGER_VARIABLE
 
@@ -200,7 +200,7 @@ def test_a_scheduled_session_selects_scheduled_tests_without_leaking_trigger(
             assert TRIGGER_VARIABLE not in os.environ
             assert _quality._current_trigger() == "pull-request"
 
-        @pytest.mark.only_at("scheduled")
+        @pytest.mark.scheduled
         def test_scheduled_only_runs_with_clean_trigger():
             assert TRIGGER_VARIABLE not in os.environ
             assert _quality._current_trigger() == "pull-request"
@@ -209,7 +209,13 @@ def test_a_scheduled_session_selects_scheduled_tests_without_leaking_trigger(
     monkeypatch.setenv(TRIGGER_VARIABLE, "scheduled")
     base = pytester.path / "basetemp"
     result = pytester.runpytest_subprocess(
-        "-p", "no:cacheprovider", f"--basetemp={base}"
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "markers=scheduled: runs on scheduled CI runs only",
+        "-m",
+        "not release or scheduled",
+        f"--basetemp={base}",
     )
     result.assert_outcomes(passed=2)
 

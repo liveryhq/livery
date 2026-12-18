@@ -1722,13 +1722,18 @@ absence.
 
 ## Where a test runs
 
-A test declares the CI triggers it runs at. Without a marker it runs
-at the default triggers: `pull-request`, `merge`, and `scheduled`.
-`@pytest.mark.only_at("scheduled")` runs it at the named triggers and
-nowhere else; `@pytest.mark.also_at("release")` adds triggers to the
-default ones. The job runner names the trigger to every child it spawns
-(`WORKSHOP_TRIGGER`), and the workshop's pytest plugin deselects the
-rest; a local `fm check` selects for `pull-request`, and
+A test declares the CI triggers it runs at using standard pytest
+markers declared in `pytest.toml`: `merge`, `scheduled`, and `release`.
+Without a marker a test runs at the default triggers (`pull-request`,
+`merge`, and `scheduled`). `@pytest.mark.merge` runs on merge-queue and
+scheduled runs; `@pytest.mark.scheduled` runs on scheduled runs only;
+`@pytest.mark.release` runs on release runs only (stacking markers, such
+as `@pytest.mark.release` with `@pytest.mark.scheduled`, includes the
+test in both). The job runner names the trigger to every child it spawns
+(`WORKSHOP_TRIGGER`), and the python test runner maps it to pytest `-m`
+marker selection; isolated wheel verification legs select
+`not scheduled and not release` without loading workshop plugins. A
+local `fm check` selects for `pull-request`, and
 `fm test --trigger=scheduled` selects for a trigger on demand.
 A `[[ci.tasks]]` entry in `workshop.toml` attaches a task to a
 trigger's job; `every = "1w"` or `"2w"` runs it on Mondays, or on the

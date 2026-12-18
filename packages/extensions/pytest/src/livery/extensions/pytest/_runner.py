@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -95,6 +96,67 @@ BLAS_THREAD_VARIABLES: tuple[str, ...] = (
 
 #: Pytest flags that take a following argument token when filtering xdist options.
 _XDIST_VALUE_FLAGS: frozenset[str] = frozenset({"-n", "--numprocesses", "--dist"})
+
+#: Matches pytest's summary count whenever any test in an item was deselected.
+_DESELECTED_RE = re.compile(r"\b[1-9]\d*\s+deselected\b")
+
+#: Standard non-release trigger marker expressions injected by the python runner.
+_STANDARD_TRIGGER_MARKERS: frozenset[str] = frozenset(
+    {
+        "not merge and not scheduled and not release",
+        "(not scheduled and not release) or merge",
+        "not release or scheduled",
+    }
+)
+
+#: Pytest flags that filter or dry-run tests and therefore must never write
+#: proved-green rows (PP1).
+_RECORD_DISABLING_FLAGS: frozenset[str] = frozenset(
+    {
+        "-k",
+        "--lf",
+        "--last-failed",
+        "--ff",
+        "--failed-first",
+        "--co",
+        "--collect-only",
+        "--deselect",
+        "--setup-plan",
+        "--setup-only",
+        "--sw",
+        "--stepwise",
+        "--stepwise-skip",
+        "--sw-skip",
+        "--sw-reset",
+    }
+)
+
+
+def _args_disable_recording(args: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Whether *args* or *env* filters/dry-runs tests and must skip proved writes."""
+    if env.get(TRIGGER_VARIABLE, "") == "release":
+        return True
+    idx = 0
+    while idx < len(args):
+        word = args[idx]
+        if (
+            word in _RECORD_DISABLING_FLAGS
+            or word.startswith("--deselect=")
+            or (not word.startswith("--") and word.startswith("-k"))
+        ):
+            return True
+        if word == "-m":
+            expr = args[idx + 1] if idx + 1 < len(args) else ""
+            if expr not in _STANDARD_TRIGGER_MARKERS:
+                return True
+            idx += 2
+            continue
+        if word.startswith("-m") and not word.startswith("--") and len(word) > 2:
+            expr = word[3:] if word.startswith("-m=") else word[2:]
+            if expr not in _STANDARD_TRIGGER_MARKERS:
+                return True
+        idx += 1
+    return False
 
 
 def _cgroup_cpu_quota(cgroup_root: Path = Path("/sys/fs/cgroup")) -> int | None:
@@ -235,6 +297,8 @@ class ItemOutcome:
         escaped: ``True`` when this item was proved green by its row yet
             failed on a scheduled audit run.
         escape_changed: Files changed since the proving row when ``escaped``.
+        deselected: ``True`` when pytest deselected one or more tests in
+            this item, so the file was not proved whole.
     """
 
     item: str
@@ -249,6 +313,7 @@ class ItemOutcome:
     repeat_verdicts: tuple[str, ...] = ()
     escaped: bool = False
     escape_changed: tuple[str, ...] = ()
+    deselected: bool = False
 
     @property
     def flaky(self) -> bool:
@@ -332,6 +397,7 @@ def _aggregate_repeats(runs: Sequence[ItemOutcome]) -> ItemOutcome:
             duration=only.duration,
             repeats=1,
             repeat_verdicts=(only.verdict,),
+            deselected=only.deselected,
         )
     collected = any(r.collected for r in runs)
     verdicts = tuple(r.verdict for r in runs)
@@ -349,6 +415,7 @@ def _aggregate_repeats(runs: Sequence[ItemOutcome]) -> ItemOutcome:
         duration=runs[0].duration,
         repeats=len(runs),
         repeat_verdicts=verdicts,
+        deselected=any(r.deselected for r in runs),
     )
 
 
@@ -718,6 +785,7 @@ def _run_one_item(
         fallback_cache=fallback_cache,
     )
     verdict = "green" if completed.returncode == 0 else "red"
+    deselected = bool(_DESELECTED_RE.search(completed.stdout))
     return ItemOutcome(
         item=item,
         code=completed.returncode,
@@ -727,6 +795,7 @@ def _run_one_item(
         stderr=completed.stderr,
         read_set=read_set,
         duration=elapsed,
+        deselected=deselected,
     )
 
 
@@ -1022,16 +1091,18 @@ def run_items(
                     repeat_verdicts=o.repeat_verdicts,
                     escaped=True,
                     escape_changed=esc_by_item[o.item].changed_files,
+                    deselected=o.deselected,
                 )
                 if o.item in esc_by_item
                 else o
                 for o in outcomes
             )
+    effective_record = record and not _args_disable_recording(cleaned_args, base_env)
     ran_fps: dict[str, str] = {}
     to_record: list[tuple[str, str, ItemReadSet]] = []
     for runs in per_item_runs:
         collected_runs = [o for o in runs if o.collected and o.read_set is not None]
-        if not collected_runs:
+        if not collected_runs or any(o.deselected for o in collected_runs):
             ran_fps[runs[0].item] = ""
             continue
         shared_rs = (
@@ -1043,7 +1114,7 @@ def run_items(
         )
         assert shared_rs is not None
         ran_fps[runs[0].item] = "" if shared_rs.unrecorded else shared_rs.fingerprint()
-        if record:
+        if effective_record:
             for o in collected_runs:
                 to_record.append((o.item, o.verdict, shared_rs))
     if to_record:
@@ -1123,7 +1194,6 @@ def ci_item_runner(
         durations = dict(loaded)
     is_scheduled = (
         env.get(TRIGGER_VARIABLE, os.environ.get(TRIGGER_VARIABLE, "")) == "scheduled"
-        or "--workshop-trigger=scheduled" in pytest_args
     )
     no_select = item_selection_disabled(env)
     changed_items = _changed_test_items(root, items, run)
