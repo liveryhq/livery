@@ -1232,17 +1232,21 @@ def test_git_batch_builder_consumer_workshop_rendered_healing_and_refusals(
         "f3.txt": "h3",
     }
 
-    # Editable workshop repo (editable_workshop=True): refuses healing (Tier 1).
+    # Editable workshop repo (editable_workshop=True): also heals purely from
+    # JSON blobs in .git/objects without checking out or executing PR code.
     editable = GitBatchBuilder(work, editable_workshop=True)
-    refused = editable.synthesize(
+    healed_editable = editable.synthesize(
         base_sha,
         (
             BatchMember(1, sha1, "feat/r1", "feat: r1"),
             BatchMember(2, sha2, "feat/r2", "feat: r2"),
         ),
     )
-    assert isinstance(refused, ConflictResult)
-    assert refused.kind == "cross-pr-conflict"
+    assert isinstance(healed_editable, SynthesizedBatch)
+    assert (
+        json.loads(git.file_at(work, healed_editable.tip_sha, ".workshop-rendered"))
+        == merged_manifest
+    )
 
     # Same-key conflict in .workshop-rendered refuses even on consumer repo.
     sha_same_key = _commit_branch(
@@ -2423,7 +2427,8 @@ def test_git_batch_builder_heals_root_pyproject_codeowners_and_refuses_conflicts
     editable = GitBatchBuilder(work, editable_workshop=True)
 
     # --- Refusals & fail-closed conflict cases first ---
-    # 1. Editable workshop repos refuse healing.
+    # 1. Editable workshop repos also heal deterministic generated manifests
+    # purely in .git/objects without checking out or running PR code.
     assert isinstance(
         editable.synthesize(
             base_sha,
@@ -2432,7 +2437,7 @@ def test_git_batch_builder_heals_root_pyproject_codeowners_and_refuses_conflicts
                 BatchMember(2, sha2, "feat/add-beta", "feat: beta"),
             ),
         ),
-        ConflictResult,
+        SynthesizedBatch,
     )
 
     # 2. Conflicting edit outside deterministic sections (requires-python) refuses.

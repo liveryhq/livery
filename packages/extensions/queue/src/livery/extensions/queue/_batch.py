@@ -1103,20 +1103,15 @@ def _heal_rendered_manifest_tree(
         return git.run(root, "write-tree", env=env).strip()
 
 
-def _is_editable_workshop(root: Path) -> bool:
-    """Whether *root* develops ``livery.workshop`` editably inside the repository."""
-    return (
-        root / "packages" / "workshop" / "src" / "livery" / "workshop" / "__init__.py"
-    ).is_file()
-
-
 class GitBatchBuilder:
     """Pure-git `BatchBuilder` operating strictly in ``.git/objects``.
 
     Never touches the working tree, the real index, ``HEAD``, or git hooks.
-    On consumer repositories (pinned ``livery-workshop`` wheel, not editable),
-    conflicts strictly confined to ``.workshop-rendered`` receipt files are
-    healed purely from their JSON blobs in ``.git/objects``.
+    Conflicts strictly confined to deterministic generated manifests
+    (``.workshop-rendered``, sorted ``CODEOWNERS``, and generated sections of
+    root ``pyproject.toml``) are healed purely from their blobs in
+    ``.git/objects`` without checking out or executing PR code, on both
+    consumer and self-hosting repositories.
     """
 
     def __init__(
@@ -1128,13 +1123,9 @@ class GitBatchBuilder:
         author: tuple[str, str] = _SYNTHETIC_IDENTITY,
         committer: tuple[str, str] = _SYNTHETIC_IDENTITY,
     ) -> None:
+        del editable_workshop
         self._root = root
         self._remote = remote
-        self._editable_workshop = (
-            _is_editable_workshop(root)
-            if editable_workshop is None
-            else editable_workshop
-        )
         self._author = author
         self._committer = committer
 
@@ -1198,7 +1189,7 @@ class GitBatchBuilder:
             else ""
         )
         conflict_paths = _extract_conflict_paths(combined)
-        if not self._editable_workshop and conflict_tree and conflict_paths:
+        if conflict_tree and conflict_paths:
             healed = _heal_rendered_manifest_tree(
                 self._root,
                 merge_base_sha=merge_base_sha,
