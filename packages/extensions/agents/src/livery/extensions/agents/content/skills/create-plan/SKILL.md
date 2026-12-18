@@ -12,15 +12,24 @@ Plans live at `notes/YYYYMMDD-<slug>.md`. Workflows come from
 
 The format:
 
-1. `# Title`, then a `Status:` line, updated as phases land.
+1. `# Title`, then a coarse `Status:` line (`active` while phases
+   remain, `complete` at closeout). Never list per-phase progress on
+   this shared line: concurrent phase PRs would conflict on it.
 2. **Ground-truth contracts (do not violate)**: the invariants no
    phase may break. A phase that would break one stops for the human.
 3. **Phases**, each small enough to land in a day or two, gate-green
-   and mergeable alone. Each phase states its deliverables as concrete
-   files and behaviours, and an **Acceptance** list verifiable by
-   command.
+   and mergeable alone. Each phase section owns its own metadata and
+   progress in place so independent phases branch off `main` and batch
+   in the merge queue without merge conflicts:
+   - `Status: pending` (flipped to `landed` in that phase's own PR).
+   - `Depends on: none` (or the prerequisite phase names).
+   - Concrete deliverables (files and behaviours).
+   - **Acceptance** list verifiable by command.
+   - **Audit** block added inside the phase section when it finishes.
 4. **Temporary, replaced by**: a table for anything scaffolded.
-5. **Decision record**: dated lines, appended, never rewritten.
+5. **Decision record**: dated lines for planning rulings and
+   mid-execution deviations, appended, never rewritten. Keep routine
+   per-phase audits inside their phase sections, not here.
 6. **Open**: numbered questions with owners.
 
 Rules: current state only, churned history is consolidated away.
