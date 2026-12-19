@@ -13,11 +13,26 @@ plugin = "livery.toolroom.registry"
 main = "livery.toolroom.registry._tasks:check_index_keys"
 platform-independent = true
 
+[phases.security.toolroom-keys.inputs]
+per-file = false
+reads = [
+    { glob = "workshop.toml" },
+    { glob = "**/keys.json" },
+]
+
 # Gate step verifying record artifact digests and published-at timestamps
 # against the committed append-only immutability ledger.
 [phases.security.toolroom-immutability]
 main = "livery.toolroom.registry._tasks:check_index_immutability"
 platform-independent = true
+
+[phases.security.toolroom-immutability.inputs]
+per-file = false
+reads = [
+    { glob = "workshop.toml" },
+    { glob = "**/immutability.jsonl" },
+    { glob = "**/records/**" },
+]
 
 [contract.root.toolroom-publish]
 types = ["table"]

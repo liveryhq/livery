@@ -294,7 +294,7 @@ def _docs_should_skip(
     exists, docs_inputs, contributor = _docs_job_spec(root)
     if not exists:
         return False
-    if docs_inputs is None:
+    if docs_inputs is None or docs_inputs.always:
         return False
     provider = extension_provider(contributor, packages) if contributor else ""
     before_val = resolve_before() if docs_inputs.widen is not None else ""
@@ -422,7 +422,7 @@ def classify_pr_changes(
     for record in gated_steps:
         if record.scope != WORKSPACE or record.extensions:
             continue
-        if record.inputs is None:
+        if record.inputs is None or record.inputs.always:
             affected_units.append((record.name, record.platform_independent))
             continue
         provider = (
@@ -469,9 +469,14 @@ def classify_pr_changes(
             )
         )
         if can_query_store:
+            try:
+                before_ref = resolve_before()
+            except git.GitError:
+                before_ref = ""
             item_hits, item_why = _proved.affected_recorded_items(
                 root,
                 changed,
+                before=before_ref,
                 store=store,
                 legs=legs,
                 fetch_on_miss=fetch_reads,

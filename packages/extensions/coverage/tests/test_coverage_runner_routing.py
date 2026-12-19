@@ -373,7 +373,6 @@ def _stored_item_unit(
     src_file: str,
     lines_hit: set[int],
     key: str,
-    owner_closure: str,
     run_id: str,
     sha: str,
 ) -> cov_record.Unit:
@@ -390,9 +389,7 @@ def _stored_item_unit(
         },
         contexts=(f"{item_path}::test_it",),
     )
-    return cov_leg._stored_unit(
-        [part], item_path, key, run_id, sha, owner_closure=owner_closure
-    )
+    return cov_leg._stored_unit([part], item_path, key, run_id, sha)
 
 
 def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
@@ -409,9 +406,7 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
     work, store = _make_test_routes_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     pkgs = discover_packages(work)
-    ml = pkgs[0]
     sha = git.head_sha(work)
-    owner_key = cov_record.closure_id(work, pkgs, ml)
 
     # 1. leg_units_of includes packages/ml on linux, macos, AND linux-gpu (test-routes).
     assert [
@@ -476,14 +471,10 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
     coreml_item = "packages/ml/tests/coreml/test_coreml.py"
     src_file = "packages/ml/src/ml.py"
 
-    cpu_unit = _stored_item_unit(
-        work, cpu_item, src_file, {1}, "fp-cpu", owner_key, "300", sha
-    )
-    gpu_unit = _stored_item_unit(
-        work, gpu_item, src_file, {2}, "fp-gpu", owner_key, "300", sha
-    )
+    cpu_unit = _stored_item_unit(work, cpu_item, src_file, {1}, "fp-cpu", "300", sha)
+    gpu_unit = _stored_item_unit(work, gpu_item, src_file, {2}, "fp-gpu", "300", sha)
     coreml_unit = _stored_item_unit(
-        work, coreml_item, src_file, {3}, "fp-coreml", owner_key, "300", sha
+        work, coreml_item, src_file, {3}, "fp-coreml", "300", sha
     )
 
     _write_run_leg_coverage(

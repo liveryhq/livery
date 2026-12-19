@@ -842,3 +842,310 @@ def test_installed_platform_independent_step_declarations() -> None:
         by_name = {rec.name: rec for recs in decl.phases.values() for rec in recs}
         for step_name, want in checks.items():
             assert by_name[step_name].platform_independent is want, (ext, step_name)
+
+
+def test_unrecorded_item_read_set_fingerprint_keys_on_fallback_alone() -> None:
+    """Unrecorded ItemReadSet fingerprints depend strictly on fallback_fingerprint."""
+    rs_a = _proved.ItemReadSet(
+        files={"packages/base/src/base/mod.py": "d1", "extra/a.py": "x"},
+        absent=("ghost/one.py",),
+        dirs={"packages/base": "dir1"},
+        dists={"pytest": "9.0"},
+        native_tools=("git:2.47",),
+        unrecorded=True,
+        fallback_fingerprint="closure-abc123",
+    )
+    rs_b = _proved.ItemReadSet(
+        files={"packages/base/src/base/mod.py": "d2"},
+        absent=("ghost/two.py", "ghost/three.py"),
+        dirs={".": "other-os-digest"},
+        dists={"pytest": "9.1"},
+        native_tools=("git:2.48",),
+        unrecorded=True,
+        fallback_fingerprint="closure-abc123",
+    )
+    rs_different = _proved.ItemReadSet(
+        files={},
+        unrecorded=True,
+        fallback_fingerprint="closure-def456",
+    )
+    assert rs_a.fingerprint() == rs_b.fingerprint()
+    assert rs_a.fingerprint() != rs_different.fingerprint()
+    # Recorded items still hash their full read-set fields.
+    rs_rec_1 = _proved.ItemReadSet(files={"a.py": "1"}, unrecorded=False)
+    rs_rec_2 = _proved.ItemReadSet(files={"a.py": "2"}, unrecorded=False)
+    assert rs_rec_1.fingerprint() != rs_rec_2.fingerprint()
+
+
+def test_proved_item_keys_bounds_sharded_reads_and_preserves_since(
+    tmp_path: Path,
+) -> None:
+    """proved_item_keys exposes the canonical key K bounded by before on shards."""
+    from datetime import UTC, datetime, timedelta
+
+    _, clone = _make_workspace(tmp_path)
+    store = _ci_store(clone)
+    plat = _plat()
+    leg = "check-ubuntu-latest-3.14"
+    item = "packages/base/tests/test_base.py"
+
+    rs_v1 = _proved.ItemReadSet(
+        files={
+            "packages/base/src/base/mod.py": _proved._file_digest(
+                clone, "packages/base/src/base/mod.py"
+            )
+        }
+    )
+    k1 = rs_v1.fingerprint()
+    t_base = datetime(2026, 12, 19, 1, 0, tzinfo=UTC)
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=item,
+                    verdict=_proved.GREEN,
+                    fingerprint=k1,
+                    platform=plat,
+                    run="800",
+                    sha="a" * 40,
+                    branch="main",
+                    when=t_base.isoformat(),
+                    read_set=rs_v1,
+                )
+            ],
+            base=_proved.MAIN,
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+
+    # A later run re-records k1 (preserving its earlier since) and also records
+    # a post-bound second item after the shard checkout timestamp.
+    item_late = "packages/alone/tests/test_alone.py"
+    rs_late = _proved.ItemReadSet(
+        files={
+            "packages/alone/src/alone/mod.py": _proved._file_digest(
+                clone, "packages/alone/src/alone/mod.py"
+            )
+        }
+    )
+    k_late = rs_late.fingerprint()
+    t_late = t_base + timedelta(minutes=30)
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=item,
+                    verdict=_proved.GREEN,
+                    fingerprint=k1,
+                    platform=plat,
+                    run="801",
+                    sha="b" * 40,
+                    branch="main",
+                    when=t_late.isoformat(),
+                    read_set=rs_v1,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target=item_late,
+                    verdict=_proved.GREEN,
+                    fingerprint=k_late,
+                    platform=plat,
+                    run="801",
+                    sha="b" * 40,
+                    branch="main",
+                    when=t_late.isoformat(),
+                    read_set=rs_late,
+                ),
+            ],
+            base=_proved.MAIN,
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+
+    # Bound between t_base and t_late: item is proved via preserved since=t_base,
+    # while item_late (first recorded at t_late) is hidden from the bounded view.
+    t_mid = t_base + timedelta(minutes=10)
+    run_ctx = RunContext("github", "802", "pull_request", "refs/pull/1/merge", leg=leg)
+    bounded, bounded_why = _proved.proved_item_keys(
+        clone,
+        [item, item_late],
+        step="test.pytest",
+        run=run_ctx,
+        platform=plat,
+        before=t_mid,
+        store=store,
+    )
+    assert bounded_why == ""
+    assert bounded == {item: k1}
+
+    # Unbounded view sees both items.
+    unbounded, unbounded_why = _proved.proved_item_keys(
+        clone,
+        [item, item_late],
+        step="test.pytest",
+        run=run_ctx,
+        platform=plat,
+        store=store,
+    )
+    assert unbounded_why == ""
+    assert unbounded == {item: k1, item_late: k_late}
+
+
+def test_sweep_proved_store_prunes_selection_off_item_rows_and_keeps_selection_on(
+    tmp_path: Path,
+) -> None:
+    """sweep_proved_store drops item rows for selection='off' packages and orphans."""
+    from datetime import UTC, datetime
+
+    _, clone = _make_workspace(tmp_path)
+    # Mark packages/base as selection="off" and packages/alone as selection="on".
+    base_contract = clone / "packages" / "base" / "workshop.toml"
+    base_contract.write_text(
+        base_contract.read_text(encoding="utf-8") + '\n[tests]\nselection = "off"\n',
+        encoding="utf-8",
+    )
+    alone_contract = clone / "packages" / "alone" / "workshop.toml"
+    alone_contract.write_text(
+        alone_contract.read_text(encoding="utf-8") + '\n[tests]\nselection = "on"\n',
+        encoding="utf-8",
+    )
+
+    store = _ci_store(clone)
+    plat = _plat()
+    leg = "check-ubuntu-latest-3.14"
+    now = datetime.now(UTC)
+    now_iso = now.isoformat()
+
+    rs_off = _proved.ItemReadSet(files={"packages/base/src/base/mod.py": "d-off"})
+    rs_on = _proved.ItemReadSet(files={"packages/alone/src/alone/mod.py": "d-on"})
+    off_item = "packages/base/tests/test_base.py"
+    on_item = "packages/alone/tests/test_alone.py"
+
+    observations = [
+        # Unit-level row on packages/base must stay even though selection="off".
+        _proved.Observation(
+            step="test.pytest",
+            target="packages/base",
+            verdict=_proved.GREEN,
+            fingerprint="unit-fp-base",
+            platform=plat,
+            run="900",
+            sha="a" * 40,
+            branch="main",
+            when=now_iso,
+        ),
+        _proved.Observation(
+            step="test.pytest",
+            target=off_item,
+            verdict=_proved.GREEN,
+            fingerprint=rs_off.fingerprint(),
+            platform=plat,
+            run="900",
+            sha="a" * 40,
+            branch="main",
+            when=now_iso,
+            read_set=rs_off,
+        ),
+        _proved.Observation(
+            step="test.pytest",
+            target=on_item,
+            verdict=_proved.GREEN,
+            fingerprint=rs_on.fingerprint(),
+            platform=plat,
+            run="900",
+            sha="a" * 40,
+            branch="main",
+            when=now_iso,
+            read_set=rs_on,
+        ),
+    ]
+    assert (
+        _proved.write_observations(
+            clone, observations, base=_proved.MAIN, leg=leg, store=store
+        )
+        == ""
+    )
+    assert (
+        _proved.write_observations(
+            clone, observations, base="feat/keep", leg=leg, store=store
+        )
+        == ""
+    )
+
+    lines = _proved.sweep_proved_store(clone, store=store, now=now)
+    assert any("row" in line for line in lines)
+
+    # Remote main pruned the selection="off" item row and its orphaned read-set blob,
+    # while keeping the package unit row and the selection="on" item row + blob.
+    main_found = _proved.FAMILY.at(_proved.MAIN, git.slug(leg)).rows(store)
+    main_targets = {_proved.UnitRow.from_dict(r.data).target for r in main_found.rows}
+    assert "packages/base" in main_targets
+    assert on_item in main_targets
+    assert off_item not in main_targets
+    assert _proved.read_set_blob_name(rs_on.fingerprint()) in main_found.blobs
+    assert _proved.read_set_blob_name(rs_off.fingerprint()) not in main_found.blobs
+
+    # Feature branches are untouched by current workspace selection="off" pruning.
+    branch_found = _proved.FAMILY.at(git.slug("feat/keep"), git.slug(leg)).rows(store)
+    branch_targets = {
+        _proved.UnitRow.from_dict(r.data).target for r in branch_found.rows
+    }
+    assert off_item in branch_targets
+    assert on_item in branch_targets
+
+
+def test_changed_listing_dirs_exact_and_fallback_behavior(tmp_path: Path) -> None:
+    """_changed_listing_dirs narrows to directories whose direct children moved."""
+    _, clone = _make_workspace(tmp_path)
+    (clone / "notes").mkdir()
+    (clone / "notes" / "init.md").write_text("# Init\n", encoding="utf-8")
+    _git(clone, "add", "notes/init.md")
+    _git(clone, "commit", "-q", "-m", "add notes")
+    base_sha = _git(clone, "rev-parse", "HEAD")
+
+    # 1. Modifying an existing file changes 0 directory listings with before.
+    (clone / "notes" / "init.md").write_text("# Updated\n", encoding="utf-8")
+    assert (
+        _proved._changed_listing_dirs(
+            clone, frozenset({"notes/init.md"}), before=base_sha
+        )
+        == set()
+    )
+
+    # 2. Adding a file inside existing notes/ changes ONLY "notes" (not "."),
+    #    both with before and without before (because init.md is an untouched sibling).
+    (clone / "notes" / "new.md").write_text("# New\n", encoding="utf-8")
+    assert _proved._changed_listing_dirs(
+        clone, frozenset({"notes/new.md"}), before=base_sha
+    ) == {"notes"}
+    assert _proved._changed_listing_dirs(
+        clone, frozenset({"notes/new.md"}), before=""
+    ) == {"notes"}
+
+    # 3. Adding a file inside a brand-new top-level directory changes both the
+    #    directory and "." (both with and without before).
+    (clone / "brandnew").mkdir()
+    (clone / "brandnew" / "a.md").write_text("# A\n", encoding="utf-8")
+    assert _proved._changed_listing_dirs(
+        clone, frozenset({"brandnew/a.md"}), before=base_sha
+    ) == {"brandnew", "."}
+    assert _proved._changed_listing_dirs(
+        clone, frozenset({"brandnew/a.md"}), before=""
+    ) == {"brandnew", "."}
+
+    # 4. Deleting the only file in a committed directory changes both it and ".".
+    _git(clone, "add", "brandnew/a.md")
+    _git(clone, "commit", "-q", "-m", "add brandnew")
+    with_brandnew = _git(clone, "rev-parse", "HEAD")
+    _git(clone, "rm", "-q", "brandnew/a.md")
+    assert _proved._changed_listing_dirs(
+        clone, frozenset({"brandnew/a.md"}), before=with_brandnew
+    ) == {"brandnew", "."}

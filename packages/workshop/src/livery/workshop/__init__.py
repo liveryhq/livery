@@ -426,6 +426,7 @@ if TYPE_CHECKING:
     from livery.workshop._proved import (
         native_tool_versions_for as native_tool_versions_for,
     )
+    from livery.workshop._proved import proved_item_keys as proved_item_keys
     from livery.workshop._proved import proved_parts_prefixes as proved_parts_prefixes
     from livery.workshop._proved import proved_parts_series as proved_parts_series
     from livery.workshop._proved import proved_unit_key as proved_unit_key
@@ -998,6 +999,7 @@ __all__ = [
     "platform_runners",
     "prepare_merge_commit",
     "proved_decision",
+    "proved_item_keys",
     "proved_parts_prefixes",
     "proved_parts_series",
     "proved_unit_key",
@@ -1403,6 +1405,7 @@ _EXPORTS: dict[str, str] = {
     "platform_runners": "livery.workshop._runners",
     "prepare_merge_commit": "livery.workshop._rebase",
     "proved_decision": "livery.workshop._quality",
+    "proved_item_keys": "livery.workshop._proved",
     "proved_parts_prefixes": "livery.workshop._proved",
     "proved_parts_series": "livery.workshop._proved",
     "proved_unit_key": "livery.workshop._proved",

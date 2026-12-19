@@ -587,3 +587,189 @@ def test_rendered_ci_yml_wires_skip_docs_and_preserves_main_push(
         assert docs_if.startswith("always() && !cancelled()")
     else:
         assert docs_if == "needs.legs.outputs.skip_docs != 'true'"
+
+
+def test_notes_addition_skips_check_with_toolroom_registry_and_stale_root_dir_reads(
+    tmp_path: Path,
+) -> None:
+    """Adding notes/foo.md skips check with toolroom-registry and stale root dirs."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("docs", "rumdl", "mkdocstrings", "toolroom-registry")
+    work, store = _init_narrowing_workspace(
+        tmp_path,
+        with_queue=True,
+        extra_extensions=("docs", "rumdl", "mkdocstrings", "toolroom-registry"),
+    )
+    base_sha = git.head_sha(work)
+    packages = _packages.discover_packages(work)
+
+    # Record an unrelated item holding a stale/cross-OS "." directory digest.
+    root_dir_obs = _proved.Observation(
+        step="test.pytest",
+        target="packages/alpha/tests/test_mod.py",
+        verdict=_proved.GREEN,
+        fingerprint="fp-alpha-root-dir",
+        platform=_proved.Platform(os="ubuntu-latest", image="", python="3.14"),
+        run="901",
+        sha=base_sha,
+        branch="main",
+        read_set=_proved.ItemReadSet(
+            files={}, dirs={".": "stale-cross-os-root-digest"}
+        ),
+    )
+    assert (
+        _proved.write_observations(
+            work,
+            [root_dir_obs],
+            base=_proved.MAIN,
+            leg="check-ubuntu-latest-3.14",
+            store=store,
+        )
+        == ""
+    )
+
+    # Add a new note under existing notes/ on a feature branch.
+    git.run(work, "checkout", "-q", "-b", "docs/add-note-2333")
+    (work / "notes" / "foo.md").write_text("# Note\n", encoding="utf-8")
+    git.run(work, "add", "notes/foo.md")
+    git.run(work, "commit", "-q", "-m", "docs(notes): add foo")
+
+    # Both with before=base_sha and without before, adding notes/foo.md does not
+    # touch "." and does not trigger security.toolroom-keys or immutability.
+    for before_arg in (base_sha, ""):
+        res = _graph.classify_pr_changes(
+            work, packages, ["notes/foo.md"], before=before_arg, store=store
+        )
+        assert res.tier == "no-check", (before_arg, res)
+        assert res.skip_check is True
+        assert res.skip_docs is True
+
+    # Editing keys.json, immutability.jsonl, or records/** wakes the matching
+    # toolroom-registry security steps (while notes/foo.md wakes neither).
+    from livery.workshop import _influence
+
+    active_by_name = {rec.name: rec for rec in _graph._active_gated_steps(work)}
+    keys_step = active_by_name["security.toolroom-keys"]
+    immut_step = active_by_name["security.toolroom-immutability"]
+    assert keys_step.inputs is not None and immut_step.inputs is not None
+    assert not _influence.select(
+        keys_step.inputs, _influence.Changes(work, ("notes/foo.md",))
+    ).runs
+    assert not _influence.select(
+        immut_step.inputs, _influence.Changes(work, ("notes/foo.md",))
+    ).runs
+    assert _influence.select(
+        keys_step.inputs,
+        _influence.Changes(work, ("packages/toolroom-registry/keys.json",)),
+    ).whole
+    assert _influence.select(
+        immut_step.inputs,
+        _influence.Changes(work, ("packages/toolroom-registry/immutability.jsonl",)),
+    ).whole
+    assert _influence.select(
+        immut_step.inputs,
+        _influence.Changes(
+            work, ("packages/toolroom-registry/records/ruff.record.toml",)
+        ),
+    ).whole
+
+    # Adding keys.json inside a platform-neutral package's src/ wakes
+    # security.toolroom-keys without escalating to full.
+    (work / "packages" / "site" / "src" / "keys.json").write_text(
+        "{}\n", encoding="utf-8"
+    )
+    keys_res = _graph.classify_pr_changes(
+        work, packages, ["packages/site/src/keys.json"], before=base_sha, store=store
+    )
+    assert keys_res.tier == "platform-neutral"
+    assert keys_res.skip_check is False
+    assert "security.toolroom-keys" in keys_res.reason
+    (work / "packages" / "site" / "src" / "keys.json").unlink()
+
+    # Adding a brand-new top-level directory wakes the item watching "."!
+    (work / "records").mkdir()
+    (work / "records" / "ruff.record.toml").write_text(
+        "name = 'ruff'\n", encoding="utf-8"
+    )
+    rec_res = _graph.classify_pr_changes(
+        work,
+        packages,
+        ["records/ruff.record.toml"],
+        before=base_sha,
+        store=store,
+    )
+    assert rec_res.tier == "full"
+    assert rec_res.skip_check is False
+
+    # And an item explicitly watching "notes" IS woken by adding notes/foo.md.
+    notes_dir_obs = _proved.Observation(
+        step="test.pytest",
+        target="tests/test_root.py",
+        verdict=_proved.GREEN,
+        fingerprint="fp-root-notes-dir",
+        platform=_proved.Platform(os="ubuntu-latest", image="", python="3.14"),
+        run="902",
+        sha=base_sha,
+        branch="main",
+        read_set=_proved.ItemReadSet(files={}, dirs={"notes": "old-notes-digest"}),
+    )
+    assert (
+        _proved.write_observations(
+            work,
+            [notes_dir_obs],
+            base=_proved.MAIN,
+            leg="check-ubuntu-latest-3.14",
+            store=store,
+        )
+        == ""
+    )
+    woke = _graph.classify_pr_changes(
+        work, packages, ["notes/foo.md"], before=base_sha, store=store
+    )
+    assert woke.tier == "full"
+    assert woke.skip_check is False
+
+
+def test_always_inputs_step_marks_pr_affected_even_on_notes_only_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gated step declaring inputs = { always = true } always runs on PRs."""
+    from livery.workshop import _influence, _steps
+
+    work, store = _init_narrowing_workspace(tmp_path, with_queue=True)
+    packages = _packages.discover_packages(work)
+    base_sha = git.head_sha(work)
+
+    # Baseline without an always-on step: notes/init.md is no-check.
+    plain = _graph.classify_pr_changes(
+        work, packages, ["notes/init.md"], before=base_sha, store=store
+    )
+    assert plain.tier == "no-check"
+    assert plain.skip_check is True
+
+    always_inputs = _influence.Inputs(always=True)
+    always_step = _steps.StepRecord(
+        "always-audit",
+        "security",
+        lambda _ctx: None,
+        scope=_steps.WORKSPACE,
+        platform_independent=True,
+        inputs=always_inputs,
+    )
+    assert (
+        _influence.select(always_inputs, _influence.Changes(work, ("notes/init.md",)))
+        == _influence.WHOLE
+    )
+    orig_active = _graph._active_gated_steps
+    monkeypatch.setattr(
+        _graph,
+        "_active_gated_steps",
+        lambda root: (*orig_active(root), always_step),
+    )
+    marked = _graph.classify_pr_changes(
+        work, packages, ["notes/init.md"], before=base_sha, store=store
+    )
+    assert marked.tier == "platform-neutral"
+    assert marked.skip_check is False
+    assert "security.always-audit" in marked.reason

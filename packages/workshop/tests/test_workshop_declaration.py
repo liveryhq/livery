@@ -113,6 +113,7 @@ def test_a_key_spelled_with_an_underscore_refuses_naming_its_spelling(
     _declare(
         package,
         STEP
+        + "inputs = { always = true }\n"
         + '[phases.lint.acme.fragments]\n".vscode/settings.json" = "{}"\n'
         + '[env.MY_VAR]\nvalue = "1"\ndoc = "sets a test variable"\n',
     )
@@ -168,7 +169,8 @@ def test_a_step_in_words_reads_its_words_and_imports_nothing(package: Path) -> N
         'main = ["acme", "--platform={platform}", "{arguments}"]\n'
         'fix = ["acme", "--fix"]\nsafe-fix = ["acme", "--fix", "--safe"]\n'
         'env = { ACME_COLOR = "never" }\n'
-        'matrix = { platform = ["linux", "win32"] }\n',
+        'matrix = { platform = ["linux", "win32"] }\n'
+        "inputs = { always = true }\n",
     )
     (record,) = found.additions.steps
     assert record.words is not None
@@ -189,8 +191,31 @@ def test_a_claim_without_a_category_and_a_fragment_off_its_shape_refuse(
         package, STEP + 'inputs = { reads = [{ suffixes = [".py"] }] }\n'
     ) == (
         f"{where}: phases.lint.acme.inputs.reads[0] names none of category,"
-        " channel or set: name exactly one"
+        " channel, set or glob: name exactly one"
     )
+    assert "names invalid glob" in _refusal(
+        package, STEP + 'inputs = { reads = [{ glob = "" }] }\n'
+    )
+    assert "names invalid glob" in _refusal(
+        package, STEP + 'inputs = { reads = [{ glob = "/abs/path.json" }] }\n'
+    )
+    assert "names invalid glob" in _refusal(
+        package, STEP + 'inputs = { reads = [{ glob = "../escape.json" }] }\n'
+    )
+    assert "name exactly one" in _refusal(
+        package,
+        STEP + 'inputs = { reads = [{ category = "prose", glob = "**/a.md" }] }\n',
+    )
+    assert "sets ignore outside a category entry of reads" in _refusal(
+        package,
+        STEP + 'inputs = { reads = [{ glob = "**/a.md", ignore = ["X1"] }] }\n',
+    )
+    valid = _declare(
+        package,
+        STEP + 'inputs = { per-file = false, reads = [{ glob = "**/keys.json" }] }\n',
+    )
+    assert valid.phases["lint"][0].inputs is not None
+    assert valid.phases["lint"][0].inputs.reads[0].glob == "**/keys.json"
     assert "is a package file's fragment" in _refusal(
         package,
         STEP + '[phases.lint.acme.fragments.".clang-tidy"]\ntext = "x"\n',
@@ -230,7 +255,9 @@ def test_a_declared_output_outside_the_root_or_naming_docs_refuses_at_mount(
         assert refused == f"{where} {refusal}", output
     # A path below the root, or below each package, reads as declared.
     declared = _declare(
-        package, STEP + 'outputs = ["docs/tasks/", "package/htmlcov/"]\n'
+        package,
+        STEP + 'outputs = ["docs/tasks/", "package/htmlcov/"]\n'
+        "inputs = { always = true }\n",
     )
     (record,) = declared.additions.steps
     assert record.outputs == ("docs/tasks/", "package/htmlcov/")
@@ -276,7 +303,8 @@ def test_a_step_reads_its_body_in_either_shape(package: Path) -> None:
         package,
         WORDS_STEP + 'fix = ["acme", "fix", "{paths}"]\n'
         'safe-fix = ["acme", "fix", "--safe", "{paths}"]\n'
-        'env = { ACME_COLOR = "never" }\nmatrix = { platform = ["linux", "win32"] }\n',
+        'env = { ACME_COLOR = "never" }\nmatrix = { platform = ["linux", "win32"] }\n'
+        "inputs = { always = true }\n",
     )
     (record,) = found.additions.steps
     assert (record.name, record.phase, record.step) == ("lint.acme", "lint", "acme")
@@ -293,7 +321,8 @@ def test_a_step_reads_its_body_in_either_shape(package: Path) -> None:
     # words after --.
     found = _declare(
         package,
-        '[phases.lint.acme]\ntools = ["acme"]\nmain = ["acme", "{arguments}"]\n',
+        '[phases.lint.acme]\ntools = ["acme"]\nmain = ["acme", "{arguments}"]\n'
+        "inputs = { always = true }\n",
     )
     (record,) = found.additions.steps
     assert (record.narrowing, record.arguments) == ("none", True)
@@ -302,7 +331,9 @@ def test_a_step_reads_its_body_in_either_shape(package: Path) -> None:
     found = _declare(
         package,
         STEP + 'fix = "acme_declared._steps:mend"\n'
-        'safe-fix = "acme_declared._steps:judge"\n',
+        'safe-fix = "acme_declared._steps:judge"\n'
+        'extensions = ["python"]\n'
+        "inputs = { always = true }\n",
     )
     (record,) = found.additions.steps
     assert (str(record.run), record.words, record.narrowing) == (
@@ -315,30 +346,41 @@ def test_a_step_reads_its_body_in_either_shape(package: Path) -> None:
         "acme_declared._steps:mend",
         "acme_declared._steps:judge",
     )
-    found = _declare(package, STEP + 'fix = "acme_declared._steps:mend"\n')
+    found = _declare(
+        package,
+        STEP + 'fix = "acme_declared._steps:mend"\ninputs = { always = true }\n',
+    )
     (record,) = found.additions.steps
     assert isinstance(record.fix, Reference)
 
 
 def test_a_step_in_code_says_what_its_code_does(package: Path) -> None:
-    # A workspace step in code without inputs narrows by the packages
-    # the run reaches, as the walk runs it; one with inputs is selected
-    # by them and judges the whole; a package step narrows by its
-    # packages and says none. Without tools, none takes the words
-    # after --.
-    (record,) = _declare(package, STEP).additions.steps
+    # A workspace step in code targeting extensions (or in an ungated phase
+    # without inputs) narrows by the packages the run reaches; one with inputs
+    # and no extensions is selected by them and judges the whole; a package
+    # step narrows by its packages and says none. Without tools, none takes the
+    # words after --.
+    (record,) = _declare(
+        package, STEP + 'extensions = ["python"]\ninputs = { always = true }\n'
+    ).additions.steps
     assert (record.narrowing, record.arguments) == ("packages", False)
     (record,) = _declare(
         package, STEP + 'inputs = { reads = [{ category = "prose" }] }\n'
     ).additions.steps
     assert (record.narrowing, record.arguments) == ("none", False)
     (record,) = _declare(
-        package, STEP + 'scope = "package"\nextensions = ["python"]\n'
+        package,
+        STEP
+        + 'scope = "package"\nextensions = ["python"]\ninputs = { always = true }\n',
     ).additions.steps
     assert (record.narrowing, record.arguments) == ("none", False)
     # A step in code that names tools wraps them: its verb hands them
     # the words after --.
-    (record,) = _declare(package, STEP + 'tools = ["acme"]\n').additions.steps
+    (record,) = _declare(
+        package,
+        STEP
+        + 'extensions = ["python"]\ntools = ["acme"]\ninputs = { always = true }\n',
+    ).additions.steps
     assert (record.narrowing, record.arguments) == ("packages", True)
 
 
@@ -470,8 +512,10 @@ def test_a_package_level_phases_steps_read_as_any_step_and_run_per_package(
         package,
         identity + '[phases.build.acme]\nmain = "acme_declared._steps:judge"\n'
         'provides = { wheel = "path" }\nreads = ["epoch"]\n'
+        "inputs = { always = true }\n"
         '[phases.build.other]\ntools = ["acme"]\nmain = ["acme", "build"]\n'
-        'after = ["build.acme"]\n',
+        'after = ["build.acme"]\n'
+        "inputs = { always = true }\n",
     )
     assert found.additions.steps == found.phases["build"]
     first, second = found.phases["build"]
@@ -500,8 +544,34 @@ def test_a_steps_inputs_name_their_reads_and_a_widen_that_resolves(
     where = package / "extension.toml"
     assert _refusal(package, STEP + "inputs = { on-removal = true }\n") == (
         f"{where}: phases.lint.acme.inputs names no reads: inputs name the files"
-        " it reads"
+        " it reads, or set always = true"
     )
+    assert "names no inputs" in _refusal(package, STEP)
+    assert "names no inputs" in _refusal(
+        package,
+        '[phases.build.acme]\nmain = "acme_declared._steps:judge"\nisolated = false\n',
+    )
+    assert "sets always = true alongside reads or widening rules" in _refusal(
+        package,
+        STEP + 'inputs = { always = true, reads = [{ category = "prose" }] }\n',
+    )
+    # Isolated release-train steps and non-gated phases need no inputs table.
+    iso = _declare(
+        package,
+        '[phases.build.acme]\nmain = "acme_declared._steps:judge"\nisolated = true\n',
+    )
+    assert iso.phases["build"][0].inputs is None
+    ungated = _declare(
+        package,
+        '[phases.sync.acme]\nmain = "acme_declared._steps:judge"\n',
+    )
+    assert ungated.additions.steps[0].inputs is None
+    # Explicit always = true is accepted on gated tree-side steps.
+    always_decl = _declare(package, STEP + "inputs = { always = true }\n")
+    assert always_decl.additions.steps[0].inputs is not None
+    assert always_decl.additions.steps[0].inputs.always is True
+    assert always_decl.additions.steps[0].inputs.reads == ()
+
     assert "names gone, which acme_declared._steps does not define" in _refusal(
         package,
         STEP + 'inputs = { reads = [{ category = "prose" }],'
@@ -519,6 +589,7 @@ def test_a_steps_inputs_name_their_reads_and_a_widen_that_resolves(
     assert record.inputs.widens == (InputEntry(set="graph"),)
     assert record.inputs.on_removal is True
     assert record.inputs.per_file is True
+    assert record.inputs.always is False
     assert str(record.inputs.widen) == "acme_declared._steps:mend"
 
 
@@ -612,7 +683,7 @@ def test_a_jobs_inputs_name_their_reads(package: Path) -> None:
     where = package / "extension.toml"
     assert _refusal(package, JOB + "inputs = { on-removal = true }\n") == (
         f"{where}: ci.jobs.pull-request.prose.inputs names no reads: inputs name the"
-        " files it reads"
+        " files it reads, or set always = true"
     )
     found = _declare(package, JOB + 'inputs = { reads = [{ category = "prose" }] }\n')
     (prose,) = found.additions.jobs
@@ -827,6 +898,7 @@ def test_a_for_table_is_read_while_its_target_is_installed(
     # table, and the extension's own tables still read.
     text = (
         STEP
+        + "inputs = { always = true }\n"
         + '\n[for."acme.site".phases.pages.acme]\n'
         + 'main = "acme_declared._steps:mend"\n'
     )
@@ -888,7 +960,7 @@ def test_a_job_naming_cache_dir_renders_a_github_cache_step(
 
 
 def test_a_reference_imports_when_it_runs(package: Path) -> None:
-    found = _declare(package, STEP)
+    found = _declare(package, STEP + "inputs = { always = true }\n")
     (record,) = found.additions.steps
     assert "acme_declared._steps" not in sys.modules
     record.run(object())  # type: ignore[arg-type]
@@ -917,7 +989,7 @@ def test_declared_steps_register_under_the_listed_name(package: Path) -> None:
     from livery.workshop import _steps
     from livery.workshop._extensions import register_declared
 
-    found = _declare(package, STEP)
+    found = _declare(package, STEP + "inputs = { always = true }\n")
     state = _steps.snapshot()
     try:
         assert register_declared("acme.listed", found.additions) is True
@@ -1064,19 +1136,21 @@ def test_content_for_a_target_with_no_for_table_refuses_naming_both(
     shipped = package / "content" / "for" / "acme.python" / "root"
     shipped.mkdir(parents=True)
     (shipped / "notes.txt").write_text("notes\n")
-    refused = _refusal(package, STEP)
+    refused = _refusal(package, STEP + "inputs = { always = true }\n")
     assert (
         "content/for/acme.python/ ships files for acme.python, and the file"
         ' declares no [for."acme.python"] table; declare one, or move the files'
     ) in refused
-    found = _declare(package, STEP + '\n[for."acme.python"]\n')
+    found = _declare(
+        package, STEP + 'inputs = { always = true }\n\n[for."acme.python"]\n'
+    )
     assert found.target_tables == {"acme.python": {}}
 
 
 def test_dormant_until_says_what_another_extension_does_for_this_one(
     package: Path,
 ) -> None:
-    assert _declare(package, STEP).dormant_until == ""
+    assert _declare(package, STEP + "inputs = { always = true }\n").dormant_until == ""
     found = _declare(package, '[extension]\ndormant-until = "measures"\n')
     assert found.dormant_until == "measures"
 

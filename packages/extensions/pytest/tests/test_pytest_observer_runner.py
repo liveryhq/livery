@@ -615,6 +615,108 @@ def test_run_items_leaves_unrecorded_item_ran_key_empty(
     assert read_ran_items(repo).ran == {"tests/test_unrec.py": ""}
 
 
+def test_run_items_records_unified_fingerprint_for_unrecorded_item_with_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unrecorded items with fallback_fingerprint record their unified key K."""
+    from livery.workshop import read_ran_items
+
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_unrec_fb.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    unrecorded_rs = ItemReadSet(
+        files={"partial/a.py": "d1"},
+        absent=("ghost.py",),
+        dirs={".": "dir1"},
+        dists={},
+        native_tools=(),
+        unrecorded=True,
+        fallback_fingerprint="closure-fp-xyz",
+    )
+    monkeypatch.setattr(
+        _runner,
+        "_run_one_item",
+        lambda root, item, scratch, **kw: _runner.ItemOutcome(
+            item, 0, True, "green", "", "", unrecorded_rs, 0.05
+        ),
+    )
+    outcomes = _runner.run_items(
+        repo,
+        ["tests/test_unrec_fb.py"],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+    )
+    assert [o.verdict for o in outcomes] == ["green"]
+    assert read_ran_items(repo).ran == {
+        "tests/test_unrec_fb.py": unrecorded_rs.fingerprint()
+    }
+
+
+def test_run_items_bounds_shadow_select_by_checkout_time_on_sharded_legs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sharded CI runs pass checkout_time(root) as before to shadow_select_items."""
+    from datetime import UTC, datetime
+
+    from livery import git
+    from livery.workshop import ItemSelection, RunContext
+
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_sharded.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    sharded_run = RunContext(
+        "github",
+        "900",
+        "pull_request",
+        "refs/pull/1/merge",
+        leg="check-ubuntu-latest-3.14-1of2",
+    )
+    seen_before: list[datetime | None] = []
+    expected_bound = datetime(2026, 12, 19, 2, 0, tzinfo=UTC)
+
+    def _fake_shadow(root: Path, items: Any, **kw: Any) -> tuple[ItemSelection, str]:
+        seen_before.append(kw.get("before"))
+        return ItemSelection(selected=tuple(items), skipped=(), reasons={}), ""
+
+    monkeypatch.setattr(_runner, "ci_run", lambda: sharded_run)
+    monkeypatch.setattr(_runner, "checkout_time", lambda _r: expected_bound)
+    monkeypatch.setattr(_runner, "shadow_select_items", _fake_shadow)
+    monkeypatch.setattr(
+        _runner,
+        "_run_one_item",
+        lambda root, item, scratch, **kw: _runner.ItemOutcome(
+            item, 0, True, "green", "", "", None, 0.01
+        ),
+    )
+
+    _runner.run_items(
+        repo,
+        ["tests/test_sharded.py"],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+        select=True,
+    )
+    assert seen_before == [expected_bound]
+
+    # GitError from checkout_time falls back cleanly to before=None.
+    def _fail_checkout(_r: Path) -> datetime:
+        raise git.GitError("no HEAD")
+
+    monkeypatch.setattr(_runner, "checkout_time", _fail_checkout)
+    _runner.run_items(
+        repo,
+        ["tests/test_sharded.py"],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+        select=True,
+    )
+    assert seen_before == [expected_bound, None]
+
+
 def test_observer_ignores_importlib_filefinder_path_probes_but_keeps_explicit_listdir(
     tmp_path: Path,
 ) -> None:

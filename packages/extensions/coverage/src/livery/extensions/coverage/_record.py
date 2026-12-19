@@ -188,11 +188,6 @@ class Unit:
             one record share the record's. Two units with the same parts
             are equal whatever else their tables hold, since a part names
             its facts by their content.
-        owner_closure: For per-item units, the owning package's closure
-            identity (`closure_id`) when measured; empty for package-level
-            units. Lets untouched proved packages reuse
-            per-item coverage even when an item's dynamic read-set touched
-            an unrelated changed file.
     """
 
     path: str
@@ -202,7 +197,6 @@ class Unit:
     parts: tuple[dict[str, Any], ...] = ()
     facts: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
     since: str = field(default="", compare=False, repr=False)
-    owner_closure: str = ""
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -895,8 +889,6 @@ def unit_fields(unit: Unit) -> dict[str, Any]:
     }
     if unit.since:
         fields["since"] = unit.since
-    if unit.owner_closure:
-        fields["owner_closure"] = unit.owner_closure
     return fields
 
 
@@ -943,7 +935,6 @@ def _parse_unit(
             parts=tuple(parts),
             facts=facts if facts is not None else {},
             since=str(raw.get("since", "") or raw.get("when", "") or ""),
-            owner_closure=str(raw.get("owner_closure", "") or ""),
         ),
         "",
     )
@@ -1046,7 +1037,11 @@ def fold_leg(shards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 parts: Any = entry.get("parts")
                 held = units.get(path)
                 if held is None:
-                    units[path] = {**entry, "unit": path, "parts": []}
+                    units[path] = {
+                        **{k: v for k, v in entry.items() if k != "owner_closure"},
+                        "unit": path,
+                        "parts": [],
+                    }
                     held = units[path]
                 elif str(held.get("closure", "")) != str(entry.get("closure", "")):
                     raise ValueError(

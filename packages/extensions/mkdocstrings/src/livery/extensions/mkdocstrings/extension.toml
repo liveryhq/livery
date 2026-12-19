@@ -55,6 +55,10 @@ per-file = false
 main = "livery.extensions.mkdocstrings._docstrings:docstrings_run"
 extensions = ["python"]
 
+[phases.lint.docstrings.inputs]
+reads = [{ category = "source", suffixes = [".py", ".pyi"] }]
+per-file = false
+
 # The python handler's tables in the site's config: the search paths of
 # the packages the config covers, the inventories, and the handler's
 # options, with the docs.members answer applied.

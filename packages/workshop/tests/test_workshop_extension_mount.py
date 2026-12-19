@@ -398,8 +398,14 @@ def test_any_extension_mounts_from_either_list(
     fake_extensions(
         tmp_path,
         monkeypatch,
-        native='[phases.build.native]\nmain = "{package}._steps:noop"\n',
-        site='[phases.lint.site]\nmain = "{package}._steps:noop"\n',
+        native=(
+            '[phases.build.native]\nmain = "{package}._steps:noop"\n'
+            "inputs = { always = true }\n"
+        ),
+        site=(
+            '[phases.lint.site]\nmain = "{package}._steps:noop"\n'
+            "inputs = { always = true }\n"
+        ),
     )
     # One that composes a package in the root's list, and one that
     # composes nothing in a package in a package's list.
@@ -428,10 +434,12 @@ def test_any_extension_mounts_from_either_list(
 _DECLARED_OFF = """\
 [phases.lint.acme]
 main = "{package}._steps:noop"
+inputs = { always = true }
 
 [phases.typecomplete.acme]
 main = "{package}._steps:noop"
 enabled = false
+inputs = { always = true }
 """
 
 
@@ -519,6 +527,7 @@ plugin = "{package}"
 
 [phases.lint.brand]
 main = "{package}._steps:noop"
+inputs = { always = true }
 
 [ci.jobs.pull-request.brand]
 entries = ["lint.brand"]
@@ -655,6 +664,7 @@ def test_a_extension_declaring_contributions_off_the_shape_refuses_naming_it(
 _HOUSE = """\
 [for."acme.python".phases.lint.house]
 main = "{package}._steps:noop"
+inputs = { always = true }
 """
 
 
@@ -680,6 +690,7 @@ def test_contributions_for_a_target_follow_the_graft_and_what_requires_it(
         needy=(
             '[extension]\nrequires = ["acme.python"]\n\n'
             '[phases.lint.needy]\nmain = "{package}._steps:noop"\n'
+            "inputs = { always = true }\n"
         ),
     )
     # The empty answers first: a target the workspace does not list, and
@@ -695,10 +706,24 @@ def test_contributions_for_a_target_follow_the_graft_and_what_requires_it(
     root_contract(tmp_path, '["acme.python", "acme.house", "acme.needy"]')
     assert contributions_for("acme.python", tmp_path) == {
         "acme.house": {
-            "phases": {"lint": {"house": {"main": "acme.house._steps:noop"}}}
+            "phases": {
+                "lint": {
+                    "house": {
+                        "main": "acme.house._steps:noop",
+                        "inputs": {"always": True},
+                    }
+                }
+            }
         },
         "acme.needy": {
-            "phases": {"lint": {"needy": {"main": "acme.needy._steps:noop"}}}
+            "phases": {
+                "lint": {
+                    "needy": {
+                        "main": "acme.needy._steps:noop",
+                        "inputs": {"always": True},
+                    }
+                }
+            }
         },
     }
 
@@ -841,8 +866,13 @@ def test_a_for_table_s_step_goes_into_its_target_s_phase_whatever_the_list_order
 
 #: Two extensions declaring the same step address; ``{requires}`` stands for
 #: the second's identity table.
-_OWNER = '[phases.lint.acme]\nmain = "{package}._steps:noop"\n'
-_TAKER = '{requires}[phases.lint.acme]\nmain = "{package}._steps:noop"\n'
+_OWNER = (
+    '[phases.lint.acme]\nmain = "{package}._steps:noop"\ninputs = { always = true }\n'
+)
+_TAKER = (
+    '{requires}[phases.lint.acme]\nmain = "{package}._steps:noop"\n'
+    "inputs = { always = true }\n"
+)
 
 
 def test_requiring_extension_wins_competing_step_and_single_owner_file(
@@ -908,10 +938,12 @@ def test_mount_refuses_unprovidable_read_statically_and_admits_installed_provide
 ) -> None:
     consumer = (
         '[phases.lint.consumer]\nmain = "{package}._steps:noop"\nreads = ["report"]\n'
+        "inputs = { always = true }\n"
     )
     producer = (
         '[phases.lint.producer]\nmain = "{package}._steps:noop"\n'
         'provides = { report = "path" }\n'
+        "inputs = { always = true }\n"
     )
     # No installed extension provides ``report`` in lint: mount refuses statically.
     fake_extensions(tmp_path, monkeypatch, consumer=consumer)
@@ -941,6 +973,7 @@ dormant-until = "measures"
 
 [phases.lint.sleeper]
 main = "{package}._steps:noop"
+inputs = { always = true }
 
 [ci.jobs.pull-request.check]
 entries = ["acme.leg"]
@@ -950,6 +983,7 @@ judges = ["acme.union"]
 
 [for."acme.python".phases.lint.sleepy]
 main = "{package}._steps:noop"
+inputs = { always = true }
 """
 
 #: What wakes it: a table contributed to it.
@@ -1009,6 +1043,7 @@ _HOUSE_OFF = """\
 [for."acme.python".phases.lint.house]
 main = "{package}._steps:noop"
 enabled = false
+inputs = { always = true }
 """
 
 
@@ -1180,6 +1215,7 @@ _HOUSES = (
     + """
 [for."acme.cpp".phases.lint.house-cpp]
 main = "{package}._steps:noop"
+inputs = { always = true }
 """
 )
 
@@ -1187,6 +1223,7 @@ main = "{package}._steps:noop"
 _HOUSE_RUST = """
 [for."acme.rust".phases.lint.house-rust]
 main = "{package}._steps:noop"
+inputs = { always = true }
 """
 
 
@@ -1243,7 +1280,7 @@ def test_rewriters_run_in_composition_order_and_after(
             f"[phases.{phase}.{step}]\n"
             'main = "{package}._steps:noop"\n'
             'fix = "{package}._steps:noop"\n'
-            + (f'after = ["{after}"]\n' if after else "")
+            "inputs = { always = true }\n" + (f'after = ["{after}"]\n' if after else "")
         )
 
     fake_extensions(
