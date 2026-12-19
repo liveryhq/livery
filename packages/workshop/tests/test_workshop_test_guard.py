@@ -103,6 +103,10 @@ def test_ambient_ci_and_snapshot_variables_are_scrubbed_per_test_and_opt_in_work
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     ambient_scrubbed = {
         SNAPSHOT_VARIABLE: str(ambient_snap),
+        "WORKSHOP_DEFERRED_SYNC": "1",
+        "WORKSHOP_SKIP_NATIVE_SYNC": "1",
+        "WORKSHOP_SKIP_TOOLS": "1",
+        "WORKSHOP_SYNC_TOOLS": "uv,git",
         "GITEA_ACTIONS": "true",
         "GITLAB_CI": "true",
         "GITHUB_ACTOR": "octocat",
@@ -150,6 +154,13 @@ def test_ambient_ci_and_snapshot_variables_are_scrubbed_per_test_and_opt_in_work
 
         def test_starts_with_runner_baseline_and_no_job_leak(tmp_path):
             assert SNAPSHOT_VARIABLE not in os.environ
+            for key in (
+                "WORKSHOP_DEFERRED_SYNC",
+                "WORKSHOP_SKIP_NATIVE_SYNC",
+                "WORKSHOP_SKIP_TOOLS",
+                "WORKSHOP_SYNC_TOOLS",
+            ):
+                assert key not in os.environ
             assert os.environ.get("CI") == "true"
             assert os.environ.get("GITHUB_ACTIONS") == "true"
             assert "GITLAB_CI" not in os.environ
