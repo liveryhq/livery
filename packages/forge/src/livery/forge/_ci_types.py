@@ -181,6 +181,7 @@ class ArtifactCollect:
     path: str
     condition: str = ""
     tolerant: bool = False
+    publisher: str = ""
 
 
 @dataclass(frozen=True)
@@ -223,6 +224,7 @@ class HostStepSpec:
     with_inputs: tuple[tuple[str, str], ...] = ()
     env: tuple[tuple[str, str], ...] = ()
     if_condition: str = ""
+    gated_by: str = ""
 
 
 @dataclass(frozen=True)

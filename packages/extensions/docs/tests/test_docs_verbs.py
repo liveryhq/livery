@@ -600,3 +600,85 @@ def test_content_addressed_zensical_cache_is_mtime_independent(
     monkeypatch.setattr(importlib, "import_module", _missing)
     with _site._content_addressed_zensical_cache(root):
         assert sys.modules is not None
+
+
+def test_docs_publish_fast_exits_when_legs_plan_skips_docs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """docs.publish skips deploy steps and site check when plan/<run_id> skips docs."""
+    from livery.workshop._shard import NarrowedPlan, VerifiedPlan
+
+    root = _workspace(tmp_path)
+    ran: list[str] = []
+
+    def draw(ctx: PhaseContext) -> None:
+        ran.append(ctx.step)
+
+    register_step(StepRecord("draw", "deploy", draw, extension="acme.draw"))
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(
+        "livery.workshop.ci_run",
+        lambda: SimpleNamespace(event="push", run_id="777", head_sha="a" * 40),
+    )
+    monkeypatch.setattr("livery.workshop.head_tree_id", lambda _r: "t" * 40)
+    monkeypatch.setattr(
+        "livery.workshop.is_superseded_batch_member", lambda _r, **_kw: (None, False)
+    )
+
+    # 1. VerifiedPlan with skip_docs=True matching HEAD tree fast-exits cleanly.
+    monkeypatch.setattr(
+        "livery.workshop.read_verified_plan",
+        lambda _r, _rid: (
+            VerifiedPlan(tree="t" * 40, branch="main", run="776", skip_docs=True),
+            "",
+        ),
+    )
+    monkeypatch.setattr(
+        "livery.workshop.read_narrowed_plan", lambda _r, _rid: (None, "")
+    )
+    _site.docs_publish()
+    assert ran == []
+    assert "skipping publish" in capsys.readouterr().out
+
+    # 2. NarrowedPlan with skip_docs=True matching HEAD tree also fast-exits cleanly.
+    monkeypatch.setattr(
+        "livery.workshop.read_verified_plan", lambda _r, _rid: (None, "")
+    )
+    monkeypatch.setattr(
+        "livery.workshop.read_narrowed_plan",
+        lambda _r, _rid: (
+            NarrowedPlan(
+                tier="merge",
+                tree="t" * 40,
+                skip_check=True,
+                skip_docs=True,
+            ),
+            "",
+        ),
+    )
+    _site.docs_publish()
+    assert ran == []
+    assert "skipping publish" in capsys.readouterr().out
+
+    # 3. VerifiedPlan with skip_docs=False does NOT skip and still demands built site.
+    monkeypatch.setattr(
+        "livery.workshop.read_verified_plan",
+        lambda _r, _rid: (
+            VerifiedPlan(tree="t" * 40, branch="main", run="776", skip_docs=False),
+            "",
+        ),
+    )
+    monkeypatch.setattr(
+        "livery.workshop.read_narrowed_plan", lambda _r, _rid: (None, "")
+    )
+    with pytest.raises(_FAILURES, match=r"no built site at"):
+        _site.docs_publish()
+    assert ran == []
+
+    # 4. Empty head_tree_id falls through cleanly without skipping publish.
+    monkeypatch.setattr("livery.workshop.head_tree_id", lambda _r: "")
+    with pytest.raises(_FAILURES, match=r"no built site at"):
+        _site.docs_publish()
+    assert ran == []

@@ -331,6 +331,63 @@ def _docs_should_skip(
     return True
 
 
+def _package_contributes_to_site(pkg: Package) -> bool:
+    """Whether changes inside *pkg* can alter the published documentation site."""
+    from livery.workshop._composition import extension_set
+    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._packages import WORKSPACE_TESTS, runtime_manifest_version
+    from livery.workshop._phases import phase_steps
+
+    if pkg.path == WORKSPACE_TESTS:
+        return True
+    if runtime_manifest_version(pkg):
+        return True
+    exts = extension_set(pkg)
+    return any(
+        phase_steps(phase_name, exts, installed_declaration)
+        for phase_name in ("test", "docs", "deploy")
+    )
+
+
+def merge_docs_should_skip(
+    root: Path,
+    packages: tuple[Package, ...],
+    paths: Iterable[str],
+    *,
+    before: str | Callable[[], str] = "",
+) -> bool:
+    """Whether the ``docs`` build and site publish can skip on a ``main`` push.
+
+    Stricter than pull-request ``docs`` narrowing: skips only when neither
+    the site's declared inputs, site theme overrides, package contracts or
+    changelogs, root configuration, nor any package contributing API/task
+    docs, generators, or coverage reports moved. Fails open (returns
+    ``False``) on empty paths or unexplained roots.
+    """
+    changed = tuple(paths)
+    if not changed:
+        return False
+    if isinstance(before, str):
+        before_str = before
+
+        def resolve_before() -> str:
+            return before_str
+    else:
+        resolve_before = functools.cache(before)
+    if not _docs_should_skip(root, packages, changed, resolve_before=resolve_before):
+        return False
+    if any(
+        path.startswith("overrides/")
+        or path.endswith(("/workshop.toml", "/CHANGELOG.md"))
+        for path in changed
+    ):
+        return False
+    scope = affected_from_paths(root, packages, changed, before=resolve_before)
+    if scope is None or scope.examples:
+        return False
+    return not any(_package_contributes_to_site(pkg) for pkg in scope.packages)
+
+
 def _item_owner_package(
     root: Path, packages: tuple[Package, ...], item: str
 ) -> Package | None:

@@ -249,6 +249,34 @@ def test_declared_test_reads_handles_files_dirs_globs_and_absent(
     assert reason == "packages/demo/fixtures"
 
 
+def test_declared_test_reads_handles_py311_dir_only_doublestar_glob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Trailing /** globs still hash nested files when Path.glob yields dirs alone."""
+    pkg = tmp_path / "packages" / "demo"
+    (pkg / "fixtures" / "nested").mkdir(parents=True)
+    (pkg / "fixtures" / "a.txt").write_text("a\n")
+    (pkg / "fixtures" / "nested" / "b.txt").write_text("b\n")
+
+    real_glob = Path.glob
+
+    def _py311_glob(self: Path, pattern: str) -> object:
+        results = list(real_glob(self, pattern))
+        if pattern.endswith("/**") or pattern == "**":
+            return iter(p for p in results if p.is_dir())
+        return iter(results)
+
+    monkeypatch.setattr(Path, "glob", _py311_glob)
+    present, absent, dirs = _runner.declared_test_reads(
+        tmp_path, "packages/demo", ["fixtures/**"]
+    )
+    assert "packages/demo/fixtures/a.txt" in present
+    assert "packages/demo/fixtures/nested/b.txt" in present
+    assert "packages/demo/fixtures" in dirs
+    assert "packages/demo/fixtures/nested" in dirs
+    assert absent == ()
+
+
 def test_package_for_item_picks_longest_prefix_and_handles_root_items(
     tmp_path: Path,
 ) -> None:

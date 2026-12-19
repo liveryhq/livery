@@ -3958,6 +3958,18 @@ def destination_contract_keys_for_specs(
                 ),
                 Declared(
                     "root",
+                    f"{prefix}.inputs",
+                    ("strs",),
+                    (),
+                    (
+                        "optional additional workspace-relative path globs whose"
+                        " changes rebuild and redeploy this target on merge;"
+                        " package targets automatically watch their package and"
+                        " [[depends]] closure"
+                    ),
+                ),
+                Declared(
+                    "root",
                     f"{prefix}.options",
                     ("table",),
                     (),

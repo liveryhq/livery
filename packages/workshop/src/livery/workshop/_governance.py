@@ -1387,6 +1387,22 @@ def _body_has_skip_ci(message: str) -> bool:
     return bool(sep) and "[skip ci]" in body.lower()
 
 
+def governed_paths_in(root: Path, paths: Sequence[str]) -> tuple[str, ...]:
+    """Filter *paths* to governed contracts, snapshots, and owners files."""
+    from livery.workshop._packages import raw_package_roots
+
+    roots = raw_package_roots(root)
+    return tuple(
+        path
+        for path in paths
+        if path in GOVERNED_PATHS
+        or (
+            path.endswith("/workshop.toml")
+            and any(path.startswith(f"{pkg_root}/") for pkg_root in roots)
+        )
+    )
+
+
 def contract_changed(root: Path) -> tuple[str, ...]:
     """The governed paths changed since the commit before any ``[skip ci]`` batch.
 
@@ -1421,18 +1437,7 @@ def contract_changed(root: Path) -> tuple[str, ...]:
                 seen.setdefault(path, None)
         changed = list(seen)
 
-    from livery.workshop._packages import raw_package_roots
-
-    roots = raw_package_roots(root)
-    return tuple(
-        path
-        for path in changed
-        if path in GOVERNED_PATHS
-        or (
-            path.endswith("/workshop.toml")
-            and any(path.startswith(f"{pkg_root}/") for pkg_root in roots)
-        )
-    )
+    return governed_paths_in(root, changed)
 
 
 #: How the reconcile names the schedules it owns; any other schedule

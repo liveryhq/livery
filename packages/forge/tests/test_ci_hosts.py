@@ -1211,13 +1211,17 @@ def test_always_fanin_guards_direct_needs_on_actions_not_gitlab() -> None:
 
     # 1A: Actions guards direct `needs` with `always() && needs.<n>.result == 'success'`
     # so skipped `legs`/`check` behind `gate` (`if: always()`) never transitively skip
-    # `release-dispatch` or `deploy-site` (#2274).
+    # `release-dispatch` or `deploy-site` (#2274). With `affected_legs=True` on a
+    # push-inheriting workflow, merge jobs also depend on `legs` and check `skip_merge`.
     assert gh_doc["jobs"]["release-dispatch"]["if"] == (
-        f"always() && needs.gate.result == 'success' && {main_push}"
+        "always() && needs.legs.result == 'success' && needs.gate.result == 'success'"
+        f" && {main_push}"
+        " && !contains(needs.legs.outputs.skip_merge, ',release-dispatch,')"
     )
     assert gh_doc["jobs"]["deploy-site"]["if"] == (
-        "always() && needs.gate.result == 'success'"
+        "always() && needs.legs.result == 'success' && needs.gate.result == 'success'"
         f" && needs.build-site.result == 'success' && {main_push}"
+        " && !contains(needs.legs.outputs.skip_merge, ',deploy-site,')"
     )
 
     gt_doc = yaml.safe_load(
@@ -1489,10 +1493,13 @@ def test_actions_p5_caching_warm_cache_pr_concurrency_and_tool_subsets() -> None
         == "tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-fedcba9876543210"
     )
 
-    # warm-cache runs on push to main across all [ci] runners with lookup-only checks.
+    # warm-cache runs on push to main across all [ci] runners with lookup-only checks,
+    # gated by `skip_merge` when `affected_legs=True`.
     warm = doc["jobs"]["warm-cache"]
-    assert (
-        warm["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    assert warm["needs"] == ["legs"]
+    assert warm["if"] == (
+        "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        " && !contains(needs.legs.outputs.skip_merge, ',warm-cache,')"
     )
     assert warm["strategy"]["matrix"]["os"] == [
         "ubuntu-latest",
@@ -1512,3 +1519,145 @@ def test_actions_p5_caching_warm_cache_pr_concurrency_and_tool_subsets() -> None
         if str(s.get("uses", "")).startswith("actions/cache/save@")
     ]
     assert len(warm_saves) == 2
+
+
+def test_narrows_merge_rendering_and_non_affected_legs_unchanged() -> None:
+    """Post-merge narrowing wires legs, skip_docs, and skip_merge on affected_legs."""
+    from livery.forge import ArtifactCollect, HostStepSpec
+
+    main_push = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    triggers = (
+        CITriggerSpec(
+            name="pull-request",
+            workflow="ci.yml",
+            events=("pull_request",),
+            trust="untrusted",
+            jobs=(
+                CIJobSpec(name="check", trigger="pull-request", matrix="legs"),
+                CIJobSpec(name="docs", trigger="pull-request"),
+                CIJobSpec(
+                    name="gate",
+                    trigger="pull-request",
+                    needs=("check", "docs"),
+                    always=True,
+                    writes=True,
+                    collects=(
+                        ArtifactCollect(
+                            name="site",
+                            path="site",
+                            condition=main_push,
+                            publisher="docs",
+                        ),
+                    ),
+                    host_steps=(
+                        HostStepSpec(
+                            name="Upload site for GitHub Pages",
+                            uses="actions/upload-pages-artifact@v3",
+                            with_inputs=(("path", "site"),),
+                            if_condition=main_push,
+                            gated_by="docs",
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        CITriggerSpec(
+            name="merge",
+            workflow="ci.yml",
+            events=("push",),
+            inherits="pull-request",
+            jobs=(
+                CIJobSpec(
+                    name="pages",
+                    trigger="merge",
+                    needs=("gate",),
+                    host_only=True,
+                    event_filter=main_push,
+                ),
+                CIJobSpec(
+                    name="govern",
+                    trigger="merge",
+                    event_filter=main_push,
+                ),
+                CIJobSpec(
+                    name="build-web",
+                    trigger="merge",
+                    event_filter=main_push,
+                ),
+                CIJobSpec(
+                    name="deploy-web",
+                    trigger="merge",
+                    needs=("gate", "build-web"),
+                    event_filter=main_push,
+                ),
+            ),
+        ),
+    )
+
+    # 1. affected_legs=True + main_check="never": legs runs on main push and narrows.
+    spec = CIWorkspaceSpec(
+        prog="fm",
+        shards={"ubuntu-latest": 2},
+        affected_legs=True,
+        main_check="never",
+        triggers=triggers,
+    )
+    doc = yaml.safe_load(
+        ci_host("github-actions").render(spec)[".github/workflows/ci.yml"]
+    )
+
+    legs_job = doc["jobs"]["legs"]
+    assert "if" not in legs_job
+    assert legs_job["outputs"]["skip_merge"] == "${{ steps.legs.outputs.skip_merge }}"
+
+    assert doc["jobs"]["docs"]["if"] == "needs.legs.outputs.skip_docs != 'true'"
+    assert doc["jobs"]["docs"]["needs"] == ["legs"]
+
+    gate_steps = doc["jobs"]["gate"]["steps"]
+    dl_site = next(s for s in gate_steps if s.get("with", {}).get("pattern") == "site*")
+    assert "needs.legs.outputs.skip_docs != 'true'" in dl_site["if"]
+    upload_pages = next(
+        s for s in gate_steps if s.get("name") == "Upload site for GitHub Pages"
+    )
+    assert "needs.legs.outputs.skip_docs != 'true'" in upload_pages["if"]
+
+    for job_name in ("pages", "govern", "build-web", "deploy-web", "warm-cache"):
+        job = doc["jobs"][job_name]
+        assert "legs" in job["needs"], job_name
+        assert f"!contains(needs.legs.outputs.skip_merge, ',{job_name},')" in job["if"]
+
+    # 2. affected_legs=False + selection_enabled=True: legacy main-push skip on legs.
+    legacy = CIWorkspaceSpec(
+        prog="fm",
+        shards={"ubuntu-latest": 2},
+        affected_legs=False,
+        selection_enabled=True,
+        main_check="never",
+        triggers=triggers,
+    )
+    legacy_doc = yaml.safe_load(
+        ci_host("github-actions").render(legacy)[".github/workflows/ci.yml"]
+    )
+    assert (
+        legacy_doc["jobs"]["legs"]["if"]
+        == "(github.event_name != 'push' || github.ref != 'refs/heads/main')"
+    )
+    assert "skip_merge" not in legacy_doc["jobs"]["legs"]["outputs"]
+    assert legacy_doc["jobs"]["docs"]["if"] == (
+        "always() && !cancelled() && ("
+        "(github.event_name == 'push' && github.ref == 'refs/heads/main')"
+        " || (needs.legs.result == 'success'"
+        " && needs.legs.outputs.skip_docs != 'true'))"
+    )
+    legacy_gate = legacy_doc["jobs"]["gate"]["steps"]
+    legacy_dl = next(
+        s for s in legacy_gate if s.get("with", {}).get("pattern") == "site*"
+    )
+    assert "skip_docs" not in legacy_dl["if"]
+    legacy_upload = next(
+        s for s in legacy_gate if s.get("name") == "Upload site for GitHub Pages"
+    )
+    assert "skip_docs" not in legacy_upload["if"]
+    assert "needs" not in legacy_doc["jobs"]["warm-cache"]
+    assert "skip_merge" not in legacy_doc["jobs"]["warm-cache"]["if"]
+    assert "skip_merge" not in legacy_doc["jobs"]["govern"]["if"]

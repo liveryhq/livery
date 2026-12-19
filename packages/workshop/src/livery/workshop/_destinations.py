@@ -68,6 +68,7 @@ ENVELOPE_KEYS: frozenset[str] = frozenset(
         "trigger",
         "build-task",
         "hosts",
+        "inputs",
     }
 )
 
@@ -150,6 +151,7 @@ class ResolvedDestination:
     trigger: DestinationTrigger = "merge"
     build_task: str = ""
     hosts: tuple[str, ...] = ()
+    inputs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -535,6 +537,19 @@ def resolve_destinations(
                         f" expected values from: {known_h}"
                     )
                 target_hosts = cleaned_hosts
+            inputs_raw = raw_entry.get("inputs")
+            target_inputs: tuple[str, ...] = ()
+            if inputs_raw is not None:
+                if not isinstance(inputs_raw, list) or not all(
+                    isinstance(item, str) and item.strip() for item in inputs_raw
+                ):
+                    fail(
+                        f"{where}.inputs: expected a list of non-empty"
+                        " workspace-relative path patterns"
+                    )
+                target_inputs = tuple(
+                    _clean_rel(item, where=f"{where}.inputs") for item in inputs_raw
+                )
             raw_opts = raw_entry.get("options")
             if raw_opts is None:
                 opts: dict[str, Any] = {}
@@ -570,6 +585,7 @@ def resolve_destinations(
                         trigger=trigger_val,
                         build_task=build_task,
                         hosts=target_hosts,
+                        inputs=target_inputs,
                     )
                 )
                 continue
@@ -593,6 +609,7 @@ def resolve_destinations(
                         trigger=trigger_val,
                         build_task=build_task,
                         hosts=target_hosts,
+                        inputs=target_inputs,
                     )
                 )
                 continue
@@ -613,6 +630,7 @@ def resolve_destinations(
                         trigger=trigger_val,
                         build_task=build_task,
                         hosts=target_hosts,
+                        inputs=target_inputs,
                     )
                 )
                 continue
@@ -637,6 +655,7 @@ def resolve_destinations(
                         trigger=trigger_val,
                         build_task=build_task,
                         hosts=target_hosts,
+                        inputs=target_inputs,
                     )
                 )
                 continue
@@ -661,6 +680,7 @@ def resolve_destinations(
                     trigger=trigger_val,
                     build_task=build_task,
                     hosts=target_hosts,
+                    inputs=target_inputs,
                 )
             )
     return tuple(resolved)

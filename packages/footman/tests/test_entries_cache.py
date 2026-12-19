@@ -115,7 +115,11 @@ def test_entry_points_cache_reuses_per_sys_path_tuple_and_invalidates_on_dir_cha
 
     monkeypatch.setattr(_entries, "_scan", counting_scan)
 
-    base_path = list(sys.path)
+    cwd_dir = tmp_path / "cwd"
+    cwd_dir.mkdir()
+    monkeypatch.chdir(cwd_dir)
+    repo_root = str(Path(__file__).resolve().parents[3])
+    base_path = [p for p in sys.path if p not in ("", repo_root)]
     site_dir = tmp_path / "site"
     site_dir.mkdir()
     tasks_dir = tmp_path / "tasks"

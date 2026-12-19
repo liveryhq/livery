@@ -306,6 +306,14 @@ def _artifact_root(everything: tuple[Trigger, ...], name: str) -> str:
     return "."
 
 
+def _artifact_publisher(everything: tuple[Trigger, ...], name: str) -> str:
+    for trigger in everything:
+        for job in trigger.jobs:
+            if job.publishes == name:
+                return job.name
+    return ""
+
+
 def _labels(answers: dict[str, Any], trigger: Trigger, job: Job) -> tuple[str, ...]:
     from livery.workshop._runners import filter_enforced_job_runners
 
@@ -938,6 +946,7 @@ def _build_job_spec(
                 name=artifact_name,
                 path=_artifact_root(everything, artifact_name),
                 tolerant=job.always,
+                publisher=_artifact_publisher(everything, artifact_name),
             )
         )
     for other, joined in joins:
@@ -949,6 +958,7 @@ def _build_job_spec(
                     path=_artifact_root(everything, joined.collects),
                     condition=cond,
                     tolerant=bool(cond or job.always),
+                    publisher=_artifact_publisher(everything, joined.collects),
                 )
             )
 
@@ -980,6 +990,9 @@ def _build_job_spec(
             host_perms_list.extend(item.permissions)
             gitlab_artifact_paths.extend(item.artifact_paths)
 
+    has_docs_job = any(
+        not candidate.joins and candidate.name == "docs" for candidate in trigger.jobs
+    )
     for other, joined in joins:
         cond = _condition(trigger, other)
         if joined.publishes:
@@ -993,16 +1006,21 @@ def _build_job_spec(
                 )
             )
             gitlab_joined_paths.extend(joined.paths)
+        gate_deploy_on_docs = (
+            has_docs_job and job.always and other.name == "merge" and joined.deploy
+        )
         for item in joined.per_host:
             if item.host != host_kind:
                 continue
             host_perms_list.extend(item.permissions)
             gitlab_joined_paths.extend(item.artifact_paths)
             for step in item.steps:
-                if cond and not step.if_condition:
-                    host_steps_list.append(replace(step, if_condition=cond))
-                else:
-                    host_steps_list.append(step)
+                updated = step
+                if cond and not updated.if_condition:
+                    updated = replace(updated, if_condition=cond)
+                if gate_deploy_on_docs and not updated.gated_by:
+                    updated = replace(updated, gated_by="docs")
+                host_steps_list.append(updated)
 
     is_publish_job = job.publishes_index or (
         job.name == "publish" and job.isolated == "livery.workshop._publish_entry"

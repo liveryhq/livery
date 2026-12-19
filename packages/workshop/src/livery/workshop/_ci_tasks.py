@@ -1520,7 +1520,9 @@ def _evaluate_verdict(
     raw_verified = _verified_plan(root, run.run_id)
     verified_plan = raw_verified if isinstance(raw_verified, VerifiedPlan) else None
     verified_skip = main_check_never or verified_plan is not None
-    raw_narrowed = None if verified_skip else _narrowed_plan(root, run.run_id)
+    raw_narrowed = (
+        None if verified_plan is not None else _narrowed_plan(root, run.run_id)
+    )
     narrowed = raw_narrowed if isinstance(raw_narrowed, NarrowedPlan) else None
     check_skipped = verified_skip or (narrowed is not None and narrowed.skip_check)
     docs_skipped = (narrowed is not None and narrowed.skip_docs) or (
@@ -1530,8 +1532,18 @@ def _evaluate_verdict(
             or (verified_plan.kind == "batch-member" and verified_plan.superseded)
         )
     )
-    require_legs = (verified_skip and not main_check_never) or (
-        narrowed is not None and (narrowed.skip_check or narrowed.skip_docs)
+    require_legs = (
+        (not main_check_never)
+        and (
+            verified_plan is not None
+            or (narrowed is not None and (narrowed.skip_check or narrowed.skip_docs))
+        )
+    ) or (
+        main_check_never
+        and (
+            (narrowed is not None and narrowed.skip_docs)
+            or (verified_plan is not None and verified_plan.skip_docs)
+        )
     )
     excluded_pr_runners = (
         frozenset() if check_skipped else _excluded_pr_runner_tokens(root, run)
