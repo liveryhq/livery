@@ -1,0 +1,1 @@
+{"head": 11.7, "items": {"packages/lodge/tests/test_lodge.py": 17.0, "tests/test_agent_hooks.py": 68.8, "tests/test_agent_hooks_push.py": 40.7, "tests/test_extension_imports.py": 4.5, "tests/test_namespaces.py": 9.2, "tests/test_no_wallclock_ceilings.py": 7.4, "tests/test_session_guards.py": 0.8}, "run": "49622566985", "schema": 1, "when": "2026-12-15T20:49:37.036567+00:00"}

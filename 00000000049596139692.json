@@ -1,0 +1,1 @@
+{"head": 9.2, "items": {"tests/test_agent_hooks.py": 83.2, "tests/test_agent_hooks_push.py": 40.5, "tests/test_extension_imports.py": 4.6, "tests/test_namespaces.py": 3.1, "tests/test_no_wallclock_ceilings.py": 2.0, "tests/test_session_guards.py": 0.3}, "run": "49596139692", "schema": 1, "when": "2026-12-15T17:36:44.884967+00:00"}
