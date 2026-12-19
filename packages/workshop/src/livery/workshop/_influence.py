@@ -3,9 +3,10 @@
 A step or CI job declares its inputs on its record
 ([livery.workshop._steps.StepRecord][] ``inputs``, or
 [livery.workshop._triggers.Job][] ``inputs``): every entry of ``reads`` or
-``widens`` names one set of files through ``category``, ``channel``, or
-one of the base's four named sets (`NAMED_SETS`), optionally narrowed by
-``suffixes`` and, on a category read, ``ignore`` rule codes.
+``widens`` names one set of files through ``category``, ``channel``,
+one of the base's four named sets (`NAMED_SETS`), or a root-relative
+``glob`` pattern, optionally narrowed by ``suffixes`` and, on a category
+read, ``ignore`` rule codes.
 
 Two widenings hold for every workspace step. A run that knows nothing of
 what changed (the whole gate) judges everything. A step whose own code
@@ -67,13 +68,15 @@ class Changes:
 class InputEntry:
     """One set of files a step or CI job reads or widens on.
 
-    Exactly one of *category*, *channel* or *set* is non-empty.
+    Exactly one of *category*, *channel*, *set*, or *glob* is non-empty.
 
     Attributes:
         category: A category name (``source``, ``test``, ``prose``, ...).
         channel: A channel name (``generated``, ``composed``, ...).
         set: One of `NAMED_SETS` (``graph``, ``extension-sources``,
             ``declarations``, ``tasks``).
+        glob: A workspace-relative posix glob pattern (``workshop.toml``,
+            ``**/config.json``, ``**/data/**``).
         suffixes: Optional file suffixes (each starting with ``.``) that
             narrow the set; empty reads every file in the set.
         ignore: Rule codes the step withholds in this category (written
@@ -83,6 +86,7 @@ class InputEntry:
     category: str = ""
     channel: str = ""
     set: str = ""
+    glob: str = ""
     suffixes: tuple[str, ...] = ()
     ignore: tuple[str, ...] = ()
 
@@ -107,13 +111,16 @@ class Inputs:
             may point at what went away.
         widen: The step's own further reason to run whole, given the
             changes: a link checker's removed heading.
+        always: Whether the step always runs whole regardless of changed
+            paths (for steps depending on non-file state).
     """
 
-    reads: tuple[InputEntry, ...]
+    reads: tuple[InputEntry, ...] = ()
     per_file: bool = True
     widens: tuple[InputEntry, ...] = ()
     on_removal: bool = False
     widen: Callable[[Changes], bool] | None = None
+    always: bool = False
 
 
 @dataclass(frozen=True)
@@ -302,6 +309,8 @@ class _PathIndex:
             return self.channel(path) == entry.channel
         if entry.set:
             return entry.set in self.sets(path)
+        if entry.glob:
+            return matches(entry.glob, path)
         return False
 
     def matched(self, entries: tuple[InputEntry, ...]) -> tuple[str, ...]:
@@ -359,7 +368,7 @@ def select(
     each on its own, or everything when it does not judge per file;
     nothing when no file it reads changed.
     """
-    if changes is None:
+    if changes is None or inputs.always:
         return WHOLE
     paths = changes.paths
     if provider:

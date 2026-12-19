@@ -32,7 +32,11 @@ def main(ctx):
 
 def _steps(name: str, *, provides: str = "", reads: str = "", after: str = "") -> str:
     """A declaration adding *name*'s one step, ``build.<name>``, to the build phase."""
-    lines = [f"[phases.build.{name}]", 'main = "{package}._steps:main"']
+    lines = [
+        f"[phases.build.{name}]",
+        'main = "{package}._steps:main"',
+        "inputs = { always = true }",
+    ]
     if provides:
         lines.append(f"provides = {provides}")
     if reads:
@@ -279,7 +283,10 @@ def test_two_providers_of_one_key_refuse(
 def test_two_extensions_declaring_one_step_refuse(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    same = PACKAGE + '\n[phases.build.compile]\nmain = "{package}._steps:main"\n'
+    same = (
+        PACKAGE + '\n[phases.build.compile]\nmain = "{package}._steps:main"\n'
+        "inputs = { always = true }\n"
+    )
     package = _workspace(tmp_path, monkeypatch, a=same, b=same)
     refusal = (
         "the build phase: acme.a and acme.b both declare build.compile; one"
@@ -341,11 +348,13 @@ def test_requiring_extension_wins_competing_output_transitively(
         b=PACKAGE
         + 'requires = ["acme.a"]\n'
         + '\n[phases.build.b]\nmain = "{package}._steps:main"\n'
-        + 'provides = { "typed-out" = "str" }\n',
+        + 'provides = { "typed-out" = "str" }\n'
+        + "inputs = { always = true }\n",
         c=PACKAGE
         + 'requires = ["acme.b"]\n'
         + '\n[phases.build.c]\nmain = "{package}._steps:main"\n'
-        + 'provides = { "typed-out" = "str" }\n',
+        + 'provides = { "typed-out" = "str" }\n'
+        + "inputs = { always = true }\n",
     )
     for name in ("a", "b", "c"):
         fake_steps(
@@ -449,10 +458,12 @@ def test_workspace_step_missing_provider_skips_and_shows_in_explain(
             producer=(
                 '[phases.lint.producer]\nmain = "{package}._steps:main"\n'
                 'provides = { report = "str" }\n'
+                "inputs = { always = true }\n"
             ),
             consumer=(
                 '[phases.lint.consumer]\nmain = "{package}._steps:main"\n'
                 'reads = ["report"]\n'
+                "inputs = { always = true }\n"
             ),
         )
         fake_steps(
@@ -692,9 +703,11 @@ def test_after_orders_two_steps_and_independent_steps_run_concurrently(
     # it at a barrier both sides must reach, so a walk that ran them one
     # at a time would stop there.
     two = (
-        PACKAGE + '\n[phases.build.first]\nmain = "{package}._steps:first"\n\n'
+        PACKAGE + '\n[phases.build.first]\nmain = "{package}._steps:first"\n'
+        "inputs = { always = true }\n\n"
         '[phases.build.second]\nmain = "{package}._steps:second"\n'
         'after = ["build.first"]\n'
+        "inputs = { always = true }\n"
     )
     package = _workspace(tmp_path, monkeypatch, two=two, other=_steps("other"))
     fake_steps(
@@ -742,6 +755,8 @@ def _sided(name: str, side: str, phase: str = "test") -> str:
     lines = [f"[phases.{phase}.{name}]", 'main = "{package}._steps:main"']
     if side:
         lines.append(f"isolated = {side}")
+    if side != "true":
+        lines.append("inputs = { always = true }")
     return PACKAGE + "\n" + "\n".join(lines) + "\n"
 
 
@@ -859,6 +874,7 @@ keys = { site = "path" }
 [phases.book.pages]
 tools = ["acme-pages"]
 main = ["acme-pages", "build", "{paths}"]
+inputs = { always = true }
 """
 
 #: A step into the book phase, declared by another extension.
@@ -866,6 +882,7 @@ ADDS_BOOK_STEP = """\
 [phases.book.index]
 tools = ["acme-index"]
 main = ["acme-index", "{paths}"]
+inputs = { always = true }
 """
 
 

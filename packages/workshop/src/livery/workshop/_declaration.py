@@ -1801,6 +1801,7 @@ class _Reader:
         run, fix, words = self.step_bodies(entry, where)
         provides, reads = self.context_keys(entry, where, "another step")
         record = self.record(step, phase, entry, where, run, fix, words)
+        isolated = None if "isolated" not in entry else bool(entry["isolated"])
         if self.specs[phase].level == PACKAGE_LEVEL:
             # The phase's level says how often the step runs: once per
             # package whose set holds the extension.
@@ -1813,6 +1814,12 @@ class _Reader:
                         " phase's level says",
                     )
             record = replace(record, scope=PACKAGE, extensions=(self.extension,))
+        if self.specs[phase].gated and isolated is not True and record.inputs is None:
+            raise self.refuse(
+                where,
+                "names no inputs: every gated tree-side step declares"
+                " inputs with reads or always = true",
+            )
         if words is not None:
             named = words.placeholders()
             narrowing = PATHS if "paths" in named else NONE
@@ -1832,7 +1839,7 @@ class _Reader:
             enabled=bool(entry.get("enabled", True)),
             provides=tuple(provides.items()),
             reads=reads,
-            isolated=None if "isolated" not in entry else bool(entry["isolated"]),
+            isolated=isolated,
         )
 
     def record(
@@ -2288,15 +2295,17 @@ class _Reader:
             at = (*where[:-1], f"{where[-1]}[{index}]")
             if not isinstance(item, dict):
                 raise self.refuse(
-                    at, "is not a table naming a category, channel or set"
+                    at, "is not a table naming a category, channel, set or glob"
                 )
-            keys = [key for key in ("category", "channel", "set") if key in item]
+            keys = [
+                key for key in ("category", "channel", "set", "glob") if key in item
+            ]
             if len(keys) != 1:
                 raise self.refuse(
                     at,
                     "names "
                     + (
-                        "none of category, channel or set"
+                        "none of category, channel, set or glob"
                         if not keys
                         else f"both {' and '.join(keys)}"
                     )
@@ -2305,6 +2314,7 @@ class _Reader:
             category = str(item.get("category", ""))
             channel = str(item.get("channel", ""))
             named_set = str(item.get("set", ""))
+            glob = str(item.get("glob", ""))
             if named_set and named_set not in NAMED_SETS:
                 listed = ", ".join(sorted(NAMED_SETS))
                 raise self.refuse(
@@ -2323,6 +2333,14 @@ class _Reader:
                     at,
                     f"names unknown channel {channel!r}; known channels: {listed}",
                 )
+            if "glob" in item and (
+                not glob or glob.startswith("/") or ".." in glob.split("/")
+            ):
+                raise self.refuse(
+                    at,
+                    f"names invalid glob {glob!r}; a glob is a non-empty"
+                    " workspace-relative posix pattern",
+                )
             suffixes = tuple(str(s) for s in item.get("suffixes", ()))
             for suffix in suffixes:
                 if not suffix.startswith("."):
@@ -2339,6 +2357,7 @@ class _Reader:
                     category=category,
                     channel=channel,
                     set=named_set,
+                    glob=glob,
                     suffixes=suffixes,
                     ignore=ignore,
                 )
@@ -2349,11 +2368,23 @@ class _Reader:
         """The file sets a step or CI job reads and widens on, from ``inputs``."""
         from livery.workshop._influence import Inputs
 
-        if "reads" not in table:
-            raise self.refuse(where, "names no reads: inputs name the files it reads")
+        always = bool(table.get("always", False))
+        if not always and "reads" not in table:
+            raise self.refuse(
+                where,
+                "names no reads: inputs name the files it reads, or set always = true",
+            )
+        if always and any(
+            key in table for key in ("reads", "widens", "on-removal", "widen")
+        ):
+            raise self.refuse(
+                where,
+                "sets always = true alongside reads or widening rules:"
+                " use one or the other",
+            )
         return Inputs(
             reads=self._input_entries(
-                table["reads"], (*where, "reads"), allow_ignore=True
+                table.get("reads", []), (*where, "reads"), allow_ignore=True
             ),
             per_file=bool(table.get("per-file", True)),
             widens=self._input_entries(
@@ -2363,6 +2394,7 @@ class _Reader:
             widen=self.reference(table["widen"], (*where, "widen"))
             if "widen" in table
             else None,
+            always=always,
         )
 
     def reference(self, text: object, where: tuple[str, ...]) -> Reference:

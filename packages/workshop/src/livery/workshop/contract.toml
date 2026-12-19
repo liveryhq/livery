@@ -894,7 +894,11 @@ doc = "whether the job pushes commits or tags through git; false when absent"
 
 [contract.extension.ci.jobs."*"."*".inputs]
 types = ["table"]
-doc = "the files the job's entries read: on a pull request under [ci] affected-legs, a change that touches none of them skips the entries; the job always runs when absent"
+doc = "the files the job's entries read: on a pull request under [ci] affected-legs, a change that touches none of them skips the entries; the job always runs when absent or always = true"
+
+[contract.extension.ci.jobs."*"."*".inputs.always]
+types = ["bool"]
+doc = "whether the job always runs regardless of changed paths, instead of declaring reads; false when absent"
 
 [contract.extension.ci.jobs."*"."*".inputs.on-removal]
 types = ["bool"]
@@ -902,11 +906,11 @@ doc = "whether a deleted or moved file anywhere runs the job's entries; false wh
 
 [contract.extension.ci.jobs."*"."*".inputs.reads]
 types = ["list"]
-doc = "the file sets the job's entries read, each naming a category, a channel or a named set"
+doc = "the file sets the job's entries read, each naming a category, a channel, a named set or a glob"
 
 [contract.extension.ci.jobs."*"."*".inputs."reads[]"]
 types = ["table"]
-doc = "one set of files the job's entries read: category, channel or set, optionally narrowed by suffixes"
+doc = "one set of files the job's entries read: category, channel, set or glob, optionally narrowed by suffixes"
 
 [contract.extension.ci.jobs."*"."*".inputs."reads[]".category]
 types = ["str"]
@@ -915,6 +919,10 @@ doc = "the category of files read: source, test, prose, site, readme, nav, asset
 [contract.extension.ci.jobs."*"."*".inputs."reads[]".channel]
 types = ["str"]
 doc = "the provenance channel of files read: generated, composed, computed, toolchain, extension-content, contract, yours, or one a rule defines"
+
+[contract.extension.ci.jobs."*"."*".inputs."reads[]".glob]
+types = ["str"]
+doc = "a workspace-relative posix glob pattern of files read"
 
 [contract.extension.ci.jobs."*"."*".inputs."reads[]".set]
 types = ["str"]
@@ -934,7 +942,7 @@ doc = "file sets the entries do not read whose change runs the job all the same;
 
 [contract.extension.ci.jobs."*"."*".inputs."widens[]"]
 types = ["table"]
-doc = "one set of files whose change widens the job: category, channel or set, optionally narrowed by suffixes"
+doc = "one set of files whose change widens the job: category, channel, set or glob, optionally narrowed by suffixes"
 
 [contract.extension.ci.jobs."*"."*".inputs."widens[]".category]
 types = ["str"]
@@ -943,6 +951,10 @@ doc = "the category of files that widen the job"
 [contract.extension.ci.jobs."*"."*".inputs."widens[]".channel]
 types = ["str"]
 doc = "the provenance channel of files that widen the job"
+
+[contract.extension.ci.jobs."*"."*".inputs."widens[]".glob]
+types = ["str"]
+doc = "a workspace-relative posix glob pattern of files that widen the job"
 
 [contract.extension.ci.jobs."*"."*".inputs."widens[]".set]
 types = ["str"]
@@ -1592,7 +1604,11 @@ doc = "the fragment's Jinja text, rendered with each package's data"
 
 [contract.extension.phases."*"."*".inputs]
 types = ["table"]
-doc = "the file sets the step reads and widens on; when absent, the step's own code decides what it reads"
+doc = "the file sets the step reads and widens on; required on every gated tree-side step (set reads or always = true)"
+
+[contract.extension.phases."*"."*".inputs.always]
+types = ["bool"]
+doc = "whether the step always runs regardless of changed paths, instead of declaring reads; false when absent"
 
 [contract.extension.phases."*"."*".inputs.on-removal]
 types = ["bool"]
@@ -1604,11 +1620,11 @@ doc = "whether the step judges each changed file it reads on its own, rather tha
 
 [contract.extension.phases."*"."*".inputs.reads]
 types = ["list"]
-doc = "the file sets the step judges, each naming a category, a channel or a named set"
+doc = "the file sets the step judges, each naming a category, a channel, a named set or a glob"
 
 [contract.extension.phases."*"."*".inputs."reads[]"]
 types = ["table"]
-doc = "one set of files the step judges: category, channel or set, optionally narrowed by suffixes and (on a category) ignore rule codes"
+doc = "one set of files the step judges: category, channel, set or glob, optionally narrowed by suffixes and (on a category) ignore rule codes"
 
 [contract.extension.phases."*"."*".inputs."reads[]".category]
 types = ["str"]
@@ -1617,6 +1633,10 @@ doc = "the category of files judged: source, test, test-support, configuration, 
 [contract.extension.phases."*"."*".inputs."reads[]".channel]
 types = ["str"]
 doc = "the provenance channel of files judged: generated, composed, computed, toolchain, extension-content, contract, yours, or one a rule defines"
+
+[contract.extension.phases."*"."*".inputs."reads[]".glob]
+types = ["str"]
+doc = "a workspace-relative posix glob pattern of files judged"
 
 [contract.extension.phases."*"."*".inputs."reads[]".ignore]
 types = ["strs"]
@@ -1640,7 +1660,7 @@ doc = "file sets the step does not judge whose change runs it over everything it
 
 [contract.extension.phases."*"."*".inputs."widens[]"]
 types = ["table"]
-doc = "one set of files whose change widens the step: category, channel or set, optionally narrowed by suffixes"
+doc = "one set of files whose change widens the step: category, channel, set or glob, optionally narrowed by suffixes"
 
 [contract.extension.phases."*"."*".inputs."widens[]".category]
 types = ["str"]
@@ -1649,6 +1669,10 @@ doc = "the category of files that widen the step"
 [contract.extension.phases."*"."*".inputs."widens[]".channel]
 types = ["str"]
 doc = "the provenance channel of files that widen the step"
+
+[contract.extension.phases."*"."*".inputs."widens[]".glob]
+types = ["str"]
+doc = "a workspace-relative posix glob pattern of files that widen the step"
 
 [contract.extension.phases."*"."*".inputs."widens[]".set]
 types = ["str"]

@@ -157,6 +157,27 @@ def test_the_changed_files_a_step_reads_are_judged_alone(tmp_path: Path) -> None
     assert not select(PAGES, _changes(tmp_path, "notes/b.md")).runs
 
 
+def test_glob_input_entries_match_exact_root_and_nested_paths(tmp_path: Path) -> None:
+    inputs = Inputs(
+        reads=(
+            InputEntry(glob="workshop.toml"),
+            InputEntry(glob="**/keys.json"),
+            InputEntry(glob="**/records/**"),
+        ),
+        per_file=False,
+    )
+    assert not select(inputs, _changes(tmp_path, "notes/plan.md")).runs
+    assert not select(inputs, _changes(tmp_path, "packages/alpha/workshop.toml")).runs
+    assert select(inputs, _changes(tmp_path, "workshop.toml")) == WHOLE
+    assert select(inputs, _changes(tmp_path, "keys.json")) == WHOLE
+    assert select(inputs, _changes(tmp_path, "packages/reg/keys.json")) == WHOLE
+    assert select(inputs, _changes(tmp_path, "records/tool.record.toml")) == WHOLE
+    assert (
+        select(inputs, _changes(tmp_path, "packages/reg/records/tool.record.toml"))
+        == WHOLE
+    )
+
+
 # --- the root files no package's steps read ----------------------------------
 
 

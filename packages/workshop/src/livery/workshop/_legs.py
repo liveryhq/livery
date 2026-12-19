@@ -408,9 +408,16 @@ def _selected_items_for_leg(
                         )
                     )
                 )
+                before_ref = ""
+                if run is not None and run.base_ref:
+                    try:
+                        before_ref = git.merge_base(root, run.base_ref)
+                    except git.GitError:
+                        before_ref = ""
                 item_hits, item_why = affected_recorded_items(
                     root,
                     changed_paths,
+                    before=before_ref,
                     store=store,
                     bases=bases,
                     legs=(leg,),
