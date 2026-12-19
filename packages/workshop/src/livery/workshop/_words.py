@@ -19,6 +19,7 @@ the engine expands into many.
 
 A word may name a placeholder, ``{name}``, answered per call:
 ``{cache}``, the step's own directory under ``.workshop/.cache/``;
+``{python}``, the workspace virtual environment's interpreter;
 ``{package}``, the directory of the package a call judges;
 ``{compile-commands}``, the directory of that package's compilation
 database, without which the call does not run; and each key of
@@ -46,8 +47,18 @@ if TYPE_CHECKING:
     from livery.workshop._phases import PhaseContext
     from livery.workshop._steps import StepRecord
 
+#: The placeholder naming the workspace venv's interpreter.
+_PYTHON_PLACEHOLDER = "python"
+
 #: The placeholders the engine answers, beside a step's matrix keys.
-PLACEHOLDERS = ("cache", "package", "compile-commands", "paths", "arguments")
+PLACEHOLDERS = (
+    "cache",
+    "package",
+    "compile-commands",
+    "paths",
+    "arguments",
+    _PYTHON_PLACEHOLDER,
+)
 
 #: The placeholders only a call that judges one package can answer.
 PACKAGE_PLACEHOLDERS = ("package", "compile-commands")
@@ -263,10 +274,14 @@ def _answers(
         Failed: when the words name a package's placeholder in a call
             that judges no package.
     """
+    from livery.workshop._pythons import venv_python
     from livery.workshop._queries import COMPILE_COMMANDS, answer
 
     named = words.placeholders()
-    answers = {"cache": _relative(root / ".workshop" / ".cache" / record.step, cwd)}
+    answers = {
+        "cache": _relative(root / ".workshop" / ".cache" / record.step, cwd),
+        _PYTHON_PLACEHOLDER: _relative(venv_python(root / ".venv"), cwd),
+    }
     for name in PACKAGE_PLACEHOLDERS:
         if name in named and package is None:
             fail(
@@ -446,6 +461,10 @@ def explained(record: StepRecord, *, root: Path | None = None) -> list[str]:
             lines.append(f"    env: {name}={value}")
         if "cache" in words.placeholders():
             lines.append(f"    {{cache}}: .workshop/.cache/{record.step}")
+        if _PYTHON_PLACEHOLDER in words.placeholders():
+            lines.append(
+                f"    {{{_PYTHON_PLACEHOLDER}}}: the workspace venv interpreter"
+            )
         if "paths" in words.placeholders():
             reached = "files" if record.scope == PACKAGE else "paths"
             lines.append(

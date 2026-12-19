@@ -384,7 +384,7 @@ def test_an_unanswered_placeholder_fails_the_kit(
     assert _names(subject, clause) == [
         "words-are-answerable: phases.lint.acme: names {output}, which neither the"
         " engine nor its matrix answers; the engine answers cache, package,"
-        " compile-commands, paths, arguments"
+        " compile-commands, paths, arguments, python"
     ]
     # A tool the step does not require, and a package's placeholder in a
     # step that judges the workspace whole, fail it as well.

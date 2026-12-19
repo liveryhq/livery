@@ -24,6 +24,7 @@ from livery.toolroom.env import (
     CatalogueError,
     Lock,
     LockError,
+    Observation,
     RecordError,
     TableError,
     host_key,
@@ -31,6 +32,7 @@ from livery.toolroom.env import (
     read_table,
     records_source,
     source_mark,
+    version_key,
 )
 from livery.toolroom.tools.stub import class_name, render_observation
 from livery.workshop import store_home
@@ -193,6 +195,30 @@ def _has_index(table: dict[str, object]) -> bool:
     return isinstance(declared, str) and bool(declared)
 
 
+def _observation_for(
+    listing: Catalogue, name: str, version: str, *, allow_nearest: bool = False
+) -> Observation:
+    """Return the CLI observation for *name* at *version*, falling back for env."""
+    try:
+        return listing.observation(name, version)
+    except CatalogueError as first_error:
+        if not allow_nearest or first_error.__cause__ is not None:
+            raise
+        listed = listing.listed(name)
+        ordered = sorted(listed.versions, key=version_key)
+        target = version_key(version)
+        candidates = [
+            *reversed([v for v in ordered if version_key(v) <= target]),
+            *(v for v in ordered if version_key(v) > target),
+        ]
+        for candidate in candidates:
+            try:
+                return listing.observation(name, candidate)
+            except CatalogueError:
+                continue
+        raise first_error from None
+
+
 def write_stubs(root: Path, *, offline: bool = False) -> Stubbed:
     """Write the `.pyi` stubs of the locked tools into `typings/`."""
     table = _read_workspace_table(root)
@@ -232,12 +258,13 @@ def write_stubs(root: Path, *, offline: bool = False) -> Stubbed:
     skipped: dict[str, str] = {}
     declared: list[str] = []
     for name in sorted(locked):
-        version = locked[name].version
+        entry = locked[name]
+        version = entry.version
         assert listing is not None
         if _no_command(listing, name, version):
             continue
         try:
-            obs = listing.observation(name, version)
+            obs = _observation_for(listing, name, version, allow_nearest=entry.env)
         except CatalogueError as error:
             if error.__cause__ is not None:
                 fail(str(error))

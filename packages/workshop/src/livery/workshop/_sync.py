@@ -638,13 +638,13 @@ def lock(
             "sparse cone active: cannot lock a partial workspace;"
             f" run `{footman.prog()} sparse.reset` first"
         )
-    tools_lock(upgrade_tool=upgrade_tool)
     run_uv(
         "lock",
         *_uv_flags(upgrade=upgrade),
         *(("--check",) if check else ()),
         root=root,
     )
+    tools_lock(upgrade_tool=upgrade_tool)
 
 
 @task(interactive=True)
@@ -907,12 +907,15 @@ def sync_checkout(
     if frozen:
         print(f"  {why}; syncing from what the machine holds")
     sync_workspace_files(root, local_only=local_only)()
+    pre_uv_tools, skip_pre_uv_tools = (
+        (tool_subset, True) if omit_tools else _pre_uv_tool_subset(root, tool_subset)
+    )
     sync_locked_tools(
         root,
         frozen=frozen or locked,
         offline=offline,
-        tools=tool_subset,
-        skip=omit_tools,
+        tools=pre_uv_tools,
+        skip=skip_pre_uv_tools,
     )()
     # Enter the newly materialised toolenv into this task's environment before
     # prepare_installs (e.g. before-venv providers) and uv_sync (native builds)
@@ -926,6 +929,13 @@ def sync_checkout(
     # Before anything reads an extension again: one the install moved is
     # no longer where this process found it.
     continue_on_moved_extensions(root, shifted)
+    if not omit_tools:
+        _refresh_env_tools(
+            root,
+            frozen=frozen or locked,
+            offline=offline,
+            tools=tool_subset,
+        )
     deliver_files(root, local_only=local_only)()
     if not local_only:
         from livery.workshop._forge_config import refresh_forge_config
@@ -1135,6 +1145,121 @@ def _fetch_store_mirror(root: Path) -> None:
 def _sync_workspace_files(root: Path, *, local_only: bool) -> None:
     for line in sync_workspace(root, local_only=local_only):
         print(line)
+
+
+def _pre_uv_tool_subset(
+    root: Path, requested: tuple[str, ...]
+) -> tuple[tuple[str, ...], bool]:
+    """Defer ``env``-mode tools until after ``uv sync`` when ``.venv`` is stale.
+
+    Returns ``(effective_tools, skip_all)`` so ``sync_locked_tools`` supplies
+    store tools needed before ``uv sync`` without probing ``.venv`` binaries
+    that ``uv sync`` is about to install or upgrade.
+    """
+    from livery.toolroom.env import LOCK_FILE
+    from livery.workshop._reconcile import (
+        manifests_digest,
+        manifests_receipt_path,
+        receipt_path,
+    )
+    from livery.workshop._tools import (
+        _env_group_specs,
+        _norm_dist,
+        _req_dist_name,
+        current_lock,
+        this_host,
+    )
+
+    if not (root / LOCK_FILE).is_file():
+        return requested, False
+    uv_lock = root / "uv.lock"
+    venv_stale = not (root / ".venv").is_dir()
+    if not venv_stale and uv_lock.is_file():
+        rec = receipt_path(root)
+        if not rec.is_file() or rec.read_bytes() != uv_lock.read_bytes():
+            venv_stale = True
+    if not venv_stale:
+        mrec = manifests_receipt_path(root)
+        if mrec.is_file() and mrec.read_text("utf-8") != manifests_digest(root):
+            venv_stale = True
+    if not venv_stale:
+        return requested, False
+    lock = current_lock(root)
+    if lock is None:
+        return requested, False
+    here = lock.on_host(this_host())
+    candidates = (
+        tuple(name for name in requested if name in here) if requested else here
+    )
+    env_dists = {
+        dist
+        for _group, spec in _env_group_specs(root)
+        if (dist := _req_dist_name(spec))
+    }
+
+    def _is_env(name: str) -> bool:
+        return lock.tools[name].env or _norm_dist(name) in env_dists
+
+    if not any(_is_env(name) for name in candidates):
+        return requested, False
+    non_env = tuple(name for name in candidates if not _is_env(name))
+    if not non_env:
+        return (), True
+    return non_env, False
+
+
+def _refresh_env_tools(
+    root: Path,
+    *,
+    frozen: bool,
+    offline: bool,
+    tools: tuple[str, ...] = (),
+) -> None:
+    """Sync ``env``-mode lock versions, receipts, and stubs after ``uv sync``."""
+    from livery.toolroom.env import LOCK_FILE, Toolenv
+    from livery.workshop._tool_tasks import _report
+    from livery.workshop._tools import (
+        current_lock,
+        lock_is_current,
+        materialise,
+        post_sync_tools,
+        this_host,
+        write_lock,
+    )
+
+    if not (root / LOCK_FILE).is_file():
+        return
+    stubs_needed = False
+    if not frozen:
+        current, why = lock_is_current(root, offline=offline)
+        if not current:
+            print(f"  {LOCK_FILE}: {why}; writing it")
+            _report(write_lock(root, offline=offline))
+            stubs_needed = True
+    lock = current_lock(root)
+    if lock is None:
+        return
+    host = this_host()
+    here = lock.on_host(host)
+    env_names = tuple(
+        name for name in here if lock.tools[name].env and (not tools or name in tools)
+    )
+    if not env_names:
+        if stubs_needed and not tools:
+            for line in post_sync_tools(root, strict=False, offline=offline):
+                print(line)
+        return
+    results = Toolenv.for_project(root).check(lock, host=host, required=env_names)
+    stale = tuple(name for name, problem in results.items() if problem)
+    if stale:
+        done = materialise(root, stale, strict=False, offline=offline)
+        for item in done:
+            if item.failure:
+                print(f"  tools: could not materialise: {item.failure}")
+        stubs_needed = True
+    if stubs_needed and not tools:
+        for line in post_sync_tools(root, strict=False, offline=offline):
+            print(line)
 
 
 def _sync_locked_tools(

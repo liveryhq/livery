@@ -596,8 +596,10 @@ def _expand_lock_runtimes(names: Sequence[str], lock: Any) -> tuple[str, ...]:
         matched = _match_lock_name(raw, lock.tools)
         if not matched or matched in found:
             continue
-        found.add(matched)
         entry = lock.tools[matched]
+        if entry.env:
+            continue
+        found.add(matched)
         graph = entry.graph
         if graph is not None and graph.by and graph.format != "pylock":
             runtime = graph.by.split()[0]

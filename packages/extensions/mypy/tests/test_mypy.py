@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -101,17 +102,24 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
         deliver(root)
         assert not (root / "mypy.ini").exists()
         # Listed, the mount registers the step under the listed name,
-        # the tool joins the profile, mypy rides the dev group, and the
-        # sync writes the file.
+        # the tool joins the profile, mypy stays out of the dev group by
+        # default (standalone from toolroom), and the sync writes the file.
         (root / "workshop.toml").write_text(CONTRACT + 'extensions = ["mypy"]\n')
         with footman_registry.capture():
             assert mount_extensions(root) == ("mypy",)
         assert steps_by_name()["typecheck.mypy"].extension == "mypy"
         assert "mypy" in {tool for tool, _ in tools_for(("python",))}
-        assert "mypy>=1.14" in _dev_group(root)
+        assert "mypy>=1.14" not in _dev_group(root)
         deliver(root)
         cache = _read(root / "mypy.ini")["mypy"]["cache_dir"]
         assert cache == ".workshop/.cache/mypy/linux"
+        # Opting into in-venv = true adds mypy>=1.14 back to python.dev-group.
+        (root / "workshop.toml").write_text(
+            CONTRACT
+            + 'extensions = ["mypy"]\n\n'
+            + "[phases.typecheck.mypy]\nin-venv = true\n"
+        )
+        assert "mypy>=1.14" in _dev_group(root)
     finally:
         registry.restore(state)
 
@@ -124,7 +132,11 @@ def test_a_platform_that_fails_fails_the_call_and_the_others_still_run(
     ran: list[str] = []
 
     def mypy(*argv: str) -> None:
-        platform = argv[0].removeprefix("--platform=")
+        platform = next(
+            arg.removeprefix("--platform=")
+            for arg in argv
+            if arg.startswith("--platform=")
+        )
         ran.append(platform)
         if platform == "win32":
             fail("mypy --platform win32 exited with code 1")
@@ -149,10 +161,17 @@ def _calls(
     return calls
 
 
+def _venv_python_arg() -> str:
+    """Expected ``--python-executable=...`` word pointing at ``.venv``."""
+    rel = ".venv/Scripts/python.exe" if sys.platform == "win32" else ".venv/bin/python"
+    return f"--python-executable={rel}"
+
+
 def _platforms(*tail: str) -> list[tuple[str, ...]]:
     """Each platform's call, sorted as the calls are compared."""
+    py_arg = _venv_python_arg()
     return sorted(
-        (f"--platform={p}", f"--cache-dir=.workshop/.cache/mypy/{p}", *tail)
+        (py_arg, f"--platform={p}", f"--cache-dir=.workshop/.cache/mypy/{p}", *tail)
         for p in ("linux", "darwin", "win32")
     )
 
@@ -316,3 +335,72 @@ def test_sparse_checkout_narrows_to_materialized_paths(
     calls.clear()
     record.run(PhaseContext(root=tmp_path, packages=(empty, missing)))
     assert calls == []
+
+
+def test_in_venv_option_controls_dev_group_and_toolroom_env_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``in-venv`` defaults to false and switches mypy to env mode when true."""
+    from livery.extensions.mypy import _options
+    from livery.workshop import _tools
+
+    # Missing contract or absent/non-table phases/typecheck returns False.
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    assert _options.in_venv(empty_dir) is False
+    assert _options.dev_group(empty_dir) == ()
+
+    root = _workspace(tmp_path / "ws", '["mypy"]')
+    assert _options.in_venv(root) is False
+    assert _options.dev_group(root) == ()
+
+    # Non-dict phases / typecheck or phase-level in-venv option.
+    (root / "workshop.toml").write_text(CONTRACT + 'extensions = ["mypy"]\n[phases]\n')
+    assert _options.in_venv(root) is False
+
+    (root / "workshop.toml").write_text(
+        CONTRACT + 'extensions = ["mypy"]\n[phases.typecheck]\nin-venv = true\n'
+    )
+    assert _options.in_venv(root) is True
+    assert _options.dev_group(root) == ("mypy>=1.14",)
+
+    # Step-level in-venv overrides phase-level setting.
+    (root / "workshop.toml").write_text(
+        CONTRACT
+        + 'extensions = ["mypy"]\n'
+        + "[phases.typecheck]\nin-venv = true\n"
+        + "[phases.typecheck.mypy]\nin-venv = false\n"
+    )
+    assert _options.in_venv(root) is False
+    assert _options.dev_group(root) == ()
+
+    # Tooling integration: in-venv = false keeps mypy out of env_tools;
+    # in-venv = true automatically switches mypy into env_tools at uv.lock version.
+    (root / "uv.lock").write_text(
+        'version = 1\n\n[[package]]\nname = "mypy"\nversion = "2.4.1"\n',
+        encoding="utf-8",
+    )
+    (root / "workshop.toml").write_text(
+        CONTRACT + 'extensions = ["mypy"]\n\n[toolroom]\nrequires = ["mypy"]\n'
+    )
+    monkeypatch.setattr("livery.workshop._tools.base_requirements", tuple)
+    monkeypatch.setattr(
+        "livery.workshop._tools.resolve_graph",
+        lambda *args, **kwargs: (None, "no graphs in unit test"),
+    )
+    listing = _tools.catalogue(root)
+    assert _tools.env_tools(root, listing) == {}
+    lock_standalone = _tools.write_lock(root)
+    assert lock_standalone.tools["mypy"].env is False
+
+    (root / "workshop.toml").write_text(
+        CONTRACT
+        + 'extensions = ["mypy"]\n\n'
+        + '[toolroom]\nrequires = ["mypy"]\n\n'
+        + "[phases.typecheck.mypy]\nin-venv = true\n"
+    )
+    assert _tools.env_tools(root, listing) == {"mypy": "2.4.1"}
+    lock_env = _tools.write_lock(root)
+    assert lock_env.tools["mypy"].env is True
+    assert lock_env.tools["mypy"].version == "2.4.1"
+    assert lock_env.tools["mypy"].graph is None

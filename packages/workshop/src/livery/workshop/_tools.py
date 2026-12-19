@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from livery.workshop._packages import Package
 
 import os
+import re
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -95,6 +96,123 @@ PINNED_TOOLS = ("uv",)
 
 BASE_SITE = "the base"
 """The site of the base's own requirements, the ones every workspace has."""
+
+_ENV_DEP_GROUPS = ("python.dev-group", "python.docs-group")
+_PEP503_RE = re.compile(r"[-_.]+")
+_PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+_PEP508_FLOOR_RE = re.compile(r">=\s*([0-9]+(?:\.[0-9]+)*)")
+
+
+def _norm_dist(name: str) -> str:
+    """Normalise a distribution name per PEP 503."""
+    return _PEP503_RE.sub("-", name).lower()
+
+
+def _req_dist_name(spec: str) -> str:
+    """Extract the PEP 503 normalised distribution name from *spec*, or empty."""
+    match = _PEP508_NAME_RE.match(spec)
+    return _norm_dist(match.group(1)) if match else ""
+
+
+def _req_floor(spec: str) -> str:
+    """Extract a ``>=X.Y`` version floor from *spec*, or empty."""
+    match = _PEP508_FLOOR_RE.search(spec)
+    return match.group(1) if match else ""
+
+
+def _env_group_specs(root: Path) -> list[tuple[str, str]]:
+    """``(query_name, requirement_spec)`` pairs from workspace dependency groups."""
+    if not (root / "workshop.toml").is_file():
+        return []
+    from livery.workshop._queries import Query, answer
+
+    found: list[tuple[str, str]] = []
+    for query_name in _ENV_DEP_GROUPS:
+        items = answer(root, Query[tuple[str, ...]](query_name))
+        for item in items:
+            text = item.strip()
+            if text:
+                found.append((query_name, text))
+    return found
+
+
+def _uv_lock_versions(root: Path) -> dict[str, str]:
+    """Normalised package name to pinned version from ``uv.lock``; empty if absent."""
+    import tomllib
+
+    path = root / "uv.lock"
+    if not path.is_file():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return {}
+    packages = data.get("package")
+    if not isinstance(packages, list):
+        return {}
+    versions: dict[str, str] = {}
+    for entry in packages:
+        if not isinstance(entry, dict):
+            continue
+        raw_name = entry.get("name")
+        raw_ver = entry.get("version")
+        if isinstance(raw_name, str) and isinstance(raw_ver, str) and raw_ver:
+            versions[_norm_dist(raw_name)] = raw_ver
+    return versions
+
+
+def env_tools(root: Path, listing: Catalogue) -> dict[str, str]:
+    """Tools supplied by the workspace's language environment, mapped to locked version.
+
+    Classifies every ``pypi`` tool in *listing* whose normalised distribution
+    name is declared by the workspace's ``python.dev-group`` or
+    ``python.docs-group`` query answers. Each matched tool maps to its pinned
+    version in ``uv.lock`` (or ``""`` when ``uv.lock`` is absent or does not
+    yet list it).
+    """
+    specs = _env_group_specs(root)
+    if not specs:
+        return {}
+    dists = {dist for _group, spec in specs if (dist := _req_dist_name(spec))}
+    if not dists:
+        return {}
+    uv_versions = _uv_lock_versions(root)
+    matched: dict[str, str] = {}
+    for name, listed in listing.tools.items():
+        if listed.kind != "pypi":
+            continue
+        dist = _norm_dist(listed.package or name)
+        if dist in dists:
+            matched[name] = uv_versions.get(dist, "")
+    return matched
+
+
+def env_tool_floors(root: Path, listing: Catalogue) -> dict[str, tuple[str, str]]:
+    """Highest ``>=`` floor per env tool from workspace dependency-group specs."""
+    from livery.toolroom.env import version_key
+
+    specs = _env_group_specs(root)
+    if not specs:
+        return {}
+    by_dist: dict[str, tuple[str, str]] = {}
+    for query_name, spec in specs:
+        dist = _req_dist_name(spec)
+        floor = _req_floor(spec)
+        if not dist or not floor:
+            continue
+        held = by_dist.get(dist)
+        if held is None or version_key(floor) > version_key(held[0]):
+            by_dist[dist] = (floor, query_name)
+    if not by_dist:
+        return {}
+    matched: dict[str, tuple[str, str]] = {}
+    for name, listed in listing.tools.items():
+        if listed.kind != "pypi":
+            continue
+        dist = _norm_dist(listed.package or name)
+        if dist in by_dist:
+            matched[name] = by_dist[dist]
+    return matched
 
 
 def tools_table(path: Path) -> dict[str, object]:
@@ -668,6 +786,7 @@ def lock_is_current(root: Path, *, offline: bool = False) -> tuple[bool, str]:
             hosts=supported_hosts(root),
             keep=held,
             host_allowed=host_allowed(root),
+            env_tools=env_tools(root, listing),
             exclude_newer=exclude_newer_setting(root) or None,
         )
     except LockError as error:
@@ -717,6 +836,7 @@ def write_lock(
             keep=kept,
             upgrade=upgrade,
             host_allowed=allowed,
+            env_tools=env_tools(root, listing),
             exclude_newer=cutoff,
         )
     except LockError as error:
@@ -725,7 +845,7 @@ def write_lock(
     for note in lock.notes:
         print(f"  {note}")
     for name in allowed:
-        if name not in lock.tools:
+        if name not in lock.tools or lock.tools[name].env:
             continue
         for host in lock.tools[name].on or lock.hosts:
             if gap := _host_probe_gap(listing, name, lock.tools[name].version, host):
@@ -1098,7 +1218,15 @@ def materialise(
                     f"  {name}: optional, and not locked for this host ({host});"
                     " the verbs that need it say so"
                 )
+    from livery.toolroom.env import version_key
+    from livery.workshop._env_tasks import venv_bin
+
     modes = cast("dict[str, str]", tools_table(root / "workshop.toml").get("modes", {}))
+    floors = dict(site_floors(root))
+    for name, (floor, site) in env_tool_floors(root, listing).items():
+        held = floors.get(name)
+        if held is None or version_key(floor) > version_key(held[0]):
+            floors[name] = (floor, site)
     try:
         return toolenv(root).create(
             lock,
@@ -1109,10 +1237,11 @@ def materialise(
             strict=strict,
             modes=modes,
             modes_where="workshop.toml: [toolroom] modes",
-            floors=site_floors(root),
+            floors=floors,
             names=names,
             lock_path=lock_path(root),
             config_path=root / "workshop.toml",
+            env_bin=venv_bin(root),
         )
     except _env.ToolenvError as error:
         fail(str(error))
@@ -1180,13 +1309,24 @@ def drift(root: Path) -> dict[str, str]:
                 f"no receipt for {locked.version}; run `{prog()} sync` to materialise"
             )
             continue
+        if locked.env and receipt.source != "env":
+            found[name] = (
+                f"DRIFT: receipt is from {receipt.source}, lock requires env;"
+                f" run `{prog()} sync`"
+            )
+            continue
+        if not locked.env and receipt.source == "env":
+            found[name] = (
+                f"DRIFT: receipt is from env, lock requires store; run `{prog()} sync`"
+            )
+            continue
         if receipt.version != locked.version:
             found[name] = (
                 f"receipt {receipt.version}, lock {locked.version}; run `{prog()} sync`"
             )
             continue
         expected = locked.hosts.get(receipt.host)
-        if receipt.source == "host":
+        if receipt.source in ("host", "env"):
             found[name] = ""
             continue
         if expected is not None and str(expected) != receipt.deployment:

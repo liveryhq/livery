@@ -533,3 +533,38 @@ def test_stubs_helper_edge_cases_and_error_branches(
     (root / LOCK_FILE).unlink()
     lines = _stubs.stub_lines(root)
     assert lines == ["  stubs: 0 in typings/, removed ruff"]
+
+
+def test_env_tool_stub_falls_back_to_nearest_recorded_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ``env = true`` tool ahead of the catalogue uses its nearest read surface."""
+    root = tmp_path / "ws"
+    root.mkdir()
+    _index(
+        root,
+        tools={"pytest": ("9.1.0", "9.1.1"), "unread_only": ("1.0.0",)},
+        read={"pytest": ("9.1.0",), "unread_only": ()},
+    )
+    (root / "workshop.toml").write_text('[workspace]\n\n[toolroom]\nindex = "index"\n')
+    monkeypatch.setattr("livery.footman._context.data_dir", lambda: tmp_path / "data")
+
+    # Lock pytest at 9.9.0 (ahead of catalogue, skipping unread 9.1.1 -> 9.1.0)
+    # and unread_only at 2.0.0 (no read versions at all -> skipped).
+    Lock(
+        THREE,
+        {
+            "pytest": Locked("9.9.0", env=True),
+            "unread_only": Locked("2.0.0", env=True),
+        },
+    ).save(root / LOCK_FILE)
+    made = _stubs.write_stubs(root)
+    assert made.written == ("pytest",)
+    assert "unread_only" in made.skipped
+    stub = (_stubs.stubs_dir(root) / "pytest.pyi").read_text(encoding="utf-8")
+    assert "Read from pytest 9.1.0" in stub
+
+    # When locked below all recorded versions, nearest-above is used.
+    Lock(THREE, {"pytest": Locked("8.0.0", env=True)}).save(root / LOCK_FILE)
+    below = _stubs.write_stubs(root)
+    assert "pytest" in (*below.written, *below.kept)
