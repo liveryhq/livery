@@ -65,6 +65,9 @@ EvictionAction: TypeAlias = Literal["evicted-conflict", "evicted-red"]
 #: Maximum recent eviction records retained in ``refs/workshop/queue/state``.
 _MAX_EVICTIONS = 50
 
+#: Maximum recent known-red synthesized trees retained in ``refs/workshop/queue/state``.
+_MAX_RED_TREES = 50
+
 
 def store_series(root: Path) -> tuple[git.Series | git.Keyed, ...]:
     """Answer ``store.series``: register ``refs/workshop/queue/state``."""
@@ -139,6 +142,10 @@ class BatchState:
             earlier speculative train branches and their member branches).
         flaky_retried: Whether a bounded flaky rerun was already triggered.
         created_at: ISO-8601 UTC timestamp when the batch started.
+        every_runner: Whether any batch member carries ``ci:every-runner``.
+        pushed: Whether ``branch`` was pushed to the forge remote (False when a
+            speculative slot's synthesized tree was already proved in
+            ``proved/trees`` and skipped pushing a CI branch).
     """
 
     batch_id: str
@@ -152,6 +159,8 @@ class BatchState:
     extra_bases: tuple[str, ...] = ()
     flaky_retried: bool = False
     created_at: str = ""
+    every_runner: bool = False
+    pushed: bool = True
 
     @property
     def member_bases(self) -> tuple[str, ...]:
@@ -171,7 +180,7 @@ class BatchState:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize for ``refs/workshop/queue/state``."""
-        return {
+        payload: dict[str, Any] = {
             "base_sha": self.base_sha,
             "batch_id": self.batch_id,
             "branch": self.branch,
@@ -184,6 +193,11 @@ class BatchState:
             "status": self.status,
             "tip_sha": self.tip_sha,
         }
+        if self.every_runner:
+            payload["every_runner"] = True
+        if not self.pushed:
+            payload["pushed"] = False
+        return payload
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> BatchState | None:
@@ -229,6 +243,8 @@ class BatchState:
             extra_bases=extra_bases,
             flaky_retried=bool(data.get("flaky_retried", False)),
             created_at=str(data.get("created_at", "") or "").strip(),
+            every_runner=bool(data.get("every_runner", False)),
+            pushed=bool(data.get("pushed", True)),
         )
 
 
@@ -287,20 +303,83 @@ class EvictionRecord:
 
 
 @dataclass(frozen=True)
+class RedTreeRecord:
+    """Recorded red CI verdict for a synthesized batch git tree.
+
+    Persisted in ``refs/workshop/queue/state`` so bisect steps and subsequent
+    ticks skip re-testing a synthesized tree that already failed CI.
+
+    Attributes:
+        tree: Synthesized git tree SHA that failed CI.
+        batch_branch: Synthetic ``livery-queue/*`` branch that proved it red.
+        parent_batch: Ancestor batch branch carried into that failed batch.
+        extra_bases: Additional ancestor bases carried into that failed batch.
+        detail: Concise failure description recorded from the red verdict.
+        recorded_at: ISO-8601 UTC timestamp when recorded.
+    """
+
+    tree: str
+    batch_branch: str = ""
+    parent_batch: str = ""
+    extra_bases: tuple[str, ...] = ()
+    detail: str = ""
+    recorded_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize for ``refs/workshop/queue/state``."""
+        return {
+            "batch_branch": self.batch_branch,
+            "detail": self.detail,
+            "extra_bases": list(self.extra_bases),
+            "parent_batch": self.parent_batch,
+            "recorded_at": self.recorded_at,
+            "tree": self.tree,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RedTreeRecord | None:
+        """Deserialize from JSON; returns ``None`` if malformed."""
+        tree = str(data.get("tree", "") or "").strip()
+        if not tree:
+            return None
+        raw_extra = data.get("extra_bases")
+        extra_bases = (
+            tuple(str(item).strip() for item in raw_extra if str(item).strip())
+            if isinstance(raw_extra, list)
+            else ()
+        )
+        return cls(
+            tree=tree,
+            batch_branch=str(data.get("batch_branch", "") or "").strip(),
+            parent_batch=str(data.get("parent_batch", "") or "").strip(),
+            extra_bases=extra_bases,
+            detail=str(data.get("detail", "") or ""),
+            recorded_at=str(data.get("recorded_at", "") or "").strip(),
+        )
+
+
+@dataclass(frozen=True)
 class BatchQueueState:
     """Multi-slot queue state persisted in ``refs/workshop/queue/state``.
 
     Stored as a ``slots`` list (``max_slots = 1`` in ``"batched"`` mode, up to
-    ``max_speculative`` in ``"speculative"`` mode) plus a bounded ``evictions``
-    ring recording recent PR evictions keyed by ``(pr_number, head_sha)``.
+    ``max_speculative`` in ``"speculative"`` mode), a bounded ``evictions``
+    ring keyed by ``(pr_number, head_sha)``, and a bounded ``red_trees`` ring
+    keyed by synthesized git tree SHA so bisect avoids re-testing known-red
+    trees.
     """
 
     slots: tuple[BatchState, ...] = ()
     evictions: tuple[EvictionRecord, ...] = ()
+    red_trees: tuple[RedTreeRecord, ...] = ()
 
     def with_slots(self, slots: Sequence[BatchState]) -> BatchQueueState:
-        """Return a copy with *slots* replaced while keeping ``evictions``."""
-        return BatchQueueState(slots=tuple(slots), evictions=self.evictions)
+        """Return a copy with *slots* replaced while keeping evictions and red trees."""
+        return BatchQueueState(
+            slots=tuple(slots),
+            evictions=self.evictions,
+            red_trees=self.red_trees,
+        )
 
     def with_eviction(
         self, record: EvictionRecord, *, limit: int = _MAX_EVICTIONS
@@ -308,7 +387,11 @@ class BatchQueueState:
         """Return a copy recording *record*, replacing any older entry for its PR."""
         kept = [item for item in self.evictions if item.pr_number != record.pr_number]
         kept.append(record)
-        return BatchQueueState(slots=self.slots, evictions=tuple(kept[-limit:]))
+        return BatchQueueState(
+            slots=self.slots,
+            evictions=tuple(kept[-limit:]),
+            red_trees=self.red_trees,
+        )
 
     def eviction_for(self, pr_number: int, head_sha: str) -> EvictionRecord | None:
         """The recorded eviction for *(pr_number, head_sha)*, or ``None``."""
@@ -319,11 +402,36 @@ class BatchQueueState:
                 return record
         return None
 
+    def with_red_tree(
+        self, record: RedTreeRecord, *, limit: int = _MAX_RED_TREES
+    ) -> BatchQueueState:
+        """Return a copy recording known-red synthesized *record*, replacing prior."""
+        if not record.tree:
+            return self
+        kept = [item for item in self.red_trees if item.tree != record.tree]
+        kept.append(record)
+        return BatchQueueState(
+            slots=self.slots,
+            evictions=self.evictions,
+            red_trees=tuple(kept[-limit:]),
+        )
+
+    def red_tree_for(self, tree: str) -> RedTreeRecord | None:
+        """The recorded red verdict for synthesized *tree*, or ``None``."""
+        if not tree:
+            return None
+        for record in reversed(self.red_trees):
+            if record.tree == tree:
+                return record
+        return None
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize to JSON mapping."""
         payload: dict[str, Any] = {"slots": [slot.to_dict() for slot in self.slots]}
         if self.evictions:
             payload["evictions"] = [record.to_dict() for record in self.evictions]
+        if self.red_trees:
+            payload["red_trees"] = [record.to_dict() for record in self.red_trees]
         return payload
 
     @classmethod
@@ -345,7 +453,19 @@ class BatchQueueState:
                     rec = EvictionRecord.from_dict(item)
                     if rec is not None:
                         parsed_evictions.append(rec)
-        return cls(slots=tuple(parsed_slots), evictions=tuple(parsed_evictions))
+        raw_red_trees = data.get("red_trees")
+        parsed_red_trees: list[RedTreeRecord] = []
+        if isinstance(raw_red_trees, list):
+            for item in raw_red_trees:
+                if isinstance(item, Mapping):
+                    red_rec = RedTreeRecord.from_dict(item)
+                    if red_rec is not None:
+                        parsed_red_trees.append(red_rec)
+        return cls(
+            slots=tuple(parsed_slots),
+            evictions=tuple(parsed_evictions),
+            red_trees=tuple(parsed_red_trees),
+        )
 
 
 @dataclass(frozen=True)
@@ -405,6 +525,7 @@ def batch_provenance_for(batch: BatchState) -> BatchProvenance:
         extra_bases=batch.extra_bases,
         expected_trees=batch.expected_trees,
         when=batch.created_at or datetime.now(UTC).isoformat(timespec="seconds"),
+        every_runner=batch.every_runner,
     )
 
 
@@ -1551,6 +1672,7 @@ class FakeBatchBuilder:
         cross_conflicts: Sequence[tuple[int, int]] = (),
         behind_prs: Sequence[int] = (),
         on_push: Callable[[str, str, tuple[BatchMember, ...]], str] | None = None,
+        tree_for: Callable[[str, tuple[BatchMember, ...]], str] | None = None,
     ) -> None:
         self.base_conflicts: set[int] = set(base_conflicts)
         self.cross_conflicts: set[tuple[int, int]] = {
@@ -1558,6 +1680,7 @@ class FakeBatchBuilder:
         }
         self.behind_prs: set[int] = set(behind_prs)
         self._on_push = on_push
+        self._tree_for = tree_for
         self.pushed_branches: list[tuple[str, str]] = []
         self.deleted_branches: list[str] = []
         self.synthesize_calls: list[tuple[str, tuple[int, ...]]] = []
@@ -1601,9 +1724,14 @@ class FakeBatchBuilder:
                             f"cross-PR conflict between #{earlier} and #{member.number}"
                         ),
                     )
-            joined = ",".join(str(n) for n in (*seen_numbers, member.number))
-            tree_seed = f"{base_sha}:{joined}:{member.head_sha}"
-            expected_tree = hashlib.sha256(tree_seed.encode("utf-8")).hexdigest()[:40]
+            if self._tree_for is not None:
+                expected_tree = self._tree_for(base_sha, (*built, member))
+            else:
+                joined = ",".join(str(n) for n in (*seen_numbers, member.number))
+                tree_seed = f"{base_sha}:{joined}:{member.head_sha}"
+                expected_tree = hashlib.sha256(tree_seed.encode("utf-8")).hexdigest()[
+                    :40
+                ]
             built.append(replace(member, expected_tree=expected_tree))
             seen_numbers.append(member.number)
         batch_id = compute_batch_id(base_sha, built)

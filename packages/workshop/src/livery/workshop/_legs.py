@@ -53,6 +53,7 @@ from livery.workshop._proved import (
     PROVED_TREE_BATCH_MEMBER,
     PROVED_TREE_DIRECT,
     QUEUE_BATCHES,
+    BatchProvenance,
     Platform,
     ProvedTree,
     _installed_distributions,
@@ -553,6 +554,159 @@ def _pr_narrowing(
     ):
         return None, paths
     return narrowing, paths
+
+
+def _queue_changed_paths(root: Path, base_sha: str) -> tuple[str, ...] | None:
+    """Repo-relative paths changed between *base_sha* and ``HEAD``, or ``None``."""
+    if not base_sha:
+        return None
+    res = git.call(root, "diff", "--name-only", "--no-renames", "-z", base_sha, "HEAD")
+    if res.code != 0:
+        fetched = git.call(root, "fetch", "--no-tags", "origin", base_sha)
+        if fetched.code != 0:
+            git.call(root, "fetch", "--no-tags", "origin")
+        res = git.call(
+            root, "diff", "--name-only", "--no-renames", "-z", base_sha, "HEAD"
+        )
+        if res.code != 0:
+            return None
+    return tuple(sorted({p for p in res.stdout.split("\0") if p}))
+
+
+def _queue_narrowing(
+    root: Path,
+    packages: tuple[Package, ...],
+    run: RunContext | None,
+    *,
+    prov: BatchProvenance | None,
+    store: StateStore | None = None,
+) -> tuple[PRNarrowing | None, tuple[str, ...]]:
+    """Classify a ``livery-queue/*`` batch's changes against ``prov.base_sha``.
+
+    Honors ``prov.every_runner`` (never narrows when set) and requires
+    ``[ci] affected-legs`` in the workspace contract. Fails open to ``None``
+    when provenance or its ``base_sha`` diff is unavailable.
+    """
+    from livery.workshop._graph import classify_pr_changes
+    from livery.workshop._quality import affected_legs
+
+    if run is None or run.event != "push" or run.is_fork_pr or prov is None:
+        return None, ()
+    if not prov.base_sha:
+        return None, ()
+    paths = _queue_changed_paths(root, prov.base_sha)
+    if paths is None:
+        if not prov.every_runner and affected_legs(root):
+            print(
+                f"  legs: no diff against batch base {prov.base_sha[:12]}; full matrix"
+            )
+        return None, ()
+    if prov.every_runner or not affected_legs(root):
+        return None, paths
+    narrowing = classify_pr_changes(
+        root,
+        packages,
+        paths,
+        before=prov.base_sha,
+        store=store,
+        fetch_reads=store is None,
+    )
+    if (
+        narrowing.tier == "full"
+        and not narrowing.skip_check
+        and not narrowing.skip_docs
+        and not narrowing.single_runner
+    ):
+        return None, paths
+    return narrowing, paths
+
+
+def _try_verified_queue_early_out(
+    root: Path,
+    *,
+    active_run: RunContext | None,
+    expected_legs: tuple[str, ...],
+    placeholder_matrix: dict[str, Any],
+    output: Path | None,
+    store: StateStore | None,
+    record: bool,
+) -> tuple[dict[str, Any], dict[str, int]] | None:
+    """Skip check and docs when a ``livery-queue/*`` push is already proved.
+
+    Requires a green, non-degraded ``proved/trees`` stamp covering every leg in
+    *expected_legs* and zero active package escapes. Writes ``VerifiedPlan``
+    with ``skip_docs=True`` onto ``plan/<run_id>`` so ``gate`` accepts skipped
+    check and docs jobs cleanly. Fails open (returns ``None``) on any miss,
+    degraded stamp, active escape, or plan write failure.
+    """
+    if (
+        active_run is None
+        or active_run.event != "push"
+        or active_run.is_fork_pr
+        or not expected_legs
+    ):
+        return None
+    run_branch = active_run.head_ref or active_run.ref.removeprefix("refs/heads/")
+    if not is_queue_branch(run_branch):
+        return None
+    if record and not active_run.run_id:
+        return None
+    tree_id = head_tree_id(root)
+    if not tree_id:
+        return None
+    target_store = state_store(root) if store is None else store
+    with git.remote_snapshot(target_store, fetch=("proved/trees", "escapes")):
+        escaped, escaped_why = active_escaped_packages(root, store=store)
+        if escaped_why or escaped:
+            return None
+        found_tree, why = read_proved_tree(root, tree_id, store=store)
+        if why or found_tree is None or found_tree.degraded:
+            return None
+        if found_tree.kind == PROVED_TREE_BATCH_MEMBER:
+            batch_tip, member_why = _verify_batch_member_tree(
+                root,
+                found_tree,
+                expected_legs=expected_legs,
+                store=store,
+                allow_degraded=False,
+            )
+            if member_why or batch_tip is None or batch_tip.degraded:
+                return None
+        else:
+            invalid_why = _validate_proved_main_tree(
+                root,
+                found_tree,
+                expected_legs=expected_legs,
+                store=store,
+                allow_degraded=False,
+            )
+            if invalid_why:
+                return None
+        if record and active_run.run_id:
+            plan_why = write_shard_plan(
+                root,
+                active_run.run_id,
+                {},
+                store=store,
+                verified_tree=tree_id,
+                verified_branch=found_tree.branch,
+                verified_run=found_tree.run,
+                verified_kind=found_tree.kind,
+                skip_docs=True,
+            )
+            if plan_why:
+                print(
+                    f"  legs: plan/{active_run.run_id} not written ({plan_why});"
+                    " running checks"
+                )
+                return None
+    print(
+        f"  legs: queue tree {tree_id[:12]} already proved green on run"
+        f" {found_tree.run} ({found_tree.branch}) across all"
+        f" {len(expected_legs)} leg(s); skipping check and docs"
+    )
+    _write_legs_output(output, placeholder_matrix, skip_check=True, skip_docs=True)
+    return placeholder_matrix, {}
 
 
 def main_expected_legs(root: Path) -> tuple[str, ...]:
@@ -1234,6 +1388,18 @@ def plan_legs(
     if early_out is not None:
         return early_out
 
+    queue_early_out = _try_verified_queue_early_out(
+        root,
+        active_run=active_run,
+        expected_legs=expected_legs,
+        placeholder_matrix=placeholder_matrix,
+        output=output,
+        store=store,
+        record=record,
+    )
+    if queue_early_out is not None:
+        return queue_early_out
+
     degraded_skipped: tuple[DegradedRunner, ...] = ()
     if active_run is not None and is_degradable_run(active_run.event, active_run.ref):
         degraded = active_degraded_runners(root)
@@ -1271,7 +1437,34 @@ def plan_legs(
             effective_package_runners(pkg, ci)
         if pkg.test_routes:
             validate_package_test_routes(pkg, ci)
-    narrowing, pr_changed_paths = _pr_narrowing(root, packages, active_run, store=store)
+    run_branch = (
+        active_run.head_ref or active_run.ref.removeprefix("refs/heads/")
+        if active_run is not None
+        else ""
+    )
+    is_queue_push = (
+        active_run is not None
+        and active_run.event == "push"
+        and not active_run.is_fork_pr
+        and is_queue_branch(run_branch)
+    )
+    batch_prov: BatchProvenance | None = None
+    if is_queue_push:
+        target_store = state_store(root) if store is None else store
+        with git.remote_snapshot(target_store, fetch=(QUEUE_BATCHES.name,)):
+            prov, prov_why = read_batch_provenance(root, run_branch, store=target_store)
+        if not prov_why and prov is not None:
+            batch_prov = prov
+
+    if is_queue_push:
+        narrowing, pr_changed_paths = _queue_narrowing(
+            root, packages, active_run, prov=batch_prov, store=store
+        )
+    else:
+        narrowing, pr_changed_paths = _pr_narrowing(
+            root, packages, active_run, store=store
+        )
+    subject = "queue batch" if is_queue_push else "PR"
     narrowed_tier = ""
     narrowed_tree = ""
     skip_docs = narrowing.skip_docs if narrowing is not None else False
@@ -1299,7 +1492,7 @@ def plan_legs(
             if plan_ok:
                 skipped = "check and docs" if narrowing.skip_docs else "check"
                 print(
-                    f"  legs: {narrowing.tier} PR ({narrowing.reason});"
+                    f"  legs: {narrowing.tier} {subject} ({narrowing.reason});"
                     f" skipping {skipped}"
                 )
                 _write_legs_output(
@@ -1322,7 +1515,7 @@ def plan_legs(
             narrowed_tier = narrowing.tier
             narrowed_tree = tree_id
             print(
-                f"  legs: {narrowing.tier} PR ({narrowing.reason});"
+                f"  legs: {narrowing.tier} {subject} ({narrowing.reason});"
                 f" running {runners[0]} alone (1 shard)"
             )
     if skip_docs and not narrowed_tier:
@@ -1353,17 +1546,9 @@ def plan_legs(
                 items_by_step[step_name] = by_suite
 
     needs_snapshot = bool(opt_runners) or (has_split and bool(items_by_step))
-    batch_extra_bases: tuple[str, ...] = ()
-    if needs_snapshot and active_run is not None and not active_run.is_fork_pr:
-        run_branch = active_run.head_ref or active_run.ref.removeprefix("refs/heads/")
-        if is_queue_branch(run_branch):
-            target_store = state_store(root) if store is None else store
-            with git.remote_snapshot(target_store, fetch=(QUEUE_BATCHES.name,)):
-                prov, prov_why = read_batch_provenance(
-                    root, run_branch, store=target_store
-                )
-            if not prov_why and prov is not None:
-                batch_extra_bases = prov.lookup_bases()
+    batch_extra_bases: tuple[str, ...] = (
+        batch_prov.lookup_bases() if batch_prov is not None else ()
+    )
 
     extra_item_providers = (
         answer(root, LEG_EXTRA_ITEMS) if has_split and items_by_step else {}
@@ -1384,9 +1569,26 @@ def plan_legs(
         else nullcontext()
     )
 
-    pr_affected_paths = (
-        _pr_affected_package_paths(root, packages, active_run) if opt_runners else None
-    )
+    pr_affected_paths: frozenset[str] | None = None
+    if opt_runners:
+        if (
+            is_queue_push
+            and batch_prov is not None
+            and not batch_prov.every_runner
+            and batch_prov.base_sha
+            and pr_changed_paths
+        ):
+            from livery.workshop._graph import affected_from_paths
+
+            q_scope = affected_from_paths(
+                root, packages, pr_changed_paths, before=batch_prov.base_sha
+            )
+            if q_scope is not None:
+                pr_affected_paths = frozenset(
+                    {pkg.path for pkg in q_scope.packages} | set(q_scope.examples)
+                )
+        else:
+            pr_affected_paths = _pr_affected_package_paths(root, packages, active_run)
 
     planned: dict[str, int] = {}
     planned_scopes: dict[str, dict[str, Any]] = {}

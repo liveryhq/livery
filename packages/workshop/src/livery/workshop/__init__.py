@@ -419,6 +419,7 @@ if TYPE_CHECKING:
         is_superseded_batch_member as is_superseded_batch_member,
     )
     from livery.workshop._proved import is_superseded_on_main as is_superseded_on_main
+    from livery.workshop._proved import is_tree_proved as is_tree_proved
     from livery.workshop._proved import item_read_set_matches as item_read_set_matches
     from livery.workshop._proved import (
         item_selection_disabled as item_selection_disabled,
@@ -949,6 +950,7 @@ __all__ = [
     "is_sparse_checkout",
     "is_superseded_batch_member",
     "is_superseded_on_main",
+    "is_tree_proved",
     "isolated_test",
     "item_read_set_matches",
     "item_selection_disabled",
@@ -1354,6 +1356,7 @@ _EXPORTS: dict[str, str] = {
     "is_sparse_checkout": "livery.workshop._packages",
     "is_superseded_batch_member": "livery.workshop._proved",
     "is_superseded_on_main": "livery.workshop._proved",
+    "is_tree_proved": "livery.workshop._proved",
     "isolated_test": "livery.workshop._lifecycle",
     "item_read_set_matches": "livery.workshop._proved",
     "item_selection_disabled": "livery.workshop._proved",

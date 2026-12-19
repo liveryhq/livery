@@ -587,3 +587,484 @@ def test_rendered_ci_yml_wires_skip_docs_and_preserves_main_push(
         assert docs_if.startswith("always() && !cancelled()")
     else:
         assert docs_if == "needs.legs.outputs.skip_docs != 'true'"
+
+
+def test_batch_provenance_extended_fields_and_legacy_backwards_compat(
+    tmp_path: Path,
+) -> None:
+    """BatchProvenance round-trips narrowing flags and defaults legacy rows to False."""
+    work, store = _init_narrowing_workspace(tmp_path)
+    sha = git.head_sha(work)
+
+    # Legacy payload lacking new narrowing/every_runner keys parses cleanly.
+    legacy = _proved.BatchProvenance.from_dict(
+        {
+            "batch_id": "legacy01",
+            "branch": "livery-queue/batch-legacy01",
+            "base_sha": sha,
+            "members": [1, 2],
+            "member_bases": ["feat/a"],
+        }
+    )
+    assert legacy is not None
+    assert legacy.base_sha == sha
+    assert legacy.skip_docs is False
+    assert legacy.platform_neutral is False
+    assert legacy.skip_check is False
+    assert legacy.every_runner is False
+
+    # Full extended BatchProvenance round-trips through QUEUE_BATCHES.
+    extended = _proved.BatchProvenance(
+        batch_id="ext00001",
+        branch="livery-queue/batch-ext00001",
+        base_sha=sha,
+        members=(10, 11),
+        member_bases=("feat/one", "feat/two"),
+        skip_docs=True,
+        platform_neutral=True,
+        skip_check=False,
+        every_runner=True,
+    )
+    assert _proved.write_batch_provenance(work, extended, store=store) == ""
+    loaded, why = _proved.read_batch_provenance(
+        work, "livery-queue/batch-ext00001", store=store
+    )
+    assert why == ""
+    assert loaded is not None
+    assert loaded.base_sha == sha
+    assert loaded.skip_docs is True
+    assert loaded.platform_neutral is True
+    assert loaded.skip_check is False
+    assert loaded.every_runner is True
+
+
+def test_is_tree_proved_refusals_and_happy_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """is_tree_proved rejects missing, degraded, partial, and escaped trees."""
+    from datetime import UTC, datetime
+
+    work, store = _init_narrowing_workspace(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    tree = _proved.head_tree_id(work)
+    sha = git.head_sha(work)
+    all_legs = _legs.main_expected_legs(work)
+
+    # Refusal: empty tree, missing contract, or unstamped tree.
+    assert _proved.is_tree_proved(work, "", store=store, fetch=False) is False
+    assert _proved.is_tree_proved(tmp_path, tree, store=store, fetch=False) is False
+    assert _proved.is_tree_proved(work, tree, store=store, fetch=False) is False
+
+    # Refusal: partial leg coverage.
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree,
+            branch="feat/partial",
+            run_id="900",
+            sha=sha,
+            legs=all_legs[:1],
+            store=store,
+        )
+        == ""
+    )
+    assert _proved.is_tree_proved(work, tree, store=store, fetch=False) is False
+
+    # Refusal: degraded stamp even when leg list is populated.
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree,
+            branch="feat/degraded",
+            run_id="901",
+            sha=sha,
+            legs=all_legs,
+            degraded=("macos-latest",),
+            store=store,
+        )
+        == ""
+    )
+    assert _proved.is_tree_proved(work, tree, store=store, fetch=False) is False
+
+    # Happy path: direct non-degraded stamp covering all configured legs.
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree,
+            branch="feat/clean",
+            run_id="902",
+            sha=sha,
+            legs=all_legs,
+            store=store,
+        )
+        == ""
+    )
+    assert _proved.is_tree_proved(work, tree, store=store, fetch=False) is True
+
+    # Happy path: batch-member referencing a valid non-degraded direct batch_tree.
+    member_tree = "b" * 40
+    assert (
+        _proved.stamp_batch_proved_trees(
+            work,
+            tip_tree=tree,
+            member_trees=(member_tree,),
+            branch="livery-queue/batch-clean",
+            run_id="903",
+            sha=sha,
+            legs=all_legs,
+            store=store,
+        )
+        == ""
+    )
+    assert _proved.is_tree_proved(work, member_tree, store=store, fetch=False) is True
+
+    # Refusal: active escape invalidates proved-tree fast-path.
+    escape = _proved.Escape(
+        unit="test.pytest@packages/alpha/tests/test_mod.py",
+        item="packages/alpha/tests/test_mod.py",
+        package="packages/alpha",
+        changed_files=("packages/alpha/src/alpha/mod.py",),
+        contract_digest="",
+        item_digest="",
+        when=datetime.now(UTC).isoformat(),
+    )
+    assert _proved.record_escapes(work, [escape], store=store) == ""
+    assert _proved.is_tree_proved(work, tree, store=store, fetch=False) is False
+
+
+def test_plan_legs_queue_push_proved_tree_early_out_and_degraded_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Queue push early-outs skip_check+skip_docs on proved tree; refuses degraded."""
+    work, store = _init_narrowing_workspace(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._fold.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
+    monkeypatch.setattr(_legs, "answer", lambda _r, _q: {})
+
+    base_sha = git.head_sha(work)
+    git.run(work, "checkout", "-q", "-b", "livery-queue/batch-proved01")
+    (work / "packages" / "alpha" / "src" / "alpha" / "mod.py").write_text(
+        "X = 2\n", encoding="utf-8"
+    )
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-q", "-m", "feat(alpha): change mod")
+    batch_sha = git.head_sha(work)
+    batch_tree = _proved.head_tree_id(work)
+    all_legs = _legs.main_expected_legs(work)
+
+    # Refusal: degraded stamp on batch_tree must NOT early-out.
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=batch_tree,
+            branch="feat/alpha",
+            run_id="910",
+            sha=batch_sha,
+            legs=all_legs,
+            degraded=("windows-latest",),
+            store=store,
+        )
+        == ""
+    )
+    degraded_run = RunContext(
+        forge="github",
+        run_id="911",
+        event="push",
+        ref="refs/heads/livery-queue/batch-proved01",
+        head_sha=batch_sha,
+    )
+    out_deg = tmp_path / "queue_degraded.txt"
+    _m_deg, planned_deg = _legs.plan_legs(
+        work, run=degraded_run, output=out_deg, store=store
+    )
+    assert set(planned_deg) == set(all_legs)
+    assert "skip_check=false" in out_deg.read_text("utf-8").splitlines()
+
+    # Happy path: non-degraded stamp covering all expected legs early-outs both.
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=batch_tree,
+            branch="feat/alpha",
+            run_id="912",
+            sha=batch_sha,
+            legs=all_legs,
+            store=store,
+        )
+        == ""
+    )
+    member_tree = "c" * 40
+    assert (
+        _proved.write_batch_provenance(
+            work,
+            _proved.BatchProvenance(
+                batch_id="proved01",
+                branch="livery-queue/batch-proved01",
+                base_sha=base_sha,
+                members=(1, 2),
+                member_bases=("feat/alpha", "feat/beta"),
+                expected_trees=(member_tree, batch_tree),
+            ),
+            store=store,
+        )
+        == ""
+    )
+    queue_run = RunContext(
+        forge="github",
+        run_id="913",
+        event="push",
+        ref="refs/heads/livery-queue/batch-proved01",
+        head_sha=batch_sha,
+    )
+    out_ok = tmp_path / "queue_proved.txt"
+    _m_ok, planned_ok = _legs.plan_legs(work, run=queue_run, output=out_ok, store=store)
+    assert planned_ok == {}
+    lines = out_ok.read_text("utf-8").splitlines()
+    assert "skip_check=true" in lines
+    assert "skip_docs=true" in lines
+
+    verified, plan_why = _shard.read_verified_plan(work, "913", store=store)
+    assert plan_why == ""
+    assert verified == _shard.VerifiedPlan(
+        tree=batch_tree,
+        branch="feat-alpha",
+        run="912",
+        kind="direct",
+        superseded=False,
+        skip_docs=True,
+    )
+
+    # Gate (fold + ci.verdict) succeeds with check & docs skipped and stamps member.
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: queue_run)
+    _fold.fold_run(work, queue_run)
+    repo = _fake_repo(
+        "913",
+        batch_sha,
+        (
+            Job(id=1, name="legs", status="completed", conclusion="success"),
+            Job(id=2, name="check", status="completed", conclusion="skipped"),
+            Job(id=3, name="docs", status="completed", conclusion="skipped"),
+            Job(id=4, name="gate", status="running", conclusion=""),
+        ),
+    )
+    monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo, work))
+    _ci_tasks.ci_verdict(needs="check,docs")
+
+    # Tip keeps its original proving branch; missing member tree is stamped.
+    tip_after, _ = _proved.read_proved_tree(work, batch_tree, store=store)
+    assert tip_after is not None and tip_after.branch == "feat-alpha"
+    member_after, _ = _proved.read_proved_tree(work, member_tree, store=store)
+    assert member_after is not None
+    assert member_after.kind == _proved.PROVED_TREE_BATCH_MEMBER
+    assert member_after.batch_tree == batch_tree
+
+
+def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Queue pushes narrow against BatchProvenance.base_sha and honor every_runner."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("astro", "docs", "rumdl")
+    work, store = _init_narrowing_workspace(
+        tmp_path, with_queue=True, extra_extensions=("astro", "docs", "rumdl")
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._fold.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
+    monkeypatch.setattr(_legs, "answer", lambda _r, _q: {})
+    _stamp_main_proved(work, store)
+    base_sha = git.head_sha(work)
+    all_legs = _legs.main_expected_legs(work)
+
+    # 1. Platform-neutral queue batch narrows to runners[0] (1 shard) and skips docs.
+    git.run(work, "checkout", "-q", "-b", "livery-queue/batch-neutral01")
+    (work / "packages" / "astro-site" / "src" / "page.astro").write_text(
+        "<p>Queue batch</p>\n", encoding="utf-8"
+    )
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-q", "-m", "feat(astro-site): queue batch update")
+    neutral_sha = git.head_sha(work)
+    neutral_tree = _proved.head_tree_id(work)
+    assert (
+        _proved.write_batch_provenance(
+            work,
+            _proved.BatchProvenance(
+                batch_id="neutral01",
+                branch="livery-queue/batch-neutral01",
+                base_sha=base_sha,
+                members=(21,),
+                member_bases=("feat/astro-page",),
+                expected_trees=(neutral_tree,),
+            ),
+            store=store,
+        )
+        == ""
+    )
+    neutral_run = RunContext(
+        forge="github",
+        run_id="921",
+        event="push",
+        ref="refs/heads/livery-queue/batch-neutral01",
+        head_sha=neutral_sha,
+    )
+    out_neutral = tmp_path / "queue_neutral.txt"
+    matrix_n, planned_n = _legs.plan_legs(
+        work, run=neutral_run, output=out_neutral, store=store
+    )
+    assert planned_n == {"check-ubuntu-latest-3.14": 1}
+    assert len(matrix_n["include"]) == 1
+    assert matrix_n["include"][0]["os"] == "ubuntu-latest"
+    lines_n = out_neutral.read_text("utf-8").splitlines()
+    assert "skip_check=false" in lines_n
+    assert "skip_docs=true" in lines_n
+
+    # ci.verdict carries unrun legs from BatchProvenance.base_sha onto proved/trees!
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: neutral_run)
+    repo_n = _fake_repo(
+        "921",
+        neutral_sha,
+        (
+            Job(id=1, name="legs", status="completed", conclusion="success"),
+            Job(
+                id=2,
+                name="check (ubuntu-latest, 3.14)",
+                status="completed",
+                conclusion="success",
+            ),
+            Job(id=3, name="docs", status="completed", conclusion="skipped"),
+        ),
+    )
+    monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo_n, work))
+    _ci_tasks.ci_verdict(needs="check,docs")
+    stamped_n, stamp_why = _proved.read_proved_tree(work, neutral_tree, store=store)
+    assert stamp_why == "" and stamped_n is not None
+    assert set(stamped_n.legs) == set(all_legs)
+
+    # 2. every_runner=True overrides narrowing on a platform-neutral queue batch.
+    git.run(work, "checkout", "-q", "-B", "livery-queue/batch-every01", base_sha)
+    (work / "packages" / "astro-site" / "src" / "page.astro").write_text(
+        "<p>Every runner</p>\n", encoding="utf-8"
+    )
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-q", "-m", "feat(astro-site): force every runner")
+    every_sha = git.head_sha(work)
+    assert (
+        _proved.write_batch_provenance(
+            work,
+            _proved.BatchProvenance(
+                batch_id="every01",
+                branch="livery-queue/batch-every01",
+                base_sha=base_sha,
+                members=(22,),
+                every_runner=True,
+            ),
+            store=store,
+        )
+        == ""
+    )
+    every_run = RunContext(
+        forge="github",
+        run_id="922",
+        event="push",
+        ref="refs/heads/livery-queue/batch-every01",
+        head_sha=every_sha,
+    )
+    out_every = tmp_path / "queue_every.txt"
+    _m_ev, planned_ev = _legs.plan_legs(
+        work, run=every_run, output=out_every, store=store
+    )
+    assert set(planned_ev) == set(all_legs)
+    assert "skip_docs=false" in out_every.read_text("utf-8").splitlines()
+
+    # 3. Non-docs code batch runs all runners and skips docs.
+    git.run(work, "checkout", "-q", "-B", "livery-queue/batch-code01", base_sha)
+    (work / "packages" / "alpha" / "src" / "alpha" / "mod.py").write_text(
+        "X = 99\n", encoding="utf-8"
+    )
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-q", "-m", "feat(alpha): code only")
+    code_sha = git.head_sha(work)
+    assert (
+        _proved.write_batch_provenance(
+            work,
+            _proved.BatchProvenance(
+                batch_id="code01",
+                branch="livery-queue/batch-code01",
+                base_sha=base_sha,
+                members=(23,),
+            ),
+            store=store,
+        )
+        == ""
+    )
+    code_run = RunContext(
+        forge="github",
+        run_id="923",
+        event="push",
+        ref="refs/heads/livery-queue/batch-code01",
+        head_sha=code_sha,
+    )
+    out_code = tmp_path / "queue_code.txt"
+    _m_code, planned_code = _legs.plan_legs(
+        work, run=code_run, output=out_code, store=store
+    )
+    assert set(planned_code) == set(all_legs)
+    lines_code = out_code.read_text("utf-8").splitlines()
+    assert "skip_check=false" in lines_code
+    assert "skip_docs=true" in lines_code
+
+    # 4. Pure notes queue batch skips both check and docs.
+    git.run(work, "checkout", "-q", "-B", "livery-queue/batch-notes01", base_sha)
+    (work / "notes" / "queue-note.md").write_text("# Queue Note\n", encoding="utf-8")
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-q", "-m", "docs(notes): queue note")
+    notes_sha = git.head_sha(work)
+    assert (
+        _proved.write_batch_provenance(
+            work,
+            _proved.BatchProvenance(
+                batch_id="notes01",
+                branch="livery-queue/batch-notes01",
+                base_sha=base_sha,
+                members=(24,),
+            ),
+            store=store,
+        )
+        == ""
+    )
+    notes_run = RunContext(
+        forge="github",
+        run_id="924",
+        event="push",
+        ref="refs/heads/livery-queue/batch-notes01",
+        head_sha=notes_sha,
+    )
+    out_notes = tmp_path / "queue_notes.txt"
+    _m_notes, planned_notes = _legs.plan_legs(
+        work, run=notes_run, output=out_notes, store=store
+    )
+    assert planned_notes == {}
+    lines_notes = out_notes.read_text("utf-8").splitlines()
+    assert "skip_check=true" in lines_notes
+    assert "skip_docs=true" in lines_notes
+
+    # 5. Missing provenance fails open to full matrix.
+    missing_run = RunContext(
+        forge="github",
+        run_id="925",
+        event="push",
+        ref="refs/heads/livery-queue/batch-missing99",
+        head_sha=notes_sha,
+    )
+    out_missing = tmp_path / "queue_missing.txt"
+    _m_miss, planned_miss = _legs.plan_legs(
+        work, run=missing_run, output=out_missing, store=store
+    )
+    assert set(planned_miss) == set(all_legs)
+    assert "skip_docs=false" in out_missing.read_text("utf-8").splitlines()

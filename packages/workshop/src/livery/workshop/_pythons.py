@@ -14,7 +14,7 @@ import tomllib
 from pathlib import Path
 
 from livery.footman import fail, prog
-from livery.workshop._contract import load_contract
+from livery.workshop._contract import load_contract, load_contract_unjudged
 
 
 def scripts_dir(venv: Path) -> Path:
@@ -138,6 +138,30 @@ def gate_pythons(root: Path) -> list[str]:
     if declared is not None:
         return declared
     return python_matrix(root)[-1:]
+
+
+def gate_pythons_unjudged(root: Path) -> list[str]:
+    """Return gate Python versions without judging extension tables.
+
+    Safe for isolated entries that run without workspace extensions installed.
+    Returns an empty list if ``[ci] python-versions`` is declared but invalid.
+    """
+    contract = root / "workshop.toml"
+    if contract.is_file():
+        ci = load_contract_unjudged(contract).get("ci") or {}
+        if isinstance(ci, dict) and PYTHONS_KEY in ci:
+            declared = ci[PYTHONS_KEY]
+            if (
+                isinstance(declared, list)
+                and declared
+                and all(isinstance(v, str) and _VERSION_RE.match(v) for v in declared)
+            ):
+                return [str(v) for v in declared]
+            return []
+    floor = python_floor(root)
+    if _minor(floor) >= _minor(NEWEST_SUPPORTED):
+        return [floor]
+    return [NEWEST_SUPPORTED]
 
 
 def python_matrix(root: Path) -> list[str]:

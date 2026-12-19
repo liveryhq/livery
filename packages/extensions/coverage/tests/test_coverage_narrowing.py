@@ -159,6 +159,18 @@ def test_expected_legs_narrows_to_single_runner_for_platform_neutral_pr(
     _every_stale, due_stale = coverage_union.expected_legs(work, stale_run)
     assert due_stale == every
 
+    # Platform-neutral livery-queue/* push also honors plan/<run_id> narrowing.
+    queue_run = RunContext(
+        forge="github",
+        run_id="902",
+        event="push",
+        ref="refs/heads/livery-queue/batch-neutral01",
+        head_sha=git.head_sha(work),
+    )
+    every_q, due_q = coverage_union.expected_legs(work, queue_run)
+    assert every_q == every
+    assert due_q == ["check-ubuntu-latest-3.14"]
+
 
 def test_coverage_batch_branch_reuses_member_bases_and_batch_member_fast_exits(
     tmp_path: Path,

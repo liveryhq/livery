@@ -1457,6 +1457,11 @@ class BatchProvenance:
         expected_trees: Ordered git tree SHAs ``[T_1, ..., T_K]`` synthesized
             for each batch member commit, with ``T_K`` being the batch tip tree.
         when: ISO 8601 UTC timestamp of creation.
+        skip_docs: Whether the docs job can be skipped for this batch.
+        platform_neutral: Whether the batch touches only platform-neutral units.
+        skip_check: Whether the check matrix can be skipped for this batch.
+        every_runner: Whether any batch member carries ``ci:every-runner``,
+            forcing every configured runner to run without narrowing.
     """
 
     batch_id: str
@@ -1468,6 +1473,10 @@ class BatchProvenance:
     extra_bases: tuple[str, ...] = ()
     expected_trees: tuple[str, ...] = ()
     when: str = ""
+    skip_docs: bool = False
+    platform_neutral: bool = False
+    skip_check: bool = False
+    every_runner: bool = False
 
     @property
     def parent_base(self) -> str:
@@ -1494,11 +1503,15 @@ class BatchProvenance:
             "base_sha": self.base_sha,
             "batch_id": self.batch_id,
             "branch": self.branch,
+            "every_runner": self.every_runner,
             "expected_trees": list(self.expected_trees),
             "extra_bases": list(self.extra_bases),
             "member_bases": list(self.member_bases),
             "members": list(self.members),
             "parent_batch": self.parent_batch,
+            "platform_neutral": self.platform_neutral,
+            "skip_check": self.skip_check,
+            "skip_docs": self.skip_docs,
             "when": self.when,
         }
 
@@ -1551,6 +1564,10 @@ class BatchProvenance:
             extra_bases=extra_bases,
             expected_trees=expected_trees,
             when=str(data.get("when", "") or "") or when,
+            skip_docs=bool(data.get("skip_docs", False)),
+            platform_neutral=bool(data.get("platform_neutral", False)),
+            skip_check=bool(data.get("skip_check", False)),
+            every_runner=bool(data.get("every_runner", False)),
         )
 
 
@@ -6238,6 +6255,109 @@ def stamp_batch_proved_trees(
                 f" (+{len(rows) - 1} member(s), {len(normalized_legs)} leg(s))"
             ),
         )
+
+
+def is_tree_proved(
+    root: Path,
+    tree_id: str,
+    *,
+    expected_legs: Sequence[str] | None = None,
+    store: git.StateStore | None = None,
+    fetch: bool = True,
+) -> bool:
+    """Return True when *tree_id* has a green non-degraded ``proved/trees`` stamp.
+
+    Reads ``workshop.toml`` without judging extension tables so isolated
+    runners (such as the merge queue) can call this without workspace
+    extensions installed. Rejects trees when any package has an active escape,
+    when the stamp is degraded, or when any required leg is absent.
+
+    Args:
+        root: Workspace root directory containing ``workshop.toml``.
+        tree_id: Git tree object SHA to verify.
+        expected_legs: Explicit required ``check-<runner>-<version>`` leg labels.
+            Derived unjudged from ``workshop.toml`` when omitted.
+        store: Optional state store override.
+        fetch: Whether to open a remote snapshot fetching ``proved/trees`` and
+            ``escapes`` before reading.
+
+    Returns:
+        True only when *tree_id* is verified green and non-degraded across
+        every expected leg.
+    """
+    if not tree_id:
+        return False
+    from contextlib import nullcontext
+
+    from livery.footman import Failed
+    from livery.workshop._ci_context import state_store
+    from livery.workshop._contract import load_contract_unjudged
+    from livery.workshop._pythons import gate_pythons_unjudged
+    from livery.workshop._runners import allowed_runners
+
+    contract_path = root / "workshop.toml"
+    ci: Mapping[str, Any] = {}
+    if contract_path.is_file():
+        try:
+            loaded = load_contract_unjudged(contract_path)
+            raw_ci = loaded.get("ci")
+            if isinstance(raw_ci, Mapping):
+                ci = raw_ci
+        except (Failed, OSError, UnicodeDecodeError):
+            return False
+    if expected_legs is not None:
+        required = tuple(leg for leg in expected_legs if leg)
+    else:
+        if not contract_path.is_file():
+            return False
+        raw_runners = ci.get("runners")
+        runners = (
+            [str(r) for r in raw_runners if str(r)]
+            if isinstance(raw_runners, list) and raw_runners
+            else ["ubuntu-latest"]
+        )
+        versions = gate_pythons_unjudged(root)
+        required = tuple(
+            f"check-{runner}-{version}" for runner in runners for version in versions
+        )
+    if not required:
+        return False
+    known = allowed_runners(ci) if ci else ()
+    target_store = state_store(root) if store is None else store
+    snap_ctx = (
+        git.remote_snapshot(target_store, fetch=(TREES.name, ESCAPES.name))
+        if fetch
+        else nullcontext()
+    )
+    try:
+        with snap_ctx:
+            escaped, escaped_why = active_escaped_packages(root, store=target_store)
+            if escaped_why or escaped:
+                return False
+            proved_tree, why = read_proved_tree(root, tree_id, store=target_store)
+            if why or proved_tree is None:
+                return False
+            if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
+                if not proved_tree.batch_tree:
+                    return False
+                batch_tip, tip_why = read_proved_tree(
+                    root, proved_tree.batch_tree, store=target_store
+                )
+                if (
+                    tip_why
+                    or batch_tip is None
+                    or batch_tip.kind != PROVED_TREE_DIRECT
+                    or batch_tip.degraded
+                ):
+                    return False
+                valid = non_degraded_legs(batch_tip, known_runners=known)
+                return set(required) <= valid
+            if proved_tree.degraded:
+                return False
+            valid = non_degraded_legs(proved_tree, known_runners=known)
+            return set(required) <= valid
+    except (git.GitError, OSError):
+        return False
 
 
 def is_superseded_on_main(
