@@ -32,12 +32,30 @@ isolated = false
 tests-only = true
 tools = ["cmake"]
 
+[phases.build.configure.inputs]
+reads = [
+    { category = "configuration" },
+    { category = "source" },
+    { category = "test" },
+    { category = "test-support" },
+]
+per-file = false
+
 [phases.build.compile]
 main = "livery.extensions.cmake._steps:compile"
 isolated = false
 tests-only = true
 after = ["build.configure"]
 tools = ["cmake"]
+
+[phases.build.compile.inputs]
+reads = [
+    { category = "configuration" },
+    { category = "source" },
+    { category = "test" },
+    { category = "test-support" },
+]
+per-file = false
 
 # ctest over the gate build of each package whose set holds cmake: every
 # test, or the ones a change to its test files selects. A change to any

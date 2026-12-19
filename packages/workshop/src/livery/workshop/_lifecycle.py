@@ -36,7 +36,13 @@ if TYPE_CHECKING:
     from livery.workshop._steps import StepRecord
 
 
-def sync(packages: Iterable[Package], root: Path, *, offline: bool = False) -> None:
+def sync(
+    packages: Iterable[Package],
+    root: Path,
+    *,
+    offline: bool = False,
+    before_venv: bool | None = None,
+) -> None:
     """Run the sync phase over the workspace at *root* holding *packages*.
 
     The phase is what the workspace and its members need before
@@ -45,18 +51,24 @@ def sync(packages: Iterable[Package], root: Path, *, offline: bool = False) -> N
     judges one package at a time once for each of *packages* whose set
     holds an extension it names. A workspace step that names
     extensions runs while one of *packages* holds one of them, and not
-    at all while none does. conan's profile step is one: it runs once
-    while a package holds conan, a package that lists nanobind among
-    them, since its set holds conan. With no step registered, the phase
-    runs nothing. When *offline* is True, steps that would fetch over
-    the network (such as downloading unsmudged Git LFS pointers) skip
-    network access.
+    at all while none does. With no step registered, the phase runs
+    nothing. When *offline* is True, steps that would fetch over the
+    network skip network access. When *before_venv* is not None, only
+    sync steps whose ``before_venv`` flag matches run.
     """
-    from livery.workshop._phases import PhaseContext, run_registered
-
-    run_registered(
-        PhaseContext(root=root, packages=tuple(packages), phase="sync", offline=offline)
+    from livery.workshop._phases import (
+        PhaseContext,
+        run_registered,
+        run_registered_filtered,
     )
+
+    ctx = PhaseContext(
+        root=root, packages=tuple(packages), phase="sync", offline=offline
+    )
+    if before_venv is None:
+        run_registered(ctx)
+        return
+    run_registered_filtered(ctx, before_venv=before_venv)
 
 
 #: What the release train's build gives the build phase beside the

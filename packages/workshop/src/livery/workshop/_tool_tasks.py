@@ -176,6 +176,9 @@ def tools_sync(
     offline: Annotated[
         bool, doc("supply from the machine's store and its sources only")
     ] = False,
+    tools: Annotated[
+        str, doc("comma-separated tool names to supply (all locked tools when empty)")
+    ] = "",
 ) -> None:
     """Match this machine to `toolroom.lock`, writing the lock first if it must.
 
@@ -191,7 +194,8 @@ def tools_sync(
     judged, never re-resolved. ``--locked`` refuses when the lock is
     not current instead of writing it, which is the assertion a gate
     makes. ``--offline`` reads the catalogue and the deployments from
-    the machine's store alone.
+    the machine's store alone. ``--tools`` narrows materialisation to
+    the named comma-separated subset.
     """
     if frozen and locked:
         fail(
@@ -199,11 +203,22 @@ def tools_sync(
             " installs the lock as it is, locked refuses when it is not"
             " current. Pass one."
         )
-    sync_tools(_root(), frozen=frozen, locked=locked, offline=offline)
+    names = tuple(
+        dict.fromkeys(part.strip() for part in tools.split(",") if part.strip())
+    )
+    if names:
+        sync_tools(_root(), frozen=frozen, locked=locked, offline=offline, names=names)
+    else:
+        sync_tools(_root(), frozen=frozen, locked=locked, offline=offline)
 
 
 def sync_tools(
-    root: Path, *, frozen: bool = False, locked: bool = False, offline: bool = False
+    root: Path,
+    *,
+    frozen: bool = False,
+    locked: bool = False,
+    offline: bool = False,
+    names: tuple[str, ...] = (),
 ) -> None:
     """Match this machine to *root*'s `toolroom.lock`, writing it first if it must.
 
@@ -217,7 +232,8 @@ def sync_tools(
     lock holds for this host has its receipt at the locked version and
     its directory in the store, nothing is supplied and the line says
     the tools are up to date. A receipt that is off names itself, and
-    the supply writes it again.
+    the supply writes it again. When *names* is non-empty, only those
+    tools (and their runtimes) are checked and materialised.
     """
     from livery.toolroom.env import LOCK_FILE
     from livery.workshop._reconcile import tools_current
@@ -235,12 +251,17 @@ def sync_tools(
             print(f"  {LOCK_FILE}: {why}; writing it")
             _report(write_lock(root, offline=offline))
     if (root / LOCK_FILE).is_file():
-        off = tools_current(root)
+        off = tools_current(root, required=names) if names else tools_current(root)
         if not off:
             print("  tools: up to date")
             return
         print(f"  tools: {off}; supplying")
-    for line in materialise_tools(root, offline=offline):
+    lines = (
+        materialise_tools(root, offline=offline, names=names)
+        if names
+        else materialise_tools(root, offline=offline)
+    )
+    for line in lines:
         print(line)
 
 

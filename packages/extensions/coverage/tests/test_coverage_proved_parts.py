@@ -468,7 +468,6 @@ def test_per_item_coverage_parity_across_narrowed_selection_run(
     from livery.workshop import (
         TEST_ITEMS,
         WORKSPACE_TESTS,
-        ItemSelection,
         Shard,
         answer,
         leave_shard,
@@ -652,21 +651,21 @@ def test_per_item_coverage_parity_across_narrowed_selection_run(
     assert all_skipped_leaf["units"] == {}
     assert all_skipped_leaf["item_keys"] == {item_one: fp_one, item_two: fp_two}
 
-    # 4. Verified scope top_up carries untouched owner items via owner_closure,
-    #    and when owner_closure moves, carries exact shadow_select_items hits
-    #    while measuring only the missing item.
+    # 3b. Empty ran-items keys fall back to owner closure (cached per owner package).
+    clear_ran_items(work)
+    record_ran_items(work, ran={item_one: "", item_two: ""})
+    owner_key = coverage_record.closure_id(work, packages, base)
+    coverage_leg.gather_leg(work, packages, marker=full_marker)
+    empty_key_leaf = captured_leaves[-1]
+    assert empty_key_leaf["item_keys"] == {item_one: owner_key, item_two: owner_key}
+
+    # 4. Verified scope top_up carries items strictly by unified proved_item_keys:
+    #    when both items are proved, carries both without measuring; when only
+    #    item_one is proved, carries item_one and measures item_two.
     clear_ran_items(work)
     monkeypatch.setattr(
-        "livery.workshop.shadow_select_items",
-        lambda root, items, **kw: (
-            ItemSelection(
-                selected=(item_two,),
-                skipped=(item_one,),
-                reasons={item_one: "proved", item_two: "changed"},
-                fingerprints={item_one: fp_one},
-            ),
-            "",
-        ),
+        "livery.workshop.proved_item_keys",
+        lambda root, items, **kw: ({item_one: fp_one, item_two: fp_two}, ""),
     )
     monkeypatch.setattr("livery.workshop.tested", lambda units: tuple(units))
     verified_marker = LegScope(VERIFIED, (), UBUNTU)
@@ -674,13 +673,10 @@ def test_per_item_coverage_parity_across_narrowed_selection_run(
     assert read_ran_items(work).skipped == {item_one: fp_one, item_two: fp_two}
     assert top_up_calls == []
 
-    # After packages/base moves to a new closure_id, item_one still hits via its
-    # exact shadow_select_items fingerprint while item_two misses and tops up.
-    (work / "packages" / "base" / "src" / "base" / "mod.py").write_text(
-        "def f(flag: int) -> int:\n    return flag\n", encoding="utf-8"
+    monkeypatch.setattr(
+        "livery.workshop.proved_item_keys",
+        lambda root, items, **kw: ({item_one: fp_one}, ""),
     )
-    _git(work, "add", "packages/base/src/base/mod.py")
-    _git(work, "commit", "-q", "-m", "feat: move base closure")
     clear_ran_items(work)
     measured = coverage_leg.top_up(work, packages, verified_marker)
     assert measured == LegScope(coverage_leg.MEASURED, ("packages/base",), UBUNTU)
@@ -895,7 +891,7 @@ def test_top_up_on_main_push_carries_items_from_proving_branch_on_affected_scope
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On main push with affected scope, top_up checks marker.branch's record too."""
-    from livery.workshop import TEST_ITEMS, ItemSelection, answer, read_ran_items
+    from livery.workshop import TEST_ITEMS, answer, read_ran_items
     from livery.workshop._proved import clear_ran_items
     from livery.workshop._scope import AFFECTED
 
@@ -962,7 +958,7 @@ def test_top_up_on_main_push_carries_items_from_proving_branch_on_affected_scope
 
     seen_bases: list[tuple[str, ...]] = []
 
-    def _fake_shadow(
+    def _fake_proved_keys(
         root: Path,
         items: Any,
         *,
@@ -970,19 +966,11 @@ def test_top_up_on_main_push_carries_items_from_proving_branch_on_affected_scope
         run: Any = None,
         bases: Any = None,
         **kw: Any,
-    ) -> tuple[ItemSelection, str]:
+    ) -> tuple[dict[str, str], str]:
         seen_bases.append(tuple(bases or ()))
-        return (
-            ItemSelection(
-                selected=(),
-                skipped=(item_one, item_two),
-                reasons={item_one: "proved", item_two: "proved"},
-                fingerprints={item_one: fp_one, item_two: fp_two},
-            ),
-            "",
-        )
+        return {item_one: fp_one, item_two: fp_two}, ""
 
-    monkeypatch.setattr("livery.workshop.shadow_select_items", _fake_shadow)
+    monkeypatch.setattr("livery.workshop.proved_item_keys", _fake_proved_keys)
 
     seen_fetches: list[tuple[str, ...]] = []
     real_snapshot = git.remote_snapshot
@@ -1012,53 +1000,124 @@ def test_top_up_on_main_push_carries_items_from_proving_branch_on_affected_scope
     assert read_ran_items(work).skipped == {item_one: fp_one, item_two: fp_two}
 
 
-def test_top_up_carries_unrecorded_items_by_proved_owner_closure(
+def test_unrecorded_item_reuses_coverage_deterministically_without_top_up(
     work: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Unrecorded items carry by owning package closure when the owner is proved."""
-    from livery.extensions.coverage._record import closure_id
-    from livery.workshop import TEST_ITEMS, ItemSelection, answer, read_ran_items
+    """Unrecorded item keys on fallback_fingerprint alone and avoids top-up loops."""
+    from datetime import UTC, datetime, timedelta
+
+    from livery.workshop import (
+        TEST_ITEMS,
+        ItemReadSet,
+        answer,
+        read_ran_items,
+        unrecorded_fallback_fingerprint,
+    )
     from livery.workshop._proved import clear_ran_items
 
     base, item_one, item_two = _selection_on_base(work)
     packages = (base,)
-    owner_key = closure_id(work, packages, base)
-    branch = "feat/unrec-pr"
-    pr_run = _ci_context.RunContext(
-        "gitea",
-        "7300",
-        "pull_request",
-        "refs/pull/15/merge",
-        head_ref=branch,
-        leg=UBUNTU,
-    )
+    plat = _proved.Platform("ubuntu-latest", "u24:1", "3.14.0")
+    leg_slug = git.slug(UBUNTU)
     for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITEA_ACTIONS", "true")
-    monkeypatch.setenv("GITHUB_RUN_ID", pr_run.run_id)
     monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
+    monkeypatch.setattr(_proved, "current_platform", lambda leg="": plat)
 
-    # Seed both unrecorded items under their owning package's closure_id on the PR.
+    # Two runs of an unrecorded item with differing partial files/dirs/absent
+    # under the same fallback closure produce the exact same fingerprint K.
+    fb = unrecorded_fallback_fingerprint(
+        work, item_one, mode="closure", packages=packages
+    )
+    assert fb
+    rs_run1 = ItemReadSet(
+        files={"packages/base/src/base/mod.py": "1" * 64, "tmp_a.py": "a" * 64},
+        absent=("missing_a",),
+        dirs={"packages/base": "d1"},
+        dists={"pytest": "8.0.0"},
+        native_tools=("git",),
+        unrecorded=True,
+        fallback_fingerprint=fb,
+    )
+    rs_run2 = ItemReadSet(
+        files={"packages/base/tests/test_one.py": "2" * 64},
+        absent=("missing_b", "missing_c"),
+        dirs={"packages/base/tests": "d2"},
+        dists={},
+        native_tools=(),
+        unrecorded=True,
+        fallback_fingerprint=fb,
+    )
+    key_one = rs_run1.fingerprint()
+    assert rs_run2.fingerprint() == key_one
+
+    # item_two is a legacy unrecorded item without fallback_fingerprint -> no reuse.
+    rs_legacy_unrec = ItemReadSet(files={}, unrecorded=True, fallback_fingerprint="")
+    key_two = rs_legacy_unrec.fingerprint()
+
+    when_before = (datetime.now(UTC) - timedelta(minutes=10)).isoformat(
+        timespec="microseconds"
+    )
+    main_run = _ci_context.RunContext(
+        "gitea", "7300", "push", "refs/heads/main", leg=UBUNTU
+    )
+    monkeypatch.setenv("GITHUB_RUN_ID", main_run.run_id)
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: main_run)
+    assert (
+        _proved.write_observations(
+            work,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=item_one,
+                    verdict=_proved.GREEN,
+                    fingerprint=key_one,
+                    platform=plat,
+                    run="7300",
+                    sha=git.head_sha(work),
+                    branch="main",
+                    when=when_before,
+                    read_set=rs_run1,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target=item_two,
+                    verdict=_proved.GREEN,
+                    fingerprint=key_two,
+                    platform=plat,
+                    run="7300",
+                    sha=git.head_sha(work),
+                    branch="main",
+                    when=when_before,
+                    read_set=rs_legacy_unrec,
+                ),
+            ],
+            base="main",
+            leg=leg_slug,
+        )
+        == ""
+    )
+
     unit_one = stored_unit(
         item_one,
         [part(work, item_one, {"packages/base/src/base/mod.py": [1, 2, 3]})],
-        closure=owner_key,
+        closure=key_one,
         run="7300",
     )
     unit_two = stored_unit(
         item_two,
         [part(work, item_two, {"packages/base/src/base/mod.py": [1, 2, 4, 5, 6]})],
-        closure=owner_key,
+        closure=key_two,
         run="7300",
     )
     assert (
         coverage_record.put_record(
             work,
-            pr_run,
+            main_run,
             leg=UBUNTU,
-            base=branch,
             fresh={item_one: unit_one, item_two: unit_two},
         )
         == ""
@@ -1073,55 +1132,55 @@ def test_top_up_carries_unrecorded_items_by_proved_owner_closure(
             else orig_answer(target, query)
         ),
     )
+    monkeypatch.setattr("livery.workshop.tested", lambda units: tuple(units))
 
-    main_run = _ci_context.RunContext(
-        "gitea", "7301", "push", "refs/heads/main", leg=UBUNTU
+    pr_run = _ci_context.RunContext(
+        "gitea",
+        "7301",
+        "pull_request",
+        "refs/pull/15/merge",
+        head_ref="feat/unrec-reuse",
+        leg=UBUNTU,
     )
-    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: main_run)
-    # shadow_select_items reports both items as unproved (e.g. unrecorded).
-    monkeypatch.setattr(
-        "livery.workshop.shadow_select_items",
-        lambda root, items, **kw: (
-            ItemSelection(
-                selected=tuple(items),
-                skipped=(),
-                reasons=dict.fromkeys(items, "child lost observer hook"),
-            ),
-            "",
-        ),
-    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: pr_run)
     calls: list[tuple[Any, Any]] = []
     monkeypatch.setattr(
         "livery.workshop.run_phase_over",
         lambda *a, **kw: calls.append((a, kw)),
     )
 
-    monkeypatch.setattr("livery.workshop.tested", lambda units: tuple(units))
+    # 1. top_up reuses item_one directly via unified key K without re-running it,
+    #    while refusing item_two (no fallback_fingerprint -> unproved).
     clear_ran_items(work)
-    marker = LegScope(VERIFIED, (), UBUNTU, branch=branch)
-    # Write fm-gate.json so _proving_branch finds branch via marker.branch.
-    from livery.workshop._scope import write_marker
+    marker = LegScope(VERIFIED, (), UBUNTU)
+    measured = coverage_leg.top_up(work, packages, marker)
+    assert measured == LegScope(coverage_leg.MEASURED, ("packages/base",), UBUNTU)
+    assert calls == [(("test", (base,)), {"tests": {"packages/base": (item_two,)}})]
+    assert read_ran_items(work).skipped == {item_one: key_one}
 
-    write_marker(work, VERIFIED, leg=UBUNTU, branch=branch)
-    assert coverage_leg.top_up(work, packages, marker) == marker
-    assert calls == []
-    assert read_ran_items(work).skipped == {item_one: owner_key, item_two: owner_key}
-
-    # Without proved_owners, _unrecorded_items still refuses unproved items.
-    units = coverage_leg.expand_units(work, packages)
-    held = coverage_leg._load_records(work, main_run, (branch, "main"))
-    missing, carried = coverage_leg._unrecorded_items(
+    # 2. planned_top_up_items agrees: 0 extra for item_one, reports item_two.
+    assert coverage_leg.planned_top_up_items(
         work,
-        main_run,
-        units,
-        bases=(branch, "main"),
-        known_keys={},
-        held=held,
-        packages=packages,
-        proved_owners=frozenset(),
+        leg=UBUNTU,
+        suites=packages,
+        selected=frozenset(),
+        skipped_fingerprints={},
+        scope="nothing",
+        scope_packages=(),
+        run=pr_run,
+        extra_bases=(),
+    ) == (item_two,)
+
+    # 3. Once item_one's fallback package closure changes, item_one is no longer proved.
+    (work / "packages" / "base" / "src" / "base" / "mod.py").write_text(
+        "def f(flag: int) -> int:\n    return flag + 99\n", encoding="utf-8"
     )
-    assert [u.path for u in missing] == [item_one, item_two]
-    assert carried == {}
+    calls.clear()
+    clear_ran_items(work)
+    coverage_leg.top_up(work, packages, marker)
+    assert calls == [
+        (("test", (base,)), {"tests": {"packages/base": (item_one, item_two)}})
+    ]
 
 
 def test_combine_union_skips_when_plan_verified_head_tree(
@@ -1224,19 +1283,27 @@ def test_top_up_disables_item_selection_during_measurement_and_restores_env(
     assert NO_SELECT_VARIABLE not in os.environ
 
 
-def test_owner_closure_reuses_untouched_proved_owner_item_when_read_set_misses(
+def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
     work: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Untouched proved owner reuses per-item coverage via owner_closure."""
+    """Sharded and unsharded legs reuse legacy owner_closure rows strictly by K."""
+    import json
+    from datetime import UTC, datetime, timedelta
+
     from livery.extensions.coverage import _parts as coverage_parts
-    from livery.extensions.coverage._record import closure_id, unit_fields
+    from livery.extensions.coverage._record import (
+        record_series,
+        row_name,
+        unit_fields,
+    )
     from livery.workshop import (
         TEST_ITEMS,
-        ItemSelection,
+        ItemReadSet,
         answer,
         read_ran_items,
         record_ran_items,
+        state_store,
     )
     from livery.workshop._proved import clear_ran_items
     from livery.workshop._scope import AFFECTED, FULL
@@ -1244,15 +1311,25 @@ def test_owner_closure_reuses_untouched_proved_owner_item_when_read_set_misses(
     base, item_one, item_two = _selection_on_base(work)
     _base_pkg, top = _packages(work)
     packages = (base, top)
-    owner_key = closure_id(work, packages, base)
-    fp_one = "a" * 64
-    fp_two = "b" * 64
+    mod_digest = _proved._file_digest(work, "packages/base/src/base/mod.py")
+    rs_one = ItemReadSet(files={"packages/base/src/base/mod.py": mod_digest})
+    rs_two = ItemReadSet(
+        files={
+            "packages/base/src/base/mod.py": mod_digest,
+            item_two: _proved._file_digest(work, item_two),
+        }
+    )
+    fp_one = rs_one.fingerprint()
+    fp_two = rs_two.fingerprint()
+    plat = _proved.Platform("ubuntu-latest", "u24:1", "3.14.0")
+    leg_slug = git.slug(UBUNTU)
 
     for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITEA_ACTIONS", "true")
     monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
+    monkeypatch.setattr(_proved, "current_platform", lambda leg="": plat)
 
     orig_answer = answer
 
@@ -1288,8 +1365,48 @@ def test_owner_closure_reuses_untouched_proved_owner_item_when_read_set_misses(
 
     monkeypatch.setattr("livery.workshop.answer", _fake_answer)
 
-    # 1. Full main run gathers item units with owner_closure populated and
-    #    round-trips through unit_fields, leave_run, fold_leg, run_legs, put_record.
+    # 1. Seed proved/main/<leg> vouching for both base items before checkout_time.
+    when_before = (datetime.now(UTC) - timedelta(minutes=10)).isoformat(
+        timespec="microseconds"
+    )
+    assert (
+        _proved.write_observations(
+            work,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=item_one,
+                    verdict=_proved.GREEN,
+                    fingerprint=fp_one,
+                    platform=plat,
+                    run="8001",
+                    sha=git.head_sha(work),
+                    branch="main",
+                    when=when_before,
+                    read_set=rs_one,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target=item_two,
+                    verdict=_proved.GREEN,
+                    fingerprint=fp_two,
+                    platform=plat,
+                    run="8001",
+                    sha=git.head_sha(work),
+                    branch="main",
+                    when=when_before,
+                    read_set=rs_two,
+                ),
+            ],
+            base="main",
+            leg=leg_slug,
+        )
+        == ""
+    )
+
+    # 2. Seed coverage/main/<leg> via full gather_leg + combine_union, then
+    #    inject a stale legacy "owner_closure" field directly into the stored
+    #    JSON rows on main to simulate pre-rollout coverage/main records.
     main_run = _ci_context.RunContext(
         "gitea", "8001", "push", "refs/heads/main", leg=UBUNTU
     )
@@ -1309,38 +1426,43 @@ def test_owner_closure_reuses_untouched_proved_owner_item_when_read_set_misses(
     coverage_leg.gather_leg(work, packages, marker=LegScope(FULL, (), UBUNTU))
     full_leaf = captured_leaves[-1]
     assert full_leaf["units"][item_one].closure == fp_one
-    assert full_leaf["units"][item_one].owner_closure == owner_key
-    assert full_leaf["units"][item_two].owner_closure == owner_key
-    assert full_leaf["units"]["packages/top"].owner_closure == ""
-    assert "owner_closure" in unit_fields(full_leaf["units"][item_one])
-    assert "owner_closure" not in unit_fields(full_leaf["units"]["packages/top"])
+    assert "owner_closure" not in unit_fields(full_leaf["units"][item_one])
 
-    # Verify fold_leg preserves owner_closure across shards.
-    s1 = {
+    # fold_leg strips any legacy owner_closure carried by an older shard file.
+    legacy_s1 = {
         "leg": f"{UBUNTU}-1of2",
         "scope": FULL,
         "packages": [],
         "run": "8001",
         "forge": "gitea",
-        "units": {item_one: unit_fields(full_leaf["units"][item_one])},
+        "units": {
+            item_one: {
+                **unit_fields(full_leaf["units"][item_one]),
+                "owner_closure": "stale-owner-closure",
+            }
+        },
         "facts": {},
         "item-keys": {item_one: fp_one},
     }
-    s2 = {
+    legacy_s2 = {
         "leg": f"{UBUNTU}-2of2",
         "scope": FULL,
         "packages": [],
         "run": "8001",
         "forge": "gitea",
-        "units": {item_two: unit_fields(full_leaf["units"][item_two])},
+        "units": {
+            item_two: {
+                **unit_fields(full_leaf["units"][item_two]),
+                "owner_closure": "stale-owner-closure",
+            }
+        },
         "facts": {},
         "item-keys": {item_two: fp_two},
     }
-    folded = coverage_record.fold_leg([s1, s2])
-    assert folded["units"][item_one]["owner_closure"] == owner_key
-    assert folded["units"][item_two]["owner_closure"] == owner_key
+    folded = coverage_record.fold_leg([legacy_s1, legacy_s2])
+    assert "owner_closure" not in folded["units"][item_one]
+    assert "owner_closure" not in folded["units"][item_two]
 
-    # Commit full run onto main's coverage record via combine_union.
     gate_main = _ci_context.RunContext(
         "gitea", "8001", "push", "refs/heads/main", leg="gate"
     )
@@ -1367,15 +1489,90 @@ def test_owner_closure_reuses_untouched_proved_owner_item_when_read_set_misses(
         ),
     )
     assert coverage_union.combine_union(work, packages) == packages
-    stored_main = coverage_record.recorded(work, leg=UBUNTU)
-    assert stored_main.units[item_one].owner_closure == owner_key
-    assert stored_main.units[item_two].owner_closure == owner_key
 
-    # 2. Narrowed PR: only packages/top ran in fm check (packages/base was proved
-    #    untouched at unit level). shadow_select_items misses both base items
-    #    (simulating an unrelated extension edit in their dynamic read-set).
-    branch = "feat/unrelated-edit"
-    pr_run = _ci_context.RunContext(
+    # Inject stale legacy "owner_closure" into main's coverage ref JSON rows.
+    main_series = record_series(UBUNTU, "main")
+    store = state_store(work)
+    raw_main = git.read(store, main_series.ref)
+    assert raw_main.files is not None
+    patched_files: dict[str, str] = {}
+    for item_path in (item_one, item_two):
+        fname = row_name(item_path)
+        payload = json.loads(raw_main.files[fname])
+        payload["owner_closure"] = "stale-legacy-owner-closure-0000"
+        payload["since"] = when_before
+        patched_files[fname] = json.dumps(payload, sort_keys=True)
+    assert (
+        git.put(store, main_series.ref, patched_files, message="inject legacy rows")
+        == ""
+    )
+
+    # 3. Sharded leg: planned_top_up_items AND sharded top_up both plan 0 extra
+    #    items even though legacy owner_closure differs from current package closure.
+    future_checkout = datetime.now(UTC) + timedelta(minutes=5)
+    monkeypatch.setattr("livery.workshop.checkout_time", lambda _r: future_checkout)
+    branch = "feat/sharded-reuse"
+    pr_plan_run = _ci_context.RunContext(
+        "gitea",
+        "8002",
+        "pull_request",
+        "refs/pull/42/merge",
+        head_ref=branch,
+        leg="",
+    )
+    assert (
+        coverage_leg.planned_top_up_items(
+            work,
+            leg=UBUNTU,
+            suites=packages,
+            selected=frozenset(),
+            skipped_fingerprints={},
+            scope=AFFECTED,
+            scope_packages=("packages/top",),
+            run=pr_plan_run,
+            extra_bases=(),
+        )
+        == ()
+    )
+    assert (
+        coverage_leg.planned_top_up_items(
+            work,
+            leg=f"{UBUNTU}-1of3",
+            suites=packages,
+            selected=frozenset(),
+            skipped_fingerprints={},
+            scope=AFFECTED,
+            scope_packages=("packages/top",),
+            run=pr_plan_run,
+            extra_bases=(),
+        )
+        == ()
+    )
+
+    sharded_run = _ci_context.RunContext(
+        "gitea",
+        "8002",
+        "pull_request",
+        "refs/pull/42/merge",
+        head_ref=branch,
+        leg=f"{UBUNTU}-1of3",
+    )
+    monkeypatch.setenv("GITHUB_RUN_ID", sharded_run.run_id)
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: sharded_run)
+    top_up_calls: list[Any] = []
+    monkeypatch.setattr(
+        "livery.workshop.run_phase_over",
+        lambda *a, **kw: top_up_calls.append((a, kw)),
+    )
+    clear_ran_items(work)
+    affected_marker = LegScope(AFFECTED, ("packages/top",), f"{UBUNTU}-1of3")
+    assert coverage_leg.top_up(work, packages, affected_marker) == affected_marker
+    assert top_up_calls == []
+    assert read_ran_items(work).skipped == {item_one: fp_one, item_two: fp_two}
+
+    # 4. gather_leg + combine_union reuse main's rows and NEVER carry stale
+    #    owner_closure onto the branch record.
+    unsharded_pr_run = _ci_context.RunContext(
         "gitea",
         "8002",
         "pull_request",
@@ -1383,33 +1580,12 @@ def test_owner_closure_reuses_untouched_proved_owner_item_when_read_set_misses(
         head_ref=branch,
         leg=UBUNTU,
     )
-    monkeypatch.setenv("GITHUB_RUN_ID", pr_run.run_id)
-    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: pr_run)
     monkeypatch.setattr(
-        "livery.workshop.shadow_select_items",
-        lambda root, items, **kw: (
-            ItemSelection(
-                selected=tuple(items),
-                skipped=(),
-                reasons=dict.fromkeys(items, "changed: packages/other/mod.py"),
-            ),
-            "",
-        ),
+        _ci_context, "run_context", lambda environ=None: unsharded_pr_run
     )
-    top_up_calls: list[Any] = []
-    monkeypatch.setattr(
-        "livery.workshop.run_phase_over",
-        lambda *a, **kw: top_up_calls.append((a, kw)),
+    coverage_leg.gather_leg(
+        work, packages, marker=LegScope(AFFECTED, ("packages/top",), UBUNTU)
     )
-    clear_ran_items(work)
-    affected_marker = LegScope(AFFECTED, ("packages/top",), UBUNTU)
-    assert coverage_leg.top_up(work, packages, affected_marker) == affected_marker
-    # Neither base item had to re-run, and carried keys hold the stored row closures.
-    assert top_up_calls == []
-    assert read_ran_items(work).skipped == {item_one: fp_one, item_two: fp_two}
-
-    # 3. gather_leg + combine_union reuse base's rows and preserve owner_closure.
-    coverage_leg.gather_leg(work, packages, marker=affected_marker)
     pr_leaf = captured_leaves[-1]
     assert set(pr_leaf["units"]) == {"packages/top"}
     assert pr_leaf["item_keys"] == {item_one: fp_one, item_two: fp_two}
@@ -1445,193 +1621,23 @@ def test_owner_closure_reuses_untouched_proved_owner_item_when_read_set_misses(
         "packages/base": 100.0,
         "packages/top": 100.0,
     }
-    stored_branch = coverage_record.recorded(work, leg=UBUNTU, base=branch)
-    assert stored_branch.units[item_one].owner_closure == owner_key
-    assert stored_branch.units[item_two].owner_closure == owner_key
+    branch_series = record_series(UBUNTU, branch)
+    raw_branch = git.read(store, branch_series.ref)
+    assert raw_branch.files is not None
+    for item_path in (item_one, item_two):
+        branch_row = json.loads(raw_branch.files[row_name(item_path)])
+        assert "owner_closure" not in branch_row
+        assert branch_row["closure"] == (fp_one if item_path == item_one else fp_two)
 
-
-def test_owner_closure_does_not_reuse_touched_package_or_legacy_row(
-    work: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Touched owners never reuse via owner_closure; legacy rows backfill."""
-    from livery.extensions.coverage import _parts as coverage_parts
-    from livery.extensions.coverage._record import closure_id
-    from livery.workshop import TEST_ITEMS, ItemSelection, answer, record_ran_items
-    from livery.workshop._proved import clear_ran_items
-    from livery.workshop._scope import AFFECTED, FULL
-
-    base, item_one, item_two = _selection_on_base(work)
-    packages = (base,)
-    owner_key = closure_id(work, packages, base)
-    fp_one = "c" * 64
-    fp_two = "d" * 64
-
-    for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    monkeypatch.setenv("GITEA_ACTIONS", "true")
-    monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
-
-    main_run = _ci_context.RunContext(
-        "gitea", "8100", "push", "refs/heads/main", leg=UBUNTU
-    )
-    monkeypatch.setenv("GITHUB_RUN_ID", main_run.run_id)
-    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: main_run)
-
-    # Seed item_one WITH owner_closure, and item_two as a legacy row without it.
-    unit_one = stored_unit(
-        item_one,
-        [part(work, item_one, {"packages/base/src/base/mod.py": [1, 2, 3]})],
-        closure=fp_one,
-        run="8100",
-        owner_closure=owner_key,
-    )
-    legacy_two = stored_unit(
-        item_two,
-        [part(work, item_two, {"packages/base/src/base/mod.py": [1, 2, 4, 5, 6]})],
-        closure=fp_two,
-        run="8100",
-        owner_closure="",
-    )
-    assert (
-        coverage_record.put_record(
-            work,
-            main_run,
-            leg=UBUNTU,
-            fresh={item_one: unit_one, item_two: legacy_two},
-        )
-        == ""
-    )
-
-    # Verify legacy row deserializes with empty owner_closure.
-    loaded = coverage_record.recorded(work, leg=UBUNTU)
-    assert loaded.units[item_one].owner_closure == owner_key
-    assert loaded.units[item_two].owner_closure == ""
-
-    orig_answer = answer
-
-    class _FakeMeasurer:
-        def leg(self, root: Path, units: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            return [
-                part(
-                    root,
-                    req["unit"],
-                    {"packages/base/src/base/mod.py": [1, 2, 4, 5, 6]},
-                )
-                for req in units
-            ]
-
-    monkeypatch.setattr(
-        "livery.workshop.answer",
-        lambda target, query: (
-            {"test.pytest": lambda _p: (item_one, item_two)}
-            if query == TEST_ITEMS
-            else (
-                {"arcs": _FakeMeasurer()}
-                if query == coverage_parts.MEASURERS
-                else orig_answer(target, query)
-            )
-        ),
-    )
-    monkeypatch.setattr(
-        "livery.workshop.shadow_select_items",
-        lambda root, items, **kw: (
-            ItemSelection(
-                selected=tuple(items),
-                skipped=(),
-                reasons=dict.fromkeys(items, "miss"),
-            ),
-            "",
-        ),
-    )
-
-    # 1. Untouched proved owner: item_one hits via owner_closure, while legacy
-    #    item_two (empty owner_closure) misses once and triggers measurement.
-    calls: list[Any] = []
-    monkeypatch.setattr(
-        "livery.workshop.run_phase_over",
-        lambda *a, **kw: calls.append((a, kw)),
-    )
+    # 5. Editing item_two invalidates ONLY item_two; no owner_closure fallback skips it.
+    (work / item_two).write_text("def test_two() -> None:\n    assert 2 == 2\n")
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: sharded_run)
     clear_ran_items(work)
-    marker_affected = LegScope(AFFECTED, (), UBUNTU)
-    coverage_leg.top_up(work, packages, marker_affected)
-    assert calls == [(("test", (base,)), {"tests": {"packages/base": (item_two,)}})]
-
-    # After measuring item_two, gather_leg backfills owner_closure onto it.
-    record_ran_items(work, ran={item_two: fp_two})
-    captured: list[dict[str, Any]] = []
-    orig_leave = coverage_record.leave_run
-
-    def _spy_leave(root: Path, r: Any, **kw: Any) -> str:
-        captured.append(dict(kw))
-        return orig_leave(root, r, **kw)
-
-    monkeypatch.setattr(coverage_record, "leave_run", _spy_leave)
-    coverage_leg.gather_leg(
-        work, packages, marker=LegScope(AFFECTED, ("packages/base",), UBUNTU)
-    )
-    assert captured[-1]["units"][item_two].owner_closure == owner_key
-
-    # 2. When packages/base is NOT in proved_owners (e.g. scope=full or touched
-    #    package), owner_closure is NEVER used for reuse.
-    units = coverage_leg.expand_units(work, packages)
-    held = coverage_leg._load_records(work, main_run, ("main",))
-    missing, carried = coverage_leg._unrecorded_items(
-        work,
-        main_run,
-        units,
-        bases=("main",),
-        known_keys={},
-        held=held,
-        packages=packages,
-        proved_owners=frozenset(),
-    )
-    assert [u.path for u in missing] == [item_one, item_two]
-    assert carried == {}
-
-    # Also verify scope=full with live-skipped item at a different key refuses
-    # owner_closure fallback.
-    calls.clear()
-    clear_ran_items(work)
-    record_ran_items(work, skipped={item_one: "f" * 64}, narrowed=True)
-    coverage_leg.top_up(work, packages, LegScope(FULL, (), UBUNTU))
-    assert calls == [(("test", (base,)), {"tests": {"packages/base": (item_one,)}})]
-
-    # 3. When packages/base's own source changes (new closure_id), owner_closure
-    #    no longer matches even if base is listed in proved_owners.
-    (work / "packages" / "base" / "src" / "base" / "mod.py").write_text(
-        "def f(flag: int) -> int:\n    return flag + 1\n", encoding="utf-8"
-    )
-    _git(work, "add", "packages/base/src/base/mod.py")
-    _git(work, "commit", "-q", "-m", "feat: edit base")
-    assert closure_id(work, packages, base) != owner_key
-    missing_after, carried_after = coverage_leg._unrecorded_items(
-        work,
-        main_run,
-        units,
-        bases=("main",),
-        known_keys={},
-        held=held,
-        packages=packages,
-        proved_owners=frozenset({"packages/base"}),
-    )
-    assert [u.path for u in missing_after] == [item_one, item_two]
-    assert carried_after == {}
-
-    # 4. _match_owner_closure reports unreadable records and absent items cleanly.
-    failed_held = {
-        "broken": coverage_record.Record({}, failed=True, reason="corrupt"),
-        "empty": coverage_record.Record({}),
-    }
-    matched_none, fail_states = coverage_leg._match_owner_closure(
-        failed_held, ("broken", "empty"), item_one, owner_key
-    )
-    assert matched_none is None
-    assert fail_states == [
-        "broken's record could not be read (corrupt)",
-        "empty's record holds no measurement of it",
+    coverage_leg.top_up(work, packages, affected_marker)
+    assert top_up_calls == [
+        (("test", (base,)), {"tests": {"packages/base": (item_two,)}})
     ]
+    assert read_ran_items(work).skipped == {item_one: fp_one}
 
 
 def test_top_up_record_item_observations_spools_into_proved_sharded(
@@ -1693,13 +1699,12 @@ def test_sharded_top_up_ignores_mid_run_proved_drift_and_folds_cleanly(
     work: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Sharded top_up skips live `proved` reads so mid-run merges cannot diverge."""
+    """Sharded top_up bounds proved and coverage reads at checkout_time cleanly."""
     from datetime import UTC, datetime, timedelta
 
-    from livery.extensions.coverage._record import closure_id
     from livery.workshop import (
         TEST_ITEMS,
-        ItemSelection,
+        ItemReadSet,
         answer,
     )
     from livery.workshop._proved import clear_ran_items, read_ran_items
@@ -1707,44 +1712,79 @@ def test_sharded_top_up_ignores_mid_run_proved_drift_and_folds_cleanly(
 
     base, item_one, item_two = _selection_on_base(work)
     packages = (base,)
-    owner_key = closure_id(work, packages, base)
-    fp_one = "1" * 64
-    fp_two = "2" * 64
-    fp_new = "9" * 64
+    plat = _proved.Platform("ubuntu-latest", "u24:1", "3.14.0")
+    leg_slug = git.slug(UBUNTU)
+    monkeypatch.setattr(_proved, "current_platform", lambda leg="": plat)
 
-    # Seed main's coverage record BEFORE HEAD's checkout_time: item_one carries
-    # current owner_closure, while legacy item_two lacks owner_closure.
+    mod_digest = _proved._file_digest(work, "packages/base/src/base/mod.py")
+    rs_one = ItemReadSet(files={"packages/base/src/base/mod.py": mod_digest})
+    rs_two_new = ItemReadSet(
+        files={
+            "packages/base/src/base/mod.py": mod_digest,
+            item_two: _proved._file_digest(work, item_two),
+        }
+    )
+    rs_one_new = ItemReadSet(
+        files={
+            "packages/base/src/base/mod.py": mod_digest,
+            item_one: _proved._file_digest(work, item_one),
+        }
+    )
+    fp_one = rs_one.fingerprint()
+    fp_one_new = rs_one_new.fingerprint()
+    fp_two_new = rs_two_new.fingerprint()
+
+    now = datetime.now(UTC)
+    before_bound = now - timedelta(minutes=10)
+    checkout_bound = now - timedelta(minutes=5)
+    after_bound = now - timedelta(minutes=1)
+    monkeypatch.setattr("livery.workshop.checkout_time", lambda _r: checkout_bound)
+
+    # Seed proved/main/<leg> AND coverage/main/<leg> BEFORE checkout_bound:
+    # item_one is proved at fp_one; item_two is absent.
+    seed_run = _ci_context.RunContext(
+        "gitea", "8300", "push", "refs/heads/main", leg=UBUNTU
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: seed_run)
+    assert (
+        _proved.write_observations(
+            work,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=item_one,
+                    verdict=_proved.GREEN,
+                    fingerprint=fp_one,
+                    platform=plat,
+                    run="8300",
+                    sha="a" * 40,
+                    branch="main",
+                    when=before_bound.isoformat(timespec="microseconds"),
+                    read_set=rs_one,
+                )
+            ],
+            base="main",
+            leg=leg_slug,
+        )
+        == ""
+    )
     unit_one = stored_unit(
         item_one,
         [part(work, item_one, {"packages/base/src/base/mod.py": [1, 2]})],
         closure=fp_one,
         run="8300",
         sha="a" * 40,
-        owner_closure=owner_key,
     )
-    unit_two = stored_unit(
-        item_two,
-        [part(work, item_two, {"packages/base/src/base/mod.py": [1, 3]})],
-        closure=fp_two,
-        run="8300",
-        sha="a" * 40,
-        owner_closure="",
-    )
-    seed_run = _ci_context.RunContext(
-        "gitea", "8300", "push", "refs/heads/main", leg=UBUNTU
-    )
-    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: seed_run)
     assert (
         coverage_record.put_record(
             work,
             seed_run,
             leg=UBUNTU,
-            fresh={item_one: unit_one, item_two: unit_two},
+            fresh={item_one: unit_one},
+            now=before_bound,
         )
         == ""
     )
-    future_checkout = datetime.now(UTC) + timedelta(minutes=5)
-    monkeypatch.setattr("livery.workshop.checkout_time", lambda _r: future_checkout)
 
     orig_answer = answer
     monkeypatch.setattr(
@@ -1755,28 +1795,6 @@ def test_sharded_top_up_ignores_mid_run_proved_drift_and_folds_cleanly(
             else orig_answer(target, query)
         ),
     )
-
-    # Simulate live `shadow_select_items` changing mid-run between shard 2of2
-    # (pre-merge) and shard 1of2 (post-merge): if top_up called it on sharded
-    # legs, shard 2of2 would carry item_two via fp_two while shard 1of2 would
-    # miss item_one via fp_new (causing ci.fold item-set & item-keys mismatches).
-    shadow_calls: list[str] = []
-
-    def _drifting_shadow(
-        root: Path, items: Any, **kw: Any
-    ) -> tuple[ItemSelection, str]:
-        shadow_calls.append(str(kw.get("run")))
-        return (
-            ItemSelection(
-                selected=(),
-                skipped=tuple(items),
-                reasons=dict.fromkeys(items, "proved"),
-                fingerprints={item_one: fp_new, item_two: fp_two},
-            ),
-            "",
-        )
-
-    monkeypatch.setattr("livery.workshop.shadow_select_items", _drifting_shadow)
     monkeypatch.setattr("livery.workshop.tested", lambda units: tuple(units))
 
     def _run_shard(
@@ -1801,15 +1819,82 @@ def test_sharded_top_up_ignores_mid_run_proved_drift_and_folds_cleanly(
         measured = coverage_leg.top_up(work, packages, marker)
         return measured, calls, dict(read_ran_items(work).skipped)
 
-    # 1. AFFECTED scope (packages/base untouched, plus root `.` entry preserved):
-    #    both shards ignore live shadow_select_items and agree identically.
+    # 1. Shard 1of2 runs BEFORE a concurrent merge advances proved/main & coverage/main.
     affected_1, calls_1, keys_1 = _run_shard(
         f"{UBUNTU}-1of2", LegScope(AFFECTED, (".",), f"{UBUNTU}-1of2")
     )
+
+    # Simulate a mid-run merge landing on main AFTER checkout_bound: writes new
+    # fp_one_new and fp_two_new to proved/main and replaces coverage/main rows.
+    merge_run = _ci_context.RunContext(
+        "gitea", "8305", "push", "refs/heads/main", leg=UBUNTU
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: merge_run)
+    assert (
+        _proved.write_observations(
+            work,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=item_one,
+                    verdict=_proved.GREEN,
+                    fingerprint=fp_one_new,
+                    platform=plat,
+                    run="8305",
+                    sha="b" * 40,
+                    branch="main",
+                    when=after_bound.isoformat(timespec="microseconds"),
+                    read_set=rs_one_new,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target=item_two,
+                    verdict=_proved.GREEN,
+                    fingerprint=fp_two_new,
+                    platform=plat,
+                    run="8305",
+                    sha="b" * 40,
+                    branch="main",
+                    when=after_bound.isoformat(timespec="microseconds"),
+                    read_set=rs_two_new,
+                ),
+            ],
+            base="main",
+            leg=leg_slug,
+        )
+        == ""
+    )
+    assert (
+        coverage_record.put_record(
+            work,
+            merge_run,
+            leg=UBUNTU,
+            fresh={
+                item_one: stored_unit(
+                    item_one,
+                    [part(work, item_one, {"packages/base/src/base/mod.py": [1, 2]})],
+                    closure=fp_one_new,
+                    run="8305",
+                    sha="b" * 40,
+                ),
+                item_two: stored_unit(
+                    item_two,
+                    [part(work, item_two, {"packages/base/src/base/mod.py": [1, 3]})],
+                    closure=fp_two_new,
+                    run="8305",
+                    sha="b" * 40,
+                ),
+            },
+            now=after_bound,
+        )
+        == ""
+    )
+
+    # Shard 2of2 runs AFTER the mid-run merge; checkout_bound hides post-bound
+    # entries in both proved/main and coverage/main so both shards agree identically.
     affected_2, calls_2, keys_2 = _run_shard(
         f"{UBUNTU}-2of2", LegScope(AFFECTED, (".",), f"{UBUNTU}-2of2")
     )
-    assert shadow_calls == []
     expected_call = [(("test", (base,)), {"tests": {"packages/base": (item_two,)}})]
     assert calls_1 == calls_2 == expected_call
     assert keys_1 == keys_2 == {item_one: fp_one}
@@ -1851,7 +1936,6 @@ def test_sharded_top_up_ignores_mid_run_proved_drift_and_folds_cleanly(
     nothing_2, ncalls_2, nkeys_2 = _run_shard(
         f"{UBUNTU}-2of2", LegScope(NOTHING, (), f"{UBUNTU}-2of2")
     )
-    assert shadow_calls == []
     assert ncalls_1 == ncalls_2 == expected_call
     assert nkeys_1 == nkeys_2 == {item_one: fp_one}
     assert nothing_1.scope == nothing_2.scope == coverage_leg.MEASURED

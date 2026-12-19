@@ -214,6 +214,10 @@ class StepRecord:
             [livery.workshop.run_phase][] runs the step's phase, an
             output no running step declares is removed first, so a step
             that stops running leaves nothing behind wherever it wrote.
+        before_venv: Whether a ``sync``-phase step must run before the
+            workspace virtual environment finishes installing (for
+            example native dependency providers). False by default, so
+            CI defers it until a job runs packages holding its extension.
 
     """
 
@@ -241,6 +245,7 @@ class StepRecord:
     outputs: tuple[str, ...] = ()
     reads_dependencies: bool = True
     platform_independent: bool = False
+    before_venv: bool = False
 
     @property
     def name(self) -> str:

@@ -81,6 +81,7 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
         discover_packages,
         head_tree_id,
         is_degradable_run,
+        is_queue_branch,
         optional_check_legs,
         pull_request_legs,
         read_contract,
@@ -104,7 +105,7 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
         planned_map, plan_why = read_shard_plan(root, run.run_id)
         if not plan_why and planned_map:
             due.extend(leg for leg in opt_legs if leg in planned_map and leg not in due)
-    if narrowed:
+    if narrowed or (run.event == "push" and is_queue_branch(run.ref)):
         planned = _platform_neutral_planned_legs(root, run)
         if planned is not None:
             due = [label for label in due if label in planned]

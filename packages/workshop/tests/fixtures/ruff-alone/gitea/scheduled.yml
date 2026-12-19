@@ -29,6 +29,7 @@ jobs:
       - name: Enter the workspace
         env:
           WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SKIP_TOOLS: "1"
         run: bash setup.sh github
       - id: due
         name: Check due tasks

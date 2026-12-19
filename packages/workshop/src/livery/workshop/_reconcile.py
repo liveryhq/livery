@@ -210,7 +210,7 @@ def current(root: Path) -> str:
     return ""
 
 
-def tools_current(root: Path) -> str:
+def tools_current(root: Path, *, required: Sequence[str] = ()) -> str:
     """Why the tool receipts do not match ``toolroom.lock``; empty when they do.
 
     Delegates to [livery.toolroom.env.Toolenv.check][] so version
@@ -218,20 +218,35 @@ def tools_current(root: Path) -> str:
     broken entry points all trigger reconciliation. The stubs the
     checkers read stand beside the receipts: a checkout locked for this
     host with no ``typings/`` is off too. A checkout with no
-    ``toolroom.lock`` has nothing to match and is current here.
+    ``toolroom.lock`` has nothing to match and is current here. When
+    ``WORKSHOP_SKIP_TOOLS`` is active (or *required* / ``WORKSHOP_SYNC_TOOLS``
+    narrows the tool set), only the requested subset is verified and
+    workspace-wide tool stubs are not required.
     """
     import platform
 
     from livery.toolroom.env import LOCK_FILE, Lock, LockError, Toolenv, host_key
+    from livery.workshop._entry import skip_tools, sync_tools_subset
     from livery.workshop._tools import tool_artifacts_current
 
+    if not required and skip_tools():
+        return ""
     if not (root / LOCK_FILE).is_file():
         return ""
+    effective_required = tuple(required) if required else sync_tools_subset()
     try:
         lock = Lock.load(root / LOCK_FILE)
-        results = Toolenv.for_project(root).check(
-            lock, host=host_key(platform.system(), platform.machine())
-        )
+        target_host = host_key(platform.system(), platform.machine())
+        if effective_required:
+            on_host = set(lock.on_host(target_host))
+            scoped = tuple(name for name in effective_required if name in on_host)
+            if not scoped:
+                return ""
+            results = Toolenv.for_project(root).check(
+                lock, host=target_host, required=scoped
+            )
+        else:
+            results = Toolenv.for_project(root).check(lock, host=target_host)
     except (LockError, ValueError, OSError):
         # An unreadable lock or receipt is the sync's to name, not
         # the hook's to judge: the sync reads both and refuses by name.
@@ -241,6 +256,8 @@ def tools_current(root: Path) -> str:
             if problem.startswith("no receipt"):
                 return f"no receipt for {name}"
             return f"{name}: {problem}"
+    if effective_required:
+        return ""
     return tool_artifacts_current(root)
 
 

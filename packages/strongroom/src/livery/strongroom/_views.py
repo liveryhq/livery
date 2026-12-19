@@ -288,10 +288,16 @@ class _Ladder:
 
     def make(self, source: Path, destination: Path, *, executable: bool) -> MadeRung:
         for rung in list(self.open):
-            # A hardlink and a link share the target's mode, so an
-            # executable entry cannot use them without changing the
-            # object's own mode.
-            if executable and rung in ("hardlink", "link"):
+            # A link shares the target's mode, and on platforms whose file
+            # mode carries the executable bit a hardlink does too, so an
+            # executable entry cannot use them without changing the object's
+            # own mode. On Windows (_MODE_CARRIES_EXECUTABLE is False)
+            # executability comes from the filename extension rather than
+            # mode bits, so hardlinking keeps the store object read-only and
+            # avoids copies.
+            if executable and (
+                rung == "link" or (rung == "hardlink" and _MODE_CARRIES_EXECUTABLE)
+            ):
                 continue
             try:
                 _MAKE[rung](source, destination)
@@ -358,11 +364,12 @@ def view(
 
 def _set_mode(path: Path, rung: MadeRung, *, executable: bool, writable: bool) -> None:
     # A clone and a copy are private files and take the entry's mode; a
-    # hardlink shares the object's inode and is marked read-only, which
-    # an object should be anyway; a link has no mode of its own.
+    # hardlink shares the object's inode and stays read-only without
+    # adding execute bits to the store object; a link has no mode of its
+    # own.
     if rung == "link":
         return
-    mode = 0o444 | (0o111 if executable else 0)
+    mode = 0o444 | (0o111 if executable and rung != "hardlink" else 0)
     if writable and rung != "hardlink":
         mode |= 0o200
     os.chmod(path, mode)

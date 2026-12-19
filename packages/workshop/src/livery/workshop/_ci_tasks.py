@@ -1525,8 +1525,10 @@ def _evaluate_verdict(
     check_skipped = verified_skip or (narrowed is not None and narrowed.skip_check)
     docs_skipped = (narrowed is not None and narrowed.skip_docs) or (
         verified_plan is not None
-        and verified_plan.kind == "batch-member"
-        and verified_plan.superseded
+        and (
+            verified_plan.skip_docs
+            or (verified_plan.kind == "batch-member" and verified_plan.superseded)
+        )
     )
     require_legs = (verified_skip and not main_check_never) or (
         narrowed is not None and (narrowed.skip_check or narrowed.skip_docs)
@@ -1694,9 +1696,19 @@ def _stamp_green_tree(
             )
         )
 
-    # Carry unrun legs onto proved/trees for narrowed PRs (no-check or
-    # platform-neutral) ONLY when the merge base's git tree is already proved
-    # and non-degraded for those legs, and never carry degraded runners' legs.
+    raw_branch = run.head_ref or run.ref.removeprefix("refs/heads/")
+    queue_prov = None
+    if is_queue_branch(raw_branch):
+        target_store = state_store(root)
+        with git.remote_snapshot(target_store, fetch=(QUEUE_BATCHES.name, TREES.name)):
+            prov, prov_why = read_batch_provenance(root, raw_branch, store=target_store)
+        if not prov_why and prov is not None:
+            queue_prov = prov
+
+    # Carry unrun legs onto proved/trees for narrowed PRs or queue batches
+    # (no-check or platform-neutral) ONLY when the base commit's git tree is
+    # already proved and non-degraded for those legs, and never carry degraded
+    # runners' legs.
     carried_legs: set[str] = set()
     if narrowed_plan is not None and (
         narrowed_plan.skip_check or narrowed_plan.tier == "platform-neutral"
@@ -1707,10 +1719,18 @@ def _stamp_green_tree(
             if leg not in actually_proved
             and runner_of_leg(leg, known_runners) not in degraded_set
         }
-        if unrun_candidates and run.base_ref:
+        base_sha = ""
+        if unrun_candidates:
+            if run.base_ref:
+                try:
+                    base_sha = git.merge_base(root, run.base_ref)
+                except git.GitError:
+                    base_sha = ""
+            elif queue_prov is not None and queue_prov.base_sha:
+                base_sha = queue_prov.base_sha
+        if unrun_candidates and base_sha:
             base_tree = ""
             try:
-                base_sha = git.merge_base(root, run.base_ref)
                 base_tree = git.run(root, "rev-parse", f"{base_sha}:").strip()
             except git.GitError:
                 base_tree = ""
@@ -1740,35 +1760,34 @@ def _stamp_green_tree(
         return
     branch = leg_base(run)
     sha = run.head_sha or git.head_sha(root)
-    raw_branch = run.head_ref or run.ref.removeprefix("refs/heads/")
-    if is_queue_branch(raw_branch):
+    if (
+        is_queue_branch(raw_branch)
+        and queue_prov is not None
+        and queue_prov.expected_trees
+    ):
         target_store = state_store(root)
-        with git.remote_snapshot(target_store, fetch=(QUEUE_BATCHES.name, TREES.name)):
-            prov, prov_why = read_batch_provenance(root, raw_branch, store=target_store)
-            if not prov_why and prov is not None and prov.expected_trees:
-                member_trees = tuple(
-                    t for t in prov.expected_trees if t and t != tree_id
-                )
-                why = stamp_batch_proved_trees(
-                    root,
-                    tip_tree=tree_id,
-                    member_trees=member_trees,
-                    branch=branch,
-                    run_id=run.run_id,
-                    sha=sha,
-                    legs=stamp_legs,
-                    degraded=degraded_runners,
-                    store=target_store,
-                )
-                if why:
-                    print(f"  proved: batch tree {tree_id[:12]} not stamped ({why})")
-                else:
-                    print(
-                        f"  proved: stamped batch tree {tree_id[:12]}"
-                        f" (+{len(member_trees)} member tree(s), {branch},"
-                        f" {len(stamp_legs)} leg(s))"
-                    )
-                return
+        member_trees = tuple(t for t in queue_prov.expected_trees if t and t != tree_id)
+        with git.remote_snapshot(target_store, fetch=(TREES.name,)):
+            why = stamp_batch_proved_trees(
+                root,
+                tip_tree=tree_id,
+                member_trees=member_trees,
+                branch=branch,
+                run_id=run.run_id,
+                sha=sha,
+                legs=stamp_legs,
+                degraded=degraded_runners,
+                store=target_store,
+            )
+        if why:
+            print(f"  proved: batch tree {tree_id[:12]} not stamped ({why})")
+        else:
+            print(
+                f"  proved: stamped batch tree {tree_id[:12]}"
+                f" (+{len(member_trees)} member tree(s), {branch},"
+                f" {len(stamp_legs)} leg(s))"
+            )
+        return
     why = stamp_proved_tree(
         root,
         tree_id=tree_id,
@@ -1822,6 +1841,69 @@ def ci_verdict(
     print(f"  green: {', '.join(names) or 'every job'} succeeded")
     if not verified_skip:
         _stamp_green_tree(root, jobs, narrowed=narrowed)
+    else:
+        _stamp_verified_queue_members(root)
+
+
+def _stamp_verified_queue_members(root: Path) -> None:
+    """Stamp missing ``batch-member`` rows on a proved-tree queue early-out."""
+    from livery.workshop._ci_context import run_context
+    from livery.workshop._proved import (
+        PROVED_TREE_DIRECT,
+        QUEUE_BATCHES,
+        TREES,
+        head_tree_id,
+        is_queue_branch,
+        read_batch_provenance,
+        read_proved_tree,
+        stamp_batch_proved_trees,
+    )
+
+    run = run_context()
+    if run is None or run.is_fork_pr:
+        return
+    raw_branch = run.head_ref or run.ref.removeprefix("refs/heads/")
+    if not is_queue_branch(raw_branch):
+        return
+    tree_id = head_tree_id(root)
+    if not tree_id:
+        return
+    target_store = state_store(root)
+    with git.remote_snapshot(target_store, fetch=(QUEUE_BATCHES.name, TREES.name)):
+        prov, prov_why = read_batch_provenance(root, raw_branch, store=target_store)
+        if prov_why or prov is None or not prov.expected_trees:
+            return
+        member_trees = tuple(t for t in prov.expected_trees if t and t != tree_id)
+        if not member_trees:
+            return
+        tip_stamp, tip_why = read_proved_tree(root, tree_id, store=target_store)
+        if tip_why or tip_stamp is None or tip_stamp.kind != PROVED_TREE_DIRECT:
+            return
+        missing_members = [
+            mt
+            for mt in member_trees
+            if read_proved_tree(root, mt, store=target_store)[0] is None
+        ]
+        if not missing_members:
+            return
+        why = stamp_batch_proved_trees(
+            root,
+            tip_tree=tree_id,
+            member_trees=missing_members,
+            branch=tip_stamp.branch,
+            run_id=tip_stamp.run,
+            sha=tip_stamp.sha,
+            legs=tip_stamp.legs,
+            degraded=tip_stamp.degraded,
+            store=target_store,
+        )
+    if why:
+        print(f"  proved: batch member trees not stamped ({why})")
+    else:
+        print(
+            f"  proved: stamped {len(missing_members)} batch-member tree(s)"
+            f" referencing proved tree {tree_id[:12]}"
+        )
 
 
 def leg_flow(root: Path, *, job: str, trace: Path) -> None:
@@ -2737,4 +2819,100 @@ def ci_degrade(
         duration=for_,
         clear=clear,
         status=status,
+    )
+
+
+cache = ci.group("cache", help="CI cache preparation", hidden=True)
+
+
+def prune_uv_cache_editables(
+    cache_dir: Path,
+    *,
+    run_prune: Callable[[Path], None] | None = None,
+) -> tuple[int, int]:
+    """Prune workspace editable builds from *cache_dir* while keeping PyPI wheels.
+
+    Removes ``sdists-v*/editable`` and ``builds-v*`` entries (which belong to
+    local workspace editable builds and ephemeral build environments) and runs
+    plain ``uv cache prune`` (never ``--ci``) so orphaned ``archive-v*``
+    entries from removed editables are reclaimed while prebuilt PyPI wheels
+    stay intact.
+
+    Args:
+        cache_dir: Path to ``UV_CACHE_DIR``.
+        run_prune: Optional callback invoked with *cache_dir* instead of
+            spawning ``uv cache prune`` (for deterministic unit tests).
+
+    Returns:
+        ``(editable_removed, build_removed)`` directory counts removed before
+        ``uv cache prune``.
+    """
+    import os
+    import shutil
+
+    if not cache_dir.is_dir():
+        return 0, 0
+    editable_removed = 0
+    for bucket in sorted(cache_dir.glob("sdists-v*")):
+        editable = bucket / "editable"
+        if editable.is_dir():
+            editable_removed += sum(1 for _ in editable.iterdir())
+            shutil.rmtree(editable, ignore_errors=True)
+    build_removed = 0
+    for bucket in sorted(cache_dir.glob("builds-v*")):
+        if bucket.is_dir():
+            build_removed += sum(1 for _ in bucket.iterdir())
+            shutil.rmtree(bucket, ignore_errors=True)
+    if run_prune is not None:
+        run_prune(cache_dir)
+    else:
+        import livery.toolroom.tools as tools
+
+        tools.uv.opts(
+            nofail=True,
+            recorded=False,
+            env={**os.environ, "UV_CACHE_DIR": str(cache_dir)},
+        )("cache", "prune")
+    return editable_removed, build_removed
+
+
+@cache.task(name="prepare")
+def ci_cache_prepare(
+    uv_cache: Annotated[
+        str, doc("path to UV_CACHE_DIR to prune workspace editable builds from")
+    ] = "",
+    sweep_tools: Annotated[
+        bool, doc("sweep unreached strongroom objects from the tool store")
+    ] = True,
+) -> None:
+    """Prepare CI caches before ``actions/cache/save`` uploads them on ``main``.
+
+    Sweeps unreached objects from the machine's toolroom strongroom store
+    (when present) and removes workspace editable builds from ``UV_CACHE_DIR``
+    without running ``uv cache prune --ci``, keeping prebuilt PyPI wheels.
+    """
+    import os
+
+    if sweep_tools:
+        from livery.workshop._tools import store_home
+
+        home = store_home()
+        if (home.store / "strongroom.json").is_file():
+            removed, error = home.sweep()
+            if error:
+                print(f"  toolroom sweep skipped ({error})")
+            else:
+                print(f"  toolroom sweep: {removed} unreached object(s) removed")
+    target = uv_cache.strip() or os.environ.get("UV_CACHE_DIR", "").strip()
+    if not target:
+        print("  uv-cache: UV_CACHE_DIR unset; nothing to prune")
+        return
+    cache_path = Path(target)
+    if not cache_path.is_dir():
+        print(f"  uv-cache: {cache_path} absent; nothing to prune")
+        return
+    editables, builds = prune_uv_cache_editables(cache_path)
+    print(
+        f"  uv-cache: pruned {editables} editable and {builds} build"
+        " entry(s); prebuilt wheels kept"
     )

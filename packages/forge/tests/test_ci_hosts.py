@@ -866,28 +866,38 @@ def test_actions_checkout_filter_zensical_fallback_and_skip_native_env() -> None
         assert co["with"]["fetch-depth"] == 0
         assert co["with"]["filter"] == "blob:none"
 
-    # Docs cache includes both uv.lock-scoped and OS/arch-only fallback restore keys.
+    # Docs cache uses read-only restore keyed on uv.lock (no github.sha).
     docs_steps = gh_doc["jobs"]["docs"]["steps"]
     zensical_cache = next(
         s
         for s in docs_steps
-        if str(s.get("uses", "")).startswith("actions/cache@")
+        if str(s.get("uses", "")).startswith("actions/cache/restore@")
         and s.get("with", {}).get("path") == ".workshop/.cache/zensical"
     )
-    restore_lines = [
-        line.strip()
-        for line in zensical_cache["with"]["restore-keys"].splitlines()
-        if line.strip()
-    ]
-    assert restore_lines == [
-        "docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}-",
-        "docs-${{ runner.os }}-${{ runner.arch }}-",
-    ]
+    assert (
+        zensical_cache["with"]["key"]
+        == "docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}"
+    )
+    assert "github.sha" not in zensical_cache["with"]["key"]
+    assert (
+        zensical_cache["with"]["restore-keys"]
+        == "docs-${{ runner.os }}-${{ runner.arch }}-"
+    )
 
-    # GitHub jobs keep setup-uv enable-cache: false and do not archive uv-cache.
-    assert not any(
-        str(s.get("uses", "")).startswith("actions/cache@")
+    # GitHub jobs keep setup-uv enable-cache: false, restore uv-cache read-only,
+    # and never emit actions/cache/save on a pull_request-only workflow.
+    uv_cache = next(
+        s
+        for s in docs_steps
+        if str(s.get("uses", "")).startswith("actions/cache/restore@")
         and "uv-cache" in str(s.get("with", {}).get("path", ""))
+    )
+    assert (
+        uv_cache["with"]["key"]
+        == "uv-${{ runner.os }}-${{ runner.arch }}-3.13-${{ hashFiles('uv.lock') }}"
+    )
+    assert not any(
+        str(s.get("uses", "")).startswith(("actions/cache@", "actions/cache/save@"))
         for s in docs_steps
     )
     setup_uv = next(
@@ -1330,3 +1340,175 @@ def test_github_actions_tool_store_cache_key_is_versioned() -> None:
         assert "restore-keys: tools-v9-${{ runner.os }}-${{ runner.arch }}-" in text
         assert "key: tools-${{ runner.os }}" not in text
         assert "restore-keys: tools-${{ runner.os }}" not in text
+
+
+def test_actions_p5_caching_warm_cache_pr_concurrency_and_tool_subsets() -> None:
+    """Verify read-only PR restores, warm-cache, PR concurrency, and tool scoping."""
+    spec = CIWorkspaceSpec(
+        prog="fm",
+        runners=("ubuntu-latest", "macos-latest", "windows-latest"),
+        pull_request_runners=("ubuntu-latest", "macos-latest", "windows-latest"),
+        python_versions=("3.11", "3.14"),
+        gate_pythons=("3.14",),
+        shards={"ubuntu-latest": 2, "macos-latest": 2, "windows-latest": 2},
+        affected_legs=True,
+        queue_batch_branches=True,
+        triggers=(
+            CITriggerSpec(
+                name="pull-request",
+                workflow="ci.yml",
+                events=("pull_request", "workflow_dispatch"),
+                trust="untrusted",
+                jobs=(
+                    CIJobSpec(
+                        name="check",
+                        trigger="pull-request",
+                        matrix="legs",
+                        fetch="full",
+                    ),
+                    CIJobSpec(
+                        name="docs",
+                        trigger="pull-request",
+                        fetch="tags",
+                        cache_dir=".workshop/.cache/zensical",
+                        tool_cache="subset",
+                        tool_subset=("zensical",),
+                        tool_subset_hash="0123456789abcdef",
+                    ),
+                    CIJobSpec(
+                        name="gate",
+                        trigger="pull-request",
+                        needs=("check", "docs"),
+                        always=True,
+                        fetch="full",
+                        tool_cache="none",
+                    ),
+                ),
+            ),
+            CITriggerSpec(
+                name="merge",
+                workflow="ci.yml",
+                events=("push",),
+                inherits="pull-request",
+                jobs=(
+                    CIJobSpec(
+                        name="release-dispatch",
+                        trigger="merge",
+                        needs=("gate",),
+                        dispatches=True,
+                        tool_cache="none",
+                    ),
+                    CIJobSpec(
+                        name="build-website",
+                        trigger="merge",
+                        tool_cache="subset",
+                        tool_subset=("node",),
+                        tool_subset_hash="fedcba9876543210",
+                        skip_native_sync=True,
+                    ),
+                ),
+            ),
+        ),
+    )
+    ci_text = ci_host("github-actions").render(spec)[".github/workflows/ci.yml"]
+    doc = yaml.safe_load(ci_text)
+
+    # PR concurrency cancels stale PR runs without cancelling main or queue pushes.
+    assert doc["concurrency"] == {
+        "group": (
+            "${{ github.workflow }}-"
+            "${{ github.event.pull_request.number || github.run_id }}"
+        ),
+        "cancel-in-progress": True,
+    }
+    assert "uses: actions/cache@" not in ci_text
+    assert "${{ runner.temp }}/footman/toolroom/tools" not in ci_text
+
+    # Zero-tool control-plane jobs omit toolroom cache and set WORKSHOP_SKIP_TOOLS=1.
+    for cp in ("legs", "gate", "release-dispatch"):
+        cp_steps = doc["jobs"][cp]["steps"]
+        assert not any(
+            "footman/toolroom" in str(s.get("with", {}).get("path", ""))
+            for s in cp_steps
+        )
+        assert not any(
+            str(s.get("uses", "")).startswith("actions/cache/save@") for s in cp_steps
+        )
+        enter = next(s for s in cp_steps if s.get("name") == "Enter the workspace")
+        assert enter["env"]["WORKSHOP_SKIP_TOOLS"] == "1"
+        assert enter["env"]["UV_PYTHON"] == "3.14"
+
+    # check restores uv-cache and 6-subdir toolroom read-only, never saving.
+    check_steps = doc["jobs"]["check"]["steps"]
+    assert not any(
+        str(s.get("uses", "")).startswith("actions/cache/save@") for s in check_steps
+    )
+    tool_restore = next(
+        s
+        for s in check_steps
+        if str(s.get("uses", "")).startswith("actions/cache/restore@")
+        and "footman/toolroom" in str(s.get("with", {}).get("path", ""))
+    )
+    assert tool_restore["with"]["path"].strip().splitlines() == [
+        "${{ runner.temp }}/footman/toolroom/store",
+        "${{ runner.temp }}/footman/toolroom/uv",
+        "${{ runner.temp }}/footman/toolroom/npm",
+        "${{ runner.temp }}/footman/toolroom/dotnet",
+        "${{ runner.temp }}/footman/toolroom/graphs",
+        "${{ runner.temp }}/footman/toolroom/indexes",
+    ]
+
+    # docs and build-website use subset keys, WORKSHOP_SYNC_TOOLS, and main-only saves.
+    docs_steps = doc["jobs"]["docs"]["steps"]
+    docs_enter = next(s for s in docs_steps if s.get("name") == "Enter the workspace")
+    assert docs_enter["env"]["WORKSHOP_SYNC_TOOLS"] == "zensical"
+    docs_saves = [
+        s
+        for s in docs_steps
+        if str(s.get("uses", "")).startswith("actions/cache/save@")
+    ]
+    assert len(docs_saves) == 2
+    for save in docs_saves:
+        assert save["if"].startswith(
+            "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        )
+        assert "github.sha" not in save["with"]["key"]
+
+    web_steps = doc["jobs"]["build-website"]["steps"]
+    web_enter = next(s for s in web_steps if s.get("name") == "Enter the workspace")
+    assert web_enter["env"]["WORKSHOP_SYNC_TOOLS"] == "node"
+    assert web_enter["env"]["WORKSHOP_SKIP_NATIVE_SYNC"] == "1"
+    web_tool_restore = next(
+        s
+        for s in web_steps
+        if str(s.get("uses", "")).startswith("actions/cache/restore@")
+        and "footman/toolroom" in str(s.get("with", {}).get("path", ""))
+    )
+    assert (
+        web_tool_restore["with"]["key"]
+        == "tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-fedcba9876543210"
+    )
+
+    # warm-cache runs on push to main across all [ci] runners with lookup-only checks.
+    warm = doc["jobs"]["warm-cache"]
+    assert (
+        warm["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    )
+    assert warm["strategy"]["matrix"]["os"] == [
+        "ubuntu-latest",
+        "macos-latest",
+        "windows-latest",
+    ]
+    assert warm["strategy"]["matrix"]["python"] == ["3.14"]
+    checks = [s for s in warm["steps"] if s.get("with", {}).get("lookup-only") is True]
+    assert {s["id"] for s in checks} == {"tool-cache-check", "uv-cache-check"}
+    prepare = next(
+        s for s in warm["steps"] if s.get("name") == "Prepare caches for save"
+    )
+    assert prepare["run"] == "fm ci.cache.prepare"
+    warm_saves = [
+        s
+        for s in warm["steps"]
+        if str(s.get("uses", "")).startswith("actions/cache/save@")
+    ]
+    assert len(warm_saves) == 2

@@ -45,6 +45,7 @@ BUILDER = """\
 
 [phases.build.builder]
 main = "{package}._steps:build"
+inputs = { always = true }
 """
 
 #: The build step's body: it says which member it built, and adds the

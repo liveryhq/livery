@@ -25,14 +25,16 @@ jobs:
         with:
           version: "0.13.12"
           enable-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
-          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-3.14-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-3.14-
       - name: Enter the workspace
         env:
+          UV_PYTHON: "3.14"
           WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SKIP_TOOLS: "1"
         run: bash setup.sh github
       - id: due
         name: Check due tasks
@@ -70,9 +72,20 @@ jobs:
         with:
           version: "0.13.12"
           enable-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
           key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
           restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
       - name: Enter the workspace

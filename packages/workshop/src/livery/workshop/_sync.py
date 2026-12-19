@@ -652,6 +652,14 @@ def sync(
     frozen: Forward[bool] = False,
     locked: Forward[bool] = False,
     offline: Forward[bool] = False,
+    before_venv: Annotated[
+        bool,
+        doc("run only [phases.sync.*] steps declared with before-venv = true"),
+    ] = False,
+    tools: Annotated[
+        str,
+        doc("comma-separated toolroom tool names to sync (all when empty)"),
+    ] = "",
 ) -> bool:
     """Bring the checkout current, materialise content, match the lock.
 
@@ -731,7 +739,17 @@ def sync(
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    synced = sync_and_compare(root, frozen=frozen, locked=locked, offline=offline)
+    tool_names = tuple(
+        dict.fromkeys(part.strip() for part in tools.split(",") if part.strip())
+    )
+    synced = sync_and_compare(
+        root,
+        frozen=frozen,
+        locked=locked,
+        offline=offline,
+        before_venv=before_venv,
+        tools=tool_names,
+    )
     if synced.installs_changed:
         footman.refresh_completion(footman.current().invoked_dir or root)
     return synced.ran
@@ -747,7 +765,13 @@ class Synced(NamedTuple):
 
 
 def sync_and_compare(
-    root: Path, *, frozen: bool = False, locked: bool = False, offline: bool = False
+    root: Path,
+    *,
+    frozen: bool = False,
+    locked: bool = False,
+    offline: bool = False,
+    before_venv: bool = False,
+    tools: tuple[str, ...] = (),
 ) -> Synced:
     """Do the sync verb's work on *root*, comparing what is installed before and after.
 
@@ -764,12 +788,25 @@ def sync_and_compare(
     from livery.workshop._reconcile import installed_distributions
 
     before = installed_distributions(root)
-    ran = sync_checkout(root, frozen=frozen, locked=locked, offline=offline)
+    ran = sync_checkout(
+        root,
+        frozen=frozen,
+        locked=locked,
+        offline=offline,
+        before_venv=before_venv,
+        tools=tools,
+    )
     return Synced(ran, ran and installed_distributions(root) != before)
 
 
 def sync_checkout(
-    root: Path, *, frozen: bool = False, locked: bool = False, offline: bool = False
+    root: Path,
+    *,
+    frozen: bool = False,
+    locked: bool = False,
+    offline: bool = False,
+    before_venv: bool = False,
+    tools: tuple[str, ...] = (),
 ) -> bool:
     """Do the sync verb's work on the workspace at *root*; whether the local steps ran.
 
@@ -791,10 +828,17 @@ def sync_checkout(
             *locked* or a listed extension this process cannot mount.
         RunFailed: when a command one of the steps runs exits non-zero.
     """
+    from livery.workshop._entry import deferred_sync, skip_tools, sync_tools_subset
+
+    tool_subset = tools or sync_tools_subset()
+    omit_tools = not tools and skip_tools()
+    only_before_venv = before_venv or deferred_sync()
     if locked:
         # Refused before anything runs, naming the lock and the sync that
         # writes it: uv's own refusal would name uv's command instead.
-        problems = stale_locks(root)
+        problems = (
+            stale_locks(root, skip_tool_lock=True) if omit_tools else stale_locks(root)
+        )
         if problems:
             fail(
                 "--locked: "
@@ -863,14 +907,21 @@ def sync_checkout(
     if frozen:
         print(f"  {why}; syncing from what the machine holds")
     sync_workspace_files(root, local_only=local_only)()
-    sync_locked_tools(root, frozen=frozen or locked, offline=offline)()
+    sync_locked_tools(
+        root,
+        frozen=frozen or locked,
+        offline=offline,
+        tools=tool_subset,
+        skip=omit_tools,
+    )()
     # Enter the newly materialised toolenv into this task's environment before
-    # prepare_installs (e.g. sync.conan) and uv_sync (native builds) spawn tools.
+    # prepare_installs (e.g. before-venv providers) and uv_sync (native builds)
+    # spawn tools.
     from livery.workshop._env_tasks import apply_entry
 
     ctx = footman.current()
     apply_entry(root, ctx.env if ctx.in_task else os.environ)
-    prepare_installs(root, offline=offline)()
+    prepare_installs(root, offline=offline, before_venv=only_before_venv)()
     shifted = uv_sync(root, _uv_flags(frozen=frozen, locked=locked, offline=offline))()
     # Before anything reads an extension again: one the install moved is
     # no longer where this process found it.
@@ -892,7 +943,7 @@ def sync_checkout(
     return True
 
 
-def stale_locks(root: Path) -> list[str]:
+def stale_locks(root: Path, *, skip_tool_lock: bool = False) -> list[str]:
     """What is not current about *root*'s locks; empty when both are.
 
     The two locks `sync --locked` refuses on: `uv.lock` against the
@@ -927,7 +978,7 @@ def stale_locks(root: Path) -> list[str]:
                     "uv.lock could not be checked"
                     + (f" ({error or said[-1]})" if said else "")
                 )
-    if (root / LOCK_FILE).is_file():
+    if not skip_tool_lock and (root / LOCK_FILE).is_file():
         # A plugin's tools are read through its installed metadata. A
         # member stamped to a new version and synced by any command in
         # this checkout moves to a new dist-info directory, and an entry
@@ -1086,15 +1137,32 @@ def _sync_workspace_files(root: Path, *, local_only: bool) -> None:
         print(line)
 
 
-def _sync_locked_tools(root: Path, *, frozen: bool, offline: bool) -> None:
+def _sync_locked_tools(
+    root: Path,
+    *,
+    frozen: bool,
+    offline: bool,
+    tools: tuple[str, ...] = (),
+    skip: bool = False,
+) -> None:
+    if skip:
+        print("  tools: skipped (WORKSHOP_SKIP_TOOLS=1)")
+        return
     from livery.workshop._tool_tasks import sync_tools
 
-    sync_tools(root, frozen=frozen, offline=offline)
+    if tools:
+        sync_tools(root, frozen=frozen, offline=offline, names=tools)
+    else:
+        sync_tools(root, frozen=frozen, offline=offline)
 
 
-def _prepare_installs(root: Path, *, offline: bool = False) -> None:
+def _prepare_installs(
+    root: Path, *, offline: bool = False, before_venv: bool = False
+) -> None:
     # What a member's install needs in place first: the sync phase's
-    # steps say what, conan's profile among them.
+    # steps say what. When before_venv is True (CI setup.sh), only sync
+    # steps marked before-venv = true run here; the rest defer until a
+    # CI job runs units holding their extension.
     from livery.workshop._entry import native_member_paths, skip_native_sync
     from livery.workshop._lifecycle import sync as sync_phase
     from livery.workshop._packages import discover_packages
@@ -1108,7 +1176,10 @@ def _prepare_installs(root: Path, *, offline: bool = False) -> None:
         native_paths = native_member_paths(root)
         if native_paths:
             packages = tuple(pkg for pkg in packages if pkg.path not in native_paths)
-    sync_phase(packages, root, offline=offline)
+    if before_venv:
+        sync_phase(packages, root, offline=offline, before_venv=True)
+    else:
+        sync_phase(packages, root, offline=offline)
 
 
 def _uv_sync(root: Path, flags: tuple[str, ...]) -> tuple[str, ...]:
@@ -1193,21 +1264,38 @@ deliver_files = step(_deliver_files, title="deliver").opts(capture=False)
 write_generated = step(_write_generated, title="generated").opts(capture=False)
 
 
-def materialise_tools(root: Path, *, offline: bool = False) -> list[str]:
-    """Supply every locked tool through the store and write the receipts; the lines.
+def materialise_tools(
+    root: Path, *, offline: bool = False, names: tuple[str, ...] = ()
+) -> list[str]:
+    """Supply every locked tool (or *names* alone) through the store; the lines.
 
     The bundle the sites require, materialised as `fm sync` and
     `fm toolroom.sync` enter the environment, and the stubs the
     checkers read written after it: a checkout with no `toolroom.lock`
     yet has nothing to materialise and says so. *offline* supplies from
-    the machine's store and its sources alone.
+    the machine's store and its sources alone. When *names* is non-empty,
+    only those tools (present for this host) are materialised and
+    workspace-wide tool stubs are skipped.
     """
     from livery.toolroom.env import LOCK_FILE
-    from livery.workshop._tools import current_lock, materialise, post_sync_tools
+    from livery.workshop._tools import (
+        current_lock,
+        materialise,
+        post_sync_tools,
+        this_host,
+    )
 
-    if current_lock(root) is None:
+    lock = current_lock(root)
+    if lock is None:
         return [f"  tools: no {LOCK_FILE}; `{footman.prog()} toolroom.lock` writes one"]
-    done = materialise(root, strict=False, offline=offline)
+    if names:
+        on_host = set(lock.on_host(this_host()))
+        scoped = tuple(name for name in names if name in on_host)
+        if not scoped:
+            return ["  tools: up to date"]
+        done = materialise(root, scoped, strict=False, offline=offline)
+    else:
+        done = materialise(root, strict=False, offline=offline)
     supplied = [m for m in done if m.receipt is not None]
     installed = [m.receipt.tool for m in supplied if m.installed and m.receipt]
     hosted = [
@@ -1225,6 +1313,8 @@ def materialise_tools(root: Path, *, offline: bool = False) -> list[str]:
     ]
     lines += [f"  tools: {m.note}" for m in done if m.note]
     lines += [f"  tools: could not materialise: {m.failure}" for m in done if m.failure]
+    if names:
+        return lines
     return lines + post_sync_tools(root, strict=False, offline=offline)
 
 

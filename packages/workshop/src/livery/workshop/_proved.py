@@ -283,8 +283,21 @@ class ItemReadSet:
         )
 
     def fingerprint(self) -> str:
-        """Deterministic SHA-256 hex digest of this read-set."""
-        canonical = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
+        """Deterministic SHA-256 hex digest of this read-set.
+
+        Unrecorded read-sets key on ``unrecorded`` and ``fallback-fingerprint``
+        alone, ignoring partial ``files``, ``absent``, ``dirs``, ``dists``, and
+        ``native-tools`` captured before the observer hook was lost.
+        """
+        payload: dict[str, Any] = (
+            {
+                "fallback-fingerprint": self.fallback_fingerprint,
+                "unrecorded": True,
+            }
+            if self.unrecorded
+            else self.to_dict()
+        )
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -926,7 +939,12 @@ class ReadSetEntry:
         branch: Branch name of the run.
         attempt: Run attempt string (empty when unreported).
         trigger: CI point / trigger name (e.g. ``gate``, ``nightly``).
-        when: ISO 8601 UTC timestamp of the observation.
+        when: ISO 8601 UTC timestamp of the latest observation.
+        platform: Execution platform that produced this entry.
+        read_set: SHA-256 digest naming the ``reads/<digest>.json`` blob.
+        since: ISO 8601 UTC timestamp of the first observation for this
+            fingerprint and platform. Preserved across merges so bounded reads
+            match every shard to the same snapshot.
     """
 
     fingerprint: str
@@ -940,6 +958,7 @@ class ReadSetEntry:
     when: str = ""
     platform: Platform | None = None
     read_set: str = ""
+    since: str = ""
 
     @property
     def flaky(self) -> bool:
@@ -963,6 +982,8 @@ class ReadSetEntry:
             out["platform"] = self.platform.to_dict()
         if self.read_set:
             out["read-set"] = self.read_set
+        if self.since:
+            out["since"] = self.since
         return out
 
     @classmethod
@@ -993,6 +1014,7 @@ class ReadSetEntry:
             when=str(data.get("when", "")),
             platform=plat,
             read_set=str(data.get("read-set", "")),
+            since=str(data.get("since", "") or ""),
         )
 
 
@@ -1457,6 +1479,11 @@ class BatchProvenance:
         expected_trees: Ordered git tree SHAs ``[T_1, ..., T_K]`` synthesized
             for each batch member commit, with ``T_K`` being the batch tip tree.
         when: ISO 8601 UTC timestamp of creation.
+        skip_docs: Whether the docs job can be skipped for this batch.
+        platform_neutral: Whether the batch touches only platform-neutral units.
+        skip_check: Whether the check matrix can be skipped for this batch.
+        every_runner: Whether any batch member carries ``ci:every-runner``,
+            forcing every configured runner to run without narrowing.
     """
 
     batch_id: str
@@ -1468,6 +1495,10 @@ class BatchProvenance:
     extra_bases: tuple[str, ...] = ()
     expected_trees: tuple[str, ...] = ()
     when: str = ""
+    skip_docs: bool = False
+    platform_neutral: bool = False
+    skip_check: bool = False
+    every_runner: bool = False
 
     @property
     def parent_base(self) -> str:
@@ -1494,11 +1525,15 @@ class BatchProvenance:
             "base_sha": self.base_sha,
             "batch_id": self.batch_id,
             "branch": self.branch,
+            "every_runner": self.every_runner,
             "expected_trees": list(self.expected_trees),
             "extra_bases": list(self.extra_bases),
             "member_bases": list(self.member_bases),
             "members": list(self.members),
             "parent_batch": self.parent_batch,
+            "platform_neutral": self.platform_neutral,
+            "skip_check": self.skip_check,
+            "skip_docs": self.skip_docs,
             "when": self.when,
         }
 
@@ -1551,6 +1586,10 @@ class BatchProvenance:
             extra_bases=extra_bases,
             expected_trees=expected_trees,
             when=str(data.get("when", "") or "") or when,
+            skip_docs=bool(data.get("skip_docs", False)),
+            platform_neutral=bool(data.get("platform_neutral", False)),
+            skip_check=bool(data.get("skip_check", False)),
+            every_runner=bool(data.get("every_runner", False)),
         )
 
 
@@ -1755,6 +1794,11 @@ def _merge_entries(
             if newer.verdict not in _DECISIVE and older.verdict in _DECISIVE
             else newer
         )
+        first_candidates = [
+            ts
+            for ts in (existing.since or existing.when, entry.since or entry.when)
+            if ts
+        ]
         by_key[key] = ReadSetEntry(
             fingerprint=entry.fingerprint,
             verdict=chosen.verdict,
@@ -1767,6 +1811,7 @@ def _merge_entries(
             when=max(existing.when, entry.when),
             platform=entry.platform or existing.platform,
             read_set=chosen.read_set or existing.read_set or entry.read_set,
+            since=min(first_candidates) if first_candidates else "",
         )
     ordered = sorted(
         by_key.values(),
@@ -1845,6 +1890,7 @@ def _rows_from_observations(
             when=when,
             platform=obs.platform,
             read_set=obs.read_set.fingerprint() if obs.read_set is not None else "",
+            since=when,
         )
         held = grouped.get(fname)
         if held is None:
@@ -3481,6 +3527,27 @@ def _candidate_row_names(target_units: frozenset[str]) -> frozenset[str]:
     return frozenset(names)
 
 
+def _normalize_bound(before: datetime | None) -> datetime | None:
+    """Return *before* as a UTC-aware ``datetime``, or ``None``."""
+    if before is None:
+        return None
+    return before if before.tzinfo is not None else before.replace(tzinfo=UTC)
+
+
+def _entry_before(entry: ReadSetEntry, bound: datetime) -> bool:
+    """Whether *entry* was first observed strictly before UTC *bound*."""
+    stamp = entry.since or entry.when
+    if not stamp:
+        return False
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except ValueError:
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment < bound
+
+
 def lookup_proved_item_rows(
     root: Path,
     target_units: frozenset[str],
@@ -3490,6 +3557,7 @@ def lookup_proved_item_rows(
     store: git.StateStore | None = None,
     bases: Sequence[str] | None = None,
     extra_bases: Sequence[str] = (),
+    before: datetime | None = None,
 ) -> tuple[dict[str, list[tuple[UnitRow, dict[str, ItemReadSet]]]], str]:
     """Load candidate proved rows and decoded read-set blobs for *target_units*.
 
@@ -3497,6 +3565,8 @@ def lookup_proved_item_rows(
     unit row files matching *target_units* (skipping all ``reads/`` blobs and
     unrelated unit rows), and pass 2 reads only the ``reads/<digest>.json``
     blobs referenced by platform-matching entries of those matched unit rows.
+    When *before* is given, retains only entries first observed strictly before
+    *before* so shards of a split leg evaluate one consistent snapshot.
     """
     from livery.workshop._ci_context import state_store
 
@@ -3505,6 +3575,7 @@ def lookup_proved_item_rows(
     target_store = state_store(root) if store is None else store
     grouped: dict[str, list[tuple[UnitRow, dict[str, ItemReadSet]]]] = {}
     wanted_rows = _candidate_row_names(target_units)
+    bound = _normalize_bound(before)
 
     def _load_series(series: git.Series, *, filter_platform: bool) -> str:
         found = series.rows(target_store, only=wanted_rows.__contains__)
@@ -3516,6 +3587,11 @@ def lookup_proved_item_rows(
             row = UnitRow.from_dict(raw.data)
             if row.unit not in target_units:
                 continue
+            if bound is not None:
+                eligible = tuple(e for e in row.entries if _entry_before(e, bound))
+                if not eligible:
+                    continue
+                row = replace(row, entries=eligible)
             if filter_platform and not (
                 any(
                     _entry_platform(entry, row).matches(platform, exact_image=False)
@@ -3618,13 +3694,17 @@ def _check_item_proved(
     packages: Sequence[Package] | None = None,
     workspace_files: Sequence[str] | None = None,
     fallback_cache: dict[str, str] | None = None,
+    before: datetime | None = None,
 ) -> tuple[bool, str, str]:
     """Check *candidates* for a test item; returns ``(proved, reason, fingerprint)``."""
     if not candidates:
         return False, "no row", ""
+    bound = _normalize_bound(before)
     matched_entries: list[tuple[ReadSetEntry, ItemReadSet | None]] = []
     for row, read_sets in candidates:
         for entry in row.entries:
+            if bound is not None and not _entry_before(entry, bound):
+                continue
             if _entry_platform(entry, row).matches(platform, exact_image=exact_image):
                 rs = read_sets.get(entry.read_set) if entry.read_set else None
                 matched_entries.append((entry, rs))
@@ -3637,7 +3717,13 @@ def _check_item_proved(
 
     ordered_fps = sorted(
         by_fp.items(),
-        key=lambda item: max(e.when for e, _ in item[1]),
+        key=lambda pair: (
+            max(
+                ((e.since or e.when) if bound is not None else e.when)
+                for e, _ in pair[1]
+            ),
+            pair[0],
+        ),
         reverse=True,
     )
     f_cache = {} if file_cache is None else file_cache
@@ -3743,6 +3829,7 @@ def is_item_proved(
     item: str = "",
     unrecorded_fallback: str | None = None,
     packages: Sequence[Package] | None = None,
+    before: datetime | None = None,
 ) -> tuple[bool, str]:
     """Whether *candidates* prove a test item on *root* and *platform*.
 
@@ -3765,6 +3852,7 @@ def is_item_proved(
         item=item,
         unrecorded_fallback=unrecorded_fallback,
         packages=packages,
+        before=before,
     )
     return proved, reason
 
@@ -3779,6 +3867,42 @@ def _is_sharded_leg(leg: str) -> bool:
         return False
 
 
+def _platform_for_leg(root: Path, leg: str) -> Platform:
+    """Derive a planning ``Platform`` (os, empty image, interpreter) for *leg*."""
+    from livery.workshop._contract import read_contract
+    from livery.workshop._runners import (
+        KNOWN_OS_FAMILIES,
+        platform_runners,
+        runner_of_leg,
+        runner_os_family,
+    )
+    from livery.workshop._shard import platform_leg
+
+    base = platform_leg(leg)
+    known = _known_runners_for_root(root)
+    runner = runner_of_leg(base, known)
+    if not runner:
+        return current_platform(leg)
+    ver = ""
+    for prefix in ("check-", "suite-"):
+        head = f"{prefix}{runner}-"
+        if base.startswith(head):
+            ver = base[len(head) :]
+            break
+    os_label = runner
+    if Platform(os=runner, image="", python=ver).os_family not in KNOWN_OS_FAMILIES:
+        mapping: Mapping[str, tuple[str, ...]] | None = None
+        if (root / "workshop.toml").is_file():
+            try:
+                mapping = platform_runners(read_contract(root))
+            except (ValueError, OSError):
+                mapping = None
+        family = runner_os_family(runner, mapping)
+        if family:
+            os_label = family
+    return Platform(os=os_label, image="", python=ver)
+
+
 def shadow_select_items(
     root: Path,
     items: Sequence[str],
@@ -3791,6 +3915,7 @@ def shadow_select_items(
     check_missing_dists: bool = True,
     bases: Sequence[str] | None = None,
     extra_bases: Sequence[str] = (),
+    before: datetime | None = None,
     file_cache: dict[str, str] | None = None,
     dir_cache: dict[str, str] | None = None,
     installed_dists: Mapping[str, str] | None = None,
@@ -3827,6 +3952,7 @@ def shadow_select_items(
         store=store,
         bases=bases,
         extra_bases=extra_bases,
+        before=before,
     )
     if why:
         return (
@@ -3897,6 +4023,7 @@ def shadow_select_items(
             packages=pkgs_memo,
             workspace_files=ws_files_memo,
             fallback_cache=fallback_memo,
+            before=before,
         )
         reasons[item] = reason
         if proved:
@@ -3913,6 +4040,95 @@ def shadow_select_items(
         ),
         "",
     )
+
+
+def proved_item_keys(
+    root: Path,
+    items: Sequence[str],
+    *,
+    step: str,
+    run: RunContext | None = None,
+    store: git.StateStore | None = None,
+    exact_image: bool | None = None,
+    platform: Platform | None = None,
+    check_missing_dists: bool | None = None,
+    bases: Sequence[str] | None = None,
+    extra_bases: Sequence[str] = (),
+    before: datetime | None = None,
+    planning: bool = False,
+    file_cache: dict[str, str] | None = None,
+    dir_cache: dict[str, str] | None = None,
+    installed_dists: Mapping[str, str] | None = None,
+    unrecorded_fallback: str | None = None,
+    packages: Sequence[Package] | None = None,
+) -> tuple[dict[str, str], str]:
+    """Return the canonical proved validity key per proved item in *items*.
+
+    Evaluates bounded ``proved/<base>/<leg>`` rows through `shadow_select_items`
+    so test selection and per-item part stores agree on one validity key per
+    item. When *before* is omitted on a sharded check leg, bounds reads to
+    [livery.workshop.checkout_time][] so every shard observes one snapshot.
+    When *planning* is true, derives the target platform from ``run.leg`` with
+    ``exact_image=False`` and skips host-only distribution checks when the
+    target OS family differs from the planning host.
+    """
+    from livery.workshop._ci_context import run_context
+    from livery.workshop._shard import checkout_time
+
+    if not items:
+        return {}, ""
+    active_run = run_context() if run is None else run
+    target_platform: Platform | None
+    if planning:
+        resolved_platform = (
+            platform
+            if platform is not None
+            else (
+                _platform_for_leg(root, active_run.leg)
+                if active_run is not None and active_run.leg
+                else current_platform()
+            )
+        )
+        target_platform = resolved_platform
+        strict: bool | None = False if exact_image is None else exact_image
+        check_dists = (
+            resolved_platform.os_family == current_platform().os_family
+            if check_missing_dists is None
+            else check_missing_dists
+        )
+    else:
+        target_platform = platform
+        strict = exact_image
+        check_dists = True if check_missing_dists is None else check_missing_dists
+    effective_before = before
+    if (
+        effective_before is None
+        and active_run is not None
+        and _is_sharded_leg(active_run.leg)
+    ):
+        try:
+            effective_before = checkout_time(root)
+        except git.GitError:
+            effective_before = None
+    selection, why = shadow_select_items(
+        root,
+        items,
+        step=step,
+        run=active_run,
+        store=store,
+        exact_image=strict,
+        platform=target_platform,
+        check_missing_dists=check_dists,
+        bases=bases,
+        extra_bases=extra_bases,
+        before=effective_before,
+        file_cache=file_cache,
+        dir_cache=dir_cache,
+        installed_dists=installed_dists,
+        unrecorded_fallback=unrecorded_fallback,
+        packages=packages,
+    )
+    return dict(selection.fingerprints), why
 
 
 def spool_selection_measure(
@@ -5412,6 +5628,7 @@ def _matches_entry(
     cache: FingerprintContext,
 ) -> bool:
     """Whether *path* is matched by an input entry under *target*."""
+    from livery.workshop._categories import matches
     from livery.workshop._packages import WORKSPACE_TESTS
 
     if not entry.matches_suffix(path):
@@ -5428,6 +5645,8 @@ def _matches_entry(
         if not in_target and target == WORKSPACE_TESTS:
             in_target = cache.category_of_path(path)[0] == WORKSPACE_TESTS
         return in_target and entry.set in cache.sets_of_path(path)
+    if entry.glob:
+        return in_target and matches(entry.glob, path)
     return False
 
 
@@ -5828,10 +6047,95 @@ def non_degraded_legs(
     )
 
 
+def _changed_listing_dirs(
+    root: Path,
+    changed_set: frozenset[str],
+    *,
+    before: str = "",
+) -> set[str]:
+    """Directories whose direct entry listing could have changed due to *changed_set*.
+
+    When *before* names a readable git commit or tree, compares whether each
+    changed path and its ancestor directories existed at *before* versus the
+    current checkout so only directories whose direct child entry set actually
+    changed are returned: modifying an existing file returns an empty set,
+    adding a file under an existing directory returns only that directory, and
+    creating or removing a whole directory includes its parent. Without a
+    readable base tree, includes each changed path's immediate parent and only
+    escalates to an ancestor when the child directory is absent or holds no
+    untouched non-ignored sibling entries.
+    """
+    pairs: list[tuple[str, str]] = []
+    child_rels: set[str] = set()
+    changed_by_parent: dict[str, set[str]] = {}
+    for rel in changed_set:
+        cur = rel
+        while cur:
+            parent = cur.rpartition("/")[0] or "."
+            pairs.append((parent, cur))
+            child_rels.add(cur)
+            changed_by_parent.setdefault(parent, set()).add(cur)
+            cur = cur.rpartition("/")[0]
+
+    if before and (root / ".git").exists():
+        try:
+            before_present: set[str] | None = set(
+                git.object_ids(root, before, sorted(child_rels))
+            )
+        except (git.GitError, OSError):
+            before_present = None
+        if before_present is not None:
+            changed_dirs: set[str] = set()
+            for parent, child_rel in pairs:
+                existed_before = child_rel in before_present
+                exists_now = os.path.lexists(root / child_rel)
+                if existed_before != exists_now:
+                    changed_dirs.add(parent)
+            return changed_dirs
+
+    extra_ignored = _gitignore_dir_names(root)
+    tracked_files, tracked_dirs = tracked_repo_paths(root)
+    changed_dirs = set()
+    for rel in changed_set:
+        parent = rel.rpartition("/")[0] or "."
+        changed_dirs.add(parent)
+        cur = rel.rpartition("/")[0]
+        while cur:
+            target = root / cur
+            has_untouched_sibling = False
+            if target.is_dir():
+                touched_children = changed_by_parent.get(cur, set())
+                try:
+                    for entry in target.iterdir():
+                        name = entry.name
+                        entry_rel = f"{cur}/{name}"
+                        if entry_rel in touched_children:
+                            continue
+                        if (
+                            entry_rel in tracked_files
+                            or entry_rel in tracked_dirs
+                            or (
+                                not _is_ignored_dir_entry(name)
+                                and name not in extra_ignored
+                            )
+                        ):
+                            has_untouched_sibling = True
+                            break
+                except OSError:
+                    has_untouched_sibling = False
+            if has_untouched_sibling:
+                break
+            grandparent = cur.rpartition("/")[0] or "."
+            changed_dirs.add(grandparent)
+            cur = cur.rpartition("/")[0]
+    return changed_dirs
+
+
 def affected_recorded_items(
     root: Path,
     changed_paths: Sequence[str],
     *,
+    before: str = "",
     store: git.StateStore | None = None,
     bases: Sequence[str] = (MAIN,),
     legs: Sequence[str] = (),
@@ -5843,24 +6147,18 @@ def affected_recorded_items(
     Scans recorded item-level rows under ``proved/<base>/<leg>`` (and
     ``proved-local`` when *local* is true) for any item whose newest
     read-set's ``files`` or ``absent`` intersects *changed_paths*, or
-    whose recorded ``dirs`` digest changed for an ancestor of a changed
-    path. Missing refs return ``({}, "")``; a real store read failure
-    returns ``({}, reason)`` so callers fail open.
+    whose recorded ``dirs`` digest changed for a directory whose direct
+    entry listing changed. Missing refs return ``({}, "")``; a real store
+    read failure returns ``({}, reason)`` so callers fail open.
     """
     if not changed_paths:
         return {}, ""
     from livery.workshop._ci_context import state_store
 
-    changed_set = {_normalize_relpath(p) for p in changed_paths if p}
+    changed_set = frozenset(_normalize_relpath(p) for p in changed_paths if p)
     if not changed_set:
         return {}, ""
-    changed_ancestors: set[str] = set()
-    for rel in changed_set:
-        cur = rel.rpartition("/")[0]
-        while cur:
-            changed_ancestors.add(cur)
-            cur = cur.rpartition("/")[0]
-        changed_ancestors.add(".")
+    changed_ancestors = _changed_listing_dirs(root, changed_set, before=before)
     target_store = state_store(root) if store is None else store
     dir_cache: dict[str, str] = {}
 
@@ -6238,6 +6536,109 @@ def stamp_batch_proved_trees(
                 f" (+{len(rows) - 1} member(s), {len(normalized_legs)} leg(s))"
             ),
         )
+
+
+def is_tree_proved(
+    root: Path,
+    tree_id: str,
+    *,
+    expected_legs: Sequence[str] | None = None,
+    store: git.StateStore | None = None,
+    fetch: bool = True,
+) -> bool:
+    """Return True when *tree_id* has a green non-degraded ``proved/trees`` stamp.
+
+    Reads ``workshop.toml`` without judging extension tables so isolated
+    runners (such as the merge queue) can call this without workspace
+    extensions installed. Rejects trees when any package has an active escape,
+    when the stamp is degraded, or when any required leg is absent.
+
+    Args:
+        root: Workspace root directory containing ``workshop.toml``.
+        tree_id: Git tree object SHA to verify.
+        expected_legs: Explicit required ``check-<runner>-<version>`` leg labels.
+            Derived unjudged from ``workshop.toml`` when omitted.
+        store: Optional state store override.
+        fetch: Whether to open a remote snapshot fetching ``proved/trees`` and
+            ``escapes`` before reading.
+
+    Returns:
+        True only when *tree_id* is verified green and non-degraded across
+        every expected leg.
+    """
+    if not tree_id:
+        return False
+    from contextlib import nullcontext
+
+    from livery.footman import Failed
+    from livery.workshop._ci_context import state_store
+    from livery.workshop._contract import load_contract_unjudged
+    from livery.workshop._pythons import gate_pythons_unjudged
+    from livery.workshop._runners import allowed_runners
+
+    contract_path = root / "workshop.toml"
+    ci: Mapping[str, Any] = {}
+    if contract_path.is_file():
+        try:
+            loaded = load_contract_unjudged(contract_path)
+            raw_ci = loaded.get("ci")
+            if isinstance(raw_ci, Mapping):
+                ci = raw_ci
+        except (Failed, OSError, UnicodeDecodeError):
+            return False
+    if expected_legs is not None:
+        required = tuple(leg for leg in expected_legs if leg)
+    else:
+        if not contract_path.is_file():
+            return False
+        raw_runners = ci.get("runners")
+        runners = (
+            [str(r) for r in raw_runners if str(r)]
+            if isinstance(raw_runners, list) and raw_runners
+            else ["ubuntu-latest"]
+        )
+        versions = gate_pythons_unjudged(root)
+        required = tuple(
+            f"check-{runner}-{version}" for runner in runners for version in versions
+        )
+    if not required:
+        return False
+    known = allowed_runners(ci) if ci else ()
+    target_store = state_store(root) if store is None else store
+    snap_ctx = (
+        git.remote_snapshot(target_store, fetch=(TREES.name, ESCAPES.name))
+        if fetch
+        else nullcontext()
+    )
+    try:
+        with snap_ctx:
+            escaped, escaped_why = active_escaped_packages(root, store=target_store)
+            if escaped_why or escaped:
+                return False
+            proved_tree, why = read_proved_tree(root, tree_id, store=target_store)
+            if why or proved_tree is None:
+                return False
+            if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
+                if not proved_tree.batch_tree:
+                    return False
+                batch_tip, tip_why = read_proved_tree(
+                    root, proved_tree.batch_tree, store=target_store
+                )
+                if (
+                    tip_why
+                    or batch_tip is None
+                    or batch_tip.kind != PROVED_TREE_DIRECT
+                    or batch_tip.degraded
+                ):
+                    return False
+                valid = non_degraded_legs(batch_tip, known_runners=known)
+                return set(required) <= valid
+            if proved_tree.degraded:
+                return False
+            valid = non_degraded_legs(proved_tree, known_runners=known)
+            return set(required) <= valid
+    except (git.GitError, OSError):
+        return False
 
 
 def is_superseded_on_main(
@@ -6643,8 +7044,6 @@ def _merge_parts_entries_for_promotion(
                 isinstance(old_data, Mapping)
                 and isinstance(new_data, Mapping)
                 and old_data.get("parts") == new_data.get("parts")
-                and old_data.get("owner_closure", "")
-                == new_data.get("owner_closure", "")
             ):
                 current_rows[name] = oid
                 skipped_older.add(name)
@@ -6707,17 +7106,19 @@ def sweep_proved_store(
     now: datetime | None = None,
     store: git.StateStore | None = None,
 ) -> list[str]:
-    """Prune unreferenced ``reads/`` blobs, excess kept parts, and orphaned part blobs.
+    """Prune stale item rows, unreferenced ``reads/`` blobs, and excess kept parts.
 
-    Always inspects the local ``proved-local`` series so orphaned ``reads/``
-    blobs on a developer machine are bounded in-process without rewriting
-    live blob OIDs. When *remote* is true, also inspects every
-    ``proved/<base>/<leg>`` ref (reading only unit rows, never decompressing
-    ``reads/`` blobs) and every ``proved-parts/<ext>/<base>/<leg>`` ref
-    (demoting stale ``main`` current rows outside ``ci.proved-parts.valid-rows``,
-    dropping duplicate, expired, or over-cap kept rows, and pruning unreferenced
-    ``blobs/**`` entries), landing all remote rewrites in a single OID-preserving
-    `git.merge_refs` batch push.
+    Always inspects the local ``proved-local`` series to drop deleted test item
+    rows, stale item rows belonging to packages with ``selection = "off"``, and
+    orphaned ``reads/`` blobs without rewriting live blob OIDs. When *remote*
+    is true, also inspects every ``proved/<base>/<leg>`` ref (dropping stale
+    ``selection = "off"`` item rows on ``main`` and unreferenced ``reads/``
+    blobs without decompressing ``reads/``) and every
+    ``proved-parts/<ext>/<base>/<leg>`` ref (demoting stale ``main`` current
+    rows outside ``ci.proved-parts.valid-rows``, dropping duplicate, expired,
+    or over-cap kept rows, and pruning unreferenced ``blobs/**`` entries),
+    landing all remote rewrites in a single OID-preserving `git.merge_refs`
+    batch push.
     """
     from livery.workshop._ci_context import state_store
 
@@ -6754,8 +7155,27 @@ def sweep_proved_store(
 
         return _rewrite_entries
 
+    ws_suites: tuple[Package, ...] = ()
+    if (root / "workshop.toml").is_file():
+        from livery.workshop._packages import discover_packages, workspace_suite
+
+        try:
+            ws_pkgs_init = discover_packages(root)
+        except (ValueError, OSError):
+            ws_pkgs_init = ()
+        try:
+            ws_unit_init = workspace_suite(root)
+        except (ValueError, OSError):
+            ws_unit_init = None
+        ws_suites = (
+            (*ws_pkgs_init, ws_unit_init) if ws_unit_init is not None else ws_pkgs_init
+        )
+
     def _orphan_reads_op(
-        series: git.Series, *, prune_missing_items: bool = False
+        series: git.Series,
+        *,
+        prune_missing_items: bool = False,
+        prune_selection_off: bool = False,
     ) -> git.RefMerge | None:
         found = series.rows(
             target_store, only=lambda name: not name.startswith(READS_PREFIX)
@@ -6763,13 +7183,23 @@ def sweep_proved_store(
         if found.failed or found.skipped:
             return None
         dead_rows: set[str] = set()
+        off_rows: set[str] = set()
         referenced: set[str] = set()
         for raw in found.rows:
             row = UnitRow.from_dict(raw.data)
-            if prune_missing_items and row.unit:
-                item_rel = row.unit.partition("@")[2]
-                if item_rel.endswith(".py") and not (root / item_rel).is_file():
-                    dead_rows.add(raw.name)
+            item_rel = row.unit.partition("@")[2] if row.unit else ""
+            if (
+                prune_missing_items
+                and item_rel
+                and item_rel.endswith(".py")
+                and not (root / item_rel).is_file()
+            ):
+                dead_rows.add(raw.name)
+                continue
+            if prune_selection_off and item_rel and ws_suites:
+                owner = _owning_package(item_rel, ws_suites)
+                if owner is not None and owner.test_selection == "off":
+                    off_rows.add(raw.name)
                     continue
             for entry in row.entries:
                 if entry.read_set:
@@ -6779,12 +7209,16 @@ def sweep_proved_store(
             for name in found.unread
             if name.startswith(READS_PREFIX) and name not in referenced
         )
-        drop = frozenset(dead_rows) | orphans
+        drop = frozenset(dead_rows) | frozenset(off_rows) | orphans
         if not drop:
             return None
         if dead_rows:
             lines.append(
                 f"  {series.ref}: {verb} {len(dead_rows)} deleted test item row(s)"
+            )
+        if off_rows:
+            lines.append(
+                f"  {series.ref}: {verb} {len(off_rows)} selection=off test item row(s)"
             )
         if orphans:
             lines.append(
@@ -6794,14 +7228,16 @@ def sweep_proved_store(
             source=series.ref,
             target=series.ref,
             message=(
-                f"proved: prune {len(dead_rows)} dead row(s) and"
+                f"proved: prune {len(dead_rows) + len(off_rows)} dead row(s) and"
                 f" {len(orphans)} unreferenced read-set(s)"
             ),
             merge=_make_rewrite(drop),
         )
 
     local_op = _orphan_reads_op(
-        LOCAL, prune_missing_items=(root / "workshop.toml").is_file()
+        LOCAL,
+        prune_missing_items=(root / "workshop.toml").is_file(),
+        prune_selection_off=bool(ws_suites),
     )
     if local_op is not None and not dry_run:
         local_why = git.merge_refs(target_store, [local_op], ci_only=False)
@@ -6919,7 +7355,11 @@ def sweep_proved_store(
     ):
         proved_keys = FAMILY.listed(target_store)
         for key in proved_keys or ():
-            op = _orphan_reads_op(FAMILY.at(*key))
+            base_key = key[0]
+            op = _orphan_reads_op(
+                FAMILY.at(*key),
+                prune_selection_off=(base_key == MAIN and bool(ws_suites)),
+            )
             if op is not None:
                 ops.append(op)
 

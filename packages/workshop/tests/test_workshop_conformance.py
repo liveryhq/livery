@@ -217,6 +217,7 @@ def test_a_declaration_with_an_unknown_key_or_a_dangling_reference_breaks_the_cl
     ]
     declaration.write_text(
         '[phases.lint.acme]\nmain = "acme_kit_extension._steps:judged"\n'
+        "inputs = { always = true }\n"
     )
     assert _names(Subject("acme_kit_extension"), "declaration-validates") == []
 
@@ -267,6 +268,7 @@ def test_a_reference_whose_module_registers_at_import_breaks_the_clause(
     declaration = package / "extension.toml"
     declaration.write_text(
         '[phases.lint.acme]\nmain = "acme_kit_registers._steps:judged"\n'
+        "inputs = { always = true }\n"
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     clause = "references-register-nothing"
@@ -278,6 +280,7 @@ def test_a_reference_whose_module_registers_at_import_breaks_the_clause(
     ]
     declaration.write_text(
         '[phases.lint.acme]\nmain = "acme_kit_registers._pure:judged"\n'
+        "inputs = { always = true }\n"
     )
     assert _names(Subject("acme_kit_registers"), clause) == []
 
@@ -375,7 +378,8 @@ def test_an_unanswered_placeholder_fails_the_kit(
         tmp_path,
         monkeypatch,
         '[phases.lint.acme]\ntools = ["acme"]\n'
-        'main = ["acme", "--cache={cache}", "--into={output}"]\n',
+        'main = ["acme", "--cache={cache}", "--into={output}"]\n'
+        "inputs = { always = true }\n",
     )
     assert _names(subject, clause) == [
         "words-are-answerable: phases.lint.acme: names {output}, which neither the"
@@ -387,7 +391,8 @@ def test_an_unanswered_placeholder_fails_the_kit(
     subject = _words_subject(
         tmp_path,
         monkeypatch,
-        '[phases.lint.acme]\ntools = ["other"]\nmain = ["acme", "{package}"]\n',
+        '[phases.lint.acme]\ntools = ["other"]\nmain = ["acme", "{package}"]\n'
+        "inputs = { always = true }\n",
     )
     assert _names(subject, clause) == [
         "words-are-answerable: phases.lint.acme: runs acme, which its tools do not"
@@ -400,7 +405,8 @@ def test_an_unanswered_placeholder_fails_the_kit(
         tmp_path,
         monkeypatch,
         '[phases.lint.acme]\ntools = ["acme"]\nscope = "package"\n'
-        'main = ["acme", "--cache={cache}", "{package}"]\n',
+        'main = ["acme", "--cache={cache}", "{package}"]\n'
+        "inputs = { always = true }\n",
     )
     assert _names(subject, clause) == []
     # A step's main places {paths} and {arguments} itself: neither is
@@ -409,7 +415,8 @@ def test_an_unanswered_placeholder_fails_the_kit(
         tmp_path,
         monkeypatch,
         '[phases.lint.acme]\ntools = ["other"]\n'
-        'main = ["acme", "{paths}", "{arguments}"]\n',
+        'main = ["acme", "{paths}", "{arguments}"]\n'
+        "inputs = { always = true }\n",
     )
     assert _names(subject, clause) == [
         "words-are-answerable: phases.lint.acme: runs acme, which its tools do not"
@@ -425,7 +432,8 @@ def test_a_matrix_key_absent_from_the_words_fails_the_kit(
     subject = _words_subject(
         tmp_path,
         monkeypatch,
-        '[phases.typecheck.acme]\ntools = ["acme"]\nmain = ["acme"]\n' + matrix,
+        '[phases.typecheck.acme]\ntools = ["acme"]\nmain = ["acme"]\n'
+        "inputs = { always = true }\n" + matrix,
     )
     assert _names(subject, clause) == [
         "words-are-answerable: phases.typecheck.acme: varies platform in its"
@@ -435,7 +443,8 @@ def test_a_matrix_key_absent_from_the_words_fails_the_kit(
         tmp_path,
         monkeypatch,
         '[phases.typecheck.acme]\ntools = ["acme"]\n'
-        'main = ["acme", "--platform={platform}"]\n' + matrix,
+        'main = ["acme", "--platform={platform}"]\n'
+        "inputs = { always = true }\n" + matrix,
     )
     assert _names(subject, clause) == []
 
@@ -601,12 +610,18 @@ def test_the_kit_refuses_a_template_whose_list_composes_nothing(
     )
     # acme.lua's build step composes something in a package; acme.site's
     # lint step does not, and nothing installed declares acme.ghost.
-    lua = '[phases.build.lua]\nmain = "{package}._steps:noop"\n\n'
+    lua = (
+        '[phases.build.lua]\nmain = "{package}._steps:noop"\n'
+        "inputs = { always = true }\n\n"
+    )
     fake_extensions(
         tmp_path,
         monkeypatch,
         lua=lua + templates,
-        site='[phases.lint.site]\nmain = "{package}._steps:noop"\n',
+        site=(
+            '[phases.lint.site]\nmain = "{package}._steps:noop"\n'
+            "inputs = { always = true }\n"
+        ),
     )
     clause = "template-composes"
 

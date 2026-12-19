@@ -54,6 +54,7 @@ from livery.extensions.queue._batch import (
     EvictionRecord,
     GitBatchBuilder,
     GitBatchStateStore,
+    RedTreeRecord,
     batch_provenance_for,
 )
 from livery.forge import (
@@ -65,7 +66,7 @@ from livery.forge import (
     Unsupported,
     classify_merge_refusal,
 )
-from livery.workshop import flaky_failing_units
+from livery.workshop import EVERY_RUNNER_LABEL, flaky_failing_units
 
 if TYPE_CHECKING:
     from livery.extensions.queue._engine import QueueEntry, QueueTickResult
@@ -307,6 +308,8 @@ def _cancel_slots(
 ) -> None:
     """Cancel active CI runs and delete remote branches for *to_cancel*."""
     for slot in to_cancel:
+        if not slot.pushed:
+            continue
         if cancel_runs:
             _cancel_active_runs(repo, slot.tip_sha)
         builder.delete_branch(slot.branch)
@@ -318,7 +321,7 @@ def _write_slots(
     *,
     message: str,
 ) -> None:
-    """Persist *slots* while preserving recorded recent evictions."""
+    """Persist *slots* while preserving recorded recent evictions and red trees."""
     current = state_store.read()
     state_store.write(current.with_slots(slots), message=message)
 
@@ -344,6 +347,94 @@ def _record_eviction(state_store: BatchStateStore, entry: QueueEntry) -> None:
     )
 
 
+def _record_red_tree(
+    state_store: BatchStateStore,
+    active: BatchState,
+    *,
+    detail: str,
+) -> None:
+    """Persist *active*'s synthesized tip tree as known red in ``state_store``."""
+    tip_tree = active.expected_trees[-1] if active.expected_trees else ""
+    if not tip_tree:
+        return
+    record = RedTreeRecord(
+        tree=tip_tree,
+        batch_branch=active.branch,
+        parent_batch=active.parent_batch,
+        extra_bases=active.extra_bases,
+        detail=detail,
+        recorded_at=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+    current = state_store.read()
+    state_store.write(
+        current.with_red_tree(record),
+        message=f"queue: recorded red tree {tip_tree[:12]} ({active.batch_id})",
+    )
+
+
+def _prune_queued(
+    queued: Sequence[PullRequest],
+    actions: Sequence[QueueEntry],
+    *,
+    extra_removed: Sequence[int] = (),
+) -> list[PullRequest]:
+    """Drop PRs already merged or evicted in *actions* or *extra_removed*."""
+    removed = set(extra_removed)
+    for entry in actions:
+        if entry.action in ("merged", "evicted-conflict", "evicted-red"):
+            removed.add(entry.pr_number)
+    if not removed:
+        return list(queued)
+    return [pr for pr in queued if pr.number not in removed]
+
+
+def _has_ready_urgent_pr(
+    repo: Repository,
+    queued: Sequence[PullRequest],
+    *,
+    urgent_label: str,
+    required_context: str,
+    forge_kind: str,
+) -> bool:
+    """Return True only when the FIFO head urgent PR is merge-ready.
+
+    An urgent PR preempts a running normal batch only when it is open, free of
+    merge conflicts and forge recompute states, green on required CI checks,
+    and free of review or governance holds.
+    """
+    from livery.extensions.queue._engine import (
+        _COMPUTING_STATES,
+        _HOLD_STATES,
+        _check_verdict_for,
+        _classify_hold,
+        _is_urgent,
+        _review_hold,
+    )
+
+    if not queued or not _is_urgent(queued[0], urgent_label):
+        return False
+    pr = queued[0]
+    if pr.state != "open" or pr.merged:
+        return False
+    hold_raw = repo.pr.merge_hold(pr.number)
+    hold_state = _classify_hold(hold_raw, forge_kind=forge_kind)
+    if (
+        hold_state in ("conflict", "ci-running")
+        or hold_state in _COMPUTING_STATES
+        or hold_state in _HOLD_STATES
+    ):
+        return False
+    verdict = _check_verdict_for(
+        repo,
+        pr.head_sha,
+        required_context=required_context,
+        base_branch=pr.base_branch,
+    )
+    if verdict.state != "green":
+        return False
+    return not _review_hold(repo, pr, hold_state=hold_state, hold_raw=hold_raw)
+
+
 def _retire_slots(
     repo: Repository,
     active: BatchState,
@@ -355,16 +446,18 @@ def _retire_slots(
     reason: str,
 ) -> None:
     """Retire *active* and cascade-cancel any *downstream* speculative slots."""
-    if cancel_runs:
-        _cancel_active_runs(repo, active.tip_sha)
-    builder.delete_branch(active.branch)
+    if active.pushed:
+        if cancel_runs:
+            _cancel_active_runs(repo, active.tip_sha)
+        builder.delete_branch(active.branch)
     if downstream:
         _cancel_slots(repo, downstream, builder=builder, cancel_runs=True)
-    _write_slots(
-        state_store,
-        (),
-        message=f"queue: cleared batch {active.batch_id} ({reason})",
-    )
+    if state_store.read().slots:
+        _write_slots(
+            state_store,
+            (),
+            message=f"queue: cleared batch {active.batch_id} ({reason})",
+        )
 
 
 def _format_batch_role(
@@ -639,8 +732,9 @@ def _land_batch(
             )
         )
 
-    builder.delete_branch(landing.branch)
-    if not downstream_slots:
+    if landing.pushed:
+        builder.delete_branch(landing.branch)
+    if not downstream_slots and state_store.read().slots:
         _write_slots(
             state_store,
             (),
@@ -651,7 +745,7 @@ def _land_batch(
     return actions, False
 
 
-def _launch_batch(
+def _launch_batch_outcome(
     repo: Repository,
     *,
     base_sha: str,
@@ -670,9 +764,24 @@ def _launch_batch(
     main_branch: str = "",
     upstream_members: Sequence[int] = (),
     speculative_mode: bool = False,
-) -> BatchState | None:
-    """Synthesize, record provenance, push, and persist a new active batch slot."""
-    from livery.extensions.queue._engine import QueueEntry, _evict_conflict
+    tree_proved: Callable[[str], bool] | None = None,
+    forge_kind: str = "",
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[BatchState | None, bool]:
+    """Synthesize a candidate batch, applying known-red and proved-tree fast-paths.
+
+    Returns ``(launched_slot, aborted)``. When a leading slot's synthesized
+    tree is already proved in ``proved/trees``, lands it immediately without
+    pushing a ``livery-queue/*`` branch and returns ``(None, aborted)``. When a
+    synthesized tree is already recorded red in ``state_store``, avoids
+    re-testing it by bisecting immediately (or evicting a size-1 culprit on a
+    leading slot).
+    """
+    from livery.extensions.queue._engine import (
+        QueueEntry,
+        _evict_conflict,
+        _evict_red,
+    )
 
     pr_by_num = {pr.number: pr for pr in candidates}
     members = [
@@ -685,6 +794,8 @@ def _launch_batch(
         )
         for pr in candidates
     ]
+    cur_parent = parent_batch
+    cur_extra = extra_bases
 
     while members:
         synthesized = builder.synthesize(
@@ -715,6 +826,85 @@ def _launch_batch(
             members = next_members
             continue
 
+        tip_tree = synthesized.members[-1].expected_tree if synthesized.members else ""
+        # Skip re-testing synthesized trees already recorded red.
+        red_rec = state_store.read().red_tree_for(tip_tree) if tip_tree else None
+        if red_rec is not None:
+            if len(members) > 1:
+                mid = (len(members) + 1) // 2
+                merged_extra: list[str] = []
+                if (
+                    red_rec.batch_branch
+                    and cur_parent
+                    and cur_parent != red_rec.batch_branch
+                ):
+                    merged_extra.append(cur_parent)
+                if red_rec.parent_batch:
+                    merged_extra.append(red_rec.parent_batch)
+                merged_extra.extend(red_rec.extra_bases)
+                merged_extra.extend(cur_extra)
+                cur_parent = red_rec.batch_branch or cur_parent
+                cur_extra = tuple(
+                    dict.fromkeys(b for b in merged_extra if b and b != cur_parent)
+                )
+                members = members[:mid]
+                continue
+            if not existing_slots:
+                culprit = pr_by_num.get(members[0].number)
+                if culprit is not None:
+                    reason = (
+                        red_rec.detail
+                        or f"synthesized tree {tip_tree[:12]} already recorded red"
+                    )
+                    evicted_red = _evict_red(
+                        repo,
+                        culprit,
+                        label=label,
+                        urgent_label=urgent_label,
+                        failing=reason,
+                    )
+                    _record_eviction(state_store, evicted_red)
+                    actions.append(evicted_red)
+            return None, False
+
+        every_runner = any(
+            EVERY_RUNNER_LABEL in pr_by_num[m.number].labels
+            for m in synthesized.members
+            if m.number in pr_by_num
+        )
+        is_proved = tree_proved is not None and bool(tip_tree) and tree_proved(tip_tree)
+        if is_proved and not existing_slots:
+            fast_batch = BatchState(
+                batch_id=synthesized.batch_id,
+                branch=synthesized.branch,
+                base_sha=synthesized.base_sha,
+                tip_sha=synthesized.tip_sha,
+                status="landing",
+                members=synthesized.members,
+                priority=priority,
+                parent_batch=cur_parent,
+                extra_bases=cur_extra,
+                flaky_retried=False,
+                created_at=datetime.now(UTC).isoformat(timespec="seconds"),
+                every_runner=every_runner,
+                pushed=False,
+            )
+            landed_actions, aborted = _land_batch(
+                repo,
+                fast_batch,
+                base_branch=base_branch,
+                builder=builder,
+                state_store=state_store,
+                label=label,
+                urgent_label=urgent_label,
+                forge_kind=forge_kind,
+                sleep=sleep,
+                downstream_slots=(),
+                note="proved-tree fast-path",
+            )
+            actions.extend(landed_actions)
+            return None, aborted
+
         batch = BatchState(
             batch_id=synthesized.batch_id,
             branch=synthesized.branch,
@@ -723,13 +913,16 @@ def _launch_batch(
             status="running",
             members=synthesized.members,
             priority=priority,
-            parent_batch=parent_batch,
-            extra_bases=extra_bases,
+            parent_batch=cur_parent,
+            extra_bases=cur_extra,
             flaky_retried=False,
             created_at=datetime.now(UTC).isoformat(timespec="seconds"),
+            every_runner=every_runner,
+            pushed=not is_proved,
         )
-        state_store.write_provenance(batch_provenance_for(batch))
-        builder.push_branch(batch.branch, batch.tip_sha)
+        if batch.pushed:
+            state_store.write_provenance(batch_provenance_for(batch))
+            builder.push_branch(batch.branch, batch.tip_sha)
         new_slots = (*existing_slots, batch)
         slot_index = len(new_slots)
         _write_slots(
@@ -746,16 +939,70 @@ def _launch_batch(
             total_slots=len(new_slots),
             speculative_mode=speculative_mode,
         )
+        suffix = (
+            f" (proved tree {tip_tree[:12]}, awaiting upstream)"
+            if not batch.pushed
+            else f" on {batch.branch} ({batch.batch_id})"
+        )
         actions.append(
             QueueEntry(
                 pr_number=batch.members[0].number,
                 action="waiting",
-                detail=f"{role} on {batch.branch} ({batch.batch_id})",
+                detail=f"{role}{suffix}",
                 head_sha=batch.tip_sha,
             )
         )
-        return batch
-    return None
+        return batch, False
+    return None, False
+
+
+def _launch_batch(
+    repo: Repository,
+    *,
+    base_sha: str,
+    base_branch: str,
+    candidates: Sequence[PullRequest],
+    priority: BatchPriority,
+    parent_batch: str,
+    builder: BatchBuilder,
+    state_store: BatchStateStore,
+    label: str,
+    urgent_label: str,
+    actions: list[QueueEntry],
+    existing_slots: Sequence[BatchState] = (),
+    extra_bases: tuple[str, ...] = (),
+    main_sha: str = "",
+    main_branch: str = "",
+    upstream_members: Sequence[int] = (),
+    speculative_mode: bool = False,
+    tree_proved: Callable[[str], bool] | None = None,
+    forge_kind: str = "",
+    sleep: Callable[[float], None] = time.sleep,
+) -> BatchState | None:
+    """Synthesize, record provenance, push, and persist a new active batch slot."""
+    launched, _aborted = _launch_batch_outcome(
+        repo,
+        base_sha=base_sha,
+        base_branch=base_branch,
+        candidates=candidates,
+        priority=priority,
+        parent_batch=parent_batch,
+        builder=builder,
+        state_store=state_store,
+        label=label,
+        urgent_label=urgent_label,
+        actions=actions,
+        existing_slots=existing_slots,
+        extra_bases=extra_bases,
+        main_sha=main_sha,
+        main_branch=main_branch,
+        upstream_members=upstream_members,
+        speculative_mode=speculative_mode,
+        tree_proved=tree_proved,
+        forge_kind=forge_kind,
+        sleep=sleep,
+    )
+    return launched
 
 
 def _collect_ready_prefix(
@@ -949,6 +1196,7 @@ def _fill_speculative_slots(
     repo: Repository,
     active_slots: list[BatchState],
     *,
+    queued: Sequence[PullRequest],
     max_slots: int,
     max_batch_size: int,
     label: str,
@@ -961,16 +1209,18 @@ def _fill_speculative_slots(
     state_store: BatchStateStore,
     flaky_lookup: Callable[[str, str], Sequence[str]] | None,
     actions: list[QueueEntry],
+    tree_proved: Callable[[str], bool] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     """Open downstream speculative trains up to *max_slots* while eligible PRs wait.
 
-    Never opens speculative slots behind a bisecting or landing lead slot,
-    never mixes urgent and normal tiers across slots, never includes or skips
-    past a fork PR, and skips conflicting PRs without evicting them when a
-    candidate has a cross-PR conflict against an upstream slot (stopping if
-    no non-conflicting candidates remain).
+    Never opens speculative slots behind a bisecting, landing, or unpushed
+    proved-tree lead slot, never mixes urgent and normal tiers across slots,
+    never includes or skips past a fork PR, and skips conflicting PRs without
+    evicting them when a candidate has a cross-PR conflict against an upstream
+    slot (stopping if no non-conflicting candidates remain).
     """
-    from livery.extensions.queue._engine import _is_urgent, _queued_prs
+    from livery.extensions.queue._engine import _is_urgent
 
     if not active_slots or len(active_slots) >= max_slots:
         return
@@ -979,11 +1229,17 @@ def _fill_speculative_slots(
         return
 
     tier_urgent = lead.priority == "urgent"
+    if not tier_urgent and _has_ready_urgent_pr(
+        repo,
+        queued,
+        urgent_label=urgent_label,
+        required_context=required_context,
+        forge_kind=forge_kind,
+    ):
+        return
     while len(active_slots) < max_slots:
-        queued = _queued_prs(
-            repo, label=label, urgent_label=urgent_label, base_branch=base_branch
-        )
-        if not tier_urgent and any(_is_urgent(pr, urgent_label) for pr in queued):
+        prev = active_slots[-1]
+        if not prev.pushed:
             break
         assigned = {member.number for slot in active_slots for member in slot.members}
         remaining = [pr for pr in queued if pr.number not in assigned]
@@ -1010,7 +1266,6 @@ def _fill_speculative_slots(
         if not ready:
             break
 
-        prev = active_slots[-1]
         extra_bases = tuple(
             dict.fromkeys(
                 base
@@ -1022,7 +1277,7 @@ def _fill_speculative_slots(
             member.number for slot in active_slots for member in slot.members
         )
         current_main = repo.branch_sha(base_branch) or lead.base_sha
-        launched = _launch_batch(
+        launched, _aborted = _launch_batch_outcome(
             repo,
             base_sha=prev.tip_sha,
             base_branch=prev.branch,
@@ -1040,6 +1295,9 @@ def _fill_speculative_slots(
             main_branch=base_branch,
             upstream_members=upstream_members,
             speculative_mode=True,
+            tree_proved=tree_proved,
+            forge_kind=forge_kind,
+            sleep=sleep,
         )
         if launched is None:
             break
@@ -1064,6 +1322,7 @@ def batched_queue_tick(
     sleep: Callable[[float], None] | None = None,
     flaky_lookup: Callable[[str, str], Sequence[str]] | None = None,
     batch_flaky_lookup: BatchFlakyLookup | None = None,
+    tree_proved: Callable[[str], bool] | None = None,
 ) -> QueueTickResult:
     """Advance the batched or speculative merge queue by one deterministic tick."""
     from livery.extensions.queue._engine import (
@@ -1074,6 +1333,8 @@ def batched_queue_tick(
         _format_flaky_units,
         _handle_merge_refusal,
         _is_urgent,
+        _make_tree_proved,
+        _protection_cache,
         _queued_prs,
     )
 
@@ -1089,204 +1350,80 @@ def batched_queue_tick(
         state_store = GitBatchStateStore(root)
     pause = time.sleep if sleep is None else sleep
     max_slots = max(1, max_speculative) if speculative else 1
+    check_tree_proved = _make_tree_proved(root, tree_proved)
 
     actions: list[QueueEntry] = []
 
-    def _remaining_ids() -> tuple[int, ...]:
-        return tuple(
-            pr.number
-            for pr in _queued_prs(
-                repo,
-                label=label,
-                urgent_label=urgent_label,
-                base_branch=base_branch,
+    with _protection_cache(repo):
+        # 1. Reconcile active slot(s) first (loop handles promotion & cascade).
+        state = state_store.read()
+        slots: list[BatchState] = list(state.slots)
+        queued: list[PullRequest] = list(
+            _queued_prs(
+                repo, label=label, urgent_label=urgent_label, base_branch=base_branch
             )
         )
+        inherited_parent_batch = ""
+        inherited_extra_bases: tuple[str, ...] = ()
 
-    # 1. Reconcile active slot(s) first (loop handles promotion & same-tick cascade).
-    state = state_store.read()
-    slots: list[BatchState] = list(state.slots)
-    queued = _queued_prs(
-        repo, label=label, urgent_label=urgent_label, base_branch=base_branch
-    )
-    while slots:
-        active = slots[0]
-        downstream = slots[1:]
-        if active.status == "landing":
-            landed_actions, aborted = _land_batch(
-                repo,
-                active,
-                base_branch=base_branch,
-                builder=builder,
-                state_store=state_store,
-                label=label,
-                urgent_label=urgent_label,
-                forge_kind=forge_kind,
-                sleep=sleep or time.sleep,
-                downstream_slots=downstream,
-            )
-            actions.extend(landed_actions)
-            if aborted:
-                return QueueTickResult(
-                    actions=tuple(actions), remaining=_remaining_ids()
-                )
-            queued = _queued_prs(
-                repo,
-                label=label,
-                urgent_label=urgent_label,
-                base_branch=base_branch,
-            )
-            if downstream:
-                new_main = repo.branch_sha(base_branch) or ""
-                promoted = replace(
-                    downstream[0], base_sha=new_main or downstream[0].base_sha
-                )
-                slots = [promoted, *downstream[1:]]
-                _write_slots(
-                    state_store,
-                    slots,
-                    message=f"queue: promoted train {promoted.batch_id} to slot 1",
-                )
-                continue
-            slots = []
-            break
+        def _remaining_ids() -> tuple[int, ...]:
+            return tuple(pr.number for pr in queued)
 
-        queued_by_num = {pr.number: pr for pr in queued}
-        current_main = repo.branch_sha(base_branch) or ""
-        has_urgent = any(_is_urgent(pr, urgent_label) for pr in queued)
-        if active.priority == "normal" and has_urgent:
-            _retire_slots(
-                repo,
-                active,
-                downstream,
-                builder=builder,
-                state_store=state_store,
-                cancel_runs=True,
-                reason="preempted by urgent PR",
-            )
-            slots = []
-            break
-
-        stale_reason = _is_batch_stale(
-            repo,
-            active,
-            queued_by_num=queued_by_num,
-            expected_base=current_main,
-            forge_kind=forge_kind,
-        )
-        if stale_reason:
-            _retire_slots(
-                repo,
-                active,
-                downstream,
-                builder=builder,
-                state_store=state_store,
-                cancel_runs=True,
-                reason=stale_reason,
-            )
-            slots = []
-            break
-
-        verdict = _check_verdict_for(
-            repo,
-            active.tip_sha,
-            required_context=required_context,
-            base_branch=base_branch,
-        )
-        if verdict.state == "green":
-            landed_actions, aborted = _land_batch(
-                repo,
-                active,
-                base_branch=base_branch,
-                builder=builder,
-                state_store=state_store,
-                label=label,
-                urgent_label=urgent_label,
-                forge_kind=forge_kind,
-                sleep=sleep or time.sleep,
-                downstream_slots=downstream,
-                note=verdict.note,
-            )
-            actions.extend(landed_actions)
-            if aborted:
-                return QueueTickResult(
-                    actions=tuple(actions), remaining=_remaining_ids()
+        while slots:
+            active = slots[0]
+            downstream = slots[1:]
+            if active.status == "landing":
+                landed_actions, aborted = _land_batch(
+                    repo,
+                    active,
+                    base_branch=base_branch,
+                    builder=builder,
+                    state_store=state_store,
+                    label=label,
+                    urgent_label=urgent_label,
+                    forge_kind=forge_kind,
+                    sleep=pause,
+                    downstream_slots=downstream,
                 )
-            queued = _queued_prs(
-                repo,
-                label=label,
-                urgent_label=urgent_label,
-                base_branch=base_branch,
-            )
-            if downstream:
-                new_main = repo.branch_sha(base_branch) or ""
-                promoted = replace(
-                    downstream[0], base_sha=new_main or downstream[0].base_sha
+                actions.extend(landed_actions)
+                queued = _prune_queued(
+                    queued,
+                    landed_actions,
+                    extra_removed=()
+                    if aborted
+                    else tuple(m.number for m in active.members),
                 )
-                slots = [promoted, *downstream[1:]]
-                _write_slots(
-                    state_store,
-                    slots,
-                    message=f"queue: promoted train {promoted.batch_id} to slot 1",
-                )
-                continue
-            slots = []
-            break
-
-        if verdict.state == "pending":
-            live_failure = _active_failing_jobs(
-                repo, active.tip_sha, required_context=required_context
-            )
-            if live_failure is not None and len(active.members) == 1:
-                if (
-                    not active.flaky_retried
-                    and live_failure.run is not None
-                    and live_failure.attempts <= 1
-                ):
-                    flaky = _lookup_batch_flaky(
-                        active,
-                        root=root,
-                        flaky_lookup=flaky_lookup,
-                        batch_flaky_lookup=batch_flaky_lookup,
+                if aborted:
+                    return QueueTickResult(
+                        actions=tuple(actions), remaining=_remaining_ids()
                     )
-                    if flaky:
-                        if live_failure.run.status != "completed":
-                            with contextlib.suppress(ForgeError, Unsupported):
-                                repo.checks.cancel_run(live_failure.run.id)
-                        names = _format_flaky_units(flaky)
-                        try:
-                            repo.checks.rerun(live_failure.run.id)
-                        except (ForgeError, Unsupported):
-                            flaky_detail = (
-                                f"cancelling flagged flaky unit(s)"
-                                f" in batch {active.batch_id} before rerun: {names}"
-                            )
-                        else:
-                            updated_slot = replace(active, flaky_retried=True)
-                            _write_slots(
-                                state_store,
-                                (updated_slot, *downstream),
-                                message=(
-                                    f"queue: flaky rerun for batch {active.batch_id}"
-                                ),
-                            )
-                            flaky_detail = (
-                                f"re-running flagged flaky unit(s)"
-                                f" in batch {active.batch_id}: {names}"
-                            )
-                        actions.append(
-                            QueueEntry(
-                                pr_number=active.members[0].number,
-                                action="waiting",
-                                detail=flaky_detail,
-                                head_sha=active.tip_sha,
-                            )
-                        )
-                        return QueueTickResult(
-                            actions=tuple(actions), remaining=_remaining_ids()
-                        )
+                if downstream:
+                    new_main = repo.branch_sha(base_branch) or ""
+                    promoted = replace(
+                        downstream[0], base_sha=new_main or downstream[0].base_sha
+                    )
+                    slots = [promoted, *downstream[1:]]
+                    _write_slots(
+                        state_store,
+                        slots,
+                        message=f"queue: promoted train {promoted.batch_id} to slot 1",
+                    )
+                    continue
+                if active.parent_batch:
+                    inherited_parent_batch = active.parent_batch
+                    inherited_extra_bases = active.extra_bases
+                slots = []
+                break
 
-                early_culprit = queued_by_num[active.members[0].number]
+            queued_by_num = {pr.number: pr for pr in queued}
+            current_main = repo.branch_sha(base_branch) or ""
+            if active.priority == "normal" and _has_ready_urgent_pr(
+                repo,
+                queued,
+                urgent_label=urgent_label,
+                required_context=required_context,
+                forge_kind=forge_kind,
+            ):
                 _retire_slots(
                     repo,
                     active,
@@ -1294,157 +1431,415 @@ def batched_queue_tick(
                     builder=builder,
                     state_store=state_store,
                     cancel_runs=True,
-                    reason=f"evicted PR #{active.members[0].number} (early fail)",
-                )
-                evicted_early = _evict_red(
-                    repo,
-                    early_culprit,
-                    label=label,
-                    urgent_label=urgent_label,
-                    failing=live_failure.detail,
-                )
-                _record_eviction(state_store, evicted_early)
-                actions.append(evicted_early)
-                queued = _queued_prs(
-                    repo,
-                    label=label,
-                    urgent_label=urgent_label,
-                    base_branch=base_branch,
+                    reason="preempted by urgent PR",
                 )
                 slots = []
                 break
 
-            # Reconcile downstream speculative slots for staleness without
-            # disturbing the healthy lead slot.
-            for idx in range(1, len(slots)):
-                ds_stale = _is_batch_stale(
+            stale_reason = _is_batch_stale(
+                repo,
+                active,
+                queued_by_num=queued_by_num,
+                expected_base=current_main,
+                forge_kind=forge_kind,
+            )
+            if stale_reason:
+                _retire_slots(
                     repo,
-                    slots[idx],
-                    queued_by_num=queued_by_num,
-                    expected_base=slots[idx - 1].tip_sha,
-                    forge_kind=forge_kind,
-                )
-                if ds_stale:
-                    _cancel_slots(repo, slots[idx:], builder=builder, cancel_runs=True)
-                    slots = slots[:idx]
-                    _write_slots(
-                        state_store,
-                        slots,
-                        message=(
-                            f"queue: cancelled stale speculative slot(s) ({ds_stale})"
-                        ),
-                    )
-                    break
-
-            if speculative and len(slots) < max_slots and live_failure is None:
-                _fill_speculative_slots(
-                    repo,
-                    slots,
-                    max_slots=max_slots,
-                    max_batch_size=max_batch_size,
-                    label=label,
-                    urgent_label=urgent_label,
-                    required_context=required_context,
-                    base_branch=base_branch,
-                    forge_kind=forge_kind,
-                    root=root,
+                    active,
+                    downstream,
                     builder=builder,
                     state_store=state_store,
-                    flaky_lookup=flaky_lookup,
-                    actions=actions,
+                    cancel_runs=True,
+                    reason=stale_reason,
                 )
-            role = _format_batch_role(
-                1,
-                slots[0],
-                total_slots=len(slots),
-                speculative_mode=speculative,
-                failing_jobs=live_failure.job_names if live_failure is not None else (),
-            )
-            waiting_detail = (
-                f"failing ({live_failure.detail}); waiting for run to finish"
-                if live_failure is not None
-                else (verdict.detail or f"waiting for {required_context}")
-            )
-            actions.append(
-                QueueEntry(
-                    pr_number=active.members[0].number,
-                    action="waiting",
-                    detail=f"{role} on {active.branch}: {waiting_detail}",
-                    head_sha=active.tip_sha,
-                )
-            )
-            return QueueTickResult(actions=tuple(actions), remaining=_remaining_ids())
+                slots = []
+                break
 
-        if verdict.state == "unfinished":
-            if verdict.unfinished_run is not None and verdict.attempts <= 1:
-                try:
-                    repo.checks.rerun(verdict.unfinished_run.id)
-                except ForgeError:
-                    detail = f"unfinished batch check ({verdict.detail}); waiting"
-                else:
-                    detail = f"re-running unfinished batch check ({verdict.detail})"
-                actions.append(
-                    QueueEntry(
-                        active.members[0].number,
-                        "waiting",
-                        detail,
-                        active.tip_sha,
-                    )
+            # Proved-tree fast-path for active/promoted slots (including
+            # unpushed speculative slots promoted after upstream landed).
+            active_tip_tree = active.expected_trees[-1] if active.expected_trees else ""
+            if active_tip_tree and check_tree_proved(active_tip_tree):
+                if active.pushed:
+                    _cancel_active_runs(repo, active.tip_sha)
+                landed_actions, aborted = _land_batch(
+                    repo,
+                    active,
+                    base_branch=base_branch,
+                    builder=builder,
+                    state_store=state_store,
+                    label=label,
+                    urgent_label=urgent_label,
+                    forge_kind=forge_kind,
+                    sleep=pause,
+                    downstream_slots=downstream,
+                    note="proved-tree fast-path",
                 )
-            else:
-                actions.append(
-                    QueueEntry(
-                        active.members[0].number,
-                        "held",
-                        f"batch check unfinished after rerun ({verdict.detail})",
-                        active.tip_sha,
-                    )
+                actions.extend(landed_actions)
+                queued = _prune_queued(
+                    queued,
+                    landed_actions,
+                    extra_removed=()
+                    if aborted
+                    else tuple(m.number for m in active.members),
                 )
-            return QueueTickResult(actions=tuple(actions), remaining=_remaining_ids())
-
-        # Red verdict: flaky check first (preserving downstream slots across the
-        # single retry), then cascade-cancel downstream slots and evict or bisect.
-        if (
-            not active.flaky_retried
-            and verdict.failed_run is not None
-            and verdict.attempts <= 1
-        ):
-            flaky = _lookup_batch_flaky(
-                active,
-                root=root,
-                flaky_lookup=flaky_lookup,
-                batch_flaky_lookup=batch_flaky_lookup,
-            )
-            if flaky:
-                try:
-                    repo.checks.rerun(verdict.failed_run.id)
-                except (ForgeError, Unsupported):
-                    pass
-                else:
-                    updated_slot = replace(active, flaky_retried=True)
-                    _write_slots(
-                        state_store,
-                        (updated_slot, *downstream),
-                        message=f"queue: flaky rerun for batch {active.batch_id}",
-                    )
-                    names = _format_flaky_units(flaky)
-                    actions.append(
-                        QueueEntry(
-                            pr_number=active.members[0].number,
-                            action="waiting",
-                            detail=(
-                                f"re-running flagged flaky unit(s)"
-                                f" in batch {active.batch_id}: {names}"
-                            ),
-                            head_sha=active.tip_sha,
-                        )
-                    )
+                if aborted:
                     return QueueTickResult(
                         actions=tuple(actions), remaining=_remaining_ids()
                     )
+                if downstream:
+                    new_main = repo.branch_sha(base_branch) or ""
+                    promoted = replace(
+                        downstream[0], base_sha=new_main or downstream[0].base_sha
+                    )
+                    slots = [promoted, *downstream[1:]]
+                    _write_slots(
+                        state_store,
+                        slots,
+                        message=f"queue: promoted train {promoted.batch_id} to slot 1",
+                    )
+                    continue
+                if active.parent_batch:
+                    inherited_parent_batch = active.parent_batch
+                    inherited_extra_bases = active.extra_bases
+                slots = []
+                break
+            if not active.pushed:
+                _retire_slots(
+                    repo,
+                    active,
+                    downstream,
+                    builder=builder,
+                    state_store=state_store,
+                    cancel_runs=False,
+                    reason="proved tree no longer valid; re-synthesizing",
+                )
+                slots = []
+                break
 
-        if len(active.members) == 1:
-            culprit = queued_by_num.get(active.members[0].number)
+            verdict = _check_verdict_for(
+                repo,
+                active.tip_sha,
+                required_context=required_context,
+                base_branch=base_branch,
+            )
+            if verdict.state == "green":
+                landed_actions, aborted = _land_batch(
+                    repo,
+                    active,
+                    base_branch=base_branch,
+                    builder=builder,
+                    state_store=state_store,
+                    label=label,
+                    urgent_label=urgent_label,
+                    forge_kind=forge_kind,
+                    sleep=pause,
+                    downstream_slots=downstream,
+                    note=verdict.note,
+                )
+                actions.extend(landed_actions)
+                queued = _prune_queued(
+                    queued,
+                    landed_actions,
+                    extra_removed=()
+                    if aborted
+                    else tuple(m.number for m in active.members),
+                )
+                if aborted:
+                    return QueueTickResult(
+                        actions=tuple(actions), remaining=_remaining_ids()
+                    )
+                if downstream:
+                    new_main = repo.branch_sha(base_branch) or ""
+                    promoted = replace(
+                        downstream[0], base_sha=new_main or downstream[0].base_sha
+                    )
+                    slots = [promoted, *downstream[1:]]
+                    _write_slots(
+                        state_store,
+                        slots,
+                        message=f"queue: promoted train {promoted.batch_id} to slot 1",
+                    )
+                    continue
+                if active.parent_batch:
+                    inherited_parent_batch = active.parent_batch
+                    inherited_extra_bases = active.extra_bases
+                slots = []
+                break
+
+            if verdict.state == "pending":
+                live_failure = _active_failing_jobs(
+                    repo, active.tip_sha, required_context=required_context
+                )
+                if live_failure is not None and len(active.members) == 1:
+                    if (
+                        not active.flaky_retried
+                        and live_failure.run is not None
+                        and live_failure.attempts <= 1
+                    ):
+                        flaky = _lookup_batch_flaky(
+                            active,
+                            root=root,
+                            flaky_lookup=flaky_lookup,
+                            batch_flaky_lookup=batch_flaky_lookup,
+                        )
+                        if flaky:
+                            if live_failure.run.status != "completed":
+                                with contextlib.suppress(ForgeError, Unsupported):
+                                    repo.checks.cancel_run(live_failure.run.id)
+                            names = _format_flaky_units(flaky)
+                            try:
+                                repo.checks.rerun(live_failure.run.id)
+                            except (ForgeError, Unsupported):
+                                flaky_detail = (
+                                    f"cancelling flagged flaky unit(s)"
+                                    f" in batch {active.batch_id} before rerun: {names}"
+                                )
+                            else:
+                                updated_slot = replace(active, flaky_retried=True)
+                                _write_slots(
+                                    state_store,
+                                    (updated_slot, *downstream),
+                                    message=(
+                                        f"queue: flaky rerun for batch"
+                                        f" {active.batch_id}"
+                                    ),
+                                )
+                                flaky_detail = (
+                                    f"re-running flagged flaky unit(s)"
+                                    f" in batch {active.batch_id}: {names}"
+                                )
+                            actions.append(
+                                QueueEntry(
+                                    pr_number=active.members[0].number,
+                                    action="waiting",
+                                    detail=flaky_detail,
+                                    head_sha=active.tip_sha,
+                                )
+                            )
+                            return QueueTickResult(
+                                actions=tuple(actions), remaining=_remaining_ids()
+                            )
+
+                    _record_red_tree(state_store, active, detail=live_failure.detail)
+                    early_culprit = queued_by_num[active.members[0].number]
+                    _retire_slots(
+                        repo,
+                        active,
+                        downstream,
+                        builder=builder,
+                        state_store=state_store,
+                        cancel_runs=True,
+                        reason=f"evicted PR #{active.members[0].number} (early fail)",
+                    )
+                    evicted_early = _evict_red(
+                        repo,
+                        early_culprit,
+                        label=label,
+                        urgent_label=urgent_label,
+                        failing=live_failure.detail,
+                    )
+                    _record_eviction(state_store, evicted_early)
+                    actions.append(evicted_early)
+                    queued = _prune_queued(queued, (evicted_early,))
+                    if active.parent_batch:
+                        inherited_extra_bases = tuple(
+                            dict.fromkeys((active.parent_batch, *active.extra_bases))
+                        )
+                    slots = []
+                    break
+
+                # Reconcile downstream speculative slots for staleness without
+                # disturbing the healthy lead slot.
+                for idx in range(1, len(slots)):
+                    ds_stale = _is_batch_stale(
+                        repo,
+                        slots[idx],
+                        queued_by_num=queued_by_num,
+                        expected_base=slots[idx - 1].tip_sha,
+                        forge_kind=forge_kind,
+                    )
+                    if ds_stale:
+                        _cancel_slots(
+                            repo, slots[idx:], builder=builder, cancel_runs=True
+                        )
+                        slots = slots[:idx]
+                        _write_slots(
+                            state_store,
+                            slots,
+                            message=(
+                                f"queue: cancelled stale speculative slot(s)"
+                                f" ({ds_stale})"
+                            ),
+                        )
+                        break
+
+                if speculative and len(slots) < max_slots and live_failure is None:
+                    _fill_speculative_slots(
+                        repo,
+                        slots,
+                        queued=queued,
+                        max_slots=max_slots,
+                        max_batch_size=max_batch_size,
+                        label=label,
+                        urgent_label=urgent_label,
+                        required_context=required_context,
+                        base_branch=base_branch,
+                        forge_kind=forge_kind,
+                        root=root,
+                        builder=builder,
+                        state_store=state_store,
+                        flaky_lookup=flaky_lookup,
+                        actions=actions,
+                        tree_proved=check_tree_proved,
+                        sleep=pause,
+                    )
+                role = _format_batch_role(
+                    1,
+                    slots[0],
+                    total_slots=len(slots),
+                    speculative_mode=speculative,
+                    failing_jobs=(
+                        live_failure.job_names if live_failure is not None else ()
+                    ),
+                )
+                waiting_detail = (
+                    f"failing ({live_failure.detail}); waiting for run to finish"
+                    if live_failure is not None
+                    else (verdict.detail or f"waiting for {required_context}")
+                )
+                actions.append(
+                    QueueEntry(
+                        pr_number=active.members[0].number,
+                        action="waiting",
+                        detail=f"{role} on {active.branch}: {waiting_detail}",
+                        head_sha=active.tip_sha,
+                    )
+                )
+                return QueueTickResult(
+                    actions=tuple(actions), remaining=_remaining_ids()
+                )
+
+            if verdict.state == "unfinished":
+                if verdict.unfinished_run is not None and verdict.attempts <= 1:
+                    try:
+                        repo.checks.rerun(verdict.unfinished_run.id)
+                    except ForgeError:
+                        detail = f"unfinished batch check ({verdict.detail}); waiting"
+                    else:
+                        detail = f"re-running unfinished batch check ({verdict.detail})"
+                    actions.append(
+                        QueueEntry(
+                            active.members[0].number,
+                            "waiting",
+                            detail,
+                            active.tip_sha,
+                        )
+                    )
+                else:
+                    actions.append(
+                        QueueEntry(
+                            active.members[0].number,
+                            "held",
+                            f"batch check unfinished after rerun ({verdict.detail})",
+                            active.tip_sha,
+                        )
+                    )
+                return QueueTickResult(
+                    actions=tuple(actions), remaining=_remaining_ids()
+                )
+
+            # Red verdict: flaky check first (preserving downstream slots across the
+            # single retry), then cascade-cancel downstream slots and evict or bisect.
+            if (
+                not active.flaky_retried
+                and verdict.failed_run is not None
+                and verdict.attempts <= 1
+            ):
+                flaky = _lookup_batch_flaky(
+                    active,
+                    root=root,
+                    flaky_lookup=flaky_lookup,
+                    batch_flaky_lookup=batch_flaky_lookup,
+                )
+                if flaky:
+                    try:
+                        repo.checks.rerun(verdict.failed_run.id)
+                    except (ForgeError, Unsupported):
+                        pass
+                    else:
+                        updated_slot = replace(active, flaky_retried=True)
+                        _write_slots(
+                            state_store,
+                            (updated_slot, *downstream),
+                            message=f"queue: flaky rerun for batch {active.batch_id}",
+                        )
+                        names = _format_flaky_units(flaky)
+                        actions.append(
+                            QueueEntry(
+                                pr_number=active.members[0].number,
+                                action="waiting",
+                                detail=(
+                                    f"re-running flagged flaky unit(s)"
+                                    f" in batch {active.batch_id}: {names}"
+                                ),
+                                head_sha=active.tip_sha,
+                            )
+                        )
+                        return QueueTickResult(
+                            actions=tuple(actions), remaining=_remaining_ids()
+                        )
+
+            _record_red_tree(state_store, active, detail=verdict.detail)
+            if len(active.members) == 1:
+                culprit = queued_by_num.get(active.members[0].number)
+                _retire_slots(
+                    repo,
+                    active,
+                    downstream,
+                    builder=builder,
+                    state_store=state_store,
+                    cancel_runs=False,
+                    reason=f"evicted PR #{active.members[0].number}",
+                )
+                if culprit is not None:
+                    evicted_culprit = _evict_red(
+                        repo,
+                        culprit,
+                        label=label,
+                        urgent_label=urgent_label,
+                        failing=verdict.detail,
+                    )
+                    _record_eviction(state_store, evicted_culprit)
+                    actions.append(evicted_culprit)
+                    queued = _prune_queued(queued, (evicted_culprit,))
+                if active.parent_batch:
+                    inherited_extra_bases = tuple(
+                        dict.fromkeys((active.parent_batch, *active.extra_bases))
+                    )
+                slots = []
+                break
+
+            # Prefix-first binary bisect: cascade-cancel downstream and launch
+            # ceil(n/2) left prefix (n=2 -> 1, n=3 -> 2, n=4 -> 2, n=5 -> 3;
+            # always strictly smaller than n) so an odd batch like [ok1, ok2, bad]
+            # lands [ok1, ok2] together in one 2-PR batch before evicting [bad].
+            mid = (len(active.members) + 1) // 2
+            left_prs = [
+                queued_by_num[m.number]
+                for m in active.members[:mid]
+                if m.number in queued_by_num
+            ]
+            bisect_extra = tuple(
+                dict.fromkeys(
+                    b
+                    for b in (
+                        *([active.parent_batch] if active.parent_batch else ()),
+                        *active.extra_bases,
+                    )
+                    if b and b != active.branch
+                )
+            )
             _retire_slots(
                 repo,
                 active,
@@ -1452,220 +1847,216 @@ def batched_queue_tick(
                 builder=builder,
                 state_store=state_store,
                 cancel_runs=False,
-                reason=f"evicted PR #{active.members[0].number}",
+                reason=f"bisecting {len(active.members)} -> {len(left_prs)}",
             )
-            if culprit is not None:
-                evicted_culprit = _evict_red(
+            if left_prs:
+                base_sha = current_main or active.base_sha
+                before_len = len(actions)
+                launched_left, aborted_left = _launch_batch_outcome(
                     repo,
-                    culprit,
+                    base_sha=base_sha,
+                    base_branch=base_branch,
+                    candidates=left_prs,
+                    priority=active.priority,
+                    parent_batch=active.branch,
+                    extra_bases=bisect_extra,
+                    builder=builder,
+                    state_store=state_store,
                     label=label,
                     urgent_label=urgent_label,
-                    failing=verdict.detail,
+                    actions=actions,
+                    speculative_mode=speculative,
+                    tree_proved=check_tree_proved,
+                    forge_kind=forge_kind,
+                    sleep=pause,
                 )
-                _record_eviction(state_store, evicted_culprit)
-                actions.append(evicted_culprit)
-            queued = _queued_prs(
-                repo,
-                label=label,
-                urgent_label=urgent_label,
-                base_branch=base_branch,
-            )
+                queued = _prune_queued(queued, actions[before_len:])
+                if launched_left is not None or aborted_left:
+                    return QueueTickResult(
+                        actions=tuple(actions), remaining=_remaining_ids()
+                    )
+                # Left half landed via proved/trees or evicted via red_trees:
+                # preserve bisect provenance and continue in this tick.
+                if any(a.action == "evicted-red" for a in actions[before_len:]):
+                    inherited_extra_bases = tuple(
+                        dict.fromkeys((active.branch, *bisect_extra))
+                    )
+                else:
+                    inherited_parent_batch = active.branch
+                    inherited_extra_bases = bisect_extra
             slots = []
             break
 
-        # Prefix-first binary bisect: cascade-cancel downstream and launch
-        # ceil(n/2) left prefix (n=2 -> 1, n=3 -> 2, n=4 -> 2, n=5 -> 3;
-        # always strictly smaller than n) so an odd batch like [ok1, ok2, bad]
-        # lands [ok1, ok2] together in one 2-PR batch before evicting [bad].
-        mid = (len(active.members) + 1) // 2
-        left_prs = [
-            queued_by_num[m.number]
-            for m in active.members[:mid]
-            if m.number in queued_by_num
-        ]
-        _retire_slots(
-            repo,
-            active,
-            downstream,
-            builder=builder,
-            state_store=state_store,
-            cancel_runs=False,
-            reason=f"bisecting {len(active.members)} -> {len(left_prs)}",
-        )
-        if left_prs:
-            base_sha = current_main or active.base_sha
-            _launch_batch(
-                repo,
-                base_sha=base_sha,
-                base_branch=base_branch,
-                candidates=left_prs,
-                priority=active.priority,
-                parent_batch=active.branch,
-                builder=builder,
-                state_store=state_store,
-                label=label,
-                urgent_label=urgent_label,
-                actions=actions,
-                speculative_mode=speculative,
-            )
-            return QueueTickResult(actions=tuple(actions), remaining=_remaining_ids())
-        queued = _queued_prs(
-            repo,
-            label=label,
-            urgent_label=urgent_label,
-            base_branch=base_branch,
-        )
-        slots = []
-        break
+        # 2. No active batch: fork fallback, fast-path, settle window, or batch launch.
+        settled_once = False
+        while queued:
+            if queued[0].is_fork:
+                entry, keep_going = _serial_step_for_fork(
+                    repo,
+                    queued[0],
+                    label=label,
+                    urgent_label=urgent_label,
+                    required_context=required_context,
+                    forge_kind=forge_kind,
+                    root=root,
+                    flaky_lookup=flaky_lookup,
+                )
+                actions.append(entry)
+                queued = _prune_queued(queued, (entry,))
+                if not keep_going:
+                    return QueueTickResult(
+                        actions=tuple(actions), remaining=_remaining_ids()
+                    )
+                continue
 
-    # 2. No active batch: fork fallback, fast-path, settle window, or batch launch.
-    settled_once = False
-    while queued:
-        if queued[0].is_fork:
-            entry, keep_going = _serial_step_for_fork(
+            before_collect = len(actions)
+            ready, halted = _collect_ready_prefix(
                 repo,
-                queued[0],
+                queued,
+                max_batch_size=max_batch_size,
                 label=label,
                 urgent_label=urgent_label,
                 required_context=required_context,
                 forge_kind=forge_kind,
                 root=root,
                 flaky_lookup=flaky_lookup,
+                actions=actions,
+                state_store=state_store,
             )
-            actions.append(entry)
-            if not keep_going:
+            queued = _prune_queued(queued, actions[before_collect:])
+            if halted:
                 return QueueTickResult(
                     actions=tuple(actions), remaining=_remaining_ids()
                 )
-            queued = _queued_prs(
-                repo, label=label, urgent_label=urgent_label, base_branch=base_branch
-            )
-            continue
+            if not ready:
+                continue
 
-        ready, halted = _collect_ready_prefix(
-            repo,
-            queued,
-            max_batch_size=max_batch_size,
-            label=label,
-            urgent_label=urgent_label,
-            required_context=required_context,
-            forge_kind=forge_kind,
-            root=root,
-            flaky_lookup=flaky_lookup,
-            actions=actions,
-            state_store=state_store,
-        )
-        if halted:
-            return QueueTickResult(actions=tuple(actions), remaining=_remaining_ids())
-        if not ready:
-            queued = _queued_prs(
-                repo, label=label, urgent_label=urgent_label, base_branch=base_branch
-            )
-            continue
+            base_sha = repo.branch_sha(base_branch) or ""
+            urgent_tier = _is_urgent(ready[0], urgent_label)
 
-        base_sha = repo.branch_sha(base_branch) or ""
-        urgent_tier = _is_urgent(ready[0], urgent_label)
-
-        # Single-PR up-to-date fast-path: zero settle sleep, zero batch branch.
-        if (
-            len(ready) == 1
-            and builder.is_up_to_date(base_sha, ready[0])
-            and not repo.pr.is_behind(ready[0].number)
-        ):
-            pr = ready[0]
-            try:
-                repo.pr.merge_now(
-                    pr.number,
-                    title=_neutralize_skip_ci(pr.title),
-                    message=_neutralize_skip_ci(pr.body),
-                    expected_head=pr.head_sha,
-                )
-            except ForgeError as exc:
-                outcome = _handle_merge_refusal(
-                    repo,
-                    pr,
-                    exc,
-                    label=label,
-                    urgent_label=urgent_label,
-                    required_context=required_context,
-                    forge_kind=forge_kind,
-                    root=root,
-                    flaky_lookup=flaky_lookup,
-                )
-                _record_eviction(state_store, outcome)
-                actions.append(outcome)
-                if outcome.action not in ("merged", "evicted-conflict", "evicted-red"):
-                    return QueueTickResult(
-                        actions=tuple(actions), remaining=_remaining_ids()
+            # Single-PR up-to-date fast-path: zero settle sleep, zero batch branch.
+            if (
+                len(ready) == 1
+                and builder.is_up_to_date(base_sha, ready[0])
+                and not repo.pr.is_behind(ready[0].number)
+            ):
+                pr = ready[0]
+                try:
+                    repo.pr.merge_now(
+                        pr.number,
+                        title=_neutralize_skip_ci(pr.title),
+                        message=_neutralize_skip_ci(pr.body),
+                        expected_head=pr.head_sha,
                     )
-            else:
-                actions.append(
-                    QueueEntry(
+                except ForgeError as exc:
+                    outcome = _handle_merge_refusal(
+                        repo,
+                        pr,
+                        exc,
+                        label=label,
+                        urgent_label=urgent_label,
+                        required_context=required_context,
+                        forge_kind=forge_kind,
+                        root=root,
+                        flaky_lookup=flaky_lookup,
+                    )
+                    _record_eviction(state_store, outcome)
+                    actions.append(outcome)
+                    queued = _prune_queued(queued, (outcome,))
+                    if outcome.action not in (
+                        "merged",
+                        "evicted-conflict",
+                        "evicted-red",
+                    ):
+                        return QueueTickResult(
+                            actions=tuple(actions), remaining=_remaining_ids()
+                        )
+                else:
+                    merged_entry = QueueEntry(
                         pr_number=pr.number,
                         action="merged",
                         detail=f"merged into {pr.base_branch} (fast-path)",
                         head_sha=pr.head_sha,
                     )
+                    actions.append(merged_entry)
+                    queued = _prune_queued(queued, (merged_entry,))
+                continue
+
+            # In-runner settle window for partial non-urgent fresh batches.
+            if (
+                not settled_once
+                and not urgent_tier
+                and len(ready) < max_batch_size
+                and batch_window_seconds > 0
+            ):
+                settled_once = True
+                pause(batch_window_seconds)
+                queued = list(
+                    _queued_prs(
+                        repo,
+                        label=label,
+                        urgent_label=urgent_label,
+                        base_branch=base_branch,
+                    )
                 )
-            queued = _queued_prs(
-                repo, label=label, urgent_label=urgent_label, base_branch=base_branch
-            )
-            continue
+                continue
 
-        # In-runner settle window for partial non-urgent fresh batches.
-        if (
-            not settled_once
-            and not urgent_tier
-            and len(ready) < max_batch_size
-            and batch_window_seconds > 0
-        ):
-            settled_once = True
-            pause(batch_window_seconds)
-            queued = _queued_prs(
-                repo, label=label, urgent_label=urgent_label, base_branch=base_branch
+            priority: BatchPriority = "urgent" if urgent_tier else "normal"
+            launch_parent = inherited_parent_batch
+            launch_extra = inherited_extra_bases
+            inherited_parent_batch = ""
+            inherited_extra_bases = ()
+            before_launch = len(actions)
+            launched, aborted = _launch_batch_outcome(
+                repo,
+                base_sha=base_sha,
+                base_branch=base_branch,
+                candidates=ready,
+                priority=priority,
+                parent_batch=launch_parent,
+                extra_bases=launch_extra,
+                builder=builder,
+                state_store=state_store,
+                label=label,
+                urgent_label=urgent_label,
+                actions=actions,
+                speculative_mode=speculative,
+                tree_proved=check_tree_proved,
+                forge_kind=forge_kind,
+                sleep=pause,
             )
-            continue
-
-        priority: BatchPriority = "urgent" if urgent_tier else "normal"
-        launched = _launch_batch(
-            repo,
-            base_sha=base_sha,
-            base_branch=base_branch,
-            candidates=ready,
-            priority=priority,
-            parent_batch="",
-            builder=builder,
-            state_store=state_store,
-            label=label,
-            urgent_label=urgent_label,
-            actions=actions,
-            speculative_mode=speculative,
-        )
-        if launched is not None:
-            active_slots = [launched]
-            if speculative and max_slots > 1:
-                _fill_speculative_slots(
-                    repo,
-                    active_slots,
-                    max_slots=max_slots,
-                    max_batch_size=max_batch_size,
-                    label=label,
-                    urgent_label=urgent_label,
-                    required_context=required_context,
-                    base_branch=base_branch,
-                    forge_kind=forge_kind,
-                    root=root,
-                    builder=builder,
-                    state_store=state_store,
-                    flaky_lookup=flaky_lookup,
-                    actions=actions,
+            queued = _prune_queued(queued, actions[before_launch:])
+            if aborted:
+                return QueueTickResult(
+                    actions=tuple(actions), remaining=_remaining_ids()
                 )
-            return QueueTickResult(actions=tuple(actions), remaining=_remaining_ids())
-        queued = _queued_prs(
-            repo, label=label, urgent_label=urgent_label, base_branch=base_branch
-        )
+            if launched is not None:
+                active_slots = [launched]
+                if speculative and max_slots > 1:
+                    _fill_speculative_slots(
+                        repo,
+                        active_slots,
+                        queued=queued,
+                        max_slots=max_slots,
+                        max_batch_size=max_batch_size,
+                        label=label,
+                        urgent_label=urgent_label,
+                        required_context=required_context,
+                        base_branch=base_branch,
+                        forge_kind=forge_kind,
+                        root=root,
+                        builder=builder,
+                        state_store=state_store,
+                        flaky_lookup=flaky_lookup,
+                        actions=actions,
+                        tree_proved=check_tree_proved,
+                        sleep=pause,
+                    )
+                return QueueTickResult(
+                    actions=tuple(actions), remaining=_remaining_ids()
+                )
 
-    return QueueTickResult(actions=tuple(actions), remaining=_remaining_ids())
+        return QueueTickResult(actions=tuple(actions), remaining=_remaining_ids())
 
 
 def active_batch_lookup(

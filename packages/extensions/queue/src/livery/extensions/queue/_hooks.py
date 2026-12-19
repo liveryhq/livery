@@ -16,7 +16,11 @@ from pathlib import Path
 import livery.footman as footman
 from livery import git
 from livery.extensions.queue._batch import GitBatchStateStore
-from livery.extensions.queue._engine import queue_status, read_queue_config
+from livery.extensions.queue._engine import (
+    _protection_cache,
+    queue_status,
+    read_queue_config,
+)
 from livery.footman import fail
 from livery.forge import ForgeError, PullRequest, Repository, Unsupported
 from livery.workshop import (
@@ -140,16 +144,18 @@ def _queue_verdict(repo: Repository, root: Path, pr: PullRequest) -> Verdict | N
             detail=f"PR #{pr.number} evicted from queue: {eviction.reason}",
             pr_number=pr.number,
         )
-    entries = queue_status(
-        repo,
-        label=cfg.label,
-        urgent_label=cfg.urgent_label,
-        required_context=cfg.required_context,
-        base_branch=pr.base_branch,
-        forge_kind=cfg.forge_kind,
-        root=root,
-        mode=cfg.mode,
-    )
+    with _protection_cache(repo):
+        entries = queue_status(
+            repo,
+            label=cfg.label,
+            urgent_label=cfg.urgent_label,
+            required_context=cfg.required_context,
+            base_branch=pr.base_branch,
+            forge_kind=cfg.forge_kind,
+            root=root,
+            mode=cfg.mode,
+            pr_number=pr.number,
+        )
     entry = next((item for item in entries if item.pr_number == pr.number), None)
     if entry is None:
         return None

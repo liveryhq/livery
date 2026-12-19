@@ -11,6 +11,10 @@ on:
     branches: [main, 'livery-queue/**']
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   # Decide each check leg's shard count from its selected test items. A
   # leg whose selected items fit in fewer shards than [ci] shards starts
@@ -34,14 +38,16 @@ jobs:
         with:
           version: "0.13.12"
           enable-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
-          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-3.14-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-3.14-
       - name: Enter the workspace
         env:
+          UV_PYTHON: "3.14"
           WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SKIP_TOOLS: "1"
         run: bash setup.sh github
       - id: legs
         name: Plan check legs
@@ -88,9 +94,20 @@ jobs:
         with:
           version: "0.13.12"
           enable-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
           key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
           restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
       - name: Enter the workspace
@@ -129,24 +146,53 @@ jobs:
         with:
           version: "0.13.12"
           enable-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
-          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-3.14-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-3.14-
+      - id: tool-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-sub-zensical-${{ runner.os }}-${{ runner.arch }}-aa320000ae9da16c
+          restore-keys: tools-v2-sub-zensical-${{ runner.os }}-${{ runner.arch }}-
+      - id: docs-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .workshop/.cache/zensical
-          key: docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}-${{ github.sha }}
-          restore-keys: |
-            docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}-
-            docs-${{ runner.os }}-${{ runner.arch }}-
+          key: docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}
+          restore-keys: docs-${{ runner.os }}-${{ runner.arch }}-
       - name: Enter the workspace
         env:
+          UV_PYTHON: "3.14"
           WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SYNC_TOOLS: zensical
         run: bash setup.sh github
       - name: Docs
         run: fm ci.run --trigger=pull-request --job=docs
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tool-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-sub-zensical-${{ runner.os }}-${{ runner.arch }}-aa320000ae9da16c
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.docs-cache.outputs.cache-hit != 'true'
+        with:
+          path: .workshop/.cache/zensical
+          key: docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -192,14 +238,16 @@ jobs:
           pattern: site*
           path: site
           merge-multiple: true
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
-          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-3.14-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-3.14-
       - name: Enter the workspace
         env:
+          UV_PYTHON: "3.14"
           WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SKIP_TOOLS: "1"
         run: bash setup.sh github
       - name: Verdict
         env:
@@ -228,14 +276,16 @@ jobs:
         with:
           version: "0.13.12"
           enable-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
-          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-3.14-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-3.14-
       - name: Enter the workspace
         env:
+          UV_PYTHON: "3.14"
           WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SKIP_TOOLS: "1"
         run: bash setup.sh github
       - name: Dispatch release wave
         env:
@@ -296,15 +346,42 @@ jobs:
         with:
           version: "0.13.12"
           enable-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
-          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-3.14-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-3.14-
+      - id: tool-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-19d35908ccc26547
+          restore-keys: tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-
       - name: Enter the workspace
+        env:
+          UV_PYTHON: "3.14"
+          WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SYNC_TOOLS: node
         run: bash setup.sh github
       - name: Build-extensions-site
         run: fm ci.run --trigger=merge --job=build-extensions-site
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tool-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-19d35908ccc26547
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: dest-extensions-site
@@ -324,15 +401,42 @@ jobs:
         with:
           version: "0.13.12"
           enable-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
-          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-3.14-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-3.14-
+      - id: tool-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-19d35908ccc26547
+          restore-keys: tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-
       - name: Enter the workspace
+        env:
+          UV_PYTHON: "3.14"
+          WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SYNC_TOOLS: node
         run: bash setup.sh github
       - name: Build-tools-site
         run: fm ci.run --trigger=merge --job=build-tools-site
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tool-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-19d35908ccc26547
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: dest-tools-site
@@ -352,15 +456,42 @@ jobs:
         with:
           version: "0.13.12"
           enable-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
-          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-3.14-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-3.14-
+      - id: tool-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-19d35908ccc26547
+          restore-keys: tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-
       - name: Enter the workspace
+        env:
+          UV_PYTHON: "3.14"
+          WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SYNC_TOOLS: node
         run: bash setup.sh github
       - name: Build-website
         run: fm ci.run --trigger=merge --job=build-website
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tool-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-19d35908ccc26547
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: dest-website
@@ -436,3 +567,101 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         shell: bash
         run: _t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$" && uv venv --no-config "$_t1" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-extensions-cloudflare.txt && uv pip install --no-config --no-deps --no-index --python "$_t1" ./packages/footman ./packages/forge ./packages/toolroom ./packages/git ./packages/strongroom ./packages/toolroom-env ./packages/workshop ./packages/extensions/cloudflare && uv run --no-config --no-project --python "$_t1" -- python -I -m livery.extensions.cloudflare._entry --kind=workers
+  # Keep main's toolroom and uv caches warm across every [ci] runner so
+  # pull requests and queue runs restore read-only without cache misses.
+  # Exits after lookup-only checks when both primary keys already hit.
+  warm-cache:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: tool-cache-check
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          lookup-only: true
+      - id: uv-cache-check
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-${{ hashFiles('uv.lock') }}
+          lookup-only: true
+      - name: Ensure bash on PATH (Windows)
+        if: runner.os == 'Windows' && (steps.tool-cache-check.outputs.cache-hit != 'true' || steps.uv-cache-check.outputs.cache-hit != 'true')
+        run: |
+          if (-not (Get-Command bash -ErrorAction SilentlyContinue)) {
+            $git = (Get-Command git -ErrorAction SilentlyContinue).Source
+            if ($git) {
+              $root = Split-Path (Split-Path $git)
+              foreach ($sub in 'bin', 'usr\bin') {
+                $dir = Join-Path $root $sub
+                if (Test-Path (Join-Path $dir 'bash.exe')) {
+                  [System.IO.File]::AppendAllLines($env:GITHUB_PATH, [string[]]@($dir))
+                  break
+                }
+              }
+            }
+          }
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        if: steps.tool-cache-check.outputs.cache-hit != 'true' || steps.uv-cache-check.outputs.cache-hit != 'true'
+        with:
+          version: "0.13.12"
+          enable-cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.tool-cache-check.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.tool-cache-check.outputs.cache-hit != 'true' || steps.uv-cache-check.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-
+      - name: Enter the workspace
+        if: steps.tool-cache-check.outputs.cache-hit != 'true' || steps.uv-cache-check.outputs.cache-hit != 'true'
+        env:
+          UV_PYTHON: ${{ matrix.python }}
+          WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SKIP_TOOLS: ${{ steps.tool-cache-check.outputs.cache-hit == 'true' && '1' || '' }}
+        run: bash setup.sh github
+      - name: Prepare caches for save
+        if: steps.tool-cache-check.outputs.cache-hit != 'true' || steps.uv-cache-check.outputs.cache-hit != 'true'
+        run: fm ci.cache.prepare
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.tool-cache-check.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.uv-cache-check.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-${{ hashFiles('uv.lock') }}

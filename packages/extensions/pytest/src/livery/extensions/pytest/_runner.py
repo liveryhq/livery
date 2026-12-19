@@ -893,11 +893,22 @@ def run_items(
     fallback_mode = unrecorded_fallback_mode(root)
     selection: ItemSelection | None = None
     if shadow or select or audit:
+        active_run = ci_run()
+        bound = None
+        if active_run is not None and active_run.shard.count > 1:
+            from livery import git as _git
+
+            try:
+                bound = checkout_time(root)
+            except _git.GitError:
+                bound = None
         selection, shadow_why = shadow_select_items(
             root,
             ordered,
             step=step,
+            run=active_run,
             store=store,
+            before=bound,
             unrecorded_fallback=fallback_mode,
             packages=packages,
         )
@@ -1116,7 +1127,11 @@ def run_items(
             else collected_runs[0].read_set
         )
         assert shared_rs is not None
-        ran_fps[runs[0].item] = "" if shared_rs.unrecorded else shared_rs.fingerprint()
+        ran_fps[runs[0].item] = (
+            ""
+            if shared_rs.unrecorded and not shared_rs.fallback_fingerprint
+            else shared_rs.fingerprint()
+        )
         if effective_record:
             for o in collected_runs:
                 to_record.append((o.item, o.verdict, shared_rs))

@@ -61,7 +61,10 @@ def restored_steps():
 def test_a_requirement_joins_the_package_set_whatever_it_declares(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    site = '[phases.lint.site]\nmain = "{package}._steps:noop"\n'
+    site = (
+        '[phases.lint.site]\nmain = "{package}._steps:noop"\n'
+        "inputs = { always = true }\n"
+    )
     fake_extensions(
         tmp_path,
         monkeypatch,
@@ -377,7 +380,10 @@ def test_the_mount_and_answers_follow_composition_order_whatever_the_list_order(
     from livery.workshop import Query, answer
 
     def checked(tool: str, identity: str = "") -> str:
-        return f'{identity}\n[phases.lint.{tool}]\nmain = "{{package}}._steps:noop"\n'
+        return (
+            f'{identity}\n[phases.lint.{tool}]\nmain = "{{package}}._steps:noop"\n'
+            "inputs = { always = true }\n"
+        )
 
     def styled(name: str) -> str:
         return checked(name) + f'\n[queries."acme.style"]\nvalue = ["{name}"]\n'
@@ -517,6 +523,7 @@ def test_what_composes_a_package_is_read_from_the_declarations(
         keyed='[contract.package.keyed.depth]\ntypes = ["str"]\ndoc = "how deep"\n',
         judge=(
             f'[phases.lint.judge]\nmain = {noop}\nextensions = ["acme.named"]\n'
+            "inputs = { always = true }\n"
             '\n[phases.lint.judge.fragments.".acme"]\ntext = "x"\n'
             'extensions = ["acme.framed"]\n'
         ),
@@ -530,7 +537,7 @@ def test_what_composes_a_package_is_read_from_the_declarations(
         # categories; and a requirement that composes.
         named=PACKAGE,
         framed=PACKAGE,
-        built=f"[phases.build.built]\nmain = {noop}\n",
+        built=f"[phases.build.built]\nmain = {noop}\ninputs = {{ always = true }}\n",
         asked="[queries.public-modules]\nvalue = []\n",
         targeted='[for."acme.quiet".queries.public-modules]\nvalue = []\n',
         categorised='[categories]\nsource = ["lua/**"]\n',
@@ -604,10 +611,11 @@ def test_a_package_listing_an_extension_that_composes_nothing_refuses_saying_so(
         checker=(
             f"[phases.lint.checker]\nmain = {NOOP}\n"
             'extensions = ["acme.python", "acme.conan"]\n'
+            "inputs = { always = true }\n"
         ),
         python=PACKAGE,
         conan=PACKAGE,
-        site=f"[phases.lint.site]\nmain = {NOOP}\n",
+        site=f"[phases.lint.site]\nmain = {NOOP}\ninputs = {{ always = true }}\n",
         quiet=PACKAGE,
     )
     root_contract(tmp_path, "[]")
@@ -639,8 +647,8 @@ def test_the_fix_moves_an_entry_that_composes_nothing_to_the_root_list_with_its_
     fake_package_extensions(
         tmp_path,
         monkeypatch,
-        native=f"[phases.build.native]\nmain = {NOOP}\n",
-        site=f"[phases.lint.site]\nmain = {NOOP}\n",
+        native=f"[phases.build.native]\nmain = {NOOP}\ninputs = {{ always = true }}\n",
+        site=f"[phases.lint.site]\nmain = {NOOP}\ninputs = {{ always = true }}\n",
         zulu=PACKAGE,
     )
     root = tmp_path / "workshop.toml"
@@ -693,13 +701,13 @@ def test_an_entry_whose_requirements_compose_is_kept(
     fake_package_extensions(
         tmp_path,
         monkeypatch,
-        native=f"[phases.build.native]\nmain = {NOOP}\n",
-        site=f"[phases.lint.site]\nmain = {NOOP}\n",
+        native=f"[phases.build.native]\nmain = {NOOP}\ninputs = {{ always = true }}\n",
+        site=f"[phases.lint.site]\nmain = {NOOP}\ninputs = {{ always = true }}\n",
         # A binding's own step judges the workspace, and it requires an
         # extension that composes something in a package.
         binding=(
             PACKAGE + 'requires = ["acme.native", "acme.site"]\n'
-            f"\n[phases.lint.binding]\nmain = {NOOP}\n"
+            f"\n[phases.lint.binding]\nmain = {NOOP}\ninputs = {{ always = true }}\n"
         ),
     )
     root_contract(tmp_path, "[]")

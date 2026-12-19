@@ -53,7 +53,14 @@ def _recorded_steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(_sync, "sync_workspace", _step("content", []))
     monkeypatch.setattr("livery.workshop._tool_tasks.sync_tools", _step("tools"))
 
-    def _prepare(packages: object, root: object, *, offline: bool = False) -> None:
+    def _prepare(
+        packages: object,
+        root: object,
+        *,
+        offline: bool = False,
+        before_venv: bool | None = None,
+    ) -> None:
+        del before_venv
         steps.append("prepare")
         print("  conan: the default profile was detected again")
 

@@ -540,9 +540,23 @@ def _proved_decision(
                         else ()
                     )
                     legs = (_proved.leg_key(run),) if run is not None else ()
+                    before_ref = ""
+                    base_name = (
+                        run.base_ref
+                        if run is not None
+                        and run.event == "pull_request"
+                        and run.base_ref
+                        else ("main" if run is None else "")
+                    )
+                    if base_name:
+                        try:
+                            before_ref = git.merge_base(root, base_name)
+                        except git.GitError:
+                            before_ref = ""
                     item_hits, item_why = _proved.affected_recorded_items(
                         root,
                         changed_paths,
+                        before=before_ref,
                         bases=bases,
                         legs=legs,
                         local=run is None,

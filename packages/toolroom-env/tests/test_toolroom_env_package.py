@@ -130,6 +130,7 @@ def test_the_public_surface_is_pinned() -> None:
         "verify_sk_sshsig",
         "verify_ssh_sshsig",
         "BUILD_FILE",
+        "CACHE_DIRS",
         "build_current",
         "host_key",
         "observations",

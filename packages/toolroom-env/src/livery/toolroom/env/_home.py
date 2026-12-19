@@ -48,6 +48,14 @@ delegated-tool directories). CI workflow renderers embed
 starts a fresh cache instead of staying pinned to a stale primary hit.
 """
 
+CACHE_DIRS: tuple[str, ...] = ("store", "uv", "npm", "dotnet", "graphs", "indexes")
+"""Subdirectories under [livery.toolroom.env.Home][] archived by CI caches.
+
+Excludes ``tools/`` (materialised views re-created offline from
+``store/objects/`` on restore without duplicating store blobs in the cache
+archive), ``locks/``, and ``envs/``.
+"""
+
 TOOLS = "tools"
 """The namespace of installed tools: `tools/<name>@<version>` names the
 extracted archive's tree; write-once, so a version never changes under
@@ -138,6 +146,11 @@ class Home:
     def indexes(self) -> Path:
         """Cached verified index pointers, keys, and rollback high-water state."""
         return self.root / "indexes"
+
+    @property
+    def cache_dirs(self) -> tuple[Path, ...]:
+        """Subdirectories archived by CI caches (excluding ``tools/``)."""
+        return tuple(self.root / name for name in CACHE_DIRS)
 
     def index_dir(self, source: str) -> Path:
         """Per-index cache directory under ``self.indexes`` for *source*."""

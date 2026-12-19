@@ -9,6 +9,7 @@ Standard library only at import time.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import textwrap
 from collections.abc import Mapping, Sequence
@@ -53,6 +54,12 @@ GITHUB_ACTIONS_PINS: dict[str, str] = {
     "cache": _pinned(
         "actions/cache", "55cc8345863c7cc4c66a329aec7e433d2d1c52a9", "v6.1.0"
     ),
+    "cache-restore": _pinned(
+        "actions/cache/restore", "55cc8345863c7cc4c66a329aec7e433d2d1c52a9", "v6.1.0"
+    ),
+    "cache-save": _pinned(
+        "actions/cache/save", "55cc8345863c7cc4c66a329aec7e433d2d1c52a9", "v6.1.0"
+    ),
 }
 
 #: Pinned action SHAs for Gitea Actions (proven on the v4 line).
@@ -81,12 +88,23 @@ ACTION_PINS: dict[CIHostKind, dict[str, str]] = {
 #: The tool store's home on a GitHub Actions runner.
 STORE_HOME = "${{ runner.temp }}/footman/toolroom"
 
+#: The uv wheel cache directory on a GitHub Actions runner.
+UV_CACHE_HOME = "${{ runner.temp }}/uv-cache"
+
 #: Conan's home on a GitHub Actions runner.
 CONAN_HOME = "${{ runner.temp }}/conan"
 
 #: Environment variable telling ``fm sync`` to skip compiling native members
 #: in control-plane and pure-Python CI jobs.
 _SKIP_NATIVE_SYNC_VAR = "WORKSHOP_SKIP_NATIVE_SYNC"
+
+#: Environment variable telling ``fm sync`` and per-command reconcile to
+#: skip external toolroom sync on zero-tool control-plane CI jobs.
+_SKIP_TOOLS_VAR = "WORKSHOP_SKIP_TOOLS"
+
+#: Environment variable carrying a comma-separated tool subset for non-check
+#: CI jobs so ``setup.sh`` passes ``--tools=...`` to ``fm sync --locked``.
+_SYNC_TOOLS_VAR = "WORKSHOP_SYNC_TOOLS"
 
 #: Non-matrix CI jobs that do not execute native package suites.
 _NO_NATIVE_JOBS: frozenset[str] = frozenset(
@@ -342,6 +360,80 @@ def _render_host_step(step: HostStepSpec) -> str:
     return "".join(lines)
 
 
+def _default_python(spec: CIWorkspaceSpec) -> str:
+    """Default Python version for single-runner CI jobs (aligned with gate)."""
+    if spec.gate_pythons:
+        return spec.gate_pythons[0]
+    if spec.python_versions:
+        return spec.python_versions[-1]
+    return ""
+
+
+def _store_cache_paths(spec: CIWorkspaceSpec) -> tuple[str, ...]:
+    """Toolroom cache archive paths (excluding re-materialisable ``tools/``)."""
+    dirs = spec.tool_store_cache_dirs
+    if not dirs:
+        return (STORE_HOME,)
+    return tuple(f"{STORE_HOME}/{name}" for name in dirs)
+
+
+def _format_cache_paths(paths: Sequence[str]) -> str:
+    """Format one or more cache ``path:`` entries at 10-space step indentation."""
+    if len(paths) == 1:
+        return f"          path: {paths[0]}\n"
+    return "          path: |\n" + "".join(f"            {path}\n" for path in paths)
+
+
+def _subset_tag(names: Sequence[str]) -> str:
+    """Deterministic short cache-key segment identifying a tool subset."""
+    ordered = sorted(dict.fromkeys(names))
+    joined = "-".join(ordered)
+    if (
+        joined
+        and len(joined) <= 40
+        and all(ch.isalnum() or ch in ("-", "_") for ch in joined)
+    ):
+        return joined
+    return hashlib.sha256(",".join(ordered).encode("utf-8")).hexdigest()[:12]
+
+
+def _store_cache_key(
+    spec: CIWorkspaceSpec, job: CIJobSpec | None = None
+) -> tuple[str, str]:
+    """Primary cache key and fallback restore prefix for *spec* and *job*."""
+    version = spec.tool_store_cache_version
+    if job is not None and job.tool_cache == "subset" and job.tool_subset:
+        prefix = f"tools-{version}-sub-{_subset_tag(job.tool_subset)}"
+        hash_seg = job.tool_subset_hash or "${{ hashFiles('toolroom.lock') }}"
+        return (
+            f"{prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-{hash_seg}",
+            f"{prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-",
+        )
+    prefix = f"tools-{version}"
+    return (
+        f"{prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}"
+        "-${{ hashFiles('toolroom.lock') }}",
+        f"{prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-",
+    )
+
+
+def _uv_cache_key(spec: CIWorkspaceSpec, *, matrix_python: bool) -> tuple[str, str]:
+    """Primary cache key and fallback restore prefix for ``UV_CACHE_DIR``."""
+    py_seg = "${{ matrix.python }}" if matrix_python else _default_python(spec)
+    prefix = (
+        f"uv-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-{py_seg}"
+        if py_seg
+        else "uv-${{ runner.os }}-${{ runner.arch }}"
+    )
+    return f"{prefix}-${{{{ hashFiles('uv.lock') }}}}", f"{prefix}-"
+
+
+def _step_uses(action: str, *, step_id: str = "") -> str:
+    if step_id:
+        return f"      - id: {step_id}\n        uses: {action}\n"
+    return f"      - uses: {action}\n"
+
+
 def _job_can_run_on_windows(spec: CIWorkspaceSpec, job: CIJobSpec) -> bool:
     """Whether *job* can land on a Windows runner (by name or label map)."""
     if job.matrix == "legs":
@@ -410,62 +502,174 @@ class _ActionsHostBase:
             f"{spec.rung_prefix}{key}: ${{{{ vars.{key} }}}}" for key in spec.env_keys
         ]
 
-    def _setup_uv_step(self, spec: CIWorkspaceSpec) -> str:
+    def _setup_uv_step(self, spec: CIWorkspaceSpec, *, condition: str = "") -> str:
         if not self.supports("action_caches"):
             return ""
-        lines = [f"      - uses: {self._pins['setup-uv']}", "        with:"]
+        lines = [f"      - uses: {self._pins['setup-uv']}"]
+        if condition:
+            lines.append(f"        if: {condition}")
+        lines.append("        with:")
         if spec.uv_pin:
             lines.append(f'          version: "{spec.uv_pin}"')
         lines.append("          enable-cache: false")
         return "\n".join(lines) + "\n"
 
-    def _store_cache_step(self, spec: CIWorkspaceSpec) -> str:
+    def _store_cache_step(
+        self,
+        spec: CIWorkspaceSpec,
+        job: CIJobSpec | None = None,
+        *,
+        step_id: str = "",
+        condition: str = "",
+        lookup_only: bool = False,
+    ) -> str:
         if not self.supports("action_caches"):
             return ""
-        prefix = f"tools-{spec.tool_store_cache_version}"
+        if job is not None and job.tool_cache == "none":
+            return ""
+        key, restore_key = _store_cache_key(spec, job)
+        tail = (
+            "          lookup-only: true\n"
+            if lookup_only
+            else f"          restore-keys: {restore_key}\n"
+        )
         return (
-            f"      - uses: {self._pins['cache']}\n"
-            "        with:\n"
-            f"          path: {STORE_HOME}\n"
-            f"          key: {prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}"
-            "-${{ hashFiles('toolroom.lock') }}\n"
-            f"          restore-keys: {prefix}-"
-            "${{ runner.os }}-${{ runner.arch }}-\n"
+            _step_uses(self._pins["cache-restore"], step_id=step_id)
+            + _if_line(condition)
+            + "        with:\n"
+            + _format_cache_paths(_store_cache_paths(spec))
+            + f"          key: {key}\n"
+            + tail
         )
 
-    def _conan_cache_step(self, spec: CIWorkspaceSpec) -> str:
+    def _store_cache_save_step(
+        self,
+        spec: CIWorkspaceSpec,
+        job: CIJobSpec | None = None,
+        *,
+        condition: str = "",
+    ) -> str:
+        if not self.supports("action_caches"):
+            return ""
+        if job is not None and job.tool_cache == "none":
+            return ""
+        key, _restore_key = _store_cache_key(spec, job)
+        return (
+            f"      - uses: {self._pins['cache-save']}\n"
+            + _if_line(condition)
+            + "        with:\n"
+            + _format_cache_paths(_store_cache_paths(spec))
+            + f"          key: {key}\n"
+        )
+
+    def _uv_cache_restore_step(
+        self,
+        spec: CIWorkspaceSpec,
+        *,
+        matrix_python: bool = False,
+        step_id: str = "",
+        condition: str = "",
+        lookup_only: bool = False,
+    ) -> str:
+        if not self.supports("action_caches"):
+            return ""
+        key, restore_key = _uv_cache_key(spec, matrix_python=matrix_python)
+        tail = (
+            "          lookup-only: true\n"
+            if lookup_only
+            else f"          restore-keys: {restore_key}\n"
+        )
+        return (
+            _step_uses(self._pins["cache-restore"], step_id=step_id)
+            + _if_line(condition)
+            + "        with:\n"
+            + f"          path: {UV_CACHE_HOME}\n"
+            + f"          key: {key}\n"
+            + tail
+        )
+
+    def _uv_cache_save_step(
+        self,
+        spec: CIWorkspaceSpec,
+        *,
+        matrix_python: bool = False,
+        condition: str = "",
+    ) -> str:
+        if not self.supports("action_caches"):
+            return ""
+        key, _restore_key = _uv_cache_key(spec, matrix_python=matrix_python)
+        return (
+            f"      - uses: {self._pins['cache-save']}\n"
+            + _if_line(condition)
+            + "        with:\n"
+            + f"          path: {UV_CACHE_HOME}\n"
+            + f"          key: {key}\n"
+        )
+
+    def _conan_cache_step(self, spec: CIWorkspaceSpec, *, step_id: str = "") -> str:
         if not self.supports("action_caches"):
             return ""
         recipes = ", ".join(f"'{glob}'" for glob in spec.conan_recipe_globs)
         return (
-            f"      - uses: {self._pins['cache']}\n"
-            "        with:\n"
-            f"          path: {CONAN_HOME}\n"
-            "          key: conan-${{ runner.os }}-${{ runner.arch }}"
-            f"-${{{{ hashFiles({recipes}) }}}}\n"
-            "          restore-keys: conan-${{ runner.os }}-${{ runner.arch }}-\n"
+            _step_uses(self._pins["cache-restore"], step_id=step_id)
+            + "        with:\n"
+            + f"          path: {CONAN_HOME}\n"
+            + "          key: conan-${{ runner.os }}-${{ runner.arch }}"
+            + f"-${{{{ hashFiles({recipes}) }}}}\n"
+            + "          restore-keys: conan-${{ runner.os }}-${{ runner.arch }}-\n"
         )
 
-    def cache_step(self, job_name: str, cache_dir: str) -> str:
-        """Render the Actions cache step for *job_name* caching *cache_dir*."""
+    def _conan_cache_save_step(
+        self, spec: CIWorkspaceSpec, *, condition: str = ""
+    ) -> str:
+        if not self.supports("action_caches"):
+            return ""
+        recipes = ", ".join(f"'{glob}'" for glob in spec.conan_recipe_globs)
+        return (
+            f"      - uses: {self._pins['cache-save']}\n"
+            + _if_line(condition)
+            + "        with:\n"
+            + f"          path: {CONAN_HOME}\n"
+            + "          key: conan-${{ runner.os }}-${{ runner.arch }}"
+            + f"-${{{{ hashFiles({recipes}) }}}}\n"
+        )
+
+    def cache_step(self, job_name: str, cache_dir: str, *, step_id: str = "") -> str:
+        """Render the read-only Actions cache restore step for *job_name*."""
         if not self.supports("action_caches") or not cache_dir:
             return ""
         base_prefix = f"{job_name}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}"
-        prefix = f"{base_prefix}-${{{{ hashFiles('uv.lock') }}}}"
+        key = f"{base_prefix}-${{{{ hashFiles('uv.lock') }}}}"
         return (
-            f"      - uses: {self._pins['cache']}\n"
-            "        with:\n"
-            f"          path: {cache_dir}\n"
-            f"          key: {prefix}-${{{{ github.sha }}}}\n"
-            "          restore-keys: |\n"
-            f"            {prefix}-\n"
-            f"            {base_prefix}-\n"
+            _step_uses(self._pins["cache-restore"], step_id=step_id)
+            + "        with:\n"
+            + f"          path: {cache_dir}\n"
+            + f"          key: {key}\n"
+            + f"          restore-keys: {base_prefix}-\n"
         )
 
-    def _job_cache_step(self, job: CIJobSpec) -> str:
-        return self.cache_step(job.name, job.cache_dir)
+    def cache_save_step(
+        self, job_name: str, cache_dir: str, *, condition: str = ""
+    ) -> str:
+        """Render the Actions cache save step for *job_name* caching *cache_dir*."""
+        if not self.supports("action_caches") or not cache_dir:
+            return ""
+        base_prefix = f"{job_name}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}"
+        key = f"{base_prefix}-${{{{ hashFiles('uv.lock') }}}}"
+        return (
+            f"      - uses: {self._pins['cache-save']}\n"
+            + _if_line(condition)
+            + "        with:\n"
+            + f"          path: {cache_dir}\n"
+            + f"          key: {key}\n"
+        )
 
-    def _windows_bash_step(self, spec: CIWorkspaceSpec, job: CIJobSpec) -> str:
+    def _job_cache_step(self, job: CIJobSpec, *, step_id: str = "") -> str:
+        return self.cache_step(job.name, job.cache_dir, step_id=step_id)
+
+    def _windows_bash_step(
+        self, spec: CIWorkspaceSpec, job: CIJobSpec, *, condition: str = ""
+    ) -> str:
         r"""Prepend Git Bash to ``GITHUB_PATH`` on Windows runners when absent.
 
         Stock Git for Windows puts ``Git\cmd`` (not ``Git\bin``) on the
@@ -474,9 +678,14 @@ class _ActionsHostBase:
         """
         if not _job_can_run_on_windows(spec, job):
             return ""
+        effective_if = (
+            _join_if_conditions(["runner.os == 'Windows'", condition])
+            if condition
+            else "runner.os == 'Windows'"
+        )
         return (
             "      - name: Ensure bash on PATH (Windows)\n"
-            "        if: runner.os == 'Windows'\n"
+            f"        if: {effective_if}\n"
             "        run: |\n"
             "          if (-not (Get-Command bash -ErrorAction SilentlyContinue)) {\n"
             "            $git = (Get-Command git"
@@ -501,16 +710,29 @@ class _ActionsHostBase:
         *,
         matrix_python: bool = False,
         skip_native: bool = False,
+        skip_tools: bool = False,
+        skip_tools_expr: str = "",
+        sync_tools: Sequence[str] = (),
+        condition: str = "",
     ) -> str:
         lines: list[str] = []
         if matrix_python:
             lines.append("UV_PYTHON: ${{ matrix.python }}")
+        elif self.supports("action_caches") and (default_py := _default_python(spec)):
+            lines.append(f'UV_PYTHON: "{default_py}"')
         if skip_native:
             lines.append(f'{_SKIP_NATIVE_SYNC_VAR}: "1"')
+        if skip_tools:
+            lines.append(f'{_SKIP_TOOLS_VAR}: "1"')
+        elif skip_tools_expr:
+            lines.append(f"{_SKIP_TOOLS_VAR}: {skip_tools_expr}")
+        if sync_tools:
+            lines.append(f"{_SYNC_TOOLS_VAR}: {','.join(sync_tools)}")
         lines.extend(self._var_lines(spec))
         env = "        env:\n" + "".join(f"          {line}\n" for line in lines)
         return (
             "      - name: Enter the workspace\n"
+            + _if_line(condition)
             + (env if lines else "")
             + "        run: bash setup.sh github\n"
         )
@@ -567,7 +789,9 @@ class _ActionsHostBase:
             lines.extend(line + "\n" for line in with_lines)
         return "".join(lines)
 
-    def _workshop_config_step(self, spec: CIWorkspaceSpec, job: CIJobSpec) -> str:
+    def _workshop_config_step(
+        self, spec: CIWorkspaceSpec, job: CIJobSpec, *, condition: str = ""
+    ) -> str:
         if not spec.workshop_config_repo:
             return ""
         repo = spec.workshop_config_repo
@@ -578,7 +802,8 @@ class _ActionsHostBase:
         )
         return (
             "      - name: Fetch workshop-config\n"
-            "        shell: bash\n"
+            + _if_line(condition)
+            + "        shell: bash\n"
             "        env:\n"
             "          WORKSHOP_CONFIG_CACHE_DIR: ${{ runner.temp }}/workshop-config\n"
             f"          _WC_TOKEN: {token_expr}\n"
@@ -930,8 +1155,12 @@ class _ActionsHostBase:
             )
         )
         lines.append(self._setup_uv_step(spec))
-        lines.append(self._store_cache_step(spec))
-        lines.append(self._enter_step(spec, matrix_python=False, skip_native=True))
+        lines.append(self._uv_cache_restore_step(spec, matrix_python=False))
+        lines.append(
+            self._enter_step(
+                spec, matrix_python=False, skip_native=True, skip_tools=True
+            )
+        )
         lines.extend(
             [
                 "      - id: legs\n",
@@ -983,8 +1212,12 @@ class _ActionsHostBase:
             )
         )
         lines.append(self._setup_uv_step(spec))
-        lines.append(self._store_cache_step(spec))
-        lines.append(self._enter_step(spec, matrix_python=False, skip_native=True))
+        lines.append(self._uv_cache_restore_step(spec, matrix_python=False))
+        lines.append(
+            self._enter_step(
+                spec, matrix_python=False, skip_native=True, skip_tools=True
+            )
+        )
         lines.extend(
             [
                 "      - id: due\n",
@@ -1056,6 +1289,109 @@ class _ActionsHostBase:
             f"          {cmd}\n"
         )
 
+    def _warm_cache_job(self, spec: CIWorkspaceSpec, trigger: CITriggerSpec) -> str:
+        """Render the lightweight ``main``-only cache warming job."""
+        if not self.supports("action_caches") or not spec.runners:
+            return ""
+        runners = tuple(spec.runners)
+        default_py = _default_python(spec)
+        warm_pythons = tuple(spec.gate_pythons) or ((default_py,) if default_py else ())
+        matrix_python = bool(warm_pythons)
+        remapped = _needs_runs_on_remapping(runners, spec.runner_labels)
+        tool_miss = "steps.tool-cache-check.outputs.cache-hit != 'true'"
+        uv_miss = "steps.uv-cache-check.outputs.cache-hit != 'true'"
+        any_miss = f"{tool_miss} || {uv_miss}"
+        warm_job = CIJobSpec(
+            name="warm-cache",
+            trigger=trigger.name,
+            matrix="declared" if matrix_python else "runners",
+            runners=runners,
+            pythons=warm_pythons,
+        )
+        lines = [
+            _comment(
+                "Keep main's toolroom and uv caches warm across every [ci]"
+                " runner so pull requests and queue runs restore read-only"
+                " without cache misses. Exits after lookup-only checks when"
+                " both primary keys already hit.",
+                "  ",
+            ),
+            "  warm-cache:\n",
+            f"    if: {_MAIN_PUSH}\n",
+            "    permissions:\n      contents: read\n",
+            "    strategy:\n      fail-fast: false\n      matrix:\n",
+        ]
+        if remapped:
+            lines.append("        include:\n")
+            for os_label in runners:
+                runs_on_val = _runs_on_yaml(os_label, spec.runner_labels)
+                if warm_pythons:
+                    for python in warm_pythons:
+                        lines.append(
+                            f"          - {{os: {os_label}, runs_on: {runs_on_val},"
+                            f' python: "{python}"}}\n'
+                        )
+                else:
+                    lines.append(
+                        f"          - {{os: {os_label}, runs_on: {runs_on_val}}}\n"
+                    )
+            lines.append("    runs-on: ${{ matrix.runs_on }}\n")
+        else:
+            lines.append(f"        os: [{_csv(runners)}]\n")
+            if warm_pythons:
+                lines.append(f"        python: [{_csv(warm_pythons, quoted=True)}]\n")
+            lines.append("    runs-on: ${{ matrix.os }}\n")
+        if spec.timeout_minutes is not None:
+            lines.append(f"    timeout-minutes: {spec.timeout_minutes}\n")
+        lines.append("    steps:\n")
+        lines.append(self._checkout_step(spec, trigger, warm_job))
+        lines.append(
+            self._store_cache_step(spec, step_id="tool-cache-check", lookup_only=True)
+        )
+        lines.append(
+            self._uv_cache_restore_step(
+                spec,
+                matrix_python=matrix_python,
+                step_id="uv-cache-check",
+                lookup_only=True,
+            )
+        )
+        lines.append(self._windows_bash_step(spec, warm_job, condition=any_miss))
+        lines.append(self._workshop_config_step(spec, warm_job, condition=any_miss))
+        lines.append(self._setup_uv_step(spec, condition=any_miss))
+        lines.append(self._store_cache_step(spec, condition=tool_miss))
+        lines.append(
+            self._uv_cache_restore_step(
+                spec, matrix_python=matrix_python, condition=any_miss
+            )
+        )
+        lines.append(
+            self._enter_step(
+                spec,
+                matrix_python=matrix_python,
+                skip_native=True,
+                skip_tools_expr=(
+                    "${{ steps.tool-cache-check.outputs.cache-hit == 'true'"
+                    " && '1' || '' }}"
+                ),
+                condition=any_miss,
+            )
+        )
+        lines.extend(
+            [
+                "      - name: Prepare caches for save\n",
+                f"        if: {any_miss}\n",
+                f"        run: {spec.prog} ci.cache.prepare\n",
+            ]
+        )
+        lines.append(self._store_cache_save_step(spec, condition=tool_miss))
+        lines.append(
+            self._uv_cache_save_step(
+                spec, matrix_python=matrix_python, condition=uv_miss
+            )
+        )
+        return "".join(lines)
+
     def _render_job(
         self,
         spec: CIWorkspaceSpec,
@@ -1063,6 +1399,7 @@ class _ActionsHostBase:
         job: CIJobSpec,
         *,
         always_jobs: frozenset[str] = frozenset(),
+        cache_save_condition: str = "",
     ) -> str:
         runners = list(spec.runners)
         first = _runs_on_yaml(runners[0], spec.runner_labels)
@@ -1277,19 +1614,46 @@ class _ActionsHostBase:
             return "".join(lines)
 
         lines.append(self._installs_step(job.installs))
-        lines.append(self._store_cache_step(spec))
+        matrix_python = job.matrix in ("legs", "pythons", "declared")
+        save_subset = (
+            bool(cache_save_condition)
+            and job.tool_cache == "subset"
+            and bool(job.tool_subset)
+        )
+        save_conan = bool(cache_save_condition) and job.conan_cache
+        save_job_cache = bool(cache_save_condition) and bool(job.cache_dir)
+        lines.append(self._uv_cache_restore_step(spec, matrix_python=matrix_python))
+        lines.append(
+            self._store_cache_step(
+                spec, job, step_id="tool-cache" if save_subset else ""
+            )
+        )
         if job.conan_cache:
-            lines.append(self._conan_cache_step(spec))
+            lines.append(
+                self._conan_cache_step(
+                    spec, step_id="conan-cache" if save_conan else ""
+                )
+            )
         if job.cache_dir:
-            lines.append(self._job_cache_step(job))
+            lines.append(
+                self._job_cache_step(
+                    job, step_id=f"{job.name}-cache" if save_job_cache else ""
+                )
+            )
         skip_native = (
-            job.name in _NO_NATIVE_JOBS and not job.conan_cache and not job.matrix
+            job.skip_native_sync
+            if job.skip_native_sync is not None
+            else (
+                job.name in _NO_NATIVE_JOBS and not job.conan_cache and not job.matrix
+            )
         )
         lines.append(
             self._enter_step(
                 spec,
-                matrix_python=job.matrix in ("legs", "pythons", "declared"),
+                matrix_python=matrix_python,
                 skip_native=skip_native,
+                skip_tools=job.tool_cache == "none",
+                sync_tools=job.tool_subset if job.tool_cache == "subset" else (),
             )
         )
         lines.append(self._driver_step(spec.prog, trigger))
@@ -1303,6 +1667,38 @@ class _ActionsHostBase:
         )
         sharded = job.matrix == "legs" and _carries_shards(spec)
         lines.append(self._call_step(spec.prog, trigger, job, shard=sharded))
+        if save_subset:
+            lines.append(
+                self._store_cache_save_step(
+                    spec,
+                    job,
+                    condition=(
+                        f"{cache_save_condition}"
+                        " && steps.tool-cache.outputs.cache-hit != 'true'"
+                    ),
+                )
+            )
+        if save_conan:
+            lines.append(
+                self._conan_cache_save_step(
+                    spec,
+                    condition=(
+                        f"{cache_save_condition}"
+                        " && steps.conan-cache.outputs.cache-hit != 'true'"
+                    ),
+                )
+            )
+        if save_job_cache:
+            lines.append(
+                self.cache_save_step(
+                    job.name,
+                    job.cache_dir,
+                    condition=(
+                        f"{cache_save_condition}"
+                        f" && steps.{job.name}-cache.outputs.cache-hit != 'true'"
+                    ),
+                )
+            )
         for publish in job.publishes:
             lines.append(
                 self._publish_step(publish, matrix=job.matrix, sharded=sharded)
@@ -1376,6 +1772,9 @@ class _ActionsHostBase:
                     if not item.required:
                         lines.append(f'        default: "{item.default}"\n')
 
+        wf_events = frozenset(
+            event for trigger in owners_all for event in trigger.events
+        )
         wf_concurrency = next(
             (
                 trigger.concurrency
@@ -1384,8 +1783,27 @@ class _ActionsHostBase:
             ),
             None,
         )
+        if (
+            wf_concurrency is None
+            and "pull_request" in wf_events
+            and self.supports("concurrency")
+        ):
+            wf_concurrency = ConcurrencySpec(
+                group=(
+                    "${{ github.workflow }}-"
+                    "${{ github.event.pull_request.number || github.run_id }}"
+                ),
+                cancel_in_progress=True,
+            )
         if wf_concurrency is not None and self.supports("concurrency"):
             lines.append("\n" + _render_concurrency(wf_concurrency, indent=""))
+
+        if "push" in wf_events:
+            cache_save_condition = _MAIN_PUSH
+        elif "schedule" in wf_events and "pull_request" not in wf_events:
+            cache_save_condition = "github.event_name == 'schedule'"
+        else:
+            cache_save_condition = ""
 
         always_jobs = frozenset(
             item.name for owner in owners_all for item in owner.jobs if item.always
@@ -1404,8 +1822,29 @@ class _ActionsHostBase:
                     else:
                         lines.append(self._legs_job(spec, skip_push=skip_push))
                 lines.append(
-                    self._render_job(spec, trigger, job, always_jobs=always_jobs)
+                    self._render_job(
+                        spec,
+                        trigger,
+                        job,
+                        always_jobs=always_jobs,
+                        cache_save_condition=cache_save_condition,
+                    )
                 )
+        has_workspace_job = any(
+            not job.host_only and not job.isolated_command
+            for trigger in owners_all
+            for job in trigger.jobs
+        )
+        if (
+            self.supports("action_caches")
+            and "push" in wf_events
+            and "pull_request" in wf_events
+            and has_workspace_job
+        ):
+            push_trigger = next(
+                (t for t in owners_all if "push" in t.events), owners_all[0]
+            )
+            lines.append(self._warm_cache_job(spec, push_trigger))
         return "".join(lines)
 
 

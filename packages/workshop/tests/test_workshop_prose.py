@@ -394,6 +394,9 @@ def test_an_extension_s_block_names_every_item_its_declaration_has(
         [phases.lint.acme]
         main = "{package}._steps:noop"
 
+        [phases.lint.acme.inputs]
+        reads = [{ category = "source" }]
+
         [phases.lint.acme.options.strict]
         type = "bool"
         default = false
@@ -402,6 +405,9 @@ def test_an_extension_s_block_names_every_item_its_declaration_has(
         [phases.lint.acme-slow]
         main = "{package}._steps:noop"
         enabled = false
+
+        [phases.lint.acme-slow.inputs]
+        reads = [{ category = "source" }]
 
         [templates.acme-app]
         doc = "an acme app"
@@ -512,6 +518,9 @@ def test_a_step_another_extension_replaces_is_listed_under_the_replacer(
 
         [phases.lint.acme]
         main = "{package}._steps:noop"
+
+        [phases.lint.acme.inputs]
+        reads = [{ category = "source" }]
         """,
         taker="""
         [extension]
@@ -520,6 +529,9 @@ def test_a_step_another_extension_replaces_is_listed_under_the_replacer(
 
         [phases.lint.acme]
         main = "{package}._steps:noop"
+
+        [phases.lint.acme.inputs]
+        reads = [{ category = "source" }]
         """,
     )
     # The owner comes first in composition order, since the taker

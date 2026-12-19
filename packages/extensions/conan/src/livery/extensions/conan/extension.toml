@@ -58,6 +58,7 @@ registry = "livery.extensions.conan._answers:registry"
 [phases.sync.conan]
 main = "livery.extensions.conan._steps:profile"
 extensions = ["conan"]
+before-venv = true
 
 # The stamp writes the version into the recipe, and raises there each
 # requirement's floor on a member released with the package.

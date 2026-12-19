@@ -148,10 +148,22 @@ def test_a_step_judges_the_files_its_claims_reach_and_no_other(
     # conanfile.py alone, while CMakeLists.txt is nobody's.
     assert judged_files(step_for("lint.fake"), native) == ("conanfile.py",)
     assert judged_files(step_for("format.fake"), native) == ("conanfile.py",)
-    assert claimants(native, "conanfile.py") == ("format.fake", "lint.fake")
+    assert claimants(native, "conanfile.py") == (
+        "build.compile",
+        "build.configure",
+        "format.fake",
+        "lint.fake",
+    )
     # The tests measure the source, so the test step claims it too.
-    assert claimants(native, "src/native.cpp") == ("test.ctest",)
-    assert claimants(native, "CMakeLists.txt") == ()
+    assert claimants(native, "src/native.cpp") == (
+        "build.compile",
+        "build.configure",
+        "test.ctest",
+    )
+    assert claimants(native, "CMakeLists.txt") == (
+        "build.compile",
+        "build.configure",
+    )
     assert claimants(python, "src/livery/py/mod.py") == (
         "format.fake",
         "lint.acme-sources",

@@ -21,6 +21,7 @@ import gzip
 import json
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -534,7 +535,6 @@ def _stored_unit(
     run: str,
     sha: str,
     *,
-    owner_closure: str = "",
     facts_cache: MutableMapping[tuple[Any, ...], tuple[str, dict[str, Any]]]
     | None = None,
 ) -> Unit:
@@ -547,9 +547,7 @@ def _stored_unit(
         kept, named = stored(part, facts_cache=facts_cache)
         held.append(kept)
         facts.update(named)
-    return Unit(
-        path, closure, run, sha, tuple(held), facts, owner_closure=owner_closure
-    )
+    return Unit(path, closure, run, sha, tuple(held), facts)
 
 
 def gather_leg(
@@ -686,13 +684,13 @@ def gather_leg(
                 " outside CI nothing is stored"
             )
             continue
-        owner_key = ""
         if unit.item:
-            owner_path = unit.owner.path
-            if owner_path not in owner_closures:
-                owner_closures[owner_path] = closure_id(root, packages, unit.owner)
-            owner_key = owner_closures[owner_path]
-            key = ran_state.ran.get(unit.path) or owner_key
+            key = ran_state.ran.get(unit.path) or ""
+            if not key:
+                owner_path = unit.owner.path
+                if owner_path not in owner_closures:
+                    owner_closures[owner_path] = closure_id(root, packages, unit.owner)
+                key = owner_closures[owner_path]
             item_keys[unit.path] = key
         else:
             key = keys[unit.path]
@@ -702,11 +700,22 @@ def gather_leg(
             key,
             run.run_id,
             head_sha,
-            owner_closure=owner_key,
             facts_cache=stored_facts_cache,
         )
     if run is not None:
         _leave_leg(root, marker, measured, item_keys=item_keys)
+
+
+def _shard_bound(root: Path, run: RunContext) -> datetime | None:
+    """Return ``checkout_time(root)`` on sharded legs so shards share one snapshot."""
+    from livery.workshop import checkout_time
+
+    if run.shard.count <= 1:
+        return None
+    try:
+        return checkout_time(root)
+    except git.GitError:
+        return None
 
 
 def _load_records(
@@ -714,14 +723,8 @@ def _load_records(
 ) -> dict[str, Record]:
     """Load *bases*'s coverage records on *run*'s leg without parsing facts blobs."""
     from livery.extensions.coverage import _record
-    from livery.workshop import checkout_time
 
-    bound = None
-    if run.shard.count > 1:
-        try:
-            bound = checkout_time(root)
-        except git.GitError:
-            bound = None
+    bound = _shard_bound(root, run)
     unpatched = _record.recorded is _DEFAULT_RECORDED
     out: dict[str, Record] = {}
     for base in bases:
@@ -755,35 +758,6 @@ def _missing_states(
     return states
 
 
-def _match_owner_closure(
-    held: Mapping[str, Record],
-    bases: tuple[str, ...],
-    path: str,
-    owner_closure: str,
-) -> tuple[str | None, list[str]]:
-    """Return ``(row.closure, [])`` when a base matches *owner_closure*, else states."""
-    states: list[str] = []
-    for base in bases:
-        record = held[base]
-        if record.failed:
-            states.append(f"{base}'s record could not be read ({record.reason})")
-            continue
-        row = record.units.get(path)
-        if row is not None and (
-            row.owner_closure == owner_closure or row.closure == owner_closure
-        ):
-            return row.closure, []
-        if row is not None:
-            found = row.owner_closure or row.closure
-            states.append(
-                f"{base}'s record holds it at closure {found[:12]}, not"
-                f" {owner_closure[:12]}"
-            )
-        else:
-            states.append(f"{base}'s record holds no measurement of it")
-    return None, states
-
-
 def _unrecorded_items(
     root: Path,
     run: RunContext,
@@ -793,31 +767,40 @@ def _unrecorded_items(
     known_keys: Mapping[str, str],
     held: Mapping[str, Record],
     packages: tuple[Package, ...] = (),
-    proved_owners: frozenset[str] = frozenset(),
+    planning: bool = False,
     quiet: bool = False,
 ) -> tuple[list[CoverageUnit], dict[str, str]]:
-    """Of item *items*, return ``(missing, carried_keys)`` against *held* records."""
-    from livery.extensions.coverage._record import closure_id
-    from livery.workshop import shadow_select_items
+    """Of item *items*, return ``(missing, carried_keys)`` against *held* records.
+
+    Decides reuse strictly from the unified item validity key resolved from
+    bounded ``proved/<base>/<leg>`` records via [livery.workshop.proved_item_keys][],
+    using the same ``checkout_time`` bound on sharded legs as `_load_records`.
+    """
+    from livery.workshop import proved_item_keys
 
     resolved: dict[str, str] = dict(known_keys)
-    # On sharded legs, `_load_records` bounds coverage records by `checkout_time`
-    # so every shard sees one snapshot. Skip live unbounded `shadow_select_items`
-    # queries here so a mid-run advance of `refs/workshop/proved` cannot make
-    # shards disagree on top-up items, `marker.packages`, `SHARD_FILE`, or
-    # `item-keys`; proved-owner items match deterministically via `owner_closure`
-    # below (matching `planned_top_up_items`).
-    if not quiet and run.shard.count <= 1:
-        to_query: dict[str, list[str]] = {}
-        for unit in items:
-            if unit.path not in resolved:
-                to_query.setdefault(unit.step, []).append(unit.path)
+    to_query: dict[str, list[str]] = {}
+    for unit in items:
+        if unit.path not in resolved:
+            to_query.setdefault(unit.step, []).append(unit.path)
+    if to_query:
+        bound = _shard_bound(root, run)
+        file_cache: dict[str, str] = {}
+        dir_cache: dict[str, str] = {}
         for step_name, paths in sorted(to_query.items()):
-            selection, _why = shadow_select_items(
-                root, paths, step=step_name, run=run, bases=bases
+            keys, _why = proved_item_keys(
+                root,
+                paths,
+                step=step_name,
+                run=run,
+                bases=bases,
+                before=bound,
+                planning=planning,
+                file_cache=file_cache,
+                dir_cache=dir_cache,
+                packages=packages or None,
             )
-            resolved.update(selection.fingerprints)
-    owner_closures: dict[str, str] = {}
+            resolved.update(keys)
     missing: list[CoverageUnit] = []
     carried: dict[str, str] = {}
     for unit in items:
@@ -828,18 +811,6 @@ def _unrecorded_items(
             if states is None:
                 carried[unit.path] = key
                 continue
-        if unit.owner.path in proved_owners:
-            owner_path = unit.owner.path
-            if owner_path not in owner_closures:
-                owner_closures[owner_path] = closure_id(root, packages, unit.owner)
-            owner_key = owner_closures[owner_path]
-            matched, owner_states = _match_owner_closure(
-                held, bases, unit.path, owner_key
-            )
-            if matched is not None:
-                carried[unit.path] = matched
-                continue
-            states = owner_states
         if not quiet:
             if states is not None:
                 print(
@@ -1049,19 +1020,26 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
     if not pkg_candidates and not item_candidates:
         return marker
     from livery.extensions.coverage._record import record_series
+    from livery.workshop import platform_leg
 
     extra_bases = _batch_extra_bases(root, run)
     effective_branch = "" if run.is_fork_pr else branch
     bases = record_bases(effective_branch, extra_bases=extra_bases)
     if run.leg:
+        leg_slug = git.slug(platform_leg(run.leg))
         part_fetches = tuple(record_series(run.leg, base).ref for base in bases)
+        proved_fetches: tuple[str, ...] = (
+            tuple(f"proved/{git.slug(base)}/{leg_slug}" for base in bases)
+            if item_candidates
+            else ()
+        )
     else:
         part_fetches = record_prefixes(effective_branch, extra_bases=extra_bases)
-    proved_fetches: tuple[str, ...] = (
-        tuple(f"proved/{git.slug(base)}/" for base in bases)
-        if (item_candidates and run.shard.count <= 1)
-        else ()
-    )
+        proved_fetches = (
+            tuple(f"proved/{git.slug(base)}/" for base in bases)
+            if item_candidates
+            else ()
+        )
     missing_pkgs: tuple[Package, ...] = ()
     missing_items: list[CoverageUnit] = []
     with remote_snapshot(
@@ -1079,15 +1057,6 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
                 missing_items = list(item_candidates)
             else:
                 held = _load_records(root, run, bases)
-                proved_owners = (
-                    frozenset()
-                    if scope == "full"
-                    else frozenset(
-                        unit.owner.path
-                        for unit in item_candidates
-                        if unit.owner.path not in named
-                    )
-                )
                 missing_items, carried_keys = _unrecorded_items(
                     root,
                     run,
@@ -1096,7 +1065,6 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
                     known_keys=ran_state.skipped,
                     held=held,
                     packages=packages,
-                    proved_owners=proved_owners,
                 )
                 if carried_keys:
                     record_ran_items(root, skipped=carried_keys)
@@ -1201,14 +1169,7 @@ def planned_top_up_items(
     )
     bases = record_bases(branch, extra_bases=extra_bases)
     held = _load_records(root, leg_run, bases)
-    named = set(scope_packages)
-    proved_owners = (
-        frozenset()
-        if scope == "full"
-        else frozenset(
-            unit.owner.path for unit in candidates if unit.owner.path not in named
-        )
-    )
+    del scope, scope_packages
     missing, _carried = _unrecorded_items(
         root,
         leg_run,
@@ -1216,8 +1177,7 @@ def planned_top_up_items(
         bases=bases,
         known_keys=skipped_fingerprints,
         held=held,
-        packages=packages,
-        proved_owners=proved_owners,
+        planning=True,
         quiet=True,
     )
     return tuple(unit.path for unit in missing)

@@ -37,14 +37,48 @@ if TYPE_CHECKING:
 #: narrowed pure-Python run will never execute their suites.
 SKIP_NATIVE_SYNC_VAR = "WORKSHOP_SKIP_NATIVE_SYNC"
 
+#: Environment variable telling ``fm sync`` and per-command reconcile to
+#: skip materialising external toolroom binaries on control-plane jobs that
+#: require zero external tools.
+SKIP_TOOLS_VAR = "WORKSHOP_SKIP_TOOLS"
+
+#: Environment variable carrying a comma-separated tool subset for non-check
+#: CI jobs so ``setup.sh`` passes ``--tools=...`` to ``fm sync --locked``.
+SYNC_TOOLS_VAR = "WORKSHOP_SYNC_TOOLS"
+
+#: Environment variable set on CI runs so ``setup.sh`` executes only
+#: ``before-venv = true`` sync steps and ``walk_steps`` executes remaining
+#: sync steps on demand for active packages and extensions alone.
+DEFERRED_SYNC_VAR = "WORKSHOP_DEFERRED_SYNC"
+
+_TRUTHY = ("1", "true", "yes")
+
+
+def _flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in _TRUTHY
+
 
 def skip_native_sync() -> bool:
     """Whether the current environment requests skipping native member builds."""
-    return os.environ.get(SKIP_NATIVE_SYNC_VAR, "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    )
+    return _flag(SKIP_NATIVE_SYNC_VAR)
+
+
+def skip_tools() -> bool:
+    """Whether the current environment requests skipping external toolroom sync."""
+    return _flag(SKIP_TOOLS_VAR)
+
+
+def sync_tools_subset() -> tuple[str, ...]:
+    """Comma-separated tool subset from ``WORKSHOP_SYNC_TOOLS``, or empty for all."""
+    raw = os.environ.get(SYNC_TOOLS_VAR, "").strip()
+    if not raw:
+        return ()
+    return tuple(dict.fromkeys(part.strip() for part in raw.split(",") if part.strip()))
+
+
+def deferred_sync() -> bool:
+    """Whether non-``before-venv`` sync steps are deferred until steps execute."""
+    return _flag(DEFERRED_SYNC_VAR)
 
 
 def locked_uv_version(root: Path) -> str:
@@ -143,20 +177,30 @@ _declared() {
 # a Windows runner the working drive is not the home directory's: a
 # store on the home drive cannot hardlink its entry points into the
 # checkout and copies instead, and so would uv's cache into the venv.
-# The workflow restores the store before this script runs and saves
-# it after the job; uv's cache is placed for the drive alone. Exported
-# before the sync and the materialise, and persisted by the emission
-# below for every later step. A placement the job already carries
-# stands: a runner that keeps its caches across jobs sets them in its
-# own environment, and the temp is only where nothing is set.
+# The workflow restores the store and uv cache before this script runs
+# (and saves on main pushes only). Exported before the sync and the
+# materialise, and persisted by the emission below for every later step.
+# A placement the job already carries stands: a runner that keeps its
+# caches across jobs sets them in its own environment, and the temp is
+# only where nothing is set.
+_ci_sync_args=()
 if [ "${1:-}" = github ]; then
+    _ci_sync_args+=(--before-venv)
+    WORKSHOP_DEFERRED_SYNC=1
+    export WORKSHOP_DEFERRED_SYNC
 __GITHUB_PLACE__    if [ -n "${RUNNER_TEMP:-}" ]; then
         UV_CACHE_DIR="${UV_CACHE_DIR:-$RUNNER_TEMP/uv-cache}"
         __DATA_DIR_VAR__="${__DATA_DIR_VAR__:-$RUNNER_TEMP/footman}"
         export UV_CACHE_DIR __DATA_DIR_VAR__
     fi
 elif [ "${1:-}" = gitlab ]; then
+    _ci_sync_args+=(--before-venv)
+    WORKSHOP_DEFERRED_SYNC=1
+    export WORKSHOP_DEFERRED_SYNC
 __GITLAB_PLACE__fi
+if [ -n "${WORKSHOP_SYNC_TOOLS:-}" ]; then
+    _ci_sync_args+=(--tools="$WORKSHOP_SYNC_TOOLS")
+fi
 __DECLARED__# Any uv on PATH bootstraps the venv and the first sync; when none is
 # present, install the lock's pin once under the runner's data
 # directory. Once `__PROG__ sync --locked` and the emission below run,
@@ -208,7 +252,7 @@ _run() { uv run --project "$_root" --no-sync __PROG__ "$@"; }
 # not fatal: the gate says which step that cost. The emission below
 # puts the receipts' paths on PATH, so a tool the venv does not carry
 # (an archive from its own release) resolves for the gate.
-_run sync --locked >&2 \\
+_run sync --locked "${_ci_sync_args[@]}" >&2 \\
     || { echo "setup: __PROG__ sync --locked refused; its message names why" >&2; \\
          return 1 2>/dev/null || exit 1; }
 # Entered here, whether sourced or run, in one call: a sourcing shell

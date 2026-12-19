@@ -1029,7 +1029,7 @@ def test_the_entry_script_materialises_the_tools_before_it_emits(
     root.mkdir()
     (root / "uv.lock").write_text('[[package]]\nname = "uv"\nversion = "0.11.0"\n')
     script = entry_script(root)
-    assert "_run sync --locked >&2" in script
+    assert '_run sync --locked "${_ci_sync_args[@]}" >&2' in script
     assert "sync --locked refused; its message names why" in script
     assert (
         script.index("uv sync")
