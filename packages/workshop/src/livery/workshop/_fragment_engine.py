@@ -41,6 +41,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -268,6 +269,22 @@ _TEMPLATE_VARS: dict[str, frozenset[str] | None] = {}
 _CACHE: dict[tuple[str, str | tuple[tuple[str, str], ...]], str] = {}
 _REGION_SENTINEL = "-- workshop: region "
 _REGION_SENTINEL_BYTES = b"-- workshop: region "
+_JINJA_TAG_RE = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.DOTALL)
+_TAG_IDENT_RE = re.compile(r"(?<!\.)\b([A-Za-z_][A-Za-z0-9_]*)\b")
+
+
+def _tag_identifiers(source: str) -> set[str]:
+    """Identifiers appearing outside attribute accesses inside Jinja tags.
+
+    MiniJinja's ``undeclared_variables_in_template`` omits variables that
+    a template self-shadows with ``{% set x = x | default(...) %}``.
+    Unioning top-level identifiers found in Jinja tags guarantees those
+    inputs stay in the render scope and cache key.
+    """
+    names: set[str] = set()
+    for match in _JINJA_TAG_RE.finditer(source):
+        names.update(_TAG_IDENT_RE.findall(match.group(0)))
+    return names
 
 
 def _normalize_for_render(value: Any) -> Any:
@@ -307,6 +324,7 @@ def _compile_template(
     found_vars = cast(
         "set[str]", _ENVIRONMENT.undeclared_variables_in_template(source_digest)
     )
+    found_vars.update(_tag_identifiers(source))
     needed: frozenset[str] | None = (
         None if "debug" in found_vars else frozenset(found_vars)
     )

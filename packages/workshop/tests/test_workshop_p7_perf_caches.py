@@ -313,6 +313,37 @@ def test_fragment_plan_avoids_redundant_template_reads_renders_and_splices(
     assert by_path["packages/p3/INFO.txt"].body == b"pkg=demo-p3\n"
     assert by_path["packages/p3/README.md"].body == b"# demo-p3\n"
 
+    # Self-shadowed `{% set x = x | default(...) %}` still reads caller-provided `x`.
+    shadow_tmpl = tmpl_dir / "SHADOW.txt.jinja"
+    shadow_tmpl.write_text(
+        '{% set package_type = package_type | default("library") -%}'
+        "kind={{ package_type }}\n"
+    )
+    shadow_out = _fragment_engine.plan(
+        root,
+        (
+            _fragment_engine.Fragment(
+                "base", "shadow", "package/SHADOW.txt", source=shadow_tmpl
+            ),
+        ),
+        ("base",),
+        {},
+        packages={
+            "packages/p0": ("base",),
+            "packages/p1": ("base",),
+            "packages/p2": ("base",),
+        },
+        package_data={
+            "packages/p0": {"package_type": "application"},
+            "packages/p1": {"package_type": "header-library"},
+            "packages/p2": {},
+        },
+    )
+    shadow_by_path = {out.path: out.body for out in shadow_out}
+    assert shadow_by_path["packages/p0/SHADOW.txt"] == b"kind=application\n"
+    assert shadow_by_path["packages/p1/SHADOW.txt"] == b"kind=header-library\n"
+    assert shadow_by_path["packages/p2/SHADOW.txt"] == b"kind=library\n"
+
     # include_once=False skips reading/rendering once templates while keeping metadata.
     read_counts.clear()
     no_once = _fragment_engine.plan(

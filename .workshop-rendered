@@ -16,7 +16,7 @@
   "pyproject.toml": "0b2fcd0fe5b8d59971479e9b4cdf749359cc6688d744ec50be58e11c37511ac2",
   "pyrefly.toml": "03b085e74dc52f17ced49ec8042cf9d39b789aff9ccd3e337a443c02799abb87",
   "pyrightconfig.json": "6387df046e45b3fbb18111c7f8c99cd485fcea586c60fa3fd0fd986ac5c8e9ce",
-  "pytest.toml": "bfaf61beab0b00c218c94e4e531a0ff2901e971fb61ad81ac966abfd0089735d",
+  "pytest.toml": "b8698039939a9640e70631e517e0263e451993a6a5fafce3eed37af020f98ca9",
   "ruff.toml": "18b8ddd7c6b47239a73b5e9058c0fcb5e585dd5a7e8e51a5e6b6e2472748ee50",
   "tasks.py": "7e8d6b67ae153fbb7f4cd6d10f3a8dc41fd50573fcd9e7a64ee3cf6d8129df1d",
   "ty.toml": "0dcc9ee807ac6ca5f1885c24b57e3a1c194fdc5d622dbefa0b0f660de8a6f8ab"

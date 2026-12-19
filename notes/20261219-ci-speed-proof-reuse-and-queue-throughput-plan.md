@@ -61,7 +61,7 @@ Depends on: none
 
 ### Phase P2: Uniform test-file coverage granularity, `sysmon` on Python 3.14+, fast item-mode pytest startup, and hierarchical coverage rollups
 
-Status: pending
+Status: landed
 Depends on: P1
 
 **Deliverables:**
@@ -75,8 +75,13 @@ Depends on: P1
   - Keep ref storage overhead under 1% (~60 to 120 KB gzipped per leg) and preserve full `htmlcov` rendering at test-file context granularity.
 
 **Acceptance:**
-- [ ] `fm test packages/extensions/pytest packages/extensions/coverage` exits 0 with regression tests proving: (a) `_Reducer.part_from_arcs` produces identical coverage parts under `sysmon` (Python 3.14+) and `ctrace`; (b) pooled mode records test-file contexts rather than per-function nodeids and item mode disables `_contexts` switching; (c) item-mode subprocess invocations pass `-p no:xdist -p no:cacheprovider` and run green; (d) `coverage.union` reuses unchanged `rollups/<pkg-slug>.json` without reading unchanged item parts and produces identical floor verdicts to a full fold.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/extensions/pytest packages/extensions/coverage` exits 0 with regression tests proving: (a) `_Reducer.part_from_arcs` produces identical coverage parts under `sysmon` (Python 3.14+) and `ctrace`; (b) pooled mode records test-file contexts rather than per-function nodeids and item mode disables `_contexts` switching; (c) item-mode subprocess invocations pass `-p no:xdist -p no:cacheprovider` and run green; (d) `coverage.union` reuses unchanged `rollups/<pkg-slug>.json` without reading unchanged item parts and produces identical floor verdicts to a full fold.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-19):**
+- Commands: `fm -C=.claude/worktrees/plan4-p1 test packages/extensions/pytest packages/extensions/coverage tests/test_seed_pins.py packages/workshop/tests/test_workshop_proved_parts_bounds.py packages/workshop/tests/test_workshop_vocabulary.py` (exit 0, 1m35s; `packages/extensions/pytest` 99.9%, `packages/extensions/coverage` 99.7%, 0 uncovered new/modified lines or branches), `fm -C=.claude/worktrees/plan4-p5 check` (exit 0, 4m30s, all 366 units green; includes `test_coverage_rollups.py`, `test_pytest_contexts.py`, `test_pytest_coverage.py`, `test_pytest_observer_runner.py`, `test_seed_pins.py`). Measured single-item subprocess median startup dropped from 316.5ms to 255.4ms; `pytest.toml` renders `faulthandler_timeout = "120"` and `faulthandler_exit_on_timeout = true`.
+- Contracts checked: Ground-truth contracts 1, 2, 3, and 7 intact (uniform test-file contexts across Python 3.11/3.14, `ctrace`/`sysmon`, and `selection = "on"`/`"off"`; zero extension/tool hardcodes in `workshop`).
+- Verdict: ready to merge (combined Wave 2 PR with P4, P6, and P7).
 
 ---
 
@@ -110,7 +115,7 @@ Depends on: none
 
 ### Phase P4: Dynamic per-platform `ci.balance` calibration, test-file split advisory, and metrics/PR push slimming
 
-Status: pending
+Status: landed
 Depends on: P1
 
 **Deliverables:**
@@ -126,8 +131,13 @@ Depends on: P1
   - Slim 35 KB `metrics` rows (drop redundant per-step/unneeded payload fields while preserving all fields read by `ci.balance`, `ci.legs`, and `if-changed`) and read tail-only (`only=`) on CI paths.
 
 **Acceptance:**
-- [ ] `fm test packages/workshop packages/extensions/pytest` exits 0 with regression tests proving: (a) `ci.balance` calibrates per-runner selection thresholds from measured rows rather than fixed constants and keeps packages with `< 3` test files on `"off"`; (b) `first_shard_head`, `F`, and `O` match measured fixture timelines and enforce runner-minutes acceptance; (c) `ci.balance` / `ci.narrowing` reports multi-test files exceeding 15s Ubuntu / 30s Windows; (d) `about()` performs at most one push per PR run; (e) slimmed metrics rows stay readable by `ci.balance` and tail-only `only=` reads avoid scanning full history.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/workshop packages/extensions/pytest` exits 0 with regression tests proving: (a) `ci.balance` calibrates per-runner selection thresholds from measured rows rather than fixed constants and keeps packages with `< 3` test files on `"off"`; (b) `first_shard_head`, `F`, and `O` match measured fixture timelines and enforce runner-minutes acceptance; (c) `ci.balance` / `ci.narrowing` reports multi-test files exceeding 15s Ubuntu / 30s Windows; (d) `about()` performs at most one push per PR run; (e) slimmed metrics rows stay readable by `ci.balance` and tail-only `only=` reads avoid scanning full history.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-19):**
+- Commands: `fm -C=.claude/worktrees/plan4-p3 test` on `test_workshop_balance.py`, `test_workshop_metrics.py`, `test_workshop_ci_diagnostics.py`, `test_workshop_traces.py`, `test_workshop_vocabulary.py`, `test_workshop_shard.py`, `test_workshop_fold.py`, `test_workshop_due.py`, `test_workshop_footprint.py`, `test_workshop_legs.py`, `test_workshop_store_ergonomics.py`, `test_pytest_guidance.py` (exit 0, 1m03s), `fm -C=.claude/worktrees/plan4-p5 check` (exit 0, 4m30s, all 366 units green).
+- Contracts checked: Ground-truth contracts 1 and 7 intact (zero extension/tool hardcodes in `workshop`; split guidance delivered via pytest extension fragment).
+- Verdict: ready to merge (combined Wave 2 PR with P2, P6, and P7).
 
 ---
 
@@ -161,14 +171,14 @@ Depends on: none
 **Audit (2026-12-19):**
 - Commands: `fm -C=.claude/worktrees/plan4-p5 layering.graph` (exit 0, 0.8s), `fm -C=.claude/worktrees/plan4-p5 check` (exit 0, 1m33s, all 362 units green; `drift.check` green; `packages/strongroom` 99.8% / 100% `_views.py`, `packages/toolroom-env` 99.4% / 100% `_home.py` + `_supply_download`, `packages/forge` 94.2%, `test_workshop_vocabulary.py` green, `test_seed_pins.py` green).
 - Contracts checked: Ground-truth contracts 1, 5, 6, and 7 intact (zero extension/tool hardcodes in `workshop`; POSIX `store/objects/` stays `0o444`; PR/queue jobs restore read-only; `livery.forge` stays stdlib-only).
-- Open deferred item: Live CI timing verification (item 2 above and Open item #1) will be recorded once Wave 1 merges and `warm-cache` populates `main`'s Windows/macOS caches.
+- Open deferred item: On the first post-merge `main` push (`6373e52e9b`), `warm-cache` populated caches on all three platforms (Ubuntu 46s, macOS 105s, Windows 140s), `gate` `Enter the workspace` dropped 14s -> 8s, `docs` dropped 14s -> 9s, `build-website` dropped 16s -> 10s, and `main` push wall dropped 927s -> 280s. Wave 2 also expands `_run_deferred_sync` across `dependencies_closure` so `build-tools-site` and `build-extensions-site` sync `packages/website` before building. Warm-cache Windows `sync tools` and `uv-cache` median timings (acceptance item 2 and Open item #1) will be recorded from Wave 2's CI run against the warmed caches.
 - Verdict: ready to merge (combined Wave 1 PR with P1 and P3).
 
 ---
 
 ### Phase P6: Single-source-of-truth `env`-mode tools and standalone `mypy`
 
-Status: pending
+Status: landed
 Depends on: none
 
 **Deliverables:**
@@ -184,14 +194,19 @@ Depends on: none
 - Sync root `pyproject.toml`, `toolroom.lock`, `uv.lock`, and `typings/` via `fm sync`.
 
 **Acceptance:**
-- [ ] `fm test packages/toolroom-env packages/toolroom packages/workshop packages/extensions/mypy` exits 0 with regression tests proving: (a) tools declared in `python.dev-group` / `python.docs-group` resolve in `env` mode with zero installs under `toolroom/uv/`, receipts matching `.venv` versions, and no `[graph]` block in `toolroom.lock`; (b) updating a package version in `uv.lock` updates its `env`-mode tool receipt and stub on `fm sync` with no manual edit to `toolroom.lock`; (c) `mypy` runs from `toolroom/uv/` against `.venv` via `--python-executable` when `in-venv = false`, and moves back into `python.dev-group` + `env` mode when `in-venv = true`; (d) `fm toolroom.list` reports versions matching `.toolenv/receipts/*.json` with zero drift.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/toolroom-env packages/toolroom packages/workshop packages/extensions/mypy` exits 0 with regression tests proving: (a) tools declared in `python.dev-group` / `python.docs-group` resolve in `env` mode with zero installs under `toolroom/uv/`, receipts matching `.venv` versions, and no `[graph]` block in `toolroom.lock`; (b) updating a package version in `uv.lock` updates its `env`-mode tool receipt and stub on `fm sync` with no manual edit to `toolroom.lock`; (c) `mypy` runs from `toolroom/uv/` against `.venv` via `--python-executable` when `in-venv = false`, and moves back into `python.dev-group` + `env` mode when `in-venv = true`; (d) `fm toolroom.list` reports versions matching `.toolenv/receipts/*.json` with zero drift.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-19):**
+- Commands: `fm -C=.claude/worktrees/plan4-p6 test` targeted suite (exit 0, 1m17s), `fm -C=.claude/worktrees/plan4-p6 coverage.report packages/toolroom-env packages/extensions/mypy` (100.0% mypy, 99.4% toolroom-env with 100% on all new/modified lines and branches), `fm -C=.claude/worktrees/plan4-p5 toolroom.list` (exit 0, 0.6s; `pytest 9.1.1`, `coverage 7.16.2`, `zensical 0.0.59` in-process `env` mode; `mypy 2.4.1` standalone; zero receipt drift), `fm -C=.claude/worktrees/plan4-p5 check` (exit 0, 4m30s, all 366 units green).
+- Contracts checked: Ground-truth contracts 1, 4, 6, and 7 intact (zero hardcoded tool/extension names in `workshop`; `uv.lock` single source of truth for `env`-mode tools; `docs` CI job drops toolroom cache steps and sets `WORKSHOP_SKIP_TOOLS=1`).
+- Verdict: ready to merge (combined Wave 2 PR with P2, P4, and P7).
 
 ---
 
 ### Phase P7: CI-path `perf-scale.md` hot-path optimizations
 
-Status: pending
+Status: landed
 Depends on: none
 
 **Deliverables:**
@@ -207,8 +222,13 @@ Depends on: none
   - Cache `entries._scan()` per `tuple(sys.path)` so repeated entry-point scans during `fm check` / `fm ci.legs` do not re-walk `site-packages`.
 
 **Acceptance:**
-- [ ] `fm test packages/footman packages/git packages/workshop` exits 0 with unit tests verifying cache invalidation when `sys.path`, contract files, or sparse-checkout state changes, plus regression coverage for `filter_packages_for_leg`, `drift_check`, `layering.graph`, and `step_fingerprint`.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/footman packages/git packages/workshop` exits 0 with unit tests verifying cache invalidation when `sys.path`, contract files, or sparse-checkout state changes, plus regression coverage for `filter_packages_for_leg`, `drift_check`, `layering.graph`, and `step_fingerprint`.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-19):**
+- Commands: `fm -C=.claude/worktrees/plan4-p7 test` (`packages/footman` 93.1%, `packages/git` 99.5% with 100% on all new cache lines/branches, plus workshop cache/template/proved suites, exit 0), `fm -C=.claude/worktrees/plan4-p5 layering.graph` (0.1s step / 0.3s total), `fm -C=.claude/worktrees/plan4-p7 drift.check` (1.4s step / 1.6s total; in-process hot-path profile 10.91s / 45.0M calls -> 3.89s / 10.4M calls), `fm -C=.claude/worktrees/plan4-p5 check` (exit 0, 4m30s, all 366 units green including MiniJinja self-shadowed `{% set x = x | default(...) %}` regression test).
+- Contracts checked: Ground-truth contracts 1 and 7 intact (`livery.git` stays free of `livery.footman` runtime imports; zero extension/tool hardcodes in `workshop`).
+- Verdict: ready to merge (combined Wave 2 PR with P2, P4, and P6).
 
 ---
 

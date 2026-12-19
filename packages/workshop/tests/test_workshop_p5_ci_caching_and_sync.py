@@ -224,7 +224,7 @@ def test_before_venv_sync_filters_and_walk_steps_runs_deferred_sync_on_demand(
 
         # 5. A package with [[depends]] on another package holding the same
         #    extension triggers deferred sync on its dependency as well.
-        from livery.workshop._packages import Dependency
+        from livery.workshop._packages import Edge
 
         (root / "packages" / "site_dep").mkdir(parents=True)
         (root / "packages" / "site_child").mkdir(parents=True)
@@ -239,7 +239,7 @@ def test_before_venv_sync_filters_and_walk_steps_runs_deferred_sync_on_demand(
             name="site-child",
             path="packages/site_child",
             directory=root / "packages" / "site_child",
-            depends=(Dependency(path="packages/site_dep", kind="tool"),),
+            depends=(Edge(path="packages/site_dep", kind="tool", floor=""),),
             extensions=("webext",),
         )
         ran.clear()
