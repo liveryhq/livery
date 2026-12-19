@@ -750,7 +750,7 @@ doc = "whether the job runs even when a needed job failed; false when absent"
 
 [contract.extension.ci.jobs."*"."*".cache-dir]
 types = ["str"]
-doc = "a workspace-relative directory restored before the job enters and saved after, keyed on the job name, runner, uv.lock and commit; none when absent"
+doc = "a workspace-relative directory restored before the job enters and saved on main pushes after, keyed on the job name, runner and uv.lock; none when absent"
 
 [contract.extension.ci.jobs."*"."*".collects]
 types = ["str"]
@@ -988,6 +988,10 @@ doc = "the comment the rendered CI file carries above the job"
 types = ["str"]
 doc = "the credential the job's tasks see as FORGE_TOKEN: job (the run's own token) or none (no forge token or repo write grant, for external-destination write jobs holding only declared credentials)"
 values = ["job", "none"]
+
+[contract.extension.ci.jobs."*"."*".tools]
+types = ["strs"]
+doc = "optional toolroom tool names required by this job beyond its declaring extension's tables; none when absent"
 
 [contract.extension.ci.triggers]
 types = ["table"]
@@ -1549,6 +1553,10 @@ doc = "a step of the phase, by the one-word name its verb gives it; it answers t
 [contract.extension.phases."*"."*".after]
 types = ["strs"]
 doc = "the steps this one runs after in a gate, by name; an installed extension's step the workspace does not mount orders nothing; none when absent"
+
+[contract.extension.phases."*"."*".before-venv]
+types = ["bool"]
+doc = "whether a sync-phase step must run before uv finishes installing the workspace virtual environment; false when absent, so CI defers it until a job actually executes packages holding its extension"
 
 [contract.extension.phases."*"."*".enabled]
 types = ["bool"]

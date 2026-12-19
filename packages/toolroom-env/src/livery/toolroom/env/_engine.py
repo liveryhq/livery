@@ -38,6 +38,7 @@ from typing import NamedTuple
 
 from livery.strongroom import (
     Digest,
+    ErasedObject,
     IntegrityError,
     MissingObject,
     Source,
@@ -945,7 +946,7 @@ class Store:
         tool_dir = self.home.tool_dir(name, version, dep_digest)
         key = _tool_key(name, version, deployment)
         tree = self._objects.ref(TOOLS, key)
-        if tree is None or self._view_of(tool_dir) is None:
+        if tree is None or self._view_of(tool_dir) is None or not tool_dir.is_dir():
             return None
         # The tree is present for this deployment alone: a ref made from
         # another layout of the version, or one that recorded none, is
@@ -962,8 +963,27 @@ class Store:
         present = self._probe_download(name, version, deployment)
         if present is not None:
             return present
-        digest = Digest("sha256", deployment.sha256)
         dep_digest = deployment.digest()
+        key = _tool_key(name, version, deployment)
+        tool_dir = self.home.tool_dir(name, version, dep_digest)
+        existing_tree = self._objects.ref(TOOLS, key)
+        existing_record = self._objects.record(TOOLS, key)
+        if (
+            existing_tree is not None
+            and existing_record is not None
+            and existing_record.meta.get(DEPLOYMENT) == str(dep_digest)
+        ):
+            # Re-materialise the view locally from store/objects/ with zero
+            # network calls (for example after restoring a CI cache that
+            # archived store/ without tools/).
+            try:
+                self._populate_view(name, version, existing_tree, tool_dir)
+            except (ErasedObject, IntegrityError, MissingObject):
+                pass
+            else:
+                self._progress(Event(name, version, "install", str(existing_tree)))
+                return Ensured(name, version, True, tool_dir, deployment, existing_tree)
+        digest = Digest("sha256", deployment.sha256)
         scratch = self._scratch(name, version)
         try:
             self.stage(name, kind, version, deployment, scratch)
@@ -979,7 +999,6 @@ class Store:
             )
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
-        key = _tool_key(name, version, deployment)
         current = self._objects.ref(TOOLS, key)
         made_from = self._objects.record(TOOLS, key)
         produced: dict[str, Value] = {DEPLOYMENT: str(dep_digest)}
@@ -991,7 +1010,6 @@ class Store:
             self._objects.set_ref(
                 TOOLS, key, tree.digest(), previous=current, by=BY, meta=produced
             )
-        tool_dir = self.home.tool_dir(name, version, dep_digest)
         self._populate_view(name, version, tree.digest(), tool_dir)
         return Ensured(name, version, True, tool_dir, deployment, tree.digest())
 

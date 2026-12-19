@@ -558,6 +558,311 @@ def _isolated_commands(
     return command, override_env, override_cmd
 
 
+_GATED_VERB_TASKS: frozenset[str] = frozenset(
+    {"format", "lint", "typecheck", "typecomplete", "test", "build", "check"}
+)
+
+
+def _req_tool_name(text: str) -> str:
+    """Extract the bare tool or distribution name from a requirement string."""
+    from livery.toolroom.env import LockError, Requirement
+
+    try:
+        return Requirement.parse(text).name
+    except LockError:
+        head = text.split(";", 1)[0].strip()
+        for sep in ("==", ">=", "<=", "~=", "!=", ">", "<", "[", "@", " "):
+            if sep in head:
+                head = head.split(sep, 1)[0]
+        return head.strip()
+
+
+def _match_lock_name(raw: str, lock_tools: Mapping[str, Any]) -> str:
+    """Resolve *raw* to a key in *lock_tools*, tolerating hyphen/underscore."""
+    if raw in lock_tools:
+        return raw
+    alt = raw.replace("-", "_")
+    if alt in lock_tools:
+        return alt
+    return ""
+
+
+def _expand_lock_runtimes(names: Sequence[str], lock: Any) -> tuple[str, ...]:
+    """Expand *names* with any non-pylock runtime tool referenced in *lock*."""
+    found: set[str] = set()
+    queue = list(names)
+    while queue:
+        raw = queue.pop()
+        matched = _match_lock_name(raw, lock.tools)
+        if not matched or matched in found:
+            continue
+        found.add(matched)
+        entry = lock.tools[matched]
+        graph = entry.graph
+        if graph is not None and graph.by and graph.format != "pylock":
+            runtime = graph.by.split()[0]
+            if runtime in lock.tools and runtime not in found:
+                queue.append(runtime)
+    return tuple(sorted(found))
+
+
+def _subset_lock_hash(lock: Any, names: Sequence[str]) -> str:
+    """Short SHA-256 of canonical TOML for *names* alone in *lock*."""
+    import hashlib
+
+    from livery.toolroom.env import Lock
+
+    ordered = sorted(name for name in dict.fromkeys(names) if name in lock.tools)
+    sub = Lock(
+        hosts=lock.hosts,
+        tools={name: lock.tools[name] for name in ordered},
+    )
+    return hashlib.sha256(sub.to_toml().encode("utf-8")).hexdigest()[:16]
+
+
+def _finalize_subset(
+    raw_tools: Sequence[str], lock: Any
+) -> tuple[Literal["full", "subset", "none"], tuple[str, ...], str]:
+    """Resolve *raw_tools* against *lock* into ``(mode, subset, hash)``."""
+    ordered = tuple(dict.fromkeys(name for name in raw_tools if name))
+    if not ordered:
+        return "none", (), ""
+    if lock is None:
+        return "subset", tuple(sorted(ordered)), ""
+    resolved = _expand_lock_runtimes(ordered, lock)
+    if not resolved:
+        return "none", (), ""
+    return "subset", resolved, _subset_lock_hash(lock, resolved)
+
+
+def _package_build_tools(
+    root: Path, pkg_paths: Sequence[str]
+) -> tuple[tuple[str, ...], bool] | None:
+    """Tools required to sync/build *pkg_paths* and whether all are non-native.
+
+    Returns ``None`` if any path in *pkg_paths* cannot be resolved to a
+    discovered package under *root*.
+    """
+    from livery.workshop._composition import extension_set
+    from livery.workshop._entry import native_member_paths
+    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
+    from livery.workshop._tools import tools_table
+
+    try:
+        has_packages = any(
+            (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+        ) or is_sparse_checkout(root)
+        packages = discover_packages(root) if has_packages else ()
+    except ValueError:
+        return None
+    by_path = {pkg.path: pkg for pkg in packages}
+    matched = [by_path[path] for path in pkg_paths if path in by_path]
+    if len(matched) != len(pkg_paths):
+        return None
+
+    found: list[str] = []
+    for pkg in matched:
+        exts = extension_set(pkg)
+        ext_set = set(exts)
+        for ext in exts:
+            decl = installed_declaration(ext)
+            if decl is None:
+                continue
+            for req in decl.tools:
+                found.append(_req_tool_name(req))
+            for target, reqs in decl.target_tools.items():
+                if target in ext_set:
+                    for req in reqs:
+                        found.append(_req_tool_name(req))
+            for phase_name in ("sync", "build"):
+                for step_rec in decl.phases.get(phase_name, ()):
+                    found.extend(step_rec.tools)
+            for target, additions in decl.targets.items():
+                if target in ext_set:
+                    for step_rec in additions.steps:
+                        if step_rec.phase in ("sync", "build"):
+                            found.extend(step_rec.tools)
+        pkg_table = tools_table(pkg.directory / "workshop.toml")
+        for req in cast("Sequence[str]", pkg_table.get("requires", ())):
+            found.append(_req_tool_name(req))
+
+    native_paths = native_member_paths(root)
+    skip_native = all(pkg.path not in native_paths for pkg in matched)
+    return tuple(dict.fromkeys(found)), skip_native
+
+
+def _extension_job_tools(
+    root: Path | None,
+    owner: str,
+    joining_exts: Sequence[str],
+    lock: Any,
+) -> tuple[str, ...]:
+    """Derive tool names needed by a job owned by *owner* with *joining_exts*."""
+    from livery.workshop._contract_keys import listed_extensions
+    from livery.workshop._declaration import DeclaredValue
+    from livery.workshop._extensions import installed_declaration
+
+    active_set: frozenset[str] = frozenset()
+    if root is not None and (root / "workshop.toml").is_file():
+        active_set = listed_extensions(load_contract(root / "workshop.toml"))
+    found: list[str] = []
+
+    if owner and owner != "livery.workshop":
+        decl = installed_declaration(owner)
+        if decl is not None:
+            for req in decl.tools:
+                found.append(_req_tool_name(req))
+            for target, reqs in decl.target_tools.items():
+                if target in active_set:
+                    for req in reqs:
+                        found.append(_req_tool_name(req))
+            for phase_name, records in decl.phases.items():
+                spec = decl.phase_specs.get(phase_name)
+                if spec is not None and not spec.gated:
+                    for step_rec in records:
+                        found.extend(step_rec.tools)
+            if lock is not None:
+                for answer in decl.queries.values():
+                    if isinstance(answer, DeclaredValue) and isinstance(
+                        answer.value, (list, tuple)
+                    ):
+                        for item in answer.value:
+                            if isinstance(item, str):
+                                matched = _match_lock_name(
+                                    _req_tool_name(item), lock.tools
+                                )
+                                if matched:
+                                    found.append(matched)
+        for ext in sorted(active_set):
+            if ext == owner:
+                continue
+            other_decl = installed_declaration(ext)
+            if other_decl is None:
+                continue
+            for req in other_decl.target_tools.get(owner, ()):
+                found.append(_req_tool_name(req))
+            additions = other_decl.targets.get(owner)
+            if additions is not None:
+                for step_rec in additions.steps:
+                    found.extend(step_rec.tools)
+
+    for ext in joining_exts:
+        if ext == owner or ext == "livery.workshop":
+            continue
+        join_decl = installed_declaration(ext)
+        if join_decl is None:
+            continue
+        for req in join_decl.tools:
+            found.append(_req_tool_name(req))
+        for target, reqs in join_decl.target_tools.items():
+            if target in active_set:
+                for req in reqs:
+                    found.append(_req_tool_name(req))
+
+    return tuple(dict.fromkeys(found))
+
+
+def _job_tool_scope(
+    root: Path | None,
+    trigger: Trigger,
+    job: Job,
+    joins: Sequence[tuple[Trigger, Job]],
+) -> tuple[Literal["full", "subset", "none"], tuple[str, ...], str, bool | None]:
+    """Derive ``(tool_cache, tool_subset, tool_subset_hash, skip_native_sync)``.
+
+    Derives cache and tool sync scoping generically from job metadata,
+    scheduled entries, extension declarations, and ``toolroom.lock``
+    without naming specific extensions or tools.
+    """
+    if job.host_only or job.isolated:
+        return "none", (), "", None
+    if job.matrix or job.conan_cache:
+        return "full", (), "", None
+
+    from livery.footman import Failed
+    from livery.workshop._tools import current_lock
+    from livery.workshop._triggers import RECORD_TASK, Entry, joined_jobs, schedule
+
+    lock: Any = None
+    if root is not None:
+        try:
+            lock = current_lock(root)
+        except (Failed, OSError):
+            lock = None
+
+    explicit_tools: list[str] = list(job.tools)
+    for _other, joined in joins:
+        explicit_tools.extend(joined.tools)
+    if explicit_tools:
+        mode, subset, digest = _finalize_subset(explicit_tools, lock)
+        return mode, subset, digest, None
+
+    trigger_names = {trigger.name, *(other.name for other, _ in joins)}
+    entries: tuple[Entry, ...] = ()
+    if root is not None and (root / "workshop.toml").is_file():
+        try:
+            entries = tuple(
+                entry
+                for entry in schedule(root)
+                if entry.job == job.name and entry.trigger in trigger_names
+            )
+        except (Failed, OSError, ValueError):
+            entries = ()
+
+    if any(entry.source == "workshop.toml" for entry in entries):
+        return "full", (), "", None
+
+    work_entries = tuple(entry for entry in entries if entry.task != RECORD_TASK)
+    if (
+        root is not None
+        and work_entries
+        and all(
+            entry.source == "livery.workshop"
+            and entry.task == "build"
+            and len(entry.args) == 1
+            for entry in work_entries
+        )
+    ):
+        pkg_result = _package_build_tools(
+            root, [entry.args[0] for entry in work_entries]
+        )
+        if pkg_result is not None:
+            raw_tools, skip_native = pkg_result
+            mode, subset, digest = _finalize_subset(raw_tools, lock)
+            return mode, subset, digest, skip_native
+
+    owner = contributor_of(trigger.name, job.name)
+    joining_exts = tuple(
+        dict.fromkeys(
+            item.extension
+            for trig_name in trigger_names
+            for item in joined_jobs(trig_name)
+            if item.job.name == job.name
+        )
+    )
+
+    if owner != "livery.workshop":
+        if any(
+            entry.task in _GATED_VERB_TASKS and not entry.args for entry in work_entries
+        ):
+            return "full", (), "", None
+        raw_tools = _extension_job_tools(root, owner, joining_exts, lock)
+        mode, subset, digest = _finalize_subset(raw_tools, lock)
+        return mode, subset, digest, None
+
+    if job.always or job.dispatches:
+        raw_tools = _extension_job_tools(root, "", joining_exts, lock)
+        mode, subset, digest = _finalize_subset(raw_tools, lock)
+        return mode, subset, digest, None
+
+    return "full", (), "", None
+
+
 def _role_token_override(root: Path | None, token: str) -> tuple[str, str]:
     """Return ``(token_var, token_secret)`` overrides from ``[forge.identity.*]``."""
     if root is None or token not in ("repository", "secret", "admin"):
@@ -803,6 +1108,10 @@ def _build_job_spec(
         max_batch_size = int(answers.get("queue_max_batch_size", 5))
         fetch = str(max(max_batch_size + 2, 20))
 
+    tool_cache, tool_subset, tool_subset_hash, skip_native_sync = _job_tool_scope(
+        root_path, trigger, job, joins
+    )
+
     return CIJobSpec(
         name=job.name,
         trigger=trigger.name,
@@ -822,6 +1131,10 @@ def _build_job_spec(
         installs=_installs(answers, trigger, job, joins),
         conan_cache=job.conan_cache,
         cache_dir=job.cache_dir,
+        tool_cache=tool_cache,
+        tool_subset=tool_subset,
+        tool_subset_hash=tool_subset_hash,
+        skip_native_sync=skip_native_sync,
         collects=tuple(collects),
         publishes=tuple(publishes),
         environment=job.environment,
@@ -859,7 +1172,7 @@ def build_workspace_spec(
     header: str = "",
 ) -> CIWorkspaceSpec:
     """Build the neutral `CIWorkspaceSpec` for *host_kind* from *answers* and *everything*."""
-    from livery.toolroom.env import LAYOUT_VERSION
+    from livery.toolroom.env import CACHE_DIRS, LAYOUT_VERSION
     from livery.workshop._envfile import RUNG_PREFIX
 
     runners = tuple(str(r) for r in answers.get("runners", ["ubuntu-latest"]))
@@ -963,6 +1276,7 @@ def build_workspace_spec(
         default_branch=str(answers.get("default_branch", "") or "main"),
         conan_recipe_globs=recipe_globs,
         tool_store_cache_version=f"v{LAYOUT_VERSION}",
+        tool_store_cache_dirs=CACHE_DIRS,
         header=header,
     )
 

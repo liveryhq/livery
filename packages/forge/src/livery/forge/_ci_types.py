@@ -22,6 +22,17 @@ DEFAULT_CONAN_RECIPE_GLOBS: tuple[str, ...] = (
 #: Default cache-key version segment for the toolroom store layout.
 DEFAULT_TOOL_STORE_CACHE_VERSION: str = "v2"
 
+#: Default subdirectories archived under the toolroom store home (excluding
+#: re-materialisable ``tools/`` views, ``locks/``, and ``envs/``).
+DEFAULT_TOOL_STORE_CACHE_DIRS: tuple[str, ...] = (
+    "store",
+    "uv",
+    "npm",
+    "dotnet",
+    "graphs",
+    "indexes",
+)
+
 CIHostKind: TypeAlias = Literal["github-actions", "gitlab-ci", "gitea-actions"]
 """Canonical CI-host backend identifiers."""
 
@@ -242,6 +253,10 @@ class CIJobSpec:
     installs: tuple[str, ...] = ()
     conan_cache: bool = False
     cache_dir: str = ""
+    tool_cache: Literal["full", "subset", "none"] = "full"
+    tool_subset: tuple[str, ...] = ()
+    tool_subset_hash: str = ""
+    skip_native_sync: bool | None = None
     collects: tuple[ArtifactCollect, ...] = ()
     publishes: tuple[ArtifactPublish, ...] = ()
     environment: str = ""
@@ -324,6 +339,7 @@ class CIWorkspaceSpec:
     default_branch: str = "main"
     conan_recipe_globs: tuple[str, ...] = DEFAULT_CONAN_RECIPE_GLOBS
     tool_store_cache_version: str = DEFAULT_TOOL_STORE_CACHE_VERSION
+    tool_store_cache_dirs: tuple[str, ...] = DEFAULT_TOOL_STORE_CACHE_DIRS
     header: str = ""
 
     @staticmethod

@@ -328,6 +328,7 @@ class Job:
     only_hosts: tuple[CIHostKind, ...] = ()
     host_steps: tuple[HostStepSpec, ...] = ()
     host_permissions: tuple[tuple[str, str], ...] = ()
+    tools: tuple[str, ...] = ()
     step: str = ""
     step_id: str = ""
     outputs: tuple[tuple[str, str], ...] = ()

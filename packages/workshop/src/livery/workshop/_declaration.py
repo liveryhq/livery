@@ -1720,6 +1720,7 @@ class _Reader:
             oidc_audiences=tuple(oidc_list),
             concurrency=concurrency,
             hosts=cast("tuple[CIHostKind, ...]", hosts_raw),
+            tools=tuple(str(t) for t in entry.get("tools", ())),
             note=str(entry.get("note", "")),
             joins=joins,
         )
@@ -1792,6 +1793,11 @@ class _Reader:
         from livery.workshop._steps import NONE, PACKAGE, PACKAGES, PATHS, WORKSPACE
 
         where = (*prefix, phase, step)
+        if "before-venv" in entry and phase != "sync":
+            raise self.refuse(
+                (*where, "before-venv"),
+                f"is only read on a step of the sync phase, not {phase}",
+            )
         if ISOLATED in entry and ISOLATED not in self.specs[phase].keys:
             raise self.refuse(
                 (*where, ISOLATED),
@@ -1872,6 +1878,7 @@ class _Reader:
             tests_only=bool(entry.get("tests-only", False)),
             reads_dependencies=bool(entry.get("reads-dependencies", True)),
             platform_independent=bool(entry.get("platform-independent", False)),
+            before_venv=bool(entry.get("before-venv", False)),
             after=tuple(entry.get("after", ())),
             extension=self.extension,
             tools=tuple(entry.get("tools", ())),

@@ -2738,3 +2738,99 @@ def ci_degrade(
         clear=clear,
         status=status,
     )
+
+
+cache = ci.group("cache", help="CI cache preparation", hidden=True)
+
+
+def prune_uv_cache_editables(
+    cache_dir: Path,
+    *,
+    run_prune: Callable[[Path], None] | None = None,
+) -> tuple[int, int]:
+    """Prune workspace editable builds from *cache_dir* while keeping PyPI wheels.
+
+    Removes ``sdists-v*/editable`` and ``builds-v*`` entries (which belong to
+    local workspace editable builds and ephemeral build environments) and runs
+    plain ``uv cache prune`` (never ``--ci``) so orphaned ``archive-v*``
+    entries from removed editables are reclaimed while prebuilt PyPI wheels
+    stay intact.
+
+    Args:
+        cache_dir: Path to ``UV_CACHE_DIR``.
+        run_prune: Optional callback invoked with *cache_dir* instead of
+            spawning ``uv cache prune`` (for deterministic unit tests).
+
+    Returns:
+        ``(editable_removed, build_removed)`` directory counts removed before
+        ``uv cache prune``.
+    """
+    import os
+    import shutil
+
+    if not cache_dir.is_dir():
+        return 0, 0
+    editable_removed = 0
+    for bucket in sorted(cache_dir.glob("sdists-v*")):
+        editable = bucket / "editable"
+        if editable.is_dir():
+            editable_removed += sum(1 for _ in editable.iterdir())
+            shutil.rmtree(editable, ignore_errors=True)
+    build_removed = 0
+    for bucket in sorted(cache_dir.glob("builds-v*")):
+        if bucket.is_dir():
+            build_removed += sum(1 for _ in bucket.iterdir())
+            shutil.rmtree(bucket, ignore_errors=True)
+    if run_prune is not None:
+        run_prune(cache_dir)
+    else:
+        import livery.toolroom.tools as tools
+
+        tools.uv.opts(
+            nofail=True,
+            recorded=False,
+            env={**os.environ, "UV_CACHE_DIR": str(cache_dir)},
+        )("cache", "prune")
+    return editable_removed, build_removed
+
+
+@cache.task(name="prepare")
+def ci_cache_prepare(
+    uv_cache: Annotated[
+        str, doc("path to UV_CACHE_DIR to prune workspace editable builds from")
+    ] = "",
+    sweep_tools: Annotated[
+        bool, doc("sweep unreached strongroom objects from the tool store")
+    ] = True,
+) -> None:
+    """Prepare CI caches before ``actions/cache/save`` uploads them on ``main``.
+
+    Sweeps unreached objects from the machine's toolroom strongroom store
+    (when present) and removes workspace editable builds from ``UV_CACHE_DIR``
+    without running ``uv cache prune --ci``, keeping prebuilt PyPI wheels.
+    """
+    import os
+
+    if sweep_tools:
+        from livery.workshop._tools import store_home
+
+        home = store_home()
+        if (home.store / "strongroom.json").is_file():
+            removed, error = home.sweep()
+            if error:
+                print(f"  toolroom sweep skipped ({error})")
+            else:
+                print(f"  toolroom sweep: {removed} unreached object(s) removed")
+    target = uv_cache.strip() or os.environ.get("UV_CACHE_DIR", "").strip()
+    if not target:
+        print("  uv-cache: UV_CACHE_DIR unset; nothing to prune")
+        return
+    cache_path = Path(target)
+    if not cache_path.is_dir():
+        print(f"  uv-cache: {cache_path} absent; nothing to prune")
+        return
+    editables, builds = prune_uv_cache_editables(cache_path)
+    print(
+        f"  uv-cache: pruned {editables} editable and {builds} build"
+        " entry(s); prebuilt wheels kept"
+    )

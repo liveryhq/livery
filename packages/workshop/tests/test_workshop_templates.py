@@ -342,9 +342,17 @@ def test_the_gitea_shell_is_one_verb_per_job_and_only_event_filters(
         # push a merge-point join adds its plumbing on.
         for step in job["steps"]:
             if "if" in step:
-                assert step["if"] in (
-                    "always()",
-                    "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+                cond = step["if"]
+                main_push = (
+                    "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+                )
+                docs_save = (
+                    f"{main_push} && steps.docs-cache.outputs.cache-hit != 'true'"
+                )
+                assert (
+                    cond in ("always()", main_push)
+                    or (name == "docs" and cond == docs_save)
+                    or (name == "warm-cache" and "cache-hit" in cond)
                 ), (
                     name,
                     step,
@@ -407,6 +415,7 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
         "release-dispatch",
         "govern",
         "pages",
+        "warm-cache",
     ]
     assert ".github/workflows/governance.yml" not in files
     assert ".github/workflows/docs.yml" not in files
@@ -432,6 +441,11 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
             assert verbs == []
             assert len(runs) == 1 and "python -I" in runs[0]
             assert "livery.workshop._govern_entry" in runs[0]
+        elif name == "warm-cache":
+            assert verbs == []
+            assert all(
+                "setup.sh" in run or "ci.cache.prepare" in run for run in runs
+            ), (name, runs)
         else:
             assert len(verbs) == (0 if name == "pages" else 1), name
             assert all("setup.sh" in run or "ci.run" in run for run in runs), (
@@ -452,9 +466,17 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
         ), name
         for step in job["steps"]:
             if "if" in step:
-                assert step["if"] in (
-                    "always()",
-                    "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+                cond = step["if"]
+                main_push = (
+                    "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+                )
+                docs_save = (
+                    f"{main_push} && steps.docs-cache.outputs.cache-hit != 'true'"
+                )
+                assert (
+                    cond in ("always()", main_push)
+                    or (name == "docs" and cond == docs_save)
+                    or (name == "warm-cache" and "cache-hit" in cond)
                 ), (
                     name,
                     step,
@@ -1035,29 +1057,44 @@ def test_the_gitea_lane_meters_its_legs_and_unions_them_in_the_gate_job(
     assert "coverage combine" not in generate(root)[".gitea/workflows/ci.yml"]
 
 
-def test_a_github_job_restores_the_tool_store_and_caches_nothing_of_uv(
+def test_a_github_job_restores_caches_read_only_and_warms_on_main(
     tmp_path: Path,
 ) -> None:
-    # The tool store, restored before the entry materialises it, is the
-    # one cache: uv's would hold the workspace's own editable builds and
-    # nothing else, and setup-uv's own discards on any dependency
-    # change. No shell in the YAML: the placement is the entry script's
-    # and the sweep is ci.run's, so the run lines stay the entry and the verb.
+    # Workspace jobs restore the tool store (excluding re-materialisable tools/)
+    # and uv-cache read-only via actions/cache/restore, while warm-cache warms
+    # both on pushes to main when primary keys miss. Zero-tool control-plane
+    # jobs (gate, release-dispatch) omit the toolroom cache and set
+    # WORKSHOP_SKIP_TOOLS=1.
+    import yaml
+
     from livery.forge import CIWorkspaceSpec
-    from livery.toolroom.env import LAYOUT_VERSION
+    from livery.toolroom.env import CACHE_DIRS, LAYOUT_VERSION
     from livery.workshop._ci_generate import generate
 
     version = f"v{LAYOUT_VERSION}"
-    assert CIWorkspaceSpec(prog="fm", triggers=()).tool_store_cache_version == version
+    spec = CIWorkspaceSpec(prog="fm", triggers=())
+    assert spec.tool_store_cache_version == version
+    assert spec.tool_store_cache_dirs == CACHE_DIRS
+    assert "tools" not in CACHE_DIRS
     ci = generate(_contract_root(tmp_path, "github"))[".github/workflows/ci.yml"]
+    doc = yaml.safe_load(ci)
     assert "cache-suffix" not in ci
     assert "enable-cache: false" in ci
-    assert "UV_CACHE_DIR" not in ci and "sweep" not in ci
-    assert "uv-cache" not in ci
-    assert ci.count("uses: actions/cache@") == ci.count(
-        "- name: Enter the workspace"
-    ) + ci.count("path: .workshop/.cache/zensical")
-    assert "path: ${{ runner.temp }}/footman/toolroom" in ci
+    assert "uses: actions/cache@" not in ci
+    assert "actions/cache/restore@" in ci
+    assert "actions/cache/save@" in ci
+    expected_paths = "\n".join(
+        f"${{{{ runner.temp }}}}/footman/toolroom/{name}" for name in CACHE_DIRS
+    )
+    check_steps = doc["jobs"]["check"]["steps"]
+    tool_restore = next(
+        s
+        for s in check_steps
+        if str(s.get("uses", "")).startswith("actions/cache/restore@")
+        and "footman/toolroom" in str(s.get("with", {}).get("path", ""))
+    )
+    assert tool_restore["with"]["path"].strip() == expected_paths
+    assert "${{ runner.temp }}/footman/toolroom/tools" not in ci
     assert (
         f"key: tools-{version}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-"
         "${{ hashFiles('toolroom.lock') }}" in ci
@@ -1066,8 +1103,42 @@ def test_a_github_job_restores_the_tool_store_and_caches_nothing_of_uv(
         f"restore-keys: tools-{version}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-"
         in ci
     )
-    store = ci.index("path: ${{ runner.temp }}/footman/toolroom")
-    assert store < ci.index("Enter the workspace")
+    # Check job restores read-only before entering the workspace and never saves.
+    restore_indices = [
+        idx
+        for idx, s in enumerate(check_steps)
+        if str(s.get("uses", "")).startswith("actions/cache/restore@")
+    ]
+    enter_idx = next(
+        idx
+        for idx, s in enumerate(check_steps)
+        if s.get("name") == "Enter the workspace"
+    )
+    assert len(restore_indices) == 2
+    assert all(idx < enter_idx for idx in restore_indices)
+    assert not any(
+        str(s.get("uses", "")).startswith("actions/cache/save@") for s in check_steps
+    )
+    # Control-plane jobs skip toolroom cache and set WORKSHOP_SKIP_TOOLS=1.
+    for cp in ("gate", "release-dispatch"):
+        cp_steps = doc["jobs"][cp]["steps"]
+        assert not any(
+            "footman/toolroom" in str(s.get("with", {}).get("path", ""))
+            for s in cp_steps
+        )
+        cp_enter = next(s for s in cp_steps if s.get("name") == "Enter the workspace")
+        assert cp_enter["env"]["WORKSHOP_SKIP_TOOLS"] == "1"
+    # warm-cache runs only on main pushes and saves missed toolroom/uv caches.
+    warm = doc["jobs"]["warm-cache"]
+    assert (
+        warm["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    )
+    save_steps = [
+        s
+        for s in warm["steps"]
+        if str(s.get("uses", "")).startswith("actions/cache/save@")
+    ]
+    assert len(save_steps) == 2
 
 
 def test_the_other_lanes_emit_no_cache_action(tmp_path: Path) -> None:
@@ -1079,7 +1150,7 @@ def test_the_other_lanes_emit_no_cache_action(tmp_path: Path) -> None:
     gitlab = generate(_contract_root(tmp_path, "gitlab"))
     for files in (gitea, gitlab):
         for content in files.values():
-            assert "actions/cache@" not in content
+            assert "actions/cache" not in content
 
 
 def test_removing_a_member_needs_only_sync(tmp_path: Path) -> None:

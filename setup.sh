@@ -50,20 +50,30 @@ _declared() {
 # a Windows runner the working drive is not the home directory's: a
 # store on the home drive cannot hardlink its entry points into the
 # checkout and copies instead, and so would uv's cache into the venv.
-# The workflow restores the store before this script runs and saves
-# it after the job; uv's cache is placed for the drive alone. Exported
-# before the sync and the materialise, and persisted by the emission
-# below for every later step. A placement the job already carries
-# stands: a runner that keeps its caches across jobs sets them in its
-# own environment, and the temp is only where nothing is set.
+# The workflow restores the store and uv cache before this script runs
+# (and saves on main pushes only). Exported before the sync and the
+# materialise, and persisted by the emission below for every later step.
+# A placement the job already carries stands: a runner that keeps its
+# caches across jobs sets them in its own environment, and the temp is
+# only where nothing is set.
+_ci_sync_args=()
 if [ "${1:-}" = github ]; then
+    _ci_sync_args+=(--before-venv)
+    WORKSHOP_DEFERRED_SYNC=1
+    export WORKSHOP_DEFERRED_SYNC
     if [ -n "${RUNNER_TEMP:-}" ]; then
         UV_CACHE_DIR="${UV_CACHE_DIR:-$RUNNER_TEMP/uv-cache}"
         FOOTMAN_DATA_DIR="${FOOTMAN_DATA_DIR:-$RUNNER_TEMP/footman}"
         export UV_CACHE_DIR FOOTMAN_DATA_DIR
     fi
 elif [ "${1:-}" = gitlab ]; then
+    _ci_sync_args+=(--before-venv)
+    WORKSHOP_DEFERRED_SYNC=1
+    export WORKSHOP_DEFERRED_SYNC
     :
+fi
+if [ -n "${WORKSHOP_SYNC_TOOLS:-}" ]; then
+    _ci_sync_args+=(--tools="$WORKSHOP_SYNC_TOOLS")
 fi
 # Any uv on PATH bootstraps the venv and the first sync; when none is
 # present, install the lock's pin once under the runner's data
@@ -116,7 +126,7 @@ _run() { uv run --project "$_root" --no-sync fm "$@"; }
 # not fatal: the gate says which step that cost. The emission below
 # puts the receipts' paths on PATH, so a tool the venv does not carry
 # (an archive from its own release) resolves for the gate.
-_run sync --locked >&2 \
+_run sync --locked "${_ci_sync_args[@]}" >&2 \
     || { echo "setup: fm sync --locked refused; its message names why" >&2; \
          return 1 2>/dev/null || exit 1; }
 # Entered here, whether sourced or run, in one call: a sourcing shell

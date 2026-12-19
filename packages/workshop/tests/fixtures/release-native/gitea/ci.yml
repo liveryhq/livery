@@ -11,6 +11,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   # The check legs: each runs the gate read-only and uploads its timing
   # row and spooled leg files as an ephemeral artifact for the gate job,
@@ -95,6 +99,7 @@ jobs:
       - name: Enter the workspace
         env:
           WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SKIP_TOOLS: "1"
         run: bash setup.sh github
       - name: Verdict
         env:
@@ -115,6 +120,7 @@ jobs:
       - name: Enter the workspace
         env:
           WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SKIP_TOOLS: "1"
         run: bash setup.sh github
       - name: Dispatch release wave
         env:

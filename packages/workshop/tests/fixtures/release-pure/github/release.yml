@@ -43,12 +43,25 @@ jobs:
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           enable-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-3.13-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-3.13-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
           key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
           restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
       - name: Enter the workspace
+        env:
+          UV_PYTHON: "3.13"
         run: bash setup.sh github
       - name: Pin the driver
         shell: bash

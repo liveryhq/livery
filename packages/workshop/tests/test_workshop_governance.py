@@ -574,7 +574,7 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
     # nowhere else, in no other file either.
     assert ".github/workflows/governance.yml" not in github
     ci = github[".github/workflows/ci.yml"]
-    gov = ci.split("  govern:")[1].split("  dispatch:")[0]
+    gov = ci.split("  govern:")[1].split("\n  warm-cache:")[0].split("\n  pages:")[0]
     assert "setup.sh" not in gov
     assert "python -I" in gov
     assert "livery.workshop._govern_entry" in gov
@@ -892,7 +892,7 @@ def test_every_action_a_rendered_file_uses_is_pinned_to_a_commit(
 
     pins = {"github": GITHUB_ACTIONS_PINS, "gitea": GITEA_ACTIONS_PINS}
     pinned = re.compile(
-        r"\s+(- )?uses: ([\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+)"
+        r"\s+(- )?uses: ([\w.-]+/[\w.-]+(?:/[\w.-]+)*@[0-9a-f]{40} # v\d+\.\d+\.\d+)"
     )
     for kind in ("github", "gitea"):
         root = _contract_root(tmp_path, kind, runners=["host-linux"])

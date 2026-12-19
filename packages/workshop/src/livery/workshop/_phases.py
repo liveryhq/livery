@@ -1123,6 +1123,8 @@ def walk_steps(
         for unit in units:
             print(f"  [dry-run] would {verb}: {unit.title}")
         return held
+    if not fixing:
+        _run_deferred_sync(held, units)
     bodies = [_resolved(unit, fixing) for unit in units]
     try:
         with parallel() as block:
@@ -1216,6 +1218,126 @@ def _collect_unit_outcomes(
             outcomes.append(StepOutcome(record, ".", unit.verdict))
 
 
+#: Deferred ``sync`` steps already executed in this process:
+#: ``(resolved_root, step_name, package_path_or_empty)``.
+_DEFERRED_SYNC_DONE: set[tuple[Path, str, str]] = set()
+
+
+def reset_deferred_sync() -> None:
+    """Clear the per-process record of completed deferred sync steps."""
+    _DEFERRED_SYNC_DONE.clear()
+
+
+def _extension_closure(name: str) -> frozenset[str]:
+    """*name* and every extension it transitively requires."""
+    from livery.workshop._extensions import installed_declaration
+
+    seen: set[str] = set()
+    stack = [name]
+    while stack:
+        current = stack.pop()
+        if not current or current in seen:
+            continue
+        seen.add(current)
+        decl = installed_declaration(current)
+        if decl is not None:
+            stack.extend(decl.requires)
+    return frozenset(seen)
+
+
+def _run_deferred_sync(ctx: PhaseContext, units: Sequence[_Unit]) -> None:
+    """Run deferred ``[phases.sync.*]`` steps on demand for active *units*.
+
+    On CI, ``setup.sh`` runs only ``before-venv = true`` sync steps before
+    the virtual environment finishes installing. Any remaining sync steps
+    (those with ``before_venv = False``) run here right before the units
+    that actually need them, scoped strictly to the packages and extensions
+    present in *units*.
+    """
+    if ctx.phase == "sync" or not units:
+        return
+    from livery.workshop._entry import deferred_sync, skip_tools
+    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._steps import BASE_EXTENSION, judges_unit, steps_by_name
+
+    if not deferred_sync():
+        return
+    deferred = tuple(
+        record
+        for record in steps_by_name().values()
+        if record.phase == "sync" and not record.before_venv
+    )
+    if not deferred:
+        return
+
+    root_key = ctx.root.resolve()
+    closures: dict[str, frozenset[str]] = {}
+
+    def _exts_of(record: StepRecord) -> set[str]:
+        found = set(record.extensions)
+        if record.extension and record.extension != BASE_EXTENSION:
+            closure = closures.get(record.extension)
+            if closure is None:
+                closure = _extension_closure(record.extension)
+                closures[record.extension] = closure
+            found.update(closure)
+        return found
+
+    for sync_record in deferred:
+        if sync_record.extensions:
+            sync_exts = set(sync_record.extensions)
+            if sync_record.extension and sync_record.extension != BASE_EXTENSION:
+                sync_exts.add(sync_record.extension)
+            active: dict[str, Package] = {}
+            for unit in units:
+                if not (_exts_of(unit.record) & sync_exts):
+                    continue
+                if unit.package is not None:
+                    if judges_unit(sync_record, unit.package):
+                        active[unit.package.path] = unit.package
+                else:
+                    target_pkgs = unit.subset if unit.subset is not None else ctx.judged
+                    for pkg in target_pkgs:
+                        if judges_unit(sync_record, pkg):
+                            active[pkg.path] = pkg
+            pending = tuple(
+                pkg
+                for path, pkg in active.items()
+                if (root_key, sync_record.name, path) not in _DEFERRED_SYNC_DONE
+            )
+            if not pending:
+                continue
+            sync_ctx = PhaseContext(
+                root=ctx.root,
+                packages=pending,
+                phase="sync",
+                offline=ctx.offline,
+            )
+            walk_steps(sync_ctx, (sync_record,))
+            for pkg in pending:
+                _DEFERRED_SYNC_DONE.add((root_key, sync_record.name, pkg.path))
+        else:
+            if (root_key, sync_record.name, "") in _DEFERRED_SYNC_DONE:
+                continue
+            if sync_record.extension and sync_record.extension != BASE_EXTENSION:
+                if not any(
+                    sync_record.extension in _exts_of(unit.record) for unit in units
+                ):
+                    continue
+                if skip_tools():
+                    decl = installed_declaration(sync_record.extension)
+                    if decl is not None and decl.tools:
+                        continue
+            sync_ctx = PhaseContext(
+                root=ctx.root,
+                packages=ctx.packages,
+                phase="sync",
+                offline=ctx.offline,
+            )
+            walk_steps(sync_ctx, (sync_record,))
+            _DEFERRED_SYNC_DONE.add((root_key, sync_record.name, ""))
+
+
 def run_registered(ctx: PhaseContext) -> PhaseContext:
     """Run the steps registered for the phase *ctx* names, through the walk.
 
@@ -1241,8 +1363,16 @@ def run_registered(ctx: PhaseContext) -> PhaseContext:
     return walk_steps(ctx, running)
 
 
+def run_registered_filtered(
+    ctx: PhaseContext, *, before_venv: bool | None = None
+) -> PhaseContext:
+    """Run registered steps for ``ctx.phase``, filtered by ``before_venv``."""
+    running, _idle = _registered(ctx, before_venv=before_venv)
+    return walk_steps(ctx, running)
+
+
 def _registered(
-    ctx: PhaseContext,
+    ctx: PhaseContext, *, before_venv: bool | None = None
 ) -> tuple[tuple[StepRecord, ...], tuple[StepRecord, ...]]:
     """The steps registered for ``ctx.phase``: those that run, and those that do not.
 
@@ -1263,6 +1393,8 @@ def _registered(
     idle: list[StepRecord] = []
     for record in steps_by_name().values():
         if record.phase != ctx.phase:
+            continue
+        if before_venv is not None and record.before_venv is not before_venv:
             continue
         named = record.scope != PACKAGE and bool(record.extensions)
         if named and not any(judges_unit(record, unit) for unit in ctx.judged):

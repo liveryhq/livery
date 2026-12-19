@@ -323,6 +323,12 @@ def runner_placements(
             it: the job then has no directory of its own to keep it in.
     """
     from livery.footman import directory_variable
+    from livery.workshop._entry import (
+        DEFERRED_SYNC_VAR,
+        SKIP_NATIVE_SYNC_VAR,
+        SKIP_TOOLS_VAR,
+        SYNC_TOOLS_VAR,
+    )
     from livery.workshop._variables import declarers, placed
 
     held = tuple(variables)
@@ -346,6 +352,18 @@ def runner_placements(
     }
     found = {key: environ.get(key) or value for key, value in shared.items()}
     found.update(placed(held, runner_temp, environ, forming=True))
+    # Persist CI entry sync flags so downstream steps (ci.run, ci.legs,
+    # ci.due) and the per-command reconcile hook observe the same tool
+    # scope and deferred-sync policy as setup.sh.
+    for key in (
+        SKIP_NATIVE_SYNC_VAR,
+        SKIP_TOOLS_VAR,
+        SYNC_TOOLS_VAR,
+        DEFERRED_SYNC_VAR,
+    ):
+        val = environ.get(key, "").strip()
+        if val:
+            found[key] = val
     return found
 
 

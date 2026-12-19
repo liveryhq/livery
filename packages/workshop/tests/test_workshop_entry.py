@@ -983,7 +983,9 @@ def test_the_entry_places_the_uv_cache_before_its_sync_on_a_github_job(
     assert f'{data_var}="${{{data_var}:-$RUNNER_TEMP/footman}}"' in script
     assert 'elif [ "${1:-}" = gitlab ]; then' in script
     assert placed < script.index("uv sync --project")
-    assert script.index(f'{data_var}="') < script.index("sync --locked >&2")
+    assert script.index(f'{data_var}="') < script.index(
+        'sync --locked "${_ci_sync_args[@]}" >&2'
+    )
     assert script.count(f"export UV_CACHE_DIR {data_var}\n") == 1
     assert "__DATA_DIR_VAR__" not in script
 

@@ -872,10 +872,19 @@ def test_a_job_naming_cache_dir_renders_a_github_cache_step(
     (docs,) = found.additions.jobs
     assert docs.job.cache_dir == ".workshop/.cache/zensical"
     step = GithubActionsHost().cache_step(docs.job.name, docs.job.cache_dir)
+    assert "actions/cache/restore@" in step
     assert "path: .workshop/.cache/zensical\n" in step
     assert (
-        "docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}-" in step
+        "key: docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}\n"
+        in step
     )
+    assert "github.sha" not in step
+    assert "restore-keys: docs-${{ runner.os }}-${{ runner.arch }}-\n" in step
+    save_step = GithubActionsHost().cache_save_step(
+        docs.job.name, docs.job.cache_dir, condition="github.ref == 'refs/heads/main'"
+    )
+    assert "actions/cache/save@" in save_step
+    assert "if: github.ref == 'refs/heads/main'\n" in save_step
 
 
 def test_a_reference_imports_when_it_runs(package: Path) -> None:

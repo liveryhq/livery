@@ -2350,3 +2350,75 @@ def test_engine_containment_refuses_escaping_file_root_shim_and_entry_point(
     )
     with pytest.raises(StoreError, match=r"entry point '/bin/sh' escapes"):
         _engine._require_entry_points("t", "1.0.0", HOST, bad_entry, into)
+
+
+def test_cache_dirs_exclude_tools_and_offline_rematerialises_view_from_objects(
+    home: Home,
+    origin: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Restoring a cached home without tools/ re-materialises views offline.
+
+    Archives only CACHE_DIRS (excluding tools/) and verifies that:
+    - Deleting tools/ while leaving store/ (including stale view index
+      records) causes probe() to report absent and offline ensure() to
+      re-materialise from store/objects/ with zero network calls.
+    - POSIX store/objects/ blobs stay read-only (0o444) after re-view.
+    - When a tree object is missing from store/objects/, ensure() cleanly
+      falls back to staging the artifact again.
+    """
+    from livery.toolroom.env import CACHE_DIRS
+
+    assert CACHE_DIRS == ("store", "uv", "npm", "dotnet", "graphs", "indexes")
+    assert "tools" not in CACHE_DIRS
+    assert home.cache_dirs == tuple(home.root / name for name in CACHE_DIRS)
+
+    artifacts, _data = _tool()
+    spec = _record("tool", artifacts, root="tool-1.0.0")
+    _serve(origin, spec, artifacts)
+    online = Store(home, host=HOST)
+    ensured = online.ensure(spec, spec.versions[-1])
+    assert ensured.installed and ensured.tree is not None
+    exe_path = ensured.tool_dir / "bin" / f"tool{EXE}"
+    assert exe_path.is_file()
+
+    # Enforce 0o444 on every POSIX blob under store/objects/ before cache restore.
+    blob_paths = [
+        path for path in (home.store / "objects").rglob("*") if path.is_file()
+    ]
+    assert blob_paths
+    if os.name == "posix":
+        for path in blob_paths:
+            path.chmod(0o444)
+
+    # Simulate restoring a CI cache containing only CACHE_DIRS (no tools/),
+    # leaving stale store/index/views/*.json intact inside store/.
+    _engine._rmtree_writable(home.tools)
+    assert not home.tools.exists()
+
+    def refuse_fetch(*_args: object, **_kwargs: object) -> bytes:
+        raise AssertionError(
+            "network fetch must not run when store/objects/ holds tree"
+        )
+
+    monkeypatch.setattr(_engine, "_download", refuse_fetch)
+    events: list[Event] = []
+    offline = Store(home, host=HOST, offline=True, progress=events.append)
+    assert offline.probe(spec, spec.versions[-1]) is None
+    restored = offline.ensure(spec, spec.versions[-1])
+    assert restored.installed
+    assert restored.tree == ensured.tree
+    assert exe_path.read_bytes() == b"#!/bin/sh\necho hi\n"
+    assert [e.action for e in events] == ["probe", "install"]
+    if os.name == "posix":
+        assert exe_path.stat().st_mode & stat.S_IXUSR
+        for path in blob_paths:
+            assert stat.S_IMODE(path.stat().st_mode) == 0o444
+
+    # Corrupt/evict the collected tree object while keeping the archive in
+    # store/objects/: ensure() falls back from the fast path to stage().
+    _engine._rmtree_writable(home.tools)
+    online.objects.evict(ensured.tree)
+    recovered = online.ensure(spec, spec.versions[-1])
+    assert recovered.installed
+    assert exe_path.read_bytes() == b"#!/bin/sh\necho hi\n"

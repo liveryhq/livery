@@ -202,8 +202,37 @@ def test_clone_refused_falls_to_hardlink_once_per_view(
     rungs = {entry.path: entry.rung for entry in record.entries}
     assert rungs["README.md"] == "hardlink"
     assert rungs["src/main.py"] == "hardlink"
-    assert rungs["run.sh"] == "copy"  # executable: never a shared inode
+    expected_exec = "copy" if _views._MODE_CARRIES_EXECUTABLE else "hardlink"
+    assert rungs["run.sh"] == expected_exec
     assert calls == ["README.md"]  # the ladder closed the rung after one refusal
+
+
+def test_executable_entries_hardlink_only_when_mode_does_not_carry_executable(
+    store: Store, sample: Digest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_rungs, "CLONE", _refuse)
+    run_digest = digest_of(b"#!/bin/sh\n")
+    obj_path = store.object_path(run_digest)
+    if os.name == "posix":
+        os.chmod(obj_path, 0o444)
+
+    # POSIX policy: executables copy and keep the store blob read-only 0o444.
+    monkeypatch.setattr(_views, "_MODE_CARRIES_EXECUTABLE", True)
+    posix_view = store.view(sample, tmp_path / "posix")
+    posix_rungs = {entry.path: entry.rung for entry in posix_view.entries}
+    assert posix_rungs["run.sh"] == "copy"
+    if os.name == "posix":
+        assert stat.S_IMODE(obj_path.stat().st_mode) == 0o444
+        assert stat.S_IMODE((tmp_path / "posix" / "run.sh").stat().st_mode) == 0o555
+
+    # Windows policy: executables hardlink without copying and keep blob 0o444.
+    monkeypatch.setattr(_views, "_MODE_CARRIES_EXECUTABLE", False)
+    win_view = store.view(sample, tmp_path / "win")
+    win_rungs = {entry.path: entry.rung for entry in win_view.entries}
+    assert win_rungs["run.sh"] == "hardlink"
+    if os.name == "posix":
+        assert stat.S_IMODE(obj_path.stat().st_mode) == 0o444
+        assert (tmp_path / "win" / "run.sh").stat().st_ino == obj_path.stat().st_ino
 
 
 def test_hardlink_into_a_writable_view_is_refused_without_the_allowance(
@@ -215,7 +244,8 @@ def test_hardlink_into_a_writable_view_is_refused_without_the_allowance(
     allowed = store.view(sample, tmp_path / "a", writable=True, allow_hardlink=True)
     rungs = {entry.path: entry.rung for entry in allowed.entries}
     assert rungs["README.md"] == "hardlink"
-    assert rungs["run.sh"] == "copy"
+    expected_exec = "copy" if _views._MODE_CARRIES_EXECUTABLE else "hardlink"
+    assert rungs["run.sh"] == expected_exec
     # A copied file in a writable view is writable; a hardlinked one never is.
     assert os.access(tmp_path / "w" / "README.md", os.W_OK)
     assert not os.access(tmp_path / "a" / "README.md", os.W_OK)

@@ -74,6 +74,7 @@ if TYPE_CHECKING:
     from livery.toolroom.env._graph import resolve_pypi_graph as resolve_pypi_graph
     from livery.toolroom.env._graph import runtime_of as runtime_of
     from livery.toolroom.env._graph import with_graphs as with_graphs
+    from livery.toolroom.env._home import CACHE_DIRS as CACHE_DIRS
     from livery.toolroom.env._home import LAYOUT_VERSION as LAYOUT_VERSION
     from livery.toolroom.env._home import TOOLS as TOOLS
     from livery.toolroom.env._home import URLS as URLS
@@ -210,6 +211,7 @@ __all__ = [
     "ARCHES",
     "ARCHIVE_SUFFIXES",
     "BUILD_FILE",
+    "CACHE_DIRS",
     "CONFIG_FILES",
     "DEFAULT_INDEX",
     "DEFAULT_INDEX_KEY",
@@ -370,6 +372,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "ARCHIVE_SUFFIXES": ("livery.toolroom.env._record", "ARCHIVE_SUFFIXES"),
     "Artifact": ("livery.toolroom.env._record", "Artifact"),
     "BUILD_FILE": ("livery.toolroom.env._catalogue", "BUILD_FILE"),
+    "CACHE_DIRS": ("livery.toolroom.env._home", "CACHE_DIRS"),
     "CONFIG_FILES": ("livery.toolroom.env._table", "CONFIG_FILES"),
     "Catalogue": ("livery.toolroom.env._catalogue", "Catalogue"),
     "CatalogueError": ("livery.toolroom.env._catalogue", "CatalogueError"),
