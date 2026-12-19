@@ -5023,7 +5023,22 @@ class FingerprintContext:
         default=None, repr=False
     )
     _extension_providers: dict[str, str] = field(default_factory=dict, repr=False)
+    _extension_distributions: dict[str, str] = field(default_factory=dict, repr=False)
     _resolved_packages: tuple[tuple[Path, str], ...] | None = field(
+        default=None, repr=False
+    )
+    _packages_by_path: dict[str, Package] | None = field(default=None, repr=False)
+    _dep_feed_bytes: dict[str, bytes] = field(default_factory=dict, repr=False)
+    _pyproject_closure_digests: dict[frozenset[str], str] = field(
+        default_factory=dict, repr=False
+    )
+    _lock_closure_digests: dict[frozenset[str], str] = field(
+        default_factory=dict, repr=False
+    )
+    _ini_closure_digests: dict[tuple[str, frozenset[str]], str] = field(
+        default_factory=dict, repr=False
+    )
+    _root_step_options: dict[str, tuple[tuple[str, object], ...]] | None = field(
         default=None, repr=False
     )
     _all_package_paths: frozenset[str] | None = field(default=None, repr=False)
@@ -5109,18 +5124,25 @@ class FingerprintContext:
 
     def lock_digest_for_paths(self, paths: Iterable[str]) -> str:
         """Closure-scoped ``uv.lock`` digest for *paths*, falling back to raw digest."""
+        key = paths if isinstance(paths, frozenset) else frozenset(paths)
+        cached = self._lock_closure_digests.get(key)
+        if cached is not None:
+            return cached
         exists, parsed = self._load_lock()
         if not exists:
-            return "missing"
-        if parsed is None:
-            return self.digest("uv.lock")
-        nodes: set[Node] = set()
-        for path in paths:
-            norm = _normalize_relpath(path)
-            member_nodes = parsed.members.get(norm)
-            if member_nodes:
-                nodes.update(member_nodes)
-        return _lock_nodes_digest(parsed.settings, frozenset(nodes))
+            digest = "missing"
+        elif parsed is None:
+            digest = self.digest("uv.lock")
+        else:
+            nodes: set[Node] = set()
+            for path in key:
+                norm = _normalize_relpath(path)
+                member_nodes = parsed.members.get(norm)
+                if member_nodes:
+                    nodes.update(member_nodes)
+            digest = _lock_nodes_digest(parsed.settings, frozenset(nodes))
+        self._lock_closure_digests[key] = digest
+        return digest
 
     def lock_digest_for_dist(self, dist_name: str) -> str:
         """Resolved ``uv.lock`` closure digest for *dist_name*, or raw lock fallback."""
@@ -5161,61 +5183,79 @@ class FingerprintContext:
 
     def pyproject_digest(self, closure_paths: frozenset[str]) -> str:
         """Closure-scoped root ``pyproject.toml`` digest, falling back to raw digest."""
+        cached = self._pyproject_closure_digests.get(closure_paths)
+        if cached is not None:
+            return cached
         exists, data = self._load_pyproject()
         if not exists:
-            return "missing"
-        if data is None:
-            return self.digest(PROJECT_FILE)
-        if self._member_names_by_path is None:
-            self._member_names_by_path = {
-                pkg.path: _norm_dist_name(pkg.name) for pkg in self.packages if pkg.name
-            }
-            self._all_member_names = frozenset(self._member_names_by_path.values())
-        assert self._all_member_names is not None
-        closure_names = frozenset(
-            self._member_names_by_path[path]
-            for path in closure_paths
-            if path in self._member_names_by_path
-        )
-        return _pyproject_closure_digest(
-            data,
-            closure_paths=closure_paths,
-            closure_names=closure_names,
-            all_member_names=self._all_member_names,
-        )
+            digest = "missing"
+        elif data is None:
+            digest = self.digest(PROJECT_FILE)
+        else:
+            if self._member_names_by_path is None:
+                self._member_names_by_path = {
+                    pkg.path: _norm_dist_name(pkg.name)
+                    for pkg in self.packages
+                    if pkg.name
+                }
+                self._all_member_names = frozenset(self._member_names_by_path.values())
+            assert self._all_member_names is not None
+            closure_names = frozenset(
+                self._member_names_by_path[path]
+                for path in closure_paths
+                if path in self._member_names_by_path
+            )
+            digest = _pyproject_closure_digest(
+                data,
+                closure_paths=closure_paths,
+                closure_names=closure_names,
+                all_member_names=self._all_member_names,
+            )
+        self._pyproject_closure_digests[closure_paths] = digest
+        return digest
+
+    def package_for(self, target: str) -> Package | None:
+        """Look up *target* among `self.packages` in O(1), indexed once."""
+        if self._packages_by_path is None:
+            self._packages_by_path = {pkg.path: pkg for pkg in self.packages}
+        return self._packages_by_path.get(target)
+
+    def root_step_options(self) -> Mapping[str, tuple[tuple[str, object], ...]]:
+        """Root ``[phases]`` option tables cached once per context."""
+        if self._root_step_options is None:
+            from livery.workshop._steps import root_step_options
+
+            self._root_step_options = dict(root_step_options(self.root))
+        return self._root_step_options
+
+    def extension_distribution(self, extension: str) -> str:
+        """Cached distribution name for *extension*, looked up once per context."""
+        cached = self._extension_distributions.get(extension)
+        if cached is not None:
+            return cached
+        from livery.workshop._extensions import distribution_of
+
+        dist_name = distribution_of(extension)
+        self._extension_distributions[extension] = dist_name
+        return dist_name
 
     def extension_provider(self, extension: str) -> str:
         """Cached member package path shipping *extension*, or ``""`` when none."""
         cached = self._extension_providers.get(extension)
         if cached is not None:
             return cached
-        import importlib.util
-
         from livery.workshop._extensions import extension_package
+        from livery.workshop._influence import provider_of
 
-        module_name = extension_package(extension)
-        provider = ""
-        try:
-            spec = importlib.util.find_spec(module_name)
-        except (ImportError, ValueError):
-            spec = None
-        if spec is not None:
-            places = [*(spec.submodule_search_locations or ())]
-            if spec.origin:
-                places.append(str(Path(spec.origin).parent))
-            if places:
-                if self._resolved_packages is None:
-                    self._resolved_packages = tuple(
-                        (pkg.directory.resolve(), pkg.path) for pkg in self.packages
-                    )
-                for place in places:
-                    resolved = Path(place).resolve()
-                    for pkg_dir, pkg_path in self._resolved_packages:
-                        if resolved.is_relative_to(pkg_dir):
-                            provider = pkg_path
-                            break
-                    if provider:
-                        break
+        if self._resolved_packages is None:
+            self._resolved_packages = tuple(
+                (pkg.directory.resolve(), pkg.path) for pkg in self.packages
+            )
+        provider = provider_of(
+            extension_package(extension),
+            self.packages,
+            resolved_packages=self._resolved_packages,
+        )
         self._extension_providers[extension] = provider
         return provider
 
@@ -5244,20 +5284,27 @@ class FingerprintContext:
 
     def ini_config_digest(self, rel: str, closure_paths: frozenset[str]) -> str:
         """Closure-scoped INI config digest, falling back to raw digest on error."""
+        cache_key = (rel, closure_paths)
+        cached = self._ini_closure_digests.get(cache_key)
+        if cached is not None:
+            return cached
         exists, parsed = self._load_ini_config(rel)
         if not exists:
-            return "missing"
-        if parsed is None:
-            return self.digest(rel)
-        defaults, sections = parsed
-        if self._all_package_paths is None:
-            self._all_package_paths = frozenset(pkg.path for pkg in self.packages)
-        return _ini_closure_digest(
-            defaults,
-            sections,
-            closure_paths=closure_paths,
-            all_package_paths=self._all_package_paths,
-        )
+            digest = "missing"
+        elif parsed is None:
+            digest = self.digest(rel)
+        else:
+            defaults, sections = parsed
+            if self._all_package_paths is None:
+                self._all_package_paths = frozenset(pkg.path for pkg in self.packages)
+            digest = _ini_closure_digest(
+                defaults,
+                sections,
+                closure_paths=closure_paths,
+                all_package_paths=self._all_package_paths,
+            )
+        self._ini_closure_digests[cache_key] = digest
+        return digest
 
     def files_under(self, package_path: str) -> tuple[str, ...]:
         """Sorted files under *package_path*, indexed once per context."""
@@ -5325,7 +5372,7 @@ class FingerprintContext:
     def sets_of_path(self, relative: str) -> frozenset[str]:
         """Named sets containing *relative*, cached across steps."""
         if self._sets is None:
-            from livery.workshop._extensions import extension_names, extension_provider
+            from livery.workshop._extensions import extension_names
             from livery.workshop._influence import sets_of
 
             pkg_dirs = frozenset(p.path for p in self.packages)
@@ -5336,7 +5383,7 @@ class FingerprintContext:
                         {
                             provider
                             for name in extension_names(self.root)
-                            if (provider := extension_provider(name, self.packages))
+                            if (provider := self.extension_provider(name))
                         }
                     )
                 )
@@ -5512,6 +5559,17 @@ class FingerprintContext:
             found = tuple(selected)
             self._dep_files[dep_path] = found
         return found
+
+    def dependency_feed_bytes(self, dep_path: str) -> bytes:
+        """Cached encoded ``dep:<path>:<digest>`` stream for *dep_path*."""
+        cached = self._dep_feed_bytes.get(dep_path)
+        if cached is None:
+            cached = b"".join(
+                f"dep:{path}:{self.digest(path)}\n".encode()
+                for path in self.dependency_files(dep_path)
+            )
+            self._dep_feed_bytes[dep_path] = cached
+        return cached
 
     def root_config_files(self) -> tuple[str, ...]:
         """Sorted root workspace configuration files that can affect package steps."""
@@ -5700,7 +5758,6 @@ def step_fingerprint(
     cache: FingerprintContext | None = None,
 ) -> str:
     """Deterministic SHA-256 fingerprint of what *record* reads on *target*."""
-    from livery.workshop._extensions import distribution_of
     from livery.workshop._packages import WORKSPACE_TESTS
     from livery.workshop._steps import option_value, root_option_value
 
@@ -5720,7 +5777,11 @@ def step_fingerprint(
     feed("target", target)
     feed("extension", record.extension)
 
-    package = next((p for p in ctx.packages if p.path == target), None)
+    package = (
+        fp_cache.package_for(target)
+        if ctx.packages is fp_cache.packages
+        else next((p for p in ctx.packages if p.path == target), None)
+    )
 
     # Governing extensions: the step's own extension plus any extension from
     # ``record.extensions`` active on *target*.
@@ -5773,7 +5834,7 @@ def step_fingerprint(
                 seen_providers.add(provider)
                 feed(f"provider:{provider}", fp_cache.provider_code_digest(provider))
         else:
-            dist_name = distribution_of(ext)
+            dist_name = fp_cache.extension_distribution(ext)
             if dist_name not in seen_dists:
                 seen_dists.add(dist_name)
                 feed(
@@ -5786,16 +5847,27 @@ def step_fingerprint(
     # Step options for the target package (or root options for the tests unit).
     exclude_categories: frozenset[str] = frozenset()
     if package is not None:
-        feed("opt:enabled", str(option_value(record, package, "enabled")))
+        try:
+            pkg_root: Path | None = package.root
+        except ValueError:
+            pkg_root = None
+        rt = fp_cache.root_step_options() if pkg_root == fp_cache.root else None
+        feed(
+            "opt:enabled", str(option_value(record, package, "enabled", root_tables=rt))
+        )
         for opt in sorted(record.options, key=lambda o: o.name):
-            val = option_value(record, package, opt.name)
+            val = option_value(record, package, opt.name, root_tables=rt)
             feed(f"opt:{opt.name}", repr(val))
             if opt.name == "check-tests" and val is False:
                 exclude_categories = frozenset({"test", "test-support"})
     elif target == WORKSPACE_TESTS:
-        feed("opt:enabled", str(root_option_value(record, ctx.root, "enabled")))
+        ws_rt = fp_cache.root_step_options() if ctx.root == fp_cache.root else None
+        feed(
+            "opt:enabled",
+            str(root_option_value(record, ctx.root, "enabled", root_tables=ws_rt)),
+        )
         for opt in sorted(record.options, key=lambda o: o.name):
-            val = root_option_value(record, ctx.root, opt.name)
+            val = root_option_value(record, ctx.root, opt.name, root_tables=ws_rt)
             feed(f"opt:{opt.name}", repr(val))
             if opt.name == "check-tests" and val is False:
                 exclude_categories = frozenset({"test", "test-support"})
@@ -5844,8 +5916,7 @@ def step_fingerprint(
                 else:
                     feed(f"root:{path}", fp_cache.digest(path))
         for dep in dep_targets:
-            for path in fp_cache.dependency_files(dep):
-                feed(f"dep:{path}", fp_cache.digest(path))
+            hasher.update(fp_cache.dependency_feed_bytes(dep))
 
     return hasher.hexdigest()
 

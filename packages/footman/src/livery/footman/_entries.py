@@ -13,11 +13,20 @@ hot path never asks, and never pays for it.
 
 from __future__ import annotations
 
+import os
 import sys
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from importlib.metadata import EntryPoint
+
+    _PathStamps = tuple[tuple[int, int, int] | None, ...]
+    _ScanRecord = tuple[
+        _PathStamps,
+        tuple[EntryPoint, ...],
+        dict[tuple[str, str, str], str],
+        dict[str, tuple[EntryPoint, ...]],
+    ]
 
 _SCAN: tuple[EntryPoint, ...] | None = None
 _FROM_SCAN: tuple[EntryPoint, ...] | None = None
@@ -25,6 +34,8 @@ _SCAN_SYS_PATH: list[str] | None = None
 _INDEXED_SCAN: tuple[EntryPoint, ...] | None = None
 _BY_GROUP: dict[str, tuple[EntryPoint, ...]] = {}
 _OFFERED_BY: dict[tuple[str, str, str], str] = {}
+_SCANS_BY_PATH: dict[tuple[str, ...], _ScanRecord] = {}
+_MAX_PATH_SCANS = 32
 _STDLIB_DISTRIBUTIONS: object | None = None
 _STDLIB_ENTRY_POINTS: object | None = None
 
@@ -58,54 +69,109 @@ def _metadata_patch_state() -> tuple[bool, bool]:
     return (not dists_ok), (not eps_ok)
 
 
+def _build_group_index(
+    scan: tuple[EntryPoint, ...],
+) -> dict[str, tuple[EntryPoint, ...]]:
+    """Group *scan* by entry-point group name."""
+    grouped: dict[str, list[EntryPoint]] = {}
+    for entry in scan:
+        grouped.setdefault(entry.group, []).append(entry)
+    return {key: tuple(items) for key, items in grouped.items()}
+
+
 def _index_groups(scan: tuple[EntryPoint, ...]) -> dict[str, tuple[EntryPoint, ...]]:
     """Index *scan* by entry-point group once per distinct scan tuple."""
     global _INDEXED_SCAN, _BY_GROUP
     if scan is not _INDEXED_SCAN:
-        grouped: dict[str, list[EntryPoint]] = {}
-        for entry in scan:
-            grouped.setdefault(entry.group, []).append(entry)
-        _BY_GROUP = {key: tuple(items) for key, items in grouped.items()}
+        _BY_GROUP = _build_group_index(scan)
         _INDEXED_SCAN = scan
     return _BY_GROUP
+
+
+def _sys_path_stamps(path_key: tuple[str, ...]) -> _PathStamps:
+    """Stat stamps for every entry in *path_key* so added dists invalidate cache."""
+    stamps: list[tuple[int, int, int] | None] = []
+    cwd: str | None = None
+    for entry in path_key:
+        target = entry
+        if not target:
+            if cwd is None:
+                cwd = os.getcwd()
+            target = cwd
+        try:
+            found = os.stat(target)
+        except OSError:
+            stamps.append(None)
+        else:
+            stamps.append((found.st_dev, found.st_ino, found.st_mtime_ns))
+    return tuple(stamps)
 
 
 def installed_entry_points(group: str | None = None) -> tuple[EntryPoint, ...]:
     """The installed entry points of *group*, or of every group when None.
 
-    The first call scans every installed distribution; later calls answer
-    from the cached scan indexed by group while ``sys.path`` is unchanged.
-    When ``importlib.metadata.distributions`` or
-    ``importlib.metadata.entry_points`` is monkeypatched, the cache is
-    bypassed so patched metadata is visible immediately. A process that
-    installs a distribution and must see it calls
+    Scans are cached per ``tuple(sys.path)`` and validated against each
+    path entry's directory stat so temporary ``sys.path`` edits (such as
+    loading a workspace ``tasks.py``) and restoring ``sys.path`` reuse prior
+    scans without re-walking ``site-packages``, while new distributions
+    installed into an existing directory invalidate automatically. When
+    ``importlib.metadata.distributions`` or ``importlib.metadata.entry_points``
+    is monkeypatched, the cache is bypassed so patched metadata is visible
+    immediately. A process that installs a distribution and must see it calls
     [livery.footman.rescan_entry_points][] first.
     """
-    global _SCAN, _FROM_SCAN, _SCAN_SYS_PATH
+    global _SCAN, _FROM_SCAN, _SCAN_SYS_PATH, _INDEXED_SCAN, _BY_GROUP
     if _SCAN is not None and _SCAN is not _FROM_SCAN:
         scan = _SCAN
-    else:
-        dists_patched, eps_patched = _metadata_patch_state()
-        if eps_patched and not dists_patched:
-            import importlib.metadata
+        if group is None:
+            return scan
+        return _index_groups(scan).get(group, ())
+    dists_patched, eps_patched = _metadata_patch_state()
+    if eps_patched and not dists_patched:
+        import importlib.metadata
 
-            if group is None:
-                all_found = importlib.metadata.entry_points()
-                return cast("tuple[EntryPoint, ...]", tuple(all_found))
-            return tuple(importlib.metadata.entry_points(group=group))
-        if dists_patched:
-            scan = _scan()
-            if group is None:
-                return scan
-            return tuple(entry for entry in scan if entry.group == group)
-        if _SCAN is None or sys.path != _SCAN_SYS_PATH:
-            _SCAN = _scan()
-            _FROM_SCAN = _SCAN
-            _SCAN_SYS_PATH = list(sys.path)
-        scan = _SCAN
+        if group is None:
+            all_found = importlib.metadata.entry_points()
+            return cast("tuple[EntryPoint, ...]", tuple(all_found))
+        return tuple(importlib.metadata.entry_points(group=group))
+    if dists_patched:
+        scan = _scan()
+        if group is None:
+            return scan
+        return tuple(entry for entry in scan if entry.group == group)
+    if _SCAN is None and _FROM_SCAN is not None:
+        clear_entry_points_cache()
+    if _SCAN is not None and sys.path == _SCAN_SYS_PATH:
+        if group is None:
+            return _SCAN
+        return _BY_GROUP.get(group, ())
+    path_key = tuple(sys.path)
+    stamps = _sys_path_stamps(path_key)
+    cached = _SCANS_BY_PATH.get(path_key)
+    if cached is not None and cached[0] == stamps:
+        _stamps, scan, offered, by_group = cached
+        _SCAN = scan
+        _FROM_SCAN = scan
+        _SCAN_SYS_PATH = list(path_key)
+        _INDEXED_SCAN = scan
+        _BY_GROUP = by_group
+        _OFFERED_BY.clear()
+        _OFFERED_BY.update(offered)
+    else:
+        scan = _scan()
+        offered = dict(_OFFERED_BY)
+        by_group = _build_group_index(scan)
+        if len(_SCANS_BY_PATH) >= _MAX_PATH_SCANS and path_key not in _SCANS_BY_PATH:
+            _SCANS_BY_PATH.pop(next(iter(_SCANS_BY_PATH)))
+        _SCANS_BY_PATH[path_key] = (stamps, scan, offered, by_group)
+        _SCAN = scan
+        _FROM_SCAN = scan
+        _SCAN_SYS_PATH = list(path_key)
+        _INDEXED_SCAN = scan
+        _BY_GROUP = by_group
     if group is None:
         return scan
-    return _index_groups(scan).get(group, ())
+    return by_group.get(group, ())
 
 
 def _scan() -> tuple[EntryPoint, ...]:
@@ -169,6 +235,7 @@ def clear_entry_points_cache() -> None:
     _INDEXED_SCAN = None
     _BY_GROUP = {}
     _OFFERED_BY.clear()
+    _SCANS_BY_PATH.clear()
 
 
 def rescan_entry_points() -> None:

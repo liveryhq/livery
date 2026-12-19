@@ -1,0 +1,653 @@
+"""Phase P7 hot-path caching, invalidation, and regression tests."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from importlib.metadata import EntryPoint
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from livery.footman import Failed, _entries
+from livery.workshop import (
+    _ci_generate,
+    _contract,
+    _declaration,
+    _extensions,
+    _fragment_engine,
+    _influence,
+    _packages,
+    _phases,
+    _proved,
+    _runners,
+    _shipped_files,
+    _steps,
+    _templates,
+)
+from livery.workshop._packages import Package, discover_packages
+from livery.workshop._phases import PhaseContext
+from workshop_installed import skip_unless_installed
+
+
+def _bump_mtime(path: Path, delta_ns: int = 2_000_000_000) -> None:
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + delta_ns))
+
+
+def _init_git(root: Path) -> None:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test User",
+        "GIT_AUTHOR_EMAIL": "test@acme.invalid",
+        "GIT_COMMITTER_NAME": "Test User",
+        "GIT_COMMITTER_EMAIL": "test@acme.invalid",
+    }
+    for args in (
+        ("init", "-q", "-b", "main"),
+        ("add", "-A"),
+        ("commit", "-q", "-m", "seed"),
+    ):
+        subprocess.run(
+            ["git", "-c", "commit.gpgsign=false", *args],
+            cwd=root,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+
+def test_filter_packages_for_leg_caches_and_invalidates_on_contract_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`filter_packages_for_leg` loads root contract once, caches, and invalidates."""
+    _contract.forget_contracts()
+    root = tmp_path / "ws"
+    root.mkdir()
+    root_toml = root / "workshop.toml"
+    root_toml.write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        "extensions = []\n"
+        'package-roots = ["packages", "domains"]\n\n'
+        "[ci]\n"
+        'runners = ["linux", "macos"]\n'
+        'optional-runners = ["linux-gpu"]\n\n'
+        '[subtrees."domains/gpu"]\n'
+        'runners = ["linux-gpu"]\n',
+        encoding="utf-8",
+    )
+    for rel, body in (
+        ("packages/a", 'name = "demo-a"\nextensions = []\n'),
+        (
+            "packages/mac",
+            'name = "demo-mac"\nextensions = []\n[ci]\nrunners = ["macos"]\n',
+        ),
+        ("domains/gpu/trainer", 'name = "demo-trainer"\nextensions = []\n'),
+        ("domains/gpu/eval", 'name = "demo-eval"\nextensions = []\n'),
+    ):
+        pkg_dir = root / rel
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / "workshop.toml").write_text(body, encoding="utf-8")
+
+    pkgs = discover_packages(root)
+    assert len(pkgs) == 4
+
+    contract_calls = 0
+    subtree_calls = 0
+    real_load_contract = _contract.load_contract
+    real_load_subtrees = _packages.load_subtrees
+
+    def counting_load_contract(path: Path, **kwargs: Any) -> dict[str, Any]:
+        nonlocal contract_calls
+        contract_calls += 1
+        return real_load_contract(path, **kwargs)
+
+    def counting_load_subtrees(
+        ws_root: Path, **kwargs: Any
+    ) -> dict[str, _packages.SubtreeConfig]:
+        nonlocal subtree_calls
+        subtree_calls += 1
+        return real_load_subtrees(ws_root, **kwargs)
+
+    monkeypatch.setattr(_runners, "load_contract", counting_load_contract)
+    monkeypatch.setattr(_packages, "load_subtrees", counting_load_subtrees)
+
+    # First call loads root contract and subtrees once (never 2N+1 times).
+    kept_linux = _runners.filter_packages_for_leg(root, pkgs, leg="check-linux-3.14")
+    assert [p.path for p in kept_linux] == ["packages/a"]
+    assert contract_calls == 1
+    assert subtree_calls == 1
+
+    # Second call with identical inputs hits cache with zero contract/subtree loads.
+    kept_linux_again = _runners.filter_packages_for_leg(
+        root, pkgs, leg="check-linux-3.14"
+    )
+    assert kept_linux_again == kept_linux
+    assert contract_calls == 1
+    assert subtree_calls == 1
+
+    # Local OS filtering with announce=True prints skip notices on both miss and hit.
+    kept_local = _runners.filter_packages_for_leg(
+        root, pkgs, local_os="linux", announce=True
+    )
+    out1 = capsys.readouterr().out
+    assert "skip: packages/mac" in out1
+    assert [p.path for p in kept_local] == [
+        "domains/gpu/eval",
+        "domains/gpu/trainer",
+        "packages/a",
+    ]
+    calls_after_local = contract_calls
+    kept_local_again = _runners.filter_packages_for_leg(
+        root, pkgs, local_os="linux", announce=True
+    )
+    out2 = capsys.readouterr().out
+    assert kept_local_again == kept_local
+    assert out2 == out1
+    assert contract_calls == calls_after_local
+
+    # Editing root workshop.toml invalidates cache immediately.
+    root_toml.write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        "extensions = []\n"
+        'package-roots = ["packages", "domains"]\n\n'
+        "[ci]\n"
+        'runners = ["linux", "macos"]\n'
+        'optional-runners = ["linux-gpu"]\n\n'
+        '[subtrees."domains/gpu"]\n'
+        'runners = ["linux"]\n',
+        encoding="utf-8",
+    )
+    _bump_mtime(root_toml)
+    kept_after_edit = _runners.filter_packages_for_leg(
+        root, pkgs, leg="check-linux-3.14"
+    )
+    assert [p.path for p in kept_after_edit] == [
+        "domains/gpu/eval",
+        "domains/gpu/trainer",
+        "packages/a",
+    ]
+    assert contract_calls == calls_after_local + 1
+
+    # Changing a package's runners invalidates cache without touching root contract.
+    updated_pkgs = tuple(
+        Package(
+            directory=p.directory,
+            path=p.path,
+            name=p.name,
+            depends=p.depends,
+            runners=("linux",) if p.path == "packages/mac" else p.runners,
+            test_routes=p.test_routes,
+        )
+        for p in pkgs
+    )
+    kept_pkg_change = _runners.filter_packages_for_leg(
+        root, updated_pkgs, leg="check-linux-3.14"
+    )
+    assert "packages/mac" in [p.path for p in kept_pkg_change]
+
+
+def test_contract_eval_cache_reuses_root_key_inside_scope_and_invalidates_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`contract_eval_cache` computes root `_contract_key` once per walk."""
+    _contract.forget_contracts()
+    root = tmp_path / "ws"
+    (root / "packages" / "a").mkdir(parents=True)
+    root_toml = root / "workshop.toml"
+    pkg_toml = root / "packages" / "a" / "workshop.toml"
+    root_toml.write_text('[workspace]\nname = "demo"\nextensions = []\n')
+    pkg_toml.write_text('name = "demo-a"\nextensions = []\n')
+
+    listing_calls = 0
+    real_listing = _contract._contract_path_strings  # pyright: ignore[reportPrivateUsage]
+
+    def counting_listing(
+        root_str: str, *, sparse_stamp: tuple[object, ...] | None = None
+    ) -> tuple[str, ...]:
+        nonlocal listing_calls
+        listing_calls += 1
+        return real_listing(root_str, sparse_stamp=sparse_stamp)
+
+    monkeypatch.setattr(_contract, "_contract_path_strings", counting_listing)
+
+    with _contract.contract_eval_cache():
+        first = _contract.load_contract(root_toml)
+        second = _contract.load_contract(root_toml)
+        third = _contract.load_contract(root_toml)
+    assert first == second == third
+    assert listing_calls == 1
+
+    # Outside the scope, editing a member contract invalidates immediately.
+    pkg_toml.write_text('name = "demo-a"\nextensions = []\n# edited\n')
+    _bump_mtime(pkg_toml)
+    _contract.load_contract(root_toml)
+    assert listing_calls == 2
+
+
+def test_fragment_plan_avoids_redundant_template_reads_renders_and_splices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`plan` reads templates once, scopes render vars, and skips unused splices."""
+    root = tmp_path / "ws"
+    root.mkdir()
+    tmpl_dir = tmp_path / "templates"
+    tmpl_dir.mkdir()
+    shared_tmpl = tmpl_dir / "LICENSE.jinja"
+    shared_tmpl.write_text("Copyright {{ copyright_year }} {{ author_name }}\n")
+    pkg_tmpl = tmpl_dir / "INFO.txt.jinja"
+    pkg_tmpl.write_text("pkg={{ package_name }}\n")
+    once_tmpl = tmpl_dir / "README.md.jinja"
+    once_tmpl.write_text("# {{ package_name }}\n")
+    region_tmpl = tmpl_dir / "CONFIG.toml.jinja"
+    region_tmpl.write_text(
+        "[section]\n"
+        'name = "{{ project_name }}"\n'
+        "# -- workshop: region custom, yours to edit; the render keeps it --\n"
+        "# -- workshop: end custom --\n"
+    )
+    (root / "CONFIG.toml").write_text(
+        "[section]\n"
+        'name = "demo"\n'
+        "# -- workshop: region custom, yours to edit; the render keeps it --\n"
+        "custom = 42\n"
+        "# -- workshop: end custom --\n"
+    )
+
+    pkgs = {f"packages/p{i}": ("base",) for i in range(6)}
+    pkg_data = {f"packages/p{i}": {"package_name": f"demo-p{i}"} for i in range(6)}
+    for rel in pkgs:
+        (root / rel).mkdir(parents=True)
+        (root / rel / "LICENSE").write_text("Copyright 2026 Acme\n")
+
+    fragments = (
+        _fragment_engine.Fragment(
+            "base", "license", "package/LICENSE", source=shared_tmpl
+        ),
+        _fragment_engine.Fragment("base", "info", "package/INFO.txt", source=pkg_tmpl),
+        _fragment_engine.Fragment(
+            "base", "readme", "package/README.md", source=once_tmpl, once=True
+        ),
+        _fragment_engine.Fragment("base", "cfg", "CONFIG.toml", source=region_tmpl),
+    )
+    root_data = {
+        "project_name": "demo",
+        "copyright_year": "2026",
+        "author_name": "Acme",
+        "huge_roster": [{"name": f"pkg-{i}"} for i in range(200)],
+    }
+
+    read_counts: dict[Path, int] = {}
+    real_read_text = Path.read_text
+
+    def counting_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        read_counts[self] = read_counts.get(self, 0) + 1
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting_read_text)
+
+    # Full plan: each shipped template file read once across all 6 packages,
+    # and region-less committed files (LICENSE) are never opened for _splice.
+    full = _fragment_engine.plan(
+        root,
+        fragments,
+        ("base",),
+        root_data,
+        packages=pkgs,
+        package_data=pkg_data,
+    )
+    by_path = {out.path: out for out in full}
+    assert read_counts.get(shared_tmpl, 0) == 1
+    assert read_counts.get(pkg_tmpl, 0) == 1
+    assert read_counts.get(once_tmpl, 0) == 1
+    assert read_counts.get(root / "packages/p0/LICENSE", 0) == 0
+    assert read_counts.get(root / "CONFIG.toml", 0) == 1
+    assert b"custom = 42\n" in by_path["CONFIG.toml"].body
+    assert by_path["packages/p3/INFO.txt"].body == b"pkg=demo-p3\n"
+    assert by_path["packages/p3/README.md"].body == b"# demo-p3\n"
+
+    # include_once=False skips reading/rendering once templates while keeping metadata.
+    read_counts.clear()
+    no_once = _fragment_engine.plan(
+        root,
+        fragments,
+        ("base",),
+        root_data,
+        packages=pkgs,
+        package_data=pkg_data,
+        include_once=False,
+    )
+    no_once_by_path = {out.path: out for out in no_once}
+    assert read_counts.get(once_tmpl, 0) == 0
+    assert no_once_by_path["packages/p3/README.md"].once is True
+    assert no_once_by_path["packages/p3/README.md"].body == b""
+    assert no_once_by_path["packages/p3/INFO.txt"].body == b"pkg=demo-p3\n"
+    assert no_once_by_path["CONFIG.toml"].body == by_path["CONFIG.toml"].body
+
+
+def test_project_drift_runs_ci_generate_once_and_preserves_verdicts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`project_drift` calls `_ci_generate.generate` once and reports stale/retired."""
+    skip_unless_installed("python")
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        'namespace = "demo"\n'
+        'authors = [{ name = "Demo", email = "demo@acme.invalid" }]\n'
+        'copyright-year = "2026"\n'
+        'extensions = ["python"]\n',
+        encoding="utf-8",
+    )
+    _shipped_files.deliver(root)
+    _templates.apply_generated(root)
+    _init_git(root)
+
+    generate_calls = 0
+    real_generate = _ci_generate.generate
+
+    def counting_generate(ws_root: Path) -> dict[str, str]:
+        nonlocal generate_calls
+        generate_calls += 1
+        return real_generate(ws_root)
+
+    monkeypatch.setattr(_ci_generate, "generate", counting_generate)
+    monkeypatch.setattr(_templates, "_root", lambda: root)
+
+    # Clean tree: generate called once for project_drift / drift_check.
+    assert _templates.project_drift(root) == []
+    assert generate_calls == 1
+
+    _templates.drift_check()
+    assert generate_calls == 2
+    _templates.drift_check(files=frozenset({"setup.sh"}))
+    assert generate_calls == 3
+
+    # Retired generated workflow file is still detected with a single generate() call.
+    from livery.workshop._provenance import generated_header
+
+    retired = root / ".github" / "workflows" / "obsolete.yml"
+    retired.write_text(generated_header("#") + "name: obsolete\n", encoding="utf-8")
+    drift_lines = _templates.project_drift(root)
+    assert generate_calls == 4
+    assert any("obsolete.yml" in line and "retired" in line for line in drift_lines)
+
+    with pytest.raises(Failed, match=r"obsolete\.yml"):
+        _templates.drift_check(files=frozenset({"setup.sh"}))
+
+
+def test_layering_graph_computes_installed_provides_once_and_invalidates_on_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`composition_problems` calls `installed_provides` once and invalidates."""
+    skip_unless_installed("python", "ruff")
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        'namespace = "demo"\n'
+        'extensions = ["python", "ruff"]\n',
+        encoding="utf-8",
+    )
+    for idx in range(6):
+        pkg_dir = root / "packages" / f"p{idx}"
+        pkg_dir.mkdir(parents=True)
+        # Half canonical, half deliberately non-canonical (duplicate entry) to verify
+        # cached per-extension-list verdicts still report every offending package.
+        exts = '["python", "python"]' if idx % 2 == 1 else '["python"]'
+        (pkg_dir / "workshop.toml").write_text(
+            f'name = "demo-p{idx}"\nextensions = {exts}\n', encoding="utf-8"
+        )
+        (pkg_dir / "pyproject.toml").write_text(
+            f'[project]\nname = "demo-p{idx}"\nversion = "0.1.0"\n'
+            'requires-python = ">=3.11"\n',
+            encoding="utf-8",
+        )
+
+    _declaration.clear_declaration_caches()
+    provides_calls = 0
+    phase_problem_calls = 0
+    real_installed_provides = _declaration.installed_provides
+    real_phase_problems = _phases.phase_problems
+
+    def counting_provides(
+        *, within: frozenset[str] | None = None
+    ) -> dict[str, frozenset[str]]:
+        nonlocal provides_calls
+        provides_calls += 1
+        return real_installed_provides(within=within)
+
+    def counting_phase_problems(*args: Any, **kwargs: Any) -> list[str]:
+        nonlocal phase_problem_calls
+        phase_problem_calls += 1
+        return real_phase_problems(*args, **kwargs)
+
+    monkeypatch.setattr(_declaration, "installed_provides", counting_provides)
+    monkeypatch.setattr(_phases, "phase_problems", counting_phase_problems)
+
+    problems = _extensions.composition_problems(root)
+    # 6 packages with 2 distinct extension lists: installed_provides runs ONCE.
+    assert provides_calls == 1
+    lifecycle_count = len(
+        _phases.lifecycle_phases(within=frozenset(_extensions.installed_set(root)))
+    )
+    assert phase_problem_calls == 2 * lifecycle_count
+    # Every non-canonical package is individually reported with its own path prefix.
+    reported = [line for line in problems if "canonical list" in line]
+    assert len(reported) == 3
+    for idx in (1, 3, 5):
+        assert any(line.startswith(f"packages/p{idx}: ") for line in reported)
+
+    # Verify _declaration.installed_provides invalidates when extension.toml edits.
+    monkeypatch.setattr(_declaration, "installed_provides", real_installed_provides)
+    _declaration.clear_declaration_caches()
+    ext_site = tmp_path / "ext-site"
+    ext_pkg = ext_site / "acme_p7_ext"
+    ext_pkg.mkdir(parents=True)
+    (ext_pkg / "__init__.py").write_text("", encoding="utf-8")
+    ext_toml = ext_pkg / "extension.toml"
+    ext_toml.write_text(
+        "[extension]\n"
+        "api-version = 1\n"
+        'doc = "p7 test ext"\n\n'
+        "[phases.build.p7step]\n"
+        'main = "echo ok"\n'
+        "[phases.build.p7step.provides]\n"
+        'alpha-key = "str"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "path", [str(ext_site), *sys.path])
+    fake_ep = EntryPoint(name="p7ext", value="acme_p7_ext", group="workshop.extensions")
+    monkeypatch.setattr(
+        _entries, "_SCAN", (*_entries.installed_entry_points(), fake_ep)
+    )
+
+    first_provides = _declaration.installed_provides(within=frozenset({"p7ext"}))
+    assert "alpha-key" in first_provides.get("build", frozenset())
+
+    # Second call hits stat cache without re-reading extension.toml.
+    ext_reads = 0
+    real_read_text = Path.read_text
+
+    def counting_ext_read(self: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal ext_reads
+        if self == ext_toml:
+            ext_reads += 1
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting_ext_read)
+    assert (
+        _declaration.installed_provides(within=frozenset({"p7ext"})) == first_provides
+    )
+    assert ext_reads == 0
+
+    # Editing extension.toml invalidates cache immediately.
+    ext_toml.write_text(
+        "[extension]\n"
+        "api-version = 1\n"
+        'doc = "p7 test ext"\n\n'
+        "[phases.build.p7step]\n"
+        'main = "echo ok"\n'
+        "[phases.build.p7step.provides]\n"
+        'beta-key = "str"\n',
+        encoding="utf-8",
+    )
+    _bump_mtime(ext_toml)
+    updated_provides = _declaration.installed_provides(within=frozenset({"p7ext"}))
+    assert ext_reads == 1
+    assert "beta-key" in updated_provides.get("build", frozenset())
+    assert "alpha-key" not in updated_provides.get("build", frozenset())
+
+
+def test_step_fingerprint_caches_providers_distributions_and_closure_digests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`step_fingerprint` reuses provider, distribution, option, and closure caches."""
+    skip_unless_installed("python", "ruff", "mypy")
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        'namespace = "demo"\n'
+        'extensions = ["python", "ruff", "mypy"]\n',
+        encoding="utf-8",
+    )
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+        '[tool.uv.workspace]\nmembers = ["packages/base", "packages/app"]\n'
+        '[dependency-groups]\ndev = ["demo-base", "demo-app"]\n',
+        encoding="utf-8",
+    )
+    (root / "toolroom.lock").write_text(
+        'schema = 1\nhosts = []\n\n[tools.ruff]\nversion = "0.16.0"\n'
+        '\n[tools.mypy]\nversion = "1.15.0"\n',
+        encoding="utf-8",
+    )
+    for name, dep in (("base", ""), ("app", "packages/base")):
+        pkg_dir = root / "packages" / name
+        (pkg_dir / "src" / name).mkdir(parents=True)
+        (pkg_dir / "src" / name / "__init__.py").write_text(
+            f'VALUE = "{name}"\n', encoding="utf-8"
+        )
+        dep_toml = (
+            f'\n[[depends]]\npath = "{dep}"\nkind = "runtime"\nfloor = "0.1.0"\n'
+            if dep
+            else ""
+        )
+        (pkg_dir / "workshop.toml").write_text(
+            f'name = "demo-{name}"\nextensions = ["python"]\n{dep_toml}',
+            encoding="utf-8",
+        )
+        (pkg_dir / "pyproject.toml").write_text(
+            f'[project]\nname = "demo-{name}"\nversion = "0.1.0"\n'
+            'requires-python = ">=3.11"\n',
+            encoding="utf-8",
+        )
+    _init_git(root)
+
+    state = _steps.snapshot()
+    try:
+        for ext in ("python", "ruff", "mypy"):
+            decl = _extensions.declaration(ext)
+            assert decl is not None
+            _extensions.register_declared(ext, decl.additions)
+
+        pkgs = discover_packages(root)
+        ctx = PhaseContext(root=root, packages=pkgs)
+        targets = (
+            (_steps.step_for("lint.ruff"), "packages/app"),
+            (_steps.step_for("typecheck.mypy"), "packages/app"),
+            (_steps.step_for("layering.graph"), "."),
+        )
+
+        # Reference fingerprints computed with independent fresh contexts.
+        expected = {
+            (rec.name, target): _proved.step_fingerprint(rec, ctx, target)
+            for rec, target in targets
+        }
+
+        provider_calls = 0
+        dist_calls = 0
+        root_opt_calls = 0
+        pyproject_calls = 0
+        real_provider_of = _influence.provider_of
+        real_distribution_of = _extensions.distribution_of
+        real_root_step_options = _steps.root_step_options
+        real_pyproject_digest = _proved._pyproject_closure_digest  # pyright: ignore[reportPrivateUsage]
+
+        def counting_provider(
+            extension: str,
+            packages: tuple[Package, ...],
+            *,
+            resolved_packages: Any = None,
+        ) -> str:
+            nonlocal provider_calls
+            provider_calls += 1
+            return real_provider_of(
+                extension, packages, resolved_packages=resolved_packages
+            )
+
+        def counting_dist(extension: str) -> str:
+            nonlocal dist_calls
+            dist_calls += 1
+            return real_distribution_of(extension)
+
+        def counting_root_opts(ws_root: Path) -> Any:
+            nonlocal root_opt_calls
+            root_opt_calls += 1
+            return real_root_step_options(ws_root)
+
+        def counting_pyproject(*args: Any, **kwargs: Any) -> str:
+            nonlocal pyproject_calls
+            pyproject_calls += 1
+            return real_pyproject_digest(*args, **kwargs)
+
+        monkeypatch.setattr(_influence, "provider_of", counting_provider)
+        monkeypatch.setattr(_extensions, "distribution_of", counting_dist)
+        monkeypatch.setattr(_steps, "root_step_options", counting_root_opts)
+        monkeypatch.setattr(_proved, "_pyproject_closure_digest", counting_pyproject)
+
+        shared = _proved.FingerprintContext.for_root(root, pkgs)
+        # First pass populates every per-context cache.
+        for rec, target in targets:
+            actual = _proved.step_fingerprint(rec, ctx, target, cache=shared)
+            assert actual == expected[(rec.name, target)]
+
+        pass1_providers = provider_calls
+        pass1_dists = dist_calls
+        assert root_opt_calls == 1
+        assert pyproject_calls == 2
+        assert provider_calls <= len(shared._extension_providers)  # pyright: ignore[reportPrivateUsage]
+
+        # Second pass over all steps makes zero additional cached lookups.
+        for rec, target in targets:
+            actual = _proved.step_fingerprint(rec, ctx, target, cache=shared)
+            assert actual == expected[(rec.name, target)]
+
+        assert root_opt_calls == 1
+        assert pyproject_calls == 2
+        assert provider_calls == pass1_providers
+        assert dist_calls == pass1_dists
+
+        # Editing an upstream dependency moves mypy's fingerprint on a fresh context.
+        (root / "packages" / "base" / "src" / "base" / "__init__.py").write_text(
+            'VALUE = "changed"\n', encoding="utf-8"
+        )
+        mypy_rec = _steps.step_for("typecheck.mypy")
+        assert (
+            _proved.step_fingerprint(mypy_rec, ctx, "packages/app")
+            != expected[("typecheck.mypy", "packages/app")]
+        )
+    finally:
+        _steps.restore(state)

@@ -1765,153 +1765,170 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
     """Every violation of the graph's invariants, verbatim; empty when they hold."""
     from livery.workshop import _lifecycle
     from livery.workshop._composition import extension_set
+    from livery.workshop._contract import contract_eval_cache
 
-    by_path = {package.path: package for package in packages}
-    names_by_path = {package.path: package.name for package in packages}
-    problems: list[str] = []
-    try:
-        roots = package_roots(root)
-    except ValueError as error:
-        problems.append(str(error))
-        roots = (PACKAGES_DIR,)
+    with contract_eval_cache():
+        by_path = {package.path: package for package in packages}
+        names_by_path = {package.path: package.name for package in packages}
+        problems: list[str] = []
+        root_contract_file = root / "workshop.toml"
+        try:
+            roots = package_roots(root)
+        except ValueError as error:
+            problems.append(str(error))
+            roots = (PACKAGES_DIR,)
 
-    try:
-        subtrees = load_subtrees(root)
-    except ValueError as error:
-        problems.append(str(error))
-        subtrees = {}
-
-    sparse_manifests: dict[str, bytes] = {}
-    sparse_nested: tuple[tuple[str, str], ...] = ()
-    if is_sparse_checkout(root):
-        _contracts, sparse_manifests, sparse_nested = sparse_head_snapshot(root, roots)
-
-    problems.extend(_nested_contract_problems(root, packages, sparse_nested))
-
-    for package in packages:
-        # The set's answers say what the package declares natively:
-        # each ecosystem's manifest requirements, combined.
-        native = dict(_lifecycle.declared_requirements(package))
-        tested = _lifecycle.declared_test_requirements(package)
-        if (
-            not (package.directory / _RUNTIME_MANIFEST).is_file()
-            and package.path in sparse_manifests
-            and holds_runtime_language(package)
-        ):
-            sparse_native, sparse_tested = _sparse_manifest_requirements(
-                sparse_manifests[package.path]
-            )
-            native.update(sparse_native)
-            if tested is not None:
-                merged_tested = dict(tested)
-                merged_tested.update(sparse_tested)
-                tested = merged_tested
-        declared = {edge.path: edge for edge in package.depends}
-        for edge in package.depends:
-            if edge.path not in by_path:
-                problems.append(
-                    f"{package.path}: declares an edge on {edge.path},"
-                    " which is not a package here"
-                )
-                continue
-            violation = forbidden_import_match(package.path, edge.path, subtrees)
-            if violation is not None:
-                st_prefix, pattern = violation
-                problems.append(
-                    f"{package.path}: declares a {edge.kind} edge on {edge.path},"
-                    f' forbidden by [subtrees."{st_prefix}"] forbid-imports-from'
-                    f" (matched {pattern!r})"
-                )
-            if edge.kind == "test":
-                if tested is not None:
-                    problems.extend(_test_problems(package, edge, by_path, tested))
-                continue
-            if edge.kind not in ("build", "runtime"):
-                continue  # a tool edge has no native home
-            dep = by_path[edge.path]
-            constraint = native.get(dep.name)
-            if constraint is None:
-                # The sibling's set says which ecosystem's manifest the
-                # requirement belongs in: a writer takes its own alone.
-                held = ", ".join(extension_set(dep)) or "no extension"
-                problems.append(
-                    f"{package.path}: the {edge.kind} edge on {edge.path} is not"
-                    f" declared in the package's manifests ({dep.name} missing;"
-                    f" {edge.path} holds {held})"
-                )
-            elif edge.floor and f">={edge.floor}" not in constraint:
-                problems.append(
-                    f"{package.path}: the edge on {edge.path} floors at"
-                    f" {edge.floor}, and the declared requirement says"
-                    f" {dep.name}{constraint or ''}"
-                )
-        internal_names = set(names_by_path.values())
-        for name in native:
-            if name in internal_names and name != package.name:
-                dep_path = next(path for path, n in names_by_path.items() if n == name)
-                if dep_path not in declared:
-                    problems.append(
-                        f"{package.path}: depends on {name} natively, with no"
-                        f" [[depends]] edge on {dep_path}"
-                    )
-
-    problems.extend(_cycles(packages))
-    from livery.workshop._extensions import closure_problems
-
-    problems.extend(closure_problems(root))
-    from livery.workshop._steps import option_problems
-
-    problems.extend(option_problems(packages, root=root))
-    root_contract_file = root / "workshop.toml"
-    if root_contract_file.is_file():
-        from livery.footman import Failed
-        from livery.workshop._runners import (
-            allowed_runners,
-            effective_package_runners,
-            optional_runners,
-            platform_runners,
-            validate_package_test_routes,
+        root_contract = (
+            load_contract(root_contract_file) if root_contract_file.is_file() else None
         )
+        try:
+            subtrees = load_subtrees(root, contract=root_contract)
+        except ValueError as error:
+            problems.append(str(error))
+            subtrees = {}
 
-        root_contract = load_contract(root_contract_file)
-        root_ci = root_contract.get("ci") or {}
-        try:
-            platform_runners(root_contract)
-        except Failed as error:
-            problems.append(str(error))
-        try:
-            optional_runners(root_ci)
-        except Failed as error:
-            problems.append(str(error))
-        else:
-            allowed = set(allowed_runners(root_ci))
-            for cfg in subtrees.values():
-                if cfg.runners:
-                    unknown = [r for r in cfg.runners if r not in allowed]
-                    if unknown:
+        sparse_manifests: dict[str, bytes] = {}
+        sparse_nested: tuple[tuple[str, str], ...] = ()
+        if is_sparse_checkout(root):
+            _contracts, sparse_manifests, sparse_nested = sparse_head_snapshot(
+                root, roots
+            )
+
+        problems.extend(_nested_contract_problems(root, packages, sparse_nested))
+
+        for package in packages:
+            # The set's answers say what the package declares natively:
+            # each ecosystem's manifest requirements, combined.
+            native = dict(_lifecycle.declared_requirements(package))
+            tested = _lifecycle.declared_test_requirements(package)
+            if (
+                not (package.directory / _RUNTIME_MANIFEST).is_file()
+                and package.path in sparse_manifests
+                and holds_runtime_language(package)
+            ):
+                sparse_native, sparse_tested = _sparse_manifest_requirements(
+                    sparse_manifests[package.path]
+                )
+                native.update(sparse_native)
+                if tested is not None:
+                    merged_tested = dict(tested)
+                    merged_tested.update(sparse_tested)
+                    tested = merged_tested
+            declared = {edge.path: edge for edge in package.depends}
+            for edge in package.depends:
+                if edge.path not in by_path:
+                    problems.append(
+                        f"{package.path}: declares an edge on {edge.path},"
+                        " which is not a package here"
+                    )
+                    continue
+                violation = forbidden_import_match(package.path, edge.path, subtrees)
+                if violation is not None:
+                    st_prefix, pattern = violation
+                    problems.append(
+                        f"{package.path}: declares a {edge.kind} edge on {edge.path},"
+                        f' forbidden by [subtrees."{st_prefix}"] forbid-imports-from'
+                        f" (matched {pattern!r})"
+                    )
+                if edge.kind == "test":
+                    if tested is not None:
+                        problems.extend(_test_problems(package, edge, by_path, tested))
+                    continue
+                if edge.kind not in ("build", "runtime"):
+                    continue  # a tool edge has no native home
+                dep = by_path[edge.path]
+                constraint = native.get(dep.name)
+                if constraint is None:
+                    # The sibling's set says which ecosystem's manifest the
+                    # requirement belongs in: a writer takes its own alone.
+                    held = ", ".join(extension_set(dep)) or "no extension"
+                    problems.append(
+                        f"{package.path}: the {edge.kind} edge on {edge.path} is not"
+                        f" declared in the package's manifests ({dep.name} missing;"
+                        f" {edge.path} holds {held})"
+                    )
+                elif edge.floor and f">={edge.floor}" not in constraint:
+                    problems.append(
+                        f"{package.path}: the edge on {edge.path} floors at"
+                        f" {edge.floor}, and the declared requirement says"
+                        f" {dep.name}{constraint or ''}"
+                    )
+            internal_names = set(names_by_path.values())
+            for name in native:
+                if name in internal_names and name != package.name:
+                    dep_path = next(
+                        path for path, n in names_by_path.items() if n == name
+                    )
+                    if dep_path not in declared:
                         problems.append(
-                            f'[subtrees."{cfg.prefix}"] runners names'
-                            f" {', '.join(unknown)}, which is not declared in"
-                            " root [ci] runners or [ci] optional-runners"
+                            f"{package.path}: depends on {name} natively, with no"
+                            f" [[depends]] edge on {dep_path}"
                         )
-            for package in packages:
-                try:
-                    effective_package_runners(package, root_ci)
-                except Failed as error:
-                    problems.append(str(error))
-                if package.test_routes:
+
+        problems.extend(_cycles(packages))
+        from livery.workshop._extensions import closure_problems
+
+        problems.extend(closure_problems(root))
+        from livery.workshop._steps import option_problems
+
+        problems.extend(option_problems(packages, root=root))
+        if root_contract is not None:
+            from livery.footman import Failed
+            from livery.workshop._runners import (
+                _workspace_enforced_extra_runners,  # pyright: ignore[reportPrivateUsage]
+                allowed_runners,
+                effective_package_runners,
+                optional_runners,
+                platform_runners,
+                validate_package_test_routes,
+            )
+
+            root_ci = root_contract.get("ci") or {}
+            try:
+                platform_runners(root_contract)
+            except Failed as error:
+                problems.append(str(error))
+            try:
+                optional_runners(root_ci)
+            except Failed as error:
+                problems.append(str(error))
+            else:
+                allowed = set(allowed_runners(root_ci))
+                for cfg in subtrees.values():
+                    if cfg.runners:
+                        unknown = [r for r in cfg.runners if r not in allowed]
+                        if unknown:
+                            problems.append(
+                                f'[subtrees."{cfg.prefix}"] runners names'
+                                f" {', '.join(unknown)}, which is not declared in"
+                                " root [ci] runners or [ci] optional-runners"
+                            )
+                enforced_extras = _workspace_enforced_extra_runners(root, root_ci)
+                for package in packages:
                     try:
-                        validate_package_test_routes(package, root_ci)
+                        effective_package_runners(
+                            package,
+                            root_ci,
+                            subtrees=subtrees,
+                            enforced_extras=enforced_extras,
+                        )
                     except Failed as error:
                         problems.append(str(error))
-    if (root / "src").is_dir():
-        problems.append(
-            "src/ at the workspace root is not a member: the root is never a"
-            " package, so nothing claims, formats, lints or tests it; a"
-            " package lives under packages/<name>/, one directory per"
-            " package, and a project shipping one package has one"
-        )
-    return problems
+                    if package.test_routes:
+                        try:
+                            validate_package_test_routes(
+                                package, root_ci, enforced_extras=enforced_extras
+                            )
+                        except Failed as error:
+                            problems.append(str(error))
+        if (root / "src").is_dir():
+            problems.append(
+                "src/ at the workspace root is not a member: the root is never a"
+                " package, so nothing claims, formats, lints or tests it; a"
+                " package lives under packages/<name>/, one directory per"
+                " package, and a project shipping one package has one"
+            )
+        return problems
 
 
 @dataclass(frozen=True)

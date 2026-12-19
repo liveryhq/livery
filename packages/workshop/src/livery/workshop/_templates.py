@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 import livery.footman as footman
 from livery.footman import Group, doc, fail
-from livery.workshop._contract import load_contract
+from livery.workshop._contract import contract_eval_cache, load_contract
 from livery.workshop._extensions import (
     stack_entries,
     workspace_root,
@@ -36,6 +36,7 @@ from livery.workshop._pythons import python_floor, runner_script
 
 if TYPE_CHECKING:
     from livery.workshop._declaration import DeclaredTemplate, TemplateOption
+    from livery.workshop._packages import Package
 
 #: What ``fm new`` does, and what ``fm new.package`` does.
 NEW_HELP = (
@@ -57,7 +58,9 @@ def _requirement_name(spec: str) -> str:
     return re.split(r"[\[<>=!~; ]", spec.strip(), maxsplit=1)[0]
 
 
-def registry_injections(root: Path) -> dict[str, Any]:
+def registry_injections(
+    root: Path, *, contract: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     """The contract's ``[[registries.python]]`` entries, as render inputs.
 
     Only the committed ``[[registries.python]]`` array feeds a render:
@@ -66,8 +69,8 @@ def registry_injections(root: Path) -> dict[str, Any]:
     check would judge each machine differently. Release-store entries
     are omitted from uv's HTTP index list.
     """
-    contract = load_contract(root / "workshop.toml")
-    table = contract.get("registries") or {}
+    loaded = contract if contract is not None else load_contract(root / "workshop.toml")
+    table = loaded.get("registries") or {}
     raw = table.get("python") if isinstance(table, dict) else None
     indexes: list[dict[str, str]] = []
     prerelease = ""
@@ -92,7 +95,12 @@ def registry_injections(root: Path) -> dict[str, Any]:
     }
 
 
-def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:
+def render_injections(
+    root: Path,
+    answers: dict[str, Any],
+    *,
+    packages: tuple[Package, ...] | None = None,
+) -> dict[str, Any]:
     """The render-time values no answer stores.
 
     Identity is answered, configuration is declared: the runner's
@@ -125,12 +133,14 @@ def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:
     raw_packages = [
         entry for entry in answers.get("packages", []) if isinstance(entry, dict)
     ]
-    discovered = (
-        discover_packages(root)
-        if raw_packages
-        and (any((root / r).is_dir() for r in roots) or is_sparse_checkout(root))
-        else ()
-    )
+    if packages is not None:
+        discovered = packages
+    elif raw_packages and (
+        any((root / r).is_dir() for r in roots) or is_sparse_checkout(root)
+    ):
+        discovered = discover_packages(root)
+    else:
+        discovered = ()
     by_key = {(pkg.member, pkg.name): pkg.path for pkg in discovered}
     enriched_packages = [
         {
@@ -142,16 +152,20 @@ def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:
         }
         for entry in raw_packages
     ]
+    contract_path = root / "workshop.toml"
+    root_contract = load_contract(contract_path) if contract_path.is_file() else {}
     ws_answers = workspace_answers(root)
     ext_reqs = _extension_requirements(
-        entries, members, github_app=_workspace_uses_github_app(root)
+        entries,
+        members,
+        github_app=_workspace_uses_github_app(root, contract=root_contract),
     )
     extra_reqs: list[str] = []
     for query_name in ("python.dev-group", "python.docs-group"):
         raw_reqs = ws_answers.get(query_name)
         if isinstance(raw_reqs, (list, tuple)):
             extra_reqs.extend(str(item) for item in raw_reqs)
-    step_defaults, step_overrides = render_step_options(root)
+    step_defaults, step_overrides = render_step_options(root, packages=discovered)
     injected: dict[str, Any] = {
         "runner_prog": footman.prog(),
         "python_floor": python_floor(root),
@@ -167,7 +181,7 @@ def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:
         # Each python member's src and tests that hold a python file: a
         # checker such as mypy refuses a named directory with none, and
         # an extension's src may hold data alone.
-        "python_dirs": python_dirs(root),
+        "python_dirs": python_dirs(root, packages=discovered),
         # The workspace-level queries' answers, by name, each answered
         # when a template reads it: the dev group's tool lines, the docs
         # group's lines, pytest's addopts. A listed extension's answer
@@ -178,7 +192,7 @@ def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:
         "extension_requirements": ext_reqs,
         # The editor extension ids the listed extensions answer.
         "extensions": list(answer(root, EDITOR_EXTENSIONS)),
-        **registry_injections(root),
+        **registry_injections(root, contract=root_contract),
         **dependency_injections(
             root,
             extension_requirements=ext_reqs,
@@ -191,12 +205,18 @@ def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:
     return injected
 
 
-def _workspace_uses_github_app(root: Path) -> bool:
+def _workspace_uses_github_app(
+    root: Path, *, contract: Mapping[str, Any] | None = None
+) -> bool:
     """Whether any ``[forge.identity.<role>]`` declares ``source = "app"``."""
-    path = root / "workshop.toml"
-    if not path.is_file():
-        return False
-    forge_table = load_contract(path).get("forge")
+    if contract is None:
+        path = root / "workshop.toml"
+        if not path.is_file():
+            return False
+        loaded: Mapping[str, Any] = load_contract(path)
+    else:
+        loaded = contract
+    forge_table = loaded.get("forge")
     if not isinstance(forge_table, Mapping):
         return False
     identities = forge_table.get("identity")
@@ -281,15 +301,21 @@ def fragment_data(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def package_injections(root: Path) -> dict[str, Any]:
+def package_injections(
+    root: Path,
+    *,
+    contract: Mapping[str, Any] | None = None,
+    project_identity: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """The render-time values a package render takes from the contract.
 
     The forge facts feed the changelog's link bases; asking them per
     package would let one workspace's packages disagree about where
     they live.
     """
-    contract = load_contract(root / "workshop.toml")
-    forge_table = contract.get("forge") or {}
+    loaded = contract if contract is not None else load_contract(root / "workshop.toml")
+    forge_table = loaded.get("forge") or {}
+    proj = project_identity if project_identity is not None else identity(root)
 
     return {
         "runner_prog": footman.prog(),
@@ -297,7 +323,7 @@ def package_injections(root: Path) -> dict[str, Any]:
         "forge_kind": str(forge_table.get("kind", "github")),
         "forge_owner": str(forge_table.get("owner", "")),
         "forge_url": str(forge_table.get("url", "")),
-        "project_name": identity(root)["project_name"],
+        "project_name": proj["project_name"],
     }
 
 
@@ -318,46 +344,47 @@ def project_drift(root: Path) -> list[str]:
     byte.
     """
     drift: list[str] = []
-    from livery.workshop._ci_generate import generated_files
+    from livery.workshop._ci_generate import generated_files, retired_files
     from livery.workshop._governance import (
         GOVERNANCE_MANIFEST,
         codeowners_file,
         governance_manifest_file,
     )
 
-    generated = dict(generated_files(root))
-    rendered_owners = codeowners_file(root)
-    if rendered_owners is not None:
-        from livery.workshop._provenance import generated_header
+    with contract_eval_cache():
+        ci_generated = dict(generated_files(root))
+        generated = dict(ci_generated)
+        rendered_owners = codeowners_file(root)
+        if rendered_owners is not None:
+            from livery.workshop._provenance import generated_header
 
-        generated[root / rendered_owners.path] = (
-            generated_header("#") + rendered_owners.content
-        )
-    rendered_manifest = governance_manifest_file(root)
-    manifest_path = root / GOVERNANCE_MANIFEST
-    if rendered_manifest is not None:
-        from livery.workshop._provenance import generated_header
-
-        generated[manifest_path] = generated_header("#") + rendered_manifest
-    elif manifest_path.is_file():
-        drift.append(
-            f"{GOVERNANCE_MANIFEST}: retired, still present; the apply deletes it"
-        )
-    for path, content in generated.items():
-        relative_generated = path.relative_to(root).as_posix()
-        if not path.is_file():
-            drift.append(
-                f"{relative_generated}: generated, but missing from the repository"
+            generated[root / rendered_owners.path] = (
+                generated_header("#") + rendered_owners.content
             )
-        elif _lf(path.read_bytes()) != _lf(content.encode()):
-            drift.append(f"{relative_generated}: differs from its generation")
-    from livery.workshop._ci_generate import retired_files
+        rendered_manifest = governance_manifest_file(root)
+        manifest_path = root / GOVERNANCE_MANIFEST
+        if rendered_manifest is not None:
+            from livery.workshop._provenance import generated_header
 
-    for path in retired_files(root):
-        drift.append(
-            f"{path.relative_to(root).as_posix()}: retired, still present;"
-            " the apply deletes it"
-        )
+            generated[manifest_path] = generated_header("#") + rendered_manifest
+        elif manifest_path.is_file():
+            drift.append(
+                f"{GOVERNANCE_MANIFEST}: retired, still present; the apply deletes it"
+            )
+        for path, content in generated.items():
+            relative_generated = path.relative_to(root).as_posix()
+            if not path.is_file():
+                drift.append(
+                    f"{relative_generated}: generated, but missing from the repository"
+                )
+            elif _lf(path.read_bytes()) != _lf(content.encode()):
+                drift.append(f"{relative_generated}: differs from its generation")
+        owned_ci = {path.relative_to(root).as_posix() for path in ci_generated}
+        for path in retired_files(root, owned=owned_ci):
+            drift.append(
+                f"{path.relative_to(root).as_posix()}: retired, still present;"
+                " the apply deletes it"
+            )
     return drift
 
 
@@ -419,41 +446,42 @@ def apply_generated(root: Path) -> list[str]:
     with its workshop.
     """
     changed: list[str] = []
-    from livery.workshop._ci_generate import generated_files
+    from livery.workshop._ci_generate import generated_files, retired_files
     from livery.workshop._governance import (
         GOVERNANCE_MANIFEST,
         codeowners_file,
         governance_manifest_file,
     )
 
-    generated = dict(generated_files(root))
-    rendered_owners = codeowners_file(root)
-    if rendered_owners is not None:
-        from livery.workshop._provenance import generated_header
+    with contract_eval_cache():
+        ci_generated = dict(generated_files(root))
+        generated = dict(ci_generated)
+        rendered_owners = codeowners_file(root)
+        if rendered_owners is not None:
+            from livery.workshop._provenance import generated_header
 
-        generated[root / rendered_owners.path] = (
-            generated_header("#") + rendered_owners.content
-        )
-    rendered_manifest = governance_manifest_file(root)
-    manifest_path = root / GOVERNANCE_MANIFEST
-    if rendered_manifest is not None:
-        from livery.workshop._provenance import generated_header
+            generated[root / rendered_owners.path] = (
+                generated_header("#") + rendered_owners.content
+            )
+        rendered_manifest = governance_manifest_file(root)
+        manifest_path = root / GOVERNANCE_MANIFEST
+        if rendered_manifest is not None:
+            from livery.workshop._provenance import generated_header
 
-        generated[manifest_path] = generated_header("#") + rendered_manifest
-    elif manifest_path.is_file():
-        manifest_path.unlink()
-        changed.append(f"{GOVERNANCE_MANIFEST} (retired)")
-    for path, content in generated.items():
-        body = _lf(content.encode())
-        if not path.is_file() or _lf(path.read_bytes()) != body:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(body)
-            changed.append(path.relative_to(root).as_posix())
-    from livery.workshop._ci_generate import retired_files
-
-    for path in retired_files(root):
-        path.unlink()
-        changed.append(f"{path.relative_to(root).as_posix()} (retired)")
+            generated[manifest_path] = generated_header("#") + rendered_manifest
+        elif manifest_path.is_file():
+            manifest_path.unlink()
+            changed.append(f"{GOVERNANCE_MANIFEST} (retired)")
+        for path, content in generated.items():
+            body = _lf(content.encode())
+            if not path.is_file() or _lf(path.read_bytes()) != body:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(body)
+                changed.append(path.relative_to(root).as_posix())
+        owned_ci = {path.relative_to(root).as_posix() for path in ci_generated}
+        for path in retired_files(root, owned=owned_ci):
+            path.unlink()
+            changed.append(f"{path.relative_to(root).as_posix()} (retired)")
     return changed
 
 
@@ -469,7 +497,8 @@ def drift_check(files: frozenset[str] | None = None) -> None:
 
     del files
     root = _root()
-    drift = shipped_drift(root) + project_drift(root)
+    with contract_eval_cache():
+        drift = shipped_drift(root) + project_drift(root)
     if not drift:
         return
     fail(

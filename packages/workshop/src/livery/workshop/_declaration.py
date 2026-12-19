@@ -81,6 +81,7 @@ import difflib
 import importlib
 import importlib.util
 import keyword
+import os
 import re
 import sys
 import tomllib
@@ -3152,6 +3153,73 @@ def _step_tables(table: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
+_PROVIDES_FILE_CACHE: dict[
+    tuple[str, int, int, int, int, int], dict[str, frozenset[str]]
+] = {}
+_INSTALLED_PROVIDES_CACHE: dict[tuple[Any, ...], dict[str, frozenset[str]]] = {}
+_INSTALLED_PROVIDES_MAX = 64
+
+
+def clear_declaration_caches() -> None:
+    """Clear stat-validated declaration summary caches in this process."""
+    _PROVIDES_FILE_CACHE.clear()
+    _INSTALLED_PROVIDES_CACHE.clear()
+
+
+def _declaration_file_stamp(
+    path: Path,
+) -> tuple[str, int, int, int, int, int] | None:
+    """Return ``(abspath, dev, ino, mtime_ns, ctime_ns, size)`` or None."""
+    abs_path = os.path.abspath(str(path))
+    try:
+        found = os.stat(abs_path)
+    except OSError:
+        return None
+    return (
+        abs_path,
+        found.st_dev,
+        found.st_ino,
+        found.st_mtime_ns,
+        found.st_ctime_ns,
+        found.st_size,
+    )
+
+
+def _file_provides(
+    path: Path, stamp: tuple[str, int, int, int, int, int]
+) -> dict[str, frozenset[str]]:
+    """Output keys provided by the steps in one declaration file, cached by stat."""
+    cached = _PROVIDES_FILE_CACHE.get(stamp)
+    if cached is not None:
+        return cached
+    data = _parsed(path, path.read_text("utf-8"))
+    targets = data.get("for", {})
+    tables = [data]
+    if isinstance(targets, dict):
+        tables += [
+            cast("dict[str, Any]", table)
+            for table in cast("dict[str, Any]", targets).values()
+            if isinstance(table, dict)
+        ]
+    local: dict[str, set[str]] = {}
+    for table in tables:
+        held = table.get("phases", {})
+        if not isinstance(held, dict):
+            continue
+        for phase, steps in cast("dict[str, Any]", held).items():
+            if not isinstance(steps, dict):
+                continue
+            for _step, declared in _step_tables(cast("dict[str, Any]", steps)).items():
+                provides = declared.get("provides", {})
+                if isinstance(provides, dict) and provides:
+                    local.setdefault(phase, set()).update(
+                        cast("dict[str, Any]", provides)
+                    )
+    frozen = {phase: frozenset(keys) for phase, keys in local.items()}
+    _PROVIDES_FILE_CACHE[stamp] = frozen
+    return frozen
+
+
 def installed_provides(
     *, within: frozenset[str] | None = None
 ) -> dict[str, frozenset[str]]:
@@ -3170,43 +3238,42 @@ def installed_provides(
     from livery.footman import installed_entry_points
     from livery.workshop._steps import snapshot
 
-    found: dict[str, set[str]] = {}
-    for record in snapshot(initial=True).values():
-        if record.provides:
-            found.setdefault(record.phase, set()).update(
-                key for key, _kind in record.provides
-            )
+    matched_files: list[tuple[str, str, Path, tuple[str, int, int, int, int, int]]] = []
     for entry in installed_entry_points("workshop.extensions"):
         if within is not None and entry.name not in within:
             continue
         path = declaration_file(entry.value.partition(":")[0])
         if path is None:
             continue
-        data = _parsed(path, path.read_text("utf-8"))
-        targets = data.get("for", {})
-        tables = [data]
-        if isinstance(targets, dict):
-            tables += [
-                cast("dict[str, Any]", table)
-                for table in cast("dict[str, Any]", targets).values()
-                if isinstance(table, dict)
-            ]
-        for table in tables:
-            held = table.get("phases", {})
-            if not isinstance(held, dict):
-                continue
-            for phase, steps in cast("dict[str, Any]", held).items():
-                if not isinstance(steps, dict):
-                    continue
-                for _step, declared in _step_tables(
-                    cast("dict[str, Any]", steps)
-                ).items():
-                    provides = declared.get("provides", {})
-                    if isinstance(provides, dict) and provides:
-                        found.setdefault(phase, set()).update(
-                            cast("dict[str, Any]", provides)
-                        )
-    return {phase: frozenset(keys) for phase, keys in found.items()}
+        stamp = _declaration_file_stamp(path)
+        if stamp is None:
+            continue
+        matched_files.append((entry.name, entry.value, path, stamp))
+
+    cache_key: tuple[Any, ...] = (
+        within,
+        tuple((name, value, stamp) for name, value, _path, stamp in matched_files),
+    )
+    cached = _INSTALLED_PROVIDES_CACHE.get(cache_key)
+    if cached is not None:
+        return dict(cached)
+
+    found: dict[str, set[str]] = {}
+    for record in snapshot(initial=True).values():
+        if record.provides:
+            found.setdefault(record.phase, set()).update(
+                key for key, _kind in record.provides
+            )
+    for _name, _value, path, stamp in matched_files:
+        for phase, keys in _file_provides(path, stamp).items():
+            found.setdefault(phase, set()).update(keys)
+    result = {phase: frozenset(keys) for phase, keys in found.items()}
+    if len(_INSTALLED_PROVIDES_CACHE) >= _INSTALLED_PROVIDES_MAX and (
+        cache_key not in _INSTALLED_PROVIDES_CACHE
+    ):
+        _INSTALLED_PROVIDES_CACHE.pop(next(iter(_INSTALLED_PROVIDES_CACHE)))
+    _INSTALLED_PROVIDES_CACHE[cache_key] = result
+    return dict(result)
 
 
 def installed_steps() -> dict[str, str]:

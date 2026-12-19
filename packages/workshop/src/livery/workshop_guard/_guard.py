@@ -132,6 +132,16 @@ def _clear_walk_caches() -> None:
         clear_cats = getattr(categories, "clear_category_caches", None)
         if callable(clear_cats):
             clear_cats()
+    declaration = sys.modules.get("livery.workshop._declaration")
+    if declaration is not None:
+        clear_decls = getattr(declaration, "clear_declaration_caches", None)
+        if callable(clear_decls):
+            clear_decls()
+    git_ops = sys.modules.get("livery.git._ops")
+    if git_ops is not None:
+        clear_sparse = getattr(git_ops, "_clear_sparse_checkout_cache", None)
+        if callable(clear_sparse):
+            clear_sparse()
 
 
 def _mount_reset() -> None:

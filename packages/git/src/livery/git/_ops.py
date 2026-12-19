@@ -22,6 +22,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
@@ -1404,20 +1405,111 @@ def commit_message(root: Path, ref: str) -> str:
     return _objects.message_of(commit)
 
 
+_FileStamp = tuple[int, int, int, int, int] | None
+_SPARSE_CACHE_MAX = 128
+_SPARSE_CHECKOUT_CACHE: dict[str, tuple[tuple[object, ...], bool]] = {}
+
+
+def _stat_stamp(path: str) -> _FileStamp:
+    """Return ``(st_dev, st_ino, st_mtime_ns, st_ctime_ns, st_size)`` or None."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return (
+        found.st_dev,
+        found.st_ino,
+        found.st_mtime_ns,
+        found.st_ctime_ns,
+        found.st_size,
+    )
+
+
+def _git_control_and_common_dirs(abs_root: str) -> tuple[_FileStamp, str, str]:
+    """Resolve ``(dot_git_stamp, controldir, commondir)`` without opening dulwich."""
+    dot_git = os.path.join(abs_root, ".git")
+    try:
+        found = os.stat(dot_git)
+    except OSError:
+        return None, "", ""
+    dot_stamp: _FileStamp = (
+        found.st_dev,
+        found.st_ino,
+        found.st_mtime_ns,
+        found.st_ctime_ns,
+        found.st_size,
+    )
+    if stat.S_ISDIR(found.st_mode):
+        return dot_stamp, dot_git, dot_git
+    raw = ""
+    with suppress(OSError):
+        raw = Path(dot_git).read_text("utf-8", errors="replace").strip()
+    if not raw.startswith("gitdir:"):
+        return dot_stamp, "", ""
+    target = raw.removeprefix("gitdir:").strip()
+    controldir = os.path.normpath(os.path.join(abs_root, target))
+    rel = ""
+    with suppress(OSError):
+        rel = (
+            Path(os.path.join(controldir, "commondir"))
+            .read_text("utf-8", errors="replace")
+            .strip()
+        )
+    commondir = os.path.normpath(os.path.join(controldir, rel)) if rel else controldir
+    return dot_stamp, controldir, commondir
+
+
+def _sparse_checkout_stamp(abs_root: str) -> tuple[object, ...]:
+    """Cheap file-stat stamp for memoizing `is_sparse_checkout`."""
+    dot_stamp, controldir, commondir = _git_control_and_common_dirs(abs_root)
+    if not controldir:
+        return (dot_stamp, _stat_stamp(os.path.join(abs_root, "HEAD")))
+    return (
+        dot_stamp,
+        controldir,
+        commondir,
+        _stat_stamp(os.path.join(controldir, "config.worktree")),
+        _stat_stamp(os.path.join(controldir, "config")),
+        _stat_stamp(os.path.join(commondir, "config"))
+        if commondir != controldir
+        else None,
+        _stat_stamp(os.path.join(controldir, "info", "sparse-checkout")),
+        os.environ.get("GIT_CONFIG_GLOBAL", ""),
+        os.environ.get("GIT_CONFIG_NOSYSTEM", ""),
+    )
+
+
+def _clear_sparse_checkout_cache() -> None:
+    """Clear the process-wide `is_sparse_checkout` memo table."""
+    _SPARSE_CHECKOUT_CACHE.clear()
+
+
 def is_sparse_checkout(root: Path) -> bool:
     """Return whether *root* is a git checkout with an active sparse checkout.
 
     Reads repository config (checking per-worktree ``config.worktree`` ahead of
     repository config) and ``info/sparse-checkout`` in-process without starting
-    git. Returns ``False`` when *root* is not a git repository, when sparse
-    checkout is disabled, or when no non-empty sparse-checkout pattern file is
-    present.
+    git. Results are memoized per root path and invalidated automatically when
+    git config or sparse-checkout file metadata changes. Returns ``False`` when
+    *root* is not a git repository, when sparse checkout is disabled, or when
+    no non-empty sparse-checkout pattern file is present.
     """
+    abs_root = os.path.abspath(str(root))
+    stamp = _sparse_checkout_stamp(abs_root)
+    cached = _SPARSE_CHECKOUT_CACHE.get(abs_root)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
     try:
         with _objects.opened(root) as repo:
-            return _objects.is_sparse_checkout(repo)
-    except _objects.NotGitRepository:
-        return False
+            result = _objects.is_sparse_checkout(repo)
+    except (_objects.NotGitRepository, ValueError):
+        result = False
+    if len(_SPARSE_CHECKOUT_CACHE) >= _SPARSE_CACHE_MAX and (
+        abs_root not in _SPARSE_CHECKOUT_CACHE
+    ):
+        _SPARSE_CHECKOUT_CACHE.pop(next(iter(_SPARSE_CHECKOUT_CACHE)))
+    _SPARSE_CHECKOUT_CACHE[abs_root] = (stamp, result)
+    return result
 
 
 def tree_glob_blobs(
