@@ -81,16 +81,29 @@ def _helper_prefix(root: Path, package: Path, *, roots: tuple[str, ...]) -> str:
     return name.replace("-", "_").replace("/", "_") + "_"
 
 
-def _offenders_in(root: Path, packages: Iterable[Path]) -> list[tuple[Path, str]]:
+#: Stash key sharing resolved package roots and CLI-scoped targets from
+#: ``pytest_configure`` to ``pytest_sessionstart`` without re-reading
+#: ``workshop.toml`` on every subprocess startup.
+_LAYOUT_STATE_KEY: pytest.StashKey[tuple[tuple[str, ...], tuple[Path, ...] | None]] = (
+    pytest.StashKey()
+)
+
+
+def _offenders_in(
+    root: Path,
+    packages: Iterable[Path],
+    *,
+    roots: tuple[str, ...] | None = None,
+) -> list[tuple[Path, str]]:
     """Helper modules under *packages*' ``tests/`` without their package's prefix."""
-    roots = _raw_package_roots(root)
+    pkg_roots = _raw_package_roots(root) if roots is None else roots
     found: list[tuple[Path, str]] = []
     seen_helpers: dict[str, Path] = {}
     for package in packages:
         tests = package / "tests"
         if not (package / "workshop.toml").is_file() or not tests.is_dir():
             continue
-        prefix = _helper_prefix(root, package, roots=roots)
+        prefix = _helper_prefix(root, package, roots=pkg_roots)
         for module in sorted(tests.glob("*.py")):
             if (
                 module.name.startswith("test_")
@@ -126,12 +139,13 @@ def offenders(root: Path) -> list[tuple[Path, str]]:
     return _offenders_in(root, package_directories(root))
 
 
-def _package_root_dirs(root: Path) -> tuple[Path, ...]:
+def _package_root_dirs(
+    root: Path, *, roots: tuple[str, ...] | None = None
+) -> tuple[Path, ...]:
     """Resolved package root directories configured for *root*."""
     resolved_root = root.resolve()
-    return tuple(
-        (resolved_root / pkg_root).resolve() for pkg_root in _raw_package_roots(root)
-    )
+    pkg_roots = _raw_package_roots(root) if roots is None else roots
+    return tuple((resolved_root / pkg_root).resolve() for pkg_root in pkg_roots)
 
 
 def _enclosing_root(candidate: Path, root_dirs: Sequence[Path]) -> Path | None:
@@ -150,7 +164,9 @@ def _enclosing_root(candidate: Path, root_dirs: Sequence[Path]) -> Path | None:
     return best
 
 
-def _scoped_packages(root: Path, args: Sequence[str]) -> tuple[Path, ...] | None:
+def _scoped_packages(
+    root: Path, args: Sequence[str], *, roots: tuple[str, ...] | None = None
+) -> tuple[Path, ...] | None:
     """Package directories targeted by pytest CLI *args*, or ``None`` for all.
 
     When pytest is pointed at specific test file(s) or package(s) (such as a
@@ -163,7 +179,7 @@ def _scoped_packages(root: Path, args: Sequence[str]) -> tuple[Path, ...] | None
     if not raw_paths:
         return None
     resolved_root = root.resolve()
-    root_dirs = _package_root_dirs(root)
+    root_dirs = _package_root_dirs(root, roots=roots)
     targets: list[Path] = []
     for raw in raw_paths:
         file_part = raw.split("::", 1)[0]
@@ -197,10 +213,12 @@ def _scoped_packages(root: Path, args: Sequence[str]) -> tuple[Path, ...] | None
     return tuple(targets)
 
 
-def _targets_outside_packages(root: Path, args: Sequence[str]) -> bool:
+def _targets_outside_packages(
+    root: Path, args: Sequence[str], *, roots: tuple[str, ...] | None = None
+) -> bool:
     """Whether any positional CLI target resolves outside all package roots."""
     resolved_root = root.resolve()
-    root_dirs = _package_root_dirs(root)
+    root_dirs = _package_root_dirs(root, roots=roots)
     for arg in args:
         if not arg or arg.startswith("-"):
             continue
@@ -250,15 +268,28 @@ def _dependency_closure(root: Path, targets: Sequence[Path]) -> tuple[Path, ...]
     return tuple(sorted(seen, key=lambda path: path.as_posix()))
 
 
-def _test_sys_paths(root: Path, args: Sequence[str]) -> tuple[Path, ...]:
+def _test_sys_paths(
+    root: Path,
+    args: Sequence[str],
+    *,
+    roots: tuple[str, ...] | None = None,
+    scoped: tuple[Path, ...] | None = None,
+    scoped_known: bool = False,
+) -> tuple[Path, ...]:
     """The existing package ``tests/`` directories to insert on ``sys.path``."""
-    scoped = _scoped_packages(root, args)
-    if scoped is None or not scoped or _targets_outside_packages(root, args):
+    resolved_scoped = (
+        scoped if scoped_known else _scoped_packages(root, args, roots=roots)
+    )
+    if (
+        resolved_scoped is None
+        or not resolved_scoped
+        or _targets_outside_packages(root, args, roots=roots)
+    ):
         from livery.workshop import package_directories
 
         packages: tuple[Path, ...] = package_directories(root)
     else:
-        packages = _dependency_closure(root, scoped)
+        packages = _dependency_closure(root, resolved_scoped)
     return tuple(
         package / "tests"
         for package in packages
@@ -270,8 +301,17 @@ def _test_sys_paths(root: Path, args: Sequence[str]) -> tuple[Path, ...]:
 def pytest_configure(config: pytest.Config) -> None:
     """Insert discovered packages' ``tests/`` directories onto ``sys.path``."""
     root = Path(config.rootpath).resolve()
+    roots = _raw_package_roots(root)
+    scoped = _scoped_packages(root, config.args, roots=roots)
+    stash = getattr(config, "stash", None)
+    if stash is not None:
+        stash[_LAYOUT_STATE_KEY] = (roots, scoped)
     added: list[str] = []
-    for tests_dir in reversed(_test_sys_paths(root, config.args)):
+    for tests_dir in reversed(
+        _test_sys_paths(
+            root, config.args, roots=roots, scoped=scoped, scoped_known=True
+        )
+    ):
         entry = str(tests_dir)
         if entry not in sys.path:
             sys.path.insert(0, entry)
@@ -289,8 +329,16 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Refuse the session when a helper module lacks its package's prefix."""
     root = Path(session.config.rootpath).resolve()
-    scoped = _scoped_packages(root, session.config.args)
-    bad = offenders(root) if scoped is None else _offenders_in(root, scoped)
+    stash = getattr(session.config, "stash", None)
+    cached = stash.get(_LAYOUT_STATE_KEY, None) if stash is not None else None
+    if cached is not None:
+        roots, scoped = cached
+    else:
+        roots = _raw_package_roots(root)
+        scoped = _scoped_packages(root, session.config.args, roots=roots)
+    bad = (
+        offenders(root) if scoped is None else _offenders_in(root, scoped, roots=roots)
+    )
     if not bad:
         return
     listed = "\n".join(

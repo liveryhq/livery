@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import re
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,7 +51,7 @@ GRAPH_FORMATS = ("pylock", "npm-lock")
 _BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 _ROOT_KEYS = frozenset({"schema", "hosts", "tools"})
 _TOOL_KEYS = frozenset(
-    {"version", "hosts", "graph", "on", "allow-host", "optional", "source"}
+    {"version", "hosts", "graph", "on", "allow-host", "env", "optional", "source"}
 )
 _GRAPH_KEYS = frozenset({"format", "digest", "by", "content"})
 
@@ -230,6 +230,9 @@ class Locked:
         source: Portable label of the catalogue that supplied the tool
             (such as the published index URL or a local records path);
             empty when unnamed.
+        env: Whether the workspace's language environment supplies this
+            tool (probed from its ``bin``/``Scripts`` directory, version
+            synced from the environment lock, and no embedded graph).
     """
 
     version: str
@@ -239,6 +242,7 @@ class Locked:
     allow_host: bool = False
     optional: bool = False
     source: str = ""
+    env: bool = False
 
     def applies(self, host: str) -> bool:
         """Whether the tool is locked for *host*."""
@@ -291,6 +295,8 @@ class Lock:
                 lines.append(f"on = [{scoped}]")
             if entry.allow_host:
                 lines.append("allow-host = true")
+            if entry.env:
+                lines.append("env = true")
             if entry.optional:
                 lines.append("optional = true")
             if entry.source:
@@ -380,6 +386,15 @@ class Lock:
                 raise LockError(
                     f"{where}: {name}: `allow-host` is {allowed!r}, not true or false"
                 )
+            from_env = entry.get("env", False)
+            if not isinstance(from_env, bool):
+                raise LockError(
+                    f"{where}: {name}: `env` is {from_env!r}, not true or false"
+                )
+            if from_env and graph is not None:
+                raise LockError(
+                    f"{where}: {name}: `env = true` cannot carry a `graph` table"
+                )
             optional = entry.get("optional", False)
             if not isinstance(optional, bool):
                 raise LockError(
@@ -398,6 +413,7 @@ class Lock:
                 allowed,
                 optional,
                 source,
+                from_env,
             )
         return cls(tuple(hosts), locked)
 
@@ -450,6 +466,7 @@ def resolve_lock(
     keep: Lock | None = None,
     upgrade: Iterable[str] = (),
     host_allowed: Iterable[str] = (),
+    env_tools: Mapping[str, str] | Iterable[str] = (),
     exclude_newer: datetime | str | None = None,
     now: datetime | None = None,
 ) -> Lock:
@@ -467,6 +484,12 @@ def resolve_lock(
     allowance in its entry, whatever *keep* said of it: the allowance
     is the sites' current word, never a kept one.
 
+    A tool named in *env_tools* is supplied by the workspace's language
+    environment rather than the store: its entry carries ``env = true``,
+    omits host digests and any dependency graph, and takes the version
+    mapped in *env_tools* directly when non-empty (falling back to the
+    catalogue when empty).
+
     An optional requirement (``?``) is never refused. Its hosts join a
     tool's entry where the version the required sites chose has an
     artifact; a tool every site marks optional takes the newest
@@ -477,7 +500,8 @@ def resolve_lock(
     Raises:
         LockError: naming the first requirement that cannot be met:
             a tool the catalogue does not list, a floor above every
-            version, or a host no eligible version has.
+            version, an environment version below a declared floor, or
+            a host no eligible version has.
     """
     locked_hosts = tuple(hosts)
     for host in locked_hosts:
@@ -501,6 +525,11 @@ def resolve_lock(
         by_tool.setdefault(requirement.name, []).append(requirement)
     moving = set(upgrade)
     allowed = set(host_allowed)
+    env_map: dict[str, str] = (
+        dict(env_tools)
+        if isinstance(env_tools, Mapping)
+        else dict.fromkeys(env_tools, "")
+    )
     tools: dict[str, Locked] = {}
     notes: list[str] = []
     for name in sorted(by_tool):
@@ -527,24 +556,53 @@ def resolve_lock(
                 notes.append(f"{name}: optional and not catalogued ({error}); left out")
                 continue
             raise LockError(f"{error}; required by {sites}") from None
+        is_env = name in env_map
+        env_version = env_map.get(name, "")
         held = keep.tools.get(name) if keep and name not in moving else None
-        if required:
-            version = (
-                held.version
-                if held is not None and _eligible(listed, held.version, wants, must)
-                else _newest(listed, wants, must, cutoff=cutoff)
-            )
-        else:
-            found = _newest_anywhere(listed, wants, may, held, cutoff=cutoff)
-            if found is None:
-                notes.append(
-                    f"{name}: optional, and no version satisfying"
-                    f" {', '.join(str(w) for w in wants)} resolves on"
-                    f" {', '.join(may)}; left out"
+        if is_env and env_version:
+            if not all(want.satisfied_by(env_version) for want in wants):
+                if not required:
+                    notes.append(
+                        f"{name}: optional, environment version {env_version} does not"
+                        f" satisfy {', '.join(str(w) for w in wants)}; left out"
+                    )
+                    continue
+                declared = "; ".join(
+                    f"{want} ({want.site or 'a requirement'})"
+                    for want in wants
+                    if want.floor
                 )
-                continue
-            version = found
-        reach = (*must, *(host for host in may if _resolves(listed, version, (host,))))
+                raise LockError(
+                    f"{name}: environment version {env_version} does not satisfy"
+                    f" {declared}"
+                )
+            version = env_version
+            reach = (*must, *may)
+        else:
+            if required:
+                version = (
+                    held.version
+                    if held is not None and _eligible(listed, held.version, wants, must)
+                    else _newest(listed, wants, must, cutoff=cutoff)
+                )
+            else:
+                found = _newest_anywhere(listed, wants, may, held, cutoff=cutoff)
+                if found is None:
+                    notes.append(
+                        f"{name}: optional, and no version satisfying"
+                        f" {', '.join(str(w) for w in wants)} resolves on"
+                        f" {', '.join(may)}; left out"
+                    )
+                    continue
+                version = found
+            reach = (
+                (*must, *may)
+                if is_env
+                else (
+                    *must,
+                    *(host for host in may if _resolves(listed, version, (host,))),
+                )
+            )
         on = tuple(host for host in locked_hosts if host in reach)
         absent = [host for host in may if host not in on]
         if absent:
@@ -553,6 +611,15 @@ def resolve_lock(
                 f" {', '.join(absent)}; left out there"
             )
         scope = on if on != locked_hosts else ()
+        if is_env:
+            tools[name] = Locked(
+                version,
+                on=scope,
+                optional=not required,
+                source=catalogue.source_of(name),
+                env=True,
+            )
+            continue
         fresh = _locked(listed, version, on, scope)
         if (
             held is not None

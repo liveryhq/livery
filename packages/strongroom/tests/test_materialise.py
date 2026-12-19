@@ -788,3 +788,86 @@ def test_the_platform_clone_clones_or_refuses(tmp_path: Path) -> None:
         assert not (tmp_path / "b").exists()
     else:
         assert (tmp_path / "b").read_bytes() == b"x"
+
+
+def test_view_record_read_and_retire_retry_transient_windows_sharing_errors(
+    store: Store, sample: Digest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """View record reads, writes, and retirements tolerate transient PermissionError."""
+    monkeypatch.setattr(_views, "_TRANSIENT_RETRY_DELAYS", (0.0, 0.0))
+
+    # 1. retire_record retries transient PermissionError and succeeds.
+    record = store.view(sample, tmp_path / "v1")
+    real_unlink = Path.unlink
+    unlink_attempts = 0
+
+    def flaky_unlink(self: Path, missing_ok: bool = False) -> None:
+        nonlocal unlink_attempts
+        if self.name == f"{record.id}.json" and unlink_attempts == 0:
+            unlink_attempts += 1
+            raise PermissionError(13, "WinError 32 sharing violation")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    _views.retire_record(store, record.id)
+    assert unlink_attempts == 1
+    assert store.view_record(record.id) is None
+
+    # Persistent PermissionError propagates after exhausting retries.
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    stuck = store.view(sample, tmp_path / "v2")
+
+    def always_locked(self: Path, missing_ok: bool = False) -> None:
+        if self.name == f"{stuck.id}.json":
+            raise PermissionError(13, "WinError 32 persistent lock")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", always_locked)
+    with pytest.raises(PermissionError, match="persistent lock"):
+        _views.retire_record(store, stuck.id)
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    _views.retire_record(store, stuck.id)
+
+    # 2. _read_bytes_retry retries transient PermissionError and handles
+    #    eventual success, eventual disappearance, and persistent refusal.
+    record3 = store.view(sample, tmp_path / "v3")
+    real_read_bytes = Path.read_bytes
+    read_attempts = 0
+
+    def flaky_read_then_ok(self: Path) -> bytes:
+        nonlocal read_attempts
+        if self.name == f"{record3.id}.json" and read_attempts == 0:
+            read_attempts += 1
+            raise PermissionError(13, "WinError 32 delete-pending")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", flaky_read_then_ok)
+    loaded = store.view_record(record3.id)
+    assert loaded is not None and loaded.id == record3.id
+    assert read_attempts == 1
+
+    disappear_attempts = 0
+
+    def flaky_read_then_gone(self: Path) -> bytes:
+        nonlocal disappear_attempts
+        if self.name == f"{record3.id}.json":
+            disappear_attempts += 1
+            if disappear_attempts <= 2:
+                raise PermissionError(13, "WinError 32 delete-pending")
+            raise FileNotFoundError(str(self))
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", flaky_read_then_gone)
+    assert store.view_record(record3.id) is None
+    assert disappear_attempts == 3
+
+    def always_read_locked(self: Path) -> bytes:
+        if self.name == f"{record3.id}.json":
+            raise PermissionError(13, "WinError 32 read lock")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", always_read_locked)
+    with pytest.raises(PermissionError, match="read lock"):
+        store.view_record(record3.id)
+    monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
+    store.drop_view(record3.id)

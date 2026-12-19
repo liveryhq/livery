@@ -41,6 +41,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -247,9 +248,14 @@ def _targets(fragment: Fragment, packages: Mapping[str, Sequence[str]]) -> list[
 
 def _package_of(path: str, packages: Mapping[str, Sequence[str]]) -> str:
     """The package *path* lies in, or empty for the root."""
-    for package in packages:
-        if path.startswith(f"{package}/"):
-            return package
+    if not packages or "/" not in path:
+        return ""
+    idx = path.rfind("/")
+    while idx > 0:
+        candidate = path[:idx]
+        if candidate in packages:
+            return candidate
+        idx = path.rfind("/", 0, idx)
     return ""
 
 
@@ -259,7 +265,207 @@ def _digest(body: bytes) -> str:
 
 _ENVIRONMENT: Any = None
 _COMPILED: set[str] = set()
-_CACHE: dict[tuple[str, str], str] = {}
+_TEMPLATE_VARS: dict[str, frozenset[str] | None] = {}
+_CACHE: dict[tuple[str, str | tuple[tuple[str, str], ...]], str] = {}
+_REGION_SENTINEL = "-- workshop: region "
+_REGION_SENTINEL_BYTES = b"-- workshop: region "
+_JINJA_TAG_RE = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.DOTALL)
+_TAG_IDENT_RE = re.compile(r"(?<!\.)\b([A-Za-z_][A-Za-z0-9_]*)\b")
+
+
+def _tag_identifiers(source: str) -> set[str]:
+    """Identifiers appearing outside attribute accesses inside Jinja tags.
+
+    MiniJinja's ``undeclared_variables_in_template`` omits variables that
+    a template self-shadows with ``{% set x = x | default(...) %}``.
+    Unioning top-level identifiers found in Jinja tags guarantees those
+    inputs stay in the render scope and cache key.
+    """
+    names: set[str] = set()
+    for match in _JINJA_TAG_RE.finditer(source):
+        names.update(_TAG_IDENT_RE.findall(match.group(0)))
+    return names
+
+
+def _normalize_for_render(value: Any) -> Any:
+    """Convert *value* into JSON-compatible primitives for minijinja directly."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Mapping):
+        return {str(k): _normalize_for_render(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_for_render(item) for item in value]
+    return str(value)
+
+
+def _has_jinja_syntax(source: str) -> bool:
+    """Whether *source* contains any Jinja expression, statement, or comment tag."""
+    return "{{" in source or "{%" in source or "{#" in source
+
+
+def _compile_template(
+    fragment: Fragment, source: str
+) -> tuple[str, frozenset[str] | None]:
+    """Compile *source* once and return ``(source_digest, undeclared_vars)``."""
+    global _ENVIRONMENT
+    source_digest = _digest(source.encode())
+    if source_digest in _COMPILED:
+        return source_digest, _TEMPLATE_VARS[source_digest]
+    import minijinja
+
+    if _ENVIRONMENT is None:
+        _ENVIRONMENT = minijinja.Environment(
+            keep_trailing_newline=True, undefined_behavior="strict"
+        )
+    try:
+        _ENVIRONMENT.add_template(source_digest, source)
+    except minijinja.TemplateError as error:
+        fail(_template_error(fragment, error))
+    found_vars = cast(
+        "set[str]", _ENVIRONMENT.undeclared_variables_in_template(source_digest)
+    )
+    found_vars.update(_tag_identifiers(source))
+    needed: frozenset[str] | None = (
+        None if "debug" in found_vars else frozenset(found_vars)
+    )
+    _COMPILED.add(source_digest)
+    _TEMPLATE_VARS[source_digest] = needed
+    return source_digest, needed
+
+
+def _digest_normalized(value: Any) -> str:
+    """Stable SHA-256 digest of a JSON-normalized value."""
+    return _digest(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
+
+
+class _PlanRenderState:
+    """Per-`plan` cache for template sources and normalized per-key data digests."""
+
+    def __init__(
+        self,
+        data: Mapping[str, Any],
+        package_data: Mapping[str, Mapping[str, Any]] | None,
+    ) -> None:
+        self.data = data
+        self.package_data = package_data or {}
+        self._sources: dict[Path, str] = {}
+        self._base_plain: dict[str, Any] = {}
+        self._base_digest: dict[str, str] = {}
+        self._pkg_plain: dict[str, dict[str, Any]] = {}
+        self._pkg_digest: dict[tuple[str, str], str] = {}
+        self._seen_cache: dict[str, dict[str, Any]] = {}
+
+    def template_source(self, fragment: Fragment, package: str) -> str:
+        """Read *fragment*'s template source, caching wheel reads across packages."""
+        if fragment.dynamic is not None:
+            return fragment.dynamic(self.full_seen(package))
+        if fragment.source is not None:
+            cached = self._sources.get(fragment.source)
+            if cached is None:
+                cached = fragment.source.read_text(encoding="utf-8")
+                self._sources[fragment.source] = cached
+            return cached
+        return fragment.content
+
+    def full_seen(self, package: str) -> dict[str, Any]:
+        """Full merged data mapping for *package* (or root when empty), built once."""
+        cached = self._seen_cache.get(package)
+        if cached is None:
+            cached = (
+                {**self.data, **self.package_data.get(package, {}), "package": package}
+                if package
+                else dict(self.data)
+            )
+            self._seen_cache[package] = cached
+        return cached
+
+    def _pkg_overlay(self, package: str) -> dict[str, Any]:
+        cached = self._pkg_plain.get(package)
+        if cached is None:
+            raw = self.package_data.get(package)
+            overlay: dict[str, Any] = (
+                {k: _normalize_for_render(v) for k, v in raw.items()} if raw else {}
+            )
+            overlay["package"] = package
+            self._pkg_plain[package] = overlay
+            cached = overlay
+        return cached
+
+    def _base_value_and_digest(self, key: str) -> tuple[bool, Any, str]:
+        if key not in self.data:
+            return False, None, ""
+        digest = self._base_digest.get(key)
+        if digest is None:
+            plain = _normalize_for_render(self.data[key])
+            digest = _digest_normalized(plain)
+            self._base_plain[key] = plain
+            self._base_digest[key] = digest
+            return True, plain, digest
+        return True, self._base_plain[key], digest
+
+    def render(
+        self,
+        fragment: Fragment,
+        package: str,
+        *,
+        extra: Mapping[str, Any] | None = None,
+    ) -> str:
+        """Render *fragment* for *package* using only the variables it references."""
+        from livery.workshop._queries import materialize_for_template
+
+        source = self.template_source(fragment, package)
+        if not _has_jinja_syntax(source):
+            return source
+        source_digest, needed = _compile_template(fragment, source)
+        if needed is None:
+            seen = self.full_seen(package)
+            if extra:
+                seen = {**seen, **extra}
+            return _render(fragment, seen, source=source)
+
+        key_parts: list[tuple[str, str]] = []
+        render_values: dict[str, Any] = {}
+        pkg_overlay = self._pkg_overlay(package) if package else None
+        for var in sorted(needed):
+            if extra is not None and var in extra:
+                plain_val = _normalize_for_render(extra[var])
+                key_parts.append((var, _digest_normalized(plain_val)))
+                render_values[var] = plain_val
+            elif var == "queries" and "queries" in self.data:
+                mat = materialize_for_template(
+                    {"queries": self.data["queries"]}, source
+                )
+                plain_q = _normalize_for_render(mat.get("queries", {}))
+                key_parts.append((var, _digest_normalized(plain_q)))
+                render_values[var] = plain_q
+            elif pkg_overlay is not None and var in pkg_overlay:
+                p_key = (package, var)
+                p_digest = self._pkg_digest.get(p_key)
+                if p_digest is None:
+                    p_digest = _digest_normalized(pkg_overlay[var])
+                    self._pkg_digest[p_key] = p_digest
+                key_parts.append((var, p_digest))
+                render_values[var] = pkg_overlay[var]
+            else:
+                present, base_val, base_digest = self._base_value_and_digest(var)
+                if present:
+                    key_parts.append((var, base_digest))
+                    render_values[var] = base_val
+
+        scoped_key = (source_digest, tuple(key_parts))
+        cached = _CACHE.get(scoped_key)
+        if cached is not None:
+            return cached
+        import minijinja
+
+        try:
+            text = cast(
+                "str", _ENVIRONMENT.render_template(source_digest, **render_values)
+            )
+        except minijinja.TemplateError as error:
+            fail(_template_error(fragment, error))
+        _CACHE[scoped_key] = text
+        return text
 
 
 #: What a template error's kind means, in a refusal's words. A kind not
@@ -290,31 +496,58 @@ def _template_error(fragment: Fragment, error: Any) -> str:
     return f"fragment {fragment.ref}, line {error.line}: {said}{detail}"
 
 
-def _render(fragment: Fragment, data: Mapping[str, Any]) -> str:
+def _render(
+    fragment: Fragment,
+    data: Mapping[str, Any],
+    *,
+    source: str | None = None,
+) -> str:
     """*fragment*'s text under *data*, rendered once per content and data."""
     from livery.workshop._queries import materialize_for_template
 
-    global _ENVIRONMENT
-    source = fragment.template(data)
-    materialized = materialize_for_template(data, source)
-    plain = json.dumps(materialized, sort_keys=True, default=str)
-    key = (_digest(source.encode()), _digest(plain.encode()))
+    text_source = fragment.template(data) if source is None else source
+    if not _has_jinja_syntax(text_source):
+        return text_source
+    source_digest, needed = _compile_template(fragment, text_source)
+    if needed is not None:
+        key_parts: list[tuple[str, str]] = []
+        render_values: dict[str, Any] = {}
+        for var in sorted(needed):
+            if var not in data:
+                continue
+            if var == "queries":
+                mat = materialize_for_template(
+                    {"queries": data["queries"]}, text_source
+                )
+                plain_val = _normalize_for_render(mat.get("queries", {}))
+            else:
+                plain_val = _normalize_for_render(data[var])
+            key_parts.append((var, _digest_normalized(plain_val)))
+            render_values[var] = plain_val
+        scoped_key = (source_digest, tuple(key_parts))
+        cached_scoped = _CACHE.get(scoped_key)
+        if cached_scoped is not None:
+            return cached_scoped
+        import minijinja
+
+        try:
+            text = cast(
+                "str", _ENVIRONMENT.render_template(source_digest, **render_values)
+            )
+        except minijinja.TemplateError as error:
+            fail(_template_error(fragment, error))
+        _CACHE[scoped_key] = text
+        return text
+
+    materialized = materialize_for_template(data, text_source)
+    normalized = cast("dict[str, Any]", _normalize_for_render(materialized))
+    key = (source_digest, _digest_normalized(normalized))
     if key in _CACHE:
         return _CACHE[key]
     import minijinja
 
-    if _ENVIRONMENT is None:
-        _ENVIRONMENT = minijinja.Environment(
-            keep_trailing_newline=True, undefined_behavior="strict"
-        )
-    if key[0] not in _COMPILED:
-        try:
-            _ENVIRONMENT.add_template(key[0], source)
-        except minijinja.TemplateError as error:
-            fail(_template_error(fragment, error))
-        _COMPILED.add(key[0])
     try:
-        text = cast("str", _ENVIRONMENT.render_template(key[0], **json.loads(plain)))
+        text = cast("str", _ENVIRONMENT.render_template(source_digest, **normalized))
     except minijinja.TemplateError as error:
         fail(_template_error(fragment, error))
     _CACHE[key] = text
@@ -380,6 +613,8 @@ def _regions_apart(text: str) -> tuple[list[str], list[str]]:
     directly above a region's opening marker travel with it, since they
     explain it.
     """
+    if _REGION_SENTINEL not in text:
+        return text.splitlines(), []
     from livery.workshop._regions import regions_in
 
     lines = text.splitlines()
@@ -462,7 +697,12 @@ def _compose(
     return json.dumps(merged, indent=2) + "\n"
 
 
-def _collects(fragment: Fragment, data: Mapping[str, Any]) -> bool:
+def _collects(
+    fragment: Fragment,
+    data: Mapping[str, Any],
+    *,
+    source: str | None = None,
+) -> bool:
     """Whether *fragment* is the template its target's contributions render into.
 
     It reads ``contributed`` or ``contributed_entries``. With nothing
@@ -470,7 +710,10 @@ def _collects(fragment: Fragment, data: Mapping[str, Any]) -> bool:
     plain part instead, its comments would read as broken JSON. A
     dynamic fragment is never asked, so it renders once.
     """
-    return fragment.dynamic is None and "contributed" in fragment.template(data)
+    if fragment.dynamic is not None:
+        return False
+    text = fragment.template(data) if source is None else source
+    return "contributed" in text
 
 
 def _entries(merged: Mapping[str, Any]) -> str:
@@ -488,12 +731,18 @@ def _contributed(
     data: Mapping[str, Any],
     *,
     requires: Mapping[str, Sequence[str]] | None = None,
+    state: _PlanRenderState | None = None,
+    package: str = "",
 ) -> dict[str, Any]:
     """The contributions to *path* merged by key, in the order they apply."""
     merged: dict[str, Any] = {}
     owners: dict[str, str] = {}
     for fragment in contributions:
-        text = _render(fragment, data)
+        text = (
+            state.render(fragment, package)
+            if state is not None
+            else _render(fragment, data)
+        )
         try:
             part = json.loads(text)
         except ValueError as error:
@@ -635,14 +884,21 @@ def _resolve_once_members(
     return winners[0]
 
 
-def _render_path(fragment: Fragment, raw_path: str, data: Mapping[str, Any]) -> str:
+def _render_path(
+    fragment: Fragment,
+    raw_path: str,
+    data: Mapping[str, Any],
+    *,
+    state: _PlanRenderState | None = None,
+    package: str = "",
+) -> str:
     """Render template variables inside *raw_path* when it contains jinja markers."""
     if "{{" not in raw_path and "{%" not in raw_path:
         return raw_path
-    return _render(
-        Fragment(fragment.owner, f"{fragment.name} (path)", "", raw_path),
-        data,
-    )
+    path_fragment = Fragment(fragment.owner, f"{fragment.name} (path)", "", raw_path)
+    if state is not None:
+        return state.render(path_fragment, package)
+    return _render(path_fragment, data)
 
 
 def plan(
@@ -655,6 +911,7 @@ def plan(
     package_data: Mapping[str, Mapping[str, Any]] | None = None,
     overrides: Mapping[str, frozenset[str]] | None = None,
     requires: Mapping[str, Sequence[str]] | None = None,
+    include_once: bool = True,
 ) -> tuple[Output, ...]:
     """Every file the listed fragments render, composed and with its regions kept.
 
@@ -677,6 +934,10 @@ def plan(
         requires: Each owner to the owners it requires, used to resolve
             single-owner file and JSON key conflicts by the
             requiring-extension-wins rule.
+        include_once: Whether to render bodies of written-once (`once=True`)
+            fragments. Pass False when callers discard written-once outputs
+            (such as drift checks or local-only syncs) while preserving
+            conflict checks and output ownership metadata.
 
     Returns:
         One output per file, sorted by path.
@@ -690,32 +951,35 @@ def plan(
     override_map = dict(overrides or {})
     reqs: Mapping[str, Sequence[str]] = requires or {}
     rank = {owner: index for index, owner in enumerate(order)}
+    state = _PlanRenderState(data, package_data)
     grouped: dict[str, list[Fragment]] = {}
     for fragment in _resolve(fragments, order):
         for raw_path in _targets(fragment, packaged):
-            package = _package_of(raw_path, packaged)
-            seen = (
-                {**data, **(package_data or {}).get(package, {}), "package": package}
-                if package
-                else dict(data)
-            )
-            if fragment.when and not _evaluate_when(fragment.when, seen, fragment.ref):
-                continue
-            path = _render_path(fragment, raw_path, seen)
+            needs_when = bool(fragment.when)
+            needs_path_render = "{{" in raw_path or "{%" in raw_path
+            if needs_when or needs_path_render:
+                package = _package_of(raw_path, packaged)
+                seen = state.full_seen(package)
+                if needs_when and not _evaluate_when(fragment.when, seen, fragment.ref):
+                    continue
+                path = _render_path(
+                    fragment, raw_path, seen, state=state, package=package
+                )
+            else:
+                path = raw_path
             grouped.setdefault(path, []).append(fragment)
     outputs: list[Output] = []
+    empty_contrib: dict[str, Any] = {"contributed": {}, "contributed_entries": ""}
     for path, members in sorted(grouped.items()):
         members.sort(key=lambda fragment: rank[fragment.owner])
         package = _package_of(path, packaged)
-        seen = (
-            {**data, **(package_data or {}).get(package, {}), "package": package}
-            if package
-            else dict(data)
-        )
         kept_members = [fragment for fragment in members if not fragment.once]
         once_members = [fragment for fragment in members if fragment.once]
         if once_members and not kept_members:
             winner = _resolve_once_members(path, once_members, override_map)
+            if not include_once:
+                outputs.append(Output(path, b"", (winner.ref,), once=True))
+                continue
             source = winner.source
             if (
                 source is not None
@@ -724,7 +988,7 @@ def plan(
             ):
                 body = source.read_bytes()
             else:
-                text = _render(winner, seen)
+                text = state.render(winner, package)
                 if not winner.when and not text.strip():
                     continue
                 body = text.encode("utf-8")
@@ -733,19 +997,40 @@ def plan(
         active = kept_members if kept_members else members
         contributions = [fragment for fragment in active if fragment.contributes]
         templates = [fragment for fragment in active if not fragment.contributes]
-        if contributions or (len(templates) == 1 and _collects(templates[0], seen)):
+        single_template_source = (
+            state.template_source(templates[0], package)
+            if len(templates) == 1 and templates[0].dynamic is None
+            else None
+        )
+        if contributions or (
+            len(templates) == 1
+            and _collects(
+                templates[0],
+                state.data,
+                source=single_template_source,
+            )
+        ):
             if len(templates) != 1:
                 fail(
                     f"{path}: contributions need one template to render them;"
                     f" it has {len(templates)}"
                 )
-            merged = _contributed(path, contributions, seen, requires=reqs)
-            seen = {
-                **seen,
-                "contributed": merged,
-                "contributed_entries": _entries(merged),
-            }
-            text = _render(templates[0], seen)
+            merged = _contributed(
+                path,
+                contributions,
+                state.data,
+                requires=reqs,
+                state=state,
+                package=package,
+            )
+            text = state.render(
+                templates[0],
+                package,
+                extra={
+                    "contributed": merged,
+                    "contributed_entries": _entries(merged),
+                },
+            )
         else:
             if composition(path) == "whole" and len(active) > 1:
                 winners = _nearest_owners([f.owner for f in active], reqs)
@@ -759,12 +1044,15 @@ def plan(
                         f"{path} has one owner, and {names} both render it;"
                         " neither requires the other"
                     )
-            seen = {**seen, "contributed": {}, "contributed_entries": ""}
-            parts = [(fragment, _render(fragment, seen)) for fragment in active]
+            parts = [
+                (fragment, state.render(fragment, package, extra=empty_contrib))
+                for fragment in active
+            ]
             text = _compose(path, parts, requires=reqs)
-        committed = root / path
-        if committed.is_file():
-            text = _splice(text, committed.read_text(encoding="utf-8"))
+        if _REGION_SENTINEL in text:
+            committed = root / path
+            if committed.is_file():
+                text = _splice(text, committed.read_text(encoding="utf-8"))
         outputs.append(
             Output(path, text.encode(), tuple(fragment.ref for fragment in active))
         )
@@ -777,6 +1065,8 @@ def _owned(body: bytes) -> str:
     A region's lines are the repository's, so an edit inside one is not
     an edit of the engine's file, and a receipt never records them.
     """
+    if _REGION_SENTINEL_BYTES not in body:
+        return _digest(body)
     from livery.workshop._regions import regions_in
 
     text = body.decode("utf-8", errors="replace")

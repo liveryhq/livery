@@ -1263,3 +1263,102 @@ def test_narrowing_skips_deleted_items_when_root_is_provided(tmp_path: Path) -> 
         found, packages=(), durations={}, root=None
     )
     assert sorted(item.item for item in without_root) == sorted([live_rel, gone_rel])
+
+
+def test_narrowing_reports_split_candidates_for_ubuntu_and_windows_thresholds(
+    tmp_path: Path,
+) -> None:
+    """ci.narrowing flags multi-test files >15s Ubuntu / >30s Windows."""
+    # Direct threshold + AST fallback test on disk.
+    multi = tmp_path / "packages" / "alpha" / "tests" / "test_slow_multi.py"
+    solo = tmp_path / "packages" / "alpha" / "tests" / "test_slow_solo.py"
+    under = tmp_path / "packages" / "alpha" / "tests" / "test_under.py"
+    multi.parent.mkdir(parents=True)
+    multi.write_text(
+        "def test_one(): pass\ndef test_two(): pass\nasync def test_three(): pass\n",
+        encoding="utf-8",
+    )
+    solo.write_text("def test_only(): pass\n", encoding="utf-8")
+    under.write_text("def test_a(): pass\ndef test_b(): pass\n", encoding="utf-8")
+
+    durations = {
+        "packages/alpha/tests/test_slow_multi.py": 20.0,
+        "packages/alpha/tests/test_slow_solo.py": 45.0,
+        "packages/alpha/tests/test_under.py": 15.0,
+    }
+    ubuntu = _narrowing_report.find_split_candidates(
+        durations, leg="check-ubuntu-latest-3.14", root=tmp_path
+    )
+    assert [(c.item, c.tests, c.threshold) for c in ubuntu] == [
+        ("packages/alpha/tests/test_slow_multi.py", 3, 15.0)
+    ]
+
+    # 20s is under the 30s Windows threshold; 35s exceeds it.
+    windows = _narrowing_report.find_split_candidates(
+        {
+            **durations,
+            "packages/alpha/tests/test_win_param.py": 35.0,
+            "packages/alpha/tests/test_win_edge.py": 30.0,
+        },
+        leg="check-windows-latest-3.14",
+        item_tests={
+            "packages/alpha/tests/test_win_param.py": 4,
+            "packages/alpha/tests/test_win_edge.py": 4,
+        },
+        root=tmp_path,
+    )
+    assert [(c.item, c.tests, c.threshold) for c in windows] == [
+        ("packages/alpha/tests/test_win_param.py", 4, 30.0)
+    ]
+
+    # macOS has no split threshold configured.
+    assert (
+        _narrowing_report.find_split_candidates(
+            durations, leg="check-macos-latest-3.14", root=tmp_path
+        )
+        == ()
+    )
+
+    # Full analyze_narrowing + render_narrowing_report + JSON serialization.
+    report = _narrowing_report.analyze_narrowing(
+        (
+            _narrowing_report.RecordedItem(
+                item="packages/alpha/tests/test_slow_multi.py",
+                unit="packages/alpha",
+                step="test.pytest",
+                owner="packages/alpha",
+                duration=22.4,
+                read_set=_proved.ItemReadSet(files={}),
+                tests=6,
+            ),
+            _narrowing_report.RecordedItem(
+                item="packages/alpha/tests/test_slow_solo.py",
+                unit="packages/alpha",
+                step="test.pytest",
+                owner="packages/alpha",
+                duration=28.0,
+                read_set=_proved.ItemReadSet(files={}),
+                tests=1,
+            ),
+        ),
+        (),
+        leg="check-ubuntu-latest-3.14",
+        durations_available=True,
+    )
+    assert len(report.split_candidates) == 1
+    assert report.to_dict()["split_candidates"] == [
+        {
+            "duration": 22.4,
+            "item": "packages/alpha/tests/test_slow_multi.py",
+            "leg": "check-ubuntu-latest-3.14",
+            "tests": 6,
+            "threshold": 15.0,
+        }
+    ]
+    rendered = "\n".join(_narrowing_report.render_narrowing_report(report))
+    assert "split advisory (multi-test files over threshold):" in rendered
+    advisory_section = rendered.split(
+        "split advisory (multi-test files over threshold):", 1
+    )[1]
+    assert "packages/alpha/tests/test_slow_multi.py  (22.4s > 15s" in advisory_section
+    assert "test_slow_solo.py" not in advisory_section

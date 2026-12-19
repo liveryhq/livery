@@ -2332,33 +2332,14 @@ def _row_matches_trigger(data: Mapping[str, Any], trigger: str) -> bool:
     return False
 
 
-def last_verdict_sha(
-    root: Path,
+def _matching_verdict(
+    rows: Sequence[Row],
     *,
     trigger: str,
-    ref: str = "",
-    rows: Sequence[Row] | None = None,
-    exclude_run: str = "",
+    ref: str,
+    exclude_run: str,
 ) -> tuple[str, str, str]:
-    """The commit SHA, verdict and run id of *trigger*'s latest finished row on *ref*.
-
-    A finished row carries ``verdict`` in `VERDICTS` (``green`` or ``red``).
-    A cancelled or incomplete row has no verdict and is skipped. Rows matching
-    *exclude_run* are skipped so a job or rerun never reads its own run's row.
-    Returns ``("", "", "")`` when no finished row exists or the store cannot
-    be read.
-    """
-    from livery import git
-    from livery.workshop._metrics import SERIES as METRICS
-
-    if rows is None:
-        try:
-            found = METRICS.rows(state_store(root))
-        except git.GitError:
-            return "", "", ""
-        if found.failed:
-            return "", "", ""
-        rows = found.rows
+    """Return ``(sha, verdict, run_id)`` for the newest matching finished row."""
     for row in rows:
         data = row.data
         if exclude_run and str(data.get("run") or "") == exclude_run:
@@ -2377,6 +2358,51 @@ def last_verdict_sha(
             str(data.get("run") or ""),
         )
     return "", "", ""
+
+
+def last_verdict_sha(
+    root: Path,
+    *,
+    trigger: str,
+    ref: str = "",
+    rows: Sequence[Row] | None = None,
+    exclude_run: str = "",
+) -> tuple[str, str, str]:
+    """The commit SHA, verdict and run id of *trigger*'s latest finished row on *ref*.
+
+    A finished row carries ``verdict`` in `VERDICTS` (``green`` or ``red``).
+    A cancelled or incomplete row has no verdict and is skipped. Rows matching
+    *exclude_run* are skipped so a job or rerun never reads its own run's row.
+    Reads only the newest metrics tail via ``only=`` batches before falling back
+    to older rows if no match is in the recent window. Returns ``("", "", "")``
+    when no finished row exists or the store cannot be read.
+    """
+    from livery import git
+    from livery.workshop._metrics import SERIES as METRICS
+    from livery.workshop._metrics import read_tail_window
+
+    if rows is None:
+        try:
+            found = read_tail_window(
+                state_store(root),
+                batch_sizes=(50, 150),
+                series=METRICS,
+                done=lambda seen: bool(
+                    _matching_verdict(
+                        seen,
+                        trigger=trigger,
+                        ref=ref,
+                        exclude_run=exclude_run,
+                    )[1]
+                ),
+                fall_back_to_all=True,
+            )
+        except git.GitError:
+            return "", "", ""
+        if found.failed:
+            return "", "", ""
+        rows = found.rows
+    return _matching_verdict(rows, trigger=trigger, ref=ref, exclude_run=exclude_run)
 
 
 def _safe_head_sha(root: Path) -> str:

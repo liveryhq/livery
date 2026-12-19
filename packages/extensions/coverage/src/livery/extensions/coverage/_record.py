@@ -57,7 +57,14 @@ import json
 import re
 import tomllib
 from collections import deque
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from operator import attrgetter
@@ -67,11 +74,19 @@ from typing import Any, cast
 from livery import git
 from livery.extensions.coverage._format import (
     FORMAT,
+    PRESENCE,
+    Branch,
+    Entry,
+    Measurer,
+    Part,
     PartError,
     facts_names,
     facts_text,
+    from_stored,
+    merge,
     numbered,
     numbering,
+    stored,
 )
 from livery.workshop import (
     WORKSPACE_TESTS,
@@ -101,6 +116,12 @@ SCHEMA = 4
 #: legs and writes name them.
 FACTS = "blobs/facts/"
 
+#: The directory of per-package pre-folded ``contexts = false`` rollup rows
+#: on a coverage record ref: ``rollups/<pkg-slug>.json``, referencing the
+#: record's shared `FACTS` blobs so `coverage.union` merges unchanged
+#: packages without reading their individual unit parts.
+ROLLUPS = "rollups/"
+
 #: The record every leg reads last and main's run alone writes: the
 #: measurement of main's tree. A branch's record has the branch's
 #: name as its base instead, written by that branch's own runs.
@@ -125,6 +146,25 @@ def record_series(leg: str, base: str = MAIN) -> git.Series:
 def facts_file(name: str) -> str:
     """The record's file for the fixed facts named *name*."""
     return f"{FACTS}{name}.json"
+
+
+def rollup_name(package_path: str) -> str:
+    """The record's rollup file for *package_path*."""
+    return f"{ROLLUPS}{git.slug(package_path)}.json"
+
+
+def _is_rollup(name: str) -> bool:
+    """Whether *name* is a per-package rollup row under `ROLLUPS`."""
+    return name.startswith(ROLLUPS) and name.endswith(".json") and name.count("/") == 1
+
+
+def _owner_package_path(unit_path: str) -> str:
+    """Owning package path for a suite or per-item unit *unit_path*."""
+    if unit_path == WORKSPACE_TESTS or unit_path.startswith(f"{WORKSPACE_TESTS}/"):
+        return WORKSPACE_TESTS
+    if "/tests/" in unit_path:
+        return unit_path.split("/tests/", 1)[0]
+    return unit_path
 
 
 #: How long a record keeps a row a write replaced at another closure, or
@@ -284,11 +324,39 @@ class Kept:
 
 
 @dataclass(frozen=True)
+class Rollup:
+    """One package's pre-folded ``contexts = false`` measurement on one leg.
+
+    Attributes:
+        package: Owning package path (``packages/workshop`` or ``tests``).
+        units: Exact mapping from constituent unit path to validity key folded
+            into this rollup.
+        parts: Stored-form parts (``contexts = []``, no ``reached``), one per
+            measurer, referencing shared `FACTS` blobs.
+        facts: Fixed facts *parts* name, shared with the record's facts table.
+    """
+
+    package: str
+    units: Mapping[str, str]
+    parts: tuple[dict[str, Any], ...] = ()
+    facts: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
+
+    @property
+    def named(self) -> dict[str, str]:
+        """The fixed facts *parts* name, each with a file's digest."""
+        found: dict[str, str] = {}
+        for part in self.parts:
+            for name, content in facts_names(part).items():
+                found.setdefault(name, content)
+        return found
+
+
+@dataclass(frozen=True)
 class Record:
     """A base's record on one leg, as read.
 
     Attributes:
-        units: The recorded units by path: the current rows.
+        units: The recorded units by path: the loaded current rows.
         skipped: The rows that are not units, named; printing one
             gives the line.
         failed: Whether the record could not be read at all.
@@ -297,10 +365,13 @@ class Record:
             for `KEPT_FOR` from the write that kept each.
         read_kept: Reads a kept row by its name, for `at`; ``None``
             when the record was not read from the store.
-        facts: The fixed facts read, by name: the ones the current
-            rows name, and a kept row's once it is read.
+        facts: The fixed facts read, by name: the ones loaded rows or
+            rollups name, and a kept row's once it is read.
         held_facts: The name of every fixed facts file the record
             holds, read or not.
+        rollups: Loaded per-package rollups by owning package path.
+        held_rollups: The name of every rollup file the record holds.
+        unread_rows: Current row filenames not yet read in lazy rollup mode.
     """
 
     units: dict[str, Unit]
@@ -316,6 +387,44 @@ class Record:
     )
     facts: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
     held_facts: tuple[str, ...] = ()
+    rollups: dict[str, Rollup] = field(default_factory=dict)
+    held_rollups: tuple[str, ...] = ()
+    unread_rows: set[str] = field(default_factory=set, compare=False, repr=False)
+    preload_rows: Callable[[Collection[str]], None] | None = field(
+        default=None, compare=False, repr=False
+    )
+    preload_facts: Callable[[Collection[str]], str] | None = field(
+        default=None, compare=False, repr=False
+    )
+
+    def all_row_names(self) -> frozenset[str]:
+        """Every current row filename held by this record (loaded or unread)."""
+        return frozenset(self.unread_rows) | frozenset(
+            row_name(path) for path in self.units
+        )
+
+    def warm_rows(self, paths: Iterable[str]) -> None:
+        """Batch-load unread current rows for unit *paths*."""
+        if self.preload_rows is None or not self.unread_rows:
+            return
+        wanted = {row_name(path) for path in paths} & self.unread_rows
+        if wanted:
+            self.preload_rows(frozenset(wanted))
+
+    def warm_row_files(self, names: Iterable[str]) -> None:
+        """Batch-load unread current rows by their ref file *names*."""
+        if self.preload_rows is None or not self.unread_rows:
+            return
+        wanted = set(names) & self.unread_rows
+        if wanted:
+            self.preload_rows(frozenset(wanted))
+
+    def warm_facts(self, names: Iterable[str]) -> str:
+        """Batch-load fixed facts in *names* not yet held in ``self.facts``."""
+        if self.preload_facts is None:
+            return ""
+        missing = {name for name in names if name not in self.facts}
+        return self.preload_facts(frozenset(missing)) if missing else ""
 
     def warm_kept(self, wanted: Iterable[tuple[str, str]]) -> None:
         """Batch-load the newest kept row for each ``(path, closure)`` miss."""
@@ -378,8 +487,9 @@ class Record:
         A stale row is a unit that no longer exists, or a row the
         reader could not take as a unit at all.
         """
-        keep = set(current)
-        names = [row_name(path) for path in self.units if path not in keep]
+        keep = {row_name(path) for path in current}
+        names = [row_name(path) for path in self.units if row_name(path) not in keep]
+        names.extend(sorted(name for name in self.unread_rows if name not in keep))
         return names + [item.name for item in self.skipped]
 
 
@@ -878,6 +988,131 @@ def in_closure(packages: tuple[Package, ...], package: Package, filename: str) -
     return filename.replace("\\", "/").startswith(roots)
 
 
+def rollup_fields(rollup: Rollup) -> dict[str, Any]:
+    """*rollup* as a ref row holds it: owning package, unit keys, and stored parts."""
+    return {
+        "package": rollup.package,
+        "units": dict(sorted(rollup.units.items())),
+        "parts": list(rollup.parts),
+    }
+
+
+def _parse_rollup(
+    raw: Any, *, facts: Mapping[str, Any] | None = None
+) -> tuple[Rollup | None, str]:
+    """Parse a stored rollup row; returns ``(None, why)`` when malformed."""
+    if not isinstance(raw, dict):
+        return None, "carries no rollup"
+    pkg = raw.get("package")
+    units_raw = raw.get("units")
+    parts = raw.get("parts")
+    if (
+        not isinstance(pkg, str)
+        or not pkg
+        or not isinstance(units_raw, dict)
+        or not isinstance(parts, list)
+    ):
+        return None, "carries no rollup"
+    units: dict[str, str] = {}
+    for key, val in units_raw.items():
+        if not isinstance(key, str) or not key or not isinstance(val, str):
+            return None, "carries invalid rollup unit keys"
+        units[key] = val
+    for part in parts:
+        if not isinstance(part, dict):
+            return None, "carries no rollup"
+        version = part.get("format")
+        if version != FORMAT:
+            return None, (
+                f"holds a part of format {version!r}, and this workshop reads"
+                f" format {FORMAT}"
+            )
+    return (
+        Rollup(
+            package=pkg,
+            units=units,
+            parts=tuple(parts),
+            facts=facts if facts is not None else {},
+        ),
+        "",
+    )
+
+
+def _clamp_presence_entry(entry: Entry) -> Entry:
+    """Clamp line and branch counts to 1 for presence measurers."""
+    return Entry(
+        digest=entry.digest,
+        statements=entry.statements,
+        counts=dict.fromkeys(entry.counts, 1),
+        excluded=entry.excluded,
+        spans=entry.spans,
+        branches=tuple(
+            Branch(b.source, b.target, b.index, 1 if b.taken > 0 else 0, b.why)
+            for b in entry.branches
+        ),
+        branch_counts=entry.branch_counts,
+        regions=entry.regions,
+        reached={},
+        ranges=entry.ranges,
+    )
+
+
+def build_rollup(
+    package_path: str,
+    units: Mapping[str, Unit],
+    *,
+    facts_cache: MutableMapping[Any, Any] | None = None,
+    stored_facts_cache: MutableMapping[tuple[Any, ...], tuple[str, dict[str, Any]]]
+    | None = None,
+) -> Rollup | None:
+    """Fold *units* of *package_path* into one ``contexts = false`` stored `Rollup`.
+
+    Returns ``None`` when any constituent part fails to decode or when
+    constituent units disagree on a file's content digest (leaving that
+    package to fold from its individual unit rows during `combine_union`).
+    """
+    unit_keys_map = {path: unit.closure for path, unit in sorted(units.items())}
+    decoded: list[Part] = []
+    for path, unit in sorted(units.items()):
+        for index, raw in enumerate(unit.parts):
+            try:
+                part = from_stored(
+                    raw,
+                    unit.facts,
+                    source=f"rollup {package_path}, {path}, part {index}",
+                    contexts=False,
+                    facts_cache=facts_cache,
+                )
+            except PartError:
+                return None
+            decoded.append(part)
+    if not decoded:
+        return Rollup(package_path, unit_keys_map, (), {})
+    combined = merge(decoded, contexts=False)
+    if combined.left_out:
+        return None
+    by_measurer: dict[Measurer, dict[str, Entry]] = {}
+    for name, merged in combined.files.items():
+        entry = (
+            _clamp_presence_entry(merged.entry)
+            if merged.measurer.counts == PRESENCE
+            else merged.entry
+        )
+        by_measurer.setdefault(merged.measurer, {})[name] = entry
+    held_parts: list[dict[str, Any]] = []
+    facts: dict[str, Any] = {}
+    for measurer, files_map in sorted(
+        by_measurer.items(), key=lambda item: item[0].identity
+    ):
+        kept, named = stored(
+            Part(package_path, measurer, files_map, ()),
+            facts_cache=stored_facts_cache,
+        )
+        held_parts.append(kept)
+        facts.update(named)
+    return Rollup(package_path, unit_keys_map, tuple(held_parts), facts)
+
+
 def unit_fields(unit: Unit) -> dict[str, Any]:
     """*unit* as a row and a leg's file hold it: its parts, without their facts."""
     fields: dict[str, Any] = {
@@ -1200,26 +1435,23 @@ def recorded(
     base: str = MAIN,
     before: datetime | None = None,
     load_facts: bool = True,
+    rollups_only: bool = False,
 ) -> Record:
     """*base*'s record on *leg*, main's by default: every recorded unit, in one read.
 
     An absent record is no units and no failure; a record the store
     could not read is a failure with its reason; a row that is not a
-    unit is skipped and named, and the rest stand. The current rows
-    alone are read, then the fixed facts they name: a row naming facts
-    the record does not hold is skipped, naming the facts and the
-    content, so its unit is a miss and is measured afresh. A row named
-    by its unit, closure and moment (`kept_name`) is a kept one, named
-    in the record and read, with its facts, only when the union asks
-    for it (`Record.at`), or when *before* bounds the read and a unit's
-    current row moved or disappeared at or after *before*. In that case
-    the earliest kept row stamped at or after *before* stands in for the
-    row that was live before *before*, so every shard of a sharded leg
-    sees one snapshot of the record even if another run updates it while
-    the shards start. The record is the platform leg's
-    ([livery.workshop.platform_leg][]), so a shard's label reads its
-    platform's. A leg without a label, or an empty base, has no record
-    to read.
+    unit is skipped and named, and the rest stand. With *rollups_only*,
+    only ``rollups/<pkg-slug>.json`` files are read up front and current
+    unit rows stay in ``Record.unread_rows`` until lazily loaded via
+    `Record.warm_rows`, keeping unchanged packages' item rows unread.
+    Otherwise the current rows alone are read, then the fixed facts they
+    name: a row naming facts the record does not hold is skipped, naming
+    the facts and the content, so its unit is a miss and is measured
+    afresh. A row named by its unit, closure and moment (`kept_name`) is
+    a kept one, named in the record and read, with its facts, only when
+    the union asks for it (`Record.at`), or when *before* bounds the read
+    and a unit's current row moved or disappeared at or after *before*.
     """
     if not leg:
         return Record({}, failed=True, reason="this leg has no label")
@@ -1227,64 +1459,132 @@ def recorded(
         return Record({}, failed=True, reason="no branch to read a record for")
     series = record_series(leg, base)
     store = state_store(root)
-    found = series.rows(store, only=_current_row)
+    selector = _is_rollup if rollups_only else _current_row
+    found = series.rows(store, only=selector)
     if found.failed:
         return Record({}, failed=True, reason=found.reason)
     facts: dict[str, Any] = {}
     units: dict[str, Unit] = {}
-    skipped = list(found.skipped)
+    rollups: dict[str, Rollup] = {}
+    skipped = list(found.skipped) if not rollups_only else []
     held = tuple(name for name in found.unread if series.blob(name))
-    kept = tuple(Kept(name) for name in found.unread if not series.blob(name))
-    bound = (
-        before
-        if before is None or before.tzinfo is not None
-        else before.replace(tzinfo=UTC)
+    unread_rows: set[str] = (
+        {name for name in found.unread if _current_row(name)} if rollups_only else set()
     )
-    for row in found.rows:
-        unit, why = _parse_unit(row.data, facts=facts)
-        if unit is None:
-            skipped.append(git.Skipped(row.name, why))
-            continue
-        if bound is not None and not _written_before(unit.since or row.when, bound):
-            continue
-        units[unit.path] = unit
-    if bound is not None:
-        live_slugs = {git.slug(path) for path in units}
-        post_kept: dict[str, list[Kept]] = {}
-        for item in kept:
-            if (
-                item.slug
-                and item.slug not in live_slugs
-                and item.when is not None
-                and item.when >= bound
+    held_rollups = tuple(
+        sorted(
+            name
+            for name in (
+                *found.unread,
+                *(row.name for row in found.rows),
+                *(item.name for item in found.skipped),
+            )
+            if _is_rollup(name)
+        )
+    )
+    kept = tuple(
+        Kept(name)
+        for name in found.unread
+        if not series.blob(name) and not _is_rollup(name) and name not in unread_rows
+    )
+    present_fact_names = {_facts_named_by(name) for name in held}
+    if rollups_only:
+        for row in found.rows:
+            rollup, _why = _parse_rollup(row.data, facts=facts)
+            if rollup is not None and all(
+                fname in present_fact_names for fname in rollup.named
             ):
-                post_kept.setdefault(item.slug, []).append(item)
-        for _slug, candidates in sorted(post_kept.items()):
-            # Earliest write at or after *bound* kept the row that stood at *bound*.
-            for item in sorted(candidates, key=attrgetter("name")):
-                kept_row, _why = series.row(store, item.name)
-                if (
-                    kept_row is None
-                    or (kept_unit := _parse_unit(kept_row.data, facts=facts)[0]) is None
-                ):
-                    continue
-                raw_since = str(kept_row.data.get("since", "") or "")
-                if raw_since and not _written_before(raw_since, bound):
-                    continue
-                units[kept_unit.path] = kept_unit
-                break
-    if load_facts:
-        why = _read_facts(series, store, facts, units.values())
-        if why:
-            return Record({}, failed=True, reason=why)
-        present_facts = set(facts)
+                rollups[rollup.package] = rollup
     else:
-        present_facts = {_facts_named_by(name) for name in held}
-    for path, unit in sorted(units.items()):
-        missing = sorted(name for name in unit.named if name not in present_facts)
-        if missing:
-            skipped.append(git.Skipped(row_name(path), _no_facts(unit, missing[0])))
-            del units[path]
+        bound = (
+            before
+            if before is None or before.tzinfo is not None
+            else before.replace(tzinfo=UTC)
+        )
+        for row in found.rows:
+            unit, why = _parse_unit(row.data, facts=facts)
+            if unit is None:
+                skipped.append(git.Skipped(row.name, why))
+                continue
+            if bound is not None and not _written_before(unit.since or row.when, bound):
+                continue
+            units[unit.path] = unit
+        if bound is not None:
+            live_slugs = {git.slug(path) for path in units}
+            post_kept: dict[str, list[Kept]] = {}
+            for item in kept:
+                if (
+                    item.slug
+                    and item.slug not in live_slugs
+                    and item.when is not None
+                    and item.when >= bound
+                ):
+                    post_kept.setdefault(item.slug, []).append(item)
+            for _slug, candidates in sorted(post_kept.items()):
+                # Earliest write at or after *bound* kept the row that stood at *bound*.
+                for item in sorted(candidates, key=attrgetter("name")):
+                    kept_row, _why = series.row(store, item.name)
+                    if (
+                        kept_row is None
+                        or (kept_unit := _parse_unit(kept_row.data, facts=facts)[0])
+                        is None
+                    ):
+                        continue
+                    raw_since = str(kept_row.data.get("since", "") or "")
+                    if raw_since and not _written_before(raw_since, bound):
+                        continue
+                    units[kept_unit.path] = kept_unit
+                    break
+        if load_facts:
+            why = _read_facts(series, store, facts, units.values())
+            if why:
+                return Record({}, failed=True, reason=why)
+            present_facts = set(facts)
+        else:
+            present_facts = present_fact_names
+        for path, unit in sorted(units.items()):
+            missing = sorted(name for name in unit.named if name not in present_facts)
+            if missing:
+                skipped.append(git.Skipped(row_name(path), _no_facts(unit, missing[0])))
+                del units[path]
+
+    def preload_rows(names: Collection[str]) -> None:
+        missing_names = set(names) & unread_rows
+        if not missing_names:
+            return
+        batch = series.rows(store, only=missing_names.__contains__)
+        if batch.failed:
+            return
+        unread_rows.difference_update(missing_names)
+        parsed_units: dict[str, Unit] = {}
+        for row in batch.rows:
+            unit, _why = _parse_unit(row.data, facts=facts)
+            if unit is not None:
+                parsed_units[unit.path] = unit
+        if (
+            parsed_units
+            and load_facts
+            and _read_facts(series, store, facts, parsed_units.values())
+        ):
+            return
+        check_set = set(facts) if load_facts else present_fact_names
+        for path, unit in parsed_units.items():
+            if all(fname in check_set for fname in unit.named):
+                units[path] = unit
+
+    def preload_facts(names: Collection[str]) -> str:
+        wanted = {facts_file(name) for name in names if name not in facts}
+        if not wanted:
+            return ""
+        found_facts = series.rows(store, only=wanted.__contains__)
+        if found_facts.failed:
+            return found_facts.reason
+        for file, text in found_facts.blobs.items():
+            try:
+                facts[_facts_named_by(file)] = json.loads(text)
+            except ValueError:
+                continue
+        return ""
 
     kept_cache: dict[str, Unit | None] = {}
 
@@ -1323,6 +1623,11 @@ def recorded(
         preload_kept=preload_kept,
         facts=facts,
         held_facts=held,
+        rollups=rollups,
+        held_rollups=held_rollups,
+        unread_rows=unread_rows,
+        preload_rows=preload_rows,
+        preload_facts=preload_facts,
     )
 
 
@@ -1460,8 +1765,9 @@ def put_record(
     now: datetime | None = None,
     numbered_like: Mapping[str, Unit] | None = None,
     run_contexts: Mapping[str, Mapping[str, Collection[str]]] | None = None,
+    rollups: Mapping[str, Rollup] | None = None,
 ) -> str:
-    """Write the *fresh* units onto *base*'s record on *leg*; ``""`` or the reason.
+    """Write the *fresh* units and *rollups* onto *base*'s record on *leg*.
 
     Main's record is written by main's run alone, the run of a push;
     a branch's record by that branch's own pull request run alone.
@@ -1476,25 +1782,15 @@ def put_record(
     and the moment *now* (`kept_name`), and every kept row older than
     `KEPT_FOR` at *now* goes. *held* is the record as the caller read
     it; it is read here when absent, and a record that cannot be read
-    refuses the write, since what it would keep is unknown.
+    refuses the write, since what it would keep is unknown. When *held*
+    was opened in lazy rollup mode (non-empty ``unread_rows``), only the
+    rows touched by *fresh* or *remove* are loaded and existing
+    ``blobs/facts/`` stay intact for the janitor to sweep.
 
-    The fixed facts a fresh row names are written beside the rows when
-    the record does not hold them yet, from the fresh units' own
-    facts, and the facts no row of the written record names go. The
-    kept rows that stay are read for the facts they name, and a write
-    whose rows name facts no unit holds is refused by name.
-
-    Each fresh row numbers the tests that reached its lines as the row
-    it replaces numbers them, part by part of one measurer: every
-    context that row numbers keeps its index, and the new ones follow,
-    sorted: the ones *run_contexts* names for the unit and measurer
-    (`run_contexts`, every test the run's rows of the unit name on any
-    leg) and the part's own. Rows of every leg start alike and extend
-    alike, so a test has one index in a unit's rows on every leg. A
-    unit the record does not hold yet is numbered as its row in
-    *numbered_like*, main's for a branch's first write, and without
-    one its numbering starts afresh. A fresh part off the line format
-    refuses the write, naming the unit and the key.
+    Each entry in *rollups* writes ``rollups/<pkg-slug>.json`` beside the
+    unit rows and shares the record's `FACTS` blobs. Any existing rollup
+    whose package was modified by *fresh* or *remove* without a fresh
+    entry in *rollups* is removed so stale rollups never linger.
     """
     if not leg:
         return "refusing: the leg has no label, so the record has no key"
@@ -1526,6 +1822,10 @@ def put_record(
             f"refusing: {base}'s record on {leg} could not be read"
             f" ({current.reason}), so the rows it keeps are unknown"
         )
+    removed = list(remove)
+    if current.unread_rows:
+        current.warm_rows(fresh.keys())
+        current.warm_row_files(removed)
     like = numbered_like or {}
     appended = run_contexts or {}
     try:
@@ -1539,7 +1839,7 @@ def put_record(
         return f"refusing: {error}"
     moment = now or datetime.now(UTC)
     stamp = moment.astimezone(UTC).isoformat()
-    removed = list(remove)
+    removed_set = set(removed)
     rows: dict[str, dict[str, Any]] = {}
     for path, unit in sorted(fresh.items()):
         prior = current.units.get(path) or like.get(path)
@@ -1549,38 +1849,62 @@ def put_record(
             else (unit.since or stamp)
         )
         rows[row_name(path)] = unit_fields(replace(unit, since=since))
+    written_rollups = dict(rollups or {})
+    for pkg_path, rollup in sorted(written_rollups.items()):
+        rows[rollup_name(pkg_path)] = rollup_fields(rollup)
     named: dict[str, str] = {}
     for unit in fresh.values():
         named.update(unit.named)
+    for rollup in written_rollups.values():
+        named.update(rollup.named)
+    touched_pkgs = {_owner_package_path(path) for path in fresh}
     for path, unit in sorted(current.units.items()):
         replaced = path in fresh and fresh[path].closure != unit.closure
-        dropped = path not in fresh and row_name(path) in removed
+        dropped = path not in fresh and row_name(path) in removed_set
         if replaced or dropped:
             rows[kept_name(path, unit.closure, moment)] = unit_fields(unit)
+        if dropped:
+            touched_pkgs.add(_owner_package_path(path))
         if replaced or path not in fresh:
             # The row stands, or stays as a kept row: its facts stay.
             named.update(unit.named)
-    new_kept = tuple(Kept(name) for name in rows if not _current_row(name))
+    held_rollup_set = set(current.held_rollups)
+    for pkg_path in sorted(touched_pkgs):
+        rname = rollup_name(pkg_path)
+        if (
+            pkg_path not in written_rollups
+            and rname in held_rollup_set
+            and rname not in removed_set
+        ):
+            removed.append(rname)
+            removed_set.add(rname)
+    new_kept = tuple(
+        Kept(name) for name in rows if not _current_row(name) and not _is_rollup(name)
+    )
     drop_kept = _expired_kept_names((*current.kept, *new_kept), moment)
     removed += [kept.name for kept in current.kept if kept.name in drop_kept]
     series = record_series(leg, base)
     store = state_store(root)
-    staying = {kept.name for kept in current.kept} - set(removed) - set(rows)
-    if staying:
-        found = series.rows(store, only=staying.__contains__)
-        if found.failed:
-            return (
-                f"refusing: {base}'s kept rows on {leg} could not be read"
-                f" ({found.reason}), so the fixed facts they name are unknown"
-            )
-        for row in found.rows:
-            staying_unit, _why = _parse_unit(row.data)
-            if staying_unit is not None:
-                named.update(staying_unit.named)
+    partial_current = bool(current.unread_rows)
+    if not partial_current:
+        staying = {kept.name for kept in current.kept} - set(removed) - set(rows)
+        if staying:
+            found = series.rows(store, only=staying.__contains__)
+            if found.failed:
+                return (
+                    f"refusing: {base}'s kept rows on {leg} could not be read"
+                    f" ({found.reason}), so the fixed facts they name are unknown"
+                )
+            for row in found.rows:
+                staying_unit, _why = _parse_unit(row.data)
+                if staying_unit is not None:
+                    named.update(staying_unit.named)
     on_record = set(current.held_facts)
     table: dict[str, Any] = dict(current.facts)
     for unit in fresh.values():
         table.update(unit.facts)
+    for rollup in written_rollups.values():
+        table.update(rollup.facts)
     absent = sorted(
         name
         for name in named
@@ -1596,7 +1920,10 @@ def put_record(
         for name in sorted(named)
         if facts_file(name) not in on_record
     }
-    removed += sorted(file for file in on_record if _facts_named_by(file) not in named)
+    if not partial_current:
+        removed += sorted(
+            file for file in on_record if _facts_named_by(file) not in named
+        )
     return series.put(
         store,
         rows,

@@ -787,6 +787,8 @@ def phase_problems(
     lookup: Lookup | None = None,
     known_provides: Iterable[str] | None = None,
     within: frozenset[str] | None = None,
+    provides_by_phase: Mapping[str, frozenset[str]] | None = None,
+    unscoped_provides: Callable[[], Mapping[str, frozenset[str]]] | None = None,
 ) -> list[str]:
     """Why *steps* cannot run as *phase*; empty when they can.
 
@@ -837,22 +839,29 @@ def phase_problems(
             if record.isolated is not None
         ]
     has_reads = any(record.reads for record in records)
-    providable = (
-        set(known_provides)
-        if known_provides is not None
-        else (
-            set(installed_provides(within=within).get(phase, ()))
-            if has_reads
-            else set()
+    if known_provides is not None:
+        providable = set(known_provides)
+    elif has_reads:
+        resolved_provides = (
+            provides_by_phase
+            if provides_by_phase is not None
+            else installed_provides(within=within)
         )
-    )
+        providable = set(resolved_provides.get(phase, ()))
+    else:
+        providable = set()
     providable.update(providers)
     unscoped_checked = known_provides is not None or within is None
     for record in records:
         for key in record.reads:
             if key not in providable and key not in engine:
                 if not unscoped_checked:
-                    providable.update(installed_provides().get(phase, ()))
+                    fallback = (
+                        unscoped_provides()
+                        if unscoped_provides is not None
+                        else installed_provides()
+                    )
+                    providable.update(fallback.get(phase, ()))
                     unscoped_checked = True
                 if key not in providable:
                     problems.append(
@@ -1300,6 +1309,23 @@ def _run_deferred_sync(ctx: PhaseContext, units: Sequence[_Unit]) -> None:
                     for pkg in target_pkgs:
                         if judges_unit(sync_record, pkg):
                             active[pkg.path] = pkg
+            if active:
+                from livery.workshop._graph import dependencies_closure
+                from livery.workshop._packages import discover_packages
+
+                universe = ctx.packages
+                known = {pkg.path for pkg in universe}
+                if any(
+                    edge.path not in known
+                    for pkg in active.values()
+                    for edge in pkg.depends
+                ):
+                    by_path = {pkg.path: pkg for pkg in discover_packages(ctx.root)}
+                    by_path.update({pkg.path: pkg for pkg in universe})
+                    universe = tuple(by_path.values())
+                for dep in dependencies_closure(universe, set(active)):
+                    if judges_unit(sync_record, dep):
+                        active.setdefault(dep.path, dep)
             pending = tuple(
                 pkg
                 for path, pkg in active.items()

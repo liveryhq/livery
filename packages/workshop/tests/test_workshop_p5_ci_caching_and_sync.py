@@ -221,6 +221,40 @@ def test_before_venv_sync_filters_and_walk_steps_runs_deferred_sync_on_demand(
             (build_web_step,),
         )
         assert ran == [("build.web", "packages/site_b")]
+
+        # 5. A package with [[depends]] on another package holding the same
+        #    extension triggers deferred sync on its dependency as well.
+        from livery.workshop._packages import Edge
+
+        (root / "packages" / "site_dep").mkdir(parents=True)
+        (root / "packages" / "site_child").mkdir(parents=True)
+        site_dep = Package(
+            name="site-dep",
+            path="packages/site_dep",
+            directory=root / "packages" / "site_dep",
+            depends=(),
+            extensions=("webext",),
+        )
+        site_child = Package(
+            name="site-child",
+            path="packages/site_child",
+            directory=root / "packages" / "site_child",
+            depends=(Edge(path="packages/site_dep", kind="tool", floor=""),),
+            extensions=("webext",),
+        )
+        ran.clear()
+        walk_steps(
+            PhaseContext(
+                root=root,
+                packages=(site_dep, site_child),
+                subset=(site_child,),
+                phase="build",
+            ),
+            (build_web_step,),
+        )
+        assert ("sync.late", "packages/site_dep") in ran
+        assert ("sync.late", "packages/site_child") in ran
+        assert ran[-1] == ("build.web", "packages/site_child")
     finally:
         reset_deferred_sync()
         restore(saved)
@@ -400,7 +434,8 @@ def test_repo_ci_yml_satisfies_phase_p5_contracts_and_subset_hash_invariance(
     ]
     assert any(s.get("run") == "fm ci.cache.prepare" for s in warm["steps"])
 
-    # 4. docs cache key has no github.sha and uses subset tool cache.
+    # 4. docs cache key has no github.sha and skips toolroom cache when all
+    #    docs tools are env-mode (supplied by .venv).
     docs_steps = doc["jobs"]["docs"]["steps"]
     zensical_restore = next(
         s
@@ -413,8 +448,11 @@ def test_repo_ci_yml_satisfies_phase_p5_contracts_and_subset_hash_invariance(
         zensical_restore["with"]["key"]
         == "docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}"
     )
+    assert not any(
+        "footman/toolroom" in str(s.get("with", {}).get("path", "")) for s in docs_steps
+    )
     docs_enter = next(s for s in docs_steps if s.get("name") == "Enter the workspace")
-    assert docs_enter["env"]["WORKSHOP_SYNC_TOOLS"] == "zensical"
+    assert docs_enter["env"]["WORKSHOP_SKIP_TOOLS"] == "1"
 
     # 5. Control-plane jobs omit toolroom cache and set WORKSHOP_SKIP_TOOLS=1.
     for cp in ("legs", "gate", "release-dispatch"):

@@ -41,7 +41,7 @@ import re
 import shutil
 import statistics
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -51,12 +51,13 @@ from livery.workshop._ci_context import TRIGGER_VARIABLE, RunContext, state_stor
 from livery.workshop._roots import raw_package_roots
 from livery.workshop._shard import (
     DURATIONS,
+    ONE,
     Shard,
     marker_fields,
     platform_leg,
     read_shard,
 )
-from livery.workshop._speed import forge_shard_row, leg_of, package_of
+from livery.workshop._speed import display_shard, forge_shard_row, leg_of, package_of
 
 if TYPE_CHECKING:
     from livery.forge import Job, Repository, Run
@@ -118,6 +119,12 @@ GATE_STEPS = re.compile(r"^check/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
 #: The test phase's steps, the ones the shards split, start with this.
 #: Every other gate step is unsplit: it runs whole on the first shard.
 TEST_PHASE = "check/test."
+
+#: Pinned 40-char commit SHA suffix on workflow action step names.
+_ACTION_SHA = re.compile(r"@[0-9a-f]{40}\b")
+
+#: Leading run number on chronologically named series rows.
+_LEADING_DIGITS = re.compile(r"^(\d+)")
 
 
 def write_leg_bundle(
@@ -481,6 +488,7 @@ def leg_row(
     # Every phase of every test, summed per item, the test file of its
     # node id: what a shard partitions the next run's items by.
     items: dict[str, float] = defaultdict(float)
+    item_tests: dict[str, int] = defaultdict(int)
     calls: list[tuple[float, str]] = []
     begins: list[float] = []
     ends: list[float] = []
@@ -520,7 +528,10 @@ def leg_row(
         elif cat == "lane":
             waits[name.removeprefix("lane: ")] += _ms(event)
         elif cat.startswith("test."):
-            items[name.split("::", 1)[0]] += _ms(event)
+            item_file = name.split("::", 1)[0]
+            items[item_file] += _ms(event)
+            if cat == "test.call":
+                item_tests[item_file] += 1
             package = _package_of(name, roots)
             if package:
                 packages[package]["tests_ms"] = round(
@@ -549,6 +560,8 @@ def leg_row(
             {"test": name, "s": round(ms / 1000.0, 2)} for ms, name in calls[:SLOWEST]
         ],
     }
+    if item_tests:
+        row["item_tests"] = dict(sorted(item_tests.items()))
     if unsplit_wall > 0.0:
         row["unsplit_ms"] = unsplit_wall
     return row, ""
@@ -689,23 +702,34 @@ def _run_base(run: RunContext) -> str:
     return ""
 
 
-def _times(job: Job, *, created: str, now: str) -> dict[str, Any]:
+def _compact_step_name(name: str) -> str:
+    """Strip pinned 40-char commit SHAs from workflow action step names."""
+    return _ACTION_SHA.sub("", name)
+
+
+def _times(
+    job: Job, *, created: str, now: str, include_steps: bool = True
+) -> dict[str, Any]:
     """A job's queue, wall and step times from the forge's stamps.
 
     A job still running when the gate job collects (the gate job is
     always one) is measured to *now*, its running step too, and marked
     incomplete, so the row reads as a real duration with its end named
     rather than as a time the forge never set. A job the forge has not
-    started carries no queue or wall time.
+    started carries no queue or wall time. When *include_steps* is false
+    (such as a raw shard job whose folded platform row carries the step
+    breakdown), ``steps`` is omitted to keep metrics rows compact.
     """
     started = job.started_at
-    return {
+    times: dict[str, Any] = {
         "complete": bool(job.completed_at),
         "queued_ms": _between(created, started) if started else None,
         "wall_ms": _between(started, job.completed_at or now) if started else None,
-        "steps": [
+    }
+    if include_steps and job.steps:
+        times["steps"] = [
             {
-                "name": step.name,
+                "name": _compact_step_name(step.name),
                 "ms": (
                     _between(step.started_at, step.completed_at or now)
                     if step.started_at
@@ -713,11 +737,13 @@ def _times(job: Job, *, created: str, now: str) -> dict[str, Any]:
                 ),
             }
             for step in job.steps
-        ],
-    }
+        ]
+    return times
 
 
-def _forge_row(job: Job, *, created: str, now: str) -> dict[str, Any]:
+def _forge_row(
+    job: Job, *, created: str, now: str, include_steps: bool = True
+) -> dict[str, Any]:
     """A job's times as the forge reports them, for a job that left no trace.
 
     The docs build, the merge trigger's jobs, and a gate job that ran
@@ -728,7 +754,7 @@ def _forge_row(job: Job, *, created: str, now: str) -> dict[str, Any]:
     return {
         "conclusion": job.conclusion,
         "status": job.status,
-        **_times(job, created=created, now=now),
+        **_times(job, created=created, now=now, include_steps=include_steps),
     }
 
 
@@ -855,32 +881,18 @@ def _compact_shard(raw: Mapping[str, Any]) -> dict[str, Any]:
     return {"shard": str(raw.get("shard", ""))}
 
 
-def _compact_slowest(raw: Any) -> list[dict[str, Any]]:
-    """Keep at most `SLOWEST` entries of valid ``{test, s}`` records."""
-    if not isinstance(raw, list):
-        return []
-    out: list[dict[str, Any]] = []
-    for item in raw:
-        if not isinstance(item, Mapping):
-            continue
-        seconds = _number(item.get("s"))
-        if seconds is None:
-            continue
-        out.append({"test": str(item.get("test", "")), "s": seconds})
-        if len(out) >= SLOWEST:
-            break
-    return out
-
-
 def _compact_job_row(half: Mapping[str, Any]) -> dict[str, Any]:
-    """Build the persisted metrics-series job row from a leg's trace *half*."""
+    """Build the persisted metrics-series job row from a leg's trace *half*.
+
+    Drops ``slowest`` and ``waits_ms`` because no metrics reader consumes them
+    on persisted rows while keeping every field read by balance, legs, timings,
+    footprint, and trigger checks.
+    """
     row: dict[str, Any] = {
         "total_ms": half.get("total_ms"),
         "tasks": _compact_tasks(half.get("tasks")),
         "task_steps": _compact_task_steps(half.get("task_steps")),
-        "waits_ms": half.get("waits_ms", {}),
         "packages": half.get("packages", {}),
-        "slowest": _compact_slowest(half.get("slowest")),
         "scope": _compact_scope(half.get("scope")),
     }
     unsplit = _number(half.get("unsplit_ms"))
@@ -997,7 +1009,10 @@ def collect(
     for name, job in sorted(jobs.items()):
         if name not in entry["jobs"]:
             entry["jobs"][name] = _forge_row(
-                job, created=entry["created_at"], now=entry["collected_at"]
+                job,
+                created=entry["created_at"],
+                now=entry["collected_at"],
+                include_steps=display_shard(name) == ONE,
             )
     entry["run_wall_ms"] = (
         _between(entry["started_at"], entry["collected_at"])
@@ -1199,7 +1214,16 @@ def _unsplit_wall_ms(
     return longest
 
 
-def first_shard_head(row: Mapping[str, Any]) -> float | None:
+def _row_scope_kind(row: Mapping[str, Any]) -> str:
+    """The gate scope recorded on *row* (``full``, ``affected``, or ``""``)."""
+    raw = row.get("scope")
+    if not isinstance(raw, Mapping):
+        return ""
+    kind = str(raw.get("scope", "") or "")
+    return "" if kind == "unknown" else kind
+
+
+def first_shard_head(row: Mapping[str, Any], *, scope: str = "") -> float | None:
     """The item seconds the first shard's unsplit steps stand for on *row*.
 
     The unsplit steps are the gate's steps outside the test phase
@@ -1216,11 +1240,22 @@ def first_shard_head(row: Mapping[str, Any]) -> float | None:
     each one's summed test time over its wall; with no such shard, the
     row's own summed test time over its test steps' wall. When neither
     reads, the head is W itself, the least the first shard's tests wait.
+    When *scope* is non-empty (``full`` or ``affected``), a row whose
+    recorded scope does not match returns ``None`` so narrowed runs never
+    inherit full-run unsplit overhead or vice versa.
 
     Returns:
         The head, to a tenth of a second; ``None`` when the row names
-        no unsplit step.
+        no unsplit step or does not match *scope*.
     """
+    if scope:
+        recorded = _row_scope_kind(row)
+        if scope == "affected" and recorded != "affected":
+            return None
+        if scope == "full" and recorded not in ("full", ""):
+            return None
+        if scope not in ("affected", "full") and recorded != scope:
+            return None
     steps = gate_steps(row)
     unsplit = [ms for key, ms in steps.items() if not key.startswith(TEST_PHASE)]
     if not unsplit:
@@ -1290,9 +1325,21 @@ def _put_durations(
         leg = platform_leg(leg_of(name, half))
         series = DURATIONS.series(leg)
         written: dict[str, Any] = {"run": run.run_id, "items": items}
+        scope_kind = _row_scope_kind(half)
+        if scope_kind:
+            written["scope"] = scope_kind
         head = first_shard_head(half)
         if head is not None:
             written["head"] = head
+        raw_item_tests = half.get("item_tests")
+        if isinstance(raw_item_tests, Mapping):
+            counts = {
+                str(item): count
+                for item, count in sorted(raw_item_tests.items())
+                if isinstance(count, int) and not isinstance(count, bool) and count > 0
+            }
+            if counts:
+                written["item_tests"] = counts
         why = series.put(
             state_store(root),
             {run_file(run.run_id): written},
@@ -1521,6 +1568,109 @@ def _render_sections(entries: list[dict[str, Any]]) -> list[str]:
                 f" {_percentile(values, 0.9):8.1f}{unit}"
             )
     return lines
+
+
+def _tail_sort_key(name: str) -> tuple[int, int, str]:
+    """Order chronologically named series files so reverse sort puts newest first."""
+    matched = _LEADING_DIGITS.match(name)
+    if matched is not None:
+        return (1, int(matched.group(1)), name)
+    return (0, 0, name)
+
+
+def read_tail(
+    store: git.StateStore,
+    *,
+    limit: int,
+    series: git.Series = SERIES,
+    exclude: Collection[str] = (),
+) -> git.Rows:
+    """Read at most the newest *limit* rows from *series* via an ``only=`` filter.
+
+    Lists row names without reading blobs first, selects the newest *limit*
+    names not in *exclude*, and parses only those blobs. When *limit* is zero
+    or negative, reads the whole series.
+    """
+    if limit <= 0:
+        return series.rows(store)
+    listing = series.names(store)
+    if listing.failed:
+        return listing
+    if not listing.unread:
+        return git.Rows(())
+    excluded = set(exclude)
+    candidates = [
+        name
+        for name in listing.unread
+        if name not in excluded and not series.blob(name)
+    ]
+    if not candidates:
+        return git.Rows((), unread=listing.unread)
+    candidates.sort(key=_tail_sort_key, reverse=True)
+    selected = set(candidates[:limit])
+    return series.rows(store, only=selected.__contains__)
+
+
+def read_tail_window(
+    store: git.StateStore,
+    *,
+    batch_sizes: Sequence[int],
+    series: git.Series = SERIES,
+    done: Callable[[Sequence[git.Row]], bool] | None = None,
+    fall_back_to_all: bool = False,
+) -> git.Rows:
+    """Read *series* newest-first in progressive ``only=`` batches until *done*.
+
+    Lists row names once without decompressing blobs, then fetches successive
+    disjoint batches of *batch_sizes* until *done* returns true or history ends.
+    When *fall_back_to_all* is true and *done* still returns false after every
+    batch, reads the remaining unread rows in one final batch.
+    """
+    listing = series.names(store)
+    if listing.failed:
+        return listing
+    if not listing.unread:
+        return git.Rows(())
+    ordered = sorted(
+        (name for name in listing.unread if not series.blob(name)),
+        key=_tail_sort_key,
+        reverse=True,
+    )
+    if not ordered:
+        return git.Rows((), unread=listing.unread)
+    accumulated: list[git.Row] = []
+    skipped: list[git.Skipped] = []
+    cursor = 0
+    for size in batch_sizes:
+        if cursor >= len(ordered) or size <= 0:
+            break
+        chunk = set(ordered[cursor : cursor + size])
+        cursor += len(chunk)
+        page = series.rows(store, only=chunk.__contains__)
+        if page.failed:
+            return page
+        accumulated.extend(page.rows)
+        skipped.extend(page.skipped)
+        if done is not None and done(accumulated):
+            break
+    if (
+        fall_back_to_all
+        and cursor < len(ordered)
+        and (done is None or not done(accumulated))
+    ):
+        rest = set(ordered[cursor:])
+        page = series.rows(store, only=rest.__contains__)
+        if page.failed:
+            return page
+        accumulated.extend(page.rows)
+        skipped.extend(page.skipped)
+        cursor = len(ordered)
+    accumulated.sort(key=lambda row: (row.when, row.name), reverse=True)
+    return git.Rows(
+        tuple(accumulated),
+        tuple(skipped),
+        unread=tuple(ordered[cursor:]),
+    )
 
 
 METRICS_SERIES = SERIES

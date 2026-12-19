@@ -40,7 +40,8 @@ def _report(lock: Lock, moved: tuple[str, ...] = ()) -> None:
         mark = "  moved" if name in moved else ""
         scope = lock.tools[name].on
         where = f"  on {', '.join(scope)}" if scope else ""
-        print(f"  {name} {lock.tools[name].version}{where}{mark}")
+        mode = "  (env)" if lock.tools[name].env else ""
+        print(f"  {name} {lock.tools[name].version}{mode}{where}{mark}")
     print(f"  {LOCK_FILE}: {len(lock.tools)} tool(s) on {', '.join(lock.hosts)}")
 
 

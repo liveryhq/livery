@@ -335,3 +335,103 @@ def test_tree_glob_blobs_edge_branches_refs_and_gitlinks(tmp_path: Path) -> None
         found = git.tree_glob_blobs(repo_root, ref="with-gitlink", filenames=())
         assert found == {"workshop.toml": b'name = "sub"\n'}
     assert counts == {}
+
+
+def test_is_sparse_checkout_memoizes_and_invalidates_on_state_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`is_sparse_checkout` hits its memo until config or sparse files change."""
+    import os
+    from contextlib import AbstractContextManager
+
+    from livery.git import _ops
+
+    _ops._clear_sparse_checkout_cache()  # pyright: ignore[reportPrivateUsage]
+
+    opens = 0
+    real_opened = _objects.opened
+
+    def counting_opened(root: Path) -> AbstractContextManager[object]:
+        nonlocal opens
+        opens += 1
+        return real_opened(root)
+
+    monkeypatch.setattr(_objects, "opened", counting_opened)
+
+    # 1. Plain non-git directory memoizes False and invalidates after git init.
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert not git.is_sparse_checkout(plain)
+    assert not git.is_sparse_checkout(plain)
+    assert opens == 1
+
+    # Invalid .git file (not starting with gitdir:) also returns False cleanly.
+    (plain / ".git").write_text("not-a-gitdir\n", encoding="utf-8")
+    assert not git.is_sparse_checkout(plain)
+    assert opens == 2
+    (plain / ".git").unlink()
+
+    _init_repo(plain)
+    _commit_files(
+        plain,
+        {
+            "packages/a/workshop.toml": 'name = "a"\n',
+            "packages/b/workshop.toml": 'name = "b"\n',
+        },
+    )
+    assert not git.is_sparse_checkout(plain)
+    after_init_opens = opens
+    assert after_init_opens > 2
+    for _ in range(5):
+        assert not git.is_sparse_checkout(plain)
+    assert opens == after_init_opens
+
+    # 2. Enabling sparse-checkout invalidates immediately and memoizes True.
+    run_git(plain, "sparse-checkout", "set", "--cone", "packages/a")
+    assert git.is_sparse_checkout(plain)
+    after_enable = opens
+    assert after_enable == after_init_opens + 1
+    for _ in range(5):
+        assert git.is_sparse_checkout(plain)
+    assert opens == after_enable
+
+    # 3. Editing info/sparse-checkout invalidates immediately.
+    sparse_file = plain / ".git" / "info" / "sparse-checkout"
+    sparse_file.write_text("   \n", encoding="utf-8")
+    st = sparse_file.stat()
+    os.utime(sparse_file, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+    assert not git.is_sparse_checkout(plain)
+    assert opens == after_enable + 1
+
+    # 4. Disabling sparse-checkout and linked worktree toggling both invalidate.
+    run_git(plain, "sparse-checkout", "disable")
+    assert not git.is_sparse_checkout(plain)
+    wt = tmp_path / "wt"
+    run_git(plain, "worktree", "add", "-q", str(wt), "-b", "wt-memo")
+    assert not git.is_sparse_checkout(wt)
+    wt_before = opens
+    assert not git.is_sparse_checkout(wt)
+    assert opens == wt_before
+    run_git(wt, "sparse-checkout", "set", "--cone", "packages/a")
+    assert git.is_sparse_checkout(wt)
+    assert opens == wt_before + 1
+    assert not git.is_sparse_checkout(plain)
+
+    # Separate gitdir (.git file without a commondir file) memoizes cleanly.
+    sep_work = tmp_path / "sep-work"
+    sep_git = tmp_path / "sep-git"
+    sep_work.mkdir()
+    run_git(sep_work, "init", "-q", "-b", "main", f"--separate-git-dir={sep_git}")
+    assert not git.is_sparse_checkout(sep_work)
+    sep_opens = opens
+    assert not git.is_sparse_checkout(sep_work)
+    assert opens == sep_opens
+
+    # 5. Cache size bound evicts oldest entries cleanly.
+    monkeypatch.setattr(_ops, "_SPARSE_CACHE_MAX", 2)
+    _ops._clear_sparse_checkout_cache()  # pyright: ignore[reportPrivateUsage]
+    for idx in range(3):
+        other = tmp_path / f"other-{idx}"
+        other.mkdir()
+        assert not git.is_sparse_checkout(other)
+    assert len(_ops._SPARSE_CHECKOUT_CACHE) == 2  # pyright: ignore[reportPrivateUsage]

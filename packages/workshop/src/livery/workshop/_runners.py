@@ -21,13 +21,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from livery.footman import fail
-from livery.workshop._contract import load_contract
+from livery.workshop._contract import contract_eval_cache, load_contract
 from livery.workshop._packages import TestRoute as TestRoute
 from livery.workshop._shard import platform_leg
 
 if TYPE_CHECKING:
     from livery.workshop._ci_context import RunContext
-    from livery.workshop._packages import Package
+    from livery.workshop._packages import Package, SubtreeConfig
 
 #: Environment variable carrying the active logical runner name to CI entries.
 RUNNER_VARIABLE = "FM_CI_RUNNER"
@@ -227,18 +227,10 @@ def _pkg_workspace_root(pkg: Package) -> Path | None:
         cur = cur.parent
 
 
-def _enforced_extra_runners(
-    pkg: Package, root_ci: Mapping[str, Any], *, root: Path | None = None
+def _workspace_enforced_extra_runners(
+    ws_root: Path | None, root_ci: Mapping[str, Any]
 ) -> frozenset[str]:
-    """Additional logical runners accepted when ``[enforced.ci]`` replaces runners.
-
-    When a forge or local lodge enforces ``[enforced.ci] runners`` (for example,
-    a single-host macOS lodge replacing a 3-OS repo's runners), package runner
-    lists and ``[[ci.test-routes]]`` referencing the repo's own committed
-    runners or canonical OS families remain valid instead of failing sync;
-    absent runners simply skip on the lodge's legs.
-    """
-    ws_root = root if root is not None else _pkg_workspace_root(pkg)
+    """Additional logical runners accepted when ``[enforced.ci]`` replaces runners."""
     enforced_ci = _enforced_ci_table(ws_root)
     if not enforced_ci or not enforced_ci.get("runners"):
         return frozenset()
@@ -262,6 +254,21 @@ def _enforced_extra_runners(
                     if isinstance(vals, list):
                         extras.update(v for v in vals if isinstance(v, str))
     return frozenset(extras)
+
+
+def _enforced_extra_runners(
+    pkg: Package, root_ci: Mapping[str, Any], *, root: Path | None = None
+) -> frozenset[str]:
+    """Additional logical runners accepted when ``[enforced.ci]`` replaces runners.
+
+    When a forge or local lodge enforces ``[enforced.ci] runners`` (for example,
+    a single-host macOS lodge replacing a 3-OS repo's runners), package runner
+    lists and ``[[ci.test-routes]]`` referencing the repo's own committed
+    runners or canonical OS families remain valid instead of failing sync;
+    absent runners simply skip on the lodge's legs.
+    """
+    ws_root = root if root is not None else _pkg_workspace_root(pkg)
+    return _workspace_enforced_extra_runners(ws_root, root_ci)
 
 
 def _runner_matches(
@@ -326,51 +333,62 @@ def filter_enforced_job_runners(
     return tuple(kept)
 
 
-def _inherited_subtree_runners(pkg: Package) -> tuple[str, tuple[str, ...]]:
+def _inherited_subtree_runners(
+    pkg: Package,
+    *,
+    subtrees: Mapping[str, SubtreeConfig] | None = None,
+) -> tuple[str, tuple[str, ...]]:
     """Nearest enclosing ``[subtrees."<prefix>"] runners`` for *pkg*, or empty."""
     from livery.workshop._packages import enclosing_subtrees, load_subtrees
 
-    try:
-        ws_root = pkg.root
-    except ValueError:
+    active_subtrees = subtrees
+    if active_subtrees is None:
+        try:
+            ws_root = pkg.root
+        except ValueError:
+            return "", ()
+        if not (ws_root / "workshop.toml").is_file():
+            return "", ()
+        try:
+            active_subtrees = load_subtrees(ws_root)
+        except ValueError as error:
+            fail(str(error))
+    if not active_subtrees:
         return "", ()
-    if not (ws_root / "workshop.toml").is_file():
-        return "", ()
-    try:
-        subtrees = load_subtrees(ws_root)
-    except ValueError as error:
-        fail(str(error))
-    if not subtrees:
-        return "", ()
-    matched = [cfg for cfg in enclosing_subtrees(pkg.path, subtrees) if cfg.runners]
+    matched = [
+        cfg for cfg in enclosing_subtrees(pkg.path, active_subtrees) if cfg.runners
+    ]
     if not matched:
         return "", ()
     nearest = matched[-1]
     return nearest.prefix, nearest.runners
 
 
-def effective_package_runners(
-    pkg: Package, root_ci: Mapping[str, Any]
-) -> tuple[str, ...]:
-    """The logical runners *pkg* runs on, validated against root ``[ci]``.
-
-    Returns *pkg*'s declared ``[ci] runners`` when set, else the nearest
-    enclosing ``[subtrees."<prefix>"] runners`` when set, otherwise root
-    ``[ci] runners``. Refuses any runner not declared in root ``[ci] runners``
-    or ``[ci] optional-runners``.
-    """
+def _resolve_package_runners(
+    pkg: Package,
+    root_ci: Mapping[str, Any],
+    *,
+    subtrees: Mapping[str, SubtreeConfig] | None = None,
+    enforced_extras: frozenset[str] | None = None,
+) -> tuple[tuple[str, ...], bool]:
+    """Return ``(effective_runners, has_package_or_subtree_runners)`` for *pkg*."""
     base = root_runners(root_ci)
     opt = optional_runners(root_ci)
     if pkg.runners:
         chosen = pkg.runners
         where = f"{pkg.path}: [ci] runners"
     else:
-        st_prefix, inherited = _inherited_subtree_runners(pkg)
+        st_prefix, inherited = _inherited_subtree_runners(pkg, subtrees=subtrees)
         if not inherited:
-            return base
+            return base, False
         chosen = inherited
         where = f'{pkg.path}: [subtrees."{st_prefix}"] runners'
-    allowed = set(base) | set(opt) | _enforced_extra_runners(pkg, root_ci)
+    extras = (
+        enforced_extras
+        if enforced_extras is not None
+        else _enforced_extra_runners(pkg, root_ci)
+    )
+    allowed = set(base) | set(opt) | extras
     unknown = [runner for runner in chosen if runner not in allowed]
     if unknown:
         opt_shown = ", ".join(opt) if opt else "none"
@@ -379,7 +397,26 @@ def effective_package_runners(
             f" declared in root [ci] runners ({', '.join(base)}) or"
             f" [ci] optional-runners ({opt_shown})"
         )
-    return chosen
+    return chosen, True
+
+
+def effective_package_runners(
+    pkg: Package,
+    root_ci: Mapping[str, Any],
+    *,
+    subtrees: Mapping[str, SubtreeConfig] | None = None,
+    enforced_extras: frozenset[str] | None = None,
+) -> tuple[str, ...]:
+    """The logical runners *pkg* runs on, validated against root ``[ci]``.
+
+    Returns *pkg*'s declared ``[ci] runners`` when set, else the nearest
+    enclosing ``[subtrees."<prefix>"] runners`` when set, otherwise root
+    ``[ci] runners``. Refuses any runner not declared in root ``[ci] runners``
+    or ``[ci] optional-runners``.
+    """
+    return _resolve_package_runners(
+        pkg, root_ci, subtrees=subtrees, enforced_extras=enforced_extras
+    )[0]
 
 
 def match_route_path(rel_posix: str, pattern: str) -> bool:
@@ -421,13 +458,23 @@ def _normalize_pkg_rel_path(pkg: Package, rel_path: str) -> str:
     return norm
 
 
-def _validate_route_runners(pkg: Package, root_ci: Mapping[str, Any]) -> None:
+def _validate_route_runners(
+    pkg: Package,
+    root_ci: Mapping[str, Any],
+    *,
+    enforced_extras: frozenset[str] | None = None,
+) -> None:
     """Refuse any runner in *pkg*'s ``[[ci.test-routes]]`` not declared in root."""
     if not pkg.test_routes:
         return
     base = root_runners(root_ci)
     opt = optional_runners(root_ci)
-    allowed = set(base) | set(opt) | _enforced_extra_runners(pkg, root_ci)
+    extras = (
+        enforced_extras
+        if enforced_extras is not None
+        else _enforced_extra_runners(pkg, root_ci)
+    )
+    allowed = set(base) | set(opt) | extras
     unknown = list(
         dict.fromkeys(
             runner
@@ -474,11 +521,16 @@ def test_file_route(pkg: Package, rel_path: str) -> TestRoute | None:
     return matched[0]
 
 
-def validate_package_test_routes(pkg: Package, root_ci: Mapping[str, Any]) -> None:
+def validate_package_test_routes(
+    pkg: Package,
+    root_ci: Mapping[str, Any],
+    *,
+    enforced_extras: frozenset[str] | None = None,
+) -> None:
     """Validate *pkg*'s ``[[ci.test-routes]]`` against root allow-list and overlaps."""
     if not pkg.test_routes:
         return
-    _validate_route_runners(pkg, root_ci)
+    _validate_route_runners(pkg, root_ci, enforced_extras=enforced_extras)
     seen_patterns: dict[str, TestRoute] = {}
     for route in pkg.test_routes:
         for pat in route.paths:
@@ -502,14 +554,21 @@ def validate_package_test_routes(pkg: Package, root_ci: Mapping[str, Any]) -> No
 
 @_not_a_test
 def test_file_runners(
-    pkg: Package, rel_path: str, root_ci: Mapping[str, Any]
+    pkg: Package,
+    rel_path: str,
+    root_ci: Mapping[str, Any],
+    *,
+    subtrees: Mapping[str, SubtreeConfig] | None = None,
+    enforced_extras: frozenset[str] | None = None,
 ) -> tuple[str, ...]:
     """The logical runners *rel_path* in *pkg* runs on, validated against root."""
     route = test_file_route(pkg, rel_path)
     if route is not None:
-        _validate_route_runners(pkg, root_ci)
+        _validate_route_runners(pkg, root_ci, enforced_extras=enforced_extras)
         return route.runners
-    return effective_package_runners(pkg, root_ci)
+    return effective_package_runners(
+        pkg, root_ci, subtrees=subtrees, enforced_extras=enforced_extras
+    )
 
 
 def package_test_route_runners(pkg: Package) -> tuple[str, ...]:
@@ -519,10 +578,18 @@ def package_test_route_runners(pkg: Package) -> tuple[str, ...]:
     )
 
 
-def package_all_runners(pkg: Package, root_ci: Mapping[str, Any]) -> tuple[str, ...]:
+def package_all_runners(
+    pkg: Package,
+    root_ci: Mapping[str, Any],
+    *,
+    subtrees: Mapping[str, SubtreeConfig] | None = None,
+    enforced_extras: frozenset[str] | None = None,
+) -> tuple[str, ...]:
     """Union of *pkg*'s effective runners and its ``[[ci.test-routes]]`` runners."""
-    base = effective_package_runners(pkg, root_ci)
-    _validate_route_runners(pkg, root_ci)
+    base = effective_package_runners(
+        pkg, root_ci, subtrees=subtrees, enforced_extras=enforced_extras
+    )
+    _validate_route_runners(pkg, root_ci, enforced_extras=enforced_extras)
     return tuple(dict.fromkeys((*base, *package_test_route_runners(pkg))))
 
 
@@ -552,6 +619,8 @@ def package_runs_test_routes_only_on_leg(
     run: RunContext | None,
     leg: str = "",
     runner_mapping: Mapping[str, tuple[str, ...]] | None = None,
+    subtrees: Mapping[str, SubtreeConfig] | None = None,
+    enforced_extras: frozenset[str] | None = None,
 ) -> bool:
     """Whether *pkg* targets this CI leg exclusively via ``[[ci.test-routes]]``."""
     if not pkg.test_routes:
@@ -559,8 +628,10 @@ def package_runs_test_routes_only_on_leg(
     active_runner = _active_ci_runner(root_ci, run=run, leg=leg)
     if not active_runner:
         return False
-    base = effective_package_runners(pkg, root_ci)
-    _validate_route_runners(pkg, root_ci)
+    base = effective_package_runners(
+        pkg, root_ci, subtrees=subtrees, enforced_extras=enforced_extras
+    )
+    _validate_route_runners(pkg, root_ci, enforced_extras=enforced_extras)
     return _runner_matches(
         active_runner, package_test_route_runners(pkg), runner_mapping
     ) and not _runner_matches(active_runner, base, runner_mapping)
@@ -577,6 +648,8 @@ def test_file_runs_on_leg(
     local_os: str | None = None,
     local_runner: str | None = None,
     runner_mapping: Mapping[str, tuple[str, ...]] | None = None,
+    subtrees: Mapping[str, SubtreeConfig] | None = None,
+    enforced_extras: frozenset[str] | None = None,
 ) -> bool:
     """Whether test file *rel_path* in *pkg* runs on this CI leg or local host.
 
@@ -594,7 +667,14 @@ def test_file_runs_on_leg(
     from livery.workshop._proved import Platform, current_platform
 
     route = test_file_route(pkg, rel_path)
-    file_runners = test_file_runners(pkg, rel_path, root_ci)
+    if route is not None:
+        _validate_route_runners(pkg, root_ci, enforced_extras=enforced_extras)
+        file_runners = route.runners
+        explicit_pkg_runners = True
+    else:
+        file_runners, explicit_pkg_runners = _resolve_package_runners(
+            pkg, root_ci, subtrees=subtrees, enforced_extras=enforced_extras
+        )
     active_leg = leg or (run.leg if run is not None else "")
     if active_leg or run is not None:
         active_runner = _active_ci_runner(root_ci, run=run, leg=leg)
@@ -614,7 +694,7 @@ def test_file_runs_on_leg(
         opt = set(optional_runners(root_ci))
         if all(runner in opt for runner in route.runners):
             return False
-    elif not pkg.runners and not _inherited_subtree_runners(pkg)[1]:
+    elif not explicit_pkg_runners:
         return True
 
     families = frozenset(
@@ -638,29 +718,36 @@ def filter_test_files_for_leg(
     local_runner: str | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Split *files* of *pkg* into ``(kept, skipped)`` for this CI leg or host."""
+    from livery.workshop._packages import load_subtrees
+
     items = tuple(files)
     if not pkg.test_routes or not items:
         return items, ()
-    contract_path = root / "workshop.toml"
-    contract = load_contract(contract_path) if contract_path.is_file() else {}
-    ci = contract.get("ci") or {}
-    mapping = platform_runners(contract)
-    kept: list[str] = []
-    skipped: list[str] = []
-    for path in items:
-        if test_file_runs_on_leg(
-            pkg,
-            path,
-            ci,
-            run=run,
-            leg=leg,
-            local_os=local_os,
-            local_runner=local_runner,
-            runner_mapping=mapping,
-        ):
-            kept.append(path)
-        else:
-            skipped.append(path)
+    with contract_eval_cache():
+        contract_path = root / "workshop.toml"
+        contract = load_contract(contract_path) if contract_path.is_file() else {}
+        ci = contract.get("ci") or {}
+        mapping = platform_runners(contract)
+        subtrees = load_subtrees(root, contract=contract) if contract else {}
+        enforced_extras = _workspace_enforced_extra_runners(root, ci)
+        kept: list[str] = []
+        skipped: list[str] = []
+        for path in items:
+            if test_file_runs_on_leg(
+                pkg,
+                path,
+                ci,
+                run=run,
+                leg=leg,
+                local_os=local_os,
+                local_runner=local_runner,
+                runner_mapping=mapping,
+                subtrees=subtrees,
+                enforced_extras=enforced_extras,
+            ):
+                kept.append(path)
+            else:
+                skipped.append(path)
     return tuple(kept), tuple(skipped)
 
 
@@ -713,9 +800,13 @@ def package_os_families(
     root_ci: Mapping[str, Any],
     *,
     runner_mapping: Mapping[str, tuple[str, ...]] | None = None,
+    subtrees: Mapping[str, SubtreeConfig] | None = None,
+    enforced_extras: frozenset[str] | None = None,
 ) -> frozenset[str]:
     """Normalized OS families derived from *pkg*'s effective runner set."""
-    effective = effective_package_runners(pkg, root_ci)
+    effective = effective_package_runners(
+        pkg, root_ci, subtrees=subtrees, enforced_extras=enforced_extras
+    )
     return frozenset(runner_os_family(runner, runner_mapping) for runner in effective)
 
 
@@ -727,6 +818,8 @@ def package_runs_on_leg(
     leg: str = "",
     local_os: str | None = None,
     runner_mapping: Mapping[str, tuple[str, ...]] | None = None,
+    subtrees: Mapping[str, SubtreeConfig] | None = None,
+    enforced_extras: frozenset[str] | None = None,
 ) -> bool:
     """Whether *pkg* should run on this CI leg (or on the local host OS).
 
@@ -739,7 +832,9 @@ def package_runs_on_leg(
     """
     from livery.workshop._proved import Platform, current_platform
 
-    effective = effective_package_runners(pkg, root_ci)
+    effective, explicit = _resolve_package_runners(
+        pkg, root_ci, subtrees=subtrees, enforced_extras=enforced_extras
+    )
     active_leg = leg or (run.leg if run is not None else "")
     if active_leg or run is not None:
         allowed = allowed_runners(root_ci)
@@ -752,7 +847,7 @@ def package_runs_on_leg(
             return True
         return _runner_matches(active_runner, effective, runner_mapping)
 
-    if not pkg.runners and not _inherited_subtree_runners(pkg)[1]:
+    if not explicit:
         return True
     families = frozenset(
         runner_os_family(runner, runner_mapping) for runner in effective
@@ -762,6 +857,24 @@ def package_runs_on_leg(
     host_raw = local_os if local_os is not None else current_platform().os_family
     host_family = Platform(os=host_raw, image="", python="").os_family
     return host_family in families
+
+
+_FILTER_LEG_CACHE_MAX = 64
+_FILTER_LEG_CACHE: dict[tuple[Any, ...], tuple[tuple[bool, ...], tuple[str, ...]]] = {}
+
+
+def clear_runner_caches() -> None:
+    """Clear in-process leg-filtering caches."""
+    _FILTER_LEG_CACHE.clear()
+
+
+def _contract_stat(path: Path) -> tuple[int, int, int, int] | None:
+    """Return ``(st_dev, st_ino, st_mtime_ns, st_size)`` for *path*, or None."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
 
 
 def filter_packages_for_leg(
@@ -782,41 +895,108 @@ def filter_packages_for_leg(
     ``[[ci.test-routes]]``.
     """
     contract_path = root / "workshop.toml"
-    if not contract_path.is_file():
+    contract_stamp = _contract_stat(contract_path)
+    if contract_stamp is None:
         return packages
-    contract = load_contract(contract_path)
-    ci = contract.get("ci") or {}
-    mapping = platform_runners(contract)
-    kept: list[Package] = []
-    host_family = ""
-    if announce and run is None and not leg:
-        from livery.workshop._proved import Platform, current_platform
+    from livery.workshop._forge_config import forge_config_stamp
+    from livery.workshop._packages import load_subtrees
+    from livery.workshop._proved import Platform, current_platform
 
+    active_leg = leg or (run.leg if run is not None else "")
+    in_ci = bool(active_leg or run is not None)
+    env_runner = (
+        os.environ.get(RUNNER_VARIABLE, "").strip()
+        if (run is not None and not leg)
+        else ""
+    )
+    host_family = ""
+    if not in_ci:
         host_raw = local_os if local_os is not None else current_platform().os_family
         host_family = Platform(os=host_raw, image="", python="").os_family
-    for pkg in packages:
-        if package_runs_on_leg(
-            pkg,
-            ci,
-            run=run,
-            leg=leg,
-            local_os=local_os,
-            runner_mapping=mapping,
-        ) or (
-            include_test_routes
-            and package_runs_test_routes_only_on_leg(
-                pkg, ci, run=run, leg=leg, runner_mapping=mapping
+    cache_key = (
+        os.path.abspath(str(root)),
+        contract_stamp,
+        forge_config_stamp(root),
+        in_ci,
+        active_leg,
+        env_runner,
+        host_family,
+        include_test_routes,
+        tuple((pkg.path, pkg.runners, pkg.test_routes) for pkg in packages),
+    )
+    cached = _FILTER_LEG_CACHE.get(cache_key)
+    if cached is not None:
+        keep_mask, skip_lines = cached
+        if announce and not in_ci:
+            for line in skip_lines:
+                print(line)
+        return tuple(pkg for pkg, keep in zip(packages, keep_mask, strict=True) if keep)
+
+    with contract_eval_cache():
+        contract = load_contract(contract_path)
+        ci = contract.get("ci") or {}
+        mapping = platform_runners(contract)
+        subtrees = load_subtrees(root, contract=contract)
+        enforced_extras = _workspace_enforced_extra_runners(root, ci)
+        kept: list[Package] = []
+        keep_flags: list[bool] = []
+        skip_notices: list[str] = []
+        for pkg in packages:
+            runs = package_runs_on_leg(
+                pkg,
+                ci,
+                run=run,
+                leg=leg,
+                local_os=host_family or local_os,
+                runner_mapping=mapping,
+                subtrees=subtrees,
+                enforced_extras=enforced_extras,
+            ) or (
+                include_test_routes
+                and package_runs_test_routes_only_on_leg(
+                    pkg,
+                    ci,
+                    run=run,
+                    leg=leg,
+                    runner_mapping=mapping,
+                    subtrees=subtrees,
+                    enforced_extras=enforced_extras,
+                )
             )
-        ):
-            kept.append(pkg)
-        elif announce and run is None and not leg:
-            families = sorted(
-                f for f in package_os_families(pkg, ci, runner_mapping=mapping) if f
-            )
-            needed = ", ".join(families) or ", ".join(
-                effective_package_runners(pkg, ci)
-            )
-            print(f"  skip: {pkg.path} (requires {needed}; host is {host_family})")
+            keep_flags.append(runs)
+            if runs:
+                kept.append(pkg)
+            elif not in_ci:
+                families = sorted(
+                    f
+                    for f in package_os_families(
+                        pkg,
+                        ci,
+                        runner_mapping=mapping,
+                        subtrees=subtrees,
+                        enforced_extras=enforced_extras,
+                    )
+                    if f
+                )
+                needed = ", ".join(families) or ", ".join(
+                    effective_package_runners(
+                        pkg,
+                        ci,
+                        subtrees=subtrees,
+                        enforced_extras=enforced_extras,
+                    )
+                )
+                notice = (
+                    f"  skip: {pkg.path} (requires {needed}; host is {host_family})"
+                )
+                skip_notices.append(notice)
+                if announce:
+                    print(notice)
+    if len(_FILTER_LEG_CACHE) >= _FILTER_LEG_CACHE_MAX and (
+        cache_key not in _FILTER_LEG_CACHE
+    ):
+        _FILTER_LEG_CACHE.pop(next(iter(_FILTER_LEG_CACHE)))
+    _FILTER_LEG_CACHE[cache_key] = (tuple(keep_flags), tuple(skip_notices))
     return tuple(kept)
 
 
@@ -852,23 +1032,41 @@ def targeted_optional_runners(
     ci: Mapping[str, Any] | None = None,
 ) -> tuple[str, ...]:
     """Optional runners in root ``[ci] optional-runners`` targeted by >= 1 package."""
-    if ci is None:
+    from livery.workshop._packages import load_subtrees
+
+    with contract_eval_cache():
         contract_path = root / "workshop.toml"
-        if not contract_path.is_file():
+        contract: Mapping[str, Any] | None = None
+        if ci is None:
+            if not contract_path.is_file():
+                return ()
+            contract = load_contract(contract_path)
+            raw_ci = contract.get("ci")
+            effective_ci: Mapping[str, Any] = (
+                raw_ci if isinstance(raw_ci, Mapping) else {}
+            )
+        else:
+            effective_ci = ci
+        opt = optional_runners(effective_ci)
+        if not opt:
             return ()
-        raw_ci = load_contract(contract_path).get("ci")
-        effective_ci: Mapping[str, Any] = raw_ci if isinstance(raw_ci, Mapping) else {}
-    else:
-        effective_ci = ci
-    opt = optional_runners(effective_ci)
-    if not opt:
-        return ()
-    targeted: set[str] = set()
-    for pkg in packages:
-        for runner in package_all_runners(pkg, effective_ci):
-            if runner in opt:
-                targeted.add(runner)
-    return tuple(runner for runner in opt if runner in targeted)
+        subtrees = (
+            load_subtrees(root, contract=contract)
+            if contract is not None
+            else (load_subtrees(root) if contract_path.is_file() else {})
+        )
+        enforced_extras = _workspace_enforced_extra_runners(root, effective_ci)
+        targeted: set[str] = set()
+        for pkg in packages:
+            for runner in package_all_runners(
+                pkg,
+                effective_ci,
+                subtrees=subtrees,
+                enforced_extras=enforced_extras,
+            ):
+                if runner in opt:
+                    targeted.add(runner)
+        return tuple(runner for runner in opt if runner in targeted)
 
 
 def primary_ci_runner(

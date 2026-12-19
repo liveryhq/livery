@@ -23,6 +23,7 @@ and the exact triggering files or directories for each.
 
 from __future__ import annotations
 
+import ast
 import json
 import statistics
 from collections import defaultdict
@@ -49,6 +50,112 @@ from livery.workshop._proved import (
 )
 from livery.workshop._shard import DURATIONS, LOOKBACK, NEWEST, platform_leg
 
+#: Wall-time threshold (seconds) above which a multi-test file on Ubuntu/Linux
+#: triggers a split advisory.
+UBUNTU_SPLIT_THRESHOLD = 15.0
+
+#: Wall-time threshold (seconds) above which a multi-test file on Windows
+#: triggers a split advisory.
+WINDOWS_SPLIT_THRESHOLD = 30.0
+
+
+def split_threshold_seconds(label: str) -> float | None:
+    """Wall-time threshold in seconds for split advisories on *label*, or None.
+
+    Applies to Ubuntu/Linux (15 s) and Windows (30 s) runners or leg labels.
+    """
+    low = label.lower()
+    if "windows" in low:
+        return WINDOWS_SPLIT_THRESHOLD
+    if "ubuntu" in low or "linux" in low:
+        return UBUNTU_SPLIT_THRESHOLD
+    return None
+
+
+def count_file_tests(path: Path) -> int:
+    """Count ``test_*`` functions and methods defined in *path*; 0 if unreadable."""
+    if path.suffix != ".py" or not path.is_file():
+        return 0
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return 0
+    return sum(
+        1
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.name.startswith("test_")
+    )
+
+
+@dataclass(frozen=True)
+class SplitCandidate:
+    """One multi-test file exceeding its platform's split-advisory wall threshold."""
+
+    item: str
+    leg: str
+    duration: float
+    threshold: float
+    tests: int
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "duration": round(self.duration, 2),
+            "item": self.item,
+            "leg": self.leg,
+            "tests": self.tests,
+            "threshold": round(self.threshold, 1),
+        }
+
+
+def find_split_candidates(
+    durations: Mapping[str, float],
+    *,
+    leg: str,
+    item_tests: Mapping[str, int] | None = None,
+    root: Path | None = None,
+) -> tuple[SplitCandidate, ...]:
+    """Flag multi-test files (``tests > 1``) exceeding *leg*'s wall threshold."""
+    threshold = split_threshold_seconds(leg)
+    if threshold is None:
+        return ()
+    counts = item_tests or {}
+    flagged: list[SplitCandidate] = []
+    for raw_item, seconds in durations.items():
+        if seconds <= threshold:
+            continue
+        item = _normalize(raw_item)
+        recorded = counts.get(item, counts.get(raw_item, 0))
+        file_tests = count_file_tests(root / item) if root is not None else 0
+        tests = max(recorded, file_tests)
+        if tests <= 1:
+            continue
+        flagged.append(
+            SplitCandidate(
+                item=item,
+                leg=leg,
+                duration=round(float(seconds), 2),
+                threshold=threshold,
+                tests=tests,
+            )
+        )
+    flagged.sort(key=lambda entry: (-entry.duration, entry.item, entry.leg))
+    return tuple(flagged)
+
+
+def render_split_advisory(candidates: Sequence[SplitCandidate]) -> list[str]:
+    """Render split-advisory lines for slow multi-test files; empty when none."""
+    if not candidates:
+        return []
+    lines = ["  split advisory (multi-test files over threshold):"]
+    for entry in candidates:
+        lines.append(
+            f"    {entry.item}  ({entry.duration:.1f}s > {entry.threshold:.0f}s"
+            f" on {entry.leg}, {entry.tests} tests)"
+        )
+    return lines
+
 
 @dataclass(frozen=True)
 class RecordedItem:
@@ -60,6 +167,7 @@ class RecordedItem:
     owner: str
     duration: float
     read_set: ItemReadSet
+    tests: int = 0
 
 
 @dataclass(frozen=True)
@@ -157,11 +265,13 @@ class NarrowingReport:
     blast_radius: tuple[BlastEntry, ...]
     widest_tests: tuple[WidestTest, ...]
     undeclared_only: bool = False
+    split_candidates: tuple[SplitCandidate, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize as a JSON-compatible dictionary."""
         return {
             "blast_radius": [entry.to_dict() for entry in self.blast_radius],
+            "split_candidates": [entry.to_dict() for entry in self.split_candidates],
             "summary": self.summary.to_dict(),
             "undeclared_only": self.undeclared_only,
             "widest_tests": [entry.to_dict() for entry in self.widest_tests],
@@ -302,8 +412,10 @@ def pick_default_leg(legs: Sequence[str]) -> str:
     return min(ordered, key=_rank)
 
 
-def _read_leg_durations(store: git.StateStore, leg: str) -> dict[str, float]:
-    """Read median item durations for *leg* from `DURATIONS`; empty when unavailable."""
+def _read_leg_duration_stats(
+    store: git.StateStore, leg: str
+) -> tuple[dict[str, float], dict[str, int]]:
+    """Read median item durations and latest test counts for *leg* from `DURATIONS`."""
     base_leg = platform_leg(leg)
     candidates = [DURATIONS.at(base_leg)]
     slugged = DURATIONS.series(base_leg)
@@ -315,21 +427,39 @@ def _read_leg_durations(store: git.StateStore, leg: str) -> dict[str, float]:
         if found.failed or not found.rows:
             continue
         seen: dict[str, list[float]] = defaultdict(list)
+        test_counts: dict[str, int] = {}
         for row in found.rows[:LOOKBACK]:
             held: Any = row.data.get("items")
-            if not isinstance(held, dict):
-                continue
-            for name, seconds in held.items():
-                if isinstance(seconds, int | float) and not isinstance(seconds, bool):
-                    values = seen[_normalize(str(name))]
-                    if len(values) < NEWEST:
-                        values.append(max(0.0, float(seconds)))
+            if isinstance(held, dict):
+                for name, seconds in held.items():
+                    if isinstance(seconds, int | float) and not isinstance(
+                        seconds, bool
+                    ):
+                        values = seen[_normalize(str(name))]
+                        if len(values) < NEWEST:
+                            values.append(max(0.0, float(seconds)))
+            counted: Any = row.data.get("item_tests")
+            if isinstance(counted, dict):
+                for name, count in counted.items():
+                    if (
+                        isinstance(count, int)
+                        and not isinstance(count, bool)
+                        and count > 0
+                    ):
+                        test_counts.setdefault(_normalize(str(name)), count)
         if seen:
-            return {
+            durations = {
                 name: round(statistics.median(values), 2)
                 for name, values in sorted(seen.items())
             }
-    return {}
+            return durations, test_counts
+    return {}, {}
+
+
+def _read_leg_durations(store: git.StateStore, leg: str) -> dict[str, float]:
+    """Read median item durations for *leg* from `DURATIONS`; empty when unavailable."""
+    durations, _counts = _read_leg_duration_stats(store, leg)
+    return durations
 
 
 def _extract_recorded_items(
@@ -337,6 +467,7 @@ def _extract_recorded_items(
     *,
     packages: Sequence[Package],
     durations: Mapping[str, float],
+    item_tests: Mapping[str, int] | None = None,
     root: Path | None = None,
 ) -> tuple[RecordedItem, ...]:
     """Decode each item row's best green `ItemReadSet` from *found*.
@@ -409,6 +540,8 @@ def _extract_recorded_items(
         prev = by_item.get(item_path)
         if prev is not None and (prev[0], prev[1]) >= (matched, best_entry.when):
             continue
+        recorded_tests = (item_tests or {}).get(item_path, 0)
+        file_tests = count_file_tests(root / item_path) if root is not None else 0
         by_item[item_path] = (
             matched,
             best_entry.when,
@@ -419,6 +552,7 @@ def _extract_recorded_items(
                 owner=owner_of_path(item_path, packages),
                 duration=float(durations.get(item_path, 0.0)),
                 read_set=best_read_set,
+                tests=max(recorded_tests, file_tests),
             ),
         )
     return tuple(entry[2] for _, entry in sorted(by_item.items()))
@@ -476,9 +610,13 @@ def load_leg_items(
                 found = FAMILY.at(MAIN, chosen).rows(target_store)
                 if found.failed:
                     return chosen, (), False, found.reason
-                durations = _read_leg_durations(target_store, chosen)
+                durations, item_tests = _read_leg_duration_stats(target_store, chosen)
                 items = _extract_recorded_items(
-                    found, packages=packages, durations=durations, root=root
+                    found,
+                    packages=packages,
+                    durations=durations,
+                    item_tests=item_tests,
+                    root=root,
                 )
                 return chosen, items, bool(durations), ""
 
@@ -628,11 +766,21 @@ def analyze_narrowing(
         undeclared_reads=total_undeclared_reads,
         undeclared_read_pct=undeclared_pct,
     )
+    split_candidates = (
+        find_split_candidates(
+            {rec.item: rec.duration for rec in items},
+            leg=leg,
+            item_tests={rec.item: rec.tests for rec in items},
+        )
+        if durations_available
+        else ()
+    )
     return NarrowingReport(
         summary=summary,
         blast_radius=tuple(blast_entries[:cap]),
         widest_tests=tuple(widest_list[:cap]),
         undeclared_only=undeclared_only,
+        split_candidates=tuple(split_candidates[:cap]),
     )
 
 
@@ -820,6 +968,9 @@ def render_narrowing_report(report: NarrowingReport) -> list[str]:
                 f" {test.undeclared_reads} undeclared,"
                 f" {test.undeclared_packages_touched} out-of-closure {pkg_word})"
             )
+    if report.split_candidates:
+        lines.append("")
+        lines.extend(render_split_advisory(report.split_candidates))
     return lines
 
 
@@ -901,6 +1052,7 @@ def narrowing_data(
             if diff
             else {
                 "blast_radius": [],
+                "split_candidates": [],
                 "summary": {
                     "durations_available": False,
                     "items": 0,

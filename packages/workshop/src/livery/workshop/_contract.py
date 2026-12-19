@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tomllib
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -132,6 +133,38 @@ _CONTRACT_LISTING: dict[
     ],
 ] = {}
 
+#: Resolved workspace root per package contract path, validated by contract stamps.
+_WORKSPACE_CACHE: dict[str, tuple[tuple[_DirStamp, ...], Path | None]] = {}
+
+#: Active read-only evaluation scope memoizing root `_contract_key` values.
+_EVAL_CONTRACT_KEYS: (
+    dict[tuple[str, tuple[int, int, int, int], bool], tuple[Any, ...]] | None
+) = None
+_EVAL_DEPTH = 0
+
+
+@contextmanager
+def contract_eval_cache() -> Generator[None]:
+    """Memoize root `_contract_key` calculations within one read-only walk.
+
+    Read-only passes such as `filter_packages_for_leg`, `outputs`,
+    `drift_check`, and `graph_problems` load the root contract many times
+    without mutating files on disk. Within this block a root contract's
+    expensive member/sparse/forge key is computed once per
+    ``(path, own_stamp, live)`` and discarded as soon as the block exits, so
+    any edit between calls invalidates immediately.
+    """
+    global _EVAL_CONTRACT_KEYS, _EVAL_DEPTH
+    if _EVAL_DEPTH == 0:
+        _EVAL_CONTRACT_KEYS = {}
+    _EVAL_DEPTH += 1
+    try:
+        yield
+    finally:
+        _EVAL_DEPTH -= 1
+        if _EVAL_DEPTH == 0:
+            _EVAL_CONTRACT_KEYS = None
+
 
 def _clone_toml(value: Any) -> Any:
     """Deep-copy parsed TOML data (dicts and lists; all TOML scalars are immutable)."""
@@ -176,7 +209,11 @@ def _load_parsed_toml(
     return data
 
 
-def _contract_path_strings(root_str: str) -> tuple[str, ...]:
+def _contract_path_strings(
+    root_str: str,
+    *,
+    sparse_stamp: tuple[object, ...] | None = None,
+) -> tuple[str, ...]:
     """Cached sorted contract path strings under *root_str*, checked on dir mtime."""
     from livery.workshop._packages import (
         is_sparse_checkout,
@@ -188,13 +225,15 @@ def _contract_path_strings(root_str: str) -> tuple[str, ...]:
     root_path = Path(root_str)
     root_contract = os.path.join(root_str, CONTRACT)
     root_stamp = _stamp(root_contract)
-    sparse_stamp = sparse_state_stamp(root_path)
+    active_sparse = (
+        sparse_stamp if sparse_stamp is not None else sparse_state_stamp(root_path)
+    )
     cached = _CONTRACT_LISTING.get(root_str)
     if cached is not None:
         old_root_stamp, old_dir_stamps, old_sparse_stamp, old_paths = cached
         if (
             old_root_stamp == root_stamp
-            and old_sparse_stamp == sparse_stamp
+            and old_sparse_stamp == active_sparse
             and all(_stamp(d) == dstamp for d, dstamp in old_dir_stamps)
         ):
             return old_paths
@@ -222,7 +261,6 @@ def _contract_path_strings(root_str: str) -> tuple[str, ...]:
         for child in children:
             direct = os.path.join(child, CONTRACT)
             if os.path.isfile(direct):
-                dir_stamps.append((child, _stamp(child)))
                 found_set.add(direct)
                 continue
             _walk(child)
@@ -235,7 +273,7 @@ def _contract_path_strings(root_str: str) -> tuple[str, ...]:
             continue
         _walk(base)
 
-    if sparse_stamp and is_sparse_checkout(root_path):
+    if active_sparse and is_sparse_checkout(root_path):
         sparse_contracts, _manifests, _nested = sparse_head_snapshot(root_path, roots)
         for pkg_path in sparse_contracts:
             found_set.add(os.path.join(root_str, *pkg_path.split("/"), CONTRACT))
@@ -245,7 +283,7 @@ def _contract_path_strings(root_str: str) -> tuple[str, ...]:
     _CONTRACT_LISTING[root_str] = (
         root_stamp,
         tuple(dir_stamps),
-        sparse_stamp,
+        active_sparse,
         result,
     )
     return result
@@ -270,19 +308,47 @@ def _contract_key(
     own_stamp = (st_dev, st_ino, mtime_ns, size)
     if workspace is not None:
         return (abs_path, own_stamp, _stamp(os.path.join(str(workspace), CONTRACT)))
+    eval_cache = _EVAL_CONTRACT_KEYS
+    eval_key = (abs_path, own_stamp, live)
+    if eval_cache is not None:
+        cached_key = eval_cache.get(eval_key)
+        if cached_key is not None:
+            return cached_key
     from livery.workshop._forge_config import forge_config_stamp
     from livery.workshop._packages import sparse_state_stamp
 
     root_dir = path.parent
-    return (
+    root_str = str(root_dir)
+    sparse_stamp = sparse_state_stamp(root_dir)
+    members = _contract_path_strings(root_str, sparse_stamp=sparse_stamp)
+    member_stamps: list[tuple[str, tuple[int, int] | None]] = []
+    missing_member = False
+    for member in members:
+        if member == abs_path:
+            member_stamps.append((member, (mtime_ns, size)))
+            continue
+        mstamp = _stamp(member)
+        if mstamp is None and not sparse_stamp:
+            missing_member = True
+            break
+        member_stamps.append((member, mstamp))
+    if missing_member:
+        _CONTRACT_LISTING.pop(root_str, None)
+        members = _contract_path_strings(root_str, sparse_stamp=sparse_stamp)
+        member_stamps = [
+            (member, (mtime_ns, size) if member == abs_path else _stamp(member))
+            for member in members
+        ]
+    result = (
         abs_path,
         own_stamp,
-        tuple(
-            (member, _stamp(member)) for member in _contract_path_strings(str(root_dir))
-        ),
-        sparse_state_stamp(root_dir),
+        tuple(member_stamps),
+        sparse_stamp,
         forge_config_stamp(root_dir, live=live),
     )
+    if eval_cache is not None:
+        eval_cache[eval_key] = result
+    return result
 
 
 def forget_contracts() -> None:
@@ -295,7 +361,15 @@ def forget_contracts() -> None:
     _PARSED_TOML.clear()
     _ROOT_TABLES.clear()
     _CONTRACT_LISTING.clear()
+    _WORKSPACE_CACHE.clear()
     _RAW_PACKAGE_ROOTS_CACHE.clear()
+    if _EVAL_CONTRACT_KEYS is not None:
+        _EVAL_CONTRACT_KEYS.clear()
+    runners_mod = sys.modules.get("livery.workshop._runners")
+    if runners_mod is not None:
+        clear_runners = getattr(runners_mod, "clear_runner_caches", None)
+        if callable(clear_runners):
+            clear_runners()
 
 
 #: How many `unjudged` blocks are open in this process; while one is,
@@ -556,22 +630,47 @@ def _package_workspace(path: Path) -> Path | None:
     """
     from livery.workshop._roots import PACKAGES_DIR, raw_package_roots
 
+    abs_path = os.path.abspath(str(path))
+    cached = _WORKSPACE_CACHE.get(abs_path)
+    if cached is not None:
+        stamps, cached_ws = cached
+        if all(_stamp(target) == expected for target, expected in stamps):
+            return cached_ws
+
     pkg_dir = path.parent
+    checked: list[_DirStamp] = []
     for ancestor in pkg_dir.parents:
-        if not (ancestor / CONTRACT).is_file():
+        root_file = os.path.join(str(ancestor), CONTRACT)
+        root_stamp = _stamp(root_file)
+        checked.append((root_file, root_stamp))
+        if root_stamp is None:
             continue
         rel = pkg_dir.relative_to(ancestor).as_posix()
         for pkg_root in raw_package_roots(ancestor):
             if rel.startswith(f"{pkg_root}/") and not _has_intermediate_contract(
                 ancestor / pkg_root, pkg_dir
             ):
+                base = ancestor / pkg_root
+                inter = pkg_dir.parent
+                while inter != base and inter != inter.parent:
+                    inter_file = os.path.join(str(inter), CONTRACT)
+                    checked.append((inter_file, None))
+                    inter = inter.parent
+                _WORKSPACE_CACHE[abs_path] = (tuple(checked), ancestor)
                 return ancestor
     # Fallback for rootless layouts without a root workshop.toml.
     for ancestor in pkg_dir.parents:
         if ancestor.name == PACKAGES_DIR and not _has_intermediate_contract(
             ancestor, pkg_dir
         ):
+            inter = pkg_dir.parent
+            while inter != ancestor and inter != inter.parent:
+                inter_file = os.path.join(str(inter), CONTRACT)
+                checked.append((inter_file, None))
+                inter = inter.parent
+            _WORKSPACE_CACHE[abs_path] = (tuple(checked), ancestor.parent)
             return ancestor.parent
+    _WORKSPACE_CACHE[abs_path] = (tuple(checked), None)
     return None
 
 

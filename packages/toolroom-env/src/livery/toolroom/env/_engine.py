@@ -193,6 +193,8 @@ class SupplyRequest:
         runtime_exe: A pre-resolved runtime executable, or `None` to take
             the executable of the runtime supplied in the same batch.
         graph: The locked dependency graph for a delegated kind, or `None`.
+        env_bin: The language environment's ``bin``/``Scripts`` directory
+            for an `env`-mode tool, or `None`.
     """
 
     name: str
@@ -204,6 +206,7 @@ class SupplyRequest:
     runtime: str = ""
     runtime_exe: Path | None = None
     graph: Path | None = None
+    env_bin: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -741,6 +744,7 @@ class Store:
         runtime: str = "",
         runtime_exe: Path | None = None,
         graph: Path | None = None,
+        env_bin: Path | None = None,
     ) -> Ensured:
         """Supply *name* at *version* from *deployment* or through its installer.
 
@@ -760,9 +764,10 @@ class Store:
         own directory; its launchers are the shims the SDK writes,
         which find the runtime through `DOTNET_ROOT`, the SDK
         record's own environment. A `system-check` is the machine's
-        own tool, found on PATH and held to *min_version*. `python`
-        is not supplied through the store yet and refuses naming the
-        kind.
+        own tool, found on PATH and held to *min_version*. An `env` tool
+        is probed inside *env_bin* against *min_version* without writing
+        anything under the store. `python` is not supplied through the
+        store yet and refuses naming the kind.
 
         One process at a time supplies a version: the supply holds the
         version's lock in the home while it works, and a second supply
@@ -775,10 +780,14 @@ class Store:
                 handed over or a node with no npm beside it, a miss
                 while offline, a mismatch at a tier, an archive that
                 will not extract, an installer that failed or placed a
-                launcher outside the tool's directory, a system tool
-                missing or below its floor, or a ref already naming
+                launcher outside the tool's directory, a system or env
+                tool missing or below its floor, or a ref already naming
                 another tree.
         """
+        if kind == "env":
+            return self._supply_env(
+                name, version, min_version, env_bin, package=package
+            )
         waiting = partial(
             self._progress, Event(name, version, "wait", "another process supplies it")
         )
@@ -860,6 +869,7 @@ class Store:
                     runtime=req.runtime,
                     runtime_exe=resolved_exe,
                     graph=req.graph,
+                    env_bin=req.env_bin,
                 )
             except StoreError as error:
                 return idx, SupplyResult(req.name, None, str(error))
@@ -1503,6 +1513,51 @@ class Store:
             name, version, False, Path(found).parent, _delegated(()), None, reported
         )
 
+    def _supply_env(
+        self,
+        name: str,
+        version: str,
+        min_version: str,
+        env_bin: Path | None,
+        *,
+        package: str = "",
+    ) -> Ensured:
+        """The environment's own *name*, probed in *env_bin* against *min_version*.
+
+        Probes *env_bin* without creating any directory under the tool
+        store. Reports the environment binary's actual version in
+        `Ensured.version` (falling back to *version* when the binary prints
+        no version) and `Ensured.answered`.
+        """
+        self._progress(Event(name, version, "probe"))
+        if env_bin is None:
+            raise StoreError(
+                f"{name}: no environment bin directory was provided for an env tool"
+            )
+        found = find_in_env_bin(env_bin, name, package=package)
+        if found is None:
+            raise StoreError(
+                f"{name}: not in {env_bin}; an env tool is supplied by the language"
+                " environment and the store installs nothing for it"
+            )
+        reported = _version_in(read_version([str(found), "--version"]))
+        if min_version and (
+            not reported or version_tuple(reported) < version_tuple(min_version)
+        ):
+            raise StoreError(
+                f"{name}: {found} reports {reported or 'no version'}, below the"
+                f" floor {min_version}"
+            )
+        return Ensured(
+            name,
+            reported or version,
+            False,
+            found.parent,
+            _delegated((found.name,)),
+            None,
+            reported,
+        )
+
     def _land(self, name: str, version: str, url: str, digest: Digest) -> Path:
         """The artifact's path here: the tiers first, then the origin unless offline."""
         try:
@@ -1960,6 +2015,26 @@ def _has_windows_launcher(entry_points: tuple[str, ...]) -> bool:
     return any(
         Path(entry).suffix.lower() in _WINDOWS_LAUNCHERS for entry in entry_points
     )
+
+
+def find_in_env_bin(env_bin: Path, name: str, *, package: str = "") -> Path | None:
+    """Return the executable for *name* under *env_bin*, or `None` when absent.
+
+    Probes *name*, its hyphenated form when underscored, and *package* when
+    distinct, checking Windows `.exe` forms before bare names on Windows.
+    """
+    if not env_bin.is_dir():
+        return None
+    candidates: list[str] = [name]
+    if "_" in name:
+        candidates.append(name.replace("_", "-"))
+    if package and package not in candidates:
+        candidates.append(package)
+    for stem in candidates:
+        found = _script_file(env_bin, stem)
+        if found is not None:
+            return found
+    return None
 
 
 def _script_file(scripts_dir: Path, script: str) -> Path | None:

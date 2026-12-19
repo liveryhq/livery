@@ -176,3 +176,58 @@ def test_declared_if_changed_and_every_combine_on_a_scheduled_task(
         "scheduled": True,
         "suite": False,
     }
+
+
+def test_last_verdict_sha_reads_tail_only_via_only_filter(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """if-changed reads only the newest metrics tail when a verdict is recent."""
+    from typing import Any
+
+    # Seed 80 rows: oldest row 5 is scheduled green, rows 6..79 are pull-request,
+    # row 80 is scheduled green.
+    files: dict[str, str] = {}
+    for idx in range(1, 81):
+        is_sched = idx in (5, 80)
+        files[_metrics.run_file(str(idx))] = json.dumps(
+            {
+                "schema": _metrics.SCHEMA,
+                "when": f"2026-09-14T{idx // 60:02d}:{idx % 60:02d}:00+00:00",
+                "run": str(idx),
+                "trigger": "scheduled" if is_sched else "pull-request",
+                "event": "schedule" if is_sched else "pull_request",
+                "ref": "refs/heads/main",
+                "sha": f"{idx:040x}",
+                "verdict": "green",
+                "jobs": {},
+            }
+        )
+    assert (
+        git.put(state_store(work), _metrics.SERIES.ref, files, message="80 rows") == ""
+    )
+
+    read_counts: list[int] = []
+    orig_rows = git.Series.rows
+
+    def _spy_rows(self: git.Series, store: git.StateStore, *, only: Any = None) -> Any:
+        if self is _metrics.SERIES:
+            assert only is not None, "last_verdict_sha must pass only= filter"
+        res = orig_rows(self, store, only=only)
+        if self is _metrics.SERIES:
+            read_counts.append(len(res.rows))
+        return res
+
+    monkeypatch.setattr(git.Series, "rows", _spy_rows)
+
+    # Recent match at row 80: reads only the first 50-row tail batch.
+    assert _triggers.last_verdict_sha(
+        work, trigger="scheduled", ref="refs/heads/main"
+    ) == (f"{80:040x}", "green", "80")
+    assert read_counts == [50]
+
+    # Excluding row 80 widens to the older batch and still finds row 5.
+    read_counts.clear()
+    assert _triggers.last_verdict_sha(
+        work, trigger="scheduled", ref="refs/heads/main", exclude_run="80"
+    ) == (f"{5:040x}", "green", "5")
+    assert read_counts == [50, 30]

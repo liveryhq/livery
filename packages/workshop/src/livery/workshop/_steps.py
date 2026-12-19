@@ -452,7 +452,13 @@ def root_step_options(
     return tuple(options)
 
 
-def root_option_value(record: StepRecord, root: Path | None, name: str) -> object:
+def root_option_value(
+    record: StepRecord,
+    root: Path | None,
+    name: str,
+    *,
+    root_tables: Mapping[str, tuple[tuple[str, object], ...]] | None = None,
+) -> object:
     """What *root*'s contract sets for *record*'s option *name*, or its default.
 
     Cascades root ``[phases.<phase>]`` then root ``[phases.<phase>.<step>]``;
@@ -467,9 +473,12 @@ def root_option_value(record: StepRecord, root: Path | None, name: str) -> objec
         )
     option = declared[name]
     found: object = option.default
-    if root is None:
+    if root_tables is not None:
+        tables = root_tables
+    elif root is not None:
+        tables = dict(root_step_options(root))
+    else:
         return found
-    tables = dict(root_step_options(root))
     for address in option_addresses(record):
         for key, value in tables.get(address, ()):
             if key != name:
@@ -482,7 +491,13 @@ def root_option_value(record: StepRecord, root: Path | None, name: str) -> objec
     return found
 
 
-def option_value(record: StepRecord, package: Package, name: str) -> object:
+def option_value(
+    record: StepRecord,
+    package: Package,
+    name: str,
+    *,
+    root_tables: Mapping[str, tuple[tuple[str, object], ...]] | None = None,
+) -> object:
     """What *package* sets for *record*'s option *name*, or the root/step default.
 
     Cascades root ``[phases.<phase>]`` -> root ``[phases.<phase>.<step>]``
@@ -498,11 +513,14 @@ def option_value(record: StepRecord, package: Package, name: str) -> object:
             f" {', '.join(declared)}"
         )
     option = declared[name]
-    try:
-        root: Path | None = package.root
-    except ValueError:
-        root = None
-    found: object = root_option_value(record, root, name)
+    if root_tables is not None:
+        root: Path | None = None
+    else:
+        try:
+            root = package.root
+        except ValueError:
+            root = None
+    found: object = root_option_value(record, root, name, root_tables=root_tables)
     tables = dict(package.step_options)
     for address in option_addresses(record):
         for key, value in tables.get(address, ()):
@@ -519,6 +537,8 @@ def option_value(record: StepRecord, package: Package, name: str) -> object:
 
 def render_step_options(
     root: Path,
+    *,
+    packages: tuple[Package, ...] | None = None,
 ) -> tuple[
     dict[str, dict[str, object]],
     dict[str, dict[str, dict[str, list[str]]]],
@@ -559,10 +579,18 @@ def render_step_options(
                 records.setdefault(record.name, record)
 
     root_tables = dict(root_step_options(root))
-    has_pkg_dirs = any((root / pkg_root).is_dir() for pkg_root in package_roots(root))
-    packages = (
-        discover_packages(root) if (has_pkg_dirs or is_sparse_checkout(root)) else ()
-    )
+    if packages is not None:
+        active_packages = packages
+    else:
+        has_pkg_dirs = any(
+            (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+        )
+        active_packages = (
+            discover_packages(root)
+            if (has_pkg_dirs or is_sparse_checkout(root))
+            else ()
+        )
+    pkg_tables_by_path = {pkg.path: dict(pkg.step_options) for pkg in active_packages}
     defaults: dict[str, dict[str, object]] = {}
     overrides: dict[str, dict[str, dict[str, list[str]]]] = {}
     for name, record in sorted(records.items()):
@@ -587,11 +615,11 @@ def render_step_options(
             if option.kind == "bool":
                 true_pkgs: list[str] = []
                 false_pkgs: list[str] = []
-                for package in packages:
+                for package in active_packages:
                     if not judges_unit(record, package):
                         continue
                     pkg_val: object = ws_val
-                    pkg_tables = dict(package.step_options)
+                    pkg_tables = pkg_tables_by_path[package.path]
                     for address in addresses:
                         for key, value in pkg_tables.get(address, ()):
                             if key != option.name:
@@ -758,9 +786,21 @@ def disabled_in(record: StepRecord, package: Package) -> str:
 def enabled(name: str, packages: tuple[Package, ...]) -> tuple[Package, ...]:
     """*packages* minus those that turned the step *name* off, each skip printed."""
     record = step_for(name)
+    root_tables_by_root: dict[Path, dict[str, tuple[tuple[str, object], ...]]] = {}
     kept: list[Package] = []
     for package in packages:
-        if option_value(record, package, "enabled"):
+        try:
+            ws_root: Path | None = package.root
+        except ValueError:
+            ws_root = None
+        if ws_root is not None:
+            rt = root_tables_by_root.get(ws_root)
+            if rt is None:
+                rt = dict(root_step_options(ws_root))
+                root_tables_by_root[ws_root] = rt
+        else:
+            rt = None
+        if option_value(record, package, "enabled", root_tables=rt):
             kept.append(package)
         else:
             source = disabled_in(record, package)

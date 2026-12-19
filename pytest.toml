@@ -22,6 +22,10 @@ cache_dir = ".workshop/.cache/pytest"
 # deletes the oldest tree in its controller after its last test: a full
 # suite's tree runs to a hundred thousand files, a minute of deleting.
 tmp_path_retention_policy = "failed"
+# Dump tracebacks and exit when any single test hangs past 120 seconds.
+# pytest's TOML loader declares faulthandler_timeout with string type.
+faulthandler_timeout = "120"
+faulthandler_exit_on_timeout = true
 # Standard CI-trigger markers selected via `-m` by the runner and by
 # isolated wheel verification legs (which never install workshop plugins).
 markers = [

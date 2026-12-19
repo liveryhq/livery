@@ -267,8 +267,18 @@ def _moment(stamp: str) -> datetime | None:
     return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
 
 
+def _row_matches_scope(row: git.Row, scope: str) -> bool:
+    """Whether *row*'s recorded head matches the gate *scope*."""
+    recorded = str(row.data.get("scope", "") or "")
+    if scope == "affected":
+        return recorded == "affected"
+    if scope == "full":
+        return recorded in ("full", "")
+    return True
+
+
 def read_durations(
-    root: Path, leg: str, *, before: datetime
+    root: Path, leg: str, *, before: datetime, scope: str = ""
 ) -> tuple[dict[str, float], float, tuple[str, ...], str]:
     """The median seconds per item, and the head, of *leg*'s rows before *before*.
 
@@ -277,11 +287,15 @@ def read_durations(
     observations for each item so narrowed or partial recent runs do not drop
     durations for items that ran on earlier rows. The median of an item is over
     the observations collected for it (at most `NEWEST`). The head is the median
-    over the newest `NEWEST` eligible rows' ``head``, a row without a number
-    there counting as 0, and is what [livery.workshop.partition][] starts the
-    first shard's sum at. The returned row names list every eligible row that
-    contributed at least one item observation or head reading, newest first. A
-    naive *before* is read as UTC.
+    over the newest `NEWEST` eligible rows whose recorded scope matches *scope*
+    (inferred from ``fm-gate.json`` when *scope* is empty), a row without a
+    number there counting as 0, and is what [livery.workshop.partition][] starts
+    the first shard's sum at. An ``affected`` run only reads ``affected`` head
+    rows (falling back to 0 when none exist yet) so it never inherits a full
+    run's unsplit overhead; a ``full`` run reads ``full`` and untagged legacy
+    rows. The returned row names list every eligible row that contributed at
+    least one item observation or head reading, newest first. A naive *before*
+    is read as UTC.
 
     Returns:
         The seconds per item, the head in seconds, the names of the
@@ -295,6 +309,13 @@ def read_durations(
     found = series.rows(state_store(root))
     if found.failed:
         return {}, 0.0, (), found.reason
+    target_scope = scope
+    if not target_scope:
+        from livery.workshop._scope import AFFECTED, FULL, leg_scope
+
+        recorded_scope = leg_scope(root).scope
+        if recorded_scope in (FULL, AFFECTED):
+            target_scope = recorded_scope
     eligible: list[git.Row] = []
     for row in found.rows:
         when = _moment(row.when)
@@ -305,9 +326,15 @@ def read_durations(
             break
     seen: dict[str, list[float]] = defaultdict(list)
     used: list[str] = []
-    head_rows = eligible[:NEWEST]
-    for index, row in enumerate(eligible):
-        contributed = index < NEWEST
+    if target_scope:
+        head_rows = [row for row in eligible if _row_matches_scope(row, target_scope)][
+            :NEWEST
+        ]
+    else:
+        head_rows = eligible[:NEWEST]
+    head_row_names = {row.name for row in head_rows}
+    for row in eligible:
+        contributed = row.name in head_row_names
         held: Any = row.data.get("items")
         if isinstance(held, dict):
             for name, seconds in held.items():

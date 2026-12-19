@@ -16,18 +16,25 @@ import json
 import os
 import queue
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from livery.extensions.pytest._coverage import DATA_FILE, METER, item_coverage_dir
+from livery.extensions.pytest._coverage import (
+    DATA_FILE,
+    ITEM_MARKER,
+    METER,
+    item_coverage_dir,
+)
 from livery.extensions.pytest._guard import FLAG as GUARD_FLAG
 from livery.extensions.pytest._guard import VARIABLE as GUARD_VARIABLE
 from livery.extensions.pytest._observer import (
@@ -444,7 +451,7 @@ def order_items(
 
 
 def _strip_xdist_args(args: Sequence[str]) -> tuple[str, ...]:
-    """Drop outer xdist flags so each per-item process runs cleanly with ``-n 0``."""
+    """Drop outer xdist flags so each per-item process runs without xdist."""
     out: list[str] = []
     skip_next = False
     for word in args:
@@ -460,6 +467,71 @@ def _strip_xdist_args(args: Sequence[str]) -> tuple[str, ...]:
             continue
         out.append(word)
     return tuple(out)
+
+
+#: Coverage.py core env var set for isolated per-item subprocesses.
+COVERAGE_CORE_VARIABLE = "COVERAGE_CORE"
+
+#: Plugins unconditionally unused in single-file item-mode pytest subprocesses.
+_ITEM_DISABLED_PLUGINS: tuple[str, ...] = (
+    "no:xdist",
+    "no:xdist.looponfail",
+    "no:cacheprovider",
+    "no:livery-extensions-pytest-contexts",
+)
+
+
+def _item_coverage_core(version_info: tuple[int, ...] | None = None) -> str:
+    """Coverage.py core for per-item subprocesses: ``sysmon`` on Python 3.14+."""
+    info = sys.version_info if version_info is None else version_info
+    return "sysmon" if info >= (3, 14) else "ctrace"
+
+
+def _read_pytest_config_table(root: Path) -> Mapping[str, Any]:
+    """Read the root pytest TOML configuration table, or empty when absent."""
+    pytest_toml = root / "pytest.toml"
+    if pytest_toml.is_file():
+        try:
+            loaded = tomllib.loads(pytest_toml.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            return {}
+        table = loaded.get("pytest")
+        return table if isinstance(table, Mapping) else {}
+    return {}
+
+
+def _item_pytest_args(root: Path, pytest_args: Sequence[str]) -> tuple[str, ...]:
+    """Build per-item pytest args with unused plugins disabled and xdist stripped."""
+    cleaned = _strip_xdist_args(pytest_args)
+    if GUARD_FLAG not in cleaned:
+        cleaned = (GUARD_FLAG, *cleaned)
+    cfg = _read_pytest_config_table(root)
+    prefix: list[str] = []
+    for plugin in _ITEM_DISABLED_PLUGINS:
+        prefix.extend(("-p", plugin))
+    if not any(arg.startswith(("--cov", "--no-cov")) for arg in cleaned):
+        prefix.extend(("-p", "no:pytest_cov"))
+    if not any(arg.startswith("--doctest") for arg in cleaned) and not any(
+        key.startswith("doctest_") for key in cfg
+    ):
+        prefix.extend(("-p", "no:doctest"))
+    if not any(arg.startswith("--pastebin") for arg in cleaned):
+        prefix.extend(("-p", "no:pastebin"))
+    if not any(arg.startswith("--junit") for arg in cleaned) and not any(
+        key.startswith("junit_") for key in cfg
+    ):
+        prefix.extend(("-p", "no:junitxml"))
+    raw_addopts = cfg.get("addopts")
+    tokens: tuple[str, ...] = ()
+    if isinstance(raw_addopts, list):
+        tokens = tuple(str(word) for word in raw_addopts)
+    elif isinstance(raw_addopts, str) and raw_addopts.strip():
+        tokens = tuple(shlex.split(raw_addopts))
+    if tokens:
+        stripped = _strip_xdist_args(tokens)
+        if stripped != tokens:
+            prefix.extend(("-o", f"addopts={shlex.join(stripped)}"))
+    return (*prefix, *cleaned)
 
 
 def _merge_profile_fragments(
@@ -730,6 +802,7 @@ def _run_one_item(
     fallback_cache: dict[str, str] | None = None,
     hash_seed: str | None = None,
     coverage_file: Path | None = None,
+    resolved_root: str = "",
 ) -> ItemOutcome:
     """Execute one *item* in an isolated pytest subprocess with observer armed."""
     item_scratch.mkdir(parents=True, exist_ok=True)
@@ -737,7 +810,13 @@ def _run_one_item(
     obs_out.mkdir(parents=True, exist_ok=True)
     config_file = item_scratch / "observer.json"
     config_file.write_text(
-        json.dumps({"item": item, "out": str(obs_out), "root": str(root.resolve())}),
+        json.dumps(
+            {
+                "item": item,
+                "out": str(obs_out),
+                "root": resolved_root or str(root.resolve()),
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -751,6 +830,7 @@ def _run_one_item(
         env[PROFILE_DIR_VARIABLE] = str(profile_dir)
     if coverage_file is not None:
         env["COVERAGE_FILE"] = str(coverage_file)
+        env[COVERAGE_CORE_VARIABLE] = _item_coverage_core()
 
     basetemp = item_scratch / "basetemp"
     cmd = [
@@ -758,8 +838,6 @@ def _run_one_item(
         "-m",
         "pytest",
         *base_args,
-        "-n",
-        "0",
         f"--basetemp={basetemp}",
         item,
     ]
@@ -955,10 +1033,10 @@ def run_items(
 
     ensure_pth()
     cleaned_args = _strip_xdist_args(pytest_args)
-    if GUARD_FLAG not in cleaned_args:
-        cleaned_args = (GUARD_FLAG, *cleaned_args)
+    item_args = _item_pytest_args(root, pytest_args)
     base_env = pin_blas_threads(os.environ if env is None else env)
     exe = python_exe or sys.executable
+    resolved_root = str(root.resolve())
 
     item_cov_files: dict[str, Path] = {}
     if base_env.get(METER):
@@ -967,6 +1045,7 @@ def run_items(
             cov_dir.mkdir(parents=True, exist_ok=True)
             for stale in cov_dir.glob(f"{DATA_FILE}*"):
                 stale.unlink(missing_ok=True)
+            (cov_dir / ITEM_MARKER).write_text(item, encoding="utf-8")
             item_cov_files[item] = cov_dir / DATA_FILE
 
     norm_repeats = frozenset(_normalize_relpath(item) for item in repeat_items)
@@ -999,7 +1078,7 @@ def run_items(
                     root,
                     item,
                     item_scratch,
-                    base_args=cleaned_args,
+                    base_args=item_args,
                     base_env=base_env,
                     python_exe=exe,
                     on_start=on_start,
@@ -1010,6 +1089,7 @@ def run_items(
                     fallback_cache=fallback_cache,
                     hash_seed=seed,
                     coverage_file=item_cov_files.get(item),
+                    resolved_root=resolved_root,
                 )
                 runs_by_index.setdefault(idx, []).append((rep, outcome))
                 if item_profile is not None:
@@ -1030,7 +1110,7 @@ def run_items(
                         root,
                         item,
                         item_scratch,
-                        base_args=cleaned_args,
+                        base_args=item_args,
                         base_env=base_env,
                         python_exe=exe,
                         on_start=on_start,
@@ -1041,6 +1121,7 @@ def run_items(
                         fallback_cache=fallback_cache,
                         hash_seed=seed,
                         coverage_file=item_cov_files.get(item),
+                        resolved_root=resolved_root,
                     )
                     return slot, rep, outcome, item_profile
                 finally:

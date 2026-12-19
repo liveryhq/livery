@@ -23,7 +23,9 @@ import posixpath
 import secrets
 import shutil
 import stat
-from collections.abc import Iterable
+import threading
+import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from operator import attrgetter
 from pathlib import Path
@@ -405,6 +407,43 @@ def _make_link(at: Path, path: str, link: Link) -> ViewEntry:
 
 # Records.
 
+_VIEWS_LOCK = threading.RLock()
+_TRANSIENT_RETRY_DELAYS: tuple[float, ...] = (
+    0.005,
+    0.01,
+    0.02,
+    0.05,
+    0.1,
+    0.2,
+    0.5,
+)
+
+
+def _retry_permission(action: Callable[[], None]) -> None:
+    """Retry *action* across transient Windows sharing violations."""
+    for delay in _TRANSIENT_RETRY_DELAYS:
+        try:
+            action()
+            return
+        except PermissionError:
+            time.sleep(delay)
+    action()
+
+
+def _read_bytes_retry(path: Path) -> bytes | None:
+    """Read *path*, returning None if absent and retrying transient PermissionError."""
+    for delay in _TRANSIENT_RETRY_DELAYS:
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            time.sleep(delay)
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
 
 def _records_dir(store: Store) -> Path:
     return store.root / "index" / "views"
@@ -413,9 +452,11 @@ def _records_dir(store: Store) -> Path:
 def _write_record(store: Store, record: ViewRecord) -> None:
     directory = _records_dir(store)
     directory.mkdir(parents=True, exist_ok=True)
-    scratch = directory / f"{record.id}.json.{os.getpid()}.part"
+    scratch = directory / f"{record.id}.json.{os.getpid()}.{threading.get_ident()}.part"
     scratch.write_bytes(record.encode())
-    os.replace(scratch, directory / f"{record.id}.json")
+    target = directory / f"{record.id}.json"
+    with _VIEWS_LOCK:
+        _retry_permission(lambda: os.replace(scratch, target))
 
 
 def views(store: Store) -> list[ViewRecord]:
@@ -424,25 +465,26 @@ def views(store: Store) -> list[ViewRecord]:
     A record another process retires between the listing and the read
     is left out: that view is forgotten already.
     """
-    found: list[ViewRecord] = []
-    for path in sorted(_records_dir(store).glob("*.json")):
-        record = _read_record(path)
-        if record is not None:
-            found.append(record)
-    return found
+    with _VIEWS_LOCK:
+        found: list[ViewRecord] = []
+        for path in sorted(_records_dir(store).glob("*.json")):
+            record = _read_record(path)
+            if record is not None:
+                found.append(record)
+        return found
 
 
 def view_record(store: Store, view_id: str) -> ViewRecord | None:
     """The record of *view_id*, or None."""
-    return _read_record(_records_dir(store) / f"{view_id}.json")
+    with _VIEWS_LOCK:
+        return _read_record(_records_dir(store) / f"{view_id}.json")
 
 
 def _read_record(path: Path) -> ViewRecord | None:
     # One read, no check before it: a record can be retired between a
     # check and a read, and absent at the read is absent.
-    try:
-        data = path.read_bytes()
-    except FileNotFoundError:
+    data = _read_bytes_retry(path)
+    if data is None:
         return None
     try:
         return ViewRecord.decode(data)
@@ -452,7 +494,9 @@ def _read_record(path: Path) -> ViewRecord | None:
 
 def retire_record(store: Store, view_id: str) -> None:
     """Forget a view: its record goes, its paths are not touched."""
-    (_records_dir(store) / f"{view_id}.json").unlink(missing_ok=True)
+    path = _records_dir(store) / f"{view_id}.json"
+    with _VIEWS_LOCK:
+        _retry_permission(lambda: path.unlink(missing_ok=True))
 
 
 def drop_view(store: Store, view_id: str) -> DropReport:

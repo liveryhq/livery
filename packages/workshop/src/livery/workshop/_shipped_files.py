@@ -33,10 +33,11 @@ import json
 from collections.abc import Iterable, Sequence
 from operator import itemgetter
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import livery.footman as footman
 from livery.footman import fail
+from livery.workshop._contract import contract_eval_cache, load_contract
 from livery.workshop._extensions import (
     _DECLARATION,  # pyright: ignore[reportPrivateUsage]
     SELF,
@@ -59,6 +60,9 @@ from livery.workshop._fragment_engine import (
     read_answers,
     write_root_file,
 )
+
+if TYPE_CHECKING:
+    from livery.workshop._packages import Package
 
 ROOT_CONTENT = "root"
 """The `content/` subdirectory whose files land at the workspace root."""
@@ -302,7 +306,7 @@ def _editor_contributions(order: list[str], root: Path) -> list[Fragment]:
     return found
 
 
-def _data(root: Path) -> dict[str, Any]:
+def _data(root: Path, *, packages: tuple[Package, ...] | None = None) -> dict[str, Any]:
     """What every shipped template reads.
 
     The runner's name and the project's always; once the contract names
@@ -315,8 +319,14 @@ def _data(root: Path) -> dict[str, Any]:
 
     data: dict[str, Any] = {"prog": footman.prog(), "project_name": root.resolve().name}
     if is_born(root):
-        answers = project_facts(root)
-        data = fragment_data({**data, **answers, **render_injections(root, answers)})
+        answers = project_facts(root, packages=packages)
+        data = fragment_data(
+            {
+                **data,
+                **answers,
+                **render_injections(root, answers, packages=packages),
+            }
+        )
     stored = read_answers(root)
     if stored:
         data = {**data, **stored}
@@ -400,7 +410,10 @@ def package_option_answers(
 
 
 def _packaged(
-    root: Path, order: list[str]
+    root: Path,
+    order: list[str],
+    *,
+    packages: tuple[Package, ...] | None = None,
 ) -> tuple[list[Fragment], dict[str, tuple[str, ...]], dict[str, dict[str, Any]]]:
     """Each package's per-package files, with the package map and its data.
 
@@ -417,16 +430,19 @@ def _packaged(
     )
     from livery.workshop._steps import steps_by_name
 
-    has_packages = any(
-        (root / pkg_root).is_dir() for pkg_root in package_roots(root)
-    ) or is_sparse_checkout(root)
-    packages = discover_packages(root) if has_packages else ()
+    if packages is None:
+        has_packages = any(
+            (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+        ) or is_sparse_checkout(root)
+        discovered = discover_packages(root) if has_packages else ()
+    else:
+        discovered = packages
     order_set = frozenset(order)
     steps = steps_by_name()
-    pkg_exts = {package.path: extension_set(package) for package in packages}
+    pkg_exts = {package.path: extension_set(package) for package in discovered}
     fragments: list[Fragment] = []
     files = package_files()
-    for package in packages:
+    for package in discovered:
         member_exts = pkg_exts[package.path]
         for file in files:
             found = package_fragment(member_exts, file, owners=order)
@@ -443,13 +459,14 @@ def _packaged(
                         text,
                     )
                 )
-    from livery.workshop._identity import package_facts
-    from livery.workshop._scaffolding import derived
-    from livery.workshop._templates import (
-        _release_baseline,
-        _release_exclude,
-        package_injections,
+    from livery.workshop._fragment_engine import (
+        RENDERED_MANIFEST,
+        read_receipts,
+        receipts_book_from,
     )
+    from livery.workshop._identity import identity, package_facts
+    from livery.workshop._scaffolding import derived
+    from livery.workshop._templates import package_injections
 
     # Each package receives fragments from the base, workspace-level
     # extensions (those that do not compose per-package, such as
@@ -464,19 +481,58 @@ def _packaged(
         package.path: tuple(
             dict.fromkeys((SELF, *workspace_wide, *pkg_exts[package.path]))
         )
-        for package in packages
+        for package in discovered
     }
-    injected = package_injections(root) if packages else {}
-    preset_specs = _preset_option_specs(order) if packages else []
+    root_contract_path = root / "workshop.toml"
+    root_contract = (
+        load_contract(root_contract_path)
+        if discovered and root_contract_path.is_file()
+        else None
+    )
+    project_identity = identity(root) if discovered else {}
+    injected = (
+        package_injections(
+            root, contract=root_contract, project_identity=project_identity
+        )
+        if discovered
+        else {}
+    )
+    preset_specs = _preset_option_specs(order) if discovered else []
+    sparse = is_sparse_checkout(root) if discovered else False
     data: dict[str, dict[str, Any]] = {}
-    for package in packages:
+    for package in discovered:
         member_exts = pkg_exts[package.path]
+        pkg_contract_path = package.directory / "workshop.toml"
+        pkg_contract = (
+            load_contract(pkg_contract_path)
+            if pkg_contract_path.is_file() or sparse
+            else {}
+        )
+        release_table = pkg_contract.get("release") or {}
+        raw_exclude = (
+            release_table.get("exclude", []) if isinstance(release_table, dict) else []
+        )
+        release_baseline = (
+            str(release_table.get("baseline", ""))
+            if isinstance(release_table, dict)
+            else ""
+        )
+        release_exclude = (
+            tuple(str(p).strip("/") for p in raw_exclude if str(p).strip("/"))
+            if isinstance(raw_exclude, list)
+            else ()
+        )
         facts = {
-            **package_facts(root, package.directory),
+            **package_facts(
+                root,
+                package.directory,
+                project=project_identity,
+                contract=pkg_contract,
+            ),
             **injected,
             "member_extensions": member_exts,
-            "release_baseline": _release_baseline(package.directory),
-            "release_exclude": _release_exclude(package.directory),
+            "release_baseline": release_baseline,
+            "release_exclude": release_exclude,
         }
         default_derived = derived(facts)
         facts.update(
@@ -484,15 +540,9 @@ def _packaged(
                 package.directory, member_exts, preset_specs
             )
         )
-        from livery.workshop._fragment_engine import (
-            RENDERED_MANIFEST,
-            read_receipts,
-            receipts_book_from,
-        )
-
         if (package.directory / RENDERED_MANIFEST).is_file():
             once_recorded = read_receipts(package.directory).once
-        elif is_sparse_checkout(root):
+        elif sparse:
             from livery import git
 
             blobs = git.tree_glob_blobs(
@@ -514,34 +564,56 @@ def _packaged(
     return fragments, paths, data
 
 
-def outputs(root: Path) -> tuple[Output, ...]:
+def outputs(
+    root: Path,
+    *,
+    include_once: bool = True,
+    packages: tuple[Package, ...] | None = None,
+) -> tuple[Output, ...]:
     """The shipped files as the listed extensions render them for *root*."""
-    contributes = contributing(root)
-    fragments, order = shipped(root, contributes=contributes)
-    per_package, packages, package_data = _packaged(root, order)
-    root_data = _data(root)
-    reqs = _requires_map(order)
-    planned = plan(
-        root,
-        [*fragments, *per_package],
-        order,
-        root_data,
-        packages=packages,
-        package_data=package_data,
-        overrides=ownership_overrides(order),
-        requires=reqs,
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
     )
-    # Every output beside the composed ones: an output the list leaves
-    # out is one the delivery withdraws.
-    rest = _schema_outputs(root)
-    taken = {output.path: output.owners[0] for output in (*planned, *rest)}
-    computed = computed_outputs(
-        root, order, taken, data=root_data, contributes=contributes, reqs=reqs
-    )
-    overridden = {output.path for output in computed}
-    kept_planned = tuple(o for o in planned if o.path not in overridden)
-    kept_rest = [o for o in rest if o.path not in overridden]
-    return (*kept_planned, *computed, *kept_rest)
+
+    with contract_eval_cache():
+        if packages is None:
+            has_packages = any(
+                (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+            ) or is_sparse_checkout(root)
+            discovered: tuple[Package, ...] = (
+                discover_packages(root) if has_packages else ()
+            )
+        else:
+            discovered = packages
+        contributes = contributing(root)
+        fragments, order = shipped(root, contributes=contributes)
+        per_package, pkg_map, package_data = _packaged(root, order, packages=discovered)
+        root_data = _data(root, packages=discovered)
+        reqs = _requires_map(order)
+        planned = plan(
+            root,
+            [*fragments, *per_package],
+            order,
+            root_data,
+            packages=pkg_map,
+            package_data=package_data,
+            overrides=ownership_overrides(order),
+            requires=reqs,
+            include_once=include_once,
+        )
+        # Every output beside the composed ones: an output the list leaves
+        # out is one the delivery withdraws.
+        rest = _schema_outputs(root)
+        taken = {output.path: output.owners[0] for output in (*planned, *rest)}
+        computed = computed_outputs(
+            root, order, taken, data=root_data, contributes=contributes, reqs=reqs
+        )
+        overridden = {output.path for output in computed}
+        kept_planned = tuple(o for o in planned if o.path not in overridden)
+        kept_rest = [o for o in rest if o.path not in overridden]
+        return (*kept_planned, *computed, *kept_rest)
 
 
 def _schema_outputs(root: Path) -> list[Output]:
@@ -579,20 +651,21 @@ def deliver(root: Path, *, local_only: bool = False) -> list[str]:
     if local_only:
         from livery.workshop._fragment_engine import apply_untracked
 
-        lines = apply_untracked(root, outputs(root))
-        if lines:
-            lines += apply_untracked(root, outputs(root))
+        with contract_eval_cache():
+            lines = apply_untracked(root, outputs(root, include_once=False))
+            if lines:
+                lines += apply_untracked(root, outputs(root, include_once=False))
         return lines
 
-    has_packages = any(
-        (root / pkg_root).is_dir() for pkg_root in package_roots(root)
-    ) or is_sparse_checkout(root)
-    homes = (
-        [package.path for package in discover_packages(root)] if has_packages else []
-    )
-    lines = apply(root, outputs(root), packages=homes)
-    if lines:
-        lines += apply(root, outputs(root), packages=homes)
+    with contract_eval_cache():
+        has_packages = any(
+            (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+        ) or is_sparse_checkout(root)
+        discovered = discover_packages(root) if has_packages else ()
+        homes = [package.path for package in discovered]
+        lines = apply(root, outputs(root, packages=discovered), packages=homes)
+        if lines:
+            lines += apply(root, outputs(root), packages=homes)
     return lines
 
 
@@ -624,28 +697,27 @@ def deliver_project_file(root: Path) -> list[str]:
 
 def shipped_drift(root: Path) -> list[str]:
     """One line per shipped file whose committed bytes are not its render."""
+    from livery.workshop._fragment_engine import tracked_local
     from livery.workshop._packages import (
         discover_packages,
         is_sparse_checkout,
         package_roots,
     )
 
-    has_packages = any(
-        (root / pkg_root).is_dir() for pkg_root in package_roots(root)
-    ) or is_sparse_checkout(root)
-    homes = (
-        [package.path for package in discover_packages(root)] if has_packages else []
-    )
-    from livery.workshop._fragment_engine import tracked_local
-
-    found = outputs(root)
-    lines = [line.strip() for line in drift(root, found, packages=homes)]
-    return lines + [
-        f"{path}: written for this checkout alone, and git tracks it;"
-        f" `git rm --cached {path}` stops tracking it, and its directory's"
-        " .gitignore keeps it out"
-        for path in tracked_local(root, found)
-    ]
+    with contract_eval_cache():
+        has_packages = any(
+            (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+        ) or is_sparse_checkout(root)
+        discovered = discover_packages(root) if has_packages else ()
+        homes = [package.path for package in discovered]
+        found = outputs(root, include_once=False, packages=discovered)
+        lines = [line.strip() for line in drift(root, found, packages=homes)]
+        return lines + [
+            f"{path}: written for this checkout alone, and git tracks it;"
+            f" `git rm --cached {path}` stops tracking it, and its directory's"
+            " .gitignore keeps it out"
+            for path in tracked_local(root, found)
+        ]
 
 
 def relocate(root: Path) -> list[str]:

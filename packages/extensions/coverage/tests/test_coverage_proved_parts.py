@@ -1490,7 +1490,8 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
     )
     assert coverage_union.combine_union(work, packages) == packages
 
-    # Inject stale legacy "owner_closure" into main's coverage ref JSON rows.
+    # Inject stale legacy "owner_closure" into main's coverage ref JSON rows
+    # and remove rollups/ to simulate a pre-rollup legacy coverage/main record.
     main_series = record_series(UBUNTU, "main")
     store = state_store(work)
     raw_main = git.read(store, main_series.ref)
@@ -1502,8 +1503,17 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
         payload["owner_closure"] = "stale-legacy-owner-closure-0000"
         payload["since"] = when_before
         patched_files[fname] = json.dumps(payload, sort_keys=True)
+    legacy_rollups = [
+        name for name in raw_main.files if name.startswith(coverage_record.ROLLUPS)
+    ]
     assert (
-        git.put(store, main_series.ref, patched_files, message="inject legacy rows")
+        git.put(
+            store,
+            main_series.ref,
+            patched_files,
+            message="inject legacy rows",
+            remove=legacy_rollups,
+        )
         == ""
     )
 

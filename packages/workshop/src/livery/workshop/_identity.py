@@ -16,10 +16,14 @@ member's.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from livery.workshop._contract import load_contract
+
+if TYPE_CHECKING:
+    from livery.workshop._packages import Package
 
 
 def _workspace(root: Path) -> dict[str, Any]:
@@ -34,14 +38,16 @@ def is_born(root: Path) -> bool:
     return bool(_workspace(root).get("name"))
 
 
-def project_facts(root: Path) -> dict[str, Any]:
+def project_facts(
+    root: Path, *, packages: tuple[Package, ...] | None = None
+) -> dict[str, Any]:
     """The project's identity and roster, under the names the templates spell.
 
     A fact the contract leaves out takes the default a birth would have
     written: the directory's name, a description and an author derived
     from it, the namespace spelled from the name.
     """
-    return {**identity(root), "packages": roster(root)}
+    return {**identity(root), "packages": roster(root, packages=packages)}
 
 
 def identity(root: Path) -> dict[str, Any]:
@@ -69,7 +75,9 @@ def identity(root: Path) -> dict[str, Any]:
     }
 
 
-def roster(root: Path) -> list[dict[str, Any]]:
+def roster(
+    root: Path, *, packages: tuple[Package, ...] | None = None
+) -> list[dict[str, Any]]:
     """Each member as the project file lists it, in path order.
 
     Each carries `extensions`, the extensions its set holds, in
@@ -80,8 +88,9 @@ def roster(root: Path) -> list[dict[str, Any]]:
     from livery.workshop._composition import extension_set
     from livery.workshop._packages import discover_packages, holds_runtime_language
 
+    discovered = packages if packages is not None else discover_packages(root)
     entries: list[dict[str, Any]] = []
-    for package in discover_packages(root):
+    for package in discovered:
         entry: dict[str, Any] = {
             "dir": package.member,
             "name": package.name,
@@ -97,7 +106,9 @@ def roster(root: Path) -> list[dict[str, Any]]:
     return entries
 
 
-def python_dirs(root: Path) -> list[str]:
+def python_dirs(
+    root: Path, *, packages: tuple[Package, ...] | None = None
+) -> list[str]:
     """The ``src`` and ``tests`` directories that hold a python file.
 
     Those of each member holding the runtime's language, as
@@ -114,13 +125,10 @@ def python_dirs(root: Path) -> list[str]:
         sparse_head_py_dirs,
     )
 
-    packages = [
-        package
-        for package in discover_packages(root)
-        if holds_runtime_language(package)
-    ]
+    discovered = packages if packages is not None else discover_packages(root)
+    py_packages = [package for package in discovered if holds_runtime_language(package)]
     unmaterialized = [
-        package.path for package in packages if not package.directory.is_dir()
+        package.path for package in py_packages if not package.directory.is_dir()
     ]
     sparse_dirs: frozenset[str] = (
         sparse_head_py_dirs(root, unmaterialized)
@@ -128,7 +136,7 @@ def python_dirs(root: Path) -> list[str]:
         else frozenset()
     )
     found: list[str] = []
-    for package in packages:
+    for package in py_packages:
         for name in ("src", "tests"):
             rel = f"{package.path}/{name}"
             if package.directory.is_dir():
@@ -148,13 +156,21 @@ def default_description(name: str, project: str) -> str:
     return f"{name}: a package of the {project} workspace."
 
 
-def package_facts(root: Path, directory: Path) -> dict[str, Any]:
+def package_facts(
+    root: Path,
+    directory: Path,
+    *,
+    project: Mapping[str, Any] | None = None,
+    contract: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """One member's identity, under the names the package templates spell."""
     from livery.workshop._packages import PACKAGES_DIR
 
-    project = identity(root)
-    contract = load_contract(directory / "workshop.toml")
-    name = str(contract.get("name") or directory.name)
+    proj = project if project is not None else identity(root)
+    pkg_contract = (
+        contract if contract is not None else load_contract(directory / "workshop.toml")
+    )
+    name = str(pkg_contract.get("name") or directory.name)
     pkg_path = directory.relative_to(root).as_posix()
     pkg_dir = (
         pkg_path.removeprefix(f"{PACKAGES_DIR}/")
@@ -164,13 +180,13 @@ def package_facts(root: Path, directory: Path) -> dict[str, Any]:
     return {
         "package_name": name,
         "package_description": str(
-            contract.get("description")
-            or default_description(name, str(project["project_name"]))
+            pkg_contract.get("description")
+            or default_description(name, str(proj["project_name"]))
         ),
         "package_dir": pkg_dir,
         "package_path": pkg_path,
-        "namespace_package": project["namespace_package"],
-        "author_name": project["author_name"],
-        "author_email": project["author_email"],
-        "copyright_year": project["copyright_year"],
+        "namespace_package": proj["namespace_package"],
+        "author_name": proj["author_name"],
+        "author_email": proj["author_email"],
+        "copyright_year": proj["copyright_year"],
     }

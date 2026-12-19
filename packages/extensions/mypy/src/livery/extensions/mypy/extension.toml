@@ -11,7 +11,7 @@ tags = ["python", "typechecker"]
 api-version = 1
 
 [phases.typecheck.mypy]
-main = ["mypy", "--platform={platform}", "--cache-dir={cache}/{platform}", "{arguments}", "{paths}"]
+main = ["mypy", "--python-executable={python}", "--platform={platform}", "--cache-dir={cache}/{platform}", "{arguments}", "{paths}"]
 matrix = { platform = ["linux", "darwin", "win32"] }
 extensions = ["python"]
 tools = ["mypy"]
@@ -22,6 +22,11 @@ type = "bool"
 default = true
 doc = "type-check tests directories as well as src"
 
+[phases.typecheck.mypy.options.in-venv]
+type = "bool"
+default = false
+doc = "install mypy into .venv (python.dev-group) for in-process mypy plugins instead of running standalone from toolroom"
+
 [phases.typecheck.mypy.inputs]
 reads = [
     { category = "source", suffixes = [".py", ".pyi"] },
@@ -30,7 +35,9 @@ reads = [
     { set = "tasks" },
 ]
 
-# mypy reads the members' own stubs from the venv, so it rides the dev
-# group beside the store's copy.
-[queries."python.dev-group"]
-value = ["mypy>=1.14"]
+# By default mypy runs standalone from toolroom against .venv via
+# --python-executable. Setting [phases.typecheck.mypy] in-venv = true
+# adds mypy>=1.14 to python.dev-group, switching toolroom to env mode
+# for workspaces that load in-process mypy plugins from .venv.
+[queries]
+"python.dev-group" = "livery.extensions.mypy._options:dev_group"

@@ -35,6 +35,7 @@ from livery.toolroom.env._engine import (
     Progress,
     StoreError,
     SupplyRequest,
+    find_in_env_bin,
     silent,
 )
 from livery.toolroom.env._graph import runtime_of
@@ -48,6 +49,7 @@ from livery.toolroom.env._record import (
     default_mode,
     version_key,
 )
+from livery.toolroom.tools import version_tuple
 
 DEFAULT_TOOLENV = ".toolenv"
 """Default project toolenv directory name, beside ``.venv/``."""
@@ -91,12 +93,14 @@ class ToolReceipt:
             linked into the toolenv's bin directory in `link` mode,
             found on `paths` in `path` mode; empty in `none` mode.
         source: ``store`` for a tool the store supplied, ``host`` for a
-            copy already on the machine that served under the allowance.
-        answered: The version the host's copy printed when it served;
+            copy already on the machine that served under the allowance,
+            or ``env`` for a copy resolved from the workspace's language
+            environment.
+        answered: The version the host or env copy printed when probed;
             empty for a store install.
-        stamp: The host copy's identity when it served: its ``path``,
-            ``size``, and ``mtime``, so a refresh that finds the same
-            file probes nothing; empty for a store install.
+        stamp: The host or env copy's identity when it served: its
+            ``path``, ``size``, and ``mtime``, so a refresh that finds
+            the same file probes nothing; empty for a store install.
     """
 
     tool: str
@@ -239,6 +243,18 @@ def receipt_gap(
         bins = (extra_bin,)
     else:
         bins = tuple(extra_bin)
+    if receipt.source == "env":
+        if not receipt.tool_dir or not Path(receipt.tool_dir).is_dir():
+            return (
+                f"MISSING (env directory {receipt.tool_dir or '(unset)'} is not there)"
+            )
+        stamped = receipt.stamp.get("path", "")
+        if stamped:
+            if not Path(stamped).is_file():
+                return f"MISSING (env binary {stamped} is not there)"
+        elif find_in_env_bin(Path(receipt.tool_dir), tool) is None:
+            return f"MISSING ({tool} is not in {receipt.tool_dir})"
+        return ""
     for spelled in receipt.paths:
         if not Path(spelled).is_dir():
             return f"MISSING (the receipt's path {spelled} is not there)"
@@ -384,6 +400,37 @@ class Toolenv:
             return None
         return receipt
 
+    def _fresh_env_receipt(
+        self,
+        name: str,
+        expected_version: str,
+        env_bin: Path | None,
+        min_version: str,
+    ) -> ToolReceipt | None:
+        """*name*'s receipt when an env copy served and still matches on disk."""
+        if env_bin is None:
+            return None
+        path = self.receipts_dir / f"{name}.json"
+        if not path.is_file():
+            return None
+        try:
+            receipt = ToolReceipt.load(path)
+        except ValueError:
+            return None
+        if receipt.source != "env" or not receipt.stamp.get("path"):
+            return None
+        stamped = Path(receipt.stamp["path"])
+        if stamped.parent != env_bin or receipt.version != expected_version:
+            return None
+        if _stamp(stamped) != receipt.stamp:
+            return None
+        if min_version and (
+            not receipt.answered
+            or version_tuple(receipt.answered) < version_tuple(min_version)
+        ):
+            return None
+        return receipt
+
     def emission(self) -> tuple[tuple[str, ...], dict[str, str]]:
         """PATH entries and environment variables this toolenv contributes.
 
@@ -436,6 +483,7 @@ class Toolenv:
         names: tuple[str, ...] = (),
         lock_path: Path | None = None,
         config_path: Path | None = None,
+        env_bin: Path | None = None,
         progress: Progress = silent,
     ) -> tuple[Materialised, ...]:
         """Provision *lock* into this toolenv, writing links, receipts, and metadata.
@@ -483,12 +531,36 @@ class Toolenv:
             locked = lock.tools[name]
             listed = catalogue.listed(name)
             floor, site = listed.min_version, ""
-            asked = floor_map.get(name) if listed.kind == "system-check" else None
+            asked = (
+                floor_map.get(name)
+                if (listed.kind == "system-check" or locked.env)
+                else None
+            )
             if asked is not None and (
                 not floor or version_key(asked[0]) > version_key(floor)
             ):
                 floor, site = asked
             note = ""
+            if locked.env:
+                fresh_env = self._fresh_env_receipt(
+                    name, locked.version, env_bin, floor
+                )
+                if fresh_env is not None:
+                    done_by_name[name] = Materialised(fresh_env, False)
+                    continue
+                pending_meta[name] = (floor, site, None, "")
+                requests.append(
+                    SupplyRequest(
+                        name,
+                        "env",
+                        locked.version,
+                        None,
+                        package=listed.package,
+                        min_version=floor,
+                        env_bin=env_bin,
+                    )
+                )
+                continue
             if locked.allow_host:
                 fresh = self._fresh_host_receipt(name)
                 if fresh is not None:
@@ -598,6 +670,21 @@ class Toolenv:
                 done.append(Materialised(None, False, reason))
                 continue
             ensured = outcome.ensured
+            if locked.env:
+                found_exe = ensured.tool_dir / ensured.deployment.entry_points[0]
+                receipt = ToolReceipt(
+                    name,
+                    ensured.version,
+                    host,
+                    "env",
+                    "none",
+                    tool_dir=str(ensured.tool_dir),
+                    source="env",
+                    answered=ensured.answered,
+                    stamp=_stamp(found_exe),
+                )
+                done.append(Materialised(receipt, False, note=note))
+                continue
             mode = mode_of(
                 modes,
                 name,
@@ -701,10 +788,24 @@ class Toolenv:
             if receipt is None:
                 results[name] = f"no receipt for {locked.version}"
                 continue
+            if locked.env and receipt.source != "env":
+                results[name] = f"receipt is from {receipt.source}, lock requires env"
+                continue
+            if not locked.env and receipt.source == "env":
+                results[name] = "receipt is from env, lock requires store"
+                continue
             if receipt.version != locked.version:
                 results[name] = f"receipt {receipt.version}, lock {locked.version}"
                 continue
-            if receipt.source != "host":
+            if (
+                receipt.source == "env"
+                and receipt.stamp.get("path")
+                and Path(receipt.stamp["path"]).is_file()
+                and _stamp(Path(receipt.stamp["path"])) != receipt.stamp
+            ):
+                results[name] = "env binary changed since receipt was written"
+                continue
+            if receipt.source not in ("host", "env"):
                 expected = locked.hosts.get(receipt.host)
                 if expected is not None and str(expected) != receipt.deployment:
                     rec_disp = (

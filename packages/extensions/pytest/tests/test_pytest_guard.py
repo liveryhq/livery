@@ -117,14 +117,25 @@ def test_the_environment_variable_admits_without_the_option(
 
 def test_addoption_registers_as_livery_and_the_plugin_rides_pytest11() -> None:
     added: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    inis: list[tuple[tuple[object, ...], dict[str, object]]] = []
     parser = SimpleNamespace(
-        addoption=lambda *args, **kwargs: added.append((args, kwargs))
+        addoption=lambda *args, **kwargs: added.append((args, kwargs)),
+        addini=lambda *args, **kwargs: inis.append((args, kwargs)),
     )
-    _guard.pytest_addoption(parser)  # type: ignore[arg-type]
+    # With cacheprovider loaded, cache_dir is owned by pytest itself.
+    pm_with_cache = SimpleNamespace(has_plugin=lambda name: name == "cacheprovider")
+    _guard.pytest_addoption(parser, pm_with_cache)  # type: ignore[arg-type]
     assert len(added) == 1
     assert added[0][0] == (_guard.FLAG,)
     assert added[0][1]["action"] == "store_true"
     assert added[0][1]["default"] is False
+    assert inis == []
+
+    # With cacheprovider disabled, guard registers cache_dir so strict_config passes.
+    pm_no_cache = SimpleNamespace(has_plugin=lambda _name: False)
+    _guard.pytest_addoption(parser, pm_no_cache)  # type: ignore[arg-type]
+    assert len(inis) == 1
+    assert inis[0][0][0] == "cache_dir"
 
     names = {ep.value for ep in entry_points(group="pytest11")}
     assert "livery.extensions.pytest._guard" in names

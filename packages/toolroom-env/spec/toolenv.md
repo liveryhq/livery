@@ -52,11 +52,13 @@ Each receipt is UTF-8 JSON with `schema = 1` and fields:
 - `env`: map of environment variables exported on activation (`$package`
   expanded)
 - `entry_points`: executable basenames expected to run
-- `source`: `"store"` (default) or `"host"` (when served via
-  `allow-host`)
-- `answered`: version string reported by a host or `system-check` probe
-- `stamp`: `{path, size, mtime}` file-stat identity for `host`-served
-  receipts
+- `source`: `"store"` (default), `"host"` (when served via
+  `allow-host`), or `"env"` (when probed from the workspace's language
+  environment)
+- `answered`: version string reported by a host, `env`, or
+  `system-check` probe
+- `stamp`: `{path, size, mtime}` file-stat identity for `host` and
+  `env` receipts
 
 ## `host-allowed` stat caching
 

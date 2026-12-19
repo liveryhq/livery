@@ -424,3 +424,5 @@ def test_layout_scoping_and_dependency_closure_edge_cases(tmp_path: Path) -> Non
     )
     _layout.pytest_configure(empty_cfg)  # type: ignore[arg-type]
     assert cleanups == []
+    # Direct sessionstart without a stashed configure result falls back to reading.
+    _layout.pytest_sessionstart(SimpleNamespace(config=empty_cfg))  # type: ignore[arg-type]

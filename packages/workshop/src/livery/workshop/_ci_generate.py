@@ -11,7 +11,7 @@ YAML, permissions, and pinned action SHAs.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -596,8 +596,10 @@ def _expand_lock_runtimes(names: Sequence[str], lock: Any) -> tuple[str, ...]:
         matched = _match_lock_name(raw, lock.tools)
         if not matched or matched in found:
             continue
-        found.add(matched)
         entry = lock.tools[matched]
+        if entry.env:
+            continue
+        found.add(matched)
         graph = entry.graph
         if graph is not None and graph.by and graph.format != "pylock":
             runtime = graph.by.split()[0]
@@ -1339,12 +1341,14 @@ def generated_files(root: Path) -> dict[Path, str]:
     return {root / relative: content for relative, content in generate(root).items()}
 
 
-def retired_files(root: Path) -> tuple[Path, ...]:
+def retired_files(
+    root: Path, *, owned: Collection[str] | None = None
+) -> tuple[Path, ...]:
     """The generated workflow and pin files under *root* this emission does not own."""
     from livery.workshop._isolated import PINS_DIR
 
     found: list[Path] = []
-    owned = set(generate(root))
+    owned_set = set(owned) if owned is not None else set(generate(root))
     for directory, pattern in (
         (".github/workflows", "*.yml"),
         (".gitea/workflows", "*.yml"),
@@ -1355,7 +1359,7 @@ def retired_files(root: Path) -> tuple[Path, ...]:
             continue
         for path in sorted(folder.glob(pattern)):
             relative = path.relative_to(root).as_posix()
-            if relative in owned:
+            if relative in owned_set:
                 continue
             try:
                 head = path.read_text("utf-8", errors="replace")[: len(GENERATED_MARK)]

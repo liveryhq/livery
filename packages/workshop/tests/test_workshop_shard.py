@@ -649,3 +649,92 @@ def test_the_shard_file_round_trips_under_the_workshop_directory(
     assert left.before == before
     assert left.suites == ("tests", "packages/b")
     assert _shard.marker_fields(left)["suites"] == ["tests", "packages/b"]
+
+
+def test_read_durations_matches_head_by_scope_without_cross_scope_poisoning(
+    work: Path,
+) -> None:
+    """Affected and full runs read scope-matched heads while sharing item durations."""
+    from livery.workshop import _scope
+
+    ref = _shard.DURATIONS.series(LEG).ref
+    files = {
+        "r1.json": json.dumps(
+            {
+                "schema": _shard.SCHEMA,
+                "when": _stamp(5),
+                "run": "1",
+                "scope": "full",
+                "head": 420.0,
+                "items": {"a.py": 10.0, "b.py": 20.0},
+            }
+        ),
+        "r2.json": json.dumps(
+            {
+                "schema": _shard.SCHEMA,
+                "when": _stamp(4),
+                "run": "2",
+                "head": 400.0,  # legacy untagged full row
+                "items": {"a.py": 12.0, "b.py": 22.0},
+            }
+        ),
+        "r3.json": json.dumps(
+            {
+                "schema": _shard.SCHEMA,
+                "when": _stamp(3),
+                "run": "3",
+                "scope": "affected",
+                "head": 12.0,
+                "items": {"a.py": 11.0},
+            }
+        ),
+        "r4.json": json.dumps(
+            {
+                "schema": _shard.SCHEMA,
+                "when": _stamp(2),
+                "run": "4",
+                "scope": "affected",
+                "head": 8.0,
+                "items": {"a.py": 9.0},
+            }
+        ),
+    }
+    assert git.put(state_store(work), ref, files, message="scoped durations") == ""
+    bound = datetime.now(UTC) + timedelta(hours=1)
+
+    # Affected run (inferred from fm-gate.json): head from affected rows only (10s),
+    # NOT 400-420s full head, while b.py duration is still read from earlier full rows.
+    _scope.write_marker(work, _scope.AFFECTED, ("packages/a",), leg=LEG)
+    aff_items, aff_head, aff_rows, why = _shard.read_durations(work, LEG, before=bound)
+    assert why == ""
+    assert aff_head == 10.0
+    assert aff_items == {"a.py": 10.5, "b.py": 21.0}
+    assert set(aff_rows) == {"r1.json", "r2.json", "r3.json", "r4.json"}
+
+    # Full run: head reads full + legacy rows (410s), ignoring affected rows.
+    _scope.write_marker(work, _scope.FULL, (), leg=LEG)
+    full_items, full_head, _full_rows, why_full = _shard.read_durations(
+        work, LEG, before=bound
+    )
+    assert why_full == ""
+    assert full_head == 410.0
+    assert full_items == {"a.py": 10.5, "b.py": 21.0}
+
+    # Affected run before any affected row exists: head falls back to 0.0, never 420s.
+    only_full = {"r1.json": files["r1.json"], "r2.json": files["r2.json"]}
+    assert (
+        git.put(
+            state_store(work),
+            ref,
+            only_full,
+            message="full only",
+            remove=("r3.json", "r4.json"),
+        )
+        == ""
+    )
+    items_cold, head_cold, _rows_cold, why_cold = _shard.read_durations(
+        work, LEG, before=bound, scope="affected"
+    )
+    assert why_cold == ""
+    assert head_cold == 0.0
+    assert items_cold == {"a.py": 11.0, "b.py": 21.0}

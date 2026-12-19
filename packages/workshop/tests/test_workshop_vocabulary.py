@@ -63,6 +63,7 @@ RUNTIME: dict[tuple[str, str], tuple[int, str]] = {
         "a uv member's manifest the sibling fix wrote, which moves the lock",
     ),
     ("_sync", "pyproject.toml"): (2, "the uv workspace the lock follows"),
+    ("_words", "python"): (1, "the venv's interpreter placeholder for steps"),
     ("testing._conformance", "pyproject.toml"): (3, "the root pyproject's fragments"),
 }
 

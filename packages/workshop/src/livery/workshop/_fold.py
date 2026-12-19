@@ -932,6 +932,7 @@ def _folded_row(
         lambda: {"tests_ms": 0.0, "tests": 0}
     )
     per_item: dict[str, float] = defaultdict(float)
+    per_item_tests: dict[str, int] = defaultdict(int)
     slowest: list[dict[str, Any]] = []
     for ref in chosen:
         row = ref.row or {}
@@ -953,6 +954,10 @@ def _folded_row(
         for name, seconds in timed.items() if isinstance(timed, dict) else ():
             if isinstance(seconds, int | float):
                 per_item[str(name)] = round(per_item[str(name)] + float(seconds), 1)
+        counted: Any = row.get("item_tests")
+        for name, count in counted.items() if isinstance(counted, dict) else ():
+            if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+                per_item_tests[str(name)] += count
         slow: Any = row.get("slowest")
         if isinstance(slow, list):
             slowest.extend(item for item in slow if isinstance(item, dict))
@@ -999,6 +1004,8 @@ def _folded_row(
             },
         }
     )
+    if per_item_tests:
+        folded["item_tests"] = dict(sorted(per_item_tests.items()))
     return folded
 
 

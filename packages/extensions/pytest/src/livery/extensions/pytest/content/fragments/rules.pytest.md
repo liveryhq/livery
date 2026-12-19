@@ -13,3 +13,7 @@
   wall-clock assertions on healthy code.
 - Wall-clock latency budgets and regression profiling belong in
   `fm ci.scale` and `fm ci.timings`, not in pytest assertions.
+- Split multi-test files (`tests > 1`) whose wall time exceeds 15 s on Ubuntu or
+  30 s on Windows into smaller cohesive modules so sharding and per-file selection
+  distribute work evenly; check `fm ci.balance` and `fm ci.narrowing` for flagged
+  files.

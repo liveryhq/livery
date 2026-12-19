@@ -554,7 +554,8 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
     out_pr = capsys.readouterr().out
     assert [p.path for p in judged_pr] == ["packages/ml"]
     assert (
-        "packages/ml/tests/gpu/test_cuda.py on check-linux-gpu-3.14: reused" in out_pr
+        "packages/ml on check-linux-gpu-3.14: reused rollup (1 unit(s)), main's record"
+        in out_pr
     )
     pr_unioned = read_union(work)
     assert pr_unioned is not None

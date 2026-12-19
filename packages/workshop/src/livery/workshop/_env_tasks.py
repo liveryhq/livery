@@ -201,9 +201,8 @@ def apply_entry(root: Path, environ: MutableMapping[str, str]) -> tuple[str, ...
     own environment ([livery.workshop._env_tasks.sync_first][]). The
     emission leads PATH in its own order, the venv's bin first and the
     tools after it, and the rest of PATH follows; an entry the emission
-    names moves to its place in front, since a tool directory ahead of
-    the venv would shadow the venv's pytest and mypy with the store's
-    plain ones. A variable *environ* already has wins, as the cascade's
+    names moves to its place in front, so the venv's own binaries stay
+    ahead of store tools. A variable *environ* already has wins, as the cascade's
     do, and what the hook contributes is remembered in `_APPLIED`. A
     receipts directory holding a file that is not a receipt costs the
     tools' half alone, said on stderr, never the command. Idempotent: a
@@ -738,8 +737,7 @@ def github_persist(
             # written ends up first on PATH. Written last to first, the
             # emission's order holds: the venv's bin ahead of the
             # receipts' directories, as `eval "$(fm env.emit posix)"`
-            # puts them, so the venv's pytest and mypy keep winning over
-            # the store's copies of the same names.
+            # puts them, so the venv's binaries stay ahead of store tools.
             for entry in reversed(delta.paths):
                 handle.write(f"{entry}\n")
                 written.append(f"PATH+{entry}")
@@ -1020,9 +1018,11 @@ def tool_profile(root: Path) -> tuple[str, ...]:
 
 
 def served_by(receipt: ToolReceipt) -> str:
-    """Who serves *receipt*'s tool: the host at the version it printed, or the store."""
+    """Who serves *receipt*'s tool: the host, the workspace env, or the store."""
     if receipt.source == "host":
         return f"host {receipt.answered}".rstrip()
+    if receipt.source == "env":
+        return f"env {receipt.version}".rstrip()
     return f"store {receipt.version}"
 
 

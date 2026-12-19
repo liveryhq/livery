@@ -46,5 +46,12 @@ ignore_errors = True
 # -- workshop: end sections --
 ```
 
-The extension adds mypy to the dev group too, since mypy reads the
-members' own stubs from the environment.
+By default the step runs mypy from the tool store and points it at the
+workspace virtual environment via `--python-executable`. Workspaces that
+load in-process mypy plugins from `.venv` can opt in to installing mypy
+into the dev dependency group instead:
+
+```toml
+[phases.typecheck.mypy]
+in-venv = true
+```

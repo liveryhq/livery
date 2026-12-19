@@ -170,16 +170,38 @@ def _package_dirs(root: Path) -> frozenset[str]:
 
 
 def _extension_providers(root: Path, packages: Sequence[Package]) -> tuple[str, ...]:
-    from livery.workshop._extensions import extension_names, extension_provider
+    from livery.workshop import _extensions
 
     if not (root / "workshop.toml").is_file() or not packages:
         return ()
+    pkg_tuple = tuple(packages)
+    if (
+        _extensions.extension_provider is _extensions._EXTENSION_PROVIDER  # pyright: ignore[reportPrivateUsage]
+    ):
+        resolved_packages = tuple(
+            (pkg.directory.resolve(), pkg.path) for pkg in pkg_tuple
+        )
+        return tuple(
+            sorted(
+                {
+                    provider
+                    for name in _extensions.extension_names(root)
+                    if (
+                        provider := provider_of(
+                            _extensions.extension_package(name),
+                            pkg_tuple,
+                            resolved_packages=resolved_packages,
+                        )
+                    )
+                }
+            )
+        )
     return tuple(
         sorted(
             {
                 provider
-                for name in extension_names(root)
-                if (provider := extension_provider(name, tuple(packages)))
+                for name in _extensions.extension_names(root)
+                if (provider := _extensions.extension_provider(name, pkg_tuple))
             }
         )
     )
@@ -329,7 +351,12 @@ def reads(inputs: Inputs, root: Path, path: str) -> bool:
     return bool(index.matched(inputs.reads))
 
 
-def provider_of(extension: str, packages: tuple[Package, ...]) -> str:
+def provider_of(
+    extension: str,
+    packages: tuple[Package, ...],
+    *,
+    resolved_packages: Sequence[tuple[Path, str]] | None = None,
+) -> str:
     """The member package whose sources ship *extension*, by its path; empty if none.
 
     An extension installed from an index has no member: its code moves
@@ -344,11 +371,18 @@ def provider_of(extension: str, packages: tuple[Package, ...]) -> str:
     places = [*(spec.submodule_search_locations or ())]
     if spec.origin:
         places.append(str(Path(spec.origin).parent))
+    if not places:
+        return ""
+    targets = (
+        resolved_packages
+        if resolved_packages is not None
+        else tuple((package.directory.resolve(), package.path) for package in packages)
+    )
     for place in places:
         resolved = Path(place).resolve()
-        for package in packages:
-            if resolved.is_relative_to(package.directory.resolve()):
-                return package.path
+        for pkg_dir, pkg_path in targets:
+            if resolved.is_relative_to(pkg_dir):
+                return pkg_path
     return ""
 
 

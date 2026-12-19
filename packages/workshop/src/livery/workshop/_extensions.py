@@ -778,6 +778,9 @@ def extension_provider(extension: str, packages: tuple[Package, ...]) -> str:
     return provider_of(extension_package(extension), packages)
 
 
+_EXTENSION_PROVIDER = extension_provider
+
+
 def extension_names(start: Path | None = None) -> tuple[str, ...]:
     """The extensions the workspace installs and mounts, in mount order.
 
@@ -2305,55 +2308,80 @@ def composition_problems(root: Path) -> list[str]:
     one of its members, since a set is closed under requires.
     """
     from livery.workshop._composition import canonical, implied
+    from livery.workshop._declaration import installed_provides
     from livery.workshop._phases import lifecycle_phases, phase_problems, phase_steps
 
     problems: list[str] = []
     inert: dict[str, str] = {}
     scope = frozenset(installed_set(root))
     req_lookup = _requires_lookup()
+    phases_to_check = lifecycle_phases(within=scope)
+    scoped_provides: dict[str, frozenset[str]] | None = None
+    unscoped_cache: dict[str, frozenset[str]] | None = None
+
+    def _get_unscoped_provides() -> dict[str, frozenset[str]]:
+        nonlocal unscoped_cache
+        if unscoped_cache is None:
+            unscoped_cache = installed_provides()
+        return unscoped_cache
+
+    verdicts: dict[tuple[str, ...], list[str]] = {}
     for contract, listed in _package_lists(root):
         if not _composable(listed):
             continue
         where = contract.parent.relative_to(root).as_posix()
-        names = list(listed)
-        members = closure(names, req_lookup)
-        for name in members:
-            found = req_lookup(name)
-            for needed in found.requires if found is not None else ():
-                if req_lookup(needed) is None:
-                    problems.append(
-                        f"{where}: {name} requires {needed}, which no installed"
-                        f" distribution declares in {GROUP}; install it"
+        list_key = tuple(listed)
+        suffixes = verdicts.get(list_key)
+        if suffixes is None:
+            if scoped_provides is None:
+                scoped_provides = installed_provides(within=scope)
+            suffixes = []
+            names = list(list_key)
+            members = closure(names, req_lookup)
+            for name in members:
+                found = req_lookup(name)
+                for needed in found.requires if found is not None else ():
+                    if req_lookup(needed) is None:
+                        suffixes.append(
+                            f"{name} requires {needed}, which no installed"
+                            f" distribution declares in {GROUP}; install it"
+                        )
+            for phase in phases_to_check:
+                steps = phase_steps(phase, members, installed_declaration)
+                suffixes.extend(
+                    phase_problems(
+                        phase,
+                        steps,
+                        within=scope,
+                        provides_by_phase=scoped_provides,
+                        unscoped_provides=_get_unscoped_provides,
                     )
-        for phase in lifecycle_phases(within=scope):
-            steps = phase_steps(phase, members, installed_declaration)
-            problems += [
-                f"{where}: {line}"
-                for line in phase_problems(phase, steps, within=scope)
-            ]
-        required = implied(members, installed_declaration)
-        for name in dict.fromkeys(names):
-            if name in required:
-                continue
-            if name not in inert:
-                inert[name] = why_inert(name, within=scope)
-            if inert[name]:
-                problems.append(
-                    f"{where}: `extensions` lists {name}, which composes nothing in a"
-                    f" package: {inert[name]}; list it in [workspace] extensions,"
-                    " where the gate's --fix moves it"
                 )
-        try:
-            wanted = canonical(names, installed_declaration)
-        except OrderCycle as error:
-            problems.append(f"{where}: {error}")
-            continue
-        if tuple(names) != wanted:
-            problems.append(
-                f"{where}: `extensions` is {_spelled(names)}, and its canonical list"
-                f" is {_spelled(wanted)}{_why(names, wanted)}; the gate's --fix"
-                " rewrites it"
-            )
+            required = implied(members, installed_declaration)
+            for name in dict.fromkeys(names):
+                if name in required:
+                    continue
+                if name not in inert:
+                    inert[name] = why_inert(name, within=scope)
+                if inert[name]:
+                    suffixes.append(
+                        f"`extensions` lists {name}, which composes nothing in a"
+                        f" package: {inert[name]}; list it in [workspace] extensions,"
+                        " where the gate's --fix moves it"
+                    )
+            try:
+                wanted = canonical(names, installed_declaration)
+            except OrderCycle as error:
+                suffixes.append(str(error))
+            else:
+                if list_key != wanted:
+                    suffixes.append(
+                        f"`extensions` is {_spelled(names)}, and its canonical list"
+                        f" is {_spelled(wanted)}{_why(names, wanted)}; the gate's --fix"
+                        " rewrites it"
+                    )
+            verdicts[list_key] = suffixes
+        problems.extend(f"{where}: {line}" for line in suffixes)
     return problems
 
 

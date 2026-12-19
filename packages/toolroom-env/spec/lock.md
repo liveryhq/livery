@@ -47,6 +47,7 @@ macos-arm = "sha256:..."
    - `version` (required string)
    - `on = [...]` (omitted when equal to top-level `hosts`)
    - `allow-host = true` (omitted when false)
+   - `env = true` (omitted when false; forbids `[tools.<name>.graph]`)
    - `optional = true` (omitted when false)
    - `source` (omitted when empty)
 5. `[tools.<name>.hosts]` appears when the tool has host deployment

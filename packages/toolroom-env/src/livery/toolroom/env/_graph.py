@@ -264,6 +264,9 @@ def with_graphs(
     tools: dict[str, Locked] = {}
     notes: list[str] = []
     for name, locked in lock.tools.items():
+        if locked.env:
+            tools[name] = replace(locked, graph=None)
+            continue
         try:
             listed = catalogue.listed(name)
         except CatalogueError:

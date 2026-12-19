@@ -25,14 +25,29 @@ FLAG = "--as-livery"
 VARIABLE = "LIVERY_PYTEST"
 
 
-def pytest_addoption(parser: pytest.Parser) -> None:
-    """Add ``--as-livery``, admitting a run started by the workshop or editor."""
+def pytest_addoption(
+    parser: pytest.Parser,
+    pluginmanager: pytest.PytestPluginManager,
+) -> None:
+    """Add ``--as-livery``, admitting a run started by the workshop or editor.
+
+    When ``cacheprovider`` is disabled (for example via ``-p no:cacheprovider``
+    in single-file item runs), also register ``cache_dir`` so the rendered
+    ``pytest.toml`` key does not trigger ``PytestConfigWarning`` or fail
+    strict configuration validation.
+    """
     parser.addoption(
         FLAG,
         action="store_true",
         default=False,
         help="run pytest under the workshop's guard; fm test and VS Code pass it",
     )
+    if not pluginmanager.has_plugin("cacheprovider"):
+        parser.addini(
+            "cache_dir",
+            "cache directory path",
+            default=".pytest_cache",
+        )
 
 
 def pytest_configure(config: pytest.Config) -> None:

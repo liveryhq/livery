@@ -76,7 +76,21 @@ from livery import git
 from livery.footman import fail
 from livery.workshop._ci_context import state_store
 from livery.workshop._contract import load_contract
-from livery.workshop._metrics import SERIES, TEST_PHASE, gate_steps, tests_ms
+from livery.workshop._metrics import (
+    SERIES,
+    TEST_PHASE,
+    gate_steps,
+    read_tail,
+    read_tail_window,
+    tests_ms,
+)
+from livery.workshop._narrowing_report import (
+    SplitCandidate,
+    _read_leg_duration_stats,
+    find_split_candidates,
+    render_split_advisory,
+    split_threshold_seconds,
+)
 from livery.workshop._triggers import pull_request_runners, shard_counts, shards_max
 
 #: The step the forge times for the gate's own call. Every other step
@@ -106,17 +120,19 @@ HYSTERESIS = 0.10
 #: that ``[ci] affected-legs`` must save on a median pull request to pay off.
 SELECTIVE_OVERHEAD = 30.0
 
-#: Expected share of a multi-file suite's test wall skipped by per-item
-#: ``[tests] selection = "on"`` when a change lands inside its closure.
-SELECTION_SHARE = 0.50
+#: Minimum selectable test files a package suite needs before per-item
+#: ``[tests] selection = "on"`` can be proposed.
+MIN_SELECTION_ITEMS = 3
 
-#: Base wall savings (in seconds) required before splitting a package suite
-#: into per-item ``[tests] selection = "on"`` rows and isolated runs.
-SELECTION_BASE_COST = 20.0
+#: Neutral cold-start skip-share prior used only when neither ``measures``
+#: nor narrowed ``metrics`` rows exist yet.
+_COLD_START_SKIP_SHARE = 0.50
 
-#: Marginal wall cost (in seconds) added per extra test-file item row under
-#: ``[tests] selection = "on"``.
-SELECTION_ITEM_COST = 0.35
+#: Progressive tail-read batch sizes for ``metrics`` in `read`.
+_BALANCE_TAIL_BATCHES = (50, 150)
+
+#: Maximum newest ``measures`` rows read when calibrating selection share.
+_MEASURES_TAIL_LIMIT = 200
 
 #: The comment written above a key the balancer adds to the contract.
 COMMENTS = {
@@ -328,13 +344,68 @@ def _full_green(job: Mapping[str, Any]) -> bool:
     )
 
 
+def _traced_check_ms(job: Mapping[str, Any]) -> float:
+    """Traced gate wall inside the ``Check`` step, in ms; 0 when unavailable."""
+    total = _number(job.get("total_ms"))
+    if total is not None and total > 0.0:
+        return total
+    tasks = job.get("tasks")
+    if isinstance(tasks, Mapping):
+        check = _number(tasks.get("check"))
+        if check is not None and check > 0.0:
+            return check
+    return 0.0
+
+
+def _untraced_check_ms(job: Mapping[str, Any]) -> float:
+    """Untraced overhead inside the ``Check`` step, in ms; 0 when unavailable."""
+    traced = _traced_check_ms(job)
+    if traced <= 0.0:
+        return 0.0
+    raw_steps = job.get("steps")
+    call_ms = sum(
+        _number(step.get("ms")) or 0.0
+        for step in raw_steps or []
+        if isinstance(step, Mapping) and step.get("name") == CALL_STEP
+    )
+    if call_ms <= 0.0:
+        return 0.0
+    return max(0.0, call_ms - traced)
+
+
 def _fixed_ms(job: Mapping[str, Any]) -> float:
-    """The forge's steps of *job* except the call, summed; an untimed step is 0."""
-    total = 0.0
-    for step in job.get("steps") or []:
-        if isinstance(step, Mapping) and step.get("name") != CALL_STEP:
-            total += _number(step.get("ms")) or 0.0
-    return total
+    """Fixed per-shard overhead in ms: non-``Check`` steps plus untraced ``Check`` wall.
+
+    Untraced ``Check`` overhead covers wrapper work inside the ``Check`` step
+    outside the profiled gate trace. When forge step timings are absent, falls
+    back to ``wall_ms - traced``.
+    """
+    traced = _traced_check_ms(job)
+    raw_steps = job.get("steps")
+    steps = [step for step in raw_steps or [] if isinstance(step, Mapping)]
+    if steps:
+        other = 0.0
+        call_ms = 0.0
+        for step in steps:
+            ms = _number(step.get("ms")) or 0.0
+            if step.get("name") == CALL_STEP:
+                call_ms += ms
+            else:
+                other += ms
+        untraced = max(0.0, call_ms - traced) if call_ms > 0.0 and traced > 0.0 else 0.0
+        return other + untraced
+    wall_ms = _number(job.get("wall_ms"))
+    if wall_ms is not None and wall_ms > 0.0 and traced > 0.0:
+        return max(0.0, wall_ms - traced)
+    return 0.0
+
+
+def _other_ms(job: Mapping[str, Any], steps: Mapping[str, float]) -> float:
+    """Wall-clock ms of unsplit (non-test) gate steps: ``unsplit_ms`` union or sum."""
+    recorded = _number(job.get("unsplit_ms"))
+    if recorded is not None and recorded >= 0.0:
+        return recorded
+    return sum(ms for key, ms in steps.items() if not key.startswith(TEST_PHASE))
 
 
 @dataclass(frozen=True)
@@ -363,7 +434,7 @@ def _measure(shards: Sequence[Mapping[str, Any]]) -> _Measures | None:
         speeds.append(tests / test_ms)
         total += tests
     steps = gate_steps(shards[0])
-    other = sum(ms for key, ms in steps.items() if not key.startswith(TEST_PHASE))
+    other = _other_ms(shards[0], steps)
     return _Measures(
         _fixed_ms(shards[0]) / 1000.0,
         other / 1000.0,
@@ -397,7 +468,7 @@ def _measure_folded(job: Mapping[str, Any]) -> _Measures | None:
     first_tests = tests_ms(first_sub.get("packages"))
     if test_ms <= 0 or total <= 0 or first_tests <= 0:
         return None
-    other = sum(ms for key, ms in steps.items() if not key.startswith(TEST_PHASE))
+    other = _other_ms(job, steps)
     return _Measures(
         _fixed_ms(job) / 1000.0,
         other / 1000.0,
@@ -626,7 +697,7 @@ def _day(entry: Mapping[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class Counts:
-    """One key's count per runner: the contract's, the proposal's, and both walls.
+    """One key's count per runner: the contract's, the proposal's, walls, and runner s.
 
     Attributes:
         key: ``shards`` or ``pull-request-shards``.
@@ -638,6 +709,10 @@ class Counts:
         before: The predicted wall of the slowest leg at the current
             counts, in seconds, over the platforms with enough rows.
         after: The same at the proposed counts.
+        runner_before: Summed predicted runner seconds across all able
+            platforms at the current counts; 0 when omitted.
+        runner_after: Summed predicted runner seconds across all able
+            platforms at the proposed counts; 0 when omitted.
     """
 
     key: str
@@ -646,6 +721,8 @@ class Counts:
     proposed: dict[str, int]
     before: float
     after: float
+    runner_before: float = 0.0
+    runner_after: float = 0.0
 
     @property
     def changed(self) -> bool:
@@ -653,9 +730,35 @@ class Counts:
         return self.proposed != self.current
 
     @property
+    def runner_improved(self) -> bool:
+        """Whether summed runner seconds drop past the hysteresis threshold."""
+        return (
+            self.runner_before > 0.0
+            and (self.runner_before - self.runner_after)
+            > HYSTERESIS * self.runner_before
+        )
+
+    @property
     def moved(self) -> bool:
-        """Whether the wall moves by more than the hysteresis between the two."""
-        return abs(self.after - self.before) > HYSTERESIS * self.before
+        """Whether the wall or summed runner seconds move past the hysteresis."""
+        return (
+            abs(self.after - self.before) > HYSTERESIS * self.before
+            or self.runner_improved
+        )
+
+    @property
+    def runner_acceptable(self) -> bool:
+        """Whether runner seconds drop or buy at least 1 s of wall gain per runner s."""
+        if self.runner_before <= 0.0 and self.runner_after <= 0.0:
+            return True
+        wall_saved = self.before - self.after
+        runner_saved = self.runner_before - self.runner_after
+        if wall_saved > 0.0:
+            return runner_saved >= 0.0 or (-runner_saved) <= wall_saved
+        return (
+            runner_saved > HYSTERESIS * self.runner_before
+            and (-wall_saved) <= runner_saved
+        )
 
     @property
     def table(self) -> dict[str, int]:
@@ -685,6 +788,9 @@ class Balance:
         reason: Why the record proposed nothing; empty when it did.
         rows: The newest-first raw metrics rows read from the store, forwarded
             to ``ci.balance.proposals`` contributors.
+        measures: The newest-first selection measure rows read from the store,
+            used to calibrate per-runner selection thresholds.
+        split_advisories: Slow multi-test files exceeding platform thresholds.
     """
 
     lines: list[str]
@@ -692,6 +798,8 @@ class Balance:
     pull_request: Counts | None = None
     reason: str = ""
     rows: tuple[Mapping[str, Any], ...] = ()
+    measures: tuple[Mapping[str, Any], ...] = ()
+    split_advisories: tuple[SplitCandidate, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -705,6 +813,8 @@ class Verdict:
         what: The wall the decision read, ``run`` or ``pull request``.
         before: That wall at the contract's counts, in seconds.
         after: That wall at the proposed counts.
+        runner_before: Summed predicted runner seconds at the current counts.
+        runner_after: Summed predicted runner seconds at the proposed counts.
     """
 
     tables: dict[str, dict[str, int]] | None
@@ -712,6 +822,8 @@ class Verdict:
     what: str = ""
     before: float = 0.0
     after: float = 0.0
+    runner_before: float = 0.0
+    runner_after: float = 0.0
 
 
 def counts(
@@ -722,7 +834,7 @@ def counts(
     current: Mapping[str, int],
     cap: int,
 ) -> Counts:
-    """One key's counts over *runners*: *current*, the proposal, and both walls.
+    """One key's counts over *runners*: *current*, the proposal, walls, and runner s.
 
     A runner whose platform has too few rows keeps its current count.
     The walls are the slowest leg's among the platforms with enough
@@ -740,6 +852,8 @@ def counts(
         proposed,
         max((wall(r, current[r.os]) for r in able), default=0.0),
         max((wall(r, proposed[r.os]) for r in able), default=0.0),
+        sum(runner_seconds(r, current[r.os]) for r in able),
+        sum(runner_seconds(r, proposed[r.os]) for r in able),
     )
 
 
@@ -761,16 +875,111 @@ def _cap(ci: dict[str, Any], cap: int) -> int:
     return cap
 
 
+def split_advisories(
+    root: Path,
+    *,
+    runners: Sequence[str],
+    measured: Sequence[Reading] = (),
+    store: git.StateStore | None = None,
+) -> tuple[SplitCandidate, ...]:
+    """Collect slow multi-test file advisories for configured check legs."""
+    from livery.workshop._shard import DURATIONS
+
+    target_store = state_store(root) if store is None else store
+    legs: list[str] = []
+    seen_slugs: set[str] = set()
+    for reading in measured:
+        if reading.os not in runners or split_threshold_seconds(reading.os) is None:
+            continue
+        leg = f"check-{reading.os}-{reading.python}"
+        slug = git.slug(leg)
+        if slug not in seen_slugs:
+            seen_slugs.add(slug)
+            legs.append(leg)
+    try:
+        listed = DURATIONS.listed(target_store)
+    except git.GitError:
+        listed = None
+    for key in listed or ():
+        leg = key[0]
+        slug = git.slug(leg)
+        if (
+            slug not in seen_slugs
+            and split_threshold_seconds(leg) is not None
+            and any(git.slug(runner) in slug or runner in leg for runner in runners)
+        ):
+            seen_slugs.add(slug)
+            legs.append(leg)
+    candidates: list[SplitCandidate] = []
+    for leg in legs:
+        try:
+            durations, item_tests = _read_leg_duration_stats(target_store, leg)
+        except git.GitError:
+            continue
+        if not durations:
+            continue
+        candidates.extend(
+            find_split_candidates(durations, leg=leg, item_tests=item_tests, root=root)
+        )
+    candidates.sort(key=lambda entry: (-entry.duration, entry.item, entry.leg))
+    return tuple(candidates)
+
+
+def _read_measures_tail(store: git.StateStore) -> tuple[Mapping[str, Any], ...]:
+    """Read newest selection measure rows via ``only=``; empty when unavailable."""
+    from livery.workshop._proved import MEASURES
+
+    try:
+        found = read_tail(store, limit=_MEASURES_TAIL_LIMIT, series=MEASURES)
+    except git.GitError:
+        return ()
+    if found.failed:
+        return ()
+    return tuple(row.data for row in found.rows)
+
+
+def _target_runners_if_readable(root: Path) -> tuple[str, ...] | None:
+    """Configured ``[ci] runners`` when ``workshop.toml`` is readable, else None."""
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return None
+    try:
+        ci = load_contract(contract_path).get("ci") or {}
+    except (OSError, ValueError, SystemExit):
+        return None
+    return tuple(str(runner) for runner in ci.get("runners") or ["ubuntu-latest"])
+
+
 def read(root: Path, *, cap: int = 0) -> Balance:
     """Read the record and the contract: what ``fm ci.balance`` prints, and the counts.
 
-    Reads the metrics series and the root contract's ``[ci] runners``,
-    ``[ci] pull-request-runners``, ``[ci] shards``, ``[ci]
+    Reads the newest metrics tail via ``only=`` batches (avoiding full-history
+    blob scans) alongside selection measures and the root contract's ``[ci]
+    runners``, ``[ci] pull-request-runners``, ``[ci] shards``, ``[ci]
     pull-request-shards`` and ``[ci] shards-max``. *cap* is ``--max``,
     zero for the contract's cap. An unreadable series prints its reason
     and proposes nothing; an empty one says so.
     """
-    found = SERIES.rows(state_store(root))
+    target_store = state_store(root)
+    target_runners = _target_runners_if_readable(root)
+
+    def _enough_metrics(seen_rows: Sequence[git.Row]) -> bool:
+        found_readings = readings([row.data for row in seen_rows])
+        if not found_readings:
+            return False
+        by_os: dict[str, int] = {}
+        for item in found_readings:
+            by_os[item.os] = max(by_os.get(item.os, 0), item.seen)
+        if target_runners is not None:
+            return all(by_os.get(runner, 0) >= ROWS_READ for runner in target_runners)
+        return all(seen >= ROWS_READ for seen in by_os.values())
+
+    found = read_tail_window(
+        target_store,
+        batch_sizes=_BALANCE_TAIL_BATCHES,
+        series=SERIES,
+        done=_enough_metrics,
+    )
     if found.failed:
         return Balance(
             [f"  {found.reason}", "  nothing proposed: the record could not be read"],
@@ -796,10 +1005,15 @@ def read(root: Path, *, cap: int = 0) -> Balance:
     pulls = pull_request_runners(ci)
     cap = _cap(ci, cap)
     measured = readings(entries)
+    measure_rows = _read_measures_tail(target_store)
+    advisories = split_advisories(
+        root, runners=runners, measured=measured, store=target_store
+    )
     if not any(r.enough and r.os in runners for r in measured):
         lines.extend(
             report(measured, cap=cap, runners=runners, pull_request_runners=pulls)
         )
+        lines.extend(render_split_advisory(advisories))
         return Balance(
             lines,
             reason=(
@@ -807,6 +1021,8 @@ def read(root: Path, *, cap: int = 0) -> Balance:
                 " steps' wall"
             ),
             rows=tuple(entries),
+            measures=measure_rows,
+            split_advisories=advisories,
         )
     current = shard_counts(ci, key="shards", runners=runners, listed="[ci] runners")
     shards = counts(measured, key="shards", runners=runners, current=current, cap=cap)
@@ -835,7 +1051,15 @@ def read(root: Path, *, cap: int = 0) -> Balance:
             pull_request_current=held,
         )
     )
-    return Balance(lines, shards, pull_request, rows=tuple(entries))
+    lines.extend(render_split_advisory(advisories))
+    return Balance(
+        lines,
+        shards,
+        pull_request,
+        rows=tuple(entries),
+        measures=measure_rows,
+        split_advisories=advisories,
+    )
 
 
 def render(root: Path, *, cap: int = 0) -> list[str]:
@@ -850,13 +1074,14 @@ def judge(balance: Balance) -> Verdict:
     """Decide what a write puts in the contract for *balance*, or why nothing.
 
     Nothing is written when the record proposed nothing, when every
-    count is the contract's, and when the predicted wall at the
-    proposed counts is within the hysteresis of the wall at the
-    contract's counts. The run wall decides, over ``[ci] runners``;
-    when the run's counts are the contract's and only the pull
-    request's differ, the pull request wall decides. Otherwise the
-    tables are ``[ci] shards`` and, when the pull request runners are
-    fewer, ``[ci] pull-request-shards``, both at the proposal.
+    count is the contract's, when the predicted wall and runner seconds
+    stay within the hysteresis of the contract's counts, or when the
+    change inflates runner seconds more than it reduces predicted wall.
+    The run wall decides, over ``[ci] runners``; when the run's counts
+    are the contract's and only the pull request's differ, the pull
+    request wall decides. Otherwise the tables are ``[ci] shards`` and,
+    when the pull request runners are fewer, ``[ci]
+    pull-request-shards``, both at the proposal.
     """
     shards = balance.shards
     if shards is None:
@@ -875,10 +1100,36 @@ def judge(balance: Balance) -> Verdict:
             f" {judged.before:.0f} s to {judged.after:.0f} s, within"
             f" {round(HYSTERESIS * 100)}%",
         )
+    if not judged.runner_acceptable:
+        wall_saved = judged.before - judged.after
+        runner_added = judged.runner_after - judged.runner_before
+        if wall_saved > 0.0:
+            reason = (
+                f"nothing written: runner seconds move from"
+                f" {judged.runner_before:.0f} s to {judged.runner_after:.0f} s"
+                f" (+{runner_added:.0f} s), exceeding the {wall_saved:.0f} s"
+                f" predicted {what} wall gain"
+            )
+        else:
+            reason = (
+                f"nothing written: runner seconds move from"
+                f" {judged.runner_before:.0f} s to {judged.runner_after:.0f} s"
+                f" without justifying the predicted {what} wall change"
+                f" ({judged.before:.0f} s to {judged.after:.0f} s)"
+            )
+        return Verdict(None, reason)
     tables = {"shards": shards.table}
     if pulls is not None:
         tables["pull-request-shards"] = pulls.table
-    return Verdict(tables, "", what, judged.before, judged.after)
+    return Verdict(
+        tables,
+        "",
+        what,
+        judged.before,
+        judged.after,
+        judged.runner_before,
+        judged.runner_after,
+    )
 
 
 #: The ``[ci]`` header, on a line of its own, a comment after it allowed.
@@ -1396,6 +1647,8 @@ def affected_legs_proposal(
 
     if len(suites) < 2:
         saved = 0.0
+        total_runner_saved = 0.0
+        total_overhead = len(able) * SELECTIVE_OVERHEAD
     else:
         walls = package_walls(packages, measured, rows)
         closures = _affected_closures(packages)
@@ -1406,6 +1659,7 @@ def affected_legs_proposal(
         )
         suite_paths = [pkg.path for pkg in suites]
         saved_by_os: list[float] = []
+        runner_saved_by_os: list[float] = []
         for reading in able:
             n_shards = max(1, pr_counts.get(reading.os, 1))
             pkg_os_sum = sum(
@@ -1431,16 +1685,24 @@ def affected_legs_proposal(
                     for path in suite_paths
                 ]
                 aff_median = statistics.median(closure_walls)
-            saved_by_os.append(max(0.0, full_test_wall - aff_median))
+            os_saved = max(0.0, full_test_wall - aff_median)
+            saved_by_os.append(os_saved)
+            runner_saved_by_os.append(os_saved * n_shards)
         saved = max(saved_by_os, default=0.0)
+        total_runner_saved = sum(runner_saved_by_os)
+        total_overhead = len(able) * SELECTIVE_OVERHEAD
 
     if (
         not current
         and len(suites) >= 2
         and saved > SELECTIVE_OVERHEAD * (1 + HYSTERESIS)
+        and total_runner_saved > total_overhead * (1 + HYSTERESIS)
     ):
         wanted = True
-    elif current and saved < SELECTIVE_OVERHEAD * (1 - HYSTERESIS):
+    elif current and (
+        saved < SELECTIVE_OVERHEAD * (1 - HYSTERESIS)
+        or total_runner_saved < total_overhead * (1 - HYSTERESIS)
+    ):
         wanted = False
     else:
         return None, current
@@ -1503,13 +1765,234 @@ def _apply_selection_plan(
         print(f"  {pkg_path}: [tests] selection override removed")
 
 
+@dataclass(frozen=True)
+class SelectionCalibration:
+    """Per-runner calibration for ``[tests] selection = "on"`` cost and benefit.
+
+    Derived from measured ``measures`` and ``metrics`` rows rather than fixed
+    cross-platform constants.
+
+    Attributes:
+        os: Runner label (``ubuntu-latest``, ``windows-latest``, ...).
+        skip_share: Expected fraction of a multi-file suite's test wall skipped
+            when per-item selection narrows an affected run.
+        base_cost: Per-suite overhead (seconds) of maintaining per-item proof
+            and selection rows on this runner.
+        item_cost: Marginal per-item overhead (seconds) per extra selectable
+            test file on this runner.
+        measure_rows: Count of ``measures`` rows contributing to ``skip_share``.
+        metric_rows: Count of green ``metrics`` rows contributing to overhead.
+    """
+
+    os: str
+    skip_share: float
+    base_cost: float
+    item_cost: float
+    measure_rows: int = 0
+    metric_rows: int = 0
+
+
+def _measure_skip_sample(entry: Mapping[str, Any]) -> tuple[str, float] | None:
+    """Extract ``(os, skip_share)`` from one ``measures`` row, or None."""
+    measure = entry.get("measure")
+    if measure is not None and measure != "selected":
+        return None
+    leg = str(entry.get("leg") or "")
+    matched = _LABEL.match(leg)
+    if matched is None:
+        return None
+    items_total = _number(entry.get("items-total")) or 0.0
+    if items_total <= 0.0:
+        return None
+    items_skipped = _number(entry.get("items-skipped")) or 0.0
+    items_selected = _number(entry.get("items-selected")) or 0.0
+    items_ratio = _number(entry.get("items-ratio"))
+    if items_ratio is None:
+        items_ratio = items_selected / items_total
+    seconds_total = _number(entry.get("seconds-total")) or 0.0
+    seconds_skipped = _number(entry.get("seconds-skipped")) or 0.0
+    seconds_ratio = _number(entry.get("seconds-ratio"))
+    use_seconds = (
+        seconds_ratio is not None
+        and seconds_total > 0.0
+        and (items_skipped == 0.0 or seconds_skipped > 0.0 or items_selected == 0.0)
+    )
+    selected_ratio = (
+        seconds_ratio if use_seconds and seconds_ratio is not None else items_ratio
+    )
+    skip_share = max(0.0, min(1.0, 1.0 - selected_ratio))
+    return matched["os"], skip_share
+
+
+def _first_shard_item_count(job: Mapping[str, Any], *, total_items: int) -> int:
+    """Count of test items run on the first shard of *job*, or *total_items*."""
+    shard = job.get("shard")
+    if isinstance(shard, Mapping):
+        listed = shard.get("shards")
+        if isinstance(listed, list | tuple) and listed:
+            first = listed[0]
+            if isinstance(first, Mapping):
+                items = first.get("items")
+                if isinstance(items, int) and not isinstance(items, bool) and items > 0:
+                    return items
+    scope = job.get("scope")
+    if (
+        isinstance(scope, Mapping)
+        and scope.get("scope") == "full"
+        and not scope.get("narrowed")
+    ):
+        return total_items
+    return 0
+
+
+def calibrate_selection(
+    measured: Sequence[Reading],
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    measures: Sequence[Mapping[str, Any]] = (),
+    suite_count: int = 1,
+    total_items: int = 1,
+) -> dict[str, SelectionCalibration]:
+    """Calibrate per-runner selection thresholds from measured metrics and measures.
+
+    Reads actual skipped-work share from ``measures`` rows (falling back to
+    narrowed vs full test-wall ratios in ``metrics``, then a neutral cold-start
+    prior) and per-suite / per-item wrapper overhead from untraced ``Check``
+    wall on green ``metrics`` rows (falling back to runner-scaled fixed setup
+    overhead when untraced ``Check`` wall is zero).
+    """
+    able_by_os: dict[str, Reading] = {}
+    for reading in measured:
+        if reading.enough and reading.os not in able_by_os:
+            able_by_os[reading.os] = reading
+    if not able_by_os:
+        return {}
+
+    skip_by_os: dict[str, list[float]] = defaultdict(list)
+    all_skips: list[float] = []
+    for entry in measures:
+        sample = _measure_skip_sample(entry)
+        if sample is not None:
+            os_name, share = sample
+            skip_by_os[os_name].append(share)
+            all_skips.append(share)
+
+    base_by_os: dict[str, list[float]] = defaultdict(list)
+    item_by_os: dict[str, list[float]] = defaultdict(list)
+    full_tests_by_os: dict[str, list[float]] = defaultdict(list)
+    narrow_tests_by_os: dict[str, list[float]] = defaultdict(list)
+    seen_green: dict[str, int] = defaultdict(int)
+
+    for row in rows:
+        jobs = row.get("jobs")
+        if not isinstance(jobs, Mapping):
+            continue
+        by_platform: dict[tuple[str, str], list[tuple[int, Mapping[str, Any]]]] = (
+            defaultdict(list)
+        )
+        for name, job in jobs.items():
+            if not isinstance(job, Mapping):
+                continue
+            found = _platform(str(name), job)
+            if found is not None and found[0] in able_by_os:
+                by_platform[found[:2]].append((found[2], job))
+        for (os_name, _python), shards in by_platform.items():
+            folded = [job for _, job in shards if isinstance(job.get("shard"), Mapping)]
+            if folded:
+                job = folded[0]
+            else:
+                shards.sort(key=itemgetter(0))
+                job = shards[0][1]
+            if job.get("conclusion") != "success":
+                continue
+            scope = job.get("scope")
+            if not isinstance(scope, Mapping):
+                continue
+            scope_kind = str(scope.get("scope", "") or "")
+            narrowed = bool(scope.get("narrowed"))
+            job_tests = tests_ms(job.get("packages"))
+            if job_tests > 0.0:
+                if scope_kind == "full" and not narrowed:
+                    if len(full_tests_by_os[os_name]) < ROWS_READ:
+                        full_tests_by_os[os_name].append(job_tests)
+                elif (scope_kind == "affected" or narrowed) and len(
+                    narrow_tests_by_os[os_name]
+                ) < ROWS_READ:
+                    narrow_tests_by_os[os_name].append(job_tests)
+            if seen_green[os_name] >= ROWS_READ:
+                continue
+            untraced_ms = _untraced_check_ms(job)
+            if untraced_ms <= 0.0:
+                continue
+            seen_green[os_name] += 1
+            untraced_s = untraced_ms / 1000.0
+            pkgs = job.get("packages")
+            pkg_count = (
+                len(pkgs)
+                if isinstance(pkgs, Mapping) and len(pkgs) > 0
+                else max(1, suite_count)
+            )
+            base_by_os[os_name].append(untraced_s / pkg_count)
+            first_items = _first_shard_item_count(job, total_items=total_items)
+            if first_items > 0:
+                item_by_os[os_name].append(untraced_s / first_items)
+
+    out: dict[str, SelectionCalibration] = {}
+    safe_suites = max(1, suite_count)
+    safe_items = max(1, total_items)
+    for os_name, reading in able_by_os.items():
+        os_skips = skip_by_os.get(os_name, [])
+        if len(os_skips) >= ROWS_NEEDED:
+            skip_share = statistics.median(os_skips)
+            measure_count = len(os_skips)
+        elif len(all_skips) >= ROWS_NEEDED:
+            skip_share = statistics.median(all_skips)
+            measure_count = len(all_skips)
+        elif (
+            len(narrow_tests_by_os[os_name]) >= ROWS_NEEDED
+            and len(full_tests_by_os[os_name]) >= ROWS_NEEDED
+            and statistics.median(full_tests_by_os[os_name]) > 0.0
+        ):
+            ratio = statistics.median(narrow_tests_by_os[os_name]) / statistics.median(
+                full_tests_by_os[os_name]
+            )
+            skip_share = max(0.0, min(1.0, 1.0 - ratio))
+            measure_count = 0
+        else:
+            skip_share = _COLD_START_SKIP_SHARE
+            measure_count = 0
+
+        os_base = base_by_os.get(os_name, [])
+        if len(os_base) >= ROWS_NEEDED:
+            base_cost = statistics.median(os_base)
+        else:
+            base_cost = reading.fixed / max(4, safe_suites)
+
+        os_item = item_by_os.get(os_name, [])
+        if len(os_item) >= ROWS_NEEDED:
+            item_cost = statistics.median(os_item)
+        else:
+            item_cost = (reading.fixed / max(20, safe_items)) / max(1.0, reading.speed)
+
+        out[os_name] = SelectionCalibration(
+            os=os_name,
+            skip_share=round(skip_share, 4),
+            base_cost=round(base_cost, 3),
+            item_cost=round(item_cost, 3),
+            measure_rows=measure_count,
+            metric_rows=len(os_base),
+        )
+    return out
+
+
 def selection_proposal(
     root: Path,
     rows: Sequence[Mapping[str, Any]],
     *,
     affected_enabled: bool,
+    measures: Sequence[Mapping[str, Any]] = (),
 ) -> Proposal | None:
-    """Propose per-package ``[tests] selection`` overrides when net wall improves."""
+    """Propose ``[tests] selection`` overrides when wall and runner time improve."""
     from livery.workshop._contract import (
         _root_tables,  # pyright: ignore[reportPrivateUsage]
     )
@@ -1536,22 +2019,48 @@ def selection_proposal(
     if not able:
         return None
 
+    item_counts = {pkg.path: _count_suite_items(root, pkg) for pkg in suites}
+    calibrations = calibrate_selection(
+        able,
+        rows,
+        measures=measures,
+        suite_count=len(suites),
+        total_items=max(1, sum(item_counts.values())),
+    )
     walls = package_walls(packages, measured, rows)
     qualifying: set[str] = set()
     for pkg in suites:
         if not affected_enabled or not holds_runtime_language(pkg):
             continue
-        k = _count_suite_items(root, pkg)
-        if k < 2:
+        k = item_counts[pkg.path]
+        if k < MIN_SELECTION_ITEMS:
             continue
-        max_wall = max(walls.get(pkg.path, {}).values(), default=0.0)
-        benefit = SELECTION_SHARE * ((k - 1) / k) * max_wall
-        cost = SELECTION_BASE_COST + SELECTION_ITEM_COST * (k - 1)
+        pkg_walls = walls.get(pkg.path, {})
+        per_runner: list[tuple[float, float]] = []
+        for reading in able:
+            cal = calibrations.get(reading.os)
+            w = pkg_walls.get(reading.os, 0.0)
+            if cal is None or w <= 0.0:
+                continue
+            benefit_r = cal.skip_share * ((k - 1) / k) * w
+            cost_r = cal.base_cost + cal.item_cost * (k - 1)
+            per_runner.append((benefit_r, cost_r))
+        if not per_runner:
+            continue
+        total_benefit = sum(b for b, _ in per_runner)
+        total_cost = sum(c for _, c in per_runner)
         if pkg.test_selection == "on":
-            if benefit >= cost * (1 - HYSTERESIS):
+            factor = 1.0 - HYSTERESIS
+            if total_benefit >= total_cost * factor and any(
+                b >= c * factor for b, c in per_runner
+            ):
                 qualifying.add(pkg.path)
-        elif benefit > cost * (1 + HYSTERESIS):
-            qualifying.add(pkg.path)
+        else:
+            factor = 1.0 + HYSTERESIS
+            if total_benefit > total_cost * factor and any(
+                b > c * factor for b, c in per_runner
+            ):
+                qualifying.add(pkg.path)
 
     raw_root_tests = _root_tables(contract_path).get("tests") or {}
     raw_root_sel = (
@@ -1629,7 +2138,10 @@ def collect_proposals(
         if aff_prop is not None:
             proposals.append(aff_prop)
         sel_prop = selection_proposal(
-            root, effective_rows, affected_enabled=aff_enabled
+            root,
+            effective_rows,
+            affected_enabled=aff_enabled,
+            measures=balance.measures,
         )
         if sel_prop is not None:
             proposals.append(sel_prop)
@@ -1712,7 +2224,9 @@ def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
             " submitted; the balancer submits from the default branch alone"
         )
         return
-    with remote_snapshot(state_store(root), fetch=("metrics",)):
+    with remote_snapshot(
+        state_store(root), fetch=("metrics", "measures", "durations/")
+    ):
         balance = read(root, cap=cap)
     for line in balance.lines:
         print(line)

@@ -1669,3 +1669,44 @@ def test_about_series_is_windowed_single_ref(
     assert not rows.failed
     assert len(rows.rows) == 1
     assert rows.rows[0].name.endswith(f"-{ran_on}.json")
+
+
+def test_about_skips_pull_requests_and_deduplicates_same_run_pushes(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """about() never pushes on PR runs and pushes at most once per dispatched run."""
+    merge_sha, pr_head_sha = "1" * 40, "2" * 40
+    _in_ci(monkeypatch, run="95", leg="gate")
+    _head(monkeypatch, merge_sha)
+
+    put_calls: list[str] = []
+    orig_record = _traces.record_about
+
+    def _spy_record(
+        root: Path, commit: str, run_id: str, *, event: str, ref: str
+    ) -> str:
+        put_calls.append(f"{run_id}:{commit}")
+        return orig_record(root, commit, run_id, event=event, ref=ref)
+
+    monkeypatch.setattr(_traces, "record_about", _spy_record)
+
+    # Pull request checking out a synthetic merge commit != pull_request.head.sha:
+    # forge already files PR runs under head_sha, so zero pushes happen across jobs.
+    pr_run = _ci_context.RunContext(
+        "github", "95", "pull_request", "refs/pull/42/merge", pr_head_sha
+    )
+    assert _traces.about(work, run=pr_run) == ""
+    assert _traces.about(work, run=pr_run) == ""
+    assert put_calls == []
+    assert _traces.ABOUT.rows(state_store(work)).rows == ()
+
+    # Non-PR workflow_dispatch where head moved: first job pushes once; second job
+    # sees the run already recorded for that commit and skips pushing.
+    dispatched = _ci_context.RunContext(
+        "github", "96", "workflow_dispatch", "refs/heads/main", pr_head_sha
+    )
+    assert "run 96 recorded" in _traces.about(work, run=dispatched)
+    assert _traces.about(work, run=dispatched) == ""
+    assert put_calls == [f"96:{merge_sha}"]
+    rows = _traces.ABOUT.rows(state_store(work)).rows
+    assert len(rows) == 1 and list(rows[0].data["runs"]) == ["96"]
