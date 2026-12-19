@@ -1300,6 +1300,23 @@ def _run_deferred_sync(ctx: PhaseContext, units: Sequence[_Unit]) -> None:
                     for pkg in target_pkgs:
                         if judges_unit(sync_record, pkg):
                             active[pkg.path] = pkg
+            if active:
+                from livery.workshop._graph import dependencies_closure
+                from livery.workshop._packages import discover_packages
+
+                universe = ctx.packages
+                known = {pkg.path for pkg in universe}
+                if any(
+                    edge.path not in known
+                    for pkg in active.values()
+                    for edge in pkg.depends
+                ):
+                    by_path = {pkg.path: pkg for pkg in discover_packages(ctx.root)}
+                    by_path.update({pkg.path: pkg for pkg in universe})
+                    universe = tuple(by_path.values())
+                for dep in dependencies_closure(universe, set(active)):
+                    if judges_unit(sync_record, dep):
+                        active.setdefault(dep.path, dep)
             pending = tuple(
                 pkg
                 for path, pkg in active.items()

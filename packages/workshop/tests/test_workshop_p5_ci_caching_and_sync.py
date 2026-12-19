@@ -221,6 +221,40 @@ def test_before_venv_sync_filters_and_walk_steps_runs_deferred_sync_on_demand(
             (build_web_step,),
         )
         assert ran == [("build.web", "packages/site_b")]
+
+        # 5. A package with [[depends]] on another package holding the same
+        #    extension triggers deferred sync on its dependency as well.
+        from livery.workshop._packages import Dependency
+
+        (root / "packages" / "site_dep").mkdir(parents=True)
+        (root / "packages" / "site_child").mkdir(parents=True)
+        site_dep = Package(
+            name="site-dep",
+            path="packages/site_dep",
+            directory=root / "packages" / "site_dep",
+            depends=(),
+            extensions=("webext",),
+        )
+        site_child = Package(
+            name="site-child",
+            path="packages/site_child",
+            directory=root / "packages" / "site_child",
+            depends=(Dependency(path="packages/site_dep", kind="tool"),),
+            extensions=("webext",),
+        )
+        ran.clear()
+        walk_steps(
+            PhaseContext(
+                root=root,
+                packages=(site_dep, site_child),
+                subset=(site_child,),
+                phase="build",
+            ),
+            (build_web_step,),
+        )
+        assert ("sync.late", "packages/site_dep") in ran
+        assert ("sync.late", "packages/site_child") in ran
+        assert ran[-1] == ("build.web", "packages/site_child")
     finally:
         reset_deferred_sync()
         restore(saved)
