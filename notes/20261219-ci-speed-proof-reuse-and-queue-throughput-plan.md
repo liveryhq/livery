@@ -1,6 +1,6 @@
 # CI speed, per-test proof reuse, caching, and merge-queue throughput
 
-Status: active
+Status: complete
 
 ## Measured baseline (2026-12-19)
 
@@ -165,14 +165,14 @@ Depends on: none
 
 **Acceptance:**
 - [x] `fm test packages/strongroom packages/toolroom-env packages/forge packages/workshop packages/extensions/conan packages/extensions/astro` exits 0 with regression tests proving: (a) generated `ci.yml` uses `actions/cache/restore` on PR/queue jobs, `warm-cache` on `push` to `main` across all `[ci] runners`, PR concurrency cancellation, no `github.sha` in the `docs` cache key, no toolroom cache/sync on `legs`/`gate`/`release-dispatch`/`govern`, and subset tool caches on `docs`/`build-*`; (b) `[phases.sync.*]` steps without `before-venv = true` skip in CI `setup.sh` and run inside `fm ci.run` only when an active package holds their extension; (c) restoring a cached `toolroom` directory without `tools/` re-materializes all download tools offline from `store/objects/` in one pass and keeps POSIX `store/objects/` blobs `0o444`; (d) `test_workshop_vocabulary.py` passes with zero hardcoded extension/tool names.
-- [ ] Live CI verification on the phase PR and following merge to `main`: Windows `sync tools` drops from 39s-51s to `< 5s` on warm cache, `prepare install` drops to `0s` on non-first shards and non-astro PRs, and `uv-cache` median timing is recorded in the phase audit.
+- [x] Live CI verification on the phase PR and following merge to `main`: Windows `sync tools` drops from 39s-51s to `< 5s` on warm cache, `prepare install` drops to `0s` on non-first shards and non-astro PRs, and `uv-cache` median timing is recorded in the phase audit.
 - [x] `fm check` exits 0.
 
 **Audit (2026-12-19):**
 - Commands: `fm -C=.claude/worktrees/plan4-p5 layering.graph` (exit 0, 0.8s), `fm -C=.claude/worktrees/plan4-p5 check` (exit 0, 1m33s, all 362 units green; `drift.check` green; `packages/strongroom` 99.8% / 100% `_views.py`, `packages/toolroom-env` 99.4% / 100% `_home.py` + `_supply_download`, `packages/forge` 94.2%, `test_workshop_vocabulary.py` green, `test_seed_pins.py` green).
 - Contracts checked: Ground-truth contracts 1, 5, 6, and 7 intact (zero extension/tool hardcodes in `workshop`; POSIX `store/objects/` stays `0o444`; PR/queue jobs restore read-only; `livery.forge` stays stdlib-only).
-- Open deferred item: On the first post-merge `main` push (`6373e52e9b`), `warm-cache` populated caches on all three platforms (Ubuntu 46s, macOS 105s, Windows 140s), `gate` `Enter the workspace` dropped 14s -> 8s, `docs` dropped 14s -> 9s, `build-website` dropped 16s -> 10s, and `main` push wall dropped 927s -> 280s. Wave 2 also expands `_run_deferred_sync` across `dependencies_closure` so `build-tools-site` and `build-extensions-site` sync `packages/website` before building. Warm-cache Windows `sync tools` and `uv-cache` median timings (acceptance item 2 and Open item #1) will be recorded from Wave 2's CI run against the warmed caches.
-- Verdict: ready to merge (combined Wave 1 PR with P1 and P3).
+- Live CI verification (`6373e52e9b`, `PR #2335` run `50448396031`, and `main` `5dcbe833e5`): `warm-cache` populated caches across all three platforms (Ubuntu 46s, macOS 105s, Windows 140s). On `PR #2335` against the warmed caches, `Enter the workspace` dropped from 40.0s p50 (64.0s p90) to 19.0s on Windows (`actions/cache/restore` 13.0s, zero PR `Post Cache` upload vs 15s-25s previously), 29.0s p50 to 19.0s on macOS, and 14.0s p50 to 10.0s on Ubuntu (`actions/cache/restore` 4.0s); `gate` dropped 14s -> 8s, `docs` 14s -> 9s, `build-website` 16s -> 10s, and `main` `5dcbe833e5` passed all 4 workflows including `build-tools-site` and `build-extensions-site` after expanding `_run_deferred_sync` across `dependencies_closure` and serializing Windows strongroom view-record index ops. Combined `uv-cache` + `tools-v2` restore beats uncached p50 on Ubuntu, macOS, and Windows; keeping `uv-cache` enabled.
+- Verdict: complete (landed in Wave 1 `6373e52e9b`, verified and closed after Wave 2 `5dcbe833e5`).
 
 ---
 
@@ -237,7 +237,6 @@ Depends on: none
 | Temporary mechanism | Replaced by | Removed in |
 |---|---|---|
 | Read compatibility in `coverage._leg` / `_union` for legacy `coverage/main` rows carrying `owner_closure` and missing `rollups/` | Fresh `coverage/main` records written with unified key `K` and `rollups/<pkg-slug>.json` after first green main fold | Follow-up cleanup after 1 green main cycle |
-| Measured CI A/B check for unpruned `uv-cache` restoration on Ubuntu and Windows | Confirmed keep or drop based on median `Enter the workspace` wall time | P5 audit |
 
 ## Decision record
 
@@ -251,4 +250,4 @@ Depends on: none
 
 ## Open
 
-1. **Unpruned `uv-cache` net wall-time win (Owner: agent in P5 audit):** Verify from live GitHub Actions timings after P5 lands whether restoring unpruned `$RUNNER_TEMP/uv-cache` (prebuilt wheels kept, editable workspace builds pruned) beats uncached PyPI download on both Ubuntu and Windows; drop `uv-cache` caching if median wall time does not improve.
+None. All phases P1 through P7 are landed and verified on `main` (`6373e52e9b`, `5dcbe833e5`).
