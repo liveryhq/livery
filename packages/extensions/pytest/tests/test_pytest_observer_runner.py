@@ -1009,3 +1009,144 @@ def test_pp1_filtered_or_mixed_trigger_items_never_write_proved_green_rows(
     assert outcomes_sched[0].verdict == "green"
     assert outcomes_sched[0].deselected is False
     assert len(recorded) == 1
+
+
+def test_item_mode_core_selection_plugin_disabling_and_subprocesses(
+    tmp_path: Path,
+) -> None:
+    """Item mode picks sysmon on 3.14+, disables unused plugins, attributes files."""
+    from livery.extensions.pytest import _coverage
+
+    # Core selection by Python version.
+    assert _runner._item_coverage_core((3, 14, 0)) == "sysmon"
+    assert _runner._item_coverage_core((3, 15, 0)) == "sysmon"
+    assert _runner._item_coverage_core((3, 13, 9)) == "ctrace"
+    assert _runner._item_coverage_core((3, 11, 11)) == "ctrace"
+
+    # Config table parsing edge cases: missing, malformed TOML, non-table [pytest].
+    empty_repo = tmp_path / "empty_cfg"
+    empty_repo.mkdir()
+    assert _runner._read_pytest_config_table(empty_repo) == {}
+    (empty_repo / "pytest.toml").write_text("[pytest\nbroken", encoding="utf-8")
+    assert _runner._read_pytest_config_table(empty_repo) == {}
+    (empty_repo / "pytest.toml").write_text(
+        'pytest = "not-a-table"\n', encoding="utf-8"
+    )
+    assert _runner._read_pytest_config_table(empty_repo) == {}
+
+    # String addopts with xdist flags strips xdist and adds -o addopts=...
+    (empty_repo / "pytest.toml").write_text(
+        '[pytest]\naddopts = "-q -n auto --dist=worksteal --tb=short"\n',
+        encoding="utf-8",
+    )
+    str_args = _runner._item_pytest_args(empty_repo, ())
+    assert "-p" in str_args and "no:xdist" in str_args
+    assert "no:xdist.looponfail" in str_args
+    assert "no:cacheprovider" in str_args
+    assert "no:livery-extensions-pytest-contexts" in str_args
+    assert "no:pytest_cov" in str_args
+    assert "no:doctest" in str_args
+    assert "no:pastebin" in str_args
+    assert "no:junitxml" in str_args
+    assert "-o" in str_args and "addopts=-q --tb=short" in str_args
+
+    # Addopts without xdist flags does not append -o addopts=...
+    (empty_repo / "pytest.toml").write_text(
+        '[pytest]\naddopts = ["-q"]\ndoctest_optionflags = ["ELLIPSIS"]\n'
+        'junit_family = "xunit2"\n',
+        encoding="utf-8",
+    )
+    kept_args = _runner._item_pytest_args(
+        empty_repo, ("--as-livery", "--cov=pkg", "--pastebin=failed")
+    )
+    assert "no:xdist" in kept_args and "no:cacheprovider" in kept_args
+    assert "no:pytest_cov" not in kept_args
+    assert "no:doctest" not in kept_args
+    assert "no:pastebin" not in kept_args
+    assert "no:junitxml" not in kept_args
+    assert "-o" not in kept_args
+
+    # End-to-end item-mode subprocess against full rendered-style pytest.toml + meter.
+    repo = tmp_path / "repo"
+    (repo / "packages" / "demo" / "src" / "demo").mkdir(parents=True)
+    (repo / "packages" / "demo" / "tests").mkdir(parents=True)
+    (repo / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nnamespace = "demo"\n'
+        'extensions = ["python", "pytest", "coverage"]\n',
+        encoding="utf-8",
+    )
+    (repo / "packages" / "demo" / "workshop.toml").write_text(
+        'extensions = ["python"]\n', encoding="utf-8"
+    )
+    (repo / "pytest.toml").write_text(
+        "[pytest]\n"
+        'testpaths = ["packages"]\n'
+        'cache_dir = ".workshop/.cache/pytest"\n'
+        'addopts = ["-q", "-n", "auto", "--dist=worksteal",'
+        ' "--import-mode=importlib"]\n'
+        "strict_config = true\n"
+        'faulthandler_timeout = "120"\n'
+        "faulthandler_exit_on_timeout = true\n"
+        'filterwarnings = ["error"]\n',
+        encoding="utf-8",
+    )
+    (repo / ".coveragerc").write_text(
+        "[run]\nbranch = true\nparallel = true\nrelative_files = true\ncore = ctrace\n"
+        "source =\n    packages/demo/src\n",
+        encoding="utf-8",
+    )
+    (repo / "packages" / "demo" / "src" / "demo" / "calc.py").write_text(
+        "def double(n: int) -> int:\n    return n * 2\n", encoding="utf-8"
+    )
+    expected_core = _runner._item_coverage_core()
+    item_rel = "packages/demo/tests/test_calc.py"
+    (repo / item_rel).write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "import pytest\n\n"
+        "sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))\n"
+        "from demo.calc import double\n\n"
+        "def test_item_runtime(pytestconfig: pytest.Config) -> None:\n"
+        f"    assert os.environ.get('COVERAGE_CORE') == {expected_core!r}\n"
+        "    pm = pytestconfig.pluginmanager\n"
+        "    assert not pm.has_plugin('xdist')\n"
+        "    assert not pm.has_plugin('cacheprovider')\n"
+        "    assert not pm.has_plugin('livery-extensions-pytest-contexts')\n"
+        "    assert pytestconfig.getini('faulthandler_timeout') == '120'\n"
+        "    assert double(21) == 42\n",
+        encoding="utf-8",
+    )
+    meter_env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("COVERAGE_", "COV_CORE_"))
+    }
+    meter_env["COVERAGE_PROCESS_START"] = str(repo / ".coveragerc")
+    outcomes = _runner.run_items(
+        repo,
+        [item_rel],
+        pytest_args=(),
+        env=meter_env,
+        max_workers=1,
+    )
+    assert len(outcomes) == 1
+    assert outcomes[0].verdict == "green", outcomes[0].stdout + outcomes[0].stderr
+    cov_dir = _coverage.item_coverage_dir(repo, item_rel)
+    assert (cov_dir / _coverage.ITEM_MARKER).read_text(encoding="utf-8").strip() == (
+        item_rel
+    )
+    (part,) = _coverage.Arcs().leg(
+        repo,
+        [
+            {
+                "unit": item_rel,
+                "tests": f"{item_rel}::",
+                "within": ["packages/demo/"],
+            }
+        ],
+    )
+    assert part["contexts"] == [item_rel]
+    assert part["files"]["packages/demo/src/demo/calc.py"]["hits"] == "1-2"
+    (left_part,) = _coverage.Arcs().left(repo)
+    assert left_part["contexts"] == [item_rel]
+    assert left_part["files"]["packages/demo/src/demo/calc.py"]["hits"] == "1-2"

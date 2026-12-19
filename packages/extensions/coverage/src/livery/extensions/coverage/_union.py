@@ -10,10 +10,10 @@ branch's record or main's.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from livery import git
 from livery.extensions.coverage._leg import (
@@ -24,12 +24,18 @@ from livery.extensions.coverage._leg import (
     suites_that_ran,
     units_of,
 )
-from livery.extensions.coverage._record import recorded as _DEFAULT_RECORDED
+from livery.extensions.coverage._record import (
+    put_record as _DEFAULT_PUT_RECORD,
+)
+from livery.extensions.coverage._record import (
+    recorded as _DEFAULT_RECORDED,
+)
 from livery.footman import fail
 
 if TYPE_CHECKING:
     from livery.extensions.coverage._format import Part
-    from livery.extensions.coverage._record import Leg, Record, Unit
+    from livery.extensions.coverage._leg import CoverageUnit
+    from livery.extensions.coverage._record import Leg, Record, Rollup, Unit
     from livery.workshop import Package, RunContext
 
 
@@ -127,6 +133,122 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
     return every, due
 
 
+def _pkg_row_names_in(
+    all_names: frozenset[str],
+    pkg_path: str,
+    pkg_units: Sequence[CoverageUnit],
+) -> set[str]:
+    """Row filenames in *all_names* belonging to *pkg_path* (suite or item rows)."""
+    from livery.extensions.coverage._record import row_name
+    from livery.workshop import WORKSPACE_TESTS
+
+    direct = {row_name(pkg_path)} | {row_name(cu.path) for cu in pkg_units}
+    item_prefix = git.slug(
+        f"{WORKSPACE_TESTS}/" if pkg_path == WORKSPACE_TESTS else f"{pkg_path}/tests/"
+    )
+    return {
+        name for name in all_names if name in direct or name.startswith(item_prefix)
+    }
+
+
+def _rollup_for_package(
+    pkg_path: str,
+    pkg_units: Sequence[CoverageUnit],
+    *,
+    leg: Leg,
+    bases: tuple[str, ...],
+    target: str,
+    keys: Mapping[str, str],
+    read_rec: Callable[[str], Record],
+) -> tuple[str, Rollup] | None:
+    """Return ``(base, rollup)`` when *pkg_path* can reuse a stored rollup on *leg*.
+
+    Returns ``None`` whenever any unit of *pkg_path* ran fresh on *leg*, when
+    no matching rollup exists, when *target* is ``main`` and must copy full
+    unit rows from another branch, or when a higher-priority base holds
+    unrolled rows for *pkg_path*.
+    """
+    from livery.extensions.coverage._record import (
+        MAIN,
+        _facts_named_by,
+        rollup_name,
+        row_name,
+    )
+
+    if any(cu.path in leg.units for cu in pkg_units):
+        return None
+
+    def _target_holds_pkg(base: str) -> bool:
+        if not target or base == target:
+            return False
+        if target == MAIN:
+            return True
+        own = read_rec(target)
+        return rollup_name(pkg_path) in own.held_rollups or bool(
+            _pkg_row_names_in(own.all_row_names(), pkg_path, pkg_units)
+        )
+
+    if leg.scope != ABSENT:
+        expected: dict[str, str] = {}
+        for cu in pkg_units:
+            key = leg.item_keys.get(cu.path, "") if cu.item else keys[cu.path]
+            if not key:
+                return None
+            expected[cu.path] = key
+        # Prefer target's own rollup when target is in bases (e.g. main push)
+        # so unchanged packages on main never copy from a branch record.
+        order = (
+            (target, *(b for b in bases if b != target))
+            if target and target in bases
+            else bases
+        )
+        for base in order:
+            rec = read_rec(base)
+            rollup = rec.rollups.get(pkg_path)
+            if rollup is None or rollup.units != expected:
+                continue
+            if _target_holds_pkg(base):
+                return None
+            present_facts = set(rec.facts) | {
+                _facts_named_by(f) for f in rec.held_facts
+            }
+            if all(fname in present_facts for fname in rollup.named):
+                return base, rollup
+        return None
+
+    expected_paths = {cu.path for cu in pkg_units}
+    owner = pkg_units[0].owner
+    has_items = any(cu.item for cu in pkg_units)
+    for base in bases:
+        rec = read_rec(base)
+        all_names = rec.all_row_names()
+        pkg_present = _pkg_row_names_in(all_names, pkg_path, pkg_units)
+        rollup = rec.rollups.get(pkg_path)
+        if rollup is None:
+            if pkg_present:
+                return None
+            continue
+        rollup_names = {row_name(p) for p in rollup.units}
+        all_live = bool(rollup.units) and set(rollup.units) <= expected_paths
+        is_suite_counterpart = set(rollup.units) == {pkg_path}
+        is_item_counterpart = (
+            not has_items
+            and bool(rollup.units)
+            and all(_of_unit(owner, p) for p in rollup.units)
+        )
+        if rollup_names != pkg_present or not (
+            all_live or is_suite_counterpart or is_item_counterpart
+        ):
+            return None
+        if _target_holds_pkg(base):
+            return None
+        present_facts = set(rec.facts) | {_facts_named_by(f) for f in rec.held_facts}
+        if all(fname in present_facts for fname in rollup.named):
+            return base, rollup
+        return None
+    return None
+
+
 def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, ...]:
     """Union the run's legs' parts with the records; the packages it judges.
 
@@ -190,11 +312,14 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         workspace has no unit to union, and then no union file is
         written.
     """
+    from livery.extensions.coverage import _record as coverage_record
     from livery.extensions.coverage._parts import UNION
     from livery.extensions.coverage._record import (
         RUN_FILE,
         Leg,
+        build_rollup,
         put_record,
+        rollup_name,
         row_name,
         run_contexts,
         run_legs,
@@ -353,6 +478,8 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         and len(due) == len(every)
         and not _workspace_uses_selective_parts(root, packages)
     )
+    use_rollups = coverage_record.recorded is _DEFAULT_RECORDED
+    unpatched_put = coverage_record.put_record is _DEFAULT_PUT_RECORD
     if skip_pr_store:
         bases: tuple[str, ...] = ()
         target = ""
@@ -363,17 +490,45 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             {}
             if (not any_pending and not target)
             else _preload_records(
-                root, ordered_legs, bases, target, load_facts=any_pending
+                root,
+                ordered_legs,
+                bases,
+                target,
+                load_facts=any_pending,
+                rollups_only=use_rollups,
             )
         )
-    # Every unit the union merges, with where its parts came from.
+    # Every unit and reused per-package rollup the union merges, with sources.
     merged: list[tuple[Unit, str]] = []
+    merged_rollups: list[tuple[Rollup, str]] = []
+    rollup_fact_requests: dict[tuple[str, str], tuple[Record, set[str]]] = {}
     degraded_sources: set[str] = set()
+    rollup_decode_cache: dict[Any, Any] = {}
+    rollup_stored_cache: dict[tuple[Any, ...], tuple[str, dict[str, Any]]] = {}
 
     def _add_merged(unit: Unit, src: str, *, degraded: bool = False) -> None:
         merged.append((unit, src))
         if degraded:
             degraded_sources.add(src)
+
+    def _add_rollup(
+        rec: Record,
+        base: str,
+        label: str,
+        rollup: Rollup,
+        src: str,
+        *,
+        degraded: bool = False,
+    ) -> None:
+        merged_rollups.append((rollup, src))
+        if degraded:
+            degraded_sources.add(src)
+        if rollup.named:
+            entry = rollup_fact_requests.get((base, label))
+            if entry is None:
+                rollup_fact_requests[(base, label)] = (rec, set(rollup.named))
+            else:
+                entry[1].update(rollup.named)
 
     reused = 0
     ran = 0
@@ -385,6 +540,8 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             Record,
             dict[str, Unit],
             set[str],
+            dict[str, Rollup],
+            list[str],
         ]
     ] = []
     for leg in ordered_legs:
@@ -432,10 +589,78 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 " verified, or measured"
             )
         leg_units = leg_units_by_key[leg.key]
-        pending = [unit for unit in leg_units if unit.path not in leg.units]
         held: dict[str, Record] = {
             base: rec for (base, lbl), rec in preloaded.items() if lbl == leg.label
         }
+
+        def _read_leg_record(
+            base: str,
+            *,
+            _held: dict[str, Record] = held,
+            _label: str = leg.label,
+        ) -> Record:
+            return _read_record(root, _held, base, _label, rollups_only=use_rollups)
+
+        pkg_groups: dict[str, list[CoverageUnit]] = {}
+        for cu in leg_units:
+            pkg_groups.setdefault(cu.owner.path, []).append(cu)
+
+        leg_valid = {cu.path for cu in leg_units}
+        reused_rollup_pkgs: set[str] = set()
+        reused_rollup_units = 0
+        satisfied_paths: set[str] = set()
+        for pkg_path, pkg_units_list in pkg_groups.items():
+            matched = _rollup_for_package(
+                pkg_path,
+                pkg_units_list,
+                leg=leg,
+                bases=bases,
+                target=target,
+                keys=keys,
+                read_rec=_read_leg_record,
+            )
+            if matched is None:
+                continue
+            rbase, rollup = matched
+            rec = _read_leg_record(rbase)
+            _add_rollup(
+                rec,
+                rbase,
+                leg.label,
+                rollup,
+                f"{rbase}'s rollup on {leg.label}, {pkg_path}",
+                degraded=leg.label in degraded_absent_legs,
+            )
+            reused_rollup_pkgs.add(pkg_path)
+            reused_rollup_units += len(rollup.units)
+            satisfied_paths.update(cu.path for cu in pkg_units_list)
+            leg_valid.update(rollup.units)
+            reused += len(rollup.units)
+            print(
+                f"  coverage: {pkg_path} on {leg.label}: reused rollup"
+                f" ({len(rollup.units)} unit(s)), {rbase}'s record"
+            )
+
+        pending = [
+            unit
+            for unit in leg_units
+            if unit.path not in leg.units and unit.path not in satisfied_paths
+        ]
+        if pending:
+            for base in bases:
+                warm_rec = _read_leg_record(base)
+                if warm_rec.unread_rows:
+                    wanted_files: set[str] = {row_name(cu.path) for cu in pending}
+                    if leg.scope == ABSENT:
+                        all_names = warm_rec.all_row_names()
+                        for cu in pending:
+                            if cu.item:
+                                wanted_files.add(row_name(cu.owner.path))
+                            else:
+                                wanted_files.update(
+                                    _pkg_row_names_in(all_names, cu.owner.path, (cu,))
+                                )
+                    warm_rec.warm_row_files(wanted_files)
         remaining_pairs = [
             (suite.path, key)
             for suite in pending
@@ -450,7 +675,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         for base in bases:
             if not remaining_pairs:
                 break
-            warm_record = _read_record(root, held, base, leg.label)
+            warm_record = _read_leg_record(base)
             warm_record.warm_kept(remaining_pairs)
             remaining_pairs = [
                 (path, key)
@@ -459,7 +684,6 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             ]
         carried: dict[str, tuple[str, Unit]] = {}
         carried_counterparts: set[str] = set()
-        leg_valid = {cu.path for cu in leg_units}
         for suite in pending:
             key = leg.item_keys.get(suite.path, "") if suite.item else keys[suite.path]
             if suite.item and not key and leg.scope != ABSENT:
@@ -472,7 +696,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             kept = ""
             counterpart_handled = False
             for base in bases:
-                record = _read_record(root, held, base, leg.label)
+                record = _read_leg_record(base)
                 row = record.at(suite.path, key) if key else None
                 current = record.units.get(suite.path)
                 if row is not None:
@@ -576,9 +800,65 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 f" {row.run} ({len(row.files)} files), {base}'s record{kept}"
             )
         if target:
-            own = _read_record(root, held, target, leg.label)
-            like = _numbered_like(root, held, bases, target, leg.label)
-            writes.append((leg.label, dict(leg.units), carried, own, like, leg_valid))
+            own = _read_leg_record(target)
+            rows_to_write = {
+                **leg.units,
+                **{
+                    path: row for path, (base, row) in carried.items() if base != target
+                },
+            }
+            like = _numbered_like(
+                root,
+                held,
+                bases,
+                target,
+                leg.label,
+                paths=rows_to_write.keys(),
+                rollups_only=use_rollups,
+            )
+            leg_rollups: dict[str, Rollup] = {}
+            stale_rollups: list[str] = []
+            if unpatched_put:
+                live_rollup_names = {rollup_name(p) for p in pkg_groups}
+                stale_rollups = [
+                    rname
+                    for rname in own.held_rollups
+                    if rname not in live_rollup_names
+                ]
+                for pkg_path, pkg_units_list in pkg_groups.items():
+                    if pkg_path in reused_rollup_pkgs or leg.scope == ABSENT:
+                        continue
+                    pkg_final = {
+                        cu.path: (
+                            leg.units[cu.path]
+                            if cu.path in leg.units
+                            else carried[cu.path][1]
+                        )
+                        for cu in pkg_units_list
+                    }
+                    built = build_rollup(
+                        pkg_path,
+                        pkg_final,
+                        facts_cache=rollup_decode_cache,
+                        stored_facts_cache=rollup_stored_cache,
+                    )
+                    if built is not None and (
+                        rollup_name(pkg_path) not in own.held_rollups
+                        or own.rollups.get(pkg_path) != built
+                    ):
+                        leg_rollups[pkg_path] = built
+            writes.append(
+                (
+                    leg.label,
+                    dict(leg.units),
+                    carried,
+                    own,
+                    like,
+                    leg_valid,
+                    leg_rollups,
+                    stale_rollups,
+                )
+            )
     unput = [label for label in due if label not in present]
     if unput:
         which = f"leg {unput[0]}" if len(unput) == 1 else f"legs {', '.join(unput)}"
@@ -589,10 +869,22 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             " and its own log says which; a missing put is a red leg, never a"
             " smaller union"
         )
-    if not merged:
+    if not merged and not merged_rollups:
         print("  coverage: no unit to union; nothing judged")
         return ()
-    _write_merged(root, merged, degraded_sources=degraded_sources)
+    for (rbase, rlabel), (rec, needed_facts) in rollup_fact_requests.items():
+        facts_why = rec.warm_facts(needed_facts)
+        if facts_why:
+            fail(
+                f"{rbase}'s record on {rlabel} fixed facts could not be read"
+                f" ({facts_why}); the rollup cannot be merged"
+            )
+    _write_merged(
+        root,
+        merged,
+        rollups=merged_rollups,
+        degraded_sources=degraded_sources,
+    )
     print(f"  coverage: the union of {ran} leg(s) and {reused} reused suite(s)")
     if not target:
         if run.is_fork_pr:
@@ -628,6 +920,8 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             own,
             like,
             leg_valid,
+            leg_rollups,
+            stale_rollups,
             {
                 **fresh,
                 **{
@@ -635,33 +929,53 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 },
             },
         )
-        for label, fresh, carried, own, like, leg_valid in writes
+        for (
+            label,
+            fresh,
+            carried,
+            own,
+            like,
+            leg_valid,
+            leg_rollups,
+            stale_rollups,
+        ) in writes
     ]
     # Every leg's row of a unit numbers its tests alike: each write
     # appends every test the run's rows of the unit name on any leg.
     named = run_contexts([rows for *_, rows in puts])
-    for label, fresh, carried, own, like, leg_valid, rows in puts:
-        stale = own.stale(leg_valid)
+    for (
+        label,
+        fresh,
+        carried,
+        own,
+        like,
+        leg_valid,
+        leg_rollups,
+        stale_rollups,
+        rows,
+    ) in puts:
+        stale = own.stale(leg_valid) + stale_rollups
         # A stale row a new row replaces by name (a row of an older
         # shape, say) is replaced, not removed: only the rest go.
         removed = [name for name in stale if name not in {row_name(p) for p in rows}]
-        if not rows and not stale:
+        if not rows and not stale and not leg_rollups:
             print(
                 f"  coverage record: {target}/{label}: unchanged, {len(carried)}"
                 " carried"
             )
             continue
-        why = put_record(
-            root,
-            run,
-            leg=label,
-            fresh=rows,
-            remove=stale,
-            base=target,
-            held=own,
-            numbered_like=like,
-            run_contexts=named,
-        )
+        put_kwargs: dict[str, Any] = {
+            "leg": label,
+            "fresh": rows,
+            "remove": stale,
+            "base": target,
+            "held": own,
+            "numbered_like": like,
+            "run_contexts": named,
+        }
+        if unpatched_put and leg_rollups:
+            put_kwargs["rollups"] = leg_rollups
+        why = put_record(root, run, **put_kwargs)
         if why:
             if why.startswith("refusing:") and "could not be read" not in why:
                 fail(
@@ -684,9 +998,10 @@ def _write_merged(
     root: Path,
     merged: list[tuple[Unit, str]],
     *,
+    rollups: Sequence[tuple[Rollup, str]] = (),
     degraded_sources: set[str] | frozenset[str] = frozenset(),
 ) -> None:
-    """Merge every unit's parts and write the union file; each left-out reading named.
+    """Merge every unit's and rollup's parts and write the union file.
 
     A file's readings merge at the content the checkout holds, so the
     checkout's digest of every file the parts name is read first. A
@@ -699,17 +1014,15 @@ def _write_merged(
     unless supplied by a runner actively skipped under ``ci.degrade`` /
     ``LIVERY_SKIP_RUNNERS``, in which case the reading stays carried with
     an explicit warning. Each part is read from its stored form with the
-    fixed facts its unit holds. The union file holds what the floors
-    count, so the tests that reached each line stay in the parts: the
-    pages read them from the record.
+    fixed facts its unit or rollup holds. The union file holds what the
+    floors count, so the tests that reached each line stay in the parts:
+    the pages read them from the record.
 
     Raises:
         Failed: when a part is off the line format, or names fixed
             facts its unit does not hold, naming the unit it came from
             and the key at fault.
     """
-    from typing import Any
-
     from livery.extensions.coverage._format import (
         PartError,
         digest,
@@ -728,6 +1041,22 @@ def _write_merged(
                 part = from_stored(
                     raw,
                     unit.facts,
+                    source=f"{source}, part {index}",
+                    contexts=False,
+                    facts_cache=facts_cache,
+                )
+            except PartError as error:
+                fail(f"coverage: {error}")
+            parts.append(part)
+            if is_degraded:
+                degraded_part_ids.add(id(part))
+    for rollup, source in rollups:
+        is_degraded = source in degraded_sources
+        for index, raw in enumerate(rollup.parts):
+            try:
+                part = from_stored(
+                    raw,
+                    rollup.facts,
                     source=f"{source}, part {index}",
                     contexts=False,
                     facts_cache=facts_cache,
@@ -777,7 +1106,10 @@ def _write_merged(
     )
     for line in combined.left_out:
         print(f"  coverage: {line}")
-    write_union(root, combined, [unit.path for unit, _source in merged])
+    unit_paths = [unit.path for unit, _source in merged] + [
+        path for rollup, _source in rollups for path in rollup.units
+    ]
+    write_union(root, combined, unit_paths)
     carried = (
         f", {combined.carried} reading(s) carried across a change"
         if combined.carried
@@ -804,37 +1136,63 @@ def _stored_texts(root: Path, held: Collection[str]) -> dict[str, str]:
 
 
 def _numbered_like(
-    root: Path, held: dict[str, Record], bases: tuple[str, ...], target: str, label: str
+    root: Path,
+    held: dict[str, Record],
+    bases: tuple[str, ...],
+    target: str,
+    label: str,
+    *,
+    paths: Collection[str] = (),
+    rollups_only: bool = False,
 ) -> dict[str, Unit]:
     """The rows whose numbering a unit takes when *target*'s record lacks it, by path.
 
     The current rows of the records other than *target* on the leg
     *label*, in the order of *bases*, the first that holds a unit
     winning: main's on a branch's first write, so the branch's rows
-    number the tests that reached their lines as main's do. A record
-    the union has not read is read here, and one that cannot be read
+    number the tests that reached their lines as main's do. When a
+    record was opened in lazy rollup mode, only *paths* are warmed so
+    unchanged packages' rows stay unread. A record that cannot be read
     numbers nothing: the write then numbers afresh.
     """
-    from livery.extensions.coverage._record import recorded
+    from livery.extensions.coverage import _record as coverage_record
 
     found: dict[str, Unit] = {}
     for base in bases:
         if base == target:
             continue
-        record = held.get(base) or recorded(root, leg=label, base=base)
+        record = held.get(base)
+        if record is None:
+            if rollups_only and coverage_record.recorded is _DEFAULT_RECORDED:
+                record = coverage_record.recorded(
+                    root, leg=label, base=base, rollups_only=True
+                )
+            else:
+                record = coverage_record.recorded(root, leg=label, base=base)
         if record.failed:
             continue
+        if paths and record.unread_rows:
+            record.warm_rows(paths)
         for path, unit in record.units.items():
             found.setdefault(path, unit)
     return found
 
 
-def _read_for_preload(root: Path, *, leg: str, base: str, load_facts: bool) -> Record:
+def _read_for_preload(
+    root: Path,
+    *,
+    leg: str,
+    base: str,
+    load_facts: bool,
+    rollups_only: bool = False,
+) -> Record:
     from livery.extensions.coverage import _record
 
-    if load_facts or _record.recorded is not _DEFAULT_RECORDED:
+    if _record.recorded is not _DEFAULT_RECORDED:
         return _record.recorded(root, leg=leg, base=base)
-    return _record.recorded(root, leg=leg, base=base, load_facts=False)
+    if rollups_only:
+        return _record.recorded(root, leg=leg, base=base, rollups_only=True)
+    return _record.recorded(root, leg=leg, base=base, load_facts=load_facts)
 
 
 def _preload_records(
@@ -845,6 +1203,7 @@ def _preload_records(
     *,
     always: bool = False,
     load_facts: bool = True,
+    rollups_only: bool = False,
 ) -> dict[tuple[str, str], Record]:
     """Pre-read every leg's coverage records concurrently from the local snapshot.
 
@@ -870,7 +1229,11 @@ def _preload_records(
         loaded = list(
             pool.map(
                 lambda pair: _read_for_preload(
-                    root, leg=pair[1], base=pair[0], load_facts=load_facts
+                    root,
+                    leg=pair[1],
+                    base=pair[0],
+                    load_facts=load_facts,
+                    rollups_only=rollups_only,
                 ),
                 pairs,
             )
@@ -882,12 +1245,24 @@ def _preload_records(
     }
 
 
-def _read_record(root: Path, held: dict[str, Record], base: str, label: str) -> Record:
+def _read_record(
+    root: Path,
+    held: dict[str, Record],
+    base: str,
+    label: str,
+    *,
+    rollups_only: bool = False,
+) -> Record:
     """*base*'s record on the leg *label*, read once into *held*; red if unreadable."""
-    from livery.extensions.coverage._record import recorded
+    from livery.extensions.coverage import _record as coverage_record
 
     if base not in held:
-        held[base] = recorded(root, leg=label, base=base)
+        if rollups_only and coverage_record.recorded is _DEFAULT_RECORDED:
+            held[base] = coverage_record.recorded(
+                root, leg=label, base=base, rollups_only=True
+            )
+        else:
+            held[base] = coverage_record.recorded(root, leg=label, base=base)
         if held[base].failed:
             fail(
                 f"{base}'s record on {label} could not be read"

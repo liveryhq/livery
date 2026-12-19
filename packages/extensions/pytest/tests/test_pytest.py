@@ -193,6 +193,8 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
         deliver(root)
         settings = tomllib.loads((root / "pytest.toml").read_text())["pytest"]
         assert settings["cache_dir"] == ".workshop/.cache/pytest"
+        assert settings["faulthandler_timeout"] == "120"
+        assert settings["faulthandler_exit_on_timeout"] is True
         # Each option is a word of its own: pytest reads the list as argv.
         assert settings["addopts"] == [*PYTEST_OPTIONS]
         vscode = (root / ".vscode" / "settings.json").read_text()

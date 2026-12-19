@@ -60,6 +60,11 @@ CONFIG_FILE = ".coveragerc"
 #: child-process arcs) in isolation from every other test item.
 ITEM_COVERAGE_ROOT = ".workshop/coverage/items"
 
+#: Marker file written inside each per-item coverage directory recording its
+#: repo-relative test file path so reductions attribute lines uniformly at
+#: test-file granularity when dynamic context switching is disabled.
+ITEM_MARKER = "item.txt"
+
 #: The variable that arms the meter in every python the tests start.
 METER = "COVERAGE_PROCESS_START"
 
@@ -105,6 +110,66 @@ def _load_coverage_data(paths: Sequence[Path]) -> CoverageData:
         finally:
             piece.close(force=True)
     return combined
+
+
+def _file_reached(
+    files: Mapping[str, Iterable[tuple[int, int]]], context: str
+) -> dict[str, dict[int, set[str]]]:
+    """Attribute every executed line in *files*' arcs to *context*."""
+    return {
+        name: {lineno: {context} for a, b in arcs for lineno in (a, b) if lineno > 0}
+        for name, arcs in files.items()
+    }
+
+
+def _read_item_marker(directory: Path) -> str:
+    """Repo-relative test file recorded by the item runner in *directory*, or empty."""
+    marker = directory / ITEM_MARKER
+    if not marker.is_file():
+        return ""
+    return marker.read_text(encoding="utf-8").strip()
+
+
+def _merge_left_source(
+    root: Path,
+    paths: Sequence[Path],
+    *,
+    fallback_context: str,
+    arcs_by_file: dict[str, set[tuple[int, int]]],
+    lines_by_file: dict[str, set[int]],
+    reached: dict[str, dict[int, set[str]]],
+) -> tuple[bool, bool]:
+    """Merge *paths* into arc/line/reached maps; return ``(has_arcs, named)``."""
+    raw = _load_coverage_data(paths)
+    try:
+        file_named = bool(set(raw.measured_contexts()) - {""})
+        has_arcs = raw.has_arcs()
+        attr_ctx = "" if file_named else fallback_context
+        for measured in raw.measured_files():
+            relative = _relative(measured, root)
+            if relative is None:
+                continue
+            if has_arcs:
+                arcs = raw.arcs(measured) or []
+                arcs_by_file.setdefault(relative, set()).update(arcs)
+                if attr_ctx:
+                    lines = reached.setdefault(relative, {})
+                    for a, b in arcs:
+                        if a > 0:
+                            lines.setdefault(a, set()).add(attr_ctx)
+                        if b > 0:
+                            lines.setdefault(b, set()).add(attr_ctx)
+            else:
+                lines_by_file.setdefault(relative, set()).update(
+                    raw.lines(measured) or []
+                )
+            if file_named:
+                lines = reached.setdefault(relative, {})
+                for line, ctxs in raw.contexts_by_lineno(measured).items():
+                    lines.setdefault(line, set()).update(ctxs)
+        return has_arcs, file_named or bool(attr_ctx)
+    finally:
+        raw.close(force=True)
 
 
 def measurers(root: Path) -> dict[str, Arcs]:
@@ -170,6 +235,9 @@ class Arcs:
                         )
                     finally:
                         source.close(force=True)
+                    if not named and files:
+                        reached = _file_reached(files, name)
+                        named = True
                 else:
                     prefix_slug = _item_slug(str(unit.get("tests", f"{raw_name}/")))
                     matching_items = [
@@ -226,39 +294,45 @@ class Arcs:
         """
         from coverage import CoverageData
 
-        sources: list[Path] = []
-        if (root / DATA_FILE).is_file():
-            sources.append(root / DATA_FILE)
+        flat_file = root / DATA_FILE
+        item_groups: list[tuple[str, list[Path]]] = []
         items_root = root / ITEM_COVERAGE_ROOT
         if items_root.is_dir():
-            sources.extend(sorted(items_root.glob(f"*/{DATA_FILE}.*")))
-        if not sources:
+            by_dir: dict[Path, list[Path]] = {}
+            for path in sorted(items_root.glob(f"*/{DATA_FILE}.*")):
+                by_dir.setdefault(path.parent, []).append(path)
+            for cov_dir, paths in by_dir.items():
+                item_groups.append((_read_item_marker(cov_dir), paths))
+        has_flat = flat_file.is_file()
+        if not has_flat and not item_groups:
             return []
-        raw = _load_coverage_data(sources)
-        try:
-            named = bool(set(raw.measured_contexts()) - {""})
-            has_arcs = raw.has_arcs()
-            arcs_by_file: dict[str, set[tuple[int, int]]] = {}
-            lines_by_file: dict[str, set[int]] = {}
-            reached: dict[str, dict[int, set[str]]] = {}
-            for measured in raw.measured_files():
-                relative = _relative(measured, root)
-                if relative is None:
-                    continue
-                if has_arcs:
-                    arcs_by_file.setdefault(relative, set()).update(
-                        raw.arcs(measured) or []
-                    )
-                else:
-                    lines_by_file.setdefault(relative, set()).update(
-                        raw.lines(measured) or []
-                    )
-                if named:
-                    lines = reached.setdefault(relative, {})
-                    for line, ctxs in raw.contexts_by_lineno(measured).items():
-                        lines.setdefault(line, set()).update(ctxs)
-        finally:
-            raw.close(force=True)
+        arcs_by_file: dict[str, set[tuple[int, int]]] = {}
+        lines_by_file: dict[str, set[int]] = {}
+        reached: dict[str, dict[int, set[str]]] = {}
+        has_arcs = False
+        named = False
+        if has_flat:
+            flat_arcs, flat_named = _merge_left_source(
+                root,
+                (flat_file,),
+                fallback_context="",
+                arcs_by_file=arcs_by_file,
+                lines_by_file=lines_by_file,
+                reached=reached,
+            )
+            has_arcs = has_arcs or flat_arcs
+            named = named or flat_named
+        for item_ctx, paths in item_groups:
+            item_arcs, item_named = _merge_left_source(
+                root,
+                paths,
+                fallback_context=item_ctx,
+                arcs_by_file=arcs_by_file,
+                lines_by_file=lines_by_file,
+                reached=reached,
+            )
+            has_arcs = has_arcs or item_arcs
+            named = named or item_named
         data = CoverageData(no_disk=True)
         try:
             if has_arcs:
@@ -342,7 +416,12 @@ def _unit_arcs(
     found: dict[str, set[tuple[int, int]]] = {}
     reached: dict[str, dict[int, set[str]]] = {}
     try:
-        data.set_query_contexts([rf"^{re.escape(tests)}", r"^$"])
+        prefix_pattern = (
+            rf"^{re.escape(tests[:-2])}(?:::|$)"
+            if tests.endswith("::")
+            else rf"^{re.escape(tests)}"
+        )
+        data.set_query_contexts([prefix_pattern, r"^$"])
         for measured in data.measured_files():
             relative = _relative(measured, root)
             if relative is None or (
@@ -411,13 +490,20 @@ class _Reducer:
     """Reduce coverage.py data to parts, reading each file's source once."""
 
     def __init__(self, root: Path) -> None:
-        from coverage import Coverage, __version__
+        from coverage import Coverage, __version__, process_startup
 
+        # Creating a read-only Coverage instance for static analysis triggers
+        # coverage.py's _prevent_sub_process_measurement(), which clears
+        # _auto_save on an enclosing process_startup meter unless restored.
+        outer: Any = getattr(process_startup, "coverage", None)
+        saved_auto = getattr(outer, "_auto_save", None)
         config = root / CONFIG_FILE
         self.root = root
         self.coverage: Coverage = Coverage(
             data_file=None, config_file=str(config) if config.is_file() else False
         )
+        if outer is not None and saved_auto is not None:
+            outer._auto_save = saved_auto
         self.version = __version__
         self.known: dict[str, _Static | None] = {}
         runtime = f"{sys.version_info.major}.{sys.version_info.minor}"

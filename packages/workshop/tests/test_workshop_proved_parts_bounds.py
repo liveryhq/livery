@@ -242,6 +242,59 @@ def test_merge_parts_entries_enforces_kept_cap_floor_and_orphan_blobs() -> None:
     }
 
 
+def test_merge_parts_entries_preserves_nested_rollup_rows_and_their_blobs() -> None:
+    """Promotion preserves nested rows (e.g. rollups/) and blobs they reference."""
+    now = datetime(2026, 12, 19, 12, 0, 0, tzinfo=UTC)
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    texts: dict[bytes, str] = {}
+
+    def _oid(label: str, content: str) -> bytes:
+        oid = label.encode("utf-8")
+        texts[oid] = content
+        return oid
+
+    def _rollup(pkg: str, fact: str) -> str:
+        return json.dumps(
+            {
+                "package": pkg,
+                "units": {f"{pkg}/tests/test_a.py": "k1"},
+                "parts": [
+                    {"format": 3, "files": {f"{pkg}/src/mod.py": {"facts": fact}}}
+                ],
+            },
+            sort_keys=True,
+        )
+
+    existing = {
+        "packages-base.json": _oid("cur_base", _cov_row("cb", ("fact_base",))),
+        "rollups/packages-base.json": _oid(
+            "rollup_base", _rollup("packages/base", "fact_base_rollup")
+        ),
+        "rollups/packages-top.json": _oid(
+            "rollup_top_old", _rollup("packages/top", "fact_top_old")
+        ),
+        "blobs/facts/fact_base.json": b"b-base",
+        "blobs/facts/fact_base_rollup.json": b"b-base-r",
+        "blobs/facts/fact_top_old.json": b"b-top-old",
+    }
+    incoming = {
+        "packages-top.json": _oid("cur_top", _cov_row("ct", ("fact_top_new",))),
+        "rollups/packages-top.json": _oid(
+            "rollup_top_new", _rollup("packages/top", "fact_top_new")
+        ),
+        "blobs/facts/fact_top_new.json": b"b-top-new",
+    }
+    kept_oids, new_texts = _proved._merge_parts_entries_for_promotion(
+        existing, incoming, lambda oid: texts[oid], stamp=stamp, now=now
+    )
+    assert new_texts == {}
+    assert kept_oids["rollups/packages-base.json"] == b"rollup_base"
+    assert kept_oids["rollups/packages-top.json"] == b"rollup_top_new"
+    assert "blobs/facts/fact_base_rollup.json" in kept_oids
+    assert "blobs/facts/fact_top_new.json" in kept_oids
+    assert "blobs/facts/fact_top_old.json" not in kept_oids
+
+
 def test_merge_parts_entries_for_promotion_prunes_rows_outside_valid_rows() -> None:
     """valid_rows demotes stale current rows and drops closureless ones."""
     now = datetime(2026, 12, 16, 12, 0, 0, tzinfo=UTC)

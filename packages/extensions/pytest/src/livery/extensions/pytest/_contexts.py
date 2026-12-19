@@ -1,20 +1,19 @@
-"""Name each test's coverage context in a metered pytest run.
+"""Name each test file's coverage context in a pooled metered pytest run.
 
 Registered through livery-extensions-pytest's ``pytest11`` entry point,
-so every pytest this venv starts carries it. It acts only when
-coverage's process startup is measuring the process (inside a CI check
-leg the test runner arms ``COVERAGE_PROCESS_START`` in pytest's
+so every pytest this venv starts carries it. It acts only in pooled runs
+where coverage's process startup is measuring the process (inside a CI
+check leg the test runner arms ``COVERAGE_PROCESS_START`` in pytest's
 environment while coverage is listed, and in the gate's own never):
-each test records under one context, its node id, from its setup to
-its teardown, so a leg can split one pooled run's data by the suite
-each test belongs to. Outside a metered run every hook returns at
-once, and a meter that is not collecting is left alone.
+tests record under their workspace-relative test file path, switched
+once per test file rather than once per test function, so context
+granularity matches per-item subprocess runs across Python versions.
 
-Under coverage's sysmon core a line is recorded under the first
-context that reaches it and never again, so a suite's contexts hold
-the lines its tests reached first. The leg's split keeps the union
-complete regardless: a line another suite's test reached first is
-stored with that suite, whose closure holds the file.
+In per-item subprocess mode (`DISABLED_IN_ITEM_MODE` set, or the plugin
+unloaded via ``-p no:livery-extensions-pytest-contexts``) every hook
+returns at once because each subprocess runs one test file into its own
+coverage database. Outside a metered run every hook returns at once,
+and a meter that is not collecting is left alone.
 """
 
 from __future__ import annotations
@@ -30,10 +29,24 @@ import pytest
 #: contexts on. A pytest-cov run has its own meter and is left alone.
 ARMED = "COVERAGE_PROCESS_START"
 
+#: Per-item runner variable: when set, this subprocess runs one test
+#: file into its own isolated coverage database, so dynamic context
+#: switching is disabled.
+DISABLED_IN_ITEM_MODE = "LIVERY_OBSERVER"
+
+_active_meter: Any = None
+_active_context: str = ""
+_stay_in_file: bool = False
+
+
+def _file_context(nodeid: str) -> str:
+    """Return the test file path portion of *nodeid*."""
+    return nodeid.partition("::")[0]
+
 
 def _meter() -> Any | None:
-    """The coverage object process startup began in this metered run, or None."""
-    if not os.environ.get(ARMED):
+    """The coverage object process startup began in this pooled metered run, or None."""
+    if not os.environ.get(ARMED) or os.environ.get(DISABLED_IN_ITEM_MODE):
         return None
     try:
         import coverage
@@ -43,8 +56,15 @@ def _meter() -> Any | None:
 
 
 def _switch(context: str) -> None:
+    global _active_meter, _active_context
     meter = _meter()
     if meter is None:
+        _active_meter = None
+        _active_context = ""
+        return
+    if meter is _active_meter and context == _active_context:
+        return
+    if meter is not _active_meter and not context:
         return
     from coverage.exceptions import CoverageException
 
@@ -52,18 +72,43 @@ def _switch(context: str) -> None:
         meter.switch_context(context)
     except CoverageException:
         return
+    _active_meter = meter
+    _active_context = context
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
-    """Record the test under its node id, from its setup to its teardown.
+    """Record the test under its test file path, switching once per file.
 
     Switched in the process that runs the test, at its setup: the hooks
     that report on a test also run in the process that schedules the
     tests, whose own lines belong to no test.
     """
-    _switch(item.nodeid)
+    global _stay_in_file
+    _stay_in_file = False
+    _switch(_file_context(item.nodeid))
+
+
+def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:
+    """Keep the file context active while the next test belongs to the same file."""
+    global _stay_in_file
+    _stay_in_file = nextitem is not None and _file_context(
+        nextitem.nodeid
+    ) == _file_context(item.nodeid)
 
 
 def pytest_runtest_logfinish(nodeid: str, location: object) -> None:
-    """Return to the empty context once the test is over."""
+    """Return to the empty context when leaving a test file."""
+    global _stay_in_file
+    del nodeid, location
+    if _stay_in_file:
+        _stay_in_file = False
+        return
+    _switch("")
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Reset the active context to empty at session end."""
+    global _stay_in_file
+    del session, exitstatus
+    _stay_in_file = False
     _switch("")

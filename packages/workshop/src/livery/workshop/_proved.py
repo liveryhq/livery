@@ -7064,6 +7064,7 @@ def _merge_parts_entries_for_promotion(
     }
     current_rows: dict[str, bytes] = {}
     kept_rows: dict[str, bytes] = {}
+    nested_rows: dict[str, bytes] = {}
     blobs: dict[str, bytes] = {}
     dropped_row_oids: list[bytes] = []
     decoded_cache: dict[bytes, Mapping[str, Any] | None] = {}
@@ -7081,8 +7082,11 @@ def _merge_parts_entries_for_promotion(
 
     skipped_older: set[str] = set()
     for name, oid in existing.items():
-        if name.startswith(PARTS_BLOBS_PREFIX) or "/" in name:
+        if name.startswith(PARTS_BLOBS_PREFIX):
             blobs[name] = oid
+            continue
+        if "/" in name:
+            nested_rows[name] = oid
             continue
         if name.count(".") != 1:
             kept_rows[name] = oid
@@ -7131,8 +7135,10 @@ def _merge_parts_entries_for_promotion(
             dropped_row_oids.append(oid)
 
     for name, oid in incoming.items():
-        if name.startswith(PARTS_BLOBS_PREFIX) or "/" in name:
+        if name.startswith(PARTS_BLOBS_PREFIX):
             blobs[name] = oid
+        elif "/" in name:
+            nested_rows[name] = oid
         elif name.count(".") != 1:
             dropped_row_oids.append(oid)
         elif name not in skipped_older:
@@ -7160,13 +7166,20 @@ def _merge_parts_entries_for_promotion(
     if blobs:
         orphan_blobs = _find_orphan_part_blobs(
             tuple(blobs),
-            (_decode(oid) for oid in (*current_rows.values(), *kept_rows.values())),
+            (
+                _decode(oid)
+                for oid in (
+                    *current_rows.values(),
+                    *kept_rows.values(),
+                    *nested_rows.values(),
+                )
+            ),
             (_decode(oid) for oid in dropped_row_oids),
         )
         for name in orphan_blobs:
             blobs.pop(name, None)
 
-    return {**current_rows, **kept_rows, **blobs}, {}
+    return {**current_rows, **kept_rows, **nested_rows, **blobs}, {}
 
 
 def sweep_proved_store(

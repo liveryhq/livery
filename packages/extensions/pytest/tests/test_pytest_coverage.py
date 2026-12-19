@@ -348,28 +348,37 @@ def _reference(root: Path) -> tuple[dict[str, dict[int, Any]], dict[str, Any]]:
     names a file with the platform's separator, and both are keyed by
     the name with forward slashes, as a part names it.
     """
-    from coverage import Coverage
+    from coverage import Coverage, process_startup
+    from coverage import files as coverage_files
     from coverage.html import HtmlDataGeneration
     from coverage.report_core import get_analysis_to_report
 
-    cov = Coverage(
-        data_file=str(root / ".coverage"), config_file=str(root / ".coveragerc")
-    )
-    cov.set_option("html:show_contexts", True)
-    cov.load()
-    generation = HtmlDataGeneration(cov)
-    lines: dict[str, dict[int, Any]] = {}
-    for reporter, analysis in get_analysis_to_report(cov, None):
-        drawn = generation.data_for_file(reporter, analysis)
-        lines[_posix(reporter.relative_filename())] = {
-            line.number: line for line in drawn.lines
-        }
-    report = root / "coverage.json"
-    cov.json_report(outfile=str(report))
-    data: dict[str, Any] = json.loads(report.read_text())
-    data["files"] = _keyed_posix(data["files"])
-    assert data["meta"]["format"] == 3
-    return lines, data
+    outer: Any = getattr(process_startup, "coverage", None)
+    saved_auto = getattr(outer, "_auto_save", None)
+    saved_rel = coverage_files.RELATIVE_DIR
+    try:
+        cov = Coverage(
+            data_file=str(root / ".coverage"), config_file=str(root / ".coveragerc")
+        )
+        cov.set_option("html:show_contexts", True)
+        cov.load()
+        generation = HtmlDataGeneration(cov)
+        lines: dict[str, dict[int, Any]] = {}
+        for reporter, analysis in get_analysis_to_report(cov, None):
+            drawn = generation.data_for_file(reporter, analysis)
+            lines[_posix(reporter.relative_filename())] = {
+                line.number: line for line in drawn.lines
+            }
+        report = root / "coverage.json"
+        cov.json_report(outfile=str(report))
+        data: dict[str, Any] = json.loads(report.read_text())
+        data["files"] = _keyed_posix(data["files"])
+        assert data["meta"]["format"] == 3
+        return lines, data
+    finally:
+        coverage_files.RELATIVE_DIR = saved_rel
+        if outer is not None and saved_auto is not None:
+            outer._auto_save = saved_auto
 
 
 def _numbers(summary: dict[str, Any]) -> tuple[str, ...]:
@@ -531,7 +540,8 @@ def _page_of(index: Page, name: str) -> str:
 def test_the_reduction_counts_this_repository_s_workshop_sources_as_coverage_py_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from coverage import Coverage, CoverageData
+    from coverage import Coverage, CoverageData, process_startup
+    from coverage import files as coverage_files
 
     from livery.extensions.coverage._format import decode, numbers
 
@@ -593,11 +603,20 @@ def test_the_reduction_counts_this_repository_s_workshop_sources_as_coverage_py_
     part = decode(raw, source="the workshop's sources")
     mine = {each: numbers(entry, part.measurer) for each, entry in part.files.items()}
     monkeypatch.chdir(root)
-    cov = Coverage(
-        data_file=str(tmp_path / ".coverage"), config_file=str(root / ".coveragerc")
-    )
-    cov.load()
-    cov.json_report(outfile=str(tmp_path / "report.json"))
+    outer: Any = getattr(process_startup, "coverage", None)
+    saved_auto = getattr(outer, "_auto_save", None)
+    saved_rel = coverage_files.RELATIVE_DIR
+    try:
+        cov = Coverage(
+            data_file=str(tmp_path / ".coverage"),
+            config_file=str(root / ".coveragerc"),
+        )
+        cov.load()
+        cov.json_report(outfile=str(tmp_path / "report.json"))
+    finally:
+        coverage_files.RELATIVE_DIR = saved_rel
+        if outer is not None and saved_auto is not None:
+            outer._auto_save = saved_auto
     report = json.loads((tmp_path / "report.json").read_text())
     theirs = {
         each: (
@@ -798,5 +817,185 @@ def test_leg_fast_reduction_matches_coverage_py_and_isolates_flat_units(
     )
     assert len(loaded) == 2
     assert loaded[1] == (tmp_path / ".coverage.flat",)
+    assert parts[0]["contexts"] == [item_a]
+    assert "reached" in parts[0]["files"][rel]
     # `tests` did not inherit item_a's empty-context arcs (lines 3, 5, 6).
     assert parts[1]["files"][rel]["hits"] == "1-2"
+
+
+def test_sysmon_and_ctrace_reduce_to_byte_identical_parts(tmp_path: Path) -> None:
+    """On Python 3.14+, COVERAGE_CORE=sysmon and ctrace yield identical parts."""
+    root = tmp_path / "ws"
+    src_dir = root / "packages" / "demo" / "src" / "demo"
+    src_dir.mkdir(parents=True)
+    mod_rel = "packages/demo/src/demo/rich.py"
+    (root / mod_rel).write_text(
+        "def classify(values: list[int], flag: bool) -> int:\n"
+        "    total = (\n"
+        "        0\n"
+        "        + 1\n"
+        "    )\n"
+        "    for value in values:\n"
+        "        match value:\n"
+        "            case 0:\n"
+        "                total += 10\n"
+        "            case n if n > 0:\n"
+        "                total += n\n"
+        "            case _:\n"
+        "                total -= 1\n"
+        "    try:\n"
+        "        if flag:  # pragma: no branch\n"
+        "            total += 2\n"
+        "        else:\n"
+        "            total -= 2  # pragma: no cover\n"
+        "    except ValueError:\n"
+        "        return -99\n"
+        "    finally:\n"
+        "        total += 0\n"
+        "    return total\n",
+        encoding="utf-8",
+    )
+    (root / ".coveragerc").write_text(
+        "[run]\nbranch = true\nrelative_files = true\ncore = ctrace\n",
+        encoding="utf-8",
+    )
+    driver = root / "driver.py"
+    driver.write_text(
+        "import sys\n"
+        "sys.path.insert(0, 'packages/demo/src')\n"
+        "from demo.rich import classify\n"
+        "assert classify([0, 3], True) == 16\n"
+        "assert classify([], True) == 3\n",
+        encoding="utf-8",
+    )
+    base_env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("COVERAGE_", "COV_CORE_"))
+    }
+    cores = ("ctrace", "sysmon") if sys.version_info >= (3, 14) else ("ctrace",)
+    serialized: dict[str, str] = {}
+    for core in cores:
+        item = f"packages/demo/tests/test_{core}.py"
+        cov_dir = _coverage.item_coverage_dir(root, item)
+        cov_dir.mkdir(parents=True, exist_ok=True)
+        env = {
+            **base_env,
+            "COVERAGE_CORE": core,
+            "COVERAGE_FILE": str(cov_dir / ".coverage"),
+        }
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "coverage",
+                "run",
+                "--parallel-mode",
+                f"--rcfile={root / '.coveragerc'}",
+                str(driver),
+            ],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        (part,) = _coverage.Arcs().leg(
+            root,
+            [
+                {
+                    "unit": item,
+                    "tests": f"{item}::",
+                    "within": ["packages/demo/"],
+                }
+            ],
+        )
+        # Normalize the unit/context name so we compare exact line/branch/reached facts.
+        assert part["contexts"] == [item]
+        normalized = {
+            **part,
+            "unit": "packages/demo/tests/test_item.py",
+            "contexts": [],
+        }
+        serialized[core] = json.dumps(normalized, sort_keys=True)
+    if sys.version_info >= (3, 14):
+        assert serialized["sysmon"] == serialized["ctrace"]
+
+
+def test_file_level_contexts_and_item_markers_match_across_leg_and_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """File-level contexts match pooled runs, item.txt markers, and legacy nodeids."""
+    from coverage import CoverageData, process_startup
+
+    root = tmp_path / "ws"
+    src_dir = root / "packages" / "demo" / "src" / "demo"
+    src_dir.mkdir(parents=True)
+    mod_rel = "packages/demo/src/demo/mod.py"
+    (root / mod_rel).write_text(
+        "def f(flag: bool) -> int:\n    if flag:\n        return 1\n    return 2\n",
+        encoding="utf-8",
+    )
+    (root / ".coveragerc").write_text(
+        "[run]\nbranch = true\nrelative_files = true\n", encoding="utf-8"
+    )
+    # _Reducer outside a metered process leaves process_startup untouched.
+    with monkeypatch.context() as mp:
+        mp.delattr(process_startup, "coverage", raising=False)
+        assert _coverage._Reducer(root).root == root
+    item_a = "packages/demo/tests/test_a.py"
+    item_b = "packages/demo/tests/test_b.py"
+    # Pooled data with one file-level context and one legacy nodeid context.
+    _leg_data(
+        root,
+        "pooled.1",
+        {
+            item_a: {mod_rel: [(-1, 1), (1, 2), (2, 3), (3, -1)]},
+            f"{item_b}::test_legacy": {mod_rel: [(-1, 1), (1, 2), (2, 4), (4, -1)]},
+        },
+    )
+    part_a, part_b = _coverage.Arcs().leg(
+        root,
+        [
+            {"unit": item_a, "tests": f"{item_a}::", "within": ["packages/demo/"]},
+            {"unit": item_b, "tests": f"{item_b}::", "within": ["packages/demo/"]},
+        ],
+    )
+    assert part_a["contexts"] == [item_a]
+    assert part_a["files"][mod_rel]["hits"] == "1-3"
+    assert part_b["contexts"] == [f"{item_b}::test_legacy"]
+    assert part_b["files"][mod_rel]["hits"] == "1-2,4"
+
+    # Left combines per-item dirs carrying item.txt markers (plus outside-root skip).
+    (root / ".coverage.pooled.1").unlink()
+    for item, arcs in (
+        (item_a, [(-1, 1), (1, 2), (2, 3), (3, -1)]),
+        (item_b, [(-1, 1), (1, 2), (2, 4), (4, -1)]),
+    ):
+        cov_dir = _coverage.item_coverage_dir(root, item)
+        cov_dir.mkdir(parents=True, exist_ok=True)
+        (cov_dir / _coverage.ITEM_MARKER).write_text(f"{item}\n", encoding="utf-8")
+        data = CoverageData(basename=str(cov_dir / ".coverage.1"))
+        data.set_context("")
+        data.add_arcs({mod_rel: arcs, str(tmp_path / "outside.py"): [(-1, 1)]})
+        data.write()
+        data.close(force=True)
+    (left_part,) = _coverage.Arcs().left(root)
+    assert left_part["contexts"] == [item_a, item_b]
+    assert left_part["files"][mod_rel]["hits"] == "1-4"
+    assert "reached" in left_part["files"][mod_rel]
+
+    # Per-item dir whose database already carries a named context keeps it directly.
+    item_c = "packages/demo/tests/test_c.py"
+    cov_c = _coverage.item_coverage_dir(root, item_c)
+    cov_c.mkdir(parents=True, exist_ok=True)
+    data_c = CoverageData(basename=str(cov_c / ".coverage.1"))
+    data_c.set_context(item_c)
+    data_c.add_arcs({mod_rel: [(-1, 1), (1, 2), (2, 3), (3, -1)]})
+    data_c.write()
+    data_c.close(force=True)
+    (part_c,) = _coverage.Arcs().leg(
+        root,
+        [{"unit": item_c, "tests": f"{item_c}::", "within": ["packages/demo/"]}],
+    )
+    assert part_c["contexts"] == [item_c]
