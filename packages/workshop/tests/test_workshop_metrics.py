@@ -2025,7 +2025,10 @@ def test_collect_compacts_verbose_task_steps_scope_and_folded_shards_preserving_
         "check/test.pytest": 40_000.0,
         "check/typecheck.mypy": 8_000.0,
     }
-    assert len(persisted["slowest"]) == _metrics.SLOWEST
+    assert "slowest" not in persisted
+    assert "waits_ms" not in persisted
+    for idx in range(1, 5):
+        assert "steps" not in entry["jobs"][f"check (ubuntu-latest, 3.14, {idx}of4)"]
     assert persisted["scope"] == {
         "scope": "full",
         "leg": "check-ubuntu-latest-3.14",
@@ -2065,3 +2068,333 @@ def test_collect_compacts_verbose_task_steps_scope_and_folded_shards_preserving_
     assert "2 run(s), latest 2050" in rendered
     assert "step check/test.pytest" in rendered
     assert "shard 1of4:" in rendered
+
+
+def _stub_repo(forge_run: Any, jobs: tuple[Any, ...]) -> Any:
+    """Minimal repository stub serving *forge_run* and *jobs* for metrics tests."""
+    from typing import cast
+
+    from livery.forge import Repository
+
+    class _Checks:
+        def runs(self, *, head_sha: str = "", event: str = "") -> tuple[Any, ...]:
+            return (forge_run,)
+
+        def jobs(self, run_id: int) -> tuple[Any, ...]:
+            return jobs
+
+    class _Repo:
+        owner = "owner"
+        name = "repo"
+        checks = _Checks()
+
+    return cast(Repository, cast(Any, _Repo()))
+
+
+def test_first_shard_head_matches_scope_and_put_durations_records_scope_and_item_tests(
+    work: Path, tmp_path: Path
+) -> None:
+    """first_shard_head matches scope; _put_durations persists scope + item_tests."""
+    from livery.forge._types import Job, Run
+    from livery.workshop import _scope, _shard
+
+    affected_row = {
+        "tasks": {"check": 25_000.0},
+        "task_steps": {
+            "check/lint.ruff": 4_000.0,
+            "check/test.pytest": 20_000.0,
+        },
+        "unsplit_ms": 4_000.0,
+        "packages": {"forge": {"tests_ms": 40_000.0, "tests": 6}},
+        "scope": {"scope": "affected", "leg": "check-ubuntu-latest-3.14"},
+    }
+    full_row = {
+        **affected_row,
+        "unsplit_ms": 90_000.0,
+        "scope": {"scope": "full", "leg": "check-ubuntu-latest-3.14"},
+    }
+    assert _metrics.first_shard_head(affected_row, scope="affected") == 8.0
+    assert _metrics.first_shard_head(affected_row, scope="full") is None
+    assert _metrics.first_shard_head(full_row, scope="full") == 180.0
+    assert _metrics.first_shard_head(full_row, scope="affected") is None
+
+    # End-to-end: leg_row counts per-file test calls and collect() persists
+    # scope and item_tests on DURATIONS.
+    _scope.write_marker(
+        tmp_path, _scope.AFFECTED, ("packages/forge",), leg="check-ubuntu-latest-3.14"
+    )
+    trace = _trace(
+        tmp_path / "aff.json",
+        tasks={"check": 12_000.0, "check/lint.ruff": 3_000.0},
+        tests={
+            "packages/forge/tests/test_multi.py::test_one": 2_000.0,
+            "packages/forge/tests/test_multi.py::test_two": 3_000.0,
+            "packages/forge/tests/test_solo.py::test_only": 1_000.0,
+        },
+    )
+    row, why = _metrics.leg_row(trace, job="check (ubuntu-latest, 3.14)")
+    assert why == "" and row is not None
+    assert row["item_tests"] == {
+        "packages/forge/tests/test_multi.py": 2,
+        "packages/forge/tests/test_solo.py": 1,
+    }
+    assert (
+        _metrics.put_leg(
+            work,
+            RUN,
+            job="check (ubuntu-latest, 3.14)",
+            label="check-ubuntu-latest-3.14",
+            trace=trace,
+        )[1]
+        == ""
+    )
+    repo = _stub_repo(
+        Run(
+            id=int(RUN.run_id),
+            workflow="ci.yml",
+            head_sha="c" * 40,
+            event="pull_request",
+            status="completed",
+            conclusion="success",
+            created_at="2026-10-01T00:00:00Z",
+            started_at="2026-10-01T00:00:05Z",
+        ),
+        (
+            Job(
+                1,
+                "check (ubuntu-latest, 3.14)",
+                "completed",
+                "success",
+                "2026-10-01T00:00:05Z",
+                "2026-10-01T00:00:20Z",
+                (),
+            ),
+        ),
+    )
+    _metrics.collect(work, repo, RUN, sha="c" * 40)
+    dur_rows = _shard.DURATIONS.series("check-ubuntu-latest-3.14").rows(
+        state_store(work)
+    )
+    assert not dur_rows.failed and len(dur_rows.rows) == 1
+    written = dur_rows.rows[0].data
+    assert written["scope"] == "affected"
+    assert written["item_tests"] == {
+        "packages/forge/tests/test_multi.py": 2,
+        "packages/forge/tests/test_solo.py": 1,
+    }
+
+
+def test_slimmed_metrics_rows_strip_shas_and_stay_readable_across_readers(
+    work: Path,
+) -> None:
+    """Slimmed rows drop redundant fields, strip 40-char SHAs, and stay readable."""
+    from livery.forge._types import Job, Run
+    from livery.workshop import _balance, _footprint, _legs, _triggers
+
+    sha = "d" * 40
+    run = _ci_context.RunContext("github", "3050", "push", "refs/heads/main", sha)
+    pinned = "a" * 40
+    steps = (
+        Step(
+            f"Run actions/checkout@{pinned}",
+            "success",
+            "2026-12-01T10:00:10Z",
+            "2026-12-01T10:00:20Z",
+        ),
+        Step(
+            "Run actions/setup-python@v5",
+            "success",
+            "2026-12-01T10:00:20Z",
+            "2026-12-01T10:00:25Z",
+        ),
+        Step(
+            "Check",
+            "success",
+            "2026-12-01T10:00:25Z",
+            "2026-12-01T10:02:05Z",
+        ),
+    )
+    forge_run = Run(
+        id=3050,
+        workflow="ci.yml",
+        head_sha=sha,
+        event="push",
+        status="completed",
+        conclusion="success",
+        created_at="2026-12-01T10:00:00Z",
+        started_at="2026-12-01T10:00:05Z",
+    )
+    repo = _stub_repo(
+        forge_run,
+        (
+            Job(
+                1,
+                "check (ubuntu-latest, 3.14, 1of2)",
+                "completed",
+                "success",
+                "2026-12-01T10:00:10Z",
+                "2026-12-01T10:02:10Z",
+                steps,
+            ),
+            Job(
+                2,
+                "check (ubuntu-latest, 3.14, 2of2)",
+                "completed",
+                "success",
+                "2026-12-01T10:00:10Z",
+                "2026-12-01T10:02:00Z",
+                steps,
+            ),
+            Job(
+                3,
+                "gate",
+                "completed",
+                "success",
+                "2026-12-01T10:02:10Z",
+                "2026-12-01T10:02:30Z",
+                (
+                    Step(
+                        f"Run actions/checkout@{pinned}",
+                        "success",
+                        "2026-12-01T10:02:10Z",
+                        "2026-12-01T10:02:15Z",
+                    ),
+                ),
+            ),
+        ),
+    )
+    half = {
+        "job": "check (ubuntu-latest, 3.14)",
+        "total_ms": 80_000.0,
+        "unsplit_ms": 12_000.0,
+        "tasks": {"check": 80_000.0},
+        "task_steps": {"check/lint.ruff": 12_000.0, "check/test.pytest": 60_000.0},
+        "waits_ms": {"serial": 90.0},
+        "slowest": [{"test": "packages/a/tests/test_a.py::test_1", "s": 4.2}],
+        "packages": {"a": {"tests_ms": 120_000.0, "tests": 10}},
+        "scope": {"scope": "full", "leg": "check-ubuntu-latest-3.14", "packages": []},
+        "shard": {
+            "count": 2,
+            "shards": [
+                {
+                    "shard": "1of2",
+                    "job": "check (ubuntu-latest, 3.14, 1of2)",
+                    "items": 5,
+                    "total_ms": 80_000.0,
+                    "packages": {"a": {"tests_ms": 60_000.0}},
+                },
+                {
+                    "shard": "2of2",
+                    "job": "check (ubuntu-latest, 3.14, 2of2)",
+                    "items": 5,
+                    "total_ms": 70_000.0,
+                    "packages": {"a": {"tests_ms": 60_000.0}},
+                },
+            ],
+        },
+    }
+    _metrics.write_leg_bundle(
+        work, "check-ubuntu-latest-3.14", {_metrics.ROW_FILE: half}
+    )
+    _metrics.collect(work, repo, run, sha=sha, trigger="merge")
+    stored = _metrics.SERIES.rows(state_store(work)).rows
+    assert len(stored) == 1
+    entry = stored[0].data
+    folded = entry["jobs"]["check (ubuntu-latest, 3.14)"]
+    assert "slowest" not in folded and "waits_ms" not in folded
+    assert [s["name"] for s in folded["steps"]] == [
+        "Run actions/checkout",
+        "Run actions/setup-python@v5",
+        "Check",
+    ]
+    assert "steps" not in entry["jobs"]["check (ubuntu-latest, 3.14, 1of2)"]
+    assert "steps" not in entry["jobs"]["check (ubuntu-latest, 3.14, 2of2)"]
+    assert [s["name"] for s in entry["jobs"]["gate"]["steps"]] == [
+        "Run actions/checkout"
+    ]
+
+    # Readable across all consumers: balance, timings, footprint, legs, if-changed.
+    assert len(_balance.readings([entry])) == 1
+    assert "1 run(s), latest 3050" in "\n".join(_metrics.render(work))
+    fp = _footprint.footprint([entry], default_runner="ubuntu-latest")
+    assert fp.runs == 1 and fp.minutes > 0
+    assert ("ubuntu-latest", "3.14") in _legs._balance_readings(
+        work, store=state_store(work), platforms=[("ubuntu-latest", "3.14")]
+    )
+    assert _triggers.last_verdict_sha(work, trigger="merge", ref="refs/heads/main") == (
+        sha,
+        "green",
+        "3050",
+    )
+
+
+def test_read_tail_and_footprint_since_avoid_full_history_reads(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """read_tail and footprint_flow(since=5) read only the newest tail via only=."""
+    from livery.workshop import _ci_tasks
+
+    (work / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[forge]\nkind = "gitea"\nowner = "owner"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\n',
+        encoding="utf-8",
+    )
+    files = {
+        _metrics.run_file(str(idx)): json.dumps(
+            {
+                "schema": _metrics.SCHEMA,
+                "when": f"2026-12-01T{idx // 60:02d}:{idx % 60:02d}:00+00:00",
+                "run": str(idx),
+                "sha": f"{idx:040x}",
+                "created_at": f"2026-12-01T{idx // 60:02d}:{idx % 60:02d}:00Z",
+                "jobs": {
+                    "check (ubuntu-latest, 3.14)": {
+                        "wall_ms": 60_000.0,
+                        "conclusion": "success",
+                    }
+                },
+            }
+        )
+        for idx in range(1, 81)
+    }
+    assert (
+        git.put(state_store(work), _metrics.SERIES.ref, files, message="80 rows") == ""
+    )
+
+    read_counts: list[int] = []
+    orig_rows = git.Series.rows
+
+    def _spy_rows(self: git.Series, store: git.StateStore, *, only: Any = None) -> Any:
+        if self is _metrics.SERIES:
+            assert only is not None, "tail read must pass only= filter"
+        res = orig_rows(self, store, only=only)
+        if self is _metrics.SERIES:
+            read_counts.append(len(res.rows))
+        return res
+
+    monkeypatch.setattr(git.Series, "rows", _spy_rows)
+    tail = _metrics.read_tail(state_store(work), limit=5)
+    assert [row.data["run"] for row in tail.rows] == ["80", "79", "78", "77", "76"]
+    assert read_counts == [5]
+
+    read_counts.clear()
+    from livery.forge._types import Run
+
+    repo = _stub_repo(
+        Run(
+            id=1,
+            workflow="ci.yml",
+            head_sha="0" * 40,
+            event="push",
+            status="completed",
+            conclusion="success",
+            created_at="",
+            started_at="",
+        ),
+        (),
+    )
+    _ci_tasks.footprint_flow(work, repo, since=5)
+    out = capsys.readouterr().out
+    assert "5 run(s) in the window" in out
+    assert read_counts == [5]

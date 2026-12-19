@@ -49,3 +49,7 @@ def test_pytest_guidance_fragment_delivered_for_agents_and_humans(
         assert "assert elapsed <" in text
         assert "fm ci.scale" in text
         assert "fm ci.timings" in text
+        assert "15 s on ubuntu" in text.lower()
+        assert "30 s on windows" in text.lower()
+        assert "fm ci.balance" in text
+        assert "fm ci.narrowing" in text

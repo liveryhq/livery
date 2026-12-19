@@ -558,11 +558,27 @@ def record_about(root: Path, commit: str, run_id: str, *, event: str, ref: str) 
     )
 
 
+def _about_has_run(root: Path, commit: str, run_id: str) -> bool:
+    """Whether *run_id* is already recorded on `ABOUT` for *commit*."""
+    try:
+        rows = ABOUT.rows(
+            state_store(root),
+            only=lambda name: _matches_about_commit(name, commit),
+        )
+    except git.GitError:
+        return False
+    if rows.failed:
+        return False
+    return any(run_id in _extract_about_runs(row.data) for row in rows.rows)
+
+
 def about(root: Path, *, run: RunContext | None = None) -> str:
     """Record the commit this run ran on when the forge files it elsewhere; the line.
 
     A push run and a pull request run are filed under the commit they
-    ran on, so nothing needs writing down. A dispatched run is filed
+    ran on, so nothing needs writing down (a pull request checks out a
+    synthetic merge commit whose SHA differs from the pull request head
+    the forge already files the run under). A dispatched run is filed
     under the tip of the ref it was dispatched on, and another merge
     landing between the dispatch and the run moves that tip past the
     commit the dispatch named. Then the forge's listing for the commit
@@ -572,16 +588,21 @@ def about(root: Path, *, run: RunContext | None = None) -> str:
     row, and more than the assembler reads it: the merge trigger asks
     [livery.workshop._traces.runs_about][] for the wave of a squash the
     forge filed under a tip that moved on, so a workspace that keeps no
-    trace still keeps this. Empty outside a run, and on every run whose
-    own head is the commit it checked out, which is most of them. Every
-    other answer is a line.
+    trace still keeps this. Empty outside a run, on pull request runs,
+    when this run is already recorded for its checkout, and on every run
+    whose own head is the commit it checked out, which is most of them.
+    Every other answer is a line.
     """
     found = run or run_context()
     if found is None or found.is_fork_pr:
         return ""
+    if found.event == "pull_request" or found.ref.startswith("refs/pull/"):
+        return ""
     head = git.head_sha(root)
     if not head or head == found.head_sha:
         return ""  # the forge already files it here
+    if _about_has_run(root, head, found.run_id):
+        return ""
     refused = record_about(root, head, found.run_id, event=found.event, ref=found.ref)
     if refused:
         return f"profile: what this run ran on was not recorded ({refused})"

@@ -1533,3 +1533,437 @@ def test_affected_legs_and_selection_proposals_refusals_hysteresis_and_rewrites(
     capsys.readouterr()
     _balance.submit(work, on=DAY)
     assert "already submitted" in capsys.readouterr().out
+
+
+def test_fixed_includes_untraced_check_overhead_and_other_uses_unsplit_ms() -> None:
+    """F includes untraced Check overhead and O uses unsplit_ms union wall."""
+    unsharded = {
+        "conclusion": "success",
+        "scope": {"scope": "full", "leg": "check-ubuntu-latest-3.14"},
+        "total_ms": 200_000.0,
+        "unsplit_ms": 40_000.0,
+        "steps": [
+            {"name": "Checkout", "ms": 30_000.0},
+            {"name": "Check", "ms": 260_000.0},
+            {"name": "Post", "ms": 10_000.0},
+        ],
+        "tasks": {"check": 200_000.0},
+        "task_steps": {
+            "check/lint.ruff": 30_000.0,
+            "check/typecheck.mypy": 35_000.0,
+            "check/typecheck.ty": 25_000.0,
+            "check/test.pytest": 120_000.0,
+        },
+        "packages": {"alpha": {"tests_ms": 240_000.0, "tests": 12}},
+    }
+    folded = {
+        **unsharded,
+        "scope": {"scope": "full", "leg": "check-windows-latest-3.14"},
+        "steps": [],
+        "wall_ms": 310_000.0,
+        "packages": {"alpha": {"tests_ms": 480_000.0, "tests": 24}},
+        "shard": {
+            "count": 2,
+            "shards": [
+                {
+                    "shard": "1of2",
+                    "job": "check (windows-latest, 3.14, 1of2)",
+                    "items": 10,
+                    "total_ms": 200_000.0,
+                    "packages": {"_total": {"tests_ms": 240_000.0}},
+                },
+                {
+                    "shard": "2of2",
+                    "job": "check (windows-latest, 3.14, 2of2)",
+                    "items": 10,
+                    "total_ms": 180_000.0,
+                    "packages": {"_total": {"tests_ms": 240_000.0}},
+                },
+            ],
+        },
+    }
+    rows = [
+        _row(
+            idx,
+            {
+                "check (ubuntu-latest, 3.14)": unsharded,
+                "check (windows-latest, 3.14)": folded,
+                "check (windows-latest, 3.14, 1of2)": {
+                    "conclusion": "success",
+                    "wall_ms": 310_000.0,
+                },
+                "check (windows-latest, 3.14, 2of2)": {
+                    "conclusion": "success",
+                    "wall_ms": 290_000.0,
+                },
+            },
+        )
+        for idx in range(1, 4)
+    ]
+    by_os = {r.os: r for r in _balance.readings(rows)}
+    # Ubuntu: 30s + 10s non-Check steps + (260s - 200s) untraced Check = 100s.
+    # O uses unsplit_ms (40s) instead of sequential sum (30 + 35 + 25 = 90s).
+    assert by_os["ubuntu-latest"].fixed == 100.0
+    assert by_os["ubuntu-latest"].other == 40.0
+    assert by_os["ubuntu-latest"].speed == 2.0
+    # Windows without steps falls back to wall_ms - total_ms (310s - 200s = 110s).
+    assert by_os["windows-latest"].fixed == 110.0
+    assert by_os["windows-latest"].other == 40.0
+    assert by_os["windows-latest"].tests == 480.0
+    assert by_os["windows-latest"].speed == 2.0
+
+
+def test_judge_enforces_runner_minutes_acceptance() -> None:
+    """judge() blocks runner-minute bloat and allows flat-wall runner-minute savings."""
+    # Scale-up saves 50s wall (> 10%) but adds 240s runner time -> rejected.
+    bloated = _balance.Counts(
+        "shards",
+        ("ubuntu-latest", "windows-latest"),
+        {"ubuntu-latest": 1, "windows-latest": 1},
+        {"ubuntu-latest": 2, "windows-latest": 3},
+        before=300.0,
+        after=250.0,
+        runner_before=600.0,
+        runner_after=840.0,
+    )
+    verdict = _balance.judge(_balance.Balance([], bloated))
+    assert verdict.tables is None
+    assert "runner seconds move from 600 s to 840 s (+240 s)" in verdict.why
+    assert "exceeding the 50 s predicted run wall gain" in verdict.why
+
+    # Wall worsens with no runner-second savings -> rejected.
+    worse = _balance.Counts(
+        "shards",
+        ("ubuntu-latest",),
+        {"ubuntu-latest": 2},
+        {"ubuntu-latest": 3},
+        before=200.0,
+        after=240.0,
+        runner_before=400.0,
+        runner_after=500.0,
+    )
+    verdict_worse = _balance.judge(_balance.Balance([], worse))
+    assert verdict_worse.tables is None
+    assert "without justifying" in verdict_worse.why
+
+    # Scale-down keeps wall within 10% (300s -> 305s) while cutting runner time 25%.
+    leaner = _balance.Counts(
+        "shards",
+        ("ubuntu-latest", "windows-latest"),
+        {"ubuntu-latest": 2, "windows-latest": 4},
+        {"ubuntu-latest": 1, "windows-latest": 2},
+        before=300.0,
+        after=305.0,
+        runner_before=1200.0,
+        runner_after=900.0,
+    )
+    verdict_lean = _balance.judge(_balance.Balance([], leaner))
+    assert verdict_lean.tables == {"shards": {"windows-latest": 2}}
+    assert (verdict_lean.runner_before, verdict_lean.runner_after) == (1200.0, 900.0)
+
+
+def test_dynamic_per_runner_selection_calibration_and_three_file_floor(
+    work: Path,
+) -> None:
+    """Selection calibrates per runner from metrics+measures and enforces k >= 3."""
+    _seed_pkg(work, "twofile", files=2)
+    _seed_pkg(work, "good", files=6)
+    _seed_pkg(work, "skewed", files=12)
+    _contract_text(
+        work,
+        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[forge]\nkind = "gitea"\nowner = "owner"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest", "windows-latest"]\n'
+        "affected-legs = true\n",
+    )
+
+    def _dual_row(idx: int) -> dict[str, Any]:
+        ubuntu = {
+            "conclusion": "success",
+            "scope": {"scope": "full", "leg": "check-ubuntu-latest-3.14"},
+            "total_ms": 180_000.0,
+            "unsplit_ms": 15_000.0,
+            "steps": [
+                {"name": "Setup", "ms": 20_000.0},
+                # Untraced Check = 24s across 3 pkgs -> base 8s, 20 items -> item 1.2s
+                {"name": "Check", "ms": 204_000.0},
+            ],
+            "tasks": {"check": 180_000.0},
+            "task_steps": {"check/test.pytest": 150_000.0},
+            "packages": {
+                "twofile": {"tests_ms": 120_000.0, "tests": 20},
+                "good": {"tests_ms": 60_000.0, "tests": 18},
+                "skewed": {"tests_ms": 40_000.0, "tests": 24},
+            },
+        }
+        windows = {
+            "conclusion": "success",
+            "scope": {"scope": "full", "leg": "check-windows-latest-3.14"},
+            "total_ms": 200_000.0,
+            "unsplit_ms": 25_000.0,
+            "steps": [
+                {"name": "Setup", "ms": 30_000.0},
+                # Untraced Check = 60s across 3 pkgs -> base 20s, 20 items -> item 3.0s
+                {"name": "Check", "ms": 260_000.0},
+            ],
+            "tasks": {"check": 200_000.0},
+            "task_steps": {"check/test.pytest": 160_000.0},
+            "packages": {
+                "twofile": {"tests_ms": 160_000.0, "tests": 20},
+                "good": {"tests_ms": 120_000.0, "tests": 18},
+                # Small Windows wall + high Windows item_cost makes total runner-s lose.
+                "skewed": {"tests_ms": 12_000.0, "tests": 24},
+            },
+        }
+        return _row(
+            idx,
+            {
+                "check (ubuntu-latest, 3.14)": ubuntu,
+                "check (windows-latest, 3.14)": windows,
+            },
+        )
+
+    rows = [_dual_row(idx) for idx in range(1, 5)]
+    # Measured selection shares differ sharply by runner:
+    # Ubuntu skips 80% (including a legacy row with seconds-skipped == 0),
+    # Windows skips 50%.
+    measures: list[dict[str, Any]] = [
+        {
+            "measure": "selected",
+            "leg": "check-ubuntu-latest-3.14",
+            "items-total": 20,
+            "items-selected": 4,
+            "items-skipped": 16,
+            "items-ratio": 0.20,
+            "seconds-total": 100.0,
+            "seconds-selected": 20.0,
+            "seconds-skipped": 80.0,
+            "seconds-ratio": 0.20,
+        },
+        {
+            "measure": "selected",
+            "leg": "check-ubuntu-latest-3.14",
+            "items-total": 20,
+            "items-selected": 4,
+            "items-skipped": 16,
+            "items-ratio": 0.20,
+            # Legacy zero seconds-skipped falls back to items-ratio (0.20 -> skip 0.80).
+            "seconds-total": 20.0,
+            "seconds-selected": 20.0,
+            "seconds-skipped": 0.0,
+            "seconds-ratio": 1.0,
+        },
+        {
+            "measure": "selected",
+            "leg": "check-ubuntu-latest-3.14",
+            "items-total": 20,
+            "items-selected": 4,
+            "items-skipped": 16,
+            "items-ratio": 0.20,
+            "seconds-total": 100.0,
+            "seconds-selected": 20.0,
+            "seconds-skipped": 80.0,
+            "seconds-ratio": 0.20,
+        },
+        *[
+            {
+                "measure": "selected",
+                "leg": "check-windows-latest-3.14",
+                "items-total": 20,
+                "items-selected": 10,
+                "items-skipped": 10,
+                "items-ratio": 0.50,
+                "seconds-total": 100.0,
+                "seconds-selected": 50.0,
+                "seconds-skipped": 50.0,
+                "seconds-ratio": 0.50,
+            }
+            for _ in range(3)
+        ],
+    ]
+
+    measured = _balance.readings(rows)
+    cal = _balance.calibrate_selection(
+        measured, rows, measures=measures, suite_count=3, total_items=20
+    )
+    assert cal["ubuntu-latest"].skip_share == pytest.approx(0.80)
+    assert cal["windows-latest"].skip_share == pytest.approx(0.50)
+    assert cal["ubuntu-latest"].base_cost == pytest.approx(8.0)
+    assert cal["windows-latest"].base_cost == pytest.approx(20.0)
+    assert cal["ubuntu-latest"].item_cost == pytest.approx(1.2)
+    assert cal["windows-latest"].item_cost == pytest.approx(3.0)
+    assert cal["ubuntu-latest"].measure_rows == 3
+    assert cal["windows-latest"].metric_rows == 4
+
+    # Seed store with both metrics and measures so read() + collect_proposals()
+    # exercises end-to-end calibration.
+    _store(
+        work,
+        {_metrics.run_file(str(n)): json.dumps(r) for n, r in enumerate(rows, 1)},
+    )
+    from livery.workshop import _proved
+
+    assert (
+        _proved.MEASURES.put(
+            state_store(work),
+            {f"{idx:03d}-row.json": entry for idx, entry in enumerate(measures, 1)},
+            message="measures",
+        )
+        == ""
+    )
+    bal = _balance.read(work)
+    assert len(bal.measures) == len(measures)
+    prop = _balance.selection_proposal(
+        work, bal.rows, affected_enabled=True, measures=bal.measures
+    )
+    assert prop is not None
+    prop.apply(work)
+    # `good` (6 files): net benefit beats calibrated cost on wall and runner-s -> on.
+    assert 'selection = "on"' in (work / "packages/good/workshop.toml").read_text(
+        "utf-8"
+    )
+    # `twofile` (k=2 < 3 floor) stays off despite large wall time.
+    assert "selection" not in (work / "packages/twofile/workshop.toml").read_text(
+        "utf-8"
+    )
+    # `skewed` wins on Ubuntu alone (benefit 29.3s vs cost 21.2s) but loses total
+    # runner-minutes across Ubuntu + Windows (total benefit 34.8s < total cost 74.2s).
+    assert "selection" not in (work / "packages/skewed/workshop.toml").read_text(
+        "utf-8"
+    )
+
+
+def test_balance_reports_split_advisories_and_reads_tail_only(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ci.balance flags slow multi-test files and reads metrics+measures tail-only."""
+    from livery.workshop import _proved, _shard
+
+    _contract_text(
+        work,
+        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[forge]\nkind = "gitea"\nowner = "owner"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest", "windows-latest"]\n',
+    )
+    # Seed 80 metrics rows and 230 measures rows to verify tail-only only= reads.
+    metrics_files: dict[str, str] = {}
+    for idx in range(1, 81):
+        metrics_files[_metrics.run_file(str(idx))] = json.dumps(
+            _row(
+                idx,
+                {
+                    "check (ubuntu-latest, 3.14)": _job(
+                        fixed=50_000.0,
+                        other={"check/lint.ruff": 20_000.0},
+                        test_ms=100_000.0,
+                        packages={"alpha": 100_000.0},
+                        leg="check-ubuntu-latest-3.14",
+                    ),
+                    "check (windows-latest, 3.14)": _job(
+                        fixed=80_000.0,
+                        other={"check/lint.ruff": 30_000.0},
+                        test_ms=120_000.0,
+                        packages={"alpha": 120_000.0},
+                        leg="check-windows-latest-3.14",
+                    ),
+                },
+            )
+        )
+    _store(work, metrics_files)
+    measure_files = {
+        f"{idx:04d}-check-ubuntu-latest-3-14.json": {
+            "measure": "selected",
+            "leg": "check-ubuntu-latest-3.14",
+            "items-total": 10,
+            "items-selected": 4,
+            "items-skipped": 6,
+            "items-ratio": 0.4,
+            "seconds-total": 50.0,
+            "seconds-selected": 20.0,
+            "seconds-skipped": 30.0,
+            "seconds-ratio": 0.4,
+        }
+        for idx in range(1, 231)
+    }
+    assert (
+        _proved.MEASURES.put(state_store(work), measure_files, message="measures") == ""
+    )
+
+    # Seed DURATIONS with Ubuntu (>15s) and Windows (>30s) split candidates,
+    # plus single-test and under-threshold controls.
+    assert (
+        _shard.DURATIONS.series("check-ubuntu-latest-3.14").put(
+            state_store(work),
+            {
+                _metrics.run_file("80"): {
+                    "run": "80",
+                    "items": {
+                        "packages/a/tests/test_big.py": 18.5,
+                        "packages/a/tests/test_single.py": 25.0,
+                        "packages/a/tests/test_fast.py": 14.9,
+                    },
+                    "item_tests": {
+                        "packages/a/tests/test_big.py": 9,
+                        "packages/a/tests/test_single.py": 1,
+                        "packages/a/tests/test_fast.py": 6,
+                    },
+                }
+            },
+            message="ubuntu durations",
+        )
+        == ""
+    )
+    assert (
+        _shard.DURATIONS.series("check-windows-latest-3.14").put(
+            state_store(work),
+            {
+                _metrics.run_file("80"): {
+                    "run": "80",
+                    "items": {
+                        "packages/b/tests/test_win.py": 34.2,
+                        "packages/b/tests/test_ok_win.py": 29.0,
+                    },
+                    "item_tests": {
+                        "packages/b/tests/test_win.py": 5,
+                        "packages/b/tests/test_ok_win.py": 8,
+                    },
+                }
+            },
+            message="windows durations",
+        )
+        == ""
+    )
+
+    metrics_reads: list[int] = []
+    measures_reads: list[int] = []
+    orig_rows = git.Series.rows
+
+    def _spy_rows(self: git.Series, store: git.StateStore, *, only: Any = None) -> Any:
+        if self is _metrics.SERIES:
+            assert only is not None, "balance.read must pass only= for metrics"
+        if self is _proved.MEASURES:
+            assert only is not None, "balance.read must pass only= for measures"
+        res = orig_rows(self, store, only=only)
+        if self is _metrics.SERIES:
+            metrics_reads.append(len(res.rows))
+        elif self is _proved.MEASURES:
+            measures_reads.append(len(res.rows))
+        return res
+
+    monkeypatch.setattr(git.Series, "rows", _spy_rows)
+    bal = _balance.read(work)
+
+    # Tail-only reads: only first batch (50 of 80 metrics, 200 of 230 measures).
+    assert metrics_reads == [50]
+    assert measures_reads == [200]
+    assert [(c.item, c.leg, c.tests) for c in bal.split_advisories] == [
+        ("packages/b/tests/test_win.py", "check-windows-latest-3.14", 5),
+        ("packages/a/tests/test_big.py", "check-ubuntu-latest-3.14", 9),
+    ]
+    rendered = "\n".join(bal.lines)
+    assert "split advisory (multi-test files over threshold):" in rendered
+    assert "packages/a/tests/test_big.py  (18.5s > 15s" in rendered
+    assert "packages/b/tests/test_win.py  (34.2s > 30s" in rendered
+    assert "test_single.py" not in rendered
+    assert "test_fast.py" not in rendered
+    assert "test_ok_win.py" not in rendered

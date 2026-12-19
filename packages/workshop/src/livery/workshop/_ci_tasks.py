@@ -2291,7 +2291,9 @@ def balance_flow(root: Path, *, cap: int, write: bool) -> None:
     from livery.git import remote_snapshot
     from livery.workshop import _balance
 
-    with remote_snapshot(state_store(root), fetch=("metrics",)):
+    with remote_snapshot(
+        state_store(root), fetch=("metrics", "measures", "durations/")
+    ):
         balance = _balance.read(root, cap=cap)
     for line in balance.lines:
         print(line)
@@ -2418,12 +2420,22 @@ def footprint_flow(root: Path, repo: Repository, *, since: int) -> None:
     """
     from livery.git import remote_snapshot
     from livery.workshop._footprint import default_runner, footprint, price, render
-    from livery.workshop._metrics import SERIES
+    from livery.workshop._metrics import SERIES, read_tail_window
 
     if since < 0:
         fail(f"--since={since} names no count of runs: 0 reads the whole window")
     with remote_snapshot(state_store(root), fetch=("metrics",)):
-        found = SERIES.rows(state_store(root))
+        found = (
+            read_tail_window(
+                state_store(root),
+                batch_sizes=(since, since),
+                series=SERIES,
+                done=lambda seen: len(seen) >= since,
+                fall_back_to_all=False,
+            )
+            if since > 0
+            else SERIES.rows(state_store(root))
+        )
     if found.failed:
         fail(found.reason)
     for skipped in found.skipped:
