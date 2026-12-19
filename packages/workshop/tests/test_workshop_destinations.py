@@ -187,6 +187,8 @@ def test_declaration_parses_kinds_providers_and_contract_keys(tmp_path: Path) ->
     keys = {item.path: item for item in destination_contract_keys_of(data, path)}
     assert "destinations.widget" in keys
     assert "destinations.widget[].name" in keys
+    assert "destinations.widget[].inputs" in keys
+    assert keys["destinations.widget[].inputs"].types == ("strs",)
     assert "destinations.widget[].options.*" in keys
     assert keys["destinations.widget[].prefix"].types == ("str",)
     assert keys["destinations.widget[].mode"].values == ("fast", "safe")
@@ -329,10 +331,12 @@ def test_resolution_refuses_unsupported_ci_host_and_invalid_options(
     with pytest.raises(_FAILURES, match="entries must be in eu, us"):
         resolve_destinations(root_lval)
 
-    # Valid complex options of every supported type pass cleanly.
+    # Valid complex options and explicit cross-package inputs pass cleanly.
     root_ok = _write_ws(
         tmp_path / "ok",
         '[[destinations.bundle]]\nname = "web"\nprovider = "cloud-a"\n'
+        'inputs = [\n  "packages/*/pyproject.toml",\n'
+        '  "packages/extensions/**/extension.toml",\n]\n'
         "[destinations.bundle.options]\n"
         'zone = "z1"\ntier = "standard"\nregions = ["eu"]\n'
         "retries = 2\nweight = 1.5\npurge = true\n"
@@ -342,6 +346,27 @@ def test_resolution_refuses_unsupported_ci_host_and_invalid_options(
     (target,) = resolve_destinations(root_ok)
     assert target.options["retries"] == 2
     assert target.options["purge"] is True
+    assert target.inputs == (
+        "packages/*/pyproject.toml",
+        "packages/extensions/**/extension.toml",
+    )
+
+    # Invalid inputs (non-list or escaping '..') refuse cleanly.
+    root_bad_inputs = _write_ws(
+        tmp_path / "bad_inputs",
+        '[[destinations.bundle]]\nname = "web"\nprovider = "cloud-a"\n'
+        'inputs = ["../outside.toml"]\n',
+    )
+    with pytest.raises(_FAILURES, match=r"must not contain '\.' or '\.\.'"):
+        resolve_destinations(root_bad_inputs)
+
+    root_non_list_inputs = _write_ws(
+        tmp_path / "non_list_inputs",
+        '[[destinations.bundle]]\nname = "web"\nprovider = "cloud-a"\n'
+        'inputs = "packages/*/pyproject.toml"\n',
+    )
+    with pytest.raises(_FAILURES, match="inputs"):
+        resolve_destinations(root_non_list_inputs)
 
 
 def test_resolution_refuses_ambiguous_or_missing_provider_and_bad_local_override(

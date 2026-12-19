@@ -124,6 +124,7 @@ _EVENT_ORDER: tuple[str, ...] = (
 #: Actions expression matching a push to the default branch (never a queue branch).
 _MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 _NOT_MAIN_PUSH = "(github.event_name != 'push' || github.ref != 'refs/heads/main')"
+_DOCS_NOT_SKIPPED = "needs.legs.outputs.skip_docs != 'true'"
 
 
 def _comment(text: str, indent: str = "") -> str:
@@ -329,7 +330,7 @@ def _join_if_conditions(conditions: Sequence[str]) -> str:
     return " && ".join(wrapped)
 
 
-def _render_host_step(step: HostStepSpec) -> str:
+def _render_host_step(step: HostStepSpec, *, narrows_merge: bool = False) -> str:
     lines: list[str] = []
     first_prefix = "      - "
     cont_prefix = "        "
@@ -345,8 +346,15 @@ def _render_host_step(step: HostStepSpec) -> str:
         emit(f"name: {step.name}")
     if step.uses:
         emit(f"uses: {step.uses}")
-    if step.if_condition:
-        emit(f"if: {step.if_condition}")
+    if_cond = step.if_condition
+    if narrows_merge and step.gated_by == "docs":
+        if_cond = (
+            _join_if_conditions([if_cond, _DOCS_NOT_SKIPPED])
+            if if_cond
+            else _DOCS_NOT_SKIPPED
+        )
+    if if_cond:
+        emit(f"if: {if_cond}")
     if step.with_inputs:
         emit("with:")
         for key, value in step.with_inputs:
@@ -851,14 +859,20 @@ class _ActionsHostBase:
             f' {branch}" >&2; exit 1)\n'
         )
 
-    def _collect_step(self, collect: ArtifactCollect) -> str:
+    def _collect_step(
+        self, collect: ArtifactCollect, *, narrows_merge: bool = False
+    ) -> str:
         action = self._pins["download"]
         tolerant = "        continue-on-error: true\n" if collect.tolerant else ""
+        cond = collect.condition
+        if narrows_merge and collect.publisher == "docs":
+            cond = (
+                _join_if_conditions([cond, _DOCS_NOT_SKIPPED])
+                if cond
+                else _DOCS_NOT_SKIPPED
+            )
         return (
-            f"      - uses: {action}\n"
-            + _if_line(collect.condition)
-            + tolerant
-            + "        with:\n"
+            f"      - uses: {action}\n" + _if_line(cond) + tolerant + "        with:\n"
             f"          pattern: {collect.name}*\n"
             f"          path: {collect.path}\n"
             "          merge-multiple: true\n"
@@ -1045,6 +1059,16 @@ class _ActionsHostBase:
             for other in spec.triggers
         )
 
+    def _narrows_merge(self, trigger: CITriggerSpec, spec: CIWorkspaceSpec) -> bool:
+        return (
+            self._dynamic_shards(trigger, spec)
+            and spec.affected_legs
+            and any(
+                other.inherits == trigger.name and "push" in other.events
+                for other in spec.triggers
+            )
+        )
+
     def _legs_job(self, spec: CIWorkspaceSpec, *, skip_push: bool = False) -> str:
         runners = list(spec.runners)
         narrowed = list(spec.pull_request_runners)
@@ -1113,6 +1137,7 @@ class _ActionsHostBase:
         trigger: CITriggerSpec,
         *,
         skip_push: bool = False,
+        narrows_merge: bool = False,
     ) -> str:
         first = _runs_on_yaml(spec.runners[0], spec.runner_labels)
         lines = [
@@ -1141,6 +1166,11 @@ class _ActionsHostBase:
                 "      matrix: ${{ steps.legs.outputs.matrix }}\n",
                 "      skip_check: ${{ steps.legs.outputs.skip_check }}\n",
                 "      skip_docs: ${{ steps.legs.outputs.skip_docs }}\n",
+                *(
+                    ["      skip_merge: ${{ steps.legs.outputs.skip_merge }}\n"]
+                    if narrows_merge
+                    else []
+                ),
                 "    steps:\n",
                 self._checkout_step(
                     spec,
@@ -1289,7 +1319,13 @@ class _ActionsHostBase:
             f"          {cmd}\n"
         )
 
-    def _warm_cache_job(self, spec: CIWorkspaceSpec, trigger: CITriggerSpec) -> str:
+    def _warm_cache_job(
+        self,
+        spec: CIWorkspaceSpec,
+        trigger: CITriggerSpec,
+        *,
+        narrows_merge: bool = False,
+    ) -> str:
         """Render the lightweight ``main``-only cache warming job."""
         if not self.supports("action_caches") or not spec.runners:
             return ""
@@ -1308,6 +1344,11 @@ class _ActionsHostBase:
             runners=runners,
             pythons=warm_pythons,
         )
+        warm_if = (
+            f"{_MAIN_PUSH} && !contains(needs.legs.outputs.skip_merge, ',warm-cache,')"
+            if narrows_merge
+            else _MAIN_PUSH
+        )
         lines = [
             _comment(
                 "Keep main's toolroom and uv caches warm across every [ci]"
@@ -1317,7 +1358,8 @@ class _ActionsHostBase:
                 "  ",
             ),
             "  warm-cache:\n",
-            f"    if: {_MAIN_PUSH}\n",
+            f"    if: {warm_if}\n",
+            *(["    needs: [legs]\n"] if narrows_merge else []),
             "    permissions:\n      contents: read\n",
             "    strategy:\n      fail-fast: false\n      matrix:\n",
         ]
@@ -1400,6 +1442,7 @@ class _ActionsHostBase:
         *,
         always_jobs: frozenset[str] = frozenset(),
         cache_save_condition: str = "",
+        narrows_merge: bool = False,
     ) -> str:
         runners = list(spec.runners)
         first = _runs_on_yaml(runners[0], spec.runner_labels)
@@ -1423,6 +1466,9 @@ class _ActionsHostBase:
             and "legs" not in needs
         ):
             needs = ["legs", *needs]
+        merge_narrowed = narrows_merge and job.event_filter == _MAIN_PUSH
+        if merge_narrowed and "legs" not in needs:
+            needs = ["legs", *needs]
 
         conditions: list[str] = []
         if job.always:
@@ -1437,6 +1483,10 @@ class _ActionsHostBase:
             conditions.append(job.if_condition)
         if job.event_filter:
             conditions.append(job.event_filter)
+        if merge_narrowed:
+            conditions.append(
+                f"!contains(needs.legs.outputs.skip_merge, ',{job.name},')"
+            )
         if self._needs_due(trigger, spec):
             conditions.append(f"needs.due.outputs.{job.name} == 'true'")
         if job.matrix == "legs" and self._skip_main_check(trigger, spec):
@@ -1451,14 +1501,14 @@ class _ActionsHostBase:
         if job.matrix == "legs" and self._dynamic_shards(trigger, spec):
             conditions.append("needs.legs.outputs.skip_check != 'true'")
         if job.name == "docs" and self._dynamic_shards(trigger, spec):
-            if self._skip_main_check(trigger, spec):
+            if self._skip_main_check(trigger, spec) and not narrows_merge:
                 conditions.append(
                     f"always() && !cancelled() && (({_MAIN_PUSH})"
                     " || (needs.legs.result == 'success'"
-                    " && needs.legs.outputs.skip_docs != 'true'))"
+                    f" && {_DOCS_NOT_SKIPPED}))"
                 )
             else:
-                conditions.append("needs.legs.outputs.skip_docs != 'true'")
+                conditions.append(_DOCS_NOT_SKIPPED)
         if conditions:
             lines.append(f"    if: {_join_if_conditions(conditions)}\n")
 
@@ -1584,7 +1634,7 @@ class _ActionsHostBase:
         lines.append("    steps:\n")
         if job.host_only:
             for host_step in job.host_steps:
-                lines.append(_render_host_step(host_step))
+                lines.append(_render_host_step(host_step, narrows_merge=narrows_merge))
             return "".join(lines)
 
         lines.append(self._checkout_step(spec, trigger, job))
@@ -1593,7 +1643,7 @@ class _ActionsHostBase:
         lines.append(self._verify_ref_step(spec, trigger))
         lines.append(self._setup_uv_step(spec))
         for collect in job.collects:
-            lines.append(self._collect_step(collect))
+            lines.append(self._collect_step(collect, narrows_merge=narrows_merge))
 
         if job.isolated_command:
             if job.step_id:
@@ -1610,7 +1660,7 @@ class _ActionsHostBase:
             )
             lines.append(self._isolated_run_line(spec, job))
             for host_step in job.host_steps:
-                lines.append(_render_host_step(host_step))
+                lines.append(_render_host_step(host_step, narrows_merge=narrows_merge))
             return "".join(lines)
 
         lines.append(self._installs_step(job.installs))
@@ -1704,7 +1754,7 @@ class _ActionsHostBase:
                 self._publish_step(publish, matrix=job.matrix, sharded=sharded)
             )
         for host_step in job.host_steps:
-            lines.append(_render_host_step(host_step))
+            lines.append(_render_host_step(host_step, narrows_merge=narrows_merge))
         return "".join(lines)
 
     def _render_workflow(self, spec: CIWorkspaceSpec, workflow: str) -> str:
@@ -1808,6 +1858,7 @@ class _ActionsHostBase:
         always_jobs = frozenset(
             item.name for owner in owners_all for item in owner.jobs if item.always
         )
+        narrows_merge = any(self._narrows_merge(owner, spec) for owner in owners_all)
         lines.append("\njobs:\n")
         for trigger in owners_all:
             if self._needs_due(trigger, spec):
@@ -1817,7 +1868,12 @@ class _ActionsHostBase:
                     skip_push = self._skip_main_check(trigger, spec)
                     if self._dynamic_shards(trigger, spec):
                         lines.append(
-                            self._dynamic_legs_job(spec, trigger, skip_push=skip_push)
+                            self._dynamic_legs_job(
+                                spec,
+                                trigger,
+                                skip_push=skip_push and not narrows_merge,
+                                narrows_merge=narrows_merge,
+                            )
                         )
                     else:
                         lines.append(self._legs_job(spec, skip_push=skip_push))
@@ -1828,6 +1884,7 @@ class _ActionsHostBase:
                         job,
                         always_jobs=always_jobs,
                         cache_save_condition=cache_save_condition,
+                        narrows_merge=narrows_merge,
                     )
                 )
         has_workspace_job = any(
@@ -1844,7 +1901,9 @@ class _ActionsHostBase:
             push_trigger = next(
                 (t for t in owners_all if "push" in t.events), owners_all[0]
             )
-            lines.append(self._warm_cache_job(spec, push_trigger))
+            lines.append(
+                self._warm_cache_job(spec, push_trigger, narrows_merge=narrows_merge)
+            )
         return "".join(lines)
 
 

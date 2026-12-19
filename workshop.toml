@@ -232,6 +232,11 @@ environment = "tools-publish"
 name = "website"
 provider = "cloudflare-workers"
 path = "packages/website/dist"
+inputs = [
+    "packages/*/pyproject.toml",
+    "packages/footman/docs/examples/index.py",
+    "packages/extensions/**/extension.toml",
+]
 
 [destinations.site.options]
 script = "livery-sh"
@@ -257,6 +262,10 @@ bucket = "tools-livery-sh"
 name = "extensions-site"
 provider = "cloudflare-r2"
 path = "packages/extensions-site/dist"
+inputs = [
+    "packages/extensions/**/extension.toml",
+    "packages/extensions/**/pyproject.toml",
+]
 immutable = ["_astro/*"]
 last = ["catalog.json", "index.html"]
 delete-stale = false

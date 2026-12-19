@@ -16,10 +16,12 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from contextvars import copy_context
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +30,7 @@ from livery.footman import fail
 from livery.workshop._balance import ROWS_READ, Reading, readings
 from livery.workshop._ci_context import (
     RunContext,
+    event_payload,
     is_main_push,
     run_context,
     state_store,
@@ -500,8 +503,9 @@ def _write_legs_output(
     *,
     skip_check: bool,
     skip_docs: bool = False,
+    skip_merge: Sequence[str] = (),
 ) -> None:
-    """Append ``matrix``, ``skip_check``, and ``skip_docs`` outputs for Actions."""
+    """Append ``matrix``, ``skip_check``, ``skip_docs``, and optional ``skip_merge``."""
     if output is None:
         return
     encoded = json.dumps(matrix, separators=(",", ":"))
@@ -511,6 +515,295 @@ def _write_legs_output(
         handle.write(f"matrix={encoded}\n")
         handle.write(f"skip_check={skip_check_flag}\n")
         handle.write(f"skip_docs={skip_docs_flag}\n")
+        if skip_merge:
+            wrapped = "," + ",".join(sorted(dict.fromkeys(skip_merge))) + ","
+            handle.write(f"skip_merge={wrapped}\n")
+
+
+_ZERO_SHA = "0" * 40
+_MAX_SKIP_CI_WALK = 50
+_WARM_CACHE_MAX_IDLE = timedelta(days=5)
+_WARM_CACHE_PATHS: frozenset[str] = frozenset(
+    {
+        "toolroom.lock",
+        "uv.lock",
+        "workshop.toml",
+        "setup.sh",
+        ".github/workflows/ci.yml",
+        ".gitea/workflows/ci.yml",
+        ".gitlab-ci.yml",
+    }
+)
+_DEST_GLOBAL_PATHS: frozenset[str] = frozenset(
+    {"workshop.toml", "toolroom.lock", "uv.lock"}
+)
+
+
+def _commit_time(root: Path, rev: str) -> datetime | None:
+    """Committer timestamp for *rev* in UTC, or ``None`` when unreadable."""
+    res = git.call(root, "log", "-1", "--format=%cI", rev)
+    if res.code != 0:
+        return None
+    raw = res.stdout.strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _main_push_changed_paths(
+    root: Path, run: RunContext | None
+) -> tuple[str, tuple[str, ...]] | None:
+    """Return ``(base_sha, changed_paths)`` on a ``main`` push, or ``None``.
+
+    Walks back across any contiguous ``[skip ci]`` intermediate commits landed
+    by batched merges so changes from skipped commits are always included.
+    Fails open to ``None`` on initial branch creation, force pushes, missing
+    event payloads, or walks exceeding `_MAX_SKIP_CI_WALK`.
+    """
+    from livery.workshop._governance import _body_has_skip_ci
+
+    if run is None or not is_main_push(run) or run.event != "push":
+        return None
+    payload = event_payload()
+    if payload is not None:
+        if payload.get("created") is True:
+            return None
+        before = str(payload.get("before") or "").strip()
+    else:
+        before = os.environ.get("CI_COMMIT_BEFORE_SHA", "").strip()
+    if not before or before == _ZERO_SHA:
+        return None
+    head = git.sha_of(root, "HEAD")
+    if not head or before == head:
+        return None
+    if not git.is_ancestor(root, before, "HEAD"):
+        return None
+    base = before
+    for _ in range(_MAX_SKIP_CI_WALK):
+        try:
+            msg = git.commit_message(root, base)
+        except git.GitError:
+            return None
+        if not _body_has_skip_ci(msg):
+            break
+        parent = git.sha_of(root, f"{base}~1")
+        if not parent:
+            return None
+        base = parent
+    else:
+        return None
+    paths = _queue_changed_paths(root, base)
+    if paths is None:
+        return None
+    return base, paths
+
+
+def _warm_cache_needed(root: Path, changed: tuple[str, ...], base_sha: str) -> bool:
+    """Whether ``warm-cache`` should run on this ``main`` push."""
+    if any(path in _WARM_CACHE_PATHS for path in changed):
+        return True
+    head_ts = _commit_time(root, "HEAD")
+    base_ts = _commit_time(root, base_sha)
+    if head_ts is None or base_ts is None:
+        return True
+    return (head_ts - base_ts) >= _WARM_CACHE_MAX_IDLE
+
+
+def _has_pending_release(
+    root: Path,
+    packages: tuple[Package, ...],
+    changed: tuple[str, ...],
+    base_sha: str,
+) -> bool:
+    """Whether ``release-dispatch`` could have an uncut release wave to dispatch."""
+    from livery.workshop._packages import package_roots
+    from livery.workshop._publish import (
+        MANIFESTS_DIR,
+        manifest_from_message,
+        read_manifest,
+    )
+
+    if any(path.startswith(f"{MANIFESTS_DIR}/") for path in changed):
+        return True
+    rev_res = git.call(root, "rev-list", f"{base_sha}..HEAD")
+    if rev_res.code != 0:
+        return True
+    for sha in (line.strip() for line in rev_res.stdout.splitlines() if line.strip()):
+        try:
+            msg = git.commit_message(root, sha)
+        except git.GitError:
+            return True
+        if manifest_from_message(msg):
+            return True
+    manifests_dir = root / MANIFESTS_DIR
+    if not manifests_dir.is_dir():
+        return False
+    manifest_files = sorted(manifests_dir.glob("*.json"))
+    if not manifest_files:
+        return False
+    tags_res = git.call(root, "tag", "--list")
+    if tags_res.code != 0:
+        return True
+    local_tags = {line.strip() for line in tags_res.stdout.splitlines() if line.strip()}
+    listed = {pkg.member: pkg for pkg in packages}
+    by_path = {pkg.path: pkg for pkg in packages}
+    try:
+        roots = package_roots(root)
+    except ValueError:
+        roots = ("packages",)
+    for manifest_file in manifest_files:
+        try:
+            recorded = read_manifest(manifest_file.read_text("utf-8"))
+        except OSError:
+            return True
+        if not recorded:
+            return True
+        for directory, version in recorded:
+            cleaned = directory.strip().replace("\\", "/").strip("/")
+            pkg = listed.get(cleaned) or by_path.get(cleaned)
+            if pkg is not None:
+                rel_pkg = pkg.path
+            elif any(
+                cleaned == pkg_root or cleaned.startswith(f"{pkg_root}/")
+                for pkg_root in roots
+            ):
+                rel_pkg = cleaned
+            else:
+                rel_pkg = f"packages/{cleaned}"
+            if f"{rel_pkg}/v{version}" not in local_tags:
+                return True
+    return False
+
+
+def _destination_affected(
+    item: Any,
+    packages: tuple[Package, ...],
+    buildable: tuple[Package, ...],
+    changed: tuple[str, ...],
+) -> bool:
+    """Whether *item* (a resolved merge destination) is affected by *changed*."""
+    from livery.workshop._categories import matches
+    from livery.workshop._graph import dependencies_closure
+
+    if any(path in _DEST_GLOBAL_PATHS for path in changed):
+        return True
+    extra_inputs: tuple[str, ...] = tuple(getattr(item, "inputs", ()) or ())
+    build_task = str(getattr(item, "build_task", "") or "").strip()
+    if build_task:
+        if not extra_inputs:
+            return True
+        return any(
+            matches(pattern, path) for pattern in extra_inputs for path in changed
+        )
+    norm = str(getattr(item, "path", "") or "").strip().replace("\\", "/").strip("/")
+    owner = next((pkg for pkg in buildable if norm.startswith(f"{pkg.path}/")), None)
+    if owner is None:
+        return True
+    closure = dependencies_closure(packages, {owner.path})
+    prefixes = tuple(f"{pkg.path}/" for pkg in closure)
+    if any(path.startswith(prefixes) for path in changed):
+        return True
+    return bool(
+        extra_inputs
+        and any(matches(pattern, path) for pattern in extra_inputs for path in changed)
+    )
+
+
+def _merge_destination_skips(
+    root: Path,
+    packages: tuple[Package, ...],
+    changed: tuple[str, ...],
+    *,
+    skip_docs: bool,
+) -> tuple[set[str], set[str]]:
+    """Compute skippable destination build/deploy jobs and docs-tied deploy jobs."""
+    from livery.workshop._triggers import (
+        _package_has_tree_build,
+        emitted_triggers,
+        merge_destination_plan,
+    )
+
+    plan = merge_destination_plan(root)
+    buildable = tuple(
+        sorted(
+            (pkg for pkg in packages if _package_has_tree_build(pkg)),
+            key=lambda pkg: (-len(pkg.path), pkg.path),
+        )
+    )
+    skipped_deploy: set[str] = set()
+    candidate_builds: set[str] = set()
+    needed_builds: set[str] = set()
+    for deploy_job, items, build_jobs in plan:
+        if any(
+            _destination_affected(item, packages, buildable, changed) for item in items
+        ):
+            needed_builds.update(build_jobs)
+        else:
+            skipped_deploy.add(deploy_job)
+            candidate_builds.update(build_jobs)
+    skipped = skipped_deploy | (candidate_builds - needed_builds)
+
+    docs_tied: set[str] = set()
+    if skip_docs:
+        merge_trig = next(
+            (t for t in emitted_triggers(root) if t.name == "merge"), None
+        )
+        if merge_trig is not None:
+            has_gate_deploy_join = any(
+                j.joins and j.name == "gate" and j.deploy for j in merge_trig.jobs
+            )
+            if has_gate_deploy_join:
+                for j in merge_trig.jobs:
+                    if (
+                        not j.joins
+                        and j.deploy
+                        and j.host_only
+                        and set(j.needs) == {"gate"}
+                    ):
+                        docs_tied.add(j.name)
+        skipped.update(docs_tied)
+    return skipped, docs_tied
+
+
+def _plan_merge_narrowing(
+    root: Path,
+    packages: tuple[Package, ...],
+    active_run: RunContext | None,
+) -> tuple[bool, tuple[str, ...], frozenset[str]]:
+    """Derive ``(skip_docs, skipped_merge_jobs, docs_tied_jobs)`` on a ``main`` push."""
+    from livery.workshop._governance import governed_paths_in
+    from livery.workshop._graph import merge_docs_should_skip
+    from livery.workshop._quality import affected_legs
+
+    if active_run is None or not is_main_push(active_run) or not affected_legs(root):
+        return False, (), frozenset()
+    main_diff = _main_push_changed_paths(root, active_run)
+    if main_diff is None:
+        return False, (), frozenset()
+    base_sha, changed = main_diff
+    merge_skip_docs = merge_docs_should_skip(root, packages, changed, before=base_sha)
+    skipped: set[str] = set()
+    if not governed_paths_in(root, changed):
+        skipped.add("govern")
+    if not _warm_cache_needed(root, changed, base_sha):
+        skipped.add("warm-cache")
+    if not _has_pending_release(root, packages, changed, base_sha):
+        skipped.add("release-dispatch")
+    dest_skipped, docs_tied = _merge_destination_skips(
+        root, packages, changed, skip_docs=merge_skip_docs
+    )
+    skipped.update(dest_skipped)
+    if skipped or merge_skip_docs:
+        names = sorted(skipped | ({"docs"} if merge_skip_docs else set()))
+        print(
+            f"  legs: main push ({len(changed)} path(s) changed);"
+            f" skipping: {', '.join(names)}"
+        )
+    return merge_skip_docs, tuple(sorted(skipped)), frozenset(docs_tied)
 
 
 def _pr_narrowing(
@@ -827,19 +1120,21 @@ def _promote_main_never(
     run: RunContext,
     store: StateStore | None = None,
     record: bool = True,
-) -> tuple[bool, bool]:
+    extra_skip_docs: bool = False,
+) -> tuple[bool, bool, bool]:
     """Promote HEAD's proved + coverage records under ``main-check = "never"``.
 
-    Returns ``(promoted, skip_docs)``. Missing, partial, or unproved state-store
-    records never fail the run: the state store can always be wiped cleanly with
-    no negative effect beyond losing cached proofs until the next run repopulates
-    them. Never prematurely promotes a ``batch-member`` tree.
+    Returns ``(promoted, skip_docs, plan_written)``. Missing, partial, or
+    unproved state-store records never fail the run: the state store can always
+    be wiped cleanly with no negative effect beyond losing cached proofs until
+    the next run repopulates them. Never prematurely promotes a ``batch-member``
+    tree.
     """
     expected_legs = main_expected_legs(root)
     tree_id = head_tree_id(root)
     if not tree_id or not expected_legs:
         print("  fold: main-check=never; no tree or legs to promote")
-        return False, False
+        return False, extra_skip_docs, False
     target_store = state_store(root) if store is None else store
     with git.remote_snapshot(target_store, fetch=("proved/trees",)):
         proved_tree, why = read_proved_tree(root, tree_id, store=store)
@@ -848,7 +1143,7 @@ def _promote_main_never(
             print(
                 f"  fold: main-check=never; tree {tree_id[:12]} not promoted ({detail})"
             )
-            return False, False
+            return False, extra_skip_docs, False
         invalid_why = _validate_proved_main_tree(
             root,
             proved_tree,
@@ -861,9 +1156,11 @@ def _promote_main_never(
                 f"  fold: main-check=never; tree {tree_id[:12]}"
                 f" not promoted ({invalid_why})"
             )
-            return False, False
+            return False, extra_skip_docs, False
         if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
             superseded = is_superseded_on_main(root, run.head_sha)
+            eff_skip = superseded or extra_skip_docs
+            plan_written = False
             if record and run.run_id:
                 plan_why = write_shard_plan(
                     root,
@@ -875,19 +1172,22 @@ def _promote_main_never(
                     verified_run=proved_tree.run,
                     verified_kind=PROVED_TREE_BATCH_MEMBER,
                     verified_superseded=superseded,
+                    skip_docs=extra_skip_docs,
                 )
                 if plan_why:
                     print(
                         f"  fold: main-check=never; plan/{run.run_id} not written"
                         f" ({plan_why})"
                     )
+                else:
+                    plan_written = True
             suffix = "; superseded on origin/main" if superseded else ""
             print(
                 f"  fold: main-check=never; tree {tree_id[:12]} is a"
                 f" batch-member of {proved_tree.batch_tree[:12]}; skipping"
                 f" premature promotion to main{suffix}"
             )
-            return False, superseded
+            return False, eff_skip, plan_written
         if proved_tree.degraded:
             print(
                 f"  note: tree proved in degraded mode"
@@ -904,7 +1204,8 @@ def _promote_main_never(
                 f"  fold: main-check=never; tree {tree_id[:12]} promotion to"
                 f" main failed ({promo_why})"
             )
-            return False, False
+            return False, extra_skip_docs, False
+        plan_written = False
         if record and run.run_id:
             plan_why = write_shard_plan(
                 root,
@@ -914,12 +1215,15 @@ def _promote_main_never(
                 verified_tree=tree_id,
                 verified_branch=proved_tree.branch,
                 verified_run=proved_tree.run,
+                skip_docs=extra_skip_docs,
             )
             if plan_why:
                 print(
                     f"  fold: main-check=never; plan/{run.run_id} not written"
                     f" ({plan_why})"
                 )
+            else:
+                plan_written = True
     known = _known_runners_for_root(root)
     degraded_set = set(proved_tree.degraded)
     promoted_count = (
@@ -937,7 +1241,7 @@ def _promote_main_never(
         f" {proved_tree.run} ({proved_tree.branch}) across"
         f" {promoted_count} leg(s){degraded_note}"
     )
-    return True, False
+    return True, extra_skip_docs, plan_written
 
 
 def promote_main_from_proved_tree(
@@ -955,7 +1259,7 @@ def promote_main_from_proved_tree(
     empty or missing a record. Returns True when a ``direct`` tree promoted
     cleanly, False otherwise.
     """
-    promoted, _skip_docs = _promote_main_never(
+    promoted, _skip_docs, _written = _promote_main_never(
         root, run=run, store=store, record=record
     )
     return promoted
@@ -970,6 +1274,9 @@ def _try_verified_main_early_out(
     output: Path | None,
     store: StateStore | None,
     record: bool,
+    merge_skip_docs: bool = False,
+    merge_skip_jobs: tuple[str, ...] = (),
+    merge_docs_tied: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, Any], dict[str, int]] | None:
     """Apply ``[ci] main-check`` policy and proved-tree early-out on ``main`` pushes.
 
@@ -978,17 +1285,17 @@ def _try_verified_main_early_out(
 
     - ``never``: promotes direct proved records if present (never promoting
       ``batch-member`` trees), logs a note on miss, and skips ``check`` (and
-      ``docs`` when a ``batch-member`` commit is already superseded on
-      ``origin/main``).
+      ``docs`` when narrowed or when a ``batch-member`` commit is already
+      superseded on ``origin/main``).
     - ``always``: returns ``None`` so check legs always run.
     - ``if-unproved``: on ``direct`` hit across *expected_legs* (with no active
       escapes), promotes proved + coverage records to ``main``, writes verified
       plan metadata, and emits ``skip_check=true``. On ``batch-member`` hit,
       verifies ``batch_tree``, skips promotion, writes batch-member plan
       metadata, and emits ``skip_check=true`` (plus ``skip_docs=true`` when
-      already superseded on ``origin/main``). On any miss (empty state store,
-      birth push, partial legs, or active escapes), returns ``None`` so check
-      legs run in full and repopulate ``proved/trees``.
+      narrowed or already superseded on ``origin/main``). On any miss (empty
+      state store, birth push, partial legs, or active escapes), returns
+      ``None`` so check legs run in full and repopulate ``proved/trees``.
     """
     if (
         active_run is None
@@ -1000,14 +1307,45 @@ def _try_verified_main_early_out(
     policy = main_check_policy(root)
 
     if policy == "never":
-        _promoted, skip_docs = _promote_main_never(
+        _promoted, skip_docs, plan_written = _promote_main_never(
             root,
             run=active_run,
             store=store,
             record=record,
+            extra_skip_docs=merge_skip_docs,
         )
+        eff_skip_merge = merge_skip_jobs
+        if skip_docs and not plan_written and record and active_run.run_id:
+            tree_id = head_tree_id(root)
+            plan_why = (
+                write_shard_plan(
+                    root,
+                    active_run.run_id,
+                    {},
+                    store=store,
+                    narrowed_tier="merge",
+                    narrowed_tree=tree_id,
+                    skip_check=True,
+                    skip_docs=True,
+                )
+                if tree_id
+                else "no HEAD tree"
+            )
+            if plan_why:
+                print(
+                    f"  legs: plan/{active_run.run_id} not written ({plan_why});"
+                    " running docs"
+                )
+                skip_docs = False
+                eff_skip_merge = tuple(
+                    j for j in eff_skip_merge if j not in merge_docs_tied
+                )
         _write_legs_output(
-            output, placeholder_matrix, skip_check=True, skip_docs=skip_docs
+            output,
+            placeholder_matrix,
+            skip_check=True,
+            skip_docs=skip_docs,
+            skip_merge=eff_skip_merge,
         )
         return placeholder_matrix, {}
 
@@ -1037,6 +1375,7 @@ def _try_verified_main_early_out(
             return None
         if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
             superseded = is_superseded_on_main(root, active_run.head_sha)
+            eff_skip_docs = superseded or merge_skip_docs
             if record:
                 plan_why = write_shard_plan(
                     root,
@@ -1048,6 +1387,7 @@ def _try_verified_main_early_out(
                     verified_run=proved_tree.run,
                     verified_kind=PROVED_TREE_BATCH_MEMBER,
                     verified_superseded=superseded,
+                    skip_docs=merge_skip_docs,
                 )
                 if plan_why:
                     print(
@@ -1062,7 +1402,11 @@ def _try_verified_main_early_out(
                 f" skipping check{extra} without premature promotion"
             )
             _write_legs_output(
-                output, placeholder_matrix, skip_check=True, skip_docs=superseded
+                output,
+                placeholder_matrix,
+                skip_check=True,
+                skip_docs=eff_skip_docs,
+                skip_merge=merge_skip_jobs,
             )
             return placeholder_matrix, {}
         if proved_tree.degraded:
@@ -1092,6 +1436,7 @@ def _try_verified_main_early_out(
                 verified_tree=tree_id,
                 verified_branch=proved_tree.branch,
                 verified_run=proved_tree.run,
+                skip_docs=merge_skip_docs,
             )
             if plan_why:
                 print(
@@ -1107,7 +1452,13 @@ def _try_verified_main_early_out(
     # Emit a valid non-empty placeholder matrix alongside skip_check=true:
     # GitHub Actions validates strategy.matrix even on skipped jobs and
     # rejects an empty include array.
-    _write_legs_output(output, placeholder_matrix, skip_check=True)
+    _write_legs_output(
+        output,
+        placeholder_matrix,
+        skip_check=True,
+        skip_docs=merge_skip_docs,
+        skip_merge=merge_skip_jobs,
+    )
     return placeholder_matrix, {}
 
 
@@ -1383,6 +1734,19 @@ def plan_legs(
         runner_labels=runner_labels,
         include_runs_on=include_runs_on,
     )
+    main_push = active_run is not None and is_main_push(active_run)
+    merge_skip_docs = False
+    merge_skip_jobs: tuple[str, ...] = ()
+    merge_docs_tied: frozenset[str] = frozenset()
+    if main_push:
+        try:
+            merge_packages = discover_packages(root)
+        except ValueError:
+            merge_packages = ()
+        merge_skip_docs, merge_skip_jobs, merge_docs_tied = _plan_merge_narrowing(
+            root, merge_packages, active_run
+        )
+
     early_out = _try_verified_main_early_out(
         root,
         active_run=active_run,
@@ -1391,6 +1755,9 @@ def plan_legs(
         output=output,
         store=store,
         record=record,
+        merge_skip_docs=merge_skip_docs,
+        merge_skip_jobs=merge_skip_jobs,
+        merge_docs_tied=merge_docs_tied,
     )
     if early_out is not None:
         return early_out
@@ -1474,7 +1841,11 @@ def plan_legs(
     subject = "queue batch" if is_queue_push else "PR"
     narrowed_tier = ""
     narrowed_tree = ""
-    skip_docs = narrowing.skip_docs if narrowing is not None else False
+    skip_docs = (
+        merge_skip_docs
+        if main_push
+        else (narrowing.skip_docs if narrowing is not None else False)
+    )
     if narrowing is not None and narrowing.skip_check:
         tree_id = head_tree_id(root)
         if tree_id:
@@ -1528,10 +1899,17 @@ def plan_legs(
     if skip_docs and not narrowed_tier:
         tree_id = head_tree_id(root)
         if tree_id:
-            narrowed_tier = narrowing.tier if narrowing is not None else "full"
+            narrowed_tier = (
+                "merge"
+                if main_push
+                else (narrowing.tier if narrowing is not None else "full")
+            )
             narrowed_tree = tree_id
         else:
             skip_docs = False
+            merge_skip_jobs = tuple(
+                j for j in merge_skip_jobs if j not in merge_docs_tied
+            )
 
     ws_suite = workspace_suite(root)
     suites = (*packages, ws_suite) if ws_suite is not None else packages
@@ -1833,6 +2211,9 @@ def plan_legs(
         if why:
             print(f"  legs: plan/{active_run.run_id} not written ({why})")
             skip_docs = False
+            merge_skip_jobs = tuple(
+                j for j in merge_skip_jobs if j not in merge_docs_tied
+            )
             if narrowed_tier == "platform-neutral" and (
                 len(all_runners) > len(runners)
                 or any(
@@ -1877,5 +2258,11 @@ def plan_legs(
                     include_runs_on=include_runs_on,
                 )
                 planned = fallback_planned
-    _write_legs_output(output, matrix, skip_check=False, skip_docs=skip_docs)
+    _write_legs_output(
+        output,
+        matrix,
+        skip_check=False,
+        skip_docs=skip_docs,
+        skip_merge=merge_skip_jobs,
+    )
     return matrix, planned

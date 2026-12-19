@@ -673,7 +673,13 @@ def declared_test_reads(
             dirs[parent_rel] = dir_listing_digest(
                 root, parent_rel, tracked=tracked_files
             )
-            for matched in sorted(base_dir.glob(sub), key=lambda p: p.as_posix()):
+            glob_matches = set(base_dir.glob(sub))
+            if parts[-1] == "**":
+                # Python 3.11 and 3.12 Path.glob("dir/**") yield directories
+                # alone (CPython gh-70303); "dir/**/*" includes nested files on
+                # every supported Python version.
+                glob_matches.update(base_dir.glob(f"{sub}/*"))
+            for matched in sorted(glob_matches, key=lambda p: p.as_posix()):
                 m_rel = matched.relative_to(root).as_posix()
                 if (
                     m_rel not in tracked_files

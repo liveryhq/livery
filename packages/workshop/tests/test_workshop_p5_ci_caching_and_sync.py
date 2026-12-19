@@ -416,16 +416,19 @@ def test_repo_ci_yml_satisfies_phase_p5_contracts_and_subset_hash_invariance(
                 if job_name == "warm-cache":
                     assert job["if"] == (
                         "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+                        " && !contains(needs.legs.outputs.skip_merge, ',warm-cache,')"
                     )
                 else:
                     assert step["if"].startswith(
                         "github.event_name == 'push' && github.ref == 'refs/heads/main'"
                     )
 
-    # 3. warm-cache warms all [ci] runners on push to main only.
+    # 3. warm-cache warms all [ci] runners on push to main only (gated by skip_merge).
     warm = doc["jobs"]["warm-cache"]
-    assert (
-        warm["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    assert warm["needs"] == ["legs"]
+    assert warm["if"] == (
+        "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        " && !contains(needs.legs.outputs.skip_merge, ',warm-cache,')"
     )
     assert warm["strategy"]["matrix"]["os"] == [
         "ubuntu-latest",

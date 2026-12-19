@@ -1883,6 +1883,76 @@ def _destination_merge_jobs_and_entries(
     )
 
 
+def merge_destination_plan(
+    root: Path,
+    everything: tuple[Trigger, ...] = (),
+) -> tuple[tuple[str, tuple[Any, ...], tuple[str, ...]], ...]:
+    """Map each synthesized merge deploy job to its targets and needed build jobs.
+
+    Returns ``((deploy_job_name, resolved_targets, build_job_names), ...)``
+    mirroring `_destination_jobs_and_entries` so post-merge narrowing decides
+    build and deploy skipping from one source of truth.
+    """
+    from livery.workshop._contract import is_unjudged, load_contract
+    from livery.workshop._destinations import resolve_destinations
+
+    if is_unjudged():
+        return ()
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return ()
+    contract = load_contract(contract_path)
+    if not contract.get("destinations"):
+        return ()
+    resolved = resolve_destinations(root)
+    active = [
+        item for item in resolved if item.mode != "skipped" and item.trigger == "merge"
+    ]
+    if not active:
+        return ()
+
+    published = _merge_published_artifacts(everything or triggers(root))
+    task_build_jobs, _ = _synthesize_task_build_jobs(
+        active, published, trigger_name="merge"
+    )
+    pkg_build_jobs, _ = _synthesize_package_build_jobs(
+        root, active, published, trigger_name="merge"
+    )
+    synthesized_builds = {j.name for j in (*task_build_jobs, *pkg_build_jobs)}
+
+    plan: list[tuple[str, tuple[Any, ...], tuple[str, ...]]] = []
+    local_items = [item for item in active if item.mode == "local"]
+    if local_items:
+        _c, _e, local_needs = _artifact_binding_for_targets(
+            local_items, published, base_needs=("gate",)
+        )
+        builds = tuple(n for n in local_needs if n in synthesized_builds)
+        plan.append(("deploy-local", tuple(local_items), builds))
+
+    isolated_groups: dict[tuple[str, str], list[Any]] = {}
+    for item in active:
+        if item.mode != "normal" or item.provider_spec is None:
+            continue
+        if item.provider_spec.isolated:
+            key = (item.provider_spec.name, item.environment)
+            isolated_groups.setdefault(key, []).append(item)
+    provider_counts: dict[str, int] = {}
+    for prov_name, _env in isolated_groups:
+        provider_counts[prov_name] = provider_counts.get(prov_name, 0) + 1
+    for (prov_name, env), items in sorted(isolated_groups.items()):
+        job_name = (
+            f"deploy-{prov_name}"
+            if provider_counts[prov_name] == 1 or not env
+            else f"deploy-{prov_name}-{env}"
+        )
+        _c, _e, needs = _artifact_binding_for_targets(
+            items, published, base_needs=("gate",)
+        )
+        builds = tuple(n for n in needs if n in synthesized_builds)
+        plan.append((job_name, tuple(items), builds))
+    return tuple(plan)
+
+
 def emitted_triggers(root: Path) -> tuple[Trigger, ...]:
     """`triggers`, plus jobs from ``[[ci.tasks]]`` and ``[[destinations.*]]``."""
     everything = triggers(root)

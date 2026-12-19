@@ -282,9 +282,6 @@ def fold_run(
     from livery.workshop._triggers import main_check_policy
 
     main_push = is_main_push(run)
-    if main_push and main_check_policy(root) == "never":
-        promote_main_from_proved_tree(root, run=run, store=store)
-        return
     if run.run_id:
         verified, verified_why = read_verified_plan(root, run.run_id, store=store)
         if not verified_why and verified is not None:
@@ -313,6 +310,9 @@ def fold_run(
                     " check skipped, nothing to fold"
                 )
                 return
+    if main_push and main_check_policy(root) == "never":
+        promote_main_from_proved_tree(root, run=run, store=store)
+        return
     refs = [_read_leg(slug, leg_dir) for slug, leg_dir in run_leg_dirs(root)]
     expected = expected_shards(root, run)
     planned_counts: dict[str, int] = {}

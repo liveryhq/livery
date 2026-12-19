@@ -2212,12 +2212,46 @@ def docs_publish() -> None:
     from livery.workshop import (
         ci_run,
         deploy_destinations,
+        head_tree_id,
         is_superseded_batch_member,
+        read_narrowed_plan,
+        read_verified_plan,
         resolve_destinations,
     )
 
     active = ci_run()
     if active is not None:
+        run_id = getattr(active, "run_id", "")
+        if run_id:
+            current_tree = head_tree_id(root)
+            if current_tree:
+                verified, v_why = read_verified_plan(root, run_id)
+                if (
+                    not v_why
+                    and verified is not None
+                    and verified.tree == current_tree
+                    and (
+                        verified.skip_docs
+                        or (verified.kind == "batch-member" and verified.superseded)
+                    )
+                ):
+                    print(
+                        f"  docs: docs skipped by legs plan for tree"
+                        f" {current_tree[:12]}; skipping publish"
+                    )
+                    return
+                narrowed, n_why = read_narrowed_plan(root, run_id)
+                if (
+                    not n_why
+                    and narrowed is not None
+                    and narrowed.tree == current_tree
+                    and narrowed.skip_docs
+                ):
+                    print(
+                        f"  docs: docs skipped by legs plan for tree"
+                        f" {current_tree[:12]}; skipping publish"
+                    )
+                    return
         member_tree, superseded = is_superseded_batch_member(root, run=active)
         if superseded and member_tree is not None:
             print(
