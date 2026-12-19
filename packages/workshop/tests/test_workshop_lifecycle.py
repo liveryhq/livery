@@ -356,7 +356,8 @@ def test_a_phase_whose_steps_provide_nothing_the_train_reads_refuses(
         tmp_path,
         monkeypatch,
         "def main(ctx):\n    del ctx\n",
-        '\n[phases.build.step]\nmain = "{package}._steps:main"\n',
+        '\n[phases.build.step]\nmain = "{package}._steps:main"\n'
+        '[phases.build.step.inputs]\nreads = [{ category = "source" }]\n',
     )
     with pytest.raises(
         _FAILURES,
@@ -384,6 +385,7 @@ def test_a_package_whose_extensions_add_steps_goes_through_its_phases(
         'reads = ["version"]\nprovides = { changed = "strs" }\n'
         '\n[phases.build.step]\nmain = "{package}._steps:build"\nreads = ["epoch"]\n'
         'provides = { dist = "path" }\n'
+        '[phases.build.step.inputs]\nreads = [{ category = "source" }]\n'
         '\n[phases.publish.step]\nmain = "{package}._steps:publish"\n'
         'reads = ["version", "registry-target"]\nprovides = { published = "bool" }\n'
     )
@@ -420,9 +422,19 @@ def test_a_requiring_extension_wins_a_competing_output_and_unrelated_refuse(
     fake_package_extensions(
         tmp_path,
         monkeypatch,
-        base=PACKAGE + "\n[phases.build.base]" + build,
-        over=PACKAGE + 'requires = ["acme.base"]\n' + "\n[phases.build.over]" + build,
-        rival=PACKAGE + "\n[phases.build.rival]" + build,
+        base=PACKAGE
+        + "\n[phases.build.base]"
+        + build
+        + '[phases.build.base.inputs]\nreads = [{ category = "source" }]\n',
+        over=PACKAGE
+        + 'requires = ["acme.base"]\n'
+        + "\n[phases.build.over]"
+        + build
+        + '[phases.build.over.inputs]\nreads = [{ category = "source" }]\n',
+        rival=PACKAGE
+        + "\n[phases.build.rival]"
+        + build
+        + '[phases.build.rival.inputs]\nreads = [{ category = "source" }]\n',
     )
     for name in ("base", "over", "rival"):
         fake_steps(
@@ -496,7 +508,8 @@ def test_a_set_testing_on_the_tree_side_alone_has_no_isolated_test(
         tmp_path,
         monkeypatch,
         "def main(ctx):\n    del ctx\n",
-        '\n[phases.test.tree]\nmain = "{package}._steps:main"\nisolated = false\n',
+        '\n[phases.test.tree]\nmain = "{package}._steps:main"\nisolated = false\n'
+        '[phases.test.tree.inputs]\nreads = [{ category = "source" }]\n',
     )
     assert _lifecycle.has_isolated_test(package) is False
 
@@ -518,6 +531,7 @@ def test_a_package_whose_extensions_test_isolated_and_verify_goes_through_them(
     )
     phases = (
         '\n[phases.test.tree]\nmain = "{package}._steps:tree"\nisolated = false\n'
+        '[phases.test.tree.inputs]\nreads = [{ category = "source" }]\n'
         '\n[phases.test.step]\nmain = "{package}._steps:isolated"\n'
         'isolated = true\nreads = ["resolution", "release-dirs"]\n'
         'provides = { resolved = "table" }\n'

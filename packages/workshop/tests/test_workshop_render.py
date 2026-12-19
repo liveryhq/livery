@@ -105,6 +105,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
     # Gitea's container seam publishes from the gate job itself.
     pages = ["pages"] if kind == "github" else []
     legs = ["legs"] if kind == "github" else []
+    warm_cache = ["warm-cache"] if kind == "github" else []
     assert list(jobs) == [
         *legs,
         "check",
@@ -113,6 +114,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         "release-dispatch",
         "govern",
         *pages,
+        *warm_cache,
     ]
     # The one call per job, its trigger and its job; the isolated govern
     # job runs python -I directly and the pages deploy calls nothing.
@@ -127,6 +129,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         "release-dispatch": ["ci.run --trigger=merge --job=release-dispatch"],
         "govern": [],
         **{name: [] for name in pages},
+        **{name: ["ci.cache.prepare"] for name in warm_cache},
     }
     govern_runs = "\n".join(str(s.get("run", "")) for s in jobs["govern"]["steps"])
     assert "python -I" in govern_runs
@@ -142,6 +145,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         "release-dispatch": ["gate"],
         "govern": [],
         **{name: ["gate"] for name in pages},
+        **{name: [] for name in warm_cache},
     }
     main_push = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
     pr_guard = (
@@ -162,6 +166,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
             pages,
             f"always() && needs.gate.result == 'success' && {main_push}",
         ),
+        **dict.fromkeys(warm_cache, main_push),
     }
     # The matrix: GitHub reads the legs job's output; Gitea uses a static
     # matrix.include with pr_runner flags because Gitea <= 1.27 evaluates
@@ -185,6 +190,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         "release-dispatch": {"GITHUB_TOKEN"},
         "govern": {"FORGE_ADMIN_TOKEN"},
         **{name: set() for name in pages},
+        **{name: set() for name in warm_cache},
     }
     # The checkouts a job's verbs need: the legs and the verdict diff
     # against a merge base, the docs job reads tags for the release

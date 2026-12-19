@@ -457,6 +457,9 @@ main = "{package}._steps:noop"
 scope = "package"
 extensions = ["python"]
 
+[phases.lint.acme-depth.inputs]
+reads = [{ category = "source" }]
+
 [phases.lint.acme-depth.options.depth]
 type = "int"
 default = 1
@@ -465,6 +468,9 @@ doc = "how deep the step reads"
 [phases.lint.acme-pages]
 main = "{package}._steps:noop"
 enabled = false
+
+[phases.lint.acme-pages.inputs]
+reads = [{ category = "source" }]
 """
 
 

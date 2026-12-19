@@ -11,6 +11,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   # The check legs: each runs the gate read-only and uploads its timing
   # row and spooled leg files as an ephemeral artifact for the gate job,
@@ -35,9 +39,20 @@ jobs:
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           enable-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
           key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
           restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
       - name: Enter the workspace
@@ -87,14 +102,16 @@ jobs:
           pattern: run-legs*
           path: .workshop/run-legs
           merge-multiple: true
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
-          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-3.14-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-3.14-
       - name: Enter the workspace
         env:
+          UV_PYTHON: "3.14"
           WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SKIP_TOOLS: "1"
         run: bash setup.sh github
       - name: Verdict
         env:
@@ -118,14 +135,16 @@ jobs:
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           enable-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/footman/toolroom
-          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-3.14-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-3.14-
       - name: Enter the workspace
         env:
+          UV_PYTHON: "3.14"
           WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SKIP_TOOLS: "1"
         run: bash setup.sh github
       - name: Dispatch release wave
         env:
@@ -152,3 +171,84 @@ jobs:
         env:
           FORGE_ADMIN_TOKEN: ${{ secrets.FORGE_ADMIN_TOKEN }}
         run: uv run --no-config --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._govern_entry --if-changed
+  # Keep main's toolroom and uv caches warm across every [ci] runner so
+  # pull requests and queue runs restore read-only without cache misses.
+  # Exits after lookup-only checks when both primary keys already hit.
+  warm-cache:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: tool-cache-check
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          lookup-only: true
+      - id: uv-cache-check
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-${{ hashFiles('uv.lock') }}
+          lookup-only: true
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        if: steps.tool-cache-check.outputs.cache-hit != 'true' || steps.uv-cache-check.outputs.cache-hit != 'true'
+        with:
+          enable-cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.tool-cache-check.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.tool-cache-check.outputs.cache-hit != 'true' || steps.uv-cache-check.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-
+      - name: Enter the workspace
+        if: steps.tool-cache-check.outputs.cache-hit != 'true' || steps.uv-cache-check.outputs.cache-hit != 'true'
+        env:
+          UV_PYTHON: ${{ matrix.python }}
+          WORKSHOP_SKIP_NATIVE_SYNC: "1"
+          WORKSHOP_SKIP_TOOLS: ${{ steps.tool-cache-check.outputs.cache-hit == 'true' && '1' || '' }}
+        run: bash setup.sh github
+      - name: Prepare caches for save
+        if: steps.tool-cache-check.outputs.cache-hit != 'true' || steps.uv-cache-check.outputs.cache-hit != 'true'
+        run: fm ci.cache.prepare
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.tool-cache-check.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/footman/toolroom/store
+            ${{ runner.temp }}/footman/toolroom/uv
+            ${{ runner.temp }}/footman/toolroom/npm
+            ${{ runner.temp }}/footman/toolroom/dotnet
+            ${{ runner.temp }}/footman/toolroom/graphs
+            ${{ runner.temp }}/footman/toolroom/indexes
+          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.uv-cache-check.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-${{ hashFiles('uv.lock') }}

@@ -31,23 +31,31 @@ Each phase is scoped to land gate-green and merge alone. Independent phases have
 
 ### Phase P1: Unified proved/coverage validity key, deterministic `unrecorded` keying, and stale row pruning
 
-Status: pending
+Status: landed
 Depends on: none
 
 **Deliverables:**
 - `packages/workshop/src/livery/workshop/_proved.py`:
   - Fix `ItemReadSet.fingerprint()` so `unrecorded = True` items key deterministically on `fallback_fingerprint` alone (ignoring nondeterministic partial `files`, `absent`, and `dirs`), eliminating infinite `coverage.leg` top-up loops.
   - Expose the single canonical item validity key `K` from bounded `proved/<base>/<leg>` so `proved` and `coverage` agree on every item's validity without a separate `owner_closure` check.
+  - Fix `affected_recorded_items` to compute exact changed directory listings (`_changed_listing_dirs`) instead of putting `"."` into `changed_ancestors` for nested `notes/` edits.
 - `packages/workshop/src/livery/workshop/_sweep.py`:
   - In `sweep_proved_store`, prune stale per-item rows belonging to packages whose current selection mode is `"off"` (cleaning out the 259 stale pre-`062d572d9a` item rows in `proved/main/*`).
+- `packages/workshop/src/livery/workshop/_declaration.py`, `_influence.py`, `_graph.py`, `contract.toml`, and monorepo `extension.toml` files:
+  - Require `[inputs]` (with `reads` or explicit `always = true`) on every gated tree-side step and add `glob` input entries; add `[inputs]` to `security.toolroom-keys`, `security.toolroom-immutability`, `lint.docstrings`, `build.configure`, `build.compile`, and `build.scikit-build-core-editable`.
 - `packages/extensions/coverage/src/livery/extensions/coverage/_leg.py`, `_union.py`, `_record.py`:
   - Remove `owner_closure` as a validity gate when deciding per-item reuse and extra items on both sharded and unsharded legs; decide reuse strictly from the unified validity key `K`.
   - Stop `_union.py` from carrying stale `owner_closure` fields that trigger false-positive extra-item inflation on sharded legs (`QUEUE #2330` 1->3 shards / +168 extra items bug).
   - Keep read compatibility with existing `coverage/main` records during rollout (ignore legacy `owner_closure` mismatch when unified key `K` matches).
 
 **Acceptance:**
-- [ ] `fm test packages/workshop/tests/test_workshop_proved_decide.py packages/extensions/coverage` exits 0 with regression tests proving: (a) a sharded leg whose base `proved/<base>/<leg>` vouches for all items plans 0 extra items in `coverage.leg` even when legacy `owner_closure` differs; (b) an `unrecorded = True` item whose fallback package closure did not change produces the identical `ItemReadSet.fingerprint()` across runs regardless of partial `files`/`dirs` and is reused without triggering a `coverage.leg` top-up; (c) `sweep_proved_store` drops stale item rows for `selection = "off"` packages while keeping rows for `selection = "on"` packages.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/workshop/tests/test_workshop_proved_decide.py packages/extensions/coverage` exits 0 with regression tests proving: (a) a sharded leg whose base `proved/<base>/<leg>` vouches for all items plans 0 extra items in `coverage.leg` even when legacy `owner_closure` differs; (b) an `unrecorded = True` item whose fallback package closure did not change produces the identical `ItemReadSet.fingerprint()` across runs regardless of partial `files`/`dirs` and is reused without triggering a `coverage.leg` top-up; (c) `sweep_proved_store` drops stale item rows for `selection = "off"` packages while keeping rows for `selection = "on"` packages; (d) adding `notes/foo.md` returns `no-check` (`skip_check=true`, `skip_docs=true`) and omitting `[inputs]` on a gated tree-side step raises `DeclarationError`.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-19):**
+- Commands: `fm -C=.claude/worktrees/plan4-p5 layering.graph` (exit 0, 0.8s), `fm -C=.claude/worktrees/plan4-p5 check` (exit 0, 1m33s, all 362 units green; includes `test_workshop_proved_decide.py`, `test_workshop_ci_narrowing.py`, `test_workshop_declaration.py`, `test_workshop_vocabulary.py`, `packages/extensions/coverage`, `packages/extensions/pytest`).
+- Contracts checked: Ground-truth contracts 1, 2, and 7 intact (zero extension/tool hardcodes in `workshop`; unified key `K` from bounded `proved/<base>/<leg>`; required `[inputs]` enforced at declaration load time).
+- Verdict: ready to merge (combined Wave 1 PR with P3 and P5).
 
 ---
 
@@ -61,6 +69,7 @@ Depends on: P1
   - Switch `_contexts.py` in pooled (`selection = "off"`) mode to set the coverage context once per test file path rather than per `item.nodeid`, making context granularity uniform across `selection = "on"` and `"off"` and across Python 3.11 and 3.14.
   - In item mode (`selection = "on"`), disable `_contexts.py` per-function context switching on all Python versions (each subprocess runs one test file, so file-level attribution is inherent) and set `COVERAGE_CORE=sysmon` on Python 3.14+ (`ctrace` on `< 3.14`).
   - Optimize item-mode subprocess startup in `_runner.py`: pass `-p no:xdist` and `-p no:cacheprovider` (and disable any other registered plugins unused in single-file item runs), defer non-essential imports/hooks, and verify startup delta in a benchmark test or script.
+  - Render `faulthandler_timeout = 120` and `faulthandler_exit_on_timeout = true` in the pytest extension's `pytest.toml` template so no deadlocked or blocked test hangs indefinitely.
 - `packages/extensions/coverage/src/livery/extensions/coverage/_union.py`, `_record.py`, `_pages.py`, `_render.py`, `content/assets/coverage.js`:
   - Write hierarchical per-package rollup blobs (`rollups/<pkg-slug>.json`, `contexts = false`, referencing shared `blobs/facts/`) alongside leg records so `coverage.union` merges only changed packages ($O(\text{changed})$) instead of re-folding all packages and ~2,000 parts on every gate job.
   - Keep ref storage overhead under 1% (~60 to 120 KB gzipped per leg) and preserve full `htmlcov` rendering at test-file context granularity.
@@ -73,24 +82,29 @@ Depends on: P1
 
 ### Phase P3: Merge-queue `proved/trees` fast-paths, `BatchProvenance` narrowing, and queue API/bisect optimizations
 
-Status: pending
+Status: landed
 Depends on: none
 
 **Deliverables:**
-- `packages/workshop/src/livery/workshop/_provenance.py`, `_legs.py`:
-  - Extend `BatchProvenance` with `base_sha`, `skip_docs`, `platform_neutral`, `skip_check`, and `every_runner`.
+- `packages/workshop/src/livery/workshop/_proved.py`, `_legs.py`, `_shard.py`, `_ci_tasks.py`, `_pythons.py`:
+  - Extend `BatchProvenance` with `base_sha`, `skip_docs`, `platform_neutral`, `skip_check`, and `every_runner`, and export Tier-1-safe `is_tree_proved`.
   - In `fm ci.legs` on `livery-queue/*` pushes:
     1. Check `proved/trees` for the pushed tree first; if already proved and non-degraded across all expected legs, emit `skip_check=true` and `skip_docs=true` immediately so `gate` stamps and completes without spinning up check or docs runners.
     2. Otherwise, run input-driven `classify_pr_changes` against `BatchProvenance.base_sha` so docs-only, platform-neutral, and narrowed queue batches run only their required legs and shards.
-- `packages/extensions/queue/src/livery/extensions/queue/_batched.py`, `_batch.py`, `_engine.py`, `_tasks.py`:
+- `packages/extensions/queue/src/livery/extensions/queue/_batched.py`, `_batch.py`, `_engine.py`, `_hooks.py`:
   - Add synthesized-tree `proved/trees` fast-path across all three queue modes (serial, batched, speculative): if the synthesized batch tree already has a green non-degraded `proved/trees` stamp across all required legs, merge immediately without pushing a `livery-queue/*` CI run.
   - Preserve `parent_batch` across bisect steps and skip re-testing synthesized trees already recorded red.
   - Trigger urgent preemption only when the urgent PR is merge-ready (approved, green or queueable, no merge conflicts).
   - Reduce forge API traffic per tick: single-pass `_queued_prs`, cached `repo.protection`, and single-PR `_queue_verdict` shortcut.
 
 **Acceptance:**
-- [ ] `fm test packages/extensions/queue packages/workshop/tests/test_workshop_ci_narrowing.py packages/workshop/tests/test_workshop_c7_shards.py` exits 0 with regression tests proving: (a) serial, batched, and speculative queue ticks merge a synthesized tree immediately when `proved/trees` already vouches for it; (b) `plan_legs` on a `livery-queue/*` push early-outs to `skip_check=true, skip_docs=true` on a proved tree and narrows to `runners[0]` / skips docs on a platform-neutral or non-docs batch using `BatchProvenance.base_sha`; (c) bisect preserves `parent_batch` and avoids re-testing known-red trees; (d) unready urgent PRs do not preempt active batches; (e) queue tick calls `repo.protection` once and scans queued PRs in one pass.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/extensions/queue packages/workshop/tests/test_workshop_ci_narrowing.py packages/workshop/tests/test_workshop_c7_shards.py` exits 0 with regression tests proving: (a) serial, batched, and speculative queue ticks merge a synthesized tree immediately when `proved/trees` already vouches for it; (b) `plan_legs` on a `livery-queue/*` push early-outs to `skip_check=true, skip_docs=true` on a proved tree and narrows to `runners[0]` / skips docs on a platform-neutral or non-docs batch using `BatchProvenance.base_sha`; (c) bisect preserves `parent_batch` and avoids re-testing known-red trees; (d) unready urgent PRs do not preempt active batches; (e) queue tick calls `repo.protection` once and scans queued PRs in one pass.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-19):**
+- Commands: `fm -C=.claude/worktrees/plan4-p3 check` (exit 0, 4m44s, all 370 units green), `fm -C=.claude/worktrees/plan4-p5 layering.graph` (exit 0, 0.8s), `fm -C=.claude/worktrees/plan4-p5 check` (exit 0, 1m33s, all 362 units green; `packages/extensions/queue` 95.0% locally).
+- Contracts checked: Ground-truth contracts 1, 2, and 7 intact (`is_tree_proved` rejects degraded legs and active escapes; `livery.forge` stays stdlib-only).
+- Verdict: ready to merge (combined Wave 1 PR with P1 and P5).
 
 ---
 
@@ -119,11 +133,11 @@ Depends on: P1
 
 ### Phase P5: Generic CI caching, read-only PR/queue restores, `main` cache warming, generic `[phases.sync]` deferral, and strongroom cache dedup
 
-Status: pending
+Status: landed
 Depends on: none
 
 **Deliverables:**
-- `packages/forge/src/livery/forge/_ci_actions.py`, `packages/workshop/src/livery/workshop/_ci_generate.py`, `_entry.py`, `_ci_tasks.py`:
+- `packages/forge/src/livery/forge/_ci_actions.py`, `_ci_types.py`, `packages/workshop/src/livery/workshop/_ci_generate.py`, `_entry.py`, `_ci_tasks.py`:
   - Emit read-only `actions/cache/restore` on `pull_request` and `livery-queue/*` jobs for `toolroom`, `docs`, and `uv-cache` (never save branch-scoped caches from PRs or one-shot queue branches).
   - Fix the `docs` cache key by removing `github.sha` (`docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}`), restoring read-only on PR/queue and saving on `push` to `main` only.
   - Emit a `pull_request` concurrency group (`cancel-in-progress: true`) in generated `ci.yml`.
@@ -131,7 +145,7 @@ Depends on: none
   - Cache `$RUNNER_TEMP/uv-cache` on `main` without `uv cache prune --ci` (pruning only workspace editable builds while keeping prebuilt PyPI wheels); verify via CI timing comparison on Ubuntu and Windows that restore + `uv sync` beats uncached download (revert `uv-cache` restore/save if slower on median).
   - Automatically omit `actions/cache` and `fm toolroom.sync` (via `WORKSHOP_SKIP_TOOLS=1`) on control-plane jobs whose declared entries/steps require zero external tools (`legs`, `gate`, `release-dispatch`, `govern`).
   - Automatically compute per-job tool subsets for non-`check` jobs (`docs`, `build-*`) from their declared extensions/steps, hashing only those tools' lock entries in the cache key and passing `--tools=...` to `fm sync --locked`.
-- `packages/workshop/src/livery/workshop/_declaration.py`, `_sync.py`, `_lifecycle.py`, `packages/extensions/conan/src/livery/extensions/conan/extension.toml`:
+- `packages/workshop/src/livery/workshop/_declaration.py`, `_sync.py`, `_lifecycle.py`, `_phases.py`, `packages/extensions/conan/src/livery/extensions/conan/extension.toml`:
   - Add declarative `before-venv = true` flag (default `false`) on `[phases.sync.<step>]`; set `before-venv = true` on `[phases.sync.conan]`.
   - On CI, `setup.sh` runs only `before-venv` sync steps; `fm ci.run` runs remaining `[phases.sync.*]` steps on demand for only the packages and extensions active on that job/shard (automatically skipping `sync.astro` on `legs`, `gate`, `docs`, `release-dispatch`, non-first shards, and unaffected PRs without naming `astro` in `workshop`).
 - `packages/strongroom/src/livery/strongroom/_views.py`, `packages/toolroom-env/src/livery/toolroom/env/_home.py`, `_engine.py`:
@@ -140,9 +154,15 @@ Depends on: none
 - Regenerate `.github/workflows/ci.yml` and `setup.sh` via `fm sync`.
 
 **Acceptance:**
-- [ ] `fm test packages/strongroom packages/toolroom-env packages/forge packages/workshop packages/extensions/conan packages/extensions/astro` exits 0 with regression tests proving: (a) generated `ci.yml` uses `actions/cache/restore` on PR/queue jobs, `warm-cache` on `push` to `main` across all `[ci] runners`, PR concurrency cancellation, no `github.sha` in the `docs` cache key, no toolroom cache/sync on `legs`/`gate`/`release-dispatch`/`govern`, and subset tool caches on `docs`/`build-*`; (b) `[phases.sync.*]` steps without `before-venv = true` skip in CI `setup.sh` and run inside `fm ci.run` only when an active package holds their extension; (c) restoring a cached `toolroom` directory without `tools/` re-materializes all download tools offline from `store/objects/` in one pass and keeps POSIX `store/objects/` blobs `0o444`; (d) `test_workshop_vocabulary.py` passes with zero hardcoded extension/tool names.
+- [x] `fm test packages/strongroom packages/toolroom-env packages/forge packages/workshop packages/extensions/conan packages/extensions/astro` exits 0 with regression tests proving: (a) generated `ci.yml` uses `actions/cache/restore` on PR/queue jobs, `warm-cache` on `push` to `main` across all `[ci] runners`, PR concurrency cancellation, no `github.sha` in the `docs` cache key, no toolroom cache/sync on `legs`/`gate`/`release-dispatch`/`govern`, and subset tool caches on `docs`/`build-*`; (b) `[phases.sync.*]` steps without `before-venv = true` skip in CI `setup.sh` and run inside `fm ci.run` only when an active package holds their extension; (c) restoring a cached `toolroom` directory without `tools/` re-materializes all download tools offline from `store/objects/` in one pass and keeps POSIX `store/objects/` blobs `0o444`; (d) `test_workshop_vocabulary.py` passes with zero hardcoded extension/tool names.
 - [ ] Live CI verification on the phase PR and following merge to `main`: Windows `sync tools` drops from 39s-51s to `< 5s` on warm cache, `prepare install` drops to `0s` on non-first shards and non-astro PRs, and `uv-cache` median timing is recorded in the phase audit.
-- [ ] `fm check` exits 0.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-19):**
+- Commands: `fm -C=.claude/worktrees/plan4-p5 layering.graph` (exit 0, 0.8s), `fm -C=.claude/worktrees/plan4-p5 check` (exit 0, 1m33s, all 362 units green; `drift.check` green; `packages/strongroom` 99.8% / 100% `_views.py`, `packages/toolroom-env` 99.4% / 100% `_home.py` + `_supply_download`, `packages/forge` 94.2%, `test_workshop_vocabulary.py` green, `test_seed_pins.py` green).
+- Contracts checked: Ground-truth contracts 1, 5, 6, and 7 intact (zero extension/tool hardcodes in `workshop`; POSIX `store/objects/` stays `0o444`; PR/queue jobs restore read-only; `livery.forge` stays stdlib-only).
+- Open deferred item: Live CI timing verification (item 2 above and Open item #1) will be recorded once Wave 1 merges and `warm-cache` populates `main`'s Windows/macOS caches.
+- Verdict: ready to merge (combined Wave 1 PR with P1 and P3).
 
 ---
 
@@ -207,6 +227,7 @@ Depends on: none
 - **2026-12-19 (Deterministic `unrecorded` fallback & dynamic `ci.balance`):** User approved keying `unrecorded = True` items solely by `fallback_fingerprint` (Decision 2A-1), dynamically calibrating `ci.balance` selection thresholds per runner platform from measured rows with a minimum file floor (`k >= 3`) plus test-file split advisories (Decision 2B-1), and keeping isolated subprocesses in item mode while optimizing pytest plugin/startup overhead (Decision 2C-1).
 - **2026-12-19 (Queue throughput & zero-tradeoff CI fixes):** User ruled that zero-tradeoff speedups and bug fixes require no choice prompt: `proved/trees` fast-paths in queue and `ci.legs`, `BatchProvenance` input-driven narrowing, bisect/preemption/API fixes, PR concurrency cancellation, `docs` cache key fix, `about()` single-push, slim `metrics`, and `perf-scale.md` hot-path caches are all locked in.
 - **2026-12-19 (Generic CI caching & single-source-of-truth tool placement):** User required zero extension/tool hardcoding in `workshop` (generic `[phases.sync]` `before-venv` deferral, automatic zero-tool and subset-tool job caches, read-only PR/queue restores + `main` `warm-cache`, strongroom `tools/` exclusion from cache archive) and flagged double version maintenance for venv tools; resolved by making `uv.lock` the single source of truth for `env`-mode tools (`pytest`, `coverage`, `zensical`) with zero `[graph]` entries in `toolroom.lock` and moving `mypy` out of `.venv` to standalone `toolroom/uv/` by default (with opt-in `in-venv = true` for mypy-plugin workspaces).
+- **2026-12-19 (Required `[inputs]`, two combined PRs, and pytest `faulthandler_timeout`):** Live `PR #2333` (`notes/`-only) took 16m28s across 5 runners due to missing `[inputs]` on `security.toolroom-*` and root-dir ancestor expansion in `affected_recorded_items`; user approved requiring `[inputs]` (with `reads` or explicit `always = true`) on all gated tree-side steps in P1, combining the plan into two PRs (Wave 1: P1+P3+P5; Wave 2: P2+P4+P6+P7), and adding built-in `faulthandler_timeout = 120` + `faulthandler_exit_on_timeout = true` to `pytest.toml` in P2.
 
 ## Open
 
