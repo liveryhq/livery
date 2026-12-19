@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypeAlias
 
+from livery import git
 from livery.extensions.queue._batch import (
     DEFAULT_BATCH_WINDOW_SECONDS,
     DEFAULT_MAX_BATCH_SIZE,
     DEFAULT_MAX_SPECULATIVE,
     MAX_BATCH_WINDOW_SECONDS,
     BatchBuilder,
+    BatchMember,
     BatchStateStore,
+    ConflictResult,
+    GitBatchBuilder,
+    SynthesizedBatch,
 )
 from livery.extensions.queue._batched import (
     BatchFlakyLookup,
@@ -26,6 +33,7 @@ from livery.extensions.queue._batched import (
 from livery.forge import (
     ForgeError,
     Job,
+    Protection,
     PullRequest,
     Repository,
     ReviewState,
@@ -35,7 +43,7 @@ from livery.forge import (
     classify_gitlab_detailed_status,
     classify_merge_refusal,
 )
-from livery.workshop import flaky_failing_units, read_contract
+from livery.workshop import flaky_failing_units, is_tree_proved, read_contract
 
 #: Default label marking pull requests queued for merge.
 DEFAULT_LABEL = "ci:queued"
@@ -348,6 +356,68 @@ def _label_time(repo: Repository, pr: PullRequest, active_label: str) -> str:
     return applied or pr.created_at
 
 
+#: Active per-tick ``repo.protection(branch)`` cache, scoped to one tick or status call.
+_PROTECTION_CACHE: ContextVar[
+    tuple[Repository, dict[str, Protection | None]] | None
+] = ContextVar("_queue_protection_cache", default=None)
+
+
+@contextmanager
+def _protection_cache(repo: Repository) -> Generator[dict[str, Protection | None]]:
+    """Cache ``repo.protection(branch)`` results for one queue tick or status read."""
+    active = _PROTECTION_CACHE.get()
+    if active is not None and active[0] is repo:
+        yield active[1]
+        return
+    cache: dict[str, Protection | None] = {}
+    token = _PROTECTION_CACHE.set((repo, cache))
+    try:
+        yield cache
+    finally:
+        _PROTECTION_CACHE.reset(token)
+
+
+def _branch_protection(repo: Repository, branch: str) -> Protection | None:
+    """Return *branch* protection rules, reusing the active per-tick cache."""
+    if not branch:
+        return None
+    active = _PROTECTION_CACHE.get()
+    if active is not None and active[0] is repo and branch in active[1]:
+        return active[1][branch]
+    try:
+        protection = repo.protection(branch)
+    except (ForgeError, Unsupported):
+        protection = None
+    if active is not None and active[0] is repo:
+        active[1][branch] = protection
+    return protection
+
+
+def _make_tree_proved(
+    root: Path | None,
+    override: Callable[[str], bool] | None,
+) -> Callable[[str], bool]:
+    """Build a per-tick memoized ``proved/trees`` predicate for synthesized trees."""
+    seen: dict[str, bool] = {}
+
+    def _check(tree_id: str) -> bool:
+        if not tree_id:
+            return False
+        cached = seen.get(tree_id)
+        if cached is not None:
+            return cached
+        if override is not None:
+            result = override(tree_id)
+        elif root is not None:
+            result = is_tree_proved(root, tree_id, fetch=True)
+        else:
+            result = False
+        seen[tree_id] = result
+        return result
+
+    return _check
+
+
 def _queued_prs(
     repo: Repository,
     *,
@@ -357,27 +427,35 @@ def _queued_prs(
 ) -> tuple[PullRequest, ...]:
     """Open queued PRs targeting *base_branch*: urgent tier first, label-time FIFO.
 
-    Within each tier (urgent carrying *urgent_label*, then normal carrying
-    *label*), pull requests order by ``repo.pr.label_applied_at`` ascending,
-    falling back deterministically to ``pr.created_at`` and then ``pr.number``
-    ascending when a label timestamp is unavailable.
+    Scans open pull requests in a single pass, partitioning urgent and normal
+    tiers directly and skipping ``label_applied_at`` queries for any tier with
+    at most one entry. Within each multi-PR tier, pull requests order by
+    ``repo.pr.label_applied_at`` ascending, falling back deterministically to
+    ``pr.created_at`` and then ``pr.number`` ascending when a label timestamp
+    is unavailable.
     """
-    queued = [
-        pr
-        for pr in repo.pr.list(state="open")
-        if (label in pr.labels or _is_urgent(pr, urgent_label))
-        and (not base_branch or pr.base_branch == base_branch)
-    ]
+    urgent_prs: list[PullRequest] = []
+    normal_prs: list[PullRequest] = []
+    for pr in repo.pr.list(state="open"):
+        if base_branch and pr.base_branch != base_branch:
+            continue
+        if _is_urgent(pr, urgent_label):
+            urgent_prs.append(pr)
+        elif label in pr.labels:
+            normal_prs.append(pr)
 
-    def _order_key(pr: PullRequest) -> tuple[int, int, float, str, int]:
-        urgent = _is_urgent(pr, urgent_label)
-        active = urgent_label if urgent else label
-        stamp = _label_time(repo, pr, active)
-        kind, epoch, raw = _time_sort_key(stamp)
-        return (0 if urgent else 1, kind, epoch, raw, pr.number)
+    def _sort_tier(prs: list[PullRequest], active_label: str) -> None:
+        if len(prs) <= 1:
+            return
+        keys = {
+            pr.number: (*_time_sort_key(_label_time(repo, pr, active_label)), pr.number)
+            for pr in prs
+        }
+        prs.sort(key=lambda pr: keys[pr.number])
 
-    queued.sort(key=_order_key)
-    return tuple(queued)
+    _sort_tier(urgent_prs, urgent_label)
+    _sort_tier(normal_prs, label)
+    return (*urgent_prs, *normal_prs)
 
 
 def _classify_hold(hold: str, *, forge_kind: str = "") -> str:
@@ -454,12 +532,7 @@ def _protection_required_contexts(
     repo: Repository, *, required_context: str, base_branch: str
 ) -> tuple[str, ...]:
     """Return protection's required contexts when they add beyond *required_context*."""
-    if not base_branch:
-        return ()
-    try:
-        protection = repo.protection(base_branch)
-    except (ForgeError, Unsupported):
-        return ()
+    protection = _branch_protection(repo, base_branch)
     if protection is None or not protection.required_contexts:
         return ()
     extra = tuple(
@@ -675,10 +748,7 @@ def _review_hold(
     if hold_state in _HOLD_STATES:
         suffix = f" ({hold_raw})" if hold_raw and hold_raw != hold_state else ""
         return f"held by {hold_state}{suffix}"
-    try:
-        protection = repo.protection(pr.base_branch)
-    except ForgeError:
-        return ""
+    protection = _branch_protection(repo, pr.base_branch)
     if protection is None:
         return ""
     if protection.required_approvals <= 0 and not protection.block_on_rejected:
@@ -852,6 +922,110 @@ def _flaky_retry_entry(
     )
 
 
+def _try_serial_proved_tree_merge(
+    repo: Repository,
+    pr: PullRequest,
+    *,
+    label: str,
+    urgent_label: str,
+    required_context: str,
+    forge_kind: str,
+    root: Path | None,
+    flaky_lookup: Callable[[str, str], Sequence[str]] | None,
+    builder: BatchBuilder | None,
+    tree_proved: Callable[[str], bool] | None,
+    hold_state: str,
+    hold_raw: str,
+    verdict: _CheckVerdict,
+) -> tuple[QueueEntry, bool] | None:
+    """Merge *pr* immediately in serial mode when its synthesized tree is proved.
+
+    Synthesizes *pr* onto ``repo.branch_sha(pr.base_branch)`` without pushing
+    any branch. Merges only when *pr* has no review/governance hold, synthesis
+    succeeds cleanly, and ``tree_proved(expected_tree)`` returns True. Returns
+    ``None`` to fall back to the normal serial update/wait path.
+    """
+    if tree_proved is None:
+        return None
+    active_builder = builder
+    if active_builder is None:
+        if root is None or not (root / ".git").exists():
+            return None
+        active_builder = GitBatchBuilder(root)
+    if _review_hold(repo, pr, hold_state=hold_state, hold_raw=hold_raw):
+        return None
+    base_sha = repo.branch_sha(pr.base_branch) or ""
+    if not base_sha:
+        return None
+    member = BatchMember(
+        number=pr.number,
+        head_sha=pr.head_sha,
+        branch=pr.head_branch,
+        title=pr.title,
+        body=pr.body,
+    )
+    try:
+        synthesized = active_builder.synthesize(
+            base_sha,
+            (member,),
+            base_branch=pr.base_branch,
+            head_ref=repo.pr.head_ref,
+        )
+    except (git.GitError, OSError):
+        return None
+    if isinstance(synthesized, ConflictResult):
+        return (
+            _evict_conflict(
+                repo,
+                pr,
+                label=label,
+                urgent_label=urgent_label,
+                reason=synthesized.reason,
+            ),
+            True,
+        )
+    if not isinstance(synthesized, SynthesizedBatch) or not synthesized.members:
+        return None
+    tip_tree = synthesized.members[-1].expected_tree
+    if not tip_tree or not tree_proved(tip_tree):
+        return None
+
+    from livery.extensions.queue._batched import _neutralize_skip_ci
+
+    try:
+        repo.pr.merge_now(
+            pr.number,
+            title=_neutralize_skip_ci(pr.title),
+            message=_neutralize_skip_ci(pr.body),
+            expected_head=pr.head_sha,
+        )
+    except ForgeError as exc:
+        outcome = _handle_merge_refusal(
+            repo,
+            pr,
+            exc,
+            label=label,
+            urgent_label=urgent_label,
+            required_context=required_context,
+            forge_kind=forge_kind,
+            root=root,
+            flaky_lookup=flaky_lookup,
+        )
+        return outcome, outcome.action in ("merged", "evicted-conflict", "evicted-red")
+    merged_detail = f"merged into {pr.base_branch} (proved-tree fast-path)"
+    if verdict.note:
+        merged_detail = f"{merged_detail} ({verdict.note})"
+    return (
+        QueueEntry(
+            pr_number=pr.number,
+            action="merged",
+            detail=merged_detail,
+            head_sha=pr.head_sha,
+        ),
+        True,
+    )
+
+
 def _evaluate_serial_pr(
     repo: Repository,
     pr: PullRequest,
@@ -862,6 +1036,8 @@ def _evaluate_serial_pr(
     forge_kind: str,
     root: Path | None,
     flaky_lookup: Callable[[str, str], Sequence[str]] | None,
+    builder: BatchBuilder | None = None,
+    tree_proved: Callable[[str], bool] | None = None,
 ) -> tuple[QueueEntry, bool]:
     """Evaluate one queued PR under serial rules; return ``(entry, continue_next)``."""
     hold_raw = repo.pr.merge_hold(pr.number)
@@ -887,7 +1063,35 @@ def _evaluate_serial_pr(
             False,
         )
 
+    has_proved_lookup = tree_proved is not None and (
+        builder is not None or (root is not None and (root / ".git").exists())
+    )
     if hold_state == "behind" or repo.pr.is_behind(pr.number):
+        if has_proved_lookup:
+            verdict = _check_verdict_for(
+                repo,
+                pr.head_sha,
+                required_context=required_context,
+                base_branch=pr.base_branch,
+            )
+            if verdict.state == "green":
+                fast = _try_serial_proved_tree_merge(
+                    repo,
+                    pr,
+                    label=label,
+                    urgent_label=urgent_label,
+                    required_context=required_context,
+                    forge_kind=forge_kind,
+                    root=root,
+                    flaky_lookup=flaky_lookup,
+                    builder=builder,
+                    tree_proved=tree_proved,
+                    hold_state=hold_state,
+                    hold_raw=hold_raw,
+                    verdict=verdict,
+                )
+                if fast is not None:
+                    return fast
         entry = _update_or_evict(repo, pr, label=label, urgent_label=urgent_label)
         return entry, entry.action == "evicted-conflict"
 
@@ -946,6 +1150,24 @@ def _evaluate_serial_pr(
         )
 
     if verdict.state == "pending" or hold_state == "ci-running":
+        if has_proved_lookup:
+            fast = _try_serial_proved_tree_merge(
+                repo,
+                pr,
+                label=label,
+                urgent_label=urgent_label,
+                required_context=required_context,
+                forge_kind=forge_kind,
+                root=root,
+                flaky_lookup=flaky_lookup,
+                builder=builder,
+                tree_proved=tree_proved,
+                hold_state=hold_state,
+                hold_raw=hold_raw,
+                verdict=verdict,
+            )
+            if fast is not None:
+                return fast
         return (
             QueueEntry(
                 pr_number=pr.number,
@@ -1023,6 +1245,7 @@ def queue_tick(
     state_store: BatchStateStore | None = None,
     sleep: Callable[[float], None] | None = None,
     batch_flaky_lookup: BatchFlakyLookup | None = None,
+    tree_proved: Callable[[str], bool] | None = None,
 ) -> QueueTickResult:
     """Advance the merge queue by one deterministic tick.
 
@@ -1069,57 +1292,69 @@ def queue_tick(
         sleep: Optional sleep callable for the settle window.
         batch_flaky_lookup: Optional ``(tip_sha, branch, extra_bases) -> units``
             override for batched red flaky checks.
+        tree_proved: Optional ``(tree_id) -> bool`` override returning True
+            when a synthesized git tree already has a green non-degraded
+            ``proved/trees`` stamp across all required legs.
 
     Returns:
         A [livery.extensions.queue.QueueTickResult][] describing every action
         taken and the remaining queued pull request numbers.
     """
-    if mode in ("batched", "speculative"):
-        return batched_queue_tick(
-            repo,
-            label=label,
-            urgent_label=urgent_label,
-            required_context=required_context,
-            base_branch=base_branch,
-            forge_kind=forge_kind,
-            root=root,
-            max_batch_size=max_batch_size,
-            max_speculative=max_speculative,
-            speculative=(mode == "speculative"),
-            batch_window_seconds=batch_window_seconds,
-            builder=builder,
-            state_store=state_store,
-            sleep=sleep,
-            flaky_lookup=flaky_lookup,
-            batch_flaky_lookup=batch_flaky_lookup,
-        )
-
-    queued = _queued_prs(
-        repo, label=label, urgent_label=urgent_label, base_branch=base_branch
-    )
-    if not queued:
-        return QueueTickResult(actions=(), remaining=())
-
-    actions: list[QueueEntry] = []
-    for index, pr in enumerate(queued):
-        entry, keep_going = _evaluate_serial_pr(
-            repo,
-            pr,
-            label=label,
-            urgent_label=urgent_label,
-            required_context=required_context,
-            forge_kind=forge_kind,
-            root=root,
-            flaky_lookup=flaky_lookup,
-        )
-        actions.append(entry)
-        if not keep_going:
-            return QueueTickResult(
-                actions=tuple(actions),
-                remaining=tuple(item.number for item in queued[index:]),
+    with _protection_cache(repo):
+        if mode in ("batched", "speculative"):
+            return batched_queue_tick(
+                repo,
+                label=label,
+                urgent_label=urgent_label,
+                required_context=required_context,
+                base_branch=base_branch,
+                forge_kind=forge_kind,
+                root=root,
+                max_batch_size=max_batch_size,
+                max_speculative=max_speculative,
+                speculative=(mode == "speculative"),
+                batch_window_seconds=batch_window_seconds,
+                builder=builder,
+                state_store=state_store,
+                sleep=sleep,
+                flaky_lookup=flaky_lookup,
+                batch_flaky_lookup=batch_flaky_lookup,
+                tree_proved=tree_proved,
             )
 
-    return QueueTickResult(actions=tuple(actions), remaining=())
+        queued = _queued_prs(
+            repo, label=label, urgent_label=urgent_label, base_branch=base_branch
+        )
+        if not queued:
+            return QueueTickResult(actions=(), remaining=())
+
+        check_tree_proved = (
+            _make_tree_proved(root, tree_proved)
+            if (tree_proved is not None or root is not None)
+            else None
+        )
+        actions: list[QueueEntry] = []
+        for index, pr in enumerate(queued):
+            entry, keep_going = _evaluate_serial_pr(
+                repo,
+                pr,
+                label=label,
+                urgent_label=urgent_label,
+                required_context=required_context,
+                forge_kind=forge_kind,
+                root=root,
+                flaky_lookup=flaky_lookup,
+                builder=builder,
+                tree_proved=check_tree_proved,
+            )
+            actions.append(entry)
+            if not keep_going:
+                return QueueTickResult(
+                    actions=tuple(actions),
+                    remaining=tuple(item.number for item in queued[index:]),
+                )
+
+        return QueueTickResult(actions=tuple(actions), remaining=())
 
 
 def _handle_merge_refusal(
@@ -1235,6 +1470,7 @@ def queue_status(
     root: Path | None = None,
     state_store: BatchStateStore | None = None,
     mode: str = "",
+    pr_number: int | None = None,
 ) -> tuple[QueueStatusEntry, ...]:
     """Read-only view of queued pull requests in priority/FIFO order and their states.
 
@@ -1248,108 +1484,124 @@ def queue_status(
         root: Optional workspace root for reading persisted batch slot state.
         state_store: Optional [livery.extensions.queue.BatchStateStore][] override.
         mode: Optional queue mode (``"speculative"`` formats slots as trains).
+        pr_number: Optional single pull request number to evaluate; when given,
+            computes its exact FIFO position while skipping forge checks on all
+            other queued pull requests.
 
     Returns:
         Tuple of [livery.extensions.queue.QueueStatusEntry][] records, urgent
         tier first and oldest label-time first within each tier.
     """
-    queued = _queued_prs(
-        repo, label=label, urgent_label=urgent_label, base_branch=base_branch
-    )
-    active_batches = active_batch_lookup(root=root, state_store=state_store)
-    total_slots = max((idx for idx, _ in active_batches.values()), default=0)
-    speculative_mode = mode == "speculative"
-    slot_failures: dict[str, tuple[str, ...]] = {}
-    entries: list[QueueStatusEntry] = []
-    for position, pr in enumerate(queued, start=1):
-        hold_raw = repo.pr.merge_hold(pr.number)
-        hold_state = _classify_hold(hold_raw, forge_kind=forge_kind)
-        state: QueueState
-        detail: str
-        if hold_state == "conflict":
-            state = "conflict"
-            detail = f"merge conflict ({hold_raw})" if hold_raw else "merge conflict"
-        elif hold_state in _COMPUTING_STATES:
-            state = "waiting"
-            detail = f"forge computing mergeability ({hold_raw})"
-        elif hold_state == "behind" or repo.pr.is_behind(pr.number):
-            state = "behind"
-            detail = f"behind {pr.base_branch}"
-        else:
-            verdict = _check_verdict_for(
-                repo,
-                pr.head_sha,
-                required_context=required_context,
-                base_branch=pr.base_branch,
-            )
-            if verdict.state == "red":
-                state = "red"
-                detail = verdict.detail
-            elif verdict.state == "unfinished":
-                if verdict.attempts <= 1:
-                    state = "waiting"
-                    detail = f"unfinished check ({verdict.detail}); pending rerun"
-                else:
-                    state = "held"
-                    detail = f"check unfinished after rerun ({verdict.detail})"
-            elif verdict.state == "pending" or hold_state == "ci-running":
-                state = "waiting"
-                detail = verdict.detail or f"waiting for {required_context}"
-            else:
-                hold_reason = _review_hold(
-                    repo, pr, hold_state=hold_state, hold_raw=hold_raw
-                )
-                if hold_reason:
-                    state = "held"
-                    detail = hold_reason
-                else:
-                    state = "ready"
-                    detail = f"green and up to date with {pr.base_branch}"
-                    if verdict.note:
-                        detail = f"{detail} ({verdict.note})"
-        batch_info = active_batches.get(pr.number)
-        batch_id = ""
-        batch_role = ""
-        watch_sha = ""
-        slot_num = 0
-        if batch_info is not None:
-            slot_idx, slot = batch_info
-            slot_num = slot_idx
-            batch_id = slot.batch_id
-            failing_jobs: tuple[str, ...] = ()
-            if slot.status != "landing" and slot.tip_sha:
-                if slot.tip_sha not in slot_failures:
-                    live = _active_failing_jobs(
-                        repo, slot.tip_sha, required_context=required_context
-                    )
-                    slot_failures[slot.tip_sha] = (
-                        live.job_names if live is not None else ()
-                    )
-                failing_jobs = slot_failures[slot.tip_sha]
-            batch_role = _format_batch_role(
-                slot_idx,
-                slot,
-                total_slots=total_slots,
-                speculative_mode=speculative_mode,
-                failing_jobs=failing_jobs,
-            )
-            watch_sha = slot.tip_sha
-            if state in ("behind", "ready"):
-                state = "waiting"
-            detail = f"{batch_role} ({batch_id}) — {detail}"
-        entries.append(
-            QueueStatusEntry(
-                position=position,
-                pr_number=pr.number,
-                title=pr.title,
-                head_sha=pr.head_sha,
-                state=state,
-                detail=detail,
-                urgent=_is_urgent(pr, urgent_label),
-                batch_id=batch_id,
-                batch_role=batch_role,
-                watch_sha=watch_sha,
-                slot=slot_num,
-            )
+    with _protection_cache(repo):
+        queued = _queued_prs(
+            repo, label=label, urgent_label=urgent_label, base_branch=base_branch
         )
-    return tuple(entries)
+        if pr_number is not None:
+            targets = [
+                (pos, pr)
+                for pos, pr in enumerate(queued, start=1)
+                if pr.number == pr_number
+            ]
+            if not targets:
+                return ()
+        else:
+            targets = list(enumerate(queued, start=1))
+        active_batches = active_batch_lookup(root=root, state_store=state_store)
+        total_slots = max((idx for idx, _ in active_batches.values()), default=0)
+        speculative_mode = mode == "speculative"
+        slot_failures: dict[str, tuple[str, ...]] = {}
+        entries: list[QueueStatusEntry] = []
+        for position, pr in targets:
+            hold_raw = repo.pr.merge_hold(pr.number)
+            hold_state = _classify_hold(hold_raw, forge_kind=forge_kind)
+            state: QueueState
+            detail: str
+            if hold_state == "conflict":
+                state = "conflict"
+                detail = (
+                    f"merge conflict ({hold_raw})" if hold_raw else "merge conflict"
+                )
+            elif hold_state in _COMPUTING_STATES:
+                state = "waiting"
+                detail = f"forge computing mergeability ({hold_raw})"
+            elif hold_state == "behind" or repo.pr.is_behind(pr.number):
+                state = "behind"
+                detail = f"behind {pr.base_branch}"
+            else:
+                verdict = _check_verdict_for(
+                    repo,
+                    pr.head_sha,
+                    required_context=required_context,
+                    base_branch=pr.base_branch,
+                )
+                if verdict.state == "red":
+                    state = "red"
+                    detail = verdict.detail
+                elif verdict.state == "unfinished":
+                    if verdict.attempts <= 1:
+                        state = "waiting"
+                        detail = f"unfinished check ({verdict.detail}); pending rerun"
+                    else:
+                        state = "held"
+                        detail = f"check unfinished after rerun ({verdict.detail})"
+                elif verdict.state == "pending" or hold_state == "ci-running":
+                    state = "waiting"
+                    detail = verdict.detail or f"waiting for {required_context}"
+                else:
+                    hold_reason = _review_hold(
+                        repo, pr, hold_state=hold_state, hold_raw=hold_raw
+                    )
+                    if hold_reason:
+                        state = "held"
+                        detail = hold_reason
+                    else:
+                        state = "ready"
+                        detail = f"green and up to date with {pr.base_branch}"
+                        if verdict.note:
+                            detail = f"{detail} ({verdict.note})"
+            batch_info = active_batches.get(pr.number)
+            batch_id = ""
+            batch_role = ""
+            watch_sha = ""
+            slot_num = 0
+            if batch_info is not None:
+                slot_idx, slot = batch_info
+                slot_num = slot_idx
+                batch_id = slot.batch_id
+                failing_jobs: tuple[str, ...] = ()
+                if slot.status != "landing" and slot.pushed and slot.tip_sha:
+                    if slot.tip_sha not in slot_failures:
+                        live = _active_failing_jobs(
+                            repo, slot.tip_sha, required_context=required_context
+                        )
+                        slot_failures[slot.tip_sha] = (
+                            live.job_names if live is not None else ()
+                        )
+                    failing_jobs = slot_failures[slot.tip_sha]
+                batch_role = _format_batch_role(
+                    slot_idx,
+                    slot,
+                    total_slots=total_slots,
+                    speculative_mode=speculative_mode,
+                    failing_jobs=failing_jobs,
+                )
+                watch_sha = slot.tip_sha if slot.pushed else ""
+                if state in ("behind", "ready"):
+                    state = "waiting"
+                detail = f"{batch_role} ({batch_id}) — {detail}"
+            entries.append(
+                QueueStatusEntry(
+                    position=position,
+                    pr_number=pr.number,
+                    title=pr.title,
+                    head_sha=pr.head_sha,
+                    state=state,
+                    detail=detail,
+                    urgent=_is_urgent(pr, urgent_label),
+                    batch_id=batch_id,
+                    batch_role=batch_role,
+                    watch_sha=watch_sha,
+                    slot=slot_num,
+                )
+            )
+        return tuple(entries)

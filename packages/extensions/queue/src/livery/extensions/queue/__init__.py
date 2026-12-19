@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from livery.extensions.queue._batch import (
         MemoryBatchStateStore as MemoryBatchStateStore,
     )
+    from livery.extensions.queue._batch import RedTreeRecord as RedTreeRecord
     from livery.extensions.queue._batch import SynthesizedBatch as SynthesizedBatch
     from livery.extensions.queue._engine import DEFAULT_LABEL as DEFAULT_LABEL
     from livery.extensions.queue._engine import DEFAULT_MODE as DEFAULT_MODE
@@ -98,6 +99,7 @@ __all__ = [
     "QueueState",
     "QueueStatusEntry",
     "QueueTickResult",
+    "RedTreeRecord",
     "SynthesizedBatch",
     "__version__",
     "queue_status",
@@ -135,6 +137,7 @@ _EXPORTS: dict[str, str] = {
     "QueueState": "livery.extensions.queue._engine",
     "QueueStatusEntry": "livery.extensions.queue._engine",
     "QueueTickResult": "livery.extensions.queue._engine",
+    "RedTreeRecord": "livery.extensions.queue._batch",
     "SynthesizedBatch": "livery.extensions.queue._batch",
     "queue_status": "livery.extensions.queue._engine",
     "queue_tick": "livery.extensions.queue._engine",

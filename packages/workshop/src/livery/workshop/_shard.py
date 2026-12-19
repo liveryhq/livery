@@ -555,6 +555,7 @@ class VerifiedPlan:
     run: str
     kind: str = "direct"
     superseded: bool = False
+    skip_docs: bool = False
 
 
 @dataclass(frozen=True)
@@ -607,6 +608,8 @@ def write_shard_plan(
             payload["verified_kind"] = verified_kind
         if verified_superseded:
             payload["verified_superseded"] = True
+        if skip_docs:
+            payload["skip_docs"] = True
     if scopes:
         payload["scopes"] = {leg: dict(entry) for leg, entry in sorted(scopes.items())}
     if narrowed_tier:
@@ -712,6 +715,7 @@ def read_verified_plan(
             run=str(found.data.get("verified_run", "") or ""),
             kind=str(found.data.get("verified_kind", "") or "direct"),
             superseded=bool(found.data.get("verified_superseded", False)),
+            skip_docs=bool(found.data.get("skip_docs", False)),
         ),
         "",
     )
