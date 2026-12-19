@@ -1,0 +1,1 @@
+{"branch": "refactor-narrowing-split-workshop-fragments-queries", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48476383851", "schema": 1, "sha": "7a66da0ff5c9400eed9f5a2ba2ec8209538a383e", "tree": "4512cc9585c829915aad999de1b3e5df3c028c83", "when": "2026-12-10T05:21:27.756260+00:00"}

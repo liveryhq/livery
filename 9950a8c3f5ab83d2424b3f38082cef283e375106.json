@@ -1,0 +1,1 @@
+{"branch": "fix-narrowing-requires-and-phase-scoping", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49068765700", "schema": 1, "sha": "001cd4e1aa3761614cacfdee50a133eb476fb1a3", "tree": "9950a8c3f5ab83d2424b3f38082cef283e375106", "when": "2026-12-13T05:08:20.114657+00:00"}

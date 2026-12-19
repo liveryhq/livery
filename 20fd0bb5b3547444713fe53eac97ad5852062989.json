@@ -1,0 +1,1 @@
+{"branch": "feat-local-floor-and-test-env-isolation", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49598446551", "schema": 1, "sha": "0bfb7604267ffc6f729ea6028006e173cf5b539c", "tree": "20fd0bb5b3547444713fe53eac97ad5852062989", "when": "2026-12-15T17:27:32.246840+00:00"}

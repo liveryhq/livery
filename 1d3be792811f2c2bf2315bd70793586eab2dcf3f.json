@@ -1,0 +1,1 @@
+{"branch": "docs-record-phase-3-example-proof", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49624660264", "schema": 1, "sha": "5b492ab53da23354a7dbd28d750eca66ac809eb7", "tree": "1d3be792811f2c2bf2315bd70793586eab2dcf3f", "when": "2026-12-15T19:16:04.447690+00:00"}

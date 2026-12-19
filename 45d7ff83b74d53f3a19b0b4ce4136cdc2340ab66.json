@@ -1,0 +1,1 @@
+{"branch": "fix-queue-drift-handling", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50285212390", "schema": 1, "sha": "b3fb029564a1bd0b4ae7e338320262a2e3ec77fb", "tree": "45d7ff83b74d53f3a19b0b4ce4136cdc2340ab66", "when": "2026-12-18T11:45:47.544881+00:00"}

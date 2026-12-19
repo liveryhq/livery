@@ -1,0 +1,1 @@
+{"branch": "feat-ci-degrade-outage-valve", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48222646901", "schema": 1, "sha": "6dfc074d03ca52677fb3b0f69fa7b82e448c8bdb", "tree": "a73ff22201be06c594fb6008991d4d29c0e737a1", "when": "2026-12-09T03:57:05.561503+00:00"}

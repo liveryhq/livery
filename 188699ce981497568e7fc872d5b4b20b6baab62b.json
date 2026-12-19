@@ -1,0 +1,1 @@
+{"branch": "feat-platform-independent-steps", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50244443913", "schema": 1, "sha": "a81fda2e645e71fa48ebbb17023ce82b042b2025", "tree": "188699ce981497568e7fc872d5b4b20b6baab62b", "when": "2026-12-18T07:19:34.401316+00:00"}

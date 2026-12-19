@@ -1,0 +1,1 @@
+{"branch": "refactor-cleanup-c2", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49901420061", "schema": 1, "sha": "0b83b594b57d41a92f287509b506f16ae250f89c", "tree": "ac84b2bfbd43f7da3d4cf87c6e88b0cc39408a5a", "when": "2026-12-16T21:36:56.530131+00:00"}

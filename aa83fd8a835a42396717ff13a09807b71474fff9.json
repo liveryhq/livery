@@ -1,0 +1,1 @@
+{"branch": "chore-brand-avatars", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47978038679", "schema": 1, "sha": "5b50742a5419580870b2ff71c40fc247e120dafd", "tree": "aa83fd8a835a42396717ff13a09807b71474fff9", "when": "2026-12-08T03:49:00.030128+00:00"}

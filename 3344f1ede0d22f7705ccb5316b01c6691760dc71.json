@@ -1,0 +1,1 @@
+{"branch": "feat-wave-2c-issues", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47731329837", "schema": 1, "sha": "93c74f349c623048cb2e55cf83eb75c427826f82", "tree": "3344f1ede0d22f7705ccb5316b01c6691760dc71", "when": "2026-12-07T02:06:48.623997+00:00"}

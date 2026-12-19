@@ -1,0 +1,1 @@
+{"branch": "feat-2195-forge-release-list-delete-workflow-relea", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49438297403", "schema": 1, "sha": "7497c6ce72d75ad9e29acf1acf2feed41bdf7d01", "tree": "be3fc2ca399a53eba709e1ac1ba1eab1dc144714", "when": "2026-12-15T01:42:16.280987+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "fix-lazy-exports-teardown", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50024916549", "schema": 1, "sha": "7137a4e4ce865ffd6d38abd618d3fbe730273870", "tree": "4349abaa13bebde5fd05da91d1ff2b2bb32737d0", "when": "2026-12-17T10:08:14.564665+00:00"}

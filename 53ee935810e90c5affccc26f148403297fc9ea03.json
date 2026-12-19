@@ -1,0 +1,1 @@
+{"branch": "feat-docs-livery-chrome", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49926586260", "schema": 1, "sha": "7dadbdb0e35507c54d32c43b4f3ea210fdcc1afa", "tree": "53ee935810e90c5affccc26f148403297fc9ea03", "when": "2026-12-16T23:12:22.115678+00:00"}

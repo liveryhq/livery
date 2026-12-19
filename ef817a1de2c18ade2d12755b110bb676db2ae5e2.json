@@ -1,0 +1,1 @@
+{"branch": "feat-2000-add-hybrid-proved-tree-early-out-for-mai", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47480113630", "schema": 1, "sha": "624820805ec493c5f78abab0a6710c45291be85b", "tree": "ef817a1de2c18ade2d12755b110bb676db2ae5e2", "when": "2026-12-05T05:01:33.470507+00:00"}

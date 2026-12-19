@@ -1,0 +1,1 @@
+{"branch": "feat-toolroom-registry-p3", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47719116699", "schema": 1, "sha": "76937638e42b994483acc882ba854566190c4b8e", "tree": "5a3ca958d5d5fb3ed66f6fd2ca9580ee0d070289", "when": "2026-12-07T00:13:14.959769+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-pytest-worker-cap-and-selection-off", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48586845733", "schema": 1, "sha": "0c75c6ce27a6883cf0b088f08dcdaa111a7b6552", "tree": "a02cd8358a38a671bc020ce4a6c8d58a4e4bd4d9", "when": "2026-12-10T16:20:10.925568+00:00"}

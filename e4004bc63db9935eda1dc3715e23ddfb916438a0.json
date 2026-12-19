@@ -1,0 +1,1 @@
+{"branch": "feat-wave-1e-footman-task-override", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47706449639", "schema": 1, "sha": "3124c4ffc85be15570a5e88b59ba3d9257e9d27a", "tree": "e4004bc63db9935eda1dc3715e23ddfb916438a0", "when": "2026-12-06T22:06:02.195820+00:00"}

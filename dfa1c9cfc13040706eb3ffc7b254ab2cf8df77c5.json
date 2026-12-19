@@ -1,0 +1,1 @@
+{"branch": "docs-musing-strongroom-registry", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48199832927", "schema": 1, "sha": "655407127df905e2e7b517f3838fd9b455e5400a", "tree": "dfa1c9cfc13040706eb3ffc7b254ab2cf8df77c5", "when": "2026-12-09T00:53:59.547177+00:00"}

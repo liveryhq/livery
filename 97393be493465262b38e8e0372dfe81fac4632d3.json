@@ -1,0 +1,1 @@
+{"branch": "workflow-release-extensions-astro", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49688393864", "schema": 1, "sha": "a2a8df5dbc5b8ccb090b9312fbf37031c3d2519c", "tree": "97393be493465262b38e8e0372dfe81fac4632d3", "when": "2026-12-16T01:07:48.925903+00:00"}

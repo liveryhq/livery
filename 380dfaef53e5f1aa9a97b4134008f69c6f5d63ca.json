@@ -1,0 +1,1 @@
+{"branch": "feat-rebase-generated-conflict-autoheal", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48189476251", "schema": 1, "sha": "e503ebee9957f5129de4b5012c22ba0a8f1464f0", "tree": "380dfaef53e5f1aa9a97b4134008f69c6f5d63ca", "when": "2026-12-09T00:00:58.817413+00:00"}

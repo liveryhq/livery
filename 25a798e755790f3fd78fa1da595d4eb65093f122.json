@@ -1,0 +1,1 @@
+{"branch": "feat-dry-run-write-fences-and-ast-disprover", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50216153691", "schema": 1, "sha": "f04c00eb72af087349258da44937803df0af54cc", "tree": "25a798e755790f3fd78fa1da595d4eb65093f122", "when": "2026-12-18T03:34:41.916811+00:00"}

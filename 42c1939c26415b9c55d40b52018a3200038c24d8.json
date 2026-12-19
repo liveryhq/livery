@@ -1,0 +1,1 @@
+{"branch": "fix-workflow-serial-and-registry-wheel-tests", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49044403738", "schema": 1, "sha": "c4c9420e32772c6459c6b108ef9efa393c617dfd", "tree": "42c1939c26415b9c55d40b52018a3200038c24d8", "when": "2026-12-13T00:24:22.178931+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-narrowing-split-python-invariants", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48415626197", "schema": 1, "sha": "b219a55194dc45b3c921264daf725fedb8138fc9", "tree": "7f3c5782ae5a9bbf65b5374a5e67f2b34ed480c6", "when": "2026-12-09T22:23:53.309377+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "fix-astro-parallel-race-and-node", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47603104810", "schema": 1, "sha": "89bf36a8d10ed08ec44464d1da1454b81a1a8be9", "tree": "5311d8fc11de33a68d9041556a9ed278ff78aa19", "when": "2026-12-06T03:45:28.714901+00:00"}

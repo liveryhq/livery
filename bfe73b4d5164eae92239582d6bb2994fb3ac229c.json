@@ -1,0 +1,1 @@
+{"branch": "feat-2280-feat-workshop-support-scheduled-destinat", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "50040374861", "schema": 1, "sha": "e16d902ccf214f6c5b4255f3f5aabf8f44ab52df", "tree": "bfe73b4d5164eae92239582d6bb2994fb3ac229c", "when": "2026-12-17T11:54:08.711133+00:00"}

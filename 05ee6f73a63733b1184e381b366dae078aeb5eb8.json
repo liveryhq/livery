@@ -1,0 +1,1 @@
+{"branch": "feat-2245-fix-cross-forge-destination-skip", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49858058724", "schema": 1, "sha": "7e514ba0289bae81dc64835b5180eda3a11227bc", "tree": "05ee6f73a63733b1184e381b366dae078aeb5eb8", "when": "2026-12-16T17:37:47.954552+00:00"}

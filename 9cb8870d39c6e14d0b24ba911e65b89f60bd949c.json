@@ -1,0 +1,1 @@
+{"branch": "fix-gitlab-trixie-image", "degraded": ["macos-latest"], "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "49993785919", "schema": 1, "sha": "1bcc60fd33351c0f3421e60e5f99f2dffd865225", "tree": "9cb8870d39c6e14d0b24ba911e65b89f60bd949c", "when": "2026-12-17T06:54:08.267718+00:00"}

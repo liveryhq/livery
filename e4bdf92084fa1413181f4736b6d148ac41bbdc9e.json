@@ -1,0 +1,1 @@
+{"branch": "fix-docs-nav-title-case", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47684488012", "schema": 1, "sha": "c60f6e7cf96ed231630fa7fc5f2319e0748a0248", "tree": "e4bdf92084fa1413181f4736b6d148ac41bbdc9e", "when": "2026-12-06T18:28:59.336872+00:00"}
