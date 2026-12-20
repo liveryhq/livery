@@ -1835,6 +1835,40 @@ def _judge_jobs(
     return red, () if terminal_red else tuple(unsettled)
 
 
+def _is_docs_folded(root: Path | None, run: RunContext) -> bool:
+    """Whether ``ci.yml`` folded ``docs`` into ``static`` (or collapsed ``test``)."""
+    if run.forge == "gitlab":
+        return True
+    if root is None or not (root / "workshop.toml").is_file():
+        return False
+    from livery.workshop._extensions import extension_names, installed_declaration
+    from livery.workshop._triggers import Job as TriggerJob
+    from livery.workshop._triggers import contributed_jobs
+
+    listed = extension_names(root)
+    scope = frozenset(listed)
+    docs_job: TriggerJob | None = None
+    for item in contributed_jobs("pull-request"):
+        if item.job.name == "docs" and item.extension in scope:
+            docs_job = item.job
+            break
+    if docs_job is None:
+        for ext in listed:
+            decl = installed_declaration(ext, within=scope)
+            if decl is None:
+                continue
+            for item in decl.additions.jobs:
+                if item.trigger == "pull-request" and item.job.name == "docs":
+                    docs_job = item.job
+                    break
+            if docs_job is not None:
+                break
+    if docs_job is None:
+        return False
+    installs = docs_job.installs(root) if docs_job.installs is not None else ()
+    return not bool(installs)
+
+
 def _evaluate_verdict(
     repo: Repository,
     *,
@@ -1872,6 +1906,7 @@ def _evaluate_verdict(
         )
     if _os.environ.get("WORKSHOP_COLLAPSED_CHECK") == "1":
         needs = tuple(n for n in needs if n != "static")
+    docs_folded = "docs" in needs and _is_docs_folded(root, run)
     main_check_never = (
         root is not None and is_main_push(run) and main_check_policy(root) == "never"
     )
@@ -1928,11 +1963,19 @@ def _evaluate_verdict(
     def _poll() -> tuple[list[str], tuple[Job, ...]] | Pending:
         nonlocal last_red, last_jobs
         jobs = tuple(repo.checks.jobs(forge_run.id))
+        has_standalone_docs = any(
+            j.name == "docs" or j.name.startswith(("docs (", "docs: [")) for j in jobs
+        )
+        effective_needs = (
+            tuple(n for n in needs if n != "docs")
+            if docs_folded and not has_standalone_docs
+            else needs
+        )
         red, unsettled = _judge_jobs(
             repo,
             forge_run,
             jobs,
-            needs=needs,
+            needs=effective_needs,
             job=job,
             require_plan=require_plan,
             plan_skipped=main_check_never and not require_plan,

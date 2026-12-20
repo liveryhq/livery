@@ -1417,3 +1417,52 @@ def test_single_shard_planned_leg_honors_pinned_scope_across_image_versions(
         is not None
     )
     assert seen_exact == [False, True]
+
+
+def test_verdict_accepts_folded_docs_inside_static_when_no_standalone_docs_job(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """ci.verdict drops 'docs' from needs when ci.yml folded docs into static."""
+    (tmp_path / "workshop.toml").write_text(
+        '[forge]\nkind = "github"\n[workspace]\nextensions = ["docs"]\n',
+        encoding="utf-8",
+    )
+    run = RunContext(
+        forge="github",
+        run_id="777",
+        event="pull_request",
+        ref="refs/pull/1/merge",
+        head_sha="abcdef1234567890",
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: run)
+    forge_run = Run(
+        id=777,
+        workflow="ci.yml",
+        head_sha="abcdef1234567890",
+        event="pull_request",
+        status="running",
+        conclusion="",
+    )
+    jobs = (
+        ForgeJob(id=1, name="plan", status="completed", conclusion="success"),
+        ForgeJob(id=2, name="static", status="completed", conclusion="success"),
+        ForgeJob(
+            id=3,
+            name="test (ubuntu-latest, 3.14)",
+            status="completed",
+            conclusion="success",
+        ),
+        ForgeJob(id=4, name="gate", status="running", conclusion=""),
+    )
+    repo: Any = SimpleNamespace(
+        checks=SimpleNamespace(
+            runs=lambda **_kw: (forge_run,),
+            jobs=lambda _id: jobs,
+        )
+    )
+    assert (
+        _ci_tasks.verdict_flow(
+            repo, needs=("static", "test", "docs"), job="gate", root=tmp_path
+        )
+        == []
+    )
