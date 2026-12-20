@@ -722,10 +722,12 @@ class SetupUvSpec:
     Attributes:
         version: Optional pinned `uv` version string (for example `0.13.12`).
         enable_cache: Whether the setup action's built-in cache is enabled.
+        condition: Optional step condition.
     """
 
     version: str = ""
     enable_cache: bool = False
+    condition: Condition | None = None
 
     def __post_init__(self) -> None:
         """Validate optional version string."""

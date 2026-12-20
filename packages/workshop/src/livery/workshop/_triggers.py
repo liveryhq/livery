@@ -462,6 +462,7 @@ class Job:
     host_only: bool = False
     deploy: bool = False
     when: Callable[[Path], bool] | None = None
+    precheck: Callable[[Path | None, str], str] | None = None
     per_host: tuple[HostContribution, ...] = ()
     isolated: str = ""
     isolated_args: tuple[str, ...] = ()

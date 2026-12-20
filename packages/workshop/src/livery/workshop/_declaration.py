@@ -1757,6 +1757,9 @@ class _Reader:
             when=self.reference(entry["when"], (*where, "when"))
             if "when" in entry
             else None,
+            precheck=self.reference(entry["precheck"], (*where, "precheck"))
+            if "precheck" in entry
+            else None,
             per_host=tuple(per_host),
             isolated=str(entry.get("isolated", "")),
             isolated_args=tuple(str(a) for a in entry.get("isolated-args", ())),

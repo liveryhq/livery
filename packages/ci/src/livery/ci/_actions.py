@@ -731,10 +731,10 @@ class _ActionsBackendBase:
         pin = self._pins.get("setup-uv", "")
         if not pin:
             return ""
-        lines = [
-            f"      - uses: {pin}\n",
-            "        with:\n",
-        ]
+        lines = [f"      - uses: {pin}\n"]
+        if step.condition is not None:
+            lines.append(f"        if: {_cond_to_actions(step.condition)}\n")
+        lines.append("        with:\n")
         if step.version:
             lines.append(f"          version: {yaml_string(step.version)}\n")
         enable = "true" if step.enable_cache else "false"

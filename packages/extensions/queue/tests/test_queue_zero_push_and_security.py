@@ -529,3 +529,210 @@ def test_multi_pr_skip_ci_batch_tip_dispatches_missed_path_workflows(
     assert len(captured[0]["landed_shas"]) == 2  # type: ignore[arg-type]
     assert captured[0]["batch_branch"] == "livery-queue/batch-b-1"
     assert record_about is not None
+
+
+def test_minimize_queue_dispatches_and_zero_checkout_precheck(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_queue_arm skips pending-CI Actions dispatches and precheck skips idle runs."""
+    import http.server
+    import os
+    import shlex
+    import sys
+    import threading
+    from dataclasses import replace
+
+    from livery.extensions.queue._engine import QueueConfig
+    from livery.extensions.queue._hooks import (
+        _maybe_dispatch_queue,
+        _queue_arm,
+        _should_dispatch_on_arm,
+        precheck_script,
+    )
+    from livery.forge import ForgeError
+
+    _origin, root = _init_git_repo(tmp_path)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["queue"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[queue]\nmode = "batched"\n',
+        encoding="utf-8",
+    )
+
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "demo")
+    repo.configure(
+        RepoConfig(
+            labels=(
+                Label("ci:queued", "0e8a16", "queued"),
+                Label("ci:urgent", "d93f0b", "urgent"),
+            )
+        )
+    )
+    base_sha = fake.push("acme", "demo", "main")
+    fake.settle("acme", "demo", base_sha)
+    head_sha = fake.push("acme", "demo", "feat/one")
+    pr = repo.pr.open("feat/one", "main", "feat: one", "body")
+
+    cfg_batched = QueueConfig(forge_kind="github", mode="batched")
+    cfg_serial = QueueConfig(forge_kind="github", mode="serial")
+    cfg_gitlab = QueueConfig(forge_kind="gitlab", mode="batched")
+
+    # 1. Pending CI on GitHub batched/serial (up-to-date, non-urgent): skip!
+    monkeypatch.setattr(
+        "livery.extensions.queue._hooks._pr_is_behind", lambda *_a, **_k: False
+    )
+    assert not _should_dispatch_on_arm(repo, root, pr, cfg=cfg_batched, urgent=False)
+    assert not _should_dispatch_on_arm(repo, root, pr, cfg=cfg_serial, urgent=False)
+    assert not _maybe_dispatch_queue(repo, root, pr, cfg=cfg_batched, urgent=False)
+
+    # 2. Urgent, GitLab, None PR, empty head_sha, conflict, serial-behind, or
+    #    ForgeError: dispatch immediately!
+    assert _should_dispatch_on_arm(repo, root, None, cfg=cfg_batched, urgent=False)
+    assert _should_dispatch_on_arm(
+        repo, root, replace(pr, head_sha=""), cfg=cfg_batched, urgent=False
+    )
+    assert _should_dispatch_on_arm(repo, root, pr, cfg=cfg_gitlab, urgent=False)
+    assert _should_dispatch_on_arm(repo, root, pr, cfg=cfg_batched, urgent=True)
+
+    monkeypatch.setattr(repo.pr, "merge_hold", lambda _n: "dirty")
+    assert _should_dispatch_on_arm(repo, root, pr, cfg=cfg_batched, urgent=False)
+
+    monkeypatch.setattr(repo.pr, "merge_hold", lambda _n: "behind")
+    assert _should_dispatch_on_arm(repo, root, pr, cfg=cfg_serial, urgent=False)
+
+    monkeypatch.setattr(repo.pr, "merge_hold", lambda _n: "")
+    monkeypatch.setattr(
+        "livery.extensions.queue._hooks._pr_is_behind", lambda *_a, **_k: True
+    )
+    assert _should_dispatch_on_arm(repo, root, pr, cfg=cfg_serial, urgent=False)
+
+    monkeypatch.setattr(
+        repo.pr,
+        "merge_hold",
+        lambda _n: (_ for _ in ()).throw(ForgeError("transient")),
+    )
+    assert _should_dispatch_on_arm(repo, root, pr, cfg=cfg_batched, urgent=False)
+
+    # 3. _queue_arm tolerates repo.pr.get raising ForgeError (dispatches safely).
+    dispatched: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        repo.pr,
+        "get",
+        lambda _n: (_ for _ in ()).throw(ForgeError("lookup failed")),
+    )
+
+    def _rec_dispatch(wf: str, *, ref: str = "", inputs: object = None) -> int:
+        del inputs
+        dispatched.append((wf, ref))
+        return 1
+
+    monkeypatch.setattr(repo.checks, "dispatch", _rec_dispatch)
+    _queue_arm(repo, root, pr.number, title="t", message="m")
+    assert dispatched == [("queue.yml", "main")]
+
+    # Once CI settles green, _should_dispatch_on_arm is True.
+    fake.settle("acme", "demo", head_sha)
+    monkeypatch.undo()
+
+    # 4. precheck_script: empty on GitLab, compiled shell command on Actions hosts.
+    assert precheck_script(root, "gitlab-ci") == ""
+    assert precheck_script(None, "github-actions").startswith("python3 -I -c ")
+    script = precheck_script(root, "github-actions")
+
+    # End-to-end execution of precheck_script against a bare git repo + local HTTP API.
+    bare = tmp_path / "acme" / "demo.git"
+    bare.parent.mkdir(parents=True)
+    subprocess.run(
+        ["git", "init", "--bare", "-b", "main", str(bare)],
+        check=True,
+        capture_output=True,
+    )
+
+    api_payload: list[object] = []
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.startswith("/api/repos/acme/demo/pulls"):
+                body = json.dumps(api_payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(500)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        argv = [sys.executable, *shlex.split(script)[1:]]
+        out_file = tmp_path / "gh_out.txt"
+        base_env = {
+            **os.environ,
+            "GITHUB_OUTPUT": str(out_file),
+            "FORGE_TOKEN": "tok",
+            "GITHUB_SERVER_URL": tmp_path.as_uri(),
+            "GITHUB_API_URL": f"http://127.0.0.1:{port}/api",
+            "GITHUB_REPOSITORY": "acme/demo",
+        }
+
+        # (a) workflow_dispatch -> active=true immediately.
+        out_file.write_text("", encoding="utf-8")
+        subprocess.run(
+            argv,
+            env={**base_env, "GITHUB_EVENT_NAME": "workflow_dispatch"},
+            check=True,
+        )
+        assert out_file.read_text("utf-8").strip() == "active=true"
+
+        # (b) schedule with 0 queued PRs and 0 livery-queue/* branches -> active=false!
+        api_payload = [{"number": 1, "labels": [{"name": "documentation"}]}]
+        out_file.write_text("", encoding="utf-8")
+        subprocess.run(
+            argv,
+            env={**base_env, "GITHUB_EVENT_NAME": "schedule"},
+            check=True,
+        )
+        assert out_file.read_text("utf-8").strip() == "active=false"
+
+        # (c) schedule with an open ci:queued PR -> active=true!
+        api_payload = [{"number": 2, "labels": [{"name": "ci:queued"}]}]
+        out_file.write_text("", encoding="utf-8")
+        subprocess.run(
+            argv,
+            env={**base_env, "GITHUB_EVENT_NAME": "schedule"},
+            check=True,
+        )
+        assert out_file.read_text("utf-8").strip() == "active=true"
+
+        # (d) 0 queued PRs, but active refs/heads/livery-queue/batch-1 -> active=true!
+        api_payload = []
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "push",
+                str(bare),
+                "HEAD:refs/heads/livery-queue/b1",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        out_file.write_text("", encoding="utf-8")
+        subprocess.run(
+            argv,
+            env={**base_env, "GITHUB_EVENT_NAME": "workflow_run"},
+            check=True,
+        )
+        assert out_file.read_text("utf-8").strip() == "active=true"
+    finally:
+        server.shutdown()

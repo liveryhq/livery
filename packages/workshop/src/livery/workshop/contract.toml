@@ -912,6 +912,10 @@ doc = "step environment variable value"
 types = ["str"]
 doc = "optional predicate module:function(root) -> bool deciding whether this job or join renders for the workspace"
 
+[contract.extension.ci.jobs."*"."*".precheck]
+types = ["str"]
+doc = "optional module:function(root, host_kind) -> str returning a zero-checkout shell precheck setting active=true|false on GITHUB_OUTPUT before checkout and job steps"
+
 [contract.extension.ci.jobs."*"."*".isolated]
 types = ["str"]
 doc = "Python entry module run isolated under uv run --isolated --no-project and python3 -I"

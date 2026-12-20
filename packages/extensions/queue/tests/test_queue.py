@@ -1228,8 +1228,17 @@ def test_submit_armed_intercepted_by_queue_applies_label_instead_of_pr_arm(
     repo.pr.remove_label(number, "merge:queued")
     refreshed = repo.pr.get(number)
     assert refreshed is not None and "merge:queued" not in refreshed.labels
+    # While required CI is still pending on GitHub, arm_flow skips dispatching
+    # queue.yml because workflow_run will wake queue.yml once CI completes.
     arm_flow(repo, root, refreshed)
     assert arm_calls == []
+    assert dispatched == []
+    # Once CI has completed on head_sha, arm_flow dispatches queue.yml immediately.
+    fake.settle("acme", "demo", head_sha)
+    repo.pr.remove_label(number, "merge:queued")
+    settled_pr = repo.pr.get(number)
+    assert settled_pr is not None
+    arm_flow(repo, root, settled_pr)
     assert dispatched == [("queue.yml", "main")]
     after = repo.pr.get(number)
     assert after is not None and "merge:queued" in after.labels
