@@ -219,7 +219,9 @@ def sync_lodge_tools(
             native_names = tuple(
                 name
                 for name in wanted
-                if name in lock.tools and probe.host in lock.tools[name].on
+                if name in lock.tools
+                and probe.host in lock.hosts
+                and lock.tools[name].applies(probe.host)
             )
             if native_names:
                 Toolenv.for_project(target.directory).create(

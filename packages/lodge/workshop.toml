@@ -31,7 +31,7 @@ kind = "test"
 floor = "0.21.0"
 
 [coverage]
-floor = 80
+floor = 100
 
 [docs]
 name = "lodge"

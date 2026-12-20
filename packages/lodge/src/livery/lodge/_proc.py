@@ -190,10 +190,9 @@ def daemon_environment(
         # Deep runner build directories on Windows (e.g. gitlab-runner builds +
         # .venv site-packages templates) exceed the 260-character MAX_PATH limit
         # during `git clean`; enable core.longpaths via Git's env config.
-        if "GIT_CONFIG_COUNT" not in cleaned:
-            cleaned["GIT_CONFIG_COUNT"] = "1"
-            cleaned["GIT_CONFIG_KEY_0"] = "core.longpaths"
-            cleaned["GIT_CONFIG_VALUE_0"] = "true"
+        cleaned["GIT_CONFIG_COUNT"] = "1"
+        cleaned["GIT_CONFIG_KEY_0"] = "core.longpaths"
+        cleaned["GIT_CONFIG_VALUE_0"] = "true"
     return cleaned
 
 
