@@ -1600,7 +1600,9 @@ def test_privileged_paths_includes_uv_toml_pins_manifest_and_governance_extensio
     assert "/uv.toml" in paths
     assert "/.workshop-governance.toml" in paths
     assert "/.workshop-pins/" in paths
-    assert "/packages/gov-ext/" in paths
+    assert "/packages/gov-ext/src/gov_ext/extension.toml" in paths
+    assert "/packages/gov-ext/" not in paths
+    assert "/packages/plain-ext/src/plain_ext/extension.toml" not in paths
     assert "/packages/plain-ext/" not in paths
     assert ".gitlab/CODEOWNERS" in GOVERNED_PATHS
 

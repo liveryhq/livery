@@ -88,6 +88,29 @@ def test_shell_windows_and_posix_launch_branches(
     )
     assert _shell._resolve_binary("zsh") == "C:/zsh.exe"
 
+    # Interactive-terminal guards on launch_shell and coding_agent()
+    assert _shell.coding_agent() == ""
+    monkeypatch.setenv("ANTIGRAVITY_AGENT", "0")
+    assert _shell.coding_agent() == ""
+    monkeypatch.setenv("ANTIGRAVITY_AGENT", "1")
+    assert _shell.coding_agent() == "antigravity"
+    with pytest.raises(SystemExit, match="coding agent 'antigravity'"):
+        _shell.launch_shell("zsh", root=tmp_path)
+    monkeypatch.delenv("ANTIGRAVITY_AGENT", raising=False)
+
+    monkeypatch.setattr("livery.workshop._shell.sys.platform", "darwin")
+    monkeypatch.setenv("TERM", "dumb")
+    with pytest.raises(SystemExit, match="TERM=dumb"):
+        _shell.launch_shell("zsh", root=tmp_path)
+
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setattr("livery.footman.attended", lambda: False)
+    with pytest.raises(SystemExit, match="without an interactive terminal"):
+        _shell.launch_shell("zsh", root=tmp_path)
+
+    monkeypatch.setattr("livery.footman.attended", lambda: True)
+    monkeypatch.setattr("livery.workshop._shell.sys.platform", "win32")
+
     # _realise and launch_shell on win32
     monkeypatch.setattr("livery.footman.scratch_dir", lambda _name: tmp_path / "scr")
     monkeypatch.setattr(
@@ -364,7 +387,8 @@ jobs:
         ".github/workflows/ci.yml",
         ".workshop-pins/govern.txt",
         "packages/iso/src/a.py",
-        "packages/govext/src/b.py",
+        "packages/govext/src/govext/extension.toml",
+        "packages/govext2/src/govext2/extension.toml",
         "tools/records/rg.toml",
         "setup.sh",
         "toolroom.lock",
@@ -387,7 +411,8 @@ jobs:
                 "/.github/workflows/",
                 "/.workshop-pins/",
                 "/packages/iso/",
-                "/packages/govext/",
+                "/packages/govext/src/govext/extension.toml",
+                "/packages/govext2/src/govext2/extension.toml",
                 "/tools/records/",
                 "/setup.sh",
                 "/toolroom.lock",
@@ -397,13 +422,20 @@ jobs:
                 "/custom.priv",
             ),
             ("/packages/iso/",),
-            ("/packages/govext/",),
+            (
+                "/packages/govext/src/govext/extension.toml",
+                "/packages/govext2/src/govext2/extension.toml",
+            ),
         ),
     )
 
     def _fake_file_at(_r: Path, ref: str, path: str) -> str:
         if path == ".github/CODEOWNERS":
             return "# approvals: 1\n" if ref == "base123" else "# approvals: 2\n"
+        if path == "packages/govext/src/govext/extension.toml":
+            return (
+                "[governance]\nx = 1\n" if ref == "base123" else "[governance]\nx = 2\n"
+            )
         return "x = 1\n" if ref == "base123" else "x = 2\n"
 
     monkeypatch.setattr(git, "file_at", _fake_file_at)
@@ -413,7 +445,8 @@ jobs:
     assert "`CODEOWNERS`: code ownership rules modified" in diff_joined
     assert "Tier-1 isolated dependency pin hashes" in diff_joined
     assert "Tier-1 isolated runtime package closure modified" in diff_joined
-    assert "governance extension package modified" in diff_joined
+    assert "extension `[governance]` declaration modified" in diff_joined
+    assert "governance-declaring `extension.toml` modified" in diff_joined
     assert "toolroom supply-chain records modified" in diff_joined
     assert "`setup.sh`: CI bootstrap script modified" in diff_joined
     assert "`toolroom.lock`" in diff_joined

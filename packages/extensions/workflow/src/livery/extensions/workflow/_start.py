@@ -729,7 +729,7 @@ def _launch_agent(
 
 
 def _open_work(path: Path, how: str) -> None:
-    from livery.workshop import START_PATH_VARIABLE
+    from livery.workshop import START_PATH_VARIABLE, coding_agent
 
     target = os.environ.get(START_PATH_VARIABLE, "")
     if target and not how:
@@ -738,7 +738,7 @@ def _open_work(path: Path, how: str) -> None:
         Path(target).write_text(str(path), "utf-8")
         print(f"  the worktree is at {path}; this shell enters it")
         return
-    mode = how or ("shell" if footman.attended() else "none")
+    mode = how or ("shell" if footman.attended() and not coding_agent() else "none")
     if mode == "code":
         try:
             tools.code.opts(nofail=True, recorded=False)(str(path))

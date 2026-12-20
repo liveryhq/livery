@@ -1341,12 +1341,10 @@ def _heal_rendered_manifest_tree(
         merged_text: str | None
         if _is_codeowners_path(path):
             merged_text = _three_way_merge_codeowners(base_raw, ours_raw, theirs_raw)
-        elif path == "pyproject.toml":
+        else:
             merged_text = _three_way_merge_root_pyproject(
                 base_raw, ours_raw, theirs_raw
             )
-        else:
-            return None
         if merged_text is None:
             return None
         raw_bytes = merged_text.encode("utf-8")

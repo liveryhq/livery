@@ -28,7 +28,7 @@
 /packages/extensions/queue/ @willemkokke
 /packages/toolroom-registry/ @willemkokke
 /packages/extensions/cloudflare/ @willemkokke
-/packages/extensions/issues/ @willemkokke
-/packages/extensions/pages/ @willemkokke
-/packages/extensions/ssh/ @willemkokke
-/packages/extensions/workflow/ @willemkokke
+/packages/extensions/issues/src/livery/extensions/issues/extension.toml @willemkokke
+/packages/extensions/pages/src/livery/extensions/pages/extension.toml @willemkokke
+/packages/extensions/ssh/src/livery/extensions/ssh/extension.toml @willemkokke
+/packages/extensions/workflow/src/livery/extensions/workflow/extension.toml @willemkokke

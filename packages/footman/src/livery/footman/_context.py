@@ -1356,8 +1356,8 @@ def given(name: str) -> bool:
 def _is_attended(ctx: Context | None) -> bool:
     """Whether a prompt may safely read from a human on stdin.
 
-    Returns False off a terminal, or whenever `--no-input`, `--dry-run`, or
-    `--json` (`machine_read`) is active.
+    Returns False off a terminal, on a dumb terminal (`TERM=dumb`), or whenever
+    `--no-input`, `--dry-run`, or `--json` (`machine_read`) is active.
     """
     if ctx is not None and (ctx.no_input or ctx.dry_run or ctx.machine_read):
         return False
@@ -1365,8 +1365,9 @@ def _is_attended(ctx: Context | None) -> bool:
 
 
 def attended() -> bool:
-    """Whether a prompt would reach a human: stdin is a real terminal and the
-    run was not declared unattended (`--no-input`, `--dry-run`, `--json`).
+    """Whether a prompt would reach a human: stdin is a real interactive terminal
+    (not `TERM=dumb`) and the run was not declared unattended (`--no-input`,
+    `--dry-run`, `--json`).
 
     The question `prompt()`/`confirm()`/`select()` already answer for
     themselves by degrading to their defaults — `attended()` is for changing
@@ -1960,7 +1961,7 @@ def stdin_payload() -> bytes | None:
     target must never block on a terminal read)."""
     global _stdin_payload
     if _stdin_payload is _STDIN_UNREAD:
-        if _stdin_is_tty() or sys.stdin is None:
+        if _stdin_is_raw_tty() or sys.stdin is None:
             _stdin_payload = None
         else:
             try:
@@ -2122,11 +2123,17 @@ def _restore_stdin_payload(previous: Any) -> None:
     _stdin_payload = previous
 
 
-def _stdin_is_tty() -> bool:
+def _stdin_is_raw_tty() -> bool:
     try:
         return sys.stdin is not None and sys.stdin.isatty()
     except Exception:
         return False
+
+
+def _stdin_is_tty() -> bool:
+    if sys.platform != "win32" and os.environ.get("TERM") == "dumb":
+        return False
+    return _stdin_is_raw_tty()
 
 
 def _scrub(text: str) -> str:
