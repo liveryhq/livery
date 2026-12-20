@@ -33,7 +33,8 @@ from livery.forge.testing import FakeForge
 # collide with or pollute footman's ambient root registry.
 with footman_registry.capture():
     compose.plugin("livery.extensions.issues")
-    import livery.workshop._env_tasks  # noqa: F401
+    import livery.workshop._env_tasks
+    import livery.workshop._graph  # noqa: F401
 from livery.extensions.issues import _tasks as issue_tasks
 from livery.extensions.issues._tasks import (
     issue_close,

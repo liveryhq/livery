@@ -514,8 +514,7 @@ def issue_close(
     )
 
     if merged:
-        if reason:
-            print("  Note: the PR merged, so the supplied reason does not apply")
+        print("  Note: the PR merged, so the supplied reason does not apply")
         if git.local_branch_exists(root, branch):
             if only_local and not discard:
                 print(
