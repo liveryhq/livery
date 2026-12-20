@@ -665,7 +665,7 @@ def test_minimize_queue_dispatches_and_zero_checkout_precheck(
             self.send_response(500)
             self.end_headers()
 
-        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: object) -> None:
             del format, args
 
     server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
