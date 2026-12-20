@@ -1301,9 +1301,9 @@ def test_publish_entry_materialise_and_sweep_edges(
         is True
     )
     assert reclaimed == ["entry.txt"]
-    # Keep differing local override
+    # Keep differing local override (distinct byte length avoids NTFS filecmp cache hit)
     _materialise._remove(link)
-    link.write_text("local-edit", encoding="utf-8")
+    link.write_text("local-edit-override-longer", encoding="utf-8")
     assert _materialise._entry(
         link, shipped, overrides, reclaimed, copied_digest=None
     ) == (False, "")
