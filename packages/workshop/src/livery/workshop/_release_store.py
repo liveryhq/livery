@@ -98,13 +98,26 @@ def release_sign_mode(root: Path) -> str:
 
 
 def _ssh_keygen_program() -> str:
-    """Locate OpenSSH ``ssh-keygen`` on PATH or fail loudly."""
+    """Locate OpenSSH ``ssh-keygen`` on PATH or fail loudly.
+
+    Under Git Bash on Windows, ``/usr/bin/ssh-keygen.exe`` (MSYS2) precedes
+    Win32-OpenSSH on ``PATH`` and maps NTFS ACLs set by ``icacls`` to open
+    POSIX group/other bits (rejecting ``0o600`` private keys); prefer native
+    Win32-OpenSSH when ``PATH`` resolves the MSYS2 binary.
+    """
     program = shutil.which("ssh-keygen")
     if not program:
         fail(
             "ssh-keygen is not on PATH; install OpenSSH to sign or verify"
             " release manifests"
         )
+    if os.name == "nt" and (
+        "\\usr\\bin\\" in program.lower() or "/usr/bin/" in program.lower()
+    ):
+        sys_root = os.environ.get("SYSTEMROOT") or r"C:\Windows"
+        win32_openssh = Path(sys_root) / "System32" / "OpenSSH" / "ssh-keygen.exe"
+        if win32_openssh.is_file():
+            return str(win32_openssh)
     return program
 
 
@@ -191,6 +204,7 @@ def sign_manifest_ssh(
 
     env = dict(os.environ)
     env["SSH_ASKPASS_REQUIRE"] = "never"
+    env.pop("SSH_AUTH_SOCK", None)
 
     with tempfile.TemporaryDirectory(prefix="livery-release-sign-") as tmpdir:
         tmp_path = Path(tmpdir)

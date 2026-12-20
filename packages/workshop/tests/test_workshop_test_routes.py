@@ -144,11 +144,19 @@ def test_test_routes_refuses_bad_contract_shapes_and_traversal(tmp_path: Path) -
     work, _store = _init_ml_repo(tmp_path, extra_packages={})
     contract = work / "packages" / "ml" / "workshop.toml"
 
+    tick = 0
+
     def write_routes(body: str) -> None:
+        nonlocal tick
+        tick += 1
         contract.write_text(
             f'name = "demo-ml"\nextensions = ["python"]\n{body}',
             encoding="utf-8",
         )
+        st = contract.stat()
+        import os
+
+        os.utime(contract, ns=(st.st_atime_ns, st.st_mtime_ns + tick * 1_000_000))
 
     # Empty paths list refuses.
     write_routes('[[ci.test-routes]]\npaths = []\nrunners = ["linux-gpu"]\n')
