@@ -29,22 +29,104 @@ jobs:
       GIT_COMMITTER_NAME: fm
       GIT_COMMITTER_EMAIL: "fm@fm.invalid"
     steps:
+      - name: "Check job preconditions"
+        id: precheck
+        shell: bash
+        env:
+          FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || github.token }}
+        run: |
+          python3 -I -c 'import base64, json, os, subprocess, sys, urllib.parse, urllib.request
+          out = os.environ.get("GITHUB_OUTPUT", "")
+          def emit(v: str) -> None:
+              if out:
+                  with open(out, "a", encoding="utf-8") as fh:
+                      fh.write(f"active={v}\n")
+          if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+              emit("true")
+              raise SystemExit(0)
+          try:
+              wanted = set(json.loads(sys.argv[1]))
+              token = os.environ.get("FORGE_TOKEN", "")
+              server = os.environ.get("GITHUB_SERVER_URL", "").rstrip("/")
+              api = (os.environ.get("GITHUB_API_URL", "") or f"{server}/api/v1").rstrip("/")
+              repo = os.environ.get("GITHUB_REPOSITORY", "").strip("/")
+              if not api or not repo or not token:
+                  emit("true")
+                  raise SystemExit(0)
+              req = urllib.request.Request(
+                  f"{api}/repos/{repo}/pulls?state=open&per_page=100",
+                  headers={
+                      "Accept": "application/json",
+                      "Authorization": f"Bearer {token}",
+                      "User-Agent": "livery-queue-precheck",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  prs = json.loads(resp.read().decode("utf-8"))
+              if not isinstance(prs, list) or len(prs) >= 100 or any(
+                  isinstance(lb, dict) and lb.get("name") in wanted
+                  for pr in prs if isinstance(pr, dict)
+                  for lb in (pr.get("labels") or [])
+              ):
+                  emit("true")
+                  raise SystemExit(0)
+              parsed = urllib.parse.urlsplit(server)
+              env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+              if parsed.scheme in ("http", "https") and parsed.netloc:
+                  origin = f"{parsed.scheme}://{parsed.netloc}"
+                  b64 = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
+                  env.update(
+                      {
+                          "GIT_CONFIG_COUNT": "1",
+                          "GIT_CONFIG_KEY_0": f"http.{origin}/.extraHeader",
+                          "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: Basic {b64}",
+                      }
+                  )
+              ls = subprocess.run(
+                  [
+                      "git",
+                      "-c",
+                      "credential.helper=",
+                      "ls-remote",
+                      "--heads",
+                      f"{server}/{repo}.git",
+                      "refs/heads/livery-queue/*",
+                  ],
+                  capture_output=True,
+                  text=True,
+                  env=env,
+                  timeout=15,
+                  check=False,
+              )
+              if ls.returncode != 0 or ls.stdout.strip():
+                  emit("true")
+                  raise SystemExit(0)
+              print("  queue idle: no queued pull requests or active batches; skipping checkout")
+              emit("false")
+          except Exception as exc:
+              print(f"  queue precheck fail-open ({exc})")
+              emit("true")
+          ' '["ci:queued", "ci:urgent"]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.precheck.outputs.active == 'true'
         with:
           fetch-depth: 0
           filter: blob:none
           token: ${{ secrets.FORGE_TOKEN || github.token }}
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        if: steps.precheck.outputs.active == 'true'
         with:
           version: "0.13.12"
           enable-cache: false
       - name: "Cache uv"
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.precheck.outputs.active == 'true'
         with:
           path: ${{ runner.temp }}/uv-cache
           key: uv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}
           restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-
       - name: Queue
+        if: steps.precheck.outputs.active == 'true'
         shell: bash
         env:
           FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || github.token }}

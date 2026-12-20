@@ -524,7 +524,11 @@ def test_setup_uv_and_expr_cache_paths_across_backends() -> None:
                 steps=(
                     CheckoutSpec(),
                     SetupUvSpec(version="0.13.12", enable_cache=False),
-                    SetupUvSpec(version="", enable_cache=True),
+                    SetupUvSpec(
+                        version="",
+                        enable_cache=True,
+                        condition=Eq(StepOutputRef("pre", "ok"), "true"),
+                    ),
                     CacheSpec(
                         paths=(FormatExpr((RunnerRef("temp"), "/uv-cache")),),
                         key="k1",

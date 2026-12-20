@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import livery.footman as footman
 from livery.ci import (
+    And,
     ArtifactDownloadSpec,
     ArtifactUploadSpec,
     CacheSpec,
@@ -3749,6 +3750,28 @@ def _compile_single_job(
                 ),
             )
         )
+
+    if host_kind != "gitlab-ci" and job.precheck is not None:
+        precheck_cmd = job.precheck(root_path, host_kind)
+        if precheck_cmd:
+            active_cond = Eq(StepOutputRef("precheck", "active"), "true")
+            gated_steps: list[Step] = [
+                StepSpec(
+                    name="Check job preconditions",
+                    id="precheck",
+                    run=precheck_cmd,
+                    env=tuple(scoped_step_env),
+                    shell="bash",
+                )
+            ]
+            for existing_step in steps:
+                combined_cond = (
+                    And((existing_step.condition, active_cond))
+                    if existing_step.condition is not None
+                    else active_cond
+                )
+                gated_steps.append(replace(existing_step, condition=combined_cond))
+            steps = gated_steps
 
     return JobSpec(
         name=job.name,

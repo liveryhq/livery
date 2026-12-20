@@ -237,12 +237,15 @@ def add(
     ] = False,
 ) -> None:
     """Add the queue label to a pull request (this branch's PR when omitted)."""
+    from livery.extensions.queue._hooks import _maybe_dispatch_queue
+
     root, repo, cfg, _base = _context()
     found = _resolve_pr(repo, root, pr)
     if found.state != "open":
         fail(f"PR #{found.number} is {found.state} and cannot be queued")
     target = cfg.urgent_label if urgent else cfg.label
     repo.pr.add_labels(found.number, (target,))
+    _maybe_dispatch_queue(repo, root, found, cfg=cfg, urgent=urgent)
     suffix = f"{target}, urgent" if urgent else target
     print(f"  queued PR #{found.number} ({suffix})")
 
