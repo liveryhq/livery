@@ -383,7 +383,7 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
             return
         base = _proved.leg_base(run)
         leg = _proved.leg_key(run)
-        if trigger in ("pull-request", "merge"):
+        if trigger in ("pull-request", "merge", "audit"):
             spooled_all = [*immediate, *deferred]
             if spooled_all:
                 _proved.spool_proved_observations(

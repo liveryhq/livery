@@ -1177,6 +1177,10 @@ PROVED_SHARDED_FILE = "proved-sharded.json"
 #: until `ci.fold` flushes them to `MEASURES` in one batch.
 MEASURES_SPOOL_FILE = "measures-spooled.json"
 
+#: Per-run spool file carrying audit escape rows from read-only ``audit/suite``
+#: legs until ``audit-verdict`` (or ``ci.fold``) flushes them to `ESCAPES`.
+ESCAPES_SPOOL_FILE = "escapes-spooled.json"
+
 
 def unit_id(step: str, target: str) -> str:
     """Canonical unit identifier for *step* over *target*."""
@@ -1198,8 +1202,8 @@ def _branches(root: Path) -> list[str] | None:
     return sorted(name[len("refs/heads/") :] for name in heads)
 
 
-def current_keys(root: Path) -> set[tuple[str, ...]] | None:
-    """The keys the world produces: main and every branch on origin, per check leg."""
+def _test_leg_keys(root: Path) -> set[tuple[str, ...]] | None:
+    """Active ``(base, leg)`` keys for test legs across ``main`` and origin branches."""
     from livery.workshop import check_legs, optional_check_legs
 
     try:
@@ -1211,6 +1215,30 @@ def current_keys(root: Path) -> set[tuple[str, ...]] | None:
         return None
     bases = {MAIN, *(git.slug(branch) for branch in heads)}
     return {(base, git.slug(leg)) for base in bases for leg in legs}
+
+
+def current_keys(root: Path) -> set[tuple[str, ...]] | None:
+    """The keys the world produces: main and every branch on origin, per leg."""
+    base_legs = _test_leg_keys(root)
+    if base_legs is None:
+        return None
+    bases = {base for base, _ in base_legs}
+    extra_legs: set[str] = {"static"}
+    if (root / "workshop.toml").is_file():
+        with contextlib.suppress(Exception, SystemExit):
+            from livery.workshop._contract import load_contract
+            from livery.workshop._pythons import gate_pythons, python_matrix
+
+            contract = load_contract(root / "workshop.toml")
+            runners = list(
+                (contract.get("ci") or {}).get("runners") or ["ubuntu-latest"]
+            )
+            primary = runners[0] if runners else "ubuntu-latest"
+            gate_set = set(gate_pythons(root))
+            for py in python_matrix(root):
+                if py not in gate_set:
+                    extra_legs.add(git.slug(f"test-{primary}-{py}"))
+    return base_legs | {(base, leg) for base in bases for leg in extra_legs}
 
 
 #: Row schema version for the opaque per-extension proved parts family.
@@ -1229,7 +1257,7 @@ def current_parts_keys(root: Path) -> set[tuple[str, ...]] | None:
     """
     from livery.workshop._extensions import extension_names
 
-    base_legs = current_keys(root)
+    base_legs = _test_leg_keys(root)
     if base_legs is None:
         return None
     try:
@@ -1744,6 +1772,8 @@ def leg_key(run: RunContext) -> str:
     from livery.workshop._shard import platform_leg
 
     label = platform_leg(run.leg) if run.leg else ""
+    if label.startswith("suite-"):
+        label = f"test-{label.removeprefix('suite-')}"
     if label:
         return git.slug(label)
     plat = current_platform()
@@ -2117,7 +2147,7 @@ def record_item_observations(
     ]
     if local or run is None:
         return write_observations(root, observations, local=True, store=store)
-    if store is None and trigger in ("pull-request", "merge"):
+    if store is None and trigger in ("pull-request", "merge", "audit"):
         spool_proved_observations(
             root,
             observations,
@@ -4234,7 +4264,7 @@ def record_selection_measure(
         "when": datetime.now(UTC).isoformat(),
     }
     point = trigger or os.environ.get(TRIGGER_VARIABLE, "pull-request")
-    if store is None and point in ("pull-request", "merge"):
+    if store is None and point in ("pull-request", "merge", "audit"):
         spool_selection_measure(root, row_file, payload)
         return ""
     target_store = state_store(root) if store is None else store
@@ -4451,6 +4481,26 @@ def detect_item_escapes(
     return tuple(found)
 
 
+def spool_escapes(root: Path, new_rows: Mapping[str, Mapping[str, Any]]) -> None:
+    """Merge *new_rows* into ``LEG_SPOOL / ESCAPES_SPOOL_FILE`` for verdict flush."""
+    from livery.workshop._metrics import LEG_SPOOL, leave_leg_file
+
+    spool_path = root / LEG_SPOOL / ESCAPES_SPOOL_FILE
+    rows: dict[str, dict[str, Any]] = {}
+    if spool_path.is_file():
+        try:
+            existing = json.loads(spool_path.read_text("utf-8"))
+        except (OSError, ValueError):
+            existing = {}
+        if isinstance(existing, dict) and isinstance(existing.get("rows"), dict):
+            for name, raw in existing["rows"].items():
+                if isinstance(name, str) and isinstance(raw, dict):
+                    rows[name] = dict(raw)
+    for name, payload in new_rows.items():
+        rows[name] = dict(payload)
+    leave_leg_file(root, ESCAPES_SPOOL_FILE, {"rows": rows})
+
+
 def record_escapes(
     root: Path,
     escapes: Sequence[Escape],
@@ -4461,10 +4511,9 @@ def record_escapes(
     """Write *escapes* to `ESCAPES` (CI) or `LOCAL_ESCAPES` (desk/local)."""
     if not escapes:
         return ""
-    from livery.workshop._ci_context import run_context, state_store
+    from livery.workshop._ci_context import TRIGGER_VARIABLE, run_context, state_store
 
-    target_store = state_store(root) if store is None else store
-    series = LOCAL_ESCAPES if (local or run_context() is None) else ESCAPES
+    active_run = run_context()
     rows: dict[str, dict[str, Any]] = {}
     for idx, esc in enumerate(escapes):
         run_part = git.slug(esc.audit_run or esc.audit_sha[:12] or "local")
@@ -4472,6 +4521,17 @@ def record_escapes(
             f"{run_part}-{git.slug(esc.leg or 'local')}-{git.slug(esc.item)}-{idx}.json"
         )
         rows[fname] = esc.to_dict()
+    if (
+        store is None
+        and not local
+        and active_run is not None
+        and os.environ.get(TRIGGER_VARIABLE) in ("pull-request", "merge", "audit")
+    ):
+        if not active_run.is_fork_pr:
+            spool_escapes(root, rows)
+        return ""
+    target_store = state_store(root) if store is None else store
+    series = LOCAL_ESCAPES if (local or active_run is None) else ESCAPES
     return series.put(
         target_store,
         rows,

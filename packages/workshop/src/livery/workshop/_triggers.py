@@ -3877,32 +3877,52 @@ def effective_trigger(trigger: str) -> str:
 
 
 def _spool_red_leg_proved(root: Path, label: str) -> None:
-    """Copy a failed check leg's spooled proved observations into ``run-legs``."""
+    """Copy a failed check/suite leg's spooled files into ``run-legs``."""
     if not label:
         return
     import json
 
     from livery import git
     from livery.workshop._metrics import LEG_SPOOL, RUN_LEGS, write_leg_bundle
-    from livery.workshop._proved import PROVED_SHARDED_FILE
+    from livery.workshop._proved import (
+        ESCAPES_SPOOL_FILE,
+        MEASURES_SPOOL_FILE,
+        PROVED_SHARDED_FILE,
+    )
 
-    spool_file = root / LEG_SPOOL / PROVED_SHARDED_FILE
-    if not spool_file.is_file():
+    dest_dir = root / RUN_LEGS / git.slug(label)
+    bundle: dict[str, Mapping[str, Any]] = {}
+    for filename in (PROVED_SHARDED_FILE, ESCAPES_SPOOL_FILE, MEASURES_SPOOL_FILE):
+        spool_file = root / LEG_SPOOL / filename
+        if not spool_file.is_file() or (dest_dir / filename).is_file():
+            continue
+        try:
+            payload = json.loads(spool_file.read_text("utf-8"))
+        except Exception as error:
+            print(f"  {label}: failed to spool {filename} ({error})")
+            continue
+        if isinstance(payload, dict):
+            bundle[filename] = payload
+    if not bundle:
         return
-    dest = root / RUN_LEGS / git.slug(label) / PROVED_SHARDED_FILE
-    if dest.is_file():
-        return
+    if dest_dir.is_dir():
+        for existing in sorted(dest_dir.glob("*.json")):
+            if existing.name in bundle:
+                continue
+            try:
+                loaded = json.loads(existing.read_text("utf-8"))
+            except Exception:
+                continue
+            if isinstance(loaded, dict):
+                bundle[existing.name] = loaded
     try:
-        payload = json.loads(spool_file.read_text("utf-8"))
-        if not isinstance(payload, dict):
-            return
-        write_leg_bundle(root, label, {PROVED_SHARDED_FILE: payload})
+        write_leg_bundle(root, label, bundle)
+        names = ", ".join(sorted(bundle))
         print(
-            f"  {label}: spooled {PROVED_SHARDED_FILE} to"
-            f" {RUN_LEGS}/{git.slug(label)} after failure"
+            f"  {label}: spooled {names} to {RUN_LEGS}/{git.slug(label)} after failure"
         )
     except Exception as error:
-        print(f"  {label}: failed to spool {PROVED_SHARDED_FILE} ({error})")
+        print(f"  {label}: failed to spool red-leg bundle ({error})")
 
 
 def _spawn(argv: list[str], env: dict[str, str]) -> int:

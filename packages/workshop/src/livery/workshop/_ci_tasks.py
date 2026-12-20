@@ -1247,6 +1247,7 @@ def audit_verdict_flow(
 ) -> None:
     """Verify every ``suite`` job of an ``audit`` run passed; stamp verdict ref."""
     from livery.workshop._ci_context import run_context
+    from livery.workshop._fold import flush_audit_spools
 
     run = run_context()
     if run is None:
@@ -1267,6 +1268,7 @@ def audit_verdict_flow(
         test_skipped=False,
         docs_skipped=False,
     )
+    flush_audit_spools(root, run, partial=bool(red))
     if red:
         fail("the audit run is red:\n  " + "\n  ".join(red))
     print("  green: audit suite succeeded")

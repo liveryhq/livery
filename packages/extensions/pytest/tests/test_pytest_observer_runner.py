@@ -965,6 +965,10 @@ def test_pp1_filtered_or_mixed_trigger_items_never_write_proved_green_rows(
         ("-m=not release or scheduled",),
         {"WORKSHOP_TRIGGER": "scheduled"},
     )
+    assert not _runner._args_disable_recording(
+        ("-m=not release or scheduled",),
+        {"WORKSHOP_TRIGGER": "audit"},
+    )
 
     # 2. `--setup-plan` writes 0 proved rows.
     _runner.run_items(
