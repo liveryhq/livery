@@ -1,6 +1,6 @@
 # Compiled-first CI architecture, cross-forge dynamic narrowing, and docs/coverage efficiency
 
-Status: active
+Status: complete
 
 ## Measured baseline (2026-12-19, `HEAD` `4934e30a8`)
 
@@ -188,7 +188,7 @@ Depends on: P3
 
 ### Phase P5: Primitive 3 role-named periodic workflows (`audit`, `maintenance`, task-named schedules), monorepo `fm sync`, and live cross-forge verification
 
-Status: in-progress
+Status: landed
 Depends on: P4
 
 **Deliverables:**
@@ -216,7 +216,20 @@ Depends on: P4
 **Acceptance:**
 - [x] `fm test packages/workshop packages/forge packages/workshop-e2e` and `fm sync --check` and `fm check` exit 0 on `livery`, with zero cadence-named workflow files emitted (`scheduled.yml`, `nightly.yml`, `weekly.yml`, `fortnightly.yml` all absent).
 - [x] `fm ci.e2e --forge=gitea` (Gitea 28.0.0 lodge) and `fm ci.e2e --forge=gitlab` (GitLab ≥ 18.2 lodge) exit 0 with zero legacy shims.
-- [ ] Measured live on `liveryhq/livery`: a `notes/`-only merge boots **0 post-merge VMs** (`ci.yml` and `queue.yml` both idle), a single-package Python merge boots **0 post-merge VMs** (or 1 `pages.yml` coverage-overlay VM without invoking Zensical when `packages/workshop` coverage changes), a platform-neutral PR runs Ubuntu-only (0 macOS/Windows VMs), a pure-Python 3-OS PR downloads 0 toolroom binaries on macOS/Windows, and `audit.yml` runs Ubuntu 3.14 once with `suite` holding `contents: read` only.
+- [x] Measured live on `liveryhq/livery`: a `notes/`-only merge boots **0 post-merge VMs** (`ci.yml` and `queue.yml` both idle), a single-package Python merge boots **0 post-merge VMs** (or 1 `pages.yml` coverage-overlay VM without invoking Zensical when `packages/workshop` coverage changes), a platform-neutral PR runs Ubuntu-only (0 macOS/Windows VMs), a pure-Python 3-OS PR downloads 0 toolroom binaries on macOS/Windows, and `audit.yml` runs Ubuntu 3.14 once with `suite` holding `contents: read` only.
+
+**Audit (2026-12-20):**
+- **Live cross-forge `ci.e2e`:** Gitea 28.0.0 lodge (`gitea28b`, `8m46s`) and GitLab 18.9 CE lodge (`gitlab18`, `8m04s`) passed all 6 scenarios (`birth`, `verified-skip`, `members`, `ratchet`, `scoped-leg`, `unproven-push`) from zero with zero legacy shims.
+- **Live `liveryhq/livery` PR & merge verification across all compiled-CI shapes:**
+  - *Wave 1 & Wave 2 cutover (`PR #2338` `72ba2a25ed`, `PR #2339` `eef84293b9`):* Landed `packages/ci` (`100.0%` coverage) and `packages/forge` (`100.0%` coverage), retiring `scheduled.yml`, `ci.legs`, `ci.due`, and `push: [main]` on `ci.yml` and `queue.yml`.
+  - *Pure-Python 3-OS PR (`PR #2341` `fb1a2b9a26`):* `packages/toolroom` + `packages/lodge` (`floor = 100`) passed and merged in `11m24s` with `WORKSHOP_SKIP_TOOLS=1` (0 MB toolroom download) on pure-Python legs and **0 post-merge `ci.yml`/`queue.yml` VMs**.
+  - *Native C++/Conan 3-OS PR (`PR #2342` `8b08cb7068`):* `packages/extensions/nanobind` + `packages/extensions/scikit-build-core` (`floor = 100`) passed and merged in `12m39s`, **0 post-merge VMs**.
+  - *Tier-1 `queue` + inline `main` promotion + governance narrowing (`PR #2343` `b5dd250d64`):* `packages/extensions/queue` (`floor = 100`), narrowed extension governance trigger to `extension.toml`, added `coding_agent()` / terminal guards on `launch_shell` and `fm start`, and fixed inline `proved/main` promotion refspecs; passed all 10 3-OS shards + `static` + `gate` + merge queue in **`11m15s`**, **0 post-merge VMs**.
+  - *Single-PR fast-path Python merge (`PR #2340` `9e369d2db6`) & dogfooding soundness/speed fixes (`PR #2345` `aaa9858a6078`):* Upgraded `packages/extensions/issues` to `floor = 100`, isolated nested `run_items(..., record=False)` against `.workshop/ran-items.json`, and aligned `unrecorded_fallback_fingerprint` across `_runner` and `ci.plan`/`coverage.leg`.
+  - *1-OS `[ci] platform-neutral = true` PRs (`PR #2346` `#50664713490`, `PR #2348` `26fc0d16398c`):* Ran `plan -> [static, test (ubuntu-latest, 3.14)] -> gate` with **0 macOS and 0 Windows VMs**, carrying macOS & Windows coverage from `proved-parts/coverage/main/*` at `100.0%` (`PR #2348` merged end-to-end in **`4m31s`**).
+  - *2-PR `livery-queue/batch-*` merge + missed path-filtered workflow dispatch + cross-CI Perfetto chain (`PR #2344` + `PR #2346`, batch `bb4b0f046f80`):* Upgraded `packages/extensions/pages` to `floor = 100`; tested combined tree once (`#50665483444`) and merged both PRs in **`8m13s`** (`#50666257689`), stamping `[skip ci]` on `1/2` (`add0376ec8ae`) and omitting `[skip ci]` on `2/2` (`3bd599440272`) with **0 post-merge `ci.yml`/`queue.yml` VMs**, automatically dispatching `pages.yml` (`#50666460516`) at batch tip `3bd599440272`, and stitching all 3 runs via `fm ci.profile --from=3bd599440272` into `chain-3bd599440272.json`.
+  - *Live `audit.yml` full-matrix verification (`PR #2347` `eebb5410c9ce`, `PR #2348` `26fc0d16398c`, run `#50675904160`):* Verified `check-head` zero-checkout ref check, unified read-only `suite` (`contents: read` only, Ubuntu 3.14 running once alongside macOS 3.14, Windows 3.14, and Ubuntu 3.11) spooling observations/measures/escapes/traces to `run-legs` (catching and fixing a genuine Python 3.11 PEP 695 test syntax issue on `#50671638517` before passing 100% green on `#50675904160`), and `audit-verdict` batch-flushing spools + traces and stamping `refs/workshop/audit-verdict` to `26fc0d16398cc8c3c968c821f75cd63f981dc51f`.
+  - *Queue dispatch & idle-run minimization (`PR #2349` `daa06b33c2c0`):* Skipped redundant `queue.yml` `workflow_dispatch` calls on `fm submit --armed` / `fm queue.add` while PR checks are still pending, and gated `queue.yml` checkout + Tier-1 install behind a `< 1s` zero-checkout `precheck` step on `schedule` and `workflow_run`.
 
 ---
 
