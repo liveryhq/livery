@@ -717,7 +717,10 @@ def leg_tool_subset(
     from livery.footman import Failed
     from livery.workshop._composition import extension_set
     from livery.workshop._entry import native_member_paths
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import (
+        installed_declaration,
+        installed_extensions,
+    )
     from livery.workshop._packages import (
         discover_packages,
         is_sparse_checkout,
@@ -754,7 +757,12 @@ def leg_tool_subset(
 
     found: list[str] = []
     for pkg in matched:
-        exts = extension_set(pkg)
+        is_ws_suite = ws_suite is not None and pkg.path == ws_suite.path
+        exts = (
+            tuple(sorted(set(extension_set(pkg)) | set(installed_extensions())))
+            if is_ws_suite
+            else extension_set(pkg)
+        )
         ext_set = set(exts)
         for ext in exts:
             decl = installed_declaration(ext)
@@ -778,7 +786,10 @@ def leg_tool_subset(
                     for step_rec in additions.steps:
                         if include_static or not step_rec.platform_independent:
                             found.extend(step_rec.tools)
-        pkg_table = tools_table(pkg.directory / "workshop.toml")
+        contract_file = (
+            root / "workshop.toml" if is_ws_suite else pkg.directory / "workshop.toml"
+        )
+        pkg_table = tools_table(contract_file)
         for req in cast("Sequence[str]", pkg_table.get("requires", ())):
             found.append(_req_tool_name(req))
 

@@ -1283,16 +1283,18 @@ def test_publish_entry_materialise_and_sweep_edges(
 
     overrides: list[str] = []
     reclaimed: list[str] = []
-    assert (
-        _materialise._entry(link, other, overrides, reclaimed, copied_digest=None)[0]
-        is True
+    first_ours, first_mode = _materialise._entry(
+        link, other, overrides, reclaimed, copied_digest=None
     )
-    # Re-point existing symlink from other -> shipped
-    assert _materialise._entry(
-        link, shipped, overrides, reclaimed, copied_digest=None
-    ) == (True, "linked")
+    assert first_ours is True
+    # Re-point existing symlink (or refresh recorded copy on Windows) -> shipped
+    prev_digest = _materialise._digest(other) if first_mode == "copied" else None
+    refreshed_ours, refreshed_mode = _materialise._entry(
+        link, shipped, overrides, reclaimed, copied_digest=prev_digest
+    )
+    assert refreshed_ours is True and refreshed_mode in ("linked", "copied")
     # Reclaim identical plain file copy
-    link.unlink()
+    _materialise._remove(link)
     link.write_text("shipped-v1", encoding="utf-8")
     assert (
         _materialise._entry(link, shipped, overrides, reclaimed, copied_digest=None)[0]
@@ -1300,7 +1302,7 @@ def test_publish_entry_materialise_and_sweep_edges(
     )
     assert reclaimed == ["entry.txt"]
     # Keep differing local override
-    link.unlink()
+    _materialise._remove(link)
     link.write_text("local-edit", encoding="utf-8")
     assert _materialise._entry(
         link, shipped, overrides, reclaimed, copied_digest=None

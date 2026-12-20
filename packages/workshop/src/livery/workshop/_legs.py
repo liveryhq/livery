@@ -1945,6 +1945,7 @@ def plan_ci(
     planned: dict[str, int] = {}
     planned_scopes: dict[str, dict[str, Any]] = {}
     evaluated_scopes: dict[str, dict[str, Any]] = {}
+    tool_packages: dict[str, tuple[str, ...]] = {}
     leg_counts: dict[tuple[str, str], int] = {}
     active_runners: list[str] = list(runners)
     with snapshot_ctx:
@@ -2015,7 +2016,20 @@ def plan_ci(
 
         def _evaluate(
             spec: tuple[str, str, int, str],
-        ) -> tuple[str, str, int, str, int, str, int, int, int, str, tuple[str, ...]]:
+        ) -> tuple[
+            str,
+            str,
+            int,
+            str,
+            int,
+            str,
+            int,
+            int,
+            int,
+            str,
+            tuple[str, ...],
+            tuple[str, ...],
+        ]:
             runner, version, max_shards, leg = spec
             leg_suites, leg_items_by_step, leg_all_items = _leg_items_for_runner(
                 runner, suites, items_by_step, ci
@@ -2065,6 +2079,12 @@ def plan_ci(
             sizing_items = (
                 tuple(sorted(selected_set | extra_items)) if extra_items else selected
             )
+            sizing_suites = {
+                s.path
+                for s in leg_suites
+                if any(item.startswith(f"{s.path}/") for item in sizing_items)
+            }
+            tool_pkgs = tuple(sorted(set(scope_pkgs) | sizing_suites))
             durations: dict[str, float] = {}
             if before is not None:
                 durations, _head, _rows, _why = read_durations(root, leg, before=before)
@@ -2090,6 +2110,7 @@ def plan_ci(
                 len(extra_items),
                 scope_name,
                 scope_pkgs,
+                tool_pkgs,
             )
 
         if len(split_specs) > 1:
@@ -2114,9 +2135,11 @@ def plan_ci(
             extra_count,
             scope_name,
             scope_pkgs,
+            tool_pkgs,
         ) in results:
             planned[leg] = count
             leg_counts[(runner, version)] = count
+            tool_packages[leg] = tool_pkgs
             scope_payload = {
                 "scope": scope_name,
                 "packages": list(scope_pkgs),
@@ -2165,13 +2188,16 @@ def plan_ci(
             if scope_entry is not None:
                 scope_name = str(scope_entry.get("scope", "full"))
                 scope_pkgs = tuple(str(p) for p in scope_entry.get("packages", ()))
+                tool_pkgs = tool_packages.get(leg, scope_pkgs)
             elif pr_affected_paths is not None:
                 active_for_leg = tuple(p for p in runner_pkgs if p in pr_affected_paths)
                 scope_name = "affected" if active_for_leg else "full"
                 scope_pkgs = active_for_leg if active_for_leg else tuple(runner_pkgs)
+                tool_pkgs = scope_pkgs
             else:
                 scope_name = "full"
                 scope_pkgs = tuple(runner_pkgs)
+                tool_pkgs = scope_pkgs
 
             full_leg_paths = (
                 (*runner_pkgs, ws_suite.path)
@@ -2179,7 +2205,7 @@ def plan_ci(
                 else tuple(runner_pkgs)
             )
             active_pkg_paths = (
-                scope_pkgs
+                tool_pkgs
                 if scope_name == "affected"
                 else (() if scope_name == "nothing" else full_leg_paths)
             )
