@@ -23,6 +23,20 @@ from livery.workshop._packages import Package
 _FAILURES = (BaseException,)
 
 
+def _can_sudo() -> bool:
+    import subprocess
+
+    try:
+        return (
+            subprocess.run(
+                ["sudo", "-n", "true"], capture_output=True, check=False
+            ).returncode
+            == 0
+        )
+    except OSError:
+        return False
+
+
 def _toolchain_gap() -> str:
     """Why the armed leg cannot run here; empty when it can."""
     missing = [t for t in ("cmake", "ninja", "cc", "c++") if shutil.which(t) is None]
@@ -31,8 +45,6 @@ def _toolchain_gap() -> str:
     if sys.platform == "linux" and shutil.which("docker") is None:
         return "docker unavailable (cibuildwheel needs it for manylinux)"
     if sys.platform == "darwin":
-        import subprocess
-
         version = f"{sys.version_info.major}.{sys.version_info.minor}"
         framework = (
             Path("/Library/Frameworks/Python.framework/Versions")
@@ -40,13 +52,7 @@ def _toolchain_gap() -> str:
             / "bin"
             / f"python{version}"
         )
-        if (
-            not framework.is_file()
-            and subprocess.run(
-                ["sudo", "-n", "true"], capture_output=True, check=False
-            ).returncode
-            != 0
-        ):
+        if not framework.is_file() and not _can_sudo():
             return (
                 f"cibuildwheel on macOS needs {framework}"
                 " or passwordless sudo to install it"
