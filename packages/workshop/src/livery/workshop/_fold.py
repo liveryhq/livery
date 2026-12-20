@@ -117,6 +117,7 @@ class _Ref:
     skipped: tuple[str, ...]
     deferred_proved: Mapping[str, Any] | None = None
     deferred_measures: Mapping[str, Any] | None = None
+    deferred_escapes: Mapping[str, Any] | None = None
 
     @property
     def shard(self) -> Shard:
@@ -166,12 +167,17 @@ def _read_leg(slug: str, leg_dir: Path) -> _Ref:
     rows, skipped, error = read_all_leg_files(leg_dir)
     if error:
         fail(f"{error}; the fold proves nothing from a malformed leg artifact")
-    from livery.workshop._proved import MEASURES_SPOOL_FILE, PROVED_SHARDED_FILE
+    from livery.workshop._proved import (
+        ESCAPES_SPOOL_FILE,
+        MEASURES_SPOOL_FILE,
+        PROVED_SHARDED_FILE,
+    )
 
     ref_name = f"{RUN_LEGS}/{slug}"
     row = rows.pop(ROW_FILE, None)
     deferred_proved = rows.pop(PROVED_SHARDED_FILE, None)
     deferred_measures = rows.pop(MEASURES_SPOOL_FILE, None)
+    deferred_escapes = rows.pop(ESCAPES_SPOOL_FILE, None)
     label = slug
     marker: ShardMarker | None = None
     why = ""
@@ -196,6 +202,9 @@ def _read_leg(slug: str, leg_dir: Path) -> _Ref:
         else None,
         deferred_measures=deferred_measures
         if isinstance(deferred_measures, Mapping)
+        else None,
+        deferred_escapes=deferred_escapes
+        if isinstance(deferred_escapes, Mapping)
         else None,
     )
 
@@ -380,6 +389,7 @@ def fold_run(
                 _flush_deferred_proved(root, store, held, run=run, partial=True)
             errors.append(str(error))
     _flush_deferred_measures(root, store, flushed_refs, run=run)
+    _flush_deferred_escapes(root, store, refs, run=run)
     if errors:
         if completed_platforms and not run.is_fork_pr:
             _run_partial_fold_hooks(root, run, tuple(completed_platforms))
@@ -440,6 +450,61 @@ def _flush_deferred_measures(
         print(f"  fold: measures flush failed ({why})")
     else:
         print(f"  fold: flushed {len(merged)} selection measure(s)")
+
+
+def _flush_deferred_escapes(
+    root: Path,
+    store: git.StateStore,
+    chosen: Sequence[_Ref],
+    *,
+    run: RunContext | None = None,
+) -> None:
+    """Publish spooled audit escape rows in one batched ``ESCAPES.put``."""
+    from livery.workshop import _proved
+
+    if run is not None and run.is_fork_pr:
+        return
+    merged: dict[str, dict[str, Any]] = {}
+    for ref in chosen:
+        payload = ref.deferred_escapes
+        if not payload:
+            continue
+        raw_rows = payload.get("rows")
+        if not isinstance(raw_rows, Mapping):
+            continue
+        for name, row in raw_rows.items():
+            if isinstance(name, str) and isinstance(row, Mapping):
+                merged[name] = dict(row)
+    if not merged:
+        return
+    why = _proved.ESCAPES.put(
+        store,
+        merged,
+        message=f"proved escapes: {len(merged)} escape(s)",
+    )
+    if why:
+        print(f"  fold: escapes flush failed ({why})")
+    else:
+        print(f"  fold: flushed {len(merged)} escape(s)")
+
+
+def flush_audit_spools(
+    root: Path,
+    run: RunContext,
+    *,
+    partial: bool = False,
+) -> None:
+    """Flush spooled proved observations, measures, and escapes from ``audit/suite``."""
+    if run.is_fork_pr:
+        return
+    leg_dirs = run_leg_dirs(root)
+    if not leg_dirs:
+        return
+    refs = [_read_leg(slug, leg_dir) for slug, leg_dir in leg_dirs]
+    store = state_store(root)
+    _flush_deferred_escapes(root, store, refs, run=run)
+    _flush_deferred_proved(root, store, refs, run=run, partial=partial)
+    _flush_deferred_measures(root, store, refs, run=run)
 
 
 def _is_sharded_step(step_name: str) -> bool:

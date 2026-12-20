@@ -1375,8 +1375,9 @@ def ci_item_runner(
             root, run.leg, before=checkout_time(root)
         )
         durations = dict(loaded)
-    is_scheduled = (
-        env.get(TRIGGER_VARIABLE, os.environ.get(TRIGGER_VARIABLE, "")) == "scheduled"
+    is_scheduled = env.get(TRIGGER_VARIABLE, os.environ.get(TRIGGER_VARIABLE, "")) in (
+        "audit",
+        "scheduled",
     )
     no_select = item_selection_disabled(env)
     changed_items = _changed_test_items(root, items, run)

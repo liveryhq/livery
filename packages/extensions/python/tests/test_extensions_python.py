@@ -1732,6 +1732,12 @@ def test_trigger_marker_selection_exit_5_and_pp1_single_session_bypass(
         "-m",
         "((not release or scheduled) and (fast)) and (smoke)",
     )
+    assert _backend._apply_trigger_marker(("-q",), "audit") == (
+        "-q",
+        "-m",
+        "not release or scheduled",
+    )
+    assert _backend._resolve_trigger("", {"WORKSHOP_TRIGGER": "audit"}) == "audit"
     assert _backend._apply_trigger_marker(("-m",), "release") == ("-m", "-m", "release")
     with pytest.raises(Failed, match="'nightly' is not a CI trigger"):
         _backend._resolve_trigger("nightly", {})

@@ -376,3 +376,114 @@ def test_last_verdict_sha_reads_tail_only_via_only_filter(
         work, trigger="audit", ref="refs/heads/main", exclude_run="80"
     ) == (f"{5:040x}", "green", "5")
     assert read_counts == [50, 30]
+
+
+def test_audit_suite_spools_read_only_and_audit_verdict_flushes_all(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read-only audit/suite legs spool rows locally for audit-verdict flush."""
+    from livery.footman import Failed
+    from livery.forge import Job, Repository, Run
+    from livery.workshop import _ci_tasks, _proved
+
+    sha = git.head_sha(work)
+    suite_run = _ci_context.RunContext(
+        "github",
+        "9901",
+        "workflow_dispatch",
+        "refs/heads/main",
+        head_sha=sha,
+        leg="suite-ubuntu-latest-3.14",
+        attempt="1",
+    )
+    assert _proved.leg_key(suite_run) == "test-ubuntu-latest-3-14"
+
+    monkeypatch.setenv("WORKSHOP_TRIGGER", "audit")
+    monkeypatch.setattr(_ci_context, "run_context", lambda: suite_run)
+
+    # Read-only suite leg: spools proved items, selection measures, and escapes
+    # locally into LEG_SPOOL without pushing to origin.
+    rs = _proved.ItemReadSet(files={"packages/demo/tests/test_a.py": "abc123"})
+    assert (
+        _proved.record_item_observations(
+            work,
+            "test.pytest",
+            (("packages/demo/tests/test_a.py", "red", rs),),
+        )
+        == ""
+    )
+    assert (
+        _proved.record_selection_measure(
+            work,
+            run=suite_run,
+            selection=_proved.ItemSelection(
+                selected=(),
+                skipped=("packages/demo/tests/test_a.py",),
+                reasons={},
+            ),
+            durations={"packages/demo/tests/test_a.py": 1.25},
+            step="test.pytest",
+            trigger="audit",
+        )
+        == ""
+    )
+    esc = _proved.Escape(
+        unit="test.pytest@packages/demo/tests/test_a.py",
+        item="packages/demo/tests/test_a.py",
+        package="packages/demo",
+        changed_files=("packages/demo/data.txt",),
+        proved_sha="1" * 40,
+        proved_run="9900",
+        audit_sha=sha,
+        audit_run="9901",
+        leg="suite-ubuntu-latest-3.14",
+        contract_digest="cdig",
+        item_digest="idig",
+        when="2026-12-20T00:00:00+00:00",
+    )
+    assert _proved.record_escapes(work, (esc,)) == ""
+
+    # Nothing has been pushed to origin yet (suite holds contents: read only).
+    store = state_store(work)
+    assert _proved.read_escapes(work, store=store)[0] == ()
+    assert _proved.read_measures(work, store=store)[0] == ()
+
+    # Red-leg spool copies all 3 spooled files into RUN_LEGS/suite-ubuntu-latest-3-14.
+    _triggers._spool_red_leg_proved(work, "suite-ubuntu-latest-3.14")
+    leg_dir = work / _metrics.RUN_LEGS / "suite-ubuntu-latest-3-14"
+    assert (leg_dir / _proved.PROVED_SHARDED_FILE).is_file()
+    assert (leg_dir / _proved.MEASURES_SPOOL_FILE).is_file()
+    assert (leg_dir / _proved.ESCAPES_SPOOL_FILE).is_file()
+
+    forge_run = Run(
+        9901,
+        "audit.yml",
+        sha,
+        "workflow_dispatch",
+        "completed",
+        "failure",
+    )
+
+    class _Checks:
+        def runs(self, *, head_sha: str = "", event: str = "") -> tuple[Run, ...]:
+            return (forge_run,)
+
+        def jobs(self, run_id: int) -> tuple[Job, ...]:
+            return (Job(1, "suite (ubuntu-latest, 3.14)", "completed", "failure"),)
+
+    class _Repo:
+        checks = _Checks()
+
+    # Even on a red audit run, audit-verdict flushes escapes, proved items, and
+    # measures before failing (and does NOT stamp audit-verdict).
+    with pytest.raises(Failed, match="the audit run is red"):
+        _ci_tasks.audit_verdict_flow(cast(Repository, cast(Any, _Repo())), work)
+
+    assert git.read(store, _ci_tasks.AUDIT_VERDICT_REF).files is None
+    escapes, esc_why = _proved.read_escapes(work, store=store)
+    assert esc_why == "" and len(escapes) == 1
+    assert escapes[0].item == "packages/demo/tests/test_a.py"
+    measures, meas_why = _proved.read_measures(work, store=store)
+    assert meas_why == "" and len(measures) == 1
+    proved_rows = _proved.FAMILY.series("main", "test-ubuntu-latest-3-14").rows(store)
+    assert not proved_rows.failed and len(proved_rows.rows) == 1
