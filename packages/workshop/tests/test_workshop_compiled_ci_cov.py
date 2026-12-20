@@ -1360,3 +1360,60 @@ def test_publish_entry_materialise_and_sweep_edges(
     assert len(dry) == 1 and "would prune" in dry[0]
     done = _sweep.prune_unreachable_objects(tmp_path, dry_run=False, cache_dir=tmp_path)
     assert len(done) == 1 and "pruned" in done[0]
+
+
+def test_single_shard_planned_leg_honors_pinned_scope_across_image_versions(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """1-shard planned legs honor WORKSHOP_PINNED_SCOPE and OS-family image matching."""
+    from livery.workshop import _proved, _quality
+
+    (tmp_path / "workshop.toml").write_text(
+        '[forge]\nkind = "github"\n', encoding="utf-8"
+    )
+    run = RunContext(
+        forge="github",
+        run_id="500",
+        event="pull_request",
+        ref="refs/pull/1/merge",
+        head_sha="1234567890abcdef",
+        leg="test-macos-latest-3.14",
+    )
+    monkeypatch.setenv("WORKSHOP_PINNED_SCOPE", "affected:packages/workshop")
+    planned = _quality._planned_scope(tmp_path, run)
+    assert planned is not None
+    assert planned.scope == "affected"
+    assert planned.packages == ("packages/workshop",)
+
+    # _proved_decision uses exact_image=False on 1-shard leg when scope is pinned
+    from livery.workshop._shard import ONE
+
+    seen_exact: list[bool] = []
+    monkeypatch.setattr(_quality, "_context", lambda **_kw: object())
+    monkeypatch.setattr(_quality, "_candidate_units", lambda _ctx: [(object(), "p")])
+    monkeypatch.setattr(
+        _proved,
+        "current_platform",
+        lambda _leg="": _proved.Platform("macos-latest", "img-a", "3.14"),
+    )
+    monkeypatch.setattr(
+        _proved,
+        "lookup_proved_rows_for_decision",
+        lambda _root, **_kw: ({"u": ()}, {}, ""),
+    )
+
+    def _fake_decide(_ctx: object, **kw: Any) -> _proved.UnitDecision:
+        seen_exact.append(bool(kw["exact_image"]))
+        return _proved.UnitDecision(proved=frozenset(), running=())
+
+    monkeypatch.setattr(_proved, "decide_units", _fake_decide)
+    assert (
+        _quality._proved_decision(tmp_path, run=run, trigger="pull-request", shard=ONE)
+        is not None
+    )
+    monkeypatch.delenv("WORKSHOP_PINNED_SCOPE", raising=False)
+    assert (
+        _quality._proved_decision(tmp_path, run=run, trigger="pull-request", shard=ONE)
+        is not None
+    )
+    assert seen_exact == [False, True]

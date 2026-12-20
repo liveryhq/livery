@@ -2190,7 +2190,13 @@ def plan_ci(
                 scope_pkgs = tuple(str(p) for p in scope_entry.get("packages", ()))
                 tool_pkgs = tool_packages.get(leg, scope_pkgs)
             elif pr_affected_paths is not None:
-                active_for_leg = tuple(p for p in runner_pkgs if p in pr_affected_paths)
+                cand_paths = (
+                    (*runner_pkgs, ws_suite.path)
+                    if ws_suite is not None
+                    and runner in package_all_runners(ws_suite, ci)
+                    else tuple(runner_pkgs)
+                )
+                active_for_leg = tuple(p for p in cand_paths if p in pr_affected_paths)
                 scope_name = "affected" if active_for_leg else "full"
                 scope_pkgs = active_for_leg if active_for_leg else tuple(runner_pkgs)
                 tool_pkgs = scope_pkgs

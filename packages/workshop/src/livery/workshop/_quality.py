@@ -542,18 +542,21 @@ def _proved_decision(
                 if role
                 else _candidate_units(ctx_all)
             )
-        # On a sharded leg, every shard must agree on which units are proved so
-        # every shard partitions the same test set and writes one scope for
-        # ci.fold. Hosted runner pools routinely serve adjacent ImageVersion
-        # builds side-by-side during rollouts, so sharded decisions match OS
-        # family and Python minor (matching ci.legs) instead of per-VM image.
+        import os
+
+        has_pinned_scope = bool(os.environ.get("WORKSHOP_PINNED_SCOPE", "").strip())
+        # On a sharded leg — or any leg whose scope and tool subset were planned
+        # ahead of time by `ci.plan` (`WORKSHOP_PINNED_SCOPE`) — hosted runner
+        # pools routinely serve adjacent ImageVersion builds side-by-side during
+        # rollouts, so decisions match OS family and Python minor (matching
+        # `ci.plan`) instead of per-VM image.
         decision = _proved.decide_units(
             ctx_all,
             candidate_units=candidates,
             primary_rows=primary,
             branch_rows=branch_rows,
             platform=plat,
-            exact_image=run is not None and shard == ONE,
+            exact_image=run is not None and shard == ONE and not has_pinned_scope,
         )
         if decision.proved:
             proved_tests = [
@@ -1299,10 +1302,11 @@ def _run_check(
         and root_for_ci is not None
         and run is not None
     ):
+        has_pinned_scope = bool(os.environ.get("WORKSHOP_PINNED_SCOPE", "").strip())
         sibling = _sibling_scope(root_for_ci, run) if shard != ONE else None
         planned = (
             _planned_scope(root_for_ci, run)
-            if sibling is None and shard != ONE
+            if sibling is None and (shard != ONE or has_pinned_scope)
             else None
         )
         anchor = sibling if sibling is not None else planned
@@ -1330,7 +1334,7 @@ def _run_check(
                             leg=_proved.leg_key(run),
                             matched_branches=decision.matched_branches,
                             platform=plat,
-                            exact_image=shard == ONE,
+                            exact_image=shard == ONE and not has_pinned_scope,
                         )
                         print(
                             f"  proved: spooled {len(decision.copied)} unit(s) from"

@@ -3939,8 +3939,13 @@ def shadow_select_items(
         if platform is not None
         else current_platform(active_run.leg if active_run is not None else "")
     )
+    has_pinned_scope = bool(os.environ.get("WORKSHOP_PINNED_SCOPE", "").strip())
     strict = (
-        (active_run is not None and not _is_sharded_leg(active_run.leg))
+        (
+            active_run is not None
+            and not _is_sharded_leg(active_run.leg)
+            and not has_pinned_scope
+        )
         if exact_image is None
         else exact_image
     )
