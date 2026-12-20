@@ -1,9 +1,10 @@
 """The Gitea backend: livery.forge.Forge over Gitea's REST v1 API.
 
-Server floor: the 1.28 line, the first with workflow-run cancellation.
-Every other operation works on earlier servers; livery.forge.Checks.cancel_run
-probes the version once and raises livery.forge.Unsupported naming it
-when the server predates the endpoint.
+Server floor: Gitea 28.0, the first line with workflow-run cancellation
+and dynamic Actions matrices. Every other operation works on earlier
+servers; livery.forge.Checks.cancel_run probes the version once and
+raises livery.forge.Unsupported naming it when the server predates the
+endpoint.
 
 Construction and the token rule: livery.forge.GiteaForge.connect
 resolves the server once, an explicit ``url`` beating the configured
@@ -72,9 +73,8 @@ from livery.forge._types import (
     Step,
 )
 
-#: The first Gitea line with run cancellation, this backend's floor for
-#: livery.forge.Checks.cancel_run.
-CANCEL_FLOOR = (1, 28)
+#: The Gitea 28.0 floor for run cancellation (livery.forge.Checks.cancel_run).
+CANCEL_FLOOR = (28, 0)
 
 
 def gitea_configured_host() -> str:
@@ -438,7 +438,7 @@ class GiteaForge:
         return self.repository(fork_owner, fork_name)
 
     def _require_cancel_floor(self) -> None:
-        """Raise unless the server has run cancellation (the 1.28 line)."""
+        """Raise unless the server has run cancellation (Gitea 28.0 or later)."""
         version = self.server_version()
         if _version_pair(version) < CANCEL_FLOOR:
             raise Unsupported(
@@ -1567,7 +1567,7 @@ class _GiteaChecks:
         )
 
     def cancel_run(self, run: int, *, force: bool = False) -> None:
-        """Cancel the run; both endpoints need the 1.28 floor."""
+        """Cancel the run; both endpoints need the 28.0 floor."""
         self._forge._require_cancel_floor()
         endpoint = "force-cancel" if force else "cancel"
         self._client.request(

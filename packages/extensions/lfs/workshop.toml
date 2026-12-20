@@ -24,3 +24,6 @@ floor = "0.65.0"
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.lfs"
+
+[ci]
+platform-neutral = true

@@ -168,7 +168,7 @@
       "status": 200,
       "reason": "OK",
       "content_type": "application/json;charset=utf-8",
-      "response_body": "{\"version\":\"1.28.0+dev-438-g27570ea685\"}",
+      "response_body": "{\"version\":\"28.0.0\"}",
       "location": ""
     },
     {

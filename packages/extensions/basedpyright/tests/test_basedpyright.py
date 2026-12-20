@@ -111,11 +111,17 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
             assert mount_extensions(root) == ("basedpyright",)
         steps = steps_by_name()
         assert steps["typecheck.basedpyright"].extension == "basedpyright"
+        assert steps["typecheck.basedpyright"].platform_independent is True
         assert "typecomplete.basedpyright" not in steps
         assert "basedpyright" in {tool for tool, _ in tools_for(("python",))}
         deliver(root)
-        written = _settings((root / "pyrightconfig.json").read_text())
+        rendered = (root / "pyrightconfig.json").read_text()
+        written = _settings(rendered)
         assert written["typeCheckingMode"] == "standard"
+        assert written["pythonPlatform"] == "All"
+        assert rendered.index('"pythonPlatform"') < rendered.index(
+            "-- workshop: region settings"
+        )
         recommended = (root / ".vscode" / "extensions.json").read_text()
         assert '"detachhead.basedpyright"' in recommended
         # The editor answers with the checker this file configures alone.
@@ -129,7 +135,9 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
         )
         with footman_registry.capture():
             mount_extensions(root)
-        assert steps_by_name()["typecomplete.basedpyright"].extension == "basedpyright"
+        typecomplete = steps_by_name()["typecomplete.basedpyright"]
+        assert typecomplete.extension == "basedpyright"
+        assert typecomplete.platform_independent is True
     finally:
         registry.restore(state)
 

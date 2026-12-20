@@ -442,30 +442,71 @@ def is_workspace_unit(package: Package) -> bool:
     return not any(package.path == r or package.path.startswith(f"{r}/") for r in roots)
 
 
-def is_platform_neutral(package: Package) -> bool:
+def _package_primary_runner(package: Package) -> str:
+    """Primary logical runner from *package*'s root ``workshop.toml``, or empty."""
+    try:
+        ws_root = package.root
+    except ValueError:
+        return ""
+    contract_path = ws_root / CONTRACT
+    if not contract_path.is_file():
+        return ""
+    from livery.workshop._runners import root_runners
+
+    ci = load_contract(contract_path).get("ci") or {}
+    pr_raw = ci.get("pull-request-runners")
+    if isinstance(pr_raw, list) and pr_raw:
+        return str(pr_raw[0])
+    base = root_runners(ci)
+    return base[0] if base else ""
+
+
+def is_platform_neutral(package: Package, *, ignore_test_routes: bool = False) -> bool:
     """Whether *package*'s CI checks are platform-neutral (single-runner safe).
 
-    The workspace's own unit (such as ``tests/``) is never platform-neutral.
-    Otherwise an explicit ``[ci] platform-neutral`` boolean on the package's
-    contract wins; when absent, returns ``True`` when the package holds at
-    least one extension and every extension in its closure declares
+    The workspace's own unit (such as ``tests/``) and packages declaring
+    explicit ``[ci] runners`` are never platform-neutral. Otherwise an
+    explicit ``[ci] platform-neutral`` boolean on the package's contract
+    wins; when absent, returns ``True`` when the package holds at least
+    one extension and every extension in its closure declares
     ``[ci] platform-neutral = true``.
+
+    Unless *ignore_test_routes* is True, packages declaring
+    ``[[ci.test-routes]]`` targeting any runner beyond the workspace's
+    primary runner return ``False`` so PR narrowing never drops routed
+    runners while main-suite leg scoping still runs unrouted checks on
+    the primary runner alone.
     """
     if is_workspace_unit(package):
         return False
-    if package.platform_neutral is not None:
-        return package.platform_neutral
-    from livery.workshop._composition import extension_set
-    from livery.workshop._extensions import (
-        _installed_meta,  # pyright: ignore[reportPrivateUsage]
-    )
-
-    exts = extension_set(package)
-    if not exts:
+    if package.runners:
         return False
-    for name in exts:
-        decl = _installed_meta(name)
-        if decl is None or not decl.platform_neutral:
+    if package.platform_neutral is not None:
+        neutral = package.platform_neutral
+    else:
+        from livery.workshop._composition import extension_set
+        from livery.workshop._extensions import (
+            _installed_meta,  # pyright: ignore[reportPrivateUsage]
+        )
+
+        exts = extension_set(package)
+        if not exts:
+            return False
+        neutral = True
+        for name in exts:
+            decl = _installed_meta(name)
+            if decl is None or not decl.platform_neutral:
+                neutral = False
+                break
+    if not neutral:
+        return False
+    if not ignore_test_routes and package.test_routes:
+        primary = _package_primary_runner(package)
+        if not primary or any(
+            runner != primary
+            for route in package.test_routes
+            for runner in route.runners
+        ):
             return False
     return True
 

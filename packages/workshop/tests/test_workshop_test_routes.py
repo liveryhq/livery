@@ -771,13 +771,33 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
 
 
 def test_codeowners_protects_packages_declaring_test_routes(tmp_path: Path) -> None:
-    """Packages declaring [[ci.test-routes]] are guarded in CODEOWNERS."""
+    """Packages declaring [[ci.test-routes]] project into .workshop-governance.toml."""
+    import tomllib
+
+    from livery.workshop._templates import apply_generated, project_drift
+
     work, _store = _init_ml_repo(tmp_path, with_owners=True)
     priv = _governance.privileged_paths(work)
-    assert "/packages/ml/workshop.toml" in priv
-    assert "/packages/core/workshop.toml" not in priv
+    assert f"/{_governance.GOVERNANCE_MANIFEST}" in priv
+    assert not any(
+        p.startswith("/packages/") and p.endswith("/workshop.toml") for p in priv
+    )
 
     co = _governance.codeowners_file(work)
     assert co is not None
-    assert "/packages/ml/workshop.toml @alice" in co.content
+    assert f"/{_governance.GOVERNANCE_MANIFEST} @alice" in co.content
+    assert "/packages/ml/workshop.toml" not in co.content
     assert "/packages/core/workshop.toml" not in co.content
+
+    manifest = _governance.governance_manifest_file(work)
+    assert manifest is not None
+    parsed = tomllib.loads(manifest)
+    assert "packages/ml" in parsed["package-ci"]
+    assert "packages/core" not in parsed["package-ci"]
+    apply_generated(work)
+    assert project_drift(work) == []
+    (work / "packages/ml/workshop.toml").write_text(
+        'name = "demo-ml"\nextensions = []\n',
+        encoding="utf-8",
+    )
+    assert any(_governance.GOVERNANCE_MANIFEST in line for line in project_drift(work))

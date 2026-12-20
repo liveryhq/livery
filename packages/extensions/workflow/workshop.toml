@@ -52,3 +52,18 @@ floor = "0.5.2"
 
 [tests]
 selection = "on"
+
+[ci]
+platform-neutral = true
+
+# Four test files exercise Windows-specific process/symlink/shell/worktree
+# behavior and stay on all configured runners; the rest of the suite is
+# platform-neutral.
+[[ci.test-routes]]
+paths = [
+    "tests/test_workflow_commit.py",
+    "tests/test_workflow_fallbacks.py",
+    "tests/test_workflow_start.py",
+    "tests/test_workflow_submit_worktree.py",
+]
+runners = ["ubuntu-latest", "macos-latest", "windows-latest"]

@@ -28,6 +28,7 @@ default-groups = ["dev", "docs"]
 # unnoticed. A non-python member (a cpp-conan package) is no uv project
 # and never appears.
 members = [
+    "packages/ci",
     "packages/extensions/agents",
     "packages/extensions/astro",
     "packages/extensions/basedpyright",
@@ -71,6 +72,7 @@ members = [
 ]
 
 [tool.uv.sources]
+livery-ci = { workspace = true }
 livery-extensions-agents = { workspace = true }
 livery-extensions-astro = { workspace = true }
 livery-extensions-basedpyright = { workspace = true }
@@ -127,6 +129,7 @@ dev = [
     # Typed tool handles tasks.py runs through.
     # The workspace members, so root tests import them; an entry may
     # carry extras the dev loop needs.
+    "livery-ci",
     "livery-extensions-agents",
     "livery-extensions-astro",
     "livery-extensions-basedpyright",

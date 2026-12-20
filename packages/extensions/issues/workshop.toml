@@ -44,3 +44,6 @@ name = "workshop.extensions.issues"
 path = "packages/toolroom"
 kind = "test"
 floor = "0.15.0"
+
+[ci]
+platform-neutral = true

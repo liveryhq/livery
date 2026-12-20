@@ -38,7 +38,7 @@ and discovery joins the protocol only when a workflow demands it.
 
 ## Capabilities
 
-| Name | Meaning | GitHub | Gitea (1.28 floor) | GitLab |
+| Name | Meaning | GitHub | Gitea (28.0 floor) | GitLab (18.2 floor) |
 | --- | --- | --- | --- | --- |
 | `auto_merge` | a merge can be scheduled to fire when checks go green | yes | yes | yes (merge when pipeline succeeds) |
 | `force_cancel` | a run whose runner stopped answering can be cancelled immediately | yes | yes | no |

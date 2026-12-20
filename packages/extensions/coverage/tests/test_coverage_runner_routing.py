@@ -574,3 +574,184 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
         extra_bases=(),
     )
     assert extra == (gpu_item,)
+
+
+def test_combine_union_platform_neutral_multi_os_pr_and_degraded_failover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Platform-neutral packages skip macOS/Windows legs in 3-OS PRs and fail over."""
+    from datetime import UTC, datetime, timedelta
+
+    from livery.extensions.coverage._parts import read_union
+
+    bare = tmp_path / "origin.git"
+    bare.mkdir()
+    git.run(bare, "init", "--bare", "-b", "main")
+
+    work = tmp_path / "work"
+    work.mkdir()
+    git.run(work, "init", "-b", "main")
+    git.run(work, "config", "user.name", "Test User")
+    git.run(work, "config", "user.email", "test@example.com")
+    git.run(work, "config", "commit.gpgsign", "false")
+    git.run(work, "remote", "add", "origin", str(bare))
+
+    (work / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        "extensions = []\n\n"
+        "[ci]\n"
+        'runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
+        'pull-request-runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
+        'python-versions = ["3.14"]\n',
+        encoding="utf-8",
+    )
+    (work / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.14"\n',
+        encoding="utf-8",
+    )
+    for name, extra in (
+        ("base", ""),
+        ("neutral", "[ci]\nplatform-neutral = true\n"),
+    ):
+        pkg = work / "packages" / name
+        (pkg / "src").mkdir(parents=True)
+        (pkg / "tests").mkdir(parents=True)
+        (pkg / "workshop.toml").write_text(
+            f'name = "demo-{name}"\nextensions = []\n{extra}',
+            encoding="utf-8",
+        )
+        (pkg / "src" / f"{name}.py").write_text(f"VAL = {name!r}\n", encoding="utf-8")
+        (pkg / "tests" / f"test_{name}.py").write_text(
+            f"def test_{name}() -> None:\n    assert True\n", encoding="utf-8"
+        )
+
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-m", "init")
+    git.run(work, "push", "-u", "origin", "main")
+    store = dataclasses.replace(state_store(work), in_ci=True)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+
+    pkgs = discover_packages(work)
+    sha = git.head_sha(work)
+    keys = cov_record.unit_keys(work, pkgs, pkgs)
+
+    # 1. Normal 3-OS PR touching base + dependent neutral package:
+    #    leg_units_of includes neutral ONLY on ubuntu-latest, NOT macOS or Windows.
+    pr_run = RunContext(
+        "github",
+        "401",
+        "pull_request",
+        "refs/pull/4/merge",
+        sha,
+        base_ref="main",
+        head_ref="feat/base-change",
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: pr_run)
+    assert [
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-ubuntu-latest-3.14")
+    ] == ["packages/base", "packages/neutral"]
+    assert [
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-macos-latest-3.14")
+    ] == ["packages/base"]
+    assert [
+        u.path
+        for u in cov_leg.leg_units_of(work, pkgs, leg="check-windows-latest-3.14")
+    ] == ["packages/base"]
+
+    base_unit = _stored_unit_for(
+        work,
+        "packages/base",
+        "packages/base/src/base.py",
+        keys["packages/base"],
+        "401",
+        sha,
+    )
+    neutral_unit = _stored_unit_for(
+        work,
+        "packages/neutral",
+        "packages/neutral/src/neutral.py",
+        keys["packages/neutral"],
+        "401",
+        sha,
+    )
+    _write_run_leg_coverage(
+        work,
+        pr_run,
+        leg="check-ubuntu-latest-3.14",
+        scope="full",
+        packages=(),
+        units={"packages/base": base_unit, "packages/neutral": neutral_unit},
+    )
+    _write_run_leg_coverage(
+        work,
+        pr_run,
+        leg="check-macos-latest-3.14",
+        scope="full",
+        packages=(),
+        units={"packages/base": base_unit},
+    )
+    _write_run_leg_coverage(
+        work,
+        pr_run,
+        leg="check-windows-latest-3.14",
+        scope="full",
+        packages=(),
+        units={"packages/base": base_unit},
+    )
+
+    judged = cov_union.combine_union(work, pkgs)
+    assert [p.path for p in judged] == ["packages/base", "packages/neutral"]
+    unioned = read_union(work)
+    assert unioned is not None
+    assert "packages/base/src/base.py" in unioned.files
+    assert "packages/neutral/src/neutral.py" in unioned.files
+
+    # 2. Degraded failover: ubuntu-latest degraded -> macos-latest becomes primary
+    #    and measures packages/neutral; combine_union passes 100% cleanly!
+    for child in (work / ".workshop" / "run-legs").iterdir():
+        for f in child.iterdir():
+            f.unlink()
+        child.rmdir()
+
+    future = (datetime.now(UTC) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    monkeypatch.setenv("LIVERY_SKIP_RUNNERS", f"ubuntu-latest@{future}")
+    degraded_run = RunContext(
+        "github",
+        "402",
+        "pull_request",
+        "refs/pull/4/merge",
+        sha,
+        base_ref="main",
+        head_ref="feat/base-change",
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: degraded_run)
+    assert [
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-macos-latest-3.14")
+    ] == ["packages/base", "packages/neutral"]
+    assert [
+        u.path
+        for u in cov_leg.leg_units_of(work, pkgs, leg="check-windows-latest-3.14")
+    ] == ["packages/base"]
+
+    _write_run_leg_coverage(
+        work,
+        degraded_run,
+        leg="check-macos-latest-3.14",
+        scope="full",
+        packages=(),
+        units={"packages/base": base_unit, "packages/neutral": neutral_unit},
+    )
+    _write_run_leg_coverage(
+        work,
+        degraded_run,
+        leg="check-windows-latest-3.14",
+        scope="full",
+        packages=(),
+        units={"packages/base": base_unit},
+    )
+    judged_degraded = cov_union.combine_union(work, pkgs)
+    assert [p.path for p in judged_degraded] == ["packages/base", "packages/neutral"]
+    degraded_union = read_union(work)
+    assert degraded_union is not None
+    assert "packages/neutral/src/neutral.py" in degraded_union.files

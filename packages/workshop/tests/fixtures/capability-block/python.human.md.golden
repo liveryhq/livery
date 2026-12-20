@@ -9,6 +9,7 @@ Python distributions: each package's version stamped, its wheel and sdist built,
 | `fm layering.runner-terminal` | verb | Run the layering.runner-terminal step alone, over the named paths or the workspace. |
 | `fm lint.no-kill-zero` | verb | Run the lint.no-kill-zero step alone, over the named paths or the workspace. |
 | `fm lint.path-sort` | verb | Run the lint.path-sort step alone, over the named paths or the workspace. |
+| `fm lint.platform-scoping` | verb | Run the lint.platform-scoping step alone, over the named paths or the workspace. |
 | `fm new.package.python-library <name>` | template | a python library: a typed module, its tests, a pyproject.toml uv builds, and with --command a script on PATH |
 | `fm new.package.python-library --command` | template option, str, default "" | the name of a script on PATH that runs the package's main(); none by default |
 | `fm new.package.python-library --module` | template option, str, default "" | dotted Python import module path under src/ (e.g. acme.checkout_api or checkout_api); derived from distribution name when empty |

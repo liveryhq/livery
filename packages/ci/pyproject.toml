@@ -1,0 +1,32 @@
+[build-system]
+requires = ["uv_build>=0.11,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "livery-ci"
+version = "0.1.0"
+description = "Host-neutral CI workflow compiler for GitHub Actions, Gitea Actions, and GitLab CI."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+
+# Stdlib-only at runtime: callers compile host-neutral CI specifications
+# without pulling in third-party YAML or forge libraries.
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/liveryhq/livery"
+
+[tool.uv.build-backend]
+# The importable package is livery.ci, its entry module the root's
+# __init__.py; livery is a PEP 420 namespace with no __init__.py
+# anywhere in this repository.
+module-name = "livery.ci"

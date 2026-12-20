@@ -86,6 +86,7 @@ def test_this_workspaces_handler_reads_the_documented_members_and_toolrooms_stub
     assert _handlers(zensical_config(ROOT)) == {
         "python": {
             "paths": [
+                *(["packages/ci/src"] if (ROOT / "packages" / "ci").is_dir() else []),
                 "packages/extensions/cloudflare/src",
                 "packages/extensions/conan/src",
                 "packages/extensions/docs/src",

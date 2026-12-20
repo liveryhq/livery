@@ -21,10 +21,7 @@ GITLAB = "http://gl.invalid/api/v4"
 GL = f"{GITLAB}/projects/o%2Fr/pipeline"
 GL_BODY = {
     "ref": "main",
-    "variables": [
-        {"key": "FORGE_WORKFLOW", "value": "ci.yml"},
-        {"key": "only", "value": "doctor"},
-    ],
+    "inputs": {"workflow": "ci.yml", "only": "doctor"},
 }
 
 

@@ -448,8 +448,16 @@ def test_governance_helpers_handle_multi_root_without_packages_dir(
     assert not (tmp_path / "packages").exists()
 
     priv = privileged_paths(tmp_path)
-    assert "/apps/ml/trainer/workshop.toml" in priv
+    assert "/.workshop-governance.toml" in priv
+    assert "/apps/ml/trainer/workshop.toml" not in priv
     assert "/libs/core/workshop.toml" not in priv
+
+    from livery.workshop._governance import governance_manifest_file
+
+    manifest = governance_manifest_file(tmp_path)
+    assert manifest is not None
+    assert '[package-ci."apps/ml/trainer"]' in manifest
+    assert 'runners = ["linux-gpu"]' in manifest
 
     gov_paths = governance_paths(tmp_path)
     assert "apps/**/workshop.toml" in gov_paths

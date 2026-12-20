@@ -50,3 +50,8 @@ floor = "0.5.0"
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.conan"
+
+[toolroom]
+# The conan extension's own tests build a native library against conan
+# and the cmake-conan provider.
+requires = ["cmake", "conan", "cmake_conan"]

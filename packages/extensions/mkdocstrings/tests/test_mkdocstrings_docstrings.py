@@ -176,3 +176,5 @@ def test_the_steps_are_the_reference_s() -> None:
     assert registered["docs.mkdocstrings"].scope == "package"
     assert registered["docs.mkdocstrings"].extensions == ("python",)
     assert registered["lint.docstrings"].extensions == ("python",)
+    assert registered["lint.docrefs"].platform_independent is True
+    assert registered["lint.docstrings"].platform_independent is True

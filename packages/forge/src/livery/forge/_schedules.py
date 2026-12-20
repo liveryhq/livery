@@ -38,7 +38,7 @@ class DeclinedSchedules:
         *,
         ref: str,
         cron: str,
-        variables: Mapping[str, str] | None = None,
+        inputs: Mapping[str, str] | None = None,
     ) -> Schedule:
         """Decline by name."""
         raise self._decline()

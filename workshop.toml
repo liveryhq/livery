@@ -132,26 +132,17 @@ index = "packages/toolroom-registry/records"
 # What this repository's own tasks run beyond the base's and the
 # extensions' tools; a tool locked here has a stub, and one that is not
 # types as `Tool`.
-# conan and the cmake-conan provider are here because the conan and
-# nanobind extensions' own tests build a native library and an extension
-# against it, and coverage because the toolroom package's tests run it
-# and type its stub.
+# coverage is here because the toolroom package's tests run it and type
+# its stub; cmake, conan, cmake_conan, and dotnet_coverage@windows live
+# in the package contracts whose test suites run them.
 requires = [
     "git",
     "coverage",
     "zensical",
-    "cmake",
-    "conan",
-    "cmake_conan",
     "clang_format@!windows-arm",
     "clang_tidy@!windows-arm",
     "rumdl@!windows-arm",
     "typos",
-    # Microsoft's coverage engine, the measurer of a cpp-conan package
-    # built with MSVC, which the workshop's own tests prove on the
-    # Windows leg; the .NET SDK it runs on rides as its runtime, on
-    # the same hosts.
-    "dotnet_coverage@windows",
 ]
 
 # Who reviews the workspace's own governance. These owners guard

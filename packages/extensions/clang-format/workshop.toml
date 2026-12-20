@@ -44,3 +44,6 @@ floor = "0.1.0"
 path = "packages/extensions/cpp"
 kind = "test"
 floor = "0.1.0"
+
+[ci]
+platform-neutral = true

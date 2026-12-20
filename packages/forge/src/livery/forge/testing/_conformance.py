@@ -905,44 +905,44 @@ def _dispatch(driver: ForgeDriver) -> None:
 
 
 def _schedules(driver: ForgeDriver) -> None:
-    """Ensure creates once and then updates; list carries the variables; delete answers.
+    """Ensure creates once and then updates; list carries the inputs; delete answers.
 
     A second ensure with the same description changes the clock and
-    the variables in place, never creates a second schedule, and
+    the typed inputs in place, never creates a second schedule, and
     delete says whether there was one to delete.
     """
     repo = driver.fresh_repo()
     branch = _default_branch(driver, repo)
     made = repo.schedule.ensure(
-        "workshop: nightly",
+        "workshop: audit",
         ref=branch,
         cron="17 4 * * *",
-        variables={"FORGE_WORKFLOW": "nightly.yml"},
+        inputs={"workflow": "audit.yml"},
     )
-    assert made.description == "workshop: nightly"
+    assert made.description == "workshop: audit"
     assert made.ref == branch and made.cron == "17 4 * * *" and made.active
-    assert ("FORGE_WORKFLOW", "nightly.yml") in made.variables
+    assert ("workflow", "audit.yml") in made.inputs
     again = repo.schedule.ensure(
-        "workshop: nightly",
+        "workshop: audit",
         ref=branch,
         cron="17 4 * * *",
-        variables={"FORGE_WORKFLOW": "nightly.yml"},
+        inputs={"workflow": "audit.yml"},
     )
     assert again.id == made.id, "a second ensure updates, never creates"
-    listed = [s for s in repo.schedule.list() if s.description == "workshop: nightly"]
+    listed = [s for s in repo.schedule.list() if s.description == "workshop: audit"]
     assert [s.id for s in listed] == [made.id]
-    assert ("FORGE_WORKFLOW", "nightly.yml") in listed[0].variables
+    assert ("workflow", "audit.yml") in listed[0].inputs
     moved = repo.schedule.ensure(
-        "workshop: nightly",
+        "workshop: audit",
         ref=branch,
         cron="7 5 * * *",
-        variables={"FORGE_WORKFLOW": "weekly.yml"},
+        inputs={"workflow": "balance.yml"},
     )
     assert moved.id == made.id and moved.cron == "7 5 * * *"
-    assert ("FORGE_WORKFLOW", "weekly.yml") in moved.variables
-    assert repo.schedule.delete("workshop: nightly") is True
-    assert repo.schedule.delete("workshop: nightly") is False
-    assert not [s for s in repo.schedule.list() if s.description == "workshop: nightly"]
+    assert ("workflow", "balance.yml") in moved.inputs
+    assert repo.schedule.delete("workshop: audit") is True
+    assert repo.schedule.delete("workshop: audit") is False
+    assert not [s for s in repo.schedule.list() if s.description == "workshop: audit"]
 
 
 def _schedules_declined(driver: ForgeDriver) -> None:
@@ -950,10 +950,8 @@ def _schedules_declined(driver: ForgeDriver) -> None:
     repo = driver.forge.repository("nobody", "nothing")
     for call in (
         lambda: repo.schedule.list(),
-        lambda: repo.schedule.ensure(
-            "workshop: nightly", ref="main", cron="17 4 * * *"
-        ),
-        lambda: repo.schedule.delete("workshop: nightly"),
+        lambda: repo.schedule.ensure("workshop: audit", ref="main", cron="17 4 * * *"),
+        lambda: repo.schedule.delete("workshop: audit"),
     ):
         try:
             call()

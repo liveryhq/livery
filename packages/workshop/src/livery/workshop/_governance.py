@@ -369,21 +369,6 @@ def _governance_extension_paths(root: Path) -> tuple[str, ...]:
     return tuple(patterns)
 
 
-def _runner_guarded_package_contracts(root: Path) -> tuple[str, ...]:
-    """Package contracts declaring ``[ci] runners`` or ``[[ci.test-routes]]``."""
-    from livery.workshop._packages import discover_packages
-
-    try:
-        packages = discover_packages(root)
-    except Exception:
-        return ()
-    return tuple(
-        f"/{pkg.path}/workshop.toml"
-        for pkg in packages
-        if pkg.runners or pkg.test_routes
-    )
-
-
 def privileged_paths(root: Path) -> tuple[str, ...]:
     """The authoritative root-relative paths guarded by root ``[owners]``.
 
@@ -392,7 +377,10 @@ def privileged_paths(root: Path) -> tuple[str, ...]:
     from this one function; CODEOWNERS generation, drift checking, and
     security checks all read it. Per-package ``workshop.toml`` files
     are intentionally omitted: edits to ``[owners]`` force a CODEOWNERS
-    diff (including ``# approvals: <n>``), and edits to extensions,
+    diff (including ``# approvals: <n>``), edits to per-package CI
+    runner-scoping keys (``runners``, ``test-routes``,
+    ``platform-neutral``) force a diff in guarded
+    ``.workshop-governance.toml``, and edits to extensions,
     dependencies, package names, or new CI triggers force diffs in
     guarded root files via ``drift.check``.
     """
@@ -413,7 +401,6 @@ def privileged_paths(root: Path) -> tuple[str, ...]:
             paths.append(pattern)
     paths.extend(_isolated_closure_paths(root))
     paths.extend(_governance_extension_paths(root))
-    paths.extend(_runner_guarded_package_contracts(root))
     return tuple(dict.fromkeys(paths))
 
 
@@ -940,6 +927,115 @@ def collect_extension_governance(root: Path) -> GovernanceContribution:
     return merge_governance_contributions(contributions)
 
 
+@dataclass(frozen=True)
+class PackageCIScope:
+    """Projected per-package CI runner-scoping keys for ``.workshop-governance.toml``.
+
+    Attributes:
+        path: Root-relative POSIX package path (e.g. ``packages/agents``).
+        platform_neutral: Explicit ``[ci] platform-neutral`` boolean, or None.
+        runners: Explicit ``[ci] runners`` list (empty when absent).
+        test_routes: Explicit ``[[ci.test-routes]]`` ``(paths, runners)`` pairs.
+    """
+
+    path: str
+    platform_neutral: bool | None = None
+    runners: tuple[str, ...] = ()
+    test_routes: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = ()
+
+
+def _parse_package_ci_scope(
+    pkg_path: str, data: Mapping[str, Any]
+) -> PackageCIScope | None:
+    """Extract CI runner-scoping keys from parsed package contract *data*."""
+    ci = data.get("ci")
+    if not isinstance(ci, Mapping):
+        return None
+    ci_map = cast("Mapping[str, Any]", ci)
+    raw_neutral = ci_map.get("platform-neutral")
+    platform_neutral = raw_neutral if isinstance(raw_neutral, bool) else None
+    raw_runners = ci_map.get("runners")
+    runners = (
+        tuple(
+            item.strip()
+            for item in cast("list[object]", raw_runners)
+            if isinstance(item, str) and item.strip()
+        )
+        if isinstance(raw_runners, list)
+        else ()
+    )
+    raw_routes = ci_map.get("test-routes")
+    routes: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+    if isinstance(raw_routes, list):
+        for raw_entry in cast("list[object]", raw_routes):
+            if not isinstance(raw_entry, Mapping):
+                continue
+            entry = cast("Mapping[str, Any]", raw_entry)
+            r_paths = entry.get("paths")
+            r_runners = entry.get("runners")
+            if isinstance(r_paths, list) and isinstance(r_runners, list):
+                clean_paths = tuple(
+                    p.strip()
+                    for p in cast("list[object]", r_paths)
+                    if isinstance(p, str) and p.strip()
+                )
+                clean_runners = tuple(
+                    r.strip()
+                    for r in cast("list[object]", r_runners)
+                    if isinstance(r, str) and r.strip()
+                )
+                if clean_paths and clean_runners:
+                    routes.append((clean_paths, clean_runners))
+    if platform_neutral is None and not runners and not routes:
+        return None
+    return PackageCIScope(
+        path=pkg_path,
+        platform_neutral=platform_neutral,
+        runners=runners,
+        test_routes=tuple(routes),
+    )
+
+
+def collect_package_ci_scopes(root: Path) -> tuple[PackageCIScope, ...]:
+    """Collect per-package CI runner-scoping declarations purely with ``tomllib``."""
+    from livery.workshop._packages import (
+        is_sparse_checkout,
+        package_directories,
+        raw_package_roots,
+        sparse_head_snapshot,
+    )
+
+    roots = raw_package_roots(root)
+    scopes: dict[str, PackageCIScope] = {}
+    seen_pkgs: set[str] = set()
+    for directory in package_directories(root, roots=roots):
+        contract_path = directory / "workshop.toml"
+        if not contract_path.is_file():
+            continue
+        pkg_path = directory.relative_to(root).as_posix()
+        seen_pkgs.add(pkg_path)
+        try:
+            data = tomllib.loads(contract_path.read_text("utf-8"))
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            continue
+        scope = _parse_package_ci_scope(pkg_path, data)
+        if scope is not None:
+            scopes[pkg_path] = scope
+    if is_sparse_checkout(root):
+        sparse_contracts, _manifests, _nested = sparse_head_snapshot(root, roots)
+        for pkg_path in sorted(sparse_contracts):
+            if pkg_path in seen_pkgs:
+                continue
+            try:
+                data = tomllib.loads(sparse_contracts[pkg_path].decode("utf-8"))
+            except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+                continue
+            scope = _parse_package_ci_scope(pkg_path, data)
+            if scope is not None:
+                scopes[pkg_path] = scope
+    return tuple(scopes[key] for key in sorted(scopes))
+
+
 def _toml_str(value: str) -> str:
     return json.dumps(value)
 
@@ -952,76 +1048,105 @@ def _toml_strs(values: Sequence[str]) -> str:
     return "[" + ", ".join(_toml_str(v) for v in values) + "]"
 
 
-def render_governance_manifest(contribution: GovernanceContribution) -> str | None:
-    """Serialize *contribution* into deterministic TOML, or None when empty."""
-    if contribution.is_empty:
+def render_governance_manifest(
+    contribution: GovernanceContribution,
+    package_ci: Sequence[PackageCIScope] = (),
+) -> str | None:
+    """Serialize *contribution* and *package_ci* into deterministic TOML, or None."""
+    if contribution.is_empty and not package_ci:
         return None
-    lines: list[str] = ["[governance]"]
-    if contribution.squash_only is not None:
-        lines.append(f"squash-only = {_toml_bool(contribution.squash_only)}")
-    if contribution.delete_branch_on_merge is not None:
-        val = _toml_bool(contribution.delete_branch_on_merge)
-        lines.append(f"delete-branch-on-merge = {val}")
-    if contribution.allow_auto_merge is not None:
-        lines.append(f"allow-auto-merge = {_toml_bool(contribution.allow_auto_merge)}")
-    if contribution.protected_tag_patterns:
-        tags = _toml_strs(contribution.protected_tag_patterns)
-        lines.append(f"protected-tag-patterns = {tags}")
-
-    for label in contribution.labels:
-        lines.append("")
-        lines.append("[[governance.labels]]")
-        lines.append(f"name = {_toml_str(label.name)}")
-        if label.name_from:
-            lines.append(f"name-from = {_toml_str(label.name_from)}")
-        lines.append(f"color = {_toml_str(label.color)}")
-        if label.description:
-            lines.append(f"description = {_toml_str(label.description)}")
-
-    for env in contribution.environments:
-        lines.append("")
-        lines.append("[[governance.environments]]")
-        lines.append(f"name = {_toml_str(env.name)}")
-        if env.name_from:
-            lines.append(f"name-from = {_toml_str(env.name_from)}")
-        if not env.protected_branches_only:
-            lines.append("protected-branches-only = false")
-        if not env.managed:
-            lines.append("managed = false")
-
-    prot = contribution.protection
-    if not prot.is_empty:
-        lines.append("")
-        lines.append("[governance.protection]")
-        if prot.required_contexts:
-            lines.append(f"required-contexts = {_toml_strs(prot.required_contexts)}")
-        if prot.min_approvals is not None:
-            lines.append(f"min-approvals = {prot.min_approvals}")
-        if prot.require_codeowner_review is not None:
-            val = _toml_bool(prot.require_codeowner_review)
-            lines.append(f"require-codeowner-review = {val}")
-        if prot.dismiss_stale_reviews is not None:
+    lines: list[str] = []
+    if not contribution.is_empty:
+        lines.append("[governance]")
+        if contribution.squash_only is not None:
+            lines.append(f"squash-only = {_toml_bool(contribution.squash_only)}")
+        if contribution.delete_branch_on_merge is not None:
+            val = _toml_bool(contribution.delete_branch_on_merge)
+            lines.append(f"delete-branch-on-merge = {val}")
+        if contribution.allow_auto_merge is not None:
             lines.append(
-                f"dismiss-stale-reviews = {_toml_bool(prot.dismiss_stale_reviews)}"
+                f"allow-auto-merge = {_toml_bool(contribution.allow_auto_merge)}"
             )
-        if prot.require_pipeline_success is not None:
-            val = _toml_bool(prot.require_pipeline_success)
-            lines.append(f"require-pipeline-success = {val}")
-        if prot.strict is not None:
-            lines.append(f"strict = {_toml_bool(prot.strict)}")
+        if contribution.protected_tag_patterns:
+            tags = _toml_strs(contribution.protected_tag_patterns)
+            lines.append(f"protected-tag-patterns = {tags}")
 
-    if not contribution.features.is_empty:
-        lines.append("")
-        lines.append("[governance.features]")
-        if contribution.features.issues is not None:
-            lines.append(f"issues = {_toml_bool(contribution.features.issues)}")
+        for label in contribution.labels:
+            lines.append("")
+            lines.append("[[governance.labels]]")
+            lines.append(f"name = {_toml_str(label.name)}")
+            if label.name_from:
+                lines.append(f"name-from = {_toml_str(label.name_from)}")
+            lines.append(f"color = {_toml_str(label.color)}")
+            if label.description:
+                lines.append(f"description = {_toml_str(label.description)}")
+
+        for env in contribution.environments:
+            lines.append("")
+            lines.append("[[governance.environments]]")
+            lines.append(f"name = {_toml_str(env.name)}")
+            if env.name_from:
+                lines.append(f"name-from = {_toml_str(env.name_from)}")
+            if not env.protected_branches_only:
+                lines.append("protected-branches-only = false")
+            if not env.managed:
+                lines.append("managed = false")
+
+        prot = contribution.protection
+        if not prot.is_empty:
+            lines.append("")
+            lines.append("[governance.protection]")
+            if prot.required_contexts:
+                lines.append(
+                    f"required-contexts = {_toml_strs(prot.required_contexts)}"
+                )
+            if prot.min_approvals is not None:
+                lines.append(f"min-approvals = {prot.min_approvals}")
+            if prot.require_codeowner_review is not None:
+                val = _toml_bool(prot.require_codeowner_review)
+                lines.append(f"require-codeowner-review = {val}")
+            if prot.dismiss_stale_reviews is not None:
+                lines.append(
+                    f"dismiss-stale-reviews = {_toml_bool(prot.dismiss_stale_reviews)}"
+                )
+            if prot.require_pipeline_success is not None:
+                val = _toml_bool(prot.require_pipeline_success)
+                lines.append(f"require-pipeline-success = {val}")
+            if prot.strict is not None:
+                lines.append(f"strict = {_toml_bool(prot.strict)}")
+
+        if not contribution.features.is_empty:
+            lines.append("")
+            lines.append("[governance.features]")
+            if contribution.features.issues is not None:
+                lines.append(f"issues = {_toml_bool(contribution.features.issues)}")
+
+    for scope in sorted(package_ci, key=lambda item: item.path):
+        key = _toml_str(scope.path)
+        if scope.platform_neutral is not None or scope.runners:
+            if lines:
+                lines.append("")
+            lines.append(f"[package-ci.{key}]")
+            if scope.platform_neutral is not None:
+                lines.append(f"platform-neutral = {_toml_bool(scope.platform_neutral)}")
+            if scope.runners:
+                lines.append(f"runners = {_toml_strs(scope.runners)}")
+        for route_paths, route_runners in scope.test_routes:
+            if lines:
+                lines.append("")
+            lines.append(f"[[package-ci.{key}.test-routes]]")
+            lines.append(f"paths = {_toml_strs(route_paths)}")
+            lines.append(f"runners = {_toml_strs(route_runners)}")
 
     return "\n".join(lines) + "\n"
 
 
 def governance_manifest_file(root: Path) -> str | None:
     """The rendered ``.workshop-governance.toml`` body, or None when empty."""
-    return render_governance_manifest(collect_extension_governance(root))
+    return render_governance_manifest(
+        collect_extension_governance(root),
+        collect_package_ci_scopes(root),
+    )
 
 
 def read_governance_manifest(root: Path) -> GovernanceContribution | None:
@@ -1453,8 +1578,8 @@ def reconcile_schedules(repo: Repository, forge: Forge) -> list[str]:
     schedules (GitLab) every declared trigger whose events include
     ``schedule`` gets one schedule on ``main``, named
     ``workshop: <trigger>``, at the trigger's cron, starting its pipeline
-    with ``FORGE_WORKFLOW`` set to the trigger's workflow file so the
-    document routes it; a schedule the reconcile named for a trigger
+    with typed input ``workflow`` set to the trigger's workflow file so
+    the document routes it; a schedule the reconcile named for a trigger
     no longer declared is deleted.
     """
     from livery.workshop._triggers import DECLARED
@@ -1472,11 +1597,11 @@ def reconcile_schedules(repo: Repository, forge: Forge) -> list[str]:
             description,
             ref="main",
             cron=trigger.cron,
-            variables={"FORGE_WORKFLOW": trigger.workflow},
+            inputs={"workflow": trigger.workflow},
         )
         lines.append(
             f"  schedule {description!r}: {schedule.cron} on {schedule.ref},"
-            f" FORGE_WORKFLOW={trigger.workflow}"
+            f" workflow={trigger.workflow}"
         )
     for schedule in repo.schedule.list():
         if (

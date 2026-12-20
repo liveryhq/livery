@@ -8,6 +8,16 @@ the conformance suite; what the container corrected is folded in, and
 the asynchronous behaviours it taught are in
 [quirks.md](quirks.md).
 
+## The server floor
+
+GitLab 18.2 or later (Free/CE). Every operation uses Free/CE features
+only: typed `spec: inputs:` on `POST /projects/:path/pipeline` and
+`POST`/`PUT /projects/:path/pipeline_schedules` (which work natively
+under GitLab's default `ci_pipeline_variables_minimum_override_role = "no_one_allowed"`
+without mutating project settings), `/bridges` child-pipeline traversal
+in `checks.jobs` and `checks.rerun`, and `strategy: mirror` child
+pipelines.
+
 ## Construction and the token rule
 
 `GitlabForge.connect()` speaks to the server `GITLAB_URL` names
@@ -46,6 +56,7 @@ connect time. Pass `token=""` to read anonymously on purpose.
 | `ci_secrets` | yes | one variables API serves both; a secret is stored masked where the value satisfies the masking rules |
 | `min_approvals` | per instance | GitLab licence-gates approval rules; `supports` probes a visible project's rules endpoint once per connection (404 on an unlicensed server, the observed CE answer) and caches the answer. An unlicensed instance's `configure` declines by name before anything applies |
 | `schedule_events` | yes | reconstructed: the system notes carry the schedule and the resource state events carry merged, closed, and reopened, merged oldest first by timestamp. The note wording is a parsing contract with the server |
+| `pipeline_schedules` | yes | GitLab 18.2+ pipeline schedules carrying typed `inputs` directly on `POST`/`PUT /projects/:path/pipeline_schedules` |
 | `job_annotations` | no | GitLab CI has no check-run annotations API; declined by name; runner-level reasons travel on `Job.failure_reason` |
 | `admin_orgs` | yes | `GET`/`POST`/`PUT /groups` (nested subgroup paths resolve `parent_id`) |
 | `admin_users` | yes | `GET`/`POST /users` and `POST /users/:id/personal_access_tokens` |
@@ -138,13 +149,21 @@ not commit statuses.
 | Method | GitLab | Semantics |
 | --- | --- | --- |
 | `status` | `GET /projects/:path/pipelines?sha=` | no pipelines is `none`; the skipped pipelines do not count as contexts (nothing ran); the newest remaining pipeline decides: `success` is `success`, `failed` and `canceled` are `failure`, every other state (`created`, `pending`, `running`, `canceling`, `manual`, and kin) is `pending` |
-| `runs` | `GET /projects/:path/pipelines?sha=&...` | one Run per pipeline, newest first, read only until a limit is met: `id` is the pipeline id, `workflow` is the pipeline's `name`, which only a dispatched pipeline carries, `ref` is the pipeline's `ref`, and `event` is the pipeline `source`. A workflow filter keeps the unnamed pipelines, since any workflow may own them |
-| `jobs` | `GET /projects/:path/pipelines/:id/jobs` | job `id`, `name`, status, conclusion, and `failure_reason` mapped from the job record |
+| `runs` | `GET /projects/:path/pipelines?sha=&...` | one Run per pipeline, newest first, read only until a limit is met: `id` is the pipeline id, `workflow` is the pipeline's `name` (set from its typed `workflow` input on dispatched/scheduled pipelines), `ref` is the pipeline's `ref`, and `event` is the pipeline `source`. A workflow filter keeps the unnamed pipelines, since any workflow may own them |
+| `jobs` | `GET /projects/:path/pipelines/:id/jobs`, `GET /projects/:path/pipelines/:id/bridges` | job `id`, `name`, status, conclusion, and `failure_reason` mapped from the job record; traverses `/bridges` to include jobs from each downstream child pipeline and surfaces pending or failed bridges (including `downstream_pipeline: null` or failed/running bridges with zero child jobs) directly as `Job` entries |
 | `job_log` | `GET /projects/:path/jobs/:id/trace` | plain text |
 | `job_annotations` | none | raises `Unsupported` naming `job_annotations`; runner-level reasons are carried on `Job.failure_reason` |
-| `rerun` | `POST /projects/:path/pipelines/:id/retry` | retries failed and cancelled jobs, which is the `failed_only=True` contract; GitLab cannot re-run a whole pipeline under the same id, so `failed_only=False` also maps to retry and the docstring's "all of them" is best-effort here |
+| `rerun` | `POST /projects/:path/pipelines/:id/retry`, `GET /projects/:path/pipelines/:id/bridges` | retries failed and cancelled jobs on the parent pipeline and cascades `POST /projects/:path/pipelines/:child_id/retry` to any failed or canceled downstream child pipeline (`strategy: mirror`), which is the `failed_only=True` contract; GitLab cannot re-run a whole pipeline under the same id, so `failed_only=False` also maps to retry |
 | `cancel_run` | `POST /projects/:path/pipelines/:id/cancel` | GitLab answers 200 on an already finished pipeline, so the backend probes the pipeline first and raises the protocol's terminal-run `ForgeError` itself; a pipeline reads `canceling` (a live state) until its jobs acknowledge; `force=True` raises `Unsupported` naming `force_cancel` |
-| `dispatch` | `POST /projects/:path/pipeline` | `ref`, plus variables: the protocol's `workflow` travels as the `FORGE_WORKFLOW` variable and `inputs` as further variables, for the pipeline's own rules to route on. GitLab answers with the pipeline it created, and the backend returns its `id` |
+| `dispatch` | `POST /projects/:path/pipeline` | `ref` plus typed `inputs` JSON object (`{"workflow": workflow, ...}`), routed by `spec: inputs:` without requiring project-level pipeline-variable override permissions. GitLab answers with the pipeline it created, and the backend returns its `id` |
+
+## Schedules
+
+| Method | GitLab | Semantics |
+| --- | --- | --- |
+| `list` | `GET /projects/:path/pipeline_schedules`, `GET /projects/:path/pipeline_schedules/:id` | every schedule, each read once more for its typed `inputs` (`[{"name": ..., "value": ...}]`) |
+| `ensure` | `POST /projects/:path/pipeline_schedules`, `PUT /projects/:path/pipeline_schedules/:id` | idempotent create-or-update by `description`, sending typed `"inputs": [{"name": k, "value": v}]` (and `{"name": k, "destroy": true}` for removed inputs) directly in the schedule payload |
+| `delete` | `DELETE /projects/:path/pipeline_schedules/:id` | deletes by `description`; False when absent |
 
 ## Releases
 

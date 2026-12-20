@@ -9,7 +9,6 @@ test double.
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import urllib.error
 import urllib.request
@@ -261,7 +260,7 @@ def test_gitea_cancel_below_the_floor_names_the_version() -> None:
     forge = GiteaForge(
         "http://g.invalid/api/v1", token="t", opener=ReplayOpener(cassette)
     )
-    with pytest.raises(Unsupported, match=re.escape("1.27.4")):
+    with pytest.raises(Unsupported, match=r"1\.27\.4.*28\.0"):
         forge.repository("o", "r").checks.cancel_run(1)
 
 
@@ -797,7 +796,8 @@ def test_github_job_annotations_paginates_and_propagates_errors() -> None:
 
 
 def test_gitlab_jobs_carries_failure_reason() -> None:
-    url = "https://gitlab.invalid/api/v4/projects/acme%2Fexample/pipelines/12/jobs?page=1&per_page=50"
+    jobs_url = "https://gitlab.invalid/api/v4/projects/acme%2Fexample/pipelines/12/jobs?page=1&per_page=50"
+    bridges_url = "https://gitlab.invalid/api/v4/projects/acme%2Fexample/pipelines/12/bridges?page=1&per_page=50"
     payload = [
         {
             "id": 101,
@@ -814,7 +814,14 @@ def test_gitlab_jobs_carries_failure_reason() -> None:
             "failure_reason": None,
         },
     ]
-    opener = ReplayOpener(Cassette([_exchange("GET", url, 200, json.dumps(payload))]))
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange("GET", jobs_url, 200, json.dumps(payload)),
+                _exchange("GET", bridges_url, 200, "[]"),
+            ]
+        )
+    )
     forge = GitlabForge("https://gitlab.invalid/api/v4", token="t", opener=opener)
     jobs = forge.repository("acme", "example").checks.jobs(12)
     opener.verify_exhausted()
@@ -951,146 +958,42 @@ def test_github_jobs_refreshes_stale_in_progress_job_after_complete_job_step() -
     ]
 
 
-def test_gitlab_schedule_ensure_relaxes_no_one_allowed_override_role() -> None:
-    """Relax GitLab's 'no_one_allowed' override role on schedule variable 403."""
+def test_gitlab_typed_inputs_without_project_setting_mutation() -> None:
+    """GitLab 18.2+ dispatch & schedules use typed inputs without override writes."""
+    from livery.forge import RepoConfig
+
     base = f"{_GL}/projects/acme%2Fws"
     sched_url = f"{base}/pipeline_schedules/4631428"
-    vars_url = f"{sched_url}/variables"
+    list_url = f"{base}/pipeline_schedules?page=1&per_page=50"
     role_key = "ci_pipeline_variables_minimum_override_role"
-    no_one = json.dumps({role_key: "no_one_allowed"})
-    maintainer = json.dumps({role_key: "maintainer"})
-    empty_sched = json.dumps(
-        {
-            "id": 4631428,
-            "description": "workshop: scheduled",
-            "ref": "main",
-            "cron": "17 4 * * *",
-            "active": True,
-            "variables": [],
-        }
-    )
-    filled_sched = json.dumps(
-        {
-            "id": 4631428,
-            "description": "workshop: scheduled",
-            "ref": "main",
-            "cron": "17 4 * * *",
-            "active": True,
-            "variables": [{"key": "FORGE_WORKFLOW", "value": "scheduled.yml"}],
-        }
-    )
-    sched_req = json.dumps(
-        {
-            "description": "workshop: scheduled",
-            "ref": "main",
-            "cron": "17 4 * * *",
-            "active": True,
-        }
-    )
-    var_req = json.dumps({"key": "FORGE_WORKFLOW", "value": "scheduled.yml"})
-    opener = ReplayOpener(
-        Cassette(
-            [
-                _exchange(
-                    "GET", f"{base}/pipeline_schedules?page=1&per_page=50", 200, "[]"
-                ),
-                _exchange(
-                    "POST",
-                    f"{base}/pipeline_schedules",
-                    201,
-                    empty_sched,
-                    request_body=sched_req,
-                ),
-                _exchange("GET", sched_url, 200, empty_sched),
-                _exchange(
-                    "POST",
-                    vars_url,
-                    403,
-                    '{"message":"403 Forbidden"}',
-                    request_body=var_req,
-                ),
-                _exchange("GET", base, 200, no_one),
-                _exchange("PUT", base, 200, maintainer, request_body=maintainer),
-                _exchange(
-                    "POST",
-                    vars_url,
-                    201,
-                    '{"key":"FORGE_WORKFLOW","value":"scheduled.yml"}',
-                    request_body=var_req,
-                ),
-                _exchange("GET", sched_url, 200, filled_sched),
-            ]
-        )
-    )
-    forge = GitlabForge(_GL, token="t", opener=opener)
-    sched = forge.repository("acme", "ws").schedule.ensure(
-        "workshop: scheduled",
-        ref="main",
-        cron="17 4 * * *",
-        variables={"FORGE_WORKFLOW": "scheduled.yml"},
-    )
-    opener.verify_exhausted()
-    assert sched.variables == (("FORGE_WORKFLOW", "scheduled.yml"),)
 
-    # Unrelated 403 (role already allows variables) propagates unchanged.
-    denied_opener = ReplayOpener(
+    # 1. configure leaves ci_pipeline_variables_minimum_override_role untouched.
+    squash_req = json.dumps({"squash_option": "always"})
+    config_opener = ReplayOpener(
         Cassette(
             [
                 _exchange(
-                    "GET",
-                    f"{base}/pipeline_schedules?page=1&per_page=50",
+                    "PUT",
+                    base,
                     200,
-                    f"[{empty_sched}]",
+                    json.dumps({role_key: "no_one_allowed"}),
+                    request_body=squash_req,
                 ),
-                _exchange("GET", sched_url, 200, empty_sched),
-                _exchange(
-                    "POST",
-                    vars_url,
-                    403,
-                    '{"message":"403 Forbidden"}',
-                    request_body=var_req,
-                ),
-                _exchange("GET", base, 200, maintainer),
             ]
         )
     )
-    denied_forge = GitlabForge(_GL, token="t", opener=denied_opener)
-    with pytest.raises(ForgeError, match="HTTP 403"):
-        denied_forge.repository("acme", "ws").schedule.ensure(
-            "workshop: scheduled",
-            ref="main",
-            cron="17 4 * * *",
-            variables={"FORGE_WORKFLOW": "scheduled.yml"},
-        )
-    denied_opener.verify_exhausted()
+    GitlabForge(_GL, token="t", opener=config_opener).repository(
+        "acme", "ws"
+    ).configure(RepoConfig(squash_only=True))
+    config_opener.verify_exhausted()
 
-
-def test_gitlab_dispatch_relaxes_no_one_allowed_and_explains_insufficient_role() -> (
-    None
-):
-    """Relax 'no_one_allowed' on dispatch 403 or explain insufficient role."""
-    base = f"{_GL}/projects/acme%2Fws"
-    role_key = "ci_pipeline_variables_minimum_override_role"
-    no_one = json.dumps({role_key: "no_one_allowed"})
-    maintainer = json.dumps({role_key: "maintainer"})
+    # 2. dispatch sends typed inputs and never mutates project settings on 403.
     dispatch_req = json.dumps(
-        {
-            "ref": "main",
-            "variables": [{"key": "FORGE_WORKFLOW", "value": "release.yml"}],
-        }
+        {"ref": "main", "inputs": {"workflow": "release.yml", "ref": "abc123"}}
     )
-    opener = ReplayOpener(
+    dispatch_opener = ReplayOpener(
         Cassette(
             [
-                _exchange(
-                    "POST",
-                    f"{base}/pipeline",
-                    403,
-                    '{"message":"403 Forbidden"}',
-                    request_body=dispatch_req,
-                ),
-                _exchange("GET", base, 200, no_one),
-                _exchange("PUT", base, 200, maintainer, request_body=maintainer),
                 _exchange(
                     "POST",
                     f"{base}/pipeline",
@@ -1098,84 +1001,387 @@ def test_gitlab_dispatch_relaxes_no_one_allowed_and_explains_insufficient_role()
                     '{"id": 99}',
                     request_body=dispatch_req,
                 ),
-            ]
-        )
-    )
-    forge = GitlabForge(_GL, token="t", opener=opener)
-    assert (
-        forge.repository("acme", "ws").checks.dispatch("release.yml", ref="main") == 99
-    )
-    opener.verify_exhausted()
-
-    low_priv_opener = ReplayOpener(
-        Cassette(
-            [
                 _exchange(
                     "POST",
                     f"{base}/pipeline",
                     403,
                     '{"message":"403 Forbidden"}',
-                    request_body=dispatch_req,
-                ),
-                _exchange("GET", base, 200, no_one),
-                _exchange(
-                    "PUT",
-                    base,
-                    403,
-                    '{"message":"403 Forbidden"}',
-                    request_body=maintainer,
+                    request_body=json.dumps(
+                        {"ref": "main", "inputs": {"workflow": "release.yml"}}
+                    ),
                 ),
             ]
         )
     )
-    low_priv_forge = GitlabForge(_GL, token="t", opener=low_priv_opener)
-    with pytest.raises(
-        ForgeError, match="ci_pipeline_variables_minimum_override_role='no_one_allowed'"
-    ):
-        low_priv_forge.repository("acme", "ws").checks.dispatch(
-            "release.yml", ref="main"
+    dispatch_repo = GitlabForge(_GL, token="t", opener=dispatch_opener).repository(
+        "acme", "ws"
+    )
+    assert (
+        dispatch_repo.checks.dispatch(
+            "release.yml", ref="main", inputs={"ref": "abc123"}
         )
-    low_priv_opener.verify_exhausted()
+        == 99
+    )
+    with pytest.raises(ForgeError, match="HTTP 403"):
+        dispatch_repo.checks.dispatch("release.yml", ref="main")
+    dispatch_opener.verify_exhausted()
+
+    # 3. schedule.ensure creates with typed inputs, skips unchanged updates,
+    #    destroys stale inputs on sync, and preserves existing inputs when inputs=None.
+    created_sched = json.dumps(
+        {
+            "id": 4631428,
+            "description": "workshop: audit",
+            "ref": "main",
+            "cron": "17 4 * * *",
+            "active": True,
+            "inputs": [
+                {"name": "workflow", "value": "audit.yml"},
+                {"name": "stale", "value": "old"},
+            ],
+        }
+    )
+    synced_sched = json.dumps(
+        {
+            "id": 4631428,
+            "description": "workshop: audit",
+            "ref": "main",
+            "cron": "17 4 * * *",
+            "active": True,
+            "inputs": [{"name": "workflow", "value": "balance.yml"}],
+        }
+    )
+    moved_sched = json.dumps(
+        {
+            "id": 4631428,
+            "description": "workshop: audit",
+            "ref": "main",
+            "cron": "7 5 * * *",
+            "active": True,
+            "inputs": [{"name": "workflow", "value": "balance.yml"}],
+        }
+    )
+    bare_sched = json.dumps(
+        {
+            "id": 4631429,
+            "description": "workshop: bare",
+            "ref": "main",
+            "cron": "0 0 * * *",
+            "active": True,
+            "inputs": [],
+        }
+    )
+    sched_opener = ReplayOpener(
+        Cassette(
+            [
+                # Create with typed inputs
+                _exchange("GET", list_url, 200, "[]"),
+                _exchange(
+                    "POST",
+                    f"{base}/pipeline_schedules",
+                    201,
+                    created_sched,
+                    request_body=json.dumps(
+                        {
+                            "description": "workshop: audit",
+                            "ref": "main",
+                            "cron": "17 4 * * *",
+                            "active": True,
+                            "inputs": [
+                                {"name": "workflow", "value": "audit.yml"},
+                                {"name": "stale", "value": "old"},
+                            ],
+                        }
+                    ),
+                ),
+                _exchange("GET", sched_url, 200, created_sched),
+                # Idempotent no-op when metadata and inputs already match
+                _exchange("GET", list_url, 200, f"[{created_sched}]"),
+                _exchange("GET", sched_url, 200, created_sched),
+                # Sync: change workflow input and destroy stale input
+                _exchange("GET", list_url, 200, f"[{created_sched}]"),
+                _exchange("GET", sched_url, 200, created_sched),
+                _exchange(
+                    "PUT",
+                    sched_url,
+                    200,
+                    synced_sched,
+                    request_body=json.dumps(
+                        {
+                            "ref": "main",
+                            "cron": "17 4 * * *",
+                            "active": True,
+                            "inputs": [
+                                {"name": "workflow", "value": "balance.yml"},
+                                {"name": "stale", "destroy": True},
+                            ],
+                        }
+                    ),
+                ),
+                _exchange("GET", sched_url, 200, synced_sched),
+                # Update cron with inputs=None leaves existing inputs untouched
+                _exchange("GET", list_url, 200, f"[{synced_sched}]"),
+                _exchange("GET", sched_url, 200, synced_sched),
+                _exchange(
+                    "PUT",
+                    sched_url,
+                    200,
+                    moved_sched,
+                    request_body=json.dumps(
+                        {"ref": "main", "cron": "7 5 * * *", "active": True}
+                    ),
+                ),
+                _exchange("GET", sched_url, 200, moved_sched),
+                # Create without inputs omits the inputs key
+                _exchange("GET", list_url, 200, f"[{moved_sched}]"),
+                _exchange(
+                    "POST",
+                    f"{base}/pipeline_schedules",
+                    201,
+                    bare_sched,
+                    request_body=json.dumps(
+                        {
+                            "description": "workshop: bare",
+                            "ref": "main",
+                            "cron": "0 0 * * *",
+                            "active": True,
+                        }
+                    ),
+                ),
+                _exchange("GET", f"{base}/pipeline_schedules/4631429", 200, bare_sched),
+            ]
+        )
+    )
+    sched_repo = GitlabForge(_GL, token="t", opener=sched_opener).repository(
+        "acme", "ws"
+    )
+    created = sched_repo.schedule.ensure(
+        "workshop: audit",
+        ref="main",
+        cron="17 4 * * *",
+        inputs={"workflow": "audit.yml", "stale": "old"},
+    )
+    assert created.inputs == (("workflow", "audit.yml"), ("stale", "old"))
+    same = sched_repo.schedule.ensure(
+        "workshop: audit",
+        ref="main",
+        cron="17 4 * * *",
+        inputs={"workflow": "audit.yml", "stale": "old"},
+    )
+    assert same == created
+    synced = sched_repo.schedule.ensure(
+        "workshop: audit",
+        ref="main",
+        cron="17 4 * * *",
+        inputs={"workflow": "balance.yml"},
+    )
+    assert synced.inputs == (("workflow", "balance.yml"),)
+    moved = sched_repo.schedule.ensure(
+        "workshop: audit",
+        ref="main",
+        cron="7 5 * * *",
+    )
+    assert moved.cron == "7 5 * * *"
+    assert moved.inputs == (("workflow", "balance.yml"),)
+    bare = sched_repo.schedule.ensure(
+        "workshop: bare",
+        ref="main",
+        cron="0 0 * * *",
+    )
+    assert bare.inputs == ()
+    sched_opener.verify_exhausted()
 
 
-def test_gitlab_configure_upgrades_no_one_allowed_without_downgrading_developer() -> (
+def test_gitlab_jobs_traverses_bridges_and_surfaces_pending_and_failed_bridges() -> (
     None
 ):
-    """Upgrade 'no_one_allowed' to 'maintainer' without downgrading 'developer'."""
-    from livery.forge import RepoConfig
-
-    base = f"{_GL}/projects/acme%2Fws"
-    role_key = "ci_pipeline_variables_minimum_override_role"
-    no_one = json.dumps({role_key: "no_one_allowed"})
-    maintainer = json.dumps({role_key: "maintainer"})
-    squash_req = json.dumps({"squash_option": "always"})
-    upgrade_opener = ReplayOpener(
-        Cassette(
-            [
-                _exchange("PUT", base, 200, no_one, request_body=squash_req),
-                _exchange("PUT", base, 200, maintainer, request_body=maintainer),
-            ]
-        )
-    )
-    GitlabForge(_GL, token="t", opener=upgrade_opener).repository(
-        "acme", "ws"
-    ).configure(RepoConfig(squash_only=True))
-    upgrade_opener.verify_exhausted()
-
-    keep_opener = ReplayOpener(
+    """GitLab checks.jobs traverses /bridges and surfaces uncreated/failed bridges."""
+    base = f"{_GL}/projects/acme%2Fws/pipelines"
+    parent_jobs = [
+        {
+            "id": 10,
+            "name": "plan",
+            "status": "success",
+            "started_at": "2026-12-20T00:00:00Z",
+            "finished_at": "2026-12-20T00:00:10Z",
+            "failure_reason": None,
+        }
+    ]
+    bridges = [
+        # (a) active/completed child pipeline with jobs
+        {
+            "id": 20,
+            "name": "child-ci",
+            "status": "success",
+            "downstream_pipeline": {"id": 500, "status": "success"},
+        },
+        # (b) downstream_pipeline: null with status: failed (broken child YAML)
+        {
+            "id": 21,
+            "name": "child-broken-yaml",
+            "status": "failed",
+            "started_at": "2026-12-20T00:00:11Z",
+            "finished_at": "2026-12-20T00:00:12Z",
+            "failure_reason": "downstream_pipeline_creation_failed",
+            "downstream_pipeline": None,
+        },
+        # (c) downstream_pipeline: null with status: pending (queued bridge)
+        {
+            "id": 22,
+            "name": "child-pending",
+            "status": "pending",
+            "downstream_pipeline": None,
+        },
+        # (d) downstream_pipeline with 0 jobs and failed bridge -> keep visible
+        {
+            "id": 23,
+            "name": "child-empty-failed",
+            "status": "failed",
+            "failure_reason": "data_integrity_failure",
+            "downstream_pipeline": {"id": 501, "status": "failed"},
+        },
+        # (e) downstream_pipeline with 0 jobs and running bridge -> keep visible
+        {
+            "id": 24,
+            "name": "child-empty-running",
+            "status": "running",
+            "downstream_pipeline": {"id": 502, "status": "running"},
+        },
+        # (f) downstream_pipeline with 0 jobs and skipped bridge -> omit
+        {
+            "id": 25,
+            "name": "child-empty-skipped",
+            "status": "skipped",
+            "downstream_pipeline": {"id": 503, "status": "skipped"},
+        },
+    ]
+    child_500_jobs = [
+        {
+            "id": 5001,
+            "name": "static",
+            "status": "success",
+            "started_at": "2026-12-20T00:00:12Z",
+            "finished_at": "2026-12-20T00:00:30Z",
+        },
+        {
+            "id": 5002,
+            "name": "gate",
+            "status": "running",
+            "started_at": "2026-12-20T00:00:31Z",
+            "finished_at": None,
+        },
+    ]
+    opener = ReplayOpener(
         Cassette(
             [
                 _exchange(
-                    "PUT",
-                    base,
+                    "GET",
+                    f"{base}/100/jobs?page=1&per_page=50",
                     200,
-                    json.dumps({role_key: "developer"}),
-                    request_body=squash_req,
+                    json.dumps(parent_jobs),
                 ),
+                _exchange(
+                    "GET",
+                    f"{base}/100/bridges?page=1&per_page=50",
+                    200,
+                    json.dumps(bridges),
+                ),
+                _exchange(
+                    "GET",
+                    f"{base}/500/jobs?page=1&per_page=50",
+                    200,
+                    json.dumps(child_500_jobs),
+                ),
+                _exchange("GET", f"{base}/501/jobs?page=1&per_page=50", 200, "[]"),
+                _exchange("GET", f"{base}/502/jobs?page=1&per_page=50", 200, "[]"),
+                _exchange("GET", f"{base}/503/jobs?page=1&per_page=50", 200, "[]"),
             ]
         )
     )
-    GitlabForge(_GL, token="t", opener=keep_opener).repository("acme", "ws").configure(
-        RepoConfig(squash_only=True)
+    forge = GitlabForge(_GL, token="t", opener=opener)
+    jobs = forge.repository("acme", "ws").checks.jobs(100)
+    opener.verify_exhausted()
+    assert [(j.id, j.name, j.status, j.conclusion, j.failure_reason) for j in jobs] == [
+        (10, "plan", "completed", "success", ""),
+        (5001, "static", "completed", "success", ""),
+        (5002, "gate", "running", "", ""),
+        (
+            21,
+            "child-broken-yaml",
+            "completed",
+            "failure",
+            "downstream_pipeline_creation_failed",
+        ),
+        (22, "child-pending", "queued", "", ""),
+        (23, "child-empty-failed", "completed", "failure", "data_integrity_failure"),
+        (24, "child-empty-running", "running", "", ""),
+    ]
+
+
+def test_gitlab_rerun_cascades_to_failed_and_canceled_child_pipelines() -> None:
+    """GitLab checks.rerun retries failed and canceled downstream child pipelines."""
+    base = f"{_GL}/projects/acme%2Fws/pipelines"
+    bridges = [
+        {
+            "id": 30,
+            "status": "failed",
+            "downstream_pipeline": {"id": 600, "status": "failed"},
+        },
+        {
+            "id": 31,
+            "status": "canceled",
+            "downstream_pipeline": {"id": 601, "status": "canceled"},
+        },
+        {
+            "id": 32,
+            "status": "success",
+            "downstream_pipeline": {"id": 602, "status": "success"},
+        },
+        {"id": 33, "status": "failed", "downstream_pipeline": None},
+    ]
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange("GET", f"{base}/200", 200, '{"id": 200, "status": "failed"}'),
+                _exchange("POST", f"{base}/200/retry", 201, '{"id": 200}'),
+                _exchange(
+                    "GET",
+                    f"{base}/200/bridges?page=1&per_page=50",
+                    200,
+                    json.dumps(bridges),
+                ),
+                _exchange("POST", f"{base}/600/retry", 201, '{"id": 600}'),
+                _exchange("POST", f"{base}/601/retry", 201, '{"id": 601}'),
+            ]
+        )
     )
-    keep_opener.verify_exhausted()
+    forge = GitlabForge(_GL, token="t", opener=opener)
+    forge.repository("acme", "ws").checks.rerun(200)
+    opener.verify_exhausted()
+
+
+def test_fake_schedule_ensure_syncs_and_preserves_inputs() -> None:
+    """FakeForge.schedule.ensure syncs provided inputs and preserves on None."""
+    from livery.forge.testing import FakeForge
+
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "ws")
+    bare = repo.schedule.ensure("workshop: bare", ref="main", cron="0 0 * * *")
+    assert bare.inputs == ()
+    created = repo.schedule.ensure(
+        "workshop: audit",
+        ref="main",
+        cron="17 4 * * *",
+        inputs={"workflow": "audit.yml", "stale": "old"},
+    )
+    assert created.inputs == (("workflow", "audit.yml"), ("stale", "old"))
+    preserved = repo.schedule.ensure("workshop: audit", ref="main", cron="7 5 * * *")
+    assert preserved.id == created.id
+    assert preserved.inputs == (("workflow", "audit.yml"), ("stale", "old"))
+    synced = repo.schedule.ensure(
+        "workshop: audit",
+        ref="main",
+        cron="7 5 * * *",
+        inputs={"workflow": "balance.yml"},
+    )
+    assert synced.inputs == (("workflow", "balance.yml"),)

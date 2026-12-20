@@ -1704,7 +1704,7 @@ class _FakeSchedules:
         *,
         ref: str,
         cron: str,
-        variables: Mapping[str, str] | None = None,
+        inputs: Mapping[str, str] | None = None,
     ) -> Schedule:
         """Create or update the schedule described *description*."""
         schedules = self._require()
@@ -1714,8 +1714,10 @@ class _FakeSchedules:
                 f"ref {ref} does not exist in {self._owner}/{self._name}", status=400
             )
         held = schedules.get(description)
-        merged = dict(held.variables) if held else {}
-        merged.update(variables or {})
+        if inputs is None:
+            resolved = held.inputs if held else ()
+        else:
+            resolved = tuple(inputs.items())
         fresh = max((item.id for item in schedules.values()), default=0) + 1
         schedule = Schedule(
             id=held.id if held else fresh,
@@ -1723,7 +1725,7 @@ class _FakeSchedules:
             ref=ref,
             cron=cron,
             active=True,
-            variables=tuple(merged.items()),
+            inputs=resolved,
         )
         schedules[description] = schedule
         return schedule

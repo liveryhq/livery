@@ -127,6 +127,7 @@ def test_python_conforms(clause: Clause, tmp_path: Path) -> None:
         "layering.runner-terminal",
         "lint.no-kill-zero",
         "lint.path-sort",
+        "lint.platform-scoping",
     ]
     subject = Subject("livery.extensions.python", sets=(("python",),), steps=steps)
     assert clause.judge(subject) == []

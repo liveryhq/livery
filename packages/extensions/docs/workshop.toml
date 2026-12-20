@@ -48,3 +48,6 @@ floor = "0.4.0"
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.docs"
+
+[ci]
+platform-neutral = true

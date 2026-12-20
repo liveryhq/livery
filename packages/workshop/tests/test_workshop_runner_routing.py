@@ -658,18 +658,39 @@ def test_run_point_exports_fm_ci_runner_and_runner_env(
 
 
 def test_codeowners_protects_packages_declaring_ci_runners(tmp_path: Path) -> None:
-    """Packages declaring [ci] runners are guarded by root owners in CODEOWNERS."""
+    """Per-package [ci] runners project into guarded .workshop-governance.toml."""
+    import tomllib
+
+    from livery.workshop._templates import apply_generated, project_drift
+
     work, _store = _init_repo(tmp_path, with_owners=True)
     priv = _governance.privileged_paths(work)
-    assert "/packages/cuda/workshop.toml" in priv
-    assert "/packages/coreml/workshop.toml" in priv
-    assert "/packages/core/workshop.toml" not in priv
+    assert f"/{_governance.GOVERNANCE_MANIFEST}" in priv
+    assert not any(
+        p.startswith("/packages/") and p.endswith("/workshop.toml") for p in priv
+    )
 
     co = _governance.codeowners_file(work)
     assert co is not None
-    assert "/packages/cuda/workshop.toml @alice" in co.content
-    assert "/packages/coreml/workshop.toml @alice" in co.content
+    assert f"/{_governance.GOVERNANCE_MANIFEST} @alice" in co.content
+    assert "/packages/cuda/workshop.toml" not in co.content
+    assert "/packages/coreml/workshop.toml" not in co.content
     assert "/packages/core/workshop.toml" not in co.content
+
+    manifest = _governance.governance_manifest_file(work)
+    assert manifest is not None
+    parsed = tomllib.loads(manifest)
+    assert parsed["package-ci"] == {
+        "packages/coreml": {"runners": ["macos"]},
+        "packages/cuda": {"runners": ["linux-gpu", "windows", "macos"]},
+    }
+    apply_generated(work)
+    assert project_drift(work) == []
+    (work / "packages/cuda/workshop.toml").write_text(
+        'name = "demo-cuda"\nextensions = []\n[ci]\nrunners = ["linux"]\n',
+        encoding="utf-8",
+    )
+    assert any(_governance.GOVERNANCE_MANIFEST in line for line in project_drift(work))
 
     # Workspace without per-package [ci] runners adds no package workshop.toml lines.
     plain_root = tmp_path / "plain"
@@ -684,3 +705,235 @@ def test_codeowners_protects_packages_declaring_ci_runners(tmp_path: Path) -> No
     assert not any(
         p.startswith("/packages/") and p.endswith("/workshop.toml") for p in plain_priv
     )
+
+
+def test_platform_neutral_leg_scoping_local_audit_pr_degrade_and_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Platform-neutral packages scope to primary in PR/check, all in suite/local."""
+    from datetime import UTC, datetime, timedelta
+
+    from livery.workshop import _graph, _packages
+    from livery.workshop._runners import (
+        filter_test_files_for_leg,
+        package_runs_test_routes_only_on_leg,
+        test_file_runs_on_leg,
+    )
+
+    work, _store = _init_repo(
+        tmp_path,
+        root_ci=(
+            'runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
+            "pull-request-runners = [\n"
+            '  "ubuntu-latest", "macos-latest", "windows-latest"\n'
+            "]\n"
+            'python-versions = ["3.14"]\n'
+            "timing = false\n"
+        ),
+        packages={
+            "core": "",
+            "neutral": "[ci]\nplatform-neutral = true\n",
+            "routed": (
+                "[ci]\nplatform-neutral = true\n"
+                '[[ci.test-routes]]\npaths = ["tests/test_win.py"]\n'
+                'runners = ["ubuntu-latest", "windows-latest"]\n'
+            ),
+            "primary-route": (
+                "[ci]\nplatform-neutral = true\n"
+                '[[ci.test-routes]]\npaths = ["tests/test_linux.py"]\n'
+                'runners = ["ubuntu-latest"]\n'
+            ),
+            "maconly": '[ci]\nrunners = ["macos-latest"]\n',
+        },
+    )
+    pkgs = discover_packages(work)
+    by_path = {p.path: p for p in pkgs}
+    ci = {
+        "runners": ["ubuntu-latest", "macos-latest", "windows-latest"],
+        "pull-request-runners": ["ubuntu-latest", "macos-latest", "windows-latest"],
+    }
+
+    # is_platform_neutral accounts for non-primary test-routes and explicit runners.
+    assert _packages.is_platform_neutral(by_path["packages/core"]) is False
+    assert _packages.is_platform_neutral(by_path["packages/neutral"]) is True
+    assert _packages.is_platform_neutral(by_path["packages/maconly"]) is False
+    assert _packages.is_platform_neutral(by_path["packages/primary-route"]) is True
+    assert _packages.is_platform_neutral(by_path["packages/routed"]) is False
+    assert (
+        _packages.is_platform_neutral(
+            by_path["packages/routed"], ignore_test_routes=True
+        )
+        is True
+    )
+
+    # classify_pr_changes never drops routed non-primary runners on packages/routed,
+    # while primary-only routes and pure platform-neutral packages still narrow.
+    assert (
+        _graph.classify_pr_changes(work, pkgs, ["packages/routed/src/routed.py"]).tier
+        == "full"
+    )
+    assert (
+        _graph.classify_pr_changes(
+            work, pkgs, ["packages/primary-route/src/primary-route.py"]
+        ).tier
+        == "platform-neutral"
+    )
+    assert (
+        _graph.classify_pr_changes(work, pkgs, ["packages/neutral/src/neutral.py"]).tier
+        == "platform-neutral"
+    )
+
+    # Outside CI: platform-neutral packages ALWAYS run on every local host OS!
+    for host in ("linux", "darwin", "win32"):
+        kept_local = filter_packages_for_leg(work, pkgs, run=None, local_os=host)
+        kept_paths = [p.path for p in kept_local]
+        assert "packages/neutral" in kept_paths
+        assert "packages/routed" in kept_paths
+        assert "packages/primary-route" in kept_paths
+        assert ("packages/maconly" in kept_paths) == (host == "darwin")
+
+    # PR / queue / check / test CI legs: neutral main suite runs ONLY on primary!
+    for event, ref, prefix in (
+        ("pull_request", "refs/pull/9/merge", "check"),
+        ("push", "refs/heads/livery-queue/1", "check"),
+        ("pull_request", "refs/pull/9/merge", "test"),
+    ):
+        run_u = RunContext(
+            "github", "1", event, ref, leg=f"{prefix}-ubuntu-latest-3.14"
+        )
+        run_m = RunContext("github", "1", event, ref, leg=f"{prefix}-macos-latest-3.14")
+        run_w = RunContext(
+            "github", "1", event, ref, leg=f"{prefix}-windows-latest-3.14"
+        )
+        assert [p.path for p in filter_packages_for_leg(work, pkgs, run=run_u)] == [
+            "packages/core",
+            "packages/neutral",
+            "packages/primary-route",
+            "packages/routed",
+        ]
+        assert [p.path for p in filter_packages_for_leg(work, pkgs, run=run_m)] == [
+            "packages/core",
+            "packages/maconly",
+        ]
+        assert [p.path for p in filter_packages_for_leg(work, pkgs, run=run_w)] == [
+            "packages/core",
+        ]
+        # include_test_routes=True brings in packages/routed ONLY on windows-latest.
+        assert [
+            p.path
+            for p in filter_packages_for_leg(
+                work, pkgs, run=run_w, include_test_routes=True
+            )
+        ] == ["packages/core", "packages/routed"]
+        assert (
+            package_runs_test_routes_only_on_leg(
+                by_path["packages/routed"], ci, run=run_w
+            )
+            is True
+        )
+        assert (
+            package_runs_test_routes_only_on_leg(
+                by_path["packages/routed"], ci, run=run_m
+            )
+            is False
+        )
+        assert (
+            test_file_runs_on_leg(
+                by_path["packages/routed"], "tests/test_win.py", ci, run=run_w
+            )
+            is True
+        )
+        assert (
+            test_file_runs_on_leg(
+                by_path["packages/routed"], "tests/test_other.py", ci, run=run_w
+            )
+            is False
+        )
+        kept_files, skipped_files = filter_test_files_for_leg(
+            work,
+            by_path["packages/routed"],
+            ("tests/test_win.py", "tests/test_other.py"),
+            run=run_w,
+        )
+        assert kept_files == ("tests/test_win.py",)
+        assert skipped_files == ("tests/test_other.py",)
+
+    # Full-audit / suite / scheduled runs: platform-neutral runs on ALL root runners!
+    for audit_run, audit_leg in (
+        (
+            RunContext(
+                "github",
+                "2",
+                "schedule",
+                "refs/heads/main",
+                leg="suite-macos-latest-3.14",
+            ),
+            "",
+        ),
+        (
+            RunContext(
+                "github",
+                "2",
+                "workflow_dispatch",
+                "refs/heads/main",
+                leg="suite-windows-latest-3.14",
+            ),
+            "",
+        ),
+        (
+            RunContext(
+                "github",
+                "2",
+                "schedule",
+                "refs/heads/main",
+                leg="check-macos-latest-3.14",
+            ),
+            "",
+        ),
+        (None, "suite-windows-latest-3.14"),
+    ):
+        kept_audit = [
+            p.path
+            for p in filter_packages_for_leg(work, pkgs, run=audit_run, leg=audit_leg)
+        ]
+        assert "packages/neutral" in kept_audit
+        assert "packages/routed" in kept_audit
+
+    # WORKSHOP_TRIGGER=audit also runs across all runners.
+    monkeypatch.setenv("WORKSHOP_TRIGGER", "audit")
+    audit_env_run = RunContext(
+        "github",
+        "3",
+        "workflow_dispatch",
+        "refs/heads/main",
+        leg="check-windows-latest-3.14",
+    )
+    assert "packages/neutral" in [
+        p.path for p in filter_packages_for_leg(work, pkgs, run=audit_env_run)
+    ]
+    monkeypatch.delenv("WORKSHOP_TRIGGER", raising=False)
+
+    # Degraded failover: when ubuntu-latest is skipped via LIVERY_SKIP_RUNNERS,
+    # primary_ci_runner fails over to macos-latest automatically!
+    future = (datetime.now(UTC) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    monkeypatch.setenv("LIVERY_SKIP_RUNNERS", f"ubuntu-latest@{future}")
+    pr_mac = RunContext(
+        "github",
+        "4",
+        "pull_request",
+        "refs/pull/9/merge",
+        leg="check-macos-latest-3.14",
+    )
+    pr_win = RunContext(
+        "github",
+        "4",
+        "pull_request",
+        "refs/pull/9/merge",
+        leg="check-windows-latest-3.14",
+    )
+    assert "packages/neutral" in [
+        p.path for p in filter_packages_for_leg(work, pkgs, run=pr_mac)
+    ]
+    assert "packages/neutral" not in [
+        p.path for p in filter_packages_for_leg(work, pkgs, run=pr_win)
+    ]

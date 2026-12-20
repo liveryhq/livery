@@ -417,9 +417,9 @@ class Run:
         workflow: The workflow that ran, as the forge names it. A
             workflow file name on GitHub and Gitea; on GitLab, which
             has one pipeline definition per repository, the pipeline's
-            name, which a document sets from ``$FORGE_WORKFLOW`` so a
-            dispatched pipeline carries the workflow asked for, and
-            empty for a pipeline the document does not name.
+            name, which a document sets from its typed ``workflow``
+            input so a dispatched pipeline carries the workflow asked
+            for, and empty for a pipeline the document does not name.
         head_sha: The commit the run checked.
         event: What triggered the run, in the forge's own vocabulary.
         status: Where the run is in its life.
@@ -749,8 +749,8 @@ class Schedule:
         ref: The branch the scheduled pipeline runs on.
         cron: When it runs, in cron's five fields, UTC.
         active: Whether the clock is on.
-        variables: The variables each scheduled pipeline starts with,
-            as (key, value) pairs in the forge's order.
+        inputs: The typed pipeline inputs each scheduled pipeline starts
+            with, as (name, value) pairs in the forge's order.
     """
 
     id: int
@@ -758,7 +758,7 @@ class Schedule:
     ref: str
     cron: str
     active: bool = True
-    variables: tuple[tuple[str, str], ...] = ()
+    inputs: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)

@@ -5,8 +5,9 @@ requests and issues are addressed by their per-project iid (which is
 the number a person sees, so the protocol's number is the iid and the
 global id never crosses the boundary), pipelines are the canonical CI
 answer rather than commit statuses, and the owner may be a group or
-subgroup path. The full endpoint mapping is the package's
-``docs/gitlab.md``.
+subgroup path. Server floor: GitLab 18.2 Free/CE (typed pipeline and
+schedule ``inputs`` plus ``/bridges`` child-pipeline traversal). The
+full endpoint mapping is the package's ``docs/gitlab.md``.
 
 Construction and the token rule: livery.forge.GitlabForge.connect
 resolves the server once, an explicit ``url`` beating the configured
@@ -1008,17 +1009,7 @@ class _GitlabRepository:
                 config.require_pipeline_success
             )
         if patch:
-            updated = self._client.request(self._base, method="PUT", data=patch)
-            if (
-                isinstance(updated, dict)
-                and updated.get("ci_pipeline_variables_minimum_override_role")
-                == "no_one_allowed"
-            ):
-                self._client.request(
-                    self._base,
-                    method="PUT",
-                    data={"ci_pipeline_variables_minimum_override_role": "maintainer"},
-                )
+            self._client.request(self._base, method="PUT", data=patch)
         if config.required_contexts is not None:
             raise Unsupported(
                 "GitLab protection cannot name required check contexts"
@@ -1959,9 +1950,9 @@ class _GitlabChecks:
         vocabulary: an API-, trigger-, or web-created pipeline reads
         as ``workflow_dispatch``, a push as ``push``, anything else
         verbatim. The pipeline's ``name`` is the run's workflow: a
-        document whose ``workflow: name`` is ``$FORGE_WORKFLOW`` names
-        a dispatched pipeline after the workflow the dispatch asked
-        for, and every other pipeline stays unnamed.
+        document setting ``workflow: name`` from its typed ``workflow``
+        input names a dispatched pipeline after the workflow the
+        dispatch asked for, and every other pipeline stays unnamed.
         """
         query = f"&sha={quote(head_sha, safe='')}" if head_sha else ""
         runs: list[Run] = []
@@ -2003,9 +1994,8 @@ class _GitlabChecks:
         result: dict[str, Any] = data
         return result
 
-    def jobs(self, run: int) -> tuple[Job, ...]:
-        """Every job of one pipeline."""
-        raw = self._client.paginate(
+    def _pipeline_jobs(self, run: int) -> list[dict[str, Any]]:
+        return self._client.paginate(
             lambda page: (
                 self._client.request(
                     f"{self._base}/pipelines/{run}/jobs?page={page}&per_page=50"
@@ -2014,20 +2004,41 @@ class _GitlabChecks:
             ),
             subject=f"{self._base}/pipelines/{run}/jobs",
         )
-        jobs = []
-        for entry in raw:
-            status, conclusion = _run_state(str(entry.get("status", "")))
-            jobs.append(
-                Job(
-                    id=int(entry["id"]),
-                    name=str(entry.get("name", "")),
-                    status=status,
-                    conclusion=conclusion,
-                    started_at=str(entry.get("started_at") or ""),
-                    completed_at=str(entry.get("finished_at") or ""),
-                    failure_reason=str(entry.get("failure_reason") or ""),
+
+    def _pipeline_bridges(self, run: int) -> list[dict[str, Any]]:
+        return self._client.paginate(
+            lambda page: (
+                self._client.request(
+                    f"{self._base}/pipelines/{run}/bridges?page={page}&per_page=50"
                 )
+                or []
+            ),
+            subject=f"{self._base}/pipelines/{run}/bridges",
+        )
+
+    def jobs(self, run: int) -> tuple[Job, ...]:
+        """Every job of one pipeline, traversing triggered child pipelines."""
+        jobs = [_as_job(entry) for entry in self._pipeline_jobs(run)]
+        for bridge in self._pipeline_bridges(run):
+            downstream = bridge.get("downstream_pipeline")
+            child_id = (
+                int(downstream["id"])
+                if isinstance(downstream, Mapping) and downstream.get("id") is not None
+                else None
             )
+            if child_id is None:
+                jobs.append(_as_job(bridge))
+                continue
+            child_jobs = [_as_job(entry) for entry in self._pipeline_jobs(child_id)]
+            if child_jobs:
+                jobs.extend(child_jobs)
+            else:
+                bridge_job = _as_job(bridge)
+                if (
+                    bridge_job.status != "completed"
+                    or bridge_job.conclusion == "failure"
+                ):
+                    jobs.append(bridge_job)
         return tuple(jobs)
 
     def job_log(self, job: int) -> str:
@@ -2043,7 +2054,7 @@ class _GitlabChecks:
         )
 
     def rerun(self, run: int, *, failed_only: bool = True) -> None:
-        """Retry the pipeline's failed jobs.
+        """Retry the pipeline's failed jobs and any failed downstream child pipelines.
 
         GitLab's retry covers failed and cancelled jobs, which is the
         ``failed_only`` contract; a whole-pipeline re-run under the
@@ -2058,6 +2069,16 @@ class _GitlabChecks:
                 status=409,
             )
         self._client.request(f"{self._base}/pipelines/{run}/retry", method="POST")
+        for bridge in self._pipeline_bridges(run):
+            downstream = bridge.get("downstream_pipeline")
+            if not isinstance(downstream, Mapping) or downstream.get("id") is None:
+                continue
+            child_status = str(downstream.get("status", ""))
+            if child_status in ("failed", "canceled"):
+                child_id = int(downstream["id"])
+                self._client.request(
+                    f"{self._base}/pipelines/{child_id}/retry", method="POST"
+                )
 
     def cancel_run(self, run: int, *, force: bool = False) -> None:
         """Cancel the pipeline; ``force`` is declined by name.
@@ -2083,81 +2104,43 @@ class _GitlabChecks:
     ) -> int:
         """Trigger the project's pipeline on *ref*; return the pipeline's id.
 
-        GitLab has one pipeline definition per project; *workflow*
-        travels as the ``FORGE_WORKFLOW`` variable for the pipeline's
-        own rules to route on, and *inputs* as further variables.
-        GitLab answers with the pipeline it created, so its id comes
-        back.
+        GitLab 18.2+ routes pipelines on typed ``spec: inputs:`` without
+        requiring project-level pipeline-variable overrides: *workflow*
+        travels as the ``workflow`` input alongside any caller *inputs*
+        in the JSON ``inputs`` object. GitLab answers with the pipeline
+        it created, so its id comes back.
         """
-        variables = [{"key": "FORGE_WORKFLOW", "value": workflow}]
-        variables += [
-            {"key": key, "value": value} for key, value in (inputs or {}).items()
-        ]
-        payload: dict[str, Any] = {"ref": ref, "variables": variables}
-        try:
-            created = self._client.request(
-                f"{self._base}/pipeline",
-                method="POST",
-                data=payload,
-            )
-        except ForgeError as exc:
-            if not _relax_pipeline_variable_override(self._client, self._base, exc):
-                raise
-            created = self._client.request(
-                f"{self._base}/pipeline",
-                method="POST",
-                data=payload,
-            )
+        pipeline_inputs: dict[str, str] = {"workflow": workflow}
+        if inputs:
+            pipeline_inputs.update(inputs)
+        payload: dict[str, Any] = {"ref": ref, "inputs": pipeline_inputs}
+        created = self._client.request(
+            f"{self._base}/pipeline",
+            method="POST",
+            data=payload,
+        )
         assert created is not None
         return int(created["id"])
 
 
-def _relax_pipeline_variable_override(
-    client: JsonClient, base: str, refusal: ForgeError
-) -> bool:
-    """Relax GitLab 17.10+'s ``no_one_allowed`` pipeline-variable block.
-
-    New GitLab.com projects default ``ci_pipeline_variables_minimum_override_role``
-    to ``"no_one_allowed"``, causing ``POST /pipeline_schedules/:id/variables``
-    and ``POST /pipeline`` with variables to answer HTTP 403 even for owners.
-    When *refusal* is HTTP 403 and the project reports ``"no_one_allowed"``,
-    raise it to ``"maintainer"`` (never downgrading ``"developer"``) and
-    return True so the caller can retry once. Returns False when the project
-    is not blocked by that setting so the original refusal propagates untouched.
-    """
-    if refusal.status != 403:
-        return False
-    project = client.request(base, none_on=(403, 404))
-    if (
-        not isinstance(project, dict)
-        or project.get("ci_pipeline_variables_minimum_override_role")
-        != "no_one_allowed"
-    ):
-        return False
-    try:
-        client.request(
-            base,
-            method="PUT",
-            data={"ci_pipeline_variables_minimum_override_role": "maintainer"},
-        )
-    except ForgeError as exc:
-        if exc.status == 403:
-            raise ForgeError(
-                "GitLab refused pipeline variables because this project sets"
-                " ci_pipeline_variables_minimum_override_role='no_one_allowed'"
-                " and this token cannot change project settings; set it to"
-                " 'maintainer' (or 'developer') in Settings -> CI/CD -> Variables"
-                " or run governance with a maintainer/owner token",
-                status=403,
-            ) from refusal
-        raise
-    return True
+def _as_job(entry: Mapping[str, Any]) -> Job:
+    """One job or bridge record from GitLab, normalised."""
+    status, conclusion = _run_state(str(entry.get("status", "")))
+    return Job(
+        id=int(entry["id"]),
+        name=str(entry.get("name", "")),
+        status=status,
+        conclusion=conclusion,
+        started_at=str(entry.get("started_at") or ""),
+        completed_at=str(entry.get("finished_at") or ""),
+        failure_reason=str(entry.get("failure_reason") or ""),
+    )
 
 
 class _GitlabSchedules:
     """The pipeline schedules of one GitLab project, by description.
 
-    A schedule's listing carries no variables; the single read does,
+    A schedule's listing carries no typed inputs; the single read does,
     so every schedule returned is read once more for them. Creating
     and changing a schedule needs the maintainer role.
     """
@@ -2188,7 +2171,7 @@ class _GitlabSchedules:
         return None
 
     def list(self) -> tuple[Schedule, ...]:
-        """Every schedule, each read once more for its variables."""
+        """Every schedule, each read once more for its typed inputs."""
         rows = self._client.paginate(
             lambda page: (
                 self._client.request(
@@ -2206,60 +2189,50 @@ class _GitlabSchedules:
         *,
         ref: str,
         cron: str,
-        variables: Mapping[str, str] | None = None,
+        inputs: Mapping[str, str] | None = None,
     ) -> Schedule:
         """Create or update the schedule described *description*; the schedule."""
         found = self._find(description)
         if found is None:
+            payload: dict[str, Any] = {
+                "description": description,
+                "ref": ref,
+                "cron": cron,
+                "active": True,
+            }
+            if inputs:
+                payload["inputs"] = [
+                    {"name": key, "value": value} for key, value in inputs.items()
+                ]
             created = self._client.request(
                 f"{self._base}/pipeline_schedules",
                 method="POST",
-                data={
-                    "description": description,
-                    "ref": ref,
-                    "cron": cron,
-                    "active": True,
-                },
+                data=payload,
             )
             assert created is not None
-            schedule_id = int(created["id"])
-        else:
-            schedule_id = int(found["id"])
-            if (
-                str(found.get("ref", "")).removeprefix("refs/heads/") != ref
-                or str(found.get("cron", "")) != cron
-                or not bool(found.get("active", False))
-            ):
-                self._client.request(
-                    f"{self._base}/pipeline_schedules/{schedule_id}",
-                    method="PUT",
-                    data={"ref": ref, "cron": cron, "active": True},
-                )
-        current = dict(self._read(schedule_id).variables)
-        relaxed = False
-        for key, value in (variables or {}).items():
-            if key not in current:
-                endpoint = f"{self._base}/pipeline_schedules/{schedule_id}/variables"
-                method = "POST"
-                payload: dict[str, Any] = {"key": key, "value": value}
-            elif current[key] != value:
-                endpoint = (
-                    f"{self._base}/pipeline_schedules/{schedule_id}"
-                    f"/variables/{quote(key)}"
-                )
-                method = "PUT"
-                payload = {"value": value}
-            else:
-                continue
-            try:
-                self._client.request(endpoint, method=method, data=payload)
-            except ForgeError as exc:
-                if relaxed or not _relax_pipeline_variable_override(
-                    self._client, self._base, exc
-                ):
-                    raise
-                relaxed = True
-                self._client.request(endpoint, method=method, data=payload)
+            return self._read(int(created["id"]))
+        schedule_id = int(found["id"])
+        existing = self._read(schedule_id)
+        needs_meta = existing.ref != ref or existing.cron != cron or not existing.active
+        input_ops: list[dict[str, Any]] = []
+        if inputs is not None:
+            current = dict(existing.inputs)
+            for key, value in inputs.items():
+                if current.get(key) != value:
+                    input_ops.append({"name": key, "value": value})
+            for key in current:
+                if key not in inputs:
+                    input_ops.append({"name": key, "destroy": True})
+        if not needs_meta and not input_ops:
+            return existing
+        update: dict[str, Any] = {"ref": ref, "cron": cron, "active": True}
+        if input_ops:
+            update["inputs"] = input_ops
+        self._client.request(
+            f"{self._base}/pipeline_schedules/{schedule_id}",
+            method="PUT",
+            data=update,
+        )
         return self._read(schedule_id)
 
     def delete(self, description: str) -> bool:
@@ -2275,9 +2248,9 @@ class _GitlabSchedules:
 
 def _as_schedule(data: dict[str, Any]) -> Schedule:
     """One schedule from its GitLab record."""
-    variables = tuple(
-        (str(item.get("key", "")), str(item.get("value", "")))
-        for item in data.get("variables") or []
+    inputs = tuple(
+        (str(item.get("name", "")), str(item.get("value", "")))
+        for item in data.get("inputs") or []
         if isinstance(item, dict)
     )
     return Schedule(
@@ -2286,7 +2259,7 @@ def _as_schedule(data: dict[str, Any]) -> Schedule:
         ref=str(data.get("ref", "")).removeprefix("refs/heads/"),
         cron=str(data.get("cron", "")),
         active=bool(data.get("active", False)),
-        variables=variables,
+        inputs=inputs,
     )
 
 

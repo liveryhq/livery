@@ -53,3 +53,8 @@ floor = "0.6.0"
 
 [tests]
 selection = "on"
+
+[toolroom]
+# The workshop's own tests prove native tool locking and Windows MSVC
+# coverage measurement.
+requires = ["cmake", "conan", "cmake_conan", "dotnet_coverage@windows"]
