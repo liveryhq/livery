@@ -228,6 +228,58 @@ def test_unrelated_item_read_set_excludes_footman_workshop_and_git_init() -> Non
     assert leaked == [], f"unexpected footman/workshop files in ItemReadSet: {leaked}"
 
 
+def test_nested_run_items_on_active_observed_root_preserves_outer_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nested run_items on an active observed workspace never clobbers outer state."""
+    import json
+
+    from livery.extensions.pytest import _coverage, _observer, _runner
+    from livery.workshop import read_ran_items, record_ran_items
+
+    repo = tmp_path / "repo"
+    _workspace(repo, "demo")
+    item = "packages/demo/tests/test_demo.py"
+    (repo / item).write_text("def test_demo() -> None:\n    assert True\n")
+
+    # Seed outer skipped item state as check / coverage.leg top_up leaves it.
+    record_ran_items(repo, skipped={item: "a" * 64}, narrowed=True)
+
+    obs_cfg = tmp_path / "outer-observer.json"
+    obs_cfg.write_text(
+        json.dumps(
+            {"item": "outer.py", "out": str(tmp_path / "obs"), "root": str(repo)}
+        )
+    )
+    profile_dir = tmp_path / "outer-profile"
+    profile_dir.mkdir()
+    monkeypatch.setenv(_observer.OBSERVER_VARIABLE, str(obs_cfg))
+    monkeypatch.setenv(_coverage.METER, str(repo / ".coveragerc"))
+    monkeypatch.setenv(_runner.PROFILE_DIR_VARIABLE, str(profile_dir))
+
+    with pytest.raises(
+        RuntimeError, match="refused on active outer observed workspace"
+    ):
+        _runner.run_items(repo, [item], max_workers=1, record=True)
+
+    outcomes = _runner.run_items(repo, [item], max_workers=1, record=False)
+    assert [o.verdict for o in outcomes] == ["green"]
+    # Outer skipped key stays intact; no per-item coverage dir or profile written.
+    after = read_ran_items(repo)
+    assert after.skipped == {item: "a" * 64}
+    assert after.ran == {}
+    assert not _coverage.item_coverage_dir(repo, item).exists()
+    assert list(profile_dir.iterdir()) == []
+
+    # Invalid / non-mapping / missing-root observer configs fail open as non-matching.
+    obs_cfg.write_text("not-json")
+    assert _runner._is_active_observed_root(str(repo.resolve())) is False
+    obs_cfg.write_text("[]")
+    assert _runner._is_active_observed_root(str(repo.resolve())) is False
+    obs_cfg.write_text("{}")
+    assert _runner._is_active_observed_root(str(repo.resolve())) is False
+
+
 def test_scoped_pytest_invocation_ignores_unrelated_package_helpers(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -598,9 +598,11 @@ def unrecorded_fallback_fingerprint(
         return ""
     if mode not in UNRECORDED_FALLBACK_MODES:
         return ""
+    from livery.workshop._packages import WORKSPACE_TESTS
+
     pkgs: tuple[Package, ...]
     if packages is not None:
-        pkgs = tuple(packages)
+        pkgs = tuple(p for p in packages if p.path != WORKSPACE_TESTS)
     else:
         from livery.workshop._packages import (
             discover_packages,
@@ -612,7 +614,9 @@ def unrecorded_fallback_fingerprint(
             (root / pkg_root).is_dir() for pkg_root in package_roots(root)
         ) or is_sparse_checkout(root):
             try:
-                pkgs = discover_packages(root)
+                pkgs = tuple(
+                    p for p in discover_packages(root) if p.path != WORKSPACE_TESTS
+                )
             except (ValueError, OSError):
                 pkgs = ()
         else:
