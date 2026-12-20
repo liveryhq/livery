@@ -426,8 +426,8 @@ class Checks(Protocol):
         *workflow* is the workflow file name as GitHub and Gitea
         address one. GitLab has one pipeline definition per
         repository: its backend triggers the pipeline on *ref* and
-        passes *workflow* through as a variable for the pipeline's
-        rules to route on.
+        passes *workflow* and *inputs* through as typed pipeline inputs
+        (``spec: inputs:``) for the pipeline's rules to route on.
 
         Returns:
             The id of the run the dispatch started, as
@@ -453,7 +453,7 @@ class Schedules(Protocol):
     """
 
     def list(self) -> tuple[Schedule, ...]:
-        """Every schedule of the repository, with its variables."""
+        """Every schedule of the repository, with its typed inputs."""
         ...
 
     def ensure(
@@ -462,15 +462,16 @@ class Schedules(Protocol):
         *,
         ref: str,
         cron: str,
-        variables: Mapping[str, str] | None = None,
+        inputs: Mapping[str, str] | None = None,
     ) -> Schedule:
-        """Make the schedule described *description* say *ref*, *cron* and *variables*.
+        """Make the schedule described *description* say *ref*, *cron* and *inputs*.
 
         Idempotent: a schedule with that description is updated in
         place, none is created, and the schedule as the forge now
-        holds it comes back. Variables named are set; variables the
-        schedule has that *variables* does not name are left as
-        they are.
+        holds it comes back. When *inputs* is provided, the schedule's
+        typed inputs are synchronised to match it (setting added or
+        changed inputs and removing any not named); when *inputs* is
+        None, existing inputs are left as they are.
         """
         ...
 

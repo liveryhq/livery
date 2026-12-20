@@ -110,6 +110,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
 
     walk(package_tree(discover_packages(ROOT)), ())
     assert found == {
+        "ci": "ci",
         "extensions-site": "extensions-site",
         "footman": "footman",
         "forge": "forge",

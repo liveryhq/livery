@@ -193,6 +193,37 @@ def test_filter_packages_for_leg_caches_and_invalidates_on_contract_change(
     )
     assert "packages/mac" in [p.path for p in kept_pkg_change]
 
+    # Changing a package's platform_neutral flag invalidates cache without
+    # touching root, and suite-* vs check-* never conflate cache entries.
+    neutral_pkgs = tuple(
+        Package(
+            directory=p.directory,
+            path=p.path,
+            name=p.name,
+            depends=p.depends,
+            runners=p.runners,
+            test_routes=p.test_routes,
+            platform_neutral=True if p.path == "packages/a" else p.platform_neutral,
+        )
+        for p in pkgs
+    )
+    assert "packages/a" in [
+        p.path
+        for p in _runners.filter_packages_for_leg(root, pkgs, leg="check-macos-3.14")
+    ]
+    assert "packages/a" not in [
+        p.path
+        for p in _runners.filter_packages_for_leg(
+            root, neutral_pkgs, leg="check-macos-3.14"
+        )
+    ]
+    assert "packages/a" in [
+        p.path
+        for p in _runners.filter_packages_for_leg(
+            root, neutral_pkgs, leg="suite-macos-3.14"
+        )
+    ]
+
 
 def test_contract_eval_cache_reuses_root_key_inside_scope_and_invalidates_after(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

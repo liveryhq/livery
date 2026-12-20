@@ -41,12 +41,15 @@ value = ["astro-build.astro-vscode"]
 main = "livery.extensions.astro._steps:sync"
 scope = "package"
 extensions = ["astro"]
+tools = ["node"]
 
 # Typecheck Astro templates and TypeScript with `astro check`.
 [phases.typecheck.astro]
 main = "livery.extensions.astro._steps:typecheck"
 scope = "package"
 extensions = ["astro"]
+tools = ["node"]
+platform-independent = true
 
 [phases.typecheck.astro.inputs]
 reads = [{ category = "source" }]
@@ -59,6 +62,8 @@ reads = [{ category = "source" }]
 main = "livery.extensions.astro._steps:build"
 isolated = false
 after = ["typecheck.astro"]
+tools = ["node"]
+platform-independent = true
 provides = { "astro-site" = "path" }
 
 [phases.build.astro.inputs]

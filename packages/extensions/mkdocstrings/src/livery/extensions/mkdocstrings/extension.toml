@@ -54,6 +54,7 @@ per-file = false
 [phases.lint.docstrings]
 main = "livery.extensions.mkdocstrings._docstrings:docstrings_run"
 extensions = ["python"]
+platform-independent = true
 
 [phases.lint.docstrings.inputs]
 reads = [{ category = "source", suffixes = [".py", ".pyi"] }]

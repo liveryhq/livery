@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from livery.footman import fail
 from livery.workshop._contract import contract_eval_cache, load_contract
 from livery.workshop._packages import TestRoute as TestRoute
+from livery.workshop._packages import is_platform_neutral
+from livery.workshop._roots import TRIGGER_VARIABLE
 from livery.workshop._shard import platform_leg
 
 if TYPE_CHECKING:
@@ -612,6 +614,81 @@ def _active_ci_runner(
     return active_runner
 
 
+def _is_full_audit_leg(
+    active_leg: str,
+    run: RunContext | None,
+    *,
+    explicit_leg: bool = False,
+) -> bool:
+    """Whether this CI leg is a full cross-OS audit/suite run."""
+    if active_leg.startswith("suite-"):
+        return True
+    if explicit_leg or run is None:
+        return False
+    if run.event == "schedule":
+        return True
+    if getattr(run, "job", "") == "suite" or getattr(run, "trigger", "") in (
+        "scheduled",
+        "audit",
+    ):
+        return True
+    return os.environ.get(TRIGGER_VARIABLE, "").strip() in ("scheduled", "audit")
+
+
+def _primary_runner_from_ci(
+    root: Path | None,
+    root_ci: Mapping[str, Any],
+    *,
+    run: RunContext | None,
+    use_env_run: bool = True,
+) -> str:
+    """Resolve the active primary logical runner from *root_ci* and *run*."""
+    import contextlib
+
+    from livery.workshop._degrade import (
+        active_degraded_runners,
+        apply_degraded_runners,
+        is_degradable_run,
+    )
+
+    eff_run = run
+    if eff_run is None and use_env_run:
+        from livery.workshop._ci_context import run_context
+
+        eff_run = run_context()
+    if (
+        eff_run is not None
+        and eff_run.event == "pull_request"
+        and "ci:every-runner" not in eff_run.labels
+        and root_ci.get("pull-request-runners")
+    ):
+        runners = tuple(str(r) for r in root_ci["pull-request-runners"])
+    else:
+        runners = root_runners(root_ci)
+    if not runners:
+        return ""
+    if root is not None and (
+        eff_run is None or is_degradable_run(eff_run.event, eff_run.ref)
+    ):
+        degraded = active_degraded_runners(root)
+        if degraded:
+            kept, _ = apply_degraded_runners(runners, degraded)
+            if kept:
+                return kept[0]
+        if eff_run is not None and eff_run.run_id and not eff_run.is_fork_pr:
+            from livery.workshop._shard import read_degraded_runners
+
+            planned_degraded: tuple[str, ...] = ()
+            with contextlib.suppress(Exception):
+                planned_degraded, _ = read_degraded_runners(root, eff_run.run_id)
+            if planned_degraded:
+                degraded_set = set(planned_degraded)
+                remaining = tuple(r for r in runners if r not in degraded_set)
+                if remaining:
+                    return remaining[0]
+    return runners[0]
+
+
 def package_runs_test_routes_only_on_leg(
     pkg: Package,
     root_ci: Mapping[str, Any],
@@ -621,6 +698,8 @@ def package_runs_test_routes_only_on_leg(
     runner_mapping: Mapping[str, tuple[str, ...]] | None = None,
     subtrees: Mapping[str, SubtreeConfig] | None = None,
     enforced_extras: frozenset[str] | None = None,
+    root: Path | None = None,
+    primary_runner: str | None = None,
 ) -> bool:
     """Whether *pkg* targets this CI leg exclusively via ``[[ci.test-routes]]``."""
     if not pkg.test_routes:
@@ -628,13 +707,20 @@ def package_runs_test_routes_only_on_leg(
     active_runner = _active_ci_runner(root_ci, run=run, leg=leg)
     if not active_runner:
         return False
-    base = effective_package_runners(
-        pkg, root_ci, subtrees=subtrees, enforced_extras=enforced_extras
-    )
     _validate_route_runners(pkg, root_ci, enforced_extras=enforced_extras)
     return _runner_matches(
         active_runner, package_test_route_runners(pkg), runner_mapping
-    ) and not _runner_matches(active_runner, base, runner_mapping)
+    ) and not package_runs_on_leg(
+        pkg,
+        root_ci,
+        run=run,
+        leg=leg,
+        runner_mapping=runner_mapping,
+        subtrees=subtrees,
+        enforced_extras=enforced_extras,
+        root=root,
+        primary_runner=primary_runner,
+    )
 
 
 @_not_a_test
@@ -650,11 +736,15 @@ def test_file_runs_on_leg(
     runner_mapping: Mapping[str, tuple[str, ...]] | None = None,
     subtrees: Mapping[str, SubtreeConfig] | None = None,
     enforced_extras: frozenset[str] | None = None,
+    root: Path | None = None,
+    primary_runner: str | None = None,
 ) -> bool:
     """Whether test file *rel_path* in *pkg* runs on this CI leg or local host.
 
     - In CI (or when *leg* names a runner leg): returns True iff the leg's
-      logical runner appears in ``test_file_runners(pkg, rel_path, root_ci)``.
+      logical runner appears in ``test_file_runners(pkg, rel_path, root_ci)``
+      (scoping unrouted files of ``platform-neutral = true`` packages to the
+      primary CI runner outside full-audit ``suite`` runs).
     - Outside CI:
       - If *local_runner* (or ``FM_RUNNER``) is set, returns True iff that
         logical runner appears in the file's effective runners.
@@ -680,6 +770,23 @@ def test_file_runs_on_leg(
         active_runner = _active_ci_runner(root_ci, run=run, leg=leg)
         if not active_runner:
             return True
+        if (
+            route is None
+            and not explicit_pkg_runners
+            and not _is_full_audit_leg(active_leg, run, explicit_leg=bool(leg))
+            and is_platform_neutral(pkg, ignore_test_routes=True)
+        ):
+            primary = (
+                primary_runner
+                if primary_runner is not None
+                else _primary_runner_from_ci(
+                    root if root is not None else _pkg_workspace_root(pkg),
+                    root_ci,
+                    run=run,
+                )
+            )
+            if primary:
+                file_runners = (primary,)
         return _runner_matches(active_runner, file_runners, runner_mapping)
 
     eff_runner = (
@@ -730,6 +837,12 @@ def filter_test_files_for_leg(
         mapping = platform_runners(contract)
         subtrees = load_subtrees(root, contract=contract) if contract else {}
         enforced_extras = _workspace_enforced_extra_runners(root, ci)
+        active_leg = leg or (run.leg if run is not None else "")
+        primary = (
+            _primary_runner_from_ci(root, ci, run=run)
+            if (active_leg or run is not None)
+            else ""
+        )
         kept: list[str] = []
         skipped: list[str] = []
         for path in items:
@@ -744,6 +857,8 @@ def filter_test_files_for_leg(
                 runner_mapping=mapping,
                 subtrees=subtrees,
                 enforced_extras=enforced_extras,
+                root=root,
+                primary_runner=primary,
             ):
                 kept.append(path)
             else:
@@ -761,7 +876,7 @@ def runner_of_leg(leg: str, known_runners: Sequence[str] = ()) -> str:
     if not leg:
         return ""
     base = platform_leg(leg)
-    for prefix in ("check-", "suite-"):
+    for prefix in ("check-", "test-", "suite-"):
         if base.startswith(prefix):
             body = base[len(prefix) :]
             break
@@ -820,15 +935,22 @@ def package_runs_on_leg(
     runner_mapping: Mapping[str, tuple[str, ...]] | None = None,
     subtrees: Mapping[str, SubtreeConfig] | None = None,
     enforced_extras: frozenset[str] | None = None,
+    root: Path | None = None,
+    primary_runner: str | None = None,
 ) -> bool:
     """Whether *pkg* should run on this CI leg (or on the local host OS).
 
     - In CI (or when *leg* names a runner leg): returns True iff the leg's
       logical runner appears in ``effective_package_runners(pkg, root_ci)``.
+      Packages with effective ``[ci] platform-neutral = true`` (and no explicit
+      ``[ci] runners`` or subtree ``runners``) route exclusively to the primary
+      CI runner on PR/queue/check/test legs, while running across all root
+      runners in ``suite``/``audit``/``scheduled`` full-audit runs.
     - Outside CI: when *pkg* declares ``[ci] runners``, derives the allowed OS
       families from its runners and returns True iff the local host's OS family
       is among them (failing open if any declared runner has an unrecognized OS
-      family). Packages without ``[ci] runners`` always run locally.
+      family). Packages without ``[ci] runners`` (including ``platform-neutral``
+      packages) always run locally on every host OS.
     """
     from livery.workshop._proved import Platform, current_platform
 
@@ -845,6 +967,22 @@ def package_runs_on_leg(
                 active_runner = env_runner
         if not active_runner:
             return True
+        if (
+            not explicit
+            and not _is_full_audit_leg(active_leg, run, explicit_leg=bool(leg))
+            and is_platform_neutral(pkg, ignore_test_routes=True)
+        ):
+            primary = (
+                primary_runner
+                if primary_runner is not None
+                else _primary_runner_from_ci(
+                    root if root is not None else _pkg_workspace_root(pkg),
+                    root_ci,
+                    run=run,
+                )
+            )
+            if primary:
+                effective = (primary,)
         return _runner_matches(active_runner, effective, runner_mapping)
 
     if not explicit:
@@ -904,11 +1042,32 @@ def filter_packages_for_leg(
 
     active_leg = leg or (run.leg if run is not None else "")
     in_ci = bool(active_leg or run is not None)
+    full_audit = (
+        _is_full_audit_leg(active_leg, run, explicit_leg=bool(leg)) if in_ci else False
+    )
     env_runner = (
         os.environ.get(RUNNER_VARIABLE, "").strip()
         if (run is not None and not leg)
         else ""
     )
+    skip_runners_env = os.environ.get("LIVERY_SKIP_RUNNERS", "") if in_ci else ""
+    eff_run_key: tuple[Any, ...] | None = None
+    if in_ci:
+        eff_run = run
+        if eff_run is None:
+            from livery.workshop._ci_context import run_context
+
+            eff_run = run_context()
+        if eff_run is not None:
+            eff_run_key = (
+                eff_run.event,
+                eff_run.ref,
+                eff_run.labels,
+                eff_run.run_id,
+                eff_run.is_fork_pr,
+                getattr(eff_run, "job", ""),
+                getattr(eff_run, "trigger", ""),
+            )
     host_family = ""
     if not in_ci:
         host_raw = local_os if local_os is not None else current_platform().os_family
@@ -918,11 +1077,23 @@ def filter_packages_for_leg(
         contract_stamp,
         forge_config_stamp(root),
         in_ci,
+        full_audit,
         active_leg,
         env_runner,
+        skip_runners_env,
+        eff_run_key,
         host_family,
         include_test_routes,
-        tuple((pkg.path, pkg.runners, pkg.test_routes) for pkg in packages),
+        tuple(
+            (
+                pkg.path,
+                pkg.runners,
+                pkg.test_routes,
+                pkg.platform_neutral,
+                pkg.extensions,
+            )
+            for pkg in packages
+        ),
     )
     cached = _FILTER_LEG_CACHE.get(cache_key)
     if cached is not None:
@@ -938,6 +1109,7 @@ def filter_packages_for_leg(
         mapping = platform_runners(contract)
         subtrees = load_subtrees(root, contract=contract)
         enforced_extras = _workspace_enforced_extra_runners(root, ci)
+        primary = _primary_runner_from_ci(root, ci, run=run) if in_ci else ""
         kept: list[Package] = []
         keep_flags: list[bool] = []
         skip_notices: list[str] = []
@@ -951,6 +1123,8 @@ def filter_packages_for_leg(
                 runner_mapping=mapping,
                 subtrees=subtrees,
                 enforced_extras=enforced_extras,
+                root=root,
+                primary_runner=primary,
             ) or (
                 include_test_routes
                 and package_runs_test_routes_only_on_leg(
@@ -961,6 +1135,8 @@ def filter_packages_for_leg(
                     runner_mapping=mapping,
                     subtrees=subtrees,
                     enforced_extras=enforced_extras,
+                    root=root,
+                    primary_runner=primary,
                 )
             )
             keep_flags.append(runs)
@@ -1087,43 +1263,8 @@ def primary_ci_runner(
     contract_path = root / "workshop.toml"
     if not contract_path.is_file():
         return ""
-    import contextlib
-
-    from livery.workshop._degrade import (
-        active_degraded_runners,
-        apply_degraded_runners,
-        is_degradable_run,
-    )
-
     ci = load_contract(contract_path).get("ci") or {}
-    if (
-        run.event == "pull_request"
-        and "ci:every-runner" not in run.labels
-        and ci.get("pull-request-runners")
-    ):
-        runners = tuple(str(r) for r in ci["pull-request-runners"])
-    else:
-        runners = root_runners(ci)
-    if not runners:
-        return ""
-    if is_degradable_run(run.event, run.ref):
-        degraded = active_degraded_runners(root)
-        if degraded:
-            kept, _ = apply_degraded_runners(runners, degraded)
-            if kept:
-                return kept[0]
-        if run.run_id and not run.is_fork_pr:
-            from livery.workshop._shard import read_degraded_runners
-
-            planned_degraded: tuple[str, ...] = ()
-            with contextlib.suppress(Exception):
-                planned_degraded, _ = read_degraded_runners(root, run.run_id)
-            if planned_degraded:
-                degraded_set = set(planned_degraded)
-                remaining = tuple(r for r in runners if r not in degraded_set)
-                if remaining:
-                    return remaining[0]
-    return runners[0]
+    return _primary_runner_from_ci(root, ci, run=run, use_env_run=False)
 
 
 def runs_platform_independent_on_leg(

@@ -27,3 +27,6 @@ floor = "0.64.0"
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.pyrefly"
+
+[ci]
+platform-neutral = true

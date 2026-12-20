@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 #: Where each root lives.
 SOURCES = {
+    "livery.ci": "packages/ci/src/livery/ci",
     "livery.footman": "packages/footman/src/livery/footman",
     "livery.forge": "packages/forge/src/livery/forge",
     "livery.strongroom": "packages/strongroom/src/livery/strongroom",

@@ -30,19 +30,28 @@ from livery.forge.testing import Outcome
 
 #: The pipeline every conformance project is seeded with.
 CI_YAML = """\
+spec:
+  inputs:
+    workflow:
+      default: ci.yml
+---
 # The settle mechanism pushes release-<sha> tags; a pipeline for the
 # tag would re-run the held gate and could fail the combined status,
 # so tag pipelines are suppressed entirely.
+variables:
+  WORKSHOP_WORKFLOW: $[[ inputs.workflow ]]
+
 workflow:
   # A dispatched pipeline is named after the workflow the dispatch
-  # asked for; every other pipeline stays unnamed.
-  name: $FORGE_WORKFLOW
+  # asked for; push pipelines carry the default workflow name.
+  name: $WORKSHOP_WORKFLOW
   rules:
     - if: $CI_COMMIT_TAG
       when: never
-    # Dispatched pipelines route by variable, the FORGE_WORKFLOW
-    # convention.
-    - if: $FORGE_WORKFLOW
+    # Dispatched and scheduled pipelines route on the typed workflow input.
+    - if: $CI_PIPELINE_SOURCE == "api"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
     # Otherwise push pipelines only: `when: always` would also admit
     # merge-request pipelines, duplicating every run on a branch with
     # an open MR.
@@ -175,18 +184,6 @@ class GitlabConformanceDriver:
         owner, name = self.unused_repo_name()
         self._created.append((owner, name))
         repo = self._gitlab.create_repo(owner, name)
-        try:
-            # gitlab.com's default forbids API pipeline variables on new
-            # projects; the dispatch scenario routes by one. An older
-            # server without the attribute refuses; that is absorbed.
-            self._client.request(
-                f"/projects/{_path(owner, name)}",
-                method="PUT",
-                data={"ci_pipeline_variables_minimum_override_role": "maintainer"},
-            )
-        except ForgeError as exc:
-            if exc.status != 400:
-                raise
         self._commit(
             owner,
             name,

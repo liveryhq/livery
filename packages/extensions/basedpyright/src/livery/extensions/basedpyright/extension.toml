@@ -16,6 +16,7 @@ api-version = 1
 main = ["basedpyright", "--threads", "--warnings", "{arguments}", "{paths}"]
 extensions = ["python"]
 tools = ["basedpyright"]
+platform-independent = true
 
 [phases.typecheck.basedpyright.options.check-tests]
 type = "bool"
@@ -49,6 +50,7 @@ main = "livery.extensions.basedpyright._steps:judge_typecomplete"
 enabled = false
 extensions = ["python"]
 tools = ["basedpyright"]
+platform-independent = true
 
 [phases.typecomplete.basedpyright.inputs]
 reads = [{ category = "source", suffixes = [".py", ".pyi"] }]

@@ -201,6 +201,23 @@ reads = [
 ]
 widens = [{ set = "graph" }]
 
+# Packages declaring effective [ci] platform-neutral = true must not carry
+# unambiguous OS-specific branches, OS-only stdlib imports, concrete
+# PosixPath/WindowsPath, PEP 508 OS markers, or unrouted OS skipif tests.
+[phases.lint.platform-scoping]
+main = "livery.extensions.python._platform_scoping:platform_scoping"
+platform-independent = true
+
+[phases.lint.platform-scoping.inputs]
+reads = [
+    { category = "source", suffixes = [".py"] },
+    { category = "test", suffixes = [".py"] },
+    { category = "test-support", suffixes = [".py"] },
+    { glob = "**/workshop.toml" },
+    { glob = "**/pyproject.toml" },
+]
+widens = [{ set = "graph" }]
+
 # The root contract's [python] table.
 [contract.root.python]
 types = ["table"]

@@ -656,6 +656,7 @@ JUDGED = (
     "layering.declared-imports (python): echo, native, lib",
     "lint.path-sort (python): echo, native, lib",
     "lint.no-kill-zero (python): echo, native, lib",
+    "lint.platform-scoping (python): echo, native, lib",
     "format.ruff (ruff): echo, native, lib",
     "lint.ruff (ruff): echo, native, lib",
 )

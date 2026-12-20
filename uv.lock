@@ -10,6 +10,7 @@ resolution-markers = [
 [manifest]
 members = [
     "livery",
+    "livery-ci",
     "livery-extensions-agents",
     "livery-extensions-astro",
     "livery-extensions-basedpyright",
@@ -759,6 +760,7 @@ default-groups = ["dev", "docs"]
 [package.dev-dependencies]
 dev = [
     { name = "coverage" },
+    { name = "livery-ci" },
     { name = "livery-extensions-agents" },
     { name = "livery-extensions-astro" },
     { name = "livery-extensions-basedpyright" },
@@ -813,6 +815,7 @@ docs = [
 [package.metadata.requires-dev]
 dev = [
     { name = "coverage", specifier = ">=7.13" },
+    { name = "livery-ci", editable = "packages/ci" },
     { name = "livery-extensions-agents", editable = "packages/extensions/agents" },
     { name = "livery-extensions-astro", editable = "packages/extensions/astro" },
     { name = "livery-extensions-basedpyright", editable = "packages/extensions/basedpyright" },
@@ -861,6 +864,11 @@ docs = [
     { name = "mkdocstrings-python", specifier = ">=1.11" },
     { name = "zensical", specifier = ">=0.0.50" },
 ]
+
+[[package]]
+name = "livery-ci"
+version = "0.1.0"
+source = { editable = "packages/ci" }
 
 [[package]]
 name = "livery-extensions-agents"

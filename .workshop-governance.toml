@@ -41,3 +41,61 @@ strict = false
 
 [governance.features]
 issues = true
+
+[package-ci."packages/ci"]
+platform-neutral = true
+
+[package-ci."packages/extensions/basedpyright"]
+platform-neutral = true
+
+[package-ci."packages/extensions/changelog"]
+platform-neutral = true
+
+[package-ci."packages/extensions/clang-format"]
+platform-neutral = true
+
+[package-ci."packages/extensions/cloudflare"]
+platform-neutral = true
+
+[package-ci."packages/extensions/cpp"]
+platform-neutral = true
+
+[package-ci."packages/extensions/docs"]
+platform-neutral = true
+
+[package-ci."packages/extensions/issues"]
+platform-neutral = true
+
+[package-ci."packages/extensions/lfs"]
+platform-neutral = true
+
+[package-ci."packages/extensions/mkdocstrings"]
+platform-neutral = true
+
+[package-ci."packages/extensions/pages"]
+platform-neutral = true
+
+[package-ci."packages/extensions/pyrefly"]
+platform-neutral = true
+
+[package-ci."packages/extensions/queue"]
+platform-neutral = true
+
+[package-ci."packages/extensions/ruff"]
+platform-neutral = true
+
+[package-ci."packages/extensions/rumdl"]
+platform-neutral = true
+
+[package-ci."packages/extensions/ty"]
+platform-neutral = true
+
+[package-ci."packages/extensions/typos"]
+platform-neutral = true
+
+[package-ci."packages/extensions/workflow"]
+platform-neutral = true
+
+[[package-ci."packages/extensions/workflow".test-routes]]
+paths = ["tests/test_workflow_commit.py", "tests/test_workflow_fallbacks.py", "tests/test_workflow_start.py", "tests/test_workflow_submit_worktree.py"]
+runners = ["ubuntu-latest", "macos-latest", "windows-latest"]

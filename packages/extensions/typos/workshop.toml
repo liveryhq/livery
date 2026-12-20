@@ -27,3 +27,6 @@ floor = "0.63.0"
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.typos"
+
+[ci]
+platform-neutral = true

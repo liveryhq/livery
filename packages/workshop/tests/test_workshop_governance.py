@@ -429,15 +429,12 @@ def test_the_clock_is_reconciled_only_where_the_forge_keeps_it(
     repo.schedule.ensure("alice's audit", ref="main", cron="0 1 * * *")
     lines = reconcile_schedules(repo, fake)
     assert lines == [
-        "  schedule 'workshop: scheduled': 17 4 * * * on main,"
-        " FORGE_WORKFLOW=scheduled.yml",
+        "  schedule 'workshop: scheduled': 17 4 * * * on main, workflow=scheduled.yml",
         "  schedule 'workshop: weekly': deleted, no such trigger",
     ]
     listed = {schedule.description: schedule for schedule in repo.schedule.list()}
     assert set(listed) == {"workshop: scheduled", "alice's audit"}
-    assert listed["workshop: scheduled"].variables == (
-        ("FORGE_WORKFLOW", "scheduled.yml"),
-    )
+    assert listed["workshop: scheduled"].inputs == (("workflow", "scheduled.yml"),)
     scheduled = listed["workshop: scheduled"]
     assert reconcile_schedules(repo, fake) == [lines[0]]
     again = {schedule.description: schedule for schedule in repo.schedule.list()}
@@ -1257,6 +1254,142 @@ def test_static_extension_governance_manifest_drift_retirement_and_contract_conf
         GovernanceContribution(protection=DeclaredProtection(strict=False)),
     )
     assert ratcheted.block_on_outdated is True
+
+
+def test_package_ci_scoping_projects_into_governance_manifest(
+    tmp_path: Path,
+) -> None:
+    """Package CI scoping keys project into .workshop-governance.toml."""
+    import tomllib
+
+    from livery.workshop._governance import (
+        GOVERNANCE_MANIFEST,
+        GovernanceContribution,
+        PackageCIScope,
+        codeowners_file,
+        collect_package_ci_scopes,
+        governance_manifest_file,
+        privileged_paths,
+        read_governance_manifest,
+        render_governance_manifest,
+    )
+    from livery.workshop._templates import apply_generated, project_drift
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.14"\n',
+        encoding="utf-8",
+    )
+    (root / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        "extensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[owners]\nusers = ["alice"]\n\n'
+        '[ci]\nrunners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
+        'optional-runners = ["linux-gpu"]\n',
+        encoding="utf-8",
+    )
+    for name, body in (
+        ("plain", 'name = "demo-plain"\nextensions = []\n'),
+        (
+            "neutral",
+            'name = "demo-neutral"\nextensions = []\n[ci]\nplatform-neutral = true\n',
+        ),
+        (
+            "cuda",
+            'name = "demo-cuda"\nextensions = []\n[ci]\nrunners = ["linux-gpu"]\n',
+        ),
+        (
+            "ml",
+            'name = "demo-ml"\nextensions = []\n'
+            "[ci]\nplatform-neutral = true\n"
+            '[[ci.test-routes]]\npaths = ["tests/gpu/**"]\nrunners = ["linux-gpu"]\n',
+        ),
+        (
+            "routes-only",
+            'name = "demo-routes-only"\nextensions = []\n'
+            '[[ci.test-routes]]\npaths = ["tests/win/**"]\n'
+            'runners = ["windows-latest"]\n',
+        ),
+    ):
+        pkg_dir = root / "packages" / name
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / "workshop.toml").write_text(body, encoding="utf-8")
+
+    # Zero packages/*/workshop.toml paths appear in privileged_paths or CODEOWNERS.
+    priv = privileged_paths(root)
+    assert f"/{GOVERNANCE_MANIFEST}" in priv
+    assert not any(
+        p.startswith("/packages/") and p.endswith("/workshop.toml") for p in priv
+    )
+    co = codeowners_file(root)
+    assert co is not None
+    assert f"/{GOVERNANCE_MANIFEST} @alice" in co.content
+    assert "/packages/cuda/workshop.toml" not in co.content
+    assert "/packages/ml/workshop.toml" not in co.content
+
+    # Scopes are collected deterministically and render valid TOML.
+    scopes = collect_package_ci_scopes(root)
+    assert scopes == (
+        PackageCIScope(path="packages/cuda", runners=("linux-gpu",)),
+        PackageCIScope(
+            path="packages/ml",
+            platform_neutral=True,
+            test_routes=((("tests/gpu/**",), ("linux-gpu",)),),
+        ),
+        PackageCIScope(path="packages/neutral", platform_neutral=True),
+        PackageCIScope(
+            path="packages/routes-only",
+            test_routes=((("tests/win/**",), ("windows-latest",)),),
+        ),
+    )
+
+    manifest = governance_manifest_file(root)
+    assert manifest is not None
+    parsed = tomllib.loads(manifest)
+    assert parsed == {
+        "package-ci": {
+            "packages/cuda": {"runners": ["linux-gpu"]},
+            "packages/ml": {
+                "platform-neutral": True,
+                "test-routes": [{"paths": ["tests/gpu/**"], "runners": ["linux-gpu"]}],
+            },
+            "packages/neutral": {"platform-neutral": True},
+            "packages/routes-only": {
+                "test-routes": [
+                    {"paths": ["tests/win/**"], "runners": ["windows-latest"]}
+                ]
+            },
+        }
+    }
+
+    # Applying writes .workshop-governance.toml and clears drift;
+    # read_governance_manifest still returns an empty GovernanceContribution
+    # when only [package-ci] exists.
+    apply_generated(root)
+    assert project_drift(root) == []
+    assert read_governance_manifest(root) is not None
+
+    # Benign edits to a package contract cause zero governance drift.
+    (root / "packages" / "neutral" / "workshop.toml").write_text(
+        'name = "demo-neutral"\ndescription = "harmless"\nextensions = []\n'
+        "[ci]\nplatform-neutral = true\n",
+        encoding="utf-8",
+    )
+    assert project_drift(root) == []
+
+    # Changing platform-neutral forces a diff in guarded .workshop-governance.toml.
+    (root / "packages" / "neutral" / "workshop.toml").write_text(
+        'name = "demo-neutral"\ndescription = "harmless"\nextensions = []\n'
+        "[ci]\nplatform-neutral = false\n",
+        encoding="utf-8",
+    )
+    assert any(GOVERNANCE_MANIFEST in line for line in project_drift(root))
+
+    # Explicit render with empty contribution + empty scopes returns None.
+    assert render_governance_manifest(GovernanceContribution(), ()) is None
 
 
 def test_contract_changed_walks_back_over_skip_ci_batch_commits(tmp_path: Path) -> None:

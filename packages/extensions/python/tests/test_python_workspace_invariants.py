@@ -105,12 +105,13 @@ def test_each_python_package_here_is_categorised_by_python_s_table() -> None:
 
 
 def test_forge_declares_no_runtime_dependency_and_its_sources_pass() -> None:
-    """Forge's stdlib-only property, held by the general rule alone.
+    """Forge's (and livery-ci's, when present) stdlib-only property, by general rule.
 
-    It declares no runtime dependency, its optional extras are PyNaCl
+    Forge declares no runtime dependency, its optional extras are PyNaCl
     (``github-secrets``) and PyCA ``cryptography`` (``github-app``), each
     loaded lazily inside the function that needs it, and its dev plugin is
-    a module the runner loads.
+    a module the runner loads. ``livery-ci`` (``packages/ci``, once present)
+    declares zero runtime dependencies and zero extras, importing stdlib only.
     """
     from livery.extensions.python._backend import RUNNER_DISTRIBUTION
 
@@ -127,6 +128,16 @@ def test_forge_declares_no_runtime_dependency_and_its_sources_pass() -> None:
         for path in (forge.directory / "src").rglob("*.py")
     )
     assert problems(RuleContext(ROOT, packages, sources)) == []
+
+    for ci in (package for package in packages if package.name == "livery-ci"):
+        ci_declared = manifest(ci)
+        assert ci_declared.dependencies == frozenset()
+        assert ci_declared.extras == {}
+        ci_sources = frozenset(
+            path.relative_to(ROOT).as_posix()
+            for path in (ci.directory / "src").rglob("*.py")
+        )
+        assert problems(RuleContext(ROOT, packages, ci_sources)) == []
 
 
 def test_no_test_file_hardcodes_package_version_literal() -> None:

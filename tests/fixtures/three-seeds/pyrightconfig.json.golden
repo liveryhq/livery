@@ -19,6 +19,7 @@
   // stub path, named so every type checker visibly reads one directory.
   "stubPath": "typings",
   "pythonVersion": "3.11",
+  "pythonPlatform": "All",
   "typeCheckingMode": "standard",
   "reportMissingModuleSource": false,
   // What the listed extensions contribute.

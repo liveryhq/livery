@@ -69,3 +69,8 @@ floor = 99.5
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.nanobind"
+
+[toolroom]
+# The nanobind extension's own tests build a native extension against
+# conan and the cmake-conan provider.
+requires = ["cmake", "conan", "cmake_conan"]

@@ -814,13 +814,17 @@ def test_installed_platform_independent_step_declarations() -> None:
         "pyrefly": {"typecheck.pyrefly": True},
         "mypy": {"typecheck.mypy": True},
         "basedpyright": {
-            "typecheck.basedpyright": False,
-            "typecomplete.basedpyright": False,
+            "typecheck.basedpyright": True,
+            "typecomplete.basedpyright": True,
+        },
+        "astro": {
+            "typecheck.astro": True,
+            "build.astro": True,
         },
         "rumdl": {"format.rumdl": True, "lint.rumdl": True},
         "typos": {"lint.typos": True},
         "docs": {"lint.doclinks": True},
-        "mkdocstrings": {"lint.docrefs": True, "lint.docstrings": False},
+        "mkdocstrings": {"lint.docrefs": True, "lint.docstrings": True},
         "pytest": {"test.pytest": False, "examples.pytest": False},
         "python": {
             "layering.private-reaches": True,
@@ -828,6 +832,7 @@ def test_installed_platform_independent_step_declarations() -> None:
             "layering.declared-imports": True,
             "lint.path-sort": True,
             "lint.no-kill-zero": True,
+            "lint.platform-scoping": True,
             "test.python": False,
             "build.python": False,
         },

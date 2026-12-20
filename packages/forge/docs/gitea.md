@@ -14,10 +14,10 @@ failing later on the first write. `GITEA_TOKEN` belongs to the host
 
 ## The server floor
 
-The 1.28 line. Everything except run cancellation works on earlier
+Gitea 28.0 or later. Everything except run cancellation works on earlier
 servers; `checks.cancel_run` probes the version once and raises
-`livery.forge.Unsupported` naming it when the server predates the
-cancel endpoints. Capabilities: `auto_merge`, `force_cancel`,
+`livery.forge.Unsupported` naming it when the server predates Gitea 28.0.
+Capabilities: `auto_merge`, `force_cancel`,
 `required_contexts`, `ci_secrets`, `min_approvals`, `dismiss_stale_reviews`,
 `schedule_events`, `admin_orgs`, `admin_users`, `runner_tokens`, `repo_import`,
 and `package_delete` are supported.
