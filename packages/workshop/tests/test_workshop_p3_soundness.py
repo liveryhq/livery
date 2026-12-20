@@ -165,3 +165,72 @@ def test_dir_listing_digest_keeps_tracked_dirs_and_drops_ephemeral(
     plain = tmp_path / "plain"
     plain.mkdir()
     assert tracked_repo_paths(plain) == (frozenset(), frozenset())
+
+
+def test_unrecorded_fallback_fingerprint_is_invariant_to_workspace_suite(
+    tmp_path: Path,
+) -> None:
+    """unrecorded_fallback_fingerprint matches with or without workspace_suite."""
+    from livery.workshop import discover_packages, workspace_suite
+
+    repo = tmp_path / "repo"
+    pkg_dir = repo / "packages" / "alpha" / "src" / "alpha"
+    pkg_tests = repo / "packages" / "alpha" / "tests"
+    root_tests = repo / "tests"
+    pkg_dir.mkdir(parents=True)
+    pkg_tests.mkdir(parents=True)
+    root_tests.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "workshop.toml").write_text('extensions = ["python", "pytest"]\n')
+    (repo / "mypy.ini").write_text(
+        "[mypy]\nstrict = True\n\n[mypy-tests.*]\ndisallow_untyped_defs = False\n"
+    )
+    (repo / "packages" / "alpha" / "workshop.toml").write_text(
+        'name = "alpha"\nextensions = ["python"]\n'
+    )
+    (repo / "packages" / "alpha" / "pyproject.toml").write_text(
+        '[project]\nname = "alpha"\nversion = "0.1.0"\n'
+    )
+    (pkg_dir / "__init__.py").write_text("VALUE = 1\n")
+    (pkg_tests / "test_alpha.py").write_text("def test_alpha() -> None: pass\n")
+    (root_tests / "test_ws.py").write_text("def test_ws() -> None: pass\n")
+    _git(
+        repo,
+        "add",
+        "workshop.toml",
+        "mypy.ini",
+        "packages/alpha/workshop.toml",
+        "packages/alpha/pyproject.toml",
+        "packages/alpha/src/alpha/__init__.py",
+        "packages/alpha/tests/test_alpha.py",
+        "tests/test_ws.py",
+    )
+    _git(repo, "commit", "-q", "-m", "seed")
+
+    pkgs = discover_packages(repo)
+    ws = workspace_suite(repo)
+    assert ws is not None
+    with_ws = (*pkgs, ws)
+
+    fp_pkgs = unrecorded_fallback_fingerprint(
+        repo,
+        "packages/alpha/tests/test_alpha.py",
+        mode="closure",
+        packages=pkgs,
+        installed_dists={},
+    )
+    fp_suites = unrecorded_fallback_fingerprint(
+        repo,
+        "packages/alpha/tests/test_alpha.py",
+        mode="closure",
+        packages=with_ws,
+        installed_dists={},
+    )
+    fp_auto = unrecorded_fallback_fingerprint(
+        repo,
+        "packages/alpha/tests/test_alpha.py",
+        mode="closure",
+        packages=None,
+        installed_dists={},
+    )
+    assert fp_pkgs == fp_suites == fp_auto

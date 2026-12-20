@@ -897,6 +897,23 @@ def _run_one_item(
     )
 
 
+def _is_active_observed_root(resolved_root: str) -> bool:
+    """Whether *resolved_root* is the active outer workspace under observation."""
+    cfg_raw = os.environ.get(OBSERVER_VARIABLE, "").strip()
+    if not cfg_raw:
+        return False
+    try:
+        payload = json.loads(Path(cfg_raw).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(payload, Mapping):
+        return False
+    outer_root = payload.get("root")
+    if not isinstance(outer_root, str) or not outer_root.strip():
+        return False
+    return str(Path(outer_root).resolve()) == resolved_root
+
+
 def _filter_selected_items(
     ordered: Sequence[str],
     *,
@@ -1040,9 +1057,22 @@ def run_items(
     ensure_pth()
     cleaned_args = _strip_xdist_args(pytest_args)
     item_args = _item_pytest_args(root, pytest_args)
-    base_env = pin_blas_threads(os.environ if env is None else env)
-    exe = python_exe or sys.executable
     resolved_root = str(root.resolve())
+    nested_on_active_root = _is_active_observed_root(resolved_root)
+    if nested_on_active_root and record:
+        raise RuntimeError(
+            "run_items(..., record=True) refused on active outer observed workspace"
+        )
+    raw_env: Mapping[str, str] = os.environ if env is None else env
+    if nested_on_active_root:
+        raw_env = {
+            k: v
+            for k, v in raw_env.items()
+            if k not in (METER, PROFILE_DIR_VARIABLE)
+            and not k.startswith(("COVERAGE_", "COV_CORE_"))
+        }
+    base_env = pin_blas_threads(raw_env)
+    exe = python_exe or sys.executable
 
     item_cov_files: dict[str, Path] = {}
     if base_env.get(METER):
@@ -1230,12 +1260,13 @@ def run_items(
             unrec = sum(1 for _, _, rs in to_record if rs.unrecorded)
             suffix = f" ({unrec} unrecorded)" if unrec else ""
             print(f"  proved (items): recorded {len(to_record)} item(s){suffix}")
-    record_ran_items(
-        root,
-        ran=ran_fps,
-        skipped=skipped_fps,
-        narrowed=bool(skipped_live),
-    )
+    if not nested_on_active_root:
+        record_ran_items(
+            root,
+            ran=ran_fps,
+            skipped=skipped_fps,
+            narrowed=bool(skipped_live),
+        )
     if shadow and selection is not None and (active_run := ci_run()) is not None:
         item_durations = {o.item: o.duration for o in outcomes}
         measure_why = record_selection_measure(
