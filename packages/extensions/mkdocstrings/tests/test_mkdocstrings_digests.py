@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -208,9 +209,9 @@ def test_ast_public_surface_captures_all_griffe_visible_constructs_and_fallbacks
         b"    pass\n"
         b"finally:\n"
         b"    pass\n"
-        b"type Alias[T] = list[T]\n"
+        b"Alias: TypeAlias = list[T]\n"
         b'"""Alias doc."""\n'
-        b"type _PrivAlias = int\n"
+        b"_PrivAlias: TypeAlias = int\n"
         b"CONST: int = 1\n"
         b'"""Const doc."""\n'
         b"_PRIV_ANN: int = 2\n"
@@ -224,10 +225,10 @@ def test_ast_public_surface_captures_all_griffe_visible_constructs_and_fallbacks
         b"__all__.append('B')\n"
         b"__all__.extend([])\n"
         b"@staticmethod\n"
-        b"async def fetch[T](x: T, y: int = 1) -> T:\n"
+        b"async def fetch(x: T, y: int = 1) -> T:\n"
         b'    """Fetch doc."""\n'
         b"    return x\n"
-        b"class Box[T](object, metaclass=type):\n"
+        b"class Box(object, metaclass=type):\n"
         b'    """Box doc."""\n'
         b"    size: int = 0\n"
         b'    """Size doc."""\n'
@@ -273,7 +274,7 @@ def test_ast_public_surface_captures_all_griffe_visible_constructs_and_fallbacks
         (b"y: int = 1", b"y: int = 2"),
         (b"-> T:", b"-> object:"),
         (b"__all__.append('B')", b"__all__.append('C')"),
-        (b"class Box[T](object, metaclass=type):", b"class Box[T](object):"),
+        (b"class Box(object, metaclass=type):", b"class Box(object):"),
     ]:
         assert ast_public_surface(base.replace(old, new)) != s0
 
@@ -306,6 +307,29 @@ def test_ast_public_surface_captures_all_griffe_visible_constructs_and_fallbacks
         "else:\n    w = 4\nfinally:\n    q = 5\nwith ctx:\n    r = 6\n"
     )
     assert len(list(_iter_compound_stmts(compound_tree.body))) == 6
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 12),
+    reason="PEP 695 type alias and type parameter syntax requires Python 3.12+",
+)
+def test_ast_public_surface_pep695_type_aliases_and_type_params() -> None:
+    """PEP 695 type aliases and generic type parameters hash into AST surface."""
+    pep695 = (
+        b"type Alias[T] = list[T]\n"
+        b'"""Alias doc."""\n'
+        b"type _PrivAlias = int\n"
+        b"async def fetch[T](x: T) -> T:\n"
+        b"    return x\n"
+        b"class Box[T]:\n"
+        b"    pass\n"
+    )
+    s0 = ast_public_surface(pep695)
+    assert s0.startswith(b"AST\0")
+    assert ast_public_surface(pep695.replace(b"int", b"str")) == s0
+    assert ast_public_surface(pep695.replace(b'"""Alias doc."""', b'"""New."""')) != s0
+    assert ast_public_surface(pep695.replace(b"Box[T]", b"Box[U]")) != s0
+    assert ast_public_surface(pep695.replace(b"fetch[T]", b"fetch[U]")) != s0
 
 
 def test_digester_reexport_spellings_extra_paths_and_fallbacks(tmp_path: Path) -> None:
