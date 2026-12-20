@@ -810,12 +810,18 @@ def test_push_source_to_lodge_local_and_mirror(tmp_path: Path) -> None:
     assert "v0.1.0" in git.run(bare2, "tag", "-l")
     assert "refs/pull/1/head" not in git.run(bare2, "show-ref")
 
-    # Host-mode Gitea app.ini enables LFS and requires sign-in for all views.
+    # Host-mode Gitea app.ini enables LFS and requires sign-in for all views by default.
     ini = app_ini(Lodge(name="lfs-check", directory=tmp_path / "lfs"), 3000)
     assert "LFS_START_SERVER = true" in ini
     assert "LFS_JWT_SECRET =" in ini
     assert "[lfs]" in ini
     assert "REQUIRE_SIGNIN_VIEW = true" in ini
+    ini_open = app_ini(
+        Lodge(name="lfs-open", directory=tmp_path / "lfs-open"),
+        3000,
+        require_signin_view=False,
+    )
+    assert "REQUIRE_SIGNIN_VIEW = false" in ini_open
 
 
 def test_push_source_to_lodge_mirrors_git_lfs_objects(
@@ -1551,3 +1557,21 @@ def test_host_qualifier_matches_collision_free_encoding() -> None:
         "https://git.a.b.com"
     )
     assert host_qualifier("") == ""
+
+
+def test_up_reconciles_require_signin_view_and_restarts_gitea(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+) -> None:
+    """Toggling require_signin_view rewrites app.ini and restarts running Gitea."""
+    _root, _fake_forge, stopped = isolated_lodge_env
+    first = up("e2e-toggle", push_config=False, seed_config=False)
+    assert "REQUIRE_SIGNIN_VIEW = true" in first.app_ini.read_text("utf-8")
+
+    second = up(
+        "e2e-toggle",
+        push_config=False,
+        seed_config=False,
+        require_signin_view=False,
+    )
+    assert "REQUIRE_SIGNIN_VIEW = false" in second.app_ini.read_text("utf-8")
+    assert stopped

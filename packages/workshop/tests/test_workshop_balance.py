@@ -103,8 +103,7 @@ def _row(run: int, jobs: dict[str, dict[str, Any]], *, day: int = 17) -> dict[st
 
 def _ubuntu_rows(count: int, **job: Any) -> list[dict[str, Any]]:
     return [
-        _row(100 - n, {"check (ubuntu-latest, 3.14)": _job(**job)})
-        for n in range(count)
+        _row(100 - n, {"test (ubuntu-latest, 3.14)": _job(**job)}) for n in range(count)
     ]
 
 
@@ -206,7 +205,7 @@ def test_the_newest_ten_full_green_rows_are_read() -> None:
 
 
 def test_a_gitlab_job_reads_its_platform_from_the_rows_leg() -> None:
-    rows = [_row(n, {"check": _job(leg="check-ubuntu-latest-3.14")}) for n in range(3)]
+    rows = [_row(n, {"check": _job(leg="test-ubuntu-latest-3.14")}) for n in range(3)]
     (reading,) = _balance.readings(rows)
     assert (reading.os, reading.python) == ("ubuntu-latest", "3.14")
 
@@ -221,13 +220,13 @@ def test_shards_of_one_platform_fold_into_one_reading() -> None:
         _row(
             n,
             {
-                "check (ubuntu-latest, 3.14, 2of2)": _job(
+                "test (ubuntu-latest, 3.14, 2of2)": _job(
                     fixed=99_000.0,
                     other={"check/typecheck.mypy": 999_000.0},
                     test_ms=100_000.0,
                     packages={"forge": 300_000.0},
                 ),
-                "check (ubuntu-latest, 3.14, 1of2)": _job(
+                "test (ubuntu-latest, 3.14, 1of2)": _job(
                     fixed=31_000.0,
                     other={"check/typecheck.mypy": 84_000.0},
                     test_ms=100_000.0,
@@ -270,8 +269,8 @@ def test_a_platform_whose_shard_is_red_or_narrowed_is_not_read_for_that_row() ->
         _row(
             n,
             {
-                "check (ubuntu-latest, 3.14, 1of2)": _job(packages={"a": 1.0}),
-                "check (ubuntu-latest, 3.14, 2of2)": _job(
+                "test (ubuntu-latest, 3.14, 1of2)": _job(packages={"a": 1.0}),
+                "test (ubuntu-latest, 3.14, 2of2)": _job(
                     conclusion="failure" if n else "success",
                     scope="full" if n < 2 else "affected",
                     packages={"b": 1.0},
@@ -288,8 +287,8 @@ def test_item_narrowed_full_leg_is_excluded_from_balance_readings() -> None:
     narrowed = _job(scope="full", packages={"workshop": 100_000.0})
     narrowed["scope"]["narrowed"] = True
     rows = [
-        _row(100, {"check (ubuntu-latest, 3.14)": _job(scope="full")}),
-        _row(101, {"check (ubuntu-latest, 3.14)": narrowed}),
+        _row(100, {"test (ubuntu-latest, 3.14)": _job(scope="full")}),
+        _row(101, {"test (ubuntu-latest, 3.14)": narrowed}),
     ]
     (reading,) = _balance.readings(rows)
     assert (reading.seen, reading.rows) == (1, 1)
@@ -441,7 +440,7 @@ def _measures_files(
     files: dict[str, str] = {}
     for n in range(1, 5):
         jobs = {
-            f"check ({os}, 3.14)": _job(
+            f"test ({os}, 3.14)": _job(
                 fixed=fixed,
                 other={"check/typecheck.mypy": other},
                 test_ms=tests / speed,
@@ -452,10 +451,10 @@ def _measures_files(
         files[_metrics.run_file(str(n))] = json.dumps(_row(n, jobs, day=10 + n))
     # An affected row and a red one ride in the window and are not read.
     files[_metrics.run_file("5")] = json.dumps(
-        _row(5, {"check (windows-latest, 3.14)": _job(scope="affected")}, day=16)
+        _row(5, {"test (windows-latest, 3.14)": _job(scope="affected")}, day=16)
     )
     files[_metrics.run_file("6")] = json.dumps(
-        _row(6, {"check (windows-latest, 3.14)": _job(conclusion="failure")}, day=17)
+        _row(6, {"test (windows-latest, 3.14)": _job(conclusion="failure")}, day=17)
     )
     return files
 
@@ -650,13 +649,13 @@ def test_a_changed_count_over_the_threshold_rewrites_the_two_keys_and_keeps_the_
     ]
     # The contract reads back as the legs the matrix fans out to.
     assert check_shards(work) == [
-        "check-ubuntu-latest-3.14",
-        *(f"check-macos-latest-3.14-{i}of3" for i in (1, 2, 3)),
-        *(f"check-windows-latest-3.14-{i}of4" for i in (1, 2, 3, 4)),
+        "test-ubuntu-latest-3.14",
+        *(f"test-macos-latest-3.14-{i}of3" for i in (1, 2, 3)),
+        *(f"test-windows-latest-3.14-{i}of4" for i in (1, 2, 3, 4)),
     ]
     assert pull_request_shards(work) == [
-        "check-ubuntu-latest-3.14",
-        *(f"check-macos-latest-3.14-{i}of3" for i in (1, 2, 3)),
+        "test-ubuntu-latest-3.14",
+        *(f"test-macos-latest-3.14-{i}of3" for i in (1, 2, 3)),
     ]
     # A second write finds the contract at the counts and leaves it.
     after = _lines(work)
@@ -697,7 +696,7 @@ def test_a_count_of_one_removes_the_key_with_its_comment(
         '  [ci] shards: { "ubuntu-latest" = 2 } becomes none',
         "  the predicted run wall moves from 180 s to 260 s",
     ]
-    assert check_shards(work) == ["check-ubuntu-latest-3.14"]
+    assert check_shards(work) == ["test-ubuntu-latest-3.14"]
 
 
 def _counts(key: str, current: int, proposed: int, before: float, after: float):
@@ -1084,19 +1083,19 @@ def test_folded_sharded_rows_are_read_beside_raw_forge_shards() -> None:
             other={"check/typecheck.mypy": 90_000.0},
             test_ms=200_000.0,
             packages={"workshop": 1_000_000.0},
-            leg="check-windows-latest-3.14",
+            leg="test-windows-latest-3.14",
         )
         folded["shard"] = {
             "count": 2,
             "shards": [
                 {
                     "shard": "1of2",
-                    "leg": "check-windows-latest-3.14-1of2",
+                    "leg": "test-windows-latest-3.14-1of2",
                     "packages": {"workshop": {"tests_ms": 500_000.0, "tests": 100}},
                 },
                 {
                     "shard": "2of2",
-                    "leg": "check-windows-latest-3.14-2of2",
+                    "leg": "test-windows-latest-3.14-2of2",
                     "packages": {"workshop": {"tests_ms": 500_000.0, "tests": 100}},
                 },
             ],
@@ -1104,12 +1103,12 @@ def test_folded_sharded_rows_are_read_beside_raw_forge_shards() -> None:
         return _row(
             n,
             {
-                "check (windows-latest, 3.14)": folded,
-                "check (windows-latest, 3.14, 1of2)": {
+                "test (windows-latest, 3.14)": folded,
+                "test (windows-latest, 3.14, 1of2)": {
                     "conclusion": "success",
                     "wall_ms": 270_000.0,
                 },
-                "check (windows-latest, 3.14, 2of2)": {
+                "test (windows-latest, 3.14, 2of2)": {
                     "conclusion": raw_conclusion,
                     "wall_ms": 260_000.0,
                 },
@@ -1128,19 +1127,19 @@ def test_folded_sharded_rows_are_read_beside_raw_forge_shards() -> None:
 
 
 def test_folded_row_without_readable_shard_details_is_seen_not_read() -> None:
-    empty = _job(leg="check-windows-latest-3.14")
+    empty = _job(leg="test-windows-latest-3.14")
     empty["shard"] = {"count": 2, "shards": []}
-    bad_first = _job(leg="check-windows-latest-3.14")
+    bad_first = _job(leg="test-windows-latest-3.14")
     bad_first["shard"] = {"count": 2, "shards": ["not-a-mapping"]}
-    zero_tests = _job(test_ms=0.0, leg="check-windows-latest-3.14")
+    zero_tests = _job(test_ms=0.0, leg="test-windows-latest-3.14")
     zero_tests["shard"] = {
         "count": 2,
         "shards": [{"shard": "1of2", "packages": {"workshop": {"tests_ms": 100.0}}}],
     }
     rows = [
-        _row(1, {"check (windows-latest, 3.14)": empty}),
-        _row(2, {"check (windows-latest, 3.14)": bad_first}),
-        _row(3, {"check (windows-latest, 3.14)": zero_tests}),
+        _row(1, {"test (windows-latest, 3.14)": empty}),
+        _row(2, {"test (windows-latest, 3.14)": bad_first}),
+        _row(3, {"test (windows-latest, 3.14)": zero_tests}),
     ]
     (reading,) = _balance.readings(rows)
     assert (reading.seen, reading.rows) == (3, 0)
@@ -1539,7 +1538,7 @@ def test_fixed_includes_untraced_check_overhead_and_other_uses_unsplit_ms() -> N
     """F includes untraced Check overhead and O uses unsplit_ms union wall."""
     unsharded = {
         "conclusion": "success",
-        "scope": {"scope": "full", "leg": "check-ubuntu-latest-3.14"},
+        "scope": {"scope": "full", "leg": "test-ubuntu-latest-3.14"},
         "total_ms": 200_000.0,
         "unsplit_ms": 40_000.0,
         "steps": [
@@ -1558,7 +1557,7 @@ def test_fixed_includes_untraced_check_overhead_and_other_uses_unsplit_ms() -> N
     }
     folded = {
         **unsharded,
-        "scope": {"scope": "full", "leg": "check-windows-latest-3.14"},
+        "scope": {"scope": "full", "leg": "test-windows-latest-3.14"},
         "steps": [],
         "wall_ms": 310_000.0,
         "packages": {"alpha": {"tests_ms": 480_000.0, "tests": 24}},
@@ -1567,14 +1566,14 @@ def test_fixed_includes_untraced_check_overhead_and_other_uses_unsplit_ms() -> N
             "shards": [
                 {
                     "shard": "1of2",
-                    "job": "check (windows-latest, 3.14, 1of2)",
+                    "job": "test (windows-latest, 3.14, 1of2)",
                     "items": 10,
                     "total_ms": 200_000.0,
                     "packages": {"_total": {"tests_ms": 240_000.0}},
                 },
                 {
                     "shard": "2of2",
-                    "job": "check (windows-latest, 3.14, 2of2)",
+                    "job": "test (windows-latest, 3.14, 2of2)",
                     "items": 10,
                     "total_ms": 180_000.0,
                     "packages": {"_total": {"tests_ms": 240_000.0}},
@@ -1586,13 +1585,13 @@ def test_fixed_includes_untraced_check_overhead_and_other_uses_unsplit_ms() -> N
         _row(
             idx,
             {
-                "check (ubuntu-latest, 3.14)": unsharded,
-                "check (windows-latest, 3.14)": folded,
-                "check (windows-latest, 3.14, 1of2)": {
+                "test (ubuntu-latest, 3.14)": unsharded,
+                "test (windows-latest, 3.14)": folded,
+                "test (windows-latest, 3.14, 1of2)": {
                     "conclusion": "success",
                     "wall_ms": 310_000.0,
                 },
-                "check (windows-latest, 3.14, 2of2)": {
+                "test (windows-latest, 3.14, 2of2)": {
                     "conclusion": "success",
                     "wall_ms": 290_000.0,
                 },
@@ -1680,7 +1679,7 @@ def test_dynamic_per_runner_selection_calibration_and_three_file_floor(
     def _dual_row(idx: int) -> dict[str, Any]:
         ubuntu = {
             "conclusion": "success",
-            "scope": {"scope": "full", "leg": "check-ubuntu-latest-3.14"},
+            "scope": {"scope": "full", "leg": "test-ubuntu-latest-3.14"},
             "total_ms": 180_000.0,
             "unsplit_ms": 15_000.0,
             "steps": [
@@ -1698,7 +1697,7 @@ def test_dynamic_per_runner_selection_calibration_and_three_file_floor(
         }
         windows = {
             "conclusion": "success",
-            "scope": {"scope": "full", "leg": "check-windows-latest-3.14"},
+            "scope": {"scope": "full", "leg": "test-windows-latest-3.14"},
             "total_ms": 200_000.0,
             "unsplit_ms": 25_000.0,
             "steps": [
@@ -1718,8 +1717,8 @@ def test_dynamic_per_runner_selection_calibration_and_three_file_floor(
         return _row(
             idx,
             {
-                "check (ubuntu-latest, 3.14)": ubuntu,
-                "check (windows-latest, 3.14)": windows,
+                "test (ubuntu-latest, 3.14)": ubuntu,
+                "test (windows-latest, 3.14)": windows,
             },
         )
 
@@ -1730,7 +1729,7 @@ def test_dynamic_per_runner_selection_calibration_and_three_file_floor(
     measures: list[dict[str, Any]] = [
         {
             "measure": "selected",
-            "leg": "check-ubuntu-latest-3.14",
+            "leg": "test-ubuntu-latest-3.14",
             "items-total": 20,
             "items-selected": 4,
             "items-skipped": 16,
@@ -1742,7 +1741,7 @@ def test_dynamic_per_runner_selection_calibration_and_three_file_floor(
         },
         {
             "measure": "selected",
-            "leg": "check-ubuntu-latest-3.14",
+            "leg": "test-ubuntu-latest-3.14",
             "items-total": 20,
             "items-selected": 4,
             "items-skipped": 16,
@@ -1755,7 +1754,7 @@ def test_dynamic_per_runner_selection_calibration_and_three_file_floor(
         },
         {
             "measure": "selected",
-            "leg": "check-ubuntu-latest-3.14",
+            "leg": "test-ubuntu-latest-3.14",
             "items-total": 20,
             "items-selected": 4,
             "items-skipped": 16,
@@ -1768,7 +1767,7 @@ def test_dynamic_per_runner_selection_calibration_and_three_file_floor(
         *[
             {
                 "measure": "selected",
-                "leg": "check-windows-latest-3.14",
+                "leg": "test-windows-latest-3.14",
                 "items-total": 20,
                 "items-selected": 10,
                 "items-skipped": 10,
@@ -1852,28 +1851,28 @@ def test_balance_reports_split_advisories_and_reads_tail_only(
             _row(
                 idx,
                 {
-                    "check (ubuntu-latest, 3.14)": _job(
+                    "test (ubuntu-latest, 3.14)": _job(
                         fixed=50_000.0,
                         other={"check/lint.ruff": 20_000.0},
                         test_ms=100_000.0,
                         packages={"alpha": 100_000.0},
-                        leg="check-ubuntu-latest-3.14",
+                        leg="test-ubuntu-latest-3.14",
                     ),
-                    "check (windows-latest, 3.14)": _job(
+                    "test (windows-latest, 3.14)": _job(
                         fixed=80_000.0,
                         other={"check/lint.ruff": 30_000.0},
                         test_ms=120_000.0,
                         packages={"alpha": 120_000.0},
-                        leg="check-windows-latest-3.14",
+                        leg="test-windows-latest-3.14",
                     ),
                 },
             )
         )
     _store(work, metrics_files)
     measure_files = {
-        f"{idx:04d}-check-ubuntu-latest-3-14.json": {
+        f"{idx:04d}-test-ubuntu-latest-3-14.json": {
             "measure": "selected",
-            "leg": "check-ubuntu-latest-3.14",
+            "leg": "test-ubuntu-latest-3.14",
             "items-total": 10,
             "items-selected": 4,
             "items-skipped": 6,
@@ -1892,7 +1891,7 @@ def test_balance_reports_split_advisories_and_reads_tail_only(
     # Seed DURATIONS with Ubuntu (>15s) and Windows (>30s) split candidates,
     # plus single-test and under-threshold controls.
     assert (
-        _shard.DURATIONS.series("check-ubuntu-latest-3.14").put(
+        _shard.DURATIONS.series("test-ubuntu-latest-3.14").put(
             state_store(work),
             {
                 _metrics.run_file("80"): {
@@ -1914,7 +1913,7 @@ def test_balance_reports_split_advisories_and_reads_tail_only(
         == ""
     )
     assert (
-        _shard.DURATIONS.series("check-windows-latest-3.14").put(
+        _shard.DURATIONS.series("test-windows-latest-3.14").put(
             state_store(work),
             {
                 _metrics.run_file("80"): {
@@ -1957,8 +1956,8 @@ def test_balance_reports_split_advisories_and_reads_tail_only(
     assert metrics_reads == [50]
     assert measures_reads == [200]
     assert [(c.item, c.leg, c.tests) for c in bal.split_advisories] == [
-        ("packages/b/tests/test_win.py", "check-windows-latest-3.14", 5),
-        ("packages/a/tests/test_big.py", "check-ubuntu-latest-3.14", 9),
+        ("packages/b/tests/test_win.py", "test-windows-latest-3.14", 5),
+        ("packages/a/tests/test_big.py", "test-ubuntu-latest-3.14", 9),
     ]
     rendered = "\n".join(bal.lines)
     assert "split advisory (multi-test files over threshold):" in rendered

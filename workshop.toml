@@ -174,7 +174,7 @@ pull-request-runners = ["ubuntu-latest", "macos-latest", "windows-latest"]
 # Each runner's check leg runs as the shards named here, one for a
 # runner not named; the slowest legs split so every platform ends at
 # about the same time (`fm ci.balance` proposes the counts from the
-# timing record, and `fm ci.legs` shrinks small narrowed PRs back to
+# timing record, and `fm ci.plan` shrinks small narrowed PRs back to
 # one shard). Measured on 2026-12-04: 2, 3 and 4 shards predict 353 s,
 # 424 s and 394 s against 1376 s for Windows alone.
 shards = { "ubuntu-latest" = 2, "macos-latest" = 4, "windows-latest" = 4 }
@@ -277,48 +277,42 @@ floor = 100
 [tests]
 selection = "off"
 
-# The balancer, weekly on Mondays: it reads the timing rows and, when
-# a count should move and the predicted wall moves by more than 10%,
-# writes the counts into `[ci] shards` and `[ci] pull-request-shards`
-# above on the day's branch, renders the workflows, and submits the
-# change (armed when `[ci] auto-balance = true`); a day whose branch
-# origin already holds at these counts submits nothing. Once, on the
-# first leg, before the refresh: it leaves the checkout where it found
-# it, so the refresh submits from the default branch as before.
+# The balancer, weekly: reads the timing rows and, when a count should
+# move and the predicted wall moves by more than 10%, writes the counts
+# into `[ci] shards` and `[ci] pull-request-shards` on the day's branch,
+# renders the workflows, and submits the change (armed when
+# `[ci] auto-balance = true`).
 [[ci.tasks]]
-trigger = "scheduled"
+name = "balance"
 task = "ci.balance"
 args = ["--submit"]
 every = "1w"
-once = true
+access = "write"
 
-# toolroom's refresh, every two weeks on the scheduled trigger: the tools'
-# new releases are observed, the stubs regenerated, and what moved is
-# committed and submitted, armed when every change only added to a
-# surface. Once, on the first leg: the legs observe the same releases,
-# and two legs submitting one day's branch race each other's push.
+# toolroom's refresh, every two weeks: observes new tool releases,
+# regenerates stubs, and submits what moved (armed when every change
+# only added to a surface).
 [[ci.tasks]]
-trigger = "scheduled"
+name = "toolroom-refresh"
 task = "toolroom.refresh"
 args = ["--submit"]
 every = "2w"
-once = true
+access = "write"
 
-# The train's proof, scheduled: the loop's release scenario on the first
-# runner, from a scratch branch of main, publishing nothing; the
-# release itself happens when a consumer outside this repository needs
-# one (ruled 2026-10-10).
+# The train's proof, daily: runs the loop's release scenario from a
+# scratch branch of main, publishing nothing.
 [[ci.tasks]]
-trigger = "scheduled"
+name = "e2e"
 task = "ci.e2e"
 args = ["--scenario=release", "--from-main"]
-once = true
+every = "1d"
+access = "write"
 
 # Weekly isolated-wheel rehearsal across all releasable workspace packages,
 # catching broken packaging or isolated-install regressions before a release
 # train runs.
 [[ci.tasks]]
-trigger = "scheduled"
+name = "release-rehearse"
 task = "workflow.release.rehearse"
 every = "1w"
-once = true
+access = "minimal"

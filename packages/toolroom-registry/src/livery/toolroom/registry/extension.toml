@@ -109,6 +109,7 @@ events = ["push", "workflow_dispatch"]
 push-paths = [
     "packages/toolroom-registry/**",
     "packages/toolroom-env/**",
+    ".workshop-pins/livery-toolroom-registry+livery-extensions-cloudflare.txt",
     ".github/workflows/tools-publish.yml",
 ]
 note = "Tier-1 isolated publish workflow for the toolroom strongroom index: unprivileged build followed by signed atomic R2 sync."

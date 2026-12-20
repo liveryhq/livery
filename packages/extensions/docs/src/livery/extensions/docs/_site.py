@@ -55,6 +55,7 @@ from livery.extensions.docs._contract import (
     generator_outputs,
     project_name,
 )
+from livery.extensions.docs._digest import docs_input_digest
 from livery.extensions.docs._navblocks import (
     GENERATED,
     GENERATED_DIR,
@@ -145,24 +146,26 @@ def _slug(label: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or "report"
 
 
-def generate_coverage_pages(root: Path) -> list[str]:
+def generate_coverage_pages(
+    root: Path, *, with_coverage_record: bool = False
+) -> list[str]:
     """Copy declared coverage trees and write each coverage page.
 
     One page per declaring package, one iframe per report, into the
     package's generated tree, which the mount merges. A declared tree
     that is missing renders its section saying so and the build stays
     green: on a machine that has not measured, the absence is stated
-    rather than failing the site. On a push to main the page carries
-    its iframe whether or not the tree exists yet: the gate job's
-    ``docs.publish`` runs the deploy phase after the union and puts the
-    trees into the built site (`refresh_site_coverage`), so a missing
-    tree there is one the deploy phase will have drawn, or one its page
-    states the absence of.
+    rather than failing the site. On a push to main or with
+    *with_coverage_record*, the page always carries its iframe (writing
+    an absence placeholder under ``coverage/<slug>/index.html`` when no
+    report tree was produced) so cached ``site/`` builds always carry
+    the iframe and coverage-only cache hits can overlay fresh coverage
+    HTML without rebuilding the site.
     """
     from livery.workshop import ci_run
 
     run = ci_run()
-    deferred = run is not None and run.event == "push"
+    deferred = with_coverage_record or (run is not None and run.event == "push")
     written: list[str] = []
     for package in discover_packages(root):
         reports = package_coverage_reports(package)
@@ -177,10 +180,18 @@ def generate_coverage_pages(root: Path) -> list[str]:
             slug = _slug(label)
             lines += [f"## {label}", ""]
             present = (source / "index.html").is_file()
+            target = mount / "coverage" / slug
             if present:
-                target = mount / "coverage" / slug
                 shutil.rmtree(target, ignore_errors=True)
                 shutil.copytree(source, target)
+            elif with_coverage_record:
+                shutil.rmtree(target, ignore_errors=True)
+                target.mkdir(parents=True, exist_ok=True)
+                (target / "index.html").write_text(
+                    f"<p>No measured data for {package.member} ({label}) in this"
+                    " run's record.</p>\n",
+                    encoding="utf-8",
+                )
             if present or deferred:
                 lines += [
                     f'<iframe src="coverage/{slug}/index.html"'
@@ -1924,21 +1935,30 @@ def clear_generated(root: Path) -> None:
             shutil.rmtree(tree)
 
 
-def _generate_all(root: Path, *, full: bool = False) -> None:
+def _generate_all(
+    root: Path,
+    *,
+    full: bool = False,
+    with_coverage_record: bool = False,
+) -> None:
     """Run the generation passes, saying what was made.
 
     The generated trees an earlier build left go first
     (`clear_generated`). Then the docs phase's steps run
-    (`run_site_phase`), then the workshop's own pages and the section
-    nav into each package's generated tree, so the mount copies
-    everything a section holds; then the config the build reads.
+    (`run_site_phase`), followed by the deploy phase when
+    *with_coverage_record* is set so merged coverage HTML is drawn once
+    before Zensical builds ``site/``. Then the workshop's own pages and
+    the section nav go into each package's generated tree, so the mount
+    copies everything a section holds; then the config the build reads.
     """
     clear_generated(root)
     run_site_phase(root, DOCS_PHASE)
+    if with_coverage_record:
+        run_site_phase(root, DEPLOY_PHASE)
     logged = generate_changelog_pages(root, full=full)
     if logged:
         print(f"  changelogs for {', '.join(logged)}")
-    covered = generate_coverage_pages(root)
+    covered = generate_coverage_pages(root, with_coverage_record=with_coverage_record)
     if covered:
         print(f"  coverage pages for {', '.join(covered)}")
     sections = emit_section_navs(root)
@@ -2056,12 +2076,66 @@ def _content_addressed_zensical_cache(root: Path) -> Generator[None]:
         zc._list_watch_files = orig_watch
 
 
+@docs_group.task(name="input-digest")
+def docs_input_digest_task(
+    write_github_output: Annotated[
+        str,
+        doc("append <key>=<digest> to $GITHUB_OUTPUT (when set) for CI cache keys"),
+    ] = "",
+) -> str:
+    """Compute and print the deterministic non-coverage docs input digest."""
+    import os
+
+    root = _root()
+    digest = docs_input_digest(root)
+    if write_github_output:
+        out_path = os.environ.get("GITHUB_OUTPUT", "").strip()
+        if out_path:
+            with Path(out_path).open("a", encoding="utf-8") as handle:
+                handle.write(f"{write_github_output}={digest}\n")
+    print(digest)
+    return digest
+
+
+@docs_group.task(name="prepare-site")
+def docs_prepare_site(
+    full: Annotated[
+        bool, doc("force a full site rebuild ignoring any cached site/")
+    ] = False,
+) -> None:
+    """Prepare ``site/`` for publishing: overlay on cache hit or build in one pass.
+
+    When ``site/index.html`` already exists (for example from an exact
+    ``site-<os>-<arch>-<docs_input_digest>`` cache hit) and *full* is false,
+    runs the deploy phase and overlays fresh coverage HTML directly into
+    ``site/`` with zero Zensical invocation. Otherwise runs a single-pass
+    ``docs.build --with-coverage-record`` build.
+    """
+    root = _root()
+    if not full and (root / "site" / "index.html").is_file():
+        run_site_phase(root, DEPLOY_PHASE)
+        refreshed = refresh_site_coverage(root)
+        if refreshed:
+            print(f"  site coverage overlaid for {', '.join(refreshed)}")
+        else:
+            print("  cached site ready (no coverage reports declared)")
+        return
+    docs_build(full=full, with_coverage_record=True)
+
+
 @docs_group.task(name="build")
 def docs_build(
     package: Annotated[
         str, doc("build a scoped preview of this package's section only")
     ] = "",
     full: Annotated[bool, doc("rebuild every package's mount whole")] = False,
+    with_coverage_record: Annotated[
+        bool,
+        doc(
+            "draw coverage from the merged record before building so site/ and"
+            " coverage build in one single pass"
+        ),
+    ] = False,
 ) -> None:
     """Mount every package's docs, assemble the config, and build the site, strict.
 
@@ -2072,6 +2146,9 @@ def docs_build(
     strict, because chrome pages may link into sections it does not
     carry, and the workspace build owns strictness. A package whose
     docs did not move keeps its mount; ``--full`` rebuilds them all.
+    With ``--with-coverage-record``, the deploy phase runs before
+    Zensical so merged coverage HTML is built into ``site/`` in a
+    single pass.
     """
     root = _root()
     if not package:
@@ -2095,7 +2172,11 @@ def docs_build(
                 )
                 return
     require_sources(root)
-    _generate_all(root, full=full)
+    _generate_all(
+        root,
+        full=full,
+        with_coverage_record=with_coverage_record and not package,
+    )
     if package:
         config = materialise_preview(root, named_package(root, package))
         result = tools.zensical.opts(cwd=config.parent, nofail=True).build(
@@ -2195,7 +2276,15 @@ def require_site(root: Path) -> None:
 
 
 @docs_group.task(name="publish")
-def docs_publish() -> None:
+def docs_publish(
+    prepared: Annotated[
+        bool,
+        doc(
+            "skip re-running the deploy phase when site/ was already prepared"
+            " with merged coverage"
+        ),
+    ] = False,
+) -> None:
     """Run the deploy phase on the built site, then publish site destinations.
 
     The deploy phase's steps run first, the ones the listed extensions
@@ -2262,10 +2351,11 @@ def docs_publish() -> None:
             return
     if not (root / "site" / "index.html").is_file():
         fail(f"no built site at {root / 'site'}: run `docs.build` first")
-    run_site_phase(root, DEPLOY_PHASE)
-    refreshed = refresh_site_coverage(root)
-    if refreshed:
-        print(f"  site refreshed for {', '.join(refreshed)}")
+    if not prepared:
+        run_site_phase(root, DEPLOY_PHASE)
+        refreshed = refresh_site_coverage(root)
+        if refreshed:
+            print(f"  site refreshed for {', '.join(refreshed)}")
     resolved = resolve_destinations(root, kind="site")
     if not resolved:
         print("  no [[destinations.site]] target configured: skipping")

@@ -196,25 +196,19 @@ def test_read_shard_plan_refuses_corrupt_records(tmp_path: Path) -> None:
     # Absent plan reads as (None, "").
     assert _shard.read_shard_plan(work, "901", store=store) == (None, "")
     # Corrupt non-dict shards field refuses cleanly.
-    assert (
-        _shard.PLANS.series("902").put(
-            store,
-            {_shard.PLAN_FILE: {"schema": 1, "shards": "bad"}},
-            message="corrupt plan",
-        )
-        == ""
+    plan_path = _shard.plan_meta_path(work)
+    plan_path.parent.mkdir(parents=True, exist_ok=True)
+    plan_path.write_text(
+        json.dumps({"schema": 1, "run_id": "902", "shards": "bad"}),
+        encoding="utf-8",
     )
     counts, why = _shard.read_shard_plan(work, "902", store=store)
     assert counts is None
     assert "carries no shards map" in why
     # Zero shard count refuses cleanly.
-    assert (
-        _shard.PLANS.series("903").put(
-            store,
-            {_shard.PLAN_FILE: {"schema": 1, "shards": {"check-a-3.14": 0}}},
-            message="zero shard",
-        )
-        == ""
+    plan_path.write_text(
+        json.dumps({"schema": 1, "run_id": "903", "shards": {"test-a-3.14": 0}}),
+        encoding="utf-8",
     )
     counts, why = _shard.read_shard_plan(work, "903", store=store)
     assert counts is None
@@ -249,31 +243,27 @@ def test_sharded_workspace_with_selection_on_renders_dynamic_legs_job(
     rendered = generate(root)[f".{kind}/workflows/ci.yml"]
     doc = yaml.safe_load(rendered)
     jobs = doc["jobs"]
+    assert list(jobs)[:4] == ["plan", "static", "test", "gate"]
+    assert jobs["plan"]["outputs"] == {
+        "matrix": "${{ steps.plan.outputs.matrix }}",
+        "run_static": "${{ steps.plan.outputs.run_static }}",
+        "run_docs": "${{ steps.plan.outputs.run_docs }}",
+        "run_test": "${{ steps.plan.outputs.run_test }}",
+    }
     if kind == "github":
-        assert list(jobs)[:2] == ["legs", "check"]
-        assert jobs["legs"]["outputs"] == {
-            "matrix": "${{ steps.legs.outputs.matrix }}",
-            "skip_check": "${{ steps.legs.outputs.skip_check }}",
-            "skip_docs": "${{ steps.legs.outputs.skip_docs }}",
-        }
-        assert jobs["legs"]["permissions"] == {"contents": "write"}
-        run_steps = [str(step.get("run", "")) for step in jobs["legs"]["steps"]]
-        assert any(
-            'ci.legs --trigger=pull-request --output="$GITHUB_OUTPUT"' in cmd
-            for cmd in run_steps
-        )
-        assert jobs["check"]["if"] == "needs.legs.outputs.skip_check != 'true'"
-        assert jobs["check"]["needs"] == ["legs"]
-        assert jobs["gate"]["needs"][:2] == ["legs", "check"]
-        assert (
-            jobs["check"]["strategy"]["matrix"]
-            == "${{ fromJSON(needs.legs.outputs.matrix) }}"
-        )
-    else:
-        assert "legs" not in jobs
-        assert "fromJSON" not in rendered
-        assert "include" in jobs["check"]["strategy"]["matrix"]
-        assert jobs["gate"]["needs"] == ["check"]
+        assert jobs["plan"]["permissions"] == {"contents": "read"}
+    run_steps = [str(step.get("run", "")) for step in jobs["plan"]["steps"]]
+    assert any(
+        'ci.plan --trigger=pull-request --output="$GITHUB_OUTPUT"' in cmd
+        for cmd in run_steps
+    )
+    assert jobs["test"]["if"] == "needs.plan.outputs.run_test == 'true'"
+    assert jobs["test"]["needs"] == "plan"
+    assert jobs["gate"]["needs"][:3] == ["plan", "static", "test"]
+    assert (
+        jobs["test"]["strategy"]["matrix"]
+        == "${{ fromJSON(needs.plan.outputs.matrix) }}"
+    )
 
 
 # --- 3. End-to-end acceptance: 5 items -> 1 shard per platform in ci.timings --
@@ -314,12 +304,12 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
 
     # Seed proved green item rows and durations on main for all 3 platforms.
     platforms: tuple[tuple[str, str, str, dict[str, str]], ...] = (
-        ("ubuntu-latest", "check-ubuntu-latest-3.14", "Linux", {}),
-        ("macos-latest", "check-macos-latest-3.14", "macOS", {}),
+        ("ubuntu-latest", "test-ubuntu-latest-3.14", "Linux", {}),
+        ("macos-latest", "test-macos-latest-3.14", "macOS", {}),
         # Include a Windows-only dist to verify cross-platform planning on Linux/macOS.
         (
             "windows-latest",
-            "check-windows-latest-3.14",
+            "test-windows-latest-3.14",
             "Windows",
             {"colorama": "0.4.6"},
         ),
@@ -410,33 +400,34 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
         pull_request=42,
     )
     gh_output = tmp_path / "github_output.txt"
-    matrix, planned = _legs.plan_legs(
+    matrix, planned = _legs.plan_ci(
         work, trigger="gate", run=pr_run, output=gh_output, store=store
     )
 
     assert planned == {
-        "check-ubuntu-latest-3.14": 1,
-        "check-macos-latest-3.14": 1,
-        "check-windows-latest-3.14": 1,
+        "test-ubuntu-latest-3.14": 1,
+        "test-macos-latest-3.14": 1,
+        "test-windows-latest-3.14": 1,
     }
-    assert matrix == {
-        "include": [
-            {"os": "ubuntu-latest", "python": "3.14"},
-            {"os": "macos-latest", "python": "3.14"},
-            {"os": "windows-latest", "python": "3.14"},
-        ]
-    }
+    assert [
+        (entry["os"], entry["python"], entry["shard"]) for entry in matrix["include"]
+    ] == [
+        ("ubuntu-latest", "3.14", ""),
+        ("macos-latest", "3.14", ""),
+        ("windows-latest", "3.14", ""),
+    ]
     written = gh_output.read_text("utf-8").strip().splitlines()
     assert written == [
         f"matrix={json.dumps(matrix, separators=(',', ':'))}",
-        "skip_check=false",
-        "skip_docs=false",
+        "run_static=true",
+        "run_docs=false",
+        "run_test=true",
     ]
     assert _shard.read_shard_plan(work, "701", store=store) == (planned, "")
 
-    # Simulate the 3 unsharded check legs writing their leg artifact bundles.
+    # Simulate the 3 unsharded test legs writing their leg artifact bundles.
     for os_label, leg, _runner_os, _dists in platforms:
-        display = f"check ({os_label}, 3.14)"
+        display = f"test ({os_label}, 3.14)"
         _metrics.write_leg_bundle(
             work,
             leg,
@@ -458,7 +449,7 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
             },
         )
 
-    # Gate job's fold reads plan/701 and accepts 1 shard per platform without refusing.
+    # Gate job's fold reads plan-meta and accepts 1 shard per platform without refusing.
     _fold.fold_run(work, pr_run, folders={})
 
     # Collect timing row with a stub forge reporting the 3 unsharded jobs.
@@ -477,7 +468,7 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
     forge_jobs = tuple(
         Job(
             id=idx,
-            name=f"check ({os_label}, 3.14)",
+            name=f"test ({os_label}, 3.14)",
             status="completed",
             conclusion="success",
             started_at=started,
@@ -505,15 +496,14 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
     # Read from fm ci.timings (metrics.render): one shard per platform, no 2of4/2of2.
     rendered = "\n".join(_metrics.render(work))
     for os_label, _leg, _r, _d in platforms:
-        assert f"  check ({os_label}, 3.14)" in rendered
+        assert f"  test ({os_label}, 3.14)" in rendered
     assert "shard " not in rendered
 
-    # drop_halves drops plan/701 alongside run/701/*.
+    # Ephemeral plan-meta uses no per-run git refs.
     dropped = _metrics.drop_halves(
-        work, repo, pr_run, sha=sha2, job="gate", writers=("check",)
+        work, repo, pr_run, sha=sha2, job="gate", writers=("test",)
     )
-    assert any("plan/701" in line and "dropped" in line for line in dropped)
-    assert _shard.read_shard_plan(work, "701", store=store) == (None, "")
+    assert dropped == ["  run 701: no per-run ref to drop"]
 
 
 def test_fold_uses_planned_shard_count_and_refuses_missing_planned_shard(
@@ -534,19 +524,15 @@ def test_fold_uses_planned_shard_count_and_refuses_missing_planned_shard(
         base_ref="main",
         attempt="1",
     )
-    assert (
-        _shard.write_shard_plan(
-            work,
-            "702",
-            {"check-windows-latest-3.14": 2, "check-macos-latest-3.14": 1},
-            store=store,
-        )
-        == ""
-    )
+    assert _shard.write_plan_meta(
+        work,
+        "702",
+        {"test-windows-latest-3.14": 2, "test-macos-latest-3.14": 1},
+    ).is_file()
     assert _fold.expected_shards(work, run) == {
-        "check-windows-latest-3.14": (
-            "check-windows-latest-3.14-1of2",
-            "check-windows-latest-3.14-2of2",
+        "test-windows-latest-3.14": (
+            "test-windows-latest-3.14-1of2",
+            "test-windows-latest-3.14-2of2",
         )
     }
 
@@ -565,10 +551,10 @@ def test_fold_uses_planned_shard_count_and_refuses_missing_planned_shard(
     )
     _metrics.write_leg_bundle(
         work,
-        "check-windows-latest-3.14-1of2",
+        "test-windows-latest-3.14-1of2",
         {
             _metrics.ROW_FILE: {
-                "job": "check (windows-latest, 3.14, 1of2)",
+                "job": "test (windows-latest, 3.14, 1of2)",
                 "total_ms": 5000.0,
                 "tasks": {},
                 "task_steps": {},
@@ -579,13 +565,13 @@ def test_fold_uses_planned_shard_count_and_refuses_missing_planned_shard(
                 "scope": {
                     "scope": "affected",
                     "packages": ["packages/alpha"],
-                    "leg": "check-windows-latest-3.14-1of2",
+                    "leg": "test-windows-latest-3.14-1of2",
                 },
                 "shard": _shard.marker_fields(marker1),
             }
         },
     )
-    with pytest.raises(footman.Failed, match=r"check-windows-latest-3\.14-2of2"):
+    with pytest.raises(footman.Failed, match=r"test-windows-latest-3\.14-2of2"):
         _fold.fold_run(work, run, folders={})
 
     # Add 2of2 -> fold succeeds cleanly even though workshop.toml says 4 shards.
@@ -600,10 +586,10 @@ def test_fold_uses_planned_shard_count_and_refuses_missing_planned_shard(
     )
     _metrics.write_leg_bundle(
         work,
-        "check-windows-latest-3.14-2of2",
+        "test-windows-latest-3.14-2of2",
         {
             _metrics.ROW_FILE: {
-                "job": "check (windows-latest, 3.14, 2of2)",
+                "job": "test (windows-latest, 3.14, 2of2)",
                 "total_ms": 5000.0,
                 "tasks": {},
                 "task_steps": {},
@@ -614,7 +600,7 @@ def test_fold_uses_planned_shard_count_and_refuses_missing_planned_shard(
                 "scope": {
                     "scope": "affected",
                     "packages": ["packages/alpha"],
-                    "leg": "check-windows-latest-3.14-2of2",
+                    "leg": "test-windows-latest-3.14-2of2",
                 },
                 "shard": _shard.marker_fields(marker2),
             }
@@ -622,7 +608,7 @@ def test_fold_uses_planned_shard_count_and_refuses_missing_planned_shard(
     )
     _fold.fold_run(work, run, folders={})
     folded_row, why = _metrics.read_leg_json(
-        work / _metrics.RUN_LEGS / git.slug("check-windows-latest-3.14"),
+        work / _metrics.RUN_LEGS / git.slug("test-windows-latest-3.14"),
         _metrics.ROW_FILE,
     )
     assert why == ""
@@ -630,7 +616,7 @@ def test_fold_uses_planned_shard_count_and_refuses_missing_planned_shard(
     assert len(folded_row["shard"]["shards"]) == 2
 
 
-def test_plan_legs_fails_open_on_dispatch_cold_store_and_escaped_package(
+def test_plan_ci_fails_open_on_dispatch_cold_store_and_escaped_package(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """workflow_dispatch, cold proved store, and escaped packages keep max_shards."""
@@ -664,20 +650,20 @@ def test_plan_legs_fails_open_on_dispatch_cold_store_and_escaped_package(
         head_sha=sha1,
         base_ref="main",
     )
-    _matrix, planned = _legs.plan_legs(work, run=pr_run, store=store, record=False)
+    _matrix, planned = _legs.plan_ci(work, run=pr_run, store=store, record=False)
     assert planned == {
-        "check-ubuntu-latest-3.14": 1,
-        "check-macos-latest-3.14": 2,
-        "check-windows-latest-3.14": 4,
+        "test-ubuntu-latest-3.14": 1,
+        "test-macos-latest-3.14": 2,
+        "test-windows-latest-3.14": 4,
     }
 
     # 2. workflow_dispatch -> full gate -> max_shards.
     dispatch = RunContext(
         "github", "802", "workflow_dispatch", "refs/heads/main", head_sha=sha1
     )
-    _matrix, planned = _legs.plan_legs(work, run=dispatch, store=store, record=False)
-    assert planned["check-windows-latest-3.14"] == 4
-    assert planned["check-macos-latest-3.14"] == 2
+    _matrix, planned = _legs.plan_ci(work, run=dispatch, store=store, record=False)
+    assert planned["test-windows-latest-3.14"] == 4
+    assert planned["test-macos-latest-3.14"] == 2
 
     # 3. Active escape on packages/alpha -> reverts to whole run (max_shards).
     contract_digest = _sha256_file(work / "packages" / "alpha" / "workshop.toml")
@@ -693,12 +679,12 @@ def test_plan_legs_fails_open_on_dispatch_cold_store_and_escaped_package(
         when=datetime.now(UTC).isoformat(),
     )
     assert _proved.record_escapes(work, [escape], store=store) == ""
-    _matrix, planned = _legs.plan_legs(work, run=pr_run, store=store, record=False)
-    assert planned["check-windows-latest-3.14"] == 4
-    assert planned["check-macos-latest-3.14"] == 2
+    _matrix, planned = _legs.plan_ci(work, run=pr_run, store=store, record=False)
+    assert planned["test-windows-latest-3.14"] == 4
+    assert planned["test-macos-latest-3.14"] == 2
 
 
-def test_plan_legs_pins_shard_scopes_and_shards_align_against_mid_run_proved_drift(
+def test_plan_ci_pins_shard_scopes_and_shards_align_against_mid_run_proved_drift(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`plan/<run_id>` pins each split leg's scope so shards never diverge mid-run."""
@@ -715,42 +701,33 @@ def test_plan_legs_pins_shard_scopes_and_shards_align_against_mid_run_proved_dri
     # 1. read_planned_scope edge cases: empty args, missing plan, missing scopes,
     #    invalid scope name, and valid round-trip keyed by platform leg.
     assert _shard.read_planned_scope(
-        work, "", "check-macos-latest-3.14", store=store
+        work, "", "test-macos-latest-3.14", store=store
     ) == (
         None,
         "",
     )
     assert _shard.read_planned_scope(
-        work, "999", "check-macos-latest-3.14", store=store
+        work, "999", "test-macos-latest-3.14", store=store
     ) == (
         None,
         "",
     )
-    assert (
-        _shard.write_shard_plan(
-            work, "901", {"check-macos-latest-3.14": 2}, store=store
-        )
-        == ""
-    )
+    assert _shard.write_plan_meta(work, "901", {"test-macos-latest-3.14": 2}).is_file()
     assert _shard.read_planned_scope(
-        work, "901", "check-macos-latest-3.14-2of2", store=store
+        work, "901", "test-macos-latest-3.14-2of2", store=store
     ) == (None, "")
-    assert (
-        _shard.write_shard_plan(
-            work,
-            "902",
-            {"check-macos-latest-3.14": 2},
-            store=store,
-            scopes={"check-macos-latest-3.14": {"scope": "bogus", "packages": []}},
-        )
-        == ""
-    )
+    assert _shard.write_plan_meta(
+        work,
+        "902",
+        {"test-macos-latest-3.14": 2},
+        scopes={"test-macos-latest-3.14": {"scope": "bogus", "packages": []}},
+    ).is_file()
     bad_scope, bad_why = _shard.read_planned_scope(
-        work, "902", "check-macos-latest-3.14-2of2", store=store
+        work, "902", "test-macos-latest-3.14-2of2", store=store
     )
     assert bad_scope is None and "invalid planned scope" in bad_why
 
-    # 2. plan_legs writes scopes onto plan/<run_id> for split legs (count > 1).
+    # 2. plan_ci writes scopes onto plan/<run_id> for split legs (count > 1).
     def _lister(suite: Package) -> tuple[str, ...]:
         base = suite.directory / "tests"
         if not base.is_dir():
@@ -774,17 +751,17 @@ def test_plan_legs_pins_shard_scopes_and_shards_align_against_mid_run_proved_dri
         head_sha=sha1,
         base_ref="main",
     )
-    _matrix, planned = _legs.plan_legs(work, run=pr_run, store=store, record=True)
-    assert planned["check-macos-latest-3.14"] == 2
-    assert planned["check-ubuntu-latest-3.14"] == 1
+    _matrix, planned = _legs.plan_ci(work, run=pr_run, store=store, record=True)
+    assert planned["test-macos-latest-3.14"] == 2
+    assert planned["test-ubuntu-latest-3.14"] == 1
     mac_scope, mac_why = _shard.read_planned_scope(
-        work, "903", "check-macos-latest-3.14-2of2", store=store
+        work, "903", "test-macos-latest-3.14-2of2", store=store
     )
     assert mac_why == "" and mac_scope is not None
     assert mac_scope.scope == _scope.FULL
     # Unsharded leg (count == 1) does not pin a scope.
     assert _shard.read_planned_scope(
-        work, "903", "check-ubuntu-latest-3.14", store=store
+        work, "903", "test-ubuntu-latest-3.14", store=store
     ) == (None, "")
 
     # 3. Mid-run drift regression: plan/903 pinned FULL; shard 2of2 starts later when
@@ -814,7 +791,7 @@ def test_plan_legs_pins_shard_scopes_and_shards_align_against_mid_run_proved_dri
         "refs/pull/9/merge",
         head_sha=sha1,
         base_ref="main",
-        leg="check-macos-latest-3.14-2of2",
+        leg="test-macos-latest-3.14-2of2",
         attempt="1",
     )
     walked: list[frozenset[str]] = []
@@ -851,21 +828,17 @@ def test_plan_legs_pins_shard_scopes_and_shards_align_against_mid_run_proved_dri
 
     # 4. Reverse direction: plan/904 pins AFFECTED(["packages/alpha"]), shard 2of2
     #    sees no proved rows (decided=None) -> aligns to AFFECTED(["packages/alpha"]).
-    assert (
-        _shard.write_shard_plan(
-            work,
-            "904",
-            {"check-macos-latest-3.14": 2},
-            store=store,
-            scopes={
-                "check-macos-latest-3.14": {
-                    "scope": _scope.AFFECTED,
-                    "packages": ["packages/alpha"],
-                }
-            },
-        )
-        == ""
-    )
+    assert _shard.write_plan_meta(
+        work,
+        "904",
+        {"test-macos-latest-3.14": 2},
+        scopes={
+            "test-macos-latest-3.14": {
+                "scope": _scope.AFFECTED,
+                "packages": ["packages/alpha"],
+            }
+        },
+    ).is_file()
     shard_run_2 = dataclasses.replace(shard_run, run_id="904")
     walked.clear()
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: shard_run_2)
@@ -977,7 +950,7 @@ def test_pin_and_align_root_and_workspace_test_units_against_mid_run_drift(
         )
         _sel, _note, scope_name, scope_pkgs, _fps = _legs._selected_items_for_leg(
             work,
-            leg="check-macos-latest-3.14",
+            leg="test-macos-latest-3.14",
             os_label="macos-latest",
             version="3.14",
             suites=(pkg_alpha, ws_tests),
@@ -1026,7 +999,7 @@ def test_pin_and_align_root_and_workspace_test_units_against_mid_run_drift(
         ctx_stub,
         frozenset({uid_root, uid_tests}),
         [(rec_pytest, "packages/alpha", "changed")],
-        _scope.LegScope(_scope.AFFECTED, (".",), leg="check-macos-latest-3.14"),
+        _scope.LegScope(_scope.AFFECTED, (".",), leg="test-macos-latest-3.14"),
         proving_branch="",
     )
     assert gate_dot is False
@@ -1041,7 +1014,7 @@ def test_pin_and_align_root_and_workspace_test_units_against_mid_run_drift(
         frozenset(),
         [(rec_root, ".", "changed")],
         _scope.LegScope(
-            _scope.AFFECTED, ("packages/alpha",), leg="check-macos-latest-3.14"
+            _scope.AFFECTED, ("packages/alpha",), leg="test-macos-latest-3.14"
         ),
         proving_branch="",
     )
@@ -1054,7 +1027,7 @@ def test_pin_and_align_root_and_workspace_test_units_against_mid_run_drift(
         ctx_stub,
         frozenset({uid_alpha, uid_tests, uid_root}),
         [],
-        _scope.LegScope(_scope.FULL, (), leg="check-macos-latest-3.14"),
+        _scope.LegScope(_scope.FULL, (), leg="test-macos-latest-3.14"),
         proving_branch="",
     )
     assert sc_full == _scope.FULL and pkgs_full == ()
@@ -1065,7 +1038,7 @@ def test_pin_and_align_root_and_workspace_test_units_against_mid_run_drift(
         ctx_stub,
         frozenset(),
         [(rec_root, ".", "changed"), (rec_pytest, "tests", "changed")],
-        _scope.LegScope(_scope.NOTHING, (), leg="check-macos-latest-3.14"),
+        _scope.LegScope(_scope.NOTHING, (), leg="test-macos-latest-3.14"),
         proving_branch="",
     )
     assert sc_none == _scope.NOTHING and pkgs_none == ()
@@ -1079,7 +1052,7 @@ def test_pin_and_align_root_and_workspace_test_units_against_mid_run_drift(
         "refs/pull/10/merge",
         head_sha=sha1,
         base_ref="main",
-        leg="check-ubuntu-latest-3.14",
+        leg="test-ubuntu-latest-3.14",
         attempt="1",
     )
     fake_root_only = _proved.UnitDecision(

@@ -419,7 +419,7 @@ def test_workflow_issues_and_queue_compose_cleanly(tmp_path: Path) -> None:
     ):
         assert expected in task_names, f"{expected!r} missing from {sorted(task_names)}"
 
-    # Mounting workflow registers its 6 release-train / configure CI entries.
+    # Mounting workflow registers its 5 release-train / configure CI entries.
     from workshop_docs_declared import jobs_restored
 
     with jobs_restored():
@@ -431,7 +431,6 @@ def test_workflow_issues_and_queue_compose_cleanly(tmp_path: Path) -> None:
         assert {
             "workflow.release.check-title",
             "workflow.release.check-fresh",
-            "workflow.release.dispatch",
             "workflow.configure",
             "workflow.release.build",
             "workflow.release.publish",

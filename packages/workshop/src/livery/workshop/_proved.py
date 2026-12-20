@@ -90,11 +90,12 @@ class Platform:
     def os_family(self) -> str:
         """Normalized OS family (``linux``, ``macos``, ``windows``, or raw lower)."""
         low = self.os.strip().lower()
-        if low.startswith(("linux", "ubuntu")):
+        tokens = [t for t in re.split(r"[-_/. ]+", low) if t]
+        if any(t.startswith(("linux", "ubuntu")) for t in tokens):
             return "linux"
-        if low.startswith(("darwin", "macos")):
+        if any(t.startswith(("darwin", "macos")) for t in tokens):
             return "macos"
-        if low.startswith(("win", "msys", "cygwin")):
+        if any(t.startswith(("win", "msys", "cygwin")) for t in tokens):
             return "windows"
         return low
 
@@ -149,7 +150,7 @@ def current_platform(
 
         os_name = runner_of_leg(leg)
         if not os_name:
-            parts = leg.removeprefix("check-").split("-")
+            parts = leg.removeprefix("test-").removeprefix("suite-").split("-")
             if len(parts) >= 2:
                 os_name = "-".join(parts[:2])
     if not os_name:
@@ -3884,7 +3885,7 @@ def _platform_for_leg(root: Path, leg: str) -> Platform:
     if not runner:
         return current_platform(leg)
     ver = ""
-    for prefix in ("check-", "suite-"):
+    for prefix in ("test-", "suite-"):
         head = f"{prefix}{runner}-"
         if base.startswith(head):
             ver = base[len(head) :]
@@ -6091,13 +6092,13 @@ def proved_unit_keys(
 
 def _known_runners_for_root(root: Path) -> tuple[str, ...]:
     """Configured default and optional runners for *root*, or empty when absent."""
-    from livery.workshop._contract import load_contract
+    from livery.workshop._contract import load_contract_unjudged
     from livery.workshop._runners import allowed_runners
 
     contract_path = root / "workshop.toml"
     if not contract_path.is_file():
         return ()
-    return allowed_runners(load_contract(contract_path).get("ci") or {})
+    return allowed_runners(load_contract_unjudged(contract_path).get("ci") or {})
 
 
 def non_degraded_legs(
@@ -6409,6 +6410,7 @@ class ProvedTree:
     degraded: tuple[str, ...] = ()
     kind: ProvedTreeKind = "direct"
     batch_tree: str = ""
+    ratchet_series: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize as a JSON-compatible dictionary."""
@@ -6424,6 +6426,14 @@ class ProvedTree:
             out["degraded"] = list(self.degraded)
         if self.batch_tree:
             out["batch_tree"] = self.batch_tree
+        if self.ratchet_series:
+            out["ratchet_series"] = {
+                series_name: {
+                    row_name: dict(row_data) for row_name, row_data in rows.items()
+                }
+                for series_name, rows in self.ratchet_series.items()
+                if rows
+            }
         return out
 
     @classmethod
@@ -6454,6 +6464,19 @@ class ProvedTree:
             else PROVED_TREE_DIRECT
         )
         batch_tree = str(data.get("batch_tree", "") or "")
+        raw_ratchet = data.get("ratchet_series")
+        ratchet_series: dict[str, dict[str, dict[str, Any]]] = {}
+        if isinstance(raw_ratchet, Mapping):
+            for s_name, s_rows in raw_ratchet.items():
+                if not isinstance(s_rows, Mapping):
+                    continue
+                cleaned_rows = {
+                    str(r_name): dict(r_val)
+                    for r_name, r_val in s_rows.items()
+                    if isinstance(r_val, Mapping)
+                }
+                if cleaned_rows:
+                    ratchet_series[str(s_name)] = cleaned_rows
         return cls(
             tree=tree,
             branch=branch,
@@ -6464,7 +6487,74 @@ class ProvedTree:
             degraded=degraded,
             kind=kind,
             batch_tree=batch_tree,
+            ratchet_series=ratchet_series,
         )
+
+
+#: Local spool file where gate judges record generic ratchet-series candidates
+#: on PR / queue branches so ``_stamp_green_tree`` persists them onto
+#: ``proved/trees/<tree_id>`` for ``promote_proved_tree_to_main`` to apply on main.
+RATCHET_SERIES_FILE = ".workshop/ratchet-series.json"
+
+
+def leave_ratchet_series(
+    root: Path,
+    series_name: str,
+    rows: Mapping[str, Mapping[str, Any]],
+) -> None:
+    """Record generic ratchet candidate *rows* for *series_name* on this checkout."""
+    if not series_name or not rows:
+        return
+    path = root / RATCHET_SERIES_FILE
+    existing: dict[str, dict[str, dict[str, Any]]] = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text("utf-8"))
+            if isinstance(loaded, dict):
+                existing = {
+                    str(k): {
+                        str(rk): dict(rv)
+                        for rk, rv in v.items()
+                        if isinstance(rv, Mapping)
+                    }
+                    for k, v in loaded.items()
+                    if isinstance(v, Mapping)
+                }
+        except (OSError, ValueError):
+            existing = {}
+    bucket = existing.setdefault(series_name, {})
+    for row_key, row_data in rows.items():
+        bucket[row_key] = dict(row_data)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(existing, sort_keys=True), encoding="utf-8")
+
+
+def read_ratchet_series(root: Path) -> dict[str, dict[str, dict[str, Any]]]:
+    """Read spooled ratchet-series candidates recorded during this gate run."""
+    path = root / RATCHET_SERIES_FILE
+    if not path.is_file():
+        return {}
+    try:
+        loaded = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(loaded, Mapping):
+        return {}
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for s_name, s_rows in loaded.items():
+        if not isinstance(s_rows, Mapping):
+            continue
+        cleaned = {
+            str(rk): dict(rv) for rk, rv in s_rows.items() if isinstance(rv, Mapping)
+        }
+        if cleaned:
+            out[str(s_name)] = cleaned
+    return out
+
+
+def clear_ratchet_series(root: Path) -> None:
+    """Remove any spooled ratchet-series file under *root*."""
+    (root / RATCHET_SERIES_FILE).unlink(missing_ok=True)
 
 
 def head_tree_id(root: Path) -> str:
@@ -6512,6 +6602,7 @@ def stamp_proved_tree(
     sha: str,
     legs: Sequence[str],
     degraded: Sequence[str] = (),
+    ratchet_series: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
     store: git.StateStore | None = None,
 ) -> str:
     """Record *tree_id* as proved green across *legs* on `TREES`; ``""`` or reason."""
@@ -6521,6 +6612,15 @@ def stamp_proved_tree(
     if not normalized_legs:
         return "no check legs to stamp"
     normalized_degraded = tuple(sorted({r for r in degraded if r}))
+    normalized_ratchet = (
+        {
+            s_name: {rk: dict(rv) for rk, rv in s_rows.items()}
+            for s_name, s_rows in ratchet_series.items()
+            if s_rows
+        }
+        if ratchet_series
+        else {}
+    )
     from livery.workshop._ci_context import state_store
 
     target_store = state_store(root) if store is None else store
@@ -6531,6 +6631,7 @@ def stamp_proved_tree(
         sha=sha,
         legs=normalized_legs,
         degraded=normalized_degraded,
+        ratchet_series=normalized_ratchet,
     )
     return TREES.put(
         target_store,
@@ -6549,6 +6650,7 @@ def stamp_batch_proved_trees(
     sha: str,
     legs: Sequence[str],
     degraded: Sequence[str] = (),
+    ratchet_series: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
     store: git.StateStore | None = None,
 ) -> str:
     """Stamp *tip_tree* as ``direct`` and unproved *member_trees* as ``batch-member``.
@@ -6564,6 +6666,15 @@ def stamp_batch_proved_trees(
     if not normalized_legs:
         return "no check legs to stamp"
     normalized_degraded = tuple(sorted({r for r in degraded if r}))
+    normalized_ratchet = (
+        {
+            s_name: {rk: dict(rv) for rk, rv in s_rows.items()}
+            for s_name, s_rows in ratchet_series.items()
+            if s_rows
+        }
+        if ratchet_series
+        else {}
+    )
     from livery.workshop._ci_context import state_store
 
     target_store = state_store(root) if store is None else store
@@ -6576,6 +6687,7 @@ def stamp_batch_proved_trees(
         legs=normalized_legs,
         degraded=normalized_degraded,
         kind=PROVED_TREE_DIRECT,
+        ratchet_series=normalized_ratchet,
     )
     rows: dict[str, dict[str, Any]] = {tree_row_name(tip_tree): tip_record.to_dict()}
     unique_members = tuple(
@@ -6670,7 +6782,7 @@ def is_tree_proved(
         )
         versions = gate_pythons_unjudged(root)
         required = tuple(
-            f"check-{runner}-{version}" for runner in runners for version in versions
+            f"test-{runner}-{version}" for runner in runners for version in versions
         )
     if not required:
         return False
@@ -7754,11 +7866,21 @@ def promote_proved_tree_to_main(
                             " parts without batch tip",
                         )
 
+        proved_keys = FAMILY.listed(target_store) or ()
+        static_sources = {
+            base
+            for base, leg_s in proved_keys
+            if base in source_set and leg_s == "static"
+        }
         prefixes: list[str] = []
         for leg_slug in leg_slugs:
             for src_slug in source_slugs:
                 prefixes.append(f"{FAMILY.name}/{src_slug}/{leg_slug}")
             prefixes.append(f"{FAMILY.name}/{MAIN}/{leg_slug}")
+        if static_sources:
+            for src_slug in sorted(static_sources):
+                prefixes.append(f"{FAMILY.name}/{src_slug}/static")
+            prefixes.append(f"{FAMILY.name}/{MAIN}/static")
         for src_slug in source_slugs:
             for ext, leg_slug in matching_parts_by_base.get(src_slug, ()):
                 prefixes.append(f"{PROVED_PARTS.name}/{ext}/{src_slug}/{leg_slug}")
@@ -7766,6 +7888,9 @@ def promote_proved_tree_to_main(
 
         with git.remote_snapshot(target_store, fetch=tuple(dict.fromkeys(prefixes))):
             for src_slug in source_slugs:
+                promote_legs: Sequence[str] = (
+                    (*leg_slugs, "static") if src_slug in static_sources else leg_slugs
+                )
                 ops: list[git.RefMerge] = [
                     git.RefMerge(
                         source=FAMILY.at(src_slug, leg_slug).ref,
@@ -7776,7 +7901,7 @@ def promote_proved_tree_to_main(
                         ),
                         merge=_merge_units,
                     )
-                    for leg_slug in leg_slugs
+                    for leg_slug in promote_legs
                 ]
                 is_final_source = src_slug == branch_slug
                 ops.extend(
@@ -7803,7 +7928,78 @@ def promote_proved_tree_to_main(
                     if why:
                         return False, why
 
+    if proved_tree.ratchet_series:
+        ratchet_why = _apply_ratchet_series(
+            target_store, proved_tree.ratchet_series, tree_id=proved_tree.tree
+        )
+        if ratchet_why:
+            return False, ratchet_why
+
     return True, ""
+
+
+def _apply_ratchet_series(
+    store: git.StateStore,
+    ratchet_series: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    *,
+    tree_id: str,
+) -> str:
+    """Generically ratchet monotonic high-water-mark series rows onto *store*.
+
+    For each ``series_name -> {row_name: row_data}``, loads current rows from
+    ``git.Series(series_name, window=None, ci_only=False)`` and writes only
+    rows that are absent or whose numeric ``value`` clears the existing
+    ``value`` by more than optional ``epsilon`` (default ``0.0``). Never
+    writes the internal ``epsilon`` comparison key into the persisted row.
+    """
+    for series_name, candidates in sorted(ratchet_series.items()):
+        if not series_name or not candidates:
+            continue
+        series = git.Series(series_name, window=None, ci_only=False)
+        with git.remote_snapshot(store, fetch=(series_name,)):
+            found = series.rows(store)
+            if found.failed:
+                return found.reason
+            existing_by_name = {row.name: row.data for row in found.rows}
+            to_write: dict[str, dict[str, Any]] = {}
+            for row_name, raw_row in sorted(candidates.items()):
+                cand_val = raw_row.get("value")
+                if isinstance(cand_val, bool) or not isinstance(cand_val, (int, float)):
+                    continue
+                eps_raw = raw_row.get("epsilon", 0.0)
+                eps = (
+                    float(eps_raw)
+                    if isinstance(eps_raw, (int, float))
+                    and not isinstance(eps_raw, bool)
+                    else 0.0
+                )
+                cur = existing_by_name.get(row_name)
+                if cur is not None:
+                    cur_val = cur.get("value")
+                    if (
+                        isinstance(cur_val, (int, float))
+                        and not isinstance(cur_val, bool)
+                        and float(cand_val) <= float(cur_val) + eps
+                    ):
+                        continue
+                persisted = {k: v for k, v in raw_row.items() if k != "epsilon"}
+                if cur is None and persisted.get("kind") == "ratchet":
+                    persisted["kind"] = "first"
+                elif cur is not None and persisted.get("kind") == "first":
+                    persisted["kind"] = "ratchet"
+                to_write[row_name] = persisted
+            if to_write:
+                why = series.put(
+                    store,
+                    to_write,
+                    message=(
+                        f"{series_name}: ratchet {len(to_write)} row(s)"
+                        f" from tree {tree_id[:12]}"
+                    ),
+                )
+                if why:
+                    return why
+    return ""
 
 
 PROVED_FAMILY = FAMILY

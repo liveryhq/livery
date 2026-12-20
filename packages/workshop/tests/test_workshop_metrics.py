@@ -32,7 +32,7 @@ from workshop_seeds import (  # noqa: F401
 )
 
 RUN = _ci_context.RunContext("gitea", "1013", "push", "refs/heads/main")
-JOB = "check (ubuntu-latest, 3.14)"
+JOB = "test (ubuntu-latest, 3.14)"
 
 _FAILURES = (SystemExit, Failed)
 
@@ -411,7 +411,7 @@ def test_the_leg_row_names_the_slowest_tests_by_their_call_phase(
             "tests/test_root.py::mid": 900.0,
         },
     )
-    row, why = _metrics.leg_row(trace, job="check (ubuntu-latest, 3.14)")
+    row, why = _metrics.leg_row(trace, job="test (ubuntu-latest, 3.14)")
     assert why == "" and row is not None
     # The packages' tests, as the sums are; the root suite is no package.
     assert row["slowest"] == [
@@ -480,8 +480,8 @@ def test_the_per_run_family_spells_the_janitors_prefix_and_safe_refs() -> None:
     assert _metrics.RUNS.prefix == git.RUN_PREFIX
     run = _ci_context.RunContext("github", "7", "push", "refs/heads/main")
     assert (
-        _metrics.run_ref(run, "check-ubuntu-3.14")
-        == "refs/workshop/run/7/check-ubuntu-3-14"
+        _metrics.run_ref(run, "test-ubuntu-3.14")
+        == "refs/workshop/run/7/test-ubuntu-3-14"
     )
 
 
@@ -590,29 +590,19 @@ def test_the_drop_keeps_the_halves_while_a_completed_job_is_red(
     class _Repo:
         checks = _Checks()
 
-    from livery.workshop._shard import PLANS
-
     trace = _trace(tmp_path / "t.json", tasks={"check": 100.0})
     assert (
         _metrics.put_leg(work, run, job="check (a)", label="check-a", trace=trace)[1]
         == ""
     )
-    plan_ref = PLANS.series(run.run_id).ref
-    assert (
-        PLANS.series(run.run_id).put(
-            state_store(work), {"plan.json": {"count": 1}}, message="plan"
-        )
-        == ""
-    )
     repo = cast(Repository, cast(Any, _Repo()))
     lines = _metrics.collect(work, repo, run, sha=sha)
     assert f"  {_metrics.SERIES.ref}: run 78 recorded, 5 job(s)" in lines
-    assert read_files(state_store(work), plan_ref) is not None
     lines = _metrics.drop_halves(
         work, repo, run, sha=sha, job="gate", writers=("check",)
     )
-    assert lines == ["  the per-run refs stay: docs: failure"]
-    assert read_files(state_store(work), plan_ref) is not None
+    assert lines == ["  run 78: no per-run ref to drop"]
+    assert git.list_refs(state_store(work), git.RUN_PREFIX) == {}
 
 
 def test_the_drop_waits_for_a_sibling_writer_and_takes_the_halves_when_last(
@@ -657,34 +647,22 @@ def test_the_drop_waits_for_a_sibling_writer_and_takes_the_halves_when_last(
     class _Repo:
         checks = _Checks()
 
-    from livery.workshop._shard import PLANS
-
     repo = cast(Repository, cast(Any, _Repo()))
     for label in ("nightly-3.13", "nightly-3.14"):
         trace = _trace(tmp_path / f"{label}.json", tasks={"check": 100.0})
         job = f"nightly ({label.split('-')[1]})"
         assert _metrics.put_leg(work, run, job=job, label=label, trace=trace)[1] == ""
-    plan_ref = PLANS.series(run.run_id).ref
-    assert (
-        PLANS.series(run.run_id).put(
-            state_store(work), {"plan.json": {"count": 1}}, message="plan"
-        )
-        == ""
-    )
-    # The first job to finish: its sibling still runs, so nothing goes.
+    # No per-run git refs are written; leg halves live as ephemeral CI artifacts.
     lines = _metrics.drop_halves(
         work, repo, run, sha=sha, job="nightly (3.13)", writers=("nightly",)
     )
-    assert lines == ["  the per-run refs stay: nightly (3.14): running"]
-    assert read_files(state_store(work), plan_ref) is not None
-    # The last: its sibling is green and the queued deploy writes no
-    # half, so the plan ref goes.
+    assert lines == ["  run 79: no per-run ref to drop"]
     state["done"] = True
     lines = _metrics.drop_halves(
         work, repo, run, sha=sha, job="nightly (3.14)", writers=("nightly",)
     )
-    assert lines == [f"  {plan_ref}: dropped"]
-    assert read_files(state_store(work), plan_ref) is None
+    assert lines == ["  run 79: no per-run ref to drop"]
+    assert git.list_refs(state_store(work), git.RUN_PREFIX) == {}
 
 
 def test_a_gate_re_run_after_a_red_first_attempt_still_finds_the_legs_parts(
@@ -739,16 +717,7 @@ def test_collect_joins_the_forge_times_and_keeps_the_halves_for_the_drop(
         tasks={"check": 4100.0},
         steps=[{"name": "test.pytest", "tid": 1, "ts": 1500.0, "dur": 2_000_000}],
     )
-    from livery.workshop._shard import PLANS
-
     assert _metrics.put_leg(work, run, job="gate", label="gate", trace=trace)[1] == ""
-    plan_ref = PLANS.series(run.run_id).ref
-    assert (
-        PLANS.series(run.run_id).put(
-            state_store(work), {"plan.json": {"count": 1}}, message="plan"
-        )
-        == ""
-    )
     lines = _metrics.collect(work, repo, run, sha=sha)
     assert f"  {_metrics.SERIES.ref}: run {run.run_id} recorded, 1 job(s)" in lines
     assert (work / _metrics.RUN_LEGS / "gate" / _metrics.ROW_FILE).is_file()
@@ -767,10 +736,9 @@ def test_collect_joins_the_forge_times_and_keeps_the_halves_for_the_drop(
     # among them.
     assert job["task_steps"] == {"check/test.pytest": 2000.0}
     assert entry["created_at"] == "2026-09-09T00:49:13Z"
-    # The drop, with nothing waiting and nothing red, takes the plan ref.
+    # No per-run git ref exists to drop.
     lines = _metrics.drop_halves(work, repo, run, sha=sha, job="gate", writers=())
-    assert f"  {plan_ref}: dropped" in lines
-    assert read_files(state_store(work), plan_ref) is None
+    assert lines == [f"  run {run.run_id}: no per-run ref to drop"]
 
 
 def test_collect_records_every_job_and_the_runs_wall(
@@ -1060,7 +1028,7 @@ def test_leg_row_records_concurrent_unsplit_wall_not_sequential_sum(
         ),
         encoding="utf-8",
     )
-    row, why = _metrics.leg_row(trace, job="check (ubuntu-latest, 3.14, 1of2)")
+    row, why = _metrics.leg_row(trace, job="test (ubuntu-latest, 3.14, 1of2)")
     assert why == "" and row is not None
     assert row["unsplit_ms"] == 20_000.0
 
@@ -1439,15 +1407,6 @@ def test_the_record_puts_the_jobs_half_from_its_box_collects_and_drops_when_last
                 }
             )
         )
-    from livery.workshop._shard import PLANS
-
-    plan_ref = PLANS.series(RUN.run_id).ref
-    assert (
-        PLANS.series(RUN.run_id).put(
-            state_store(work), {"plan.json": {"count": 1}}, message="plan"
-        )
-        == ""
-    )
     monkeypatch.setenv("WORKSHOP_LEG", "nightly-3.14")
     monkeypatch.setenv("FM_PROFILE_DIR", str(box))
     _ci_tasks.record_flow(work, repo, trigger="nightly", job="nightly (3.14)")
@@ -1457,10 +1416,7 @@ def test_the_record_puts_the_jobs_half_from_its_box_collects_and_drops_when_last
         f" {_metrics.RUN_LEGS}/{git.slug('nightly-3.14')}" in out
     )
     assert f"  {_metrics.SERIES.ref}: run {RUN.run_id} recorded, 2 job(s)" in out
-    # The forge still lists this job as running when its last entry
-    # runs; it is left out of the question, and the sibling is green.
-    assert f"  {plan_ref}: dropped" in out
-    assert read_files(state_store(work), plan_ref) is None
+    assert f"  run {RUN.run_id}: no per-run ref to drop" in out
     rows = git.read(state_store(work), _metrics.SERIES.ref).files
     assert rows is not None
     entry = json.loads(rows[_metrics.run_file(RUN.run_id)])
@@ -1490,19 +1446,10 @@ def test_the_collect_and_the_drop_fail_open_when_the_forge_refuses_the_question(
     class _Repo:
         checks = _Checks()
 
-    from livery.workshop._shard import PLANS
-
     repo = cast(Repository, cast(Any, _Repo()))
     trace = _trace(tmp_path / "t.json", tasks={"nanobind.wheels": 16000.0})
     assert (
         _metrics.put_leg(work, RUN, job="wheels", label="wheels", trace=trace)[1] == ""
-    )
-    plan_ref = PLANS.series(RUN.run_id).ref
-    assert (
-        PLANS.series(RUN.run_id).put(
-            state_store(work), {"plan.json": {"count": 1}}, message="plan"
-        )
-        == ""
     )
     lines = _metrics.collect(work, repo, RUN, sha="b" * 40)
     assert any(
@@ -1516,10 +1463,7 @@ def test_the_collect_and_the_drop_fail_open_when_the_forge_refuses_the_question(
     lines = _metrics.drop_halves(
         work, repo, RUN, sha="b" * 40, job="wheels", writers=()
     )
-    assert (
-        lines[-1] == f"  run {RUN.run_id}: the forge's jobs are unknown; the refs stay"
-    )
-    assert read_files(state_store(work), plan_ref) is not None
+    assert lines == [f"  run {RUN.run_id}: no per-run ref to drop"]
 
 
 def test_metrics_tasks_fail_open_without_forge_credentials(
@@ -1570,7 +1514,7 @@ def _leg_entry(
         "waits_ms": {},
         "packages": {"a": {"tests_ms": 1500.0, "tests": 5}},
         "slowest": [],
-        "scope": {"scope": "full", "packages": [], "leg": "check-ubuntu-latest-3.14"},
+        "scope": {"scope": "full", "packages": [], "leg": "test-ubuntu-latest-3.14"},
         "conclusion": "success",
         "complete": True,
         "queued_ms": queued,
@@ -1603,14 +1547,6 @@ def test_render_of_an_unsharded_platform_is_one_section_per_job(work: Path) -> N
     assert git.put(state_store(work), _metrics.SERIES.ref, files, message="rows") == ""
     expected = """\
   1 run(s), latest 1013 at dddddddddddd
-  check (ubuntu-latest, 3.14)
-    metric                                          latest       p50       p90
-    queued_ms                                        10.0s     10.0s     10.0s
-    step Gate                                       260.0s    260.0s    260.0s
-    task check                                      250.0s    250.0s    250.0s
-    tests a                                           1.5s      1.5s      1.5s
-    total_ms                                        250.0s    250.0s    250.0s
-    wall_ms                                         290.0s    290.0s    290.0s
   gate
     metric                                          latest       p50       p90
     queued_ms                                         5.0s      5.0s      5.0s
@@ -1618,6 +1554,14 @@ def test_render_of_an_unsharded_platform_is_one_section_per_job(work: Path) -> N
   run
     metric                                          latest       p50       p90
     wall_ms                                         300.0s    300.0s    300.0s
+  test (ubuntu-latest, 3.14)
+    metric                                          latest       p50       p90
+    queued_ms                                        10.0s     10.0s     10.0s
+    step Gate                                       260.0s    260.0s    260.0s
+    task check                                      250.0s    250.0s    250.0s
+    tests a                                           1.5s      1.5s      1.5s
+    total_ms                                        250.0s    250.0s    250.0s
+    wall_ms                                         290.0s    290.0s    290.0s
 """
     assert "\n".join(_metrics.render(work)) + "\n" == expected
 
@@ -1634,8 +1578,8 @@ def test_render_folds_a_platforms_shards_into_its_section_with_a_line_per_shard(
     shards = [
         {
             "shard": f"{index}of3",
-            "leg": f"check-ubuntu-latest-3.14-{index}of3",
-            "job": f"check (ubuntu-latest, 3.14, {index}of3)",
+            "leg": f"test-ubuntu-latest-3.14-{index}of3",
+            "job": f"test (ubuntu-latest, 3.14, {index}of3)",
             "when": "",
             "items": 2,
             "total_ms": 250000.0,
@@ -1652,18 +1596,14 @@ def test_render_folds_a_platforms_shards_into_its_section_with_a_line_per_shard(
     }
     jobs = {
         JOB: _leg_entry(queued=10000.0, wall=290000.0, total=250000.0, shard=folded),
-        "check (ubuntu-latest, 3.14, 1of3)": _forge_entry(
-            queued=10000.0, wall=290000.0
-        ),
-        "check (ubuntu-latest, 3.14, 2of3)": _forge_entry(
-            queued=12000.0, wall=200000.0
-        ),
+        "test (ubuntu-latest, 3.14, 1of3)": _forge_entry(queued=10000.0, wall=290000.0),
+        "test (ubuntu-latest, 3.14, 2of3)": _forge_entry(queued=12000.0, wall=200000.0),
         "gate": _forge_entry(queued=5000.0, wall=60000.0),
     }
     files = {_metrics.run_file(str(n)): _run_entry(n, jobs) for n in (1, 2)}
     assert git.put(state_store(work), _metrics.SERIES.ref, files, message="rows") == ""
     lines = _metrics.render(work, since=1, base=5)
-    assert "  check (ubuntu-latest, 3.14)" in lines
+    assert "  test (ubuntu-latest, 3.14)" in lines
     assert [line for line in lines if "of3" in line] == [
         "    shard 1of3: wall 290.0s, queued 10.0s",
         "    shard 2of3: wall 200.0s, queued 12.0s",
@@ -1672,8 +1612,8 @@ def test_render_folds_a_platforms_shards_into_its_section_with_a_line_per_shard(
     # Under the platform's own metrics, before the next section.
     at = lines.index("    shard 1of3: wall 290.0s, queued 10.0s")
     assert lines[at - 1].startswith("    wall_ms")
-    assert lines[at + 3] == "  gate"
-    assert "  movers: the last 1 run(s) against the 1 before" in lines
+    assert "  gate" in lines
+    assert lines[at + 3] == "  movers: the last 1 run(s) against the 1 before"
 
 
 def test_a_red_run_writes_a_row_with_its_verdict(work: Path, tmp_path: Path) -> None:
@@ -1710,7 +1650,7 @@ def test_a_red_run_writes_a_row_with_its_verdict(work: Path, tmp_path: Path) -> 
     jobs = (
         Job(
             1,
-            "check (ubuntu-latest, 3.14)",
+            "test (ubuntu-latest, 3.14)",
             "completed",
             "failure",
             "2026-12-03T01:00:10Z",
@@ -1741,7 +1681,7 @@ def test_a_red_run_writes_a_row_with_its_verdict(work: Path, tmp_path: Path) -> 
     assert entry["trigger"] == "gate"
     assert entry["entry"] == 42
     assert entry["base"] == "main"
-    assert entry["jobs"]["check (ubuntu-latest, 3.14)"]["conclusion"] == "failure"
+    assert entry["jobs"]["test (ubuntu-latest, 3.14)"]["conclusion"] == "failure"
     # Red runs never write durations.
     assert git.list_refs(state_store(work), DURATIONS.prefix) == {}
 
@@ -1768,7 +1708,7 @@ def test_reruns_keep_each_attempts_row_in_chronological_order(
     current_jobs: list[Job] = [
         Job(
             1,
-            "check (ubuntu-latest, 3.14)",
+            "test (ubuntu-latest, 3.14)",
             "completed",
             "failure",
             "2026-12-03T01:10:10Z",
@@ -1802,7 +1742,7 @@ def test_reruns_keep_each_attempts_row_in_chronological_order(
 
     current_jobs[0] = Job(
         1,
-        "check (ubuntu-latest, 3.14)",
+        "test (ubuntu-latest, 3.14)",
         "completed",
         "success",
         "2026-12-03T01:20:10Z",
@@ -1824,8 +1764,8 @@ def test_reruns_keep_each_attempts_row_in_chronological_order(
         _metrics.put_leg(
             work,
             run_a2,
-            job="check (ubuntu-latest, 3.14)",
-            label="check-ubuntu-latest-3.14",
+            job="test (ubuntu-latest, 3.14)",
+            label="test-ubuntu-latest-3.14",
             trace=trace,
         )[1]
         == ""
@@ -1911,7 +1851,7 @@ def test_collect_compacts_verbose_task_steps_scope_and_folded_shards_preserving_
     shard_jobs = tuple(
         Job(
             idx,
-            f"check (ubuntu-latest, 3.14, {idx}of4)",
+            f"test (ubuntu-latest, 3.14, {idx}of4)",
             "completed",
             "success",
             "2026-12-01T10:00:10Z",
@@ -1968,7 +1908,7 @@ def test_collect_compacts_verbose_task_steps_scope_and_folded_shards_preserving_
         f"check/{'z' * 120}": 500.0,
     }
     bloated_half: dict[str, Any] = {
-        "job": "check (ubuntu-latest, 3.14)",
+        "job": "test (ubuntu-latest, 3.14)",
         "total_ms": 55_000.0,
         "unsplit_ms": 10_500.0,
         "tasks": verbose_tasks,
@@ -1981,7 +1921,7 @@ def test_collect_compacts_verbose_task_steps_scope_and_folded_shards_preserving_
         ],
         "scope": {
             "scope": "full",
-            "leg": "check-ubuntu-latest-3.14",
+            "leg": "test-ubuntu-latest-3.14",
             "packages": [f"packages/pkg-{i:02d}" for i in range(50)],
         },
         "shard": {
@@ -1993,8 +1933,8 @@ def test_collect_compacts_verbose_task_steps_scope_and_folded_shards_preserving_
             "shards": [
                 {
                     "shard": f"{idx}of4",
-                    "leg": f"check-ubuntu-latest-3.14-{idx}of4",
-                    "job": f"check (ubuntu-latest, 3.14, {idx}of4)",
+                    "leg": f"test-ubuntu-latest-3.14-{idx}of4",
+                    "job": f"test (ubuntu-latest, 3.14, {idx}of4)",
                     "when": "2026-12-01T10:02:10+00:00",
                     "items": 25,
                     "total_ms": 55_000.0 if idx == 1 else 30_000.0,
@@ -2006,7 +1946,7 @@ def test_collect_compacts_verbose_task_steps_scope_and_folded_shards_preserving_
     }
     assert len(json.dumps(bloated_half)) > 45_000
     _metrics.write_leg_bundle(
-        work, "check-ubuntu-latest-3.14", {_metrics.ROW_FILE: bloated_half}
+        work, "test-ubuntu-latest-3.14", {_metrics.ROW_FILE: bloated_half}
     )
     lines = _metrics.collect(
         work, cast(Repository, cast(Any, _Repo())), run, sha=sha, trigger="gate"
@@ -2019,7 +1959,7 @@ def test_collect_compacts_verbose_task_steps_scope_and_folded_shards_preserving_
     assert len(raw_row) < 8_000, f"compacted row still too large: {len(raw_row)} bytes"
 
     entry = json.loads(raw_row)
-    persisted = entry["jobs"]["check (ubuntu-latest, 3.14)"]
+    persisted = entry["jobs"]["test (ubuntu-latest, 3.14)"]
     assert persisted["task_steps"] == {
         "check/lint.ruff": 2_500.0,
         "check/test.pytest": 40_000.0,
@@ -2028,10 +1968,10 @@ def test_collect_compacts_verbose_task_steps_scope_and_folded_shards_preserving_
     assert "slowest" not in persisted
     assert "waits_ms" not in persisted
     for idx in range(1, 5):
-        assert "steps" not in entry["jobs"][f"check (ubuntu-latest, 3.14, {idx}of4)"]
+        assert "steps" not in entry["jobs"][f"test (ubuntu-latest, 3.14, {idx}of4)"]
     assert persisted["scope"] == {
         "scope": "full",
-        "leg": "check-ubuntu-latest-3.14",
+        "leg": "test-ubuntu-latest-3.14",
         "packages": [],
     }
     assert persisted["packages"] == packages
@@ -2049,7 +1989,7 @@ def test_collect_compacts_verbose_task_steps_scope_and_folded_shards_preserving_
     }
     legacy_entry = {
         **entry,
-        "jobs": {**entry["jobs"], "check (ubuntu-latest, 3.14)": legacy_job},
+        "jobs": {**entry["jobs"], "test (ubuntu-latest, 3.14)": legacy_job},
     }
     assert _balance.readings([entry]) == _balance.readings([legacy_entry])
     assert _metrics.first_shard_head(persisted) == _metrics.first_shard_head(legacy_job)
@@ -2106,12 +2046,12 @@ def test_first_shard_head_matches_scope_and_put_durations_records_scope_and_item
         },
         "unsplit_ms": 4_000.0,
         "packages": {"forge": {"tests_ms": 40_000.0, "tests": 6}},
-        "scope": {"scope": "affected", "leg": "check-ubuntu-latest-3.14"},
+        "scope": {"scope": "affected", "leg": "test-ubuntu-latest-3.14"},
     }
     full_row = {
         **affected_row,
         "unsplit_ms": 90_000.0,
-        "scope": {"scope": "full", "leg": "check-ubuntu-latest-3.14"},
+        "scope": {"scope": "full", "leg": "test-ubuntu-latest-3.14"},
     }
     assert _metrics.first_shard_head(affected_row, scope="affected") == 8.0
     assert _metrics.first_shard_head(affected_row, scope="full") is None
@@ -2121,7 +2061,7 @@ def test_first_shard_head_matches_scope_and_put_durations_records_scope_and_item
     # End-to-end: leg_row counts per-file test calls and collect() persists
     # scope and item_tests on DURATIONS.
     _scope.write_marker(
-        tmp_path, _scope.AFFECTED, ("packages/forge",), leg="check-ubuntu-latest-3.14"
+        tmp_path, _scope.AFFECTED, ("packages/forge",), leg="test-ubuntu-latest-3.14"
     )
     trace = _trace(
         tmp_path / "aff.json",
@@ -2132,7 +2072,7 @@ def test_first_shard_head_matches_scope_and_put_durations_records_scope_and_item
             "packages/forge/tests/test_solo.py::test_only": 1_000.0,
         },
     )
-    row, why = _metrics.leg_row(trace, job="check (ubuntu-latest, 3.14)")
+    row, why = _metrics.leg_row(trace, job="test (ubuntu-latest, 3.14)")
     assert why == "" and row is not None
     assert row["item_tests"] == {
         "packages/forge/tests/test_multi.py": 2,
@@ -2142,8 +2082,8 @@ def test_first_shard_head_matches_scope_and_put_durations_records_scope_and_item
         _metrics.put_leg(
             work,
             RUN,
-            job="check (ubuntu-latest, 3.14)",
-            label="check-ubuntu-latest-3.14",
+            job="test (ubuntu-latest, 3.14)",
+            label="test-ubuntu-latest-3.14",
             trace=trace,
         )[1]
         == ""
@@ -2162,7 +2102,7 @@ def test_first_shard_head_matches_scope_and_put_durations_records_scope_and_item
         (
             Job(
                 1,
-                "check (ubuntu-latest, 3.14)",
+                "test (ubuntu-latest, 3.14)",
                 "completed",
                 "success",
                 "2026-10-01T00:00:05Z",
@@ -2172,7 +2112,7 @@ def test_first_shard_head_matches_scope_and_put_durations_records_scope_and_item
         ),
     )
     _metrics.collect(work, repo, RUN, sha="c" * 40)
-    dur_rows = _shard.DURATIONS.series("check-ubuntu-latest-3.14").rows(
+    dur_rows = _shard.DURATIONS.series("test-ubuntu-latest-3.14").rows(
         state_store(work)
     )
     assert not dur_rows.failed and len(dur_rows.rows) == 1
@@ -2229,7 +2169,7 @@ def test_slimmed_metrics_rows_strip_shas_and_stay_readable_across_readers(
         (
             Job(
                 1,
-                "check (ubuntu-latest, 3.14, 1of2)",
+                "test (ubuntu-latest, 3.14, 1of2)",
                 "completed",
                 "success",
                 "2026-12-01T10:00:10Z",
@@ -2238,7 +2178,7 @@ def test_slimmed_metrics_rows_strip_shas_and_stay_readable_across_readers(
             ),
             Job(
                 2,
-                "check (ubuntu-latest, 3.14, 2of2)",
+                "test (ubuntu-latest, 3.14, 2of2)",
                 "completed",
                 "success",
                 "2026-12-01T10:00:10Z",
@@ -2264,7 +2204,7 @@ def test_slimmed_metrics_rows_strip_shas_and_stay_readable_across_readers(
         ),
     )
     half = {
-        "job": "check (ubuntu-latest, 3.14)",
+        "job": "test (ubuntu-latest, 3.14)",
         "total_ms": 80_000.0,
         "unsplit_ms": 12_000.0,
         "tasks": {"check": 80_000.0},
@@ -2272,20 +2212,20 @@ def test_slimmed_metrics_rows_strip_shas_and_stay_readable_across_readers(
         "waits_ms": {"serial": 90.0},
         "slowest": [{"test": "packages/a/tests/test_a.py::test_1", "s": 4.2}],
         "packages": {"a": {"tests_ms": 120_000.0, "tests": 10}},
-        "scope": {"scope": "full", "leg": "check-ubuntu-latest-3.14", "packages": []},
+        "scope": {"scope": "full", "leg": "test-ubuntu-latest-3.14", "packages": []},
         "shard": {
             "count": 2,
             "shards": [
                 {
                     "shard": "1of2",
-                    "job": "check (ubuntu-latest, 3.14, 1of2)",
+                    "job": "test (ubuntu-latest, 3.14, 1of2)",
                     "items": 5,
                     "total_ms": 80_000.0,
                     "packages": {"a": {"tests_ms": 60_000.0}},
                 },
                 {
                     "shard": "2of2",
-                    "job": "check (ubuntu-latest, 3.14, 2of2)",
+                    "job": "test (ubuntu-latest, 3.14, 2of2)",
                     "items": 5,
                     "total_ms": 70_000.0,
                     "packages": {"a": {"tests_ms": 60_000.0}},
@@ -2294,21 +2234,21 @@ def test_slimmed_metrics_rows_strip_shas_and_stay_readable_across_readers(
         },
     }
     _metrics.write_leg_bundle(
-        work, "check-ubuntu-latest-3.14", {_metrics.ROW_FILE: half}
+        work, "test-ubuntu-latest-3.14", {_metrics.ROW_FILE: half}
     )
     _metrics.collect(work, repo, run, sha=sha, trigger="merge")
     stored = _metrics.SERIES.rows(state_store(work)).rows
     assert len(stored) == 1
     entry = stored[0].data
-    folded = entry["jobs"]["check (ubuntu-latest, 3.14)"]
+    folded = entry["jobs"]["test (ubuntu-latest, 3.14)"]
     assert "slowest" not in folded and "waits_ms" not in folded
     assert [s["name"] for s in folded["steps"]] == [
         "Run actions/checkout",
         "Run actions/setup-python@v5",
         "Check",
     ]
-    assert "steps" not in entry["jobs"]["check (ubuntu-latest, 3.14, 1of2)"]
-    assert "steps" not in entry["jobs"]["check (ubuntu-latest, 3.14, 2of2)"]
+    assert "steps" not in entry["jobs"]["test (ubuntu-latest, 3.14, 1of2)"]
+    assert "steps" not in entry["jobs"]["test (ubuntu-latest, 3.14, 2of2)"]
     assert [s["name"] for s in entry["jobs"]["gate"]["steps"]] == [
         "Run actions/checkout"
     ]
@@ -2349,7 +2289,7 @@ def test_read_tail_and_footprint_since_avoid_full_history_reads(
                 "sha": f"{idx:040x}",
                 "created_at": f"2026-12-01T{idx // 60:02d}:{idx % 60:02d}:00Z",
                 "jobs": {
-                    "check (ubuntu-latest, 3.14)": {
+                    "test (ubuntu-latest, 3.14)": {
                         "wall_ms": 60_000.0,
                         "conclusion": "success",
                     }

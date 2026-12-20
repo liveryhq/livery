@@ -17,6 +17,7 @@
 /.workshop-governance.toml @willemkokke
 /.workshop-pins/ @willemkokke
 /packages/toolroom-registry/records/ @willemkokke
+/packages/ci/ @willemkokke
 /packages/footman/ @willemkokke
 /packages/forge/ @willemkokke
 /packages/toolroom/ @willemkokke
@@ -24,9 +25,9 @@
 /packages/strongroom/ @willemkokke
 /packages/toolroom-env/ @willemkokke
 /packages/workshop/ @willemkokke
-/packages/extensions/cloudflare/ @willemkokke
 /packages/extensions/queue/ @willemkokke
 /packages/toolroom-registry/ @willemkokke
+/packages/extensions/cloudflare/ @willemkokke
 /packages/extensions/issues/ @willemkokke
 /packages/extensions/pages/ @willemkokke
 /packages/extensions/ssh/ @willemkokke

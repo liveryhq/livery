@@ -69,10 +69,10 @@ outputs = ["package/htmlcov/"]
 [for.docs.phases.deploy.coverage]
 main = "livery.extensions.coverage._pages:redraw_run"
 
-# Each check leg leaves its measured suites' parts for the leg's one
+# Each test leg leaves its measured suites' parts for the leg's one
 # write, after the gate and before that write: the suites no record
 # can supply run first, measured.
-[ci.jobs.pull-request.check]
+[ci.jobs.pull-request.test]
 entries = ["coverage.leg"]
 
 # The gate job unions every leg's parts with the records' and judges

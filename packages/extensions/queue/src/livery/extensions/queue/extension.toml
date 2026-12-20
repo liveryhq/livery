@@ -71,9 +71,9 @@ values = ["serial"]
 # `uv run --isolated --no-project` + `python3 -I` with `environment: automation`.
 [ci.triggers.queue]
 workflow = "queue.yml"
-events = ["push", "workflow_run", "schedule", "workflow_dispatch"]
+events = ["workflow_run", "schedule", "workflow_dispatch"]
 cron = "0 * * * *"
-note = "Merge queue: advances on pushes to main, completed CI runs, an hourly polling fallback, or manual dispatch."
+note = "Merge queue: advances on completed CI runs, an hourly polling fallback, or manual dispatch."
 
 [ci.triggers.queue.workflow-run]
 workflows = ["ci"]
@@ -94,3 +94,4 @@ note = "Run one deterministic tick of the merge queue in Tier 1 isolation."
 
 [ci.hosts.github-actions.write.permissions]
 pull-requests = "write"
+actions = "write"

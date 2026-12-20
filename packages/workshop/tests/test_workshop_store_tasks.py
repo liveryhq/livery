@@ -101,6 +101,7 @@ def test_the_sync_mirrors_the_remote_row_series_and_no_family_or_local_series(
     assert names == (
         "measures",
         "metrics",
+        "periodic-stamps",
         "proved/differences",
         "proved/escapes",
         "proved/trees",
@@ -118,6 +119,7 @@ def test_the_sync_mirrors_the_remote_row_series_and_no_family_or_local_series(
         "coverage/marks",
         "measures",
         "metrics",
+        "periodic-stamps",
         "proved/differences",
         "proved/escapes",
         "proved/trees",

@@ -103,7 +103,7 @@ def test_the_lock_pin_reaches_script_and_workflows(tmp_path: Path) -> None:
     assert locked_uv_version(root) == "0.13.12"
     files = generate(root)
     assert "https://astral.sh/uv/0.13.12/install.sh" in files["setup.sh"]
-    assert 'version: "0.13.12"' in files[".github/workflows/ci.yml"]
+    assert "WORKSHOP_UV_VERSION: 0.13.12" in files[".github/workflows/ci.yml"]
     gitlab_root = _contract_root(tmp_path, "gitlab")
     (gitlab_root / "toolroom.lock").write_text(tool_lock)
     gitlab = generate(gitlab_root)[".gitlab-ci.yml"]
@@ -152,31 +152,46 @@ def test_the_entry_step_carries_the_vars_beside_the_matrix_python(
 ) -> None:
     # The emission the entry runs materialises the non-secret Actions
     # variables into the shared slot before it reads the cascade, under
-    # one env: block with the matrix leg's interpreter, never reading
-    # secrets.*.
+    # one env: block with the leg's interpreter, never reading secrets.*.
+    import yaml
+
     from livery.workshop._ci_generate import generate
 
     root = _contract_root(tmp_path, "gitea")
     (root / ".repo.env").write_text("SOME_KEY=value\n")
     gate = generate(root)[".gitea/workflows/ci.yml"]
-    entry = gate.index("- name: Enter the workspace")
-    run = gate.index("run: bash setup.sh github", entry)
-    step = gate[entry:run]
-    assert step.count("env:") == 1
-    assert "UV_PYTHON: ${{ matrix.python }}" in step
-    assert "RUNG_SOME_KEY: ${{ vars.SOME_KEY }}" in step
-    assert "${{ secrets.SOME_KEY }}" not in step
+    doc = yaml.safe_load(gate)
+    enter = next(
+        s
+        for s in doc["jobs"]["test"]["steps"]
+        if s.get("name") == "Enter the workspace"
+    )
+    assert enter["run"] == "bash setup.sh github"
+    assert str(enter["env"]["UV_PYTHON"]) == "3.14"
+    assert enter["env"]["RUNG_SOME_KEY"] == "${{ vars.SOME_KEY }}"
+    assert "${{ secrets.SOME_KEY }}" not in gate
 
 
 def test_the_matrix_leg_selects_its_interpreter_through_the_entry(
     tmp_path: Path,
 ) -> None:
+    import yaml
+
     from livery.workshop._ci_generate import generate
 
-    gate = generate(_contract_root(tmp_path, "github"))[".github/workflows/ci.yml"]
-    check = gate.split("  docs:")[0]
-    assert "UV_PYTHON: ${{ matrix.python }}" in check
-    assert "bash setup.sh github" in check
+    root = _contract_root(tmp_path, "github")
+    (root / "workshop.toml").write_text(
+        (root / "workshop.toml").read_text() + 'python-versions = ["3.13", "3.14"]\n'
+    )
+    gate = generate(root)[".github/workflows/ci.yml"]
+    doc = yaml.safe_load(gate)
+    enter = next(
+        s
+        for s in doc["jobs"]["test"]["steps"]
+        if s.get("name") == "Enter the workspace"
+    )
+    assert enter["env"]["UV_PYTHON"] == "${{ matrix.python }}"
+    assert enter["run"] == "bash setup.sh github"
 
 
 # --- the script itself, driven by bash --------------------------------------

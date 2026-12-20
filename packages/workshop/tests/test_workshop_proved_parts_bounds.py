@@ -489,7 +489,7 @@ def test_sweep_proved_store_demotes_stale_main_rows_and_dedups_young_kept(
     from livery.workshop import _queries
 
     work, store = _init_repo_with_remote(tmp_path)
-    leg = "check-ubuntu-latest-3.14"
+    leg = "test-ubuntu-latest-3.14"
     main_ref = _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
     branch_ref = _proved.PROVED_PARTS.series("coverage", "feat-demo", leg).ref
     now = datetime(2026, 12, 16, 16, 0, 0, tzinfo=UTC)
@@ -594,7 +594,7 @@ def test_sweep_proved_store_caps_kept_parts_and_prunes_orphan_part_blobs(
 ) -> None:
     """sweep_proved_store enforces kept cap, 2h floor, and drops orphan part blobs."""
     work, store = _init_repo_with_remote(tmp_path)
-    leg = "check-ubuntu-latest-3.14"
+    leg = "test-ubuntu-latest-3.14"
     parts_ref = _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
     now = datetime(2026, 12, 15, 14, 0, 0, tzinfo=UTC)
 
@@ -930,7 +930,7 @@ def test_sweep_proved_store_preserves_counterparts_on_degraded_main_leg(
     live_item = "packages/alpha/tests/test_live.py"
     (work / live_item).write_text("def test_live(): pass\n", encoding="utf-8")
 
-    mac_leg = "check-macos-latest-3.14"
+    mac_leg = "test-macos-latest-3.14"
     mac_ref = _proved.PROVED_PARTS.series("coverage", _proved.MAIN, mac_leg).ref
     now = datetime(2026, 12, 17, 4, 0, 0, tzinfo=UTC)
 

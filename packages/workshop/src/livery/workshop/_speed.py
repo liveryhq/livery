@@ -31,8 +31,10 @@ _DISPLAY = re.compile(
 )
 
 #: GitLab lists a job that runs as ``parallel: matrix`` by its key and
-#: the matrix value: ``check: [2of4]``.
+#: the matrix value: ``check: [2of4]``. Dynamic child-pipeline jobs use
+#: slugified ``test-<runner>-<py>-2of4`` names instead.
 _GITLAB_DISPLAY = re.compile(r"^(?P<job>[^ :\[]+): \[(?P<shard>[^\]]+)\]$")
+_GITLAB_SLUG_SHARD = re.compile(r"^(?P<job>[A-Za-z0-9_.-]+)-(?P<shard>\d+of\d+)$")
 
 
 def leg_label(display: str) -> str:
@@ -58,7 +60,11 @@ def display_shard(display: str) -> Shard:
     ``<i>of<n>`` names no shard, so a matrix with another third value
     reads as one shard of one.
     """
-    match = _DISPLAY.match(display) or _GITLAB_DISPLAY.match(display)
+    match = (
+        _DISPLAY.match(display)
+        or _GITLAB_DISPLAY.match(display)
+        or _GITLAB_SLUG_SHARD.match(display)
+    )
     spelled = match["shard"] if match else None
     if not spelled:
         return ONE
@@ -83,7 +89,7 @@ def platform_display(display: str) -> str:
         # The shard follows a comma and a space; what comes before is
         # the platform's own name, closed again.
         return f"{display[: match.start('shard') - 2]})"
-    gitlab = _GITLAB_DISPLAY.match(display)
+    gitlab = _GITLAB_DISPLAY.match(display) or _GITLAB_SLUG_SHARD.match(display)
     return gitlab["job"] if gitlab is not None else display
 
 

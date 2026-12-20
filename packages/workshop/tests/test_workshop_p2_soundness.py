@@ -197,7 +197,7 @@ def test_docs_pr_and_recorded_item_read_set_wakes_test_and_full_matrix(
             work,
             [obs],
             base=PROVED_MAIN,
-            leg="check-ubuntu-latest-3.14",
+            leg="test-ubuntu-latest-3.14",
             store=store,
         )
         == ""
@@ -207,7 +207,7 @@ def test_docs_pr_and_recorded_item_read_set_wakes_test_and_full_matrix(
         work,
         ["docs/ethos.md"],
         store=store,
-        legs=("check-ubuntu-latest-3.14",),
+        legs=("test-ubuntu-latest-3.14",),
     )
     assert why == ""
     assert hits == {"test.pytest": ("tests/test_docs_ethos.py",)}
@@ -250,7 +250,7 @@ def test_docs_pr_and_recorded_item_read_set_wakes_test_and_full_matrix(
                 work,
                 [unit_obs],
                 base=PROVED_MAIN,
-                leg="check-ubuntu-latest-3.14",
+                leg="test-ubuntu-latest-3.14",
                 store=store,
             )
             == ""
@@ -266,7 +266,7 @@ def test_docs_pr_and_recorded_item_read_set_wakes_test_and_full_matrix(
         )
         selected, _note, _scope, _pkgs, _fps = _legs._selected_items_for_leg(
             work,
-            leg="check-ubuntu-latest-3.14",
+            leg="test-ubuntu-latest-3.14",
             os_label="ubuntu-latest",
             version="3.14",
             suites=(*packages, ws),
@@ -317,7 +317,7 @@ def test_binary_root_file_fails_open_without_unicode_crash(
         base_ref="main",
         head_ref="chore/binary-root",
     )
-    _matrix, planned = _legs.plan_legs(work, run=pr_run, store=store)
+    _matrix, planned = _legs.plan_ci(work, run=pr_run, store=store)
     assert set(planned) == set(_legs.main_expected_legs(work))
 
 
@@ -347,24 +347,25 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         base_ref="main",
         head_ref="docs/note-unproved",
     )
-    _legs.plan_legs(work, run=note_run, store=store)
+    _legs.plan_ci(work, run=note_run, store=store)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: note_run)
     repo_note = _fake_repo(
         "601",
         note_sha,
         (
-            Job(id=1, name="legs", status="completed", conclusion="success"),
-            Job(id=2, name="check", status="completed", conclusion="skipped"),
-            Job(id=3, name="docs", status="completed", conclusion="skipped"),
+            Job(id=1, name="plan", status="completed", conclusion="success"),
+            Job(id=2, name="static", status="completed", conclusion="skipped"),
+            Job(id=3, name="test", status="completed", conclusion="skipped"),
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo_note, work))
-    _ci_tasks.ci_verdict(needs="check,docs")
+    _ci_tasks.ci_verdict(needs="plan,static,test")
     stamped, why = read_proved_tree(work, note_tree, store=store)
     assert why == "" and stamped is None
     assert "merge base tree is not proved" in capsys.readouterr().out
 
     # 2. platform-neutral PR on UNPROVED main -> stamps ONLY ubuntu-latest.
+    _shard.plan_meta_path(work).unlink(missing_ok=True)
     git.run(work, "checkout", "-q", "main")
     git.run(work, "checkout", "-q", "-b", "feat/site-unproved")
     (work / "packages" / "site" / "src" / "index.html").write_text(
@@ -384,27 +385,27 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         head_ref="feat/site-unproved",
     )
     monkeypatch.setattr(_legs, "answer", lambda _r, _q: {})
-    _legs.plan_legs(work, run=site_run, store=store)
+    _legs.plan_ci(work, run=site_run, store=store)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: site_run)
     repo_site = _fake_repo(
         "602",
         site_sha,
         (
-            Job(id=1, name="legs", status="completed", conclusion="success"),
+            Job(id=1, name="plan", status="completed", conclusion="success"),
+            Job(id=2, name="static", status="completed", conclusion="success"),
             Job(
-                id=2,
-                name="check (ubuntu-latest, 3.14)",
+                id=3,
+                name="test (ubuntu-latest, 3.14)",
                 status="completed",
                 conclusion="success",
             ),
-            Job(id=3, name="docs", status="completed", conclusion="skipped"),
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo_site, work))
-    _ci_tasks.ci_verdict(needs="check,docs")
+    _ci_tasks.ci_verdict(needs="plan,static,test")
     stamped_site, why = read_proved_tree(work, site_tree, store=store)
     assert why == "" and stamped_site is not None
-    assert stamped_site.legs == ("check-ubuntu-latest-3.14",)
+    assert stamped_site.legs == ("test-ubuntu-latest-3.14",)
 
     # 3. Degraded main base: macos-latest is degraded -> not carried onto PR stamp!
     git.run(work, "checkout", "-q", "main")
@@ -416,7 +417,7 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
             branch="main",
             run_id="599",
             sha=git.head_sha(work),
-            legs=("check-ubuntu-latest-3.14", "check-windows-latest-3.14"),
+            legs=("test-ubuntu-latest-3.14", "test-windows-latest-3.14"),
             degraded=("macos-latest",),
             store=store,
         )
@@ -424,31 +425,31 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
     )
     git.run(work, "checkout", "-q", "feat/site-unproved")
     site_run2 = dataclasses.replace(site_run, run_id="603")
-    _legs.plan_legs(work, run=site_run2, store=store)
+    _legs.plan_ci(work, run=site_run2, store=store)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: site_run2)
     repo_site2 = _fake_repo(
         "603",
         site_sha,
         (
-            Job(id=1, name="legs", status="completed", conclusion="success"),
+            Job(id=1, name="plan", status="completed", conclusion="success"),
+            Job(id=2, name="static", status="completed", conclusion="success"),
             Job(
-                id=2,
-                name="check (ubuntu-latest, 3.14)",
+                id=3,
+                name="test (ubuntu-latest, 3.14)",
                 status="completed",
                 conclusion="success",
             ),
-            Job(id=3, name="docs", status="completed", conclusion="skipped"),
         ),
     )
     monkeypatch.setattr(_ci_tasks, "_resolved", lambda: (repo_site2, work))
-    _ci_tasks.ci_verdict(needs="check,docs")
+    _ci_tasks.ci_verdict(needs="plan,static,test")
     stamped_site2, _ = read_proved_tree(work, site_tree, store=store)
     assert stamped_site2 is not None
     assert set(stamped_site2.legs) == {
-        "check-ubuntu-latest-3.14",
-        "check-windows-latest-3.14",
+        "test-ubuntu-latest-3.14",
+        "test-windows-latest-3.14",
     }
-    assert "check-macos-latest-3.14" not in stamped_site2.legs
+    assert "test-macos-latest-3.14" not in stamped_site2.legs
 
 
 def test_base_proved_requires_non_degraded_proved_tree_and_exact_runner_match(
@@ -469,8 +470,8 @@ def test_base_proved_requires_non_degraded_proved_tree_and_exact_runner_match(
 
     # Unit rows alone (without proved/trees) MUST return False!
     for leg, os_name in (
-        ("check-linux-3.14", "linux"),
-        ("check-linux-gpu-3.14", "linux-gpu"),
+        ("test-linux-3.14", "linux"),
+        ("test-linux-gpu-3.14", "linux-gpu"),
     ):
         assert (
             write_observations(
@@ -501,12 +502,12 @@ def test_base_proved_requires_non_degraded_proved_tree_and_exact_runner_match(
         branch="main",
         run="11",
         sha=main_sha,
-        legs=("check-linux-3.14", "check-linux-gpu-3.14"),
+        legs=("test-linux-3.14", "test-linux-gpu-3.14"),
         degraded=("linux",),
     )
     assert non_degraded_legs(
         tree_degraded, known_runners=("linux", "linux-gpu")
-    ) == frozenset({"check-linux-gpu-3.14"})
+    ) == frozenset({"test-linux-gpu-3.14"})
 
     # A degraded proved/trees stamp fails base_proved and fails if-unproved early-out.
     assert (
@@ -516,7 +517,7 @@ def test_base_proved_requires_non_degraded_proved_tree_and_exact_runner_match(
             branch="feat/x",
             run_id="12",
             sha=main_sha,
-            legs=("check-linux-3.14",),
+            legs=("test-linux-3.14",),
             degraded=("linux-gpu",),
             store=store,
         )
@@ -551,7 +552,7 @@ def test_base_proved_requires_non_degraded_proved_tree_and_exact_runner_match(
             branch="main",
             run_id="14",
             sha=main_sha,
-            legs=("check-linux-3.14", "check-linux-gpu-3.14"),
+            legs=("test-linux-3.14", "test-linux-gpu-3.14"),
             store=store,
         )
         == ""
@@ -628,18 +629,18 @@ def test_if_changed_ignores_current_run_and_unfinished_sibling_verdicts(
     )
     assert due_other is False and "900" in why_other
 
-    # run_trigger on a failing scheduled job spawns RECORD_TASK with --verdict=red!
+    # run_trigger on a failing maintenance job spawns RECORD_TASK with --verdict=red!
     spawned: list[list[str]] = []
 
     def _fake_spawn(argv: list[str], _env: dict[str, str]) -> int:
         spawned.append(list(argv))
-        return 1 if "check" in argv else 0
+        return 1 if "doctor" in argv else 0
 
     monkeypatch.setattr("livery.workshop._triggers.run_context", lambda: rerun_ctx)
     monkeypatch.setattr("livery.workshop._triggers._tracing", lambda _r: False)
     with pytest.raises(Failed):
         _triggers.run_trigger(
-            work, "scheduled", "scheduled", python="3.14", spawn=_fake_spawn
+            work, "maintenance", "maintenance", python="3.14", spawn=_fake_spawn
         )
     rec_calls = [cmd for cmd in spawned if _triggers.RECORD_TASK in cmd]
     assert len(rec_calls) == 1
@@ -680,7 +681,7 @@ def test_red_leg_proved_spool_and_partial_fold_flush(
         work,
         [red_obs],
         base="feat-red-leg",
-        leg="check-ubuntu-latest-3.14",
+        leg="test-ubuntu-latest-3.14",
     )
     monkeypatch.setattr("livery.workshop._triggers.run_context", lambda: pr_run)
     monkeypatch.setattr("livery.workshop._triggers._tracing", lambda _r: False)
@@ -688,7 +689,7 @@ def test_red_leg_proved_spool_and_partial_fold_flush(
         _triggers.run_trigger(
             work,
             "pull-request",
-            "check",
+            "test",
             os_label="ubuntu-latest",
             python="3.14",
             spawn=lambda _argv, _env: 1,
@@ -696,7 +697,7 @@ def test_red_leg_proved_spool_and_partial_fold_flush(
     spooled_file = (
         work
         / _metrics.RUN_LEGS
-        / git.slug("check-ubuntu-latest-3.14")
+        / git.slug("test-ubuntu-latest-3.14")
         / PROVED_SHARDED_FILE
     )
     assert spooled_file.is_file()
@@ -712,7 +713,7 @@ def test_red_leg_proved_spool_and_partial_fold_flush(
     )
     _fold.fold_run(work, pr_run)
     rows, why = read_unit_rows(
-        work, base="feat-red-leg", leg="check-ubuntu-latest-3.14", store=store
+        work, base="feat-red-leg", leg="test-ubuntu-latest-3.14", store=store
     )
     assert why == "" and len(rows) == 1
     assert rows[0].step == "lint.ruff"
@@ -731,15 +732,11 @@ def test_red_leg_proved_spool_and_partial_fold_flush(
     monkeypatch.setattr("livery.workshop._fold.state_store", lambda _r: sharded_store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: sharded_store)
     sharded_run = dataclasses.replace(pr_run, run_id="702", head_ref="feat/sharded-red")
-    assert (
-        _shard.write_shard_plan(
-            sharded_work,
-            "702",
-            {"check-ubuntu-latest-3.14": 2},
-            store=sharded_store,
-        )
-        == ""
-    )
+    assert _shard.write_plan_meta(
+        sharded_work,
+        "702",
+        {"test-ubuntu-latest-3.14": 2},
+    ).is_file()
     item_green = Observation(
         step="test.pytest",
         target="packages/alpha/tests/test_mod.py",
@@ -784,7 +781,7 @@ def test_red_leg_proved_spool_and_partial_fold_flush(
     payload = {
         "schema": _proved.SCHEMA,
         "base": "feat-sharded-red",
-        "leg": "check-ubuntu-latest-3.14",
+        "leg": "test-ubuntu-latest-3.14",
         "observations": [
             o.to_dict()
             for o in (item_green, pkg_green_sharded, unsharded_green, pkg_red)
@@ -792,7 +789,7 @@ def test_red_leg_proved_spool_and_partial_fold_flush(
     }
     _metrics.write_leg_bundle(
         sharded_work,
-        "check-ubuntu-latest-3.14-1of2",
+        "test-ubuntu-latest-3.14-1of2",
         {PROVED_SHARDED_FILE: payload},
     )
     with pytest.raises(Failed):
@@ -800,7 +797,7 @@ def test_red_leg_proved_spool_and_partial_fold_flush(
     flushed, why = read_unit_rows(
         sharded_work,
         base="feat-sharded-red",
-        leg="check-ubuntu-latest-3.14",
+        leg="test-ubuntu-latest-3.14",
         store=sharded_store,
     )
     assert why == ""

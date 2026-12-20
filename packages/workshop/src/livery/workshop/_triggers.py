@@ -37,14 +37,23 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import zlib
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast
 
 import livery.footman as footman
+from livery.ci import (
+    AccessLevel,
+    ConcurrencySpec,
+    CredentialSpec,
+    OidcAudience,
+    TrustLevel,
+    WorkflowRunFilter,
+)
 from livery.footman import Tasks, fail
 from livery.workshop._ci_context import (
     LEG_VARIABLE,
@@ -57,19 +66,41 @@ from livery.workshop._contract import load_contract
 from livery.workshop._shard import ONE, Shard, platform_leg, shard_of
 
 if TYPE_CHECKING:
-    from livery.forge import (
-        AccessLevel,
-        CIHostKind,
-        ConcurrencySpec,
-        CredentialSpec,
-        HostStepSpec,
-        OidcAudience,
-        TrustLevel,
-        WorkflowRunFilter,
-    )
     from livery.git import Row
     from livery.workshop._ci_context import RunContext
     from livery.workshop._influence import Inputs
+
+#: Supported CI backend identifiers.
+CIHostKind: TypeAlias = Literal["github-actions", "gitea-actions", "gitlab-ci"]
+
+
+@dataclass(frozen=True)
+class HostStepSpec:
+    """One host-contributed step declared by an extension under ``[ci.hosts.*]``."""
+
+    name: str = ""
+    run: str = ""
+    uses: str = ""
+    with_inputs: tuple[tuple[str, str], ...] = ()
+    env: tuple[tuple[str, str], ...] = ()
+    if_condition: str = ""
+    step_id: str = ""
+
+
+@dataclass(frozen=True)
+class WorkshopCredentialSpec(CredentialSpec):
+    """Workshop-extended `CredentialSpec` carrying setup URL and declaring extension."""
+
+    create: str = ""
+    extension: str = ""
+
+
+@dataclass(frozen=True)
+class WorkshopOidcAudience(OidcAudience):
+    """Workshop-extended `OidcAudience` carrying declaring extension metadata."""
+
+    extension: str = ""
+
 
 #: The events a trigger may run on, in the forges' words.
 EVENT_NAMES = (
@@ -99,17 +130,130 @@ def queue_enabled(root: Path) -> bool:
     return "queue" in listed_extensions(load_contract(path))
 
 
+#: Valid ``[ci] audit-every`` and ``[ci] maintenance-every`` cadence values.
+PERIODIC_CADENCES: tuple[str, ...] = ("6h", "12h", "1d", "3d", "1w", "off")
+
+#: Valid ``every`` values for ``[[ci.tasks]]`` and ``[[ci.trigger]]``.
+TASK_CADENCES: tuple[str, ...] = ("1h", "6h", "12h", "1d", "3d", "1w", "2w")
+
+#: Cadence durations in hours for periodic workflows and reconciliation.
+CADENCE_HOURS: dict[str, int] = {
+    "1h": 1,
+    "6h": 6,
+    "12h": 12,
+    "1d": 24,
+    "3d": 72,
+    "1w": 168,
+    "2w": 336,
+}
+
+
+def validate_cron(expr: str, *, where: str) -> str:
+    """Validate a standard 5-field UTC cron expression and return it stripped."""
+    cleaned = " ".join(expr.strip().split())
+    parts = cleaned.split(" ")
+    if not cleaned or len(parts) != 5:
+        fail(
+            f"{where}: cron {expr!r} is not a 5-field UTC cron expression"
+            " (minute hour day-of-month month day-of-week)"
+        )
+    return cleaned
+
+
+def cadence_to_cron(every: str, *, salt: str = "") -> str:
+    """Compile a cadence (``1h``..``2w``) into a deterministic 5-field UTC cron."""
+    if every not in CADENCE_HOURS:
+        fail(f"cadence {every!r} is not valid; use one of {', '.join(TASK_CADENCES)}")
+    minute = (zlib.crc32(salt.encode("utf-8")) % 53) + 3
+    hour = (zlib.crc32(f"{salt}:hour".encode()) % 5) + 1
+    if every == "1h":
+        return f"{minute} * * * *"
+    if every == "6h":
+        h0 = hour % 6
+        hours = ",".join(str(h0 + step) for step in (0, 6, 12, 18))
+        return f"{minute} {hours} * * *"
+    if every == "12h":
+        h0 = hour % 12
+        return f"{minute} {h0},{h0 + 12} * * *"
+    if every == "1d":
+        return f"{minute} {hour} * * *"
+    if every == "3d":
+        return f"{minute} {hour} */3 * *"
+    # Both 1w and 2w fire on Monday UTC; 2w enforces even ISO week on schedule runs.
+    return f"{minute} {hour} * * 1"
+
+
+def period_key(every: str, when: datetime | None = None) -> str:
+    """Return a deterministic period bucket identifier for *every* at *when* (UTC)."""
+    now = when if when is not None else datetime.now(UTC)
+    now = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
+    if every == "1h":
+        return now.strftime("%Y-%m-%d-H%H")
+    if every == "6h":
+        return f"{now:%Y-%m-%d}-Q{now.hour // 6}"
+    if every == "12h":
+        return f"{now:%Y-%m-%d}-H{now.hour // 12}"
+    if every == "3d":
+        return f"{now:%Y}-D{(now.timetuple().tm_yday - 1) // 3}"
+    if every == "1w":
+        iso = now.isocalendar()
+        return f"{iso.year}-W{iso.week:02d}"
+    if every == "2w":
+        iso = now.isocalendar()
+        return f"{iso.year}-2W{iso.week // 2:02d}"
+    return now.strftime("%Y-%m-%d")
+
+
+def audit_every(root: Path) -> str:
+    """Resolve ``[ci] audit-every`` for *root* (default ``"1d"``)."""
+    path = root / "workshop.toml"
+    if not path.is_file():
+        return "1d"
+    contract = load_contract(path)
+    ci = contract.get("ci") or {}
+    raw = ci.get("audit-every")
+    if raw is None:
+        return "1d"
+    value = str(raw).strip()
+    if value not in PERIODIC_CADENCES:
+        fail(f"[ci] audit-every is {raw!r}; use one of {', '.join(PERIODIC_CADENCES)}")
+    return value
+
+
+def maintenance_every(root: Path) -> str:
+    """Resolve ``[ci] maintenance-every`` for *root* (default ``"1d"``)."""
+    path = root / "workshop.toml"
+    if not path.is_file():
+        return "1d"
+    contract = load_contract(path)
+    ci = contract.get("ci") or {}
+    raw = ci.get("maintenance-every")
+    if raw is None:
+        return "1d"
+    value = str(raw).strip()
+    if value not in PERIODIC_CADENCES:
+        fail(
+            f"[ci] maintenance-every is {raw!r}; use one of"
+            f" {', '.join(PERIODIC_CADENCES)}"
+        )
+    return value
+
+
 def main_check_policy(root: Path) -> MainCheckPolicy:
     """Resolve the effective ``[ci] main-check`` policy for *root*.
 
-    An explicit ``[ci] main-check`` in ``workshop.toml`` always wins. When
-    omitted, defaults to ``"never"`` if ``queue`` is enabled in
-    ``[workspace] extensions``, and ``"if-unproved"`` otherwise.
+    An explicit ``[ci] main-check`` in ``workshop.toml`` wins, except that
+    ``"never"`` is refused unless ``queue`` is listed in
+    ``[workspace] extensions``. When omitted, defaults to ``"never"`` if
+    ``queue`` is enabled, and ``"if-unproved"`` otherwise.
     """
     path = root / "workshop.toml"
     if not path.is_file():
         return "if-unproved"
+    from livery.workshop._contract_keys import listed_extensions
+
     contract = load_contract(path)
+    has_queue = "queue" in listed_extensions(contract)
     ci = contract.get("ci") or {}
     raw = ci.get("main-check")
     if raw is not None:
@@ -119,11 +263,15 @@ def main_check_policy(root: Path) -> MainCheckPolicy:
         if value == "if-unproved":
             return "if-unproved"
         if value == "never":
+            if not has_queue:
+                fail(
+                    '[ci] main-check = "never" requires the "queue" extension in'
+                    " [workspace] extensions; without a merge queue, use"
+                    ' "if-unproved" or "always"'
+                )
             return "never"
         fail(f"[ci] main-check is {raw!r}; use one of {', '.join(MAIN_CHECK_POLICIES)}")
-    from livery.workshop._contract_keys import listed_extensions
-
-    return "never" if "queue" in listed_extensions(contract) else "if-unproved"
+    return "never" if has_queue else "if-unproved"
 
 
 def ci_timeout_minutes(root: Path) -> int | None:
@@ -170,7 +318,8 @@ def ci_runner_env(root: Path) -> dict[str, dict[str, str]]:
 ALLOWED_ACCESS_BY_TRIGGER: dict[str, tuple[AccessLevel, ...]] = {
     "pull-request": ("minimal",),
     "merge": ("minimal", "write", "admin"),
-    "scheduled": ("minimal", "write"),
+    "audit": ("minimal", "write"),
+    "maintenance": ("minimal", "write"),
     "release": ("minimal", "write"),
 }
 
@@ -393,15 +542,17 @@ class Trigger:
     )
     push_paths: tuple[str, ...] = ()
     concurrency: ConcurrencySpec | None = None
+    hosts: tuple[CIHostKind, ...] = ()
+    destination_name: str = ""
+    pages_path: str = ""
+    periodic_every: str = ""
     note: str = ""
 
 
-#: When the clock starts a scheduled trigger, UTC: the scheduled
-#: workflow's hour, and every contributed trigger's, whose cadence is
-#: judged on the runner by `due` rather than by a cron of its own.
+#: Default daily UTC cron for periodic workflows before per-trigger salting.
 CLOCK = "17 4 * * *"
 
-#: The four builtin triggers, in the order a change meets them.
+#: The five builtin triggers: pull-request, merge, audit, maintenance, release.
 DECLARED: tuple[Trigger, ...] = (
     Trigger(
         "pull-request",
@@ -409,14 +560,25 @@ DECLARED: tuple[Trigger, ...] = (
         ("pull_request", "workflow_dispatch"),
         trust="untrusted",
         note=(
-            "A pull request, a push to main, and a dispatch by hand. A"
-            " dispatched run pays the full gate: the check verb reads the"
-            " event and narrows on a pull request alone, so every event"
-            " spells the same call."
+            "Pull-request and manual-dispatch CI: plan -> [static (+docs),"
+            " test[0..N]] -> gate. On unsharded single-runner workspaces,"
+            " static and test collapse into a single job before gate."
         ),
         jobs=(
             Job(
-                "check",
+                "static",
+                fetch="full",
+                publishes="run-legs",
+                paths=(".workshop/run-legs",),
+                upload_always=True,
+                retention_days=1,
+                note=(
+                    "Platform-independent static checks (lint, format, types,"
+                    " security) and folded PR docs check on the primary runner."
+                ),
+            ),
+            Job(
+                "test",
                 matrix="legs",
                 fetch="full",
                 publishes="run-legs",
@@ -424,19 +586,14 @@ DECLARED: tuple[Trigger, ...] = (
                 upload_always=True,
                 retention_days=1,
                 note=(
-                    "The check legs: each runs the gate read-only and uploads"
-                    " its timing row and spooled leg files as an ephemeral"
-                    " artifact for the gate job, even when a leg is red. The"
-                    " scoped gate measures from the proved tree nearest the"
-                    " checkout's, an earlier push's merge rebuilt from its two"
-                    " commits among them, or from the merge base with the pull"
-                    " request's base branch; each needs history a shallow clone"
-                    " lacks."
+                    "Platform-dependent test legs: each runs read-only with its"
+                    " per-leg tool subset and uploads its timing row, coverage"
+                    " part, and spooled trace for gate, even when a leg is red."
                 ),
             ),
             Job(
                 "gate",
-                needs=("check",),
+                needs=("static", "test"),
                 always=True,
                 fetch="full",
                 token="job",
@@ -445,41 +602,21 @@ DECLARED: tuple[Trigger, ...] = (
                 vars=("LIVERY_SKIP_RUNNERS",),
                 step="Verdict",
                 note=(
-                    "The one required context. Branch protection points"
-                    " here, so the matrix can grow or shrink without touching"
-                    " repository settings. Its entries run the judges the"
-                    " extensions add, collect the run's timing rows, ask the"
-                    " forge for the jobs it needs, and stamp the tree a green"
-                    " run proved; a red run is judged too. The stamp composes"
-                    " a narrowed run with the record of the tree its legs"
-                    " measured from, and names the two commits a merge"
-                    " checkout joined. On a push to main the same job runs"
-                    " what the extensions add to the merge gate and the"
-                    " janitor; the merge trigger's release-dispatch job"
-                    " starts the release wave after the gate succeeds."
+                    "The one required context. Branch protection points here,"
+                    " so the matrix can grow or shrink without touching"
+                    " repository settings. Folds shard rows and coverage,"
+                    " batch-pushes spooled traces, judges required jobs, and"
+                    " stamps the proved tree."
                 ),
             ),
         ),
     ),
     Trigger(
         "merge",
-        "ci.yml",
+        "govern.yml",
         ("push",),
         inherits="pull-request",
         jobs=(
-            Job(
-                "release-dispatch",
-                needs=("gate",),
-                fetch="full",
-                token="job",
-                dispatches=True,
-                step="Dispatch release wave",
-                note=(
-                    "Dispatch the release wave after a green merge to main."
-                    " Kept off the pull-request gate so no pull-request job"
-                    " carries actions: write."
-                ),
-            ),
             Job(
                 "govern",
                 fetch="2",
@@ -489,63 +626,93 @@ DECLARED: tuple[Trigger, ...] = (
                 isolated="livery.workshop._govern_entry",
                 isolated_args=("--if-changed",),
                 note=(
-                    "The repository settings reconciled when the merge"
-                    " changed a contract or the owners file. The commit's own"
-                    " file list decides whether anything is governed; a depth"
-                    " of one would read a squash as a root."
+                    "The repository settings reconciled when a merge changed"
+                    " governed config or owners. Compiled into standalone"
+                    " govern.yml with narrow path filters."
                 ),
             ),
         ),
     ),
     Trigger(
-        "scheduled",
-        "scheduled.yml",
+        "audit",
+        "audit.yml",
         ("schedule", "workflow_dispatch"),
-        inputs=(
-            Input(
-                ONLY,
-                "the scheduled tasks to run, comma-separated; empty runs the"
-                " whole schedule",
-            ),
-        ),
-        cron=CLOCK,
+        cron=cadence_to_cron("1d", salt="audit"),
+        concurrency=ConcurrencySpec(group="audit", cancel_in_progress=False),
+        periodic_every="1d",
         note=(
-            "The scheduled trigger: the clock and a dispatch entry, one call per"
-            " Python. What runs is the workshop's builtin schedule plus"
-            " [[ci.tasks]] in workshop.toml, and the tests that declare"
-            " the scheduled trigger are selected in."
+            "Full cross-OS and full Python-matrix audit over all workspace"
+            " packages (including platform-neutral packages). Skips without"
+            " checkout when main has not moved since the last green audit."
         ),
         jobs=(
-            Job(
-                "scheduled",
-                matrix="pythons",
-                fetch="full",
-                access="write",
-                token="repository",
-                writes=True,
-                pushes=True,
-                environment="automation",
-                note=(
-                    "A verification checks the tree out at a release tag. A pull"
-                    " request a scheduled task opens with the default job token"
-                    " starts no workflow and cannot push a workflow file, so the"
-                    " automation token carries the checkout and the scheduled"
-                    " run where there is one. The job's profile trace rides the"
-                    " state store at its end, which needs the write grant as"
-                    " the check legs' puts do."
-                ),
-            ),
             Job(
                 "suite",
                 matrix="legs",
                 fetch="full",
+                access="minimal",
+                token="",
+                writes=False,
+                conan_cache=True,
+                publishes="run-legs",
+                paths=(".workshop/run-legs",),
+                upload_always=True,
+                retention_days=1,
+                note=(
+                    "Read-only full suite across (runners x gate_pythons) U"
+                    " (runners[0] x non_gate_pythons), spooling timing rows"
+                    " and traces for audit-verdict."
+                ),
+            ),
+            Job(
+                "audit-verdict",
+                needs=("suite",),
+                always=True,
+                fetch="full",
+                access="minimal",
                 token="job",
                 writes=True,
-                conan_cache=True,
+                collects="run-legs",
+                step="Audit verdict",
                 note=(
-                    "The scheduled full run of every test across every"
-                    " platform. Skipped by the due job when the head has not"
-                    " moved since the last verdict."
+                    "Batch-pushes spooled suite traces and stamps"
+                    " refs/workshop/audit-verdict when the full suite is green."
+                ),
+            ),
+        ),
+    ),
+    Trigger(
+        "maintenance",
+        "maintenance.yml",
+        ("schedule", "workflow_dispatch"),
+        cron=cadence_to_cron("1d", salt="maintenance"),
+        inputs=(
+            Input(
+                ONLY,
+                description="Comma-separated tasks to run alone",
+            ),
+        ),
+        concurrency=ConcurrencySpec(group="maintenance", cancel_in_progress=False),
+        periodic_every="1d",
+        note=(
+            "Unconditional housekeeping and self-healing reconciliation:"
+            " doctor --fix, janitor, overdue periodic recovery, and missed"
+            " path-filtered workflow reconciliation."
+        ),
+        jobs=(
+            Job(
+                "maintenance",
+                fetch="full",
+                access="write",
+                token="repository",
+                writes=True,
+                pushes=False,
+                dispatches=True,
+                environment="automation",
+                step="Maintenance",
+                note=(
+                    "Runs doctor --fix, janitor, and ci.reconcile unconditionally"
+                    " on its clock."
                 ),
             ),
         ),
@@ -553,9 +720,16 @@ DECLARED: tuple[Trigger, ...] = (
     Trigger(
         "release",
         "release.yml",
-        ("workflow_dispatch",),
+        ("push", "workflow_dispatch"),
+        push_paths=(".release-manifests/**",),
+        concurrency=ConcurrencySpec(group="release", cancel_in_progress=False),
         inputs=(
-            Input("ref", "the release squash to publish", required=True),
+            Input(
+                "ref",
+                "the release squash to publish (defaults to HEAD on push)",
+                required=False,
+                default="",
+            ),
             Input(
                 "workshop",
                 "a released livery-workshop version to drive the wave; empty"
@@ -564,13 +738,10 @@ DECLARED: tuple[Trigger, ...] = (
         ),
         ref_input="ref",
         note=(
-            "The train: a workflow.release PR merges, this publishes its"
-            " squash, and the receipt tags are cut only after the index"
-            " confirms each member. A tag is a receipt, never a trigger: the"
-            " merge trigger's dispatch job starts the wave at the release"
-            " squash, and a hand dispatch with --ref is the recovery entry"
-            " when a publish died mid-wave; --workshop names a released"
-            " driver for a wave whose own workshop was the fault."
+            "The release train: starts directly on a push to main touching"
+            " .release-manifests/** or via manual dispatch. Builds"
+            " distributions read-only, publishes in Tier 1 isolation, and cuts"
+            " receipt tags only after the index confirms each member."
         ),
         jobs=(
             Job(
@@ -581,14 +752,14 @@ DECLARED: tuple[Trigger, ...] = (
                     "packages/*/dist/*",
                     "packages/*/*/dist/*",
                     "packages/.release-dists.json",
+                    "packages/.release-traces",
                 ),
                 retention_days=1,
                 step="Build release distributions",
                 note=(
                     "Build the release's distributions in an unprivileged job"
                     " with no publishing credentials, record their SHA-256"
-                    " digests, and hand them to the isolated publish job as an"
-                    " artifact."
+                    " digests, and spool the build trace inside dists."
                 ),
             ),
             Job(
@@ -605,20 +776,11 @@ DECLARED: tuple[Trigger, ...] = (
                 isolated="livery.workshop._publish_entry",
                 step="Publish the wave",
                 step_id="publish",
-                outputs=(
-                    (
-                        "pending_receipts",
-                        "${{ steps.publish.outputs.pending_receipts }}",
-                    ),
-                ),
+                outputs=(("pending_receipts", "pending_receipts"),),
                 note=(
-                    "The wave: verify prebuilt distributions in isolation,"
-                    " publish the ref, and cut the receipt tags after the index"
-                    " confirms each member. Uses the default job token on"
-                    " GitHub so the publish environment never holds a"
-                    " workflows-scoped FORGE_TOKEN; if GitHub rejects a tag"
-                    " push over a workflow-file diff, deferred receipts hand"
-                    " off to the conditional receipts job."
+                    "Verify prebuilt distributions in isolation, publish the"
+                    " ref, push spooled build + publish traces, and cut receipt"
+                    " tags after the index confirms each member."
                 ),
             ),
             Job(
@@ -631,7 +793,7 @@ DECLARED: tuple[Trigger, ...] = (
                 writes=True,
                 pushes=True,
                 environment="automation",
-                if_condition="needs.publish.outputs.pending_receipts == 'true'",
+                if_condition="pending_receipts",
                 isolated="livery.workshop._publish_entry",
                 isolated_args=("--receipts-only",),
                 only_hosts=("github-actions",),
@@ -639,8 +801,6 @@ DECLARED: tuple[Trigger, ...] = (
                 note=(
                     "Fallback receipt tag push: runs only when publish hit"
                     " GitHub's workflow-file restriction on GITHUB_TOKEN."
-                    " Re-verifies each version is served on the index before"
-                    " cutting receipt tags with the automation token."
                 ),
             ),
         ),
@@ -982,7 +1142,23 @@ def contributed(
                     " trigger runs a task some extension mounts"
                 )
             args = item.get("args", [])
-            every = str(item.get("every", ""))
+            every = str(item.get("every", "")).strip()
+            cron_raw = str(item.get("cron", "")).strip()
+            if every and cron_raw:
+                fail(
+                    f"{where} ({name}): cannot set both 'every' and 'cron';"
+                    " choose one schedule form"
+                )
+            if every and every not in CADENCE_HOURS:
+                fail(
+                    f"{where} ({name}): every {every!r} is not valid; use one"
+                    f" of {', '.join(TASK_CADENCES)}"
+                )
+            compiled_cron = (
+                validate_cron(cron_raw, where=f"{where} ({name})")
+                if cron_raw
+                else cadence_to_cron(every or "1d", salt=name)
+            )
             runners = item.get("runners", list(default_runners))
             pythons = item.get("pythons")
             if pythons is None:
@@ -999,7 +1175,9 @@ def contributed(
                 name,
                 f"{name}.yml",
                 ("schedule", "workflow_dispatch"),
-                cron=CLOCK,
+                cron=compiled_cron,
+                concurrency=ConcurrencySpec(group=name, cancel_in_progress=False),
+                periodic_every=every or ("" if cron_raw else "1d"),
                 note=(
                     f"The {name} trigger, contributed by {package.path}: the clock"
                     " and a dispatch entry, one call per runner and Python it"
@@ -1016,7 +1194,12 @@ def contributed(
                 ),
             )
             entry = Entry(
-                name, name, task, tuple(args), source=package.path, every=every
+                name,
+                name,
+                task,
+                tuple(args),
+                source=package.path,
+                every="2w" if every == "2w" else "",
             )
             contributions.append(Contribution(trigger, entry))
     return tuple(contributions)
@@ -1068,7 +1251,7 @@ class _TriggersSnapshot:
     added: dict[tuple[str, str], JobContribution]
     joined: dict[tuple[str, str, str], JobContribution]
     triggers: dict[str, TriggerContribution]
-    credentials: dict[str, tuple[CredentialSpec, ...]]
+    credentials: dict[str, tuple[WorkshopCredentialSpec, ...]]
     oidc: dict[str, tuple[OidcAudience, ...]]
     hosts: dict[tuple[str, CIHostKind, AccessLevel], HostContribution]
     tree: Tasks | None
@@ -1084,7 +1267,7 @@ _JOINED_JOBS: dict[tuple[str, str, str], JobContribution] = {}
 _CONTRIBUTED_TRIGGERS: dict[str, TriggerContribution] = {}
 
 #: CI credentials declared by extensions, keyed by extension name.
-_DECLARED_CREDENTIALS: dict[str, tuple[CredentialSpec, ...]] = {}
+_DECLARED_CREDENTIALS: dict[str, tuple[WorkshopCredentialSpec, ...]] = {}
 
 #: OIDC audiences declared by extensions, keyed by extension name.
 _DECLARED_OIDC: dict[str, tuple[OidcAudience, ...]] = {}
@@ -1093,11 +1276,14 @@ _DECLARED_OIDC: dict[str, tuple[OidcAudience, ...]] = {}
 _HOST_CONTRIBUTIONS: dict[tuple[str, CIHostKind, AccessLevel], HostContribution] = {}
 
 
-def _all_declared_triggers() -> dict[str, Trigger]:
+def _all_declared_triggers(
+    *, active: frozenset[str] | None = None
+) -> dict[str, Trigger]:
     """Every builtin and extension-contributed trigger by name."""
     by_name = {declared.name: declared for declared in DECLARED}
     for name, item in _CONTRIBUTED_TRIGGERS.items():
-        by_name[name] = item.trigger
+        if _extension_active(item.extension, active):
+            by_name[name] = item.trigger
     return by_name
 
 
@@ -1131,15 +1317,28 @@ def contributed_triggers() -> tuple[TriggerContribution, ...]:
     return tuple(_CONTRIBUTED_TRIGGERS.values())
 
 
-def register_credentials(
-    extension: str, credentials: tuple[CredentialSpec, ...]
-) -> None:
+def register_credentials(extension: str, credentials: Sequence[CredentialSpec]) -> None:
     """Register CI credentials declared by *extension*."""
     if credentials:
-        _DECLARED_CREDENTIALS[extension] = credentials
+        _DECLARED_CREDENTIALS[extension] = tuple(
+            cred
+            if isinstance(cred, WorkshopCredentialSpec)
+            else WorkshopCredentialSpec(
+                name=cred.name,
+                access=cred.access,
+                reads_as=cred.reads_as,
+                secret=cred.secret,
+                optional=cred.optional,
+                doc=cred.doc,
+                extension=extension,
+            )
+            for cred in credentials
+        )
 
 
-def declared_credentials(extension: str | None = None) -> tuple[CredentialSpec, ...]:
+def declared_credentials(
+    extension: str | None = None,
+) -> tuple[WorkshopCredentialSpec, ...]:
     """Credentials declared by *extension*, or all mounted extensions when None."""
     if extension is not None:
         return _DECLARED_CREDENTIALS.get(extension, ())
@@ -1385,14 +1584,70 @@ def restore(state: _TriggersSnapshot) -> None:
     MOUNTED = state.tree
 
 
-def contributed_jobs(trigger: str) -> tuple[JobContribution, ...]:
+def _active_extensions_for_root(root: Path | None) -> frozenset[str] | None:
+    """Installed extensions active for a locked workspace *root*, or ``None``."""
+    if (
+        root is None
+        or not (root / "workshop.toml").is_file()
+        or not (root / "uv.lock").is_file()
+    ):
+        return None
+    from livery.workshop._composition import extension_set
+    from livery.workshop._contract import read_contract
+    from livery.workshop._extensions import root_set
+    from livery.workshop._packages import discover_packages
+
+    try:
+        ws = read_contract(root).get("workspace")
+        if not isinstance(ws, dict) or "extensions" not in ws:
+            return None
+        active: set[str] = set(root_set(root))
+    except Exception:
+        return None
+    with contextlib.suppress(Exception):
+        for pkg in discover_packages(root):
+            active.update(extension_set(pkg))
+    for item in _CONTRIBUTED_JOBS.values():
+        if (
+            item.extension
+            and item.job.isolated
+            and not item.job.isolated.startswith("livery.extensions.")
+        ):
+            active.add(item.extension)
+    return frozenset(active)
+
+
+def _extension_active(extension: str, active: frozenset[str] | None) -> bool:
+    """Whether *extension* is active for the target workspace."""
+    if active is None or not extension or extension == "livery.workshop":
+        return True
+    if extension in active:
+        return True
+    from livery.workshop._extensions import installed_declaration
+
+    return installed_declaration(extension) is None
+
+
+def contributed_jobs(
+    trigger: str, *, active: frozenset[str] | None = None
+) -> tuple[JobContribution, ...]:
     """The jobs the extensions contributed to *trigger*, in contribution order."""
-    return tuple(item for item in _CONTRIBUTED_JOBS.values() if item.trigger == trigger)
+    return tuple(
+        item
+        for item in _CONTRIBUTED_JOBS.values()
+        if item.trigger == trigger and _extension_active(item.extension, active)
+    )
 
 
-def joined_jobs(trigger: str) -> tuple[JobContribution, ...]:
+def joined_jobs(
+    trigger: str, *, active: frozenset[str] | None = None
+) -> tuple[JobContribution, ...]:
     """The joins the extensions made to *trigger*'s jobs, in contribution order."""
-    return tuple(item for item in _JOINED_JOBS.values() if item.trigger == trigger)
+    return tuple(
+        item
+        for item in _JOINED_JOBS.values()
+        if item.trigger == trigger and _extension_active(item.extension, active)
+    )
 
 
 def contributor_of(trigger: str, job: str) -> str:
@@ -1401,32 +1656,41 @@ def contributor_of(trigger: str, job: str) -> str:
     return item.extension if item is not None else "livery.workshop"
 
 
-def verdict_needs(trigger: str) -> tuple[str, ...]:
+def verdict_needs(
+    trigger: str, *, active: frozenset[str] | None = None
+) -> tuple[str, ...]:
     """What *trigger*'s verdict waits for: its declared needs, then the gating jobs."""
-    declared = _all_declared_triggers()
+    declared = _all_declared_triggers(active=active)
     verdict = next((job for job in declared[trigger].jobs if job.always), None)
     needs = tuple(verdict.needs) if verdict is not None else ()
     return needs + tuple(
-        item.job.name for item in contributed_jobs(trigger) if item.gates
+        item.job.name for item in contributed_jobs(trigger, active=active) if item.gates
     )
 
 
-def composed_triggers() -> tuple[Trigger, ...]:
+def composed_triggers(root: Path | None = None) -> tuple[Trigger, ...]:
     """The builtin and extension-contributed triggers with contributed jobs in place."""
+    active = _active_extensions_for_root(root)
     composed: list[Trigger] = []
     base_triggers = (
         *DECLARED,
-        *(item.trigger for item in _CONTRIBUTED_TRIGGERS.values()),
+        *(
+            item.trigger
+            for item in _CONTRIBUTED_TRIGGERS.values()
+            if _extension_active(item.extension, active)
+        ),
     )
     for trigger in base_triggers:
-        added = [item.job for item in contributed_jobs(trigger.name)]
-        joined = [item.job for item in joined_jobs(trigger.name)]
+        added = [item.job for item in contributed_jobs(trigger.name, active=active)]
+        joined = [item.job for item in joined_jobs(trigger.name, active=active)]
         if not added and not joined:
             composed.append(trigger)
             continue
         jobs = [
             _waiting(
-                replace(job, needs=verdict_needs(trigger.name)) if job.always else job,
+                replace(job, needs=verdict_needs(trigger.name, active=active))
+                if job.always
+                else job,
                 joined,
             )
             for job in trigger.jobs
@@ -1450,33 +1714,54 @@ def _waiting(job: Job, joins: Sequence[Job]) -> Job:
     return replace(job, needs=tuple(dict.fromkeys((*job.needs, *extra))))
 
 
+def _apply_periodic_policy(
+    root: Path, builtin: tuple[Trigger, ...]
+) -> tuple[Trigger, ...]:
+    """Apply ``[ci] audit-every`` and ``[ci] maintenance-every`` to builtin triggers."""
+    if not (root / "workshop.toml").is_file():
+        return builtin
+    a_every = audit_every(root)
+    m_every = maintenance_every(root)
+    out: list[Trigger] = []
+    for trigger in builtin:
+        if trigger.name == "audit":
+            if a_every == "off":
+                continue
+            out.append(
+                replace(
+                    trigger,
+                    cron=cadence_to_cron(a_every, salt="audit"),
+                    periodic_every=a_every,
+                )
+            )
+            continue
+        if trigger.name == "maintenance":
+            if m_every == "off":
+                continue
+            out.append(
+                replace(
+                    trigger,
+                    cron=cadence_to_cron(m_every, salt="maintenance"),
+                    periodic_every=m_every,
+                )
+            )
+            continue
+        out.append(trigger)
+    return tuple(out)
+
+
 def triggers(root: Path | None) -> tuple[Trigger, ...]:
-    """Every trigger *root* has: builtin, extension triggers, and package triggers."""
-    builtin = composed_triggers()
+    """Every trigger *root* has: builtin, extension, standalone tasks, and packages."""
+    builtin = composed_triggers(root)
     if root is None:
         verify_triggers(builtin)
         return builtin
-    everything = builtin + tuple(item.trigger for item in contributed(root))
+    configured = _apply_periodic_policy(root, builtin)
+    standalone, _ = _standalone_task_triggers(root, configured)
+    pkg_triggers = tuple(item.trigger for item in contributed(root))
+    everything = configured + standalone + pkg_triggers
     verify_triggers(everything)
     return everything
-
-
-def _merge_published_artifacts(
-    everything: tuple[Trigger, ...],
-) -> dict[str, tuple[str, str]]:
-    """Map normalized artifact path -> ``(artifact_name, publisher_job)`` on merge."""
-    by_path: dict[str, tuple[str, str]] = {}
-    for trigger in everything:
-        if trigger.name != "merge":
-            continue
-        for job in trigger.jobs:
-            if not job.publishes or not job.paths:
-                continue
-            for raw_path in job.paths:
-                norm = raw_path.strip().replace("\\", "/").strip("/")
-                if norm and norm not in by_path:
-                    by_path[norm] = (job.publishes, job.name)
-    return by_path
 
 
 def _package_has_tree_build(package: Any) -> bool:
@@ -1494,101 +1779,27 @@ def _package_has_tree_build(package: Any) -> bool:
 
 
 def _destination_build_slug(path_key: str, used: set[str]) -> str:
-    """Stable CI slug for a synthesized destination package build job."""
+    """Stable CI slug for a synthesized destination workflow or job."""
     base = (
         re.sub(r"[^a-z0-9]+", "-", path_key.rsplit("/", 1)[-1].lower()).strip("-")
-        or "pkg"
+        or "target"
     )
     candidate = (
         base
         if base not in used
-        else (re.sub(r"[^a-z0-9]+", "-", path_key.lower()).strip("-") or "pkg")
+        else (re.sub(r"[^a-z0-9]+", "-", path_key.lower()).strip("-") or "target")
     )
+    if candidate in used:
+        suffix = 2
+        while f"{candidate}-{suffix}" in used:
+            suffix += 1
+        candidate = f"{candidate}-{suffix}"
     used.add(candidate)
     return candidate
 
 
-def _synthesize_task_build_jobs(
-    active: Sequence[Any],
-    published: dict[str, tuple[str, str]],
-    *,
-    trigger_name: str,
-) -> tuple[tuple[Job, ...], tuple[Entry, ...]]:
-    """Synthesize unprivileged ``fm <build-task>`` jobs for task-built targets."""
-    task_targets: list[tuple[str, str, str]] = []
-    for item in active:
-        build_task = str(getattr(item, "build_task", "") or "").strip()
-        norm = (
-            str(getattr(item, "path", "") or "").strip().replace("\\", "/").strip("/")
-        )
-        if not build_task or not norm or norm in published:
-            continue
-        name = str(getattr(item, "name", "") or "").strip() or norm
-        task_targets.append((name, norm, build_task))
-    if not task_targets:
-        return (), ()
-
-    build_jobs: list[Job] = []
-    build_entries: list[Entry] = []
-    used_slugs: set[str] = set()
-    prefix = "scheduled-" if trigger_name == "scheduled" else ""
-    for name, norm, build_task in sorted(task_targets):
-        if norm in published:
-            continue
-        slug = _destination_build_slug(name, used_slugs)
-        job_name = f"{prefix}build-{slug}"
-        artifact_name = f"dest-{prefix}{slug}"
-        build_jobs.append(
-            Job(
-                job_name,
-                access="minimal",
-                token="repository" if trigger_name == "scheduled" else "",
-                writes=trigger_name == "scheduled",
-                publishes=artifact_name,
-                paths=(norm,),
-                note=(
-                    f"Run {build_task} so {trigger_name} destination jobs can"
-                    f" deploy {norm}."
-                ),
-            )
-        )
-        build_entries.append(
-            Entry(
-                trigger_name,
-                job_name,
-                build_task,
-                source="livery.workshop",
-            )
-        )
-        published[norm] = (artifact_name, job_name)
-    return tuple(build_jobs), tuple(build_entries)
-
-
-def _synthesize_package_build_jobs(
-    root: Path,
-    active: Sequence[Any],
-    published: dict[str, tuple[str, str]],
-    *,
-    trigger_name: str = "merge",
-) -> tuple[tuple[Job, ...], tuple[Entry, ...]]:
-    """Synthesize ``fm build <pkg>`` jobs for unpublished package targets."""
-    unpub_paths = sorted(
-        {
-            norm
-            for item in active
-            if not str(getattr(item, "build_task", "") or "").strip()
-            and (
-                norm := str(getattr(item, "path", "") or "")
-                .strip()
-                .replace("\\", "/")
-                .strip("/")
-            )
-            and norm not in published
-        }
-    )
-    if not unpub_paths:
-        return (), ()
-
+def _owner_buildable_package(root: Path, norm_path: str) -> str:
+    """Return the package path owning *norm_path* if that package has a tree build."""
     from livery.workshop._packages import (
         discover_packages,
         is_sparse_checkout,
@@ -1599,365 +1810,336 @@ def _synthesize_package_build_jobs(
         any((root / pkg_root).is_dir() for pkg_root in package_roots(root))
         or is_sparse_checkout(root)
     ):
-        return (), ()
+        return ""
     try:
         packages = discover_packages(root)
     except ValueError:
-        return (), ()
-
+        return ""
     buildable = sorted(
         (pkg for pkg in packages if _package_has_tree_build(pkg)),
         key=lambda pkg: (-len(pkg.path), pkg.path),
     )
-    if not buildable:
-        return (), ()
+    owner = next(
+        (pkg for pkg in buildable if norm_path.startswith(f"{pkg.path}/")),
+        None,
+    )
+    return owner.path if owner is not None else ""
 
-    matched: list[tuple[str, str]] = []
-    for norm in unpub_paths:
-        owner = next(
-            (pkg for pkg in buildable if norm.startswith(f"{pkg.path}/")),
+
+def _resolve_provider_credentials(
+    spec: Any, all_creds: Sequence[CredentialSpec]
+) -> tuple[CredentialSpec, ...]:
+    """Resolve `CredentialSpec` tuples for a destination provider."""
+    matched: list[CredentialSpec] = []
+    seen_vars: set[str] = set()
+    for cname in spec.credentials:
+        hit = next(
+            (
+                c
+                for c in all_creds
+                if c.name == cname or c.reads_as == cname or c.secret == cname
+            ),
             None,
         )
-        if owner is not None:
-            matched.append((owner.path, norm))
-    if not matched:
-        return (), ()
-
-    build_jobs: list[Job] = []
-    build_entries: list[Entry] = []
-    used_slugs: set[str] = set()
-    prefix = "scheduled-" if trigger_name == "scheduled" else ""
-    for pkg_path, norm in sorted(matched):
-        slug = _destination_build_slug(
-            norm if any(p == pkg_path and n != norm for p, n in matched) else pkg_path,
-            used_slugs,
-        )
-        job_name = f"{prefix}build-{slug}"
-        artifact_name = f"dest-{prefix}{slug}"
-        build_jobs.append(
-            Job(
-                job_name,
-                access="minimal",
-                writes=trigger_name == "scheduled",
-                publishes=artifact_name,
-                paths=(norm,),
-                note=(
-                    f"Build {pkg_path} so {trigger_name} destination jobs can"
-                    f" deploy {norm}."
-                ),
-            )
-        )
-        build_entries.append(
-            Entry(
-                trigger_name,
-                job_name,
-                "build",
-                args=(pkg_path,),
-                source="livery.workshop",
-            )
-        )
-        published[norm] = (artifact_name, job_name)
-    return tuple(build_jobs), tuple(build_entries)
-
-
-def _artifact_binding_for_targets(
-    items: Sequence[Any],
-    published: Mapping[str, tuple[str, str]],
-    *,
-    base_needs: tuple[str, ...] = ("gate",),
-) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
-    """Return ``(collects, extra_collects, needs)`` for matching artifacts."""
-    artifacts: list[str] = []
-    needs: list[str] = list(base_needs)
-    for item in items:
-        norm = (
-            str(getattr(item, "path", "") or "").strip().replace("\\", "/").strip("/")
-        )
-        hit = published.get(norm)
-        if hit is None:
-            continue
-        artifact_name, publisher = hit
-        if artifact_name not in artifacts:
-            artifacts.append(artifact_name)
-        if publisher not in needs:
-            needs.append(publisher)
-    first = artifacts[0] if artifacts else ""
-    return first, tuple(artifacts[1:]), tuple(needs)
-
-
-def _destination_jobs_and_entries(
-    root: Path,
-    everything: tuple[Trigger, ...] = (),
-) -> tuple[dict[str, tuple[Job, ...]], tuple[Entry, ...]]:
-    """Synthesize deploy jobs/entries from ``[[destinations.*]]`` per trigger."""
-    from livery.forge import ConcurrencySpec, CredentialSpec
-    from livery.workshop._contract import is_unjudged, load_contract
-    from livery.workshop._destinations import DESTINATION_TRIGGERS, resolve_destinations
-
-    if is_unjudged():
-        return {}, ()
-    contract_path = root / "workshop.toml"
-    if not contract_path.is_file():
-        return {}, ()
-    contract = load_contract(contract_path)
-    if not contract.get("destinations"):
-        return {}, ()
-    resolved = resolve_destinations(root)
-    active_all = [item for item in resolved if item.mode != "skipped"]
-    if not active_all:
-        return {}, ()
-
-    # Track total declared targets per provider across all triggers and host
-    # filters so isolated entrypoints receive explicit --target flags whenever
-    # the workspace declares other targets for the same provider.
-    declared_by_provider: dict[str, int] = {}
-    for item in resolved:
-        prov = item.effective_provider or item.declared_provider
-        if prov:
-            declared_by_provider[prov] = declared_by_provider.get(prov, 0) + 1
-
-    all_creds = declared_credentials()
-    jobs_by_trigger: dict[str, tuple[Job, ...]] = {}
-    all_entries: list[Entry] = []
-
-    for trigger_name in DESTINATION_TRIGGERS:
-        active = [item for item in active_all if item.trigger == trigger_name]
-        if not active:
-            continue
-        is_scheduled = trigger_name == "scheduled"
-        prefix = "scheduled-" if is_scheduled else ""
-        published = _merge_published_artifacts(everything) if not is_scheduled else {}
-        task_build_jobs, task_build_entries = _synthesize_task_build_jobs(
-            active, published, trigger_name=trigger_name
-        )
-        pkg_build_jobs, pkg_build_entries = _synthesize_package_build_jobs(
-            root, active, published, trigger_name=trigger_name
-        )
-        jobs: list[Job] = [*task_build_jobs, *pkg_build_jobs]
-        entries: list[Entry] = [*task_build_entries, *pkg_build_entries]
-        base_needs: tuple[str, ...] = () if is_scheduled else ("gate",)
-
-        local_items = [item for item in active if item.mode == "local"]
-        if local_items:
-            local_collects, local_extra, local_needs = _artifact_binding_for_targets(
-                local_items, published, base_needs=base_needs
-            )
-            local_job_name = f"{prefix}deploy-local"
-            jobs.append(
-                Job(
-                    local_job_name,
-                    needs=local_needs,
-                    access="minimal",
-                    writes=is_scheduled,
-                    deploy=True,
-                    collects=local_collects,
-                    extra_collects=local_extra,
-                    note=(
-                        "Deploy resolved destinations through local providers"
-                        + (
-                            " on the scheduled trigger."
-                            if is_scheduled
-                            else " after the merge gate passes."
-                        )
-                    ),
-                )
-            )
-            split_local = len(local_items) < sum(
-                1 for item in active_all if item.mode == "local"
-            )
-            if split_local:
-                for item in local_items:
-                    entries.append(
-                        Entry(
-                            trigger_name,
-                            local_job_name,
-                            "deploy",
-                            args=(f"--target={item.name}",),
-                            source="livery.workshop",
-                        )
-                    )
-            else:
-                entries.append(
-                    Entry(
-                        trigger_name,
-                        local_job_name,
-                        "deploy",
-                        source="livery.workshop",
-                    )
-                )
-
-        isolated_groups: dict[tuple[str, str], list[Any]] = {}
-        for item in active:
-            if item.mode != "normal" or item.provider_spec is None:
-                continue
-            if item.provider_spec.isolated:
-                key = (item.provider_spec.name, item.environment)
-                isolated_groups.setdefault(key, []).append(item)
-
-        provider_counts: dict[str, int] = {}
-        for prov_name, _env in isolated_groups:
-            provider_counts[prov_name] = provider_counts.get(prov_name, 0) + 1
-
-        for (prov_name, env), items in sorted(isolated_groups.items()):
-            spec = items[0].provider_spec
-            assert spec is not None
-            job_name = (
-                f"{prefix}deploy-{prov_name}"
-                if provider_counts[prov_name] == 1 or not env
-                else f"{prefix}deploy-{prov_name}-{env}"
-            )
-            matched_creds: list[CredentialSpec] = []
-            seen_vars: set[str] = set()
-            for cname in spec.credentials:
-                hit = next(
-                    (
-                        c
-                        for c in all_creds
-                        if c.name == cname or c.reads_as == cname or c.secret == cname
-                    ),
-                    None,
-                )
-                if hit is not None:
-                    if hit.env_var not in seen_vars:
-                        matched_creds.append(hit)
-                        seen_vars.add(hit.env_var)
-                elif cname not in seen_vars:
-                    matched_creds.append(
-                        CredentialSpec(
-                            name=cname.lower(),
-                            access="write",
-                            reads_as=cname,
-                            secret=cname,
-                            extension=spec.extension,
-                        )
-                    )
-                    seen_vars.add(cname)
-            collects, extra_collects, needs = _artifact_binding_for_targets(
-                items, published, base_needs=base_needs
-            )
-            iso_args = list(spec.isolated_args)
-            if len(items) < declared_by_provider.get(prov_name, len(items)):
-                for item in items:
-                    iso_args.append(f"--target={item.name}")
-            jobs.append(
-                Job(
-                    job_name,
-                    needs=needs,
+        if hit is not None:
+            if hit.env_var not in seen_vars:
+                matched.append(hit)
+                seen_vars.add(hit.env_var)
+        elif cname not in seen_vars:
+            matched.append(
+                WorkshopCredentialSpec(
+                    name=cname.lower(),
                     access="write",
-                    deploy=True,
-                    collects=collects,
-                    extra_collects=extra_collects,
-                    environment=env,
-                    isolated=spec.isolated,
-                    isolated_package=spec.isolated_package,
-                    isolated_args=tuple(iso_args),
-                    credentials=tuple(matched_creds),
-                    vars=spec.vars,
-                    concurrency=ConcurrencySpec(
-                        group=job_name, cancel_in_progress=False
-                    ),
-                    note=(
-                        f"Deploy {prov_name} destination target(s) in Tier 1"
-                        + (
-                            " isolation on the scheduled trigger."
-                            if is_scheduled
-                            else " isolation after the merge gate passes."
-                        )
-                    ),
+                    reads_as=cname,
+                    secret=cname,
+                    extension=spec.extension,
                 )
             )
-        if jobs:
-            jobs_by_trigger[trigger_name] = tuple(jobs)
-        all_entries.extend(entries)
-    return jobs_by_trigger, tuple(all_entries)
+            seen_vars.add(cname)
+    return tuple(matched)
 
 
-def _destination_merge_jobs_and_entries(
+def _destination_triggers_and_entries(
     root: Path,
-    everything: tuple[Trigger, ...] = (),
-) -> tuple[tuple[Job, ...], tuple[Entry, ...]]:
-    """Backwards-compatible view of merge-trigger destination jobs and entries."""
-    by_trigger, entries = _destination_jobs_and_entries(root, everything)
-    return by_trigger.get("merge", ()), tuple(
-        entry for entry in entries if entry.trigger == "merge"
-    )
-
-
-def merge_destination_plan(
-    root: Path,
-    everything: tuple[Trigger, ...] = (),
-) -> tuple[tuple[str, tuple[Any, ...], tuple[str, ...]], ...]:
-    """Map each synthesized merge deploy job to its targets and needed build jobs.
-
-    Returns ``((deploy_job_name, resolved_targets, build_job_names), ...)``
-    mirroring `_destination_jobs_and_entries` so post-merge narrowing decides
-    build and deploy skipping from one source of truth.
-    """
+) -> tuple[tuple[Trigger, ...], tuple[Entry, ...]]:
+    """Synthesize per-target ``Build -> Publish`` workflows from destinations."""
     from livery.workshop._contract import is_unjudged, load_contract
     from livery.workshop._destinations import resolve_destinations
 
     if is_unjudged():
-        return ()
+        return (), ()
     contract_path = root / "workshop.toml"
     if not contract_path.is_file():
-        return ()
+        return (), ()
     contract = load_contract(contract_path)
-    if not contract.get("destinations"):
-        return ()
     resolved = resolve_destinations(root)
-    active = [
-        item for item in resolved if item.mode != "skipped" and item.trigger == "merge"
-    ]
+    active = [item for item in resolved if item.mode != "skipped"]
     if not active:
-        return ()
+        return (), ()
 
-    published = _merge_published_artifacts(everything or triggers(root))
-    task_build_jobs, _ = _synthesize_task_build_jobs(
-        active, published, trigger_name="merge"
-    )
-    pkg_build_jobs, _ = _synthesize_package_build_jobs(
-        root, active, published, trigger_name="merge"
-    )
-    synthesized_builds = {j.name for j in (*task_build_jobs, *pkg_build_jobs)}
-
-    plan: list[tuple[str, tuple[Any, ...], tuple[str, ...]]] = []
-    local_items = [item for item in active if item.mode == "local"]
-    if local_items:
-        _c, _e, local_needs = _artifact_binding_for_targets(
-            local_items, published, base_needs=("gate",)
+    pages_targets = [
+        item
+        for item in active
+        if item.mode == "normal"
+        and item.provider_spec is not None
+        and (
+            getattr(item.provider_spec, "host_native", "") == "pages"
+            or item.effective_provider == "pages"
         )
-        builds = tuple(n for n in local_needs if n in synthesized_builds)
-        plan.append(("deploy-local", tuple(local_items), builds))
+    ]
+    if len(pages_targets) > 1:
+        names = ", ".join(item.name for item in pages_targets)
+        fail(
+            f"multiple active host-native pages destinations declared ({names});"
+            " GitHub Pages and GitLab Pages support at most one site per repository"
+        )
 
-    isolated_groups: dict[tuple[str, str], list[Any]] = {}
+    all_creds = declared_credentials()
+    docs_contrib = next(
+        (
+            item.job
+            for item in contributed_jobs("pull-request")
+            if item.job.name == "docs"
+        ),
+        None,
+    )
+    if docs_contrib is None:
+        from livery.workshop._contract_keys import listed_extensions
+        from livery.workshop._extensions import installed_declaration
+
+        if "docs" in listed_extensions(contract):
+            docs_decl = installed_declaration("docs")
+            if docs_decl is not None:
+                docs_contrib = next(
+                    (
+                        item.job
+                        for item in docs_decl.additions.jobs
+                        if item.trigger == "pull-request" and item.job.name == "docs"
+                    ),
+                    None,
+                )
+
+    dest_triggers: list[Trigger] = []
+    dest_entries: list[Entry] = []
+    used_slugs: set[str] = set()
+
     for item in active:
-        if item.mode != "normal" or item.provider_spec is None:
-            continue
-        if item.provider_spec.isolated:
-            key = (item.provider_spec.name, item.environment)
-            isolated_groups.setdefault(key, []).append(item)
-    provider_counts: dict[str, int] = {}
-    for prov_name, _env in isolated_groups:
-        provider_counts[prov_name] = provider_counts.get(prov_name, 0) + 1
-    for (prov_name, env), items in sorted(isolated_groups.items()):
-        job_name = (
-            f"deploy-{prov_name}"
-            if provider_counts[prov_name] == 1 or not env
-            else f"deploy-{prov_name}-{env}"
+        spec = item.provider_spec
+        host_native = spec.host_native if spec is not None else ""
+        is_pages = item.mode == "normal" and (
+            host_native == "pages" or item.effective_provider == "pages"
         )
-        _c, _e, needs = _artifact_binding_for_targets(
-            items, published, base_needs=("gate",)
+        norm_path = item.path.strip().replace("\\", "/").strip("/")
+        build_task = item.build_task.strip()
+
+        if is_pages:
+            trig_name = "pages"
+            used_slugs.add("pages")
+            group_opt = str((item.options or {}).get("concurrency-group") or "").strip()
+            concurrency_group = group_opt or "pages"
+        else:
+            slug = _destination_build_slug(item.name, used_slugs)
+            trig_name = f"deploy-{slug}"
+            concurrency_group = trig_name
+
+        workflow_name = f"{trig_name}.yml"
+        is_scheduled = item.trigger == "scheduled"
+        events: tuple[str, ...] = (
+            ("schedule", "workflow_dispatch")
+            if is_scheduled
+            else ("push", "workflow_dispatch")
         )
-        builds = tuple(n for n in needs if n in synthesized_builds)
-        plan.append((job_name, tuple(items), builds))
-    return tuple(plan)
+        cron = cadence_to_cron("1d", salt=trig_name) if is_scheduled else ""
+
+        jobs: list[Job] = []
+        artifact_name = ""
+        build_needs: tuple[str, ...] = ()
+
+        is_docs_build = build_task == "docs.build" or (
+            not build_task and norm_path == "site" and docs_contrib is not None
+        )
+        effective_build_task = build_task or ("docs.build" if is_docs_build else "")
+
+        if effective_build_task and norm_path:
+            artifact_name = f"dest-{trig_name}"
+            build_needs = ("build",)
+            jobs.append(
+                Job(
+                    "build",
+                    access="minimal",
+                    fetch="tags" if is_docs_build else "",
+                    installs=docs_contrib.installs
+                    if is_docs_build and docs_contrib
+                    else None,
+                    cache_dir=docs_contrib.cache_dir
+                    if is_docs_build and docs_contrib
+                    else "",
+                    publishes=artifact_name,
+                    paths=(norm_path,),
+                    retention_days=1,
+                    step=f"Build {item.name}",
+                    note=f"Build {norm_path} for destination target {item.name}.",
+                )
+            )
+            dest_entries.append(
+                Entry(
+                    trig_name,
+                    "build",
+                    effective_build_task,
+                    source="livery.workshop",
+                )
+            )
+        elif norm_path:
+            owner_pkg = _owner_buildable_package(root, norm_path)
+            if owner_pkg:
+                artifact_name = f"dest-{trig_name}"
+                build_needs = ("build",)
+                jobs.append(
+                    Job(
+                        "build",
+                        access="minimal",
+                        publishes=artifact_name,
+                        paths=(norm_path,),
+                        retention_days=1,
+                        step=f"Build {item.name}",
+                        note=f"Build {owner_pkg} for destination target {item.name}.",
+                    )
+                )
+                dest_entries.append(
+                    Entry(
+                        trig_name,
+                        "build",
+                        "build",
+                        args=(owner_pkg,),
+                        source="livery.workshop",
+                    )
+                )
+
+        if item.mode == "local":
+            jobs.append(
+                Job(
+                    "deploy",
+                    needs=build_needs,
+                    access="minimal",
+                    deploy=True,
+                    collects=artifact_name,
+                    step=f"Deploy {item.name}",
+                    note=(
+                        f"Deploy destination target {item.name} through local provider."
+                    ),
+                )
+            )
+            dest_entries.append(
+                Entry(
+                    trig_name,
+                    "deploy",
+                    "deploy",
+                    args=(f"--target={item.name}",),
+                    source="livery.workshop",
+                )
+            )
+        elif is_pages:
+            pages_hosts = cast(
+                "tuple[CIHostKind, ...]",
+                tuple(item.hosts) if item.hosts else ("github-actions", "gitlab-ci"),
+            )
+            jobs.append(
+                Job(
+                    "deploy",
+                    needs=build_needs,
+                    access="write",
+                    token="none",
+                    deploy=True,
+                    host_only=True,
+                    collects=artifact_name,
+                    environment=item.environment or "github-pages",
+                    only_hosts=pages_hosts,
+                    step=f"Deploy {item.name} to Pages",
+                    note=f"Deploy {norm_path} via host-native Pages.",
+                )
+            )
+        elif spec is not None and spec.isolated:
+            creds = _resolve_provider_credentials(spec, all_creds)
+            iso_args = (*spec.isolated_args, f"--target={item.name}")
+            jobs.append(
+                Job(
+                    "publish",
+                    needs=build_needs,
+                    access="write",
+                    token="none",
+                    deploy=True,
+                    collects=artifact_name,
+                    environment=item.environment,
+                    isolated=spec.isolated,
+                    isolated_package=spec.isolated_package,
+                    isolated_args=iso_args,
+                    credentials=creds,
+                    vars=spec.vars,
+                    step=f"Publish {item.name}",
+                    note=f"Publish {item.name} via {spec.name} in Tier 1 isolation.",
+                )
+            )
+        else:
+            creds = (
+                _resolve_provider_credentials(spec, all_creds)
+                if spec is not None
+                else ()
+            )
+            jobs.append(
+                Job(
+                    "deploy",
+                    needs=build_needs,
+                    access="write",
+                    token="none",
+                    deploy=True,
+                    collects=artifact_name,
+                    environment=item.environment,
+                    credentials=creds,
+                    vars=spec.vars if spec is not None else (),
+                    step=f"Deploy {item.name}",
+                    note=f"Deploy destination target {item.name}.",
+                )
+            )
+            dest_entries.append(
+                Entry(
+                    trig_name,
+                    "deploy",
+                    "deploy",
+                    args=(f"--target={item.name}",),
+                    source="livery.workshop",
+                )
+            )
+
+        dest_triggers.append(
+            Trigger(
+                trig_name,
+                workflow_name,
+                events,
+                jobs=tuple(jobs),
+                cron=cron,
+                concurrency=ConcurrencySpec(
+                    group=concurrency_group, cancel_in_progress=False
+                ),
+                hosts=cast("tuple[CIHostKind, ...]", tuple(item.hosts)),
+                destination_name=item.name,
+                pages_path=norm_path if is_pages else "",
+                periodic_every="1d" if is_scheduled else "",
+                note=(
+                    f"Build and deploy destination target {item.name}"
+                    + (f" ({norm_path})" if norm_path else "")
+                    + "."
+                ),
+            )
+        )
+
+    return tuple(dest_triggers), tuple(dest_entries)
 
 
 def emitted_triggers(root: Path) -> tuple[Trigger, ...]:
-    """`triggers`, plus jobs from ``[[ci.tasks]]`` and ``[[destinations.*]]``."""
+    """`triggers`, plus derived jobs from ``[[ci.tasks]]`` and destination workflows."""
     everything = triggers(root)
     entries, derived_jobs = _resolve_declared_tasks(root, everything)
-    dest_jobs_by_trigger, _ = _destination_jobs_and_entries(root, everything)
+    dest_triggers, _ = _destination_triggers_and_entries(root)
     out: list[Trigger] = []
     for trigger in everything:
         names = {job.name for job in trigger.jobs} | {trigger.name}
@@ -1968,10 +2150,6 @@ def emitted_triggers(root: Path) -> tuple[Trigger, ...]:
             if derived.name not in names:
                 names.add(derived.name)
                 added.append(derived)
-        for djob in dest_jobs_by_trigger.get(trigger.name, ()):
-            if djob.name not in names:
-                names.add(djob.name)
-                added.append(djob)
         for entry in entries:
             if entry.trigger != trigger.name or entry.job in names:
                 continue
@@ -1990,6 +2168,11 @@ def emitted_triggers(root: Path) -> tuple[Trigger, ...]:
                 )
             )
         out.append(replace(trigger, jobs=(*trigger.jobs, *added)) if added else trigger)
+    existing_names = {t.name for t in out}
+    for dtrig in dest_triggers:
+        if dtrig.name not in existing_names:
+            out.append(dtrig)
+            existing_names.add(dtrig.name)
     return tuple(out)
 
 
@@ -2003,8 +2186,9 @@ def inherited_jobs(
 
 
 def trigger_by_name(root: Path | None) -> dict[str, Trigger]:
-    """`triggers`, by name."""
-    return {trigger.name: trigger for trigger in triggers(root)}
+    """All emitted triggers (builtin, standalone tasks, packages, dests), by name."""
+    source = emitted_triggers(root) if root is not None else triggers(None)
+    return {trigger.name: trigger for trigger in source}
 
 
 def jobs_reading(root: Path, path: str) -> tuple[str, ...]:
@@ -2108,15 +2292,13 @@ def events_of(root: Path | None, trigger: str) -> tuple[str, ...]:
 
 
 def dispatchable(root: Path | None) -> tuple[str, ...]:
-    """The triggers a person starts by hand: a dispatch entry and no input to supply.
-
-    An optional input, the scheduled's ``only``, leaves a trigger
-    dispatchable; a required one, the release's ``ref``, does not.
-    """
+    """Triggers a person starts by hand: dispatch entry and no required ref input."""
+    source = emitted_triggers(root) if root is not None else triggers(None)
     return tuple(
         trigger.name
-        for trigger in triggers(root)
+        for trigger in source
         if "workflow_dispatch" in trigger.events
+        and not trigger.ref_input
         and not any(item.required for item in trigger.inputs)
     )
 
@@ -2124,14 +2306,12 @@ def dispatchable(root: Path | None) -> tuple[str, ...]:
 #: The events that trigger each trigger's runs, in the forges' words.
 EVENTS = {trigger.name: trigger.events for trigger in DECLARED}
 
-#: The triggers a person starts by hand through ``ci.dispatch``: a
-#: dispatch entry and no input to supply. The merge trigger runs on a
-#: push alone, and the release wave takes a required input, so the
-#: merge trigger dispatches it through ``workflow.release.dispatch``.
+#: The builtin triggers a person starts by hand through ``ci.dispatch``.
 DISPATCHABLE = tuple(
     trigger.name
     for trigger in DECLARED
     if "workflow_dispatch" in trigger.events
+    and not trigger.ref_input
     and not any(item.required for item in trigger.inputs)
 )
 
@@ -2200,8 +2380,15 @@ def _job_declaration(root: Path, trigger: str, job: str) -> Job | None:
     return None
 
 
-def _spool_job(root: Path, drop: Path, *, job: str, leg: str) -> None:
-    """Write a read-only check leg's trace to ``.workshop/run-legs/_traces/``."""
+def _spool_job(
+    root: Path,
+    drop: Path,
+    *,
+    job: str,
+    leg: str,
+    target_dir: Path | None = None,
+) -> None:
+    """Write a read-only job's trace to ``.workshop/run-legs/_traces/`` or target."""
     from livery.footman.profile import as_trace, swept
     from livery.workshop._traces import spool
 
@@ -2211,7 +2398,7 @@ def _spool_job(root: Path, drop: Path, *, job: str, leg: str) -> None:
             return
         written = drop.parent / f"{drop.name}.json"
         written.write_text(as_trace(events, origin=origin), encoding="utf-8")
-        line = spool(root, written, job=job, leg=leg)
+        line = spool(root, written, job=job, leg=leg, target_dir=target_dir)
         written.unlink(missing_ok=True)
     except Exception as error:
         line = f"profile: the job's trace was not spooled ({error})"
@@ -2220,9 +2407,9 @@ def _spool_job(root: Path, drop: Path, *, job: str, leg: str) -> None:
 
 
 def _push_spooled(root: Path, drop: Path | None, *, job: str, leg: str) -> None:
-    """Push spooled check-leg traces and this job's own trace in one batch."""
+    """Push spooled leg/plan traces and this job's own trace in one batch."""
     from livery.footman.profile import as_trace, swept
-    from livery.workshop._traces import push, push_spooled, spool_dir
+    from livery.workshop._traces import plan_spool_dir, push, push_spooled, spool_dir
 
     written: Path | None = None
     try:
@@ -2231,8 +2418,10 @@ def _push_spooled(root: Path, drop: Path | None, *, job: str, leg: str) -> None:
             if events:
                 written = drop.parent / f"{drop.name}.json"
                 written.write_text(as_trace(events, origin=origin), encoding="utf-8")
-        base = spool_dir(root)
-        has_spooled = base.is_dir() and any(entry.is_dir() for entry in base.iterdir())
+        has_spooled = any(
+            base.is_dir() and any(entry.is_dir() for entry in base.iterdir())
+            for base in (spool_dir(root), plan_spool_dir(root))
+        )
         if has_spooled:
             line = push_spooled(root, own_trace=written, own_job=job, own_leg=leg)
         elif written is not None:
@@ -2351,8 +2540,8 @@ class Entry:
     isolated_with: tuple[str, ...] = ()
 
 
-#: The cadences an entry may declare, in days.
-CADENCES = {"1w": 7, "2w": 14}
+#: The cadences an entry may declare, in hours.
+CADENCES = CADENCE_HOURS
 
 #: The verdicts that count as a finished run for ``if-changed``.
 VERDICTS = frozenset({"green", "red"})
@@ -2368,11 +2557,12 @@ waiting for a Monday.
 def due(every: str, on: date) -> tuple[bool, date]:
     """Whether a cadence runs on *on*, and the day it runs next.
 
-    A weekly entry runs on Mondays; a two-weekly entry on the Monday
-    of an even ISO week, so every workspace agrees on the day without
-    a record of the last run. An empty cadence is due on every run.
+    Sub-weekly cadences (``1h``, ``6h``, ``12h``, ``1d``, ``3d``) are
+    scheduled directly by cron and always due on their run day. A weekly
+    entry runs on Mondays; a two-weekly entry on the Monday of an even
+    ISO week.
     """
-    if not every:
+    if not every or every in ("1h", "6h", "12h", "1d", "3d"):
         return True, on
     monday = on - timedelta(days=on.weekday())
     if every == "1w":
@@ -2530,109 +2720,63 @@ def entry_due(
     return True, ""
 
 
-def due_jobs(
-    root: Path,
-    trigger: str,
-    *,
-    only: str = "",
-    on: date | None = None,
-    run: RunContext | None = None,
-    output: Path | None = None,
-) -> dict[str, bool]:
-    """Which jobs of *trigger* have a due task; prints reasons and writes *output*.
+def periodic_stamps_series() -> Any:
+    """State-store series recording periodic workflow period-completion stamps."""
+    from livery import git
 
-    Used by a scheduled workflow's first job (``fm ci.due``) so a job with
-    no due task never starts a runner. Every entry other than `RECORD_TASK`
-    is judged with `entry_due` (and `--only` when given). When *output* is
-    given, writes ``<job>=true`` or ``<job>=false`` lines for GitHub / Gitea
-    job outputs.
-    """
-    current = run_context() if run is None else run
-    asked = asked_tasks(root, trigger, only)
-    day = on or today()
-    base_jobs = set(jobs_of(root, trigger))
-    jobs = list(jobs_of(root, trigger))
-    emitted = next((t for t in emitted_triggers(root) if t.name == trigger), None)
-    job_specs = {j.name: j for j in emitted.jobs} if emitted is not None else {}
-    if emitted is not None:
-        for ejob in emitted.jobs:
-            if ejob.name not in jobs:
-                jobs.append(ejob.name)
-    job_entries = {
-        job: (
-            tuple(
-                entry
-                for entry in entries_for(root, trigger, job)
-                if entry.task != RECORD_TASK
-            )
-            if job in base_jobs
-            else ()
-        )
-        for job in jobs
+    return git.Series("periodic-stamps", window=200)
+
+
+def read_periodic_stamp(root: Path, workflow: str) -> tuple[dict[str, Any] | None, str]:
+    """Return the latest recorded completion stamp row for *workflow*."""
+    from livery import git
+
+    try:
+        found = periodic_stamps_series().rows(state_store(root))
+    except git.GitError as error:
+        return None, str(error)
+    if found.failed:
+        return None, found.reason
+    for row in found.rows:
+        if str(row.data.get("workflow", "") or "") == workflow:
+            return dict(row.data), ""
+    return None, ""
+
+
+def write_periodic_stamp(
+    root: Path,
+    *,
+    workflow: str,
+    trigger: str,
+    period: str,
+    sha: str = "",
+    run_id: str = "",
+    verdict: str = "green",
+) -> str:
+    """Append a period-completion stamp for *workflow* to ``periodic-stamps``."""
+    from livery import git
+
+    now = datetime.now(UTC).isoformat()
+    payload: dict[str, Any] = {
+        "schema": 1,
+        "workflow": workflow,
+        "trigger": trigger,
+        "period": period,
+        "completed_at": now,
+        "sha": sha,
+        "run": run_id,
+        "verdict": verdict,
     }
-    needs_head = (current is None or current.event != "workflow_dispatch") and any(
-        entry.if_changed for entries in job_entries.values() for entry in entries
-    )
-    head_sha = _safe_head_sha(root) if needs_head else ""
-    ref = current.ref if current is not None else ""
-    exclude_run = current.run_id if current is not None else ""
-    last_verdict = (
-        last_verdict_sha(root, trigger=trigger, ref=ref, exclude_run=exclude_run)
-        if needs_head
-        else ("", "", "")
-    )
-    result: dict[str, bool] = {}
-    for job, entries in job_entries.items():
-        spec = job_specs.get(job)
-        if (
-            spec is not None
-            and spec.deploy
-            and (spec.isolated or (asked and spec.needs))
-        ):
-            if spec.needs:
-                is_due = any(result.get(dep, False) for dep in spec.needs)
-            else:
-                is_due = not asked
-            result[job] = is_due
-            if is_due:
-                up = ", ".join(d for d in spec.needs if result.get(d)) or "schedule"
-                print(f"  {trigger}/{job}: due (follows {up})")
-            else:
-                print(f"  {trigger}/{job}: upstream build job skipped; job skipped")
-            continue
-        due_tasks: list[str] = []
-        for entry in entries:
-            if asked and entry.task not in asked:
-                print(
-                    f"  {trigger}/{job}: {entry.task} ({entry.source}) is not"
-                    " among the tasks this dispatch asked for; skipped"
-                )
-                continue
-            is_due, why = entry_due(
-                root,
-                entry,
-                trigger=trigger,
-                on=day,
-                run=current,
-                head_sha=head_sha,
-                last_verdict=last_verdict,
+    try:
+        return str(
+            periodic_stamps_series().put(
+                state_store(root),
+                {f"{git.slug(workflow)}.json": payload},
+                message=f"periodic: {workflow} ({period}) {verdict}",
             )
-            if not is_due:
-                print(f"  {trigger}/{job}: {entry.task} ({entry.source}) {why}")
-                continue
-            due_tasks.append(entry.task)
-        result[job] = bool(due_tasks)
-        if due_tasks:
-            print(f"  {trigger}/{job}: due ({', '.join(due_tasks)})")
-        else:
-            print(f"  {trigger}/{job}: no task due; job skipped")
-    if output is not None:
-        lines = "".join(
-            f"{job}={'true' if flag else 'false'}\n" for job, flag in result.items()
         )
-        with output.open("a", encoding="utf-8") as handle:
-            handle.write(lines)
-    return result
+    except git.GitError as error:
+        return str(error)
 
 
 #: The task that collects the run's rows in the verdict job: the
@@ -2650,33 +2794,15 @@ DROP_TASK = "ci.metrics.drop"
 #: run's row, and drops the refs when it is the run's last green job.
 RECORD_TASK = "ci.metrics.record"
 
-#: The workshop's own schedule. Every entry runs profiled, so a job's
-#: own timeline is the union of the work it did; the gate's check job
-#: also records the leg's timing row, and its verdict job collects the
-#: run's rows, then judges the jobs it needs. The merge
-#: trigger adds the deploy, the governance reconcile, which classifies
-#: its own commit and exits fast when no contract path changed, and
-#: the release dispatch, green unless a merged release is unpublished.
+#: The workshop's own builtin schedule.
 BUILTIN: tuple[Entry, ...] = (
-    # The walk takes the leg's shard when the leg is one of several, so
-    # the steps that split run their share; an unsplit leg calls it bare.
-    Entry("pull-request", "check", "check", sharded=True),
-    # The leg's one write, after whatever the extensions add to the
-    # job: its timing row and every file their entries left go on its
-    # per-run ref together.
-    Entry("pull-request", "check", "ci.leg", ("--job={display}",), last=True),
-    # The fold next, before any judge reads the run's refs: a platform
-    # that ran as shards has one ref per shard, and the judges, the
-    # collect and the stamp read one leg per platform.
+    Entry("pull-request", "static", "check", ("--role=static",)),
+    Entry("pull-request", "static", "ci.leg", ("--job={display}",), last=True),
+    Entry("pull-request", "test", "check", ("--role=test",), sharded=True),
+    Entry("pull-request", "test", "ci.leg", ("--job={display}",), last=True),
     Entry("pull-request", "gate", "ci.fold"),
     Entry("pull-request", "gate", COLLECT),
-    # The verdict waits for the check and for every contributed job that
-    # gates; `schedule` writes the composed list into this entry.
-    Entry("pull-request", "gate", "ci.verdict", ("--needs=check",)),
-    # Last of all, after a green verdict and whatever the extensions
-    # add: the legs' per-run refs go only once this job has nothing
-    # left to read from them, so a red attempt leaves them for its
-    # re-run, which runs this job again without its legs.
+    Entry("pull-request", "gate", "ci.verdict", ("--needs=static,test",)),
     Entry(
         "pull-request",
         "gate",
@@ -2684,21 +2810,12 @@ BUILTIN: tuple[Entry, ...] = (
         ("--trigger=pull-request", "--job={display}"),
         last=True,
     ),
-    # The janitor after the stamp, on the merge trigger alone, and after
-    # whatever the extensions add to the job: every merge tidies the
-    # remote store, and a pull request's run writes nothing it does
-    # not own.
-    Entry("merge", "gate", "janitor", last=True),
-    # The clock's trigger: the doctor first, so the scheduled record opens
-    # with the runner's and the forge's state, mending what footman
-    # can (a runner that keeps its caches across jobs holds the scratch
-    # of processes that died there; a finding that stands after the
-    # mend is still red), then the whole check with the tests that
-    # declare the scheduled trigger selected in, on every python of the
-    # matrix.
-    Entry("scheduled", "scheduled", "doctor", ("--fix",), if_changed=True),
-    Entry("scheduled", "scheduled", "check", if_changed=True),
-    Entry("scheduled", "suite", "check", sharded=True, if_changed=True),
+    Entry("audit", "suite", "check", ("--full",), sharded=True),
+    Entry("audit", "suite", "ci.leg", ("--job={display}",), last=True),
+    Entry("audit", "audit-verdict", "ci.audit.verdict"),
+    Entry("maintenance", "maintenance", "doctor", ("--fix",)),
+    Entry("maintenance", "maintenance", "janitor"),
+    Entry("maintenance", "maintenance", "ci.reconcile"),
 )
 
 
@@ -2708,19 +2825,266 @@ def _derived_job_slug(text: str) -> str:
     return cleaned or "task"
 
 
+def _standalone_task_triggers(
+    root: Path,
+    existing: tuple[Trigger, ...],
+) -> tuple[tuple[Trigger, ...], tuple[Entry, ...]]:
+    """Compile standalone ``[[ci.tasks]]`` (omitting ``trigger``) into triggers."""
+    from livery.workshop._pythons import gate_pythons
+
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return (), ()
+    contract = load_contract(contract_path)
+    ci = contract.get("ci") or {}
+    raw = ci.get("tasks") or []
+    if not isinstance(raw, list):
+        fail("[ci] tasks must be a list of [[ci.tasks]] tables")
+
+    builtin_names = {t.name for t in DECLARED} | {t.name for t in existing}
+    default_runners = tuple(str(r) for r in (ci.get("runners") or ["ubuntu-latest"]))
+    default_gate_python: str | None = None
+
+    grouped: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for index, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            fail(f"[[ci.tasks]] entry {index} is not a table")
+        if str(item.get("trigger", "") or "").strip():
+            continue
+        task = str(item.get("task", "") or "").strip()
+        isolated = str(item.get("isolated", "") or "").strip()
+        if not task and not isolated:
+            fail(f"[[ci.tasks]] entry {index}: names no task")
+        slug = str(item.get("name", "") or "").strip() or _derived_job_slug(
+            (task or isolated).replace(".", "-")
+        )
+        if not TRIGGER_NAME.match(slug):
+            fail(
+                f"[[ci.tasks]] entry {index}: name {slug!r} is not a valid"
+                " workflow name (lower-case letters, digits and dashes,"
+                " starting with a letter)"
+            )
+        if slug in builtin_names:
+            fail(
+                f"[[ci.tasks]] entry {index}: standalone name {slug!r} collides"
+                " with a builtin or extension trigger; pick another name or set"
+                f" trigger = {slug!r}"
+            )
+        grouped.setdefault(slug, []).append((index, item))
+
+    out_triggers: list[Trigger] = []
+    out_entries: list[Entry] = []
+
+    for slug, items in grouped.items():
+        events_list: list[str] = []
+        compiled_cron = ""
+        periodic_every = ""
+        push_paths: list[str] = []
+        jobs: list[Job] = []
+        used_job_names: set[str] = set()
+
+        for index, item in items:
+            where = f"[[ci.tasks]] entry {index} ({slug})"
+            task = str(item.get("task", "") or "").strip()
+            isolated = str(item.get("isolated", "") or "").strip()
+            if not task:
+                task = isolated
+            every = str(item.get("every", "") or "").strip()
+            cron_raw = str(item.get("cron", "") or "").strip()
+            raw_paths = item.get("paths") or ()
+            if raw_paths and not isinstance(raw_paths, list):
+                fail(f"{where}: paths must be a list of path globs")
+            paths = tuple(str(p).strip() for p in raw_paths if str(p).strip())
+            if every and cron_raw:
+                fail(f"{where}: cannot set both 'every' and 'cron'")
+            if every and every not in CADENCE_HOURS:
+                fail(
+                    f"{where}: every {every!r} is not valid; use one of"
+                    f" {', '.join(TASK_CADENCES)}"
+                )
+            if (
+                not every
+                and not cron_raw
+                and not paths
+                and not compiled_cron
+                and not push_paths
+            ):
+                fail(
+                    f"{where}: standalone [[ci.tasks]] without 'trigger' must"
+                    " set at least one of 'every', 'cron', or 'paths'"
+                )
+            if every or cron_raw:
+                this_cron = (
+                    validate_cron(cron_raw, where=where)
+                    if cron_raw
+                    else cadence_to_cron(every, salt=slug)
+                )
+                if compiled_cron and compiled_cron != this_cron:
+                    fail(
+                        f"{where}: tasks sharing name {slug!r} disagree on"
+                        f" schedule ({compiled_cron!r} vs {this_cron!r})"
+                    )
+                compiled_cron = this_cron
+                if every:
+                    periodic_every = every
+                if "schedule" not in events_list:
+                    events_list.append("schedule")
+            if paths:
+                for p in paths:
+                    if p not in push_paths:
+                        push_paths.append(p)
+                if "push" not in events_list:
+                    events_list.append("push")
+
+            raw_access = str(item.get("access", "minimal") or "minimal").strip()
+            access = verify_access(slug, raw_access, where=where, trust="trusted")
+            args = tuple(str(arg) for arg in item.get("args", ()))
+            if_changed = bool(item.get("if-changed", False))
+            once = bool(item.get("once", False))
+            runners = tuple(str(r) for r in item.get("runners", ()))
+            pythons = tuple(str(v) for v in item.get("pythons", ()))
+            environment = str(item.get("environment", "") or "").strip()
+            raw_secrets = tuple(
+                str(s).strip() for s in (item.get("secrets") or ()) if str(s).strip()
+            )
+            raw_vars = tuple(
+                str(v).strip() for v in (item.get("vars") or ()) if str(v).strip()
+            )
+            isolated_args = tuple(str(arg) for arg in item.get("isolated-args", ()))
+            isolated_package = str(item.get("isolated-package", "") or "").strip()
+
+            if "runners" in item and not runners:
+                fail(f"{where}: runners must be a non-empty list of strings")
+            if "pythons" in item and not pythons:
+                fail(f"{where}: pythons must be a non-empty list of strings")
+            if environment and access == "minimal":
+                fail(
+                    f"{where}: environment {environment!r} requires access ="
+                    " 'write' or 'admin'"
+                )
+            if raw_secrets and access == "minimal":
+                fail(
+                    f"{where}: secrets ({', '.join(raw_secrets)}) require"
+                    " access = 'write' or 'admin'"
+                )
+
+            creds = tuple(
+                WorkshopCredentialSpec(
+                    name=s.lower(),
+                    access=access,
+                    reads_as=s,
+                    secret=s,
+                )
+                for s in raw_secrets
+            )
+            job_name = str(item.get("job", "") or "").strip() or slug
+            if (
+                len(items) > 1
+                and job_name in used_job_names
+                and (isolated or runners or pythons or environment or creds)
+            ):
+                base_j = _derived_job_slug(task.replace(".", "-"))
+                job_name = base_j
+                n = 2
+                while job_name in used_job_names:
+                    job_name = f"{base_j}-{n}"
+                    n += 1
+
+            if job_name not in used_job_names:
+                used_job_names.add(job_name)
+                if runners or pythons:
+                    if default_gate_python is None:
+                        default_gate_python = gate_pythons(root)[-1]
+                    eff_runners = runners or (default_runners[0],)
+                    eff_pythons = pythons or (default_gate_python,)
+                    matrix = "declared"
+                else:
+                    eff_runners = ()
+                    eff_pythons = ()
+                    matrix = ""
+
+                if access == "admin":
+                    token = "admin"
+                    writes = False
+                    pushes = False
+                    env_name = environment or "govern"
+                elif access == "write":
+                    token = "repository"
+                    writes = True
+                    pushes = not isolated
+                    env_name = environment or "automation"
+                else:
+                    token = "job"
+                    writes = True
+                    pushes = False
+                    env_name = ""
+
+                jobs.append(
+                    Job(
+                        job_name,
+                        matrix=matrix,
+                        runners=eff_runners,
+                        pythons=eff_pythons,
+                        fetch="full",
+                        access=access,
+                        token=token,
+                        writes=writes,
+                        pushes=pushes,
+                        environment=env_name,
+                        credentials=creds,
+                        vars=raw_vars,
+                        isolated=isolated,
+                        isolated_args=isolated_args,
+                        isolated_package=isolated_package,
+                        note=f"Standalone [[ci.tasks]] job for {slug}.",
+                    )
+                )
+
+            out_entries.append(
+                Entry(
+                    slug,
+                    job_name,
+                    task,
+                    args,
+                    source="workshop.toml",
+                    every="2w" if every == "2w" else "",
+                    if_changed=if_changed,
+                    once=once,
+                    access=access,
+                    runners=runners,
+                    pythons=pythons,
+                    environment=environment,
+                    isolated=isolated,
+                    isolated_args=isolated_args,
+                    isolated_package=isolated_package,
+                )
+            )
+
+        if "workflow_dispatch" not in events_list:
+            events_list.append("workflow_dispatch")
+
+        out_triggers.append(
+            Trigger(
+                slug,
+                f"{slug}.yml",
+                tuple(events_list),
+                jobs=tuple(jobs),
+                cron=compiled_cron,
+                push_paths=tuple(push_paths),
+                concurrency=ConcurrencySpec(group=slug, cancel_in_progress=False),
+                periodic_every=periodic_every,
+                note=f"Standalone task workflow {slug}.yml declared in workshop.toml.",
+            )
+        )
+
+    return tuple(out_triggers), tuple(out_entries)
+
+
 def _resolve_declared_tasks(
     root: Path,
     everything: tuple[Trigger, ...] | None = None,
 ) -> tuple[tuple[Entry, ...], dict[str, tuple[Job, ...]]]:
-    """Parse ``[[ci.tasks]]`` entries and derive jobs grouped by access and matrix.
-
-    Tasks that name an explicit ``job`` target that job. Tasks that omit
-    ``job`` and specify ``access``, ``runners``, ``pythons``,
-    ``environment``, or ``isolated`` derive a job grouped by
-    ``(trigger, access, runners, pythons, environment, isolated, isolated_args,
-    isolated_package)``; tasks with none of those keys keep the trigger's
-    default job name for backwards compatibility.
-    """
+    """Parse ``[[ci.tasks]]`` entries (both standalone and trigger-attached)."""
     from livery.workshop._pythons import gate_pythons
 
     contract = load_contract(root / "workshop.toml")
@@ -2733,9 +3097,9 @@ def _resolve_declared_tasks(
     names = tuple(by_name)
     default_runners = tuple(str(r) for r in (ci.get("runners") or ["ubuntu-latest"]))
 
+    _, standalone_entries = _standalone_task_triggers(root, composed_triggers(root))
+
     raw_entries: list[tuple[Entry, bool]] = []
-    # Grouping key for derived jobs:
-    # (trigger, access, runners, pythons, env, isolated, isolated_args, package)
     groups: dict[
         tuple[
             str,
@@ -2746,6 +3110,8 @@ def _resolve_declared_tasks(
             str,
             tuple[str, ...],
             str,
+            tuple[str, ...],
+            tuple[str, ...],
         ],
         list[int],
     ] = {}
@@ -2753,7 +3119,9 @@ def _resolve_declared_tasks(
     for index, item in enumerate(raw, start=1):
         if not isinstance(item, dict):
             fail(f"[[ci.tasks]] entry {index} is not a table")
-        trigger = str(item.get("trigger", ""))
+        trigger = str(item.get("trigger", "") or "").strip()
+        if not trigger:
+            continue
         task = str(item.get("task", ""))
         isolated = str(item.get("isolated", ""))
         if trigger not in by_name:
@@ -2783,6 +3151,12 @@ def _resolve_declared_tasks(
         runners = tuple(str(r) for r in item.get("runners", ()))
         pythons = tuple(str(v) for v in item.get("pythons", ()))
         environment = str(item.get("environment", ""))
+        raw_secrets = tuple(
+            str(s).strip() for s in (item.get("secrets") or ()) if str(s).strip()
+        )
+        raw_vars = tuple(
+            str(v).strip() for v in (item.get("vars") or ()) if str(v).strip()
+        )
         isolated_args = tuple(str(arg) for arg in item.get("isolated-args", ()))
         isolated_package = str(item.get("isolated-package", ""))
 
@@ -2801,6 +3175,11 @@ def _resolve_declared_tasks(
                 f"[[ci.tasks]] entry {index} ({trigger}): environment"
                 f" {environment!r} requires access = 'write' or 'admin'"
             )
+        if raw_secrets and access == "minimal":
+            fail(
+                f"[[ci.tasks]] entry {index} ({trigger}): secrets"
+                f" ({', '.join(raw_secrets)}) require access = 'write' or 'admin'"
+            )
 
         derives = not has_explicit_job and (
             has_explicit_access
@@ -2808,6 +3187,8 @@ def _resolve_declared_tasks(
             or bool(pythons)
             or bool(environment)
             or bool(isolated)
+            or bool(raw_secrets)
+            or bool(raw_vars)
         )
         entry = Entry(
             trigger,
@@ -2838,14 +3219,14 @@ def _resolve_declared_tasks(
                 isolated,
                 isolated_args,
                 isolated_package,
+                raw_secrets,
+                raw_vars,
             )
             groups.setdefault(key, []).append(entry_idx)
 
-    # Count non-isolated groups per (trigger, access) so single-group names
-    # stay concise (`<trigger>-<access>`) and multi-matrix groups number cleanly.
     counts_by_trigger_access: dict[tuple[str, AccessLevel], int] = {}
     for key in groups:
-        trigger, access, _r, _p, _e, isolated, _ia, _ip = key
+        trigger, access, _r, _p, _e, isolated, _ia, _ip, _s, _v = key
         if not isolated:
             counts_by_trigger_access[(trigger, access)] = (
                 counts_by_trigger_access.get((trigger, access), 0) + 1
@@ -2872,6 +3253,8 @@ def _resolve_declared_tasks(
             isolated,
             isolated_args,
             isolated_package,
+            raw_secrets,
+            raw_vars,
         ) = key
         taken = used_names_by_trigger.setdefault(trigger, set())
         if isolated:
@@ -2927,6 +3310,16 @@ def _resolve_declared_tasks(
             pushes = False
             env = ""
 
+        creds = tuple(
+            WorkshopCredentialSpec(
+                name=s.lower(),
+                access=access,
+                reads_as=s,
+                secret=s,
+            )
+            for s in raw_secrets
+        )
+
         target = by_name[trigger]
         model = target.jobs[0] if target.jobs else Job(trigger)
         derived_by_trigger.setdefault(trigger, []).append(
@@ -2941,6 +3334,8 @@ def _resolve_declared_tasks(
                 writes=writes,
                 pushes=pushes,
                 environment=env,
+                credentials=creds,
+                vars=raw_vars,
                 isolated=isolated,
                 isolated_args=isolated_args,
                 isolated_package=isolated_package,
@@ -2951,7 +3346,9 @@ def _resolve_declared_tasks(
             )
         )
 
-    return tuple(resolved_entries), {k: tuple(v) for k, v in derived_by_trigger.items()}
+    return (*standalone_entries, *resolved_entries), {
+        k: tuple(v) for k, v in derived_by_trigger.items()
+    }
 
 
 def declared(root: Path) -> tuple[Entry, ...]:
@@ -3029,12 +3426,8 @@ def _join_entries(composed: list[Entry], item: JobContribution) -> None:
 
 
 def schedule(root: Path) -> tuple[Entry, ...]:
-    """Every entry: the builtin ones, the packages' contributed ones, the contract's.
-
-    Then the record each job of a trigger without a verdict job ends
-    with (`recording`), after every entry the contract gave the job.
-    """
-    _, dest_entries = _destination_jobs_and_entries(root, triggers(root))
+    """Every entry: builtin, packages' contributed, contract's, and destinations'."""
+    _, dest_entries = _destination_triggers_and_entries(root)
     scheduled = (
         builtin_schedule()
         + tuple(item.entry for item in contributed(root))
@@ -3051,21 +3444,14 @@ def _has_verdict_job(trigger: Trigger) -> bool:
 
 
 def recording(root: Path, scheduled: tuple[Entry, ...]) -> tuple[Entry, ...]:
-    """The record ending every job of each trigger of *root* with no verdict job.
-
-    A verdict job collects what its trigger's legs put; a trigger without
-    one (scheduled, release, every trigger a package contributes)
-    would leave no row of its run, so each of its jobs ends with
-    `RECORD_TASK`, which puts the job's own half, collects the run's
-    row and drops the per-run refs when it is the run's last green
-    job. The jobs are the trigger's declared ones and any a
-    ``[[ci.tasks]]`` entry in *scheduled* names.
-    """
+    """The record ending every job of each trigger of *root* with no verdict job."""
     entries: list[Entry] = []
-    for trigger in triggers(root):
-        if _has_verdict_job(trigger):
+    for trigger in emitted_triggers(root):
+        if _has_verdict_job(trigger) or trigger.destination_name:
             continue
-        jobs = [job.name for job in trigger.jobs]
+        jobs = [
+            job.name for job in trigger.jobs if not job.isolated and not job.host_only
+        ]
         for entry in scheduled:
             if entry.trigger == trigger.name and entry.job not in jobs:
                 jobs.append(entry.job)
@@ -3173,10 +3559,14 @@ def entries_for(root: Path, trigger: str, job: str) -> tuple[Entry, ...]:
             f"the {trigger} trigger has no job {job!r}; its jobs are"
             f" {', '.join(jobs) or 'none'}"
         )
-    return tuple(
+    matching = [
         entry
         for entry in schedule(root)
         if entry.trigger in (INHERITS.get(trigger), trigger) and entry.job == job
+    ]
+    return tuple(
+        [entry for entry in matching if not entry.last]
+        + [entry for entry in matching if entry.last]
     )
 
 
@@ -3268,45 +3658,31 @@ def pull_request_listed(ci: dict[str, Any]) -> str:
 
 
 def pull_request_legs(root: Path) -> list[str]:
-    """Name the check legs a pull request's run produces, ``check-<os>-<python>`` each.
-
-    One per runner the root contract's ``[ci] pull-request-runners``
-    names and Python the gate runs; the first runner's legs among those
-    [livery.workshop.check_legs][] names when the key is absent. The
-    task fails, naming both lists, when the key names a runner
-    ``[ci] runners`` does not list, and when it is empty.
-    """
+    """Name the test legs a pull request's run produces, ``test-<os>-<python>`` each."""
     from livery.workshop._pythons import gate_pythons
 
     contract = load_contract(root / "workshop.toml")
     ci = contract.get("ci") or {}
     pythons = gate_pythons(root)
     return [
-        f"check-{runner}-{python}"
+        f"test-{runner}-{python}"
         for runner in pull_request_runners(ci)
         for python in pythons
     ]
 
 
 def check_legs(root: Path) -> list[str]:
-    """Name the check legs the gate produces, ``check-<os>-<python>`` each.
-
-    One per runner the root contract names (``[ci] runners``,
-    ``ubuntu-latest`` without it) and Python the gate runs: the
-    contract's ``[ci] python-versions``, or the newest Python of the
-    derived matrix. Each label is spelled as the job runner names the
-    leg it runs, the key of the leg's rows on the state store.
-    """
+    """Name the test legs the gate produces, ``test-<os>-<python>`` each."""
     from livery.workshop._pythons import gate_pythons
 
     contract = load_contract(root / "workshop.toml")
     runners = list((contract.get("ci") or {}).get("runners") or ["ubuntu-latest"])
     pythons = gate_pythons(root)
-    return [f"check-{runner}-{python}" for runner in runners for python in pythons]
+    return [f"test-{runner}-{python}" for runner in runners for python in pythons]
 
 
 def optional_check_legs(root: Path) -> list[str]:
-    """Name the optional check legs declared under ``[ci] optional-runners``."""
+    """Name the optional test legs declared under ``[ci] optional-runners``."""
     from livery.workshop._pythons import gate_pythons
     from livery.workshop._runners import optional_runners
 
@@ -3316,7 +3692,7 @@ def optional_check_legs(root: Path) -> list[str]:
     if not opt:
         return []
     pythons = gate_pythons(root)
-    return [f"check-{runner}-{python}" for runner in opt for python in pythons]
+    return [f"test-{runner}-{python}" for runner in opt for python in pythons]
 
 
 def all_check_legs(root: Path) -> list[str]:
@@ -3396,7 +3772,7 @@ def _shard_legs(
     for runner in runners:
         count = counts.get(runner, 1)
         for python in pythons:
-            leg = f"check-{runner}-{python}"
+            leg = f"test-{runner}-{python}"
             if count == 1:
                 legs.append(leg)
             else:
@@ -3623,7 +3999,8 @@ def run_trigger(
         parts.append(str(split))
     gitlab = run is not None and run.forge == "gitlab"
     if gitlab:
-        display = f"{job}: [{split}]" if split.count > 1 else job
+        ci_job_name = os.environ.get("CI_JOB_NAME", "").strip()
+        display = ci_job_name or (f"{job}: [{split}]" if split.count > 1 else job)
     else:
         display = f"{job} ({', '.join(parts)})" if parts else job
     label = "-".join([job, *parts])
@@ -3638,11 +4015,61 @@ def run_trigger(
     # the release's ``{ref}`` names the squash the wave publishes.
     from livery.workshop._ci_context import dispatch_inputs
 
-    facts.update(
-        dispatch_inputs(
-            tuple(item.name for item in trigger_by_name(root)[resolved].inputs)
+    resolved_trig = trigger_by_name(root)[resolved]
+    facts.update(dispatch_inputs(tuple(item.name for item in resolved_trig.inputs)))
+    if resolved_trig.ref_input and not facts.get(resolved_trig.ref_input):
+        facts[resolved_trig.ref_input] = (
+            os.environ.get("GITHUB_SHA")
+            or os.environ.get("CI_COMMIT_SHA")
+            or _safe_head_sha(root)
         )
-    )
+    if (
+        resolved == "release"
+        and job == "build"
+        and run is not None
+        and run.event == "push"
+    ):
+        from livery import git as _git
+
+        try:
+            diff_out = _git.run(
+                root,
+                "diff-tree",
+                "--no-commit-id",
+                "--name-status",
+                "-r",
+                "HEAD",
+                "--",
+                ".release-manifests/",
+            )
+        except _git.GitError:
+            diff_out = ""
+        has_live_manifest = any(
+            line.split("\t", 1)[0].strip()[:1] in ("A", "M", "R", "C")
+            and line.strip().endswith(".json")
+            for line in diff_out.splitlines()
+            if "\t" in line
+        )
+        if not has_live_manifest:
+            print(
+                "  release/build: push touched .release-manifests/ with deletions"
+                " only; nothing to build"
+            )
+            return
+    if (
+        resolved_trig.periodic_every
+        and run is not None
+        and run.event == "schedule"
+        and resolved != "maintenance"
+    ):
+        current_period = period_key(resolved_trig.periodic_every)
+        stamp, _why = read_periodic_stamp(root, resolved_trig.workflow)
+        if stamp is not None and str(stamp.get("period", "")) == current_period:
+            print(
+                f"  {resolved}/{job}: period {current_period} already completed"
+                f" for {resolved_trig.workflow}; delayed schedule skipped"
+            )
+            return
     asked = asked_tasks(root, resolved, facts.get(ONLY, ""))
     prog = footman.prog()
     # One listing of the state store's namespace for the whole job:
@@ -3785,7 +4212,14 @@ def run_trigger(
                 if drop is not None:
                     argv.append(f"--profile={trace_file(entry.task)}")
                 argv.append(entry.task)
-                argv.extend(arg.format(**facts) for arg in entry.args)
+                entry_args = [arg.format(**facts) for arg in entry.args]
+                if (
+                    entry.task == "check"
+                    and "--role=test" in entry_args
+                    and os.environ.get("WORKSHOP_COLLAPSED_CHECK") == "1"
+                ):
+                    entry_args = [a for a in entry_args if a != "--role=test"]
+                argv.extend(entry_args)
                 if entry.sharded and split.count > 1:
                     argv.append(f"--shard={split}")
                 print(f"  {resolved}/{job}: {entry.task} ({entry.source})")
@@ -3850,6 +4284,12 @@ def run_trigger(
             decl = _job_declaration(root, resolved, job)
             can_write = decl is None or decl.writes
             spools_legs = decl is not None and decl.publishes == "run-legs"
+            spools_release = (
+                resolved == "release"
+                and job == "build"
+                and decl is not None
+                and decl.publishes == "dists"
+            )
             collects_legs = decl is not None and decl.collects == "run-legs"
             if failed and spools_legs:
                 _spool_red_leg_proved(root, label)
@@ -3860,8 +4300,34 @@ def run_trigger(
                     _push_job(root, drop, job=display, leg=label)
                 elif spools_legs and drop is not None:
                     _spool_job(root, drop, job=display, leg=label)
+                elif spools_release and drop is not None:
+                    from livery.workshop._traces import release_spool_dir
+
+                    _spool_job(
+                        root,
+                        drop,
+                        job=display,
+                        leg=label,
+                        target_dir=release_spool_dir(root),
+                    )
             if can_write:
                 _push_about(root)
+            if (
+                not failed
+                and can_write
+                and resolved_trig.periodic_every
+                and run is not None
+                and not run.is_fork_pr
+            ):
+                write_periodic_stamp(
+                    root,
+                    workflow=resolved_trig.workflow,
+                    trigger=resolved,
+                    period=period_key(resolved_trig.periodic_every),
+                    sha=_safe_head_sha(root),
+                    run_id=run.run_id,
+                    verdict="green",
+                )
         if red:
             fail("; ".join(red))
     if not entries:

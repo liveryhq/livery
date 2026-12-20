@@ -120,7 +120,7 @@ def test_sync_skips_native_members_only_when_opt_in_env_is_set(
     assert synced_pkgs == [("packages/pure", "packages/native_ext")]
     assert uv_calls == [("sync", "--locked")]
 
-    # Opt-in set: native packages are skipped in both prepare_installs and uv_sync.
+    # Opt-in set (before .venv exists): native packages are skipped cleanly.
     synced_pkgs.clear()
     uv_calls.clear()
     monkeypatch.setenv(_entry.SKIP_NATIVE_SYNC_VAR, "1")
@@ -131,14 +131,29 @@ def test_sync_skips_native_members_only_when_opt_in_env_is_set(
     out = capsys.readouterr().out
     assert "skipping native build(s) (demo-native-ext)" in out
 
+    # With .venv site-packages and native src/ present, a fallback .pth exposes
+    # skipped native Python sources for static typecheckers and cleans up on full sync.
+    site = tmp_path / ".venv" / "lib" / "python3.14" / "site-packages"
+    site.mkdir(parents=True)
+    native_src = native_pkg.directory / "src"
+    native_src.mkdir(parents=True)
+    _sync._uv_sync(tmp_path, ("--locked",))
+    pth = site / _sync._SKIPPED_NATIVE_PTH
+    assert pth.read_text(encoding="utf-8") == f"{native_src.resolve().as_posix()}\n"
+
+    monkeypatch.delenv(_entry.SKIP_NATIVE_SYNC_VAR, raising=False)
+    _sync._uv_sync(tmp_path, ("--locked",))
+    assert not pth.exists()
+
 
 def test_generated_github_ci_emits_blob_filter_and_control_plane_skip_native(
     tmp_path: Path,
 ) -> None:
     root = _workspace(tmp_path, kind="github")
-    doc: dict[str, Any] = yaml.safe_load(generate(root)[".github/workflows/ci.yml"])
+    rendered = generate(root)
+    doc: dict[str, Any] = yaml.safe_load(rendered[".github/workflows/ci.yml"])
 
-    for full_job in ("legs", "check", "gate"):
+    for full_job in ("plan", "static", "test", "gate"):
         checkout = next(
             s
             for s in doc["jobs"][full_job]["steps"]
@@ -147,17 +162,18 @@ def test_generated_github_ci_emits_blob_filter_and_control_plane_skip_native(
         assert checkout["with"]["fetch-depth"] == 0, full_job
         assert checkout["with"]["filter"] == "blob:none", full_job
 
-    # Non-full checkout (govern fetch-depth: 2) does not add blob:none.
+    # Non-full checkout (govern fetch-depth: 2) in govern.yml does not add blob:none.
+    gov_doc: dict[str, Any] = yaml.safe_load(rendered[".github/workflows/govern.yml"])
     gov_checkout = next(
         s
-        for s in doc["jobs"]["govern"]["steps"]
+        for s in gov_doc["jobs"]["govern"]["steps"]
         if str(s.get("uses", "")).startswith("actions/checkout@")
     )
     assert gov_checkout["with"]["fetch-depth"] == 2
     assert "filter" not in gov_checkout["with"]
 
     # No job archives uv-cache across runs.
-    for job_name in ("legs", "check", "gate"):
+    for job_name in ("plan", "static", "test", "gate"):
         steps = doc["jobs"][job_name]["steps"]
         assert not any(
             str(s.get("uses", "")).startswith("actions/cache@")
@@ -165,18 +181,21 @@ def test_generated_github_ci_emits_blob_filter_and_control_plane_skip_native(
             for s in steps
         ), job_name
 
-    # Control-plane jobs skip native builds; check legs still build native members.
-    for no_native_job in ("legs", "gate"):
+    # Control-plane jobs skip native builds; test legs pass matrix.skip_native_sync.
+    for no_native_job in ("plan", "static", "gate"):
         enter = next(
             s
             for s in doc["jobs"][no_native_job]["steps"]
             if s.get("name") == "Enter the workspace"
         )
-        assert enter["env"][_entry.SKIP_NATIVE_SYNC_VAR] == "1"
+        assert str(enter["env"][_entry.SKIP_NATIVE_SYNC_VAR]) == "1"
 
     check_enter = next(
         s
-        for s in doc["jobs"]["check"]["steps"]
+        for s in doc["jobs"]["test"]["steps"]
         if s.get("name") == "Enter the workspace"
     )
-    assert _entry.SKIP_NATIVE_SYNC_VAR not in check_enter.get("env", {})
+    assert (
+        check_enter["env"][_entry.SKIP_NATIVE_SYNC_VAR]
+        == "${{ matrix.skip_native_sync }}"
+    )

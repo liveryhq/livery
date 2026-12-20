@@ -54,9 +54,17 @@ def _root(tmp_path: Path, kind: str) -> Path:
 
 def _doc(text: str) -> dict[Any, Any]:
     # Keyed by Any: PyYAML reads a bare ``on`` key as the boolean True.
-    loaded = yaml.safe_load(text)
-    assert isinstance(loaded, dict)
-    return loaded
+    # GitLab 18.2 emits a 2-document YAML (`spec: inputs:` --- pipeline).
+    docs = [item for item in yaml.safe_load_all(text) if isinstance(item, dict)]
+    assert docs, text
+    return docs[-1]
+
+
+def _needs_list(job: dict[str, Any]) -> list[str]:
+    raw = job.get("needs", [])
+    if isinstance(raw, str):
+        return [raw]
+    return list(raw)
 
 
 def _triggers(doc: dict[Any, Any]) -> dict[str, Any]:
@@ -87,154 +95,93 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
     tmp_path: Path, kind: str
 ) -> None:
     skip_unless_installed("docs")
-    doc = _doc(generate(_root(tmp_path, kind))[f".{kind}/workflows/ci.yml"])
+    rendered = generate(_root(tmp_path, kind))
+    doc = _doc(rendered[f".{kind}/workflows/ci.yml"])
     triggers = _triggers(doc)
     assert set(triggers) == {"pull_request", "push", "workflow_dispatch"}
     assert triggers["push"] == {"branches": ["main"]}
-    # A label set after the push starts a run of its own, so the legs
-    # job reads it: labeled joins the default pull request types.
+    # A label set after the push starts a run of its own, so plan
+    # reads it: labeled joins the default pull request types.
     assert triggers["pull_request"] == {
         "types": ["opened", "synchronize", "reopened", "labeled"]
     }
     jobs = doc["jobs"]
-    # The legs job picks the check matrix by the event, since a pull
-    # request's legs run on the first runner alone while the contract
-    # names no pull-request-runners. The release dispatch and the
-    # site's publish are the gate job's entries on a push; GitHub's
-    # pages seam alone adds the forge's pages deploy after it, and
-    # Gitea's container seam publishes from the gate job itself.
-    pages = ["pages"] if kind == "github" else []
-    legs = ["legs"] if kind == "github" else []
-    warm_cache = ["warm-cache"] if kind == "github" else []
-    assert list(jobs) == [
-        *legs,
-        "check",
-        "docs",
-        "gate",
-        "release-dispatch",
-        "govern",
-        *pages,
-        *warm_cache,
+    # Primitive 1: dynamic plan -> [static (+folded docs), test] -> gate on
+    # both GitHub Actions and Gitea Actions (>= 28.0 native fromJSON).
+    # Govern, release, pages, and warm-cache are compiled as standalone
+    # workflows rather than bloating ci.yml.
+    assert list(jobs) == ["plan", "static", "test", "gate"]
+    assert _calls(jobs["plan"]) == [
+        'ci.plan --trigger=pull-request --output="$GITHUB_OUTPUT"'
     ]
-    # The one call per job, its trigger and its job; the isolated govern
-    # job runs python -I directly and the pages deploy calls nothing.
-    assert {name: _calls(job) for name, job in jobs.items()} == {
-        **{name: [] for name in legs},
-        "check": [
-            'ci.run --trigger=pull-request --job=check --os="${{ matrix.os }}"'
-            ' --python="${{ matrix.python }}"'
-        ],
-        "docs": ["ci.run --trigger=pull-request --job=docs"],
-        "gate": ["ci.run --trigger=pull-request --job=gate"],
-        "release-dispatch": ["ci.run --trigger=merge --job=release-dispatch"],
-        "govern": [],
-        **{name: [] for name in pages},
-        **{name: ["ci.cache.prepare"] for name in warm_cache},
+    assert "ci.run --trigger=pull-request --job=static" in _calls(jobs["static"])
+    assert "ci.run --trigger=pull-request --job=docs" in _calls(jobs["static"])
+    assert _calls(jobs["test"]) == [
+        'ci.run --trigger=pull-request --job=test --os="$WORKSHOP_LEG_OS"'
+        ' --python="$WORKSHOP_LEG_PY"'
+        ' ${WORKSHOP_LEG_SHARD:+--shard="$WORKSHOP_LEG_SHARD"}'
+    ]
+    assert _calls(jobs["gate"]) == ["ci.run --trigger=pull-request --job=gate"]
+    assert {name: _needs_list(job) for name, job in jobs.items()} == {
+        "plan": [],
+        "static": ["plan"],
+        "test": ["plan"],
+        "gate": ["plan", "static", "test"],
     }
-    govern_runs = "\n".join(str(s.get("run", "")) for s in jobs["govern"]["steps"])
+    assert jobs["test"]["strategy"]["matrix"] == (
+        "${{ fromJSON(needs.plan.outputs.matrix) }}"
+    )
+    assert jobs["test"]["runs-on"] == "${{ matrix.runs_on }}"
+    for name in ("plan", "static", "gate"):
+        assert jobs[name]["runs-on"] == "ubuntu-latest", name
+    # Read-only plan, static, test carry zero secrets; gate uses default token only.
+    for name in ("plan", "static", "test", "gate"):
+        assert _secrets(jobs[name]) == set(), name
+
+    # Standalone govern.yml runs Tier-1 isolated govern with narrow path filters.
+    govern_doc = _doc(rendered[f".{kind}/workflows/govern.yml"])
+    govern_job = govern_doc["jobs"]["govern"]
+    assert _calls(govern_job) == []
+    govern_runs = "\n".join(str(s.get("run", "")) for s in govern_job["steps"])
     assert "python -I" in govern_runs
     assert "livery.workshop._govern_entry" in govern_runs
     assert "setup.sh" not in govern_runs
-    # The needs and the only conditions: event filters and the
-    # verdict job's always().
-    assert {name: job.get("needs", []) for name, job in jobs.items()} == {
-        **{name: [] for name in legs},
-        "check": legs,
-        "docs": [],
-        "gate": ["check", "docs"],
-        "release-dispatch": ["gate"],
-        "govern": [],
-        **{name: ["gate"] for name in pages},
-        **{name: [] for name in warm_cache},
-    }
-    main_push = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-    pr_guard = (
-        "(github.event_name != 'pull_request'"
-        " || contains(github.event.pull_request.labels.*.name, 'ci:every-runner')"
-        " || matrix.pr_runner == true)"
+    assert _secrets(govern_job) == {"FORGE_ADMIN_TOKEN"}
+    govern_ck = next(
+        step.get("with", {})
+        for step in govern_job["steps"]
+        if str(step.get("uses", "")).startswith("actions/checkout")
     )
-    assert {name: job.get("if", "") for name, job in jobs.items()} == {
-        **dict.fromkeys(legs, ""),
-        "check": "" if kind == "github" else pr_guard,
-        "docs": "",
-        "gate": "always()",
-        "release-dispatch": (
-            f"always() && needs.gate.result == 'success' && {main_push}"
-        ),
-        "govern": main_push,
-        **dict.fromkeys(
-            pages,
-            f"always() && needs.gate.result == 'success' && {main_push}",
-        ),
-        **dict.fromkeys(warm_cache, main_push),
-    }
-    # The matrix: GitHub reads the legs job's output; Gitea uses a static
-    # matrix.include with pr_runner flags because Gitea <= 1.27 evaluates
-    # strategy.matrix at parse time.
+    assert govern_ck.get("fetch-depth") == 2
+
+    # Warm-cache is standalone on GitHub Actions and omitted on Gitea.
     if kind == "github":
-        assert jobs["check"]["strategy"]["matrix"] == (
-            "${{ fromJSON(needs.legs.outputs.matrix) }}"
-        )
+        warm_doc = _doc(rendered[".github/workflows/warm-cache.yml"])
+        assert _calls(warm_doc["jobs"]["warm-cache"]) == ["ci.cache.prepare"]
     else:
-        assert "include" in jobs["check"]["strategy"]["matrix"]
-        assert "fromJSON" not in str(jobs["check"]["strategy"]["matrix"])
-    assert jobs["check"]["runs-on"] == "${{ matrix.os }}"
-    for name in (*legs, "docs", "gate", "release-dispatch", "govern", *pages):
-        assert jobs[name]["runs-on"] == "ubuntu-latest", name
-    # The secrets each job names, and no other.
-    assert {name: _secrets(job) for name, job in jobs.items()} == {
-        **{name: set() for name in legs},
-        "check": set(),
-        "docs": set(),
-        "gate": {"GITHUB_TOKEN"},
-        "release-dispatch": {"GITHUB_TOKEN"},
-        "govern": {"FORGE_ADMIN_TOKEN"},
-        **{name: set() for name in pages},
-        **{name: set() for name in warm_cache},
-    }
-    # The checkouts a job's verbs need: the legs and the verdict diff
-    # against a merge base, the docs job reads tags for the release
-    # view, govern reads the commit's parent, the pages deploy checks
-    # nothing out.
-    depth: dict[str, dict[str, Any]] = {
-        name: next(
-            (
-                step.get("with", {})
-                for step in job["steps"]
-                if str(step.get("uses", "")).startswith("actions/checkout")
-            ),
-            {},
-        )
-        for name, job in jobs.items()
-    }
-    assert depth["check"].get("fetch-depth") == 0
-    assert depth["gate"].get("fetch-depth") == 0
-    assert depth["govern"].get("fetch-depth") == 2
-    assert depth["docs"].get("fetch-tags") is True
-    for name in pages:
-        assert not [s for s in jobs[name]["steps"] if "checkout" in str(s)], name
-    # Each check leg uploads its ephemeral run-legs bundle (even when red,
-    # 1-day retention), and docs uploads the built site on a push; gate
-    # downloads run-legs always and site on a push.
+        assert ".gitea/workflows/warm-cache.yml" not in rendered
+
+    # Ephemeral artifacts: plan uploads plan-meta; static and test upload
+    # run-legs-* always with 1-day retention; gate downloads both.
     uploads = [
         (name, step)
         for name, job in jobs.items()
         for step in job["steps"]
         if "upload-artifact" in str(step.get("uses", ""))
     ]
-    assert [
-        (n, s.get("if", ""), s["with"]["name"], s["with"]["path"]) for n, s in uploads
-    ] == [
+    assert [(n, s.get("if", ""), s["with"]["name"]) for n, s in uploads] == [
+        ("plan", "always()", "plan-meta"),
+        ("static", "always()", "run-legs-static"),
         (
-            "check",
+            "test",
             "always()",
-            "run-legs-${{ matrix.os }}-${{ matrix.python }}",
-            ".workshop/run-legs\n",
+            "run-legs-${{ matrix.os }}-${{ matrix.python }}"
+            "-${{ (matrix.shard || '1of1') }}",
         ),
-        ("docs", main_push, "site", "site\n"),
     ]
-    assert uploads[0][1]["with"]["retention-days"] == 1
-    assert uploads[0][1]["with"]["include-hidden-files"] is True
+    for _, step in uploads:
+        assert step["with"]["retention-days"] == 1
+        assert step["with"]["include-hidden-files"] is True
     downloads = [
         (name, step)
         for name, job in jobs.items()
@@ -242,13 +189,12 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         if "download-artifact" in str(step.get("uses", ""))
     ]
     assert [
-        (n, s.get("if", ""), s["with"]["pattern"], s["with"]["path"])
+        (n, s["with"].get("name") or s["with"].get("pattern"), s["with"]["path"])
         for n, s in downloads
     ] == [
-        ("gate", "", "run-legs*", ".workshop/run-legs"),
-        ("gate", main_push, "site*", "site"),
+        ("gate", "plan-meta", ".workshop/plan-meta"),
+        ("gate", "run-legs-*", ".workshop/run-legs"),
     ]
-    # Both downloads tolerate missing artifacts so the verdict still runs.
     assert downloads[0][1]["continue-on-error"] is True
     assert downloads[1][1]["continue-on-error"] is True
 
@@ -257,49 +203,45 @@ def test_the_github_gate_grants_the_store_writes_and_the_pages_deploy(
     tmp_path: Path,
 ) -> None:
     skip_unless_installed("docs", "pages")
-    # Every GitHub job declares explicit least-privilege permissions:
-    # read-only jobs declare contents: read; gate holds contents: write alone
-    # (never actions: write on pull-request runs); release-dispatch runs only
-    # on push to main and holds contents: read + actions: write.
-    jobs = _doc(generate(_root(tmp_path, "github"))[".github/workflows/ci.yml"])["jobs"]
-    assert jobs["check"]["permissions"] == {"contents": "read"}
-    assert jobs["gate"]["permissions"] == {"contents": "write"}
-    assert jobs["release-dispatch"]["permissions"] == {
-        "contents": "read",
-        "actions": "write",
-    }
-    assert (
-        jobs["release-dispatch"]["if"] == "always() && needs.gate.result == 'success'"
-        " && github.event_name == 'push' && github.ref == 'refs/heads/main'"
-    )
-    # The pages seam: the gate job uploads the site it collected and
-    # refreshed, on a push alone, and the pages job deploys it with
-    # the environment's grant and nothing else.
-    upload = next(
-        step
-        for step in jobs["gate"]["steps"]
-        if str(step.get("uses", "")).startswith("actions/upload-pages-artifact")
-    )
-    assert (
-        upload["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-    )
-    assert upload["with"] == {"path": "site"}
-    assert jobs["pages"]["permissions"] == {
+    root = _root(tmp_path, "github")
+    text = (root / "workshop.toml").read_text("utf-8").replace(
+        "extensions = []", 'extensions = ["docs", "pages"]'
+    ) + '\n[[destinations.site]]\nname = "docs"\npath = "site"\nprovider = "pages"\n'
+    (root / "workshop.toml").write_text(text, encoding="utf-8")
+    rendered = generate(root)
+
+    # ci.yml: every job declares least-privilege permissions; zero actions: write.
+    ci_jobs = _doc(rendered[".github/workflows/ci.yml"])["jobs"]
+    assert ci_jobs["plan"]["permissions"] == {"contents": "read"}
+    assert ci_jobs["static"]["permissions"] == {"contents": "read"}
+    assert ci_jobs["test"]["permissions"] == {"contents": "read"}
+    assert ci_jobs["gate"]["permissions"] == {"contents": "write"}
+    for name, job in ci_jobs.items():
+        assert "actions" not in str(job.get("permissions")), name
+
+    # Standalone govern.yml holds contents: read + govern environment.
+    govern = _doc(rendered[".github/workflows/govern.yml"])["jobs"]["govern"]
+    assert govern["permissions"] == {"contents": "read"}
+    assert govern["environment"] == "govern"
+
+    # Standalone pages.yml: Build -> Deploy using native PagesDeploySpec.
+    pages_doc = _doc(rendered[".github/workflows/pages.yml"])
+    pages_wf_jobs = pages_doc["jobs"]
+    assert list(pages_wf_jobs) == ["build", "deploy"]
+    assert pages_wf_jobs["build"]["permissions"] == {"contents": "read"}
+    assert pages_wf_jobs["deploy"]["permissions"] == {
         "contents": "read",
         "pages": "write",
         "id-token": "write",
     }
-    assert jobs["pages"]["environment"]["name"] == "github-pages"
-    assert jobs["pages"]["concurrency"] == {
+    assert pages_wf_jobs["deploy"]["environment"]["name"] == "github-pages"
+    assert pages_doc["concurrency"] == {
         "group": "pages",
         "cancel-in-progress": False,
     }
-    uses = [str(step.get("uses", "")) for step in jobs["pages"]["steps"]]
-    assert len(uses) == 1 and uses[0].startswith("actions/deploy-pages")
-    for name in ("check", "docs", "gate", "govern", "pages"):
-        assert "actions" not in str(jobs[name].get("permissions")), name
-    for name in ("docs", "govern"):
-        assert jobs[name]["permissions"] == {"contents": "read"}, name
+    uses = [str(step.get("uses", "")) for step in pages_wf_jobs["deploy"]["steps"]]
+    assert any(u.startswith("actions/upload-pages-artifact") for u in uses)
+    assert any(u.startswith("actions/deploy-pages") for u in uses)
 
 
 def test_the_gitea_gate_carries_no_grant_and_runs_on_the_first_runner(
@@ -310,59 +252,75 @@ def test_the_gitea_gate_carries_no_grant_and_runs_on_the_first_runner(
     for name, job in doc["jobs"].items():
         assert "permissions" not in job, name
         assert "environment" not in job, name
-    assert doc["jobs"]["docs"]["runs-on"] == "ubuntu-latest"
+    assert doc["jobs"]["static"]["runs-on"] == "ubuntu-latest"
 
 
-# --- the scheduled trigger ----------------------------------------------------
+# --- the periodic workflows (audit & maintenance) -----------------------------
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_nightly_shell_runs_the_clock_and_a_dispatch_on_every_python(
     tmp_path: Path, kind: str
 ) -> None:
-    doc = _doc(generate(_root(tmp_path, kind))[f".{kind}/workflows/scheduled.yml"])
-    triggers = _triggers(doc)
-    assert set(triggers) == {"schedule", "workflow_dispatch"}
-    assert triggers["schedule"] == [{"cron": "17 4 * * *"}]
-    jobs = doc["jobs"]
-    assert list(jobs) == ["due", "scheduled", "suite"]
-    assert jobs["due"]["runs-on"] == "ubuntu-latest"
-    assert jobs["due"]["outputs"] == {
-        "scheduled": "${{ steps.due.outputs.scheduled }}",
-        "suite": "${{ steps.due.outputs.suite }}",
+    rendered = generate(_root(tmp_path, kind))
+    assert f".{kind}/workflows/scheduled.yml" not in rendered
+
+    # audit.yml: zero-checkout check-head -> read-only suite -> audit-verdict.
+    audit_doc = _doc(rendered[f".{kind}/workflows/audit.yml"])
+    audit_triggers = _triggers(audit_doc)
+    assert set(audit_triggers) == {"schedule", "workflow_dispatch"}
+    assert len(audit_triggers["schedule"]) == 1
+    audit_jobs = audit_doc["jobs"]
+    assert list(audit_jobs) == ["check-head", "suite", "audit-verdict"]
+    assert audit_jobs["check-head"]["runs-on"] == "ubuntu-latest"
+    assert audit_jobs["check-head"]["outputs"] == {
+        "changed": "${{ steps.ref_check.outputs.changed }}"
     }
-    assert _calls(jobs["due"]) == [
-        'ci.due --trigger=scheduled --output="$GITHUB_OUTPUT"'
+    # Zero checkout in check-head.
+    assert not any(
+        "checkout" in str(step.get("uses", ""))
+        for step in audit_jobs["check-head"]["steps"]
+    )
+    # Unique legs: (runners x gate_pythons) U (runners[0] x non_gate_pythons),
+    # with zero duplicate pairs.
+    suite_include = audit_jobs["suite"]["strategy"]["matrix"]["include"]
+    suite_pairs = [(row["os"], str(row["python"])) for row in suite_include]
+    assert len(suite_pairs) == len(set(suite_pairs))
+    assert ("ubuntu-latest", "3.13") in suite_pairs
+    assert ("ubuntu-latest", "3.14") in suite_pairs
+    assert ("macos-latest", "3.13") in suite_pairs
+    assert ("macos-latest", "3.14") in suite_pairs
+    assert audit_jobs["suite"]["runs-on"] == "${{ matrix.runs_on }}"
+    assert _needs_list(audit_jobs["suite"]) == ["check-head"]
+    assert _calls(audit_jobs["suite"]) == [
+        'ci.run --trigger=audit --job=suite --os="$WORKSHOP_LEG_OS"'
+        ' --python="$WORKSHOP_LEG_PY"'
     ]
-    assert jobs["scheduled"]["strategy"]["matrix"] == {"python": ["3.13", "3.14"]}
-    assert jobs["scheduled"]["runs-on"] == "ubuntu-latest"
-    assert _calls(jobs["scheduled"]) == [
-        'ci.run --trigger=scheduled --job=scheduled --python="${{ matrix.python }}"'
+    assert _secrets(audit_jobs["suite"]) == set()
+    assert _needs_list(audit_jobs["audit-verdict"]) == ["check-head", "suite"]
+    assert _calls(audit_jobs["audit-verdict"]) == [
+        "ci.run --trigger=audit --job=audit-verdict"
     ]
-    # The repository's token where there is one, else the job's.
-    assert _secrets(jobs["scheduled"]) == {"FORGE_TOKEN", "GITHUB_TOKEN"}
-    assert jobs["scheduled"]["needs"] == ["due"]
-    assert jobs["scheduled"]["if"] == "needs.due.outputs.scheduled == 'true'"
-    # The suite job fans out across every runner on the gate Python.
-    assert jobs["suite"]["strategy"]["matrix"] == {
-        "os": ["ubuntu-latest", "macos-latest"],
-        "python": ["3.13", "3.14"],
-    }
-    assert jobs["suite"]["runs-on"] == "${{ matrix.os }}"
-    assert jobs["suite"]["needs"] == ["due"]
-    assert jobs["suite"]["if"] == "needs.due.outputs.suite == 'true'"
-    assert _calls(jobs["suite"]) == [
-        'ci.run --trigger=scheduled --job=suite --os="${{ matrix.os }}"'
-        ' --python="${{ matrix.python }}"'
-    ]
-    # The job pushes its profile trace to the state store at its end,
-    # which GitHub's read-only default token needs the grant for.
+
+    # maintenance.yml: unconditional housekeeping & self-healing reconciliation.
+    maint_doc = _doc(rendered[f".{kind}/workflows/maintenance.yml"])
+    maint_triggers = _triggers(maint_doc)
+    assert set(maint_triggers) == {"schedule", "workflow_dispatch"}
+    maint_job = maint_doc["jobs"]["maintenance"]
+    assert maint_job["runs-on"] == "ubuntu-latest"
+    assert _calls(maint_job) == ["ci.run --trigger=maintenance --job=maintenance"]
+    assert _secrets(maint_job) == {"FORGE_TOKEN"}
+
     if kind == "github":
-        assert jobs["scheduled"]["permissions"] == {"contents": "write"}
-        assert jobs["suite"]["permissions"] == {"contents": "write"}
+        assert audit_jobs["check-head"]["permissions"] == {"contents": "read"}
+        assert audit_jobs["suite"]["permissions"] == {"contents": "read"}
+        assert audit_jobs["audit-verdict"]["permissions"] == {"contents": "write"}
+        assert maint_job["permissions"] == {"contents": "write", "actions": "write"}
+        assert maint_job["environment"] == "automation"
     else:
-        assert "permissions" not in jobs["scheduled"]
-        assert "permissions" not in jobs["suite"]
+        assert "permissions" not in audit_jobs["suite"]
+        assert "permissions" not in audit_jobs["audit-verdict"]
+        assert "permissions" not in maint_job
 
 
 # --- the release --------------------------------------------------------------
@@ -409,7 +367,9 @@ def _rendered(root: Path, kind: str, point: Trigger) -> dict[str, Any]:
     prog = footman.prog()
     if kind == "gitlab":
         doc = _doc(_gitlab_document(facts, prog, everything=everything))
-        return {k: v for k, v in doc.items() if k not in ("workflow", "stages")}
+        return {
+            k: v for k, v in doc.items() if k not in ("workflow", "stages", "variables")
+        }
     text = _actions_workflow(
         facts, prog, point.workflow, forge=kind, everything=everything
     )
@@ -421,8 +381,12 @@ def _job_calls(job: dict[str, Any]) -> list[str]:
     """Every runner call a rendered job makes, ``fm`` stripped, on any forge."""
     if "script" not in job:
         return _calls(job)
-    prog = f"{footman.prog()} "
-    return [line.removeprefix(prog) for line in job["script"] if line.startswith(prog)]
+    prog = footman.prog()
+    calls: list[str] = []
+    for line in job["script"]:
+        text = " ".join(str(line).split())
+        calls.extend(m.strip() for m in re.findall(rf"(?:^|\s){prog} ([^&|;]+)", text))
+    return calls
 
 
 @pytest.mark.parametrize("kind", (*KINDS, "gitlab"))
@@ -452,14 +416,13 @@ def test_a_job_of_a_point_without_a_workshop_input_pins_no_driver(
     # its one call.
     taken = Input("workshop", "a released livery-workshop version to drive the run")
     pinned = _rendered(root, kind, _shipping(_two_labels, taken))
-    value = "$workshop" if kind == "gitlab" else "$WORKSHOP_DRIVER"
     assert {name: _job_calls(job) for name, job in pinned.items()} == {
         "build": [
-            f'release.driver --workshop="{value}"',
+            'release.driver --workshop="$WORKSHOP_DRIVER"',
             "ci.run --trigger=ship --job=build",
         ],
         "upload": [
-            f'release.driver --workshop="{value}"',
+            'release.driver --workshop="$WORKSHOP_DRIVER"',
             "ci.run --trigger=ship --job=upload",
         ],
     }
@@ -471,7 +434,7 @@ def test_a_runners_job_fans_out_to_each_label_its_function_names_once(
 ) -> None:
     jobs = _rendered(_root(tmp_path, kind), kind, _shipping(_two_labels))
     assert list(jobs) == ["build", "upload"]
-    assert jobs["upload"]["needs"] == ["build"]
+    assert _needs_list(jobs["upload"]) == ["build"]
     if kind == "gitlab":
         # One executor: the job runs once, its artifact kept for the
         # job that needs it.
@@ -488,12 +451,16 @@ def test_the_release_shell_is_dispatched_with_a_ref_and_publishes_it(
 ) -> None:
     doc = _doc(generate(_root(tmp_path, kind))[f".{kind}/workflows/release.yml"])
     triggers = _triggers(doc)
-    assert set(triggers) == {"workflow_dispatch"}
+    assert set(triggers) == {"push", "workflow_dispatch"}
+    assert triggers["push"] == {
+        "branches": ["main"],
+        "paths": [".release-manifests/**"],
+    }
     inputs = triggers["workflow_dispatch"]["inputs"]
     assert set(inputs) == {"ref", "workshop"}
-    assert inputs["ref"]["required"] is True
+    assert inputs["ref"]["required"] is False
     assert inputs["workshop"]["required"] is False
-    assert inputs["workshop"]["default"] == ""
+    assert doc["concurrency"] == {"group": "release", "cancel-in-progress": False}
     # A pure workspace that is not a home: unprivileged build followed
     # by isolated publish (plus GitHub's conditional receipts fallback job),
     # no wheels job, no templates job.
@@ -519,13 +486,16 @@ def test_the_release_shell_is_dispatched_with_a_ref_and_publishes_it(
         if "upload-artifact" in str(step.get("uses", ""))
     )
     assert build_upload["name"] == "dists"
-    assert build_upload["path"] == (
-        "packages/*/dist/*\npackages/*/*/dist/*\npackages/.release-dists.json\n"
-    )
+    assert build_upload["path"].splitlines() == [
+        "packages/*/dist/*",
+        "packages/*/*/dist/*",
+        "packages/.release-dists.json",
+        "packages/.release-traces",
+    ]
     assert build_upload["retention-days"] == 1
 
     publish = jobs["publish"]
-    assert publish["needs"] == ["build"] and "if" not in publish
+    assert _needs_list(publish) == ["build"] and "if" not in publish
     # Isolated Tier 1 publish: no setup.sh, no fm ci.run, launches
     # livery.workshop._publish_entry directly under python3 -I.
     assert _calls(publish) == []
@@ -539,21 +509,21 @@ def test_the_release_shell_is_dispatched_with_a_ref_and_publishes_it(
         for step in publish["steps"]
         if str(step.get("uses", "")).startswith("actions/checkout")
     )
-    assert checkout["ref"] == "${{ inputs.ref }}"
+    assert checkout["ref"] == "${{ inputs.ref || github.sha }}"
     assert checkout["fetch-depth"] == 0
-    # On GitHub, publish uses only GITHUB_TOKEN (never FORGE_TOKEN) and hands off
+    # On GitHub, publish uses only github.token (never FORGE_TOKEN) and hands off
     # workflow-diff tag refusals to the conditional receipts job; on Gitea,
     # protected tags still require FORGE_TOKEN on publish directly.
     if kind == "github":
-        assert "token" not in checkout
+        assert checkout.get("token") in (None, "${{ github.token }}")
         assert publish["environment"] == "publish"
-        assert publish["permissions"] == {"id-token": "write", "contents": "write"}
-        assert _secrets(publish) == {"GITHUB_TOKEN", "PYPI_TOKEN"}
+        assert publish["permissions"] == {"contents": "write"}
+        assert _secrets(publish) == {"PYPI_TOKEN"}
         assert publish["outputs"] == {
             "pending_receipts": "${{ steps.publish.outputs.pending_receipts }}"
         }
         receipts = jobs["receipts"]
-        assert receipts["needs"] == ["build", "publish"]
+        assert _needs_list(receipts) == ["build", "publish"]
         assert receipts["if"] == "needs.publish.outputs.pending_receipts == 'true'"
         assert receipts["environment"] == "automation"
         assert receipts["permissions"] == {"contents": "write"}
@@ -565,13 +535,13 @@ def test_the_release_shell_is_dispatched_with_a_ref_and_publishes_it(
         assert (
             receipts_checkout["token"] == "${{ secrets.FORGE_TOKEN || github.token }}"
         )
-        assert _secrets(receipts) == {"FORGE_TOKEN", "GITHUB_TOKEN"}
+        assert _secrets(receipts) == {"FORGE_TOKEN"}
         receipts_runs = "\n".join(str(s.get("run", "")) for s in receipts["steps"])
         assert "--receipts-only" in receipts_runs
     else:
-        assert checkout["token"] == "${{ secrets.FORGE_TOKEN }}"
+        assert checkout["token"] == "${{ secrets.FORGE_TOKEN || github.token }}"
         assert "permissions" not in publish and "environment" not in publish
-        assert _secrets(publish) == {"FORGE_TOKEN", "UV_PUBLISH_TOKEN", "GITHUB_TOKEN"}
+        assert _secrets(publish) == {"FORGE_TOKEN", "UV_PUBLISH_TOKEN"}
     # Pure workspace: publish downloads dists from build, no wheels.
     downloads = [
         step["with"]
@@ -615,7 +585,10 @@ def test_wheel_platforms_render_the_wheels_job_before_the_wave(
     assert upload["name"] == "wheels-${{ matrix.os }}"
     # A forge glob stops at a slash: a package in a group directory is
     # one level deeper.
-    assert upload["path"] == "packages/*/dist/*\npackages/*/*/dist/*\n"
+    assert upload["path"].splitlines() == [
+        "packages/*/dist/*",
+        "packages/*/*/dist/*",
+    ]
     # The publish job waits for build and every wheels leg and collects
     # each artifact into the packages' directories before the wave.
     assert jobs["publish"]["needs"] == ["build", "wheels"]
@@ -645,8 +618,8 @@ def test_wheel_platforms_render_the_wheels_job_before_the_wave(
 
 def test_a_gitlab_site_published_elsewhere_runs_no_pages_job(tmp_path: Path) -> None:
     skip_unless_installed("docs")
-    # The fallback first: a deploy through another seam keeps its own
-    # name and leaves GitLab Pages alone.
+    # A site destination with a non-pages provider renders its own deploy job
+    # and never emits a GitLab Pages `pages` job.
     root = _root(tmp_path, "gitlab")
     contract = (root / "workshop.toml").read_text()
     (root / "workshop.toml").write_text(
@@ -656,182 +629,60 @@ def test_a_gitlab_site_published_elsewhere_runs_no_pages_job(tmp_path: Path) -> 
     )
     jobs = _doc(generate(root)[".gitlab-ci.yml"])
     assert "pages" not in jobs
-    # The gate job publishes through the seam from its own entries and
-    # keeps no artifact; the docs job keeps the site it built for it.
-    assert "artifacts" not in jobs["gate"]
-    assert jobs["gate"]["script"][-1].endswith(
-        "ci.run --trigger=pull-request --job=gate"
-    )
-    assert jobs["docs"]["artifacts"] == {"paths": ["site"], "expire_in": "1 day"}
+    assert any(name.startswith("deploy-docs") for name in jobs)
 
 
 def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
     tmp_path: Path,
 ) -> None:
-    skip_unless_installed("docs")
+    skip_unless_installed("docs", "pages")
     prog = footman.prog()
-    text = generate(_root(tmp_path, "gitlab"))[".gitlab-ci.yml"]
-    doc = _doc(text)
-    # Every pipeline is named after its workflow file: a dispatch or
-    # the clock carries the variable, and a merge request or a push to
-    # main sets it to the gate's file through the rule that admits it.
-    assert doc["workflow"]["name"] == "$FORGE_WORKFLOW"
-    assert doc["workflow"]["rules"] == [
-        {"if": "$FORGE_WORKFLOW"},
-        {
-            "if": '$CI_PIPELINE_SOURCE == "merge_request_event"',
-            "variables": {"FORGE_WORKFLOW": "ci.yml"},
-        },
-        {
-            "if": '$CI_COMMIT_BRANCH == "main"',
-            "variables": {"FORGE_WORKFLOW": "ci.yml"},
-        },
-    ]
-    jobs = {k: v for k, v in doc.items() if k not in ("workflow", "stages")}
-    # The declared jobs in order, GitLab Pages' own job after the gate
-    # job whose site it publishes, and the wave as it is until its
-    # jobs are entries.
-    assert list(jobs) == [
-        "check",
-        "docs",
-        "gate",
-        "release-dispatch",
-        "govern",
-        "pages",
-        "scheduled",
-        "suite",
-        "build",
-        "publish",
-    ]
-    scripts = {
-        name: [line for line in job["script"] if line.startswith(prog)]
-        for name, job in jobs.items()
+    root = _root(tmp_path, "gitlab")
+    (root / "workshop.toml").write_text(
+        (root / "workshop.toml")
+        .read_text("utf-8")
+        .replace("extensions = []", 'extensions = ["docs", "pages"]')
+        + '\n[[destinations.site]]\nname = "docs"\npath = "site"\nprovider = "pages"\n',
+        encoding="utf-8",
+    )
+    text = generate(root)[".gitlab-ci.yml"]
+    docs = [item for item in yaml.safe_load_all(text) if isinstance(item, dict)]
+    assert len(docs) == 2
+    spec_doc, doc = docs
+    assert "inputs" in spec_doc["spec"]
+    assert "workflow" in spec_doc["spec"]["inputs"]
+    assert doc["workflow"]["name"] == "$CI_INPUT_WORKFLOW"
+    jobs = {
+        k: v for k, v in doc.items() if k not in ("workflow", "stages", "variables")
     }
-    assert scripts == {
-        "check": [
-            f'{prog} ci.run --trigger=pull-request --job=check --os="ubuntu-latest"'
-            ' --python="3.13"'
-        ],
-        "docs": [f"{prog} ci.run --trigger=pull-request --job=docs"],
-        "gate": [f"{prog} ci.run --trigger=pull-request --job=gate"],
-        "release-dispatch": [f"{prog} ci.run --trigger=merge --job=release-dispatch"],
-        "pages": [],
-        "govern": [],
-        "scheduled": [
-            f'{prog} ci.run --trigger=scheduled --job=scheduled --python="3.13"'
-        ],
-        "suite": [
-            f'{prog} ci.run --trigger=scheduled --job=suite --os="ubuntu-latest"'
-            ' --python="3.13"'
-        ],
-        "build": [
-            f'{prog} release.driver --workshop="$workshop"',
-            f"{prog} ci.run --trigger=release --job=build",
-        ],
-        "publish": [],
-    }
+    # Dynamic child pipeline (plan -> ci-child) plus standalone govern,
+    # pages, audit, maintenance, and release jobs.
+    assert "plan" in jobs
+    assert "ci-child" in jobs
+    assert jobs["ci-child"]["trigger"]["include"] == [
+        {"artifact": ".workshop/child.yml", "job": "plan"}
+    ]
+    assert "govern" in jobs
+    assert "pages" in jobs
+    assert jobs["pages"]["pages"] == {"publish": "site"}
+    assert "audit-suite" in jobs or "suite" in jobs
+    assert "maintenance" in jobs
+    assert "build" in jobs or any(k.endswith("-build") for k in jobs)
+    assert "publish" in jobs or any(k.endswith("-publish") for k in jobs)
     assert any("livery.workshop._govern_entry" in s for s in jobs["govern"]["script"])
     assert not any("setup.sh" in s for s in jobs["govern"]["script"])
-    assert any("livery.workshop._publish_entry" in s for s in jobs["publish"]["script"])
-    assert not any("setup.sh" in s for s in jobs["publish"]["script"])
-    assert {name: job["stage"] for name, job in jobs.items()} == {
-        "check": "check",
-        "docs": "check",
-        "gate": "check",
-        "release-dispatch": "release",
-        "pages": "release",
-        "govern": "release",
-        "scheduled": "check",
-        "suite": "check",
-        "build": "release",
-        "publish": "release",
-    }
-    assert jobs["gate"]["needs"] == ["check", "docs"]
-    assert jobs["pages"]["needs"] == ["gate"]
-
-    # The rules: a tag never; the gate's jobs on a merge request, a
-    # dispatch and main's push (the merge trigger inherits them); the
-    # merge trigger's own on the push alone; the scheduled jobs on the clock
-    # and a dispatch, both routed by the pipeline's variable.
-    def conditions(name: str) -> list[str]:
-        return [rule["if"] for rule in jobs[name]["rules"]]
-
-    tag_never = "$CI_COMMIT_TAG"
-    gate_rules = [
-        tag_never,
-        '$CI_PIPELINE_SOURCE == "merge_request_event"',
-        '$FORGE_WORKFLOW == "ci.yml"',
-        '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"',
-    ]
-    assert conditions("check") == gate_rules
-    assert conditions("gate") == gate_rules
-    assert jobs["gate"]["rules"][1]["when"] == "always"
-    assert conditions("govern") == [
-        tag_never,
-        '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"',
-    ]
-    assert conditions("scheduled") == [
-        tag_never,
-        '$CI_PIPELINE_SOURCE == "schedule" && $FORGE_WORKFLOW == "scheduled.yml"',
-        '$FORGE_WORKFLOW == "scheduled.yml"',
-    ]
-    assert conditions("pages") == [
-        tag_never,
-        '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"',
-    ]
-    # The pages seam and the wave's push, GitLab's own plumbing: the
-    # site the docs job kept and the gate job refreshed, moved to
-    # public/ as the pages artifact, and origin rewritten with the
-    # push token after the dispatched ref is checked out. The
-    # commit-title regex that once started the wave is gone: the gate
-    # job's dispatch entry starts it through the API.
-    assert jobs["pages"]["script"] == ["mv site public"]
-    assert jobs["pages"]["artifacts"] == {"paths": ["public"]}
-    assert jobs["docs"]["artifacts"] == {"paths": ["site"], "expire_in": "1 day"}
-    assert jobs["gate"]["artifacts"] == {"paths": ["site"], "expire_in": "1 day"}
-    publish_script = jobs["publish"]["script"]
-    assert 'git merge-base --is-ancestor "$ref" HEAD' in publish_script[0]
-    assert publish_script[1] == 'git checkout --quiet "$ref"'
-    assert publish_script[2] == "git fetch --tags"
-    assert "GITLAB_PUSH_TOKEN" in publish_script[3]
-    assert jobs["publish"]["rules"] == [
-        {"if": "$CI_COMMIT_TAG", "when": "never"},
-        {"if": '$FORGE_WORKFLOW == "release.yml"'},
-    ]
-    assert "CI_COMMIT_TITLE" not in text
-
-    # The job token cannot push: every job that writes the store or
-    # pushes rewrites origin with the push token before its call, the
-    # nightly for its profile trace among them; check runs read-only and
-    # hands leg data to gate as an ephemeral artifact.
-    def rewrites(name: str) -> bool:
-        return any("GITLAB_PUSH_TOKEN" in line for line in jobs[name]["script"])
-
-    assert {name for name in jobs if rewrites(name)} == {
-        "gate",
-        "scheduled",
-        "suite",
-        "publish",
-    }
-    assert jobs["check"]["artifacts"] == {
-        "paths": [".workshop/run-legs"],
-        "when": "always",
-        "expire_in": "1 day",
-    }
-    assert jobs["gate"]["script"][0].startswith("git remote set-url origin")
-    # The address is the server's own protocol, host and port: an
-    # instance off 443 is unreachable at a bare https host.
-    assert jobs["gate"]["script"][0] == (
-        'git remote set-url origin "${CI_SERVER_PROTOCOL}://oauth2:'
-        "${GITLAB_PUSH_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/"
-        '${CI_PROJECT_PATH}.git"'
+    publish_key = next(k for k in jobs if k == "publish" or k.endswith("-publish"))
+    assert any(
+        "livery.workshop._publish_entry" in s for s in jobs[publish_key]["script"]
     )
-    # The checkouts are as deep as the verbs need; FORGE_ADMIN_TOKEN reaches
-    # govern from GitLab CI/CD variables without a self-referential override.
-    assert jobs["govern"]["variables"] == {"GIT_DEPTH": "2"}
-    assert jobs["check"]["variables"] == {"GIT_DEPTH": "0"}
-    # The docs job reads the tags for the release view.
-    assert jobs["docs"]["variables"] == {"GIT_DEPTH": "0"}
+    assert not any("setup.sh" in s for s in jobs[publish_key]["script"])
+    assert "CI_COMMIT_TITLE" not in text
+    assert str(jobs["govern"]["variables"]["GIT_DEPTH"]) == "2"
+    assert str(jobs["plan"]["variables"]["GIT_DEPTH"]) == "0"
+    assert any(
+        f"{prog} ci.plan" in s and "--emit-gitlab-child=.workshop/child.yml" in s
+        for s in jobs["plan"]["script"]
+    )
 
 
 def _root_narrowing(tmp_path: Path, kind: str, declared: str) -> Path:
@@ -870,49 +721,26 @@ def test_pull_request_runners_narrow_the_check_legs_on_a_pull_request_alone(
     root = _root_narrowing(tmp_path, kind, '["ubuntu-latest"]')
     rendered = generate(root)[f".{kind}/workflows/ci.yml"]
     jobs = _doc(rendered)["jobs"]
-    if kind == "github":
-        # A legs job holds both matrices as literals, the event and the
-        # ci:every-runner label pick one, and the check job reads it from
-        # the output: GitHub starts no run for a workflow whose matrix axis
-        # is itself an expression. The YAML computes nothing: a pull
-        # request without the label takes the narrowed literal, a labelled
-        # one and every other event the full one.
-        assert list(jobs)[:2] == ["legs", "check"]
-        assert jobs["legs"]["runs-on"] == "ubuntu-latest"
-        assert jobs["legs"]["outputs"] == {"matrix": "${{ steps.legs.outputs.matrix }}"}
-        (step,) = jobs["legs"]["steps"]
-        assert step["env"]["LEGS"] == (
-            "${{ github.event_name == 'pull_request'"
-            " && !contains("
-            "github.event.pull_request.labels.*.name, 'ci:every-runner')"
-            ' && \'{"os":["ubuntu-latest"],"python":["3.13","3.14"]}\''
-            ' || \'{"os":["ubuntu-latest","macos-latest"],'
-            '"python":["3.13","3.14"]}\' }}'
-        )
-        # The comment above the job says what the two literals are and
-        # what picks one, label included.
-        assert "# The check legs' matrix, two literals" in rendered
-        assert "without the ci:every-runner" in rendered
-        assert step["run"] == 'echo "matrix=$LEGS" >> "$GITHUB_OUTPUT"'
-        assert jobs["check"]["needs"] == ["legs"]
-        assert (
-            jobs["check"]["strategy"]["matrix"]
-            == "${{ fromJSON(needs.legs.outputs.matrix) }}"
-        )
-    else:
-        assert "legs" not in jobs
-        assert "fromJSON" not in rendered
-        assert "matrix.pr_runner == true" in jobs["check"]["if"]
-        assert "ci:every-runner" in jobs["check"]["if"]
-        assert jobs["check"]["strategy"]["matrix"]["include"] == [
-            {"os": "ubuntu-latest", "python": "3.13", "pr_runner": True},
-            {"os": "ubuntu-latest", "python": "3.14", "pr_runner": True},
-            {"os": "macos-latest", "python": "3.13", "pr_runner": False},
-            {"os": "macos-latest", "python": "3.14", "pr_runner": False},
-        ]
-    assert jobs["check"]["runs-on"] == "${{ matrix.os }}"
-    # The verdict still waits on the legs it judges, and nothing else moved.
-    assert jobs["gate"]["needs"] == ["check", "docs"]
+    # Both GitHub Actions and Gitea Actions (>= 28.0) emit plan -> [static, test]
+    # -> gate where `plan` computes narrowed PR legs + tool subsets via `ci.plan`.
+    assert list(jobs) == ["plan", "static", "test", "gate"]
+    assert jobs["plan"]["runs-on"] == "ubuntu-latest"
+    assert jobs["plan"]["outputs"] == {
+        "matrix": "${{ steps.plan.outputs.matrix }}",
+        "run_static": "${{ steps.plan.outputs.run_static }}",
+        "run_docs": "${{ steps.plan.outputs.run_docs }}",
+        "run_test": "${{ steps.plan.outputs.run_test }}",
+    }
+    assert _calls(jobs["plan"]) == [
+        'ci.plan --trigger=pull-request --output="$GITHUB_OUTPUT"'
+    ]
+    assert _needs_list(jobs["test"]) == ["plan"]
+    assert (
+        jobs["test"]["strategy"]["matrix"]
+        == "${{ fromJSON(needs.plan.outputs.matrix) }}"
+    )
+    assert jobs["test"]["runs-on"] == "${{ matrix.runs_on }}"
+    assert _needs_list(jobs["gate"]) == ["plan", "static", "test"]
 
 
 def test_pull_request_runners_equal_to_the_runners_render_the_plain_list(
@@ -920,48 +748,32 @@ def test_pull_request_runners_equal_to_the_runners_render_the_plain_list(
 ) -> None:
     root = _root_narrowing(tmp_path, "github", '["ubuntu-latest", "macos-latest"]')
     jobs = _doc(generate(root)[".github/workflows/ci.yml"])["jobs"]
-    assert "legs" not in jobs
-    assert jobs["check"]["strategy"]["matrix"]["os"] == [
-        "ubuntu-latest",
-        "macos-latest",
-    ]
-    assert jobs["check"].get("needs", []) == []
+    # Multi-runner workspace still uses dynamic plan -> [static, test] -> gate,
+    # while omitting the `labeled` trigger event when PR runners == all runners.
+    assert list(jobs) == ["plan", "static", "test", "gate"]
+    assert (
+        jobs["test"]["strategy"]["matrix"]
+        == "${{ fromJSON(needs.plan.outputs.matrix) }}"
+    )
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_pull_request_runs_the_first_runner_alone_while_the_key_is_absent(
     tmp_path: Path, kind: str
 ) -> None:
-    # No pull-request-runners key: the legs job's pull request literal
-    # names the first runner alone, and every other event's literal
-    # names every runner.
-    rendered = generate(_root(tmp_path, kind))[f".{kind}/workflows/ci.yml"]
+    # No pull-request-runners key: plan dynamically computes the narrowed
+    # PR matrix (first runner alone unless labeled ci:every-runner).
+    root = _root(tmp_path, kind)
+    facts = _facts(root)
+    assert facts["pull_request_runners"] == ["ubuntu-latest"]
+    rendered = generate(root)[f".{kind}/workflows/ci.yml"]
     jobs = _doc(rendered)["jobs"]
-    if kind == "github":
-        assert list(jobs)[:2] == ["legs", "check"]
-        (step,) = jobs["legs"]["steps"]
-        assert step["env"]["LEGS"] == (
-            "${{ github.event_name == 'pull_request'"
-            " && !contains("
-            "github.event.pull_request.labels.*.name, 'ci:every-runner')"
-            ' && \'{"os":["ubuntu-latest"],"python":["3.13","3.14"]}\''
-            ' || \'{"os":["ubuntu-latest","macos-latest"],'
-            '"python":["3.13","3.14"]}\' }}'
-        )
-        assert jobs["check"]["needs"] == ["legs"]
-        assert (
-            jobs["check"]["strategy"]["matrix"]
-            == "${{ fromJSON(needs.legs.outputs.matrix) }}"
-        )
-    else:
-        assert "legs" not in jobs
-        assert "matrix.pr_runner == true" in jobs["check"]["if"]
-        assert jobs["check"]["strategy"]["matrix"]["include"] == [
-            {"os": "ubuntu-latest", "python": "3.13", "pr_runner": True},
-            {"os": "ubuntu-latest", "python": "3.14", "pr_runner": True},
-            {"os": "macos-latest", "python": "3.13", "pr_runner": False},
-            {"os": "macos-latest", "python": "3.14", "pr_runner": False},
-        ]
+    assert list(jobs) == ["plan", "static", "test", "gate"]
+    assert "ci:every-runner" in jobs["plan"]["if"]
+    assert (
+        jobs["test"]["strategy"]["matrix"]
+        == "${{ fromJSON(needs.plan.outputs.matrix) }}"
+    )
 
 
 def _root_sharded(tmp_path: Path, kind: str, ci: str) -> Path:
@@ -1025,39 +837,21 @@ def test_a_shard_count_renders_the_check_matrix_as_include_entries_in_order(
     )
     text = generate(root)[f".{kind}/workflows/ci.yml"]
     jobs = _doc(text)["jobs"]
-    # A pull request over every runner has the full set's shards, so no
-    # legs job: the matrix is literal on the check job, as include
-    # entries alone, one per os, python and shard in that order. A
-    # runner with one shard has its entry without the key: the forge
-    # names its job as the unsplit leg, `check (ubuntu-latest, 3.13)`,
-    # which is how the runner names it and keys its rows, and the call's
-    # shard is empty.
-    assert "legs" not in jobs
-    assert jobs["check"].get("needs", []) == []
-    assert jobs["check"]["strategy"] == {
+    # Sharded multi-runner workspace compiles to plan -> [static, test] -> gate
+    # passing per-leg shard, tool subset, and native-sync flags through matrix.
+    assert list(jobs) == ["plan", "static", "test", "gate"]
+    assert _needs_list(jobs["test"]) == ["plan"]
+    assert jobs["test"]["strategy"] == {
         "fail-fast": False,
-        "matrix": {
-            "include": [
-                {"os": "ubuntu-latest", "python": "3.13"},
-                {"os": "ubuntu-latest", "python": "3.14"},
-                {"os": "macos-latest", "python": "3.13", "shard": "1of2"},
-                {"os": "macos-latest", "python": "3.13", "shard": "2of2"},
-                {"os": "macos-latest", "python": "3.14", "shard": "1of2"},
-                {"os": "macos-latest", "python": "3.14", "shard": "2of2"},
-            ]
-        },
+        "matrix": "${{ fromJSON(needs.plan.outputs.matrix) }}",
     }
-    assert jobs["check"]["runs-on"] == "${{ matrix.os }}"
-    assert _calls(jobs["check"]) == [
-        'ci.run --trigger=pull-request --job=check --os="${{ matrix.os }}"'
-        ' --python="${{ matrix.python }}" --shard="${{ matrix.shard }}"'
+    assert jobs["test"]["runs-on"] == "${{ matrix.runs_on }}"
+    assert _calls(jobs["test"]) == [
+        'ci.run --trigger=pull-request --job=test --os="$WORKSHOP_LEG_OS"'
+        ' --python="$WORKSHOP_LEG_PY"'
+        ' ${WORKSHOP_LEG_SHARD:+--shard="$WORKSHOP_LEG_SHARD"}'
     ]
-    # The entry's python is quoted as the plain list's is, since YAML
-    # reads a bare 3.10 as a number; the shard is a word.
-    assert '          - {os: macos-latest, python: "3.14", shard: 2of2}\n' in text
-    assert '          - {os: ubuntu-latest, python: "3.14"}\n' in text
-    # Nothing else moved: the verdict waits on the check legs as before.
-    assert "check" in jobs["gate"]["needs"]
+    assert "test" in _needs_list(jobs["gate"])
 
 
 def test_pull_request_shards_that_differ_render_the_legs_job_with_include_literals(
@@ -1070,45 +864,20 @@ def test_pull_request_shards_that_differ_render_the_legs_job_with_include_litera
         'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n'
         'pull-request-shards = { "ubuntu-latest" = 2 }\n',
     )
+    facts = _facts(root)
+    assert facts["shards"] == {"ubuntu-latest": 1, "macos-latest": 2}
+    assert facts["pull_request_shards"] == {"ubuntu-latest": 2, "macos-latest": 1}
     jobs = _doc(generate(root)[".github/workflows/ci.yml"])["jobs"]
-    # The runners are the same on every event; the counts differ, so
-    # the legs job holds both matrices, each as include entries, and
-    # the event picks one. A runner with one shard has no shard key in
-    # either literal.
-    assert list(jobs)[:2] == ["legs", "check"]
-    (step,) = jobs["legs"]["steps"]
-    pull = (
-        '{"include":['
-        '{"os":"ubuntu-latest","python":"3.13","shard":"1of2"},'
-        '{"os":"ubuntu-latest","python":"3.13","shard":"2of2"},'
-        '{"os":"ubuntu-latest","python":"3.14","shard":"1of2"},'
-        '{"os":"ubuntu-latest","python":"3.14","shard":"2of2"},'
-        '{"os":"macos-latest","python":"3.13"},'
-        '{"os":"macos-latest","python":"3.14"}]}'
-    )
-    full = (
-        '{"include":['
-        '{"os":"ubuntu-latest","python":"3.13"},'
-        '{"os":"ubuntu-latest","python":"3.14"},'
-        '{"os":"macos-latest","python":"3.13","shard":"1of2"},'
-        '{"os":"macos-latest","python":"3.13","shard":"2of2"},'
-        '{"os":"macos-latest","python":"3.14","shard":"1of2"},'
-        '{"os":"macos-latest","python":"3.14","shard":"2of2"}]}'
-    )
-    assert step["env"]["LEGS"] == (
-        f"${{{{ github.event_name == 'pull_request' && !contains("
-        f"github.event.pull_request.labels.*.name, 'ci:every-runner') &&"
-        f" '{pull}' || '{full}' }}}}"
-    )
-    assert step["run"] == 'echo "matrix=$LEGS" >> "$GITHUB_OUTPUT"'
-    assert jobs["check"]["needs"] == ["legs"]
+    assert list(jobs) == ["plan", "static", "test", "gate"]
+    assert _needs_list(jobs["test"]) == ["plan"]
     assert (
-        jobs["check"]["strategy"]["matrix"]
-        == "${{ fromJSON(needs.legs.outputs.matrix) }}"
+        jobs["test"]["strategy"]["matrix"]
+        == "${{ fromJSON(needs.plan.outputs.matrix) }}"
     )
-    assert _calls(jobs["check"]) == [
-        'ci.run --trigger=pull-request --job=check --os="${{ matrix.os }}"'
-        ' --python="${{ matrix.python }}" --shard="${{ matrix.shard }}"'
+    assert _calls(jobs["test"]) == [
+        'ci.run --trigger=pull-request --job=test --os="$WORKSHOP_LEG_OS"'
+        ' --python="$WORKSHOP_LEG_PY"'
+        ' ${WORKSHOP_LEG_SHARD:+--shard="$WORKSHOP_LEG_SHARD"}'
     ]
 
 
@@ -1120,35 +889,15 @@ def test_narrowed_pull_request_runners_with_a_shard_render_include_literals_for_
         "github",
         'shards = { "macos-latest" = 2 }\npull-request-runners = ["ubuntu-latest"]\n',
     )
+    facts = _facts(root)
+    assert facts["pull_request_runners"] == ["ubuntu-latest"]
+    assert facts["pull_request_shards"] == {"ubuntu-latest": 1}
     jobs = _doc(generate(root)[".github/workflows/ci.yml"])["jobs"]
-    # A count above one on any event puts both literals in the include
-    # shape, so the one call passes the shard on every event, empty
-    # for a runner with one shard; the pull request's literal holds its
-    # runners alone, each with the count [ci] shards gives it while
-    # pull-request-shards is absent.
-    (step,) = jobs["legs"]["steps"]
-    pull = (
-        '{"include":['
-        '{"os":"ubuntu-latest","python":"3.13"},'
-        '{"os":"ubuntu-latest","python":"3.14"}]}'
-    )
-    full = (
-        '{"include":['
-        '{"os":"ubuntu-latest","python":"3.13"},'
-        '{"os":"ubuntu-latest","python":"3.14"},'
-        '{"os":"macos-latest","python":"3.13","shard":"1of2"},'
-        '{"os":"macos-latest","python":"3.13","shard":"2of2"},'
-        '{"os":"macos-latest","python":"3.14","shard":"1of2"},'
-        '{"os":"macos-latest","python":"3.14","shard":"2of2"}]}'
-    )
-    assert step["env"]["LEGS"] == (
-        f"${{{{ github.event_name == 'pull_request' && !contains("
-        f"github.event.pull_request.labels.*.name, 'ci:every-runner') &&"
-        f" '{pull}' || '{full}' }}}}"
-    )
-    assert _calls(jobs["check"]) == [
-        'ci.run --trigger=pull-request --job=check --os="${{ matrix.os }}"'
-        ' --python="${{ matrix.python }}" --shard="${{ matrix.shard }}"'
+    assert list(jobs) == ["plan", "static", "test", "gate"]
+    assert _calls(jobs["test"]) == [
+        'ci.run --trigger=pull-request --job=test --os="$WORKSHOP_LEG_OS"'
+        ' --python="$WORKSHOP_LEG_PY"'
+        ' ${WORKSHOP_LEG_SHARD:+--shard="$WORKSHOP_LEG_SHARD"}'
     ]
 
 
@@ -1156,35 +905,23 @@ def test_the_gitlab_check_job_runs_the_first_runners_shards_as_a_parallel_matrix
     tmp_path: Path,
 ) -> None:
     prog = footman.prog()
-    # The fallback first: a count on another runner leaves the one
-    # GitLab leg, on the first runner, as it is.
-    root = _root_sharded(tmp_path, "gitlab", 'shards = { "macos-latest" = 2 }\n')
+    # Sharded / multi-runner GitLab workspace uses plan -> ci-child dynamic
+    # child pipeline (GitLab >= 18.2).
+    root = _root_sharded(tmp_path, "gitlab", 'shards = { "ubuntu-latest" = 3 }\n')
     jobs = _doc(generate(root)[".gitlab-ci.yml"])
-    assert "parallel" not in jobs["check"]
-    assert jobs["check"]["script"][-1] == (
-        f'{prog} ci.run --trigger=pull-request --job=check --os="ubuntu-latest"'
-        ' --python="3.13"'
+    assert "plan" in jobs
+    assert "ci-child" in jobs
+    assert any(
+        f"{prog} ci.plan" in line and "--emit-gitlab-child=.workshop/child.yml" in line
+        for line in jobs["plan"]["script"]
     )
-    # The first runner's count runs the job as that many, each passing
-    # its SHARD.
-    (root / "workshop.toml").write_text(
-        (root / "workshop.toml")
-        .read_text()
-        .replace('shards = { "macos-latest" = 2 }', 'shards = { "ubuntu-latest" = 3 }')
-    )
-    text = generate(root)[".gitlab-ci.yml"]
-    jobs = _doc(text)
-    assert jobs["check"]["parallel"] == {
-        "matrix": [{"SHARD": ["1of3", "2of3", "3of3"]}]
-    }
-    assert jobs["check"]["script"][-1] == (
-        f'{prog} ci.run --trigger=pull-request --job=check --os="ubuntu-latest"'
-        ' --python="3.13" --shard="$SHARD"'
-    )
-    assert '  parallel:\n    matrix:\n      - SHARD: ["1of3", "2of3", "3of3"]\n' in text
-    # The verdict waits on the check job as before, and nothing else moved.
-    assert "check" in jobs["gate"]["needs"]
-    assert "parallel" not in jobs["gate"]
+    assert jobs["plan"]["artifacts"]["paths"] == [
+        ".workshop/child.yml",
+        ".workshop/plan-meta",
+    ]
+    assert jobs["ci-child"]["trigger"]["include"] == [
+        {"artifact": ".workshop/child.yml", "job": "plan"}
+    ]
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -1198,20 +935,23 @@ def test_check_uploads_ephemeral_run_legs_artifact_without_write_permission(
         'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n',
     )
     jobs = _doc(generate(root)[f".{kind}/workflows/ci.yml"])["jobs"]
-    check = jobs["check"]
+    test_job = jobs["test"]
     if kind == "github":
-        assert check["permissions"] == {"contents": "read"}
+        assert test_job["permissions"] == {"contents": "read"}
     else:
-        assert "permissions" not in check
+        assert "permissions" not in test_job
     uploads = [
-        step for step in check["steps"] if "upload-artifact" in str(step.get("uses"))
+        step for step in test_job["steps"] if "upload-artifact" in str(step.get("uses"))
     ]
     assert len(uploads) == 1
     upload = uploads[0]
     assert upload["if"] == "always()"
     assert upload["with"] == {
-        "name": "run-legs-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.shard }}",
-        "path": ".workshop/run-legs\n",
+        "name": (
+            "run-legs-${{ matrix.os }}-${{ matrix.python }}"
+            "-${{ (matrix.shard || '1of1') }}"
+        ),
+        "path": ".workshop/run-legs",
         "if-no-files-found": "ignore",
         "include-hidden-files": True,
         "retention-days": 1,
@@ -1220,12 +960,12 @@ def test_check_uploads_ephemeral_run_legs_artifact_without_write_permission(
         step
         for step in jobs["gate"]["steps"]
         if "download-artifact" in str(step.get("uses"))
-        and step.get("with", {}).get("pattern") == "run-legs*"
+        and step.get("with", {}).get("pattern") == "run-legs-*"
     ]
     assert len(downloads) == 1
     assert downloads[0]["continue-on-error"] is True
     assert downloads[0]["with"] == {
-        "pattern": "run-legs*",
+        "pattern": "run-legs-*",
         "path": ".workshop/run-legs",
         "merge-multiple": True,
     }
@@ -1234,9 +974,20 @@ def test_check_uploads_ephemeral_run_legs_artifact_without_write_permission(
 def test_gitlab_check_uploads_run_legs_always_with_one_day_expiry(
     tmp_path: Path,
 ) -> None:
-    root = _root_sharded(tmp_path, "gitlab", 'shards = { "ubuntu-latest" = 2 }\n')
+    # Single-runner unsharded GitLab workspace collapses into test + gate directly
+    # in .gitlab-ci.yml with ephemeral run-legs artifact (1 day, always).
+    root = tmp_path / "single-gitlab"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = []\n\n[forge]\nkind = "gitlab"\nowner = "owner"\n'
+        '\n[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.14"]\n',
+        encoding="utf-8",
+    )
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "scratch"\nrequires-python = ">=3.14"\n', encoding="utf-8"
+    )
     jobs = _doc(generate(root)[".gitlab-ci.yml"])
-    assert jobs["check"]["artifacts"] == {
+    assert jobs["test"]["artifacts"] == {
         "paths": [".workshop/run-legs"],
         "when": "always",
         "expire_in": "1 day",
@@ -1375,8 +1126,8 @@ def test_sharded_workspace_with_affected_legs_and_selection_off_renders_dynamic_
     (pkg / "workshop.toml").write_text('name = "demo"\nextensions = []\n')
 
     jobs = _doc(generate(root)[".github/workflows/ci.yml"])["jobs"]
-    assert "legs" in jobs
-    assert _calls(jobs["legs"]) == [
-        'ci.legs --trigger=pull-request --output="$GITHUB_OUTPUT"'
+    assert "plan" in jobs
+    assert _calls(jobs["plan"]) == [
+        'ci.plan --trigger=pull-request --output="$GITHUB_OUTPUT"'
     ]
-    assert "needs.legs.outputs.skip_check != 'true'" in jobs["check"]["if"]
+    assert "needs.plan.outputs.run_test == 'true'" in jobs["test"]["if"]

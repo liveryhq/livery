@@ -27,7 +27,7 @@ from livery.workshop._degrade import (
     parse_duration,
 )
 from livery.workshop._legs import (
-    plan_legs,
+    plan_ci,
     promote_main_from_proved_tree,
 )
 from livery.workshop._proved import (
@@ -211,10 +211,10 @@ def test_active_degraded_runners_filters_unknown_and_never_skips_all(
     )
 
 
-# --- plan_legs integration ------------------------------------------------
+# --- plan_ci integration ------------------------------------------------
 
 
-def test_plan_legs_skips_degraded_runner_on_pr_and_ignores_on_dispatch_and_schedule(
+def test_plan_ci_skips_degraded_runner_on_pr_and_ignores_on_dispatch_and_schedule(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -236,13 +236,13 @@ def test_plan_legs_skips_degraded_runner_on_pr_and_ignores_on_dispatch_and_sched
         base_ref="main",
         head_ref="feat/x",
     )
-    matrix, planned = plan_legs(root, run=pr_run, store=store, record=True)
+    matrix, planned = plan_ci(root, run=pr_run, store=store, record=True)
     out = capsys.readouterr().out
     assert "WARNING: degraded mode — skipping macos-latest until" in out
     assert f"({SKIP_RUNNERS_VAR})" in out
-    assert matrix["os"] == ["ubuntu-latest", "windows-latest"]
-    assert "check-macos-latest-3.14" not in planned
-    assert set(planned) == {"check-ubuntu-latest-3.14", "check-windows-latest-3.14"}
+    assert [e["os"] for e in matrix["include"]] == ["ubuntu-latest", "windows-latest"]
+    assert "test-macos-latest-3.14" not in planned
+    assert set(planned) == {"test-ubuntu-latest-3.14", "test-windows-latest-3.14"}
 
     # plan/<run_id> records degraded_runners bound to head_tree_id(root).
     tree_id = head_tree_id(root)
@@ -267,16 +267,20 @@ def test_plan_legs_skips_degraded_runner_on_pr_and_ignores_on_dispatch_and_sched
             head_sha="b" * 40,
             base_ref="",
         )
-        full_matrix, full_planned = plan_legs(
+        full_matrix, full_planned = plan_ci(
             root, run=full_run, store=store, record=False
         )
         full_out = capsys.readouterr().out
         assert f"ignoring degraded mode on {event} run" in full_out
-        assert full_matrix["os"] == ["ubuntu-latest", "macos-latest", "windows-latest"]
-        assert "check-macos-latest-3.14" in full_planned
+        assert [e["os"] for e in full_matrix["include"]] == [
+            "ubuntu-latest",
+            "macos-latest",
+            "windows-latest",
+        ]
+        assert "test-macos-latest-3.14" in full_planned
 
 
-def test_plan_legs_refuses_to_empty_pr_runners_when_all_degraded(
+def test_plan_ci_refuses_to_empty_pr_runners_when_all_degraded(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -288,7 +292,7 @@ def test_plan_legs_refuses_to_empty_pr_runners_when_all_degraded(
     )
     future = (datetime.now(UTC) + timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
     # ubuntu-latest is valid in [ci] runners (macos-latest stays active there),
-    # but it is the ONLY runner in pull-request-runners -> plan_legs keeps it.
+    # but it is the ONLY runner in pull-request-runners -> plan_ci keeps it.
     monkeypatch.setenv(SKIP_RUNNERS_VAR, f"ubuntu-latest@{future}")
     pr_run = RunContext(
         forge="github",
@@ -299,11 +303,11 @@ def test_plan_legs_refuses_to_empty_pr_runners_when_all_degraded(
         base_ref="main",
         head_ref="feat/y",
     )
-    matrix, planned = plan_legs(root, run=pr_run, store=store, record=False)
+    matrix, planned = plan_ci(root, run=pr_run, store=store, record=False)
     out = capsys.readouterr().out
     assert "refusing to skip all runners" in out
-    assert matrix["os"] == ["ubuntu-latest"]
-    assert list(planned) == ["check-ubuntu-latest-3.14"]
+    assert [e["os"] for e in matrix["include"]] == ["ubuntu-latest"]
+    assert list(planned) == ["test-ubuntu-latest-3.14"]
 
 
 # --- ProvedTree.degraded, _stamp_green_tree, main narrowing & promotion ---
@@ -320,7 +324,7 @@ def test_proved_tree_degraded_roundtrip_and_main_narrowing_promotion(
         branch="feat-a",
         run="10",
         sha="s" * 40,
-        legs=("check-ubuntu-latest-3.14",),
+        legs=("test-ubuntu-latest-3.14",),
     )
     assert "degraded" not in plain.to_dict()
     assert ProvedTree.from_dict(plain.to_dict()) == plain
@@ -330,7 +334,7 @@ def test_proved_tree_degraded_roundtrip_and_main_narrowing_promotion(
         branch="feat-a",
         run="10",
         sha="s" * 40,
-        legs=("check-macos-latest-3.14", "check-ubuntu-latest-3.14"),
+        legs=("test-macos-latest-3.14", "test-ubuntu-latest-3.14"),
         degraded=("macos-latest",),
     )
     dumped = degraded_tree.to_dict()
@@ -389,7 +393,7 @@ def test_proved_tree_degraded_roundtrip_and_main_narrowing_promotion(
             root,
             [main_macos_obs],
             base=PROVED_MAIN,
-            leg="check-macos-latest-3.14",
+            leg="test-macos-latest-3.14",
             store=store,
         )
         == ""
@@ -399,18 +403,18 @@ def test_proved_tree_degraded_roundtrip_and_main_narrowing_promotion(
             root,
             [branch_ubuntu_obs],
             base=git.slug("feat/degraded"),
-            leg="check-ubuntu-latest-3.14",
+            leg="test-ubuntu-latest-3.14",
             store=store,
         )
         == ""
     )
 
     # Plan legs records degraded runner, then gate stamps with only ubuntu job.
-    plan_legs(root, run=pr_run, store=store, record=True)
+    plan_ci(root, run=pr_run, store=store, record=True)
     jobs = (
         Job(
             id=1,
-            name="check (ubuntu-latest, 3.14)",
+            name="test (ubuntu-latest, 3.14)",
             status="completed",
             conclusion="success",
         ),
@@ -424,7 +428,7 @@ def test_proved_tree_degraded_roundtrip_and_main_narrowing_promotion(
     assert not why and stamped is not None
     assert stamped.degraded == ("macos-latest",)
     # Degraded runners' unrun legs are never fabricated into stamped.legs.
-    assert stamped.legs == ("check-ubuntu-latest-3.14",)
+    assert stamped.legs == ("test-ubuntu-latest-3.14",)
     assert base_proved(root, "main", store=store) == (False, "")
 
     # Main push promotes ubuntu-latest, logs degraded note, and keeps macos-latest.
@@ -443,13 +447,13 @@ def test_proved_tree_degraded_roundtrip_and_main_narrowing_promotion(
     assert "degraded, skipped: macos-latest" in verify_out
 
     ubuntu_rows, u_why = read_unit_rows(
-        root, base=PROVED_MAIN, leg="check-ubuntu-latest-3.14", store=store
+        root, base=PROVED_MAIN, leg="test-ubuntu-latest-3.14", store=store
     )
     assert not u_why and len(ubuntu_rows) == 1
     assert ubuntu_rows[0].entries[0].fingerprint == "fp-branch-ubuntu"
 
     macos_rows, m_why = read_unit_rows(
-        root, base=PROVED_MAIN, leg="check-macos-latest-3.14", store=store
+        root, base=PROVED_MAIN, leg="test-macos-latest-3.14", store=store
     )
     assert not m_why and len(macos_rows) == 1
     assert macos_rows[0].entries[0].fingerprint == "fp-main-macos"
@@ -558,11 +562,11 @@ def test_is_degradable_run_and_queue_batch_degrade(
         base_ref="main",
         head_ref="",
     )
-    matrix, planned = plan_legs(root, run=batch_run, store=store, record=True)
+    matrix, planned = plan_ci(root, run=batch_run, store=store, record=True)
     out = capsys.readouterr().out
     assert "WARNING: degraded mode — skipping macos-latest until" in out
-    assert matrix["os"] == ["ubuntu-latest", "windows-latest"]
-    assert "check-macos-latest-3.14" not in planned
+    assert [e["os"] for e in matrix["include"]] == ["ubuntu-latest", "windows-latest"]
+    assert "test-macos-latest-3.14" not in planned
 
     # Fallback fold platform discovery also honours degraded mode on queue batches.
     from livery.workshop._fold import expected_shards
@@ -582,5 +586,5 @@ def test_is_degradable_run_and_queue_batch_degrade(
         head_ref="",
     )
     platforms = expected_shards(root, batch_unplanned)
-    assert "check-ubuntu-latest-3.14" in platforms
-    assert "check-macos-latest-3.14" not in platforms
+    assert "test-ubuntu-latest-3.14" in platforms
+    assert "test-macos-latest-3.14" not in platforms

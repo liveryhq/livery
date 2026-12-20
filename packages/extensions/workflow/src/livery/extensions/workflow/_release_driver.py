@@ -1282,21 +1282,25 @@ def rehearse_flow(root: Path, members: tuple[Package, ...]) -> None:
 #: basename is the comparison).
 RELEASE_WORKFLOW = "release.yml"
 
+#: Events that can legitimately trigger a release wave: direct push on
+#: ``.release-manifests/**`` and explicit ``workflow_dispatch``.
+_RELEASE_WAVE_EVENTS: frozenset[str] = frozenset({"push", "workflow_dispatch"})
+
 
 def _wave_runs(repo: Repository) -> tuple[Run, ...]:
-    """The release workflow's newest dispatched runs, newest first.
+    """The release workflow's newest wave runs (``push`` or ``workflow_dispatch``).
 
     Asked of the workflow's own listing, so every poll of a wave reads
-    one page whatever else was dispatched.
+    one page whatever else ran. Matches both direct ``push`` waves
+    triggered by ``.release-manifests/**`` and ``workflow_dispatch`` waves.
     """
     from livery.workshop import RECENT_RUNS
 
     return tuple(
         run
-        for run in repo.checks.runs(
-            event="workflow_dispatch", workflow=RELEASE_WORKFLOW, limit=RECENT_RUNS
-        )
+        for run in repo.checks.runs(workflow=RELEASE_WORKFLOW, limit=RECENT_RUNS)
         if run.workflow.rsplit("/", 1)[-1] == RELEASE_WORKFLOW
+        and (not run.event or run.event in _RELEASE_WAVE_EVENTS)
     )
 
 
@@ -1614,23 +1618,27 @@ def dispatch_flow(
 
 
 def _failed_wave_at(root: Path, repo: Repository, squash: str) -> Run | None:
-    """The newest dispatched wave about *squash* that ended failure, or None.
+    """The newest wave about *squash* that ended failure, or None.
 
-    The runs about the squash are the forge's listing for it and the
-    runs that recorded themselves as its (`runs_about`), since a wave
-    the forge filed under a tip that moved on is still the squash's.
-    A cancelled wave, or one that never ran, is not a failure here:
-    the next merge dispatches again for those, as for a died merge
-    run.
+    Matches both direct ``push`` waves on *squash* and ``workflow_dispatch``
+    waves recorded via ``runs_about``. The runs about the squash are the
+    forge's listing for it and the runs that recorded themselves as its
+    (`runs_about`), since a wave the forge filed under a tip that moved on
+    is still the squash's. A cancelled wave, or one that never ran, is not
+    a failure here: the next check dispatches again for those.
     """
     from livery.workshop import runs_about
 
     caused, _lines = runs_about(root, repo, squash)
-    ids = {item.run_id for item in caused if item.event == "workflow_dispatch"}
+    ids = {
+        item.run_id
+        for item in caused
+        if not item.event or item.event in _RELEASE_WAVE_EVENTS
+    }
     failed = [
         run
         for run in _wave_runs(repo)
-        if str(run.id) in ids
+        if (str(run.id) in ids or run.head_sha == squash)
         and run.status == "completed"
         and run.conclusion == "failure"
     ]

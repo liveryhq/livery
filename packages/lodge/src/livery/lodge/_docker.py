@@ -175,6 +175,7 @@ def render_compose_yaml(
     gitea_runner_version: str = "",
     gitlab_runner_version: str = "",
     admin_password: str = "",
+    require_signin_view: bool = True,
 ) -> str:
     """Render an isolated per-lodge ``compose.yaml`` with no hardcoded amd64 default."""
     project = compose_project(target.name)
@@ -199,7 +200,10 @@ def render_compose_yaml(
                 '      GITEA__actions__ENABLED: "true"\n',
                 '      GITEA__packages__ENABLED: "true"\n',
                 '      GITEA__service__DISABLE_REGISTRATION: "true"\n',
-                '      GITEA__service__REQUIRE_SIGNIN_VIEW: "true"\n',
+                (
+                    "      GITEA__service__REQUIRE_SIGNIN_VIEW:"
+                    f' "{"true" if require_signin_view else "false"}"\n'
+                ),
                 "    extra_hosts:\n",
                 '      - "host.docker.internal:host-gateway"\n',
                 "    ports:\n",
@@ -416,6 +420,39 @@ def _bootstrap_docker_gitea(target: Lodge, url: str) -> str:
     token = minted.stdout.strip().split()[-1]
     target.write_secrets({"FORGE_TOKEN": token, "FORGE_ADMIN_TOKEN": token})
     return token
+
+
+def _ensure_gitlab_runner_tags(url: str, token: str, labels: Sequence[str]) -> None:
+    """Attach *labels* (and ``ubuntu-latest``) to registered GitLab instance runners."""
+    import contextlib
+    import json
+
+    base = url.rstrip("/")
+    headers = {"PRIVATE-TOKEN": token, "Content-Type": "application/json"}
+    tags = list(dict.fromkeys([*labels, "ubuntu-latest"]))
+    with contextlib.suppress(Exception):
+        req = urllib.request.Request(f"{base}/api/v4/runners/all", headers=headers)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            runners = json.loads(resp.read().decode("utf-8"))
+        if isinstance(runners, list):
+            for idx, entry in enumerate(runners):
+                if not isinstance(entry, dict) or "id" not in entry:
+                    continue
+                own_tag = labels[idx] if idx < len(labels) else labels[0]
+                body = json.dumps(
+                    {
+                        "tag_list": list(dict.fromkeys([own_tag, *tags])),
+                        "run_untagged": True,
+                    }
+                ).encode("utf-8")
+                put_req = urllib.request.Request(
+                    f"{base}/api/v4/runners/{entry['id']}",
+                    data=body,
+                    headers=headers,
+                    method="PUT",
+                )
+                with urllib.request.urlopen(put_req, timeout=10):
+                    pass
 
 
 def _bootstrap_docker_gitlab(target: Lodge, url: str) -> str:
@@ -656,6 +693,7 @@ def up_docker(
     offline: bool = False,
     push_config: bool = True,
     seed_config: bool = True,
+    require_signin_view: bool = True,
 ) -> Forge:
     """Bring *target* up in Docker mode (Gitea or GitLab + host/container runners)."""
     if (
@@ -724,6 +762,7 @@ def up_docker(
         gitea_version=versions.get("gitea", ""),
         gitea_runner_version=versions.get("gitea_runner", ""),
         gitlab_runner_version=versions.get("gitlab_runner", ""),
+        require_signin_view=require_signin_view,
     )
     _write_private_text(target.directory / "compose.yaml", compose_text)
 
@@ -832,6 +871,8 @@ def up_docker(
     preview_url, preview_port, _preview_pid = start_preview(target)
 
     labels = [label for _num, _spec, label in indexed_labels]
+    if forge_kind == "gitlab" and labels:
+        _ensure_gitlab_runner_tags(url, token, labels)
     hosts = tuple(dict.fromkeys(spec.arch for spec in specs)) or (this_host(),)
     target.write_meta(
         {

@@ -1245,7 +1245,7 @@ def _refresh_env_tools(
         name for name in here if lock.tools[name].env and (not tools or name in tools)
     )
     if not env_names:
-        if stubs_needed and not tools:
+        if stubs_needed:
             for line in post_sync_tools(root, strict=False, offline=offline):
                 print(line)
         return
@@ -1257,7 +1257,7 @@ def _refresh_env_tools(
             if item.failure:
                 print(f"  tools: could not materialise: {item.failure}")
         stubs_needed = True
-    if stubs_needed and not tools:
+    if stubs_needed:
         for line in post_sync_tools(root, strict=False, offline=offline):
             print(line)
 
@@ -1271,7 +1271,13 @@ def _sync_locked_tools(
     skip: bool = False,
 ) -> None:
     if skip:
+        from livery.toolroom.env import LOCK_FILE
+        from livery.workshop._tools import post_sync_tools
+
         print("  tools: skipped (WORKSHOP_SKIP_TOOLS=1)")
+        if (root / LOCK_FILE).is_file():
+            for line in post_sync_tools(root, strict=False, offline=offline):
+                print(line)
         return
     from livery.workshop._tool_tasks import sync_tools
 
@@ -1307,6 +1313,36 @@ def _prepare_installs(
         sync_phase(packages, root, offline=offline)
 
 
+_SKIPPED_NATIVE_PTH = "_workshop_skipped_native.pth"
+
+
+def _sync_skipped_native_pth(root: Path, skipped: tuple[str, ...]) -> None:
+    """Expose ``src/`` of skipped native members in ``.venv`` for static checkers."""
+    from livery.workshop._packages import discover_packages
+
+    sites = [
+        *(root / ".venv").glob("lib/python*/site-packages"),
+        *(root / ".venv").glob("Lib/site-packages"),
+    ]
+    if not sites:
+        return
+    src_paths: list[str] = []
+    if skipped:
+        skipped_set = frozenset(skipped)
+        src_paths = [
+            (pkg.directory / "src").resolve().as_posix()
+            for pkg in discover_packages(root)
+            if pkg.name in skipped_set and (pkg.directory / "src").is_dir()
+        ]
+    body = "".join(f"{line}\n" for line in src_paths)
+    for site in sites:
+        pth = site / _SKIPPED_NATIVE_PTH
+        if body:
+            pth.write_text(body, encoding="utf-8")
+        else:
+            pth.unlink(missing_ok=True)
+
+
 def _uv_sync(root: Path, flags: tuple[str, ...]) -> tuple[str, ...]:
     """Run ``uv sync``; of the base and the installed set, those whose place it changed.
 
@@ -1324,6 +1360,7 @@ def _uv_sync(root: Path, flags: tuple[str, ...]) -> tuple[str, ...]:
     from livery.workshop._extensions import install_places, stack_names
     from livery.workshop._uv import run_uv
 
+    skipped: tuple[str, ...] = ()
     extra_flags: tuple[str, ...] = ()
     if skip_native_sync():
         skipped = native_members(root)
@@ -1342,6 +1379,7 @@ def _uv_sync(root: Path, flags: tuple[str, ...]) -> tuple[str, ...]:
             )
     before = install_places(stack_names(root))
     run_uv("sync", *flags, *extra_flags, root=root)
+    _sync_skipped_native_pth(root, skipped)
     # The install moves a member stamped to another version to a new
     # dist-info directory, and an entry point scanned before the move
     # names no distribution after it. Every reader that follows, the
@@ -1417,7 +1455,10 @@ def materialise_tools(
         on_host = set(lock.on_host(this_host()))
         scoped = tuple(name for name in names if name in on_host)
         if not scoped:
-            return ["  tools: up to date"]
+            return [
+                "  tools: up to date",
+                *post_sync_tools(root, strict=False, offline=offline),
+            ]
         done = materialise(root, scoped, strict=False, offline=offline)
     else:
         done = materialise(root, strict=False, offline=offline)
@@ -1438,8 +1479,6 @@ def materialise_tools(
     ]
     lines += [f"  tools: {m.note}" for m in done if m.note]
     lines += [f"  tools: could not materialise: {m.failure}" for m in done if m.failure]
-    if names:
-        return lines
     return lines + post_sync_tools(root, strict=False, offline=offline)
 
 

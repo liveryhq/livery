@@ -57,6 +57,10 @@ from livery.extensions.queue._batch import (
     RedTreeRecord,
     batch_provenance_for,
 )
+from livery.extensions.queue._post_merge import (
+    backfill_security_sensitive_prs,
+    post_land_housekeeping,
+)
 from livery.forge import (
     ForgeError,
     Job,
@@ -592,6 +596,7 @@ def _land_batch(
     sleep: Callable[[float], None] = time.sleep,
     downstream_slots: Sequence[BatchState] = (),
     note: str = "",
+    root: Path | None = None,
 ) -> tuple[list[QueueEntry], bool]:
     """Land each member of green *active* in order via ``merge_now``.
 
@@ -615,8 +620,10 @@ def _land_batch(
     else:
         landing = active
 
+    pre_batch_base = landing.base_sha
     expected_main = landing.base_sha
     landed_count = 0
+    landed_shas: list[str] = []
     for index, member in enumerate(landing.members):
         live_pr = repo.pr.get(member.number)
         if live_pr is not None and live_pr.merged:
@@ -624,6 +631,8 @@ def _land_batch(
             current_after = repo.branch_sha(base_branch) or ""
             if current_after:
                 expected_main = current_after
+                if not landed_shas or landed_shas[-1] != current_after:
+                    landed_shas.append(current_after)
             continue
 
         current_main = repo.branch_sha(base_branch) or ""
@@ -720,6 +729,8 @@ def _land_batch(
 
         landed_count += 1
         expected_main = repo.branch_sha(base_branch) or ""
+        if expected_main:
+            landed_shas.append(expected_main)
         landed_detail = f"merged into {base_branch} (batch {landing.batch_id})"
         if note:
             landed_detail = f"{landed_detail} ({note})"
@@ -741,6 +752,17 @@ def _land_batch(
             message=(
                 f"queue: cleared batch {landing.batch_id} (landed {landed_count} PR(s))"
             ),
+        )
+    if landed_count > 0:
+        post_land_housekeeping(
+            repo,
+            root,
+            base_branch=base_branch,
+            pre_batch_base=pre_batch_base,
+            landed_shas=tuple(landed_shas),
+            batch_branch=landing.branch,
+            batch_tip_sha=landing.tip_sha,
+            batch_pushed=landing.pushed,
         )
     return actions, False
 
@@ -767,6 +789,7 @@ def _launch_batch_outcome(
     tree_proved: Callable[[str], bool] | None = None,
     forge_kind: str = "",
     sleep: Callable[[float], None] = time.sleep,
+    root: Path | None = None,
 ) -> tuple[BatchState | None, bool]:
     """Synthesize a candidate batch, applying known-red and proved-tree fast-paths.
 
@@ -901,6 +924,7 @@ def _launch_batch_outcome(
                 sleep=sleep,
                 downstream_slots=(),
                 note="proved-tree fast-path",
+                root=root,
             )
             actions.extend(landed_actions)
             return None, aborted
@@ -978,6 +1002,7 @@ def _launch_batch(
     tree_proved: Callable[[str], bool] | None = None,
     forge_kind: str = "",
     sleep: Callable[[float], None] = time.sleep,
+    root: Path | None = None,
 ) -> BatchState | None:
     """Synthesize, record provenance, push, and persist a new active batch slot."""
     launched, _aborted = _launch_batch_outcome(
@@ -1001,6 +1026,7 @@ def _launch_batch(
         tree_proved=tree_proved,
         forge_kind=forge_kind,
         sleep=sleep,
+        root=root,
     )
     return launched
 
@@ -1298,6 +1324,7 @@ def _fill_speculative_slots(
             tree_proved=tree_proved,
             forge_kind=forge_kind,
             sleep=sleep,
+            root=root,
         )
         if launched is None:
             break
@@ -1363,6 +1390,10 @@ def batched_queue_tick(
                 repo, label=label, urgent_label=urgent_label, base_branch=base_branch
             )
         )
+        for line in backfill_security_sensitive_prs(
+            repo, root, queued, base_branch=base_branch
+        ):
+            print(line)
         inherited_parent_batch = ""
         inherited_extra_bases: tuple[str, ...] = ()
 
@@ -1384,6 +1415,7 @@ def batched_queue_tick(
                     forge_kind=forge_kind,
                     sleep=pause,
                     downstream_slots=downstream,
+                    root=root,
                 )
                 actions.extend(landed_actions)
                 queued = _prune_queued(
@@ -1474,6 +1506,7 @@ def batched_queue_tick(
                     sleep=pause,
                     downstream_slots=downstream,
                     note="proved-tree fast-path",
+                    root=root,
                 )
                 actions.extend(landed_actions)
                 queued = _prune_queued(
@@ -1536,6 +1569,7 @@ def batched_queue_tick(
                     sleep=pause,
                     downstream_slots=downstream,
                     note=verdict.note,
+                    root=root,
                 )
                 actions.extend(landed_actions)
                 queued = _prune_queued(
@@ -1869,6 +1903,7 @@ def batched_queue_tick(
                     tree_proved=check_tree_proved,
                     forge_kind=forge_kind,
                     sleep=pause,
+                    root=root,
                 )
                 queued = _prune_queued(queued, actions[before_len:])
                 if launched_left is not None or aborted_left:
@@ -1972,6 +2007,15 @@ def batched_queue_tick(
                             actions=tuple(actions), remaining=_remaining_ids()
                         )
                 else:
+                    if root is not None and (root / ".git").exists():
+                        post_base = repo.branch_sha(base_branch) or ""
+                        post_land_housekeeping(
+                            repo,
+                            root,
+                            base_branch=base_branch,
+                            pre_batch_base=base_sha,
+                            landed_shas=(post_base,) if post_base else (),
+                        )
                     merged_entry = QueueEntry(
                         pr_number=pr.number,
                         action="merged",
@@ -2024,6 +2068,7 @@ def batched_queue_tick(
                 tree_proved=check_tree_proved,
                 forge_kind=forge_kind,
                 sleep=pause,
+                root=root,
             )
             queued = _prune_queued(queued, actions[before_launch:])
             if aborted:

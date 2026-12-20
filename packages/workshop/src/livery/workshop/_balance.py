@@ -149,11 +149,27 @@ COMMENTS = {
 }
 
 _DISPLAY = re.compile(
-    r"^check \((?P<os>[^,()]+), (?P<version>[^,()]+)(?:, (?P<shard>\d+)of\d+)?\)$"
+    r"^test \((?P<os>[^,()]+), (?P<version>[^,()]+)(?:, (?P<shard>\d+)of\d+)?\)$"
 )
 _LABEL = re.compile(
-    r"^check-(?P<os>.+?)-(?P<version>\d+(?:\.\d+)*)(?:-(?P<shard>\d+)of\d+)?$"
+    r"^test-(?P<os>.+?)-(?P<version>\d+(?:\.\d+)*)(?:-(?P<shard>\d+)of\d+)?$"
 )
+
+
+def static_wall_seconds(rows: Sequence[Mapping[str, Any]]) -> float:
+    """Median wall time in seconds of the unsharded ``static`` job across *rows*."""
+    walls: list[float] = []
+    for row in rows:
+        jobs = row.get("jobs")
+        if not isinstance(jobs, Mapping):
+            continue
+        static_job = jobs.get("static")
+        if not isinstance(static_job, Mapping):
+            continue
+        raw_wall = static_job.get("wall")
+        if isinstance(raw_wall, (int, float)) and not isinstance(raw_wall, bool):
+            walls.append(float(raw_wall))
+    return round(statistics.median(walls), 1) if walls else 0.0
 
 
 @dataclass(frozen=True)
@@ -891,7 +907,7 @@ def split_advisories(
     for reading in measured:
         if reading.os not in runners or split_threshold_seconds(reading.os) is None:
             continue
-        leg = f"check-{reading.os}-{reading.python}"
+        leg = f"test-{reading.os}-{reading.python}"
         slug = git.slug(leg)
         if slug not in seen_slugs:
             seen_slugs.add(slug)

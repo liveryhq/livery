@@ -796,7 +796,7 @@ def test_installed_platform_independent_step_declarations() -> None:
     from livery.workshop._extensions import installed_declaration
 
     # Built-in steps in workshop base.
-    assert _steps.step_for("drift.check").platform_independent is False
+    assert _steps.step_for("drift.check").platform_independent is True
     for name in (
         "provenance.check",
         "security.check",

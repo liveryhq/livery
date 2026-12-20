@@ -16,7 +16,7 @@ import pytest
 
 from livery import git
 from livery.footman import Failed
-from livery.forge import Job, Label, RepoConfig, Run
+from livery.forge import Label, RepoConfig, Run
 from livery.forge.testing import FakeForge
 from livery.workshop_e2e import _e2e, _e2e_rows
 from workshop_installed import skip_unless_installed
@@ -342,78 +342,122 @@ def test_completed_red_run_refuses_green_and_timeout_then_accepts_failure() -> N
     assert red.conclusion == "failure"
 
 
-def test_require_main_check_never_refuses_ran_checks_then_accepts_skip(
+def _seed_promoted_main_refs(
+    work: Path, sha: str, *, leg: str = "test-ubuntu-latest-3.14"
+) -> None:
+    """Write promoted ``proved/main/<leg>`` and coverage main refs."""
+    from livery.workshop import _ci_context, _proved, state_store
+
+    run = _ci_context.RunContext("gitea", "77", "workflow_dispatch", "refs/heads/main")
+    orig_ctx = _ci_context.run_context
+    _ci_context.run_context = lambda environ=None: run
+    try:
+        store = state_store(work)
+        obs = _proved.Observation(
+            step="test.pytest",
+            target="packages/loop-echo",
+            verdict=_proved.GREEN,
+            fingerprint="fp-1",
+            platform=_proved.Platform(os="Linux", image="img", python="3.14.0"),
+            run="77",
+            sha=sha,
+            branch="main",
+        )
+        assert _proved.write_observations(work, [obs], base="main", leg=leg) == ""
+        cov_series = _e2e_rows.COVERAGE_RECORD.series("main", leg)
+        assert (
+            cov_series.put(
+                store,
+                {
+                    "packages-loop-echo.json": {
+                        "unit": "packages/loop-echo",
+                        "run": "77",
+                        "sha": sha,
+                        "closure": "c1",
+                        "when": "2026-12-20T00:00:00+00:00",
+                    }
+                },
+                message="coverage: promote main",
+            )
+            == ""
+        )
+    finally:
+        _ci_context.run_context = orig_ctx
+
+
+def test_require_main_check_never_refuses_push_runs_or_unpromoted_refs_then_passes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    run = Run(42, "ci.yml", "a" * 40, "push", "completed", "success")
-    repo = FakeForge().create_repo(_e2e.E2E_OWNER, _e2e.E2E_REPO, private=False)
+    """Under ``main-check = 'never'``, zero ci.yml/queue.yml push runs boot on main."""
+    _origin, work = _init_origin_and_clone(tmp_path)
+    sha = git.head_sha(work)
+    fake = FakeForge()
+    repo = fake.create_repo(_e2e.E2E_OWNER, _e2e.E2E_REPO, private=False)
 
-    # Refusal 1: forge reports a check job that actually ran and succeeded.
-    ran_jobs = (
-        Job(1, "check (ubuntu-latest, 3.14)", "completed", "success"),
-        Job(2, "gate", "completed", "success"),
+    # Refusal 1: ci.yml triggered on push to main.
+    fake.add_workflow_run(
+        _e2e.E2E_OWNER,
+        _e2e.E2E_REPO,
+        sha,
+        workflow="ci.yml",
+        event="push",
+        status="completed",
+        conclusion="success",
     )
-    monkeypatch.setattr(_e2e, "_completed_run", lambda *a, **kw: (run, ran_jobs))
-    with pytest.raises(Failed, match="executed check job"):
-        _e2e._require_main_check_never(repo, tmp_path, "a" * 40)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(Failed, match=r"ci\.yml triggered on push to main"):
+        _e2e._require_main_check_never(repo, work, sha)  # pyright: ignore[reportPrivateUsage]
 
-    # Refusal 2: forge shows check skipped, but metrics row recorded packages run.
-    skipped_jobs = (
-        Job(1, "check (ubuntu-latest, 3.14)", "completed", "skipped"),
-        Job(2, "gate", "completed", "success"),
+    # Refusal 2: queue.yml triggered on push to main.
+    fake2 = FakeForge()
+    repo2 = fake2.create_repo(_e2e.E2E_OWNER, _e2e.E2E_REPO, private=False)
+    fake2.add_workflow_run(
+        _e2e.E2E_OWNER,
+        _e2e.E2E_REPO,
+        sha,
+        workflow="queue.yml",
+        event="push",
+        status="completed",
+        conclusion="success",
     )
-    monkeypatch.setattr(_e2e, "_completed_run", lambda *a, **kw: (run, skipped_jobs))
-    bad_facts = _e2e_rows.RunFacts(
-        "42",
-        {
-            "check (ubuntu-latest, 3.14)": _e2e_rows.LegFacts(
-                "check (ubuntu-latest, 3.14)",
-                "full",
-                ("packages/loop-echo",),
-                "",
-                "check-ubuntu-latest-3.14",
-                ("check",),
-            )
-        },
-        {},
-    )
-    monkeypatch.setattr(_e2e, "run_facts", lambda root, run_id: bad_facts)
-    with pytest.raises(Failed, match="recorded check units"):
-        _e2e._require_main_check_never(repo, tmp_path, "a" * 40)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(Failed, match=r"queue\.yml triggered on push to main"):
+        _e2e._require_main_check_never(repo2, work, sha)  # pyright: ignore[reportPrivateUsage]
 
-    # Refusal 3: metrics row carries check shard_jobs.
-    shard_facts = _e2e_rows.RunFacts(
-        "42", {}, {}, shard_jobs=("check (ubuntu-latest, 3.14, 1of2)",)
+    # Refusal 3: zero ci.yml/queue.yml push runs, but proved/main not promoted.
+    fake3 = FakeForge()
+    repo3 = fake3.create_repo(_e2e.E2E_OWNER, _e2e.E2E_REPO, private=False)
+    # A direct push-triggered release.yml run on the same SHA is allowed!
+    fake3.add_workflow_run(
+        _e2e.E2E_OWNER,
+        _e2e.E2E_REPO,
+        sha,
+        workflow="release.yml",
+        event="push",
+        status="completed",
+        conclusion="success",
     )
-    monkeypatch.setattr(_e2e, "run_facts", lambda root, run_id: shard_facts)
-    with pytest.raises(Failed, match="recorded check units"):
-        _e2e._require_main_check_never(repo, tmp_path, "a" * 40)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(Failed, match="queue did not promote proved/main directly"):
+        _e2e._require_main_check_never(repo3, work, sha)  # pyright: ignore[reportPrivateUsage]
 
-    # Happy path (Gitea/GitHub shape: check skipped, gate ran, no check units).
-    clean_facts = _e2e_rows.RunFacts(
-        "42",
-        {
-            "gate": _e2e_rows.LegFacts("gate", "unknown", (), "", "", ("ci.verdict",)),
-        },
-        {},
+    # Refusal 4: proved/main promoted, but proved-parts/coverage/main missing.
+    monkeypatch.setattr(
+        _e2e,
+        "promoted_main_legs",
+        lambda root: (("static", "test-ubuntu-latest-3-14"), ()),
     )
-    monkeypatch.setattr(_e2e, "run_facts", lambda root, run_id: clean_facts)
-    _e2e._require_main_check_never(repo, tmp_path, "a" * 40)  # pyright: ignore[reportPrivateUsage]
-    assert "main-check=never: proven on main's push run 42" in capsys.readouterr().out
+    with pytest.raises(
+        Failed, match="queue did not promote proved-parts/coverage/main directly"
+    ):
+        _e2e._require_main_check_never(repo3, work, sha)  # pyright: ignore[reportPrivateUsage]
 
-    # Refusal 3b: GitLab parallel: matrix check job also refuses.
-    gitlab_bad_jobs = (
-        Job(1, "check: [1of2]", "completed", "success"),
-        Job(2, "gate", "completed", "success"),
-    )
-    monkeypatch.setattr(_e2e, "_completed_run", lambda *a, **kw: (run, gitlab_bad_jobs))
-    with pytest.raises(Failed, match="check: \\[1of2\\]"):
-        _e2e._require_main_check_never(repo, tmp_path, "a" * 40)  # pyright: ignore[reportPrivateUsage]
-
-    # Happy path (GitLab shape: check omitted from pipeline altogether, gate ran).
-    gitlab_jobs = (Job(2, "gate", "completed", "success"),)
-    monkeypatch.setattr(_e2e, "_completed_run", lambda *a, **kw: (run, gitlab_jobs))
-    _e2e._require_main_check_never(repo, tmp_path, "a" * 40)  # pyright: ignore[reportPrivateUsage]
+    # Happy path: zero ci.yml/queue.yml push runs (release.yml push allowed)
+    # and both proved/main and proved-parts/coverage/main promoted on origin.
+    monkeypatch.undo()
+    _seed_promoted_main_refs(work, sha)
+    _e2e._require_main_check_never(repo3, work, sha)  # pyright: ignore[reportPrivateUsage]
+    out = capsys.readouterr().out
+    assert "zero ci.yml/queue.yml push runs on main" in out
+    assert "proved/main (test-ubuntu-latest-3-14)" in out
+    assert "proved-parts/coverage/main (test-ubuntu-latest-3-14)" in out
 
 
 def test_linear_squashes_refuses_stalled_merge_commit_evicted_and_wrong_order(
@@ -596,6 +640,7 @@ def test_drive_queue_evicts_conflicting_pr_and_lands_valid_prs_with_real_queue_t
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     skip_unless_installed("queue")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     from livery.extensions.queue import queue_tick
 
     fake = FakeForge()
@@ -664,6 +709,7 @@ def test_prove_queue_end_to_end_lands_two_fifo_evicts_red_and_skips_main_check(
 ) -> None:
     """Full ``--scenario=queue`` rehearsal across Gitea and GitLab on FakeForge."""
     skip_unless_installed("queue")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     from livery.extensions.queue import queue_tick
 
     origin, work = _init_origin_and_clone(tmp_path)
@@ -704,7 +750,7 @@ def test_prove_queue_end_to_end_lands_two_fifo_evicts_red_and_skips_main_check(
     monkeypatch.setattr(_e2e, "_pr_comments", lambda k, n: tuple(state.prs[n].comments))
 
     # Intercept FakeForge's merge_now & update_branch to mirror real git
-    # single-parent squashes into origin.git and emit main's push run.
+    # single-parent squashes into origin.git with zero main ci.yml/queue.yml runs.
     real_merge_now = repo.pr.merge_now
     real_update_branch = repo.pr.update_branch
 
@@ -719,10 +765,10 @@ def test_prove_queue_end_to_end_lands_two_fifo_evicts_red_and_skips_main_check(
             origin, tmp_path, pr_state.head_branch, title, message
         )
         state.branches["main"] = squash_sha
-        fake.push(
-            _e2e.E2E_OWNER, _e2e.E2E_REPO, "main", outcome="success", sha=squash_sha
-        )
-        fake.settle(_e2e.E2E_OWNER, _e2e.E2E_REPO, squash_sha)
+        # Under main-check = "never", neither ci.yml nor queue.yml triggers on
+        # push: [main]; queue promotes proved/main and proved-parts/coverage/main
+        # directly upon landing.
+        _seed_promoted_main_refs(work, squash_sha)
 
     def mirrored_update(number: int) -> None:
         pr_state = state.prs[number]
@@ -747,35 +793,6 @@ def test_prove_queue_end_to_end_lands_two_fifo_evicts_red_and_skips_main_check(
 
     monkeypatch.setattr(repo.pr, "merge_now", mirrored_merge)
     monkeypatch.setattr(repo.pr, "update_branch", mirrored_update)
-
-    # Mock checks.jobs for main push runs: Gitea skips check job; GitLab omits it.
-    real_jobs = repo.checks.jobs
-
-    def shaped_jobs(run_id: int) -> tuple[Job, ...]:
-        run_state = state.runs[run_id]
-        if run_state.event == "push":
-            if kind == "gitea":
-                return (
-                    Job(9001, "check (ubuntu-latest, 3.14)", "completed", "skipped"),
-                    Job(9002, "gate", "completed", "success"),
-                )
-            return (Job(9002, "gate", "completed", "success"),)
-        return real_jobs(run_id)
-
-    monkeypatch.setattr(repo.checks, "jobs", shaped_jobs)
-    monkeypatch.setattr(
-        _e2e,
-        "run_facts",
-        lambda root, run_id: _e2e_rows.RunFacts(
-            str(run_id),
-            {
-                "gate": _e2e_rows.LegFacts(
-                    "gate", "unknown", (), "", "", ("ci.verdict",)
-                )
-            },
-            {},
-        ),
-    )
 
     # On GitLab, translate FakeForge's neutral hold tokens to GitLab's verbatim
     # detailed_merge_status values so classify_gitlab_detailed_status is exercised.
@@ -829,6 +846,7 @@ def test_release_act_with_queue_lands_urgent_ahead_of_normal_pr(
 ) -> None:
     """Full queue-enabled ``--scenario=release`` rehearsal across Gitea & GitLab."""
     skip_unless_installed("queue")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     from livery.extensions.queue import queue_tick
 
     origin, work = _init_origin_and_clone(tmp_path)
@@ -889,10 +907,9 @@ def test_release_act_with_queue_lands_urgent_ahead_of_normal_pr(
             origin, tmp_path, pr_state.head_branch, title, message
         )
         state.branches["main"] = squash_sha
-        fake.push(
-            _e2e.E2E_OWNER, _e2e.E2E_REPO, "main", outcome="success", sha=squash_sha
-        )
-        fake.settle(_e2e.E2E_OWNER, _e2e.E2E_REPO, squash_sha)
+        # Under main-check = "never", ci.yml and queue.yml do not run on
+        # push: [main]; queue promotes proved/main directly.
+        _seed_promoted_main_refs(work, squash_sha)
 
     def mirrored_update(number: int) -> None:
         pr_state = state.prs[number]
@@ -935,10 +952,10 @@ def test_release_act_with_queue_lands_urgent_ahead_of_normal_pr(
 
     def fake_loop_fm(root: Path, *args: str, **kw: object) -> int:
         if args[0] == "workflow.release":
-            # Prepare release branch with Changelog-At: in PR body and open PR.
+            # Prepare release branch with .release-manifests/ and Changelog-At:.
             git.switch_new(root, release_branch, base_sha)
-            (root / ".workshop").mkdir(exist_ok=True)
-            (root / ".workshop" / "release-manifest.json").write_text(
+            (root / ".release-manifests").mkdir(exist_ok=True)
+            (root / ".release-manifests" / "wave.json").write_text(
                 '{"schema": 1, "members": []}\n', encoding="utf-8"
             )
             git.commit_all(root, f"{release_title}\n\n{release_body}")
@@ -970,7 +987,8 @@ def test_release_act_with_queue_lands_urgent_ahead_of_normal_pr(
         watched_shas.append(sha)
 
     monkeypatch.setattr(_e2e, "_watch", fake_watch)
-    wave_run = Run(77, "release.yml", "f" * 40, "push", "completed", "success")
+    wave_event = "push" if kind == "gitea" else "workflow_dispatch"
+    wave_run = Run(77, "release.yml", "f" * 40, wave_event, "completed", "success")
     monkeypatch.setattr(
         "livery.workshop.trigger_runs", lambda r, point, root, limit=1: (wave_run,)
     )
@@ -978,24 +996,6 @@ def test_release_act_with_queue_lands_urgent_ahead_of_normal_pr(
     monkeypatch.setattr(_e2e, "_serving_probe", lambda root: lambda name: ("0.1.0",))
     monkeypatch.setattr(_e2e, "_tag_on_remote", lambda root, tag: True)
     monkeypatch.setattr(_e2e, "_require_receipt_protected", lambda root, tag, k: None)
-    monkeypatch.setattr(
-        repo.checks,
-        "jobs",
-        lambda run_id: (Job(9002, "gate", "completed", "success"),),
-    )
-    monkeypatch.setattr(
-        _e2e,
-        "run_facts",
-        lambda root, run_id: _e2e_rows.RunFacts(
-            str(run_id),
-            {
-                "gate": _e2e_rows.LegFacts(
-                    "gate", "unknown", (), "", "", ("ci.verdict",)
-                )
-            },
-            {},
-        ),
-    )
 
     _e2e._release_act(work, kind, with_queue=True)  # pyright: ignore[reportPrivateUsage]
     out = capsys.readouterr().out
@@ -1129,36 +1129,6 @@ def test_ensure_members_with_queue_submits_no_follow_and_drives_queue(
     assert driven == [(1,)]
 
 
-def test_require_main_check_never_accepts_absent_metrics_row_when_checks_skipped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Under `main-check = 'never'`, skipped check jobs write no metrics row."""
-    from livery.forge import Job, Run
-    from livery.forge.testing import FakeForge
-
-    fake = FakeForge()
-    fake.create_repo(_e2e.E2E_OWNER, _e2e.E2E_REPO)
-    repo = fake.repository(_e2e.E2E_OWNER, _e2e.E2E_REPO)
-    sha = "b" * 40
-    run = Run(39, "ci.yml", sha, "push", "completed", "success")
-    jobs = (
-        Job(1, "check (1of2)", "completed", "skipped"),
-        Job(2, "check (2of2)", "completed", "skipped"),
-        Job(3, "gate", "completed", "success"),
-    )
-    monkeypatch.setattr(_e2e, "_completed_run", lambda *a, **k: (run, jobs))
-
-    def missing_row(_root: Path, run_id: int | str) -> object:
-        raise Failed(
-            f"run {run_id}: no row 00000000000000000039.json on refs/workshop/metrics;"
-            " the gate job's collect did not write the run's row"
-        )
-
-    monkeypatch.setattr(_e2e, "run_facts", missing_row)
-    _e2e._require_main_check_never(repo, tmp_path, sha)  # pyright: ignore[reportPrivateUsage]
-    assert "all check jobs skipped" in capsys.readouterr().out
-
-
 # --- batched queue scenario selection, refusals, and offline rehearsals -------
 
 
@@ -1244,9 +1214,10 @@ def test_queue_batched_scenario_selection_contract_and_eat_dev_wheels(
 
 
 def test_queue_batched_assertions_refuse_leaked_branch_bad_stamps_and_skip_ci(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Refusal tests for batched e2e invariants: leaked branches, stamps, skip-ci."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     from livery.workshop import (
         QUEUE_BRANCH_PREFIX,
         ProvedTree,
@@ -1405,6 +1376,7 @@ def test_prove_queue_batched_end_to_end_preempts_bisects_stamps_and_skips_main_c
     ``stamp_batch_proved_trees`` into ``refs/workshop/proved/trees``.
     """
     skip_unless_installed("queue")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     from livery.extensions.queue import queue_tick
     from livery.workshop import (
         QUEUE_BRANCH_PREFIX,
@@ -1442,10 +1414,10 @@ def test_prove_queue_batched_end_to_end_preempts_bisects_stamps_and_skips_main_c
     fake.push(_e2e.E2E_OWNER, _e2e.E2E_REPO, "main", outcome="success", sha=base_sha)
     fake.settle(_e2e.E2E_OWNER, _e2e.E2E_REPO, base_sha)
 
-    # Track real batch CI runs, cancellations, and main push runs.
+    # Track real batch CI runs, cancellations, and landed main tips.
     seen_batch_shas: set[str] = set()
     cancelled_runs: list[int] = []
-    main_push_shas: list[str] = []
+    main_tip_shas: list[str] = []
     first_batch_pending = True
 
     orig_cancel = repo.checks.cancel_run
@@ -1486,45 +1458,13 @@ def test_prove_queue_batched_end_to_end_preempts_bisects_stamps_and_skips_main_c
             origin, tmp_path, pr_state.head_branch, title, message
         )
         state.branches["main"] = squash_sha
-        # Mirror forge [skip ci] semantics: intermediate batch commits with
-        # [skip ci] boot zero push runs on main.
+        # Under main-check = "never", zero ci.yml/queue.yml push runs boot on
+        # main; queue promotes proved/main directly at each non-[skip ci] tip.
         if "[skip ci]" not in message.lower():
-            main_push_shas.append(squash_sha)
-            fake.push(
-                _e2e.E2E_OWNER, _e2e.E2E_REPO, "main", outcome="success", sha=squash_sha
-            )
-            fake.settle(_e2e.E2E_OWNER, _e2e.E2E_REPO, squash_sha)
+            main_tip_shas.append(squash_sha)
+            _seed_promoted_main_refs(work, squash_sha)
 
     monkeypatch.setattr(repo.pr, "merge_now", mirrored_merge)
-
-    # Main push runs execute zero check legs (Gitea skips check; GitLab omits it).
-    real_jobs = repo.checks.jobs
-
-    def shaped_jobs(run_id: int) -> tuple[Job, ...]:
-        run_state = state.runs[run_id]
-        if run_state.event == "push" and run_state.head_sha in main_push_shas:
-            if kind == "gitea":
-                return (
-                    Job(9001, "check (ubuntu-latest, 3.14)", "completed", "skipped"),
-                    Job(9002, "gate", "completed", "success"),
-                )
-            return (Job(9002, "gate", "completed", "success"),)
-        return real_jobs(run_id)
-
-    monkeypatch.setattr(repo.checks, "jobs", shaped_jobs)
-    monkeypatch.setattr(
-        _e2e,
-        "run_facts",
-        lambda root, run_id: _e2e_rows.RunFacts(
-            str(run_id),
-            {
-                "gate": _e2e_rows.LegFacts(
-                    "gate", "unknown", (), "", "", ("ci.verdict",)
-                )
-            },
-            {},
-        ),
-    )
 
     if kind == "gitlab":
         real_hold = repo.pr.merge_hold
@@ -1632,9 +1572,15 @@ def test_prove_queue_batched_end_to_end_preempts_bisects_stamps_and_skips_main_c
 
     # Urgent preemption actually cancelled the in-flight normal batch run!
     assert len(cancelled_runs) >= 1
-    # Only 2 push runs booted on main: urgent PR #4 and batch tip PR #2
-    # (intermediate PR #1 carried [skip ci] and booted zero main push runs!).
-    assert len(main_push_shas) == 2
+    # 2 non-[skip ci] tips landed (urgent PR #4 and batch tip PR #2), and
+    # neither booted any ci.yml/queue.yml push run on main!
+    assert len(main_tip_shas) == 2
+    for sha in main_tip_shas:
+        assert not [
+            r
+            for r in repo.checks.runs(head_sha=sha)
+            if r.event == "push" and r.workflow.endswith(("ci.yml", "queue.yml"))
+        ]
     # Verify final PR states on forge: PR #4, #1, #2 Merged; PR #3 evicted/closed.
     assert state.prs[4].merged is True
     assert state.prs[1].merged is True

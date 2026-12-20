@@ -231,4 +231,4 @@ def test_workspace_without_extension_has_no_parts_in_current_keys(
     """An unlisted extension is absent from current_parts_keys."""
     work = _repo(tmp_path)
     keys = _proved.current_parts_keys(work)
-    assert keys == {("python", "main", "check-ubuntu-latest-3-14")}
+    assert keys == {("python", "main", "test-ubuntu-latest-3-14")}

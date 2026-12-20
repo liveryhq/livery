@@ -392,7 +392,7 @@ def test_a_coverage_listing_with_no_measurer_is_dormant_and_named(
     assert _extensions.dormancy(root) == {}
     with footman_registry.capture():
         _extensions.mount_extensions(root)
-    assert joined() == [("check", ("coverage.leg",)), ("gate", ("coverage.union",))]
+    assert joined() == [("test", ("coverage.leg",)), ("gate", ("coverage.union",))]
     assert not [
         line for line in _extensions.describe_extensions(root) if "dormant" in line
     ]

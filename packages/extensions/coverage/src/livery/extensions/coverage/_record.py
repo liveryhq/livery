@@ -264,7 +264,7 @@ class Leg:
 
     Attributes:
         key: The leg's part of the per-run key, as its ref spells it.
-        label: The leg's label (``check-ubuntu-latest-3.14``), the key
+        label: The leg's label (``test-ubuntu-latest-3.14``), the key
             of its record.
         scope: The scope the leg's gate ran, as its marker named it.
         packages: The packages whose suites a narrowed leg ran.
@@ -1366,6 +1366,8 @@ def run_legs(root: Path, run: RunContext) -> tuple[list[Leg], str]:
     del run
     legs: list[Leg] = []
     for slug, leg_dir in run_leg_dirs(root):
+        if slug == "static":
+            continue
         found, why = read_leg_json(leg_dir, RUN_FILE)
         if why:
             legs.append(Leg(slug, "", "", (), {}, why=why))

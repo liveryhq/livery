@@ -63,9 +63,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parsed = parser.parse_args(list(argv) if argv is not None else None)
     github_output = bool(os.environ.get("GITHUB_OUTPUT", "").strip())
     defer = github_output and not parsed.receipts_only
+    root_path = Path(parsed.root).resolve()
     try:
         outcome = isolated_publish_wave(
-            Path(parsed.root).resolve(),
+            root_path,
             ref=parsed.ref
             or os.environ.get("TARGET_REF", "")
             or os.environ.get("ref", ""),  # noqa: SIM112
@@ -83,6 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "pending_receipts",
             "true" if outcome.deferred_receipts else "false",
         )
+        _flush_release_traces_and_about(root_path)
     if parsed.receipts_only:
         print(f"  receipts: {len(outcome.receipts)} member(s) verified and tagged")
     elif outcome.deferred_receipts:
@@ -93,6 +95,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         print(f"  wave: {len(outcome.receipts)} member(s) published")
     return 0
+
+
+def _flush_release_traces_and_about(root: Path) -> None:
+    """Best-effort push of spooled ``release`` ``build`` traces and ``ABOUT``."""
+    try:
+        from livery.workshop._contract import load_contract_unjudged
+        from livery.workshop._traces import about, push_spooled, release_spool_dir
+
+        contract = load_contract_unjudged(root / "workshop.toml")
+        ci_tbl = contract.get("ci") or {}
+        if bool(ci_tbl.get("profile", False)) and release_spool_dir(root).is_dir():
+            line = push_spooled(root)
+            if line:
+                print(f"  {line}")
+        about_line = about(root)
+        if about_line:
+            print(f"  {about_line}")
+    except Exception as error:
+        print(f"  profile: release trace/about flush skipped ({error})")
 
 
 if __name__ == "__main__":

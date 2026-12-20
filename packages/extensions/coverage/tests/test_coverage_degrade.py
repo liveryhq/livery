@@ -41,13 +41,13 @@ def test_expected_legs_excludes_degraded_runner_from_due_on_pr_only(
     )
     every, due = coverage_union.expected_legs(tmp_path, pr_run)
     assert every == [
-        "check-ubuntu-latest-3.14",
-        "check-macos-latest-3.14",
-        "check-windows-latest-3.14",
+        "test-ubuntu-latest-3.14",
+        "test-macos-latest-3.14",
+        "test-windows-latest-3.14",
     ]
     assert due == [
-        "check-ubuntu-latest-3.14",
-        "check-windows-latest-3.14",
+        "test-ubuntu-latest-3.14",
+        "test-windows-latest-3.14",
     ]
 
     # Non-PR events (push, schedule, workflow_dispatch) expect every leg.
@@ -90,9 +90,9 @@ def test_expected_legs_honors_planned_degraded_runners_after_ttl_expiry(
         head_ref="feat/x",
     )
     every, due = coverage_union.expected_legs(tmp_path, pr_run)
-    assert "check-macos-latest-3.14" in every
-    assert "check-macos-latest-3.14" not in due
-    assert due == ["check-ubuntu-latest-3.14", "check-windows-latest-3.14"]
+    assert "test-macos-latest-3.14" in every
+    assert "test-macos-latest-3.14" not in due
+    assert due == ["test-ubuntu-latest-3.14", "test-windows-latest-3.14"]
 
 
 def test_expected_legs_excludes_degraded_runner_on_queue_batch_push(
@@ -112,8 +112,8 @@ def test_expected_legs_excludes_degraded_runner_on_queue_batch_push(
         head_ref="",
     )
     every, due = coverage_union.expected_legs(tmp_path, batch_run)
-    assert "check-macos-latest-3.14" in every
+    assert "test-macos-latest-3.14" in every
     assert due == [
-        "check-ubuntu-latest-3.14",
-        "check-windows-latest-3.14",
+        "test-ubuntu-latest-3.14",
+        "test-windows-latest-3.14",
     ]

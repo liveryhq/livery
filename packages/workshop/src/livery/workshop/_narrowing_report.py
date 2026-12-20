@@ -399,7 +399,7 @@ def pick_default_leg(legs: Sequence[str]) -> str:
 
     def _rank(name: str) -> tuple[int, str]:
         low = name.lower()
-        is_check = low.startswith("check-")
+        is_check = low.startswith("test-")
         is_linux = "ubuntu" in low or "linux" in low
         if is_check and is_linux:
             return (0, name)

@@ -267,7 +267,7 @@ def test_the_leg_can_be_named_by_the_caller_that_spawned_it(
     """
     _in_ci(monkeypatch, run="12", leg="")
     monkeypatch.delenv(_ci_context.LEG_VARIABLE, raising=False)
-    line = _traces.push(work, _trace_file(work), job="check (ubuntu-latest, 3.14)")
+    line = _traces.push(work, _trace_file(work), job="test (ubuntu-latest, 3.14)")
     assert (
         line
         == f"profile: {_ci_context.LEG_VARIABLE} names no leg; the trace is not pushed"
@@ -275,10 +275,10 @@ def test_the_leg_can_be_named_by_the_caller_that_spawned_it(
     named = _traces.push(
         work,
         _trace_file(work),
-        job="check (ubuntu-latest, 3.14)",
-        leg="check-ubuntu-latest-3-14",
+        job="test (ubuntu-latest, 3.14)",
+        leg="test-ubuntu-latest-3-14",
     )
-    assert "pushed to refs/workshop-trace/run/12/check-ubuntu-latest-3-14" in named
+    assert "pushed to refs/workshop-trace/run/12/test-ubuntu-latest-3-14" in named
 
 
 def test_a_trace_that_was_never_written_is_named(
@@ -320,13 +320,13 @@ def test_a_push_origin_refuses_is_named_and_decides_nothing(
 def test_the_trace_lands_on_the_run_s_ref_and_no_mirror_brings_it(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _in_ci(monkeypatch, run="41", leg="check-ubuntu-latest-3.14")
+    _in_ci(monkeypatch, run="41", leg="test-ubuntu-latest-3.14")
     trace = _trace_file(work)
     line = _traces.push(work, trace)
-    ref = _traces.TRACES.series("41", "check-ubuntu-latest-3.14").ref
+    ref = _traces.TRACES.series("41", "test-ubuntu-latest-3.14").ref
     # The family spells every key part ref-safe, so the leg's dotted
     # python arrives as a dash.
-    assert ref == "refs/workshop-trace/run/41/check-ubuntu-latest-3-14"
+    assert ref == "refs/workshop-trace/run/41/test-ubuntu-latest-3-14"
     assert ref in line
     found = git.read(state_store(work), ref)
     assert not found.failed and found.files is not None
@@ -915,8 +915,8 @@ def test_a_matrix_leg_joins_its_job_by_the_name_the_forge_uses(
 ) -> None:
     """A ref's key and its job's name are different spellings of one leg.
 
-    The runner labels a leg ``check-ubuntu-latest-3.14`` and the forge lists
-    the job as ``check (ubuntu-latest, 3.14)``. Joining on a slug of either
+    The runner labels a leg ``test-ubuntu-latest-3.14`` and the forge lists
+    the job as ``test (ubuntu-latest, 3.14)``. Joining on a slug of either
     matched nothing, so every matrix leg's own trace was dropped on the floor
     while the skeleton looked complete. The name is written down beside the
     trace and joined on.
@@ -926,11 +926,11 @@ def test_a_matrix_leg_joins_its_job_by_the_name_the_forge_uses(
     from livery.forge import Repository
 
     began = "2026-09-27T10:00:00Z"
-    forge_name = "check (ubuntu-latest, 3.14)"
+    forge_name = "test (ubuntu-latest, 3.14)"
     _pushed(
         work,
         monkeypatch,
-        leg="check-ubuntu-latest-3.14",
+        leg="test-ubuntu-latest-3.14",
         origin=_epoch(began),
         tasks={"check": 1000.0},
         job=forge_name,
@@ -1388,13 +1388,13 @@ def test_a_platforms_shards_are_tracks_of_their_own_beside_each_other(
 
     from livery.forge import Repository
 
-    first = "check (ubuntu-latest, 3.14, 1of2)"
-    second = "check (ubuntu-latest, 3.14, 2of2)"
+    first = "test (ubuntu-latest, 3.14, 1of2)"
+    second = "test (ubuntu-latest, 3.14, 2of2)"
     began = {first: "2026-09-27T10:00:05Z", second: "2026-09-27T10:00:07Z"}
     _pushed(
         work,
         monkeypatch,
-        leg="check-ubuntu-latest-3.14-1of2",
+        leg="test-ubuntu-latest-3.14-1of2",
         origin=_epoch(began[first]),
         tasks={"check": 1_000_000.0},
         job=first,
@@ -1402,7 +1402,7 @@ def test_a_platforms_shards_are_tracks_of_their_own_beside_each_other(
     _pushed(
         work,
         monkeypatch,
-        leg="check-ubuntu-latest-3.14-2of2",
+        leg="test-ubuntu-latest-3.14-2of2",
         origin=_epoch(began[second]),
         tasks={"check": 2_000_000.0},
         job=second,
@@ -1453,7 +1453,7 @@ def test_spool_and_push_spooled_hand_check_traces_through_run_legs(
     """Check legs spool traces into run-legs/_traces/ and gate batch-pushes them."""
     from livery.workshop import _metrics
 
-    _in_ci(monkeypatch, run="88", leg="check-ubuntu-latest-3.14-1of2")
+    _in_ci(monkeypatch, run="88", leg="test-ubuntu-latest-3.14-1of2")
     t1 = _trace_file(work, "t1.json")
     t2 = _trace_file(work, "t2.json")
     t_gate = _trace_file(work, "t-gate.json")
@@ -1462,23 +1462,23 @@ def test_spool_and_push_spooled_hand_check_traces_through_run_legs(
     line1 = _traces.spool(
         work,
         t1,
-        job="check (ubuntu-latest, 3.14, 1of2)",
-        leg="check-ubuntu-latest-3.14-1of2",
+        job="test (ubuntu-latest, 3.14, 1of2)",
+        leg="test-ubuntu-latest-3.14-1of2",
     )
-    assert ".workshop/run-legs/_traces/check-ubuntu-latest-3-14-1of2" in line1
+    assert ".workshop/run-legs/_traces/test-ubuntu-latest-3-14-1of2" in line1
     _traces.spool(
         work,
         t1,
-        job="check (ubuntu-latest, 3.14, 1of2)",
-        leg="check-ubuntu-latest-3.14-1of2",
+        job="test (ubuntu-latest, 3.14, 1of2)",
+        leg="test-ubuntu-latest-3.14-1of2",
     )
     line2 = _traces.spool(
         work,
         t2,
-        job="check (ubuntu-latest, 3.14, 2of2)",
-        leg="check-ubuntu-latest-3.14-2of2",
+        job="test (ubuntu-latest, 3.14, 2of2)",
+        leg="test-ubuntu-latest-3.14-2of2",
     )
-    assert ".workshop/run-legs/_traces/check-ubuntu-latest-3-14-2of2" in line2
+    assert ".workshop/run-legs/_traces/test-ubuntu-latest-3-14-2of2" in line2
 
     # run_leg_dirs skips _traces so fold/coverage/metrics ignore it.
     assert _metrics.run_leg_dirs(work) == []
@@ -1500,8 +1500,8 @@ def test_spool_and_push_spooled_hand_check_traces_through_run_legs(
     assert "pushed across 4 trace(s)" in pushed
 
     for leg, expected_job in (
-        ("check-ubuntu-latest-3.14-1of2", "check (ubuntu-latest, 3.14, 1of2)"),
-        ("check-ubuntu-latest-3.14-2of2", "check (ubuntu-latest, 3.14, 2of2)"),
+        ("test-ubuntu-latest-3.14-1of2", "test (ubuntu-latest, 3.14, 1of2)"),
+        ("test-ubuntu-latest-3.14-2of2", "test (ubuntu-latest, 3.14, 2of2)"),
         ("bad-meta", ""),
         ("gate", "gate"),
     ):
@@ -1582,7 +1582,7 @@ def test_run_point_spools_check_traces_and_gate_pushes_them_without_403(
     """run_trigger spools check traces locally and batch-pushes them in gate."""
     from livery.workshop import _triggers
 
-    _in_ci(monkeypatch, run="123", leg="check-ubuntu-latest-3.14")
+    _in_ci(monkeypatch, run="123", leg="test-ubuntu-latest-3.14")
     # Point origin at a nonexistent path to prove check never pushes to git.
     real_origin = _git(work, "remote", "get-url", "origin").strip()
     _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
@@ -1606,13 +1606,13 @@ def test_run_point_spools_check_traces_and_gate_pushes_them_without_403(
     _triggers.run_trigger(
         work,
         "pull-request",
-        "check",
+        "test",
         os_label="ubuntu-latest",
         python="3.14",
         spawn=spawn_check,
     )
     check_out = capsys.readouterr().out
-    assert "spooled to .workshop/run-legs/_traces/check-ubuntu-latest-3-14" in check_out
+    assert "spooled to .workshop/run-legs/_traces/test-ubuntu-latest-3-14" in check_out
     assert "not pushed" not in check_out
     assert "not recorded" not in check_out
 
@@ -1641,7 +1641,7 @@ def test_run_point_spools_check_traces_and_gate_pushes_them_without_403(
     assert (
         git.read(
             state_store(work),
-            _traces.TRACES.series("123", "check-ubuntu-latest-3.14").ref,
+            _traces.TRACES.series("123", "test-ubuntu-latest-3.14").ref,
         ).files
         is not None
     )

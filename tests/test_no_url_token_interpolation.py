@@ -59,10 +59,6 @@ ALLOWLIST: dict[tuple[str, str], str] = {
         "_inject_oauth_token",
     ): "GitLab REST API POST /projects import_url JSON field requires credentials",
     (
-        "packages/forge/src/livery/forge/_ci_gitlab.py",
-        "GitlabCIHost._render_job",
-    ): "ephemeral GitLab CI job shell remote auth for GITLAB_PUSH_TOKEN",
-    (
         "packages/workshop-e2e/src/livery/workshop_e2e/_e2e.py",
         "_authenticate_remote",
     ): "ephemeral scratch e2e harness remote wrapped in footman.Secret",

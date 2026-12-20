@@ -196,6 +196,25 @@ VERB_INPUTS: Mapping[str, Mapping[str, object]] = {
 }
 
 
+def _effective_role(role: str = "") -> str:
+    """Resolve optional check role (``""``, ``"static"``, or ``"test"``)."""
+    import os
+
+    chosen = (role or os.environ.get("WORKSHOP_CHECK_ROLE", "")).strip()
+    if chosen not in ("", "static", "test"):
+        fail(f"invalid --role {chosen!r}; use 'static' or 'test'")
+    return chosen
+
+
+def _role_allows(record: Any, role: str) -> bool:
+    """Whether *record* belongs to check *role*."""
+    if role == "static":
+        return bool(record.platform_independent)
+    if role == "test":
+        return not bool(record.platform_independent)
+    return True
+
+
 def walk(
     ctx: PhaseContext,
     *,
@@ -205,6 +224,7 @@ def walk(
     inputs: Mapping[str, Mapping[str, object]] = GATE_INPUTS,
     record_proved: bool = False,
     skip_units: frozenset[str] = frozenset(),
+    role: str = "",
 ) -> None:
     """Walk the registry: the one place the gate's order lives.
 
@@ -234,11 +254,21 @@ def walk(
         print(line)
     ctx = replace(ctx, catalogue=_steps.catalogue(ctx))
 
+    eff_role = _effective_role(role)
+
     def kept(names: tuple[str, ...]) -> tuple[str, ...]:
         if only is not None:
             names = tuple(n for n in names if n in only)
+        if eff_role:
+            names = tuple(
+                n for n in names if _role_allows(_steps.step_for(n), eff_role)
+            )
         selected = _steps.on_this_shard(_steps.with_files(names, ctx), ctx)
-        return _steps.on_this_runner(selected, ctx) if only is None else selected
+        return (
+            _steps.on_this_runner(selected, ctx)
+            if only is None and not eff_role
+            else selected
+        )
 
     for name in kept(_steps.rewriters(ctx)):
         walk_steps(ctx, (_steps.step_for(name),), inputs=inputs, fixing=True)
@@ -258,12 +288,14 @@ def walk(
     candidates = _steps.judges(ctx)
     if only is not None:
         candidates = tuple(n for n in candidates if n in only)
+    if eff_role:
+        candidates = tuple(
+            n for n in candidates if _role_allows(_steps.step_for(n), eff_role)
+        )
     after_files = _steps.with_files(candidates, ctx)
     dropped_by_files = tuple(n for n in candidates if n not in after_files)
-    # Record steps skipped for having no matching files only on the shard
-    # and runner that own them (shard 1 / primary runner), never as green.
     dropped_here = _steps.on_this_shard(dropped_by_files, ctx)
-    if only is None:
+    if only is None and not eff_role:
         dropped_here = _steps.on_this_runner(dropped_here, ctx)
     for name in dropped_here:
         record = _steps.step_for(name)
@@ -277,7 +309,7 @@ def walk(
         if f"{record.name}@." not in skip_units:
             outcomes.append(StepOutcome(record, ".", "skipped"))
     running = _steps.on_this_shard(after_files, ctx)
-    if only is None:
+    if only is None and not eff_role:
         running = _steps.on_this_runner(running, ctx)
     try:
         walk_steps(
@@ -385,6 +417,7 @@ def _candidate_units(
     ctx: PhaseContext,
     *,
     leg: str = "",
+    role: str = "",
 ) -> list[tuple[_steps.StepRecord, str]]:
     """Every applicable judge unit owned by this runner for *ctx*'s judged packages."""
     from dataclasses import replace
@@ -424,13 +457,14 @@ def _candidate_units(
             return False
         return _steps.reads_files(record, ctx, (package.path,))
 
-    # Evaluate the leg's whole judge set (not filtered by shard) so every
-    # shard computes the same proved decision and writes one scope for
-    # ci.fold; walk() still narrows execution to on_this_shard().
+    eff_role = _effective_role(role)
     units: list[tuple[_steps.StepRecord, str]] = []
     for name in _steps.judges(ctx):
         record = _steps.step_for(name)
-        if not runs_pi and record.platform_independent:
+        if eff_role:
+            if not _role_allows(record, eff_role):
+                continue
+        elif not runs_pi and record.platform_independent:
             continue
         if ctx.is_test_routes_only and record.phase != "test":
             continue
@@ -463,6 +497,7 @@ def _proved_decision(
     shard: Shard,
     pre_fix: Callable[[], None] | None = None,
     announce_runner_skips: bool = False,
+    role: str = "",
 ) -> tuple[PhaseContext, Any, Any] | None:
     """Compute the proved-record gate decision, or ``None`` when no rows exist."""
     from livery.workshop import _proved
@@ -474,7 +509,9 @@ def _proved_decision(
             shard=shard,
             announce_runner_skips=announce_runner_skips,
         )
-        candidates = _candidate_units(ctx_all)
+        candidates = (
+            _candidate_units(ctx_all, role=role) if role else _candidate_units(ctx_all)
+        )
         if not candidates:
             return None
         plat = _proved.current_platform(run.leg if run is not None else "")
@@ -500,7 +537,11 @@ def _proved_decision(
                 trigger=trigger,
                 shard=shard,
             )
-            candidates = _candidate_units(ctx_all)
+            candidates = (
+                _candidate_units(ctx_all, role=role)
+                if role
+                else _candidate_units(ctx_all)
+            )
         # On a sharded leg, every shard must agree on which units are proved so
         # every shard partitions the same test set and writes one scope for
         # ci.fold. Hosted runner pools routinely serve adjacent ImageVersion
@@ -525,12 +566,20 @@ def _proved_decision(
                 changed_paths: tuple[str, ...] = ()
                 if run is not None and run.event == "pull_request" and run.base_ref:
                     try:
-                        changed_paths = tuple(git.changed_paths(root, run.base_ref))
+                        changed_paths = tuple(
+                            p
+                            for p in git.changed_paths(root, run.base_ref)
+                            if not p.startswith(".workshop/")
+                        )
                     except git.GitError:
                         changed_paths = ()
                 elif run is None:
                     try:
-                        changed_paths = tuple(git.changed_paths(root, "main"))
+                        changed_paths = tuple(
+                            p
+                            for p in git.changed_paths(root, "main")
+                            if not p.startswith(".workshop/")
+                        )
                     except git.GitError:
                         changed_paths = ()
                 if changed_paths:
@@ -630,16 +679,29 @@ def _sibling_scope(root: Path, run: RunContext) -> Any:
 
 
 def _planned_scope(root: Path, run: RunContext) -> Any:
-    """Read the narrowing scope `ci.legs` pinned on ``plan/<run_id>`` for this leg."""
-    from livery.git import remote_snapshot
-    from livery.workshop._shard import read_planned_scope
+    """Read the narrowing scope `ci.plan` pinned via env or ``plan-meta/plan.json``."""
+    import os
 
-    if not run.run_id or not run.leg or run.shard.count <= 1 or run.is_fork_pr:
+    from livery.workshop import _scope
+    from livery.workshop._shard import platform_leg, read_planned_scope
+
+    raw_env = os.environ.get("WORKSHOP_PINNED_SCOPE", "").strip()
+    if raw_env:
+        base_leg = platform_leg(run.leg) if run.leg else ""
+        if raw_env == _scope.FULL:
+            return _scope.LegScope(_scope.FULL, (), leg=base_leg)
+        if raw_env == _scope.NOTHING:
+            return _scope.LegScope(_scope.NOTHING, (), leg=base_leg)
+        if raw_env.startswith(f"{_scope.AFFECTED}:"):
+            pkgs = tuple(
+                p.strip() for p in raw_env.split(":", 1)[1].split(",") if p.strip()
+            )
+            return _scope.LegScope(_scope.AFFECTED, pkgs, leg=base_leg)
+    if not run.leg or run.shard.count <= 1:
         return None
-    with remote_snapshot(state_store(root), fetch=(f"plan/{run.run_id}",)):
-        planned, why = read_planned_scope(root, run.run_id, run.leg)
+    planned, why = read_planned_scope(root, run.run_id, run.leg)
     if why:
-        print(f"  proved: plan/{run.run_id} scope unreadable ({why}); deciding locally")
+        print(f"  proved: plan-meta scope unreadable ({why}); deciding locally")
         return None
     return planned
 
@@ -752,7 +814,9 @@ def ci_changes(root: Path) -> Changes | None:
         return None
     try:
         git.fetch(root)
-        paths = tuple(git.changed_paths(root, base))
+        paths = tuple(
+            p for p in git.changed_paths(root, base) if not p.startswith(".workshop/")
+        )
         before = git.merge_base(root, base)
     except git.GitError as error:
         print(
@@ -778,6 +842,13 @@ def check(
     shard: Annotated[
         str,
         doc("run this shard's share of a sharded check leg: <i>of<n>, such as 2of4"),
+    ] = "",
+    role: Annotated[
+        str,
+        doc(
+            "filter gate steps by role: 'static' (platform-independent)"
+            " or 'test' (platform-dependent)"
+        ),
     ] = "",
 ) -> None:
     """Run the gate: every registered step, the rewriters first under --fix.
@@ -853,6 +924,7 @@ def check(
             trigger=trigger,
             safe=safe_fix,
             shard=chosen,
+            role=role,
         )
 
 
@@ -1185,6 +1257,7 @@ def _run_check(
     trigger: str = "",
     safe: bool = False,
     shard: Shard = ONE,
+    role: str = "",
 ) -> None:
     """The gate itself; `check` opens the state store's snapshot around it."""
     import os
@@ -1212,16 +1285,20 @@ def _run_check(
     run = run_context()
     if root_for_ci is not None and run is not None and not dry:
         _leave_empty_share(root_for_ci, shard, attempt=run.attempt)
-    # The scheduled trigger and a manual dispatch pay the whole gate: the
-    # proved record is set aside so a scheduled audit or an explicit
-    # dispatch proves the checkout fresh.
-    scheduled = _current_trigger() == "scheduled"
+    eff_role = _effective_role(role)
+    # Audit and manual dispatch pay the whole gate: the proved record is set
+    # aside so an audit or explicit dispatch proves the checkout fresh.
+    scheduled = _current_trigger() in ("audit", "scheduled")
     dispatched = run is not None and run.event == "workflow_dispatch"
     if scheduled:
-        print("  scheduled: the whole gate, the proved record set aside")
+        print(f"  {_current_trigger()}: the whole gate, the proved record set aside")
     elif dispatched:
         print("  dispatched: the whole gate, the proved record set aside")
-    if not (scheduled or dispatched) and root_for_ci is not None and run is not None:
+    if (
+        not (full or scheduled or dispatched)
+        and root_for_ci is not None
+        and run is not None
+    ):
         sibling = _sibling_scope(root_for_ci, run) if shard != ONE else None
         planned = (
             _planned_scope(root_for_ci, run)
@@ -1229,7 +1306,9 @@ def _run_check(
             else None
         )
         anchor = sibling if sibling is not None else planned
-        decided = _proved_decision(root_for_ci, run=run, trigger=trigger, shard=shard)
+        decided = _proved_decision(
+            root_for_ci, run=run, trigger=trigger, shard=shard, role=eff_role
+        )
         if decided is not None or anchor is not None:
             proving_branch = ""
             if decided is not None:
@@ -1306,7 +1385,7 @@ def _run_check(
                         leg=run.leg,
                         branch=marker_branch,
                     )
-                walk(ctx_all, skip_units=skip_units, record_proved=True)
+                walk(ctx_all, skip_units=skip_units, record_proved=True, role=eff_role)
                 return
             total_units = len(proved_units) + len(running_units)
             if not running_units:
@@ -1330,7 +1409,13 @@ def _run_check(
             if len(running_units) > 10:
                 print(f"    ... and {len(running_units) - 10} more")
             all_test_pkgs = {
-                tgt for rec, tgt in _candidate_units(ctx_all) if rec.phase == "test"
+                tgt
+                for rec, tgt in (
+                    _candidate_units(ctx_all, role=eff_role)
+                    if eff_role
+                    else _candidate_units(ctx_all)
+                )
+                if rec.phase == "test"
             }
             running_test_pkgs = {
                 tgt for rec, tgt, _ in running_units if rec.phase == "test"
@@ -1358,7 +1443,7 @@ def _run_check(
                         leg=run.leg,
                         branch=proving_branch,
                     )
-            walk(ctx_all, skip_units=proved_units, record_proved=True)
+            walk(ctx_all, skip_units=proved_units, record_proved=True, role=eff_role)
             return
     announced_skips = False
     if run is None and root_for_ci is not None:
@@ -1370,6 +1455,7 @@ def _run_check(
                     lambda: walk(
                         _context(fix=True, safe=safe, trigger=trigger, shard=shard),
                         judge=False,
+                        role=eff_role,
                     )
                 )
                 if fix
@@ -1383,6 +1469,7 @@ def _run_check(
                 shard=shard,
                 pre_fix=pre_fix,
                 announce_runner_skips=True,
+                role=eff_role,
             )
             if decided is not None:
                 ctx_all, decision, _plat = decided
@@ -1402,6 +1489,7 @@ def _run_check(
                     ctx_all,
                     skip_units=decision.proved,
                     record_proved=shard == ONE,
+                    role=eff_role,
                 )
                 return
     if root_for_ci is not None and run is not None and not dry:
@@ -1416,6 +1504,7 @@ def _run_check(
             announce_runner_skips=not announced_skips,
         ),
         record_proved=(run is not None) or (shard == ONE),
+        role=eff_role,
     )
 
 

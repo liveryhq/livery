@@ -23,8 +23,8 @@ from livery.footman import Failed
 from livery.workshop import Package, _ci_context, state_store
 from livery.workshop._packages import Edge
 
-UBUNTU = "check-ubuntu-latest-3.14"
-MACOS = "check-macos-latest-3.14"
+UBUNTU = "test-ubuntu-latest-3.14"
+MACOS = "test-macos-latest-3.14"
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -295,6 +295,7 @@ def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlc
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """PR union reuses rollups with 0 item reads and matches full-fold output."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     _answer_items(monkeypatch)
     base, top = _packages(work)
     packages = (base, top)
@@ -611,6 +612,7 @@ def test_rollup_edge_cases_invalidation_revert_and_absent_paths(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cover lazy record helpers, revert invalidation, absent paths, and errors."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     _answer_items(monkeypatch)
     base, top = _packages(work)
     packages = (base, top)

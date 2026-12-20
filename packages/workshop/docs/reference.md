@@ -1447,10 +1447,11 @@ absence.
   pytest the words after `--`.
 
 - The check legs run on every runner the contract names, with the
-  newest Python of a derived matrix; the scheduled trigger runs the whole
-  matrix, floor included, so the floor's legs cost runner minutes at
-  night and no pull request time, and a floor-only failure reaches a
-  person the next morning. A declared `[ci] python-versions` runs at
+  newest Python of a derived matrix; the `audit` trigger (`audit.yml`)
+  runs the whole matrix, floor included, across all packages (including
+  `platform-neutral = true` packages) with no duplicate legs, so floor-only
+  failures reach a person on the next audit without adding pull request
+  latency. A declared `[ci] python-versions` runs at
   the gate as declared. On a Windows leg of a GitHub-shaped workspace
   the entry points `TEMP` and `TMP` under the runner's own temp: the
   hosted runners keep the workspace, the uv cache, and that temp on
@@ -1460,19 +1461,58 @@ absence.
   `[ci] windows-temp = "system"` leaves the system temp, for a runner
   without a separate working drive; `"runner"` asks for the move on
   any forge.
-- A pull request's check legs run on the runners
+- A workspace's CI compiles through `livery.ci` into three primitives:
+  1. **Pull-request & merge verification (`ci.yml`)**: on multi-runner or
+     sharded workspaces, runs `plan -> [static (+docs), test[0..N]] -> gate`
+     (on GitLab >= 18.2, `plan` emits a dynamic `child.yml` triggered with
+     `strategy: mirror`). `fm ci.plan` runs read-only with zero git-ref
+     writes, writes `.workshop/plan-meta/plan.json` (uploaded as ephemeral
+     artifact `plan-meta`), narrows fork PRs identically to same-repo PRs,
+     and emits per-leg `sync_tools` and `skip_native_sync` (setting
+     `WORKSHOP_SKIP_TOOLS=1` on pure-Python legs). `static` runs
+     platform-independent steps once on the primary runner (with folded PR
+     docs checks when no extra apt packages are needed), `test` runs the
+     dynamic `(os, python, shard)` matrix (`test-<os>-<python>`), and `gate`
+     folds shards, judges coverage, pushes spooled Perfetto traces, stamps
+     `proved/trees/<tree_id>`, and emits read-only security-sensitive PR
+     warnings. On unsharded single-runner workspaces, `ci.yml` collapses to
+     one check job plus `gate` with zero `plan` VM. Under `[ci] main-check =
+     "never"` (requiring the `queue` extension), `ci.yml` omits `push: [main]`
+     altogether so merges to `main` cost zero check VMs.
+  2. **Per-target `Build -> Publish` workflows**: each deployment target
+     compiles into its own path-filtered workflow (`pages.yml`,
+     `deploy-<target>.yml`, `govern.yml`, `warm-cache.yml`, `release.yml`,
+     `tools-publish.yml`) with compacted `paths:` globs (`<= 50` patterns),
+     `workflow_dispatch`, and non-cancelling concurrency. Docs destinations
+     compute `docs.input-digest`, cache `site-*` + rolling `docs-*`, run
+     `docs.prepare-site`, and deploy host-native Pages via `PagesDeploySpec`
+     (`build -> deploy` on GitHub Actions; single-job `pages` on GitLab).
+     `release.yml` triggers directly on `push: [main]` matching
+     `.release-manifests/**` (exiting 0 on deletion-only commits) or
+     `workflow_dispatch`.
+  3. **Role-named periodic workflows (`audit.yml`, `maintenance.yml`, and
+     standalone `[[ci.tasks]]`)**: controlled by `[ci] audit-every` and
+     `[ci] maintenance-every` (`"6h"`, `"12h"`, `"1d"`, `"3d"`, `"1w"`,
+     `"off"`; default `"1d"`). `audit.yml` runs a zero-checkout check
+     comparing `refs/heads/main` against `refs/workshop/audit-verdict`, a
+     read-only unified `suite`, and `audit-verdict` to push traces and stamp
+     the verdict ref. `maintenance.yml` runs `doctor --fix`, `janitor`, and
+     `fm ci.reconcile` (which recovers overdue dropped crons past a 6h grace
+     window, dispatches unstarted release manifests on non-queue repos, and
+     reconciles missed path-filtered workflows via `git diff --quiet`).
+- A pull request's test legs run on the runners
   `[ci] pull-request-runners` names, the first runner `[ci] runners`
   names when the key is absent; a push to main, a dispatch and the
-  scheduled run every runner `[ci] runners` names. A one-runner pull
+  audit run every runner `[ci] runners` names. A package declaring
+  `platform-neutral = true` runs only on the primary runner during PRs and
+  on all runners during `audit.yml`. A one-runner pull
   request carries the other legs' coverage rows from main's record, so
   a package whose floor needs the platform legs' fresh rows on a pull
   request lists every runner, as the workshop's own repository does.
-  The rendered gate workflow carries both lists
-  as literals and a `legs` job picks one by the event, computing
-  nothing. A pull request that changes a line only another platform
+  A pull request that changes a line only another platform
   reaches is red by name on a narrowed run: `fm submit --every-runner`
   labels it `ci:every-runner` through the forge, the label starts a
-  run (the workflow runs on `labeled`), and the `legs` job takes the
+  run (the workflow runs on `labeled`), and `fm ci.plan` takes the
   full list while the label is there. A person sets the same label on
   the forge by hand. The repository's configuration creates the label
   (`fm workflow.configure`), and the coverage union expects every leg
@@ -1486,34 +1526,34 @@ absence.
   are ignored automatically; `fm ci.degrade --status` (or bare
   `fm ci.degrade`) reports active bypasses and remaining TTL, and
   `fm ci.degrade --clear` deletes the variable. During a degraded pull
-  request run, `ci.legs` omits the bypassed runner with a warning and
-  records it on `plan/<run_id>`, `coverage.union` carries that leg's
+  request run, `fm ci.plan` omits the bypassed runner with a warning and
+  records it in `plan-meta/plan.json`, `coverage.union` carries that leg's
   suites from `main`'s record, and `proved/trees` records the skipped
   runner so `main`'s narrowing check passes while promoting only the
   legs that ran. Scheduled audits and manual `workflow_dispatch` runs
   ignore degraded mode, and `fm queue.status` surfaces an active bypass
   banner.
-- A runner's check leg runs as the shards the contract gives it.
+- A runner's test leg runs as the shards the contract gives it.
   `[ci] shards` maps a runner label to a count, one for a runner it
   does not name, so `shards = { "windows-latest" = 4 }` splits the
-  Windows leg into `check-windows-latest-3.14-1of4` to `4of4` and
+  Windows leg into `test-windows-latest-3.14-1of4` to `4of4` and
   leaves every other runner one leg; `[ci] pull-request-shards` holds
   the counts for a pull request's legs, judged against its runners,
   and `[ci] shards` applies when it is absent; `[ci] shards-max` caps
-  every count, 4 when absent. The keys hold the counts the check legs'
+  every count, 4 when absent. The keys hold the counts the test legs'
   shard list is derived from: `livery.workshop.check_shards` names the
   gate's shard legs and `livery.workshop.pull_request_shards` a pull
   request's, and a key that names a runner the runner lists do not
   hold, a count below 1 or above the cap, or one that is not a whole
   number, refuses naming the key and the runner. A shard's label is
-  its platform leg, `check-<os>-<python>`, with `-<i>of<n>` at the
+  its platform leg, `test-<os>-<python>`, with `-<i>of<n>` at the
   end; the platform leg keys every record below the gate job's fold.
   `fm ci.run --shard=<i>of<n>` runs one shard of a leg: the shard ends
   the label every entry reads in `WORKSHOP_LEG` and the job's display
-  name, `check (<os>, <python>, <i>of<n>)`, which the forge lists the
-  job by, and the `check` entry runs `fm check --shard=<i>of<n>`. A
+  name, `test (<os>, <python>, <i>of<n>)`, which the forge lists the
+  job by, and the `check` entry runs `fm check --role=test --shard=<i>of<n>`. A
   leg that runs as one shard of one carries no shard in its label or
-  its display name, and its `check` entry runs `fm check` bare.
+  its display name.
   Each shard partitions the run's items, the test files of its test
   step, by the platform leg's `durations` rows: longest first, each
   item into the shard with the least summed seconds, ties by name, an
@@ -1735,14 +1775,19 @@ marker selection; isolated wheel verification legs select
 `not scheduled and not release` without loading workshop plugins. A
 local `fm check` selects for `pull-request`, and
 `fm test --trigger=scheduled` selects for a trigger on demand.
-A `[[ci.tasks]]` entry in `workshop.toml` attaches a task to a
-trigger's job; `every = "1w"` or `"2w"` runs it on Mondays, or on the
-Monday of an even ISO week, and any other run of the trigger skips it
-naming the day it runs next.
-The `scheduled` trigger runs the whole check with its own tests selected
-in, and never skips on the verified record or narrows.
-`fm ci.dispatch --trigger=scheduled` starts a scheduled run now, on `main`
-unless `--ref` names another, and follows the run to its verdict.
+A `[[ci.tasks]]` entry in `workshop.toml` either attaches a task to a
+builtin trigger's job (by setting `trigger`) or compiles into a standalone
+role-named workflow `<name>.yml` (omitting `trigger` and setting `every`,
+`cron`, and/or `paths`). Standalone `[[ci.tasks]]` entries default `name`
+to the task slug, group tasks sharing `name` into one workflow, and accept
+`every` (`"1h"`, `"6h"`, `"12h"`, `"1d"`, `"3d"`, `"1w"`, `"2w"`),
+`cron` (explicit 5-field UTC cron expression), `paths` (push-to-main path
+globs), `access` (`"minimal"`, `"write"`, or `"admin"`), `environment`
+(auto-registered in forge governance), `secrets`, `vars`, and `isolated`.
+The `audit` trigger (`audit.yml`) runs the full unnarrowed suite across all
+packages and matrix legs, never skipping on the verified record or narrowing.
+`fm ci.dispatch --trigger=audit` (the default trigger) starts an audit run
+now, on `main` unless `--ref` names another, and follows the run to its verdict.
 The run it follows is its own: the one the forge's answer names.
 A forge whose answer names no run (a GitHub or Gitea server without
 the run's details) leaves it the one dispatched run of that ref, at
@@ -1751,14 +1796,9 @@ run of another ref is never followed. When two such runs appear, as
 when two dispatches on one ref start together, it refuses and names
 both. When none appears within a minute, it says so, names the
 dispatched runs of other refs or commits that did, and exits 14.
-`fm ci.status --trigger=scheduled` and `fm ci.logs --trigger=scheduled` read
-the newest scheduled run by workflow rather than by commit, so a
-failure only scheduled runs meet reaches a person through `fm`.
-`--only` names the scheduled tasks a dispatched scheduled run executes,
-comma-separated, and the run skips every other entry, the doctor and
-the check among them, saying so; a name the scheduled trigger does not run
-refuses before anything is dispatched. A rehearsal of a branch runs the
-loop alone: `fm ci.dispatch --trigger=scheduled --ref=<branch> --only=ci.e2e`.
+`fm ci.status --trigger=audit` and `fm ci.logs --trigger=audit` read
+the newest audit run by workflow rather than by commit, so a
+failure only audit runs meet reaches a person through `fm`.
 A tool refresh asked to submit observes nothing off the default branch,
 since it submits from the default branch alone; the balancer asked to
 submit does the same.

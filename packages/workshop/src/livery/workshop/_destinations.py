@@ -119,6 +119,8 @@ class DestinationProviderSpec:
     vars: tuple[str, ...] = ()
     options: tuple[DestinationFieldSpec, ...] = ()
     extension: str = ""
+    host_native: str = ""
+    concurrency_group: str = ""
 
 
 @dataclass(frozen=True)
@@ -373,9 +375,9 @@ def _resolved_ci_host(contract: Mapping[str, Any], ci_host_kind: str) -> str:
     if isinstance(forge_table, Mapping):
         forge_kind = str(forge_table.get("kind") or "").strip()
         if forge_kind:
-            from livery.forge import default_ci_host
+            from livery.ci import default_backend
 
-            return default_ci_host(forge_kind)
+            return default_backend(forge_kind).kind
     return ""
 
 
@@ -682,6 +684,22 @@ def resolve_destinations(
                     hosts=target_hosts,
                     inputs=target_inputs,
                 )
+            )
+    by_host_native: dict[str, list[ResolvedDestination]] = {}
+    for item in resolved:
+        if (
+            item.mode == "normal"
+            and item.provider_spec is not None
+            and item.provider_spec.host_native
+        ):
+            by_host_native.setdefault(item.provider_spec.host_native, []).append(item)
+    for native_kind, group in sorted(by_host_native.items()):
+        if len(group) > 1:
+            names = ", ".join(item.name for item in group)
+            fail(
+                f"multiple active destinations resolve to host-native"
+                f" {native_kind!r} ({names}); at most one active"
+                f" {native_kind!r} site is supported per repository"
             )
     return tuple(resolved)
 

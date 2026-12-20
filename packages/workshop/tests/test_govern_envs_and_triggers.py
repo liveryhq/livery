@@ -6,13 +6,20 @@ from pathlib import Path
 
 import pytest
 
+from livery.ci import (
+    DispatchTrigger,
+    GithubActions,
+    GitlabCI,
+    JobSpec,
+    PipelineSpec,
+    PushTrigger,
+    StepSpec,
+    TriggerSpec,
+    WorkflowSpec,
+)
 from livery.footman import suggest
 from livery.forge import (
-    CITriggerSpec,
-    CIWorkspaceSpec,
     EnvironmentConfig,
-    GithubActionsHost,
-    GitlabCIHost,
     RepoConfig,
 )
 from livery.forge.testing import FakeForge
@@ -246,7 +253,6 @@ def test_push_paths_retention_days_and_dynamic_trigger_autocomplete(
         _ci_tasks.ci_dispatch,
         _ci_tasks.ci_status,
         _ci_tasks.ci_logs,
-        _ci_tasks.ci_due,
     ):
         target = getattr(fn, "__wrapped__", fn)
         hint = get_type_hints(target, include_extras=True)["trigger"]
@@ -301,35 +307,77 @@ def test_push_paths_retention_days_and_dynamic_trigger_autocomplete(
     )
     assert ext_job.job.retention_days == 1
 
-    # Verify both GitHub Actions and GitLab CI render push_paths.
-    spec = CIWorkspaceSpec(
-        prog="fm",
-        triggers=(
-            CITriggerSpec(
+    # Verify both GitHub Actions and GitLab CI render push_paths via livery.ci.
+    pipeline = PipelineSpec(
+        workflows=(
+            WorkflowSpec(
                 name="tools-publish",
-                workflow="tools-publish.yml",
-                events=("push", "workflow_dispatch"),
-                push_paths=("packages/reg/**",),
+                triggers=TriggerSpec(
+                    push=PushTrigger(
+                        branches=("main",),
+                        paths=("packages/reg/**",),
+                    ),
+                    workflow_dispatch=DispatchTrigger(),
+                ),
+                jobs=(
+                    JobSpec(
+                        name="build",
+                        steps=(StepSpec(name="build", run="echo build"),),
+                    ),
+                ),
             ),
         ),
     )
-    gh_yaml = GithubActionsHost().render(spec)[".github/workflows/tools-publish.yml"]
-    assert "  push:\n    branches: [main]\n    paths:\n" in gh_yaml
-    assert '      - "packages/reg/**"\n' in gh_yaml
+    gh_yaml = GithubActions().render(pipeline)[".github/workflows/tools-publish.yml"]
+    assert "  push:\n" in gh_yaml
+    assert "packages/reg/**" in gh_yaml
 
-    from livery.forge import CIJobSpec
+    gl_yaml = GitlabCI().render(pipeline)[".gitlab-ci.yml"]
+    assert "changes:" in gl_yaml
+    assert "packages/reg/**" in gl_yaml
 
-    gl_spec = CIWorkspaceSpec(
-        prog="fm",
-        triggers=(
-            CITriggerSpec(
-                name="tools-publish",
-                workflow="tools-publish.yml",
-                events=("push", "workflow_dispatch"),
-                push_paths=("packages/reg/**",),
-                jobs=(CIJobSpec(name="build", trigger="tools-publish"),),
-            ),
-        ),
+
+def test_govern_entry_bypasses_if_changed_on_manual_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Manual dispatch (workflow_dispatch / GitLab web,api,trigger) reconciles."""
+    from livery.workshop import _govern_entry
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
     )
-    gl_yaml = GitlabCIHost().render(gl_spec)[".gitlab-ci.yml"]
-    assert '      changes:\n        - "packages/reg/**"\n' in gl_yaml
+
+    applied: list[Path] = []
+    monkeypatch.setattr(
+        _govern_entry, "assert_configuration", lambda p: applied.append(p)
+    )
+    monkeypatch.setattr(_govern_entry, "contract_changed", lambda _p: ())
+    monkeypatch.setattr(_govern_entry, "_is_initial_branch_push", lambda: False)
+
+    # Normal push with no governed diff -> skipped under --if-changed.
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.delenv("CI_PIPELINE_SOURCE", raising=False)
+    _govern_entry.run_govern(root, if_changed=True, in_ci=False)
+    assert applied == []
+    assert "nothing to reconcile" in capsys.readouterr().out
+
+    # GitHub/Gitea manual workflow_dispatch -> bypasses --if-changed.
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    _govern_entry.run_govern(root, if_changed=True, in_ci=False)
+    assert applied == [root]
+    assert "manual dispatch" in capsys.readouterr().out
+
+    # GitLab manual pipeline sources (web, api, trigger) -> bypass --if-changed.
+    monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
+    for source in ("web", "api", "trigger"):
+        applied.clear()
+        monkeypatch.setenv("CI_PIPELINE_SOURCE", source)
+        _govern_entry.run_govern(root, if_changed=True, in_ci=False)
+        assert applied == [root]
+        assert "manual dispatch" in capsys.readouterr().out

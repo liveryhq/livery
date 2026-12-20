@@ -1319,18 +1319,20 @@ def test_lodge_local_mode_takeover_and_ci_workflow_generation(
     envs = {e.name: e for e in extension_governance(ci_ws).environments}
     assert "internal-docs" in envs
 
-    ci_doc = yaml.safe_load(generate(ci_ws)[".github/workflows/ci.yml"])
-    deploy_job = ci_doc["jobs"]["deploy-ssh"]
+    rendered = generate(ci_ws)
+    assert (
+        "deploy-ssh" not in yaml.safe_load(rendered[".github/workflows/ci.yml"])["jobs"]
+    )
+    deploy_doc = yaml.safe_load(rendered[".github/workflows/deploy-docs.yml"])
+    deploy_job = deploy_doc["jobs"]["publish"]
     assert deploy_job["environment"] == "internal-docs"
-    assert "gate" in deploy_job["needs"]
     from livery.workshop._extensions import ships_declaration
 
     steps = deploy_job["steps"]
     if ships_declaration("docs"):
-        assert "docs" in deploy_job["needs"]
+        assert deploy_job["needs"] == "build" or "build" in deploy_job["needs"]
         assert any(
             "download-artifact" in str(step.get("uses", ""))
-            and step.get("with", {}).get("pattern") == "site*"
             and step.get("with", {}).get("path") == "site"
             for step in steps
         )
@@ -1339,10 +1341,11 @@ def test_lodge_local_mode_takeover_and_ci_workflow_generation(
         for step in steps
         if "livery.extensions.ssh._entry" in str(step.get("run", ""))
     )
-    assert entry_step["env"]["SSH_DEPLOY_KEY"] == "${{ secrets.SSH_DEPLOY_KEY }}"
+    assert "livery.extensions.ssh._entry" in entry_step["run"]
+    assert deploy_job["env"]["SSH_DEPLOY_KEY"] == "${{ secrets.SSH_DEPLOY_KEY }}"
 
-    # 3. Under [deploy] mode = "local" with docs + ssh: deploy-local replaces deploy-ssh
-    #    and also collects "site".
+    # 3. Under [deploy] mode = "local" with docs + ssh: deploy job replaces
+    #    isolated publish on deploy-docs.yml and collects the built site artifact.
     ci_local_ws = _write_workspace(
         tmp_path / "ci-local-ws",
         extensions=("docs", "ssh"),
@@ -1353,15 +1356,15 @@ def test_lodge_local_mode_takeover_and_ci_workflow_generation(
         ),
     )
     _mount(ci_local_ws)
-    ci_local_doc = yaml.safe_load(generate(ci_local_ws)[".github/workflows/ci.yml"])
-    assert "deploy-ssh" not in ci_local_doc["jobs"]
-    local_job = ci_local_doc["jobs"]["deploy-local"]
-    assert "gate" in local_job["needs"]
+    local_doc = yaml.safe_load(
+        generate(ci_local_ws)[".github/workflows/deploy-docs.yml"]
+    )
+    assert "publish" not in local_doc["jobs"]
+    local_job = local_doc["jobs"]["deploy"]
     if ships_declaration("docs"):
-        assert "docs" in local_job["needs"]
+        assert local_job["needs"] == "build" or "build" in local_job["needs"]
         assert any(
             "download-artifact" in str(step.get("uses", ""))
-            and step.get("with", {}).get("pattern") == "site*"
             and step.get("with", {}).get("path") == "site"
             for step in local_job["steps"]
         )

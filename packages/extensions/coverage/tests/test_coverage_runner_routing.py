@@ -20,7 +20,7 @@ from livery.workshop import (
     discover_packages,
     state_store,
 )
-from livery.workshop._shard import write_shard_plan
+from livery.workshop._shard import write_plan_meta
 
 
 def _make_routed_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
@@ -107,35 +107,35 @@ def test_leg_units_and_with_unstored_suites_filter_by_runner(
         "packages/core",
         "packages/cuda",
     ]
-    # check-linux-3.14 gets core only; check-linux-gpu-3.14 gets cuda only.
+    # test-linux-3.14 gets core only; test-linux-gpu-3.14 gets cuda only.
     assert [
-        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-linux-3.14")
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="test-linux-3.14")
     ] == ["packages/core"]
     assert [
-        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-linux-gpu-3.14")
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="test-linux-gpu-3.14")
     ] == ["packages/cuda"]
 
     # suites_that_ran respects marker.leg for both full and affected scopes.
     assert [
         u.path
         for u in cov_leg.suites_that_ran(
-            LegScope("full", (), leg="check-linux-gpu-3.14"), work, pkgs
+            LegScope("full", (), leg="test-linux-gpu-3.14"), work, pkgs
         )
     ] == ["packages/cuda"]
     assert [
         u.path
         for u in cov_leg.suites_that_ran(
             LegScope(
-                "affected", ("packages/core", "packages/cuda"), leg="check-linux-3.14"
+                "affected", ("packages/core", "packages/cuda"), leg="test-linux-3.14"
             ),
             work,
             pkgs,
         )
     ] == ["packages/core"]
 
-    # with_unstored_suites on check-linux-gpu-3.14 never asks for packages/core.
+    # with_unstored_suites on test-linux-gpu-3.14 never asks for packages/core.
     gpu_run = RunContext(
-        "github", "10", "pull_request", "refs/pull/1/merge", leg="check-linux-gpu-3.14"
+        "github", "10", "pull_request", "refs/pull/1/merge", leg="test-linux-gpu-3.14"
     )
     cuda_pkg = next(p for p in pkgs if p.path == "packages/cuda")
     assert cov_leg.with_unstored_suites(work, gpu_run, pkgs, (cuda_pkg,)) == (cuda_pkg,)
@@ -177,18 +177,14 @@ def test_combine_union_with_disjoint_optional_runner_and_absent_carry(
     sha = git.head_sha(work)
     keys = cov_record.unit_keys(work, pkgs, pkgs)
 
-    # 1. Run with BOTH check-linux-3.14 (core) and check-linux-gpu-3.14 (cuda) planned.
+    # 1. Run with BOTH test-linux-3.14 (core) and test-linux-gpu-3.14 (cuda) planned.
     main_run = RunContext("github", "100", "push", "refs/heads/main", sha)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: main_run)
-    assert (
-        write_shard_plan(
-            work,
-            "100",
-            {"check-linux-3.14": 1, "check-linux-gpu-3.14": 1},
-            store=store,
-        )
-        == ""
-    )
+    assert write_plan_meta(
+        work,
+        "100",
+        {"test-linux-3.14": 1, "test-linux-gpu-3.14": 1},
+    ).is_file()
 
     core_unit = _stored_unit_for(
         work,
@@ -209,7 +205,7 @@ def test_combine_union_with_disjoint_optional_runner_and_absent_carry(
     _write_run_leg_coverage(
         work,
         main_run,
-        leg="check-linux-3.14",
+        leg="test-linux-3.14",
         scope="full",
         packages=(),
         units={"packages/core": core_unit},
@@ -217,25 +213,25 @@ def test_combine_union_with_disjoint_optional_runner_and_absent_carry(
     _write_run_leg_coverage(
         work,
         main_run,
-        leg="check-linux-gpu-3.14",
+        leg="test-linux-gpu-3.14",
         scope="full",
         packages=(),
         units={"packages/cuda": cuda_unit},
     )
 
     every, due = cov_union.expected_legs(work, main_run)
-    assert every == ["check-linux-3.14", "check-linux-gpu-3.14"]
-    assert due == ["check-linux-3.14", "check-linux-gpu-3.14"]
+    assert every == ["test-linux-3.14", "test-linux-gpu-3.14"]
+    assert due == ["test-linux-3.14", "test-linux-gpu-3.14"]
     # Without a shard plan on the run, optional legs stay in every but not due.
     unplanned_run = RunContext("github", "999", "push", "refs/heads/main", sha)
     every_u, due_u = cov_union.expected_legs(work, unplanned_run)
-    assert every_u == ["check-linux-3.14", "check-linux-gpu-3.14"]
-    assert due_u == ["check-linux-3.14"]
+    assert every_u == ["test-linux-3.14", "test-linux-gpu-3.14"]
+    assert due_u == ["test-linux-3.14"]
 
     judged = cov_union.combine_union(work, pkgs)
     assert [p.path for p in judged] == ["packages/core", "packages/cuda"]
 
-    # 2. CPU-only PR where ci.legs omitted check-linux-gpu-3.14:
+    # 2. CPU-only PR where ci.legs omitted test-linux-gpu-3.14:
     #    linux-gpu is in every (carried as ABSENT from main), NOT in due!
     for child in (work / ".workshop" / "run-legs").iterdir():
         for f in child.iterdir():
@@ -252,28 +248,28 @@ def test_combine_union_with_disjoint_optional_runner_and_absent_carry(
         head_ref="feat/cpu",
     )
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: pr_run)
-    assert write_shard_plan(work, "101", {"check-linux-3.14": 1}, store=store) == ""
+    assert write_plan_meta(work, "101", {"test-linux-3.14": 1}).is_file()
     _write_run_leg_coverage(
         work,
         pr_run,
-        leg="check-linux-3.14",
+        leg="test-linux-3.14",
         scope="full",
         packages=(),
         units={"packages/core": core_unit},
     )
 
     every_pr, due_pr = cov_union.expected_legs(work, pr_run)
-    assert every_pr == ["check-linux-3.14", "check-linux-gpu-3.14"]
-    assert due_pr == ["check-linux-3.14"]
+    assert every_pr == ["test-linux-3.14", "test-linux-gpu-3.14"]
+    assert due_pr == ["test-linux-3.14"]
 
     capsys.readouterr()
     judged_pr = cov_union.combine_union(work, pkgs)
     out_pr = capsys.readouterr().out
     assert [p.path for p in judged_pr] == ["packages/core", "packages/cuda"]
     assert "[ci] optional-runners" in out_pr
-    assert "packages/cuda on check-linux-gpu-3.14: reused" in out_pr
+    assert "packages/cuda on test-linux-gpu-3.14: reused" in out_pr
 
-    # 3. PR where check-linux-gpu-3.14 was planned but died before upload -> fails.
+    # 3. PR where test-linux-gpu-3.14 was planned but died before upload -> fails.
     pr_died = RunContext(
         "github",
         "102",
@@ -284,16 +280,12 @@ def test_combine_union_with_disjoint_optional_runner_and_absent_carry(
         head_ref="feat/gpu-died",
     )
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: pr_died)
-    assert (
-        write_shard_plan(
-            work,
-            "102",
-            {"check-linux-3.14": 1, "check-linux-gpu-3.14": 1},
-            store=store,
-        )
-        == ""
-    )
-    with pytest.raises(Failed, match=r"leg check-linux-gpu-3\.14 left no parts"):
+    assert write_plan_meta(
+        work,
+        "102",
+        {"test-linux-3.14": 1, "test-linux-gpu-3.14": 1},
+    ).is_file()
+    with pytest.raises(Failed, match=r"leg test-linux-gpu-3\.14 left no parts"):
         cov_union.combine_union(work, pkgs)
 
 
@@ -410,13 +402,13 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
 
     # 1. leg_units_of includes packages/ml on linux, macos, AND linux-gpu (test-routes).
     assert [
-        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-linux-3.14")
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="test-linux-3.14")
     ] == ["packages/ml"]
     assert [
-        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-linux-gpu-3.14")
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="test-linux-gpu-3.14")
     ] == ["packages/ml"]
     assert [
-        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-macos-3.14")
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="test-macos-3.14")
     ] == ["packages/ml"]
 
     # 2. expand_units scopes per-item units strictly by leg!
@@ -426,13 +418,13 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
         "packages/ml/tests/test_cpu.py",
     ]
     assert [
-        u.path for u in cov_leg.expand_units(work, pkgs, leg="check-linux-3.14")
+        u.path for u in cov_leg.expand_units(work, pkgs, leg="test-linux-3.14")
     ] == ["packages/ml/tests/test_cpu.py"]
     assert [
-        u.path for u in cov_leg.expand_units(work, pkgs, leg="check-linux-gpu-3.14")
+        u.path for u in cov_leg.expand_units(work, pkgs, leg="test-linux-gpu-3.14")
     ] == ["packages/ml/tests/gpu/test_cuda.py"]
     assert [
-        u.path for u in cov_leg.expand_units(work, pkgs, leg="check-macos-3.14")
+        u.path for u in cov_leg.expand_units(work, pkgs, leg="test-macos-3.14")
     ] == [
         "packages/ml/tests/coreml/test_coreml.py",
         "packages/ml/tests/test_cpu.py",
@@ -441,29 +433,25 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
     # 3. Full run across linux (line 1), linux-gpu (line 2), macos (lines 1 + 3).
     main_run = RunContext("github", "300", "push", "refs/heads/main", sha)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: main_run)
-    assert (
-        write_shard_plan(
-            work,
-            "300",
-            {
-                "check-linux-3.14": 1,
-                "check-macos-3.14": 1,
-                "check-linux-gpu-3.14": 1,
-            },
-            store=store,
-        )
-        == ""
-    )
+    assert write_plan_meta(
+        work,
+        "300",
+        {
+            "test-linux-3.14": 1,
+            "test-macos-3.14": 1,
+            "test-linux-gpu-3.14": 1,
+        },
+    ).is_file()
     every, due = cov_union.expected_legs(work, main_run)
     assert every == [
-        "check-linux-3.14",
-        "check-macos-3.14",
-        "check-linux-gpu-3.14",
+        "test-linux-3.14",
+        "test-macos-3.14",
+        "test-linux-gpu-3.14",
     ]
     assert due == [
-        "check-linux-3.14",
-        "check-macos-3.14",
-        "check-linux-gpu-3.14",
+        "test-linux-3.14",
+        "test-macos-3.14",
+        "test-linux-gpu-3.14",
     ]
 
     cpu_item = "packages/ml/tests/test_cpu.py"
@@ -480,7 +468,7 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
     _write_run_leg_coverage(
         work,
         main_run,
-        leg="check-linux-3.14",
+        leg="test-linux-3.14",
         scope="full",
         packages=(),
         units={cpu_item: cpu_unit},
@@ -488,7 +476,7 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
     _write_run_leg_coverage(
         work,
         main_run,
-        leg="check-linux-gpu-3.14",
+        leg="test-linux-gpu-3.14",
         scope="full",
         packages=(),
         units={gpu_item: gpu_unit},
@@ -496,7 +484,7 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
     _write_run_leg_coverage(
         work,
         main_run,
-        leg="check-macos-3.14",
+        leg="test-macos-3.14",
         scope="full",
         packages=(),
         units={cpu_item: cpu_unit, coreml_item: coreml_unit},
@@ -524,19 +512,15 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
         head_ref="feat/cpu-edit",
     )
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: pr_run)
-    assert (
-        write_shard_plan(
-            work,
-            "301",
-            {"check-linux-3.14": 1, "check-macos-3.14": 1},
-            store=store,
-        )
-        == ""
-    )
+    assert write_plan_meta(
+        work,
+        "301",
+        {"test-linux-3.14": 1, "test-macos-3.14": 1},
+    ).is_file()
     _write_run_leg_coverage(
         work,
         pr_run,
-        leg="check-linux-3.14",
+        leg="test-linux-3.14",
         scope="full",
         packages=(),
         units={cpu_item: cpu_unit},
@@ -544,7 +528,7 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
     _write_run_leg_coverage(
         work,
         pr_run,
-        leg="check-macos-3.14",
+        leg="test-macos-3.14",
         scope="full",
         packages=(),
         units={cpu_item: cpu_unit, coreml_item: coreml_unit},
@@ -554,17 +538,17 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
     out_pr = capsys.readouterr().out
     assert [p.path for p in judged_pr] == ["packages/ml"]
     assert (
-        "packages/ml on check-linux-gpu-3.14: reused rollup (1 unit(s)), main's record"
+        "packages/ml on test-linux-gpu-3.14: reused rollup (1 unit(s)), main's record"
         in out_pr
     )
     pr_unioned = read_union(work)
     assert pr_unioned is not None
     assert set(pr_unioned.files[src_file].entry.counts.keys()) == {1, 2, 3}
 
-    # 5. planned_top_up_items on check-linux-gpu-3.14 only considers gpu_item!
+    # 5. planned_top_up_items on test-linux-gpu-3.14 only considers gpu_item!
     extra = cov_leg.planned_top_up_items(
         work,
-        leg="check-linux-gpu-3.14",
+        leg="test-linux-gpu-3.14",
         suites=pkgs,
         selected=frozenset(),
         skipped_fingerprints={gpu_item: "fp-different"},
@@ -649,14 +633,13 @@ def test_combine_union_platform_neutral_multi_os_pr_and_degraded_failover(
     )
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: pr_run)
     assert [
-        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-ubuntu-latest-3.14")
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="test-ubuntu-latest-3.14")
     ] == ["packages/base", "packages/neutral"]
     assert [
-        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-macos-latest-3.14")
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="test-macos-latest-3.14")
     ] == ["packages/base"]
     assert [
-        u.path
-        for u in cov_leg.leg_units_of(work, pkgs, leg="check-windows-latest-3.14")
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="test-windows-latest-3.14")
     ] == ["packages/base"]
 
     base_unit = _stored_unit_for(
@@ -678,7 +661,7 @@ def test_combine_union_platform_neutral_multi_os_pr_and_degraded_failover(
     _write_run_leg_coverage(
         work,
         pr_run,
-        leg="check-ubuntu-latest-3.14",
+        leg="test-ubuntu-latest-3.14",
         scope="full",
         packages=(),
         units={"packages/base": base_unit, "packages/neutral": neutral_unit},
@@ -686,7 +669,7 @@ def test_combine_union_platform_neutral_multi_os_pr_and_degraded_failover(
     _write_run_leg_coverage(
         work,
         pr_run,
-        leg="check-macos-latest-3.14",
+        leg="test-macos-latest-3.14",
         scope="full",
         packages=(),
         units={"packages/base": base_unit},
@@ -694,7 +677,7 @@ def test_combine_union_platform_neutral_multi_os_pr_and_degraded_failover(
     _write_run_leg_coverage(
         work,
         pr_run,
-        leg="check-windows-latest-3.14",
+        leg="test-windows-latest-3.14",
         scope="full",
         packages=(),
         units={"packages/base": base_unit},
@@ -727,17 +710,16 @@ def test_combine_union_platform_neutral_multi_os_pr_and_degraded_failover(
     )
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: degraded_run)
     assert [
-        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-macos-latest-3.14")
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="test-macos-latest-3.14")
     ] == ["packages/base", "packages/neutral"]
     assert [
-        u.path
-        for u in cov_leg.leg_units_of(work, pkgs, leg="check-windows-latest-3.14")
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="test-windows-latest-3.14")
     ] == ["packages/base"]
 
     _write_run_leg_coverage(
         work,
         degraded_run,
-        leg="check-macos-latest-3.14",
+        leg="test-macos-latest-3.14",
         scope="full",
         packages=(),
         units={"packages/base": base_unit, "packages/neutral": neutral_unit},
@@ -745,7 +727,7 @@ def test_combine_union_platform_neutral_multi_os_pr_and_degraded_failover(
     _write_run_leg_coverage(
         work,
         degraded_run,
-        leg="check-windows-latest-3.14",
+        leg="test-windows-latest-3.14",
         scope="full",
         packages=(),
         units={"packages/base": base_unit},

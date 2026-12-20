@@ -388,7 +388,7 @@ def test_ci_dispatch_refuses_the_merge_and_release_points_and_starts_the_gate(
     # it, and the release names the verb that dispatches the wave.
     with pytest.raises(_FAILURES, match="the merge trigger has no dispatch entry"):
         _ci_tasks.dispatch_flow(repo, trigger="merge", ref="main")
-    with pytest.raises(_FAILURES, match="starts pull-request, scheduled"):
+    with pytest.raises(_FAILURES, match="starts pull-request, audit, maintenance"):
         _ci_tasks.dispatch_flow(repo, trigger="merge", ref="main")
     with pytest.raises(_FAILURES, match=r"workflow\.release\.dispatch"):
         _ci_tasks.dispatch_flow(repo, trigger="release", ref="main")
@@ -426,15 +426,15 @@ def test_a_dispatch_s_only_refuses_first_then_reaches_the_forge(
     fake, _root = rig
     repo = fake.repository(OWNER, NAME)
     # The refusals first, before anything is dispatched: a trigger that
-    # takes no --only, and a task the scheduled trigger does not run.
+    # takes no --only, and a task the maintenance trigger does not run.
     with pytest.raises(
-        _FAILURES, match="the pull-request trigger takes no --only; scheduled does"
+        _FAILURES, match="the pull-request trigger takes no --only; maintenance does"
     ):
         _ci_tasks.dispatch_flow(repo, trigger="pull-request", ref="main", only="check")
     with pytest.raises(_FAILURES, match="--only names bogus, which it does not run"):
-        _ci_tasks.dispatch_flow(repo, trigger="scheduled", ref="main", only="bogus")
+        _ci_tasks.dispatch_flow(repo, trigger="maintenance", ref="main", only="bogus")
     assert repo.checks.runs(event="workflow_dispatch") == ()
-    # Then the names reach the forge as the scheduled workflow's input, and the
+    # Then the names reach the forge as the maintenance workflow's input, and the
     # line says the run takes them alone.
     sent: list[dict[str, str]] = []
     original = repo.checks.dispatch
@@ -449,7 +449,7 @@ def test_a_dispatch_s_only_refuses_first_then_reaches_the_forge(
     fake.push(OWNER, NAME, "main")
     _ci_tasks.dispatch_flow(
         repo,
-        trigger="scheduled",
+        trigger="maintenance",
         ref="main",
         only="doctor",
         follow=False,
@@ -458,8 +458,8 @@ def test_a_dispatch_s_only_refuses_first_then_reaches_the_forge(
     )
     assert sent == [{"only": "doctor"}]
     assert (
-        "dispatched the scheduled trigger on main (scheduled.yml), running doctor alone"
-        in capsys.readouterr().out
+        "dispatched the maintenance trigger on main (maintenance.yml),"
+        " running doctor alone" in capsys.readouterr().out
     )
 
 
@@ -547,7 +547,7 @@ def test_contract_changed_classifies_its_own_commit(
         'extensions = ["python"]\nname = "livery-thing"\n# governed\n'
     )
     _git(root, "commit", "-am", "chore: contracts")
-    assert contract_changed(root) == ("packages/thing/workshop.toml", "workshop.toml")
+    assert contract_changed(root) == ("workshop.toml",)
 
 
 def test_ci_rerun_names_a_run_still_in_progress(

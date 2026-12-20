@@ -58,7 +58,7 @@ def test_python_and_conan_trusted_publishing_wire_oidc_and_refuse_on_gitea(
         '[[registries.conan]]\nurl = "https://conan.example/"\n'
         'oidc = true\naudience = "conan-remote"\n',
     )
-    gl_doc = yaml.safe_load(generate(gl_root)[".gitlab-ci.yml"])
+    gl_doc = list(yaml.safe_load_all(generate(gl_root)[".gitlab-ci.yml"]))[-1]
     assert gl_doc["publish"]["id_tokens"] == {
         "PYPI_ID_TOKEN": {"aud": "pypi"},
         "CONAN_ID_TOKEN": {"aud": "conan-remote"},

@@ -394,15 +394,13 @@ def test_repo_ci_yml_satisfies_phase_p5_contracts_and_subset_hash_invariance(
             decl = declaration(ext_name)
             if decl is not None and decl.additions.jobs:
                 register_jobs(ext_name, decl.additions.jobs)
-        ci_text = generate(REPO_ROOT)[".github/workflows/ci.yml"]
+        rendered = generate(REPO_ROOT)
+    ci_text = rendered[".github/workflows/ci.yml"]
     doc = yaml.safe_load(ci_text)
 
-    # 1. PR concurrency cancellation without cancelling pushes to main or queue.
+    # 1. PR concurrency cancellation groups by PR number or ref.
     assert doc["concurrency"] == {
-        "group": (
-            "${{ github.workflow }}-"
-            "${{ github.event.pull_request.number || github.run_id }}"
-        ),
+        "group": "ci-${{ (github.event.pull_request.number || github.ref) }}",
         "cancel-in-progress": True,
     }
 
@@ -412,74 +410,65 @@ def test_repo_ci_yml_satisfies_phase_p5_contracts_and_subset_hash_invariance(
     for job_name, job in doc["jobs"].items():
         for step in job["steps"]:
             uses = str(step.get("uses", ""))
-            if uses.startswith("actions/cache/save@"):
-                if job_name == "warm-cache":
-                    assert job["if"] == (
-                        "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-                        " && !contains(needs.legs.outputs.skip_merge, ',warm-cache,')"
-                    )
-                else:
-                    assert step["if"].startswith(
-                        "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-                    )
+            assert not uses.startswith("actions/cache/save@"), (
+                f"PR/queue job {job_name} must not save caches"
+            )
 
-    # 3. warm-cache warms all [ci] runners on push to main only (gated by skip_merge).
-    warm = doc["jobs"]["warm-cache"]
-    assert warm["needs"] == ["legs"]
-    assert warm["if"] == (
-        "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-        " && !contains(needs.legs.outputs.skip_merge, ',warm-cache,')"
-    )
-    assert warm["strategy"]["matrix"]["os"] == [
+    # 3. Standalone warm-cache.yml warms all [ci] runners on lockfile changes.
+    warm_doc = yaml.safe_load(rendered[".github/workflows/warm-cache.yml"])
+    warm = warm_doc["jobs"]["warm-cache"]
+    assert [entry["os"] for entry in warm["strategy"]["matrix"]["include"]] == [
         "ubuntu-latest",
         "macos-latest",
         "windows-latest",
     ]
     assert any(s.get("run") == "fm ci.cache.prepare" for s in warm["steps"])
 
-    # 4. docs cache key has no github.sha and skips toolroom cache when all
-    #    docs tools are env-mode (supplied by .venv).
-    docs_steps = doc["jobs"]["docs"]["steps"]
+    # 4. Folded PR docs cache restore inside static has rolling docs-* restore-keys.
+    static_steps = doc["jobs"]["static"]["steps"]
     zensical_restore = next(
         s
-        for s in docs_steps
+        for s in static_steps
         if str(s.get("uses", "")).startswith("actions/cache/restore@")
         and s.get("with", {}).get("path") == ".workshop/.cache/zensical"
     )
-    assert "github.sha" not in zensical_restore["with"]["key"]
-    assert (
-        zensical_restore["with"]["key"]
-        == "docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}"
+    assert zensical_restore["with"]["key"] == (
+        "docs-${{ runner.os }}-${{ runner.arch }}"
+        "-${{ hashFiles('uv.lock') }}-${{ github.sha }}"
     )
-    assert not any(
-        "footman/toolroom" in str(s.get("with", {}).get("path", "")) for s in docs_steps
+    assert zensical_restore["with"]["restore-keys"] == (
+        "docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}-"
     )
-    docs_enter = next(s for s in docs_steps if s.get("name") == "Enter the workspace")
-    assert docs_enter["env"]["WORKSHOP_SKIP_TOOLS"] == "1"
 
     # 5. Control-plane jobs omit toolroom cache and set WORKSHOP_SKIP_TOOLS=1.
-    for cp in ("legs", "gate", "release-dispatch"):
+    for cp in ("plan", "gate"):
         cp_steps = doc["jobs"][cp]["steps"]
         assert not any(
             "footman/toolroom" in str(s.get("with", {}).get("path", ""))
             for s in cp_steps
         )
         enter = next(s for s in cp_steps if s.get("name") == "Enter the workspace")
-        assert enter["env"]["WORKSHOP_SKIP_TOOLS"] == "1"
+        assert str(enter["env"]["WORKSHOP_SKIP_TOOLS"]) == "1"
+    govern_doc = yaml.safe_load(rendered[".github/workflows/govern.yml"])
     assert not any(
         "actions/cache" in str(s.get("uses", ""))
-        for s in doc["jobs"]["govern"]["steps"]
+        for s in govern_doc["jobs"]["govern"]["steps"]
     )
 
-    # 6. Synthesized build-* site jobs use subset tool cache for node alone.
+    # 6. Per-target Build -> Publish site workflows use subset tool cache for node.
     expected_store_paths = [
         f"${{{{ runner.temp }}}}/footman/toolroom/{name}" for name in CACHE_DIRS
     ]
-    for build_job in ("build-extensions-site", "build-tools-site", "build-website"):
-        steps = doc["jobs"][build_job]["steps"]
+    for wf_name in (
+        ".github/workflows/deploy-extensions-site.yml",
+        ".github/workflows/deploy-tools-site.yml",
+        ".github/workflows/deploy-website.yml",
+    ):
+        wf_doc = yaml.safe_load(rendered[wf_name])
+        steps = wf_doc["jobs"]["build"]["steps"]
         enter = next(s for s in steps if s.get("name") == "Enter the workspace")
         assert enter["env"]["WORKSHOP_SYNC_TOOLS"] == "node"
-        assert enter["env"]["WORKSHOP_SKIP_NATIVE_SYNC"] == "1"
+        assert str(enter["env"]["WORKSHOP_SKIP_NATIVE_SYNC"]) == "1"
         tool_step = next(
             s
             for s in steps

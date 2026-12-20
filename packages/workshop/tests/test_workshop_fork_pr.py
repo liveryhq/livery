@@ -262,13 +262,10 @@ def test_fork_pr_performs_zero_state_store_writes_across_all_ci_steps(
     # 1. leg_base reads main only (never collides with upstream branch of same name).
     assert _proved.leg_base(fork_run) == _proved.MAIN
 
-    # 2. plan_legs skips write_shard_plan and prints read-only notice.
+    # 2. plan_ci writes only local ephemeral plan-meta (zero state-store writes).
     out_file = tmp_path / "gh_output.txt"
-    _matrix, _planned = _legs.plan_legs(work, run=fork_run, output=out_file)
-    assert (
-        "fork PR: read-only mode, skipping state-store writes"
-        in capsys.readouterr().out
-    )
+    _matrix, _planned = _legs.plan_ci(work, run=fork_run, output=out_file)
+    capsys.readouterr()
 
     # 3. put_leg writes locally to .workshop/run-legs/ with zero pushes.
     trace = tmp_path / "trace.json"

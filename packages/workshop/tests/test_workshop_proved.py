@@ -1357,3 +1357,68 @@ def test_relpath_normalisation_preserves_dotfiles_and_strips_dot_slash(
     assert _root_attribution._normalize_relpath("/.coveragerc") == ".coveragerc"
     assert _root_attribution._normalize_relpath(".\\packages\\foo") == "packages/foo"
     assert _root_attribution._normalize_relpath("./.") == ""
+
+
+def test_lodge_runner_os_family_and_static_promotion_to_main(tmp_path: Path) -> None:
+    """Self-hosted runner labels resolve os_family and promote static rows to main."""
+    assert _proved.Platform("gitea28-macos-arm-01", "", "3.14").os_family == "macos"
+    assert _proved.Platform("gitlab18-linux-x64-01", "", "3.14").os_family == "linux"
+    assert _proved.Platform("corp-windows-arm64-02", "", "3.14").os_family == "windows"
+    assert _proved.Platform("freebsd-14", "", "3.14").os_family == "freebsd-14"
+
+    origin = tmp_path / "origin.git"
+    git.run(tmp_path, "init", "--bare", str(origin))
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    git.run(work, "init", "-b", "main")
+    git.run(work, "config", "user.name", "Test")
+    git.run(work, "config", "user.email", "test@example.com")
+    git.run(work, "remote", "add", "origin", str(origin))
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-m", "init")
+    git.run(work, "push", "origin", "main")
+    tree_id = _proved.head_tree_id(work)
+    store = git.StateStore(
+        root=work,
+        in_ci=True,
+        identity=("fm", "fm@fm.invalid"),
+        snapshot_variable="WORKSHOP_SNAPSHOT",
+        prog="fm",
+    )
+    assert (
+        _proved.FAMILY.at("feat-a", "test-ubuntu-latest-3-14").put(
+            store,
+            {"test-pytest---.json": {"unit": "test.pytest@.", "verdict": "green"}},
+            message="seed test",
+        )
+        == ""
+    )
+    assert (
+        _proved.FAMILY.at("feat-a", "static").put(
+            store,
+            {"lint-ruff---.json": {"unit": "lint.ruff@.", "verdict": "green"}},
+            message="seed static",
+        )
+        == ""
+    )
+    pt = _proved.ProvedTree(
+        tree=tree_id,
+        sha=git.head_sha(work),
+        branch="feat/a",
+        run="42",
+        legs=("test-ubuntu-latest-3.14",),
+    )
+    ok, why = _proved.promote_proved_tree_to_main(
+        work,
+        pt,
+        expected_legs=("test-ubuntu-latest-3.14",),
+        store=store,
+    )
+    assert ok is True and why == ""
+    listed = _proved.FAMILY.listed(store)
+    assert listed is not None
+    assert ("main", "static") in listed
+    assert ("main", "test-ubuntu-latest-3-14") in listed

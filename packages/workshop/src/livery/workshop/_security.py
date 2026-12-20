@@ -786,13 +786,13 @@ def _check_actions_pr_and_run_invariants(
                     )
                 )
 
-        if job_name == "check" and re.search(
+        if job_name in ("plan", "static", "test") and re.search(
             r"(?m)^      contents:\s*write\b", header_block
         ):
             findings.append(
                 Finding(
                     "security: workflows",
-                    f"check job in {rel} requests contents: write"
+                    f"{job_name} job in {rel} requests contents: write"
                     " (fork PRs require read-only check legs)",
                     f"run `{prog} sync` to regenerate workflows",
                 )
@@ -922,6 +922,10 @@ def _expected_jobs(root: Path, host_kind: str) -> list[_ExpectedJob]:
     except Exception:
         all_triggers = ()
     for point in all_triggers:
+        if point.hosts and host_kind not in point.hosts:
+            continue
+        if point.pages_path and host_kind == "gitea-actions":
+            continue
         for job in point.jobs:
             if job.joins:
                 continue
@@ -1085,7 +1089,7 @@ def _check_uv_build_ranges(root: Path) -> list[Finding]:
 
 def _check_workflows(root: Path) -> list[Finding]:
     """Verify generated workflows isolate Tier 1 jobs and never wire secrets to PRs."""
-    from livery.forge import default_ci_host
+    from livery.ci import default_backend
 
     contract = load_contract(root / "workshop.toml")
     kind = str((contract.get("forge") or {}).get("kind", ""))
@@ -1093,7 +1097,7 @@ def _check_workflows(root: Path) -> list[Finding]:
     host_override = str(ci.get("host") or "").strip()
     if not kind and not host_override:
         return []
-    host_kind = host_override or default_ci_host(kind)
+    host_kind = host_override or default_backend(kind).kind
     envs = ci_environments(contract)
     has_uv_lock = (root / "uv.lock").is_file()
     expected = _expected_jobs(root, host_kind)

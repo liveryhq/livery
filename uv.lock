@@ -1328,15 +1328,15 @@ name = "livery-extensions-pages"
 version = "0.1.1"
 source = { editable = "packages/extensions/pages" }
 dependencies = [
+    { name = "livery-ci" },
     { name = "livery-footman" },
-    { name = "livery-forge" },
     { name = "livery-workshop" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "livery-ci", editable = "packages/ci" },
     { name = "livery-footman", editable = "packages/footman" },
-    { name = "livery-forge", editable = "packages/forge" },
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 
@@ -1817,6 +1817,7 @@ name = "livery-workshop"
 version = "0.21.1"
 source = { editable = "packages/workshop" }
 dependencies = [
+    { name = "livery-ci" },
     { name = "livery-footman" },
     { name = "livery-forge" },
     { name = "livery-git" },
@@ -1840,6 +1841,7 @@ sigstore = [
 
 [package.metadata]
 requires-dist = [
+    { name = "livery-ci", editable = "packages/ci" },
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-forge", editable = "packages/forge" },
     { name = "livery-forge", extras = ["github-app"], marker = "extra == 'github-app'", editable = "packages/forge" },

@@ -139,16 +139,25 @@ def event_payload(environ: Mapping[str, str] | None = None) -> dict[str, Any] | 
     env = os.environ if environ is None else environ
     path = env.get("GITHUB_EVENT_PATH", "")
     if not path:
-        if env.get("GITLAB_CI") == "true" and env.get("CI_MERGE_REQUEST_IID"):
+        if env.get("GITLAB_CI") == "true" and (
+            env.get("CI_MERGE_REQUEST_IID") or env.get("WORKSHOP_PARENT_MR_IID")
+        ):
+            mr_iid = env.get("CI_MERGE_REQUEST_IID") or env.get(
+                "WORKSHOP_PARENT_MR_IID", ""
+            )
             return {
                 "pull_request": {
-                    "number": int(env["CI_MERGE_REQUEST_IID"]),
+                    "number": int(mr_iid),
                     "title": env.get("CI_MERGE_REQUEST_TITLE", ""),
                     "head": {
-                        "ref": env.get("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", ""),
+                        "ref": env.get("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", "")
+                        or env.get("WORKSHOP_PARENT_MR_SOURCE_BRANCH", ""),
                         "sha": env.get("CI_COMMIT_SHA", ""),
                     },
-                    "base": {"ref": env.get("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "")},
+                    "base": {
+                        "ref": env.get("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "")
+                        or env.get("WORKSHOP_PARENT_MR_TARGET_BRANCH", "")
+                    },
                 }
             }
         return None
@@ -219,13 +228,17 @@ def _event_head_ref(env: Mapping[str, str]) -> str:
 
 
 def _event_pull_request(env: Mapping[str, str]) -> int | None:
-    """The pull request number from the event payload, or ``None``."""
+    """The pull request number from the event payload or GitLab MR vars, or ``None``."""
     payload = event_payload(env) or {}
     number = (payload.get("pull_request") or {}).get("number")
     if isinstance(number, int) and not isinstance(number, bool):
         return number
     if isinstance(number, str) and number.isdigit():
         return int(number)
+    for key in ("CI_MERGE_REQUEST_IID", "WORKSHOP_PARENT_MR_IID"):
+        raw = env.get(key, "").strip()
+        if raw.isdigit():
+            return int(raw)
     return None
 
 
@@ -246,7 +259,9 @@ def _event_labels(env: Mapping[str, str]) -> tuple[str, ...]:
             for label in raw
             if isinstance(label, dict) and label.get("name")
         )
-    joined = env.get("CI_MERGE_REQUEST_LABELS", "")
+    joined = env.get("CI_MERGE_REQUEST_LABELS", "") or env.get(
+        "WORKSHOP_PARENT_MR_LABELS", ""
+    )
     return tuple(name.strip() for name in joined.split(",") if name.strip())
 
 
@@ -263,6 +278,11 @@ def _event_is_fork_pr(env: Mapping[str, str], *, forge: str, event: str) -> bool
     if event != "pull_request":
         return False
     if forge == "gitlab":
+        parent_fork = env.get("WORKSHOP_PARENT_IS_FORK_MR", "").strip().lower()
+        if parent_fork in ("1", "true", "yes"):
+            return True
+        if parent_fork in ("0", "false", "no"):
+            return False
         target_key = (
             "CI_MERGE_REQUEST_PROJECT_PATH"
             if "CI_MERGE_REQUEST_PROJECT_PATH" in env
@@ -339,17 +359,26 @@ def run_context(environ: dict[str, str] | None = None) -> RunContext | None:
             _event_is_fork_pr(env, forge=forge, event=event),
         )
     if env.get("GITLAB_CI") == "true":
-        source = env.get("CI_PIPELINE_SOURCE", "")
+        parent_source = env.get("WORKSHOP_PARENT_PIPELINE_SOURCE", "").strip()
+        source = parent_source or env.get("CI_PIPELINE_SOURCE", "")
         event = GITLAB_EVENTS.get(source, source)
+        parent_id = env.get("WORKSHOP_PARENT_PIPELINE_ID", "").strip()
+        run_id = parent_id or env.get("CI_PIPELINE_ID", "")
+        base_ref = env.get("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "") or env.get(
+            "WORKSHOP_PARENT_MR_TARGET_BRANCH", ""
+        )
+        head_ref = env.get("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", "") or env.get(
+            "WORKSHOP_PARENT_MR_SOURCE_BRANCH", ""
+        )
         return RunContext(
             "gitlab",
-            env.get("CI_PIPELINE_ID", ""),
+            run_id,
             event,
             env.get("CI_COMMIT_REF_NAME", ""),
             env.get("CI_COMMIT_SHA", ""),
-            env.get("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", ""),
+            base_ref,
             env.get(LEG_VARIABLE, ""),
-            env.get("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", ""),
+            head_ref,
             _event_labels(env),
             pull_request=_event_pull_request(env),
             is_fork_pr=_event_is_fork_pr(env, forge="gitlab", event=event),

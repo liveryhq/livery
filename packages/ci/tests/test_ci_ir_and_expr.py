@@ -263,6 +263,10 @@ def test_ir_validation_refusals() -> None:
         MatrixSpec(include=((),))
     with pytest.raises(ExpressionError):
         MatrixSpec(include=((("os", "$CI_OS"),),))
+    with pytest.raises(CIError):
+        MatrixSpec(include=((("runs_on", ()),),))
+    with pytest.raises(ExpressionError):
+        MatrixSpec(include=((("runs_on", ("${{ x }}",)),),))
 
     with pytest.raises(CIError):
         JobSpec(name="j", runs_on=())
@@ -386,3 +390,42 @@ def test_yaml_helpers_and_path_compaction() -> None:
     # Unrelated root-level files exceeding limit fall back cleanly to ("**",).
     roots = [f"file{i:02d}.txt" for i in range(60)]
     assert compact_path_globs(roots, limit=50) == ("**",)
+
+
+def test_matrix_include_tuple_values_across_actions_and_gitlab() -> None:
+    from livery.ci import GithubActions, GitlabCI
+
+    spec = PipelineSpec(
+        workflows=(
+            WorkflowSpec(
+                name="ci",
+                triggers=TriggerSpec(push=PushTrigger()),
+                jobs=(
+                    JobSpec(
+                        name="test",
+                        runs_on=MatrixRef("runs_on"),
+                        matrix=MatrixSpec(
+                            include=(
+                                (
+                                    ("os", "linux"),
+                                    ("runs_on", ("self-hosted", "linux")),
+                                    ("shard", 1),
+                                    ("flag", True),
+                                ),
+                            )
+                        ),
+                        steps=(StepSpec(run="echo hi"),),
+                    ),
+                ),
+            ),
+        )
+    )
+    gh_yaml = GithubActions().render(spec)[".github/workflows/ci.yml"]
+    assert "runs_on: [self-hosted, linux]" in gh_yaml
+    assert "shard: 1" in gh_yaml
+    assert "flag: true" in gh_yaml
+
+    gl_yaml = GitlabCI().render(spec)[".gitlab-ci.yml"]
+    assert 'runs_on: "self-hosted,linux"' in gl_yaml
+    assert 'shard: "1"' in gl_yaml
+    assert 'flag: "true"' in gl_yaml

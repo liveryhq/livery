@@ -553,10 +553,21 @@ def test_ci_workflows_emit_optional_workshop_config_fetch(tmp_path: Path) -> Non
     gitlab_files = generate(repo)
     assert "livery/workshop-config.git" in gitlab_files[".gitlab-ci.yml"]
     assert "WORKSHOP_CONFIG_CACHE_DIR" in gitlab_files[".gitlab-ci.yml"]
-    assert (
-        'GIT_CONFIG_KEY_0="http.${_origin}.extraHeader"'
-        in gitlab_files[".gitlab-ci.yml"]
+    import yaml
+
+    parsed_docs = [
+        doc for doc in yaml.safe_load_all(gitlab_files[".gitlab-ci.yml"]) if doc
+    ]
+    gl_scripts = "\n".join(
+        line
+        for doc in parsed_docs
+        if isinstance(doc, dict)
+        for job in doc.values()
+        if isinstance(job, dict)
+        for line in (job.get("script") or [])
+        if isinstance(line, str)
     )
+    assert 'GIT_CONFIG_KEY_0="http.${_origin}.extraHeader"' in gl_scripts
     assert "gitlab-ci-token:${CI_JOB_TOKEN}@" not in gitlab_files[".gitlab-ci.yml"]
 
 

@@ -36,12 +36,12 @@ def test_a_test_leaves_the_jobs_contributed_before_it_in_place() -> None:
 
     contribute_job("pull-request", Job("lint-prose"), extension="acme.prose")
     with jobs_restored():
-        contribute_job("scheduled", Job("publish-book"), extension="acme.prose")
+        contribute_job("maintenance", Job("publish-book"), extension="acme.prose")
     assert [item.job.name for item in contributed_jobs("pull-request")].count(
         "lint-prose"
     ) == 1
     assert "publish-book" not in [
-        item.job.name for item in contributed_jobs("scheduled")
+        item.job.name for item in contributed_jobs("maintenance")
     ]
 
 
@@ -59,7 +59,7 @@ def test_a_job_the_point_declares_or_another_extension_contributed_refuses() -> 
     with pytest.raises(
         _FAILURES, match=r"the pull-request trigger, which declares it already"
     ):
-        contribute_job("pull-request", Job("check"), extension="acme.prose")
+        contribute_job("pull-request", Job("test"), extension="acme.prose")
     contribute_job("pull-request", Job("lint-prose"), extension="acme.prose")
     with pytest.raises(_FAILURES, match=r"which acme.prose contributed already"):
         contribute_job("pull-request", Job("lint-prose"), extension="acme.other")
@@ -110,15 +110,17 @@ def test_a_gating_job_sits_before_the_verdict_and_joins_its_needs() -> None:
 
 def test_a_job_on_a_point_without_a_verdict_lands_last_with_its_entries() -> None:
     contribute_job(
-        "scheduled",
-        Job("publish-book", needs=("scheduled",)),
-        entries=(Entry("scheduled", "publish-book", "acme.book.publish"),),
+        "maintenance",
+        Job("publish-book", needs=("maintenance",)),
+        entries=(Entry("maintenance", "publish-book", "acme.book.publish"),),
         extension="acme.prose",
     )
-    scheduled = trigger_by_name(None)["scheduled"]
-    assert scheduled.jobs[-1].name == "publish-book"
-    assert Entry("scheduled", "publish-book", "acme.book.publish") in builtin_schedule()
-    assert scheduled.name == composed_triggers()[2].name
+    maint = trigger_by_name(None)["maintenance"]
+    assert maint.jobs[-1].name == "publish-book"
+    assert (
+        Entry("maintenance", "publish-book", "acme.book.publish") in builtin_schedule()
+    )
+    assert maint.name == composed_triggers()[3].name
 
 
 def test_a_job_another_job_of_its_point_waits_for_sits_before_it() -> None:
@@ -189,18 +191,14 @@ def test_a_join_rides_the_point_and_its_entries_run_before_the_jobs_last() -> No
         joined = [job for job in merge.jobs if job.joins and job.name == "gate"]
         assert [job.collects for job in joined][-1] == "book"
         # The merge trigger still renders no job of that name of its own.
-        assert [job.name for job in merge.jobs if not job.joins] == [
-            "release-dispatch",
-            "govern",
-        ]
+        assert [job.name for job in merge.jobs if not job.joins] == ["govern"]
         gate_entries = [
             entry.task
             for entry in builtin_schedule()
             if (entry.trigger, entry.job) == ("merge", "gate")
         ]
-        # The joins' entries run before the janitor last.
-        assert gate_entries[-1] == "janitor"
-        assert gate_entries.index("acme.book.publish") < gate_entries.index("janitor")
+        # The join's entry lands on merge/gate.
+        assert gate_entries == ["acme.book.publish"]
     assert "acme.book.publish" not in [e.task for e in builtin_schedule()]
 
 
@@ -209,15 +207,17 @@ def test_the_docs_extension_declares_the_build_and_joins_the_merge_points_jobs(
 ) -> None:
     skip_unless_installed("docs")
     pull_request = trigger_by_name(None)["pull-request"]
-    assert [job.name for job in pull_request.jobs] == ["check", "docs", "gate"]
-    assert pull_request.jobs[-1].needs == ("check", "docs")
-    assert pull_request.jobs[1].fetch == "tags"
+    assert [job.name for job in pull_request.jobs] == [
+        "static",
+        "test",
+        "docs",
+        "gate",
+    ]
+    assert pull_request.jobs[-1].needs == ("static", "test", "docs")
+    docs_job = next(job for job in pull_request.jobs if job.name == "docs")
+    assert docs_job.fetch == "tags"
     merge = trigger_by_name(None)["merge"]
     assert "govern" in [job.name for job in merge.jobs if not job.joins]
-    joins = [job for job in merge.jobs if job.joins]
-    docs_join = next(job for job in joins if job.name == "docs")
-    assert docs_join.publishes == "site" and docs_join.paths == ("site",)
-    assert any(job.name == "gate" and job.collects == "site" for job in joins)
     # The functions the jobs name answer from the root contract.
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nextensions = ["docs"]\n[forge]\nkind = "gitea"\nowner = "acme"\n'
@@ -226,12 +226,8 @@ def test_the_docs_extension_declares_the_build_and_joins_the_merge_points_jobs(
     entries = builtin_schedule()
     tasks = [(entry.trigger, entry.job, entry.task) for entry in entries]
     assert ("pull-request", "docs", "docs.build") in tasks
-    gate_tasks = [
-        task for point, job, task in tasks if (point, job) == ("merge", "gate")
-    ]
-    assert gate_tasks == ["docs.publish", "janitor"]
     verdict = next(entry for entry in entries if entry.task == "ci.verdict")
-    assert verdict.args == ("--needs=check,docs",)
+    assert verdict.args == ("--needs=static,test,docs",)
     assert all(
         entry.source == "docs" for entry in entries if entry.task.startswith("docs.")
     )

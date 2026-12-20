@@ -1770,10 +1770,10 @@ def test_the_due_legs_follow_the_event_and_the_every_runner_label(
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\n\n[ci]\nrunners = ["a", "b"]\npull-request-runners = ["b"]\n'
     )
-    every = ["check-a-3.14", "check-b-3.14"]
+    every = ["test-a-3.14", "test-b-3.14"]
     # A pull request is due the narrowed legs; one carrying the label
     # is due every leg, as a push is.
-    assert coverage_union.expected_legs(tmp_path, run) == (every, ["check-b-3.14"])
+    assert coverage_union.expected_legs(tmp_path, run) == (every, ["test-b-3.14"])
     labelled = RunContext(
         "github",
         "7",

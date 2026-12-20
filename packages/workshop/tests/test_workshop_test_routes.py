@@ -677,7 +677,7 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
                 work,
                 [gpu_obs],
                 base=_proved.MAIN,
-                leg=git.slug("check-linux-gpu-3.14"),
+                leg=git.slug("test-linux-gpu-3.14"),
                 store=store,
             )
             == ""
@@ -699,13 +699,13 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
             base_ref="main",
             head_ref="feat/cpu-only-in-ml",
         )
-        matrix_cpu, planned_cpu = _legs.plan_legs(work, run=pr_cpu, store=store)
+        matrix_cpu, planned_cpu = _legs.plan_ci(work, run=pr_cpu, store=store)
         out_cpu = capsys.readouterr().out
-        assert "check-linux-gpu-3.14" not in planned_cpu
+        assert "test-linux-gpu-3.14" not in planned_cpu
         assert "routed test item(s) proved green; omitted" in out_cpu
-        assert matrix_cpu == {
-            "include": [{"os": "linux", "runs_on": "ubuntu-latest", "python": "3.14"}]
-        }
+        assert [
+            (e["os"], e["runs_on"], e["python"]) for e in matrix_cpu["include"]
+        ] == [("linux", "ubuntu-latest", "3.14")]
 
         # PR 2: CUDA edit inside packages/ml (src/ml/cuda.py)!
         # Invalidates tests/gpu/test_cuda.py read-set -> linux-gpu MUST SPAWN!
@@ -723,18 +723,14 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
             base_ref="main",
             head_ref="feat/cuda-edit-in-ml",
         )
-        matrix_cuda, planned_cuda = _legs.plan_legs(work, run=pr_cuda, store=store)
-        assert "check-linux-gpu-3.14" in planned_cuda
-        assert matrix_cuda == {
-            "include": [
-                {"os": "linux", "runs_on": "ubuntu-latest", "python": "3.14"},
-                {
-                    "os": "linux-gpu",
-                    "runs_on": ["self-hosted", "linux", "gpu"],
-                    "python": "3.14",
-                },
-            ]
-        }
+        matrix_cuda, planned_cuda = _legs.plan_ci(work, run=pr_cuda, store=store)
+        assert "test-linux-gpu-3.14" in planned_cuda
+        assert [
+            (e["os"], e["runs_on"], e["python"]) for e in matrix_cuda["include"]
+        ] == [
+            ("linux", "ubuntu-latest", "3.14"),
+            ("linux-gpu", ["self-hosted", "linux", "gpu"], "3.14"),
+        ]
 
         # PR 3: sharded legs evaluate per-leg routed item counts cleanly.
         (work / "workshop.toml").write_text(
@@ -748,20 +744,20 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
             encoding="utf-8",
         )
         capsys.readouterr()
-        _m_sharded, planned_sharded = _legs.plan_legs(work, run=pr_cuda, store=store)
+        _m_sharded, planned_sharded = _legs.plan_ci(work, run=pr_cuda, store=store)
         out_sharded = capsys.readouterr().out
-        assert "check-linux-gpu-3.14" in planned_sharded
-        # check-linux-3.14 sees core + ml CPU (2 items, NOT gpu/coreml);
-        # check-linux-gpu-3.14 sees ONLY ml GPU (1 item)!
-        assert "check-linux-3.14: 2 of 2 item(s)" in out_sharded
-        assert "check-linux-gpu-3.14: 1 of 1 item(s)" in out_sharded
+        assert "test-linux-gpu-3.14" in planned_sharded
+        # test-linux-3.14 sees core + ml CPU (2 items, NOT gpu/coreml);
+        # test-linux-gpu-3.14 sees ONLY ml GPU (1 item)!
+        assert "test-linux-3.14: 2 of 2 item(s)" in out_sharded
+        assert "test-linux-gpu-3.14: 1 of 1 item(s)" in out_sharded
 
         # Route matching zero test files on disk omits linux-gpu.
         (work / "packages/ml/tests/gpu/test_cuda.py").unlink()
         capsys.readouterr()
-        _m_empty, planned_empty = _legs.plan_legs(work, run=pr_cuda, store=store)
+        _m_empty, planned_empty = _legs.plan_ci(work, run=pr_cuda, store=store)
         out_empty = capsys.readouterr().out
-        assert "check-linux-gpu-3.14" not in planned_empty
+        assert "test-linux-gpu-3.14" not in planned_empty
         assert "no test files routed to linux-gpu; omitted" in out_empty
     finally:
         _steps.restore(state)

@@ -44,7 +44,7 @@ ABSENT = "absent"
 
 
 def _platform_neutral_planned_legs(root: Path, run: RunContext) -> set[str] | None:
-    """Return planned leg labels when ``plan/<run_id>`` narrowed to platform-neutral."""
+    """Return planned leg labels when ``plan.json`` narrowed to platform-neutral."""
     from livery.workshop import head_tree_id, read_narrowed_plan, read_shard_plan
 
     if not run.run_id:
@@ -68,13 +68,13 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
 
     A pull request runs the legs ``[ci] pull-request-runners`` names,
     the first runner's alone while that key is absent, unless it
-    carries [livery.workshop.EVERY_RUNNER_LABEL][]; when ``plan/<run_id>``
+    carries [livery.workshop.EVERY_RUNNER_LABEL][]; when ``plan-meta/plan.json``
     narrowed the pull request to platform-neutral packages, only the
     planned single-runner legs are due. Optional runner legs targeted by
     at least one package belong to *every* (so absent optional legs carry
-    from the records) and join *due* whenever ``plan/<run_id>`` planned
+    from the records) and join *due* whenever ``plan-meta/plan.json`` planned
     them. On pull requests, runners bypassed via degraded mode
-    (``LIVERY_SKIP_RUNNERS`` or recorded on ``plan/<run_id>``) are
+    (``LIVERY_SKIP_RUNNERS`` or recorded in ``plan-meta/plan.json``) are
     excluded from *due* while remaining in *every* so coverage carries
     their suites from the records. Every other event runs them all. Both
     empty without a root contract, as a test workspace may be.
@@ -885,6 +885,8 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         rollups=merged_rollups,
         degraded_sources=degraded_sources,
     )
+    if not run.is_fork_pr and not is_main_push(run):
+        _leave_ratchet_candidates(root, run, packages)
     print(f"  coverage: the union of {ran} leg(s) and {reused} reused suite(s)")
     if not target:
         if run.is_fork_pr:
@@ -992,6 +994,54 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             f" {len(carried)} carried, {len(removed)} removed"
         )
     return tuple(packages)
+
+
+def _leave_ratchet_candidates(
+    root: Path,
+    run: RunContext,
+    packages: tuple[Package, ...],
+) -> None:
+    """Spool ``auto-ratchet`` raise candidates onto ``ProvedTree.ratchet_series``."""
+    from livery.extensions.coverage import _floors, _marks
+    from livery.workshop import leave_ratchet_series
+
+    ratcheted: list[tuple[Package, _floors.FloorPolicy]] = []
+    for package in packages:
+        try:
+            policy = _floors.coverage_policy(package)
+        except Exception:
+            continue
+        if policy is not None and policy.required and policy.ratchet:
+            ratcheted.append((package, policy))
+    if not ratcheted:
+        return
+    try:
+        files, units = _floors._measured_files(root, packages)
+        figs = _floors.package_figures(root, files, units, packages)
+    except Exception:
+        return
+    current, _marks_why = _marks.marks(root)
+    if current is None:
+        return
+    candidates: dict[str, dict[str, Any]] = {}
+    for package, policy in ratcheted:
+        fig = figs.get(package.path)
+        if fig is None:
+            continue
+        (verdict,) = _marks.judge(
+            {package.path: fig.percent}, current, {package.path: policy.epsilon}
+        )
+        if verdict.ok and verdict.raises:
+            candidates[git.slug(package.path)] = {
+                "package": package.path,
+                "value": float(fig.percent),
+                "kind": "first" if verdict.mark is None else "ratchet",
+                "by": f"run {run.run_id}",
+                "reason": "",
+                "epsilon": float(policy.epsilon),
+            }
+    if candidates:
+        leave_ratchet_series(root, _marks.SERIES.name, candidates)
 
 
 def _write_merged(

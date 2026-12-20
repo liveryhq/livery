@@ -33,9 +33,9 @@ from livery.workshop._packages import Edge
 from livery.workshop._phases import PhaseContext
 from livery.workshop._scope import VERIFIED, write_marker
 
-UBUNTU = "check-ubuntu-latest-3.14"
-MACOS = "check-macos-latest-3.14"
-WINDOWS = "check-windows-latest-3.14"
+UBUNTU = "test-ubuntu-latest-3.14"
+MACOS = "test-macos-latest-3.14"
+WINDOWS = "test-windows-latest-3.14"
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -1196,17 +1196,14 @@ def test_combine_union_skips_when_plan_verified_head_tree(
     assert tree_id
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITEA_ACTIONS", "true")
-    assert (
-        _shard.write_shard_plan(
-            work,
-            "9001",
-            {},
-            verified_tree=tree_id,
-            verified_branch="feat-verified",
-            verified_run="9000",
-        )
-        == ""
-    )
+    assert _shard.write_plan_meta(
+        work,
+        "9001",
+        {},
+        verified_tree=tree_id,
+        verified_branch="feat-verified",
+        verified_run="9000",
+    ).is_file()
     gate_run = _ci_context.RunContext(
         "gitea", "9001", "push", "refs/heads/main", leg="gate"
     )
@@ -1215,17 +1212,14 @@ def test_combine_union_skips_when_plan_verified_head_tree(
     assert coverage_union.combine_union(work, packages) == ()
 
     # A stale verified_tree does not early-out and still refuses missing legs.
-    assert (
-        _shard.write_shard_plan(
-            work,
-            "9002",
-            {},
-            verified_tree="0" * 40,
-            verified_branch="feat-stale",
-            verified_run="9000",
-        )
-        == ""
-    )
+    assert _shard.write_plan_meta(
+        work,
+        "9002",
+        {},
+        verified_tree="0" * 40,
+        verified_branch="feat-stale",
+        verified_run="9000",
+    ).is_file()
     stale_run = _ci_context.RunContext(
         "gitea", "9002", "push", "refs/heads/main", leg="gate"
     )
@@ -1240,8 +1234,14 @@ def test_combine_union_skips_under_main_check_never(
 ) -> None:
     """On push to main with main-check=never, combine_union skips without legs."""
     packages = _packages(work)
+    orig_toml = (work / "workshop.toml").read_text("utf-8")
+    updated_toml = orig_toml.replace(
+        'extensions = ["python"]', 'extensions = ["python", "queue"]'
+    )
+    if '"queue"' not in updated_toml:
+        updated_toml = updated_toml.replace("extensions = [", 'extensions = ["queue", ')
     (work / "workshop.toml").write_text(
-        (work / "workshop.toml").read_text("utf-8") + 'main-check = "never"\n',
+        updated_toml + 'main-check = "never"\n',
         encoding="utf-8",
     )
     gate_run = _ci_context.RunContext(

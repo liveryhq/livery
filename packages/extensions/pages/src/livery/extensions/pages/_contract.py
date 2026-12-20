@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from livery.forge import ci_host, default_ci_host
+from livery.ci import backend, default_backend
 from livery.workshop import (
     read_contract,
     read_deploy_policy,
@@ -57,7 +57,7 @@ def _resolved_ci_host(contract: Mapping[str, object]) -> str:
         if isinstance(forge_table, Mapping)
         else ""
     )
-    return default_ci_host(kind or "github")
+    return default_backend(kind or "github").kind
 
 
 def read_pages_config(root: Path) -> PagesConfig:
@@ -70,7 +70,7 @@ def read_pages_config(root: Path) -> PagesConfig:
     """
     contract = read_contract(root)
     host_name = _resolved_ci_host(contract)
-    supported = ci_host(host_name).supports("pages_deploy")
+    supported = backend(host_name).supports("pages_deploy")
     policy = read_deploy_policy(contract)
 
     resolved_sites = resolve_destinations(root, kind="site")
@@ -121,5 +121,5 @@ def read_pages_config(root: Path) -> PagesConfig:
 
 
 def pages_enabled(root: Path) -> bool:
-    """Predicate used by ``extension.toml`` to decide whether Pages CI jobs render."""
+    """Return whether Pages site hosting is active for *root*."""
     return read_pages_config(root).enabled

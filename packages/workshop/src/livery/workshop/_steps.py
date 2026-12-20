@@ -2666,6 +2666,7 @@ def _register_builtin() -> None:
                 ),
                 widen=_drift_widen,
             ),
+            platform_independent=True,
         ),
         StepRecord(
             "check",

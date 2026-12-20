@@ -514,20 +514,21 @@ def test_the_deploy_emitters_follow_the_seam(tmp_path: Path) -> None:
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["docs", "pages"]\n'
         '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[destinations.site]]\nname = "docs"\npath = "site"\n'
+        'provider = "pages"\n'
     )
     mount_extensions(root)
     files = generate(root)
-    # The site is published from the gate job's own entries on a push:
-    # the pages extension has the gate job upload the site and adds the
-    # forge's pages deploy after it; another seam publishes from the
-    # gate job alone, through the seam or saying why not.
+    # Host-native Pages publishes from standalone pages.yml (build -> deploy),
+    # keeping ci.yml strictly focused on PR and queue gating.
     assert ".github/workflows/docs.yml" not in files
+    assert ".github/workflows/pages.yml" in files
     text = files[".github/workflows/ci.yml"]
-    assert "--job=deploy" not in text and "  deploy:" not in text
-    gate = text.split("\n  gate:\n")[1].split("\n  govern:\n")[0]
-    assert "upload-pages-artifact" in gate
-    pages = text.split("\n  pages:\n")[1]
-    assert "deploy-pages" in pages and "github-pages" in pages
+    assert "--job=deploy" not in text and "\n  deploy:\n" not in text
+    assert "\n  pages:\n" not in text and "upload-pages-artifact" not in text
+    pages_wf = files[".github/workflows/pages.yml"]
+    assert "upload-pages-artifact" in pages_wf
+    assert "deploy-pages" in pages_wf and "github-pages" in pages_wf
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["docs", "pages"]\n'
         '[forge]\nkind = "github"\nowner = "acme"\n'
@@ -536,29 +537,28 @@ def test_the_deploy_emitters_follow_the_seam(tmp_path: Path) -> None:
     )
     files = generate(root)
     assert ".github/workflows/docs.yml" not in files
+    assert ".github/workflows/pages.yml" not in files
     text = files[".github/workflows/ci.yml"]
     assert "\n  pages:\n" not in text
     assert "deploy-pages" not in text and "github-pages" not in text
-    gate = text.split("\n  gate:\n")[1].split("\n  govern:\n")[0]
-    assert "download-artifact" in gate and "upload-pages-artifact" not in gate
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["docs", "pages"]\n'
         '[forge]\nkind = "gitea"\nowner = "acme"\n'
     )
     files = generate(root)
-    # The gitea lane publishes from the gate job whatever the seam, and
-    # the verb decides.
+    # Gitea has no host-native Pages workflow.
     assert ".gitea/workflows/docs.yml" not in files
+    assert ".gitea/workflows/pages.yml" not in files
     text = files[".gitea/workflows/ci.yml"]
     assert "\n  deploy:\n" not in text and "\n  pages:\n" not in text
-    gate = text.split("\n  gate:\n")[1].split("\n  govern:\n")[0]
-    assert "download-artifact" in gate
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["docs", "pages"]\n'
         '[forge]\nkind = "gitlab"\nowner = "acme"\n'
+        '[[destinations.site]]\nname = "docs"\npath = "site"\n'
+        'provider = "pages"\n'
     )
     pipeline = generate(root)[".gitlab-ci.yml"]
-    assert "pages:" in pipeline and "mv site public" in pipeline
+    assert "\npages:\n" in pipeline and "publish: site" in pipeline
 
 
 def test_configure_asserts_pages_for_the_pages_seam(tmp_path: Path) -> None:
@@ -959,7 +959,7 @@ def test_the_docs_jobs_install_the_declared_requirements(tmp_path: Path) -> None
     )
     pipeline = generate(root)[".gitlab-ci.yml"]
     # Root in the container image: no sudo.
-    assert "- apt-get update -q && apt-get install -y -q zsh" in pipeline
+    assert "apt-get update -q && apt-get install -y -q zsh" in pipeline
     assert "sudo" not in pipeline
 
 
@@ -1618,16 +1618,13 @@ def test_the_emitted_plumbing_follows_the_declaration(tmp_path: Path) -> None:
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["docs"]\n[forge]\nkind = "github"\nowner = "acme"\n'
     )
-    # The fallback first: nothing declared, nothing plumbed, the
-    # deploy still triggers on push.
+    # Without custom apt installs, PR docs validation folds into check/static
+    # with zero coverage artifact downloads and zero workflow_run coupling.
     files = generate(root)
-    # The gate job's floors union always downloads; the DOCS job only
-    # plumbs when a package declares a report.
-    bare_docs_job = (
-        files[".github/workflows/ci.yml"].split("  docs:")[1].split("  gate:")[0]
-    )
-    assert "coverage-data" not in bare_docs_job
-    assert "needs:" not in bare_docs_job
+    bare_ci = files[".github/workflows/ci.yml"]
+    assert "ci.run --trigger=pull-request --job=docs" in bare_ci
+    assert "\n  docs:\n" not in bare_ci
+    assert "coverage-data" not in bare_ci
     assert ".github/workflows/docs.yml" not in files
     _declare_generators(
         root, "core", 'coverage = [{ label = "Python", path = "htmlcov" }]\n'
@@ -1637,13 +1634,9 @@ def test_the_emitted_plumbing_follows_the_declaration(tmp_path: Path) -> None:
     )
     files = generate(root)
     gate = files[".github/workflows/ci.yml"]
-    docs_job = gate.split("  docs:")[1].split("  gate:")[0]
-    # The pull request's docs job builds beside the legs and never
-    # waits for their data: nobody reads a pull request's coverage
-    # page. The gate job on main renders the trees from main's coverage
-    # record on the store, so no job downloads coverage.
-    assert "needs:" not in docs_job and "coverage-*" not in docs_job
-    gate_job = gate.split("\n  gate:\n")[1].split("\n  govern:\n")[0]
+    assert "ci.run --trigger=pull-request --job=docs" in gate
+    assert "coverage-*" not in gate
+    gate_job = gate.split("\n  gate:\n")[1]
     assert "coverage" not in gate_job
     assert "workflow_run" not in gate and "run-id:" not in gate
 

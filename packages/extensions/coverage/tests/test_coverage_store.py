@@ -27,7 +27,7 @@ from livery.workshop import _ci_context
 from livery.workshop._ci_context import state_store
 from livery.workshop._packages import Edge, Package
 
-LEG = "check-linux-3.14"
+LEG = "test-linux-3.14"
 RUN = _ci_context.RunContext("gitea", "1013", "push", "refs/heads/main", leg=LEG)
 PULL = _ci_context.RunContext(
     "gitea", "1014", "pull_request", "refs/pull/3/merge", leg=LEG, head_ref="feat/x"
@@ -304,7 +304,7 @@ def test_the_fold_of_the_legs_file_refuses_two_platforms_scopes_packages_or_clos
         "facts": {},
     }
     with pytest.raises(ValueError, match="belong to 2 platforms"):
-        coverage_record.fold_leg([shard, {**shard, "leg": "check-macos-3.14-2of2"}])
+        coverage_record.fold_leg([shard, {**shard, "leg": "test-macos-3.14-2of2"}])
     with pytest.raises(ValueError, match=r"different scopes \(affected, full\)"):
         coverage_record.fold_leg([shard, {**shard, "scope": "affected"}])
     with pytest.raises(ValueError, match=r"different packages \(none; packages/top\)"):
@@ -774,7 +774,7 @@ def test_the_record_is_replaced_in_place_fresh_over_carried_stale_removed(
     assert rows[coverage_record.row_name("packages/top")] == first["packages-top.json"]
     assert rows["packages-base.json"] > first["packages-base.json"]
     # Another leg's record is another ref.
-    assert coverage_record.recorded(work, leg="check-macos-3.13") == (
+    assert coverage_record.recorded(work, leg="test-macos-3.13") == (
         coverage_record.Record({})
     )
 
@@ -1260,7 +1260,7 @@ def test_each_write_numbers_the_tests_as_the_row_it_replaces(work: Path) -> None
 
 
 def test_one_run_numbers_a_unit_s_tests_alike_on_every_leg(work: Path) -> None:
-    other = "check-macos-3.14"
+    other = "test-macos-3.14"
     # Each leg ran a test the other did not: t3 on this leg alone, t1 on
     # the other.
     linux = {
@@ -1372,22 +1372,22 @@ def test_the_current_keys_are_main_and_every_branch_with_every_check_leg_or_none
     assert _proved.current_parts_keys(work) is None
     _contract(work, '"ubuntu-latest", "macos-latest"')
     assert _proved.current_parts_keys(work) == {
-        ("coverage", "main", "check-ubuntu-latest-3-14"),
-        ("coverage", "main", "check-macos-latest-3-14"),
-        ("python", "main", "check-ubuntu-latest-3-14"),
-        ("python", "main", "check-macos-latest-3-14"),
+        ("coverage", "main", "test-ubuntu-latest-3-14"),
+        ("coverage", "main", "test-macos-latest-3-14"),
+        ("python", "main", "test-ubuntu-latest-3-14"),
+        ("python", "main", "test-macos-latest-3-14"),
     }
     # A branch on origin is a base while it lives, spelled ref-safe.
     _git(work, "push", "-q", "origin", "main:refs/heads/feat/x")
     assert _proved.current_parts_keys(work) == {
-        ("coverage", "main", "check-ubuntu-latest-3-14"),
-        ("coverage", "main", "check-macos-latest-3-14"),
-        ("coverage", "feat-x", "check-ubuntu-latest-3-14"),
-        ("coverage", "feat-x", "check-macos-latest-3-14"),
-        ("python", "main", "check-ubuntu-latest-3-14"),
-        ("python", "main", "check-macos-latest-3-14"),
-        ("python", "feat-x", "check-ubuntu-latest-3-14"),
-        ("python", "feat-x", "check-macos-latest-3-14"),
+        ("coverage", "main", "test-ubuntu-latest-3-14"),
+        ("coverage", "main", "test-macos-latest-3-14"),
+        ("coverage", "feat-x", "test-ubuntu-latest-3-14"),
+        ("coverage", "feat-x", "test-macos-latest-3-14"),
+        ("python", "main", "test-ubuntu-latest-3-14"),
+        ("python", "main", "test-macos-latest-3-14"),
+        ("python", "feat-x", "test-ubuntu-latest-3-14"),
+        ("python", "feat-x", "test-macos-latest-3-14"),
     }
     # A remote that cannot be listed tells no keys, and nothing is dropped.
     _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
@@ -1401,7 +1401,7 @@ def test_the_janitor_drops_a_closure_keyed_ref_and_keeps_the_record_and_the_mark
 
     # A ref of a key shape the proved-parts family no longer produces is an
     # orphan under the current keys; the marks series beside it is untouched.
-    old = git.NAMESPACE + "proved-parts/coverage/check-linux-3-14/livery-base"
+    old = git.NAMESPACE + "proved-parts/coverage/test-linux-3-14/livery-base"
     marks = git.NAMESPACE + "coverage/marks"
     assert git.put(state_store(work), old, {"x": "{}"}, message="old") == ""
     assert git.put(state_store(work), marks, {"m": "{}"}, message="marks") == ""

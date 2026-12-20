@@ -126,11 +126,7 @@ def test_workflow_secret_wiring_and_unisolated_jobs_fail(tmp_path: Path) -> None
     root = _make_workspace(tmp_path, kind="github", approvals=1)
     ci_path = root / ".github" / "workflows" / "ci.yml"
     ci_text = ci_path.read_text("utf-8")
-    # Simulate legacy .repo.env -> secrets.* wiring and unisolated govern.
-    ci_text = ci_text.replace(
-        "livery.workshop._govern_entry",
-        "setup.sh github",
-    )
+    # Simulate legacy .repo.env -> secrets.* wiring on PR test job.
     ci_text = ci_text.replace(
         "      - name: Check\n",
         "      - name: Check\n"
@@ -138,10 +134,17 @@ def test_workflow_secret_wiring_and_unisolated_jobs_fail(tmp_path: Path) -> None
         "          RUNG_CUSTOM: ${{ secrets.CUSTOM }}\n",
     )
     ci_text = ci_text.replace(
-        "  check:\n",
-        "  check:\n    permissions:\n      contents: write\n",
+        "  test:\n",
+        "  test:\n    permissions:\n      contents: write\n",
     )
     ci_path.write_text(ci_text, encoding="utf-8")
+
+    gov_path = root / ".github" / "workflows" / "govern.yml"
+    gov_text = gov_path.read_text("utf-8").replace(
+        "livery.workshop._govern_entry",
+        "setup.sh github",
+    )
+    gov_path.write_text(gov_text, encoding="utf-8")
 
     rel_path = root / ".github" / "workflows" / "release.yml"
     rel_text = rel_path.read_text("utf-8").replace(
@@ -152,7 +155,7 @@ def test_workflow_secret_wiring_and_unisolated_jobs_fail(tmp_path: Path) -> None
     findings = offline_security_findings(root)
     found_msgs = [f.found for f in findings if f.found]
     assert any("wires .repo.env keys via secrets.*" in m for m in found_msgs)
-    assert any("PR-reachable job 'check'" in m and "CUSTOM" in m for m in found_msgs)
+    assert any("PR-reachable job 'test'" in m and "CUSTOM" in m for m in found_msgs)
     assert any("requests contents: write" in m for m in found_msgs)
     assert any("govern job" in m and "not isolated" in m for m in found_msgs)
     assert any("lacks inputs.ref ancestry verification" in m for m in found_msgs)
@@ -506,12 +509,12 @@ def test_inline_tomllib_heredoc_in_isolated_job_fails_offline_security_check(
     tmp_path: Path,
 ) -> None:
     root = _make_workspace(tmp_path, kind="github", approvals=1)
-    ci_path = root / ".github" / "workflows" / "ci.yml"
-    ci_text = ci_path.read_text("utf-8")
-    assert "tomllib" not in ci_text
-    assert "uv run --no-config --isolated --no-project" in ci_text
-    ci_path.write_text(
-        ci_text.replace(
+    gov_path = root / ".github" / "workflows" / "govern.yml"
+    gov_text = gov_path.read_text("utf-8")
+    assert "tomllib" not in gov_text
+    assert "uv run --no-config --isolated --no-project" in gov_text
+    gov_path.write_text(
+        gov_text.replace(
             "uv run --no-config --isolated --no-project",
             "python3 -I -c 'import tomllib'"
             " # uv run --no-config --isolated --no-project",
@@ -606,13 +609,19 @@ def test_security_check_refuses_privileged_job_reachable_from_queue_branch(
     ci_path.write_text(clean_ci, encoding="utf-8")
     assert [f for f in offline_security_findings(gh_root) if f.found] == []
 
-    # 1a. Weakening govern's if: to bare push makes environment: govern /
-    # FORGE_ADMIN_TOKEN reachable from livery-queue/** -> MUST FAIL.
-    weak_govern = clean_ci.replace(
-        "  govern:\n"
-        "    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n",
-        "  govern:\n    if: github.event_name == 'push'\n",
-        1,
+    # 1a. Adding a privileged govern job to ci.yml with bare push makes
+    # environment: govern / FORGE_ADMIN_TOKEN reachable from
+    # livery-queue/** -> MUST FAIL.
+    weak_govern = (
+        clean_ci
+        + "  govern:\n"
+        + "    if: github.event_name == 'push'\n"
+        + "    environment: govern\n"
+        + "    runs-on: ubuntu-latest\n"
+        + "    steps:\n"
+        + "      - run: echo ok\n"
+        + "        env:\n"
+        + "          FORGE_ADMIN_TOKEN: ${{ secrets.FORGE_ADMIN_TOKEN }}\n"
     )
     ci_path.write_text(weak_govern, encoding="utf-8")
     govern_findings = [f.found for f in offline_security_findings(gh_root) if f.found]
@@ -638,12 +647,11 @@ def test_security_check_refuses_privileged_job_reachable_from_queue_branch(
     assert any("livery-queue/**" in msg and "pages" in msg for msg in pages_findings)
 
     # 1c. A step uploading pages artifact inside gate without main-ref guard -> FAIL.
-    weak_gate_pages = clean_ci.replace(
-        "  # Dispatch the release wave",
-        "      - uses: actions/upload-pages-artifact@"
-        "7b1f4a764d45c48632c6b24a0339c27f5614fb0b\n"
-        "        if: github.event_name == 'push'\n"
-        "  # Dispatch the release wave",
+    weak_gate_pages = (
+        clean_ci
+        + "      - uses: actions/upload-pages-artifact@"
+        + "7b1f4a764d45c48632c6b24a0339c27f5614fb0b\n"
+        + "        if: github.event_name == 'push'\n"
     )
     ci_path.write_text(weak_gate_pages, encoding="utf-8")
     gate_findings = [f.found for f in offline_security_findings(gh_root) if f.found]
@@ -696,14 +704,8 @@ def test_security_check_refuses_privileged_job_reachable_from_queue_branch(
     )
     prefix, govern_tail = gl_files[".gitlab-ci.yml"].split("\ngovern:\n", 1)
     bad_govern_tail = govern_tail.replace(
-        "  rules:\n"
-        "    - if: $CI_COMMIT_TAG\n"
-        "      when: never\n"
-        '    - if: \'$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"\'\n'
-        "  script:\n",
-        "  rules:\n    - if: $CI_COMMIT_TAG\n      when: never\n"
-        + bad_rule
-        + "  script:\n",
+        "  rules:\n",
+        "  rules:\n" + bad_rule,
         1,
     )
     bad_gl = f"{prefix}\ngovern:\n{bad_govern_tail}"
@@ -892,12 +894,12 @@ def test_security_derives_extension_and_registry_credentials_dynamically(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Extension-declared and registry token-env secrets flow into security checks."""
-    from livery.forge import CredentialSpec
     from livery.workshop import _triggers
     from livery.workshop._security import (
         declared_privileged_secrets,
         secret_environment_map,
     )
+    from livery.workshop._triggers import WorkshopCredentialSpec as CredentialSpec
 
     monkeypatch.setitem(
         _triggers._DECLARED_CREDENTIALS,
@@ -1019,22 +1021,22 @@ def test_security_catches_missing_tier1_jobs_missing_flags_and_uv_build_drift(
 ) -> None:
     """Catch deleted Tier 1 jobs, stripped isolation flags, and uv_build drift."""
     root = _make_workspace(tmp_path, kind="github", approvals=1)
-    # 1. Deleting govern from ci.yml fails.
-    ci_path = root / ".github" / "workflows" / "ci.yml"
-    original_ci = ci_path.read_text("utf-8")
-    ci_path.write_text(
-        original_ci.split("\n  govern:\n", 1)[0] + "\n", encoding="utf-8"
+    # 1. Deleting govern from govern.yml fails.
+    gov_path = root / ".github" / "workflows" / "govern.yml"
+    original_gov = gov_path.read_text("utf-8")
+    gov_path.write_text(
+        original_gov.split("\n  govern:\n", 1)[0] + "\n", encoding="utf-8"
     )
     msgs = [f.found for f in offline_security_findings(root) if f.found]
     assert any("expected Tier 1 job 'govern' is missing" in m for m in msgs)
 
-    # 2. Restoring ci.yml but removing --no-config (with uv.lock present) fails.
+    # 2. Restoring govern.yml but removing --no-config (with uv.lock present) fails.
     (root / "uv.lock").write_text("version = 1\n", encoding="utf-8")
-    ci_path.write_text(original_ci.replace("--no-config", ""), encoding="utf-8")
+    gov_path.write_text(original_gov.replace("--no-config", ""), encoding="utf-8")
     msgs_flags = [f.found for f in offline_security_findings(root) if f.found]
     assert any("govern job" in m and "not isolated" in m for m in msgs_flags)
     (root / "uv.lock").unlink()
-    ci_path.write_text(original_ci, encoding="utf-8")
+    gov_path.write_text(original_gov, encoding="utf-8")
 
     # 3. uv_build cap excluding pinned uv in toolroom.lock fails; aligned cap passes.
     (root / "toolroom.lock").write_text(

@@ -24,7 +24,7 @@ from livery.footman import Failed
 from livery.workshop import _ci_context, _metrics
 from livery.workshop._packages import Edge, Package
 
-LEG = "check-ubuntu-latest-3.14"
+LEG = "test-ubuntu-latest-3.14"
 
 
 def _git(cwd: Path, *args: str) -> str:

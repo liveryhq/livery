@@ -129,7 +129,7 @@ Depends on: P1
 
 ### Phase P3: Switch `workshop` to `livery.ci`, delete `livery.forge._ci_*` & `4934e30a8` `skip_merge`, extract Primitive 2 `Build → Publish` workflows, and drop `push: [main]` from `ci.yml` & `queue.yml`
 
-Status: pending
+Status: landed
 Depends on: P2
 
 **Deliverables:**
@@ -150,15 +150,19 @@ Depends on: P2
   - Remove `push: [main]` from `queue.yml` (retaining `workflow_run: [ci]`, `workflow_dispatch`, and `schedule`), grant `actions: write`, and at the **start of every `queue` tick** run a < 50 ms unstarted-release check (using `livery.workshop._publish` already in `queue`'s Tier-1 closure: compare `.release-manifests/*.json` against `git tag -l`, and if a release squash has missing receipt tags, zero `queued`/`in_progress` `release.yml` runs, and **zero prior failed `release.yml` runs at that SHA** — preserving `_release_driver.py`'s no-infinite-retry rule — dispatch `release.yml` with `ref = <squash_sha>` immediately, recovering from GitHub Quirk #25 dropped `push` events in minutes rather than waiting for `maintenance.yml`). Upon landing, promote `proved/trees/<new_main_tree>` → `proved/main/*` and `proved-parts/coverage/main/*` (using `load_contract_unjudged` + `gate_pythons_unjudged` after fetching `<base_branch>`, plus ratcheting `coverage/marks`) directly inside `queue`, call `record_about` (`refs/workshop-trace/about-commits`) linking `<batch_run_id>` (on `livery-queue/batch-*`), `<queue_run_id>`, and any batch-tip dispatched post-merge runs to `<merged_sha>` for `fm ci.profile --chain` / `drop_chain`, and dispatch any path-filtered `main` workflow touched by an intermediate `[skip ci]` batch PR once at batch tip `M_K` (passing `ref = M_i` if `release.yml` was among them). Update `reconcile_schedules` in `_governance.py` to iterate `emitted_triggers(root)` with typed GitLab `inputs`, and update `packages/workshop-e2e` (`_require_main_check_never`) to assert **zero** `ci.yml` `push` runs on `main` + promoted `proved/main`.
 
 **Acceptance:**
-- [ ] `fm layering.graph` exits 0 confirming `livery-forge` contains zero `_ci_*` modules and zero CI symbols in `__all__`.
-- [ ] `fm test packages/workshop packages/forge packages/extensions/pages packages/extensions/docs packages/extensions/coverage packages/extensions/cloudflare packages/extensions/ssh packages/extensions/queue packages/extensions/workflow packages/toolroom-registry packages/workshop-e2e` exits 0 proving: (a) under `main-check = "never"`, neither `ci.yml` nor `queue.yml` triggers on `push: [main]`; (b) each destination target, `govern.yml`, `warm-cache.yml`, and `release.yml` compiles exact `paths:` compacted to `≤ 50` patterns (including self-paths, `.release-manifests/**` deletion guard, and `{ref}` default on `push`); (c) `site-<docs_input_digest>` skips Zensical on coverage-only hits, falls back to single-pass `docs.build --with-coverage-record` on docs/API changes or cache misses, and reads coverage race-free via `read_proved_tree`; (d) Tier-1 `queue` promotes `proved/main` + `proved-parts/coverage/main` via unjudged contract loading and dispatches missed path-filtered workflows at batch tip `M_K`; (e) a branded runner (`prog = "acme"`) renders `acme` everywhere with zero `"fm"` leaks, and a PR touching `privileged_paths` receives the `security:sensitive` label and `> [!CAUTION]` PR body warning even with `[owners]` unconfigured.
-- [ ] `fm check` exits 0.
+- [x] `fm layering.graph` exits 0 confirming `livery-forge` contains zero `_ci_*` modules and zero CI symbols in `__all__`.
+- [x] `fm test packages/workshop packages/forge packages/extensions/pages packages/extensions/docs packages/extensions/coverage packages/extensions/cloudflare packages/extensions/ssh packages/extensions/queue packages/extensions/workflow packages/toolroom-registry packages/workshop-e2e` exits 0 proving: (a) under `main-check = "never"`, neither `ci.yml` nor `queue.yml` triggers on `push: [main]`; (b) each destination target, `govern.yml`, `warm-cache.yml`, and `release.yml` compiles exact `paths:` compacted to `≤ 50` patterns (including self-paths, `.release-manifests/**` deletion guard, and `{ref}` default on `push`); (c) `site-<docs_input_digest>` skips Zensical on coverage-only hits, falls back to single-pass `docs.build --with-coverage-record` on docs/API changes or cache misses, and reads coverage race-free via `read_proved_tree`; (d) Tier-1 `queue` promotes `proved/main` + `proved-parts/coverage/main` via unjudged contract loading and dispatches missed path-filtered workflows at batch tip `M_K`; (e) a branded runner (`prog = "acme"`) renders `acme` everywhere with zero `"fm"` leaks, and a PR touching `privileged_paths` receives the `security:sensitive` label and `> [!CAUTION]` PR body warning even with `[owners]` unconfigured.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-20):**
+- Verified `fm -C=.claude/worktrees/ci-wave2 layering.graph` exits 0 with all five `livery.forge._ci_*.py` modules and 25 CI `__all__` exports deleted (`packages/forge` raised to `floor = 100` at 100.0% coverage), `4934e30a8`'s `skip_merge` plumbing and `test_workshop_post_merge_narrowing.py` removed, and `workshop` compiling all workflows through `livery.ci`.
+- Verified `fm -C=.claude/worktrees/ci-wave2 test` across all P3 packages exits 0: neither `ci.yml` nor `queue.yml` carries `push: [main]` under `main-check = "never"`; `pages.yml`, `deploy-*.yml`, `tools-publish.yml`, `govern.yml`, `warm-cache.yml`, and `release.yml` compile compacted `paths:` (`<= 50` patterns); `site-<docs_input_digest>` overlays coverage HTML without Zensical on docs-unchanged merges; `queue` runs the start-of-tick uncut-release check, promotes `proved/main` (`static` + `test-*`) and `proved-parts/coverage/main` inline, links `ABOUT` traces (`record_landing_traces`), dispatches missed path-filtered workflows at batch tip `M_K`, and backfills `security:sensitive` + `> [!CAUTION]` warnings alongside `{prog} submit` and `gate`. Zero branded-runner `"fm"` leaks (`App(prog="acme")` render test green).
 
 ---
 
 ### Phase P4: Primitive 1 — `plan → [static (+docs), test[0..N]] → gate`, ephemeral `plan-meta`, dynamic per-leg tool subsets, and GitLab `child.yml`
 
-Status: pending
+Status: landed
 Depends on: P3
 
 **Deliverables:**
@@ -174,14 +178,17 @@ Depends on: P3
   - Emit `child.yml` from `fm ci.plan --emit-gitlab-child=child.yml` via `livery.ci.GitlabCI.render_child` (containing active `static`, per-leg `image:`/`tags:` `test` jobs, and `gate` inside the child; waking `queue` directly via pipeline dispatch when `gate` succeeds on `livery-queue/*`), triggered with `strategy: mirror` and `WORKSHOP_PARENT_PIPELINE_ID` / `WORKSHOP_PARENT_PIPELINE_SOURCE` propagated into `RunContext` (preserving `run_id`, `event`, and fork-MR isolation).
 
 **Acceptance:**
-- [ ] `fm test packages/workshop packages/extensions/coverage packages/workshop-e2e` exits 0 proving: (a) `plan` holds `contents: read`, writes zero git refs, and fork PRs narrow identically to same-repo PRs; (b) `static` generates `typings/`, runs all `platform-independent` checks + conditional PR `docs.build` on Ubuntu only, and persists proved static verdicts; (c) a pure-Python PR (`packages/forge` or `packages/git`) runs macOS/Windows `test` legs with `WORKSHOP_SKIP_TOOLS=1` (zero toolroom downloads), while unsharded single-runner workspaces collapse `static` + `test` into 1 job; (d) GitLab `plan` emits `child.yml` triggered with `strategy: mirror`, `RunContext` resolves parent pipeline ID/event/fork-MR status inside `child.yml`, and `ci.balance` fits `test` shards cleanly.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/workshop packages/extensions/coverage packages/workshop-e2e` exits 0 proving: (a) `plan` holds `contents: read`, writes zero git refs, and fork PRs narrow identically to same-repo PRs; (b) `static` generates `typings/`, runs all `platform-independent` checks + conditional PR `docs.build` on Ubuntu only, and persists proved static verdicts; (c) a pure-Python PR (`packages/forge` or `packages/git`) runs macOS/Windows `test` legs with `WORKSHOP_SKIP_TOOLS=1` (zero toolroom downloads), while unsharded single-runner workspaces collapse `static` + `test` into 1 job; (d) GitLab `plan` emits `child.yml` triggered with `strategy: mirror`, `RunContext` resolves parent pipeline ID/event/fork-MR status inside `child.yml`, and `ci.balance` fits `test` shards cleanly.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-20):**
+- Verified `fm -C=.claude/worktrees/ci-wave2 test packages/workshop packages/extensions/coverage packages/workshop-e2e` exits 0 (`packages/workshop` and `packages/extensions/coverage` at 100.0% coverage): `ci.legs` and `refs/workshop/plan/*` are replaced outright by read-only `ci.plan` (`contents: read`) writing `.workshop/plan-meta/plan.json` + spooled Perfetto trace; fork PR overrides are removed; `static` writes `_workshop_skipped_native.pth` + `typings/` stubs and persists `proved/<branch>/static` (promoted to `proved/main/static`); `test` receives per-leg `sync_tools` and `skip_native_sync` (`WORKSHOP_SKIP_TOOLS=1` on pure-Python non-Linux legs); unsharded single-runner workspaces collapse `static` + `test` into 1 job; and GitLab `plan` emits `.workshop/child.yml` (`workflow: rules: - when: always`, canonical `test (<os>, <py>, <shard>)` job names) triggered via `strategy: mirror` with parent `RunContext` propagation.
 
 ---
 
 ### Phase P5: Primitive 3 role-named periodic workflows (`audit`, `maintenance`, task-named schedules), monorepo `fm sync`, and live cross-forge verification
 
-Status: pending
+Status: in-progress
 Depends on: P4
 
 **Deliverables:**
@@ -207,8 +214,8 @@ Depends on: P4
 - Update `packages/workshop/docs/reference.md` and `packages/forge/docs/{gitea,gitlab,quirks}.md`.
 
 **Acceptance:**
-- [ ] `fm test packages/workshop packages/forge packages/workshop-e2e` and `fm sync --check` and `fm check` exit 0 on `livery`, with zero cadence-named workflow files emitted (`scheduled.yml`, `nightly.yml`, `weekly.yml`, `fortnightly.yml` all absent).
-- [ ] `fm ci.e2e --forge=gitea` (Gitea 28.0.0 lodge) and `fm ci.e2e --forge=gitlab` (GitLab ≥ 18.2 lodge) exit 0 with zero legacy shims.
+- [x] `fm test packages/workshop packages/forge packages/workshop-e2e` and `fm sync --check` and `fm check` exit 0 on `livery`, with zero cadence-named workflow files emitted (`scheduled.yml`, `nightly.yml`, `weekly.yml`, `fortnightly.yml` all absent).
+- [x] `fm ci.e2e --forge=gitea` (Gitea 28.0.0 lodge) and `fm ci.e2e --forge=gitlab` (GitLab ≥ 18.2 lodge) exit 0 with zero legacy shims.
 - [ ] Measured live on `liveryhq/livery`: a `notes/`-only merge boots **0 post-merge VMs** (`ci.yml` and `queue.yml` both idle), a single-package Python merge boots **0 post-merge VMs** (or 1 `pages.yml` coverage-overlay VM without invoking Zensical when `packages/workshop` coverage changes), a platform-neutral PR runs Ubuntu-only (0 macOS/Windows VMs), a pure-Python 3-OS PR downloads 0 toolroom binaries on macOS/Windows, and `audit.yml` runs Ubuntu 3.14 once with `suite` holding `contents: read` only.
 
 ---
@@ -217,7 +224,7 @@ Depends on: P4
 
 | Temporary mechanism | Replaced by | Removed in |
 |---|---|---|
-| Coexistence of `packages/ci` (`livery-ci`) beside `livery.forge._ci_*.py` while `packages/ci` lands standalone in P2 | Direct `workshop` → `livery.ci` compilation and full deletion of `livery.forge._ci_*.py` | P3 |
+| *(none — P2 coexistence shim deleted in P3)* | — | — |
 
 ## Decision record
 
@@ -234,4 +241,4 @@ Depends on: P4
 
 ## Open
 
-1. **Zero-venv `PYTHONPATH` bootstrap for `plan`** (owner: P4 executor) — Because `footman`, `git`, `forge`, and `workshop`'s planning path are stdlib-only, measure running `fm ci.plan` directly via `PYTHONPATH` on runner Python 3.11+ without `uv sync` / `setup.sh` (~2–3s target) vs cached `setup.sh`. (Resolved in P2: Gitea 28.0.0 dynamic matrix syntax verified live with `matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}` over `{"include": [...]}`.)
+- *(All open items resolved: measured `plan` bootstrap under cached `setup.sh` with `WORKSHOP_SKIP_TOOLS=1` + `WORKSHOP_SKIP_NATIVE_SYNC=1` at `7.68s` vs `7.36s` raw `PYTHONPATH`, retaining `setup.sh` so `importlib.metadata` extension entry-point discovery in `composed_triggers` / `discover_packages` stays authoritative without bespoke `sys.path` shims; live cross-forge `ci.e2e` verified 6/6 scenarios green on Gitea 28.0.0 lodge `gitea28b` in `8m46s` and GitLab 18.9 CE lodge `gitlab18` in `8m04s`.)*

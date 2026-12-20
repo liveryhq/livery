@@ -278,6 +278,18 @@ def spool_dir(root: Path) -> Path:
     return root / RUN_LEGS / SPOOL_SUBDIR
 
 
+def plan_spool_dir(root: Path) -> Path:
+    """Directory where the read-only ``plan`` job spools its trace."""
+    from livery.workshop._shard import PLAN_META_DIR
+
+    return root / PLAN_META_DIR / SPOOL_SUBDIR
+
+
+def release_spool_dir(root: Path) -> Path:
+    """Directory inside ``dists`` where ``release`` ``build`` spools its trace."""
+    return root / "packages" / ".release-traces"
+
+
 def spool(
     root: Path,
     trace: Path,
@@ -285,13 +297,14 @@ def spool(
     job: str = "",
     leg: str = "",
     run: RunContext | None = None,
+    target_dir: Path | None = None,
 ) -> str:
-    """Spool *trace* under ``.workshop/run-legs/_traces/<slug>/`` for the gate job.
+    """Spool *trace* under ``.workshop/run-legs/_traces/<slug>/`` (or *target_dir*).
 
-    Read-only check legs have no ``contents: write`` permission, so they
-    hand their traces to the gate job through the ``run-legs`` workflow
-    artifact rather than pushing directly to origin. Fork PRs skip spooling
-    because the gate job runs read-only and never pushes traces for them.
+    Read-only jobs have no ``contents: write`` permission, so they hand
+    their traces to downstream write jobs through ephemeral artifacts rather
+    than pushing directly to origin. Fork PRs skip spooling because the gate
+    job runs read-only and never pushes traces for them.
     """
     import shutil
 
@@ -313,7 +326,8 @@ def spool(
     if not trace.is_file():
         return f"profile: no trace at {trace}; nothing to spool"
     slug = git.slug(named)
-    target = spool_dir(root) / slug
+    base = target_dir if target_dir is not None else spool_dir(root)
+    target = base / slug
     if target.exists():
         shutil.rmtree(target)
     target.mkdir(parents=True, exist_ok=True)
@@ -324,7 +338,12 @@ def spool(
         meta["job"] = job
     (target / JOB_FILE).write_text(json.dumps(meta, sort_keys=True), encoding="utf-8")
     size = trace.stat().st_size
-    return f"profile: {size // 1024} KiB spooled to {RUN_LEGS}/{SPOOL_SUBDIR}/{slug}"
+    rel_base = (
+        base.relative_to(root).as_posix()
+        if base.is_relative_to(root)
+        else f"{RUN_LEGS}/{SPOOL_SUBDIR}"
+    )
+    return f"profile: {size // 1024} KiB spooled to {rel_base}/{slug}"
 
 
 def push_spooled(
@@ -334,12 +353,13 @@ def push_spooled(
     own_job: str = "",
     own_leg: str = "",
     run: RunContext | None = None,
+    extra_dirs: tuple[Path, ...] = (),
 ) -> str:
-    """Push all spooled check-leg traces and optional *own_trace* in one batch.
+    """Push all spooled traces and optional *own_trace* in one batch.
 
-    Called by the gate job at the end of its run, after downloading the
-    ``run-legs`` artifacts from every check leg (green or red). Returns the
-    one summary line to print, or empty when profiling is off or nothing was
+    Scans ``.workshop/run-legs/_traces/``, ``.workshop/plan-meta/_traces/``,
+    ``packages/.release-traces/``, and any *extra_dirs*. Returns the one
+    summary line to print, or empty when profiling is off or nothing was
     found to push.
     """
     kept, why = policy(root)
@@ -354,8 +374,15 @@ def push_spooled(
         return "fork PR: read-only mode, skipping state-store writes"
 
     ops_by_ref: dict[str, tuple[git.RefPut, int]] = {}
-    base = spool_dir(root)
-    if base.is_dir():
+    search_dirs = (
+        spool_dir(root),
+        plan_spool_dir(root),
+        release_spool_dir(root),
+        *extra_dirs,
+    )
+    for base in dict.fromkeys(search_dirs):
+        if not base.is_dir():
+            continue
         for entry in sorted(base.iterdir()):
             if not entry.is_dir():
                 continue

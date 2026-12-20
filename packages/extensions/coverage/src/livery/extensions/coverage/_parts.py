@@ -129,15 +129,16 @@ def is_python_package(package: Package) -> bool:
 
 
 def is_cpp_package(package: Package) -> bool:
-    """Whether *package* holds a C/C++ or CMake build extension."""
-    if "cpp" in package.extensions or "cmake" in package.extensions:
+    """Whether *package* holds a measured C/C++ or CMake build extension."""
+    is_py = is_python_package(package)
+    if "cmake" in package.extensions or ("cpp" in package.extensions and not is_py):
         return True
     if not (package.directory / "workshop.toml").is_file():
         return False
     from livery.workshop import extension_set
 
     composed = extension_set(package)
-    return "cpp" in composed or "cmake" in composed
+    return "cmake" in composed or ("cpp" in composed and not is_py)
 
 
 def is_measurable_package(package: Package) -> bool:

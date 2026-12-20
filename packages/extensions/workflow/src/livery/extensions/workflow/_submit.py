@@ -52,9 +52,12 @@ from livery.workshop import (
     EXIT_CONFLICTS,
     EXIT_DISARMED,
     EXIT_UNREACHABLE,
+    SECURITY_SENSITIVE_LABEL,
     ForgeUnreachable,
     Pending,
+    apply_security_warning_banner,
     drop_run,
+    explain_privileged_diff,
     follow,
     load_contract,
     workspace_root,
@@ -913,6 +916,50 @@ def label_every_runner(repo: Repository, number: int) -> None:
     )
 
 
+def _security_reasons(
+    root: Path,
+    base: str,
+    *,
+    base_remote: str = "origin",
+) -> tuple[str, ...]:
+    """Explain security-sensitive boundaries touched by HEAD relative to *base*."""
+    candidates = [f"{base_remote}/{base}"]
+    if base_remote != "origin":
+        candidates.append(f"origin/{base}")
+    candidates.append(base)
+    for ref in candidates:
+        try:
+            if git.sha_of(root, ref):
+                return explain_privileged_diff(root, ref)
+        except (git.GitError, OSError):
+            continue
+    return ()
+
+
+def _sync_security_sensitive_label(
+    repo: Repository,
+    pr: PullRequest,
+    reasons: tuple[str, ...],
+) -> None:
+    """Add or remove ``security:sensitive`` on *pr* according to *reasons*."""
+    if reasons:
+        if SECURITY_SENSITIVE_LABEL not in pr.labels:
+            try:
+                repo.pr.add_labels(pr.number, (SECURITY_SENSITIVE_LABEL,))
+            except (ForgeError, Unsupported):
+                return
+            print(
+                f"  security: labelled {SECURITY_SENSITIVE_LABEL}"
+                f" ({len(reasons)} boundary change(s))"
+            )
+    elif SECURITY_SENSITIVE_LABEL in pr.labels:
+        try:
+            repo.pr.remove_label(pr.number, SECURITY_SENSITIVE_LABEL)
+        except (ForgeError, Unsupported):
+            return
+        print(f"  security: removed {SECURITY_SENSITIVE_LABEL} (no longer privileged)")
+
+
 def push_and_pr(
     repo: Repository,
     root: Path,
@@ -924,9 +971,11 @@ def push_and_pr(
     every_runner: bool = False,
     sync_pr: bool = False,
     head_repo: str = "",
+    base_remote: str = "origin",
 ) -> int:
     """Disarm, push, find-or-open the pull request, label and arm as asked."""
-    body = plan.body
+    reasons = _security_reasons(root, plan.base, base_remote=base_remote)
+    body = apply_security_warning_banner(plan.body, reasons)
     merged = disarm_before_push(repo, root, plan.branch, head_repo=head_repo)
     if merged is not None:
         # Re-running the submit is its recovery procedure: a head the
@@ -957,9 +1006,16 @@ def push_and_pr(
         if (plan.title_given or sync_pr) and pr.title != plan.title:
             repo.pr.update_title(pr.number, plan.title)
             print(f"  title updated: {plan.title}")
-        if (plan.body_given or sync_pr) and pr.body != body:
-            repo.pr.update_body(pr.number, body)
+        target_body = (
+            body
+            if (plan.body_given or sync_pr)
+            else apply_security_warning_banner(pr.body, reasons)
+        )
+        if pr.body != target_body:
+            repo.pr.update_body(pr.number, target_body)
             print("  body updated")
+        body = target_body
+    _sync_security_sensitive_label(repo, pr, reasons)
     if every_runner:
         label_every_runner(repo, pr.number)
     if armed:
@@ -1217,6 +1273,7 @@ def submit_flow(
         every_runner=every_runner,
         sync_pr=sync_pr,
         head_repo=fork.fork_owner,
+        base_remote=fork.base_remote,
     )
     if not follow_to_verdict:
         return number
@@ -1287,6 +1344,7 @@ def submit_flow(
                     every_runner=every_runner,
                     sync_pr=sync_pr,
                     head_repo=fork.fork_owner,
+                    base_remote=fork.base_remote,
                 )
                 continue
             trace_the_run()

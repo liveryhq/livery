@@ -16,10 +16,10 @@ from livery.workshop_e2e import _e2e_rows
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
 
 RUN = _ci_context.RunContext("gitea", "77", "push", "refs/heads/main")
-LEG = "check-ubuntu-latest-3.14"
-JOB = "check (ubuntu-latest, 3.14)"
-SHARD1 = "check (ubuntu-latest, 3.14, 1of2)"
-SHARD2 = "check (ubuntu-latest, 3.14, 2of2)"
+LEG = "test-ubuntu-latest-3.14"
+JOB = "test (ubuntu-latest, 3.14)"
+SHARD1 = "test (ubuntu-latest, 3.14, 1of2)"
+SHARD2 = "test (ubuntu-latest, 3.14, 2of2)"
 #: The forge's row of a shard, as the collect keeps it beside the fold's row.
 FORGE_ROW: dict[str, object] = {
     "conclusion": "success",
@@ -63,12 +63,23 @@ def test_a_row_naming_two_jobs_of_one_prefix_fails_naming_them(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _as_ci(monkeypatch)
-    _put_metrics(work, {JOB: {}, "check (macos-latest, 3.14)": {}, "gate": {}})
+    _put_metrics(
+        work,
+        {
+            "plan": {},
+            "static": {},
+            JOB: {},
+            "test (macos-latest, 3.14)": {},
+            "gate": {},
+        },
+    )
     facts = _e2e_rows.run_facts(work, "77")
     with pytest.raises(_FAILURES) as caught:
-        facts.job("check")
+        facts.job("test")
     message = str(caught.value)
     assert "2 job(s)" in message and "macos" in message and "gate" in message
+    assert facts.job("plan").job == "plan"
+    assert facts.job("static").job == "static"
     with pytest.raises(_FAILURES):
         facts.job("docs")
 
@@ -140,7 +151,7 @@ def test_a_shards_row_with_no_folded_one_fails_naming_the_fold(
     facts = _e2e_rows.run_facts(work, "77")
     assert facts.shard_jobs == (SHARD1, SHARD2) and set(facts.jobs) == {"gate"}
     with pytest.raises(_FAILURES) as caught:
-        facts.job("check")
+        facts.job("test")
     message = str(caught.value)
     assert f"names {SHARD1}, {SHARD2} and no folded row" in message
     assert "the gate job's fold did not run" in message
@@ -162,7 +173,7 @@ def test_a_shards_row_with_no_folded_one_fails_naming_the_fold(
     leg = facts.jobs[SHARD1]
     assert leg.shard == "1of2" and leg.fold is None and leg.leg == f"{LEG}-1of2"
     with pytest.raises(_FAILURES) as caught:
-        facts.job("check")
+        facts.job("test")
     message = str(caught.value)
     assert f"holds {SHARD1} (1of2), one shard's own row each" in message
     assert "the gate job's fold did not run" in message
@@ -178,6 +189,15 @@ def test_a_folded_row_answers_for_the_platform_past_the_shards_forge_rows(
     _put_metrics(
         work,
         {
+            "plan": {"conclusion": "success"},
+            "static": {
+                "scope": {
+                    "scope": "affected",
+                    "packages": ["packages/loop-echo"],
+                    "leg": "static",
+                },
+                "conclusion": "success",
+            },
             JOB: _folded(),
             SHARD1: FORGE_ROW,
             SHARD2: FORGE_ROW,
@@ -186,8 +206,8 @@ def test_a_folded_row_answers_for_the_platform_past_the_shards_forge_rows(
     )
     facts = _e2e_rows.run_facts(work, "77")
     assert facts.shard_jobs == (SHARD1, SHARD2)
-    assert set(facts.jobs) == {JOB, "gate"}
-    leg = facts.job("check")
+    assert set(facts.jobs) == {"plan", "static", JOB, "gate"}
+    leg = facts.job("test")
     assert leg.leg == LEG and leg.scope == "affected" and leg.shard == ""
     assert leg.fold is not None
     assert leg.fold.count == 2 and leg.fold.digest == "ab" * 32
@@ -196,6 +216,7 @@ def test_a_folded_row_answers_for_the_platform_past_the_shards_forge_rows(
         ("1of2", f"{LEG}-1of2", SHARD1, 2),
         ("2of2", f"{LEG}-2of2", SHARD2, 1),
     ]
+    assert facts.job("static").leg == "static"
     # A job that ran as one shard of one carries no fold.
     assert facts.job("gate").fold is None and facts.job("gate").shard == ""
 
@@ -252,7 +273,7 @@ def test_a_run_s_row_answers_each_job_s_scope_its_tasks_and_what_was_judged(
         },
     )
     facts = _e2e_rows.run_facts(work, "77")
-    leg = facts.job("check")
+    leg = facts.job("test")
     assert leg.scope == "affected" and leg.packages == ("packages/loop-echo",)
     assert leg.leg == LEG and leg.base_tree == "b" * 40
     assert set(leg.tasks) == {"check", "check/test_pytest/test-pytest"}
@@ -350,3 +371,49 @@ def test_the_marks_answer_the_newest_row_per_package(
     assert set(current) == {"packages/loop-native"}
     mark = current["packages/loop-native"]
     assert (mark.value, mark.kind, mark.by) == (90.0, "accept", "Willem Kokke")
+
+
+def test_promoted_main_legs_lists_proved_and_coverage_refs_and_refuses_unreadable(
+    work: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _as_ci(monkeypatch)
+    assert _e2e_rows.promoted_main_legs(work) == ((), ())
+    sha = git.head_sha(work)
+    obs = _proved.Observation(
+        step="custom.step",
+        target=".",
+        verdict=_proved.GREEN,
+        fingerprint="fp-1",
+        platform=_proved.Platform(os="Linux", image="img", python="3.14.0"),
+        run="77",
+        sha=sha,
+        branch="main",
+    )
+    assert _proved.write_observations(work, [obs], base="main", leg="static") == ""
+    assert _proved.write_observations(work, [obs], base="main", leg=LEG) == ""
+    cov_series = _e2e_rows.COVERAGE_RECORD.series("main", LEG)
+    assert (
+        cov_series.put(
+            state_store(work),
+            {
+                "packages-loop-echo.json": {
+                    "unit": "packages/loop-echo",
+                    "run": "77",
+                    "sha": sha,
+                    "closure": "c1",
+                    "when": "2026-10-17T10:00:00+00:00",
+                }
+            },
+            message="coverage: main",
+        )
+        == ""
+    )
+    leg_slug = git.slug(LEG)
+    assert _e2e_rows.promoted_main_legs(work) == (("static", leg_slug), (leg_slug,))
+    subprocess.run(
+        ["git", "remote", "set-url", "origin", str(tmp_path / "gone.git")],
+        cwd=work,
+        check=True,
+    )
+    with pytest.raises(_FAILURES, match="could not be listed"):
+        _e2e_rows.promoted_main_legs(work)

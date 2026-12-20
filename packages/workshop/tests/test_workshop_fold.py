@@ -31,15 +31,15 @@ from workshop_seeds import (  # noqa: F401
 )
 
 RUN = _ci_context.RunContext("gitea", "1013", "push", "refs/heads/main")
-WINDOWS = "check-windows-latest-3.14"
+WINDOWS = "test-windows-latest-3.14"
 WIN1 = f"{WINDOWS}-1of2"
 WIN2 = f"{WINDOWS}-2of2"
-UBUNTU = "check-ubuntu-latest-3.14"
+UBUNTU = "test-ubuntu-latest-3.14"
 DISPLAY = {
-    WINDOWS: "check (windows-latest, 3.14)",
-    WIN1: "check (windows-latest, 3.14, 1of2)",
-    WIN2: "check (windows-latest, 3.14, 2of2)",
-    UBUNTU: "check (ubuntu-latest, 3.14)",
+    WINDOWS: "test (windows-latest, 3.14)",
+    WIN1: "test (windows-latest, 3.14, 1of2)",
+    WIN2: "test (windows-latest, 3.14, 2of2)",
+    UBUNTU: "test (ubuntu-latest, 3.14)",
 }
 BEFORE = "2026-10-17T09:30:00+00:00"
 FILES = ("packages/a/tests/test_a.py", "packages/a/tests/test_b.py", "tests/test_c.py")
@@ -976,7 +976,7 @@ def test_rerun_changing_shard_count_drops_stale_plan_refs_and_flushes_proved(
 ) -> None:
     """Rerun scaling shards (3->2 or 2->1) drops stale plan refs and flushes proved."""
     from livery.workshop import _proved
-    from livery.workshop._shard import write_shard_plan
+    from livery.workshop._shard import write_plan_meta
 
     _contract(work, 'shards = { "windows-latest" = 3 }')
     # 1. Attempt 1 left 1of3/2of3 with a different scope; attempt 2 scaled to 2
@@ -1019,7 +1019,7 @@ def test_rerun_changing_shard_count_drops_stale_plan_refs_and_flushes_proved(
         _row(WIN2, marker=_marker("2of2", FILES[1:])),
         **{"coverage.json": _coverage(WIN2, {"packages/a": ["a2"]})},
     )
-    assert write_shard_plan(work, RUN.run_id, {WINDOWS: 2}) == ""
+    assert write_plan_meta(work, RUN.run_id, {WINDOWS: 2}).is_file()
 
     _fold.fold_run(work, RUN, folders=FOLDERS)
     out = capsys.readouterr().out
@@ -1035,7 +1035,7 @@ def test_rerun_changing_shard_count_drops_stale_plan_refs_and_flushes_proved(
     _clear(work)
     _put(work, WIN1, _row(WIN1, marker=_marker("1of2", FILES[:1])))
     _put(work, WINDOWS, _row(WINDOWS, sums={"a": (10.0, 1)}))
-    assert write_shard_plan(work, RUN.run_id, {WINDOWS: 1}) == ""
+    assert write_plan_meta(work, RUN.run_id, {WINDOWS: 1}).is_file()
     _fold.fold_run(work, RUN, folders=FOLDERS)
     assert (
         "planned as 1 shard; dropped 1 stale shard artifact(s)"

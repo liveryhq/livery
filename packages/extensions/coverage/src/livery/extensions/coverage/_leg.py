@@ -1139,7 +1139,7 @@ def planned_top_up_items(
 ) -> tuple[str, ...]:
     """Return per-item units `top_up` will measure on *leg* beyond *selected*.
 
-    Used by ``fm ci.legs`` via ``ci.leg.extra-items`` so a leg with substantial
+    Used by ``ci.plan`` via ``ci.leg.extra-items`` so a leg with substantial
     uncached coverage work does not shrink down to one shard.
     """
     from livery.extensions.coverage._record import record_bases

@@ -28,6 +28,11 @@ doc = "how the CI runs: its runners, its Pythons, its scheduled tasks, its trace
 types = ["bool"]
 doc = "whether a pull request's check legs run only the packages its change can reach, the others' results read from the coverage store; false when absent"
 
+[contract.root.ci.audit-every]
+types = ["str"]
+values = ["6h", "12h", "1d", "3d", "1w", "off"]
+doc = "cadence for the read-only full-matrix audit workflow (audit.yml); 1d when absent, or off to omit audit.yml"
+
 [contract.root.ci.auto-balance]
 types = ["bool"]
 doc = "whether ci.balance --submit arms auto-merge on the pull request it opens; false when absent"
@@ -68,7 +73,12 @@ doc = "the CI host that renders and runs the workspace's workflows; defaults to 
 [contract.root.ci.main-check]
 types = ["str"]
 values = ["always", "if-unproved", "never"]
-doc = "whether a push to main runs the check legs: always runs them on every merge, if-unproved skips them when HEAD's tree is already in proved/trees, and never skips legs and check on pushes to main so gate verifies proved/trees (when queue is enabled) and promotes proved and coverage records directly; defaults to never when the queue extension is enabled and if-unproved otherwise"
+doc = "whether a push to main runs the check legs: always runs them on every merge, if-unproved skips them when HEAD's tree is already in proved/trees, and never omits push: [main] from ci.yml (requiring the queue extension); defaults to never when the queue extension is enabled and if-unproved otherwise"
+
+[contract.root.ci.maintenance-every]
+types = ["str"]
+values = ["6h", "12h", "1d", "3d", "1w", "off"]
+doc = "cadence for the maintenance workflow (maintenance.yml: doctor, janitor, and self-healing reconciliation); 1d when absent, or off to omit maintenance.yml"
 
 [contract.root.ci.optional-runners]
 types = ["strs"]
@@ -153,14 +163,18 @@ doc = "access level granted to the task: minimal (default), write, or admin; unt
 types = ["strs"]
 doc = "the task's arguments, each formatted with the run's facts: {display}, {label}, {os}, {python}, and a dispatch input such as {ref}; none when absent"
 
+[contract.root.ci."tasks[]".cron]
+types = ["str"]
+doc = "explicit 5-field UTC cron expression for a standalone scheduled task workflow"
+
 [contract.root.ci."tasks[]".environment]
 types = ["str"]
-doc = "optional deployment environment override for a write or admin task"
+doc = "optional deployment environment override for a write or admin task (auto-registered in governance environments)"
 
 [contract.root.ci."tasks[]".every]
 types = ["str"]
-doc = "how often the task runs: 1w on Mondays, 2w on the Mondays of even ISO weeks; every run of the trigger when absent"
-values = ["1w", "2w"]
+doc = "cadence compiled into the task's cron schedule: 1h, 6h, 12h, 1d, 3d, 1w, or 2w; every run of the trigger when absent"
+values = ["1h", "6h", "12h", "1d", "3d", "1w", "2w"]
 
 [contract.root.ci."tasks[]".if-changed]
 types = ["bool"]
@@ -182,9 +196,17 @@ doc = "distribution name installed for an isolated entry module; inferred from t
 types = ["str"]
 doc = "the job of the trigger the task runs in; derived from access and matrix (or the trigger's default job) when absent"
 
+[contract.root.ci."tasks[]".name]
+types = ["str"]
+doc = "standalone workflow slug (<name>.yml) when trigger is omitted; defaults to the task slug, and tasks sharing name group into one workflow"
+
 [contract.root.ci."tasks[]".once]
 types = ["bool"]
-doc = "whether the task runs on a matrix job's first leg alone, the first runner and the first Python of the scheduled trigger; every leg when absent"
+doc = "whether the task runs on a matrix job's first leg alone, the first runner and the first Python; every leg when absent"
+
+[contract.root.ci."tasks[]".paths]
+types = ["strs"]
+doc = "workspace-relative path globs triggering a standalone workflow on push to the default branch"
 
 [contract.root.ci."tasks[]".pythons]
 types = ["strs"]
@@ -194,13 +216,21 @@ doc = "Python versions the task fans out to; derives a job grouped by (access, r
 types = ["strs"]
 doc = "runner labels the task fans out to; derives a job grouped by (access, runners, pythons) when set"
 
+[contract.root.ci."tasks[]".secrets]
+types = ["strs"]
+doc = "CI secret names exposed to a write or admin task's job"
+
 [contract.root.ci."tasks[]".trigger]
 types = ["str"]
-doc = "the trigger the task runs at: pull-request, merge, scheduled, release, or a contributed trigger"
+doc = "the trigger the task joins: pull-request, merge, audit, maintenance, release, or a contributed trigger; omit with every, cron, or paths to compile a standalone workflow"
 
 [contract.root.ci."tasks[]".task]
 types = ["str"]
 doc = "the task to run, by the dotted name the workspace mounts it under"
+
+[contract.root.ci."tasks[]".vars]
+types = ["strs"]
+doc = "non-secret CI variable names exposed to the task's job"
 
 [contract.root.ci.shards]
 types = ["table"]
@@ -593,10 +623,14 @@ doc = "one trigger: a workflow that runs one task on the clock and by dispatch"
 types = ["strs"]
 doc = "the task's arguments, formatted with the run's facts: {display}, {label}, {os} and {python}; none when absent"
 
+[contract.package.ci."trigger[]".cron]
+types = ["str"]
+doc = "explicit 5-field UTC cron schedule for this trigger"
+
 [contract.package.ci."trigger[]".every]
 types = ["str"]
-doc = "how often the task runs: 1w on Mondays, 2w on the Mondays of even ISO weeks; every run when absent"
-values = ["1w", "2w"]
+doc = "cadence compiled into the trigger's cron schedule: 1h, 6h, 12h, 1d, 3d, 1w, or 2w; 1d when absent"
+values = ["1h", "6h", "12h", "1d", "3d", "1w", "2w"]
 
 [contract.package.ci."trigger[]".name]
 types = ["str"]
@@ -726,6 +760,22 @@ doc = "the CI the extension adds to the builtin triggers"
 [contract.extension.ci.platform-neutral]
 types = ["bool"]
 doc = "whether packages holding this extension are platform-neutral in CI by default, so a pull request affecting only platform-neutral packages runs on the first runner alone; false when absent"
+
+[contract.extension.ci.cache]
+types = ["table"]
+doc = "optional CI cache contributed by this extension for build/test jobs"
+
+[contract.extension.ci.cache.key-prefix]
+types = ["str"]
+doc = "cache key prefix identifying this extension's cache"
+
+[contract.extension.ci.cache.path]
+types = ["str"]
+doc = "cached directory path ({place} expands to the runner's job directory)"
+
+[contract.extension.ci.cache.hash-files]
+types = ["strs"]
+doc = "workspace-relative file globs hashed into the cache key"
 
 [contract.extension.ci.jobs]
 types = ["table"]
@@ -1269,6 +1319,10 @@ doc = "whether this provider is sandbox-safe (local filesystem / localhost only,
 types = ["strs"]
 values = ["github-actions", "gitlab-ci", "gitea-actions"]
 doc = "optional list of CI hosts supported by this provider; all hosts when absent"
+
+[contract.extension.destinations.providers."*".host-native]
+types = ["str"]
+doc = "host-native publish primitive handled directly by the CI compiler (for example 'pages')"
 
 [contract.extension.destinations.providers."*".main]
 types = ["str"]

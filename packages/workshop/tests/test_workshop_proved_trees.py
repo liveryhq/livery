@@ -107,7 +107,7 @@ def test_lookup_proved_item_rows_reads_blobs_without_per_file_calls(
             work,
             obs,
             base=_proved.MAIN,
-            leg="check-ubuntu-latest-3-14",
+            leg="test-ubuntu-latest-3-14",
             store=store,
         )
         == ""
@@ -124,7 +124,7 @@ def test_lookup_proved_item_rows_reads_blobs_without_per_file_calls(
         ref="refs/heads/main",
         head_ref="",
         head_sha=git.head_sha(work),
-        leg="check-ubuntu-latest-3.14",
+        leg="test-ubuntu-latest-3.14",
     )
     targets = frozenset(
         f"test.pytest@packages/alpha/tests/test_{i}.py" for i in range(5)
@@ -151,7 +151,7 @@ def test_proved_tree_stamp_promote_and_plan_legs_early_out(
     assert len(tree_id) == 40
 
     branch = "feat-123-fast-tree"
-    legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+    legs = ("test-ubuntu-latest-3.14", "test-macos-latest-3.14")
 
     # Seed main with an older coverage row (different closure) so promotion keeps it.
     old_row_name = "packages-alpha.json"
@@ -232,12 +232,12 @@ def test_proved_tree_stamp_promote_and_plan_legs_early_out(
         leg="",
     )
     gh_output = tmp_path / "gh_output.txt"
-    matrix, planned = _legs.plan_legs(work, run=main_run, output=gh_output, store=store)
+    matrix, planned = _legs.plan_ci(work, run=main_run, output=gh_output, store=store)
     assert planned == {}
     # Matrix is a valid non-empty placeholder so GitHub accepts strategy.matrix.
     assert matrix["include"]
     lines = gh_output.read_text("utf-8").strip().splitlines()
-    assert "skip_check=true" in lines
+    assert "run_test=false" in lines
 
     # Plan ref carries verified-tree metadata.
     verified, plan_why = _shard.read_verified_plan(work, "501", store=store)
@@ -280,11 +280,11 @@ def test_proved_tree_stamp_promote_and_plan_legs_early_out(
         head_sha=sha,
         leg="",
     )
-    _dispatch_matrix, dispatch_planned = _legs.plan_legs(
+    _dispatch_matrix, dispatch_planned = _legs.plan_ci(
         work, run=dispatch_run, output=dispatch_out, store=store
     )
     assert dispatch_planned
-    assert "skip_check=false" in dispatch_out.read_text("utf-8").splitlines()
+    assert "run_test=true" in dispatch_out.read_text("utf-8").splitlines()
 
 
 def test_plan_legs_misses_when_not_all_main_legs_proved(
@@ -302,7 +302,7 @@ def test_plan_legs_misses_when_not_all_main_legs_proved(
             branch="feat-narrow",
             run_id="600",
             sha=sha,
-            legs=("check-ubuntu-latest-3.14",),
+            legs=("test-ubuntu-latest-3.14",),
             store=store,
         )
         == ""
@@ -317,31 +317,27 @@ def test_plan_legs_misses_when_not_all_main_legs_proved(
         head_sha=sha,
         leg="",
     )
-    _matrix, planned = _legs.plan_legs(work, run=main_run, output=out, store=store)
+    _matrix, planned = _legs.plan_ci(work, run=main_run, output=out, store=store)
     assert len(planned) == 2
-    assert "skip_check=false" in out.read_text("utf-8").splitlines()
+    assert "run_test=true" in out.read_text("utf-8").splitlines()
 
 
 def test_verdict_flow_accepts_skipped_check_on_verified_plan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """verdict_flow passes when check is skipped under a verified plan."""
+    """verdict_flow passes when test is skipped under a verified plan."""
     work, store = _init_repo_with_remote(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
     sha = git.head_sha(work)
     tree_id = _proved.head_tree_id(work)
-    assert (
-        _shard.write_shard_plan(
-            work,
-            "701",
-            {},
-            store=store,
-            verified_tree=tree_id,
-            verified_branch="feat-ok",
-            verified_run="700",
-        )
-        == ""
-    )
+    assert _shard.write_plan_meta(
+        work,
+        "701",
+        {},
+        verified_tree=tree_id,
+        verified_branch="feat-ok",
+        verified_run="700",
+    ).is_file()
     run = RunContext(
         forge="github",
         run_id="701",
@@ -361,43 +357,48 @@ def test_verdict_flow_accepts_skipped_check_on_verified_plan(
         )
         return SimpleNamespace(checks=checks)
 
-    # Green: legs succeeded, check skipped, docs succeeded.
+    # Green: plan succeeded, static & test skipped, docs succeeded.
     repo_ok = _fake_repo(
         [
-            SimpleNamespace(name="legs", status="completed", conclusion="success"),
-            SimpleNamespace(name="check", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="plan", status="completed", conclusion="success"),
+            SimpleNamespace(name="static", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="test", status="completed", conclusion="skipped"),
             SimpleNamespace(name="docs", status="completed", conclusion="success"),
             SimpleNamespace(name="gate", status="in_progress", conclusion=None),
         ]
     )
     assert (
-        _ci_tasks.verdict_flow(repo_ok, needs=("check", "docs"), job="gate", root=work)
+        _ci_tasks.verdict_flow(
+            repo_ok, needs=("plan", "static", "test", "docs"), job="gate", root=work
+        )
         == []
     )
 
-    # Red if legs failed.
+    # Red if plan failed.
     repo_bad_legs = _fake_repo(
         [
-            SimpleNamespace(name="legs", status="completed", conclusion="failure"),
-            SimpleNamespace(name="check", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="plan", status="completed", conclusion="failure"),
+            SimpleNamespace(name="static", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="test", status="completed", conclusion="skipped"),
             SimpleNamespace(name="docs", status="completed", conclusion="success"),
         ]
     )
     red_legs = _ci_tasks.verdict_flow(
-        repo_bad_legs, needs=("check", "docs"), job="gate", root=work
+        repo_bad_legs, needs=("plan", "static", "test", "docs"), job="gate", root=work
     )
-    assert any("legs" in line for line in red_legs)
+    assert any("plan" in line for line in red_legs)
 
     # Red if docs failed.
     repo_bad_docs = _fake_repo(
         [
-            SimpleNamespace(name="legs", status="completed", conclusion="success"),
-            SimpleNamespace(name="check", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="plan", status="completed", conclusion="success"),
+            SimpleNamespace(name="static", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="test", status="completed", conclusion="skipped"),
             SimpleNamespace(name="docs", status="completed", conclusion="failure"),
         ]
     )
     red_docs = _ci_tasks.verdict_flow(
-        repo_bad_docs, needs=("check", "docs"), job="gate", root=work
+        repo_bad_docs, needs=("plan", "static", "test", "docs"), job="gate", root=work
     )
     assert any("docs" in line for line in red_docs)
 
@@ -428,7 +429,7 @@ def test_sweep_proved_store_prunes_orphan_reads_and_expired_kept_parts(
     from datetime import UTC, datetime, timedelta
 
     work, store = _init_repo_with_remote(tmp_path)
-    leg = "check-ubuntu-latest-3.14"
+    leg = "test-ubuntu-latest-3.14"
     plat = _proved.Platform(os="ubuntu-latest", image="img-1", python="3.14.0")
     live_rs = _proved.ItemReadSet(
         files={"packages/pkg/src/pkg/mod.py": "abc"},
@@ -629,7 +630,8 @@ def test_main_check_policy_defaults_and_overrides(tmp_path: Path) -> None:
     (plain / "workshop.toml").write_text(
         '[workspace]\nextensions = []\n[ci]\nmain-check = "never"\n'
     )
-    assert main_check_policy(plain) == "never"
+    with pytest.raises(Failed, match="queue"):
+        main_check_policy(plain)
 
     # With queue enabled: defaults automatically to never unless explicitly set.
     queued = tmp_path / "queued"
@@ -670,7 +672,7 @@ def test_main_check_always_runs_checks_even_on_proved_tree(
     )
     sha = git.head_sha(work)
     tree_id = _proved.head_tree_id(work)
-    legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+    legs = ("test-ubuntu-latest-3.14", "test-macos-latest-3.14")
     assert (
         _proved.stamp_proved_tree(
             work,
@@ -693,9 +695,9 @@ def test_main_check_always_runs_checks_even_on_proved_tree(
         head_sha=sha,
         leg="",
     )
-    _matrix, planned = _legs.plan_legs(work, run=main_run, output=out, store=store)
+    _matrix, planned = _legs.plan_ci(work, run=main_run, output=out, store=store)
     assert len(planned) == 2
-    assert "skip_check=false" in out.read_text("utf-8").splitlines()
+    assert "run_test=true" in out.read_text("utf-8").splitlines()
 
 
 def test_main_check_never_promotes_directly_in_gate_and_accepts_skipped_legs(
@@ -715,7 +717,7 @@ def test_main_check_never_promotes_directly_in_gate_and_accepts_skipped_legs(
     sha = git.head_sha(work)
     tree_id = _proved.head_tree_id(work)
     branch = "feat-queue-fast"
-    legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+    legs = ("test-ubuntu-latest-3.14", "test-macos-latest-3.14")
 
     for leg in legs:
         branch_parts = _proved.PROVED_PARTS.series("coverage", branch, leg)
@@ -809,20 +811,24 @@ def test_main_check_never_promotes_directly_in_gate_and_accepts_skipped_legs(
 
     repo_skipped = _fake_repo(
         [
-            SimpleNamespace(name="legs", status="completed", conclusion="skipped"),
-            SimpleNamespace(name="check", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="plan", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="static", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="test", status="completed", conclusion="skipped"),
             SimpleNamespace(name="docs", status="completed", conclusion="success"),
             SimpleNamespace(name="gate", status="in_progress", conclusion=None),
         ]
     )
     assert (
         _ci_tasks.verdict_flow(
-            repo_skipped, needs=("check", "docs"), job="gate", root=work
+            repo_skipped,
+            needs=("plan", "static", "test", "docs"),
+            job="gate",
+            root=work,
         )
         == []
     )
 
-    # Absent legs & check (GitLab pipeline where check rule excluded push) also passes.
+    # Absent plan/static/test (GitLab pipeline where rule excluded push) also passes.
     repo_gitlab = _fake_repo(
         [
             SimpleNamespace(name="docs", status="completed", conclusion="success"),
@@ -831,7 +837,10 @@ def test_main_check_never_promotes_directly_in_gate_and_accepts_skipped_legs(
     )
     assert (
         _ci_tasks.verdict_flow(
-            repo_gitlab, needs=("check", "docs"), job="gate", root=work
+            repo_gitlab,
+            needs=("plan", "static", "test", "docs"),
+            job="gate",
+            root=work,
         )
         == []
     )
@@ -839,23 +848,27 @@ def test_main_check_never_promotes_directly_in_gate_and_accepts_skipped_legs(
     # Red if docs failed.
     repo_bad_docs = _fake_repo(
         [
-            SimpleNamespace(name="legs", status="completed", conclusion="skipped"),
-            SimpleNamespace(name="check", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="plan", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="static", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="test", status="completed", conclusion="skipped"),
             SimpleNamespace(name="docs", status="completed", conclusion="failure"),
         ]
     )
     assert any(
         "docs" in line
         for line in _ci_tasks.verdict_flow(
-            repo_bad_docs, needs=("check", "docs"), job="gate", root=work
+            repo_bad_docs,
+            needs=("plan", "static", "test", "docs"),
+            job="gate",
+            root=work,
         )
     )
 
-    # Direct plan_legs under main-check=never emits skip_check=true.
+    # Direct plan_ci under main-check=never emits run_test=false.
     out = tmp_path / "never_out.txt"
-    _m, planned = _legs.plan_legs(work, run=main_run, output=out, store=store)
+    _m, planned = _legs.plan_ci(work, run=main_run, output=out, store=store)
     assert planned == {}
-    assert "skip_check=true" in out.read_text("utf-8").splitlines()
+    assert "run_test=false" in out.read_text("utf-8").splitlines()
 
 
 def test_queue_mode_empty_state_store_never_fails_main_check_policies(
@@ -887,11 +900,9 @@ def test_queue_mode_empty_state_store_never_fails_main_check_policies(
     # 1. Empty state store (e.g. birth push or wiped refs/workshop/*) under
     #    queue + main-check="if-unproved" -> falls back to running check legs.
     miss_out = tmp_path / "miss.txt"
-    _mm, miss_planned = _legs.plan_legs(
-        work, run=main_run, output=miss_out, store=store
-    )
+    _mm, miss_planned = _legs.plan_ci(work, run=main_run, output=miss_out, store=store)
     assert len(miss_planned) == 2
-    assert "skip_check=false" in miss_out.read_text("utf-8").splitlines()
+    assert "run_test=true" in miss_out.read_text("utf-8").splitlines()
 
     # 2. fold_run on an unproved push under if-unproved proceeds directly to
     #    normal shard folding instead of failing on missing proved/trees.
@@ -908,17 +919,17 @@ def test_queue_mode_empty_state_store_never_fails_main_check_policies(
             branch="feat-partial",
             run_id="919",
             sha=sha,
-            legs=("check-ubuntu-latest-3.14",),
+            legs=("test-ubuntu-latest-3.14",),
             store=store,
         )
         == ""
     )
     partial_out = tmp_path / "partial.txt"
-    _pm, partial_planned = _legs.plan_legs(
+    _pm, partial_planned = _legs.plan_ci(
         work, run=main_run, output=partial_out, store=store
     )
     assert len(partial_planned) == 2
-    assert "skip_check=false" in partial_out.read_text("utf-8").splitlines()
+    assert "run_test=true" in partial_out.read_text("utf-8").splitlines()
 
     # 4. workflow_dispatch on main always runs full checks.
     dispatch_out = tmp_path / "dispatch.txt"
@@ -931,14 +942,14 @@ def test_queue_mode_empty_state_store_never_fails_main_check_policies(
         head_sha=sha,
         leg="",
     )
-    _dm, d_planned = _legs.plan_legs(
+    _dm, d_planned = _legs.plan_ci(
         work, run=dispatch_run, output=dispatch_out, store=store
     )
     assert d_planned
-    assert "skip_check=false" in dispatch_out.read_text("utf-8").splitlines()
+    assert "run_test=true" in dispatch_out.read_text("utf-8").splitlines()
 
     # 5. Full proved tree under queue + main-check="if-unproved" -> narrows cleanly!
-    all_legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+    all_legs = ("test-ubuntu-latest-3.14", "test-macos-latest-3.14")
     assert (
         _proved.stamp_proved_tree(
             work,
@@ -952,20 +963,20 @@ def test_queue_mode_empty_state_store_never_fails_main_check_policies(
         == ""
     )
     ok_out = tmp_path / "ok.txt"
-    _m, ok_planned = _legs.plan_legs(work, run=main_run, output=ok_out, store=store)
+    _m, ok_planned = _legs.plan_ci(work, run=main_run, output=ok_out, store=store)
     assert ok_planned == {}
-    assert "skip_check=true" in ok_out.read_text("utf-8").splitlines()
+    assert "run_test=false" in ok_out.read_text("utf-8").splitlines()
 
     # 6. Queue + explicit main-check="always": always runs checks (proved or unproved).
     (work / "workshop.toml").write_text(
         base_toml + 'main-check = "always"\n', encoding="utf-8"
     )
     always_out = tmp_path / "always.txt"
-    _am, always_planned = _legs.plan_legs(
+    _am, always_planned = _legs.plan_ci(
         work, run=main_run, output=always_out, store=store
     )
     assert len(always_planned) == 2
-    assert "skip_check=false" in always_out.read_text("utf-8").splitlines()
+    assert "run_test=true" in always_out.read_text("utf-8").splitlines()
 
     # 7. Queue + explicit main-check="always" on an unproved tree -> runs checks.
     (work / "packages" / "alpha" / "tests" / "test_one.py").write_text(
@@ -976,11 +987,11 @@ def test_queue_mode_empty_state_store_never_fails_main_check_policies(
     new_sha = git.head_sha(work)
     unproved_run = dataclasses.replace(main_run, run_id="923", head_sha=new_sha)
     unproved_out = tmp_path / "always_unproved.txt"
-    _um, unproved_planned = _legs.plan_legs(
+    _um, unproved_planned = _legs.plan_ci(
         work, run=unproved_run, output=unproved_out, store=store
     )
     assert len(unproved_planned) == 2
-    assert "skip_check=false" in unproved_out.read_text("utf-8").splitlines()
+    assert "run_test=true" in unproved_out.read_text("utf-8").splitlines()
 
 
 def test_queue_mode_main_check_never_tolerates_wiped_store_and_promotes_when_proved(
@@ -1019,13 +1030,13 @@ def test_queue_mode_main_check_never_tolerates_wiped_store_and_promotes_when_pro
     verified_miss, _miss_why = _shard.read_verified_plan(work, "930", store=store)
     assert verified_miss is None
 
-    # Direct plan_legs under queue + main-check=never also skips cleanly.
+    # Direct plan_ci under queue + main-check=never also skips cleanly.
     never_out = tmp_path / "never_miss.txt"
-    _nm, never_planned = _legs.plan_legs(
+    _nm, never_planned = _legs.plan_ci(
         work, run=main_run, output=never_out, store=store
     )
     assert never_planned == {}
-    assert "skip_check=true" in never_out.read_text("utf-8").splitlines()
+    assert "run_test=false" in never_out.read_text("utf-8").splitlines()
     capsys.readouterr()
 
     # 2. Partial proved legs -> logs missing leg, does not promote, does not fail.
@@ -1036,14 +1047,14 @@ def test_queue_mode_main_check_never_tolerates_wiped_store_and_promotes_when_pro
             branch="feat-partial-never",
             run_id="929",
             sha=sha,
-            legs=("check-ubuntu-latest-3.14",),
+            legs=("test-ubuntu-latest-3.14",),
             store=store,
         )
         == ""
     )
     _fold.fold_run(work, main_run)
     partial_out = capsys.readouterr().out
-    assert "missing proved leg(s): check-macos-latest-3.14" in partial_out
+    assert "missing proved leg(s): test-macos-latest-3.14" in partial_out
     verified_partial, _partial_why = _shard.read_verified_plan(work, "930", store=store)
     assert verified_partial is None
 
@@ -1052,16 +1063,16 @@ def test_queue_mode_main_check_never_tolerates_wiped_store_and_promotes_when_pro
     dispatch_run = dataclasses.replace(
         main_run, run_id="931", event="workflow_dispatch"
     )
-    _dm, d_planned = _legs.plan_legs(
+    _dm, d_planned = _legs.plan_ci(
         work, run=dispatch_run, output=dispatch_out, store=store
     )
     assert d_planned
-    assert "skip_check=false" in dispatch_out.read_text("utf-8").splitlines()
+    assert "run_test=true" in dispatch_out.read_text("utf-8").splitlines()
     with pytest.raises(Failed, match="none left an artifact"):
         _fold.fold_run(work, dispatch_run, folders={})
 
     # 4. Once all expected legs are proved, gate's fold_run passes and promotes.
-    all_legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+    all_legs = ("test-ubuntu-latest-3.14", "test-macos-latest-3.14")
     assert (
         _proved.stamp_proved_tree(
             work,
@@ -1085,7 +1096,9 @@ def test_queue_mode_main_check_never_tolerates_wiped_store_and_promotes_when_pro
 def test_non_queue_main_check_never_does_not_fail_on_unproved_tree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Non-queue repos with explicit main-check=never skip narrowing verification."""
+    """Non-queue repos refuse [ci] main-check = 'never' outright."""
+    from livery.footman import Failed
+
     work, store = _init_repo_with_remote(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
     (work / "workshop.toml").write_text(
@@ -1103,14 +1116,12 @@ def test_non_queue_main_check_never_does_not_fail_on_unproved_tree(
         leg="",
     )
 
-    # Without queue enabled, unproved tree logs not-promoted and passes cleanly.
-    _fold.fold_run(work, main_run)
-    assert "not promoted" in capsys.readouterr().out
+    with pytest.raises(Failed, match="queue"):
+        _fold.fold_run(work, main_run)
 
     out = tmp_path / "non_queue_never.txt"
-    _matrix, planned = _legs.plan_legs(work, run=main_run, output=out, store=store)
-    assert planned == {}
-    assert "skip_check=true" in out.read_text("utf-8").splitlines()
+    with pytest.raises(Failed, match="queue"):
+        _legs.plan_ci(work, run=main_run, output=out, store=store)
 
 
 def test_batch_member_without_proved_batch_tree_skips_promotion_without_failing(
@@ -1127,7 +1138,7 @@ def test_batch_member_without_proved_batch_tree_skips_promotion_without_failing(
     )
     sha = git.head_sha(work)
     tree_id = _proved.head_tree_id(work)
-    all_legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+    all_legs = ("test-ubuntu-latest-3.14", "test-macos-latest-3.14")
     main_run = RunContext(
         forge="github",
         run_id="950",
@@ -1161,7 +1172,7 @@ def test_batch_member_without_proved_batch_tree_skips_promotion_without_failing(
     assert "batch-member tree has no batch_tree reference" in capsys.readouterr().out
     verified_empty, _ = _shard.read_verified_plan(work, "950", store=store)
     assert verified_empty is None
-    _legs.plan_legs(work, run=main_run, store=store)
+    _legs.plan_ci(work, run=main_run, store=store)
     assert "batch-member tree has no batch_tree reference" in capsys.readouterr().out
 
     # 2. batch-member pointing to a batch_tree absent from proved/trees -> not promoted.
@@ -1224,7 +1235,7 @@ def test_batch_member_without_proved_batch_tree_skips_promotion_without_failing(
         branch="livery-queue-batch-dangling",
         run="949",
         sha=sha,
-        legs=("check-ubuntu-latest-3.14",),
+        legs=("test-ubuntu-latest-3.14",),
         kind="direct",
     )
     assert (
@@ -1236,7 +1247,7 @@ def test_batch_member_without_proved_batch_tree_skips_promotion_without_failing(
         == ""
     )
     _fold.fold_run(work, main_run)
-    assert "missing proved leg(s): check-macos-latest-3.14" in capsys.readouterr().out
+    assert "missing proved leg(s): test-macos-latest-3.14" in capsys.readouterr().out
     verified_partial, _ = _shard.read_verified_plan(work, "950", store=store)
     assert verified_partial is None
 
@@ -1281,7 +1292,7 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
     t2_tree = _proved.head_tree_id(work)
     git.run(work, "push", "origin", "main")
 
-    all_legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+    all_legs = ("test-ubuntu-latest-3.14", "test-macos-latest-3.14")
     batch_branch = "livery-queue/batch-tip01"
     batch_slug = git.slug(batch_branch)
 
@@ -1371,10 +1382,10 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: batch_run)
     green_jobs = (
         SimpleNamespace(
-            name="check (ubuntu-latest, 3.14)", status="completed", conclusion="success"
+            name="test (ubuntu-latest, 3.14)", status="completed", conclusion="success"
         ),
         SimpleNamespace(
-            name="check (macos-latest, 3.14)", status="completed", conclusion="success"
+            name="test (macos-latest, 3.14)", status="completed", conclusion="success"
         ),
     )
     _ci_tasks._stamp_green_tree(work, green_jobs)  # type: ignore[arg-type]
@@ -1407,11 +1418,11 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
         head_sha=m1_sha,
     )
     m1_out = tmp_path / "m1_out.txt"
-    _matrix1, planned1 = _legs.plan_legs(work, run=m1_run, output=m1_out, store=store)
+    _matrix1, planned1 = _legs.plan_ci(work, run=m1_run, output=m1_out, store=store)
     assert planned1 == {}
     m1_lines = m1_out.read_text("utf-8").splitlines()
-    assert "skip_check=true" in m1_lines
-    assert "skip_docs=true" in m1_lines
+    assert "run_test=false" in m1_lines
+    assert "run_docs=false" in m1_lines
 
     verified1, vp_why1 = _shard.read_verified_plan(work, "1001", store=store)
     assert vp_why1 == ""
@@ -1421,6 +1432,7 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
         run="1000",
         kind="batch-member",
         superseded=True,
+        skip_docs=True,
     )
 
     # NO premature promotion to main!
@@ -1443,8 +1455,11 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
         checks=SimpleNamespace(
             runs=lambda **_kw: [forge_run_m1],
             jobs=lambda _rid: [
-                SimpleNamespace(name="legs", status="completed", conclusion="success"),
-                SimpleNamespace(name="check", status="completed", conclusion="skipped"),
+                SimpleNamespace(name="plan", status="completed", conclusion="success"),
+                SimpleNamespace(
+                    name="static", status="completed", conclusion="skipped"
+                ),
+                SimpleNamespace(name="test", status="completed", conclusion="skipped"),
                 SimpleNamespace(name="docs", status="completed", conclusion="skipped"),
                 SimpleNamespace(name="gate", status="in_progress", conclusion=None),
             ],
@@ -1453,7 +1468,7 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
     assert (
         _ci_tasks.verdict_flow(
             repo_m1,
-            needs=("check", "docs"),
+            needs=("plan", "static", "test", "docs"),
             job="gate",
             root=work,
         )
@@ -1506,11 +1521,11 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
         head_sha=m2_sha,
     )
     m2_out = tmp_path / "m2_out.txt"
-    _matrix2, planned2 = _legs.plan_legs(work, run=m2_run, output=m2_out, store=store)
+    _matrix2, planned2 = _legs.plan_ci(work, run=m2_run, output=m2_out, store=store)
     assert planned2 == {}
     m2_lines = m2_out.read_text("utf-8").splitlines()
-    assert "skip_check=true" in m2_lines
-    assert "skip_docs=false" in m2_lines
+    assert "run_test=false" in m2_lines
+    assert "run_docs=false" in m2_lines
 
     # Tip M2 promoted batch proved rows AND coverage proved-parts to main!
     for leg in all_legs:
@@ -1535,7 +1550,7 @@ def test_promote_batch_tree_carries_forward_member_extra_bases_rows_and_parts(
     sha = git.head_sha(work)
     tree_id = _proved.head_tree_id(work)
 
-    leg = "check-ubuntu-latest-3.14"
+    leg = "test-ubuntu-latest-3.14"
     leg_slug = git.slug(leg)
     plat = _proved.Platform(os="ubuntu-latest", image="", python="3.14.6")
 
@@ -1760,7 +1775,7 @@ def test_promote_batch_tree_ignores_missing_or_deleted_member_refs(
     sha = git.head_sha(work)
     tree_id = _proved.head_tree_id(work)
 
-    leg = "check-ubuntu-latest-3.14"
+    leg = "test-ubuntu-latest-3.14"
     leg_slug = git.slug(leg)
     plat = _proved.Platform(os="ubuntu-latest", image="", python="3.14.6")
 
@@ -2008,8 +2023,8 @@ def test_gitlab_parallel_matrix_jobs_satisfy_verdict_and_stamp_proved_tree(
     repo = fake.create_repo("acme", "demo")
     run_obj = Run(42, "ci.yml", sha, "pull_request", "running", "")
     gitlab_jobs = (
-        Job(1, "check: [1of2]", "completed", "success"),
-        Job(2, "check: [2of2]", "completed", "success"),
+        Job(1, "test: [1of2]", "completed", "success"),
+        Job(2, "test: [2of2]", "completed", "success"),
         Job(3, "gate", "running", ""),
     )
     monkeypatch.setattr(repo.checks, "runs", lambda **_kw: (run_obj,))
@@ -2027,7 +2042,7 @@ def test_gitlab_parallel_matrix_jobs_satisfy_verdict_and_stamp_proved_tree(
     monkeypatch.setenv("CI", "true")
     monkeypatch.setenv("GITLAB_CI", "true")
 
-    red = _ci_tasks.verdict_flow(repo, needs=("check",), job="gate", root=work)
+    red = _ci_tasks.verdict_flow(repo, needs=("test",), job="gate", root=work)
     assert red == []
     _ci_tasks._stamp_green_tree(work, gitlab_jobs)  # pyright: ignore[reportPrivateUsage]
 
@@ -2035,17 +2050,17 @@ def test_gitlab_parallel_matrix_jobs_satisfy_verdict_and_stamp_proved_tree(
         stamped, why = read_proved_tree(work, tree_id, store=store)
     assert why == ""
     assert stamped is not None
-    assert "check-ubuntu-latest-3.14" in stamped.legs
+    assert "test-ubuntu-latest-3.14" in stamped.legs
 
     # A failing GitLab matrix shard must mark the verdict red.
     red_jobs = (
-        Job(1, "check: [1of2]", "completed", "success"),
-        Job(2, "check: [2of2]", "completed", "failure"),
+        Job(1, "test: [1of2]", "completed", "success"),
+        Job(2, "test: [2of2]", "completed", "failure"),
         Job(3, "gate", "running", ""),
     )
     monkeypatch.setattr(repo.checks, "jobs", lambda _rid: red_jobs)
-    red_after = _ci_tasks.verdict_flow(repo, needs=("check",), job="gate", root=work)
-    assert any("check: [2of2]" in line for line in red_after)
+    red_after = _ci_tasks.verdict_flow(repo, needs=("test",), job="gate", root=work)
+    assert any("test: [2of2]" in line for line in red_after)
 
     # _triggers._row_matches_trigger recognizes GitLab matrix keys too.
     assert _triggers._row_matches_trigger(  # pyright: ignore[reportPrivateUsage]
@@ -2062,7 +2077,7 @@ def test_promote_proved_tree_prunes_stale_proved_parts_via_valid_rows_query(
     work, store = _init_repo_with_remote(tmp_path)
     sha = git.head_sha(work)
     tree_id = _proved.head_tree_id(work)
-    leg = "check-ubuntu-latest-3.14"
+    leg = "test-ubuntu-latest-3.14"
     branch = "feat/delete-old-tests"
     branch_slug = git.slug(branch)
 

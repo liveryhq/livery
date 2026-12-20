@@ -1210,3 +1210,122 @@ def test_a_partial_line_s_page_names_the_jump_that_never_ran(
     ):
         assert partial[number].jumps == [jump]
         assert partial[number].whys == [sentence]
+
+
+def test_merged_pages_resolve_proving_branch_via_proved_tree_before_main_promotion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``merged=True`` reads ``proved-parts/coverage/<branch>/*`` via ``proved/trees``.
+
+    Even before ``queue`` promotes ``proved-parts/coverage/main/*``, a post-merge
+    site build resolves ``HEAD``'s git tree through ``read_proved_tree`` and reads
+    coverage parts from ``record_bases(proved_tree.branch)`` (falling back to
+    ``"main"`` for legs absent on the proving branch, or when ``proved/trees``
+    has no matching stamp).
+    """
+    import contextlib
+
+    from livery.extensions.coverage._record import Record
+    from livery.workshop._proved import ProvedTree
+
+    root = _workspace(tmp_path, monkeypatch, '["docs", "coverage"]')
+    part_branch = Part("packages/core", COVERAGE_PY, {MODULE: _entry(root)})
+    unit_branch = _unit("packages/core", part_branch, run="901")
+    part_main = Part("packages/core", COVERAGE_PY, {MODULE: _entry(root)})
+    unit_main = _unit("packages/core", part_main, run="800")
+
+    fetches: list[tuple[str, ...]] = []
+
+    def _snapshot(*_args: Any, **kwargs: Any) -> Any:
+        fetches.append(tuple(kwargs.get("fetch", ())))
+        return contextlib.nullcontext()
+
+    monkeypatch.setattr("livery.git.remote_snapshot", _snapshot)
+    monkeypatch.setattr(
+        "livery.workshop._triggers.check_legs",
+        lambda _root: ["check-ubuntu-latest-3.14", "check-windows-latest-3.14"],
+    )
+    monkeypatch.setattr("livery.workshop.head_tree_id", lambda _root: "a" * 40)
+    monkeypatch.setattr(
+        "livery.workshop.read_proved_tree",
+        lambda _root, tree_id, **_kw: (
+            ProvedTree(
+                tree=tree_id,
+                branch="livery-queue/batch-9",
+                run="901",
+                sha="b" * 40,
+                legs=("check-ubuntu-latest-3.14", "check-windows-latest-3.14"),
+            ),
+            "",
+        ),
+    )
+
+    recorded_calls: list[tuple[str, str]] = []
+
+    def _fake_recorded(
+        _root: Path, *, leg: str, base: str = "main", **_kw: Any
+    ) -> Record:
+        recorded_calls.append((base, leg))
+        # Proving branch holds ubuntu leg; main has NOT been promoted for ubuntu
+        # yet, while main still holds windows leg (e.g. narrowed PR skipped windows).
+        if base == "livery-queue/batch-9" and leg == "check-ubuntu-latest-3.14":
+            return Record(units={"packages/core": unit_branch})
+        if base == "main" and leg == "check-windows-latest-3.14":
+            return Record(units={"packages/core": unit_main})
+        return Record(units={})
+
+    monkeypatch.setattr("livery.extensions.coverage._record.recorded", _fake_recorded)
+
+    assert _pages.draw(root, merged=True) == ["core"]
+    assert fetches == [
+        ("proved/trees",),
+        (
+            "refs/workshop/proved-parts/coverage/livery-queue-batch-9/",
+            "refs/workshop/proved-parts/coverage/main/",
+        ),
+    ]
+    assert recorded_calls == [
+        ("livery-queue/batch-9", "check-ubuntu-latest-3.14"),
+        ("livery-queue/batch-9", "check-windows-latest-3.14"),
+        ("main", "check-windows-latest-3.14"),
+    ]
+    index = read_page(root / "packages/core/htmlcov/index.html")
+    assert [row["File"] for row in index.rows] == [MODULE, "Total"]
+    assert "check-ubuntu-latest-3.14, check-windows-latest-3.14" in index.notes[0]
+
+    # When proved/trees has no stamp for HEAD, falls back cleanly to main alone.
+    fetches.clear()
+    recorded_calls.clear()
+    monkeypatch.setattr(
+        "livery.workshop.read_proved_tree",
+        lambda _root, _tree_id, **_kw: (None, ""),
+    )
+    held, misses = _pages._stored(root)  # pyright: ignore[reportPrivateUsage]
+    assert fetches == [
+        ("proved/trees",),
+        ("refs/workshop/proved-parts/coverage/main/",),
+    ]
+    assert recorded_calls == [
+        ("main", "check-ubuntu-latest-3.14"),
+        ("main", "check-windows-latest-3.14"),
+    ]
+    assert list(held) == ["check-windows-latest-3.14"]
+    assert misses == ["main/check-ubuntu-latest-3.14: nothing recorded"]
+
+    # Read failures across all bases surface the failure reasons cleanly.
+    monkeypatch.setattr(
+        "livery.extensions.coverage._record.recorded",
+        lambda _root, *, leg, base="main", **_kw: Record(
+            units={}, failed=True, reason="corrupt ref"
+        ),
+    )
+    held_bad, misses_bad = _pages.stored_rows(
+        root, ["check-ubuntu-latest-3.14"], bases=("feat-x", "main")
+    )
+    assert held_bad == {}
+    assert misses_bad == [
+        "feat-x/check-ubuntu-latest-3.14: the record could not be read"
+        " (corrupt ref); the pages draw without it",
+        "main/check-ubuntu-latest-3.14: the record could not be read"
+        " (corrupt ref); the pages draw without it",
+    ]

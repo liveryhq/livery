@@ -930,8 +930,11 @@ def test_the_dev_index_lays_out_each_project_with_its_wheels(tmp_path: Path) -> 
         "livery-extensions-ruff",
         "livery-workshop",
     ]
+    import hashlib
+
+    digest = hashlib.sha256(b"wheel").hexdigest()
     page = (folder / "livery-workshop" / "index.html").read_text()
-    assert f'<a href="{wheels[0].name}">' in page
+    assert f'<a href="{wheels[0].name}#sha256={digest}">{wheels[0].name}</a>' in page
     assert (folder / "livery-workshop" / wheels[0].name).read_bytes() == b"wheel"
     root_page = (folder / "index.html").read_text()
     assert '<a href="livery-extensions-ruff/">' in root_page
@@ -1339,8 +1342,8 @@ def test_the_one_log_read_names_the_job_it_cannot_find_and_the_line_it_misses() 
     fake.settle(_e2e.E2E_OWNER, _e2e.E2E_REPO, _SHA)
     run, logs = _e2e._completed_run(repo, _SHA, event="push")
     assert [job.name for job in logs] == ["gate"]
-    with pytest.raises(_FAILURES, match="has no check job"):
-        _e2e._log_says(repo, run, logs, "check", "x")
+    with pytest.raises(_FAILURES, match="has no test job"):
+        _e2e._log_says(repo, run, logs, "test", "x")
     with pytest.raises(_FAILURES, match="did not say 'absent line'"):
         _e2e._log_says(repo, run, logs, "gate", "absent line")
     _e2e._log_says(repo, run, logs, "gate", "concluded success")
@@ -1451,11 +1454,11 @@ def test_a_choice_resolves_its_needs_once_in_the_registry_s_order() -> None:
         "ratchet",
         "scoped-leg",
     ]
-    assert [s.name for s in _e2e.scenarios_for("scheduled")] == [
+    assert [s.name for s in _e2e.scenarios_for("audit")] == [
         "birth",
         "members",
         "release",
-        "scheduled",
+        "audit",
     ]
     # `all` is the plain registry (queue scenarios run separately); no need twice.
     everything = [
@@ -1659,7 +1662,7 @@ def test_the_loop_refuses_a_branch_whose_release_verb_is_the_train(
 
 
 def _main_repo(tmp_path: Path) -> Path:
-    """A seeded repository on main, as a nightly's checkout stands."""
+    """A seeded repository on main, as an audit's checkout stands."""
     import subprocess
 
     root = tmp_path / "driver"
@@ -2090,9 +2093,9 @@ def test_the_wiring_writes_the_tool_lock_after_its_allowance_and_before_its_push
         ("branch", _SETUP_BRANCH),
         ("render",),
         ("uv",),
-        ("fm", "drift.check", "--fix"),
         ("fm", "toolroom.lock"),
         ("allowance in the contract", "True"),
+        ("fm", "drift.check", "--fix"),
         ("uv",),
         ("commit",),
         ("push", _SETUP_BRANCH),
@@ -2100,6 +2103,8 @@ def test_the_wiring_writes_the_tool_lock_after_its_allowance_and_before_its_push
     contract = (tmp_path / "workshop.toml").read_text("utf-8")
     assert "[[registries.python]]" in contract
     assert "\n[registries.python]\n" not in contract
+    assert 'trigger = "audit"' in contract
+    assert 'trigger = "scheduled"' not in contract
 
 
 def test_the_wiring_upgrades_legacy_python_registry_table_to_list(
@@ -2173,7 +2178,9 @@ def test_a_red_run_prints_its_failed_jobs_log_tails_and_nothing_of_the_green() -
     # job green (a cancelled run) still says which run it was.
     logs = {7: "a\nb\n", 8: "\n".join(str(i) for i in range(100)) + "\n"}
     jobs = (
-        SimpleNamespace(id=6, name="check", conclusion="success"),
+        SimpleNamespace(
+            id=6, name="test (e2e-linux-x64-01, 3.14)", conclusion="success"
+        ),
         SimpleNamespace(id=7, name="wheels (e2e-linux-x64-01)", conclusion="failure"),
         SimpleNamespace(id=8, name="publish", conclusion="failure"),
     )
@@ -2200,7 +2207,7 @@ def test_a_red_run_prints_its_failed_jobs_log_tails_and_nothing_of_the_green() -
         "    98",
         "    99",
     ]
-    assert "check" not in text
+    assert "test (e2e-linux-x64-01, 3.14)" not in text
 
 
 def test_a_tree_whose_file_goes_under_the_walk_is_still_removed_whole(
@@ -2229,9 +2236,9 @@ def test_a_tree_whose_file_goes_under_the_walk_is_still_removed_whole(
 
 # --- the shards: the proofs, then the seeding --------------------------------
 
-_LEG = "check-ubuntu-latest-3.14"
-_JOB = "check (ubuntu-latest, 3.14)"
-_SHARD_JOBS = ("check (ubuntu-latest, 3.14, 1of2)", "check (ubuntu-latest, 3.14, 2of2)")
+_LEG = "test-ubuntu-latest-3.14"
+_JOB = "test (ubuntu-latest, 3.14)"
+_SHARD_JOBS = ("test (ubuntu-latest, 3.14, 1of2)", "test (ubuntu-latest, 3.14, 2of2)")
 
 
 def _fold(
@@ -2320,7 +2327,7 @@ def test_the_durations_proof_refuses_a_missing_row_on_a_run_and_a_row_on_a_skip(
     _e2e._require_durations(work, run, f"{_LEG}-1of2", written=False)
     _e2e._prove_shards(work, run, _facts(_fold((0, 0), rows=())), ran=False)
     assert (
-        f"  shards: run 77's check leg skipped on every shard, folded into {_LEG};"
+        f"  shards: run 77's test leg skipped on every shard, folded into {_LEG};"
         " no durations row written" in capsys.readouterr().out
     )
     # The row on the store: every shard skipped, so a row is wrong.
@@ -2334,9 +2341,16 @@ def test_the_durations_proof_refuses_a_missing_row_on_a_run_and_a_row_on_a_skip(
     _e2e._require_durations(work, run, f"{_LEG}-2of2", written=True)
     _e2e._prove_shards(work, run, _facts(_fold()), ran=True)
     assert (
-        f"  shards: run 77's check leg ran as 2 shards folded into {_LEG}; its"
+        f"  shards: run 77's test leg ran as 2 shards folded into {_LEG}; its"
         " durations row is on the store" in capsys.readouterr().out
     )
+    _e2e._prove_right_sized_leg(work, run, _facts(None, shard_jobs=()), ran=True)
+    assert "right-sized to 1 unsharded job" in capsys.readouterr().out
+    with pytest.raises(_FAILURES, match="right-sized to 1 unsharded job"):
+        _e2e._prove_right_sized_leg(work, run, _facts(_fold()), ran=True)
+    assert series.put(state_store(work), {}, remove=(name,), message="drop") == ""
+    _e2e._prove_right_sized_leg(work, run, _facts(None, shard_jobs=()), ran=False)
+    assert "running 0 suites; no durations row written" in capsys.readouterr().out
 
 
 def test_the_wiring_seeds_two_shards_on_the_pass_s_runner_and_keeps_a_declared_count(
@@ -2364,3 +2378,177 @@ def test_the_wiring_seeds_two_shards_on_the_pass_s_runner_and_keeps_a_declared_c
     (tmp_path / "workshop.toml").write_text(by_hand, "utf-8")
     _e2e._eat_dev_wheels(tmp_path, {})  # pyright: ignore[reportPrivateUsage]
     assert (tmp_path / "workshop.toml").read_text("utf-8") == by_hand
+
+
+def test_prove_audit_refuses_bad_jobs_missing_stamp_or_task_then_passes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``_prove_audit`` checks --trigger=audit, unique suite legs, verdict, and ref."""
+    from livery.forge import Job
+
+    fake, _repo = _proof_rig()
+    run_id = fake.add_workflow_run(
+        _e2e.E2E_OWNER,
+        _e2e.E2E_REPO,
+        "a" * 40,
+        workflow="audit.yml",
+        event="workflow_dispatch",
+        status="completed",
+        conclusion="success",
+    )
+    audit_run = Run(
+        run_id, "audit.yml", "a" * 40, "workflow_dispatch", "completed", "success"
+    )
+    monkeypatch.setattr(_e2e, "_dev_forge", lambda kind: (fake, "tok"))
+    monkeypatch.setattr(
+        "livery.workshop.trigger_runs",
+        lambda r, trigger, limit=1: (audit_run,) if trigger == "audit" else (),
+    )
+
+    fm_calls: list[tuple[str, ...]] = []
+    fm_codes: dict[str, int] = {"ci.dispatch": 0, "ci.status": 0}
+
+    def fake_loop_fm(root: Path, *args: str, **kw: object) -> int:
+        fm_calls.append(args)
+        return fm_codes.get(args[0], 0)
+
+    monkeypatch.setattr(_e2e, "_loop_fm", fake_loop_fm)
+
+    # Refusal 1: dispatch fails.
+    fm_codes["ci.dispatch"] = 1
+    with pytest.raises(Failed, match=r"ci\.dispatch --trigger=audit` exited 1"):
+        _e2e._prove_audit(tmp_path, "gitea")  # pyright: ignore[reportPrivateUsage]
+    fm_codes["ci.dispatch"] = 0
+
+    # Refusal 2: status fails.
+    fm_codes["ci.status"] = 1
+    with pytest.raises(Failed, match=r"ci\.status --trigger=audit` did not read"):
+        _e2e._prove_audit(tmp_path, "gitea")  # pyright: ignore[reportPrivateUsage]
+    fm_codes["ci.status"] = 0
+
+    # Refusal 3: no suite job ran.
+    fake.set_run_jobs(
+        _e2e.E2E_OWNER,
+        _e2e.E2E_REPO,
+        run_id,
+        (Job(1, "audit-verdict", "completed", "success"),),
+    )
+    with pytest.raises(Failed, match="ran no suite job"):
+        _e2e._prove_audit(tmp_path, "gitea")  # pyright: ignore[reportPrivateUsage]
+
+    # Refusal 4: duplicate suite leg (Ubuntu 3.14 running twice).
+    fake.set_run_jobs(
+        _e2e.E2E_OWNER,
+        _e2e.E2E_REPO,
+        run_id,
+        (
+            Job(1, "suite (ubuntu-latest, 3.14)", "completed", "success"),
+            Job(2, "suite (ubuntu-latest, 3.14)", "completed", "success"),
+            Job(3, "audit-verdict", "completed", "success"),
+        ),
+    )
+    with pytest.raises(Failed, match="duplicate suite leg"):
+        _e2e._prove_audit(tmp_path, "gitea")  # pyright: ignore[reportPrivateUsage]
+
+    # Refusal 5: audit-verdict missing or failed.
+    fake.set_run_jobs(
+        _e2e.E2E_OWNER,
+        _e2e.E2E_REPO,
+        run_id,
+        (
+            Job(1, "suite (ubuntu-latest, 3.14)", "completed", "success"),
+            Job(2, "audit-verdict", "completed", "failure"),
+        ),
+    )
+    with pytest.raises(Failed, match="audit-verdict job is failure"):
+        _e2e._prove_audit(tmp_path, "gitea")  # pyright: ignore[reportPrivateUsage]
+
+    # Refusal 6: refs/workshop/audit-verdict not stamped on origin.
+    fake.set_run_jobs(
+        _e2e.E2E_OWNER,
+        _e2e.E2E_REPO,
+        run_id,
+        (
+            Job(1, "suite (ubuntu-latest, 3.14)", "completed", "success"),
+            Job(2, "audit-verdict", "completed", "success"),
+        ),
+    )
+    stamped_refs: list[dict[str, str]] = [{}]
+    monkeypatch.setattr(git, "ls_remote", lambda root, *refs, **kw: stamped_refs[0])
+    with pytest.raises(Failed, match="refs/workshop/audit-verdict was not stamped"):
+        _e2e._prove_audit(tmp_path, "gitea")  # pyright: ignore[reportPrivateUsage]
+
+    # Refusal 7: suite metrics row did not record VERIFY_TASK.
+    stamped_refs[0] = {_e2e.AUDIT_VERDICT_REF: "f" * 40}
+    facts_box = [
+        _e2e_rows.RunFacts(
+            str(run_id),
+            {
+                "suite (ubuntu-latest, 3.14)": _e2e_rows.LegFacts(
+                    "suite (ubuntu-latest, 3.14)",
+                    "full",
+                    (),
+                    "",
+                    "test-ubuntu-latest-3.14",
+                    ("check",),
+                )
+            },
+            {},
+        )
+    ]
+    monkeypatch.setattr(_e2e, "run_facts", lambda root, rid: facts_box[0])
+    with pytest.raises(Failed, match=r"no suite job ran release\.verify"):
+        _e2e._prove_audit(tmp_path, "gitea")  # pyright: ignore[reportPrivateUsage]
+
+    # Happy path: suite ran unique leg, audit-verdict succeeded, ref stamped, task ran.
+    facts_box[0] = _e2e_rows.RunFacts(
+        str(run_id),
+        {
+            "suite (ubuntu-latest, 3.14)": _e2e_rows.LegFacts(
+                "suite (ubuntu-latest, 3.14)",
+                "full",
+                (),
+                "",
+                "test-ubuntu-latest-3.14",
+                ("check", _e2e.VERIFY_TASK),
+            ),
+            "audit-verdict": _e2e_rows.LegFacts(
+                "audit-verdict", "unknown", (), "", "", ("ci.audit_verdict",)
+            ),
+        },
+        {},
+    )
+    fm_calls.clear()
+    _e2e._prove_audit(tmp_path, "gitea")  # pyright: ignore[reportPrivateUsage]
+    assert fm_calls == [
+        ("ci.dispatch", "--trigger=audit", "--interval=5"),
+        ("ci.status", "--trigger=audit"),
+    ]
+    out = capsys.readouterr().out
+    assert f"audit: proven by hand (run {run_id}" in out
+    assert _e2e.AUDIT_VERDICT_REF in out
+
+
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+def test_watch_accepts_direct_push_and_dispatched_release_wave_runs(
+    event: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``_watch(..., require=('release.yml',))`` accepts push or workflow_dispatch."""
+    fake, _repo = _proof_rig()
+    monkeypatch.setattr(_e2e, "_dev_forge", lambda kind: (fake, "tok"))
+    sha = "b" * 40
+    fake.add_workflow_run(
+        _e2e.E2E_OWNER,
+        _e2e.E2E_REPO,
+        sha,
+        workflow="release.yml",
+        event=event,
+        status="completed",
+        conclusion="success",
+    )
+    _e2e._watch("gitea", "url", sha, timeout=5, interval=0, require=("release.yml",))  # pyright: ignore[reportPrivateUsage]
+    assert "release.yml    success" in capsys.readouterr().out

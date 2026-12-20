@@ -1072,6 +1072,23 @@ def test_tier1_pin_file_ignores_root_uv_toml_and_rejects_hash_tampering(
         )
         with pytest.raises(RuntimeError, match="carries no sha256 hashes"):
             resolve_isolated_closure(ws, "dummy-t1-pkg")
+
+        # Local file:// simple index (`wheels = [{ path = "..." }]`) hashes on disk.
+        local_whl = tmp_path / "local-idx" / "dummy_t1_pkg-0.1.0-py3-none-any.whl"
+        local_whl.parent.mkdir(parents=True)
+        local_whl.write_bytes(b"local-wheel-bytes")
+        (ws / "uv.lock").write_text(
+            "version = 1\n\n"
+            "[[package]]\n"
+            'name = "dummy-t1-pkg"\n'
+            'version = "0.1.0"\n'
+            f'source = {{ registry = "{local_whl.parent.as_posix()}" }}\n'
+            f'wheels = [{{ path = "{local_whl.as_posix()}" }}]\n',
+            encoding="utf-8",
+        )
+        local_closure = resolve_isolated_closure(ws, "dummy-t1-pkg")
+        assert len(local_closure.external) == 1
+        assert local_closure.external[0].hashes[0].startswith("sha256:")
     finally:
         server.shutdown()
         server.server_close()

@@ -414,7 +414,7 @@ class CacheSpec:
     """Build or dependency cache specification.
 
     Attributes:
-        paths: Non-empty tuple of paths to cache.
+        paths: Non-empty tuple of paths or path expressions to cache.
         key: Primary cache key expression.
         id: Optional step identifier (used to read `cache-hit` output).
         name: Optional display name.
@@ -424,7 +424,7 @@ class CacheSpec:
         key_files: Explicit file paths for file-based cache keys.
     """
 
-    paths: tuple[str, ...]
+    paths: tuple[ExprValue, ...]
     key: ExprValue
     id: str = ""
     name: str = ""
@@ -438,7 +438,9 @@ class CacheSpec:
         if not self.paths:
             raise CIError("CacheSpec.paths must be non-empty")
         for path in self.paths:
-            _check_str(path, context="CacheSpec.paths entry")
+            _check_expr(path, context="CacheSpec.paths entry")
+            if isinstance(path, str) and not path.strip():
+                raise CIError("CacheSpec.paths entry must be non-empty")
         _check_expr(self.key, context="CacheSpec.key")
         if isinstance(self.key, str) and not self.key.strip():
             raise CIError("CacheSpec.key must be non-empty")
@@ -641,7 +643,7 @@ class MatrixSpec:
     """
 
     axes: tuple[tuple[str, tuple[str | int | bool, ...]], ...] = ()
-    include: tuple[tuple[tuple[str, str | int | bool], ...], ...] = ()
+    include: tuple[tuple[tuple[str, str | int | bool | tuple[str, ...]], ...], ...] = ()
     dynamic: OutputRef | None = None
     fail_fast: bool = False
 
@@ -662,10 +664,17 @@ class MatrixSpec:
         for entry in self.include:
             if not entry:
                 raise CIError("MatrixSpec.include entry must be non-empty")
-            for key, val in entry:
+            for key, inc_val in entry:
                 _check_str(key, context="MatrixSpec.include key")
-                if isinstance(val, str):
-                    reject_foreign_syntax(val, context=f"MatrixSpec.include[{key!r}]")
+                if isinstance(inc_val, str):
+                    reject_foreign_syntax(
+                        inc_val, context=f"MatrixSpec.include[{key!r}]"
+                    )
+                elif isinstance(inc_val, tuple):
+                    if not inc_val:
+                        raise CIError(f"MatrixSpec.include[{key!r}] must be non-empty")
+                    for item in inc_val:
+                        _check_str(item, context=f"MatrixSpec.include[{key!r}] entry")
 
 
 @dataclass(frozen=True)
@@ -706,10 +715,28 @@ class StepSpec:
         )
 
 
+@dataclass(frozen=True)
+class SetupUvSpec:
+    """Install a pinned `uv` toolchain on hosts that provide a native setup action.
+
+    Attributes:
+        version: Optional pinned `uv` version string (for example `0.13.12`).
+        enable_cache: Whether the setup action's built-in cache is enabled.
+    """
+
+    version: str = ""
+    enable_cache: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate optional version string."""
+        _check_str(self.version, context="SetupUvSpec.version", allow_empty=True)
+
+
 #: Union of all typed step specifications accepted in [livery.ci.JobSpec][].
 Step: TypeAlias = (
     StepSpec
     | CheckoutSpec
+    | SetupUvSpec
     | CacheSpec
     | ArtifactUploadSpec
     | ArtifactDownloadSpec
@@ -725,10 +752,15 @@ class JobSpec:
 
     Attributes:
         name: Unique job identifier within its workflow.
+        display_name: Optional human-readable display name expression rendered
+            as `name:` on Actions backends.
         runs_on: Runner label, expression, or tuple of runner labels.
         image: Optional container image expression for container-based backends.
         tags: Optional runner selection tags (for example on GitLab CI).
         needs: Upstream job names that must complete before this job.
+        parent_needs: Upstream `(pipeline_var, job_name)` pairs from a parent
+            pipeline (used by dynamic child pipeline jobs such as `gate` to
+            fetch parent-pipeline `plan` artifacts on GitLab CI).
         condition: Optional job-level execution condition.
         always: Whether the job runs even if upstream needed jobs failed or skipped.
         access: Privilege tier (`minimal`, `write`, or `admin`).
@@ -753,10 +785,12 @@ class JobSpec:
     """
 
     name: str
+    display_name: ExprValue | None = None
     runs_on: ExprValue | tuple[str, ...] = "ubuntu-latest"
     image: ExprValue | None = None
     tags: tuple[str, ...] = ()
     needs: tuple[str, ...] = ()
+    parent_needs: tuple[tuple[str, str], ...] = ()
     condition: Condition | None = None
     always: bool = False
     access: AccessLevel = "minimal"
@@ -782,6 +816,8 @@ class JobSpec:
     def __post_init__(self) -> None:
         """Validate job structure, privilege boundaries, and clean expressions."""
         _check_str(self.name, context="JobSpec.name")
+        if self.display_name is not None:
+            _check_expr(self.display_name, context="JobSpec.display_name")
         if isinstance(self.runs_on, tuple):
             if not self.runs_on:
                 raise CIError("JobSpec.runs_on label tuple must be non-empty")
@@ -797,6 +833,9 @@ class JobSpec:
             _check_str(tag, context="JobSpec.tags entry")
         for need in self.needs:
             _check_str(need, context="JobSpec.needs entry")
+        for pipe_var, parent_job in self.parent_needs:
+            _check_str(pipe_var, context="JobSpec.parent_needs pipeline_var")
+            _check_str(parent_job, context="JobSpec.parent_needs job_name")
         if self.access not in _ACCESS_LEVELS:
             raise CIError(f"invalid JobSpec.access {self.access!r}")
         if self.access == "minimal" and (self.credentials or self.oidc):

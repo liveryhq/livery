@@ -960,7 +960,7 @@ def collect(
     forge_run, jobs, looked = _forge_jobs(repo, run, sha=sha)
     resolved_job = current_job or os.environ.get("GITHUB_JOB", "gate")
     resolved_verdict = _run_verdict(jobs, verdict, current_job=resolved_job)
-    if not halves and (not jobs or resolved_verdict != "red"):
+    if not halves and (not jobs or (resolved_verdict != "red" and "plan" not in jobs)):
         lines.append(f"  run {run.run_id}: no leg left a row; nothing collected")
         return lines
     lines.extend(looked)
@@ -1069,48 +1069,10 @@ def drop_halves(
     does not list, or a run it does not know, keeps the refs too; the
     janitor's six-hour sweep is the net under every kept ref.
     """
-    lines: list[str] = []
     if run.is_fork_pr:
         return ["  fork PR: read-only mode, skipping state-store writes"]
-    store = state_store(root)
-    from livery.workshop._shard import PLANS
-
-    plan_keys = PLANS.listed(store)
-    refs_to_drop: list[str] = []
-    if plan_keys and (git.slug(run.run_id),) in plan_keys:
-        refs_to_drop.append(PLANS.series(run.run_id).ref)
-    if not refs_to_drop:
-        return [f"  run {run.run_id}: no per-run ref to drop"]
-    forge_run, jobs, looked = _forge_jobs(repo, run, sha=sha)
-    lines.extend(looked)
-    if forge_run is None:
-        lines.append(f"  run {run.run_id}: the forge's jobs are unknown; the refs stay")
-        return lines
-    waiting = sorted(
-        f"{name}: {found.conclusion or found.status}"
-        for name, found in jobs.items()
-        if name != job
-        and any(
-            name == writer or name.startswith((f"{writer} (", f"{writer}: ["))
-            for writer in writers
-        )
-        and not _green(found)
-    )
-    red = sorted(
-        f"{name}: {found.conclusion}"
-        for name, found in jobs.items()
-        if found.status == "completed" and not _green(found)
-    )
-    if waiting or red:
-        lines.append(
-            "  the per-run refs stay: " + ", ".join(dict.fromkeys([*red, *waiting]))
-        )
-        return lines
-    dropped = git.drop_many(store, refs_to_drop)
-    for ref in refs_to_drop:
-        gone = dropped.get(ref, "")
-        lines.append(f"  {ref}: {gone or 'dropped'}")
-    return lines
+    del root, repo, sha, job, writers
+    return [f"  run {run.run_id}: no per-run ref to drop"]
 
 
 def _folded_job(
