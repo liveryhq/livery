@@ -355,6 +355,14 @@ def _no_inherited_drop_box(monkeypatch: pytest.MonkeyPatch) -> None:
     a fragment of its own into the leg's box, once per test.
     """
     monkeypatch.delenv("FM_PROFILE_DIR", raising=False)
+    for var in (
+        "ANTIGRAVITY_AGENT",
+        "CLAUDECODE",
+        "CURSOR_AGENT",
+        "CODEX_CI",
+        "CODEX_SANDBOX",
+    ):
+        monkeypatch.delenv(var, raising=False)
 
 
 class _TraceRecorder:

@@ -371,7 +371,7 @@ def _isolated_closure_paths(root: Path) -> tuple[str, ...]:
 
 
 def _governance_extension_paths(root: Path) -> tuple[str, ...]:
-    """Local workspace packages whose ``extension.toml`` declares ``[governance]``."""
+    """Root-relative ``extension.toml`` paths declaring ``[governance]``."""
     import tomllib
 
     from livery.workshop._packages import discover_packages
@@ -394,10 +394,10 @@ def _governance_extension_paths(root: Path) -> tuple[str, ...]:
                 continue
             gov = data.get("governance")
             if isinstance(gov, dict) and gov:
-                pattern = _repo_dir_pattern(pkg.path)
-                if pattern and pattern not in patterns:
+                rel_decl = decl.relative_to(root).as_posix()
+                pattern = f"/{rel_decl}"
+                if pattern not in patterns:
                     patterns.append(pattern)
-                break
     return tuple(patterns)
 
 
@@ -431,8 +431,11 @@ def privileged_paths(root: Path) -> tuple[str, ...]:
         pattern = _repo_dir_pattern(str(toolroom_table.get(key, "")))
         if pattern:
             paths.append(pattern)
-    paths.extend(_isolated_closure_paths(root))
-    paths.extend(_governance_extension_paths(root))
+    isolated = _isolated_closure_paths(root)
+    paths.extend(isolated)
+    for ext_pat in _governance_extension_paths(root):
+        if not any(_path_matches_privileged(ext_pat, iso_pat) for iso_pat in isolated):
+            paths.append(ext_pat)
     return tuple(dict.fromkeys(paths))
 
 
@@ -2339,7 +2342,6 @@ def explain_privileged_diff(
     reasons: list[str] = []
     pin_files: list[str] = []
     isolated_hits: dict[str, list[str]] = {}
-    gov_ext_hits: dict[str, list[str]] = {}
     toolroom_dir_hits: dict[str, list[str]] = {}
 
     toolroom_dirs: list[str] = []
@@ -2408,7 +2410,16 @@ def explain_privileged_diff(
             "",
         )
         if gov_match:
-            gov_ext_hits.setdefault(gov_match, []).append(path)
+            before_ext = _parse_toml_or_empty(git.file_at(root, before_ref, path))
+            after_ext = _parse_toml_or_empty(git.file_at(root, head_ref, path))
+            if before_ext.get("governance") != after_ext.get("governance"):
+                reasons.append(
+                    f"`{path}`: extension `[governance]` declaration modified"
+                )
+            else:
+                reasons.append(
+                    f"`{path}`: governance-declaring `extension.toml` modified"
+                )
             continue
         tr_match = next((d for d in toolroom_dirs if path.startswith(d)), "")
         if tr_match:
@@ -2441,12 +2452,6 @@ def explain_privileged_diff(
         reasons.append(
             f"`{iso_dir}`: Tier-1 isolated runtime package closure modified"
             f" ({count} {noun})"
-        )
-    for gov_dir in sorted(gov_ext_hits):
-        count = len(gov_ext_hits[gov_dir])
-        noun = "file" if count == 1 else "files"
-        reasons.append(
-            f"`{gov_dir}`: governance extension package modified ({count} {noun})"
         )
     for tr_dir in sorted(toolroom_dir_hits):
         count = len(toolroom_dir_hits[tr_dir])

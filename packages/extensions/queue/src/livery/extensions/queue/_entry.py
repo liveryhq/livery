@@ -27,7 +27,10 @@ from livery.extensions.queue._engine import (
     parse_queue_config,
     queue_tick,
 )
-from livery.extensions.queue._post_merge import check_uncut_releases
+from livery.extensions.queue._post_merge import (
+    check_uncut_releases,
+    ensure_main_promoted_inline,
+)
 from livery.footman import Failed, fail
 from livery.forge import (
     Forge,
@@ -196,6 +199,8 @@ def run_queue_tick(
     """
     forge, repo, cfg = _isolated_context(root, environ=environ)
     base = base_branch or _default_base_branch(forge, repo)
+    for line in ensure_main_promoted_inline(root, base_branch=base):
+        print(line)
     for line in check_uncut_releases(repo, root, base_branch=base):
         print(line)
     accumulated: list[QueueEntry] = []

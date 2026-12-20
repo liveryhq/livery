@@ -20,6 +20,7 @@ from livery.footman import Failed
 from livery.forge import ForgeError, PullRequest, Repository, Run, Unsupported
 from livery.workshop import (
     MANIFESTS_DIR,
+    PROVED_FAMILY,
     SECURITY_SENSITIVE_LABEL,
     SECURITY_WARNING_MARKER,
     ProvedTree,
@@ -32,6 +33,7 @@ from livery.workshop import (
     manifest_paths_in_commit,
     optional_runners,
     package_roots,
+    platform_leg,
     promote_proved_tree_to_main,
     read_manifest,
     read_proved_tree,
@@ -553,7 +555,7 @@ def _expected_main_legs_unjudged(
             ci = raw_ci
     runners = tuple(dict.fromkeys((*root_runners(ci), *optional_runners(ci))))
     pythons = gate_pythons_unjudged(root)
-    legs: list[str] = ["static"]
+    legs: list[str] = []
     for runner in runners:
         for py in pythons:
             legs.append(f"test-{runner}-{py}")
@@ -617,6 +619,76 @@ def promote_main_proved_inline(
     return (
         proved_tree,
         f"promoted {proved_tree.branch} ({tree_id[:12]}) to main",
+    )
+
+
+def ensure_main_promoted_inline(
+    root: Path | None,
+    *,
+    base_branch: str,
+) -> tuple[str, ...]:
+    """Self-heal missing ``proved/main/<leg>`` baseline refs at queue tick start.
+
+    When *base_branch* carries a ``ProvedTree`` whose legs have not yet been
+    promoted onto ``proved/main/*`` (for example across a workflow cutover or
+    after a transient store push error), promotes that tree inline. Does no
+    fetches or writes once ``proved/main/*`` already holds the tree's legs.
+    """
+    if not _has_git_checkout(root):
+        return ()
+    assert root is not None
+    if _has_origin_remote(root):
+        with contextlib.suppress(git.GitError):
+            git.run(root, "fetch", "--no-tags", "origin", base_branch)
+
+    tree_id = ""
+    for candidate in (f"origin/{base_branch}", base_branch):
+        try:
+            resolved = git.run(root, "rev-parse", f"{candidate}:").strip()
+        except git.GitError:
+            continue
+        if resolved:
+            tree_id = resolved
+            break
+    if not tree_id:
+        return ()
+
+    try:
+        with unjudged():
+            target_store = state_store(root)
+            with git.remote_snapshot(target_store, fetch=("proved/trees",)):
+                proved_tree, why = read_proved_tree(root, tree_id, store=target_store)
+            if (
+                why
+                or proved_tree is None
+                or proved_tree.branch == "main"
+                or not proved_tree.legs
+            ):
+                return ()
+            proved_keys = PROVED_FAMILY.listed(target_store)
+            if proved_keys is None:
+                return ()
+            main_slugs = {leg_s for base_s, leg_s in proved_keys if base_s == "main"}
+            needed_slugs = {
+                git.slug(platform_leg(leg)) for leg in proved_tree.legs if leg
+            }
+            if needed_slugs <= main_slugs:
+                return ()
+            expected_legs = _expected_main_legs_unjudged(root, proved_tree)
+            ok, promo_why = promote_proved_tree_to_main(
+                root,
+                proved_tree,
+                expected_legs=expected_legs,
+                store=target_store,
+            )
+    except (git.GitError, OSError, Failed) as exc:
+        return (f"  proved: baseline self-heal skipped ({exc})",)
+
+    if not ok:
+        return (f"  proved: baseline self-heal skipped ({promo_why})",)
+    return (
+        f"  proved: self-healed main baseline from {proved_tree.branch}"
+        f" ({tree_id[:12]})",
     )
 
 

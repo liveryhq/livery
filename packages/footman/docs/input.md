@@ -195,12 +195,13 @@ Three readers answer "who is on the other end?", each a different question:
 --8<-- "packages/footman/docs/examples/input.py:part-8"
 ```
 
-`attended()` is the input side: stdin is a real terminal and the run was not
-declared unattended (`--no-input`, `--dry-run`). The prompts already degrade
-to their defaults on their own — `attended()` is for changing the *shape* of
-a run instead, like skipping an optional wizard outright. It licenses
-nothing: a mid-body prompt still needs `interactive=True`. `--yes` does not
-count as unattended — it auto-answers confirms but forbids nothing.
+`attended()` is the input side: stdin is a real interactive terminal (not
+`TERM=dumb`) and the run was not declared unattended (`--no-input`,
+`--dry-run`). The prompts already degrade to their defaults on their own —
+`attended()` is for changing the *shape* of a run instead, like skipping an
+optional wizard outright. It licenses nothing: a mid-body prompt still needs
+`interactive=True`. `--yes` does not count as unattended — it auto-answers
+confirms but forbids nothing.
 
 `tty()` is the output side, colour policy aside: the run's real stdout is a
 live terminal and not a `--json` envelope. `NO_COLOR` and `--color` don't

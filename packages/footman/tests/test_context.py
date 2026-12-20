@@ -96,6 +96,26 @@ def test_attended_reader(monkeypatch):
         assert attended() is False
 
 
+def test_dumb_term_marks_tty_unattended(monkeypatch):
+    from types import SimpleNamespace
+
+    from livery.footman import _context as context
+    from livery.footman._context import attended
+
+    monkeypatch.setattr(context.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(context.sys, "platform", "darwin")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    with use_context(Context()):
+        assert attended() is True
+
+    # Non-interactive harnesses exporting TERM=dumb on a PTY report unattended,
+    # while raw TTY detection still keeps stdin_payload() from blocking on read().
+    monkeypatch.setenv("TERM", "dumb")
+    with use_context(Context()):
+        assert attended() is False
+    assert context._stdin_is_raw_tty() is True
+
+
 def test_tty_reader_ignores_colour_policy():
     from livery.footman._context import tty
 

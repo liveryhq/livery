@@ -873,21 +873,20 @@ def _launch_batch_outcome(
                 members = members[:mid]
                 continue
             if not existing_slots:
-                culprit = pr_by_num.get(members[0].number)
-                if culprit is not None:
-                    reason = (
-                        red_rec.detail
-                        or f"synthesized tree {tip_tree[:12]} already recorded red"
-                    )
-                    evicted_red = _evict_red(
-                        repo,
-                        culprit,
-                        label=label,
-                        urgent_label=urgent_label,
-                        failing=reason,
-                    )
-                    _record_eviction(state_store, evicted_red)
-                    actions.append(evicted_red)
+                culprit = pr_by_num[members[0].number]
+                reason = (
+                    red_rec.detail
+                    or f"synthesized tree {tip_tree[:12]} already recorded red"
+                )
+                evicted_red = _evict_red(
+                    repo,
+                    culprit,
+                    label=label,
+                    urgent_label=urgent_label,
+                    failing=reason,
+                )
+                _record_eviction(state_store, evicted_red)
+                actions.append(evicted_red)
             return None, False
 
         every_runner = any(

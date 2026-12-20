@@ -684,6 +684,7 @@ if TYPE_CHECKING:
     from livery.workshop._shard import read_verified_plan as read_verified_plan
     from livery.workshop._shard import shard_of as shard_of
     from livery.workshop._shard import write_plan_meta as write_plan_meta
+    from livery.workshop._shell import coding_agent as coding_agent
     from livery.workshop._shell import launch_shell as launch_shell
     from livery.workshop._speed import forge_shard_row as forge_shard_row
     from livery.workshop._speed import package_of as package_of
@@ -718,6 +719,7 @@ if TYPE_CHECKING:
     from livery.workshop._tools import this_host as this_host
     from livery.workshop._tools import tool_receipts as tool_receipts
     from livery.workshop._tools import undeployed as undeployed
+    from livery.workshop._traces import Caused as Caused
     from livery.workshop._traces import drop_chain as drop_chain
     from livery.workshop._traces import drop_run as drop_run
     from livery.workshop._traces import record_about as record_about
@@ -843,6 +845,7 @@ __all__ = [
     "BalanceProposer",
     "BatchProvenance",
     "Category",
+    "Caused",
     "ChangeRequest",
     "ChangeResult",
     "ChangeSender",
@@ -933,6 +936,7 @@ __all__ = [
     "ci_run",
     "clear_ratchet_series",
     "closure",
+    "coding_agent",
     "collected",
     "compiled_watch_paths",
     "connect_forge",
@@ -1200,6 +1204,7 @@ _EXPORTS: dict[str, str] = {
     "CONVENTIONAL_TYPES": "livery.workshop._conventional",
     "CURRENT_VERSION": "livery.workshop._queries",
     "Category": "livery.workshop._categories",
+    "Caused": "livery.workshop._traces",
     "ChangeRequest": "livery.workshop._queries",
     "ChangeResult": "livery.workshop._queries",
     "ChangeSender": "livery.workshop._queries",
@@ -1359,6 +1364,7 @@ _EXPORTS: dict[str, str] = {
     "ci_run": "livery.workshop._ci_context",
     "clear_ratchet_series": "livery.workshop._proved",
     "closure": "livery.workshop._composition",
+    "coding_agent": "livery.workshop._shell",
     "collected": "livery.workshop._publish",
     "compiled_watch_paths": "livery.workshop._ci_generate",
     "connect_forge": "livery.workshop._forge_lane",

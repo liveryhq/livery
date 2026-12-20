@@ -7893,8 +7893,11 @@ def promote_proved_tree_to_main(
 
         with git.remote_snapshot(target_store, fetch=tuple(dict.fromkeys(prefixes))):
             for src_slug in source_slugs:
+                non_static = [s for s in leg_slugs if s != "static"]
                 promote_legs: Sequence[str] = (
-                    (*leg_slugs, "static") if src_slug in static_sources else leg_slugs
+                    (*non_static, "static")
+                    if src_slug in static_sources
+                    else non_static
                 )
                 ops: list[git.RefMerge] = [
                     git.RefMerge(

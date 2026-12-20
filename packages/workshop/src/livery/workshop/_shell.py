@@ -177,12 +177,58 @@ def _realise(kind: str, *, root: Path | None = None) -> ShellLaunch:
     return plan
 
 
+_AGENT_ENV_MARKERS: tuple[tuple[str, str], ...] = (
+    ("ANTIGRAVITY_AGENT", "antigravity"),
+    ("CLAUDECODE", "claude"),
+    ("CURSOR_AGENT", "cursor"),
+    ("CODEX_CI", "codex"),
+    ("CODEX_SANDBOX", "codex"),
+)
+
+
+def coding_agent() -> str:
+    """The coding-agent harness running this process, or ``""`` when none is detected.
+
+    Coding agents frequently execute commands inside an allocated pseudo-terminal
+    (so ``sys.stdin.isatty()`` is ``True``) even though no human can type into
+    stdin or detach an interactive REPL. Keeping `coding_agent` in
+    ``livery.workshop`` preserves ``livery.footman``'s caller-blind process
+    boundary while letting ``fm start`` and ``fm shell`` detect agent sessions
+    explicitly.
+    """
+    for var, name in _AGENT_ENV_MARKERS:
+        val = os.environ.get(var, "").strip()
+        if val and val != "0":
+            return name
+    return ""
+
+
+def _require_interactive_terminal() -> None:
+    """Refuse to open an interactive shell when no human terminal is attached."""
+    agent = coding_agent()
+    if agent:
+        raise SystemExit(
+            f"refusing to open an interactive shell under coding agent '{agent}';"
+            " pass --open=none to fm start or invoke tasks directly with fm -C=<path>"
+        )
+    if sys.platform != "win32" and os.environ.get("TERM") == "dumb":
+        raise SystemExit(
+            "refusing to open an interactive shell on a dumb terminal (TERM=dumb)"
+        )
+    if not footman.attended():
+        raise SystemExit(
+            "refusing to open an interactive shell without an interactive terminal"
+            " (unattended stdin, --no-input, --dry-run, or --json)"
+        )
+
+
 def launch_shell(kind: str = "", *, root: Path | None = None) -> None:
     """Open the entered shell; never returns on POSIX, waits on Windows.
 
     POSIX execs, nothing left behind. Windows has no real exec, so
     the launcher waits and forwards the exit code: the console needs
-    an owner.
+    an owner. Refuses immediately when invoked without an attached
+    interactive terminal or under a coding agent.
 
     Args:
         kind: Shell kind (``"bash"``, ``"zsh"``, ``"pwsh"``), or empty
@@ -190,6 +236,7 @@ def launch_shell(kind: str = "", *, root: Path | None = None) -> None:
         root: Workspace root the launched shell enters; defaults to
             ``footman.cwd()``.
     """
+    _require_interactive_terminal()
     plan = _realise(kind, root=root)
     env = {**os.environ, **plan.env}
     if sys.platform == "win32":
