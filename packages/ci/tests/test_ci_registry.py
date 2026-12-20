@@ -90,3 +90,15 @@ def test_register_override_and_unregister_lifecycle() -> None:
     finally:
         unregister_backend("dummy")
     assert "dummy" not in registered_backends()
+
+
+def test_builtin_backend_capabilities_remain_disjoint_by_host_family() -> None:
+    gh = backend("github-actions")
+    gt = backend("gitea-actions")
+    gl = backend("gitlab-ci")
+    assert gh.supports("matrix_dynamic")
+    assert gt.supports("matrix_dynamic")
+    assert not gt.supports("permissions")
+    assert not gt.supports("environments")
+    assert gl.supports("child_pipelines")
+    assert not gh.supports("child_pipelines")
