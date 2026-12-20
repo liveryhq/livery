@@ -30,3 +30,6 @@ name = "workshop.extensions.rumdl"
 
 [ci]
 platform-neutral = true
+
+[toolroom]
+requires = ["rumdl@!windows-arm"]

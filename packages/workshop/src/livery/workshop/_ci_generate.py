@@ -650,7 +650,7 @@ def static_tool_subset(
     from livery.footman import Failed
     from livery.workshop._composition import extension_set
     from livery.workshop._contract_keys import listed_extensions
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import installed_declaration, installed_set
     from livery.workshop._packages import (
         discover_packages,
         is_sparse_checkout,
@@ -665,7 +665,7 @@ def static_tool_subset(
         lock = None
 
     contract = load_contract(root / "workshop.toml")
-    active_exts: set[str] = set(listed_extensions(contract))
+    active_exts: set[str] = set(listed_extensions(contract)) | set(installed_set(root))
     try:
         has_packages = any(
             (root / pkg_root).is_dir() for pkg_root in package_roots(root)
@@ -676,23 +676,27 @@ def static_tool_subset(
     for pkg in packages:
         active_exts.update(extension_set(pkg))
 
+    has_docs = "docs" in active_exts
     found: list[str] = []
     for ext in sorted(active_exts):
         decl = installed_declaration(ext)
         if decl is None:
             continue
+        if has_docs and "docs" in decl.tags:
+            for req in decl.tools:
+                found.append(_req_tool_name(req))
         for phase_name, records in decl.phases.items():
             spec = decl.phase_specs.get(phase_name)
             if spec is not None and not spec.gated:
                 continue
             for step_rec in records:
                 if step_rec.platform_independent:
-                    found.extend(step_rec.tools)
+                    found.extend(_req_tool_name(t) for t in step_rec.tools)
         for target, additions in decl.targets.items():
             if target in active_exts:
                 for step_rec in additions.steps:
                     if step_rec.platform_independent:
-                        found.extend(step_rec.tools)
+                        found.extend(_req_tool_name(t) for t in step_rec.tools)
     return _finalize_subset(found, lock)
 
 
@@ -718,6 +722,7 @@ def leg_tool_subset(
         discover_packages,
         is_sparse_checkout,
         package_roots,
+        workspace_suite,
     )
     from livery.workshop._tools import current_lock, tools_table
 
@@ -737,7 +742,9 @@ def leg_tool_subset(
 
     if not pkg_paths:
         return (), True
-    by_path = {pkg.path: pkg for pkg in packages}
+    ws_suite = workspace_suite(root)
+    all_suites = (*packages, ws_suite) if ws_suite is not None else packages
+    by_path = {pkg.path: pkg for pkg in all_suites}
     matched = [by_path[p] for p in pkg_paths if p in by_path]
     if not matched:
         return (), True

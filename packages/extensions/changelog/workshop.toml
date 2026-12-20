@@ -52,3 +52,6 @@ floor = "0.4.0"
 
 [ci]
 platform-neutral = true
+
+[toolroom]
+requires = ["git_cliff"]

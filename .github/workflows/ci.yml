@@ -102,7 +102,7 @@ jobs:
         env:
           WORKSHOP_UV_VERSION: 0.13.12
           UV_PYTHON: 3.14
-          WORKSHOP_SYNC_TOOLS: "basedpyright,clang_format,mypy,node,pyrefly,ruff,ty"
+          WORKSHOP_SYNC_TOOLS: "basedpyright,clang_format,git_cliff,mypy,node,pyrefly,ruff,ty"
           WORKSHOP_SKIP_NATIVE_SYNC: 1
         run: "bash setup.sh github"
       - name: "Static checks"

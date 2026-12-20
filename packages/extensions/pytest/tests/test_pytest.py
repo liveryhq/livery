@@ -905,7 +905,7 @@ def test_an_unreadable_durations_store_leaves_every_test_file_to_the_first_shard
     assert left.digest == files_digest(files)
 
 
-def test_with_no_durations_row_before_the_bound_the_first_shard_runs_every_file(
+def test_with_no_durations_row_before_the_bound_shards_split_equally(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -917,21 +917,26 @@ def test_with_no_durations_row_before_the_bound_the_first_shard_runs_every_file(
     files = _tests_of(one, "test_a.py", "test_b.py")
     step = registry.step_for("test.pytest")
     # A readable series with no row before the bound is the first run
-    # of a sharded leg: the first shard runs the whole suite.
+    # of a sharded leg: every file weighs 1.0s and shards split evenly.
     _sharded(monkeypatch, durations={}, rows=(), leg=f"{LEG}-2of2")
     step.run(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(2, 2)))
     out = capsys.readouterr().out
-    assert calls == []
+    assert [_selection(call) for call in calls] == [{"packages/one": (files[1],)}]
     assert (
         f"  test.pytest: no durations row of {LEG} before"
-        " 2026-10-17T09:30:00+00:00; the first shard runs every test file\n"
+        " 2026-10-17T09:30:00+00:00; every test file weighs the same\n"
     ) in out
+    left2, why2 = read_shard(tmp_path)
+    assert why2 == "" and left2 is not None
+    assert left2.items == (files[1],) and left2.rows == ()
+    calls.clear()
+    (tmp_path / ".workshop" / "pytest-shard.json").unlink(missing_ok=True)
     _sharded(monkeypatch, durations={}, rows=(), leg=f"{LEG}-1of2")
     step.run(PhaseContext(root=tmp_path, packages=(one,), shard=Shard(1, 2)))
-    assert [_selection(call) for call in calls] == [{"packages/one": files}]
+    assert [_selection(call) for call in calls] == [{"packages/one": (files[0],)}]
     left, why = read_shard(tmp_path)
     assert why == "" and left is not None
-    assert left.items == files and left.rows == ()
+    assert left.items == (files[0],) and left.rows == ()
 
 
 def test_a_suite_with_no_file_in_the_share_is_left_out_of_the_call(

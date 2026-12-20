@@ -2173,10 +2173,15 @@ def plan_ci(
                 scope_name = "full"
                 scope_pkgs = tuple(runner_pkgs)
 
+            full_leg_paths = (
+                (*runner_pkgs, ws_suite.path)
+                if ws_suite is not None
+                else tuple(runner_pkgs)
+            )
             active_pkg_paths = (
                 scope_pkgs
                 if scope_name == "affected"
-                else (() if scope_name == "nothing" else tuple(runner_pkgs))
+                else (() if scope_name == "nothing" else full_leg_paths)
             )
             leg_tools, skip_native = leg_tool_subset(root, active_pkg_paths)
             sync_tools_val = ",".join(leg_tools)
