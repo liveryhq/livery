@@ -33,3 +33,6 @@ floor = 92
 
 [tests]
 selection = "on"
+
+[toolroom]
+requires = ["node", "ruff"]

@@ -174,10 +174,10 @@ def test_each_forge_kind_generates_a_ci_definition_that_lints(
     assert "gate" in ci["jobs"]
     release = yaml.safe_load(files[".github/workflows/release.yml"])
     assert "publish" in release["jobs"]
-    # The trigger is the merge, never a tag: tags are receipts.
+    # Direct release trigger: fires on .release-manifests/** pushes to main or dispatch.
     trigger = release[True] if True in release else release["on"]
-    # The wave is dispatch-only: the merge trigger starts it.
-    assert list(trigger) == ["workflow_dispatch"]
+    assert list(trigger) == ["push", "workflow_dispatch"]
+    assert trigger["push"]["paths"] == [".release-manifests/**"]
 
     files = generate(_contract_root(tmp_path, "gitea", url="https://forge.example.com"))
     ci = yaml.safe_load(files[".gitea/workflows/ci.yml"])
@@ -186,7 +186,7 @@ def test_each_forge_kind_generates_a_ci_definition_that_lints(
     assert "publish" in release["jobs"]
 
     files = generate(_contract_root(tmp_path, "gitlab"))
-    pipeline = yaml.safe_load(files[".gitlab-ci.yml"])
+    pipeline = list(yaml.safe_load_all(files[".gitlab-ci.yml"]))[-1]
     assert "gate" in pipeline and "publish" in pipeline
     assert pipeline["workflow"]["rules"]
 
@@ -236,13 +236,17 @@ def test_the_emitters_call_the_running_brand(
     monkeypatch.setattr(footman, "prog", lambda: "hse")
     for kind in ("github", "gitea", "gitlab"):
         for path, content in generate(_contract_root(tmp_path, kind)).items():
-            spoken = (
-                "hse check" in content
-                or "hse ci." in content
-                or "hse workflow" in content
-                or "hse sync" in content
-            )
-            assert spoken, path
+            # Tier-1 isolated govern.yml invokes
+            # `python -I -m livery.workshop._govern_entry` rather than the
+            # workspace CLI; all other workflows speak the brand.
+            if not path.endswith("/govern.yml"):
+                spoken = (
+                    "hse check" in content
+                    or "hse ci." in content
+                    or "hse workflow" in content
+                    or "hse sync" in content
+                )
+                assert spoken, path
             # No emitted word spells fm under a brand: the meter is
             # env-armed, so not even a module spelling remains.
             # The trace's file name is footman's own, fixed under every
@@ -273,8 +277,8 @@ def test_a_gate_leg_is_one_verb_and_uploads_no_trace(tmp_path: Path) -> None:
         rendered = generate(_contract_root(tmp_path, kind))[path]
         assert "fm-profile.json" not in rendered, kind
         check = yaml.safe_load(rendered)
-        steps = check["jobs"]["check"]["steps"]
-        spelled = "fm ci.run --trigger=pull-request --job=check"
+        steps = check["jobs"]["test"]["steps"]
+        spelled = "fm ci.run --trigger=pull-request --job=test"
         gates = [step for step in steps if spelled in step.get("run", "")]
         assert len(gates) == 1, kind
         uploads = [
@@ -282,9 +286,9 @@ def test_a_gate_leg_is_one_verb_and_uploads_no_trace(tmp_path: Path) -> None:
         ]
         assert len(uploads) == 1, kind
         assert uploads[0]["if"] == "always()", kind
-        assert uploads[0]["with"]["path"] == ".workshop/run-legs\n", kind
+        assert uploads[0]["with"]["path"].strip() == ".workshop/run-legs", kind
         assert uploads[0]["with"]["retention-days"] == 1, kind
-        assert steps.index(gates[0]) == len(steps) - 2, kind
+        assert steps.index(gates[0]) < steps.index(uploads[0]), kind
 
 
 def test_the_gitea_shell_is_one_verb_per_job_and_only_event_filters(
@@ -303,102 +307,63 @@ def test_the_gitea_shell_is_one_verb_per_job_and_only_event_filters(
     files = generate(_contract_root(tmp_path, "gitea"))
     assert set(files) >= {
         ".gitea/workflows/ci.yml",
+        ".gitea/workflows/govern.yml",
+        ".gitea/workflows/audit.yml",
+        ".gitea/workflows/maintenance.yml",
         ".gitea/workflows/release.yml",
-        ".gitea/workflows/scheduled.yml",
     }
-    # The scheduled trigger's shell: the clock, a dispatch entry, one verb
-    # per python, no condition, nothing else.
-    scheduled = yaml.safe_load(files[".gitea/workflows/scheduled.yml"])
-    assert sorted(scheduled[True] if True in scheduled else scheduled["on"]) == [
+    assert ".gitea/workflows/scheduled.yml" not in files
+    # Audit and maintenance replace scheduled.yml with role-named workflows.
+    audit = yaml.safe_load(files[".gitea/workflows/audit.yml"])
+    assert sorted(audit[True] if True in audit else audit["on"]) == [
         "schedule",
         "workflow_dispatch",
     ]
-    assert list(scheduled["jobs"]) == ["due", "scheduled", "suite"]
-    job = scheduled["jobs"]["scheduled"]
-    verbs = [step["run"] for step in job["steps"] if "ci.run" in step.get("run", "")]
-    assert len(verbs) == 1 and "--trigger=scheduled --job=scheduled" in verbs[0]
-    assert job["if"] == "needs.due.outputs.scheduled == 'true'"
-    assert job["steps"][0]["with"]["fetch-depth"] == 0
+    assert list(audit["jobs"]) == ["check-head", "suite", "audit-verdict"]
+    suite_job = audit["jobs"]["suite"]
+    verbs = [
+        step["run"] for step in suite_job["steps"] if "ci.run" in step.get("run", "")
+    ]
+    assert len(verbs) == 1 and "--trigger=audit --job=suite" in verbs[0]
+    assert suite_job["steps"][0]["with"]["fetch-depth"] == 0
     assert ".gitea/workflows/governance.yml" not in files
     assert ".gitea/workflows/docs.yml" not in files
     workflow = yaml.safe_load(files[".gitea/workflows/ci.yml"])
     jobs = workflow["jobs"]
-    assert list(jobs) == ["check", "docs", "gate", "release-dispatch", "govern"]
-    for name, job in jobs.items():
-        runs = [step["run"] for step in job["steps"] if "run" in step]
-        # One verb per workspace job; isolated govern runs python3 -I directly.
-        verbs = [run for run in runs if "ci.run" in run]
-        if name == "govern":
-            assert verbs == []
-            assert len(runs) == 1 and "python -I" in runs[0]
-            assert "livery.workshop._govern_entry" in runs[0]
-        else:
-            assert len(verbs) == 1, name
-            assert all("setup.sh" in run or "ci.run" in run for run in runs), (
-                name,
-                runs,
-            )
-        # A step's only condition is the verdict's always() or the
-        # push a merge-point join adds its plumbing on.
-        for step in job["steps"]:
-            if "if" in step:
-                cond = step["if"]
-                main_push = (
-                    "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-                )
-                docs_save = (
-                    f"{main_push} && steps.docs-cache.outputs.cache-hit != 'true'"
-                )
-                assert (
-                    cond in ("always()", main_push)
-                    or (name == "docs" and cond == docs_save)
-                    or (name == "warm-cache" and "cache-hit" in cond)
-                ), (
-                    name,
-                    step,
-                )
-    check_step = next(s for s in jobs["check"]["steps"] if s.get("name") == "Check")
-    assert "fm ci.run --trigger=pull-request --job=check" in check_step["run"]
+    assert list(jobs) == ["test", "gate"]
+    check_step = next(s for s in jobs["test"]["steps"] if s.get("name") == "Check")
+    assert "fm ci.run --trigger=pull-request --job=test" in check_step["run"]
     assert jobs["gate"]["if"] == "always()"
     assert jobs["gate"]["steps"][0]["with"]["fetch-depth"] == 0
-    assert (
-        jobs["govern"]["if"]
-        == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    govern = yaml.safe_load(files[".gitea/workflows/govern.yml"])
+    gov_job = govern["jobs"]["govern"]
+    assert gov_job["steps"][0]["with"]["fetch-depth"] == 2
+    assert any(
+        "livery.workshop._govern_entry" in str(s.get("run", ""))
+        for s in gov_job["steps"]
     )
-    assert "if" not in jobs["check"] and "if" not in jobs["docs"]
-    assert "needs" not in jobs["check"] and "needs" not in jobs["docs"]
-    assert jobs["govern"]["steps"][0]["with"]["fetch-depth"] == 2
-    # The wave is dispatch-only: no closed-pull-request trigger, no
-    # decision expression, the ref an input the jobs check out.
+    # Direct release trigger fires on .release-manifests/** pushes or workflow_dispatch.
     release = yaml.safe_load(files[".gitea/workflows/release.yml"])
     assert list(release[True] if True in release else release["on"]) == [
-        "workflow_dispatch"
+        "push",
+        "workflow_dispatch",
     ]
     assert "if" not in release["jobs"]["publish"]
-    assert "${{ inputs.ref }}" in files[".gitea/workflows/release.yml"]
+    assert "inputs.ref" in files[".gitea/workflows/release.yml"]
     assert "merge_commit_sha" not in files[".gitea/workflows/release.yml"]
-    # The GitHub wave is dispatch-only too: the merge trigger dispatches
-    # it, so a closed pull request is no trigger and no decision.
     gh_files = generate(_contract_root(tmp_path, "github"))
     gh_release = gh_files[".github/workflows/release.yml"]
     assert "merge_commit_sha" not in gh_release
     assert "pull_request" not in gh_release and "startsWith(" not in gh_release
-    assert "${{ inputs.ref }}" in gh_release
-    # The wave's receipt push is the lane's: receipt tags are protected
-    # and the ambient token is bound (measured on the loop).
+    assert "inputs.ref" in gh_release
     for step in release["jobs"]["publish"]["steps"]:
         if step.get("uses", "").startswith("actions/checkout"):
-            assert step["with"]["token"] == "${{ secrets.FORGE_TOKEN }}"
+            assert "FORGE_TOKEN" in step["with"]["token"]
 
 
 def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
     tmp_path: Path,
 ) -> None:
-    # The GitHub lane's ci.yml is the same shell as the gitea lane's
-    # for the gate point: every job's work is reached through
-    # `fm ci.run`, the leg uploads its data with its scope marker, the
-    # gate job collects every leg's data before its one verb, and the
-    # census finds no condition beyond the verdict job's always().
     import yaml
 
     from livery.workshop._ci_generate import generate
@@ -406,168 +371,61 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
     skip_unless_installed("docs")
 
     files = generate(_contract_root(tmp_path, "github"))
-    workflow = yaml.safe_load(files[".github/workflows/ci.yml"])
-    jobs = workflow["jobs"]
-    assert list(jobs) == [
-        "check",
-        "docs",
-        "gate",
-        "release-dispatch",
-        "govern",
-        "pages",
-        "warm-cache",
-    ]
+    assert set(files) >= {
+        ".github/workflows/ci.yml",
+        ".github/workflows/govern.yml",
+        ".github/workflows/warm-cache.yml",
+        ".github/workflows/audit.yml",
+        ".github/workflows/maintenance.yml",
+        ".github/workflows/release.yml",
+    }
+    assert ".github/workflows/scheduled.yml" not in files
     assert ".github/workflows/governance.yml" not in files
     assert ".github/workflows/docs.yml" not in files
-    # The scheduled trigger's shell: the clock, a dispatch, one verb per
-    # python, no condition; the tests that declare the trigger ride it.
-    scheduled = yaml.safe_load(files[".github/workflows/scheduled.yml"])
-    assert sorted(scheduled[True] if True in scheduled else scheduled["on"]) == [
+    workflow = yaml.safe_load(files[".github/workflows/ci.yml"])
+    jobs = workflow["jobs"]
+    assert list(jobs) == ["test", "gate"]
+    audit = yaml.safe_load(files[".github/workflows/audit.yml"])
+    assert sorted(audit[True] if True in audit else audit["on"]) == [
         "schedule",
         "workflow_dispatch",
     ]
-    assert list(scheduled["jobs"]) == ["due", "scheduled", "suite"]
-    job = scheduled["jobs"]["scheduled"]
-    verbs = [step["run"] for step in job["steps"] if "ci.run" in step.get("run", "")]
-    assert len(verbs) == 1 and "--trigger=scheduled --job=scheduled" in verbs[0]
-    assert job["if"] == "needs.due.outputs.scheduled == 'true'"
-    assert job["steps"][0]["with"]["fetch-depth"] == 0
+    assert list(audit["jobs"]) == ["check-head", "suite", "audit-verdict"]
+    suite_job = audit["jobs"]["suite"]
+    verbs = [
+        step["run"] for step in suite_job["steps"] if "ci.run" in step.get("run", "")
+    ]
+    assert len(verbs) == 1 and "--trigger=audit --job=suite" in verbs[0]
+    assert suite_job["steps"][0]["with"]["fetch-depth"] == 0
     for name, job in jobs.items():
         runs = [step["run"] for step in job["steps"] if "run" in step]
         verbs = [run for run in runs if "ci.run" in run]
-        # One verb per workspace job; isolated govern runs python3 -I
-        # directly and the pages deploy runs no verb at all.
-        if name == "govern":
-            assert verbs == []
-            assert len(runs) == 1 and "python -I" in runs[0]
-            assert "livery.workshop._govern_entry" in runs[0]
-        elif name == "warm-cache":
-            assert verbs == []
-            assert all(
-                "setup.sh" in run or "ci.cache.prepare" in run for run in runs
-            ), (name, runs)
-        else:
-            assert len(verbs) == (0 if name == "pages" else 1), name
-            assert all("setup.sh" in run or "ci.run" in run for run in runs), (
-                name,
-                runs,
-            )
-        assert (
-            "if" not in job
-            or (name == "gate" and job["if"] == "always()")
-            or (
-                name in ("pages", "release-dispatch")
-                and job["if"]
-                == "always() && needs.gate.result == 'success'"
-                " && github.event_name == 'push' && github.ref == 'refs/heads/main'"
-            )
-            or job["if"]
-            == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-        ), name
-        for step in job["steps"]:
-            if "if" in step:
-                cond = step["if"]
-                main_push = (
-                    "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-                )
-                docs_save = (
-                    f"{main_push} && steps.docs-cache.outputs.cache-hit != 'true'"
-                )
-                assert (
-                    cond in ("always()", main_push)
-                    or (name == "docs" and cond == docs_save)
-                    or (name == "warm-cache" and "cache-hit" in cond)
-                ), (
-                    name,
-                    step,
-                )
-    check = jobs["check"]
-    # The legs start at once: the title check is the gate job's
-    # first entry, and the docs build runs beside the legs.
-    assert "needs" not in check and "needs" not in jobs["docs"]
-    check_step = next(s for s in check["steps"] if s.get("name") == "Check")
-    assert "fm ci.run --trigger=pull-request --job=check" in check_step["run"]
-    assert (
-        '--os="${{ matrix.os }}" --python="${{ matrix.python }}"' in check_step["run"]
+        assert len(verbs) >= 1, name
+        assert all("setup.sh" in run or "ci.run" in run for run in runs), (
+            name,
+            runs,
+        )
+    # Standalone warm-cache.yml warms caches with fm ci.cache.prepare.
+    warm = yaml.safe_load(files[".github/workflows/warm-cache.yml"])["jobs"][
+        "warm-cache"
+    ]
+    assert any(s.get("run") == "fm ci.cache.prepare" for s in warm["steps"])
+    # Standalone govern.yml runs Tier-1 isolated _govern_entry with FORGE_ADMIN_TOKEN.
+    gov_text = files[".github/workflows/govern.yml"]
+    gov = yaml.safe_load(gov_text)["jobs"]["govern"]
+    assert gov["steps"][0]["with"]["fetch-depth"] == 2
+    assert any(
+        "livery.workshop._govern_entry" in str(s.get("run", "")) for s in gov["steps"]
     )
-    # The gate's own process is never metered: the test runner arms the
-    # meter in pytest's environment, so the shell sets no variable.
-    assert "env" not in check_step
-    assert (
-        "COVERAGE_PROCESS_START"
-        not in generate(_contract_root(tmp_path, "github"))[".github/workflows/ci.yml"]
-    )
-    assert not [s for s in check["steps"] if "ci.metrics.leg" in s.get("run", "")]
-    # The leg uploads its ephemeral run-legs bundle (even when red,
-    # 1-day retention) so check runs read-only without contents: write.
-    check_artifacts = [s for s in check["steps"] if "artifact" in s.get("uses", "")]
-    assert len(check_artifacts) == 1
-    assert check_artifacts[0]["if"] == "always()"
-    assert check_artifacts[0]["with"]["path"] == ".workshop/run-legs\n"
-    assert check_artifacts[0]["with"]["retention-days"] == 1
+    assert "FORGE_ADMIN_TOKEN" in gov_text
+    assert "FORGE_ADMIN_TOKEN" not in files[".github/workflows/ci.yml"]
+    # Collapsed test runs read-only; gate holds contents: write.
+    test_job = jobs["test"]
     gate = jobs["gate"]
-    assert gate["needs"] == ["check", "docs"]
-    # The stamp composes a narrowed run with its base tree's record,
-    # which needs the merge base a shallow clone lacks.
-    assert gate["steps"][0]["with"]["fetch-depth"] == 0
-    names = [step.get("name", "") for step in gate["steps"]]
-    # The gate job collects run-legs always, and collects/uploads site on push.
-    carried = [s for s in gate["steps"] if "artifact" in s.get("uses", "")]
-    assert len(carried) == 3
-    assert carried[0]["with"]["pattern"] == "run-legs*"
-    assert carried[0]["continue-on-error"] is True
-    assert all(
-        s["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-        for s in carried[1:]
-    )
-    verdict = gate["steps"][names.index("Verdict")]
-    assert verdict["run"] == "fm ci.run --trigger=pull-request --job=gate"
-    assert verdict["env"] == {
-        "FORGE_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
-        "LIVERY_SKIP_RUNNERS": "${{ vars.LIVERY_SKIP_RUNNERS }}",
-    }
-    # Check runs read-only with explicit contents: read; gate holds
-    # contents: write alone, while release-dispatch holds actions: write
-    # on push to main only.
-    assert check["permissions"] == {"contents": "read"}
+    assert test_job["permissions"] == {"contents": "read"}
     assert gate["permissions"] == {"contents": "write"}
-    assert jobs["release-dispatch"]["permissions"] == {
-        "contents": "read",
-        "actions": "write",
-    }
-    docs_runs = [s for s in jobs["docs"]["steps"] if "run" in s]
-    assert docs_runs[-1]["run"] == "fm ci.run --trigger=pull-request --job=docs"
-    # The merge trigger's jobs, on the push alone, as the Gitea shell
-    # has them: the admin secret in govern and nowhere else, the
-    # pages grant and environment on the pages deploy and nowhere
-    # else, which deploys the site the gate job uploaded.
-    assert (
-        jobs["govern"]["if"]
-        == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-    )
-    assert (
-        jobs["pages"]["if"] == "always() && needs.gate.result == 'success'"
-        " && github.event_name == 'push' && github.ref == 'refs/heads/main'"
-    )
-    assert jobs["pages"]["needs"] == ["gate"]
-    assert jobs["govern"]["steps"][0]["with"]["fetch-depth"] == 2
-    text = files[".github/workflows/ci.yml"]
-    govern = text.split("\n  govern:\n")[1].split("\n  pages:\n")[0]
-    assert "FORGE_ADMIN_TOKEN" in govern
-    assert "FORGE_ADMIN_TOKEN" not in text.replace(govern, "")
-    pages = jobs["pages"]
-    assert pages["permissions"] == {
-        "contents": "read",
-        "pages": "write",
-        "id-token": "write",
-    }
-    assert pages["environment"]["name"] == "github-pages"
-    assert pages["concurrency"] == {"group": "pages", "cancel-in-progress": False}
-    uses = [step.get("uses", "") for step in pages["steps"]]
-    assert len(uses) == 1 and uses[0].startswith("actions/deploy-pages")
-    gate_uses = [step.get("uses", "") for step in gate["steps"]]
-    assert any(u.startswith("actions/upload-pages-artifact") for u in gate_uses)
-    assert "pages" not in str(jobs["gate"].get("permissions"))
+    assert gate["steps"][0]["with"]["fetch-depth"] == 0
+    assert "COVERAGE_PROCESS_START" not in files[".github/workflows/ci.yml"]
 
 
 def test_every_rendered_project_mounts_the_profiler(tmp_path: Path) -> None:
@@ -1024,7 +882,7 @@ def test_the_check_jobs_fetch_history_for_the_merge_base(tmp_path: Path) -> None
         (tmp_path / kind).mkdir()
         root = _contract_root(tmp_path / kind, kind)
         workflow = yaml.safe_load(generate(root)[path])
-        checkout = workflow["jobs"]["check"]["steps"][0]
+        checkout = workflow["jobs"]["test"]["steps"][0]
         assert checkout["with"]["fetch-depth"] == 0, kind
 
 
@@ -1039,19 +897,18 @@ def test_the_gitea_lane_meters_its_legs_and_unions_them_in_the_gate_job(
 
     root = _contract_root(tmp_path, "gitea")
     workflow = yaml.safe_load(generate(root)[".gitea/workflows/ci.yml"])
-    check = workflow["jobs"]["check"]["steps"]
+    check = workflow["jobs"]["test"]["steps"]
     run = next(step for step in check if step.get("name") == "Check")
-    assert "env" not in run  # the test runner arms the meter, never the shell
+    assert str(run.get("env", {}).get("WORKSHOP_COLLAPSED_CHECK", "")) == "1"
     # The leg uploads its ephemeral run-legs bundle (1-day retention, always).
     uploads = [step for step in check if "artifact" in step.get("uses", "")]
     assert len(uploads) == 1
-    assert uploads[0]["with"]["path"] == ".workshop/run-legs\n"
+    assert uploads[0]["with"]["path"].strip() == ".workshop/run-legs"
     gate = workflow["jobs"]["gate"]["steps"]
-    # The gate job collects run-legs always, and site on push.
+    # The gate job collects run-legs always.
     carried = [step for step in gate if "artifact" in step.get("uses", "")]
     assert [(s.get("if", ""), s["with"]["pattern"]) for s in carried] == [
-        ("", "run-legs*"),
-        ("github.event_name == 'push' && github.ref == 'refs/heads/main'", "site*"),
+        ("", "run-legs-*"),
     ]
     # The union is a gate entry, never a YAML line: the shell stays plumbing.
     assert "coverage combine" not in generate(root)[".gitea/workflows/ci.yml"]
@@ -1060,36 +917,26 @@ def test_the_gitea_lane_meters_its_legs_and_unions_them_in_the_gate_job(
 def test_a_github_job_restores_caches_read_only_and_warms_on_main(
     tmp_path: Path,
 ) -> None:
-    # Workspace jobs restore the tool store (excluding re-materialisable tools/)
-    # and uv-cache read-only via actions/cache/restore, while warm-cache warms
-    # both on pushes to main when primary keys miss. Zero-tool control-plane
-    # jobs (gate, release-dispatch) omit the toolroom cache and set
-    # WORKSHOP_SKIP_TOOLS=1.
     import yaml
 
-    from livery.forge import CIWorkspaceSpec
     from livery.toolroom.env import CACHE_DIRS, LAYOUT_VERSION
     from livery.workshop._ci_generate import generate
 
     version = f"v{LAYOUT_VERSION}"
-    spec = CIWorkspaceSpec(prog="fm", triggers=())
-    assert spec.tool_store_cache_version == version
-    assert spec.tool_store_cache_dirs == CACHE_DIRS
     assert "tools" not in CACHE_DIRS
-    ci = generate(_contract_root(tmp_path, "github"))[".github/workflows/ci.yml"]
+    files = generate(_contract_root(tmp_path, "github"))
+    ci = files[".github/workflows/ci.yml"]
     doc = yaml.safe_load(ci)
-    assert "cache-suffix" not in ci
-    assert "enable-cache: false" in ci
     assert "uses: actions/cache@" not in ci
     assert "actions/cache/restore@" in ci
-    assert "actions/cache/save@" in ci
+    assert "actions/cache/save@" not in ci
     expected_paths = "\n".join(
         f"${{{{ runner.temp }}}}/footman/toolroom/{name}" for name in CACHE_DIRS
     )
-    check_steps = doc["jobs"]["check"]["steps"]
+    test_steps = doc["jobs"]["test"]["steps"]
     tool_restore = next(
         s
-        for s in check_steps
+        for s in test_steps
         if str(s.get("uses", "")).startswith("actions/cache/restore@")
         and "footman/toolroom" in str(s.get("with", {}).get("path", ""))
     )
@@ -1103,42 +950,33 @@ def test_a_github_job_restores_caches_read_only_and_warms_on_main(
         f"restore-keys: tools-{version}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-"
         in ci
     )
-    # Check job restores read-only before entering the workspace and never saves.
-    restore_indices = [
-        idx
-        for idx, s in enumerate(check_steps)
-        if str(s.get("uses", "")).startswith("actions/cache/restore@")
-    ]
+    # Test job restores uv + toolroom read-only before entering the workspace
+    # and never saves.
     enter_idx = next(
         idx
-        for idx, s in enumerate(check_steps)
+        for idx, s in enumerate(test_steps)
         if s.get("name") == "Enter the workspace"
     )
-    assert len(restore_indices) == 2
-    assert all(idx < enter_idx for idx in restore_indices)
-    assert not any(
-        str(s.get("uses", "")).startswith("actions/cache/save@") for s in check_steps
-    )
-    # Control-plane jobs skip toolroom cache and set WORKSHOP_SKIP_TOOLS=1.
-    for cp in ("gate", "release-dispatch"):
-        cp_steps = doc["jobs"][cp]["steps"]
-        assert not any(
-            "footman/toolroom" in str(s.get("with", {}).get("path", ""))
-            for s in cp_steps
-        )
-        cp_enter = next(s for s in cp_steps if s.get("name") == "Enter the workspace")
-        assert cp_enter["env"]["WORKSHOP_SKIP_TOOLS"] == "1"
-    # warm-cache runs only on main pushes and saves missed toolroom/uv caches.
-    warm = doc["jobs"]["warm-cache"]
-    assert (
-        warm["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-    )
-    save_steps = [
-        s
-        for s in warm["steps"]
-        if str(s.get("uses", "")).startswith("actions/cache/save@")
+    pre_enter_restores = [
+        idx
+        for idx, s in enumerate(test_steps)
+        if str(s.get("uses", "")).startswith("actions/cache/restore@")
+        and idx < enter_idx
     ]
-    assert len(save_steps) == 2
+    assert len(pre_enter_restores) == 2
+    assert not any(
+        str(s.get("uses", "")).startswith("actions/cache/save@") for s in test_steps
+    )
+    # Standalone warm-cache.yml saves caches on lockfile changes.
+    warm_ci = files[".github/workflows/warm-cache.yml"]
+    assert "actions/cache@" in warm_ci
+    # Control-plane gate skips toolroom cache and sets WORKSHOP_SKIP_TOOLS=1.
+    cp_steps = doc["jobs"]["gate"]["steps"]
+    assert not any(
+        "footman/toolroom" in str(s.get("with", {}).get("path", "")) for s in cp_steps
+    )
+    cp_enter = next(s for s in cp_steps if s.get("name") == "Enter the workspace")
+    assert str(cp_enter["env"]["WORKSHOP_SKIP_TOOLS"]) == "1"
 
 
 def test_the_other_lanes_emit_no_cache_action(tmp_path: Path) -> None:

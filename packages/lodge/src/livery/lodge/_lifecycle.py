@@ -88,6 +88,7 @@ def up(
     push_config: bool = True,
     seed_config: bool = True,
     open_browser: bool = False,
+    require_signin_view: bool = True,
 ) -> Lodge:
     """Bring lodge *name* up idempotently; re-running recovers partial failures."""
     from livery.lodge._runners import parse_runners
@@ -106,6 +107,7 @@ def up(
             offline=offline,
             push_config=push_config,
             seed_config=seed_config,
+            require_signin_view=require_signin_view,
         )
     else:
         from livery.lodge._host import up_host
@@ -118,6 +120,7 @@ def up(
             offline=offline,
             push_config=push_config,
             seed_config=seed_config,
+            require_signin_view=require_signin_view,
         )
     user, password = web_login(target)
     if target.web_url:

@@ -636,13 +636,13 @@ def test_a_job_joins_a_builtin_point_under_a_name_the_point_does_not_have(
     where = package / "extension.toml"
     assert _refusal(package, '[ci.jobs.weekly.prose]\nentries = ["acme"]\n') == (
         f"{where}: ci.jobs.weekly.prose names the trigger 'weekly', which is not"
-        " builtin; a job joins one of pull-request, merge, scheduled, release"
+        " builtin; a job joins one of pull-request, merge, audit, maintenance, release"
     )
     # A table naming a job the trigger has joins it, and a join that
     # gates refuses: the verdict's needs are the job's own.
-    assert _refusal(package, "[ci.jobs.pull-request.check]\ngates = true\n") == (
-        f"{where}: ci.jobs.pull-request.check.gates joins the pull-request trigger's"
-        " check job and gates; a join adds entries and plumbing, and the verdict's"
+    assert _refusal(package, "[ci.jobs.pull-request.test]\ngates = true\n") == (
+        f"{where}: ci.jobs.pull-request.test.gates joins the pull-request trigger's"
+        " test job and gates; a join adds entries and plumbing, and the verdict's"
         " needs stay the job's own"
     )
 
@@ -743,28 +743,28 @@ def test_judges_on_a_job_that_is_not_the_verdict_s_refuse(package: Path) -> None
     # Judges join a trigger's own verdict job alone: the check legs, the
     # merge trigger's inherited gate job and the scheduled workflow have none.
     for trigger, job in (
-        ("pull-request", "check"),
+        ("pull-request", "test"),
         ("merge", "gate"),
-        ("scheduled", "scheduled"),
+        ("audit", "suite"),
     ):
         assert _refusal(
             package, f'[ci.jobs.{trigger}.{job}]\njudges = ["acme.x"]\n'
         ) == (
             f"{where}: ci.jobs.{trigger}.{job}.judges names judges on the {trigger}"
             f" trigger's {job} job, which is not a verdict job a trigger declares;"
-            " judges join the pull-request trigger's gate job, before it collects"
-            " the run's rows"
+            " judges join the pull-request trigger's gate job, the audit trigger's"
+            " audit-verdict job, before it collects the run's rows"
         )
     # The registry refuses the same, for a contribution that never came
     # through a declaration file.
-    entry = _triggers.Entry("pull-request", "check", "acme.x", judges=True)
+    entry = _triggers.Entry("pull-request", "test", "acme.x", judges=True)
     with (
         jobs_restored(),
         pytest.raises((SystemExit, Failed), match="acme names judges"),
     ):
         _triggers.contribute_job(
             "pull-request",
-            _triggers.Job("check", joins=True),
+            _triggers.Job("test", joins=True),
             entries=(entry,),
             extension="acme",
         )
@@ -934,7 +934,21 @@ def test_a_job_naming_labels_fans_out_over_the_runners_its_function_names(
 def test_a_job_naming_cache_dir_renders_a_github_cache_step(
     package: Path,
 ) -> None:
-    from livery.forge import GithubActionsHost
+    from livery.ci import (
+        CacheSpec,
+        DispatchTrigger,
+        Eq,
+        EventRef,
+        FormatExpr,
+        GithubActions,
+        HashFiles,
+        JobSpec,
+        PipelineSpec,
+        RunnerRef,
+        StepSpec,
+        TriggerSpec,
+        WorkflowSpec,
+    )
 
     found = _declare(
         package,
@@ -943,20 +957,49 @@ def test_a_job_naming_cache_dir_renders_a_github_cache_step(
     )
     (docs,) = found.additions.jobs
     assert docs.job.cache_dir == ".workshop/.cache/zensical"
-    step = GithubActionsHost().cache_step(docs.job.name, docs.job.cache_dir)
-    assert "actions/cache/restore@" in step
-    assert "path: .workshop/.cache/zensical\n" in step
+    key = FormatExpr(
+        ("docs-", RunnerRef("os"), "-", RunnerRef("arch"), "-", HashFiles(("uv.lock",)))
+    )
+    restore_prefix = FormatExpr(("docs-", RunnerRef("os"), "-", RunnerRef("arch"), "-"))
+    wf = WorkflowSpec(
+        name="docs-cache",
+        filename="docs-cache.yml",
+        triggers=TriggerSpec(workflow_dispatch=DispatchTrigger()),
+        jobs=(
+            JobSpec(
+                name="docs",
+                runs_on="ubuntu-latest",
+                steps=(
+                    CacheSpec(
+                        key=key,
+                        paths=(docs.job.cache_dir,),
+                        restore_keys=(restore_prefix,),
+                        mode="restore",
+                    ),
+                    StepSpec(name="Build", run="echo ok"),
+                    CacheSpec(
+                        key=key,
+                        paths=(docs.job.cache_dir,),
+                        mode="save",
+                        condition=Eq(EventRef("ref"), "refs/heads/main"),
+                    ),
+                ),
+            ),
+        ),
+    )
+    rendered = GithubActions().render(PipelineSpec(workflows=(wf,)))[
+        ".github/workflows/docs-cache.yml"
+    ]
+    assert "actions/cache/restore@" in rendered
+    assert "path: .workshop/.cache/zensical\n" in rendered
     assert (
         "key: docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}\n"
-        in step
+        in rendered
     )
-    assert "github.sha" not in step
-    assert "restore-keys: docs-${{ runner.os }}-${{ runner.arch }}-\n" in step
-    save_step = GithubActionsHost().cache_save_step(
-        docs.job.name, docs.job.cache_dir, condition="github.ref == 'refs/heads/main'"
-    )
-    assert "actions/cache/save@" in save_step
-    assert "if: github.ref == 'refs/heads/main'\n" in save_step
+    assert "github.sha" not in rendered
+    assert "restore-keys: docs-${{ runner.os }}-${{ runner.arch }}-\n" in rendered
+    assert "actions/cache/save@" in rendered
+    assert "if: github.ref == 'refs/heads/main'\n" in rendered
 
 
 def test_a_reference_imports_when_it_runs(package: Path) -> None:

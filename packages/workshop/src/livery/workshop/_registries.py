@@ -32,7 +32,7 @@ from livery.footman import fail
 from livery.workshop._contract import load_contract
 
 if TYPE_CHECKING:
-    from livery.forge import OidcAudience
+    from livery.ci import OidcAudience
 
 
 @dataclass(frozen=True)
@@ -319,15 +319,15 @@ def _check_oidc_supported(
     contract: Mapping[str, Any], *, where: str, ci_host_kind: str = ""
 ) -> None:
     """Refuse OIDC trusted publishing when targeting a host without OIDC (Gitea)."""
-    from livery.forge import ci_host, default_ci_host
+    from livery.ci import backend, default_backend
 
     forge_kind = str((contract.get("forge") or {}).get("kind", "")).strip()
     if ci_host_kind:
         host = ci_host_kind
     else:
         ci_override = str((contract.get("ci") or {}).get("host", "")).strip()
-        host = ci_override or (default_ci_host(forge_kind) if forge_kind else "")
-    if host and not ci_host(host).supports("oidc"):
+        host = ci_override or (default_backend(forge_kind).kind if forge_kind else "")
+    if host and not backend(host).supports("oidc"):
         fail(
             f"{where}: OIDC trusted publishing is not supported on {host}"
             " (capability: oidc); use a stored token instead"
@@ -730,7 +730,7 @@ def trusted_publishing_audiences(
     that lacks OIDC support (such as Gitea Actions), unless ``[registries]
     oidc = false`` disables OIDC workspace-wide.
     """
-    from livery.forge import OidcAudience
+    from livery.workshop._triggers import WorkshopOidcAudience
 
     contract = load_contract(root / "workshop.toml")
     registries = contract.get("registries") or {}
@@ -747,7 +747,7 @@ def trusted_publishing_audiences(
         if pair not in seen:
             seen.add(pair)
             audiences.append(
-                OidcAudience(audience=aud, reads_as=reads_as, extension=ext)
+                WorkshopOidcAudience(audience=aud, reads_as=reads_as, extension=ext)
             )
 
     specs = all_registry_specs(_workspace_registry_scope(root))

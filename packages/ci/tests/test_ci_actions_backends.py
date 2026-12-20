@@ -48,6 +48,7 @@ from livery.ci import (
     RunnerRef,
     ScheduleTrigger,
     SecretRef,
+    SetupUvSpec,
     StepOutputRef,
     StepSpec,
     TriggerSpec,
@@ -505,3 +506,46 @@ def test_github_renders_full_feature_set_and_expressions() -> None:
     ]
     assert "workflow_dispatch:\n" in min_yml
     assert "branches:" not in min_yml
+
+
+def test_setup_uv_and_expr_cache_paths_across_backends() -> None:
+    from livery.ci import GitlabCI
+
+    with pytest.raises(CIError, match=r"CacheSpec\.paths entry must be non-empty"):
+        CacheSpec(paths=("   ",), key="k")
+
+    wf = WorkflowSpec(
+        name="uv-test",
+        triggers=TriggerSpec(push=PushTrigger()),
+        jobs=(
+            JobSpec(
+                name="j",
+                display_name=MatrixRef("label"),
+                steps=(
+                    CheckoutSpec(),
+                    SetupUvSpec(version="0.13.12", enable_cache=False),
+                    SetupUvSpec(version="", enable_cache=True),
+                    CacheSpec(
+                        paths=(FormatExpr((RunnerRef("temp"), "/uv-cache")),),
+                        key="k1",
+                        mode="restore",
+                    ),
+                    StepSpec(run="uv --version"),
+                ),
+            ),
+        ),
+    )
+    pipe = PipelineSpec(workflows=(wf,))
+    gh_yml = GithubActions().render(pipe)[".github/workflows/uv-test.yml"]
+    assert GITHUB_ACTIONS_PINS["setup-uv"] in gh_yml
+    assert 'version: "0.13.12"' in gh_yml
+    assert "enable-cache: false" in gh_yml
+    assert "enable-cache: true" in gh_yml
+    assert "path: ${{ runner.temp }}/uv-cache" in gh_yml
+    assert "name: ${{ matrix.label }}" in gh_yml
+
+    gt_yml = GiteaActions().render(pipe)[".gitea/workflows/uv-test.yml"]
+    assert "setup-uv" not in gt_yml
+
+    gl_yml = GitlabCI().render(pipe)[".gitlab-ci.yml"]
+    assert "uv --version" in gl_yml

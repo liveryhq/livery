@@ -6,78 +6,63 @@ name: tool-hosts
 # with the job token and nothing more.
 on:
   schedule:
-    - cron: "17 4 * * *"
+    - cron: "8 3 * * 1"
   workflow_dispatch:
 
+concurrency:
+  group: tool-hosts
+  cancel-in-progress: false
+
 jobs:
-  # Decide which scheduled jobs are due on this run. A job whose tasks are
-  # off cadence or whose if-changed head has not moved since the last
-  # verdict does not start; a dispatch by hand runs regardless.
-  due:
-    permissions:
-      contents: read
-    runs-on: ubuntu-latest
-    outputs:
-      tool-hosts: ${{ steps.due.outputs.tool-hosts }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
-        with:
-          version: "0.13.12"
-          enable-cache: false
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-3.14-${{ hashFiles('uv.lock') }}
-          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-3.14-
-      - name: Enter the workspace
-        env:
-          UV_PYTHON: "3.14"
-          WORKSHOP_SKIP_NATIVE_SYNC: "1"
-          WORKSHOP_SKIP_TOOLS: "1"
-        run: bash setup.sh github
-      - id: due
-        name: Check due tasks
-        run: fm ci.due --trigger=tool-hosts --output="$GITHUB_OUTPUT"
   tool-hosts:
-    if: needs.due.outputs.tool-hosts == 'true'
-    needs: [due]
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.runs_on }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
-        python: ["3.14"]
-    runs-on: ${{ matrix.os }}
+        include:
+          - label: "tool-hosts (ubuntu-latest, 3.14)"
+            os: ubuntu-latest
+            runs_on: ubuntu-latest
+            python: 3.14
+          - label: "tool-hosts (ubuntu-24.04-arm, 3.14)"
+            os: ubuntu-24.04-arm
+            runs_on: ubuntu-24.04-arm
+            python: 3.14
+          - label: "tool-hosts (macos-latest, 3.14)"
+            os: macos-latest
+            runs_on: macos-latest
+            python: 3.14
+          - label: "tool-hosts (macos-15-intel, 3.14)"
+            os: macos-15-intel
+            runs_on: macos-15-intel
+            python: 3.14
+          - label: "tool-hosts (windows-latest, 3.14)"
+            os: windows-latest
+            runs_on: windows-latest
+            python: 3.14
+          - label: "tool-hosts (windows-11-arm, 3.14)"
+            os: windows-11-arm
+            runs_on: windows-11-arm
+            python: 3.14
+    env:
+      FORGE_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Ensure bash on PATH (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          if (-not (Get-Command bash -ErrorAction SilentlyContinue)) {
-            $git = (Get-Command git -ErrorAction SilentlyContinue).Source
-            if ($git) {
-              $root = Split-Path (Split-Path $git)
-              foreach ($sub in 'bin', 'usr\bin') {
-                $dir = Join-Path $root $sub
-                if (Test-Path (Join-Path $dir 'bash.exe')) {
-                  [System.IO.File]::AppendAllLines($env:GITHUB_PATH, [string[]]@($dir))
-                  break
-                }
-              }
-            }
-          }
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.13.12"
           enable-cache: false
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: "Cache uv"
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-${{ hashFiles('uv.lock') }}
-          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-
+      - name: "Cache toolroom"
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ runner.temp }}/footman/toolroom/store
@@ -88,13 +73,16 @@ jobs:
             ${{ runner.temp }}/footman/toolroom/indexes
           key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
           restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
-      - name: Enter the workspace
+      - name: "Enter the workspace"
+        shell: bash
         env:
+          WORKSHOP_UV_VERSION: 0.13.12
           UV_PYTHON: ${{ matrix.python }}
-        run: bash setup.sh github
+        run: "bash setup.sh github"
       - name: Tool-hosts
+        shell: bash
         env:
-          FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: >-
-          fm ci.run --trigger=tool-hosts --job=tool-hosts
-          --os="${{ matrix.os }}" --python="${{ matrix.python }}"
+          FORGE_TOKEN: ${{ github.token }}
+          WORKSHOP_LEG_OS: ${{ matrix.os }}
+          WORKSHOP_LEG_PY: ${{ matrix.python }}
+        run: "fm ci.run --trigger=tool-hosts --job=tool-hosts --os=\"$WORKSHOP_LEG_OS\" --python=\"$WORKSHOP_LEG_PY\""

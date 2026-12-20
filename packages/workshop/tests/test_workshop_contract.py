@@ -36,8 +36,8 @@ def test_an_unknown_key_refuses_naming_the_known_ones(tmp_path: Path) -> None:
     message = _refusal(lambda: _contract.load_contract(path))
     assert message.startswith(f"{path}:\n")
     assert (
-        "[ci] has no key 'runner': it takes affected-legs, auto-balance, automerge"
-        in message
+        "[ci] has no key 'runner': it takes affected-legs, audit-every,"
+        " auto-balance, automerge" in message
     )
     assert "; did you mean 'runners'?" in message
     # A package's dead table refuses the same way, at its top level.

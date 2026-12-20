@@ -401,11 +401,10 @@ def test_the_checkout_inputs_the_listed_extensions_answer_reach_the_checkout_ste
         "checkout-inputs: acme.a answers lfs 'true' and acme.b answers 'false';"
         " the answers name each entry once, or alike"
     )
-    # Alike answers name the input once, written before the job's own,
-    # on GitHub and on Gitea.
+    # Alike answers name the input once, written to checkout on GitHub and Gitea.
     root_contract(tmp_path, '["acme.a", "acme.c"]')
     assert answer(tmp_path, CHECKOUT_INPUTS) == {"lfs": "true", "submodules": "x"}
-    added = "        with:\n          lfs: true\n          submodules: x\n"
+    added = "          lfs: true\n"
     assert added in generate(tmp_path)[".github/workflows/ci.yml"]
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nextensions = ["acme.a", "acme.c"]\n\n[forge]\nkind = "gitea"\n'

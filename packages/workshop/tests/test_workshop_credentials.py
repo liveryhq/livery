@@ -254,21 +254,23 @@ def test_workflows_and_security_reflect_forge_identity_tables(tmp_path: Path) ->
         '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n',
     )
     files = generate(root)
-    ci_doc = yaml.safe_load(files[".github/workflows/ci.yml"])
+    gov_doc = yaml.safe_load(files[".github/workflows/govern.yml"])
     govern_step = next(
-        s for s in ci_doc["jobs"]["govern"]["steps"] if s.get("name") == "Govern"
+        s
+        for s in gov_doc["jobs"]["govern"]["steps"]
+        if s.get("name") == "Govern repository settings"
     )
     assert (
         govern_step["env"]["FORGE_ADMIN_TOKEN"] == "${{ secrets.CUSTOM_ADMIN_SECRET }}"
     )
 
-    sched_doc = yaml.safe_load(files[".github/workflows/scheduled.yml"])
-    sched_step = next(
+    maint_doc = yaml.safe_load(files[".github/workflows/maintenance.yml"])
+    maint_step = next(
         s
-        for s in sched_doc["jobs"]["scheduled"]["steps"]
-        if s.get("name") == "Scheduled"
+        for s in maint_doc["jobs"]["maintenance"]["steps"]
+        if s.get("name") == "Maintenance"
     )
-    assert sched_step["env"]["FORGE_APP_KEY"] == "${{ secrets.FORGE_APP_KEY }}"
+    assert maint_step["env"]["FORGE_APP_KEY"] == "${{ secrets.FORGE_APP_KEY }}"
 
     tiers = format_tier_summary(root)
     assert "CUSTOM_ADMIN_SECRET" in tiers
@@ -677,7 +679,7 @@ def test_non_python_registry_routes_token_into_publish_env_and_omits_pypi_token(
     )
     step_env = publish_step["env"]
     assert step_env["CONAN_PUBLISH_TOKEN"] == "${{ secrets.CONAN_PUBLISH_TOKEN }}"
-    assert step_env["FORGE_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
+    assert step_env["FORGE_TOKEN"] == "${{ github.token }}"
     assert "UV_PUBLISH_TOKEN" not in step_env
     assert "PYPI_TOKEN" not in str(step_env)
     assert "secrets.FORGE_TOKEN" not in str(publish_job)

@@ -336,10 +336,22 @@ def test_testless_python_and_cpp_packages_inherit_floor_and_astro_is_omitted(
                 path="packages/untested_cpp",
                 name="demo-cpp",
                 depends=(),
-                extensions=("nanobind",),
+                extensions=("conan",),
             )
         )
         is True
+    )
+    assert (
+        coverage_parts.is_cpp_package(
+            Package(
+                directory=cpp_dir,
+                path="packages/untested_cpp",
+                name="demo-cpp",
+                depends=(),
+                extensions=("nanobind",),
+            )
+        )
+        is False
     )
     assert (
         coverage_parts.is_cpp_package(
@@ -352,6 +364,44 @@ def test_testless_python_and_cpp_packages_inherit_floor_and_astro_is_omitted(
             )
         )
         is False
+    )
+    assert (
+        coverage_parts.is_cpp_package(
+            Package(
+                directory=tmp_path / "nowhere",
+                path="packages/nowhere_cpp",
+                name="only-cpp",
+                depends=(),
+                extensions=("cpp",),
+            )
+        )
+        is True
+    )
+    nb_dir = tmp_path / "packages" / "nb_pkg"
+    (nb_dir / "src" / "nb_pkg").mkdir(parents=True)
+    (nb_dir / "src" / "nb_pkg" / "__init__.py").write_text("X = 1\n", encoding="utf-8")
+    (nb_dir / "src" / "nb_pkg" / "_native.cpp").write_text(
+        "int add(int a, int b) { return a + b; }\n",
+        encoding="utf-8",
+    )
+    (nb_dir / "workshop.toml").write_text(
+        'extensions = ["nanobind"]\nname = "demo-nb"\n'
+        '[nanobind]\nwheel-platforms = ["ubuntu-latest"]\n',
+        encoding="utf-8",
+    )
+    forget_contracts()
+    nb_pkg = Package(
+        directory=nb_dir,
+        path="packages/nb_pkg",
+        name="demo-nb",
+        depends=(),
+        extensions=("nanobind",),
+    )
+    assert coverage_parts.is_python_package(nb_pkg) is True
+    assert coverage_parts.is_cpp_package(nb_pkg) is False
+    assert coverage_floors._package_source_files(tmp_path, nb_pkg) == (
+        ["packages/nb_pkg/src/nb_pkg/__init__.py"],
+        [],
     )
     assert coverage_floors._has_coverable_sources(astro) is False
     assert (
@@ -485,8 +535,8 @@ def test_stale_only_file_fails_on_normal_pr_and_warns_under_ci_degrade(
         lambda _root, _run: (
             [
                 coverage_record.Leg(
-                    "check-ubuntu-latest-3.14",
-                    "check-ubuntu-latest-3.14",
+                    "test-ubuntu-latest-3.14",
+                    "test-ubuntu-latest-3.14",
                     "full",
                     (),
                     {"packages/app": fresh_ubuntu_unit},
@@ -500,7 +550,7 @@ def test_stale_only_file_fails_on_normal_pr_and_warns_under_ci_degrade(
         "recorded",
         lambda _root, *, leg, base="main": (
             coverage_record.Record({"packages/app": old_win_unit})
-            if leg == "check-windows-latest-3.14" and base == "main"
+            if leg == "test-windows-latest-3.14" and base == "main"
             else coverage_record.Record({})
         ),
     )
@@ -572,8 +622,8 @@ def test_degraded_runner_matching_is_exact_not_prefix(
         head_ref="feat/exact",
     )
     every, due = coverage_union.expected_legs(tmp_path, pr_run)
-    assert every == ["check-ubuntu-3.14", "check-ubuntu-latest-3.14"]
-    assert due == ["check-ubuntu-latest-3.14"]
+    assert every == ["test-ubuntu-3.14", "test-ubuntu-latest-3.14"]
+    assert due == ["test-ubuntu-latest-3.14"]
 
 
 # --- 4. Ratchet marks: main-only, 450 packages in 1 put, epsilon=0 exactness -
@@ -697,6 +747,7 @@ def test_put_record_accepts_queue_batch_push_and_refuses_writing_main(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """livery-queue/batch-* push writes its own record, never main's."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     work, store = _init_repo_with_origin(tmp_path)
     monkeypatch.setattr("livery.workshop.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
@@ -720,7 +771,7 @@ def test_put_record_accepts_queue_batch_push_and_refuses_writing_main(
     refused = coverage_record.put_record(
         work,
         batch_run,
-        leg="check-ubuntu-latest-3.14",
+        leg="test-ubuntu-latest-3.14",
         fresh={"packages/app": unit},
         base=coverage_record.MAIN,
     )
@@ -730,13 +781,13 @@ def test_put_record_accepts_queue_batch_push_and_refuses_writing_main(
     ok = coverage_record.put_record(
         work,
         batch_run,
-        leg="check-ubuntu-latest-3.14",
+        leg="test-ubuntu-latest-3.14",
         fresh={"packages/app": unit},
         base=batch_branch,
     )
     assert ok == ""
     rec = coverage_record.recorded(
-        work, leg="check-ubuntu-latest-3.14", base=batch_branch
+        work, leg="test-ubuntu-latest-3.14", base=batch_branch
     )
     assert not rec.failed
     assert set(rec.units) == {"packages/app"}
@@ -746,6 +797,7 @@ def test_promotion_prunes_deleted_test_unit_and_render_pages_succeeds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Deleting a test + source file prunes its main coverage row and renders pages."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     work, store = _init_repo_with_origin(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr(
@@ -779,7 +831,7 @@ def test_promotion_prunes_deleted_test_unit_and_render_pages_succeeds(
     _git(work, "add", ".")
     _git(work, "commit", "-m", "initial app")
 
-    leg = "check-ubuntu-latest-3.14"
+    leg = "test-ubuntu-latest-3.14"
     main_run = RunContext(
         forge="github",
         run_id="10",

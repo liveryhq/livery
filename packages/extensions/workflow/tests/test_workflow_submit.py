@@ -814,13 +814,13 @@ def test_ci_dispatch_refuses_points_without_a_dispatch_entry(
 
     fake, _root = rig
     repo = _repo(fake)
-    # The merge trigger runs on a push alone; pull-request and scheduled
-    # carry the entries.
+    # The merge trigger runs on a push alone; pull-request, audit, and
+    # maintenance carry dispatch entries.
     with pytest.raises(_FAILURES) as caught:
         dispatch_flow(repo, trigger="merge", ref="main")
     assert "the merge trigger has no dispatch entry" in str(caught.value)
     assert "on a push to main" in str(caught.value)
-    assert "starts pull-request, scheduled" in str(caught.value)
+    assert "starts pull-request, audit, maintenance" in str(caught.value)
     with pytest.raises(_FAILURES) as caught:
         dispatch_flow(repo, trigger="release", ref="main")
     assert "workflow.release.dispatch" in str(caught.value)
@@ -841,18 +841,18 @@ def test_ci_dispatch_reports_a_forge_refusal_and_a_run_that_never_registers(
     repo = _repo(fake)
     # A ref the forge does not have: its refusal is the message.
     with pytest.raises(_FAILURES) as caught:
-        dispatch_flow(repo, trigger="scheduled", ref="nowhere")
-    assert "refused the scheduled dispatch" in str(caught.value)
+        dispatch_flow(repo, trigger="audit", ref="nowhere")
+    assert "refused the audit dispatch" in str(caught.value)
     assert "nowhere" in str(caught.value)
     # An accepted dispatch that never shows a run is reported, exit 14.
     monkeypatch.setattr(repo.checks, "dispatch", lambda *a, **k: None)
     code = dispatch_flow(
-        repo, trigger="scheduled", ref="main", interval=0, register_timeout=0
+        repo, trigger="audit", ref="main", interval=0, register_timeout=0
     )
     assert code == EXIT_TIMEOUT
     out = capsys.readouterr().out
-    assert "no scheduled run of main appeared within 0s" in out
-    assert "ci.status --trigger=scheduled" in out
+    assert "no audit run of main appeared within 0s" in out
+    assert "ci.status --trigger=audit" in out
     assert "not its own" not in out
 
 
@@ -902,22 +902,22 @@ def test_ci_dispatch_never_follows_a_newer_run_of_another_ref(
     # this dispatch's, never followed.
     _concurrent(monkeypatch, repo, own=False, then=("feat/other",))
     code = dispatch_flow(
-        repo, trigger="scheduled", ref="main", head=main, interval=0, register_timeout=0
+        repo, trigger="audit", ref="main", head=main, interval=0, register_timeout=0
     )
     assert code == EXIT_TIMEOUT
     out = capsys.readouterr().out
-    (other,) = trigger_runs(repo, "scheduled")
-    assert f"no scheduled run of main at {main[:10]} appeared within 0s" in out
+    (other,) = trigger_runs(repo, "audit")
+    assert f"no audit run of main at {main[:10]} appeared within 0s" in out
     assert f"not its own: run {other.id} on feat/other" in out
-    assert f"scheduled: run {other.id}" not in out
+    assert f"audit: run {other.id}" not in out
     # Both register, the other ref's last: this dispatch follows its own.
     repo = _repo(fake)
     _concurrent(monkeypatch, repo, then=("feat/other",))
-    code = dispatch_flow(repo, trigger="scheduled", ref="main", head=main, follow=False)
+    code = dispatch_flow(repo, trigger="audit", ref="main", head=main, follow=False)
     assert code == EXIT_PENDING
-    newest, own, _ = trigger_runs(repo, "scheduled")
+    newest, own, _ = trigger_runs(repo, "audit")
     assert newest.ref == "feat/other" and own.ref == "main"
-    assert f"scheduled: run {own.id} " in capsys.readouterr().out
+    assert f"audit: run {own.id} " in capsys.readouterr().out
 
 
 def test_ci_dispatch_refuses_two_runs_of_its_ref_naming_both(
@@ -934,10 +934,10 @@ def test_ci_dispatch_refuses_two_runs_of_its_ref_naming_both(
     # dispatch refuses and names both.
     _concurrent(monkeypatch, repo, then=("main",))
     with pytest.raises(_FAILURES) as caught:
-        dispatch_flow(repo, trigger="scheduled", ref="main", head=main, follow=False)
+        dispatch_flow(repo, trigger="audit", ref="main", head=main, follow=False)
     message = str(caught.value)
-    second, first = trigger_runs(repo, "scheduled")
-    assert f"2 scheduled runs started on main at {main[:10]}" in message
+    second, first = trigger_runs(repo, "audit")
+    assert f"2 audit runs started on main at {main[:10]}" in message
     assert f"run {first.id} on main at {main[:10]}" in message
     assert f"run {second.id} on main at {main[:10]}" in message
     assert "cannot tell which one is its own" in message
@@ -967,16 +967,13 @@ def test_ci_dispatch_leaves_a_run_of_its_ref_at_another_commit(
         return started
 
     monkeypatch.setattr(repo.checks, "dispatch", dispatch)
-    code = dispatch_flow(repo, trigger="scheduled", ref="main", head=main, follow=False)
+    code = dispatch_flow(repo, trigger="audit", ref="main", head=main, follow=False)
     assert code == EXIT_PENDING
-    newest, own = trigger_runs(repo, "scheduled")
+    newest, own = trigger_runs(repo, "audit")
     assert own.head_sha == main and newest.head_sha != main
     out = capsys.readouterr().out
-    assert (
-        f"dispatched the scheduled trigger on main at {main[:10]} (scheduled.yml)"
-        in out
-    )
-    assert f"scheduled: run {own.id} " in out
+    assert f"dispatched the audit trigger on main at {main[:10]} (audit.yml)" in out
+    assert f"audit: run {own.id} " in out
 
 
 @pytest.mark.parametrize(
@@ -1001,14 +998,14 @@ def test_ci_dispatch_follows_its_own_run_to_its_verdict(
         # The named run settles what the listing could not: another
         # dispatch on main at the same commit is not followed.
         _concurrent(monkeypatch, repo, then=("main",))
-    code = dispatch_flow(repo, trigger="scheduled", ref="main", head=main, follow=False)
+    code = dispatch_flow(repo, trigger="audit", ref="main", head=main, follow=False)
     assert code == EXIT_PENDING
-    own = trigger_runs(repo, "scheduled")[-1]
+    own = trigger_runs(repo, "audit")[-1]
     assert (own.ref, own.head_sha, own.event) == ("main", main, "workflow_dispatch")
-    assert f"scheduled: run {own.id} " in capsys.readouterr().out
+    assert f"audit: run {own.id} " in capsys.readouterr().out
     fake.settle(OWNER, NAME, main)
-    assert follow_run(repo, "scheduled", own, interval=0, timeout=1) == 0
-    assert f"green: scheduled run {own.id} success" in capsys.readouterr().out
+    assert follow_run(repo, "audit", own, interval=0, timeout=1) == 0
+    assert f"green: audit run {own.id} success" in capsys.readouterr().out
 
 
 def test_remote_head_reads_a_branch_on_origin_and_refuses_an_unreachable_one(
@@ -1042,28 +1039,28 @@ def test_ci_dispatch_starts_the_nightly_and_follows_it_to_its_verdict(
     repo = _repo(fake)
     main = fake.push(OWNER, NAME, "main", outcome="success")
     # Started, registered, and left running: exit 18 without the follow.
-    code = dispatch_flow(repo, trigger="scheduled", ref="main", follow=False)
+    code = dispatch_flow(repo, trigger="audit", ref="main", follow=False)
     assert code == EXIT_PENDING
     out = capsys.readouterr().out
-    assert "dispatched the scheduled trigger on main (scheduled.yml)" in out
-    run = trigger_runs(repo, "scheduled")[0]
+    assert "dispatched the audit trigger on main (audit.yml)" in out
+    run = trigger_runs(repo, "audit")[0]
     assert run.event == "workflow_dispatch" and run.head_sha == main
-    assert f"scheduled: run {run.id}" in out
+    assert f"audit: run {run.id}" in out
     # Followed to red: the red job is named and the exit is 13.
     fake.set_outcome(OWNER, NAME, main, "failure")
     fake.settle(OWNER, NAME, main)
-    assert follow_run(repo, "scheduled", run, interval=0, timeout=1) == EXIT_CI_FAILED
+    assert follow_run(repo, "audit", run, interval=0, timeout=1) == EXIT_CI_FAILED
     out = capsys.readouterr().out
-    assert f"red: scheduled run {run.id} failure" in out and "gate: failure" in out
+    assert f"red: audit run {run.id} failure" in out and "gate: failure" in out
     # A second dispatch, followed inline to green, is 0.
     fake.faults.drop_connections = 0
-    second = dispatch_flow(repo, trigger="scheduled", ref="main", follow=False)
+    second = dispatch_flow(repo, trigger="audit", ref="main", follow=False)
     assert second == EXIT_PENDING
-    newest = trigger_runs(repo, "scheduled")[0]
+    newest = trigger_runs(repo, "audit")[0]
     assert newest.id != run.id
     fake.settle(OWNER, NAME, main)
-    assert follow_run(repo, "scheduled", newest, interval=0, timeout=1) == 0
-    assert f"green: scheduled run {newest.id} success" in capsys.readouterr().out
+    assert follow_run(repo, "audit", newest, interval=0, timeout=1) == 0
+    assert f"green: audit run {newest.id} success" in capsys.readouterr().out
 
 
 def test_ci_dispatch_follow_waits_out_a_running_run_then_times_out(
@@ -1075,14 +1072,14 @@ def test_ci_dispatch_follow_waits_out_a_running_run_then_times_out(
     fake, _root = rig
     repo = _repo(fake)
     fake.push(OWNER, NAME, "main", outcome="success")
-    assert dispatch_flow(repo, trigger="scheduled", ref="main", follow=False) == 18
-    run = trigger_runs(repo, "scheduled")[0]
-    assert follow_run(repo, "scheduled", run, interval=0, timeout=0) == EXIT_TIMEOUT
+    assert dispatch_flow(repo, trigger="audit", ref="main", follow=False) == 18
+    run = trigger_runs(repo, "audit")[0]
+    assert follow_run(repo, "audit", run, interval=0, timeout=0) == EXIT_TIMEOUT
     out = capsys.readouterr().out
-    assert f"waiting: scheduled run {run.id} is queued" in out
+    assert f"waiting: audit run {run.id} is queued" in out
     assert "still queued after 0s" in out
     fake.faults.drop_connections = 50
-    assert follow_run(repo, "scheduled", run, interval=0, timeout=1) == EXIT_UNREACHABLE
+    assert follow_run(repo, "audit", run, interval=0, timeout=1) == EXIT_UNREACHABLE
     assert "giving up" in capsys.readouterr().out
 
 
@@ -1093,27 +1090,27 @@ def test_ci_status_and_logs_read_the_newest_run_of_a_point(
 
     fake, root = rig
     repo = _repo(fake)
-    assert runs_status_flow(repo, root, trigger="scheduled") == EXIT_PENDING
-    assert "no scheduled runs yet" in capsys.readouterr().out
-    logs_flow(repo, root, trigger="scheduled", failed_only=False)
-    assert "no scheduled runs" in capsys.readouterr().out
+    assert runs_status_flow(repo, root, trigger="audit") == EXIT_PENDING
+    assert "no audit runs yet" in capsys.readouterr().out
+    logs_flow(repo, root, trigger="audit", failed_only=False)
+    assert "no audit runs" in capsys.readouterr().out
     main = fake.push(OWNER, NAME, "main", outcome="success")
-    # A pull-request run on a PR is not a scheduled run.
+    # A pull-request run on a PR is not an audit run.
     fake.push(
         OWNER, NAME, git.current_branch(root), outcome="failure", sha=git.head_sha(root)
     )
     fake.settle(OWNER, NAME, git.head_sha(root))
-    dispatch_flow(repo, trigger="scheduled", ref="main", follow=False)
+    dispatch_flow(repo, trigger="audit", ref="main", follow=False)
     capsys.readouterr()
-    assert runs_status_flow(repo, root, trigger="scheduled") == EXIT_PENDING
+    assert runs_status_flow(repo, root, trigger="audit") == EXIT_PENDING
     fake.settle(OWNER, NAME, main)
-    assert runs_status_flow(repo, root, trigger="scheduled") == 0
+    assert runs_status_flow(repo, root, trigger="audit") == 0
     out = capsys.readouterr().out
-    assert "scheduled.yml" in out and "workflow_dispatch" in out and main[:10] in out
-    assert "green: 1 run(s) for the scheduled trigger" in out
-    logs_flow(repo, root, trigger="scheduled", failed_only=False)
+    assert "audit.yml" in out and "workflow_dispatch" in out and main[:10] in out
+    assert "green: 1 run(s) for the audit trigger" in out
+    logs_flow(repo, root, trigger="audit", failed_only=False)
     out = capsys.readouterr().out
-    assert "scheduled.yml / gate: success" in out
+    assert "audit.yml / gate: success" in out
 
 
 def test_ci_runs_lists_recent_and_active_runs_across_branches(
@@ -1432,3 +1429,104 @@ def test_submit_updates_existing_pr_metadata_and_defaults_queue_timeout_to_3600(
         timeout=None,
     )
     assert observed_timeouts == [3600.0]
+
+
+def test_submit_applies_and_reverts_security_warning_banner_and_label(
+    rig: tuple[FakeForge, Path],
+) -> None:
+    """Submit adds CAUTION + security:sensitive without [owners] and reverts cleanly."""
+    from livery.forge import Label, RepoConfig
+    from livery.workshop._governance import (
+        SECURITY_SENSITIVE_LABEL,
+        SECURITY_WARNING_END,
+        SECURITY_WARNING_MARKER,
+    )
+
+    fake, root = rig
+    repo = _repo(fake)
+    # Provision security:sensitive label on repo; note workshop.toml has NO [owners].
+    repo.configure(
+        RepoConfig(
+            labels=(
+                Label(
+                    name=SECURITY_SENSITIVE_LABEL,
+                    color="b60205",
+                    description="security sensitive",
+                ),
+            )
+        )
+    )
+
+    # Touch a privileged CI workflow referencing a protected environment.
+    wf_dir = root / ".github" / "workflows"
+    wf_dir.mkdir(parents=True, exist_ok=True)
+    wf_file = wf_dir / "release.yml"
+    wf_file.write_text(
+        "name: release\njobs:\n  publish:\n    environment: publish\n",
+        encoding="utf-8",
+    )
+    _git(root, "add", ".github/workflows/release.yml")
+    _git(root, "commit", "-qm", "chore: touch release workflow")
+
+    number = _submit(
+        fake,
+        root,
+        title="chore(ci): update release workflow",
+        body="Updates the release pipeline.",
+        armed=False,
+        follow_to_verdict=False,
+    )
+    opened = _pr(fake, number)
+    assert SECURITY_SENSITIVE_LABEL in opened.labels
+    assert SECURITY_WARNING_MARKER in opened.body
+    assert "> [!CAUTION]" in opened.body
+    assert ".github/workflows/release.yml" in opened.body
+    assert "`publish`" in opened.body
+    assert SECURITY_WARNING_END in opened.body
+    assert opened.body.endswith("Updates the release pipeline.")
+
+    # Re-submitting without --sync-pr is idempotent (no duplicate banner).
+    _submit(fake, root, armed=False, follow_to_verdict=False)
+    resubmitted = _pr(fake, number)
+    assert resubmitted.body == opened.body
+    assert resubmitted.body.count(SECURITY_WARNING_MARKER) == 1
+
+    # Reverting the privileged file on a subsequent push strips banner + label
+    # even without --sync-pr!
+    wf_file.unlink()
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "chore: revert workflow edit")
+    _submit(fake, root, armed=False, follow_to_verdict=False)
+    reverted = _pr(fake, number)
+    assert SECURITY_SENSITIVE_LABEL not in reverted.labels
+    assert SECURITY_WARNING_MARKER not in reverted.body
+    assert reverted.body == "Updates the release pipeline."
+
+
+def test_submit_ignores_missing_security_sensitive_label_on_ungoverned_repo(
+    rig: tuple[FakeForge, Path],
+) -> None:
+    """Submit adds the CAUTION banner even when the repo lacks security:sensitive."""
+    from livery.workshop._governance import (
+        SECURITY_SENSITIVE_LABEL,
+        SECURITY_WARNING_MARKER,
+    )
+
+    fake, root = rig
+    # Intentionally do NOT configure security:sensitive label on repo.
+    (root / "setup.sh").write_text("#!/bin/sh\necho changed\n", encoding="utf-8")
+    _git(root, "add", "setup.sh")
+    _git(root, "commit", "-qm", "chore: edit setup script")
+
+    number = _submit(
+        fake,
+        root,
+        title="chore(ci): edit setup.sh",
+        body="Bootstrap tweak.",
+        armed=False,
+        follow_to_verdict=False,
+    )
+    pr = _pr(fake, number)
+    assert SECURITY_SENSITIVE_LABEL not in pr.labels
+    assert SECURITY_WARNING_MARKER in pr.body
+    assert "`setup.sh`" in pr.body

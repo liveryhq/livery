@@ -664,7 +664,7 @@ def test_ci_generation_emits_deploy_jobs_for_normal_local_and_off(
 ) -> None:
     _register_sample_kind_and_provider()
 
-    # Normal mode emits Tier-1 isolated deploy-cloud-a on merge.
+    # Normal mode emits standalone deploy-web.yml with Tier-1 isolated publish.
     root_normal = _write_ws(
         tmp_path / "n",
         '[workspace]\nname = "app"\n'
@@ -672,12 +672,13 @@ def test_ci_generation_emits_deploy_jobs_for_normal_local_and_off(
         '[[destinations.bundle]]\nname = "web"\npath = "dist"\nprovider = "cloud-a"\n',
     )
     files_normal = generate(root_normal)
-    ci_normal = files_normal[".github/workflows/ci.yml"]
-    assert "deploy-cloud-a:" in ci_normal
-    assert "environment: production" in ci_normal
-    assert "deploy-local:" not in ci_normal
+    assert "deploy-cloud-a:" not in files_normal[".github/workflows/ci.yml"]
+    deploy_normal = files_normal[".github/workflows/deploy-web.yml"]
+    assert "publish:" in deploy_normal
+    assert "environment: production" in deploy_normal
+    assert "deploy-local:" not in deploy_normal
 
-    # Local mode suppresses production deploy and emits deploy-local.
+    # Local mode suppresses production publish and emits local deploy job.
     root_local = _write_ws(
         tmp_path / "l",
         '[workspace]\nname = "app"\n'
@@ -686,12 +687,12 @@ def test_ci_generation_emits_deploy_jobs_for_normal_local_and_off(
         '[[destinations.bundle]]\nname = "web"\npath = "dist"\nprovider = "cloud-a"\n',
     )
     files_local = generate(root_local)
-    ci_local = files_local[".github/workflows/ci.yml"]
-    assert "deploy-local:" in ci_local
-    assert "fm ci.run --trigger=merge --job=deploy-local" in ci_local
-    assert "deploy-cloud-a:" not in ci_local
+    deploy_local = files_local[".github/workflows/deploy-web.yml"]
+    assert "deploy:" in deploy_local
+    assert "fm ci.run --trigger=deploy-web --job=deploy" in deploy_local
+    assert "environment: production" not in deploy_local
 
-    # Off mode emits neither.
+    # Off mode emits neither workflow nor deploy job.
     root_off = _write_ws(
         tmp_path / "o",
         '[workspace]\nname = "app"\n'
@@ -700,6 +701,7 @@ def test_ci_generation_emits_deploy_jobs_for_normal_local_and_off(
         '[[destinations.bundle]]\nname = "web"\npath = "dist"\nprovider = "cloud-a"\n',
     )
     files_off = generate(root_off)
+    assert ".github/workflows/deploy-web.yml" not in files_off
     ci_off = files_off[".github/workflows/ci.yml"]
     assert "deploy-cloud-a:" not in ci_off
     assert "deploy-local:" not in ci_off
@@ -922,7 +924,7 @@ def test_merge_synthesizes_package_build_jobs_vars_and_extra_collects(
         Job,
         Trigger,
         _destination_build_slug,
-        _synthesize_package_build_jobs,
+        _owner_buildable_package,
         schedule,
         verify_triggers,
     )
@@ -1008,28 +1010,30 @@ def test_merge_synthesizes_package_build_jobs_vars_and_extra_collects(
         ),
     )
 
-    ci = yaml.safe_load(generate(root)[".github/workflows/ci.yml"])
-    jobs = ci["jobs"]
-    # Both tree-build packages synthesize merge build jobs; release-only & bare do not.
-    assert "build-site" in jobs
-    assert "build-packages-sub-site" in jobs
-    assert "build-lib" not in jobs
-    assert "build-bare" not in jobs
-    assert "fm ci.run --trigger=merge --job=build-site" in str(jobs["build-site"])
+    files = generate(root)
+    main_wf = yaml.safe_load(files[".github/workflows/deploy-main-site.yml"])
+    docs_wf = yaml.safe_load(files[".github/workflows/deploy-docs-site.yml"])
+    plain_wf = yaml.safe_load(files[".github/workflows/deploy-plain-pkg.yml"])
+    bare_wf = yaml.safe_load(files[".github/workflows/deploy-bare-pkg.yml"])
 
-    deploy = jobs["deploy-cloud-site"]
-    assert deploy["needs"] == ["gate", "build-site", "build-packages-sub-site"]
-    assert "needs.gate.result == 'success'" in deploy["if"]
-    assert "needs.build-site.result == 'success'" in deploy["if"]
-    assert "needs.build-packages-sub-site.result == 'success'" in deploy["if"]
+    # Both tree-build packages synthesize Build -> Publish; release-only & bare do not.
+    assert list(main_wf["jobs"]) == ["build", "publish"]
+    assert list(docs_wf["jobs"]) == ["build", "publish"]
+    assert list(plain_wf["jobs"]) == ["publish"]
+    assert list(bare_wf["jobs"]) == ["publish"]
+    assert "fm ci.run --trigger=deploy-main-site --job=build" in str(
+        main_wf["jobs"]["build"]
+    )
+
+    deploy = main_wf["jobs"]["publish"]
+    assert deploy["needs"] == "build"
     dl_steps = [
         step
         for step in deploy["steps"]
         if "download-artifact" in str(step.get("uses", ""))
     ]
-    assert {(s["with"]["pattern"], s["with"]["path"]) for s in dl_steps} == {
-        ("dest-site*", "packages/site/dist"),
-        ("dest-packages-sub-site*", "packages/sub/site/dist"),
+    assert {(s["with"]["name"], s["with"]["path"]) for s in dl_steps} == {
+        ("dest-deploy-main-site", "packages/site/dist"),
     }
     entry_step = next(
         step
@@ -1040,21 +1044,29 @@ def test_merge_synthesizes_package_build_jobs_vars_and_extra_collects(
 
     sched = schedule(root)
     build_entries = [
-        (e.job, e.task, e.args)
-        for e in sched
-        if e.trigger == "merge" and e.task == "build"
+        (e.trigger, e.job, e.task, e.args) for e in sched if e.task == "build"
     ]
-    assert ("build-site", "build", ("packages/site",)) in build_entries
-    assert ("build-packages-sub-site", "build", ("packages/sub/site",)) in build_entries
+    assert (
+        "deploy-main-site",
+        "build",
+        "build",
+        ("packages/site",),
+    ) in build_entries
+    assert (
+        "deploy-docs-site",
+        "build",
+        "build",
+        ("packages/sub/site",),
+    ) in build_entries
 
-    # Local mode also binds deploy-local to build-site.
+    # Local mode also binds deploy to build in standalone deploy-main-site.yml.
     (root / "workshop.toml").write_text(
         (root / "workshop.toml").read_text(encoding="utf-8")
         + '[deploy]\nmode = "local"\nlocal-root = "/srv/deploys"\n',
         encoding="utf-8",
     )
-    ci_local = yaml.safe_load(generate(root)[".github/workflows/ci.yml"])
-    assert "build-site" in ci_local["jobs"]["deploy-local"]["needs"]
+    local_wf = yaml.safe_load(generate(root)[".github/workflows/deploy-main-site.yml"])
+    assert local_wf["jobs"]["deploy"]["needs"] == "build"
 
     # Helper edge cases: verify_triggers on extra_collects, slug collision,
     # no-pkg-roots, ValueError from discover_packages, _auth_clone_url fallback,
@@ -1077,21 +1089,12 @@ def test_merge_synthesizes_package_build_jobs_vars_and_extra_collects(
 
     empty_root = tmp_path / "empty"
     empty_root.mkdir()
-    assert _synthesize_package_build_jobs(empty_root, [], {}) == ((), ())
-    assert _synthesize_package_build_jobs(
-        empty_root,
-        [ResolvedDestination("x", "site", "packages/a/dist", "p", "p", "normal")],
-        {},
-    ) == ((), ())
+    assert _owner_buildable_package(empty_root, "packages/a/dist") == ""
     monkeypatch.setattr(
         "livery.workshop._packages.discover_packages",
         lambda _r: (_ for _ in ()).throw(ValueError("bad pkg")),
     )
-    assert _synthesize_package_build_jobs(
-        root,
-        [ResolvedDestination("x", "site", "packages/site/dist", "p", "p", "normal")],
-        {},
-    ) == ((), ())
+    assert _owner_buildable_package(root, "packages/site/dist") == ""
 
     # Provider vars parsed from TOML declarations.
     _k, parsed_provs = destination_specs_of(
@@ -1249,15 +1252,14 @@ def test_destination_hosts_trigger_and_build_task_validation(tmp_path: Path) -> 
     assert by_name["all-forges"].build_task == "status.collect"
 
 
-def test_scheduled_destination_with_build_task_renders_and_gates_due_jobs(
+def test_scheduled_destination_with_build_task_renders_standalone_workflows(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Scheduled destinations synthesize unprivileged build + Tier-1 deploy jobs."""
+    """Destinations compile into standalone per-target Build -> Publish workflows."""
     import yaml
 
     from livery.workshop._ci_generate import generate
-    from livery.workshop._triggers import due_jobs
 
     register_destination_kind(DestinationKindSpec(kind="bucket"))
     register_destination_provider(
@@ -1289,64 +1291,152 @@ def test_scheduled_destination_with_build_task_renders_and_gates_due_jobs(
         '[forge]\nkind = "github"\nowner = "acme"\n' + body,
     )
     gh_files = generate(gh_root)
-    gh_ci = yaml.safe_load(gh_files[".github/workflows/ci.yml"])
-    gh_sched = yaml.safe_load(gh_files[".github/workflows/scheduled.yml"])
+    assert ".github/workflows/scheduled.yml" not in gh_files
+    gh_site = yaml.safe_load(gh_files[".github/workflows/deploy-site.yml"])
+    gh_status = yaml.safe_load(gh_files[".github/workflows/deploy-status.yml"])
 
-    # Merge workflow deploys only --target=site (not status).
-    merge_deploy = gh_ci["jobs"]["deploy-cloud-r2"]
+    # Push-triggered destination workflow deploys only --target=site (not status),
+    # and watches its compiled self-path + Tier-1 pin path.
+    site_on = gh_site.get("on") or gh_site.get(True)
+    assert ".github/workflows/deploy-site.yml" in site_on["push"]["paths"]
+    assert ".workshop-pins/livery-extensions-cloudflare.txt" in site_on["push"]["paths"]
+    site_publish = gh_site["jobs"]["publish"]
     assert any(
-        "--target=site" in str(step.get("run", "")) for step in merge_deploy["steps"]
+        "--target=site" in str(step.get("run", "")) for step in site_publish["steps"]
     )
     assert not any(
-        "--target=status" in str(step.get("run", "")) for step in merge_deploy["steps"]
+        "--target=status" in str(step.get("run", "")) for step in site_publish["steps"]
     )
 
-    # Scheduled workflow has unprivileged build + Tier-1 isolated deploy.
-    assert "scheduled-build-status" in gh_sched["jobs"]
-    assert "scheduled-deploy-cloud-r2" in gh_sched["jobs"]
-    assert "scheduled-build-status" in gh_sched["jobs"]["due"]["outputs"]
-    assert "scheduled-deploy-cloud-r2" in gh_sched["jobs"]["due"]["outputs"]
-
-    build_job = gh_sched["jobs"]["scheduled-build-status"]
+    # Scheduled destination workflow has real cron, unprivileged build, Tier-1 publish.
+    status_on = gh_status.get("on") or gh_status.get(True)
+    assert "schedule" in status_on
+    build_job = gh_status["jobs"]["build"]
     build_yaml = yaml.safe_dump(build_job)
     assert "CLOUDFLARE_API_TOKEN" not in build_yaml
-    assert "dest-scheduled-status" in build_yaml
+    assert "dest-deploy-status" in build_yaml
     assert "dist/status" in build_yaml
 
-    deploy_job = gh_sched["jobs"]["scheduled-deploy-cloud-r2"]
-    assert deploy_job["needs"] == ["due", "scheduled-build-status"]
-    assert deploy_job["if"] == "needs.due.outputs.scheduled-deploy-cloud-r2 == 'true'"
-    assert deploy_job["environment"] == "cloudflare"
-    deploy_yaml = yaml.safe_dump(deploy_job)
-    assert "CLOUDFLARE_API_TOKEN" in deploy_yaml
-    assert "--kind=r2 --target=status" in deploy_yaml
-    assert "dest-scheduled-status" in deploy_yaml
+    publish_job = gh_status["jobs"]["publish"]
+    assert publish_job["needs"] == "build"
+    assert publish_job["environment"] == "cloudflare"
+    publish_yaml = yaml.safe_dump(publish_job)
+    assert "CLOUDFLARE_API_TOKEN" in publish_yaml
+    assert "--kind=r2 --target=status" in publish_yaml
+    assert "dest-deploy-status" in publish_yaml
 
-    # due_jobs propagates build due state to the isolated deploy job.
-    due_all = due_jobs(gh_root, "scheduled")
-    assert due_all["scheduled-build-status"] is True
-    assert due_all["scheduled-deploy-cloud-r2"] is True
-
-    due_only_status = due_jobs(gh_root, "scheduled", only="status.collect")
-    assert due_only_status["scheduled-build-status"] is True
-    assert due_only_status["scheduled-deploy-cloud-r2"] is True
-
-    due_only_other = due_jobs(gh_root, "scheduled", only="doctor")
-    assert due_only_other["scheduled-build-status"] is False
-    assert due_only_other["scheduled-deploy-cloud-r2"] is False
-
-    # GitLab skips github-actions-only 'site' and renders scheduled jobs cleanly.
+    # GitLab skips github-actions-only 'site' and renders status build/publish cleanly.
     gl_root = _write_ws(
         tmp_path / "gl",
         '[workspace]\nname = "demo"\nextensions = []\n'
         '[forge]\nkind = "gitlab"\nowner = "acme"\n'
         '[ci]\nhost = "gitlab-ci"\n' + body,
     )
-    gl_doc = yaml.safe_load(generate(gl_root)[".gitlab-ci.yml"])
-    assert "deploy-cloud-r2" not in gl_doc
-    assert "scheduled-build-status" in gl_doc
-    assert "scheduled-deploy-cloud-r2" in gl_doc
+    gl_docs = list(yaml.safe_load_all(generate(gl_root)[".gitlab-ci.yml"]))
+    gl_doc = gl_docs[-1]
+    assert "deploy-site.yml:publish" not in gl_doc
+    assert "deploy-status.yml:build" in gl_doc
+    assert "deploy-status.yml:publish" in gl_doc
     assert any(
         "--target=status" in str(line)
-        for line in gl_doc["scheduled-deploy-cloud-r2"]["script"]
+        for line in gl_doc["deploy-status.yml:publish"]["script"]
     )
+
+
+def test_resolution_refuses_more_than_one_active_host_native_destination(
+    tmp_path: Path,
+) -> None:
+    """At most one active normal-mode destination may use a host-native provider."""
+    register_destination_kind(DestinationKindSpec(kind="site", doc="static site"))
+    register_destination_provider(
+        DestinationProviderSpec(
+            name="native-pages",
+            kind="site",
+            hosts=("github-actions", "gitlab-ci"),
+            environment="github-pages",
+            host_native="pages",
+            extension="pages-ext",
+        )
+    )
+    register_destination_provider(
+        DestinationProviderSpec(
+            name="cdn-site",
+            kind="site",
+            environment="cdn",
+            extension="cdn-ext",
+        )
+    )
+
+    # 1. Two active host-native targets refuse clearly.
+    ws_two = _write_ws(
+        tmp_path / "two-native",
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[destinations.site]]\nname = "docs"\npath = "site"\n'
+        'provider = "native-pages"\n'
+        '[[destinations.site]]\nname = "web"\npath = "dist"\n'
+        'provider = "native-pages"\n',
+    )
+    with pytest.raises(
+        _FAILURES,
+        match=r"multiple active destinations resolve to host-native 'pages'.*docs, web",
+    ):
+        resolve_destinations(ws_two)
+
+    # 2. One active + one disabled (enabled = false) succeeds.
+    ws_one_disabled = _write_ws(
+        tmp_path / "one-disabled",
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[destinations.site]]\nname = "docs"\npath = "site"\n'
+        'provider = "native-pages"\n'
+        '[[destinations.site]]\nname = "web"\npath = "dist"\n'
+        'provider = "native-pages"\nenabled = false\n',
+    )
+    resolved = resolve_destinations(ws_one_disabled)
+    assert [(r.name, r.mode) for r in resolved] == [
+        ("docs", "normal"),
+        ("web", "skipped"),
+    ]
+
+    # 3. Two targets on disjoint CI hosts succeed because only one is active per host.
+    ws_disjoint_hosts = _write_ws(
+        tmp_path / "disjoint-hosts",
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[destinations.site]]\nname = "gh-docs"\npath = "site"\n'
+        'provider = "native-pages"\nhosts = ["github-actions"]\n'
+        '[[destinations.site]]\nname = "gl-docs"\npath = "public"\n'
+        'provider = "native-pages"\nhosts = ["gitlab-ci"]\n',
+    )
+    resolved_gh = resolve_destinations(ws_disjoint_hosts)
+    assert [(r.name, r.mode) for r in resolved_gh] == [
+        ("gh-docs", "normal"),
+        ("gl-docs", "skipped"),
+    ]
+
+    # 4. One host-native + one non-host-native site target succeeds.
+    ws_mixed = _write_ws(
+        tmp_path / "mixed",
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[destinations.site]]\nname = "docs"\npath = "site"\n'
+        'provider = "native-pages"\n'
+        '[[destinations.site]]\nname = "web"\npath = "dist"\nprovider = "cdn-site"\n',
+    )
+    assert len(resolve_destinations(ws_mixed)) == 2
+
+    # 5. Under [deploy] mode = "local", multiple targets use local-folder cleanly.
+    local_root = tmp_path / "deploys"
+    ws_local = _write_ws(
+        tmp_path / "local-two",
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        f'[deploy]\nmode = "local"\nlocal-root = "{local_root.as_posix()}"\n'
+        '[[destinations.site]]\nname = "docs"\npath = "site"\n'
+        'provider = "native-pages"\n'
+        '[[destinations.site]]\nname = "web"\npath = "dist"\n'
+        'provider = "native-pages"\n',
+    )
+    resolved_local = resolve_destinations(ws_local)
+    assert [r.mode for r in resolved_local] == ["local", "local"]

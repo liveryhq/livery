@@ -33,7 +33,6 @@ _YAML_SPECIAL_CHARS: frozenset[str] = frozenset(
         "\t",
         "\n",
         "\r",
-        "*",
         "&",
         "!",
         "|",
@@ -72,7 +71,7 @@ def yaml_scalar(value: str) -> str:
     if (
         not value
         or value.lower() in _YAML_KEYWORDS
-        or value[0] in ("-", " ")
+        or value[0] in ("-", " ", "*")
         or value[-1] == " "
         or any(ch in _YAML_SPECIAL_CHARS for ch in value)
     ):

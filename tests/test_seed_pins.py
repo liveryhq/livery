@@ -298,9 +298,12 @@ MOUNTED = (
 #: file generated from the contract.
 COMPOSED = (
     ".gitattributes: livery.workshop:.gitattributes",
+    ".github/workflows/audit.yml: generated",
     ".github/workflows/ci.yml: generated",
+    ".github/workflows/govern.yml: generated",
+    ".github/workflows/maintenance.yml: generated",
     ".github/workflows/release.yml: generated",
-    ".github/workflows/scheduled.yml: generated",
+    ".github/workflows/warm-cache.yml: generated",
     ".gitignore: livery.workshop:.gitignore",
     ".taplo.toml: livery.workshop:.taplo.toml",
     ".vscode/extensions.json: livery.workshop:.vscode/extensions.json,"
@@ -328,9 +331,12 @@ COMPOSED = (
 
 #: The composed files whose bytes are pinned, by their path.
 PINNED = (
+    ".github/workflows/audit.yml",
     ".github/workflows/ci.yml",
+    ".github/workflows/govern.yml",
+    ".github/workflows/maintenance.yml",
     ".github/workflows/release.yml",
-    ".github/workflows/scheduled.yml",
+    ".github/workflows/warm-cache.yml",
     ".vscode/extensions.json",
     ".vscode/settings.json",
     "conanws.yml",

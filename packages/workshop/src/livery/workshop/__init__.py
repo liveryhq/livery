@@ -195,6 +195,10 @@ if TYPE_CHECKING:
     from livery.workshop._ci_context import is_main_push as is_main_push
     from livery.workshop._ci_context import state_store as state_store
     from livery.workshop._ci_generate import DRIVER_DIST as DRIVER_DIST
+    from livery.workshop._ci_generate import (
+        compiled_watch_paths as compiled_watch_paths,
+    )
+    from livery.workshop._ci_tasks import AUDIT_VERDICT_REF as AUDIT_VERDICT_REF
     from livery.workshop._ci_tasks import RECENT_RUNS as RECENT_RUNS
     from livery.workshop._ci_tasks import (
         cancel_superseded_runs as cancel_superseded_runs,
@@ -211,6 +215,7 @@ if TYPE_CHECKING:
         load_contract_unjudged as load_contract_unjudged,
     )
     from livery.workshop._contract import read_contract as read_contract
+    from livery.workshop._contract import unjudged as unjudged
     from livery.workshop._conventional import (
         CONVENTIONAL_TITLE_RE as CONVENTIONAL_TITLE_RE,
     )
@@ -312,21 +317,39 @@ if TYPE_CHECKING:
     from livery.workshop._fragment_engine import receipts_from as receipts_from
     from livery.workshop._governance import GOVERNED_PATHS as GOVERNED_PATHS
     from livery.workshop._governance import SCHEDULE_PREFIX as SCHEDULE_PREFIX
+    from livery.workshop._governance import (
+        SECURITY_SENSITIVE_LABEL as SECURITY_SENSITIVE_LABEL,
+    )
+    from livery.workshop._governance import (
+        SECURITY_WARNING_END as SECURITY_WARNING_END,
+    )
+    from livery.workshop._governance import (
+        SECURITY_WARNING_MARKER as SECURITY_WARNING_MARKER,
+    )
     from livery.workshop._governance import DeclaredFeatures as DeclaredFeatures
     from livery.workshop._governance import DeclaredLabel as DeclaredLabel
     from livery.workshop._governance import DeclaredProtection as DeclaredProtection
     from livery.workshop._governance import (
         GovernanceContribution as GovernanceContribution,
     )
+    from livery.workshop._governance import (
+        apply_security_warning_banner as apply_security_warning_banner,
+    )
     from livery.workshop._governance import assert_configuration as assert_configuration
     from livery.workshop._governance import contract_changed as contract_changed
     from livery.workshop._governance import contract_config as contract_config
+    from livery.workshop._governance import (
+        explain_privileged_diff as explain_privileged_diff,
+    )
     from livery.workshop._governance import extension_governance as extension_governance
     from livery.workshop._governance import governance_entries as governance_entries
     from livery.workshop._governance import governance_paths as governance_paths
     from livery.workshop._governance import place_secret as place_secret
     from livery.workshop._governance import reconcile_schedules as reconcile_schedules
     from livery.workshop._governance import remove_secret as remove_secret
+    from livery.workshop._governance import (
+        render_security_warning_banner as render_security_warning_banner,
+    )
     from livery.workshop._governance import (
         required_context_string as required_context_string,
     )
@@ -336,6 +359,7 @@ if TYPE_CHECKING:
     from livery.workshop._isolated import (
         validate_workshop_version as validate_workshop_version,
     )
+    from livery.workshop._legs import plan_ci as plan_ci
     from livery.workshop._lifecycle import build_release as build_release
     from livery.workshop._lifecycle import current_version as current_version
     from livery.workshop._lifecycle import distributions as distributions
@@ -395,6 +419,7 @@ if TYPE_CHECKING:
     from livery.workshop._proved import PROVED_PARTS as PROVED_PARTS
     from livery.workshop._proved import QUEUE_BATCHES as QUEUE_BATCHES
     from livery.workshop._proved import QUEUE_BRANCH_PREFIX as QUEUE_BRANCH_PREFIX
+    from livery.workshop._proved import TREES as TREES
     from livery.workshop._proved import (
         UNRECORDED_FALLBACK_MODES as UNRECORDED_FALLBACK_MODES,
     )
@@ -410,6 +435,7 @@ if TYPE_CHECKING:
         active_escaped_packages as active_escaped_packages,
     )
     from livery.workshop._proved import base_proved as base_proved
+    from livery.workshop._proved import clear_ratchet_series as clear_ratchet_series
     from livery.workshop._proved import detect_item_escapes as detect_item_escapes
     from livery.workshop._proved import dir_listing_digest as dir_listing_digest
     from livery.workshop._proved import flaky_failing_units as flaky_failing_units
@@ -424,8 +450,12 @@ if TYPE_CHECKING:
     from livery.workshop._proved import (
         item_selection_disabled as item_selection_disabled,
     )
+    from livery.workshop._proved import leave_ratchet_series as leave_ratchet_series
     from livery.workshop._proved import (
         native_tool_versions_for as native_tool_versions_for,
+    )
+    from livery.workshop._proved import (
+        promote_proved_tree_to_main as promote_proved_tree_to_main,
     )
     from livery.workshop._proved import proved_item_keys as proved_item_keys
     from livery.workshop._proved import proved_parts_prefixes as proved_parts_prefixes
@@ -437,6 +467,7 @@ if TYPE_CHECKING:
     from livery.workshop._proved import read_proved_part as read_proved_part
     from livery.workshop._proved import read_proved_tree as read_proved_tree
     from livery.workshop._proved import read_ran_items as read_ran_items
+    from livery.workshop._proved import read_ratchet_series as read_ratchet_series
     from livery.workshop._proved import record_escapes as record_escapes
     from livery.workshop._proved import (
         record_item_observations as record_item_observations,
@@ -482,6 +513,9 @@ if TYPE_CHECKING:
     from livery.workshop._publish import read_manifest as read_manifest
     from livery.workshop._publish import release_manifest_path as release_manifest_path
     from livery.workshop._publish import verify_release as verify_release
+    from livery.workshop._pythons import (
+        gate_pythons_unjudged as gate_pythons_unjudged,
+    )
     from livery.workshop._pythons import python_matrix as python_matrix
     from livery.workshop._pythons import scripts_dir as scripts_dir
     from livery.workshop._pythons import venv_python as venv_python
@@ -606,6 +640,7 @@ if TYPE_CHECKING:
     )
     from livery.workshop._runners import platform_runners as platform_runners
     from livery.workshop._runners import resolve_runner_labels as resolve_runner_labels
+    from livery.workshop._runners import root_runners as root_runners
     from livery.workshop._runners import runner_of_leg as runner_of_leg
     from livery.workshop._runners import suite_runs_on_leg as suite_runs_on_leg
     from livery.workshop._runners import (
@@ -648,6 +683,7 @@ if TYPE_CHECKING:
     from livery.workshop._shard import read_shard_plan as read_shard_plan
     from livery.workshop._shard import read_verified_plan as read_verified_plan
     from livery.workshop._shard import shard_of as shard_of
+    from livery.workshop._shard import write_plan_meta as write_plan_meta
     from livery.workshop._shell import launch_shell as launch_shell
     from livery.workshop._speed import forge_shard_row as forge_shard_row
     from livery.workshop._speed import package_of as package_of
@@ -684,6 +720,7 @@ if TYPE_CHECKING:
     from livery.workshop._tools import undeployed as undeployed
     from livery.workshop._traces import drop_chain as drop_chain
     from livery.workshop._traces import drop_run as drop_run
+    from livery.workshop._traces import record_about as record_about
     from livery.workshop._traces import runs_about as runs_about
     from livery.workshop._triggers import EVERY_RUNNER_LABEL as EVERY_RUNNER_LABEL
     from livery.workshop._triggers import check_legs as check_legs
@@ -724,6 +761,7 @@ __version__ = "0.21.1"
 
 __all__ = [
     "AGENT",
+    "AUDIT_VERDICT_REF",
     "BALANCE_PROPOSALS",
     "CHANGE_SEND",
     "COMPILE_COMMANDS",
@@ -781,6 +819,9 @@ __all__ = [
     "RUNS",
     "RUN_LEGS",
     "SCHEDULE_PREFIX",
+    "SECURITY_SENSITIVE_LABEL",
+    "SECURITY_WARNING_END",
+    "SECURITY_WARNING_MARKER",
     "SELF",
     "SETUP_BRANCH",
     "SIGSTORE_BUNDLE_ASSET",
@@ -791,6 +832,7 @@ __all__ = [
     "SUBMIT_ARM",
     "SYNC_BRANCH_HOOK",
     "TEST_ITEMS",
+    "TREES",
     "TRIGGER_VARIABLE",
     "UNRECORDED_FALLBACK_MODES",
     "VERSION_FILES",
@@ -868,6 +910,7 @@ __all__ = [
     "allowed_runners",
     "answer",
     "apply_project",
+    "apply_security_warning_banner",
     "assert_configuration",
     "available_templates",
     "base_proved",
@@ -888,8 +931,10 @@ __all__ = [
     "checkout_time",
     "ci_changes",
     "ci_run",
+    "clear_ratchet_series",
     "closure",
     "collected",
+    "compiled_watch_paths",
     "connect_forge",
     "continue_on_moved_code",
     "continue_rebase",
@@ -915,6 +960,7 @@ __all__ = [
     "effective_package_runners",
     "elapsed_label",
     "event_payload",
+    "explain_privileged_diff",
     "extension_governance",
     "extension_names",
     "extension_set",
@@ -933,6 +979,7 @@ __all__ = [
     "format_degraded_runners",
     "format_duration",
     "format_manifest_trailer",
+    "gate_pythons_unjudged",
     "generated_header",
     "governance_entries",
     "governance_paths",
@@ -958,6 +1005,7 @@ __all__ = [
     "latest_released",
     "launch_shell",
     "leave_leg_file",
+    "leave_ratchet_series",
     "leave_section",
     "leave_shard",
     "leg_scope",
@@ -997,9 +1045,11 @@ __all__ = [
     "partition",
     "place_secret",
     "placed",
+    "plan_ci",
     "platform_leg",
     "platform_runners",
     "prepare_merge_commit",
+    "promote_proved_tree_to_main",
     "proved_decision",
     "proved_item_keys",
     "proved_parts_prefixes",
@@ -1024,6 +1074,7 @@ __all__ = [
     "read_proved_part",
     "read_proved_tree",
     "read_ran_items",
+    "read_ratchet_series",
     "read_rendered",
     "read_shard",
     "read_shard_plan",
@@ -1031,6 +1082,7 @@ __all__ = [
     "receipt_member",
     "receipts_from",
     "reconcile_schedules",
+    "record_about",
     "record_diagnostic",
     "record_escapes",
     "record_item_observations",
@@ -1048,6 +1100,7 @@ __all__ = [
     "release_tag",
     "remove_secret",
     "render_member",
+    "render_security_warning_banner",
     "required_context_string",
     "resolve_destinations",
     "resolve_registries",
@@ -1055,6 +1108,7 @@ __all__ = [
     "resolve_runner_labels",
     "restack",
     "restore_release_assets",
+    "root_runners",
     "root_set",
     "rows_for_run",
     "run_batched",
@@ -1107,6 +1161,7 @@ __all__ = [
     "tracked_repo_paths",
     "trigger_runs",
     "undeployed",
+    "unjudged",
     "unrecorded_fallback_fingerprint",
     "unrecorded_fallback_mode",
     "upload_release_assets",
@@ -1126,11 +1181,13 @@ __all__ = [
     "workspace_suite",
     "workspace_variables",
     "write_batch_provenance",
+    "write_plan_meta",
 ]
 
 # The module each lazily served name lives in.
 _EXPORTS: dict[str, str] = {
     "AGENT": "livery.workshop._prose",
+    "AUDIT_VERDICT_REF": "livery.workshop._ci_tasks",
     "ActiveForgeConfig": "livery.workshop._forge_config",
     "ArmHandler": "livery.workshop._queries",
     "BALANCE_PROPOSALS": "livery.workshop._queries",
@@ -1240,6 +1297,9 @@ _EXPORTS: dict[str, str] = {
     "ResolvedDestination": "livery.workshop._destinations",
     "RunContext": "livery.workshop._ci_context",
     "SCHEDULE_PREFIX": "livery.workshop._governance",
+    "SECURITY_SENSITIVE_LABEL": "livery.workshop._governance",
+    "SECURITY_WARNING_END": "livery.workshop._governance",
+    "SECURITY_WARNING_MARKER": "livery.workshop._governance",
     "SELF": "livery.workshop._extensions",
     "SETUP_BRANCH": "livery.workshop._new_project",
     "SIGSTORE_BUNDLE_ASSET": "livery.workshop._release_store",
@@ -1254,6 +1314,7 @@ _EXPORTS: dict[str, str] = {
     "SourceReferences": "livery.workshop._packages",
     "SyncBranchHook": "livery.workshop._queries",
     "TEST_ITEMS": "livery.workshop._queries",
+    "TREES": "livery.workshop._proved",
     "TRIGGER_VARIABLE": "livery.workshop._roots",
     "TestRoute": "livery.workshop._packages",
     "ToolReceipt": "livery.workshop._tools",
@@ -1275,6 +1336,7 @@ _EXPORTS: dict[str, str] = {
     "allowed_runners": "livery.workshop._runners",
     "answer": "livery.workshop._queries",
     "apply_project": "livery.workshop._templates",
+    "apply_security_warning_banner": "livery.workshop._governance",
     "assert_configuration": "livery.workshop._governance",
     "available_templates": "livery.workshop._scaffolding",
     "base_proved": "livery.workshop._proved",
@@ -1295,8 +1357,10 @@ _EXPORTS: dict[str, str] = {
     "checkout_time": "livery.workshop._shard",
     "ci_changes": "livery.workshop._quality",
     "ci_run": "livery.workshop._ci_context",
+    "clear_ratchet_series": "livery.workshop._proved",
     "closure": "livery.workshop._composition",
     "collected": "livery.workshop._publish",
+    "compiled_watch_paths": "livery.workshop._ci_generate",
     "connect_forge": "livery.workshop._forge_lane",
     "continue_on_moved_code": "livery.workshop._sync",
     "continue_rebase": "livery.workshop._rebase",
@@ -1323,6 +1387,7 @@ _EXPORTS: dict[str, str] = {
     "effective_package_runners": "livery.workshop._runners",
     "elapsed_label": "livery.workshop._verdict",
     "event_payload": "livery.workshop._ci_context",
+    "explain_privileged_diff": "livery.workshop._governance",
     "extension_governance": "livery.workshop._governance",
     "extension_names": "livery.workshop._extensions",
     "extension_set": "livery.workshop._composition",
@@ -1341,6 +1406,7 @@ _EXPORTS: dict[str, str] = {
     "format_degraded_runners": "livery.workshop._degrade",
     "format_duration": "livery.workshop._degrade",
     "format_manifest_trailer": "livery.workshop._publish",
+    "gate_pythons_unjudged": "livery.workshop._pythons",
     "generated_header": "livery.workshop._provenance",
     "governance_entries": "livery.workshop._governance",
     "governance_paths": "livery.workshop._governance",
@@ -1365,6 +1431,7 @@ _EXPORTS: dict[str, str] = {
     "latest_released": "livery.workshop._versions",
     "launch_shell": "livery.workshop._shell",
     "leave_leg_file": "livery.workshop._metrics",
+    "leave_ratchet_series": "livery.workshop._proved",
     "leave_section": "livery.workshop._metrics",
     "leave_shard": "livery.workshop._shard",
     "leg_scope": "livery.workshop._scope",
@@ -1404,9 +1471,11 @@ _EXPORTS: dict[str, str] = {
     "partition": "livery.workshop._shard",
     "place_secret": "livery.workshop._governance",
     "placed": "livery.workshop._variables",
+    "plan_ci": "livery.workshop._legs",
     "platform_leg": "livery.workshop._shard",
     "platform_runners": "livery.workshop._runners",
     "prepare_merge_commit": "livery.workshop._rebase",
+    "promote_proved_tree_to_main": "livery.workshop._proved",
     "proved_decision": "livery.workshop._quality",
     "proved_item_keys": "livery.workshop._proved",
     "proved_parts_prefixes": "livery.workshop._proved",
@@ -1431,6 +1500,7 @@ _EXPORTS: dict[str, str] = {
     "read_proved_part": "livery.workshop._proved",
     "read_proved_tree": "livery.workshop._proved",
     "read_ran_items": "livery.workshop._proved",
+    "read_ratchet_series": "livery.workshop._proved",
     "read_rendered": "livery.workshop._fragment_engine",
     "read_shard": "livery.workshop._shard",
     "read_shard_plan": "livery.workshop._shard",
@@ -1438,6 +1508,7 @@ _EXPORTS: dict[str, str] = {
     "receipt_member": "livery.workshop._packages",
     "receipts_from": "livery.workshop._fragment_engine",
     "reconcile_schedules": "livery.workshop._governance",
+    "record_about": "livery.workshop._traces",
     "record_diagnostic": "livery.workshop._diagnostics",
     "record_escapes": "livery.workshop._proved",
     "record_item_observations": "livery.workshop._proved",
@@ -1456,6 +1527,7 @@ _EXPORTS: dict[str, str] = {
     "release_tag": "livery.workshop._packages",
     "remove_secret": "livery.workshop._governance",
     "render_member": "livery.workshop._templates",
+    "render_security_warning_banner": "livery.workshop._governance",
     "required_context_string": "livery.workshop._governance",
     "resolve_destinations": "livery.workshop._destinations",
     "resolve_registries": "livery.workshop._registries",
@@ -1463,6 +1535,7 @@ _EXPORTS: dict[str, str] = {
     "resolve_runner_labels": "livery.workshop._runners",
     "restack": "livery.workshop._sync",
     "restore_release_assets": "livery.workshop._release_store",
+    "root_runners": "livery.workshop._runners",
     "root_set": "livery.workshop._extensions",
     "rows_for_run": "livery.workshop._proved",
     "run_batched": "livery.workshop._invoke",
@@ -1513,6 +1586,7 @@ _EXPORTS: dict[str, str] = {
     "tool_receipts": "livery.workshop._tools",
     "trigger_runs": "livery.workshop._ci_tasks",
     "undeployed": "livery.workshop._tools",
+    "unjudged": "livery.workshop._contract",
     "unrecorded_fallback_fingerprint": "livery.workshop._proved",
     "unrecorded_fallback_mode": "livery.workshop._proved",
     "upload_release_assets": "livery.workshop._release_store",
@@ -1532,6 +1606,7 @@ _EXPORTS: dict[str, str] = {
     "workspace_suite": "livery.workshop._packages",
     "workspace_variables": "livery.workshop._variables",
     "write_batch_provenance": "livery.workshop._proved",
+    "write_plan_meta": "livery.workshop._shard",
 }
 
 #: The public packages beneath the root, served whole on first use.

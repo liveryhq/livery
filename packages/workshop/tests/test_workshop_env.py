@@ -1428,10 +1428,10 @@ def test_secret_env_files_write_atomically_with_0600_and_mask_declared_credentia
     import os
     import stat
 
-    from livery.forge import CredentialSpec
     from livery.workshop import _triggers
     from livery.workshop._env_tasks import EnvDelta, env_show, github_persist
     from livery.workshop._envfile import is_secret_name, set_value
+    from livery.workshop._triggers import WorkshopCredentialSpec as CredentialSpec
 
     root = tmp_path / "ws"
     root.mkdir()

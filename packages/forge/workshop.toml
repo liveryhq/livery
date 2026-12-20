@@ -14,4 +14,4 @@ dev-extras = ["github-app", "github-secrets"]
 # The coverage high-water mark the gate enforces, statements and
 # branches together; raise it as the suite grows, lower it only
 # deliberately.
-floor = 87
+floor = 100

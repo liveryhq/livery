@@ -18,6 +18,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "livery-ci>=0.1.0",
     "livery-forge>=0.15.2",
     # The floors on deps the dev toolchain also carries align with
     # the lock: the release train's floor leg shares one venv with

@@ -53,6 +53,7 @@ def app_ini(
     *,
     bind_host: str = "127.0.0.1",
     public_host: str = "localhost",
+    require_signin_view: bool = True,
 ) -> str:
     """Render Gitea ``app.ini`` for *target* on *port* (SQLite, Actions, Packages)."""
     gitea = target.gitea_dir
@@ -91,7 +92,7 @@ def app_ini(
         "\n"
         "[service]\n"
         "DISABLE_REGISTRATION = true\n"
-        "REQUIRE_SIGNIN_VIEW = true\n"
+        f"REQUIRE_SIGNIN_VIEW = {'true' if require_signin_view else 'false'}\n"
         "\n"
         "[actions]\n"
         "ENABLED = true\n"
@@ -193,14 +194,31 @@ def _start_gitea(
     port: int = 0,
     bind_host: str = "127.0.0.1",
     public_host: str = "localhost",
+    require_signin_view: bool = True,
 ) -> tuple[str, int, int]:
     """Start host-mode Gitea unless already running; return ``(url, port, pid)``."""
+    signin_line = f"REQUIRE_SIGNIN_VIEW = {'true' if require_signin_view else 'false'}"
+    other_signin = f"REQUIRE_SIGNIN_VIEW = {'false' if require_signin_view else 'true'}"
+    ini_changed = False
+    if target.app_ini.is_file():
+        ini_text = target.app_ini.read_text("utf-8")
+        if signin_line not in ini_text and other_signin in ini_text:
+            _write_private_text(
+                target.app_ini,
+                ini_text.replace(other_signin, signin_line, 1),
+            )
+            ini_changed = True
     chosen_port = port or target.port
+    pid_file = target.directory / "gitea.pid"
     if chosen_port:
-        pid = read_pid(target.directory / "gitea.pid")
+        pid = read_pid(pid_file)
         existing_url = f"http://{public_host}:{chosen_port}"
-        if pid and ALIVE(pid) and HEALTHY(existing_url):
-            return existing_url, chosen_port, pid
+        if pid and ALIVE(pid):
+            if ini_changed:
+                STOP(pid)
+                pid_file.unlink(missing_ok=True)
+            elif HEALTHY(existing_url):
+                return existing_url, chosen_port, pid
         if port_in_use(chosen_port, host=bind_host):
             fail(
                 f"{target.name}: port {chosen_port} is already in use on {bind_host};"
@@ -223,7 +241,13 @@ def _start_gitea(
     if not target.app_ini.is_file():
         _write_private_text(
             target.app_ini,
-            app_ini(target, chosen_port, bind_host=bind_host, public_host=public_host),
+            app_ini(
+                target,
+                chosen_port,
+                bind_host=bind_host,
+                public_host=public_host,
+                require_signin_view=require_signin_view,
+            ),
         )
     (target.gitea_dir / "data").mkdir(parents=True, exist_ok=True)
     pid = SPAWN(
@@ -376,6 +400,7 @@ def up_host(
     offline: bool = False,
     push_config: bool = True,
     seed_config: bool = True,
+    require_signin_view: bool = True,
 ) -> Forge:
     """Bring *target* up in host mode (Gitea + org + ``workshop-config`` + runners)."""
     if (
@@ -405,6 +430,7 @@ def up_host(
         port=port,
         bind_host=bind_host,
         public_host=public_host,
+        require_signin_view=require_signin_view,
     )
     token = _bootstrap_admin_token(target, gitea_exe, url)
     forge = FORGE_FACTORY(url, token)

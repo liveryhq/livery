@@ -30,3 +30,6 @@ name = "workshop.extensions.typos"
 
 [ci]
 platform-neutral = true
+
+[toolroom]
+requires = ["typos"]

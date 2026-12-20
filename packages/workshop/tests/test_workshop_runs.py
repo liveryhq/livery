@@ -212,20 +212,20 @@ def test_verdict_waits_out_stale_running_jobs_and_fails_on_timeout_or_terminal_r
     # 3. Terminal failure alongside an unsettled job returns red with 0 sleeps.
     sleeps.clear()
     mixed_jobs = (
-        Job(1, "check (macos-latest, 3.14, 3of3)", "running", ""),
+        Job(1, "test (macos-latest, 3.14, 3of3)", "running", ""),
         Job(2, "docs", "completed", "failure"),
     )
     monkeypatch.setattr(repo.checks, "jobs", lambda _rid: mixed_jobs)
     mixed = verdict_flow(
         repo,
-        needs=("check", "docs"),
+        needs=("test", "docs"),
         job="gate",
         settle_interval=1.0,
         settle_timeout=10.0,
         clock=lambda: 0.0,
         sleep=_sleep,
     )
-    assert mixed == ["check (macos-latest, 3.14, 3of3): running", "docs: failure"]
+    assert mixed == ["test (macos-latest, 3.14, 3of3): running", "docs: failure"]
     assert sleeps == []
 
 
@@ -267,46 +267,46 @@ def test_verdict_allows_pull_request_runners_skipped_legs_on_static_matrix(
 
     # 1. Static-matrix PR: linux succeeds, macos/windows skipped -> green.
     pr_jobs = (
-        Job(1, "check (linux, true, 3.14, ubuntu-latest)", "completed", "success"),
-        Job(2, "check (macos, false, 3.14, macos-latest)", "completed", "skipped"),
-        Job(3, "check (windows, false, 3.14, windows-latest)", "completed", "skipped"),
+        Job(1, "test (linux, true, 3.14, ubuntu-latest)", "completed", "success"),
+        Job(2, "test (macos, false, 3.14, macos-latest)", "completed", "skipped"),
+        Job(3, "test (windows, false, 3.14, windows-latest)", "completed", "skipped"),
         Job(4, "docs", "completed", "success"),
         Job(5, "gate", "running", ""),
     )
     monkeypatch.setattr(repo.checks, "jobs", lambda _rid: pr_jobs)
-    assert verdict_flow(repo, needs=("check", "docs"), job="gate", root=ws) == []
+    assert verdict_flow(repo, needs=("test", "docs"), job="gate", root=ws) == []
 
     # 2. Included PR runner (linux) skipped -> still red.
     linux_skipped = (
-        Job(1, "check (linux, true, 3.14, ubuntu-latest)", "completed", "skipped"),
-        Job(2, "check (macos, false, 3.14, macos-latest)", "completed", "skipped"),
+        Job(1, "test (linux, true, 3.14, ubuntu-latest)", "completed", "skipped"),
+        Job(2, "test (macos, false, 3.14, macos-latest)", "completed", "skipped"),
         Job(4, "docs", "completed", "success"),
     )
     monkeypatch.setattr(repo.checks, "jobs", lambda _rid: linux_skipped)
-    assert verdict_flow(repo, needs=("check", "docs"), job="gate", root=ws) == [
-        "check (linux, true, 3.14, ubuntu-latest): skipped"
+    assert verdict_flow(repo, needs=("test", "docs"), job="gate", root=ws) == [
+        "test (linux, true, 3.14, ubuntu-latest): skipped"
     ]
 
     # 3. Only excluded runners present (no PR runner ran) -> still red.
     only_excluded = (
-        Job(2, "check (macos, false, 3.14, macos-latest)", "completed", "skipped"),
-        Job(3, "check (windows, false, 3.14, windows-latest)", "completed", "skipped"),
+        Job(2, "test (macos, false, 3.14, macos-latest)", "completed", "skipped"),
+        Job(3, "test (windows, false, 3.14, windows-latest)", "completed", "skipped"),
         Job(4, "docs", "completed", "success"),
     )
     monkeypatch.setattr(repo.checks, "jobs", lambda _rid: only_excluded)
-    assert verdict_flow(repo, needs=("check", "docs"), job="gate", root=ws) == [
-        "check: no pull-request runner among the run's jobs"
+    assert verdict_flow(repo, needs=("test", "docs"), job="gate", root=ws) == [
+        "test: no pull-request runner among the run's jobs"
     ]
 
     # 4. Excluded runner actually ran and failed -> still red.
     excluded_failed = (
-        Job(1, "check (linux, true, 3.14, ubuntu-latest)", "completed", "success"),
-        Job(2, "check (macos, false, 3.14, macos-latest)", "completed", "failure"),
+        Job(1, "test (linux, true, 3.14, ubuntu-latest)", "completed", "success"),
+        Job(2, "test (macos, false, 3.14, macos-latest)", "completed", "failure"),
         Job(4, "docs", "completed", "success"),
     )
     monkeypatch.setattr(repo.checks, "jobs", lambda _rid: excluded_failed)
-    assert verdict_flow(repo, needs=("check", "docs"), job="gate", root=ws) == [
-        "check (macos, false, 3.14, macos-latest): failure"
+    assert verdict_flow(repo, needs=("test", "docs"), job="gate", root=ws) == [
+        "test (macos, false, 3.14, macos-latest): failure"
     ]
 
     # 5. PR carrying ci:every-runner label: macos/windows skipped -> red.
@@ -317,18 +317,18 @@ def test_verdict_allows_pull_request_runners_skipped_legs_on_static_matrix(
     )
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_file))
     monkeypatch.setattr(repo.checks, "jobs", lambda _rid: pr_jobs)
-    assert verdict_flow(repo, needs=("check", "docs"), job="gate", root=ws) == [
-        "check (macos, false, 3.14, macos-latest): skipped",
-        "check (windows, false, 3.14, windows-latest): skipped",
+    assert verdict_flow(repo, needs=("test", "docs"), job="gate", root=ws) == [
+        "test (macos, false, 3.14, macos-latest): skipped",
+        "test (windows, false, 3.14, windows-latest): skipped",
     ]
     monkeypatch.delenv("GITHUB_EVENT_PATH")
 
     # 6. Push to main (not pull_request): macos/windows skipped -> red.
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
-    assert verdict_flow(repo, needs=("check", "docs"), job="gate", root=ws) == [
-        "check (macos, false, 3.14, macos-latest): skipped",
-        "check (windows, false, 3.14, windows-latest): skipped",
+    assert verdict_flow(repo, needs=("test", "docs"), job="gate", root=ws) == [
+        "test (macos, false, 3.14, macos-latest): skipped",
+        "test (windows, false, 3.14, windows-latest): skipped",
     ]
 
     # 7. Without pull-request-runners narrowing (all runners in PR), skipped -> red.
@@ -345,7 +345,7 @@ def test_verdict_allows_pull_request_runners_skipped_legs_on_static_matrix(
         'required-context = "gate"\n',
         encoding="utf-8",
     )
-    assert verdict_flow(repo, needs=("check", "docs"), job="gate", root=ws) == [
-        "check (macos, false, 3.14, macos-latest): skipped",
-        "check (windows, false, 3.14, windows-latest): skipped",
+    assert verdict_flow(repo, needs=("test", "docs"), job="gate", root=ws) == [
+        "test (macos, false, 3.14, macos-latest): skipped",
+        "test (windows, false, 3.14, windows-latest): skipped",
     ]

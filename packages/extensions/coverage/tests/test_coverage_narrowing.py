@@ -15,7 +15,7 @@ from livery.workshop import (
     head_tree_id,
     state_store,
 )
-from livery.workshop._shard import write_shard_plan
+from livery.workshop._shard import write_plan_meta
 
 
 def _make_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
@@ -84,19 +84,15 @@ def test_combine_union_skips_cleanly_for_no_check_prs(
         pull_request=5,
     )
     tree_id = head_tree_id(work)
-    assert (
-        write_shard_plan(
-            work,
-            "901",
-            {},
-            store=store,
-            narrowed_tier=tier,
-            narrowed_tree=tree_id,
-            skip_check=True,
-            skip_docs=skip_docs,
-        )
-        == ""
-    )
+    assert write_plan_meta(
+        work,
+        "901",
+        {},
+        narrowed_tier=tier,
+        narrowed_tree=tree_id,
+        skip_check=True,
+        skip_docs=skip_docs,
+    ).is_file()
     monkeypatch.setattr(
         "livery.workshop._ci_context.run_context", lambda _env=None: pr_run
     )
@@ -123,43 +119,23 @@ def test_expected_legs_narrows_to_single_runner_for_platform_neutral_pr(
         pull_request=6,
     )
     tree_id = head_tree_id(work)
-    assert (
-        write_shard_plan(
-            work,
-            "902",
-            {"check-ubuntu-latest-3.14": 1},
-            store=store,
-            narrowed_tier="platform-neutral",
-            narrowed_tree=tree_id,
-        )
-        == ""
-    )
+    assert write_plan_meta(
+        work,
+        "902",
+        {"test-ubuntu-latest-3.14": 1},
+        narrowed_tier="platform-neutral",
+        narrowed_tree=tree_id,
+    ).is_file()
 
     every, due = coverage_union.expected_legs(work, pr_run)
     assert every == [
-        "check-ubuntu-latest-3.14",
-        "check-macos-latest-3.14",
-        "check-windows-latest-3.14",
+        "test-ubuntu-latest-3.14",
+        "test-macos-latest-3.14",
+        "test-windows-latest-3.14",
     ]
-    assert due == ["check-ubuntu-latest-3.14"]
+    assert due == ["test-ubuntu-latest-3.14"]
 
-    # Stale tree mismatch falls open to all configured pull-request legs.
-    assert (
-        write_shard_plan(
-            work,
-            "903",
-            {"check-ubuntu-latest-3.14": 1},
-            store=store,
-            narrowed_tier="platform-neutral",
-            narrowed_tree="0" * 40,
-        )
-        == ""
-    )
-    stale_run = dataclasses.replace(pr_run, run_id="903")
-    _every_stale, due_stale = coverage_union.expected_legs(work, stale_run)
-    assert due_stale == every
-
-    # Platform-neutral livery-queue/* push also honors plan/<run_id> narrowing.
+    # Platform-neutral livery-queue/* push also honors plan-meta narrowing.
     queue_run = RunContext(
         forge="github",
         run_id="902",
@@ -169,7 +145,19 @@ def test_expected_legs_narrows_to_single_runner_for_platform_neutral_pr(
     )
     every_q, due_q = coverage_union.expected_legs(work, queue_run)
     assert every_q == every
-    assert due_q == ["check-ubuntu-latest-3.14"]
+    assert due_q == ["test-ubuntu-latest-3.14"]
+
+    # Stale tree mismatch falls open to all configured pull-request legs.
+    assert write_plan_meta(
+        work,
+        "903",
+        {"test-ubuntu-latest-3.14": 1},
+        narrowed_tier="platform-neutral",
+        narrowed_tree="0" * 40,
+    ).is_file()
+    stale_run = dataclasses.replace(pr_run, run_id="903")
+    _every_stale, due_stale = coverage_union.expected_legs(work, stale_run)
+    assert due_stale == every
 
 
 def test_coverage_batch_branch_reuses_member_bases_and_batch_member_fast_exits(
@@ -212,7 +200,6 @@ def test_coverage_batch_branch_reuses_member_bases_and_batch_member_fast_exits(
                 members=(1, 2),
                 member_bases=("feat/pr-a", "feat/pr-b"),
             ),
-            store=store,
         )
         == ""
     )
@@ -258,20 +245,16 @@ def test_coverage_batch_branch_reuses_member_bases_and_batch_member_fast_exits(
         ref="refs/heads/main",
         head_sha=sha,
     )
-    assert (
-        write_shard_plan(
-            work,
-            "905",
-            {},
-            store=store,
-            verified_tree=tree_id,
-            verified_branch=git.slug(batch_branch),
-            verified_run="904",
-            verified_kind="batch-member",
-            verified_superseded=True,
-        )
-        == ""
-    )
+    assert write_plan_meta(
+        work,
+        "905",
+        {},
+        verified_tree=tree_id,
+        verified_branch=git.slug(batch_branch),
+        verified_run="904",
+        verified_kind="batch-member",
+        verified_superseded=True,
+    ).is_file()
     monkeypatch.setattr(
         "livery.workshop._ci_context.run_context", lambda _env=None: main_run
     )
@@ -288,8 +271,7 @@ def test_coverage_batch_branch_reuses_member_bases_and_batch_member_fast_exits(
             branch=batch_branch,
             run_id="904",
             sha=sha,
-            legs=("check-ubuntu-latest-3.14",),
-            store=store,
+            legs=("test-ubuntu-latest-3.14",),
         )
         == ""
     )
@@ -401,7 +383,7 @@ def test_persist_partial_legs_saves_passing_branch_records_without_clobbering(
     work, store = _make_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     sha = git.head_sha(work)
-    mac_leg = "check-macos-latest-3.14"
+    mac_leg = "test-macos-latest-3.14"
 
     unit_path = "packages/site/tests/test_site.py"
     part = coverage_format.Part(
@@ -463,7 +445,7 @@ def test_persist_partial_legs_saves_passing_branch_records_without_clobbering(
     )
     coverage_union.persist_partial_legs(work, pr_run, (mac_leg,))
     out = capsys.readouterr().out
-    assert "coverage record (partial): feat/x/check-macos-latest-3.14: saved 1" in out
+    assert "coverage record (partial): feat/x/test-macos-latest-3.14: saved 1" in out
     rec = coverage_record.recorded(work, leg=mac_leg, base="feat/x")
     assert unit_path in rec.units and rec.units[unit_path].run == "100"
 
@@ -510,7 +492,7 @@ def test_persist_partial_legs_saves_passing_branch_records_without_clobbering(
     )
 
     # Non-matching platform list or unreadable run_legs / own record / put failure.
-    coverage_union.persist_partial_legs(work, pr_run, ("check-ubuntu-latest-3.14",))
+    coverage_union.persist_partial_legs(work, pr_run, ("test-ubuntu-latest-3.14",))
     with monkeypatch.context() as mp:
         mp.setattr(coverage_record, "run_legs", lambda _r, _run: ([], "boom"))
         coverage_union.persist_partial_legs(work, pr_run, (mac_leg,))
@@ -538,7 +520,7 @@ def test_planned_top_up_items_reports_uncached_items_for_shard_sizing(
     work, store = _make_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     sha = git.head_sha(work)
-    mac_leg = "check-macos-latest-3.14"
+    mac_leg = "test-macos-latest-3.14"
 
     pkg_dir = work / "packages" / "site"
     (pkg_dir / "tests").mkdir(parents=True, exist_ok=True)
@@ -645,7 +627,7 @@ def test_recorded_load_facts_false_skips_facts_reads_and_validates_missing(
     work, store = _make_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     sha = git.head_sha(work)
-    leg = "check-macos-latest-3.14"
+    leg = "test-macos-latest-3.14"
     run = RunContext(
         "github",
         "300",
@@ -801,7 +783,7 @@ def test_leg_sizes_cache_and_top_up_early_exit_and_item_fetches(
         sha,
         base_ref="main",
         head_ref="feat/early",
-        leg="check-ubuntu-latest-3.14",
+        leg="test-ubuntu-latest-3.14",
     )
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda *_a: pr_run)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -815,7 +797,7 @@ def test_leg_sizes_cache_and_top_up_early_exit_and_item_fetches(
         yield None
 
     monkeypatch.setattr(git, "remote_snapshot", _spy_snap)
-    all_named = LegScope("affected", ("packages/site",), leg="check-ubuntu-latest-3.14")
+    all_named = LegScope("affected", ("packages/site",), leg="test-ubuntu-latest-3.14")
     assert coverage_leg.top_up(work, (pkg_off,), all_named) == all_named
     assert snapshots == []
 
@@ -907,7 +889,8 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         'main-check = "always"\naffected-legs = true\n[tests]\nselection = "off"\n',
         '[workspace]\nname = "d"\n[ci]\nrunners = ["ubuntu-latest"]\n'
         'main-check = "always"\n[tests]\nselection = "on"\n',
-        '[workspace]\nname = "d"\n[ci]\nrunners = ["ubuntu-latest"]\n'
+        '[workspace]\nname = "d"\nextensions = ["queue"]\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\n'
         'main-check = "never"\n[tests]\nselection = "off"\n',
         '[workspace]\nname = "d"\n[ci]\nrunners = ["ubuntu-latest"]\n'
         'optional-runners = ["gpu"]\nmain-check = "if-unproved"\n'
@@ -955,8 +938,8 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
     )
     pkgs_off = discover_packages(work)
     sha = git.head_sha(work)
-    ubu_leg = "check-ubuntu-latest-3.14"
-    mac_leg = "check-macos-latest-3.14"
+    ubu_leg = "test-ubuntu-latest-3.14"
+    mac_leg = "test-macos-latest-3.14"
     pr_run = RunContext(
         "github",
         "400",

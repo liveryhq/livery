@@ -370,6 +370,8 @@ def test_an_older_squash_is_dispatched_at_itself_with_a_named_driver(
 
 
 def test_the_rendered_release_workflow_carries_the_driver_pin(tmp_path: Path) -> None:
+    import yaml
+
     from livery.workshop._ci_generate import generate
 
     (tmp_path / "workshop.toml").write_text(
@@ -383,13 +385,21 @@ def test_the_rendered_release_workflow_carries_the_driver_pin(tmp_path: Path) ->
         for path, body in rendered.items()
         if path.endswith("/workflows/release.yml")
     )
-    assert "      workshop:\n" in release
-    assert 'default: ""' in release
+    doc = yaml.safe_load(release)
+    on_block = doc.get("on") or doc.get(True)
+    workshop_input = on_block["workflow_dispatch"]["inputs"]["workshop"]
+    assert workshop_input["required"] is False
+    assert workshop_input.get("default", "") == ""
     # The pin is a verb that decides for itself on an empty input: no
     # condition in the shell.
-    assert release.count("- name: Pin the driver") == 1  # the build job
-    assert "WORKSHOP_DRIVER: ${{ inputs.workshop }}" in release
-    assert release.count('fm release.driver --workshop="$WORKSHOP_DRIVER"') == 1
+    pin_steps = [
+        step
+        for step in doc["jobs"]["build"]["steps"]
+        if step.get("name") == "Pin release driver"
+    ]
+    assert len(pin_steps) == 1
+    assert pin_steps[0]["env"]["WORKSHOP_DRIVER"] == "${{ inputs.workshop }}"
+    assert pin_steps[0]["run"] == 'fm release.driver --workshop="$WORKSHOP_DRIVER"'
     assert 'inputs.workshop }}"' not in release
     assert "if: inputs.workshop" not in release
     assert "uv pip install" not in release
@@ -697,3 +707,78 @@ def test_concurrent_disjoint_waves_dispatch_both_without_conflict(
     _git(root, "push", "-q", "origin", "packages/alpha/v1.0.0")
     (done_line,) = dispatch_flow(root, repo, timeout=5, interval=0.05)
     assert "every receipt is cut" in done_line
+
+
+def test_wave_matching_and_failed_wave_at_match_both_push_and_workflow_dispatch(
+    rig: tuple[FakeForge, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wave helpers and dispatch_flow match direct push release waves too."""
+    from livery.extensions.workflow import _release_driver
+    from livery.forge import Run
+
+    fake, root = rig
+    squash = _stamp(root, fake, ("thing", "1.2.0"))
+    fake.settle(OWNER, NAME, squash)
+    repo = fake.repository(OWNER, NAME)
+
+    # 1. Direct `push` release.yml run still in flight is recognized by _wave_runs,
+    # await_wave, and dispatch_flow (preventing double dispatch).
+    push_live = Run(
+        id=9001,
+        workflow=".github/workflows/release.yml",
+        event="push",
+        head_sha=squash,
+        ref="main",
+        status="running",
+        conclusion="",
+        url="https://example.invalid/runs/9001",
+    )
+    ci_push = Run(
+        id=9000,
+        workflow=".github/workflows/ci.yml",
+        event="push",
+        head_sha=squash,
+        ref="main",
+        status="completed",
+        conclusion="success",
+        url="",
+    )
+    runs_pool: list[Run] = [push_live, ci_push]
+    monkeypatch.setattr(repo.checks, "runs", lambda **_kw: tuple(runs_pool))
+
+    assert _release_driver._wave_runs(repo) == (push_live,)
+    assert await_wave(repo, before=set(), timeout=1, interval=0.05) == 9001
+    (line,) = dispatch_flow(root, repo)
+    assert "the wave is already in flight: run 9001" in line
+
+    # 2. Failed direct `push` release.yml run at squash is detected by _failed_wave_at
+    # and suppresses automatic re-dispatch (preserving the no-infinite-retry rule).
+    push_failed = Run(
+        id=9001,
+        workflow=".github/workflows/release.yml",
+        event="push",
+        head_sha=squash,
+        ref="main",
+        status="completed",
+        conclusion="failure",
+        url="https://example.invalid/runs/9001",
+    )
+    runs_pool[:] = [push_failed, ci_push]
+    assert _release_driver._failed_wave_at(root, repo, squash) == push_failed
+    first, _second = dispatch_flow(root, repo)
+    assert f"a wave already ran at {squash[:12]} and ended failure: run 9001" in first
+
+    # 3. Both `push` and `workflow_dispatch` failed runs are compared and newest wins.
+    dispatch_failed = Run(
+        id=9002,
+        workflow=".github/workflows/release.yml",
+        event="workflow_dispatch",
+        head_sha=squash,
+        ref="main",
+        status="completed",
+        conclusion="failure",
+        url="https://example.invalid/runs/9002",
+    )
+    runs_pool[:] = [dispatch_failed, push_failed, ci_push]
+    assert _release_driver._failed_wave_at(root, repo, squash) == dispatch_failed

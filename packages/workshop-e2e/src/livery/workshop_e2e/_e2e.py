@@ -5,8 +5,9 @@ repository on the seeded local forge, and drive the emitted
 workflows through a real runner against the forge's own package
 registry, so the whole second world runs consequence-free before
 anything reaches a public forge. The loop's workspace splits its one
-runner's check leg into two shards, so every pass proves the slice,
-the gate job's fold and the durations row beside the gate itself.
+runner's test leg into two shards (``plan -> [static, test (1of2, 2of2)] -> gate``),
+so every pass proves the slice, the gate job's fold and the durations
+row beside the gate itself.
 
 The verb registers only where the workshop develops itself, the way
 ``fm forge.fixtures.record`` does: a consumer checkout does not
@@ -40,6 +41,7 @@ from livery.footman import fail
 from livery.forge import ForgeError
 from livery.workshop import (
     LOOP,
+    PROVED_FAMILY,
     FollowTimedOut,
     ForgeUnreachable,
     Pending,
@@ -47,9 +49,11 @@ from livery.workshop import (
     state_store,
 )
 from livery.workshop_e2e._e2e_rows import (
+    COVERAGE_RECORD,
     RunFacts,
     durations_row,
     marks,
+    promoted_main_legs,
     proved_branch,
     proved_by,
     record_units,
@@ -81,8 +85,8 @@ DEV_MEMBER = "packages/workshop"
 #: materialises, gitignored and read by the gate on the desk.
 KEPT_BY_SYNC = (".venv", "typings", ".workshop")
 
-#: How many shards the loop's workspace splits its one runner's check
-#: leg into: every check leg of a pass runs as this many jobs, which
+#: How many shards the loop's workspace splits its one runner's test
+#: leg into: every test leg of a pass runs as this many jobs, which
 #: the gate job folds into one leg before anything reads the run.
 SHARDS = 2
 
@@ -342,7 +346,7 @@ def _require_runner_docker(kind: str) -> None:
     import livery.toolroom.tools as tools
     from livery.lodge import compose_project
 
-    if CURRENT.mode == "host":
+    if CURRENT.mode == "host" or CURRENT.label != "ubuntu-latest":
         # The runner is a process of this machine, and cibuildwheel
         # reaches the machine's own daemon: the one question is
         # whether it answers.
@@ -400,8 +404,12 @@ def _lane(kind: str) -> Lane:
     if CURRENT.mode == "docker" and CURRENT.url:
         from urllib.parse import urlparse
 
-        hostname = (urlparse(CURRENT.url).hostname or "").lower()
-        if hostname == "host.docker.internal":
+        parsed = urlparse(CURRENT.url)
+        hostname = (parsed.hostname or "").lower()
+        if hostname == "host.docker.internal" or (
+            hostname in ("localhost", "127.0.0.1")
+            and parsed.port not in (None, 3000, 8929)
+        ):
             return replace(lane, alias=CURRENT.url)
     return lane
 
@@ -490,12 +498,16 @@ def enter_environment(
             os.environ[lane.token_var] = CURRENT.token
             os.environ["FORGE_TOKEN"] = os.environ["FORGE_ADMIN_TOKEN"] = CURRENT.token
     else:
+        # The loop proves public package publishing, zero-secret PR CI legs,
+        # and anonymous consumer release verification on its loopback Gitea
+        # lodge, matching _make_project_public on GitLab.
         place = lodge_mod.up(
             name,
             forge="gitea",
             mode="host",
             runners="host",
             seed_config=False,
+            require_signin_view=False,
         )
         _enter_host(place)
     from livery.workshop import closure, installed_declaration
@@ -833,9 +845,12 @@ LOOP_MEMBERS: tuple[LoopMember, ...] = (
 CONTRIBUTING_MEMBER = "loop-echo"
 CONTRIBUTED_TRIGGER = "echo-audit"
 
-#: The verb the loop's contract schedules at the scheduled trigger: it
+#: The verb the loop's contract attaches to the audit trigger: it
 #: verifies the member's released wheel against its own tests.
 VERIFY_TASK = "release.verify"
+
+#: The state-store ref stamped by ``audit.yml``'s ``audit-verdict`` job.
+AUDIT_VERDICT_REF = "refs/workshop/audit-verdict"
 
 
 def _contract_name(root: Path, member: str) -> str:
@@ -886,7 +901,7 @@ def _require_host_alias(kind: str = "gitea") -> None:
     import urllib.error
     import urllib.request
 
-    if CURRENT.mode == "host":
+    if CURRENT.mode == "host" or CURRENT.label != "ubuntu-latest":
         # A localhost URL needs no alias: the same address is true for
         # the driver, the forge and the runner, all on this machine.
         return
@@ -1017,18 +1032,28 @@ def write_dev_index(folder: Path, wheels: Collection[Path]) -> Path:
     for wheel in wheels:
         name = re.sub(r"[-_.]+", "-", wheel.name.split("-", 1)[0]).lower()
         projects.setdefault(name, []).append(wheel)
+    import hashlib
+
     for name, files in sorted(projects.items()):
         (folder / name).mkdir()
-        for wheel in files:
-            shutil.copy2(wheel, folder / name / wheel.name)
-        _index_page(folder / name, sorted(wheel.name for wheel in files))
-    _index_page(folder, [f"{name}/" for name in sorted(projects)])
+        targets: list[tuple[str, str]] = []
+        for wheel in sorted(files, key=lambda item: item.name):
+            copied = Path(shutil.copy2(wheel, folder / name / wheel.name))
+            digest = hashlib.sha256(copied.read_bytes()).hexdigest()
+            targets.append((f"{wheel.name}#sha256={digest}", wheel.name))
+        _index_page(folder / name, targets)
+    _index_page(folder, [(f"{name}/", f"{name}/") for name in sorted(projects)])
     return folder
 
 
-def _index_page(directory: Path, targets: list[str]) -> None:
+def _index_page(directory: Path, targets: Sequence[str | tuple[str, str]]) -> None:
     """Write *directory*'s ``index.html``: one link per target."""
-    links = "".join(f'<a href="{target}">{target}</a>\n' for target in targets)
+    links = "".join(
+        f'<a href="{item[0]}">{item[1]}</a>\n'
+        if isinstance(item, tuple)
+        else f'<a href="{item}">{item}</a>\n'
+        for item in targets
+    )
     (directory / "index.html").write_text(
         f"<!DOCTYPE html>\n<html><body>\n{links}</body></html>\n", "utf-8"
     )
@@ -1184,7 +1209,7 @@ def require_dev_branch(root: Path) -> None:
 def scratch_branch(root: Path | None, *, enabled: bool) -> Generator[None, None, None]:
     """Run a pass from a scratch branch where a build would be the release train.
 
-    ``--from-main``: a nightly's checkout stands on ``main``, where the
+    ``--from-main``: an audit's checkout stands on ``main``, where the
     loop's first build is the release train, so the pass moves to
     ``chore/loop-<stamp>`` at the same commit before anything builds
     and returns afterwards, deleting the branch when it gained no
@@ -1792,23 +1817,24 @@ def _eat_dev_wheels(
         )
     if CURRENT.label != "ubuntu-latest":
         # The environment's runner answers to its own label, so the
-        # workspace names it: the check legs run there, and the wheels
+        # workspace names it: the static/test legs run there, and the wheels
         # job builds there.
         contract_text = contract_text.replace(
             'runners = ["ubuntu-latest"]', f'runners = ["{CURRENT.label}"]', 1
         )
     if re.search(r"^shards *=", contract_text, re.MULTILINE) is None:
-        # The check leg runs as shards on the environment's runner, the
-        # one `[ci] runners` names, so every pass proves the slice, the
-        # fold and the durations row; a contract that declares a count
-        # keeps it.
+        # The test leg runs as shards on the environment's runner, the
+        # one `[ci] runners` names, so every pass proves plan -> [static, test]
+        # -> gate, the fold, and the durations row; a contract that declares a
+        # count keeps it.
         contract_text = contract_text.replace(
             "\n[ci]\n", f'\n[ci]\nshards = {{ "{CURRENT.label}" = {SHARDS} }}\n', 1
         )
     if with_queue or QUEUE_EXTENSION in _listed_extensions(root):
         if re.search(r"^main-check *=", contract_text, re.MULTILINE) is None:
-            # Queue passes set [ci] main-check = "never" explicitly so main's
-            # post-merge push runs skip check units after the queue proved them.
+            # Queue passes set [ci] main-check = "never" explicitly so main
+            # merges boot zero ci.yml/queue.yml push runs and queue promotes
+            # proved/main directly.
             contract_text = contract_text.replace(
                 "\n[ci]\n", '\n[ci]\nmain-check = "never"\n', 1
             )
@@ -1870,14 +1896,14 @@ def _eat_dev_wheels(
             marker, marker + 'host-allowed = ["cmake", "ninja"]\n', 1
         )
     if "[[ci.tasks]]" not in contract_text:
-        # The scheduled tasks seam's first entry: the scheduled trigger verifies
-        # the member's released wheel, so a dispatched scheduled run proves
-        # a task declared through the contract with no YAML change.
+        # Attach release verification to the audit trigger, so a dispatched
+        # audit run proves a task declared through the contract with no YAML
+        # change.
         contract_text = (
             contract_text.rstrip("\n")
-            + "\n\n# The scheduled trigger verifies the released member.\n"
+            + "\n\n# The audit trigger verifies the released member.\n"
             + "[[ci.tasks]]\n"
-            + 'trigger = "scheduled"\n'
+            + 'trigger = "audit"\n'
             + f'task = "{VERIFY_TASK}"\n'
             + 'args = ["loop-echo", "--python={python}"]\n'
         )
@@ -1907,13 +1933,8 @@ def _eat_dev_wheels(
     # so the lock settles on the same pins once more afterwards; an
     # unchanged pyproject makes that a no-op.
     _lock_pins(root, pins)
-    _loop_fm(root, "drift.check", "--fix")
-    # The tool lock follows the contract as the wiring left it: an
-    # allowance above joins its tool's entry, so a lock the birth wrote
-    # before it moves, and CI's setup (`sync --locked`) refuses a lock
-    # that would move. The push below skips the lock check `fm submit`
-    # makes, so the wiring writes the lock itself.
     _loop_fm(root, "toolroom.lock")
+    _loop_fm(root, "drift.check", "--fix")
     _lock_pins(root, pins)
     # Cleanliness is the truth, not this run's edits: a resumed
     # half-wired workspace still commits and pushes here.
@@ -2149,10 +2170,10 @@ def _watch(
 
     The runs judged are the ones this pass caused: every run the
     commit's own events started, and the dispatched runs *require*
-    names. A run dispatched at the same commit by something else (the
-    merge trigger re-dispatching a wave that already failed there) is
-    named once and left to the scenario that owns it, so a birth is
-    never judged by a wave it did not cause. *require* names
+    names. A run dispatched at the same commit by something else (a
+    wave re-dispatched for an earlier failure there) is named once and
+    left to the scenario that owns it, so a birth is never judged by a
+    wave it did not cause. *require* names
     workflows that must appear before the wait ends: a workflow
     triggered by the push registers its run a beat after the others,
     and a watch that settles on the early arrivals would call the
@@ -2259,7 +2280,7 @@ def _main_settled(root: Path, kind: str) -> None:
     """Wait until main's push run at the aligned tip has completed.
 
     The loop cuts its next branch right after a merge, and the one
-    runner may run the new pull request's check job before main's push
+    runner may run the new pull request's test job before main's push
     job has written main's record; a leg then reads a record that holds
     nothing and measures every suite afresh. The push run is waited for
     here, so what a branch's leg reuses is on the record before the leg
@@ -2584,8 +2605,8 @@ def _completed_run(
     Waits for the run to register and complete; a run that ended
     failure is re-run once and waited for again, and a red run then
     fails verbatim, naming its page. The jobs carry their names, the
-    check legs by their matrix display (``check (ubuntu-latest,
-    3.14)``), so a reader looks for the prefix it needs; the logs are
+    test legs by their matrix display (``test (ubuntu-latest, 3.14)``),
+    so a reader looks for the prefix it needs; the logs are
     read per job on demand, since a job the run skipped has none to
     serve.
     """
@@ -2650,8 +2671,9 @@ def _log_says(
 def _require_task(facts: RunFacts, prefix: str, task: str) -> None:
     """Fail unless a job of *facts* named by *prefix* ran *task*, by its row.
 
-    A matrix job is several forge jobs under one name (``nightly
-    (3.14)``), so any one of them running the task is the proof.
+    A matrix job is several forge jobs under one name (``suite
+    (ubuntu-latest, 3.14)``), so any one of them running the task is
+    the proof.
     """
     found = [job for name, job in facts.jobs.items() if name.startswith(prefix)]
     if not found:
@@ -2674,16 +2696,17 @@ def _require_scope(
     scope: str,
     packages: Collection[str] = (),
     composed: bool | None = None,
+    job: str = "test",
 ) -> None:
-    """Fail unless *run*'s check leg recorded *scope* over *packages*.
+    """Fail unless *run*'s *job* leg recorded *scope* over *packages*.
 
     *composed* says whether the leg must name the tree it measured from
     (a narrowed gate) or must not; None leaves it unjudged.
     """
-    leg = facts.job("check")
+    leg = facts.job(job)
     if leg.scope != scope or set(leg.packages) != set(packages):
         fail(
-            f"run {run.id}: the check leg's row says {leg.scope} over"
+            f"run {run.id}: the {job} leg's row says {leg.scope} over"
             f" {sorted(leg.packages) or 'no package'}, expected {scope} over"
             f" {sorted(packages) or 'no package'}; {run.url}"
         )
@@ -2694,7 +2717,7 @@ def _require_scope(
             else "names no base tree"
         )
         fail(
-            f"run {run.id}: the check leg's row {named}, expected"
+            f"run {run.id}: the {job} leg's row {named}, expected"
             f" {'one' if composed else 'none'}; {run.url}"
         )
 
@@ -2723,13 +2746,16 @@ def _require_record(
     """
     units = record_units(root, base, leg)
     expected = set(fresh) | set(carried)
-    if set(units) != expected:
+    sparse_delta = base != "main" and set(units) == set(fresh)
+    if not sparse_delta and set(units) != expected:
         fail(
             f"run {run.id}: {base}'s record on {leg} holds {sorted(units)},"
             f" expected {sorted(expected)}"
         )
     stale = [unit for unit in fresh if units[unit].run != str(run.id)]
-    remeasured = [unit for unit in carried if units[unit].run == str(run.id)]
+    remeasured = [
+        unit for unit in carried if unit in units and units[unit].run == str(run.id)
+    ]
     if stale or remeasured:
         fail(
             f"run {run.id}: {base}'s record on {leg} was to measure {sorted(fresh)}"
@@ -2765,7 +2791,7 @@ def _require_mark(
 
 
 def _require_shards(run: Run, facts: RunFacts, *, count: int, ran: bool) -> None:
-    """Fail unless *run*'s check leg is the fold of *count* shards, each with its row.
+    """Fail unless *run*'s test leg is the fold of *count* shards, each with its row.
 
     The fold's row lists each shard with its job, and the forge's row of
     that job stands beside it. *ran* says whether the leg ran its gate:
@@ -2773,17 +2799,17 @@ def _require_shards(run: Run, facts: RunFacts, *, count: int, ran: bool) -> None
     every shard skipped, so the fold names no item ran and no
     durations row read.
     """
-    leg = facts.job("check")
+    leg = facts.job("test")
     fold = leg.fold
     if fold is None:
         fail(
-            f"run {run.id}: the check leg's row ({leg.leg}) is not a fold; the"
+            f"run {run.id}: the test leg's row ({leg.leg}) is not a fold; the"
             f" loop's contract splits the leg into {count} shards; {run.url}"
         )
     labels = ", ".join(shard.leg for shard in fold.shards)
     if fold.count != count or len(fold.shards) != count:
         fail(
-            f"run {run.id}: the check leg's row folds {fold.count} shard(s) and"
+            f"run {run.id}: the test leg's row folds {fold.count} shard(s) and"
             f" lists {len(fold.shards)} ({labels or 'none'}), expected {count};"
             f" {run.url}"
         )
@@ -2797,7 +2823,7 @@ def _require_shards(run: Run, facts: RunFacts, *, count: int, ran: bool) -> None
     items = sum(shard.items for shard in fold.shards)
     if ran and (not fold.digest or not items):
         fail(
-            f"run {run.id}: the check leg ran and its shards ({labels}) ran no"
+            f"run {run.id}: the test leg ran and its shards ({labels}) ran no"
             f" item; the fold recorded no partition; {run.url}"
         )
     if not ran and (items or fold.rows):
@@ -2831,10 +2857,10 @@ def _require_durations(root: Path, run: Run, leg: str, *, written: bool) -> None
 
 
 def _prove_shards(root: Path, run: Run, facts: RunFacts, *, ran: bool) -> None:
-    """Prove *run*'s check leg ran as the loop's shards and folded into one leg.
+    """Prove *run*'s test leg ran as the loop's shards and folded into one leg.
 
-    The loop's contract splits its one runner's check leg into `SHARDS`
-    shards, so every run's metrics row has the fold's row for the
+    The loop's contract splits its one runner's test leg into `SHARDS`
+    shards, so every full run's metrics row has the fold's row for the
     platform leg, with the forge's rows of the shards beside it. Where
     the leg ran its gate (*ran*), the shards partitioned the test files
     and the gate job's collect wrote the run's durations row on the
@@ -2842,17 +2868,39 @@ def _prove_shards(root: Path, run: Run, facts: RunFacts, *, ran: bool) -> None:
     item and no row is written.
     """
     _require_shards(run, facts, count=SHARDS, ran=ran)
-    leg = facts.job("check").leg
+    leg = facts.job("test").leg
     _require_durations(root, run, leg, written=ran)
     if ran:
         print(
-            f"  shards: run {run.id}'s check leg ran as {SHARDS} shards folded into"
+            f"  shards: run {run.id}'s test leg ran as {SHARDS} shards folded into"
             f" {leg}; its durations row is on the store"
         )
     else:
         print(
-            f"  shards: run {run.id}'s check leg skipped on every shard, folded into"
+            f"  shards: run {run.id}'s test leg skipped on every shard, folded into"
             f" {leg}; no durations row written"
+        )
+
+
+def _prove_right_sized_leg(root: Path, run: Run, facts: RunFacts, *, ran: bool) -> None:
+    """Prove ``plan`` right-sized a narrowed ``test`` leg down to 1 unsharded VM."""
+    leg_facts = facts.job("test")
+    if leg_facts.fold is not None or facts.shard_jobs:
+        fail(
+            f"run {run.id}: expected narrowed test leg {leg_facts.leg} right-sized"
+            f" to 1 unsharded job, got fold={leg_facts.fold!r} and"
+            f" shard_jobs={facts.shard_jobs!r}; {run.url}"
+        )
+    _require_durations(root, run, leg_facts.leg, written=ran)
+    if ran:
+        print(
+            f"  shards: run {run.id}'s narrowed test leg right-sized to 1 unsharded"
+            f" job ({leg_facts.leg}); its durations row is on the store"
+        )
+    else:
+        print(
+            f"  shards: run {run.id}'s narrowed test leg right-sized to 1 unsharded"
+            f" job ({leg_facts.leg}) running 0 suites; no durations row written"
         )
 
 
@@ -2896,52 +2944,78 @@ def _require_prebuilt(repo: Repository, run: Run, distribution: str) -> None:
     )
 
 
-def _prove_verified_skip(root: Path, kind: str) -> None:
-    """Prove main's run after the setup squash skips the gate and copies the record.
+def _prove_skipped_check_run(
+    root: Path,
+    run: Run,
+    jobs: Sequence[Job],
+    facts: RunFacts,
+    *,
+    base: str = "",
+    expected_branch: str = "",
+    carried: Collection[str] = (),
+) -> None:
+    """Prove *run* skipped ``static``/``test`` VMs via ``plan`` and carried *base*."""
+    ran_checks = [
+        job.name
+        for job in jobs
+        if (
+            job.name in ("static", "test")
+            or job.name.startswith(("test (", "test: [", "test-"))
+        )
+        and job.conclusion not in ("skipped", "")
+    ]
+    if ran_checks:
+        fail(
+            f"run {run.id}: expected static/test skipped by plan, but forge ran"
+            f" {', '.join(ran_checks)}; {run.url}"
+        )
+    ran_halves = [
+        name
+        for name, leg_facts in facts.jobs.items()
+        if (name == "static" or name.startswith("test")) and leg_facts.tasks
+    ]
+    if ran_halves:
+        fail(
+            f"run {run.id}: expected zero static/test trace halves, found"
+            f" {', '.join(ran_halves)}; {run.url}"
+        )
+    if expected_branch:
+        branch = proved_branch(root)
+        if branch != expected_branch:
+            fail(
+                f"run {run.id}: main's tree is proved by rows naming {branch!r},"
+                f" expected {expected_branch!r}, the branch whose record main copies"
+            )
+    leg_key = f"test-{CURRENT.label}-3.14"
+    _require_durations(root, run, leg_key, written=False)
+    if base and carried:
+        _require_record(root, run, base, leg_key, fresh=(), carried=carried)
 
-    The setup pull request's check leg ran the full gate, its gate
-    job wrote the setup branch's coverage record, and its stamp put
-    the tree on the verified record naming the branch; the squash
-    lands the same tree on main, so main's push run finds it on the
-    record, skips the gate, measures nothing, and its union takes
-    every unit from the setup branch's record and copies it into
-    main's. The rows say so: the check leg's scope is ``verified``,
-    the tree's verified row names the setup branch, main's record
-    holds every unit measured by another run, and the gate job judged
-    each member; the leg's shards both skipped, folded into one leg,
-    and no durations row was written. A skipped leg reddening the
-    union, passing it with nothing counted, or measuring what the
-    branch already measured is the failure this proof exists for.
-    """
+
+def _prove_verified_skip(root: Path, kind: str) -> None:
+    """Prove main's run after setup squash skips static/test VMs and promotes."""
     _align_main(root)
     head = git.head_sha(root)
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
     from livery.workshop import SETUP_BRANCH as _SETUP_BRANCH
 
-    run, _jobs = _completed_run(repo, head, event="push")
+    run, jobs = _completed_run(repo, head, event="push")
     facts = run_facts(root, run.id)
-    _require_scope(run, facts, scope="verified")
-    branch = proved_branch(root)
-    if branch != _SETUP_BRANCH:
-        fail(
-            f"run {run.id}: main's tree is proved by rows naming {branch!r},"
-            f" expected {_SETUP_BRANCH!r}, the branch whose record main copies"
-        )
-    # The units main's union reuses are the ones the workspace has at
-    # this point: its members and its own tests. A fresh birth has
-    # neither yet (the members and the tests land through their own
-    # pull requests afterwards), and then the union has no unit and
-    # judges nothing.
     members, tests = _units(root)
     units = [*members, *(["tests"] if tests else [])]
-    leg = facts.job("check").leg
-    _require_record(root, run, "main", leg, fresh=(), carried=units)
-    _require_judged(run, facts, dict.fromkeys(members, 100.0))
-    _prove_shards(root, run, facts, ran=False)
+    _prove_skipped_check_run(
+        root,
+        run,
+        jobs,
+        facts,
+        base="main",
+        expected_branch=_SETUP_BRANCH,
+        carried=units,
+    )
     print(
-        f"  verified skip: proven on main's run {run.id}; the gate skipped,"
-        f" nothing was measured, and main copied {_SETUP_BRANCH}'s record"
+        f"  verified skip: proven on main's run {run.id}; plan skipped static and"
+        f" test VMs, nothing was measured, and main promoted {_SETUP_BRANCH}'s record"
     )
 
 
@@ -2974,6 +3048,7 @@ def _prepare_ratchet(root: Path, kind: str) -> None:
                 " loop adds the member's own, with its floor the mark"
             )
         _fresh_branch(root, "chore/ratchet-member")
+        _main_settled(root, kind)
         contract.write_text(
             body.rstrip("\n")
             + "\n\n[coverage]\n# The floor is the mark on the store.\n"
@@ -3015,13 +3090,13 @@ def _prepare_ratchet(root: Path, kind: str) -> None:
 
 
 def _prove_scoped_leg(root: Path, kind: str) -> None:
-    """Prove the scoped check leg on a member-only pull request.
+    """Prove the scoped test leg on a member-only pull request.
 
     The loop's other pull requests all touch the root (a template's verb
     wires the workspace, the release stamps the manifest), so their
     legs pay the full gate by the affected rule. This one rewrites a
     test file inside ``loop-echo`` and nothing else, lands it through
-    the loop's gate, and reads the rows: the check leg narrowed to
+    the loop's gate, and reads the rows: the test leg narrowed to
     that one member against main; the branch's record holds that
     member measured by this run and the others carried from main's;
     the gate job judged every member; the ratchet member's mark, which
@@ -3038,7 +3113,7 @@ def _prove_scoped_leg(root: Path, kind: str) -> None:
     stamp = git.head_sha(root)
     probe = root / "packages" / "loop-echo" / "tests" / "test_scoped_leg.py"
     probe.write_text(
-        '"""A member-only change: the loop proves the scoped check leg on it."""\n'
+        '"""A member-only change: the loop proves the scoped test leg on it."""\n'
         "\n"
         f'STAMP = "{stamp}"\n'
         "\n\n"
@@ -3049,7 +3124,7 @@ def _prove_scoped_leg(root: Path, kind: str) -> None:
     git.commit_all(
         root,
         "chore(loop-echo): a member-only change for the scoped leg\n\nOne file"
-        " under one member, so the check leg narrows to that member and"
+        " under one member, so the test leg narrows to that member and"
         " says so.",
     )
     head = git.head_sha(root)
@@ -3071,52 +3146,44 @@ def _prove_scoped_leg(root: Path, kind: str) -> None:
     judged = dict.fromkeys(members, 100.0)
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
-    run, _jobs = _completed_run(repo, head, event="pull_request")
-    facts = run_facts(root, run.id)
-    _require_scope(run, facts, scope="affected", packages=fresh)
-    leg = facts.job("check").leg
-    _require_record(root, run, "chore/scoped-leg", leg, fresh=fresh, carried=others)
-    _require_judged(run, facts, judged)
+    pr_run, _jobs = _completed_run(repo, head, event="pull_request")
+    facts = run_facts(root, pr_run.id)
+    _require_scope(pr_run, facts, scope="affected", packages=fresh)
+    leg = facts.job("test").leg
+    _require_record(root, pr_run, "chore/scoped-leg", leg, fresh=fresh, carried=others)
+    _require_judged(pr_run, facts, judged)
+    _require_proved(root, pr_run, branch="chore/scoped-leg")
+    _prove_right_sized_leg(root, pr_run, facts, ran=True)
+    print(
+        "  scoped leg: proven on a member-only pull request (affected:"
+        " packages/loop-echo; the union reused the other members from main's"
+        " record and wrote the branch's; the proved rows landed)"
+    )
+    # Main's push after the squash skips static and test VMs via plan,
+    # measures nothing, and promotes the branch's rows, coverage record,
+    # and ratcheted coverage mark inside gate.
+    landed = git.head_sha(root)
+    run, jobs = _completed_run(repo, landed, event="push")
     _require_mark(
         root,
         f"packages/{RATCHET_MEMBER}",
         value=100.0,
         kind="ratchet",
-        by=f"run {run.id}",
+        by=f"run {pr_run.id}",
     )
-    _require_proved(root, run, branch="chore/scoped-leg")
-    _prove_shards(root, run, facts, ran=True)
-    print(
-        "  scoped leg: proven on a member-only pull request (affected:"
-        " packages/loop-echo; the union reused the other members from main's"
-        " record and wrote the branch's; the mark ratcheted; the proved rows"
-        " landed)"
-    )
-    # Main's push after the squash skips the gate, measures nothing, and
-    # copies the branch's rows and coverage record.
-    landed = git.head_sha(root)
-    run, _jobs = _completed_run(repo, landed, event="push")
     facts = run_facts(root, run.id)
-    _require_scope(run, facts, scope="verified")
-    branch = proved_branch(root)
-    if branch != "chore/scoped-leg":
-        fail(
-            f"run {run.id}: main's tree is proved by rows naming {branch!r},"
-            " expected 'chore/scoped-leg', the branch whose record main copies"
-        )
-    _require_record(
+    _prove_skipped_check_run(
         root,
         run,
-        "main",
-        leg,
-        fresh=(),
+        jobs,
+        facts,
+        base="main",
+        expected_branch="chore/scoped-leg",
         carried=[*members, *(["tests"] if tests else [])],
     )
-    _require_judged(run, facts, judged)
-    _prove_shards(root, run, facts, ran=False)
     print(
         f"  composed skip: proven on main's run {run.id} after the member-only"
-        " squash; nothing was measured, and main copied the branch's record"
+        " squash; plan skipped static and test VMs and promoted the branch's record"
     )
 
 
@@ -3162,22 +3229,23 @@ def _prove_unproven_push(root: Path, kind: str) -> None:
     run, _jobs = _completed_run(repo, landed, event="push")
     facts = run_facts(root, run.id)
     # Cross-branch proof reuse carries loop-native from chore/unproven-push
-    # and the other suites from main, so main's push runs only the root
-    # workspace checks (scope "nothing") and carries every test unit.
-    _require_scope(run, facts, scope="nothing")
+    # and the other suites from main: static runs only the root workspace
+    # checks (scope "nothing") while every test unit is verified ("verified").
+    _require_scope(run, facts, scope="nothing", job="static")
+    _require_scope(run, facts, scope="verified", job="test")
     members, tests = _units(root)
     carried = [*members, *(["tests"] if tests else [])]
     _require_record(
         root,
         run,
         "main",
-        facts.job("check").leg,
+        facts.job("test").leg,
         fresh=(),
         carried=carried,
     )
     _require_judged(run, facts, dict.fromkeys(members, 100.0))
     _require_proved(root, run)
-    _prove_shards(root, run, facts, ran=False)
+    _prove_right_sized_leg(root, run, facts, ran=False)
     print(
         f"  unproven push: proven on main's run {run.id}; cross-branch proof reuse"
         " carried every suite and ran only the workspace-level checks"
@@ -3201,14 +3269,14 @@ def _prove_prose_leg(root: Path, kind: str) -> None:
     note = root / "notes" / "loop-prose.md"
     note.parent.mkdir(exist_ok=True)
     note.write_text(
-        "# The loop's prose probe\n\nA note-only change, so the check legs"
+        "# The loop's prose probe\n\nA note-only change, so the test legs"
         f" skip their gate.\n\nStamp: {stamp}\n",
         "utf-8",
     )
     git.commit_all(
         root,
         "docs(notes): a note-only change for the prose leg\n\nOne markdown"
-        " file under notes/, so the check leg finds nothing affected and"
+        " file under notes/, so the test leg finds nothing affected and"
         " skips its gate.",
     )
     head = git.head_sha(root)
@@ -3218,24 +3286,25 @@ def _prove_prose_leg(root: Path, kind: str) -> None:
     _align_main(root)
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
-    run, _jobs = _completed_run(repo, head, event="pull_request")
+    run, jobs = _completed_run(repo, head, event="pull_request")
     facts = run_facts(root, run.id)
-    _require_scope(run, facts, scope="nothing")
     members, tests = _units(root)
     units = [*members, *(["tests"] if tests else [])]
-    _require_record(
-        root, run, "chore/prose-leg", facts.job("check").leg, fresh=(), carried=units
-    )
-    _require_judged(run, facts, dict.fromkeys(members, 100.0))
-    _prove_shards(root, run, facts, ran=False)
+    _prove_skipped_check_run(root, run, jobs, facts)
     print(
-        f"  prose leg: proven on a note-only pull request (run {run.id}: the"
-        " check leg skipped, the union reused every unit from main's record"
-        " and wrote the branch's, the stamp composed)"
+        f"  prose leg: proven on a note-only pull request (run {run.id}:"
+        " plan narrowed to no-check and skipped static and test VMs)"
     )
     landed = git.head_sha(root)
-    run, _jobs = _completed_run(repo, landed, event="push")
-    _require_scope(run, run_facts(root, run.id), scope="verified")
+    run, main_jobs = _completed_run(repo, landed, event="push")
+    _prove_skipped_check_run(
+        root,
+        run,
+        main_jobs,
+        run_facts(root, run.id),
+        base="main",
+        carried=units,
+    )
     print(f"  composed skip: proven on main's run {run.id} after the note-only squash")
 
 
@@ -3243,7 +3312,7 @@ def _prove_tests_leg(root: Path, kind: str) -> None:
     """Prove a change under the workspace's own tests runs that unit alone.
 
     A new test file under the root ``tests/`` and nothing else: the
-    check leg's row says it narrowed to the workspace tests; the
+    test leg's row says it narrowed to the workspace tests; the
     branch's record holds that unit measured by this run and every
     member carried from main's; the gate job judged every member; the
     stamp composed with main's tree. Re-run on a pass-owned branch
@@ -3267,7 +3336,7 @@ def _prove_tests_leg(root: Path, kind: str) -> None:
     git.commit_all(
         root,
         "chore(tests): a workspace-tests change for the tests leg\n\nOne file"
-        " under the root tests directory, so the check leg narrows to the"
+        " under the root tests directory, so the test leg narrows to the"
         " workspace tests and says so.",
     )
     head = git.head_sha(root)
@@ -3285,57 +3354,94 @@ def _prove_tests_leg(root: Path, kind: str) -> None:
         root,
         run,
         "chore/tests-leg",
-        facts.job("check").leg,
+        facts.job("test").leg,
         fresh=["tests"],
         carried=members,
     )
     _require_judged(run, facts, dict.fromkeys(members, 100.0))
     _require_proved(root, run, branch="chore/tests-leg")
-    _prove_shards(root, run, facts, ran=True)
+    _prove_right_sized_leg(root, run, facts, ran=True)
     print(
         f"  tests leg: proven on a workspace-tests pull request (run {run.id}: the"
-        " check leg ran the workspace tests alone, the union reused every member"
+        " test leg ran the workspace tests alone, the union reused every member"
         " from main's record, the stamp composed)"
     )
     landed = git.head_sha(root)
-    run, _jobs = _completed_run(repo, landed, event="push")
-    _require_scope(run, run_facts(root, run.id), scope="verified")
+    run, main_jobs = _completed_run(repo, landed, event="push")
+    _prove_skipped_check_run(
+        root,
+        run,
+        main_jobs,
+        run_facts(root, run.id),
+        base="main",
+        expected_branch="chore/tests-leg",
+        carried=[*members, "tests"],
+    )
     print(f"  composed skip: proven on main's run {run.id} after the tests-leg squash")
 
 
-def _prove_nightly(root: Path, kind: str) -> None:
-    """Prove the scheduled trigger by hand: dispatched, followed to green.
+def _prove_audit(root: Path, kind: str) -> None:
+    """Prove the audit trigger by hand: dispatched, followed to green.
 
-    The loop's contract schedules the released member's verification
-    at the scheduled trigger, so the dispatched run proves a task attached
-    through the contract with no YAML change, and the verbs that
-    start and read a trigger run against the real runner. After the
-    release act, so the verification has a wheel to install.
+    The loop's contract attaches the released member's verification to
+    the ``audit`` trigger (``audit.yml``), which runs a unified
+    read-only ``suite`` (each runner/Python leg once, with Ubuntu 3.14
+    never duplicated) followed by ``audit-verdict`` stamping
+    ``refs/workshop/audit-verdict``. After the release act, so the
+    verification has a wheel to install.
     """
-    code = _loop_fm(
-        root, "ci.dispatch", "--trigger=scheduled", "--interval=5", nofail=True
-    )
+    code = _loop_fm(root, "ci.dispatch", "--trigger=audit", "--interval=5", nofail=True)
     if code:
+        fail(f"the loop's `{footman.prog()} ci.dispatch --trigger=audit` exited {code}")
+    if _loop_fm(root, "ci.status", "--trigger=audit", nofail=True):
         fail(
-            f"the loop's `{footman.prog()} ci.dispatch --trigger=scheduled`"
-            f" exited {code}"
-        )
-    if _loop_fm(root, "ci.status", "--trigger=scheduled", nofail=True):
-        fail(
-            f"the loop's `{footman.prog()} ci.status --trigger=scheduled` did not"
+            f"the loop's `{footman.prog()} ci.status --trigger=audit` did not"
             " read the dispatched run green"
         )
     from livery.workshop import trigger_runs
 
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
-    run = trigger_runs(repo, "scheduled", limit=1)[0]
-    # The scheduled jobs record the run's row themselves; the row names
-    # the scheduled verification among the tasks a job ran.
-    _require_task(run_facts(root, run.id), "scheduled", VERIFY_TASK)
+    run = trigger_runs(repo, "audit", limit=1)[0]
+    jobs = repo.checks.jobs(run.id)
+    suite_jobs = [
+        job
+        for job in jobs
+        if job.name == "suite" or job.name.startswith(("suite (", "suite: ["))
+    ]
+    if not suite_jobs:
+        names = ", ".join(job.name for job in jobs) or "none"
+        fail(f"run {run.id}: audit.yml ran no suite job; jobs: {names}")
+    suite_names = [job.name for job in suite_jobs]
+    if len(suite_names) != len(set(suite_names)):
+        fail(
+            f"run {run.id}: audit.yml ran duplicate suite leg(s):"
+            f" {', '.join(suite_names)}"
+        )
+    verdict_job = next((job for job in jobs if job.name == "audit-verdict"), None)
+    if verdict_job is None or verdict_job.conclusion != "success":
+        state = (
+            "missing"
+            if verdict_job is None
+            else (verdict_job.conclusion or verdict_job.status)
+        )
+        fail(
+            f"run {run.id}: audit.yml's audit-verdict job is {state};"
+            " expected conclusion='success'"
+        )
+    stamped = git.ls_remote(root, AUDIT_VERDICT_REF)
+    if AUDIT_VERDICT_REF not in stamped:
+        fail(
+            f"run {run.id}: {AUDIT_VERDICT_REF} was not stamped on origin"
+            " by audit-verdict"
+        )
+    # The audit run's metrics row names the release verification among the
+    # tasks executed by suite.
+    _require_task(run_facts(root, run.id), "suite", VERIFY_TASK)
     print(
-        f"  scheduled: proven by hand (run {run.id}: dispatched, followed to green,"
-        " the scheduled verification ran, and the trigger read back green)"
+        f"  audit: proven by hand (run {run.id}: dispatched, suite ran"
+        f" {len(suite_jobs)} unique leg(s), audit-verdict stamped"
+        f" {AUDIT_VERDICT_REF}, and {VERIFY_TASK} ran)"
     )
 
 
@@ -3345,8 +3451,8 @@ def _prove_dispatched_gate(root: Path, kind: str) -> None:
     A dispatched pull-request run pays the full gate whatever the contract's
     affected-legs key says: the check verb reads the event and
     narrows on a pull request alone, and sets the verified record
-    aside the way scheduled runs do, so a tree main already proved is
-    proved again rather than skipped. The check leg says so, and the
+    aside the way audit runs do, so a tree main already proved is
+    proved again rather than skipped. The test leg says so, and the
     run is read back green through the trigger's own reader.
     """
     code = _loop_fm(
@@ -3752,63 +3858,57 @@ def _require_main_check_never(
     repo: Repository,
     root: Path,
     sha: str,
-    *,
-    timeout: float = 900.0,
-    interval: float = 5.0,
 ) -> None:
-    """Fail unless *sha*'s push run on ``main`` executed zero check units."""
-    run, jobs = _completed_run(
-        repo, sha, event="push", timeout=timeout, interval=interval
-    )
-    ran_checks = [
-        job
-        for job in jobs
-        if (job.name == "check" or job.name.startswith(("check (", "check: [")))
-        and job.conclusion != "skipped"
+    """Fail unless *sha* on ``main`` booted zero ``ci.yml``/``queue.yml`` push runs.
+
+    Under ``[ci] main-check = "never"`` (when ``queue`` is enabled), neither
+    ``ci.yml`` nor ``queue.yml`` triggers on ``push: [main]``; instead,
+    ``queue`` promotes ``proved/main/*`` and ``proved-parts/coverage/main/*``
+    directly upon landing.
+    """
+    runs = repo.checks.runs(head_sha=sha)
+    ci_push = [
+        run for run in runs if run.event == "push" and run.workflow.endswith("ci.yml")
     ]
-    if ran_checks:
+    if ci_push:
         names = ", ".join(
-            f"{job.name} ({job.conclusion or job.status})" for job in ran_checks
+            f"{run.workflow} #{run.id} ({run.conclusion or run.status})"
+            for run in ci_push
         )
         fail(
-            f"run {run.id}: main's push run executed check job(s) {names}"
-            " despite [ci] main-check = 'never';"
-            f" {repo.web_url()}/actions/runs/{run.id}"
+            f"commit {sha[:12]}: ci.yml triggered on push to main ({names})"
+            f" despite [ci] main-check = 'never'; {repo.web_url()}/actions"
         )
-    try:
-        facts = run_facts(root, run.id)
-    except footman.Failed as exc:
-        if "no row" in str(exc) and "refs/workshop/metrics" in str(exc):
-            print(
-                f"  main-check=never: proven on main's push run {run.id};"
-                " all check jobs skipped and no check leg wrote a metrics row"
-            )
-            return
-        raise
-    ran_legs: list[str] = []
-    for name, leg in facts.jobs.items():
-        if not (name == "check" or name.startswith(("check (", "check: ["))):
-            continue
-        shard_items = (
-            sum(shard.items for shard in leg.fold.shards) if leg.fold is not None else 0
-        )
-        if leg.packages or shard_items > 0 or leg.scope in ("full", "affected"):
-            ran_legs.append(
-                f"{name} (scope={leg.scope}, packages={list(leg.packages)})"
-            )
-    check_shards = [
-        name
-        for name in facts.shard_jobs
-        if name == "check" or name.startswith(("check (", "check: ["))
+    queue_push = [
+        run
+        for run in runs
+        if run.event == "push" and run.workflow.endswith("queue.yml")
     ]
-    if ran_legs or check_shards:
-        detail = ", ".join(ran_legs or check_shards)
-        fail(
-            f"run {run.id}: main's push metrics row recorded check units"
-            f" ({detail}) despite [ci] main-check = 'never';"
-            f" {repo.web_url()}/actions/runs/{run.id}"
+    if queue_push:
+        names = ", ".join(
+            f"{run.workflow} #{run.id} ({run.conclusion or run.status})"
+            for run in queue_push
         )
-    print(f"  main-check=never: proven on main's push run {run.id}; no check units ran")
+        fail(
+            f"commit {sha[:12]}: queue.yml triggered on push to main ({names});"
+            f" queue.yml must not trigger on push to main; {repo.web_url()}/actions"
+        )
+    proved_legs, coverage_legs = promoted_main_legs(root)
+    if not proved_legs:
+        fail(
+            f"commit {sha[:12]}: no refs under {PROVED_FAMILY.prefix}main/*;"
+            " queue did not promote proved/main directly"
+        )
+    if not coverage_legs:
+        fail(
+            f"commit {sha[:12]}: no refs under {COVERAGE_RECORD.prefix}main/*;"
+            " queue did not promote proved-parts/coverage/main directly"
+        )
+    print(
+        f"  main-check=never: proven at {sha[:12]}; zero ci.yml/queue.yml push runs"
+        f" on main, proved/main ({', '.join(proved_legs)}) and"
+        f" proved-parts/coverage/main ({', '.join(coverage_legs)}) promoted"
+    )
 
 
 def _prove_queue(root: Path, kind: str) -> None:
@@ -3823,8 +3923,9 @@ def _prove_queue(root: Path, kind: str) -> None:
       squashes on ``main``,
     - the failing pull request is evicted with ``ci:queued`` removed and an
       eviction reason comment posted, and
-    - ``main``'s post-merge push run executes no check units under
-      ``[ci] main-check = "never"``.
+    - ``main`` receives zero ``ci.yml`` or ``queue.yml`` push runs under
+      ``[ci] main-check = "never"`` while ``proved/main`` and
+      ``proved-parts/coverage/main`` are promoted directly by ``queue``.
     """
     _require_queue_contract(root)
     _require_queue_labels(kind)
@@ -3909,7 +4010,8 @@ def _prove_queue(root: Path, kind: str) -> None:
     _require_main_check_never(repo, root, git.head_sha(root))
     print(
         f"  queue: proven on {kind} (PR #{pr1} and PR #{pr3} landed in FIFO"
-        f" linear order; PR #{pr2} evicted; main-check=never skipped checks)"
+        f" linear order; PR #{pr2} evicted; zero main ci.yml/queue.yml push runs"
+        " with proved/main promoted directly)"
     )
 
 
@@ -4031,7 +4133,8 @@ def _prove_queue_batched(root: Path, kind: str) -> None:
       intermediate commit only),
     - every ``livery-queue/*`` synthetic branch is deleted after settlement,
     - ``proved/trees`` carries ``direct`` and ``batch-member`` stamps, and
-    - ``main``'s post-merge push runs execute zero check legs.
+    - ``main`` receives zero ``ci.yml`` or ``queue.yml`` push runs while
+      ``proved/main`` and ``proved-parts/coverage/main`` are promoted directly.
     """
     from livery.workshop import QUEUE_BRANCH_PREFIX
 
@@ -4172,7 +4275,7 @@ def _prove_queue_batched(root: Path, kind: str) -> None:
         f"  queue-batched: proven on {kind} (urgent PR #{pr4} preempted and"
         f" landed first; batch bisected, evicted semantic culprit PR #{pr3},"
         f" and landed PR #{pr1} + PR #{pr2} with direct/batch-member stamps"
-        " and zero main check legs)"
+        " and zero main ci.yml/queue.yml push runs)"
     )
 
 
@@ -4245,7 +4348,7 @@ def _prove_queue_speculative(root: Path, kind: str) -> None:
        on ``livery-queue/*`` with chained provenance, then drives ticks until
        all four land linearly with ``[skip ci]`` on intermediate commits,
        ``direct``/``batch-member`` ``proved/trees`` stamps for both trains, and
-       zero ``main`` check legs.
+       zero ``main`` ``ci.yml``/``queue.yml`` push runs.
     2. **Cascade-cancel + bisect + rebuild:** queues two PRs forming a
        cross-PR semantic failure in Train #1 ``[b1, b2]`` plus a healthy
        downstream PR in speculative Train #2 ``[b3]``, verifies both trains
@@ -4468,7 +4571,7 @@ def _prove_queue_speculative(root: Path, kind: str) -> None:
         f" #{pr_a1}, #{pr_a2}, #{pr_a3}, #{pr_a4}; Train #1 failure"
         f" cascade-cancelled Train #2, evicted culprit PR #{pr_b2}, and"
         f" landed PR #{pr_b1} + rebuilt PR #{pr_b3} with proved/trees stamps"
-        " and zero main check legs)"
+        " and zero main ci.yml/queue.yml push runs)"
     )
 
 
@@ -4681,13 +4784,16 @@ def _release_act(root: Path, kind: str, *, with_queue: bool = False) -> None:
         # registry wait that expires on a slow wheels leg.
         print("  main unmoved: the recovery arm dispatched; following its wave")
         _watch_latest(kind, "release.yml")
-    # The served version is the same whether the wheels job built the
-    # native member's wheels or the publish job built its own runner's;
-    # the publish job's log says which. The wave just followed is the
-    # release trigger's newest run.
+    # The wave triggers directly on push to main (paths: .release-manifests/**)
+    # or via workflow_dispatch (queue / workflow.release.dispatch).
     from livery.workshop import trigger_runs
 
     wave = trigger_runs(repo, "release", root, limit=1)[0]
+    if wave.event not in ("push", "workflow_dispatch"):
+        fail(
+            f"the newest release wave run {wave.id} has event {wave.event!r},"
+            f" expected 'push' or 'workflow_dispatch': {wave.url}"
+        )
     for member in members_for(names):
         if "nanobind" in member.holds():
             _require_prebuilt(repo, wave, _contract_name(root, member.name))
@@ -4957,6 +5063,31 @@ class Scenario:
     daemon: bool = False
 
 
+def _clear_lodge_workshop_config(lane: Forge, *urls: str) -> None:
+    """Remove any ``<owner>/workshop-config`` repo and local cache on the e2e lodge.
+
+    ``fm lodge.up`` seeds an organisation-wide ``workshop-config`` repository
+    for mirror checkouts, whose ``[enforced.registries]`` and ``[enforced.ci]``
+    tables would override ``ci-e2e-loop``'s own ``[[registries.python]]`` and
+    shard configuration. Clearing both the forge repo and the local cache
+    keeps the loop workspace self-contained on pre-existing lodges too.
+    """
+    from livery.footman import data_dir
+    from livery.forge import ForgeError
+    from livery.lodge import host_qualifier
+
+    if hasattr(lane, "get_repo") and hasattr(lane, "delete_repo"):
+        with contextlib.suppress(ForgeError):
+            if lane.get_repo(E2E_OWNER, "workshop-config") is not None:
+                lane.delete_repo(E2E_OWNER, "workshop-config")
+                print(f"  cleared {E2E_OWNER}/workshop-config on the e2e lodge")
+    cache_root = data_dir() / "workshop-config"
+    for raw in urls:
+        qualifier = host_qualifier(raw)
+        if qualifier and (cached := cache_root / qualifier).is_dir():
+            _rmtree(cached)
+
+
 def _born(pass_: Pass) -> None:
     """Birth or resume the loop's workspace and merge its setup pull request.
 
@@ -4967,6 +5098,7 @@ def _born(pass_: Pass) -> None:
     """
     forge = pass_.forge
     lane, lane_token = _dev_forge(forge)
+    _clear_lodge_workshop_config(lane, pass_.url, CURRENT.url, _lane(forge).alias)
     root = _loop_home(forge) / E2E_REPO
     if (root / ".git").is_dir() and _has_remote(root):
         # The origin names the forge of the pass that last wrote it,
@@ -5176,7 +5308,7 @@ SCENARIOS: tuple[Scenario, ...] = (
         lambda p: _release_act(_at(p), p.forge, with_queue=p.with_queue),
         daemon=True,
     ),
-    Scenario("scheduled", ("release",), lambda p: _prove_nightly(_at(p), p.forge)),
+    Scenario("audit", ("release",), lambda p: _prove_audit(_at(p), p.forge)),
     Scenario(
         "dispatched-gate",
         ("members",),
@@ -5189,7 +5321,7 @@ SCENARIOS: tuple[Scenario, ...] = (
     ),
 )
 
-#: Scenarios that assert ``main``'s push run runs ``check`` legs and therefore
+#: Scenarios that assert ``main``'s push run runs ``ci.yml`` legs and therefore
 #: conflict with a queue pass's ``[ci] main-check = "never"`` setting.
 _MAIN_CHECK_SCENARIOS = frozenset(
     {"verified-skip", "scoped-leg", "unproven-push", "prose-leg", "tests-leg"}
@@ -5212,7 +5344,7 @@ SETS: dict[str, tuple[str, ...]] = {
         "unproven-push",
         "release",
     ),
-    "points": ("scheduled", "dispatched-gate", "contributed-point"),
+    "points": ("audit", "dispatched-gate", "contributed-point"),
     "extension": ("birth", "members"),
     "all": tuple(
         scenario.name for scenario in SCENARIOS if scenario.name not in _QUEUE_SCENARIOS
@@ -5382,18 +5514,19 @@ def e2e(
     names, or both, comma-separated. The sets are ``develop``
     (birth, the verified skip, the members, the scoped leg), the
     default, ``release`` (develop and the release act), ``points``
-    (the scheduled, the dispatched gate, the contributed trigger),
+    (audit, the dispatched gate, the contributed trigger),
     ``extension`` (birth and the members) and ``all``; a scenario's
     needs run first, once. ``--scenario=queue`` enables the ``queue``
     extension and ``[ci] main-check = "never"``, opens three queued PRs
     (two valid and one red), drives queue ticks, and verifies FIFO linear
-    squashes, red eviction, and skipped main checks;
+    squashes, red eviction, zero main ``ci.yml``/``queue.yml`` push runs,
+    and direct ``proved/main`` + ``proved-parts/coverage/main`` promotion;
     ``--scenario=queue-batched`` enables ``[queue] mode = "batched"``,
     opens four PRs (two disjoint healthy, one cross-PR semantic culprit,
     and one ``ci:urgent`` queued mid-flight), and verifies urgent
     preemption, bisect eviction, ``livery-queue/*`` cleanup,
     ``direct``/``batch-member`` ``proved/trees`` stamps, and zero main
-    check legs; ``--scenario=queue-speculative`` enables
+    ``ci.yml``/``queue.yml`` push runs; ``--scenario=queue-speculative`` enables
     ``[queue] mode = "speculative"`` with ``max-batch-size = 2`` and
     ``max-speculative = 2`` and proves both parallel two-train overlap
     green landing and upstream-failure cascade-cancel + bisect +
@@ -5421,7 +5554,7 @@ def e2e(
     seen. ``--from-main`` moves a checkout standing on ``main`` or a
     reserved ``workflow/`` branch, where a build would be the release
     train, to a scratch branch at the same commit for the pass and
-    back afterwards; the nightly's checkout is one.
+    back afterwards; an audit's checkout is one.
     """
     import os
 

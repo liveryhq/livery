@@ -26,7 +26,7 @@ from livery.workshop import _ci_context
 from livery.workshop._ci_context import state_store
 from livery.workshop._packages import Edge, Package, workspace_suite
 
-LEG = "check-linux-3.14"
+LEG = "test-linux-3.14"
 RUN = _ci_context.RunContext("gitea", "2001", "push", "refs/heads/main", leg=LEG)
 
 

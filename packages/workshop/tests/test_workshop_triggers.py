@@ -53,12 +53,12 @@ def _outside_ci(monkeypatch: pytest.MonkeyPatch) -> None:
 # --- refusals -----------------------------------------------------------------
 
 
-def test_an_unknown_trigger_names_the_four(tmp_path: Path) -> None:
+def test_an_unknown_trigger_names_the_five(tmp_path: Path) -> None:
     with pytest.raises(
         _FAILURES,
         match=(
-            "'stage' is not a trigger; the triggers are pull-request, merge, scheduled,"
-            " release"
+            "'stage' is not a trigger; the triggers are pull-request, merge, audit,"
+            " maintenance, release"
         ),
     ):
         _triggers.jobs_of(_root(tmp_path), "stage")
@@ -190,29 +190,34 @@ def test_each_trigger_names_its_workflow_and_events() -> None:
     with pytest.raises(_FAILURES) as caught:
         workflow_of("weekly")
     assert "not a trigger" in str(caught.value)
-    assert workflow_of("pull-request") == workflow_of("merge") == "ci.yml"
-    assert workflow_of("scheduled") == "scheduled.yml"
+    assert workflow_of("pull-request") == "ci.yml"
+    assert workflow_of("merge") == "govern.yml"
+    assert workflow_of("audit") == "audit.yml"
+    assert workflow_of("maintenance") == "maintenance.yml"
     assert workflow_of("release") == "release.yml"
     assert set(EVENTS) == set(TRIGGERS)
     assert EVENTS["pull-request"] == ("pull_request", "workflow_dispatch")
     assert EVENTS["merge"] == ("push",)
-    assert EVENTS["scheduled"] == ("schedule", "workflow_dispatch")
+    assert EVENTS["audit"] == ("schedule", "workflow_dispatch")
+    assert EVENTS["maintenance"] == ("schedule", "workflow_dispatch")
     # A dispatch entry and no inputs: the release takes inputs, so
-    # the merge trigger dispatches it through its own verb.
-    assert DISPATCHABLE == ("pull-request", "scheduled")
+    # it dispatches through its own verb.
+    assert DISPATCHABLE == ("pull-request", "audit", "maintenance")
     from livery.workshop._triggers import INHERITS, TRIGGER_BY_NAME
 
     assert INHERITS == {"merge": "pull-request"}
-    # The base declares the check and the verdict; the docs job is the
+    # The base declares static, test, and gate; the docs job is the
     # docs extension's, in place once its declaration registers.
     assert [job.name for job in TRIGGER_BY_NAME["pull-request"].jobs] == [
-        "check",
+        "static",
+        "test",
         "gate",
     ]
     from livery.workshop._triggers import trigger_by_name
 
     assert [job.name for job in trigger_by_name(None)["pull-request"].jobs] == [
-        "check",
+        "static",
+        "test",
         "docs",
         "gate",
     ]
@@ -226,7 +231,7 @@ def test_an_unknown_job_names_the_triggers_jobs(tmp_path: Path) -> None:
         _FAILURES,
         match=(
             "the pull-request trigger has no job 'deploy';"
-            " its jobs are check, docs, gate"
+            " its jobs are static, test, docs, gate"
         ),
     ):
         _triggers.entries_for(_root(tmp_path), "pull-request", "deploy")
@@ -241,14 +246,14 @@ def test_a_schedule_entry_with_an_unknown_trigger_refuses_at_load(
 
 
 def test_a_schedule_entry_without_a_task_refuses_at_load(tmp_path: Path) -> None:
-    root = _root(tmp_path, '\n[[ci.tasks]]\ntrigger = "scheduled"\n')
-    with pytest.raises(_FAILURES, match=r"entry 1 \(scheduled\): names no task"):
+    root = _root(tmp_path, '\n[[ci.tasks]]\ntrigger = "maintenance"\n')
+    with pytest.raises(_FAILURES, match=r"entry 1 \(maintenance\): names no task"):
         _triggers.declared(root)
 
 
 def test_a_schedule_entry_with_junk_args_refuses_at_load(tmp_path: Path) -> None:
     root = _root(
-        tmp_path, '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "x"\nargs = [1]\n'
+        tmp_path, '\n[[ci.tasks]]\ntrigger = "maintenance"\ntask = "x"\nargs = [1]\n'
     )
     with pytest.raises(_FAILURES, match=r"ci\.tasks\[\]\.args is a list"):
         _triggers.declared(root)
@@ -258,9 +263,10 @@ def test_a_schedule_entry_with_an_unknown_cadence_refuses_at_load(
     tmp_path: Path,
 ) -> None:
     root = _root(
-        tmp_path, '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "x"\nevery = "3d"\n'
+        tmp_path,
+        '\n[[ci.tasks]]\ntrigger = "maintenance"\ntask = "x"\nevery = "2d"\n',
     )
-    with pytest.raises(_FAILURES, match=r"ci\.tasks\[\]\.every is '3d'"):
+    with pytest.raises(_FAILURES, match=r"ci\.tasks\[\]\.every is '2d'"):
         _triggers.declared(root)
 
 
@@ -287,7 +293,7 @@ def test_an_entry_off_its_day_is_skipped_and_says_when(
 
     root = _root(
         tmp_path,
-        '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "toolroom.refresh"\n'
+        '\n[[ci.tasks]]\ntrigger = "maintenance"\ntask = "toolroom.refresh"\n'
         'args = ["--submit"]\nevery = "2w"\n',
     )
     seen: list[list[str]] = []
@@ -297,23 +303,29 @@ def test_an_entry_off_its_day_is_skipped_and_says_when(
         return 0
 
     monkeypatch.setattr(_triggers, "today", lambda: date(2026, 9, 16))
-    _triggers.run_trigger(root, "scheduled", "scheduled", spawn=green)
+    _triggers.run_trigger(root, "maintenance", "maintenance", spawn=green)
     out = capsys.readouterr().out
     assert (
         "toolroom.refresh (workshop.toml) runs every 2w; next on 2026-09-28, skipped"
         in out
     )
-    assert [argv[2] for argv in seen] == ["doctor", "check", "ci.metrics.record"]
-    monkeypatch.setattr(_triggers, "today", lambda: date(2026, 9, 28))
-    seen.clear()
-    _triggers.run_trigger(root, "scheduled", "scheduled", spawn=green)
     assert [argv[2] for argv in seen] == [
         "doctor",
-        "check",
+        "janitor",
+        "ci.reconcile",
+        "ci.metrics.record",
+    ]
+    monkeypatch.setattr(_triggers, "today", lambda: date(2026, 9, 28))
+    seen.clear()
+    _triggers.run_trigger(root, "maintenance", "maintenance", spawn=green)
+    assert [argv[2] for argv in seen] == [
+        "doctor",
+        "janitor",
+        "ci.reconcile",
         "toolroom.refresh",
         "ci.metrics.record",
     ]
-    assert seen[2][-1] == "--submit"
+    assert seen[3][-1] == "--submit"
 
 
 def test_the_pull_request_runners_refuse_a_stranger_and_an_empty_list() -> None:
@@ -352,13 +364,13 @@ def test_a_pull_requests_legs_follow_its_runners_and_the_first_runner_otherwise(
         '[project]\nname = "scratch"\nrequires-python = ">=3.14"\n'
     )
     root = _root(tmp_path, '\n[ci]\nrunners = ["a", "b"]\n')
-    assert _triggers.check_legs(root) == ["check-a-3.14", "check-b-3.14"]
-    assert _triggers.pull_request_legs(root) == ["check-a-3.14"]
+    assert _triggers.check_legs(root) == ["test-a-3.14", "test-b-3.14"]
+    assert _triggers.pull_request_legs(root) == ["test-a-3.14"]
     (tmp_path / "workshop.toml").write_text(
         (tmp_path / "workshop.toml").read_text() + 'pull-request-runners = ["b"]\n'
     )
-    assert _triggers.check_legs(root) == ["check-a-3.14", "check-b-3.14"]
-    assert _triggers.pull_request_legs(root) == ["check-b-3.14"]
+    assert _triggers.check_legs(root) == ["test-a-3.14", "test-b-3.14"]
+    assert _triggers.pull_request_legs(root) == ["test-b-3.14"]
 
 
 def test_a_shard_outside_the_form_refuses_naming_the_text(tmp_path: Path) -> None:
@@ -411,7 +423,7 @@ def test_an_entry_that_runs_once_runs_on_the_first_leg_alone(
     )
     root = _root(
         tmp_path,
-        '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "ci.e2e"\n'
+        '\n[[ci.tasks]]\ntrigger = "audit"\njob = "suite"\ntask = "ci.e2e"\n'
         'args = ["--scenario=release", "--from-main"]\nonce = true\n',
     )
     seen: list[list[str]] = []
@@ -420,22 +432,40 @@ def test_an_entry_that_runs_once_runs_on_the_first_leg_alone(
         seen.append(argv)
         return 0
 
-    first, *rest = _triggers_pythons(root)
-    _triggers.run_trigger(root, "scheduled", "scheduled", python=rest[-1], spawn=green)
+    from livery.workshop._pythons import gate_pythons
+
+    first_gate = gate_pythons(root)[0]
+    other = next(v for v in _triggers_pythons(root) if v != first_gate)
+    _triggers.run_trigger(
+        root,
+        "audit",
+        "suite",
+        os_label="ubuntu-latest",
+        python=other,
+        spawn=green,
+    )
     out = capsys.readouterr().out
     assert (
-        f"ci.e2e (workshop.toml) runs once, on the first leg ({first}); skipped" in out
+        f"ci.e2e (workshop.toml) runs once, on the first leg"
+        f" (ubuntu-latest, {first_gate}); skipped" in out
     )
-    assert [argv[2] for argv in seen] == ["doctor", "check", "ci.metrics.record"]
+    assert [argv[2] for argv in seen] == ["check", "ci.leg"]
     seen.clear()
-    _triggers.run_trigger(root, "scheduled", "scheduled", python=first, spawn=green)
+    _triggers.run_trigger(
+        root,
+        "audit",
+        "suite",
+        os_label="ubuntu-latest",
+        python=first_gate,
+        spawn=green,
+    )
     assert [argv[-3:] for argv in seen][-2] == [
         "ci.e2e",
         "--scenario=release",
         "--from-main",
     ]
     # Without a leg to name, the entry runs: a job with no matrix has one leg.
-    assert _triggers.first_leg(root, "scheduled", "govern") == ("", "")
+    assert _triggers.first_leg(root, "maintenance", "maintenance") == ("", "")
 
 
 def _triggers_pythons(root: Path) -> list[str]:
@@ -449,12 +479,14 @@ def _triggers_pythons(root: Path) -> list[str]:
 def test_an_entry_that_runs_once_runs_on_the_first_shard_alone(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    from livery.workshop._pythons import gate_pythons
+
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "scratch"\nrequires-python = ">=3.11"\n'
     )
     root = _root(
         tmp_path,
-        '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "ci.e2e"\n'
+        '\n[[ci.tasks]]\ntrigger = "audit"\njob = "suite"\ntask = "ci.e2e"\n'
         'args = ["--shard={shard}"]\nonce = true\n',
     )
     seen: list[list[str]] = []
@@ -465,51 +497,75 @@ def test_an_entry_that_runs_once_runs_on_the_first_shard_alone(
         legs.append(env.get("WORKSHOP_LEG", "<unset>"))
         return 0
 
-    first, *rest = _triggers_pythons(root)
+    first_gate = gate_pythons(root)[0]
+    other = next(v for v in _triggers_pythons(root) if v != first_gate)
     # The first leg, but not its first shard: the line names the shard.
     _triggers.run_trigger(
-        root, "scheduled", "scheduled", python=first, shard="2of2", spawn=green
+        root,
+        "audit",
+        "suite",
+        os_label="ubuntu-latest",
+        python=first_gate,
+        shard="2of2",
+        spawn=green,
     )
     out = capsys.readouterr().out
     assert "ci.e2e (workshop.toml) runs once, on the first shard (1of2); skipped" in out
     assert "on the first leg" not in out
-    assert [argv[2] for argv in seen] == ["doctor", "check", "ci.metrics.record"]
-    assert legs == [f"scheduled-{first}-2of2"] * len(seen)
+    assert [argv[2] for argv in seen] == ["check", "ci.leg"]
+    assert legs == [f"suite-ubuntu-latest-{first_gate}-2of2"] * len(seen)
     # The first shard of the first leg runs it, and ``{shard}`` in its
-    # arguments is the shard's spelling; the job's record follows it.
+    # arguments is the shard's spelling; the leg record follows it.
     seen.clear()
     _triggers.run_trigger(
-        root, "scheduled", "scheduled", python=first, shard="1of2", spawn=green
+        root,
+        "audit",
+        "suite",
+        os_label="ubuntu-latest",
+        python=first_gate,
+        shard="1of2",
+        spawn=green,
     )
     assert seen[-2][-2:] == ["ci.e2e", "--shard=1of2"]
     # A leg that is not the first is skipped for the leg, whatever its
     # shard; one shard of one spells ``1of1``.
     seen.clear()
     _triggers.run_trigger(
-        root, "scheduled", "scheduled", python=rest[-1], shard="1of2", spawn=green
+        root,
+        "audit",
+        "suite",
+        os_label="ubuntu-latest",
+        python=other,
+        shard="1of2",
+        spawn=green,
     )
     out = capsys.readouterr().out
-    assert f"runs once, on the first leg ({first}); skipped" in out
+    assert f"runs once, on the first leg (ubuntu-latest, {first_gate}); skipped" in out
     assert "first shard" not in out
     seen.clear()
-    _triggers.run_trigger(root, "scheduled", "scheduled", python=first, spawn=green)
+    _triggers.run_trigger(
+        root,
+        "audit",
+        "suite",
+        os_label="ubuntu-latest",
+        python=first_gate,
+        spawn=green,
+    )
     assert seen[-2][-2:] == ["ci.e2e", "--shard=1of1"]
 
 
 def test_the_nightly_carries_the_forge_token_where_the_repository_has_one(
     tmp_path: Path,
 ) -> None:
-    # A pull request the refresh opens with the job token starts no
-    # workflow; the secret, when present, is what makes it a real one.
+    # Maintenance carries FORGE_TOKEN (falling back to github.token) so
+    # housekeeping and self-healing reconciliation can dispatch workflows.
     files = _rendered(tmp_path, "github")
-    scheduled = next(
+    maintenance = next(
         body
         for path, body in files.items()
-        if path.endswith("/workflows/scheduled.yml")
+        if path.endswith("/workflows/maintenance.yml")
     )
-    assert (
-        "FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}" in scheduled
-    )
+    assert "FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || github.token }}" in maintenance
 
 
 def _rendered(tmp_path: Path, kind: str) -> dict[str, str]:
@@ -540,11 +596,11 @@ def test_the_gate_carries_a_dispatch_entry_and_spells_one_call_on_every_event(
         assert "  pull_request:\n" in triggers
         assert "  workflow_dispatch:\n" in triggers
         assert "--full" not in gate
-        assert gate.count("ci.run --trigger=pull-request --job=check") == 1
-    # GitLab names a dispatched pipeline after the workflow asked for,
-    # so a dispatched gate is told from a dispatched wave.
+        assert gate.count("ci.run --trigger=pull-request --job=test") == 1
+    # GitLab names a dispatched pipeline via spec inputs ($[[ inputs.workflow ]]).
     pipeline = _rendered(tmp_path, "gitlab")[".gitlab-ci.yml"]
-    assert "workflow:\n  name: $FORGE_WORKFLOW\n" in pipeline
+    assert "workflow:" in pipeline
+    assert "inputs.workflow" in pipeline
     assert "--full" not in pipeline
 
 
@@ -556,17 +612,17 @@ def test_a_red_entry_fails_the_job_and_stops(tmp_path: Path) -> None:
         seen.append(argv)
         return 3
 
-    with pytest.raises(_FAILURES, match="pull-request/check: check exited 3"):
+    with pytest.raises(_FAILURES, match="pull-request/test: check exited 3"):
         _triggers.run_trigger(
-            root, "pull-request", "check", os_label="linux", python="3.14", spawn=red
+            root, "pull-request", "test", os_label="linux", python="3.14", spawn=red
         )
     # The first entry failed, so the leg's row was never attempted.
     assert len(seen) == 1
 
 
-_TWO_SCHEDULED = (
-    '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "acme.first"\n'
-    '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "acme.second"\n'
+_TWO_MAINTENANCE = (
+    '\n[[ci.tasks]]\ntrigger = "maintenance"\ntask = "acme.first"\n'
+    '\n[[ci.tasks]]\ntrigger = "maintenance"\ntask = "acme.second"\n'
 )
 
 
@@ -577,7 +633,7 @@ def _task_of(argv: list[str]) -> str:
 def test_a_dispatch_s_only_naming_a_task_the_trigger_does_not_run_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root = _root(tmp_path, _TWO_SCHEDULED)
+    root = _root(tmp_path, _TWO_MAINTENANCE)
     monkeypatch.setenv("only", "acme.second, acme.bogus")
     ran: list[str] = []
 
@@ -588,7 +644,7 @@ def test_a_dispatch_s_only_naming_a_task_the_trigger_does_not_run_refuses(
     with pytest.raises(
         _FAILURES, match=r"--only names acme\.bogus, which it does not run"
     ):
-        _triggers.run_trigger(root, "scheduled", "scheduled", spawn=spawn)
+        _triggers.run_trigger(root, "maintenance", "maintenance", spawn=spawn)
     assert ran == []
 
 
@@ -596,8 +652,8 @@ def test_a_dispatch_s_only_runs_the_tasks_it_names_and_says_what_it_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # A rehearsal names the loop alone: the builtin entries and every
-    # other scheduled task are skipped, each said.
-    root = _root(tmp_path, _TWO_SCHEDULED)
+    # other maintenance task are skipped, each said.
+    root = _root(tmp_path, _TWO_MAINTENANCE)
     monkeypatch.setenv("only", "acme.second")
     ran: list[str] = []
 
@@ -605,15 +661,17 @@ def test_a_dispatch_s_only_runs_the_tasks_it_names_and_says_what_it_skipped(
         ran.append(_task_of(argv))
         return 0
 
-    _triggers.run_trigger(root, "scheduled", "scheduled", spawn=spawn)
+    _triggers.run_trigger(root, "maintenance", "maintenance", spawn=spawn)
     assert ran == ["acme.second"]
     out = capsys.readouterr().out
     for skipped in ("doctor (builtin)", "acme.first (workshop.toml)"):
         assert (
-            f"scheduled/scheduled: {skipped} is not among the tasks this dispatch"
+            f"maintenance/maintenance: {skipped} is not among the tasks this dispatch"
             " asked for; skipped" in out
         )
-    names = {item.name for item in _triggers.trigger_by_name(root)["scheduled"].inputs}
+    names = {
+        item.name for item in _triggers.trigger_by_name(root)["maintenance"].inputs
+    }
     assert _triggers.ONLY in names
 
 
@@ -728,14 +786,14 @@ def test_a_workspace_without_coverage_runs_no_coverage_leg(
         _triggers.run_trigger(
             root,
             "pull-request",
-            "check",
+            "test",
             os_label="ubuntu-latest",
             python="3.14",
             spawn=spawn,
         )
         assert spawned == ["check", "ci.leg"]
         # The leg's artifact bundle carries its row alone; zero RUNS refs pushed.
-        leg_dir = root / RUN_LEGS / git.slug("check-ubuntu-latest-3.14")
+        leg_dir = root / RUN_LEGS / git.slug("test-ubuntu-latest-3.14")
         assert {p.name for p in leg_dir.glob("*.json")} == {ROW_FILE}
         assert git.list_refs(state_store(root), git.RUN_PREFIX) == {}
         # The gate job runs no union, and every entry green is a green job.
@@ -747,12 +805,12 @@ def test_a_workspace_without_coverage_runs_no_coverage_leg(
 def test_a_red_scheduled_entry_leaves_the_ones_after_it_running(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Two scheduled entries stand on their own: the first's red must not
+    # Two periodic entries stand on their own: the first's red must not
     # hide the second's verdict, and the job names every red one.
     root = _root(
         tmp_path,
-        '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "acme.first"\n'
-        '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "acme.second"\n',
+        '\n[[ci.tasks]]\ntrigger = "maintenance"\ntask = "acme.first"\n'
+        '\n[[ci.tasks]]\ntrigger = "maintenance"\ntask = "acme.second"\n',
     )
     seen: list[str] = []
 
@@ -761,12 +819,14 @@ def test_a_red_scheduled_entry_leaves_the_ones_after_it_running(
         seen.append(task)
         return 3 if task == "acme.first" else 0
 
-    with pytest.raises(_FAILURES, match=r"scheduled/scheduled: acme\.first exited 3"):
-        _triggers.run_trigger(root, "scheduled", "scheduled", spawn=spawn)
+    with pytest.raises(
+        _FAILURES, match=r"maintenance/maintenance: acme\.first exited 3"
+    ):
+        _triggers.run_trigger(root, "maintenance", "maintenance", spawn=spawn)
     # The job's own record runs after the scheduled entries, red or not.
     assert seen[-3:] == ["acme.first", "acme.second", "ci.metrics.record"]
     assert (
-        "scheduled/scheduled: acme.first exited 3; the scheduled entries after it"
+        "maintenance/maintenance: acme.first exited 3; the scheduled entries after it"
         " still run" in capsys.readouterr().out
     )
 
@@ -777,39 +837,36 @@ def test_a_red_scheduled_entry_leaves_the_ones_after_it_running(
 def test_the_builtin_jobs_of_each_trigger(tmp_path: Path) -> None:
     skip_unless_installed("docs")
     root = _root(tmp_path)
-    assert _triggers.jobs_of(root, "pull-request") == ("check", "docs", "gate")
-    # The merge trigger inherits the pull-request's jobs and adds its own.
+    assert _triggers.jobs_of(root, "pull-request") == ("static", "test", "docs", "gate")
+    # The merge trigger inherits the pull-request's jobs and adds govern.
     assert _triggers.jobs_of(root, "merge") == (
-        "check",
+        "static",
+        "test",
         "docs",
         "gate",
-        "release-dispatch",
         "govern",
     )
-    # The scheduled trigger runs the doctor, mending what footman can, then
-    # the whole check, its own tests selected in, then records its row:
-    # a trigger with no gate job has no other writer of the run's row.
-    assert _triggers.jobs_of(root, "scheduled") == ("scheduled", "suite")
-    assert _triggers.entries_for(root, "scheduled", "scheduled") == (
-        _triggers.Entry(
-            "scheduled", "scheduled", "doctor", ("--fix",), if_changed=True
-        ),
-        _triggers.Entry("scheduled", "scheduled", "check", if_changed=True),
-        _triggers.Entry(
-            "scheduled",
-            "scheduled",
-            "ci.metrics.record",
-            ("--trigger=scheduled", "--job={display}"),
-            last=True,
-        ),
+    # The audit trigger runs the read-only suite and audit-verdict.
+    assert _triggers.jobs_of(root, "audit") == ("suite", "audit-verdict")
+    assert _triggers.entries_for(root, "audit", "suite") == (
+        _triggers.Entry("audit", "suite", "check", ("--full",), sharded=True),
+        _triggers.Entry("audit", "suite", "ci.leg", ("--job={display}",), last=True),
     )
-    assert _triggers.entries_for(root, "scheduled", "suite") == (
-        _triggers.Entry("scheduled", "suite", "check", sharded=True, if_changed=True),
+    assert _triggers.entries_for(root, "audit", "audit-verdict") == (
+        _triggers.Entry("audit", "audit-verdict", "ci.audit.verdict"),
+    )
+    # The maintenance trigger runs doctor --fix, janitor, and ci.reconcile,
+    # then records its row.
+    assert _triggers.jobs_of(root, "maintenance") == ("maintenance",)
+    assert _triggers.entries_for(root, "maintenance", "maintenance") == (
+        _triggers.Entry("maintenance", "maintenance", "doctor", ("--fix",)),
+        _triggers.Entry("maintenance", "maintenance", "janitor"),
+        _triggers.Entry("maintenance", "maintenance", "ci.reconcile"),
         _triggers.Entry(
-            "scheduled",
-            "suite",
+            "maintenance",
+            "maintenance",
             "ci.metrics.record",
-            ("--trigger=scheduled", "--job={display}"),
+            ("--trigger=maintenance", "--job={display}"),
             last=True,
         ),
     )
@@ -821,9 +878,7 @@ def test_the_builtin_jobs_of_each_trigger(tmp_path: Path) -> None:
     assert [e.task for e in _triggers.entries_for(root, "release", "build")] == [
         "ci.metrics.record",
     ]
-    assert [e.task for e in _triggers.entries_for(root, "release", "publish")] == [
-        "ci.metrics.record",
-    ]
+    assert _triggers.entries_for(root, "release", "publish") == ()
     assert _triggers.entries_for(root, "release", "release") == ()
 
 
@@ -871,23 +926,28 @@ def test_a_declared_entry_joins_its_trigger(tmp_path: Path) -> None:
     skip_unless_installed("docs")
     root = _root(
         tmp_path,
-        '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "release.verify"\n'
+        '\n[[ci.tasks]]\ntrigger = "maintenance"\ntask = "release.verify"\n'
         'args = ["--all"]\n'
         '\n[[ci.tasks]]\ntrigger = "pull-request"\njob = "docs"\ntask = "docs.links"\n',
     )
-    assert _triggers.jobs_of(root, "scheduled") == ("scheduled", "suite")
+    assert _triggers.jobs_of(root, "maintenance") == ("maintenance",)
     # A job an entry names that no declaration has lists after the
     # declared ones.
-    assert _triggers.jobs_of(root, "pull-request") == ("check", "docs", "gate")
-    entries = _triggers.entries_for(root, "scheduled", "scheduled")
+    assert _triggers.jobs_of(root, "pull-request") == ("static", "test", "docs", "gate")
+    entries = _triggers.entries_for(root, "maintenance", "maintenance")
     assert [e.task for e in entries] == [
         "doctor",
-        "check",
+        "janitor",
+        "ci.reconcile",
         "release.verify",
         "ci.metrics.record",
     ]
     assert entries[-2] == _triggers.Entry(
-        "scheduled", "scheduled", "release.verify", ("--all",), source="workshop.toml"
+        "maintenance",
+        "maintenance",
+        "release.verify",
+        ("--all",),
+        source="workshop.toml",
     )
     docs = _triggers.entries_for(root, "pull-request", "docs")
     assert [e.task for e in docs] == ["docs.build", "docs.links"]
@@ -918,24 +978,24 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
     _triggers.run_trigger(
         root,
         "pull-request",
-        "check",
+        "test",
         os_label="ubuntu-latest",
         python="3.14",
         spawn=green,
     )
     # Every child's environment names the leg, the key of its stamps,
     # and the trigger, which selects the tests.
-    assert legs == ["check-ubuntu-latest-3.14"] * len(seen)
+    assert legs == ["test-ubuntu-latest-3.14"] * len(seen)
     assert seen_triggers == ["pull-request"] * len(seen)
     # Every entry under a trace of its own, named after the task it ran.
     assert seen == [
-        ["hse", "--profile=fm-profile-check.json", "check"],
+        ["hse", "--profile=fm-profile-check.json", "check", "--role=test"],
         ["hse", "--profile=fm-profile-coverage-leg.json", "coverage.leg"],
         [
             "hse",
             "--profile=fm-profile-ci-leg.json",
             "ci.leg",
-            "--job=check (ubuntu-latest, 3.14)",
+            "--job=test (ubuntu-latest, 3.14)",
         ],
     ]
     # On GitLab the job is named by its key alone, the leg's label
@@ -948,7 +1008,7 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
     _triggers.run_trigger(
         root,
         "pull-request",
-        "check",
+        "test",
         os_label="ubuntu-latest",
         python="3.14",
         spawn=green,
@@ -957,11 +1017,11 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
         "hse",
         "--profile=fm-profile-ci-leg.json",
         "ci.leg",
-        "--job=check",
+        "--job=test",
     ]
-    assert legs[-1] == "check-ubuntu-latest-3.14"
+    assert legs[-1] == "test-ubuntu-latest-3.14"
     # A GitLab job run as ``parallel: matrix`` is listed as
-    # ``check: [2of4]``, so the display carries the shard that way and
+    # ``test: [2of4]``, so the display carries the shard that way and
     # the collect's join finds the forge's job; the label is the same
     # spelling as on every forge.
     seen.clear()
@@ -969,14 +1029,14 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
     _triggers.run_trigger(
         root,
         "pull-request",
-        "check",
+        "test",
         os_label="ubuntu-latest",
         python="3.14",
         shard="2of4",
         spawn=green,
     )
-    assert seen[-1][-1] == "--job=check: [2of4]"
-    assert legs[-1] == "check-ubuntu-latest-3.14-2of4"
+    assert seen[-1][-1] == "--job=test: [2of4]"
+    assert legs[-1] == "test-ubuntu-latest-3.14-2of4"
     monkeypatch.delenv("GITLAB_CI")
     monkeypatch.delenv("CI_PIPELINE_SOURCE")
     seen.clear()
@@ -992,7 +1052,7 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
             "hse",
             "--profile=fm-profile-ci-verdict.json",
             "ci.verdict",
-            "--needs=check,docs",
+            "--needs=static,test,docs",
         ],
         [
             "hse",
@@ -1022,8 +1082,8 @@ def test_the_sharded_legs_are_each_split_platform_once_or_none(tmp_path: Path) -
         + 'pull-request-shards = { "windows-latest" = 3, "ubuntu-latest" = 2 }\n'
     )
     assert _triggers.sharded_legs(tmp_path) == [
-        "check-windows-latest-3.14",
-        "check-ubuntu-latest-3.14",
+        "test-windows-latest-3.14",
+        "test-ubuntu-latest-3.14",
     ]
 
 
@@ -1048,7 +1108,7 @@ def test_the_runner_names_the_shard_in_the_label_the_display_and_the_check_entry
     _triggers.run_trigger(
         root,
         "pull-request",
-        "check",
+        "test",
         os_label="windows-latest",
         python="3.14",
         shard="2of4",
@@ -1056,15 +1116,21 @@ def test_the_runner_names_the_shard_in_the_label_the_display_and_the_check_entry
     )
     # The shard ends the label every child reads and the display name
     # the forge lists the job by; the walk alone takes the flag.
-    assert legs == ["check-windows-latest-3.14-2of4"] * len(seen)
+    assert legs == ["test-windows-latest-3.14-2of4"] * len(seen)
     assert seen == [
-        ["hse", "--profile=fm-profile-check.json", "check", "--shard=2of4"],
+        [
+            "hse",
+            "--profile=fm-profile-check.json",
+            "check",
+            "--role=test",
+            "--shard=2of4",
+        ],
         ["hse", "--profile=fm-profile-coverage-leg.json", "coverage.leg"],
         [
             "hse",
             "--profile=fm-profile-ci-leg.json",
             "ci.leg",
-            "--job=check (windows-latest, 3.14, 2of4)",
+            "--job=test (windows-latest, 3.14, 2of4)",
         ],
     ]
     # One shard of one is the unsplit leg: no shard in the label or the
@@ -1077,18 +1143,28 @@ def test_the_runner_names_the_shard_in_the_label_the_display_and_the_check_entry
         _triggers.run_trigger(
             root,
             "pull-request",
-            "check",
+            "test",
             os_label="windows-latest",
             python="3.14",
             shard=spelled,
             spawn=green,
         )
-        assert legs == ["check-windows-latest-3.14"] * len(seen)
-        assert seen[0] == ["hse", "--profile=fm-profile-check.json", "check"]
-        assert seen[-1][-1] == "--job=check (windows-latest, 3.14)"
-    assert legs == ["check-windows-latest-3.14"] * len(seen)
-    assert seen[0] == ["hse", "--profile=fm-profile-check.json", "check"]
-    assert seen[-1][-1] == "--job=check (windows-latest, 3.14)"
+        assert legs == ["test-windows-latest-3.14"] * len(seen)
+        assert seen[0] == [
+            "hse",
+            "--profile=fm-profile-check.json",
+            "check",
+            "--role=test",
+        ]
+        assert seen[-1][-1] == "--job=test (windows-latest, 3.14)"
+    assert legs == ["test-windows-latest-3.14"] * len(seen)
+    assert seen[0] == [
+        "hse",
+        "--profile=fm-profile-check.json",
+        "check",
+        "--role=test",
+    ]
+    assert seen[-1][-1] == "--job=test (windows-latest, 3.14)"
 
 
 def test_the_runner_hands_its_children_one_listing_of_the_store(
@@ -1115,12 +1191,12 @@ def test_the_runner_hands_its_children_one_listing_of_the_store(
     _triggers.run_trigger(
         _root(alone),
         "pull-request",
-        "check",
+        "test",
         os_label="ubuntu-latest",
         python="3.14",
         spawn=green,
     )
-    entries = len(_triggers.entries_for(_root(alone), "pull-request", "check"))
+    entries = len(_triggers.entries_for(_root(alone), "pull-request", "test"))
     assert named == ["<unset>"] * entries and SNAPSHOT_VARIABLE not in os.environ
     named.clear()
     present.clear()
@@ -1137,7 +1213,7 @@ def test_the_runner_hands_its_children_one_listing_of_the_store(
     _triggers.run_trigger(
         _root(work),
         "pull-request",
-        "check",
+        "test",
         os_label="ubuntu-latest",
         python="3.14",
         spawn=green,
@@ -1179,9 +1255,14 @@ def test_the_record_entry_lists_the_store_for_itself(
         return 0
 
     _triggers.run_trigger(
-        _root(work), "scheduled", "scheduled", python="3.14", spawn=green
+        _root(work), "maintenance", "maintenance", python="3.14", spawn=green
     )
-    assert handed == [("doctor", True), ("check", True), ("ci.metrics.record", False)]
+    assert handed == [
+        ("doctor", True),
+        ("janitor", True),
+        ("ci.reconcile", True),
+        ("ci.metrics.record", False),
+    ]
 
 
 def test_a_push_promotes_the_gate_to_the_merge_trigger(
@@ -1349,33 +1430,39 @@ def test_the_scheduled_trigger_runs_the_whole_check(
         seen.append((argv, env.get("WORKSHOP_TRIGGER", "<unset>")))
         return 0
 
-    _triggers.run_trigger(root, "scheduled", "scheduled", python="3.14", spawn=green)
-    # The doctor opens the scheduled run's record, mending what it can, then
-    # the whole check, then the job's own record of the run.
+    _triggers.run_trigger(
+        root,
+        "audit",
+        "suite",
+        os_label="ubuntu-latest",
+        python="3.14",
+        spawn=green,
+    )
+    # Audit suite runs the full check and spools its leg row.
     assert seen == [
-        (["hse", "--profile=fm-profile-doctor.json", "doctor", "--fix"], "scheduled"),
-        (["hse", "--profile=fm-profile-check.json", "check"], "scheduled"),
+        (["hse", "--profile=fm-profile-check.json", "check", "--full"], "audit"),
         (
             [
                 "hse",
-                "--profile=fm-profile-ci-metrics-record.json",
-                "ci.metrics.record",
-                "--trigger=scheduled",
-                "--job=scheduled (3.14)",
+                "--profile=fm-profile-ci-leg.json",
+                "ci.leg",
+                "--job=suite (ubuntu-latest, 3.14)",
             ],
-            "scheduled",
+            "audit",
         ),
     ]
 
 
-def test_the_merge_triggers_gate_job_ends_with_the_janitor_and_the_gates_does_not(
+def test_the_maintenance_job_runs_the_janitor_and_the_gate_does_not(
     tmp_path: Path,
 ) -> None:
     root = _root(tmp_path)
-    merge = [entry.task for entry in _triggers.entries_for(root, "merge", "gate")]
-    # The stamp, then what the extensions add, and the janitor last.
-    assert merge[-1] == "janitor"
-    assert merge.index("ci.verdict") < merge.index("janitor")
+    maintenance = [
+        entry.task
+        for entry in _triggers.entries_for(root, "maintenance", "maintenance")
+    ]
+    assert "janitor" in maintenance
+    assert maintenance.index("doctor") < maintenance.index("janitor")
     gate = [entry.task for entry in _triggers.entries_for(root, "pull-request", "gate")]
     # The drop of the legs' refs last of all, after a green verdict.
     assert "janitor" not in gate
@@ -1390,10 +1477,10 @@ def test_the_check_legs_are_one_per_runner_and_gate_python(tmp_path: Path) -> No
         'python-versions = ["3.13", "3.14"]\n',
     )
     assert _triggers.check_legs(root) == [
-        "check-ubuntu-latest-3.13",
-        "check-ubuntu-latest-3.14",
-        "check-macos-latest-3.13",
-        "check-macos-latest-3.14",
+        "test-ubuntu-latest-3.13",
+        "test-ubuntu-latest-3.14",
+        "test-macos-latest-3.13",
+        "test-macos-latest-3.14",
     ]
 
 
@@ -1464,18 +1551,18 @@ def test_the_shard_legs_are_the_check_legs_split_as_the_contract_says(
     assert _triggers.pull_request_shards(root) == _triggers.pull_request_legs(root)
     root = _sharded(tmp_path, "shards = { b = 3 }\n")
     assert _triggers.check_shards(root) == [
-        "check-a-3.14",
-        "check-b-3.14-1of3",
-        "check-b-3.14-2of3",
-        "check-b-3.14-3of3",
+        "test-a-3.14",
+        "test-b-3.14-1of3",
+        "test-b-3.14-2of3",
+        "test-b-3.14-3of3",
     ]
     # A pull request's legs take [ci] shards while pull-request-shards is
     # absent, over its own runners: the first alone without the key.
-    assert _triggers.pull_request_shards(root) == ["check-a-3.14"]
+    assert _triggers.pull_request_shards(root) == ["test-a-3.14"]
     root = _sharded(tmp_path, "shards = { a = 2 }\n")
     assert _triggers.pull_request_shards(root) == [
-        "check-a-3.14-1of2",
-        "check-a-3.14-2of2",
+        "test-a-3.14-1of2",
+        "test-a-3.14-2of2",
     ]
     root = _sharded(
         tmp_path,
@@ -1483,18 +1570,18 @@ def test_the_shard_legs_are_the_check_legs_split_as_the_contract_says(
         "pull-request-shards = { b = 2 }\n",
     )
     assert _triggers.check_shards(root)[1:] == [
-        "check-b-3.14-1of3",
-        "check-b-3.14-2of3",
-        "check-b-3.14-3of3",
+        "test-b-3.14-1of3",
+        "test-b-3.14-2of3",
+        "test-b-3.14-3of3",
     ]
     assert _triggers.pull_request_shards(root) == [
-        "check-b-3.14-1of2",
-        "check-b-3.14-2of2",
+        "test-b-3.14-1of2",
+        "test-b-3.14-2of2",
     ]
     # A count of one spells the platform leg itself, and the cap is the
     # contract's to raise.
     root = _sharded(tmp_path, "shards-max = 6\nshards = { a = 1, b = 6 }\n")
-    assert _triggers.check_shards(root)[:2] == ["check-a-3.14", "check-b-3.14-1of6"]
+    assert _triggers.check_shards(root)[:2] == ["test-a-3.14", "test-b-3.14-1of6"]
     assert len(_triggers.check_shards(root)) == 7
 
 
@@ -1566,7 +1653,7 @@ def test_a_job_keeps_one_trace_of_every_entry_it_ran(
     assert [e["name"] for e in drawn] == [
         "ci.fold",
         "ci.metrics.collect",
-        "--needs=check,docs",
+        "--needs=static,test,docs",
         "--job=gate",
     ]
     assert min(e["ts"] for e in drawn) == 0.0  # the file starts at its own zero
@@ -1617,8 +1704,8 @@ def test_a_job_that_went_red_still_keeps_its_trace(
 
     monkeypatch.setattr(_traces, "push", kept)
     with pytest.raises(Failed):
-        _triggers.run_trigger(root, "scheduled", "scheduled", spawn=red)
-    assert pushed == ["scheduled"]
+        _triggers.run_trigger(root, "maintenance", "maintenance", spawn=red)
+    assert pushed == ["maintenance"]
 
 
 def test_a_workspace_that_keeps_no_timing_pays_nothing(
@@ -1735,7 +1822,7 @@ def test_the_defaults_write_the_leg_s_row_from_the_trace_and_push_none(
     _triggers.run_trigger(
         root,
         "pull-request",
-        "check",
+        "test",
         os_label="ubuntu-latest",
         python="3.14",
         spawn=spawn,
@@ -1743,7 +1830,7 @@ def test_the_defaults_write_the_leg_s_row_from_the_trace_and_push_none(
     # Every entry ran under a trace of its own.
     assert flags and all(flag.startswith("--profile=") for flag in flags)
     # The leg's row is written to its local leg artifact bundle.
-    leg_dir = root / RUN_LEGS / git.slug("check-ubuntu-latest-3.14")
+    leg_dir = root / RUN_LEGS / git.slug("test-ubuntu-latest-3.14")
     assert (leg_dir / ROW_FILE).is_file()
     assert git.list_refs(state_store(root), git.RUN_PREFIX) == {}
     # And no trace left the runner.
@@ -1754,13 +1841,13 @@ def test_the_defaults_write_the_leg_s_row_from_the_trace_and_push_none(
 def test_a_job_only_an_entry_names_is_emitted_on_one_runner(tmp_path: Path) -> None:
     root = _root(
         tmp_path,
-        '\n[[ci.tasks]]\ntrigger = "scheduled"\njob = "scale"\ntask = "ci.scale"\n'
-        '\n[[ci.tasks]]\ntrigger = "scheduled"\njob = "scale"\ntask = "status"\n',
+        '\n[[ci.tasks]]\ntrigger = "maintenance"\njob = "scale"\ntask = "ci.scale"\n'
+        '\n[[ci.tasks]]\ntrigger = "maintenance"\njob = "scale"\ntask = "status"\n',
     )
     by_name = {trigger.name: trigger for trigger in _triggers.emitted_triggers(root)}
-    scheduled = by_name["scheduled"]
-    assert [job.name for job in scheduled.jobs] == ["scheduled", "suite", "scale"]
-    model, _suite, added = scheduled.jobs
+    maintenance = by_name["maintenance"]
+    assert [job.name for job in maintenance.jobs] == ["maintenance", "scale"]
+    model, added = maintenance.jobs
     # One runner, no matrix; the trigger's own checkout and credential.
     assert added.matrix == ""
     assert (added.fetch, added.token, added.writes) == (
@@ -1769,7 +1856,7 @@ def test_a_job_only_an_entry_names_is_emitted_on_one_runner(tmp_path: Path) -> N
         model.writes,
     )
     # The shell the job's call runs is the one `jobs_of` lists.
-    assert _triggers.jobs_of(root, "scheduled") == ("scheduled", "suite", "scale")
+    assert _triggers.jobs_of(root, "maintenance") == ("maintenance", "scale")
 
 
 def test_an_entry_on_a_declared_or_inherited_job_adds_no_job(tmp_path: Path) -> None:
@@ -1777,7 +1864,7 @@ def test_an_entry_on_a_declared_or_inherited_job_adds_no_job(tmp_path: Path) -> 
     root = _root(
         tmp_path,
         '\n[[ci.tasks]]\ntrigger = "pull-request"\njob = "docs"\ntask = "docs.links"\n'
-        '\n[[ci.tasks]]\ntrigger = "merge"\njob = "check"\ntask = "status"\n'
+        '\n[[ci.tasks]]\ntrigger = "merge"\njob = "test"\ntask = "status"\n'
         '\n[[ci.tasks]]\ntrigger = "release"\ntask = "status"\n',
     )
     assert _triggers.emitted_triggers(root) == _triggers.triggers(root)
@@ -1793,7 +1880,8 @@ def test_every_job_of_a_trigger_without_a_verdict_job_ends_with_the_record(
     skip_unless_installed("docs")
     root = _root(
         tmp_path,
-        '\n[[ci.tasks]]\ntrigger = "scheduled"\njob = "audit"\ntask = "doctor"\n',
+        '\n[[ci.tasks]]\ntrigger = "maintenance"\n'
+        'job = "housekeeping"\ntask = "doctor"\n',
     )
     recorded = {
         (entry.trigger, entry.job): entry.args
@@ -1801,12 +1889,9 @@ def test_every_job_of_a_trigger_without_a_verdict_job_ends_with_the_record(
         if entry.task == _triggers.RECORD_TASK
     }
     assert recorded == {
-        ("scheduled", "scheduled"): ("--trigger=scheduled", "--job={display}"),
-        ("scheduled", "suite"): ("--trigger=scheduled", "--job={display}"),
-        ("scheduled", "audit"): ("--trigger=scheduled", "--job={display}"),
+        ("maintenance", "maintenance"): ("--trigger=maintenance", "--job={display}"),
+        ("maintenance", "housekeeping"): ("--trigger=maintenance", "--job={display}"),
         ("release", "build"): ("--trigger=release", "--job={display}"),
-        ("release", "publish"): ("--trigger=release", "--job={display}"),
-        ("release", "receipts"): ("--trigger=release", "--job={display}"),
     }
     assert all(
         entry.last for entry in _triggers.recording(root, _triggers.schedule(root))
@@ -1822,11 +1907,12 @@ def test_half_writers_are_the_legs_of_a_verdict_trigger_and_every_recording_job(
 ) -> None:
     skip_unless_installed("docs")
     root = _root(tmp_path)
-    assert _triggers.half_writers(root, "pull-request") == ("check",)
+    assert _triggers.half_writers(root, "pull-request") == ("static", "test")
     # The merge trigger inherits the pull-request's legs.
-    assert _triggers.half_writers(root, "merge") == ("check",)
-    assert _triggers.half_writers(root, "scheduled") == ("scheduled", "suite")
-    assert _triggers.half_writers(root, "release") == ("build", "publish", "receipts")
+    assert _triggers.half_writers(root, "merge") == ("static", "test")
+    assert _triggers.half_writers(root, "audit") == ("suite",)
+    assert _triggers.half_writers(root, "maintenance") == ("maintenance",)
+    assert _triggers.half_writers(root, "release") == ("build",)
 
 
 def test_run_trigger_forwards_forge_token_as_gh_token_on_github_alone(
@@ -1854,7 +1940,7 @@ def test_run_trigger_forwards_forge_token_as_gh_token_on_github_alone(
         seen.clear()
         monkeypatch.setattr(_triggers, "run_context", lambda c=context: c)
         _triggers.run_trigger(
-            root, "scheduled", "scheduled", python="3.14", spawn=capture
+            root, "maintenance", "maintenance", python="3.14", spawn=capture
         )
         assert seen and all(token is None for token in seen), context
 
@@ -1862,19 +1948,25 @@ def test_run_trigger_forwards_forge_token_as_gh_token_on_github_alone(
     github = RunContext("github", "1", "schedule", "refs/heads/main")
     monkeypatch.setattr(_triggers, "run_context", lambda: github)
     seen.clear()
-    _triggers.run_trigger(root, "scheduled", "scheduled", python="3.14", spawn=capture)
+    _triggers.run_trigger(
+        root, "maintenance", "maintenance", python="3.14", spawn=capture
+    )
     assert seen and all(token == "repo-secret-token" for token in seen)
 
     # An explicit GH_TOKEN or GITHUB_TOKEN is never overwritten.
     monkeypatch.setenv("GITHUB_TOKEN", "explicit-github-token")
     seen.clear()
-    _triggers.run_trigger(root, "scheduled", "scheduled", python="3.14", spawn=capture)
+    _triggers.run_trigger(
+        root, "maintenance", "maintenance", python="3.14", spawn=capture
+    )
     assert seen and all(token is None for token in seen)
 
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.setenv("GH_TOKEN", "explicit-gh-token")
     seen.clear()
-    _triggers.run_trigger(root, "scheduled", "scheduled", python="3.14", spawn=capture)
+    _triggers.run_trigger(
+        root, "maintenance", "maintenance", python="3.14", spawn=capture
+    )
     assert seen and all(token == "explicit-gh-token" for token in seen)
 
 
@@ -1882,7 +1974,7 @@ def test_untrusted_triggers_refuse_dispatches_secrets_oidc_and_write_permissions
     None
 ):
     """Trust-boundary checks refuse privileged settings on pull-request triggers."""
-    from livery.forge import CredentialSpec, OidcAudience
+    from livery.ci import CredentialSpec, OidcAudience
     from livery.workshop._triggers import (
         HostContribution,
         Job,

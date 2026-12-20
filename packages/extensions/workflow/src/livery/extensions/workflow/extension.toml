@@ -20,6 +20,11 @@ name = "ci:every-runner"
 color = "1d76db"
 description = "the gate runs every runner for this pull request"
 
+[[governance.labels]]
+name = "security:sensitive"
+color = "b60205"
+description = "pull request modifies security-sensitive governance, workflows, environments, or supply-chain pins"
+
 [governance.protection]
 require-pipeline-success = true
 required-contexts = ["gate"]
@@ -29,9 +34,6 @@ required-contexts = ["gate"]
 [ci.jobs.pull-request.gate]
 judges = ["workflow.release.check-title"]
 entries = ["workflow.release.check-fresh"]
-
-[ci.jobs.merge.release-dispatch]
-entries = ["workflow.release.dispatch"]
 
 [ci.jobs.merge.govern]
 entries = ["workflow.configure --if-changed"]

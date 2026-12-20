@@ -72,8 +72,15 @@ elif [ "${1:-}" = gitlab ]; then
     export WORKSHOP_DEFERRED_SYNC
     :
 fi
-if [ -n "${WORKSHOP_SYNC_TOOLS:-}" ]; then
-    _ci_sync_args+=(--tools="$WORKSHOP_SYNC_TOOLS")
+if [ "${WORKSHOP_SYNC_TOOLS+set}" = set ]; then
+    if [ "$WORKSHOP_SYNC_TOOLS" = "*" ]; then
+        :
+    elif [ -n "$WORKSHOP_SYNC_TOOLS" ]; then
+        _ci_sync_args+=(--tools="$WORKSHOP_SYNC_TOOLS")
+    else
+        WORKSHOP_SKIP_TOOLS=1
+        export WORKSHOP_SKIP_TOOLS
+    fi
 fi
 # Any uv on PATH bootstraps the venv and the first sync; when none is
 # present, install the lock's pin once under the runner's data

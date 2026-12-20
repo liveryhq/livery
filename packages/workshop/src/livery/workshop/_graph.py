@@ -107,6 +107,7 @@ NO_PACKAGE = (
     ".release-manifests/**",
     "overrides/**",
     ".taplo.toml",
+    ".workshop/**",
     ".workshop-governance.toml",
     ".workshop-pins/**",
     ".workshop-rendered",
@@ -470,6 +471,14 @@ def classify_pr_changes(
     affected_units: list[tuple[str, bool]] = []
     for package in scope.packages:
         affected_units.append((package.path, is_platform_neutral(package)))
+    for raw_path in changed:
+        norm_path = raw_path.strip().replace("\\", "/").lstrip("/")
+        if norm_path in (
+            "workshop.toml",
+            "setup.sh",
+            ".gitlab-ci.yml",
+        ) or norm_path.startswith((".github/workflows/", ".gitea/workflows/")):
+            affected_units.append((norm_path, False))
 
     gated_steps = _active_gated_steps(root)
     steps_by_name = {record.name: record for record in gated_steps}

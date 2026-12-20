@@ -20,7 +20,7 @@ from livery.workshop import _shard
 from livery.workshop._ci_context import state_store
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
 
-LEG = "check-ubuntu-latest-3.14"
+LEG = "test-ubuntu-latest-3.14"
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -246,17 +246,13 @@ def test_a_shard_spells_and_parses_as_index_of_count() -> None:
 
 def test_the_platform_leg_is_the_label_without_its_shard() -> None:
     assert (
-        _shard.platform_leg("check-windows-latest-3.14-2of4")
-        == "check-windows-latest-3.14"
+        _shard.platform_leg("test-windows-latest-3.14-2of4")
+        == "test-windows-latest-3.14"
     )
-    assert (
-        _shard.platform_leg("check-windows-latest-3.14") == "check-windows-latest-3.14"
-    )
-    assert (
-        _shard.platform_leg("check-ubuntu-latest-3.14t") == "check-ubuntu-latest-3.14t"
-    )
-    assert _shard.shard_of("check-windows-latest-3.14-2of4") == _shard.Shard(2, 4)
-    assert _shard.shard_of("check-windows-latest-3.14") == _shard.ONE
+    assert _shard.platform_leg("test-windows-latest-3.14") == "test-windows-latest-3.14"
+    assert _shard.platform_leg("test-ubuntu-latest-3.14t") == "test-ubuntu-latest-3.14t"
+    assert _shard.shard_of("test-windows-latest-3.14-2of4") == _shard.Shard(2, 4)
+    assert _shard.shard_of("test-windows-latest-3.14") == _shard.ONE
 
 
 # --- the partition ------------------------------------------------------------
@@ -405,8 +401,8 @@ def test_the_durations_family_keeps_the_legs_the_matrix_produces(
     )
     assert _shard.DURATIONS.current is not None
     assert _shard.DURATIONS.current(tmp_path) == {
-        ("check-ubuntu-latest-3-14",),
-        ("check-windows-latest-3-14",),
+        ("test-ubuntu-latest-3-14",),
+        ("test-windows-latest-3-14",),
     }
     # A root whose contract cannot be read tells the janitor nothing.
     (tmp_path / "workshop.toml").write_text("[ci\n")

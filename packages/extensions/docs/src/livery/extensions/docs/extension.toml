@@ -177,9 +177,7 @@ cache-dir = ".workshop/.cache/zensical"
 installs = "livery.extensions.docs._contract:docs_requirements"
 note = """\
 The strict site build: broken links and orphan pages go red here, \
-required through the gate context, never inside the local check. On a \
-push the built site is kept for the gate job, which adds this run's \
-coverage trees and publishes it."""
+required through the gate context, never inside the local check."""
 
 # What the site reads: the workspace's docs, its zensical.toml and
 # README, and each package's pages, nav, assets, examples and generated
@@ -194,22 +192,6 @@ reads = [
     { category = "example" },
     { category = "generated" },
 ]
-
-# On the merge trigger the docs job keeps the site it built, so the
-# site is built once per run.
-[ci.jobs.merge.docs]
-publishes = "site"
-paths = ["site"]
-
-# On the merge trigger the gate job takes the built site after its
-# verdict, after the union it judged, and publishes it: docs.publish
-# runs the deploy phase on the site, puts each declared coverage
-# report's tree into it, and publishes it through the configured
-# destination (the pages destination extension handles GitHub/GitLab
-# Pages separately).
-[ci.jobs.merge.gate]
-entries = ["docs.publish"]
-collects = "site"
 
 # The site's config beyond the docs extension's own tables, a query a
 # listed extension answers with the function that writes its tables for

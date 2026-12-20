@@ -28,7 +28,7 @@ from livery.extensions.queue import (
     queue_tick,
 )
 from livery.footman import Failed
-from livery.forge import Job, Label, Protection, PullRequest, RepoConfig, Repository
+from livery.forge import Label, Protection, PullRequest, RepoConfig, Repository
 from livery.forge.testing import FakeForge
 from livery.workshop import (
     QUEUE_BRANCH_PREFIX,
@@ -298,9 +298,10 @@ def _linear_commits_since(origin: Path, base_sha: str) -> list[tuple[str, str, s
 
 @pytest.mark.parametrize("kind", ["gitea", "gitlab"])
 def test_e2e_speculative_cascade_cancel_bisect_and_rebuild(
-    kind: Literal["gitea", "gitlab"], tmp_path: Path
+    kind: Literal["gitea", "gitlab"], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Train #1 failure cancels Train #2, bisects/evicts culprit, rebuilds & lands."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     origin, work = _init_speculative_workspace(tmp_path, kind=kind)
     base_sha = git.head_sha(work)
     fake, repo, _merged = _setup_mirrored_forge(origin, work, kind=kind)
@@ -473,9 +474,10 @@ def test_e2e_speculative_cascade_cancel_bisect_and_rebuild(
 
 @pytest.mark.parametrize("kind", ["gitea", "gitlab"])
 def test_e2e_speculative_overlap_landing_on_green(
-    kind: Literal["gitea", "gitlab"], tmp_path: Path
+    kind: Literal["gitea", "gitlab"], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Both trains green -> Train #1 + promoted Train #2 land in ONE single tick."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     origin, work = _init_speculative_workspace(tmp_path, kind=kind)
     base_sha = git.head_sha(work)
     fake, repo, merged_calls = _setup_mirrored_forge(origin, work, kind=kind)
@@ -683,9 +685,10 @@ def test_queue_speculative_scenario_selection_contract_and_eat_dev_wheels(
 
 
 def test_require_speculative_overlap_and_direct_proved_tree_refusals(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Refusal checks for speculative overlap and direct proved/trees helpers."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     _origin, work = _init_speculative_workspace(tmp_path, kind="gitea")
     base_sha = git.head_sha(work)
     base_tree = _git(work, "rev-parse", f"{base_sha}:")
@@ -785,6 +788,7 @@ def test_prove_queue_speculative_scenario_end_to_end(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Full ``--scenario=queue-speculative`` rehearsal across Gitea & GitLab."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     origin, work = _init_speculative_workspace(tmp_path, kind=kind)
     fake = FakeForge()
     repo = fake.create_repo(_e2e.E2E_OWNER, _e2e.E2E_REPO, private=False)
@@ -803,7 +807,7 @@ def test_prove_queue_speculative_scenario_end_to_end(
 
     seen_batch_shas: set[str] = set()
     cancelled_runs: list[int] = []
-    main_push_shas: list[str] = []
+    main_tip_shas: list[str] = []
     phase_b_train2_hung = False
 
     orig_cancel = repo.checks.cancel_run
@@ -832,6 +836,54 @@ def test_prove_queue_speculative_scenario_end_to_end(
 
     real_merge_now = repo.pr.merge_now
 
+    def _seed_promoted_main(sha: str) -> None:
+        from livery.workshop import _ci_context, _proved
+
+        run_ctx = _ci_context.RunContext(
+            kind, "77", "workflow_dispatch", "refs/heads/main"
+        )
+        orig_ctx = _ci_context.run_context
+        _ci_context.run_context = lambda environ=None: run_ctx
+        try:
+            store = state_store(work)
+            obs = _proved.Observation(
+                step="test.pytest",
+                target="packages/loop-echo",
+                verdict=_proved.GREEN,
+                fingerprint="fp-1",
+                platform=_proved.Platform(os="Linux", image="img", python="3.14.0"),
+                run="77",
+                sha=sha,
+                branch="main",
+            )
+            assert (
+                _proved.write_observations(
+                    work, [obs], base="main", leg="test-ubuntu-latest-3.14"
+                )
+                == ""
+            )
+            cov_series = _e2e_rows.COVERAGE_RECORD.series(
+                "main", "test-ubuntu-latest-3.14"
+            )
+            assert (
+                cov_series.put(
+                    store,
+                    {
+                        "packages-loop-echo.json": {
+                            "unit": "packages/loop-echo",
+                            "run": "77",
+                            "sha": sha,
+                            "closure": "c1",
+                            "when": "2026-12-20T00:00:00+00:00",
+                        }
+                    },
+                    message="coverage: promote main",
+                )
+                == ""
+            )
+        finally:
+            _ci_context.run_context = orig_ctx
+
     def mirrored_merge(
         number: int, *, title: str, message: str = "", expected_head: str = ""
     ) -> None:
@@ -844,41 +896,10 @@ def test_prove_queue_speculative_scenario_end_to_end(
         )
         state.branches["main"] = squash_sha
         if "[skip ci]" not in message.lower():
-            main_push_shas.append(squash_sha)
-            fake.push(
-                _e2e.E2E_OWNER, _e2e.E2E_REPO, "main", outcome="success", sha=squash_sha
-            )
-            fake.settle(_e2e.E2E_OWNER, _e2e.E2E_REPO, squash_sha)
+            main_tip_shas.append(squash_sha)
+            _seed_promoted_main(squash_sha)
 
     monkeypatch.setattr(repo.pr, "merge_now", mirrored_merge)
-
-    real_jobs = repo.checks.jobs
-
-    def shaped_jobs(run_id: int) -> tuple[Job, ...]:
-        run_state = state.runs[run_id]
-        if run_state.event == "push" and run_state.head_sha in main_push_shas:
-            if kind == "gitea":
-                return (
-                    Job(9001, "check (ubuntu-latest, 3.14)", "completed", "skipped"),
-                    Job(9002, "gate", "completed", "success"),
-                )
-            return (Job(9002, "gate", "completed", "success"),)
-        return real_jobs(run_id)
-
-    monkeypatch.setattr(repo.checks, "jobs", shaped_jobs)
-    monkeypatch.setattr(
-        _e2e,
-        "run_facts",
-        lambda root, run_id: _e2e_rows.RunFacts(
-            str(run_id),
-            {
-                "gate": _e2e_rows.LegFacts(
-                    "gate", "unknown", (), "", "", ("ci.verdict",)
-                )
-            },
-            {},
-        ),
-    )
 
     if kind == "gitlab":
         real_hold = repo.pr.merge_hold
@@ -978,8 +999,15 @@ def test_prove_queue_speculative_scenario_end_to_end(
     assert f"queue-speculative: proven on {kind}" in out
     assert out.count("speculative overlap:") == 2
     assert len(cancelled_runs) >= 1
-    # 4 main push runs: a2 (Train #1 tip), a4 (Train #2 tip), b1 (solo), b3 (solo).
-    assert len(main_push_shas) == 4
+    # 4 non-[skip ci] main tips landed (a2, a4, b1, b3), all with zero
+    # ci.yml/queue.yml push runs on main!
+    assert len(main_tip_shas) == 4
+    for sha in main_tip_shas:
+        assert not [
+            r
+            for r in repo.checks.runs(head_sha=sha)
+            if r.event == "push" and r.workflow.endswith(("ci.yml", "queue.yml"))
+        ]
     for merged_num in (1, 2, 3, 4, 5, 7):
         assert state.prs[merged_num].merged is True
     assert state.prs[6].merged is False and state.prs[6].state == "closed"

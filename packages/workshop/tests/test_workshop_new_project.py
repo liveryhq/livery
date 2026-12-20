@@ -190,8 +190,13 @@ def test_birth_with_queue_seeds_if_unproved_and_setup_pr_switches_to_default_nev
     assert main_check_policy(root) == "if-unproved"
     main_contract = (root / "workshop.toml").read_text("utf-8")
     assert 'main-check = "if-unproved"\n' in main_contract
+    import yaml
+
     main_ci = (root / ".gitea" / "workflows" / "ci.yml").read_text("utf-8")
-    assert "github.event_name != 'push'" not in main_ci
+    main_doc = yaml.safe_load(main_ci)
+    assert "main" in (main_doc.get(True) or main_doc.get("on") or {}).get(
+        "push", {}
+    ).get("branches", [])
 
     # Setup PR #1 (chore/setup-check) removes the bootstrap override and
     # re-renders ci.yml so merging it transitions to queue's default ("never").
@@ -200,7 +205,10 @@ def test_birth_with_queue_seeds_if_unproved_and_setup_pr_switches_to_default_nev
     pr_contract = git.run(root, "show", "chore/setup-check:workshop.toml")
     assert "main-check" not in pr_contract
     pr_ci = git.run(root, "show", "chore/setup-check:.gitea/workflows/ci.yml")
-    assert "github.event_name != 'push'" in pr_ci
+    pr_doc = yaml.safe_load(pr_ci)
+    assert "main" not in (pr_doc.get(True) or pr_doc.get("on") or {}).get(
+        "push", {}
+    ).get("branches", [])
 
     # Resuming after PR #1 opened is idempotent.
     _birth(extensions="workflow, queue", resume=True)
@@ -321,3 +329,28 @@ def test_birth_toolroom_index_defaults_and_overrides_hand_off(
         "index": "http://127.0.0.1:6464/",
         "index-key": "ed25519:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
     }
+
+
+def test_push_created_default_branch_retries_protected_branch_lag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from livery.footman import Failed
+    from livery.workshop._new_project import _push_created_default_branch
+
+    answers = iter(
+        [
+            SimpleNamespace(code=1, stdout="", stderr="remote: protected branch"),
+            SimpleNamespace(code=0, stdout="", stderr=""),
+        ]
+    )
+    monkeypatch.setattr("livery.git.call", lambda *_a, **_k: next(answers))
+    _push_created_default_branch(tmp_path, attempts=3, delay=0.0)
+
+    monkeypatch.setattr(
+        "livery.git.call",
+        lambda *_a, **_k: SimpleNamespace(code=1, stdout="", stderr="network down"),
+    )
+    with pytest.raises(Failed, match="network down"):
+        _push_created_default_branch(tmp_path, attempts=3, delay=0.0)

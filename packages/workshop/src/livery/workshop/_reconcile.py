@@ -229,10 +229,10 @@ def tools_current(root: Path, *, required: Sequence[str] = ()) -> str:
     from livery.workshop._entry import skip_tools, sync_tools_subset
     from livery.workshop._tools import tool_artifacts_current
 
-    if not required and skip_tools():
-        return ""
     if not (root / LOCK_FILE).is_file():
         return ""
+    if not required and skip_tools():
+        return tool_artifacts_current(root)
     effective_required = tuple(required) if required else sync_tools_subset()
     try:
         lock = Lock.load(root / LOCK_FILE)
@@ -241,7 +241,7 @@ def tools_current(root: Path, *, required: Sequence[str] = ()) -> str:
             on_host = set(lock.on_host(target_host))
             scoped = tuple(name for name in effective_required if name in on_host)
             if not scoped:
-                return ""
+                return tool_artifacts_current(root)
             results = Toolenv.for_project(root).check(
                 lock, host=target_host, required=scoped
             )
@@ -256,8 +256,6 @@ def tools_current(root: Path, *, required: Sequence[str] = ()) -> str:
             if problem.startswith("no receipt"):
                 return f"no receipt for {name}"
             return f"{name}: {problem}"
-    if effective_required:
-        return ""
     return tool_artifacts_current(root)
 
 

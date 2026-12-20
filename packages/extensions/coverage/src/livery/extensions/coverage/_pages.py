@@ -258,19 +258,40 @@ def _marks_read(root: Path, packages: tuple[Package, ...]) -> Mapping[str, Mark]
     return marks(root)[0]
 
 
-def _stored(root: Path) -> tuple[dict[str, dict[str, Unit]], list[str]]:
-    """Main's record on every active check leg: the units by leg, and the misses.
+def _proving_branch(root: Path, store: git.StateStore) -> str:
+    """Return the proved-record branch for ``HEAD``'s git tree, or ``""``."""
+    from livery.git import remote_snapshot
+    from livery.workshop import TREES, head_tree_id, read_proved_tree
 
-    Read for the deploy phase's step alone, which the merge trigger's
-    gate job runs after its union wrote the record, for the site it
-    publishes. Legs matching active degraded runners (``LIVERY_SKIP_RUNNERS``)
-    are skipped with a named miss, so a frozen degraded leg does not pollute
-    the published site. The docs phase's step pulls nothing: a pull request's
-    docs job builds without the legs' data by design, and a machine's build
-    draws the local data a gate run left, or states the absence.
+    tree_id = head_tree_id(root)
+    if not tree_id:
+        return ""
+    with remote_snapshot(store, fetch=(TREES.name,)):
+        proved, why = read_proved_tree(root, tree_id, store=store)
+    if why or proved is None or not proved.branch:
+        return ""
+    return proved.branch
+
+
+def _stored(root: Path) -> tuple[dict[str, dict[str, Unit]], list[str]]:
+    """The record on every active check leg: the units by leg, and the misses.
+
+    Read for the deploy phase's step (and single-pass ``docs.build
+    --with-coverage-record``). When ``HEAD``'s git tree already carries a green
+    ``proved/trees`` entry naming a proving branch (for example a PR branch or
+    ``livery-queue/batch-*``), reads ``record_bases(branch)``
+    (``(<proving_branch>, "main")``) so post-merge site builds never race
+    against ``queue`` promoting ``proved-parts/coverage/main/*``. Falls back to
+    ``"main"`` when no ``proved/trees`` entry exists. Legs matching active
+    degraded runners (``LIVERY_SKIP_RUNNERS``) are skipped with a named miss,
+    so a frozen degraded leg does not pollute the published site. The docs
+    phase's step pulls nothing: a pull request's docs job builds without the
+    legs' data by design, and a machine's build draws the local data a gate run
+    left, or states the absence.
     """
     from livery.extensions.coverage._record import (
         MAIN,
+        record_bases,
         record_prefixes,
         record_series,
     )
@@ -297,40 +318,63 @@ def _stored(root: Path) -> tuple[dict[str, dict[str, Unit]], list[str]]:
             )
             continue
         active_labels.append(label)
+    store = state_store(root)
+    proving = _proving_branch(root, store)
+    bases = record_bases(proving)
     fetch = (
-        tuple(record_series(label, MAIN).name for label in active_labels)
+        tuple(
+            record_series(label, base).name for base in bases for label in active_labels
+        )
         if degraded
-        else record_prefixes(MAIN)
+        else record_prefixes(proving)
     )
-    with remote_snapshot(state_store(root), fetch=fetch):
-        found, misses = stored_rows(root, active_labels)
+    with remote_snapshot(store, fetch=fetch):
+        found, misses = (
+            stored_rows(root, active_labels)
+            if bases == (MAIN,)
+            else stored_rows(root, active_labels, bases=bases)
+        )
     return found, [*skipped_misses, *misses]
 
 
 def stored_rows(
-    root: Path, labels: Sequence[str]
+    root: Path,
+    labels: Sequence[str],
+    *,
+    bases: Sequence[str] | None = None,
 ) -> tuple[dict[str, dict[str, Unit]], list[str]]:
-    """Every unit of main's record on each leg in *labels*, by leg; and the misses.
+    """Every unit of the coverage record on each leg in *labels*, and the misses.
 
-    A leg whose record cannot be read, or holds nothing, is a named
-    miss, never a refusal: the pages draw what there is.
+    Searches *bases* in priority order (defaulting to ``("main",)``), taking the
+    first base that holds recorded units for each leg. A leg whose record cannot
+    be read, or holds nothing across all bases, is a named miss, never a
+    refusal: the pages draw what there is.
     """
     from livery.extensions.coverage._record import MAIN, recorded
 
+    search_bases = tuple(bases) if bases else (MAIN,)
     found: dict[str, dict[str, Unit]] = {}
     misses: list[str] = []
     for label in labels:
-        held = recorded(root, leg=label)
-        if held.failed:
-            misses.append(
-                f"{MAIN}/{label}: the record could not be read ({held.reason});"
-                " the pages draw without it"
-            )
-            continue
-        if not held.units:
-            misses.append(f"{MAIN}/{label}: nothing recorded")
-            continue
-        found[label] = dict(held.units)
+        label_misses: list[str] = []
+        matched = False
+        for base in search_bases:
+            held = recorded(root, leg=label, base=base)
+            if held.failed:
+                label_misses.append(
+                    f"{base}/{label}: the record could not be read ({held.reason});"
+                    " the pages draw without it"
+                )
+                continue
+            if held.units:
+                found[label] = dict(held.units)
+                matched = True
+                break
+        if not matched:
+            if label_misses:
+                misses.extend(label_misses)
+            else:
+                misses.append(f"{search_bases[-1]}/{label}: nothing recorded")
     return found, misses
 
 

@@ -265,11 +265,13 @@ def _extract_cache_files_and_prefix(
     return (), ""
 
 
-def _matrix_scalar(value: str | int | bool) -> str:
+def _matrix_scalar(value: str | int | bool | tuple[str, ...]) -> str:
     if isinstance(value, bool):
         return '"true"' if value else '"false"'
     if isinstance(value, int):
         return f'"{value}"'
+    if isinstance(value, tuple):
+        return yaml_string(",".join(value))
     return yaml_string(value)
 
 
@@ -329,6 +331,38 @@ def _collect_inputs(
     return tuple(by_name.values()), multi_routed
 
 
+def _order_stages(workflows: tuple[WorkflowSpec, ...]) -> tuple[str, ...]:
+    """Topologically order stages so every ``need`` precedes or shares its stage."""
+    raw = tuple(dict.fromkeys(job.stage for wf in workflows for job in wf.jobs))
+    if len(raw) <= 1:
+        return raw
+    rank = {stage: idx for idx, stage in enumerate(raw)}
+    edges: dict[str, set[str]] = {stage: set() for stage in raw}
+    indegree: dict[str, int] = dict.fromkeys(raw, 0)
+    for wf in workflows:
+        job_stage = {job.name: job.stage for job in wf.jobs}
+        for job in wf.jobs:
+            dst = job.stage
+            for need in job.needs:
+                src = job_stage[need]
+                if src != dst and dst not in edges[src]:
+                    edges[src].add(dst)
+                    indegree[dst] += 1
+    ready = [stage for stage in raw if indegree[stage] == 0]
+    ordered: list[str] = []
+    while ready:
+        ready.sort(key=lambda s: rank[s])
+        cur = ready.pop(0)
+        ordered.append(cur)
+        for nxt in sorted(edges[cur], key=lambda s: rank[s]):
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                ready.append(nxt)
+    if len(ordered) != len(raw):
+        raise CIError("cyclic stage dependencies across GitLab jobs")
+    return tuple(ordered)
+
+
 class GitlabCI:
     """GitLab CI backend targeting GitLab 18.2 Free/CE or later."""
 
@@ -374,7 +408,8 @@ class GitlabCI:
         lines: list[str] = []
         if workflow.header:
             lines.append(workflow.header)
-        stages = tuple(dict.fromkeys(job.stage for job in workflow.jobs))
+        lines.append("workflow:\n  rules:\n    - when: always\n\n")
+        stages = _order_stages((workflow,))
         lines.append(f"stages: [{', '.join(stages)}]\n\n")
         for job in workflow.jobs:
             lines.append(
@@ -471,7 +506,8 @@ class GitlabCI:
                 lines.append(f"    - key: {yaml_scalar(key_val)}\n")
             lines.append("      paths:\n")
             for p in cache.paths:
-                lines.append(f"        - {yaml_string(p)}\n")
+                p_val = _expr_to_gitlab_var(p, allow_input_interpolation=False)
+                lines.append(f"        - {yaml_string(p_val)}\n")
             if cache.mode == "save":
                 policy = "push"
             elif cache.mode == "restore-save":
@@ -639,7 +675,7 @@ class GitlabCI:
         lines: list[str] = []
         if job.note:
             lines.append(yaml_comment(job.note))
-        lines.append(f"{job_key}:\n")
+        lines.append(f"{yaml_scalar(job_key)}:\n")
         lines.append(f"  stage: {job.stage}\n")
 
         if job.image is not None and job.child_trigger is None:
@@ -675,8 +711,16 @@ class GitlabCI:
             )
             lines.append(f"  resource_group: {yaml_scalar(grp)}\n")
 
-        if job.needs:
-            mapped = [need_map[n] for n in job.needs]
+        if job.parent_needs:
+            lines.append("  needs:\n")
+            for pipe_var, parent_job in job.parent_needs:
+                ref_var = pipe_var if pipe_var.startswith("$") else f"${pipe_var}"
+                lines.append(f"    - pipeline: {yaml_scalar(ref_var)}\n")
+                lines.append(f"      job: {yaml_scalar(parent_job)}\n")
+            for n in job.needs:
+                lines.append(f"    - job: {yaml_scalar(need_map[n])}\n")
+        elif job.needs:
+            mapped = [yaml_scalar(need_map[n]) for n in job.needs]
             lines.append(f"  needs: [{', '.join(mapped)}]\n")
 
         if job.matrix is not None:
@@ -873,9 +917,7 @@ class GitlabCI:
                 parts.append(f'  {var_name}: "$[[ inputs.{item.name} ]]"\n')
             parts.append("\n")
 
-        stages = tuple(
-            dict.fromkeys(job.stage for wf in pipeline.workflows for job in wf.jobs)
-        )
+        stages = _order_stages(pipeline.workflows)
         parts.append(f"stages: [{', '.join(stages)}]\n\n")
 
         # Detect cross-workflow job name collisions so single-file GitLab YAML

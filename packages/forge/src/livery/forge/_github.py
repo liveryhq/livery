@@ -2030,7 +2030,8 @@ class _GithubChecks:
         the last answer surfaces verbatim.
         """
         endpoint = "force-cancel" if force else "cancel"
-        for attempt in range(3):
+        attempt = 0
+        while True:
             try:
                 self._client.request(
                     f"{self._base}/actions/runs/{run}/{endpoint}", method="POST"
@@ -2038,6 +2039,7 @@ class _GithubChecks:
             except ForgeError as exc:
                 if exc.status is not None and exc.status >= 500 and attempt < 2:
                     time.sleep(1 + attempt)
+                    attempt += 1
                     continue
                 raise
             return

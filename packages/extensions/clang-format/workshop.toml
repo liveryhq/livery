@@ -47,3 +47,6 @@ floor = "0.1.0"
 
 [ci]
 platform-neutral = true
+
+[toolroom]
+requires = ["clang_format@!windows-arm"]

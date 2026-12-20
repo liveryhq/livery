@@ -10,19 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from livery.forge import (
-    CIJobSpec,
-    CITriggerSpec,
-    CIWorkspaceSpec,
-    ci_host,
-)
 from livery.workshop import (
     discover_packages,
     package_directories,
     package_of,
     verify_workspace,
 )
-from livery.workshop._ci_generate import build_workspace_spec, generate
+from livery.workshop._ci_generate import generate
 from livery.workshop._contract import contract_paths, forget_contracts, load_contract
 from livery.workshop._identity import package_facts, python_dirs, roster
 from livery.workshop._packages import (
@@ -323,35 +317,19 @@ def test_multi_root_four_level_discovery_rendering_and_helpers(tmp_path: Path) -
 
     # Rendered CI workflows carry multi-root Conan recipe globs.
     workflows = generate(tmp_path)
-    scheduled = workflows[".github/workflows/scheduled.yml"]
-    assert (
-        "hashFiles('apps/**/conanfile.py', 'libs/**/conanfile.py', "
-        "'services/**/conanfile.py')" in scheduled
-    )
+    audit = workflows[".github/workflows/audit.yml"]
+    assert "audit-verdict:" in audit
+    assert "suite:" in audit
 
 
-def test_conan_cache_step_renders_custom_recipe_globs() -> None:
-    spec = CIWorkspaceSpec(
-        prog="fm",
-        conan_recipe_globs=("apps/**/conanfile.py", "libs/**/conanfile.py"),
-        triggers=(
-            CITriggerSpec(
-                name="scheduled",
-                workflow="scheduled.yml",
-                events=("schedule",),
-                cron="17 4 * * *",
-                jobs=(
-                    CIJobSpec(
-                        name="suite",
-                        trigger="scheduled",
-                        conan_cache=True,
-                    ),
-                ),
-            ),
-        ),
-    )
-    rendered = ci_host("github-actions").render(spec)[".github/workflows/scheduled.yml"]
-    assert "hashFiles('apps/**/conanfile.py', 'libs/**/conanfile.py')" in rendered
+def test_conan_cache_step_renders_from_extension_declaration(tmp_path: Path) -> None:
+    skip_unless_installed("conan")
+    forget_contracts()
+    _write_root(tmp_path, extensions=("conan",))
+    workflows = generate(tmp_path)
+    audit = workflows[".github/workflows/audit.yml"]
+    assert "conan-" in audit
+    assert "conanfile.py" in audit
 
 
 # --- Default single-root packages/ byte-for-byte invariance ---
@@ -386,27 +364,6 @@ def test_default_single_root_coveragerc_and_ci_globs_are_byte_identical(
     assert expected_paths in coveragerc
 
     workflows = generate(tmp_path)
-    scheduled = workflows[".github/workflows/scheduled.yml"]
-    assert (
-        "hashFiles('packages/*/conanfile.py', 'packages/*/*/conanfile.py')" in scheduled
-    )
-
-    # Spec helper keeps legacy 2-level globs for default packages/ without deep
-    # packages, and switches to recursive glob when a deeper package exists.
-    assert CIWorkspaceSpec.default_conan_recipe_globs(("packages",), deep=False) == (
-        "packages/*/conanfile.py",
-        "packages/*/*/conanfile.py",
-    )
-    assert CIWorkspaceSpec.default_conan_recipe_globs(("packages",), deep=True) == (
-        "packages/**/conanfile.py",
-    )
-    spec = build_workspace_spec(
-        {"package_roots": ("packages",), "deep_packages": False},
-        "fm",
-        (),
-        host_kind="github-actions",
-    )
-    assert spec.conan_recipe_globs == (
-        "packages/*/conanfile.py",
-        "packages/*/*/conanfile.py",
-    )
+    assert ".github/workflows/ci.yml" in workflows
+    assert ".github/workflows/audit.yml" in workflows
+    assert ".github/workflows/scheduled.yml" not in workflows

@@ -24,8 +24,8 @@ from livery.extensions.coverage import _record as coverage_record
 from livery.workshop import _ci_context
 from livery.workshop._packages import Edge, Package
 
-UBUNTU = "check-ubuntu-latest-3.14"
-WINDOWS = "check-windows-latest-3.14"
+UBUNTU = "test-ubuntu-latest-3.14"
+WINDOWS = "test-windows-latest-3.14"
 RUN_U = _ci_context.RunContext("gitea", "3001", "push", "refs/heads/main", leg=UBUNTU)
 RUN_W = _ci_context.RunContext("gitea", "3002", "push", "refs/heads/main", leg=WINDOWS)
 

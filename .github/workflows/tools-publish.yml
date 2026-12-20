@@ -9,6 +9,7 @@ on:
     paths:
       - "packages/toolroom-registry/**"
       - "packages/toolroom-env/**"
+      - ".workshop-pins/livery-toolroom-registry+livery-extensions-cloudflare.txt"
       - ".github/workflows/tools-publish.yml"
   workflow_dispatch:
 
@@ -20,59 +21,68 @@ jobs:
   # Build the unsigned strongroom index and verify digest immutability
   # against the live pointer.
   build:
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.13.12"
           enable-cache: false
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: "Cache uv"
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-3.14-${{ hashFiles('uv.lock') }}
-          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-3.14-
-      - name: Enter the workspace
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-
+      - name: "Enter the workspace"
+        shell: bash
         env:
-          UV_PYTHON: "3.14"
-          WORKSHOP_SKIP_TOOLS: "1"
-        run: bash setup.sh github
+          WORKSHOP_UV_VERSION: 0.13.12
+          UV_PYTHON: 3.14
+          WORKSHOP_SKIP_TOOLS: 1
+        run: "bash setup.sh github"
       - name: Build
-        run: fm ci.run --trigger=tools-publish --job=build
+        shell: bash
+        run: "fm ci.run --trigger=tools-publish --job=build"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: tools-index
-          path: |
-            dist/tools-index
-          if-no-files-found: ignore
+          path: dist/tools-index
           retention-days: 1
   # Sign pointer.json with the rotating online key, verify against pinned
   # root keys, and sync atomically to Cloudflare R2 in Tier 1 isolation.
   publish:
-    needs: [build]
-    permissions:
-      contents: read
-    environment: tools-publish
     runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: write
+    environment: tools-publish
+    env:
+      TOOLROOM_SIGNING_SEED: ${{ secrets.TOOLROOM_SIGNING_SEED }}
+      CLOUDFLARE_R2_TOKEN: ${{ secrets.CLOUDFLARE_R2_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          persist-credentials: false
+          name: tools-index
+          path: dist/tools-index
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.13.12"
           enable-cache: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - name: "Cache uv"
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          pattern: tools-index*
-          path: dist/tools-index
-          merge-multiple: true
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-
       - name: Publish
+        shell: bash
         env:
           TOOLROOM_SIGNING_SEED: ${{ secrets.TOOLROOM_SIGNING_SEED }}
           CLOUDFLARE_R2_TOKEN: ${{ secrets.CLOUDFLARE_R2_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        shell: bash
-        run: _t1="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$" && uv venv --no-config "$_t1" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python "$_t1" -r .workshop-pins/livery-toolroom-registry+livery-extensions-cloudflare.txt && uv pip install --no-config --no-deps --no-index --python "$_t1" ./packages/footman ./packages/toolroom ./packages/strongroom ./packages/toolroom-env ./packages/toolroom-registry ./packages/forge ./packages/git ./packages/workshop ./packages/extensions/cloudflare && uv run --no-config --no-project --python "$_t1" -- python -I -m livery.toolroom.registry._publish_entry
+        run: "_t1=\"${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$\" && uv venv --no-config \"$_t1\" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python \"$_t1\" -r .workshop-pins/livery-toolroom-registry+livery-extensions-cloudflare.txt && uv pip install --no-config --no-deps --no-index --python \"$_t1\" ./packages/footman ./packages/toolroom ./packages/strongroom ./packages/toolroom-env ./packages/toolroom-registry ./packages/ci ./packages/forge ./packages/git ./packages/workshop ./packages/extensions/cloudflare && uv run --no-config --no-project --python \"$_t1\" -- python -I -m livery.toolroom.registry._publish_entry"

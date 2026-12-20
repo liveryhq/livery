@@ -34,8 +34,8 @@ LOOP = git.Series("loop", window=200, ci_only=False, local=True)
 BASE: tuple[git.Series | git.Keyed, ...] = (
     _metrics.SERIES,
     _metrics.RUNS,
-    _shard.PLANS,
     _shard.DURATIONS,
+    git.Series("periodic-stamps", window=200),
     _proved.FAMILY,
     _proved.PROVED_PARTS,
     _proved.LOCAL,

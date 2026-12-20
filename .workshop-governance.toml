@@ -22,6 +22,11 @@ name = "ci:every-runner"
 color = "1d76db"
 description = "the gate runs every runner for this pull request"
 
+[[governance.labels]]
+name = "security:sensitive"
+color = "b60205"
+description = "pull request modifies security-sensitive governance, workflows, environments, or supply-chain pins"
+
 [[governance.environments]]
 name = "cloudflare"
 name-from = "cloudflare.environment"

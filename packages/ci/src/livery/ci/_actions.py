@@ -50,6 +50,7 @@ from livery.ci._ir import (
     PagesDeploySpec,
     PipelineSpec,
     PullRequestTrigger,
+    SetupUvSpec,
     Step,
     StepSpec,
     TriggerSpec,
@@ -316,11 +317,13 @@ def _actions_scalar_list(values: tuple[str, ...]) -> str:
     return "[" + ", ".join(yaml_scalar(v) for v in values) + "]"
 
 
-def _matrix_yaml_value(value: str | int | bool) -> str:
+def _matrix_yaml_value(value: str | int | bool | tuple[str, ...]) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
+    if isinstance(value, tuple):
+        return _actions_scalar_list(value)
     return yaml_scalar(value)
 
 
@@ -526,11 +529,11 @@ class _ActionsBackendBase:
             lines.append(f"        if: {_cond_to_actions(step.condition)}\n")
         lines.append("        with:\n")
         if len(step.paths) == 1:
-            lines.append(f"          path: {yaml_scalar(step.paths[0])}\n")
+            lines.append(f"          path: {_actions_yaml_value(step.paths[0])}\n")
         else:
             lines.append("          path: |\n")
             for p in step.paths:
-                lines.append(f"            {p}\n")
+                lines.append(f"            {_actions_yaml_value(p)}\n")
         lines.append(f"          key: {_actions_yaml_value(step.key)}\n")
         if step.mode != "save" and step.restore_keys:
             if len(step.restore_keys) == 1:
@@ -724,9 +727,25 @@ class _ActionsBackendBase:
                 lines.append(f"          {raw_line}\n" if raw_line else "\n")
         return "".join(lines)
 
+    def _render_setup_uv(self, step: SetupUvSpec) -> str:
+        pin = self._pins.get("setup-uv", "")
+        if not pin:
+            return ""
+        lines = [
+            f"      - uses: {pin}\n",
+            "        with:\n",
+        ]
+        if step.version:
+            lines.append(f"          version: {yaml_string(step.version)}\n")
+        enable = "true" if step.enable_cache else "false"
+        lines.append(f"          enable-cache: {enable}\n")
+        return "".join(lines)
+
     def _render_step(self, step: Step) -> str:
         if isinstance(step, CheckoutSpec):
             return self._render_checkout(step)
+        if isinstance(step, SetupUvSpec):
+            return self._render_setup_uv(step)
         if isinstance(step, CacheSpec):
             return self._render_cache(step)
         if isinstance(step, ArtifactUploadSpec):
@@ -811,6 +830,8 @@ class _ActionsBackendBase:
         if job.note:
             lines.append(yaml_comment(job.note, indent="  "))
         lines.append(f"  {job.name}:\n")
+        if job.display_name is not None:
+            lines.append(f"    name: {_actions_yaml_value(job.display_name)}\n")
         if isinstance(job.runs_on, tuple):
             runs_on_s = _actions_scalar_list(job.runs_on)
         else:

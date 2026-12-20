@@ -1,17 +1,17 @@
 """What the newborn's store says a run did: the rows the loop's proofs read.
 
 A proof asks the rows the legs wrote, never a job's log: a run's
-metrics row (each check leg's scope and the coverage section the gate
-job left), the verified series (the tree a run proved and what it
-rests on), a base's coverage record (which run measured each unit),
-the coverage marks, and a platform leg's durations series (the seconds
-per item a run's gate job recorded). A platform that ran as
-shards has one check row, the fold's, keyed by the platform leg with
-its shards listed under ``shard``; the forge's rows of the shards
-stand beside it with their times alone, and no proof reads them as
-the leg. Every reader fails naming the series, the file and the run
-when the row it needs is not there, so a proof that fails says what
-the legs did not write.
+metrics row (each ``static`` or ``test`` leg's scope and the coverage
+section the gate job left), the verified series (the tree a run proved
+and what it rests on), a base's coverage record (which run measured
+each unit), the coverage marks, and a platform leg's durations series
+(the seconds per item a run's gate job recorded). A platform that ran
+as shards has one test row, the fold's, keyed by the platform leg with
+its shards listed under ``shard``; the forge's rows of the shards stand
+beside it with their times alone, and no proof reads them as the leg.
+Every reader fails naming the series, the file and the run when the row
+it needs is not there, so a proof that fails says what the legs did not
+write.
 
 The coverage rows are read by their ref and a few fields, since the
 loop lives in the base and the base imports no extension; their schema
@@ -55,11 +55,11 @@ COVERAGE_MARKS = git.Series("coverage/marks", window=400, ci_only=False)
 
 @dataclass(frozen=True)
 class ShardFacts:
-    """One shard of a folded check leg, as the fold listed it.
+    """One shard of a folded test leg, as the fold listed it.
 
     Attributes:
         shard: The shard, ``1of2``.
-        leg: The shard's leg label (``check-ubuntu-latest-3.14-1of2``).
+        leg: The shard's leg label (``test-ubuntu-latest-3.14-1of2``).
         job: The shard's job name, as the forge lists it.
         items: How many items the shard ran.
     """
@@ -72,7 +72,7 @@ class ShardFacts:
 
 @dataclass(frozen=True)
 class FoldFacts:
-    """The fold's record on a platform's check row: what its shards partitioned.
+    """The fold's record on a platform's test row: what its shards partitioned.
 
     Attributes:
         count: How many shards the platform ran as.
@@ -100,8 +100,8 @@ class LegFacts:
         packages: The suites a narrowed gate ran.
         base_tree: The tree a narrowed gate measured from; empty
             otherwise.
-        leg: The leg's label, the key of its coverage record
-            (``check-ubuntu-latest-3.14``).
+        leg: The leg's label, the key of its proved/coverage record
+            (``static`` or ``test-ubuntu-latest-3.14``).
         tasks: The tasks the job ran, by the names its trace recorded:
             the top-level tasks and each task's steps.
         shard: The shard whose own row this is (``1of2``), when the
@@ -307,9 +307,29 @@ def proved_by(
     if not rows:
         fail(
             f"run {run_id}: no row under {PROVED_FAMILY.prefix}* names it;"
-            " the check leg did not write proved rows"
+            " the test leg did not write proved rows"
         )
     return rows
+
+
+def promoted_main_legs(root: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The leg slugs promoted under ``proved/main/*`` and coverage main refs.
+
+    Fails naming the ref prefix when the remote cannot be listed; an
+    empty tuple means no promoted ref exists under that prefix.
+    """
+    store = state_store(root)
+    with git.remote_snapshot(store):
+        proved_keys = PROVED_FAMILY.listed(store, "main")
+        coverage_keys = COVERAGE_RECORD.listed(store, "main")
+    if proved_keys is None:
+        fail(f"{PROVED_FAMILY.prefix}main/* could not be listed on origin")
+    if coverage_keys is None:
+        fail(f"{COVERAGE_RECORD.prefix}main/* could not be listed on origin")
+    return (
+        tuple(leg for _base, leg in proved_keys),
+        tuple(leg for _base, leg in coverage_keys),
+    )
 
 
 def proved_branch(root: Path) -> str:

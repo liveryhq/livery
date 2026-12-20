@@ -30,6 +30,11 @@ from livery.extensions.queue._batched import (
     active_batch_lookup,
     batched_queue_tick,
 )
+from livery.extensions.queue._post_merge import (
+    backfill_security_sensitive_prs,
+    check_uncut_releases,
+    post_land_housekeeping,
+)
 from livery.forge import (
     ForgeError,
     Job,
@@ -1012,6 +1017,15 @@ def _try_serial_proved_tree_merge(
             flaky_lookup=flaky_lookup,
         )
         return outcome, outcome.action in ("merged", "evicted-conflict", "evicted-red")
+    if root is not None and (root / ".git").exists():
+        post_base = repo.branch_sha(pr.base_branch) or ""
+        post_land_housekeeping(
+            repo,
+            root,
+            base_branch=pr.base_branch,
+            pre_batch_base=base_sha,
+            landed_shas=(post_base,) if post_base else (),
+        )
     merged_detail = f"merged into {pr.base_branch} (proved-tree fast-path)"
     if verdict.note:
         merged_detail = f"{merged_detail} ({verdict.note})"
@@ -1192,6 +1206,8 @@ def _evaluate_serial_pr(
 
     from livery.extensions.queue._batched import _neutralize_skip_ci
 
+    has_git = root is not None and (root / ".git").exists()
+    pre_base = (repo.branch_sha(pr.base_branch) or "") if has_git else ""
     try:
         repo.pr.merge_now(
             pr.number,
@@ -1213,6 +1229,15 @@ def _evaluate_serial_pr(
         )
         return outcome, outcome.action in ("merged", "evicted-conflict", "evicted-red")
 
+    if has_git:
+        post_base = repo.branch_sha(pr.base_branch) or ""
+        post_land_housekeeping(
+            repo,
+            root,
+            base_branch=pr.base_branch,
+            pre_batch_base=pre_base,
+            landed_shas=(post_base,) if post_base else (),
+        )
     merged_detail = f"merged into {pr.base_branch}"
     if verdict.note:
         merged_detail = f"{merged_detail} ({verdict.note})"
@@ -1246,6 +1271,7 @@ def queue_tick(
     sleep: Callable[[float], None] | None = None,
     batch_flaky_lookup: BatchFlakyLookup | None = None,
     tree_proved: Callable[[str], bool] | None = None,
+    check_releases: bool = True,
 ) -> QueueTickResult:
     """Advance the merge queue by one deterministic tick.
 
@@ -1295,12 +1321,17 @@ def queue_tick(
         tree_proved: Optional ``(tree_id) -> bool`` override returning True
             when a synthesized git tree already has a green non-degraded
             ``proved/trees`` stamp across all required legs.
+        check_releases: When True and *root* is provided, run the start-of-tick
+            check for landed release squashes with uncut receipt tags.
 
     Returns:
         A [livery.extensions.queue.QueueTickResult][] describing every action
         taken and the remaining queued pull request numbers.
     """
     with _protection_cache(repo):
+        if check_releases and root is not None:
+            for line in check_uncut_releases(repo, root, base_branch=base_branch):
+                print(line)
         if mode in ("batched", "speculative"):
             return batched_queue_tick(
                 repo,
@@ -1327,6 +1358,10 @@ def queue_tick(
         )
         if not queued:
             return QueueTickResult(actions=(), remaining=())
+        for line in backfill_security_sensitive_prs(
+            repo, root, queued, base_branch=base_branch
+        ):
+            print(line)
 
         check_tree_proved = (
             _make_tree_proved(root, tree_proved)

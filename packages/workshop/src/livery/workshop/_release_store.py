@@ -98,13 +98,26 @@ def release_sign_mode(root: Path) -> str:
 
 
 def _ssh_keygen_program() -> str:
-    """Locate OpenSSH ``ssh-keygen`` on PATH or fail loudly."""
+    """Locate OpenSSH ``ssh-keygen`` on PATH or fail loudly.
+
+    Under Git Bash on Windows, ``/usr/bin/ssh-keygen.exe`` (MSYS2) precedes
+    Win32-OpenSSH on ``PATH`` and maps NTFS ACLs set by ``icacls`` to open
+    POSIX group/other bits (rejecting ``0o600`` private keys); prefer native
+    Win32-OpenSSH when ``PATH`` resolves the MSYS2 binary.
+    """
     program = shutil.which("ssh-keygen")
     if not program:
         fail(
             "ssh-keygen is not on PATH; install OpenSSH to sign or verify"
             " release manifests"
         )
+    if os.name == "nt" and (
+        "\\usr\\bin\\" in program.lower() or "/usr/bin/" in program.lower()
+    ):
+        sys_root = os.environ.get("SYSTEMROOT") or r"C:\Windows"
+        win32_openssh = Path(sys_root) / "System32" / "OpenSSH" / "ssh-keygen.exe"
+        if win32_openssh.is_file():
+            return str(win32_openssh)
     return program
 
 
@@ -191,23 +204,27 @@ def sign_manifest_ssh(
 
     env = dict(os.environ)
     env["SSH_ASKPASS_REQUIRE"] = "never"
+    env.pop("SSH_AUTH_SOCK", None)
 
     with tempfile.TemporaryDirectory(prefix="livery-release-sign-") as tmpdir:
         tmp_path = Path(tmpdir)
+        key_path = tmp_path / "release_signing_key"
         if existing_path is not None:
-            key_path = existing_path
+            raw_material = existing_path.read_text(encoding="utf-8")
+            if secret_obj is None:
+                secret_obj = Secret(raw_material)
         else:
             assert secret_obj is not None
-            key_path = tmp_path / "release_signing_key"
-            normalised = secret_obj.reveal().replace("\r\n", "\n")
-            if not normalised.endswith("\n"):
-                normalised += "\n"
-            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                os.write(fd, normalised.encode("utf-8"))
-            finally:
-                os.close(fd)
-            _lock_private_key_permissions(key_path)
+            raw_material = secret_obj.reveal()
+        normalised = raw_material.replace("\r\n", "\n")
+        if not normalised.endswith("\n"):
+            normalised += "\n"
+        fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, normalised.encode("utf-8"))
+        finally:
+            os.close(fd)
+        _lock_private_key_permissions(key_path)
 
         payload_path = tmp_path / RELEASE_MANIFEST_ASSET
         payload_path.write_bytes(manifest_bytes)

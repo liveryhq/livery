@@ -470,42 +470,40 @@ def test_ci_generation_and_credentials_registration(tmp_path: Path) -> None:
     assert cf_cred.reads_as == "CLOUDFLARE_API_TOKEN"
     assert cf_cred.secret == "CLOUDFLARE_API_TOKEN"
 
-    ci = yaml.safe_load(generate(root)[".github/workflows/ci.yml"])
-    cf_job = ci["jobs"]["deploy-cloudflare-r2"]
-    assert cf_job["needs"] == ["gate"]
-    assert cf_job["environment"] == "cloudflare"
-    assert cf_job["concurrency"] == {
-        "group": "deploy-cloudflare-r2",
+    rendered = generate(root)
+    ci = yaml.safe_load(rendered[".github/workflows/ci.yml"])
+    assert "deploy-cloudflare-r2" not in ci["jobs"]
+    deploy_wf = yaml.safe_load(rendered[".github/workflows/deploy-idx.yml"])
+    assert deploy_wf["concurrency"] == {
+        "group": "deploy-idx",
         "cancel-in-progress": False,
     }
+    cf_job = deploy_wf["jobs"]["publish"]
+    assert cf_job["environment"] == "cloudflare"
     run_step = next(
         step
         for step in cf_job["steps"]
         if "livery.extensions.cloudflare._entry" in str(step.get("run", ""))
     )
     assert "python -I" in run_step["run"]
-    assert "--kind=r2" in run_step["run"]
+    assert "--target=idx" in run_step["run"]
+    assert cf_job["env"]["CLOUDFLARE_R2_TOKEN"] == "${{ secrets.CLOUDFLARE_R2_TOKEN }}"
     assert (
-        run_step["env"]["CLOUDFLARE_R2_TOKEN"] == "${{ secrets.CLOUDFLARE_R2_TOKEN }}"
+        cf_job["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
     )
-    assert (
-        run_step["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
-    )
-    assert (
-        run_step["env"]["CLOUDFLARE_ACCOUNT_ID"] == "${{ vars.CLOUDFLARE_ACCOUNT_ID }}"
-    )
+    assert cf_job["env"]["CLOUDFLARE_ACCOUNT_ID"] == "${{ vars.CLOUDFLARE_ACCOUNT_ID }}"
 
-    # Unlisted extension emits zero cloudflare job and zero cloudflare credential.
+    # Unlisted extension emits zero cloudflare workflow and zero cloudflare credential.
     saved = _triggers.snapshot()
     try:
         _triggers.restore(_triggers.snapshot(initial=True))
         plain = _write_workspace(tmp_path / "ci-off", extensions=())
         _mount(plain)
-        plain_ci = yaml.safe_load(generate(plain)[".github/workflows/ci.yml"])
+        plain_files = generate(plain)
         plain_creds = {c.name for c in all_credentials(plain)}
     finally:
         _triggers.restore(saved)
-    assert "deploy-cloudflare-r2" not in plain_ci["jobs"]
+    assert ".github/workflows/deploy-idx.yml" not in plain_files
     assert "cloudflare" not in plain_creds
 
 

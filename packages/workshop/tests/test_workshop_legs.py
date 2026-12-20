@@ -129,7 +129,7 @@ def test_disjoint_member_branches_narrow_batch_run_to_cross_cutting_units_only(
     ctx = PhaseContext(root=work, packages=packages)
     fp_cache = _proved.FingerprintContext.for_root(work, packages)
     plat = _proved.Platform(os="ubuntu-latest", image="ubuntu24:1", python="3.14.6")
-    leg_slug = "check-ubuntu-latest-3-14"
+    leg_slug = "test-ubuntu-latest-3-14"
     sha = git.head_sha(work)
 
     # Compute exact read-sets and step fingerprints on the combined tree.
@@ -300,7 +300,7 @@ def test_disjoint_member_branches_narrow_batch_run_to_cross_cutting_units_only(
         event="push",
         ref=f"refs/heads/{batch_branch}",
         head_sha=sha,
-        leg="check-ubuntu-latest-3.14",
+        leg="test-ubuntu-latest-3.14",
     )
 
     # Prefetch includes queue/batches and both member PR branches.
@@ -367,15 +367,15 @@ def test_disjoint_member_branches_narrow_batch_run_to_cross_cutting_units_only(
 
     monkeypatch.setattr(_legs, "answer", _fake_answer)
     gh_out = tmp_path / "batch_legs_out.txt"
-    _matrix, planned = _legs.plan_legs(
+    _matrix, planned = _legs.plan_ci(
         work,
         run=dataclasses.replace(batch_run, leg=""),
         output=gh_out,
         store=store,
         record=False,
     )
-    assert planned == {"check-ubuntu-latest-3.14": 1}
-    assert "skip_check=false" in gh_out.read_text("utf-8").splitlines()
+    assert planned == {"test-ubuntu-latest-3.14": 1}
+    assert "run_test=true" in gh_out.read_text("utf-8").splitlines()
 
 
 def test_overlapping_member_branches_reselect_affected_items_on_batch_run(
@@ -425,7 +425,7 @@ def test_overlapping_member_branches_reselect_affected_items_on_batch_run(
     )
 
     plat = _proved.Platform(os="ubuntu-latest", image="ubuntu24:1", python="3.14.6")
-    leg_slug = "check-ubuntu-latest-3-14"
+    leg_slug = "test-ubuntu-latest-3-14"
     sha = git.head_sha(work)
 
     # Record PR A's proof on feat/pr-a.
@@ -509,7 +509,7 @@ def test_overlapping_member_branches_reselect_affected_items_on_batch_run(
         event="push",
         ref=f"refs/heads/{batch_branch}",
         head_sha=sha,
-        leg="check-ubuntu-latest-3.14",
+        leg="test-ubuntu-latest-3.14",
     )
 
     items = [
@@ -547,7 +547,7 @@ def test_plan_legs_accounts_for_extra_items_and_prefetches_proved_parts(
     work, store = _init_multi_package_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
     sha = git.head_sha(work)
-    leg = "check-ubuntu-latest-3.14"
+    leg = "test-ubuntu-latest-3.14"
     leg_slug = git.slug(leg)
     pr_run = RunContext(
         forge="github",
@@ -605,7 +605,7 @@ def test_plan_legs_accounts_for_extra_items_and_prefetches_proved_parts(
         lambda *_a, **_kw: (dict.fromkeys(all_items, 60.0), "", 1, ""),
     )
 
-    _matrix, planned = _legs.plan_legs(
+    _matrix, planned = _legs.plan_ci(
         work,
         run=pr_run,
         store=store,
@@ -635,11 +635,11 @@ def test_balance_readings_reads_tail_only_via_only_filter(
                 "run": str(run_id),
                 "verdict": "green" if full_green else "red",
                 "jobs": {
-                    "check (ubuntu-latest, 3.14)": {
+                    "test (ubuntu-latest, 3.14)": {
                         "conclusion": "success" if full_green else "failure",
                         "scope": {
                             "scope": "full" if full_green else "affected",
-                            "leg": "check-ubuntu-latest-3.14",
+                            "leg": "test-ubuntu-latest-3.14",
                             "packages": [],
                         },
                         "steps": [
@@ -760,7 +760,7 @@ def test_plan_legs_clamps_matrix_to_256_jobs_and_refuses_base_overflow(
         head_sha=sha,
     )
     out_file = tmp_path / "github_output"
-    matrix, planned = _legs.plan_legs(
+    matrix, planned = _legs.plan_ci(
         work,
         run=push_run,
         output=out_file,
@@ -768,7 +768,7 @@ def test_plan_legs_clamps_matrix_to_256_jobs_and_refuses_base_overflow(
         record=True,
     )
     printed = capsys.readouterr().out
-    assert "clamped check matrix from 384 to 256 job(s) (limit 256)" in printed
+    assert "clamped test matrix from 384 to 256 job(s) (limit 256)" in printed
     assert len(matrix["include"]) == _legs.MAX_GITHUB_MATRIX_JOBS
     assert sum(planned.values()) == _legs.MAX_GITHUB_MATRIX_JOBS
     assert all(count >= 1 for count in planned.values())

@@ -734,6 +734,14 @@ def test_contract_config_reads_the_required_context(tmp_path: Path) -> None:
             color="1d76db",
             description="the gate runs every runner for this pull request",
         ),
+        Label(
+            name="security:sensitive",
+            color="b60205",
+            description=(
+                "pull request modifies security-sensitive governance, workflows,"
+                " environments, or supply-chain pins"
+            ),
+        ),
     )
     (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["workflow"]\n')
     assert contract_config(tmp_path).required_contexts == ("gate",)

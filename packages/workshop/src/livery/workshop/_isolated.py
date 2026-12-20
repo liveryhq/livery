@@ -308,18 +308,37 @@ def _with_extras(spec: str, extras: Sequence[str]) -> str:
     return f"{spec}{suffix}"
 
 
-def _entry_hashes(entry: dict[str, Any]) -> tuple[str, ...]:
+def _artifact_digest(item: dict[str, Any], *, lock_dir: Path | None) -> str:
+    """Return ``sha256:...`` for one ``uv.lock`` wheel/sdist entry, or ``""``."""
+    digest = str(item.get("hash") or "").strip()
+    if digest.startswith("sha256:"):
+        return digest
+    raw_path = str(item.get("path") or "").strip()
+    if raw_path:
+        import hashlib
+
+        candidate = Path(raw_path)
+        if not candidate.is_absolute() and lock_dir is not None:
+            candidate = lock_dir / candidate
+        if candidate.is_file():
+            return f"sha256:{hashlib.sha256(candidate.read_bytes()).hexdigest()}"
+    return ""
+
+
+def _entry_hashes(
+    entry: dict[str, Any], *, lock_dir: Path | None = None
+) -> tuple[str, ...]:
     """Sorted unique ``sha256:...`` digests carried by lock *entry*."""
     found: set[str] = set()
     sdist = entry.get("sdist")
     if isinstance(sdist, dict):
-        digest = str(sdist.get("hash") or "").strip()
-        if digest.startswith("sha256:"):
+        digest = _artifact_digest(sdist, lock_dir=lock_dir)
+        if digest:
             found.add(digest)
     for wheel in entry.get("wheels") or ():
         if isinstance(wheel, dict):
-            digest = str(wheel.get("hash") or "").strip()
-            if digest.startswith("sha256:"):
+            digest = _artifact_digest(wheel, lock_dir=lock_dir)
+            if digest:
                 found.add(digest)
     return tuple(sorted(found))
 
@@ -485,7 +504,7 @@ def resolve_isolated_closure(
     pinned: list[PinnedPackage] = []
     registries: list[str] = []
     for (pkg_name, ver), (entry, markers) in sorted(external_map.items()):
-        hashes = _entry_hashes(entry)
+        hashes = _entry_hashes(entry, lock_dir=root)
         if not hashes:
             raise RuntimeError(
                 f"uv.lock entry for {pkg_name}=={ver} carries no sha256 hashes;"
@@ -527,9 +546,18 @@ def render_pin_file(closure: IsolatedClosure, *, header: str = "") -> str:
     return "\n".join(lines) + "\n"
 
 
+def _normalize_registry_url(raw: str) -> str:
+    cleaned = raw.strip().rstrip("/")
+    if cleaned and "://" not in cleaned and Path(cleaned).is_absolute():
+        return Path(cleaned).as_uri().rstrip("/")
+    return cleaned
+
+
 def _index_flags(registries: Sequence[str]) -> list[str]:
     """Build ``--default-index`` (and any ``--extra-index-url``) flags."""
-    ordered = list(dict.fromkeys(r.rstrip("/") for r in registries if r.strip()))
+    ordered = list(
+        dict.fromkeys(_normalize_registry_url(r) for r in registries if r.strip())
+    )
     if not ordered:
         return ["--default-index", _PYPI_SIMPLE]
     if len(ordered) == 1:

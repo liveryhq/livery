@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import yaml
 
 import livery.extensions.pages as pages_pkg
 from livery.extensions.pages import (
@@ -17,7 +16,6 @@ from livery.extensions.pages import (
     read_pages_config,
 )
 from livery.footman import Failed
-from livery.workshop._ci_generate import generate
 from livery.workshop.testing import CLAUSES, Clause, Subject
 
 
@@ -130,6 +128,16 @@ def test_read_pages_config_defaults_and_overrides(tmp_path: Path) -> None:
     )
     assert read_pages_config(local_root).enabled is False
 
+    # Workspace without [ci] table defaults to forge kind's CI host.
+    no_ci = tmp_path / "no-ci"
+    no_ci.mkdir()
+    (no_ci / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["pages"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+    assert read_pages_config(no_ci).ci_host == "github-actions"
+
     # Explicit [[destinations.site]] with provider = "pages" & options.
     explicit_pages = _write_workspace(
         tmp_path / "explicit-pages",
@@ -173,81 +181,61 @@ def test_gitea_refuses_explicit_pages_requests(tmp_path: Path) -> None:
         read_pages_config(root_ci_override)
 
 
-def test_github_and_gitlab_render_pages_from_extension_alone(tmp_path: Path) -> None:
-    gh_root = _write_workspace(
-        tmp_path / "render-gh",
+def test_pages_extension_declares_host_native_provider_without_legacy_merge_jobs() -> (
+    None
+):
+    """``pages/extension.toml`` declares host-native Pages and no legacy merge jobs."""
+    import tomllib
+
+    ext_toml = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "livery"
+        / "extensions"
+        / "pages"
+        / "extension.toml"
+    )
+    data = tomllib.loads(ext_toml.read_text(encoding="utf-8"))
+    provider = data["destinations"]["providers"]["pages"]
+    assert provider["kind"] == "site"
+    assert provider["host-native"] == "pages"
+    assert provider["hosts"] == ["github-actions", "gitlab-ci"]
+    assert provider["environment"] == "github-pages"
+    assert "ci" not in data
+
+
+def test_more_than_one_active_pages_target_refuses(tmp_path: Path) -> None:
+    """More than one active ``provider = 'pages'`` target refuses cleanly."""
+    root_two = _write_workspace(
+        tmp_path / "two-pages",
         forge_kind="github",
         extra_toml=(
             '\n[[destinations.site]]\nname = "docs"\npath = "site"\n'
             'provider = "pages"\n'
+            '[[destinations.site]]\nname = "web"\npath = "dist"\n'
+            'provider = "pages"\n'
         ),
     )
-    _mount(gh_root)
-    gh_ci = yaml.safe_load(generate(gh_root)[".github/workflows/ci.yml"])
-    gate_steps = gh_ci["jobs"]["gate"]["steps"]
-    upload = next(
-        step
-        for step in gate_steps
-        if str(step.get("uses", "")).startswith("actions/upload-pages-artifact@")
-    )
-    assert (
-        upload["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-    )
-    assert upload["with"] == {"path": "site"}
+    with pytest.raises(
+        Failed,
+        match=r"multiple active destinations resolve to host-native 'pages'.*docs, web",
+    ):
+        read_pages_config(root_two)
 
-    pages_job = gh_ci["jobs"]["pages"]
-    assert pages_job["needs"] == ["gate"]
-    assert (
-        pages_job["if"] == "always() && needs.gate.result == 'success'"
-        " && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    # Disabling one of the two targets allows resolution cleanly.
+    root_one_disabled = _write_workspace(
+        tmp_path / "one-disabled-pages",
+        forge_kind="github",
+        extra_toml=(
+            '\n[[destinations.site]]\nname = "docs"\npath = "site"\n'
+            'provider = "pages"\n'
+            '[[destinations.site]]\nname = "web"\npath = "dist"\n'
+            'provider = "pages"\nenabled = false\n'
+        ),
     )
-    assert pages_job["permissions"] == {
-        "contents": "read",
-        "pages": "write",
-        "id-token": "write",
-    }
-    assert pages_job["environment"] == {
-        "name": "github-pages",
-        "url": "${{ steps.deployment.outputs.page_url }}",
-    }
-    assert pages_job["concurrency"] == {
-        "group": "pages",
-        "cancel-in-progress": False,
-    }
-    assert len(pages_job["steps"]) == 1
-    assert pages_job["steps"][0]["id"] == "deployment"
-    assert pages_job["steps"][0]["uses"].startswith("actions/deploy-pages@")
-
-    # GitLab CI renders the pages job moving site -> public with artifacts: [public].
-    gl_root = _write_workspace(tmp_path / "render-gl", forge_kind="gitlab")
-    _mount(gl_root)
-    gl_ci = yaml.safe_load(generate(gl_root)[".gitlab-ci.yml"])
-    assert "site" in gl_ci["gate"]["artifacts"]["paths"]
-    assert gl_ci["pages"]["stage"] == "release"
-    assert gl_ci["pages"]["needs"] == ["gate"]
-    assert gl_ci["pages"]["script"] == ["mv site public"]
-    assert gl_ci["pages"]["artifacts"] == {"paths": ["public"]}
-
-    # Without pages mounted, GitHub renders no pages job and no upload-pages-artifact.
-    from livery.workshop import _triggers
-
-    saved = _triggers.snapshot()
-    try:
-        _triggers.restore(_triggers.snapshot(initial=True))
-        no_pages = _write_workspace(
-            tmp_path / "render-no-pages",
-            forge_kind="github",
-            extensions=(),
-        )
-        _mount(no_pages)
-        no_pages_ci = yaml.safe_load(generate(no_pages)[".github/workflows/ci.yml"])
-    finally:
-        _triggers.restore(saved)
-    assert "pages" not in no_pages_ci["jobs"]
-    assert not any(
-        str(step.get("uses", "")).startswith("actions/upload-pages-artifact@")
-        for step in no_pages_ci["jobs"]["gate"]["steps"]
-    )
+    cfg = read_pages_config(root_one_disabled)
+    assert cfg.enabled is True
+    assert cfg.path == "site"
 
 
 def test_pages_status_task_reports_and_refuses_outside_workspace(

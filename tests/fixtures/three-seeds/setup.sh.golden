@@ -77,8 +77,15 @@ elif [ "${1:-}" = gitlab ]; then
         || { return 1 2>/dev/null || exit 1; }
     _place="$CI_PROJECT_DIR/.workshop"
 fi
-if [ -n "${WORKSHOP_SYNC_TOOLS:-}" ]; then
-    _ci_sync_args+=(--tools="$WORKSHOP_SYNC_TOOLS")
+if [ "${WORKSHOP_SYNC_TOOLS+set}" = set ]; then
+    if [ "$WORKSHOP_SYNC_TOOLS" = "*" ]; then
+        :
+    elif [ -n "$WORKSHOP_SYNC_TOOLS" ]; then
+        _ci_sync_args+=(--tools="$WORKSHOP_SYNC_TOOLS")
+    else
+        WORKSHOP_SKIP_TOOLS=1
+        export WORKSHOP_SKIP_TOOLS
+    fi
 fi
 [ -z "$_place" ] || _declared CONAN_HOME "$_place"/conan always conan 'conan'"'"'s cache takes one writer at a time, so each CI job, loop pass and scale fixture keeps a home of its own'
 # Any uv on PATH bootstraps the venv and the first sync; when none is

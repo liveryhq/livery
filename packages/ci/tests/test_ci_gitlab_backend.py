@@ -379,8 +379,8 @@ def test_gitlab_spec_inputs_auto_cancel_changes_pages_cache_trigger_and_quirks()
     assert "PUBLISH_TOKEN: $UPSTREAM_TOKEN" in yml
 
     # Cross-workflow job name collision disambiguation.
-    assert "ci:shared:" in yml
-    assert "extra:shared:" in yml
+    assert '"ci:shared":' in yml
+    assert '"extra:shared":' in yml
 
     # Zero-checkout ls-remote auth header.
     assert "gitlab-ci-token:" in yml
@@ -419,7 +419,9 @@ def test_gitlab_render_child_and_no_auto_cancel() -> None:
         ),
     )
     child_yml = GitlabCI().render_child(child_wf)
-    assert child_yml.startswith("# Child pipeline\nstages: [check]\n")
+    assert child_yml.startswith(
+        "# Child pipeline\nworkflow:\n  rules:\n    - when: always\n\nstages: [check]\n"
+    )
     assert "spec:" not in child_yml
     assert "when: always" in child_yml
 
@@ -466,3 +468,135 @@ def test_gitlab_script_refuses_input_interpolation_guard() -> None:
     assert _extract_cache_files_and_prefix(
         CacheSpec(paths=("p",), key=FormatExpr(("a-", "b")))
     ) == ((), "")
+
+
+def test_gitlab_child_parent_needs_renders_cross_pipeline_needs() -> None:
+    child_wf = WorkflowSpec(
+        name="ci-child",
+        jobs=(
+            JobSpec(name="static", steps=(StepSpec(run="echo static"),), stage="check"),
+            JobSpec(
+                name="gate",
+                needs=("static",),
+                parent_needs=(
+                    ("WORKSHOP_PARENT_PIPELINE_ID", "plan"),
+                    ("$PARENT_PIPE", "prep"),
+                ),
+                steps=(StepSpec(run="echo gate"),),
+                stage="gate",
+            ),
+            JobSpec(
+                name="solo-gate",
+                parent_needs=(("WORKSHOP_PARENT_PIPELINE_ID", "plan"),),
+                steps=(StepSpec(run="echo solo"),),
+                stage="gate",
+            ),
+        ),
+    )
+    rendered = GitlabCI().render_child(child_wf)
+    assert (
+        '    - pipeline: "$WORKSHOP_PARENT_PIPELINE_ID"\n      job: plan\n' in rendered
+    )
+    assert '    - pipeline: "$PARENT_PIPE"\n      job: prep\n' in rendered
+    assert "    - job: static\n" in rendered
+
+
+def test_gitlab_topological_stage_ordering_and_cycle_refusal() -> None:
+    from livery.ci import CIError
+
+    gl = GitlabCI()
+    # Maintenance declares stage 'release' before release workflow declares
+    # build (stage 'build') -> publish (stage 'release', needs=['build']) +
+    # verify (stage 'post-release', needs=['build', 'publish']).
+    pipeline = PipelineSpec(
+        workflows=(
+            WorkflowSpec(
+                name="maintenance.yml",
+                triggers=TriggerSpec(push=PushTrigger()),
+                jobs=(
+                    JobSpec(
+                        name="maintenance",
+                        stage="release",
+                        steps=(StepSpec(run="echo maint"),),
+                    ),
+                ),
+            ),
+            WorkflowSpec(
+                name="release.yml",
+                triggers=TriggerSpec(push=PushTrigger()),
+                jobs=(
+                    JobSpec(
+                        name="build",
+                        stage="build",
+                        steps=(StepSpec(run="echo build"),),
+                    ),
+                    JobSpec(
+                        name="wheels",
+                        stage="build",
+                        steps=(StepSpec(run="echo wheels"),),
+                    ),
+                    JobSpec(
+                        name="publish",
+                        stage="release",
+                        needs=("build", "wheels"),
+                        steps=(StepSpec(run="echo publish"),),
+                    ),
+                    JobSpec(
+                        name="announce",
+                        stage="release",
+                        needs=("publish",),
+                        steps=(StepSpec(run="echo announce"),),
+                    ),
+                    JobSpec(
+                        name="verify",
+                        stage="post-release",
+                        needs=("build", "publish"),
+                        steps=(StepSpec(run="echo verify"),),
+                    ),
+                ),
+            ),
+        )
+    )
+    yml = gl.render(pipeline)[".gitlab-ci.yml"]
+    assert "stages: [build, release, post-release]\n" in yml
+
+    cyclic = PipelineSpec(
+        workflows=(
+            WorkflowSpec(
+                name="a.yml",
+                triggers=TriggerSpec(push=PushTrigger()),
+                jobs=(
+                    JobSpec(
+                        name="a1",
+                        stage="s1",
+                        steps=(StepSpec(run="echo a1"),),
+                    ),
+                    JobSpec(
+                        name="a2",
+                        stage="s2",
+                        needs=("a1",),
+                        steps=(StepSpec(run="echo a2"),),
+                    ),
+                ),
+            ),
+            WorkflowSpec(
+                name="b.yml",
+                triggers=TriggerSpec(push=PushTrigger()),
+                jobs=(
+                    JobSpec(
+                        name="b1",
+                        stage="s2",
+                        steps=(StepSpec(run="echo b1"),),
+                    ),
+                    JobSpec(
+                        name="b2",
+                        stage="s1",
+                        needs=("b1",),
+                        steps=(StepSpec(run="echo b2"),),
+                    ),
+                ),
+            ),
+        )
+    )
+    with pytest.raises(CIError, match="cyclic stage dependencies"):
+        gl.render(cyclic)

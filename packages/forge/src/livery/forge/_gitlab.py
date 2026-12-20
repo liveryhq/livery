@@ -1898,6 +1898,7 @@ class _GitlabChecks:
     def __init__(self, client: JsonClient, base: str) -> None:
         self._client = client
         self._base = base
+        self._bridge_logs: dict[int, str] = {}
 
     def _pipelines(self, query: str) -> list[dict[str, Any]]:
         return list(self._pipelines_newest(query))
@@ -2016,6 +2017,18 @@ class _GitlabChecks:
             subject=f"{self._base}/pipelines/{run}/bridges",
         )
 
+    def _record_bridge(
+        self, bridge: Mapping[str, Any], *, child_id: int | None = None
+    ) -> Job:
+        job = _as_job(bridge)
+        reason = job.failure_reason or "none"
+        child_note = f" downstream_pipeline={child_id}" if child_id is not None else ""
+        self._bridge_logs[job.id] = (
+            f"bridge {job.name}: status={bridge.get('status', '')}"
+            f" failure_reason={reason}{child_note}\n"
+        )
+        return job
+
     def jobs(self, run: int) -> tuple[Job, ...]:
         """Every job of one pipeline, traversing triggered child pipelines."""
         jobs = [_as_job(entry) for entry in self._pipeline_jobs(run)]
@@ -2027,7 +2040,7 @@ class _GitlabChecks:
                 else None
             )
             if child_id is None:
-                jobs.append(_as_job(bridge))
+                jobs.append(self._record_bridge(bridge))
                 continue
             child_jobs = [_as_job(entry) for entry in self._pipeline_jobs(child_id)]
             if child_jobs:
@@ -2038,11 +2051,13 @@ class _GitlabChecks:
                     bridge_job.status != "completed"
                     or bridge_job.conclusion == "failure"
                 ):
-                    jobs.append(bridge_job)
+                    jobs.append(self._record_bridge(bridge, child_id=child_id))
         return tuple(jobs)
 
     def job_log(self, job: int) -> str:
-        """The raw trace of one job."""
+        """The raw trace of one job (or diagnostic summary for a surfaced bridge)."""
+        if job in self._bridge_logs:
+            return self._bridge_logs[job]
         text = self._client.text(f"{self._base}/jobs/{job}/trace")
         return text or ""
 

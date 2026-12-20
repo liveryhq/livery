@@ -932,34 +932,40 @@ def test_per_service_token_fallback_ladder_and_ci_wiring(
     assert creds["cloudflare-r2"].optional is True
     assert creds["cloudflare-workers"].optional is True
     assert creds["cloudflare-pages"].optional is True
-    ci = yaml.safe_load(generate(root)[".github/workflows/ci.yml"])
+    rendered = generate(root)
+    web_wf = yaml.safe_load(rendered[".github/workflows/deploy-web.yml"])
+    web_job = web_wf["jobs"]["publish"]
     w_step = next(
         step
-        for step in ci["jobs"]["deploy-cloudflare-workers"]["steps"]
+        for step in web_job["steps"]
         if "livery.extensions.cloudflare._entry" in str(step.get("run", ""))
     )
+    assert "livery.extensions.cloudflare._entry" in w_step["run"]
     assert (
-        w_step["env"]["CLOUDFLARE_WORKERS_TOKEN"]
+        web_job["env"]["CLOUDFLARE_WORKERS_TOKEN"]
         == "${{ secrets.CLOUDFLARE_WORKERS_TOKEN }}"
     )
     assert (
-        w_step["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
+        web_job["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
     )
-    assert "CLOUDFLARE_R2_TOKEN" not in w_step["env"]
+    assert "CLOUDFLARE_R2_TOKEN" not in web_job["env"]
 
+    docs_wf = yaml.safe_load(rendered[".github/workflows/deploy-docs.yml"])
+    docs_job = docs_wf["jobs"]["publish"]
     p_step = next(
         step
-        for step in ci["jobs"]["deploy-cloudflare-pages"]["steps"]
+        for step in docs_job["steps"]
         if "livery.extensions.cloudflare._entry" in str(step.get("run", ""))
     )
+    assert "livery.extensions.cloudflare._entry" in p_step["run"]
     assert (
-        p_step["env"]["CLOUDFLARE_PAGES_TOKEN"]
+        docs_job["env"]["CLOUDFLARE_PAGES_TOKEN"]
         == "${{ secrets.CLOUDFLARE_PAGES_TOKEN }}"
     )
     assert (
-        p_step["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
+        docs_job["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
     )
-    assert "CLOUDFLARE_WORKERS_TOKEN" not in p_step["env"]
+    assert "CLOUDFLARE_WORKERS_TOKEN" not in docs_job["env"]
 
     # fm cloudflare.status distinguishes direct token vs fallback vs unset.
     with registry.capture():

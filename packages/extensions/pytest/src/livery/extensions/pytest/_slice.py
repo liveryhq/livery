@@ -153,12 +153,13 @@ def share(
     not read the shard, and the coverage leg expects its parts there.
     Each line printed names *step*.
 
-    With no durations row before the bound, or a store that cannot be
-    read, the reason prints, the first shard runs every file and every
-    other shard runs none, and the record names no row, so the gate
-    job's proof sees the leg ran unsharded. Outside CI no leg names a
-    durations series, so every file weighs the same and the files are
-    shared out by name.
+    When the durations store cannot be read, the reason prints, the
+    first shard runs every file and every other shard runs none, and the
+    record names no row, so the gate job's proof sees the leg ran
+    unsharded. With a readable store that has no row before the bound
+    (such as a leg's first run), or outside CI where no leg names a
+    durations series, every file weighs the same and the files are
+    shared out evenly across the shards.
     """
     listed = {suite.path: test_files(ctx, suite, announce=True) for suite in suites}
     every = tuple(name for names in listed.values() for name in names)
@@ -169,6 +170,7 @@ def share(
     durations: dict[str, float] = {}
     head = 0.0
     rows: tuple[str, ...] = ()
+    why = ""
     if not leg:
         print(
             f"  {step}: no leg names a durations series here; every test file"
@@ -184,10 +186,10 @@ def share(
         elif not rows:
             print(
                 f"  {step}: no durations row of {platform_leg(leg)} before"
-                f" {before.isoformat(timespec='seconds')}; the first shard runs"
-                " every test file"
+                f" {before.isoformat(timespec='seconds')}; every test file weighs"
+                " the same"
             )
-    if leg and not rows:
+    if leg and why:
         mine = every if ctx.shard.first else ()
     else:
         key = {

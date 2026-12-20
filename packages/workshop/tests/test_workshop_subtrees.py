@@ -460,12 +460,15 @@ def test_governance_helpers_handle_multi_root_without_packages_dir(
     assert 'runners = ["linux-gpu"]' in manifest
 
     gov_paths = governance_paths(tmp_path)
-    assert "apps/**/workshop.toml" in gov_paths
-    assert "libs/**/workshop.toml" in gov_paths
+    assert "workshop.toml" in gov_paths
+    assert ".workshop-governance.toml" in gov_paths
+    assert "apps/**/workshop.toml" not in gov_paths
+    assert "libs/**/workshop.toml" not in gov_paths
 
     assert "python" in _raw_listed_extensions(tmp_path)
 
-    # Multi-root contract_changed detects edits under apps/ as governed.
+    # Multi-root contract_changed detects edits to .workshop-governance.toml
+    # (benign package workshop.toml edits stay unprivileged).
     _git(tmp_path, "init", "-b", "main")
     _git(tmp_path, "config", "user.email", "t@l")
     _git(tmp_path, "config", "user.name", "T")
@@ -477,7 +480,13 @@ def test_governance_helpers_handle_multi_root_without_packages_dir(
         encoding="utf-8",
     )
     _git(tmp_path, "commit", "-am", "feat: add owner")
-    assert contract_changed(tmp_path) == ("apps/ml/trainer/workshop.toml",)
+    assert contract_changed(tmp_path) == ()
+    (tmp_path / ".workshop-governance.toml").write_text(
+        manifest + "\n# updated\n", encoding="utf-8"
+    )
+    _git(tmp_path, "add", ".workshop-governance.toml")
+    _git(tmp_path, "commit", "-m", "chore: sync governance manifest")
+    assert contract_changed(tmp_path) == (".workshop-governance.toml",)
 
 
 def test_subtree_runners_and_platform_runners_inheritance_and_override(

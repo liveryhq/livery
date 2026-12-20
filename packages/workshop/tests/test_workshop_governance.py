@@ -429,16 +429,25 @@ def test_the_clock_is_reconciled_only_where_the_forge_keeps_it(
     repo.schedule.ensure("alice's audit", ref="main", cron="0 1 * * *")
     lines = reconcile_schedules(repo, fake)
     assert lines == [
-        "  schedule 'workshop: scheduled': 17 4 * * * on main, workflow=scheduled.yml",
+        "  schedule 'workshop: audit': 28 2 * * * on main, workflow=audit.yml",
+        (
+            "  schedule 'workshop: maintenance': 32 5 * * * on main,"
+            " workflow=maintenance.yml"
+        ),
         "  schedule 'workshop: weekly': deleted, no such trigger",
     ]
     listed = {schedule.description: schedule for schedule in repo.schedule.list()}
-    assert set(listed) == {"workshop: scheduled", "alice's audit"}
-    assert listed["workshop: scheduled"].inputs == (("workflow", "scheduled.yml"),)
-    scheduled = listed["workshop: scheduled"]
-    assert reconcile_schedules(repo, fake) == [lines[0]]
+    assert set(listed) == {
+        "workshop: audit",
+        "workshop: maintenance",
+        "alice's audit",
+    }
+    assert listed["workshop: audit"].inputs == (("workflow", "audit.yml"),)
+    assert listed["workshop: maintenance"].inputs == (("workflow", "maintenance.yml"),)
+    maint = listed["workshop: maintenance"]
+    assert reconcile_schedules(repo, fake) == lines[:2]
     again = {schedule.description: schedule for schedule in repo.schedule.list()}
-    assert again["workshop: scheduled"] == scheduled
+    assert again["workshop: maintenance"] == maint
 
 
 def test_configure_refuses_unknown_owners_before_applying(
@@ -565,32 +574,30 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
     from livery.workshop._ci_generate import generate
 
     github = generate(_contract_root(tmp_path, "github"))
-    # GitHub folds governance into ci.yml's merge trigger like gitea:
-    # the govern job runs on the push alone, isolated under python3 -I
-    # without setup.sh, and the admin secret is mounted there and
-    # nowhere else, in no other file either.
+    # GitHub emits standalone govern.yml: isolated under python -I without
+    # setup.sh, and the admin secret is mounted there and nowhere else.
     assert ".github/workflows/governance.yml" not in github
-    ci = github[".github/workflows/ci.yml"]
-    gov = ci.split("  govern:")[1].split("\n  warm-cache:")[0].split("\n  pages:")[0]
+    gov = github[".github/workflows/govern.yml"]
     assert "setup.sh" not in gov
     assert "python -I" in gov
     assert "livery.workshop._govern_entry" in gov
     assert "FORGE_ADMIN_TOKEN" in gov
     for path, content in github.items():
-        assert "FORGE_ADMIN_TOKEN" not in content.replace(gov, ""), path
+        if path != ".github/workflows/govern.yml":
+            assert "FORGE_ADMIN_TOKEN" not in content, path
 
     gitea = generate(_contract_root(tmp_path, "gitea", runners=["host-linux"]))
-    # The gitea lane folds governance into ci.yml's merge trigger: the
-    # govern job runs on the push alone, isolated under python -I, and
+    # Gitea emits standalone govern.yml too: isolated under python -I, and
     # the admin secret is mounted there and nowhere else.
     assert ".gitea/workflows/governance.yml" not in gitea
-    ci = gitea[".gitea/workflows/ci.yml"]
-    gov = ci.split("  govern:")[1]
+    gov = gitea[".gitea/workflows/govern.yml"]
     assert "setup.sh" not in gov
     assert "python -I" in gov
     assert "livery.workshop._govern_entry" in gov
     assert "FORGE_ADMIN_TOKEN" in gov
-    assert "FORGE_ADMIN_TOKEN" not in ci.split("  govern:")[0]
+    for path, content in gitea.items():
+        if path != ".gitea/workflows/govern.yml":
+            assert "FORGE_ADMIN_TOKEN" not in content, path
     # act_runner host mode: no setup actions, on the configured
     # runner label.
     assert "runs-on: host-linux" in gov
@@ -600,13 +607,12 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
 
     gitlab_root = _contract_root(tmp_path, "gitlab", floor="3.12")
     gitlab = generate(gitlab_root)
-    # GitLab's govern job is the merge trigger's, like the other two
-    # forges: isolated under python -I without setup.sh, on the uv
-    # image where both python and uv exist.
-    section = gitlab[".gitlab-ci.yml"].split("\ngovern:")[1].split("\nscheduled:")[0]
+    # GitLab's govern job is isolated under python -I without setup.sh,
+    # on the uv image where both python and uv exist.
+    section = gitlab[".gitlab-ci.yml"].split("\ngovern:")[1].split("\nwarm-cache:")[0]
     assert (
-        f"image: ghcr.io/astral-sh/uv:python{gate_pythons(gitlab_root)[0]}-trixie"
-        in section
+        f'image: "ghcr.io/astral-sh/uv:python{gate_pythons(gitlab_root)[0]}'
+        '-bookworm-slim"' in section
     )
     assert "setup.sh" not in section
     assert "python -I" in section
@@ -691,10 +697,10 @@ def test_the_entry_step_carries_declared_keys_as_vars_never_secrets(
         "FORGE_ADMIN_TOKEN=\n"
     )
     files = generate(root)
-    release = files[".gitea/workflows/release.yml"]
-    entry = release.index("- name: Enter the workspace")
-    run = release.index("run: bash setup.sh github", entry)
-    step = release[entry:run]
+    ci_yml = files[".gitea/workflows/ci.yml"]
+    entry = ci_yml.index('- name: "Enter the workspace"')
+    run = ci_yml.index('run: "bash setup.sh github"', entry)
+    step = ci_yml[entry:run]
     assert "RUNG_PYTHON_PUBLISH_INDEX: ${{ vars.PYTHON_PUBLISH_INDEX }}" in step
     assert "RUNG_PYTHON_REGISTRY_URL: ${{ vars.PYTHON_REGISTRY_URL }}" in step
     assert "RUNG_FORGE_ADMIN_TOKEN: ${{ vars.FORGE_ADMIN_TOKEN }}" in step
@@ -708,8 +714,11 @@ def test_the_entry_step_carries_declared_keys_as_vars_never_secrets(
         # The whole-store dump would hand every job the lot.
         assert "toJSON(secrets)" not in content
     # Even with FORGE_ADMIN_TOKEN= in .repo.env, secrets.FORGE_ADMIN_TOKEN
-    # never leaks into release.yml or check jobs.
-    assert "${{ secrets.FORGE_ADMIN_TOKEN }}" not in release
+    # never leaks into release.yml or ci.yml.
+    assert (
+        "${{ secrets.FORGE_ADMIN_TOKEN }}" not in files[".gitea/workflows/release.yml"]
+    )
+    assert "${{ secrets.FORGE_ADMIN_TOKEN }}" not in ci_yml
 
 
 def test_no_secret_rides_the_entry_without_declared_keys(tmp_path: Path) -> None:
@@ -728,21 +737,19 @@ def test_privileged_jobs_use_default_and_overridden_environments_without_extra_o
 
     root = _contract_root(tmp_path, "github")
     files = generate(root)
-    govern_block = files[".github/workflows/ci.yml"].split("\n  govern:\n", 1)[1]
+    govern_block = files[".github/workflows/govern.yml"].split("\n  govern:\n", 1)[1]
     assert "    environment: govern\n" in govern_block
     assert "id-token: write" not in govern_block
 
-    scheduled_block = (
-        files[".github/workflows/scheduled.yml"]
-        .split("\n  scheduled:\n", 1)[1]
-        .split("\n  suite:\n", 1)[0]
-    )
-    assert "    environment: automation\n" in scheduled_block
-    assert "id-token: write" not in scheduled_block
+    maint_block = files[".github/workflows/maintenance.yml"].split(
+        "\n  maintenance:\n", 1
+    )[1]
+    assert "    environment: automation\n" in maint_block
+    assert "id-token: write" not in maint_block
 
     release_block = files[".github/workflows/release.yml"]
     assert "    environment: publish\n" in release_block
-    assert "      id-token: write\n" in release_block
+    assert "id-token: write" not in release_block
 
     cfg = contract_config(root)
     assert cfg.environments is not None
@@ -759,9 +766,10 @@ def test_privileged_jobs_use_default_and_overridden_environments_without_extra_o
         'publish = "sec-pypi"\n'
     )
     files = generate(root)
-    assert "    environment: sec-admin\n" in files[".github/workflows/ci.yml"]
+    assert "    environment: sec-admin\n" in files[".github/workflows/govern.yml"]
     assert (
-        "    environment: sec-automation\n" in files[".github/workflows/scheduled.yml"]
+        "    environment: sec-automation\n"
+        in files[".github/workflows/maintenance.yml"]
     )
     assert "    environment: sec-pypi\n" in files[".github/workflows/release.yml"]
     cfg = contract_config(root)
@@ -781,17 +789,27 @@ def test_release_workflow_verifies_ref_ancestry_before_entering_workspace(
     root = _contract_root(tmp_path, "github")
     release = generate(root)[".github/workflows/release.yml"]
     checkout = release.index("actions/checkout")
-    verify = release.index("- name: Verify ref is on default branch")
-    enter = release.index("- name: Enter the workspace")
-    assert checkout < verify < enter
-    assert "TARGET_REF: ${{ inputs.ref }}" in release
-    assert "git merge-base --is-ancestor HEAD FETCH_HEAD" in release
+    verify = release.index('- name: "Verify release ref ancestry"')
+    publish = release.index('- name: "Publish the wave"')
+    assert checkout < verify < publish
+    assert "WORKSHOP_INPUT_REF: ${{ inputs.ref }}" in release
+    assert (
+        'git merge-base --is-ancestor "$WORKSHOP_INPUT_REF"'
+        ' "origin/$WORKSHOP_DEFAULT_BRANCH"' in release
+    )
 
     # GitLab verifies ancestry before checking out the dispatched ref too.
+    import yaml
+
     gitlab_root = _contract_root(tmp_path, "gitlab")
     gitlab_ci = generate(gitlab_root)[".gitlab-ci.yml"]
-    gl_verify = gitlab_ci.index('git merge-base --is-ancestor "$ref" HEAD')
-    gl_checkout = gitlab_ci.index('git checkout --quiet "$ref"')
+    gl_doc = list(yaml.safe_load_all(gitlab_ci))[-1]
+    gl_publish_script = "\n".join(gl_doc["publish"]["script"])
+    gl_verify = gl_publish_script.index(
+        'git merge-base --is-ancestor "$WORKSHOP_INPUT_REF"'
+        ' "origin/$WORKSHOP_DEFAULT_BRANCH"'
+    )
+    gl_checkout = gl_publish_script.index('git checkout --quiet "$WORKSHOP_INPUT_REF"')
     assert gl_verify < gl_checkout
 
     # Execute the exact ancestry check command against a real git repo:
@@ -823,12 +841,15 @@ def test_release_workflow_verifies_ref_ancestry_before_entering_workspace(
     _git(work, "push", "origin", "evil-branch")
 
     cmd = (
-        'git fetch --no-tags origin "main" && '
-        "git merge-base --is-ancestor HEAD FETCH_HEAD || "
-        '(echo "refused: $TARGET_REF is not an ancestor of '
-        'main" >&2; exit 1)'
+        'git fetch --quiet origin "$WORKSHOP_DEFAULT_BRANCH" || true\n'
+        'git merge-base --is-ancestor "$WORKSHOP_INPUT_REF"'
+        ' "origin/$WORKSHOP_DEFAULT_BRANCH" || {\n'
+        '  echo "refused: release ref $WORKSHOP_INPUT_REF is not an ancestor of'
+        ' origin/$WORKSHOP_DEFAULT_BRANCH" >&2\n'
+        "  exit 1\n"
+        "}"
     )
-    assert 'git fetch --no-tags origin "main"' in release
+    assert 'git fetch --quiet origin "$WORKSHOP_DEFAULT_BRANCH"' in release
     assert "GITHUB_REF_NAME" not in release
     # Non-ancestor feature branch commit must be refused even if GITHUB_REF_NAME
     # is set to the attacker's branch (dispatched via --ref evil-branch).
@@ -853,7 +874,8 @@ def test_release_workflow_verifies_ref_ancestry_before_entering_workspace(
         env={
             **os.environ,
             "GITHUB_REF_NAME": "evil-branch",
-            "TARGET_REF": evil_sha,
+            "WORKSHOP_INPUT_REF": evil_sha,
+            "WORKSHOP_DEFAULT_BRANCH": "main",
         },
         capture_output=True,
         text=True,
@@ -869,7 +891,8 @@ def test_release_workflow_verifies_ref_ancestry_before_entering_workspace(
         env={
             **os.environ,
             "GITHUB_REF_NAME": "main",
-            "TARGET_REF": main_v1,
+            "WORKSHOP_INPUT_REF": main_v1,
+            "WORKSHOP_DEFAULT_BRANCH": "main",
         },
         capture_output=True,
         text=True,
@@ -884,7 +907,7 @@ def test_every_action_a_rendered_file_uses_is_pinned_to_a_commit(
     # commit with its version beside it, from the one pin table.
     import re
 
-    from livery.forge import GITEA_ACTIONS_PINS, GITHUB_ACTIONS_PINS
+    from livery.ci import GITEA_ACTIONS_PINS, GITHUB_ACTIONS_PINS
     from livery.workshop._ci_generate import generate
 
     pins = {"github": GITHUB_ACTIONS_PINS, "gitea": GITEA_ACTIONS_PINS}
@@ -915,14 +938,14 @@ def test_ambient_tokens_mount_as_forge_token(tmp_path: Path) -> None:
         release = generate(_contract_root(tmp_path, kind))[
             f".{kind}/workflows/release.yml"
         ]
-        credential = "FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}"
+        credential = "FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || github.token }}"
         assert credential in release
 
 
 def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
     tmp_path: Path,
 ) -> None:
-    from livery.forge import ConcurrencySpec, WorkflowRunFilter
+    from livery.ci import ConcurrencySpec, WorkflowRunFilter
     from livery.workshop import _triggers
     from livery.workshop._ci_generate import generate
 
@@ -1059,17 +1082,23 @@ def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
             '[owners]\nusers = ["alice"]\napprovals = 2\n',
             encoding="utf-8",
         )
+        import yaml
+
         files = generate(root)
         queue_yml = files[".github/workflows/queue.yml"]
+        queue_doc = yaml.safe_load(queue_yml)
+        queue_runs = "\n".join(
+            str(s.get("run", "")) for s in queue_doc["jobs"]["queue"]["steps"]
+        )
         assert "tomllib" not in queue_yml
-        assert "uv venv --no-config" in queue_yml
+        assert "uv venv --no-config" in queue_runs
         assert (
             'uv pip install --no-config --no-deps --no-index --python "$_t1"'
             " ./packages/helper ./packages/queue"
-        ) in queue_yml
+        ) in queue_runs
         assert (
             'uv run --no-config --no-project --python "$_t1"'
-            " -- python -I -m demo_queue._entry" in queue_yml
+            " -- python -I -m demo_queue._entry" in queue_runs
         )
         assert "./packages/unrelated" not in queue_yml
 
@@ -1427,7 +1456,7 @@ def test_contract_changed_walks_back_over_skip_ci_batch_commits(tmp_path: Path) 
 
     # Now simulate a 3-PR batch landing on main:
     # M_1 (body has [skip ci]): modifies workshop.toml
-    # M_2 (body has [skip ci]): modifies packages/core/workshop.toml
+    # M_2 (body has [skip ci]): modifies .workshop-pins/govern.txt + benign pkg contract
     # M_3 (HEAD, no [skip ci]): modifies only app.txt
     (repo / "workshop.toml").write_text(
         '[workspace]\nextensions = []\n\n[owners]\nusers = ["alice", "bob"]\n',
@@ -1436,11 +1465,19 @@ def test_contract_changed_walks_back_over_skip_ci_batch_commits(tmp_path: Path) 
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "chore: update owners\n\n[skip ci]")
 
+    pins_dir = repo / ".workshop-pins"
+    pins_dir.mkdir(parents=True)
+    (pins_dir / "govern.txt").write_text("livery-workshop==0.1.0\n", encoding="utf-8")
     pkg_dir = repo / "packages" / "core"
     pkg_dir.mkdir(parents=True)
     (pkg_dir / "workshop.toml").write_text('name = "demo-core"\n', encoding="utf-8")
     _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", "feat: add core contract\n\nDetails\n\n[skip ci]")
+    _git(
+        repo,
+        "commit",
+        "-m",
+        "feat: update pins and core contract\n\nDetails\n\n[skip ci]",
+    )
 
     (repo / "app.txt").write_text("v2\n", encoding="utf-8")
     _git(repo, "add", "-A")
@@ -1448,7 +1485,10 @@ def test_contract_changed_walks_back_over_skip_ci_batch_commits(tmp_path: Path) 
 
     changed = contract_changed(repo)
     assert "workshop.toml" in changed
-    assert "packages/core/workshop.toml" in changed
+    assert ".workshop-pins/govern.txt" in changed
+    # Benign package workshop.toml edits do not trigger govern (governed keys
+    # already project into .workshop-governance.toml and CODEOWNERS).
+    assert "packages/core/workshop.toml" not in changed
     assert "app.txt" not in changed
 
 
@@ -1563,3 +1603,184 @@ def test_privileged_paths_includes_uv_toml_pins_manifest_and_governance_extensio
     assert "/packages/gov-ext/" in paths
     assert "/packages/plain-ext/" not in paths
     assert ".gitlab/CODEOWNERS" in GOVERNED_PATHS
+
+
+def test_explain_privileged_diff_reports_exact_boundaries_without_owners(
+    tmp_path: Path,
+) -> None:
+    """explain_privileged_diff runs without [owners] and names exact deltas."""
+    from livery.workshop._governance import (
+        SECURITY_WARNING_END,
+        SECURITY_WARNING_MARKER,
+        apply_security_warning_banner,
+        explain_privileged_diff,
+        render_security_warning_banner,
+    )
+
+    repo = tmp_path / "repo"
+    (repo / "packages" / "core").mkdir(parents=True)
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".workshop-pins").mkdir(parents=True)
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    _git(repo, "config", "commit.gpgsign", "false")
+
+    # Note: NO [owners] table at all!
+    (repo / "workshop.toml").write_text(
+        '[workspace]\nextensions = []\n\n[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+    (repo / "packages" / "core" / "workshop.toml").write_text(
+        'name = "demo-core"\n', encoding="utf-8"
+    )
+    (repo / "packages" / "core" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / ".workshop-governance.toml").write_text(
+        "[governance]\n"
+        'protected-tag-patterns = ["packages/*/v*"]\n\n'
+        "[[governance.environments]]\n"
+        'name = "publish"\n\n'
+        "[governance.protection]\n"
+        "min-approvals = 2\n"
+        "require-codeowner-review = true\n\n"
+        '[package-ci."packages/core"]\n'
+        "platform-neutral = false\n"
+        'runners = ["ubuntu-latest", "macos-latest"]\n',
+        encoding="utf-8",
+    )
+    (repo / ".github" / "CODEOWNERS").write_text(
+        "# approvals: 2\n/workshop.toml @alice\n", encoding="utf-8"
+    )
+    (repo / ".github" / "workflows" / "release.yml").write_text(
+        "name: release\njobs:\n  publish:\n    environment: publish\n",
+        encoding="utf-8",
+    )
+    (repo / ".workshop-pins" / "govern.txt").write_text(
+        "livery-workshop==0.1.0\n", encoding="utf-8"
+    )
+    (repo / "setup.sh").write_text("#!/bin/sh\necho v1\n", encoding="utf-8")
+    (repo / "toolroom.lock").write_text("version = 1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "chore: seed")
+
+    # Benign consumer package edit (including packages/core/workshop.toml) -> empty!
+    _git(repo, "checkout", "-b", "feat/benign")
+    (repo / "packages" / "core" / "mod.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / "packages" / "core" / "workshop.toml").write_text(
+        'name = "demo-core"\ndescription = "benign"\n', encoding="utf-8"
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "feat: benign core edit")
+    assert explain_privileged_diff(repo, "main") == ()
+
+    # Privileged edits across governance manifest, CODEOWNERS, workflow, pins,
+    # setup.sh, and toolroom.lock.
+    _git(repo, "checkout", "-b", "chore/priv", "main")
+    (repo / ".workshop-governance.toml").write_text(
+        "[governance]\n"
+        "protected-tag-patterns = []\n\n"
+        "[[governance.environments]]\n"
+        'name = "staging"\n\n'
+        "[governance.protection]\n"
+        "min-approvals = 1\n"
+        "require-codeowner-review = false\n\n"
+        '[package-ci."packages/core"]\n'
+        "platform-neutral = true\n"
+        'runners = ["ubuntu-latest"]\n',
+        encoding="utf-8",
+    )
+    (repo / ".github" / "CODEOWNERS").write_text(
+        "# approvals: 1\n/workshop.toml @alice @bob\n", encoding="utf-8"
+    )
+    (repo / ".github" / "workflows" / "release.yml").write_text(
+        "name: release\njobs:\n  publish:\n    permissions:\n      contents: write\n"
+        "    environment: publish\n",
+        encoding="utf-8",
+    )
+    (repo / ".workshop-pins" / "govern.txt").write_text(
+        "livery-workshop==0.2.0\n", encoding="utf-8"
+    )
+    (repo / "setup.sh").write_text("#!/bin/sh\necho v2\n", encoding="utf-8")
+    (repo / "toolroom.lock").write_text("version = 2\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "chore: modify privileged boundaries")
+
+    reasons = explain_privileged_diff(repo, "main")
+    joined = "\n".join(reasons)
+    assert "required approvals lowered (`2` -> `1`)" in joined
+    assert "codeowner review requirement weakened" in joined
+    assert "protected tag patterns weakened" in joined
+    assert "protected environment `publish` removed" in joined
+    assert "protected environment `staging` added" in joined
+    assert "platform-neutral: false -> true" in joined
+    assert "removed runner(s) `[macos-latest]`" in joined
+    assert ".github/CODEOWNERS" in joined
+    assert ".github/workflows/release.yml" in joined
+    assert "`publish`" in joined
+    assert ".workshop-pins/" in joined and "`govern.txt`" in joined
+    assert "`setup.sh`" in joined
+    assert "`toolroom.lock`" in joined
+
+    # Banner rendering & idempotent apply/strip round-trip.
+    banner = render_security_warning_banner(reasons)
+    assert banner.startswith(SECURITY_WARNING_MARKER)
+    assert "> [!CAUTION]" in banner
+    assert banner.endswith(SECURITY_WARNING_END)
+
+    body = "Original PR description.\n"
+    once = apply_security_warning_banner(body, reasons)
+    assert once.startswith(SECURITY_WARNING_MARKER)
+    assert once.endswith("Original PR description.\n")
+    # Idempotent when applied twice.
+    assert apply_security_warning_banner(once, reasons) == once
+    # Cleanly stripped when reasons become empty.
+    assert apply_security_warning_banner(once, ()) == "Original PR description.\n"
+    # Untouched when no marker and empty reasons.
+    assert apply_security_warning_banner("Plain body", ()) == "Plain body"
+
+
+def test_reconcile_schedules_uses_emitted_triggers_with_typed_workflow_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """reconcile_schedules(..., root=root) reconciles emitted_triggers with inputs."""
+    from types import SimpleNamespace
+
+    from livery.workshop import _triggers
+    from livery.workshop._governance import reconcile_schedules
+
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "demo")
+    fake.push("acme", "demo", "main")
+    repo.schedule.ensure("workshop: stale", ref="main", cron="0 0 * * *")
+    repo.schedule.ensure("human job", ref="main", cron="0 1 * * *")
+
+    fake_triggers = (
+        SimpleNamespace(
+            name="audit",
+            workflow="audit.yml",
+            events=("schedule", "workflow_dispatch"),
+            cron="17 4 * * *",
+        ),
+        SimpleNamespace(
+            name="queue",
+            workflow="queue.yml",
+            events=("workflow_run", "schedule", "workflow_dispatch"),
+            cron="0 * * * *",
+        ),
+        SimpleNamespace(
+            name="ci",
+            workflow="ci.yml",
+            events=("pull_request",),
+            cron="",
+        ),
+    )
+    monkeypatch.setattr(_triggers, "emitted_triggers", lambda _root: fake_triggers)
+
+    lines = reconcile_schedules(repo, fake, root=tmp_path)
+    assert any("workshop: audit" in line and "audit.yml" in line for line in lines)
+    assert any("workshop: queue" in line and "queue.yml" in line for line in lines)
+    assert any("workshop: stale" in line and "deleted" in line for line in lines)
+    listed = {s.description: s for s in repo.schedule.list()}
+    assert set(listed) == {"workshop: audit", "workshop: queue", "human job"}
+    assert listed["workshop: audit"].inputs == (("workflow", "audit.yml"),)
+    assert listed["workshop: queue"].inputs == (("workflow", "queue.yml"),)

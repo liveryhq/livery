@@ -40,6 +40,38 @@ from livery.workshop._shipped_files import PROJECT_FILE
 #: importing extension packages.
 GOVERNANCE_MANIFEST = ".workshop-governance.toml"
 
+#: Label applied to pull requests touching security-sensitive governance,
+#: workflow, environment, or supply-chain boundaries.
+SECURITY_SENSITIVE_LABEL = "security:sensitive"
+
+#: HTML comment markers framing the idempotent security warning banner placed
+#: at the top of pull request bodies when privileged paths are modified.
+SECURITY_WARNING_MARKER = "<!-- workshop:security-warning -->"
+SECURITY_WARNING_END = "<!-- /workshop:security-warning -->"
+
+_SECURITY_WARNING_BLOCK_RE = re.compile(
+    rf"{re.escape(SECURITY_WARNING_MARKER)}.*?{re.escape(SECURITY_WARNING_END)}\s*",
+    re.DOTALL,
+)
+
+_WORKFLOW_ENV_INLINE_RE = re.compile(
+    r"^\s*environment:\s*['\"]?([A-Za-z0-9_./-]+)['\"]?\s*(?:#.*)?$"
+)
+_WORKFLOW_ENV_HEADER_RE = re.compile(r"^(\s*)environment:\s*(?:#.*)?$")
+_WORKFLOW_ENV_NAME_RE = re.compile(
+    r"^(\s*)name:\s*['\"]?([A-Za-z0-9_./-]+)['\"]?\s*(?:#.*)?$"
+)
+_WORKFLOW_PERMS_RE = re.compile(r"^\s*permissions\s*:", re.M)
+_CODEOWNERS_PATHS: frozenset[str] = frozenset(
+    {
+        "CODEOWNERS",
+        ".github/CODEOWNERS",
+        ".gitea/CODEOWNERS",
+        ".gitlab/CODEOWNERS",
+    }
+)
+_CODEOWNERS_APPROVALS_RE = re.compile(r"#\s*approvals:\s*(\d+)")
+
 _HEX_COLOR_RE = re.compile(r"^[0-9a-fA-F]{6}$")
 
 
@@ -502,14 +534,14 @@ def codeowners_file(root: Path) -> Codeowners | None:
 
 
 def governance_paths(root: Path) -> tuple[str, ...]:
-    """The paths whose change means governance may need re-applying."""
-    from livery.workshop._packages import package_roots
+    """The paths whose change means governance may need re-applying.
 
-    roots = package_roots(root)
-    paths = [
-        "workshop.toml",
-        *(f"{pkg_root}/**/workshop.toml" for pkg_root in roots),
-    ]
+    Package ``workshop.toml`` files are intentionally excluded: governed
+    package keys (``[owners]``, ``[ci] runners``, ``test-routes``,
+    ``platform-neutral``) project into ``CODEOWNERS`` and
+    ``.workshop-governance.toml`` via drift checking.
+    """
+    paths = ["workshop.toml"]
     rendered = codeowners_file(root)
     if rendered is not None:
         paths.append(rendered.path)
@@ -517,7 +549,8 @@ def governance_paths(root: Path) -> tuple[str, ...]:
         root
     ) is not None:
         paths.append(GOVERNANCE_MANIFEST)
-    return tuple(paths)
+    paths.append(".workshop-pins/*")
+    return tuple(dict.fromkeys(paths))
 
 
 def _opt_bool(table: Mapping[str, Any], key: str, where: str) -> bool | None:
@@ -1513,18 +1546,17 @@ def _body_has_skip_ci(message: str) -> bool:
 
 
 def governed_paths_in(root: Path, paths: Sequence[str]) -> tuple[str, ...]:
-    """Filter *paths* to governed contracts, snapshots, and owners files."""
-    from livery.workshop._packages import raw_package_roots
+    """Filter *paths* to governed root contracts, snapshots, pins, and owners files.
 
-    roots = raw_package_roots(root)
+    Benign ``packages/*/workshop.toml`` edits are intentionally excluded:
+    governed per-package keys (``[owners]`` and ``[ci]`` runner scoping)
+    already project into ``CODEOWNERS`` and ``.workshop-governance.toml``.
+    """
+    del root
     return tuple(
         path
         for path in paths
-        if path in GOVERNED_PATHS
-        or (
-            path.endswith("/workshop.toml")
-            and any(path.startswith(f"{pkg_root}/") for pkg_root in roots)
-        )
+        if path in GOVERNED_PATHS or path.startswith(".workshop-pins/")
     )
 
 
@@ -1570,26 +1602,32 @@ def contract_changed(root: Path) -> tuple[str, ...]:
 SCHEDULE_PREFIX = "workshop: "
 
 
-def reconcile_schedules(repo: Repository, forge: Forge) -> list[str]:
+def reconcile_schedules(
+    repo: Repository,
+    forge: Forge,
+    root: Path | None = None,
+) -> list[str]:
     """Make the forge's clock match the triggers that run on it; what was done.
 
     A forge whose clock is in the workflow file (GitHub, Gitea) has
     nothing to reconcile and says so. On a forge with pipeline
-    schedules (GitLab) every declared trigger whose events include
-    ``schedule`` gets one schedule on ``main``, named
-    ``workshop: <trigger>``, at the trigger's cron, starting its pipeline
-    with typed input ``workflow`` set to the trigger's workflow file so
-    the document routes it; a schedule the reconcile named for a trigger
-    no longer declared is deleted.
+    schedules (GitLab) every emitted trigger (or declared trigger when
+    *root* is omitted) whose events include ``schedule`` gets one
+    schedule on ``main``, named ``workshop: <trigger>``, at the
+    trigger's cron, starting its pipeline with typed input ``workflow``
+    set to the trigger's workflow file so the document routes it; a
+    schedule the reconcile named for a trigger no longer emitted is
+    deleted.
     """
-    from livery.workshop._triggers import DECLARED
+    from livery.workshop._triggers import DECLARED, emitted_triggers
 
     if not forge.supports("pipeline_schedules"):
         return ["  schedules: the clock is in the workflow file; nothing to reconcile"]
+    source_triggers = emitted_triggers(root) if root is not None else DECLARED
     wanted = {
         f"{SCHEDULE_PREFIX}{trigger.name}": trigger
-        for trigger in DECLARED
-        if "schedule" in trigger.events
+        for trigger in source_triggers
+        if "schedule" in trigger.events and trigger.cron
     }
     lines: list[str] = []
     for description, trigger in wanted.items():
@@ -1708,7 +1746,7 @@ def assert_configuration(root: Path) -> None:
             if existing.name not in known_envs:
                 repo.delete_environment(existing.name)
                 print(f"  environment {existing.name!r}: deleted, no longer declared")
-    for line in reconcile_schedules(repo, forge):
+    for line in reconcile_schedules(repo, forge, root=root):
         print(line)
     print("  repository configuration asserted from the contract")
 
@@ -1882,3 +1920,570 @@ def remove_secret(
     if kind == "gitlab":
         return f"{cleaned}: deleted from project CI variables"
     return f"{cleaned}: deleted from environment {target_env!r}"
+
+
+def _path_matches_privileged(rel_path: str, pattern: str) -> bool:
+    """Whether root-relative POSIX *rel_path* matches privileged *pattern*."""
+    cleaned = rel_path.strip().lstrip("/")
+    pat = pattern.strip().lstrip("/")
+    if not cleaned or not pat:
+        return False
+    if pat.endswith("/"):
+        return cleaned.startswith(pat)
+    return cleaned == pat
+
+
+def _git_changed_files(root: Path, base_ref: str, head_ref: str) -> tuple[str, ...]:
+    """Changed root-relative POSIX file paths between *base_ref* and *head_ref*."""
+    from livery import git
+
+    for spec in (f"{base_ref}...{head_ref}", f"{base_ref}..{head_ref}"):
+        try:
+            out = git.run(root, "diff", "--name-only", spec)
+        except git.GitError:
+            continue
+        return tuple(
+            sorted(
+                dict.fromkeys(line.strip() for line in out.splitlines() if line.strip())
+            )
+        )
+    return ()
+
+
+def _git_merge_base(root: Path, base_ref: str, head_ref: str) -> str:
+    """Merge-base SHA of *base_ref* and *head_ref*, falling back to *base_ref*."""
+    from livery import git
+
+    try:
+        sha = git.run(root, "merge-base", base_ref, head_ref).strip()
+    except git.GitError:
+        return base_ref
+    return sha or base_ref
+
+
+def _parse_toml_or_empty(text: str) -> dict[str, Any]:
+    """Parse TOML *text* into a dict, returning ``{}`` when empty or invalid."""
+    if not text or not text.strip():
+        return {}
+    try:
+        parsed = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _fmt_toml_val(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return "[" + ", ".join(str(v) for v in cast("list[object]", value)) + "]"
+    return str(value)
+
+
+def _explain_governance_manifest_delta(before_text: str, after_text: str) -> list[str]:
+    """Explain exact security boundary deltas in ``.workshop-governance.toml``."""
+    before = _parse_toml_or_empty(before_text)
+    after = _parse_toml_or_empty(after_text)
+    reasons: list[str] = []
+
+    raw_b_gov = before.get("governance")
+    b_gov: dict[str, Any] = raw_b_gov if isinstance(raw_b_gov, dict) else {}
+    raw_a_gov = after.get("governance")
+    a_gov: dict[str, Any] = raw_a_gov if isinstance(raw_a_gov, dict) else {}
+    raw_b_prot = b_gov.get("protection")
+    b_prot: dict[str, Any] = raw_b_prot if isinstance(raw_b_prot, dict) else {}
+    raw_a_prot = a_gov.get("protection")
+    a_prot: dict[str, Any] = raw_a_prot if isinstance(raw_a_prot, dict) else {}
+
+    # Required approvals & branch protection rules.
+    b_app = b_prot.get("min-approvals")
+    a_app = a_prot.get("min-approvals")
+    if b_app != a_app:
+        if isinstance(b_app, int) and isinstance(a_app, int) and a_app < b_app:
+            reasons.append(
+                f"`{GOVERNANCE_MANIFEST}`: required approvals lowered"
+                f" (`{b_app}` -> `{a_app}`)"
+            )
+        else:
+            reasons.append(
+                f"`{GOVERNANCE_MANIFEST}`: required approvals changed"
+                f" (`{b_app}` -> `{a_app}`)"
+            )
+
+    for key, label in (
+        ("require-codeowner-review", "codeowner review requirement"),
+        ("dismiss-stale-reviews", "stale review dismissal"),
+        ("require-pipeline-success", "required pipeline success"),
+        ("strict", "strict up-to-date branch protection"),
+    ):
+        bv = b_prot.get(key)
+        av = a_prot.get(key)
+        if bv != av:
+            verb = "weakened" if bv is True and av is not True else "changed"
+            reasons.append(
+                f"`{GOVERNANCE_MANIFEST}`: {label} {verb}"
+                f" (`{_fmt_toml_val(bv)}` -> `{_fmt_toml_val(av)}`)"
+            )
+
+    b_ctx = list(b_prot.get("required-contexts") or ())
+    a_ctx = list(a_prot.get("required-contexts") or ())
+    if b_ctx != a_ctx:
+        removed = [c for c in b_ctx if c not in a_ctx]
+        added = [c for c in a_ctx if c not in b_ctx]
+        parts: list[str] = []
+        if removed:
+            parts.append(f"removed {', '.join(str(c) for c in removed)}")
+        if added:
+            parts.append(f"added {', '.join(str(c) for c in added)}")
+        detail = "; ".join(parts) or "reordered"
+        reasons.append(
+            f"`{GOVERNANCE_MANIFEST}`: required check contexts changed ({detail})"
+        )
+
+    # Top-level branch/tag protection settings.
+    for key, label in (
+        ("squash-only", "squash-only merge policy"),
+        ("delete-branch-on-merge", "delete-branch-on-merge setting"),
+        ("allow-auto-merge", "allow-auto-merge setting"),
+    ):
+        bv = b_gov.get(key)
+        av = a_gov.get(key)
+        if bv != av:
+            verb = "weakened" if bv is True and av is not True else "changed"
+            reasons.append(
+                f"`{GOVERNANCE_MANIFEST}`: {label} {verb}"
+                f" (`{_fmt_toml_val(bv)}` -> `{_fmt_toml_val(av)}`)"
+            )
+
+    b_tags = list(b_gov.get("protected-tag-patterns") or ())
+    a_tags = list(a_gov.get("protected-tag-patterns") or ())
+    if b_tags != a_tags:
+        removed_t = [t for t in b_tags if t not in a_tags]
+        added_t = [t for t in a_tags if t not in b_tags]
+        parts_t: list[str] = []
+        if removed_t:
+            parts_t.append(f"removed {', '.join(str(t) for t in removed_t)}")
+        if added_t:
+            parts_t.append(f"added {', '.join(str(t) for t in added_t)}")
+        verb_t = "weakened" if removed_t else "changed"
+        reasons.append(
+            f"`{GOVERNANCE_MANIFEST}`: protected tag patterns {verb_t}"
+            f" ({'; '.join(parts_t) or 'reordered'})"
+        )
+
+    # Protected deployment environments.
+    def _env_map(gov: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        raw = gov.get("environments")
+        if not isinstance(raw, list):
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        for item in cast("list[object]", raw):
+            if isinstance(item, dict) and isinstance(item.get("name"), str):
+                out[item["name"]] = item
+        return out
+
+    b_envs = _env_map(b_gov)
+    a_envs = _env_map(a_gov)
+    for name in sorted(set(b_envs) | set(a_envs)):
+        if name not in b_envs:
+            reasons.append(
+                f"`{GOVERNANCE_MANIFEST}`: protected environment `{name}` added"
+            )
+        elif name not in a_envs:
+            reasons.append(
+                f"`{GOVERNANCE_MANIFEST}`: protected environment `{name}` removed"
+            )
+        elif b_envs[name] != a_envs[name]:
+            reasons.append(
+                f"`{GOVERNANCE_MANIFEST}`: protected environment `{name}`"
+                " policy modified"
+            )
+
+    # Per-package CI runner-scoping projections ([package-ci."<pkg>"]).
+    raw_b_pci = before.get("package-ci")
+    raw_a_pci = after.get("package-ci")
+    b_pci: dict[str, Any] = raw_b_pci if isinstance(raw_b_pci, dict) else {}
+    a_pci: dict[str, Any] = raw_a_pci if isinstance(raw_a_pci, dict) else {}
+    for pkg in sorted(set(b_pci) | set(a_pci)):
+        raw_b_entry = b_pci.get(pkg)
+        raw_a_entry = a_pci.get(pkg)
+        b_entry: dict[str, Any] = raw_b_entry if isinstance(raw_b_entry, dict) else {}
+        a_entry: dict[str, Any] = raw_a_entry if isinstance(raw_a_entry, dict) else {}
+        if b_entry == a_entry:
+            continue
+        deltas: list[str] = []
+        b_pn = bool(b_entry.get("platform-neutral", False))
+        a_pn = bool(a_entry.get("platform-neutral", False))
+        if b_pn != a_pn:
+            if a_pn and not b_pn:
+                deltas.append(
+                    "runner scope narrowed (`platform-neutral: false -> true`)"
+                )
+            else:
+                deltas.append("`platform-neutral: true -> false`")
+        b_run = list(b_entry.get("runners") or ())
+        a_run = list(a_entry.get("runners") or ())
+        if b_run != a_run:
+            rem_r = [r for r in b_run if r not in a_run]
+            add_r = [r for r in a_run if r not in b_run]
+            if rem_r and not add_r:
+                deltas.append(
+                    f"removed runner(s) `[{', '.join(str(r) for r in rem_r)}]`"
+                )
+            else:
+                deltas.append(
+                    f"`runners: {_fmt_toml_val(b_run)} -> {_fmt_toml_val(a_run)}`"
+                )
+        b_rt = b_entry.get("test-routes") or []
+        a_rt = a_entry.get("test-routes") or []
+        if b_rt != a_rt:
+            deltas.append("changed `test-routes`")
+        detail = "; ".join(deltas) if deltas else "runner scope modified"
+        reasons.append(f'`{GOVERNANCE_MANIFEST}` (`[package-ci."{pkg}"]`): {detail}')
+
+    if not reasons:
+        reasons.append(
+            f"`{GOVERNANCE_MANIFEST}`: static repository governance snapshot modified"
+        )
+    return reasons
+
+
+def _explain_root_contract_delta(before_text: str, after_text: str) -> list[str]:
+    """Explain exact security boundary deltas in root ``workshop.toml``."""
+    before = _parse_toml_or_empty(before_text)
+    after = _parse_toml_or_empty(after_text)
+    reasons: list[str] = []
+
+    b_own = before.get("owners") if isinstance(before.get("owners"), dict) else {}
+    a_own = after.get("owners") if isinstance(after.get("owners"), dict) else {}
+    if b_own != a_own:
+        b_app = int(b_own.get("approvals", 0)) if b_own else 0
+        a_app = int(a_own.get("approvals", 0)) if a_own else 0
+        if a_app < b_app:
+            reasons.append(
+                f"`workshop.toml`: root `[owners]` required approvals lowered"
+                f" (`{b_app}` -> `{a_app}`)"
+            )
+        elif a_app != b_app:
+            reasons.append(
+                f"`workshop.toml`: root `[owners]` required approvals changed"
+                f" (`{b_app}` -> `{a_app}`)"
+            )
+        else:
+            reasons.append(
+                "`workshop.toml`: root `[owners]` reviewer declarations modified"
+            )
+
+    raw_b_ci = before.get("ci")
+    raw_a_ci = after.get("ci")
+    b_ci: dict[str, Any] = raw_b_ci if isinstance(raw_b_ci, dict) else {}
+    a_ci: dict[str, Any] = raw_a_ci if isinstance(raw_a_ci, dict) else {}
+    raw_b_envs = b_ci.get("environments")
+    raw_a_envs = a_ci.get("environments")
+    b_envs: dict[str, Any] = raw_b_envs if isinstance(raw_b_envs, dict) else {}
+    a_envs: dict[str, Any] = raw_a_envs if isinstance(raw_a_envs, dict) else {}
+    if b_envs != a_envs:
+        changed_roles = sorted(
+            role
+            for role in set(b_envs) | set(a_envs)
+            if b_envs.get(role) != a_envs.get(role)
+        )
+        reasons.append(
+            "`workshop.toml`: `[ci.environments]` protected environment mapping"
+            f" modified ({', '.join(f'`{r}`' for r in changed_roles)})"
+        )
+    other_ci_keys = sorted(
+        key
+        for key in (set(b_ci) | set(a_ci)) - {"environments"}
+        if b_ci.get(key) != a_ci.get(key)
+    )
+    if other_ci_keys:
+        reasons.append(
+            "`workshop.toml`: `[ci]` contract settings modified"
+            f" ({', '.join(f'`{k}`' for k in other_ci_keys)})"
+        )
+
+    other_sections = sorted(
+        sec
+        for sec in (set(before) | set(after)) - {"owners", "ci"}
+        if before.get(sec) != after.get(sec)
+    )
+    if other_sections:
+        reasons.append(
+            "`workshop.toml`: root workspace contract modified"
+            f" ({', '.join(f'`[{s}]`' for s in other_sections)})"
+        )
+    if not reasons:
+        reasons.append("`workshop.toml`: root workspace contract modified")
+    return reasons
+
+
+def _extract_workflow_environments(text: str) -> tuple[str, ...]:
+    """Extract deployment ``environment:`` names referenced in workflow YAML *text*."""
+    envs: list[str] = []
+    lines = text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        inline = _WORKFLOW_ENV_INLINE_RE.match(line)
+        if inline is not None:
+            envs.append(inline.group(1))
+            idx += 1
+            continue
+        header = _WORKFLOW_ENV_HEADER_RE.match(line)
+        if header is not None:
+            base_indent = len(header.group(1))
+            idx += 1
+            while idx < len(lines):
+                sub = lines[idx]
+                if not sub.strip() or sub.lstrip().startswith("#"):
+                    idx += 1
+                    continue
+                sub_indent = len(sub) - len(sub.lstrip())
+                if sub_indent <= base_indent:
+                    break
+                name_match = _WORKFLOW_ENV_NAME_RE.match(sub)
+                if name_match is not None:
+                    envs.append(name_match.group(2))
+                    break
+                idx += 1
+            continue
+        idx += 1
+    return tuple(dict.fromkeys(envs))
+
+
+def _explain_workflow_delta(path: str, before_text: str, after_text: str) -> str:
+    """Explain a CI workflow change, naming referenced environments and permissions."""
+    b_envs = _extract_workflow_environments(before_text)
+    a_envs = _extract_workflow_environments(after_text)
+    all_envs = tuple(dict.fromkeys((*a_envs, *b_envs)))
+    b_perms = _WORKFLOW_PERMS_RE.findall(before_text)
+    a_perms = _WORKFLOW_PERMS_RE.findall(after_text)
+    details: list[str] = []
+    if all_envs:
+        listed = ", ".join(f"`{env}`" for env in all_envs)
+        details.append(f"references protected environment(s): {listed}")
+    if (
+        b_perms != a_perms
+        or ("permissions:" in after_text and before_text != after_text)
+    ) and ("permissions:" in before_text or "permissions:" in after_text):
+        details.append("touches job permissions")
+    if not before_text and after_text:
+        action = "CI workflow added"
+    elif before_text and not after_text:
+        action = "CI workflow removed"
+    else:
+        action = "CI workflow definition modified"
+    suffix = f" ({'; '.join(details)})" if details else ""
+    return f"`{path}`: {action}{suffix}"
+
+
+def _privileged_paths_unjudged(
+    root: Path,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Return ``(privileged, isolated_closures, governance_extensions)`` unjudged."""
+    from livery.workshop._contract import unjudged
+
+    with unjudged():
+        if (root / "workshop.toml").is_file():
+            priv = privileged_paths(root)
+            isolated = _isolated_closure_paths(root)
+            gov_ext = _governance_extension_paths(root)
+        else:
+            priv = (
+                "/workshop.toml",
+                *_PRIVILEGED_WORKFLOW_PATHS,
+                *_PRIVILEGED_ROOT_PATHS,
+            )
+            isolated = ()
+            gov_ext = ()
+    extra_codeowners = tuple(f"/{path}" for path in sorted(_CODEOWNERS_PATHS))
+    return tuple(dict.fromkeys((*priv, *extra_codeowners))), isolated, gov_ext
+
+
+def explain_privileged_diff(
+    root: Path,
+    base_ref: str,
+    *,
+    head_ref: str = "HEAD",
+) -> tuple[str, ...]:
+    """Explain security-sensitive boundaries modified between *base_ref* and *head_ref*.
+
+    Runs unconditionally — even when ``[owners]`` is unconfigured or
+    ``approvals = 0`` — and parses contracts unjudged so both developer
+    machines and Tier-1 isolated CI runners can call it safely.
+
+    Returns:
+        Deterministic tuple of human-readable bullet explanations naming the
+        exact security boundaries touched, or ``()`` when no privileged path
+        changed.
+    """
+    from livery import git
+
+    changed = _git_changed_files(root, base_ref, head_ref)
+    if not changed:
+        return ()
+
+    priv_patterns, isolated_patterns, gov_ext_patterns = _privileged_paths_unjudged(
+        root
+    )
+    matched = [
+        path
+        for path in changed
+        if any(_path_matches_privileged(path, pat) for pat in priv_patterns)
+    ]
+    if not matched:
+        return ()
+
+    before_ref = _git_merge_base(root, base_ref, head_ref)
+    reasons: list[str] = []
+    pin_files: list[str] = []
+    isolated_hits: dict[str, list[str]] = {}
+    gov_ext_hits: dict[str, list[str]] = {}
+    toolroom_dir_hits: dict[str, list[str]] = {}
+
+    toolroom_dirs: list[str] = []
+    contract_path = root / "workshop.toml"
+    if contract_path.is_file():
+        raw_contract = _parse_toml_or_empty(contract_path.read_text("utf-8"))
+        tr_table = raw_contract.get("toolroom")
+        if isinstance(tr_table, dict):
+            for key in ("records", "index"):
+                pat = _repo_dir_pattern(str(tr_table.get(key, "")))
+                if pat:
+                    toolroom_dirs.append(pat.lstrip("/"))
+
+    for path in matched:
+        if path == GOVERNANCE_MANIFEST:
+            before_text = git.file_at(root, before_ref, path)
+            after_text = git.file_at(root, head_ref, path)
+            reasons.extend(_explain_governance_manifest_delta(before_text, after_text))
+            continue
+        if path == "workshop.toml":
+            before_text = git.file_at(root, before_ref, path)
+            after_text = git.file_at(root, head_ref, path)
+            reasons.extend(_explain_root_contract_delta(before_text, after_text))
+            continue
+        if path in _CODEOWNERS_PATHS:
+            before_text = git.file_at(root, before_ref, path)
+            after_text = git.file_at(root, head_ref, path)
+            b_counts = _CODEOWNERS_APPROVALS_RE.findall(before_text)
+            a_counts = _CODEOWNERS_APPROVALS_RE.findall(after_text)
+            if b_counts != a_counts:
+                reasons.append(
+                    f"`{path}`: code ownership and required approval"
+                    " annotations modified"
+                )
+            else:
+                reasons.append(f"`{path}`: code ownership rules modified")
+            continue
+        if any(
+            _path_matches_privileged(path, wf_pat)
+            for wf_pat in _PRIVILEGED_WORKFLOW_PATHS
+        ):
+            before_text = git.file_at(root, before_ref, path)
+            after_text = git.file_at(root, head_ref, path)
+            reasons.append(_explain_workflow_delta(path, before_text, after_text))
+            continue
+        if path.startswith(".workshop-pins/"):
+            pin_files.append(path.removeprefix(".workshop-pins/"))
+            continue
+        iso_match = next(
+            (
+                pat.lstrip("/")
+                for pat in isolated_patterns
+                if _path_matches_privileged(path, pat)
+            ),
+            "",
+        )
+        if iso_match:
+            isolated_hits.setdefault(iso_match, []).append(path)
+            continue
+        gov_match = next(
+            (
+                pat.lstrip("/")
+                for pat in gov_ext_patterns
+                if _path_matches_privileged(path, pat)
+            ),
+            "",
+        )
+        if gov_match:
+            gov_ext_hits.setdefault(gov_match, []).append(path)
+            continue
+        tr_match = next((d for d in toolroom_dirs if path.startswith(d)), "")
+        if tr_match:
+            toolroom_dir_hits.setdefault(tr_match, []).append(path)
+            continue
+        if path == "setup.sh":
+            reasons.append("`setup.sh`: CI bootstrap script modified")
+        elif path in ("toolroom.lock", "toolroom.toml"):
+            reasons.append(f"`{path}`: toolroom binary supply-chain pins modified")
+        elif path in ("uv.lock", "uv.toml", PROJECT_FILE):
+            reasons.append(
+                f"`{path}`: root dependency lockfile or project manifest modified"
+            )
+        elif path == "tasks.py":
+            reasons.append("`tasks.py`: root task entry script modified")
+        elif path == ".repo.env":
+            reasons.append("`.repo.env`: root repository environment defaults modified")
+        else:
+            reasons.append(f"`{path}`: privileged governance or CI path modified")
+
+    if pin_files:
+        listed = ", ".join(f"`{name}`" for name in sorted(pin_files))
+        reasons.append(
+            f"`.workshop-pins/`: Tier-1 isolated dependency pin hashes"
+            f" modified ({listed})"
+        )
+    for iso_dir in sorted(isolated_hits):
+        count = len(isolated_hits[iso_dir])
+        noun = "file" if count == 1 else "files"
+        reasons.append(
+            f"`{iso_dir}`: Tier-1 isolated runtime package closure modified"
+            f" ({count} {noun})"
+        )
+    for gov_dir in sorted(gov_ext_hits):
+        count = len(gov_ext_hits[gov_dir])
+        noun = "file" if count == 1 else "files"
+        reasons.append(
+            f"`{gov_dir}`: governance extension package modified ({count} {noun})"
+        )
+    for tr_dir in sorted(toolroom_dir_hits):
+        count = len(toolroom_dir_hits[tr_dir])
+        noun = "file" if count == 1 else "files"
+        reasons.append(
+            f"`{tr_dir}`: toolroom supply-chain records modified ({count} {noun})"
+        )
+
+    return tuple(dict.fromkeys(reasons))
+
+
+def render_security_warning_banner(reasons: Sequence[str]) -> str:
+    """Render a ``> [!CAUTION]`` alert block listing security-sensitive *reasons*."""
+    cleaned = [reason.strip() for reason in reasons if reason and reason.strip()]
+    if not cleaned:
+        return ""
+    bullets = "\n".join(f"> - {reason}" for reason in cleaned)
+    return (
+        f"{SECURITY_WARNING_MARKER}\n"
+        "> [!CAUTION]\n"
+        "> **Security-sensitive changes detected** — this pull request modifies"
+        " privileged governance, workflow, environment, or supply-chain boundaries:\n"
+        ">\n"
+        f"{bullets}\n"
+        f"{SECURITY_WARNING_END}"
+    )
+
+
+def apply_security_warning_banner(body: str, reasons: Sequence[str]) -> str:
+    """Idempotently prepend, update, or strip the security warning banner on *body*."""
+    original = body or ""
+    banner = render_security_warning_banner(reasons)
+    if not banner:
+        if SECURITY_WARNING_MARKER not in original:
+            return original
+        return _SECURITY_WARNING_BLOCK_RE.sub("", original).lstrip("\n")
+    stripped = _SECURITY_WARNING_BLOCK_RE.sub("", original).lstrip("\n")
+    if not stripped:
+        return banner
+    return f"{banner}\n\n{stripped}"

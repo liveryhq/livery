@@ -1700,11 +1700,11 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
         assert "python -I -m livery.extensions.queue._entry" in text
         assert "tomllib" not in text
 
-        doc = yaml.safe_load(text)
+        doc = list(yaml.safe_load_all(text))[-1]
         if kind in ("github", "gitea"):
             triggers = doc.get("on", doc.get(True))
             assert "pull_request_target" not in triggers
-            assert triggers["push"] == {"branches": ["main"]}
+            assert "push" not in triggers
             assert triggers["schedule"] == [{"cron": "0 * * * *"}]
             assert triggers["workflow_run"] == {
                 "workflows": ["ci"],
@@ -1722,21 +1722,16 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
                 assert job["permissions"] == {
                     "contents": "write",
                     "pull-requests": "write",
+                    "actions": "write",
                 }
         else:
             q_job = doc["queue"]
             assert q_job["resource_group"] == "merge-queue"
-            # Queue must never run on untrusted GitLab MR pipelines.
+            # Queue must never run on untrusted GitLab MR pipelines or main pushes.
             rules_text = str(q_job["rules"])
             assert "merge_request_event" not in rules_text
-            assert (
-                '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
-                in rules_text
-            )
-            assert (
-                '$CI_PIPELINE_SOURCE == "schedule" && $FORGE_WORKFLOW == "queue.yml"'
-                in rules_text
-            )
+            assert '$CI_PIPELINE_SOURCE == "push"' not in rules_text
+            assert '$CI_PIPELINE_SOURCE == "schedule"' in rules_text
 
 
 def test_queue_workflow_emits_full_fetch_and_forge_token_for_batch_pushes(

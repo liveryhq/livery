@@ -58,3 +58,6 @@ runners = [
     "windows-latest",
     "windows-11-arm",
 ]
+
+[toolroom]
+requires = ["ruff"]

@@ -8,11 +8,14 @@ cancels what is still moving (the relief for a wedged queue),
 ``ci.status`` says where the head commit's runs stand and exits that
 state's code, so a script can wait on main after a merge, and
 ``ci.logs`` prints the job logs, the one read that stays here so
-logs reach an agent through fm; both read the newest run of a trigger
-instead under ``--trigger``, which is how the scheduled run's verdict
+logs reach an agent through the runner; both read the newest run of a
+trigger instead under ``--trigger``, which is how the audit run's verdict
 reaches a person. ``ci.dispatch`` starts a trigger that has a dispatch
-entry (``pull-request``, ``scheduled``) and follows it to its verdict.
-``ci.run`` runs one job of a trigger
+entry (``pull-request``, ``audit``, ``maintenance``, ``release``, etc.)
+and follows it to its verdict. ``ci.plan`` computes the dynamic check
+matrix, per-leg tool subsets, and GitLab child pipeline. ``ci.reconcile``
+recovers dropped crons, unstarted releases, and missed path-filtered
+workflows. ``ci.run`` runs one job of a trigger
 (livery.workshop._triggers), the one verb the emitted shells call;
 ``ci.verdict`` is the gate job's judgement of the jobs it needs.
 ``ci.timings`` prints the timing rows the gate writes on
@@ -580,11 +583,11 @@ def dispatch_flow(
         fail(f"{trigger!r} is not a trigger; the triggers are {', '.join(names)}")
     starts = dispatchable(root)
     if trigger not in starts:
-        if trigger == "release":
+        if names[trigger].ref_input:
             fail(
-                "the release trigger has no dispatch entry of its own: the merge"
-                f" trigger dispatches the wave, and `{footman_prog()}"
-                " workflow.release.dispatch` does by hand"
+                f"the {trigger} trigger requires a ref input; start it with"
+                f" `{footman_prog()} workflow.{trigger}.dispatch` instead of"
+                f" `{footman_prog()} ci.dispatch`"
             )
         fail(
             f"the {trigger} trigger has no dispatch entry: it runs on a push to"
@@ -695,7 +698,7 @@ def ci_dispatch(
         str,
         doc("the trigger to start: builtin, extension-contributed, or package-defined"),
         suggest(_dispatchable_triggers, strict=False),
-    ] = "scheduled",
+    ] = "audit",
     ref: Annotated[str, doc("the branch or tag the run checks out")] = "main",
     follow: Annotated[bool, doc("wait for the run's verdict")] = True,
     interval: Annotated[int, doc("poll seconds")] = 15,
@@ -703,27 +706,26 @@ def ci_dispatch(
     only: Annotated[
         str,
         doc(
-            "the scheduled tasks the run takes, comma-separated, for"
-            " scheduled: ci.e2e rehearses the loop alone; empty runs everything"
+            "comma-separated tasks to run alone when the trigger supports"
+            " --only; empty runs everything"
         ),
     ] = "",
 ) -> None:
     """Start a trigger on the forge by hand and follow it to its verdict.
 
-    ``pull-request`` and ``scheduled`` carry a dispatch entry. A dispatched
+    ``pull-request``, ``audit``, ``maintenance``, ``release``, and
+    standalone workflows carry a dispatch entry. A dispatched
     pull-request run pays the full gate on *ref*, since the check verb
     narrows on a pull request alone, and its stamp writes a full row for
-    the tree it proved; a scheduled run waits for nobody, and this verb
-    starts the same run now, so a failure only scheduled runs meet (a
-    floor Python, a release's verification) is reproduced on demand.
+    the tree it proved; an audit run runs the full unnarrowed cross-platform
+    and cross-Python suite on demand.
     The run followed is the dispatch's own: the one the forge names,
     or the one dispatched run of *ref*, at the commit origin names for
     it, that appeared after the dispatch. Two such runs refuse, naming
     both. Exits green 0, red 13 with the red jobs named, a run that
     never registered or a wait that runs out 14, a forge unreachable
     for five polls in a row 15, and, with ``--no-follow``, 18 while
-    the run moves. The merge trigger runs on a push alone, and the
-    release wave is the merge trigger's to dispatch.
+    the run moves.
     """
     repo, root = _resolved()
     code = dispatch_flow(
@@ -981,9 +983,9 @@ def ci_status(
     so a script can ask whether main's push has finished after a
     merge. The head is the pull request's when one is named or the
     branch has one, else the local HEAD, so on main after a pull it
-    is the merge. ``--trigger=scheduled`` reads the newest scheduled run
-    instead, by workflow rather than by commit, so a failure only a
-    scheduled run meets reaches a person here.
+    is the merge. ``--trigger=audit`` reads the newest audit run
+    instead, by workflow rather than by commit, so a failure only an
+    audit run meets reaches a person here.
     """
     if pr and trigger:
         fail("name a pull request or --trigger, not both")
@@ -1004,7 +1006,7 @@ def ci_status(
 
 #: The marks of a line that names a failure: pytest's short summary,
 #: the runner's error annotations, and a verb's own refusal line.
-_FAILURE_MARKS = ("FAILED ", "##[error]", "fm: ")
+_FAILURE_MARKS = ("FAILED ", "##[error]")
 
 
 def failure_lines(log: str, *, limit: int = 40) -> list[str]:
@@ -1014,11 +1016,8 @@ def failure_lines(log: str, *, limit: int = 40) -> list[str]:
     above its end, behind the coverage table, so a tail alone shows
     the exit code and not the test.
     """
-    found = [
-        line
-        for line in log.splitlines()
-        if any(mark in line for mark in _FAILURE_MARKS)
-    ]
+    marks = (*_FAILURE_MARKS, f"{footman.prog()}: ")
+    found = [line for line in log.splitlines() if any(mark in line for mark in marks)]
     return found[:limit]
 
 
@@ -1147,7 +1146,7 @@ def ci_logs(
 ) -> None:
     """Print the head commit's (or a numbered PR's) job logs, failed jobs by default.
 
-    ``--trigger=scheduled`` prints the newest scheduled run's logs instead.
+    ``--trigger=audit`` prints the newest audit run's logs instead.
     """
     if pr and trigger:
         fail("name a pull request or --trigger, not both")
@@ -1163,71 +1162,423 @@ def ci_logs(
     )
 
 
-@ci.task(name="due", effect="query")
-def ci_due(
-    *,
-    trigger: Annotated[
-        str,
-        doc("the scheduled trigger to check: e.g. scheduled"),
-        suggest(_all_triggers, strict=False),
-    ],
-    only: Annotated[
-        str, doc("comma-separated tasks to consider; dispatch input when absent")
-    ] = "",
-    output: Annotated[
-        str, doc("file to append <job>=true|false lines to, such as $GITHUB_OUTPUT")
-    ] = "",
-) -> None:
-    """Decide which jobs of a scheduled trigger are due to run now.
+#: Git ref stamped by ``audit-verdict`` on ``audit.yml`` when the full audit
+#: suite succeeds on ``HEAD``. Zero-checkout ``audit.yml`` compares
+#: ``refs/heads/<default_branch>`` against this ref.
+AUDIT_VERDICT_REF = "refs/workshop/audit-verdict"
 
-    Called by a scheduled workflow's first job so jobs whose tasks are off
-    their cadence or whose ``if-changed`` head has not moved since the last
-    verdict never boot a runner. A dispatch by hand runs regardless.
-    """
-    from livery.workshop._ci_context import dispatch_inputs
-    from livery.workshop._triggers import ONLY, due_jobs
-
-    root = workspace_root()
-    if root is None:
-        fail("no workspace: no workshop.toml above the working directory")
-    resolved_only = only or dispatch_inputs((ONLY,)).get(ONLY, "")
-    due_jobs(
-        root,
-        trigger,
-        only=resolved_only,
-        output=Path(output) if output else None,
-    )
+#: Grace period past a periodic trigger's cadence before ``ci.reconcile``
+#: treats a scheduled workflow as dropped and dispatches a recovery run.
+_OVERDUE_GRACE_HOURS = 6
 
 
-@ci.task(name="legs", effect="query")
-def ci_legs(
+@ci.task(name="plan")
+def ci_plan(
     *,
     trigger: Annotated[
         str, doc("the CI trigger whose check legs to plan")
     ] = "pull-request",
     output: Annotated[
-        str, doc("file to append matrix=<json> to, such as $GITHUB_OUTPUT")
+        str, doc("file to append matrix/run_* outputs to, such as $GITHUB_OUTPUT")
+    ] = "",
+    emit_gitlab_child: Annotated[
+        str, doc("write a rendered GitLab child pipeline YAML to this path")
     ] = "",
 ) -> None:
-    """Plan the check matrix and shard counts for this run from selected items.
+    """Plan the check matrix, per-leg tool subsets, and optional GitLab child pipeline.
 
-    Sizes each sharded platform leg to the shards its selected test items
-    need, records the planned shard counts on ``plan/<run_id>`` for the
-    gate job's fold, and writes ``matrix=<json>`` to ``--output``.
+    Runs read-only with zero git-ref writes: writes ``plan.json`` into
+    ``.workshop/plan-meta/`` (uploaded as ephemeral artifact ``plan-meta``),
+    emits ``matrix``, ``run_static``, ``run_docs``, and ``run_test`` to
+    ``--output``, and spools its own Perfetto trace into ``plan-meta/_traces``
+    so ``gate`` assembles ``plan + static + test + gate`` on one timeline.
     """
-    from livery.workshop._legs import plan_legs
+    from livery.footman.profile import as_trace
+    from livery.workshop._ci_context import run_context
+    from livery.workshop._legs import plan_ci
+    from livery.workshop._traces import plan_spool_dir, policy, spool
 
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    plan_legs(root, trigger=trigger, output=Path(output) if output else None)
+    origin_us = round(time.time() * 1e6)
+    started = time.perf_counter_ns()
+    plan_ci(
+        root,
+        trigger=trigger,
+        output=Path(output) if output else None,
+        emit_gitlab_child=Path(emit_gitlab_child) if emit_gitlab_child else None,
+        read_only=True,
+    )
+    dur_us = round((time.perf_counter_ns() - started) / 1000.0, 1)
+    run = run_context()
+    if run is not None and not run.is_fork_pr:
+        kept, why = policy(root)
+        if kept.profile and not why:
+            trace_path = root / ".workshop" / "plan-trace.json"
+            trace_path.parent.mkdir(parents=True, exist_ok=True)
+            events = [
+                {
+                    "name": "ci.plan",
+                    "cat": "task",
+                    "ph": "X",
+                    "pid": 1,
+                    "tid": 1,
+                    "ts": 0,
+                    "dur": dur_us,
+                }
+            ]
+            trace_path.write_text(as_trace(events, origin=origin_us), encoding="utf-8")
+            spool(
+                root,
+                trace_path,
+                job="plan",
+                leg="plan",
+                run=run,
+                target_dir=plan_spool_dir(root),
+            )
+
+
+def audit_verdict_flow(
+    repo: Repository,
+    root: Path,
+    *,
+    job: str = "audit-verdict",
+) -> None:
+    """Verify every ``suite`` job of an ``audit`` run passed; stamp verdict ref."""
+    from livery.workshop._ci_context import run_context
+
+    run = run_context()
+    if run is None:
+        fail("not a CI run: audit.verdict reads the run's jobs from the forge")
+    runs = repo.checks.runs(head_sha=run.head_sha) if run.head_sha else ()
+    forge_run = next((r for r in runs if str(r.id) == run.run_id), None)
+    if forge_run is None:
+        fail(f"the forge lists no run {run.run_id} for {run.head_sha[:12]}")
+    jobs = tuple(repo.checks.jobs(forge_run.id))
+    red, _unsettled = _judge_jobs(
+        repo,
+        forge_run,
+        jobs,
+        needs=("suite",),
+        job=job,
+        require_plan=False,
+        static_skipped=False,
+        test_skipped=False,
+        docs_skipped=False,
+    )
+    if red:
+        fail("the audit run is red:\n  " + "\n  ".join(red))
+    print("  green: audit suite succeeded")
+    if run.is_fork_pr:
+        print("  fork PR: read-only mode, skipping audit verdict ref stamp")
+        return
+    try:
+        git.call(root, "update-ref", AUDIT_VERDICT_REF, "HEAD")
+        pushed = git.call(
+            root, "push", "--force", "origin", f"HEAD:{AUDIT_VERDICT_REF}"
+        )
+        if pushed.code == 0:
+            print(f"  stamped {AUDIT_VERDICT_REF} at {git.head_sha(root)[:12]}")
+        else:
+            detail = (pushed.stderr or pushed.stdout or "").strip()
+            print(f"  audit verdict ref push skipped ({detail})")
+    except git.GitError as exc:
+        print(f"  audit verdict ref stamp skipped ({exc})")
+
+
+audit_group = ci.group("audit", help="Audit workflow verbs", hidden=True)
+
+
+@audit_group.task(name="verdict")
+def ci_audit_verdict() -> None:
+    """Judge the ``audit.yml`` suite jobs and stamp ``refs/workshop/audit-verdict``."""
+    import os as _os
+
+    repo, root = _resolved()
+    audit_verdict_flow(repo, root, job=_os.environ.get("GITHUB_JOB", "audit-verdict"))
+
+
+def _git_pathspecs(patterns: tuple[str, ...]) -> tuple[str, ...]:
+    """Convert workflow path globs into git pathspecs (``:(glob)`` for wildcards)."""
+    out: list[str] = []
+    for raw in patterns:
+        if raw.startswith(":("):
+            out.append(raw)
+        elif any(ch in raw for ch in ("*", "?", "[")):
+            out.append(f":(glob){raw}")
+        else:
+            out.append(raw)
+    return tuple(out)
+
+
+def _parse_iso_utc(raw: str) -> object | None:
+    from datetime import UTC, datetime
+
+    if not raw:
+        return None
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def reconcile_ci(
+    repo: Repository,
+    root: Path,
+    *,
+    now: object = None,
+) -> list[str]:
+    """Self-healing reconciliation run by ``maintenance.yml``.
+
+    Performs three bounded checks:
+    1. Overdue dropped-cron recovery with a >=6h grace window past cadence,
+       active-run suppression, and period-completion stamp verification.
+    2. Unstarted release-manifest fallback (non-queue workspaces only),
+       honouring the zero-failed-runs no-infinite-retry rule.
+    3. ~1s path-filtered workflow reconciliation via
+       ``git diff --quiet <last_green_sha> HEAD -- <watch_paths>``.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from livery.workshop._ci_generate import compiled_watch_paths
+    from livery.workshop._contract import load_contract
+    from livery.workshop._contract_keys import listed_extensions
+    from livery.workshop._publish import MANIFESTS_DIR, read_manifest
+    from livery.workshop._triggers import (
+        CADENCE_HOURS,
+        emitted_triggers,
+        period_key,
+        read_periodic_stamp,
+    )
+
+    current = now if isinstance(now, datetime) else datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    else:
+        current = current.astimezone(UTC)
+
+    contract = (
+        load_contract(root / "workshop.toml")
+        if (root / "workshop.toml").is_file()
+        else {}
+    )
+    forge_tbl = contract.get("forge") or {}
+    default_branch = str(forge_tbl.get("default-branch", "main") or "main")
+    lines: list[str] = []
+    dispatched: set[str] = set()
+    grace = timedelta(hours=_OVERDUE_GRACE_HOURS)
+
+    # 1. Overdue dropped-cron recovery (with 3 anti-double-run guards).
+    for trig in emitted_triggers(root):
+        if trig.name == "maintenance" or not trig.periodic_every:
+            continue
+        hours = CADENCE_HOURS.get(trig.periodic_every)
+        if not hours:
+            continue
+        wf = trig.workflow
+        try:
+            runs = tuple(repo.checks.runs(workflow=wf, limit=20))
+        except (ForgeError, Unsupported) as exc:
+            lines.append(f"  reconcile: {wf}: skipped ({exc})")
+            continue
+        if any(r.status != "completed" for r in runs):
+            lines.append(f"  reconcile: {wf}: active run in flight; skipped")
+            continue
+        stamp, _why = read_periodic_stamp(root, wf)
+        current_period = period_key(trig.periodic_every, current)
+        if stamp is not None and str(stamp.get("period", "")) == current_period:
+            lines.append(
+                f"  reconcile: {wf}: period {current_period} already completed"
+            )
+            continue
+        last_dt = _parse_iso_utc(str(stamp.get("completed_at", ""))) if stamp else None
+        if not isinstance(last_dt, datetime):
+            for r in runs:
+                if r.status == "completed" and r.created_at:
+                    cand = _parse_iso_utc(r.created_at)
+                    if isinstance(cand, datetime):
+                        last_dt = cand
+                        break
+        threshold = timedelta(hours=hours) + grace
+        if isinstance(last_dt, datetime) and (current - last_dt) <= threshold:
+            lines.append(
+                f"  reconcile: {wf}: within cadence+grace window; no recovery needed"
+            )
+            continue
+        try:
+            repo.checks.dispatch(wf, ref=default_branch)
+        except (ForgeError, Unsupported) as exc:
+            lines.append(f"  reconcile: {wf}: overdue dispatch failed ({exc})")
+        else:
+            dispatched.add(wf)
+            lines.append(
+                f"  reconcile: {wf}: overdue past {hours}h+{_OVERDUE_GRACE_HOURS}h"
+                " grace; dispatched recovery run"
+            )
+
+    # 2. Unstarted release-manifest fallback (non-queue workspaces only).
+    extensions = listed_extensions(contract) if contract else frozenset()
+    manifests_dir = root / MANIFESTS_DIR
+    if "queue" not in extensions and manifests_dir.is_dir():
+        pending_shas: list[tuple[str, str]] = []
+        for path in sorted(manifests_dir.glob("*.json")):
+            try:
+                pairs = read_manifest(path.read_text("utf-8"))
+            except OSError:
+                continue
+            if not pairs:
+                continue
+            tags = [
+                (
+                    f"{member_dir}/v{version}"
+                    if "/" in member_dir
+                    else f"packages/{member_dir}/v{version}"
+                )
+                for member_dir, version in pairs
+            ]
+            if not tags:
+                continue
+            missing = [
+                tag
+                for tag in tags
+                if git.call(
+                    root, "rev-parse", "-q", "--verify", f"refs/tags/{tag}"
+                ).code
+                != 0
+            ]
+            if not missing:
+                continue
+            rel_path = path.relative_to(root).as_posix()
+            try:
+                squash_sha = git.run(
+                    root, "log", "-n", "1", "--format=%H", "--", rel_path
+                ).strip()
+            except git.GitError:
+                squash_sha = ""
+            if squash_sha:
+                pending_shas.append((rel_path, squash_sha))
+        if pending_shas:
+            try:
+                rel_runs = tuple(repo.checks.runs(workflow="release.yml", limit=20))
+            except (ForgeError, Unsupported) as exc:
+                lines.append(f"  reconcile: release.yml: skipped ({exc})")
+                rel_runs = ()
+            else:
+                if any(r.status != "completed" for r in rel_runs):
+                    lines.append(
+                        "  reconcile: release.yml: active run in flight; skipped"
+                    )
+                else:
+                    for rel_path, squash_sha in pending_shas:
+                        failed_same = any(
+                            r.head_sha == squash_sha
+                            and r.status == "completed"
+                            and r.conclusion not in _GREEN
+                            for r in rel_runs
+                        )
+                        if failed_same:
+                            lines.append(
+                                f"  reconcile: release.yml: {rel_path} at"
+                                f" {squash_sha[:10]} already failed; not retrying"
+                            )
+                            continue
+                        try:
+                            repo.checks.dispatch(
+                                "release.yml",
+                                ref=default_branch,
+                                inputs={"ref": squash_sha},
+                            )
+                        except (ForgeError, Unsupported) as exc:
+                            lines.append(
+                                f"  reconcile: release.yml: dispatch failed ({exc})"
+                            )
+                        else:
+                            dispatched.add("release.yml")
+                            lines.append(
+                                f"  reconcile: release.yml: dispatched unstarted"
+                                f" release for {rel_path} at {squash_sha[:10]}"
+                            )
+                            break
+
+    # 3. ~1s missed/failed path-filtered workflow reconciliation.
+    head_sha = ""
+    try:
+        head_sha = git.head_sha(root)
+    except git.GitError:
+        head_sha = ""
+    if head_sha and (root / "workshop.toml").is_file():
+        watched = compiled_watch_paths(root)
+        for wf, paths in sorted(watched.items()):
+            if wf in dispatched or not paths:
+                continue
+            try:
+                runs = tuple(repo.checks.runs(workflow=wf, limit=20))
+            except (ForgeError, Unsupported) as exc:
+                lines.append(f"  reconcile: {wf}: skipped ({exc})")
+                continue
+            if any(r.status != "completed" for r in runs):
+                lines.append(f"  reconcile: {wf}: active run in flight; skipped")
+                continue
+            last_green = next(
+                (
+                    r
+                    for r in runs
+                    if r.status == "completed"
+                    and r.conclusion == "success"
+                    and (not r.ref or _short_ref(r.ref) == default_branch)
+                    and r.head_sha
+                ),
+                None,
+            )
+            if last_green is None or last_green.head_sha == head_sha:
+                continue
+            diff = git.call(
+                root,
+                "diff",
+                "--quiet",
+                last_green.head_sha,
+                head_sha,
+                "--",
+                *_git_pathspecs(paths),
+            )
+            if diff.code == 1:
+                try:
+                    repo.checks.dispatch(wf, ref=default_branch)
+                except (ForgeError, Unsupported) as exc:
+                    lines.append(
+                        f"  reconcile: {wf}: path-drift dispatch failed ({exc})"
+                    )
+                else:
+                    dispatched.add(wf)
+                    lines.append(
+                        f"  reconcile: {wf}: watched paths changed since"
+                        f" {last_green.head_sha[:10]}; dispatched"
+                    )
+    if not lines:
+        lines.append("  reconcile: all workflows current")
+    return lines
+
+
+@ci.task(name="reconcile")
+def ci_reconcile() -> None:
+    """Recover dropped crons, unstarted releases, and missed path-filtered runs."""
+    repo, root = _resolved()
+    for line in reconcile_ci(repo, root):
+        print(line)
 
 
 @ci.task(name="run")
 def ci_run(
     *,
     trigger: Annotated[
-        str, doc("the trigger: pull-request, merge, scheduled, or release")
+        str, doc("the trigger: pull-request, merge, audit, maintenance, or release")
     ],
     job: Annotated[str, doc("the trigger's job this runner executes")],
     os: Annotated[str, doc("the matrix runner label, on a matrix job")] = "",
@@ -1312,18 +1663,16 @@ def _conclusion_words(repo: Repository, run: Run, job: Job) -> str:
 
 
 def _verified_plan(root: Path | None, run_id: str) -> object | None:
-    """Return the `VerifiedPlan` on ``plan/<run_id>`` matching HEAD's tree, or None."""
+    """Return `VerifiedPlan` in ``plan-meta/plan.json`` matching HEAD's tree."""
     if root is None or not run_id:
         return None
-    from livery.git import remote_snapshot
     from livery.workshop._proved import head_tree_id
     from livery.workshop._shard import read_verified_plan
 
     tree_id = head_tree_id(root)
     if not tree_id:
         return None
-    with remote_snapshot(state_store(root), fetch=(f"plan/{run_id}",)):
-        verified, why = read_verified_plan(root, run_id)
+    verified, why = read_verified_plan(root, run_id)
     if why or verified is None or verified.tree != tree_id:
         return None
     return verified
@@ -1335,18 +1684,16 @@ def _verified_skip(root: Path | None, run_id: str) -> bool:
 
 
 def _narrowed_plan(root: Path | None, run_id: str) -> object | None:
-    """Return the `NarrowedPlan` on ``plan/<run_id>`` matching HEAD's tree, or None."""
+    """Return `NarrowedPlan` in ``plan-meta/plan.json`` matching HEAD's tree."""
     if root is None or not run_id:
         return None
-    from livery.git import remote_snapshot
     from livery.workshop._proved import head_tree_id
     from livery.workshop._shard import read_narrowed_plan
 
     tree_id = head_tree_id(root)
     if not tree_id:
         return None
-    with remote_snapshot(state_store(root), fetch=(f"plan/{run_id}",)):
-        narrowed, why = read_narrowed_plan(root, run_id)
+    narrowed, why = read_narrowed_plan(root, run_id)
     if why or narrowed is None or narrowed.tree != tree_id:
         return None
     return narrowed
@@ -1409,15 +1756,17 @@ def _judge_jobs(
     *,
     needs: tuple[str, ...],
     job: str,
-    require_legs: bool,
-    check_skipped: bool,
-    docs_skipped: bool,
+    require_plan: bool = False,
+    plan_skipped: bool = False,
+    static_skipped: bool = False,
+    test_skipped: bool = False,
+    docs_skipped: bool = False,
     excluded_pr_runners: frozenset[str] = frozenset(),
 ) -> tuple[list[str], tuple[str, ...]]:
     """Judge one ``jobs`` snapshot: ``(red_lines, unsettled_needed_names)``.
 
     ``unsettled_needed_names`` is non-empty only when every red line is a
-    needed job (or ``legs`` when required) still reporting a non-terminal
+    needed job (or ``plan`` when required) still reporting a non-terminal
     status (``running`` or ``queued``). Any terminal failure or missing job
     clears it so the caller stops immediately rather than polling.
     """
@@ -1436,12 +1785,12 @@ def _judge_jobs(
             terminal_red = True
             red.append(f"{found.name}: {_conclusion_words(repo, forge_run, found)}")
 
-    if require_legs:
-        legs_jobs = [j for j in jobs if j.name == "legs"]
-        if not legs_jobs:
+    if require_plan:
+        plan_jobs = [j for j in jobs if j.name == "plan"]
+        if not plan_jobs:
             terminal_red = True
-            red.append("legs: not among the run's jobs")
-        for found in legs_jobs:
+            red.append("plan: not among the run's jobs")
+        for found in plan_jobs:
             _record(found)
     for needed in needs:
         matching = [
@@ -1449,7 +1798,12 @@ def _judge_jobs(
             for j in jobs
             if j.name == needed or j.name.startswith((f"{needed} (", f"{needed}: ["))
         ]
-        if (check_skipped and needed == "check") or (docs_skipped and needed == "docs"):
+        if (
+            (plan_skipped and needed == "plan")
+            or (static_skipped and needed == "static")
+            or (test_skipped and needed == "test")
+            or (docs_skipped and needed == "docs")
+        ):
             for found in matching:
                 _record(found, allow_skipped=True)
             continue
@@ -1459,14 +1813,14 @@ def _judge_jobs(
         has_pr_runner = False
         for found in matching:
             is_excluded_pr = bool(
-                needed == "check"
+                needed == "test"
                 and excluded_pr_runners
                 and (_matrix_tokens(found.name, needed) & excluded_pr_runners)
             )
             if not is_excluded_pr:
                 has_pr_runner = True
             _record(found, allow_skipped=is_excluded_pr)
-        if needed == "check" and excluded_pr_runners and matching and not has_pr_runner:
+        if needed == "test" and excluded_pr_runners and matching and not has_pr_runner:
             terminal_red = True
             red.append(f"{needed}: no pull-request runner among the run's jobs")
     for found in jobs:
@@ -1481,6 +1835,40 @@ def _judge_jobs(
     return red, () if terminal_red else tuple(unsettled)
 
 
+def _is_docs_folded(root: Path | None, run: RunContext) -> bool:
+    """Whether ``ci.yml`` folded ``docs`` into ``static`` (or collapsed ``test``)."""
+    if run.forge == "gitlab":
+        return True
+    if root is None or not (root / "workshop.toml").is_file():
+        return False
+    from livery.workshop._extensions import extension_names, installed_declaration
+    from livery.workshop._triggers import Job as TriggerJob
+    from livery.workshop._triggers import contributed_jobs
+
+    listed = extension_names(root)
+    scope = frozenset(listed)
+    docs_job: TriggerJob | None = None
+    for item in contributed_jobs("pull-request"):
+        if item.job.name == "docs" and item.extension in scope:
+            docs_job = item.job
+            break
+    if docs_job is None:
+        for ext in listed:
+            decl = installed_declaration(ext, within=scope)
+            if decl is None:
+                continue
+            for item in decl.additions.jobs:
+                if item.trigger == "pull-request" and item.job.name == "docs":
+                    docs_job = item.job
+                    break
+            if docs_job is not None:
+                break
+    if docs_job is None:
+        return False
+    installs = docs_job.installs(root) if docs_job.installs is not None else ()
+    return not bool(installs)
+
+
 def _evaluate_verdict(
     repo: Repository,
     *,
@@ -1493,8 +1881,10 @@ def _evaluate_verdict(
     sleep: Callable[[float], None] | None = None,
 ) -> tuple[list[str], tuple[Job, ...], bool, object | None]:
     """Evaluate the run's verdict: ``(red_lines, jobs, verified_skip, narrowed)``."""
+    import os as _os
+
     from livery.workshop._ci_context import is_main_push, run_context
-    from livery.workshop._shard import NarrowedPlan, VerifiedPlan
+    from livery.workshop._shard import NarrowedPlan, VerifiedPlan, read_plan_flags
     from livery.workshop._triggers import main_check_policy
 
     run = run_context()
@@ -1514,6 +1904,9 @@ def _evaluate_verdict(
             False,
             None,
         )
+    if _os.environ.get("WORKSHOP_COLLAPSED_CHECK") == "1":
+        needs = tuple(n for n in needs if n != "static")
+    docs_folded = "docs" in needs and _is_docs_folded(root, run)
     main_check_never = (
         root is not None and is_main_push(run) and main_check_policy(root) == "never"
     )
@@ -1524,7 +1917,24 @@ def _evaluate_verdict(
         None if verified_plan is not None else _narrowed_plan(root, run.run_id)
     )
     narrowed = raw_narrowed if isinstance(raw_narrowed, NarrowedPlan) else None
-    check_skipped = verified_skip or (narrowed is not None and narrowed.skip_check)
+    plan_flags = (
+        read_plan_flags(root, run.run_id)[0]
+        if root is not None and run.run_id
+        else None
+    )
+    if verified_skip:
+        static_skipped = True
+        test_skipped = True
+    elif narrowed is not None:
+        static_skipped = not narrowed.run_static and not narrowed.run_docs
+        test_skipped = not narrowed.run_test
+    elif plan_flags is not None:
+        p_static, p_docs, p_test = plan_flags
+        static_skipped = not p_static and not p_docs
+        test_skipped = not p_test
+    else:
+        static_skipped = False
+        test_skipped = False
     docs_skipped = (narrowed is not None and narrowed.skip_docs) or (
         verified_plan is not None
         and (
@@ -1532,11 +1942,10 @@ def _evaluate_verdict(
             or (verified_plan.kind == "batch-member" and verified_plan.superseded)
         )
     )
-    require_legs = (
+    require_plan = (
         (not main_check_never)
         and (
-            verified_plan is not None
-            or (narrowed is not None and (narrowed.skip_check or narrowed.skip_docs))
+            verified_plan is not None or static_skipped or test_skipped or docs_skipped
         )
     ) or (
         main_check_never
@@ -1546,7 +1955,7 @@ def _evaluate_verdict(
         )
     )
     excluded_pr_runners = (
-        frozenset() if check_skipped else _excluded_pr_runner_tokens(root, run)
+        frozenset() if test_skipped else _excluded_pr_runner_tokens(root, run)
     )
     last_red: list[str] = []
     last_jobs: tuple[Job, ...] = ()
@@ -1554,14 +1963,24 @@ def _evaluate_verdict(
     def _poll() -> tuple[list[str], tuple[Job, ...]] | Pending:
         nonlocal last_red, last_jobs
         jobs = tuple(repo.checks.jobs(forge_run.id))
+        has_standalone_docs = any(
+            j.name == "docs" or j.name.startswith(("docs (", "docs: [")) for j in jobs
+        )
+        effective_needs = (
+            tuple(n for n in needs if n != "docs")
+            if docs_folded and not has_standalone_docs
+            else needs
+        )
         red, unsettled = _judge_jobs(
             repo,
             forge_run,
             jobs,
-            needs=needs,
+            needs=effective_needs,
             job=job,
-            require_legs=require_legs,
-            check_skipped=check_skipped,
+            require_plan=require_plan,
+            plan_skipped=main_check_never and not require_plan,
+            static_skipped=static_skipped,
+            test_skipped=test_skipped,
             docs_skipped=docs_skipped,
             excluded_pr_runners=excluded_pr_runners,
         )
@@ -1679,12 +2098,12 @@ def _stamp_green_tree(
         actually_proved = {
             platform_leg(leg_label(platform_display(j.name)))
             for j in jobs
-            if (j.name == "check" or j.name.startswith(("check (", "check: [")))
+            if (j.name == "test" or j.name.startswith(("test (", "test: [")))
             and j.status == "completed"
             and j.conclusion == "success"
         }
-        if "check" in actually_proved:
-            actually_proved.discard("check")
+        if "test" in actually_proved:
+            actually_proved.discard("test")
             actually_proved.update(all_main_legs)
 
     degraded_runners: tuple[str, ...] = ()
@@ -1772,6 +2191,9 @@ def _stamp_green_tree(
         return
     branch = leg_base(run)
     sha = run.head_sha or git.head_sha(root)
+    from livery.workshop._proved import clear_ratchet_series, read_ratchet_series
+
+    ratchet_series = read_ratchet_series(root) or None
     if (
         is_queue_branch(raw_branch)
         and queue_prov is not None
@@ -1789,8 +2211,10 @@ def _stamp_green_tree(
                 sha=sha,
                 legs=stamp_legs,
                 degraded=degraded_runners,
+                ratchet_series=ratchet_series,
                 store=target_store,
             )
+        clear_ratchet_series(root)
         if why:
             print(f"  proved: batch tree {tree_id[:12]} not stamped ({why})")
         else:
@@ -1808,7 +2232,9 @@ def _stamp_green_tree(
         sha=sha,
         legs=stamp_legs,
         degraded=degraded_runners,
+        ratchet_series=ratchet_series,
     )
+    clear_ratchet_series(root)
     if why:
         print(f"  proved: tree {tree_id[:12]} not stamped ({why})")
     else:
@@ -1821,6 +2247,55 @@ def _stamp_green_tree(
             f"  proved: stamped tree {tree_id[:12]} ({branch},"
             f" {len(stamp_legs)} leg(s){degraded_note})"
         )
+
+
+def _emit_security_pr_warning(root: Path) -> None:
+    """Emit a read-only warning annotation on PRs touching privileged boundaries."""
+    from livery.workshop._ci_context import run_context
+    from livery.workshop._governance import explain_privileged_diff
+
+    run = run_context()
+    if run is None or run.event != "pull_request" or not run.base_ref:
+        return
+    try:
+        reasons = explain_privileged_diff(root, f"origin/{run.base_ref}")
+    except Exception:
+        return
+    if not reasons:
+        return
+    detail = "; ".join(reasons)
+    if run.forge == "github":
+        print(f"::warning title=Security-sensitive PR::{detail}")
+    else:
+        print(f"  warning: Security-sensitive PR: {detail}")
+
+
+def _wake_gitlab_queue(repo: Repository, root: Path) -> None:
+    """Wake ``queue.yml`` on GitLab after a green ``livery-queue/*`` child gate."""
+    from livery.workshop._ci_context import run_context
+    from livery.workshop._contract import load_contract
+    from livery.workshop._proved import is_queue_branch
+
+    run = run_context()
+    if run is None or run.forge != "gitlab" or run.is_fork_pr:
+        return
+    raw_branch = run.head_ref or run.ref.removeprefix("refs/heads/")
+    if not is_queue_branch(raw_branch):
+        return
+    contract = (
+        load_contract(root / "workshop.toml")
+        if (root / "workshop.toml").is_file()
+        else {}
+    )
+    default_branch = str(
+        (contract.get("forge") or {}).get("default-branch", "main") or "main"
+    )
+    try:
+        repo.checks.dispatch(
+            "queue.yml", ref=default_branch, inputs={"workflow": "queue.yml"}
+        )
+    except (ForgeError, Unsupported) as exc:
+        print(f"  queue wake skipped ({exc})")
 
 
 @ci.task(name="verdict", hidden=True)
@@ -1841,6 +2316,7 @@ def ci_verdict(
     import os as _os
 
     repo, root = _resolved()
+    _emit_security_pr_warning(root)
     names = tuple(name.strip() for name in needs.split(",") if name.strip())
     red, jobs, verified_skip, narrowed = _evaluate_verdict(
         repo,
@@ -1855,6 +2331,7 @@ def ci_verdict(
         _stamp_green_tree(root, jobs, narrowed=narrowed)
     else:
         _stamp_verified_queue_members(root)
+    _wake_gitlab_queue(repo, root)
 
 
 def _stamp_verified_queue_members(root: Path) -> None:
@@ -1966,7 +2443,7 @@ def ci_leg(
 
 
 def fold_flow(root: Path) -> None:
-    """Fold each platform's shards on the run's refs into one leg; print every line."""
+    """Fold each platform's shards on the run's artifacts into one leg."""
     from livery.git import remote_snapshot
     from livery.workshop._ci_context import is_main_push, run_context
     from livery.workshop._fold import fold_run
@@ -1975,11 +2452,7 @@ def fold_flow(root: Path) -> None:
     if run is None:
         print("  not a CI run: a platform's shards are folded by CI only")
         return
-    fetch = (
-        (f"run/{run.run_id}/", f"plan/{run.run_id}", "proved/trees")
-        if is_main_push(run)
-        else (f"run/{run.run_id}/", f"plan/{run.run_id}")
-    )
+    fetch = ("proved/trees",) if is_main_push(run) else ()
     with remote_snapshot(state_store(root), fetch=fetch):
         fold_run(root, run)
 

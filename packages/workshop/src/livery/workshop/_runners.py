@@ -675,7 +675,13 @@ def _primary_runner_from_ci(
             kept, _ = apply_degraded_runners(runners, degraded)
             if kept:
                 return kept[0]
-        if eff_run is not None and eff_run.run_id and not eff_run.is_fork_pr:
+        pinned_raw = os.environ.get("WORKSHOP_PINNED_DEGRADED", "").strip()
+        if pinned_raw:
+            degraded_set = {r.strip() for r in pinned_raw.split(",") if r.strip()}
+            remaining = tuple(r for r in runners if r not in degraded_set)
+            if remaining:
+                return remaining[0]
+        if eff_run is not None and eff_run.run_id:
             from livery.workshop._shard import read_degraded_runners
 
             planned_degraded: tuple[str, ...] = ()

@@ -64,14 +64,24 @@ def skip_native_sync() -> bool:
 
 
 def skip_tools() -> bool:
-    """Whether the current environment requests skipping external toolroom sync."""
-    return _flag(SKIP_TOOLS_VAR)
+    """Whether the current environment requests skipping external toolroom sync.
+
+    True when ``WORKSHOP_SKIP_TOOLS`` is truthy or when ``WORKSHOP_SYNC_TOOLS``
+    is explicitly set to an empty string (0 tools needed by this leg).
+    """
+    if _flag(SKIP_TOOLS_VAR):
+        return True
+    if SYNC_TOOLS_VAR in os.environ:
+        raw = os.environ[SYNC_TOOLS_VAR].strip()
+        if not raw:
+            return True
+    return False
 
 
 def sync_tools_subset() -> tuple[str, ...]:
     """Comma-separated tool subset from ``WORKSHOP_SYNC_TOOLS``, or empty for all."""
     raw = os.environ.get(SYNC_TOOLS_VAR, "").strip()
-    if not raw:
+    if not raw or raw == "*":
         return ()
     return tuple(dict.fromkeys(part.strip() for part in raw.split(",") if part.strip()))
 
@@ -198,8 +208,15 @@ elif [ "${1:-}" = gitlab ]; then
     WORKSHOP_DEFERRED_SYNC=1
     export WORKSHOP_DEFERRED_SYNC
 __GITLAB_PLACE__fi
-if [ -n "${WORKSHOP_SYNC_TOOLS:-}" ]; then
-    _ci_sync_args+=(--tools="$WORKSHOP_SYNC_TOOLS")
+if [ "${WORKSHOP_SYNC_TOOLS+set}" = set ]; then
+    if [ "$WORKSHOP_SYNC_TOOLS" = "*" ]; then
+        :
+    elif [ -n "$WORKSHOP_SYNC_TOOLS" ]; then
+        _ci_sync_args+=(--tools="$WORKSHOP_SYNC_TOOLS")
+    else
+        WORKSHOP_SKIP_TOOLS=1
+        export WORKSHOP_SKIP_TOOLS
+    fi
 fi
 __DECLARED__# Any uv on PATH bootstraps the venv and the first sync; when none is
 # present, install the lock's pin once under the runner's data

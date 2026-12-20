@@ -975,7 +975,7 @@ dormant-until = "measures"
 main = "{package}._steps:noop"
 inputs = { always = true }
 
-[ci.jobs.pull-request.check]
+[ci.jobs.pull-request.test]
 entries = ["acme.leg"]
 
 [ci.jobs.pull-request.gate]
@@ -1020,7 +1020,7 @@ def test_a_dormant_extension_registers_no_job(
     root_contract(tmp_path, '["acme.python", "acme.sleeper", "acme.meter"]')
     assert _extensions.dormancy(tmp_path) == {}
     _mount(tmp_path)
-    assert joined() == [("check", ("acme.leg",)), ("gate", ("acme.union",))]
+    assert joined() == [("test", ("acme.leg",)), ("gate", ("acme.union",))]
     assert {"lint.sleeper", "lint.sleepy"} <= set(_steps.steps_by_name())
 
 

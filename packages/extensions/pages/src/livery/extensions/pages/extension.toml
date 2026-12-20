@@ -1,9 +1,11 @@
-# The pages destination extension: deploys built sites to GitHub Pages and
-# GitLab Pages via host-keyed CI contributions, refusing on Gitea.
+# The pages destination extension: declares the host-native `pages` provider
+# for GitHub Pages and GitLab Pages, refusing on Gitea. The workshop CI
+# compiler synthesizes the per-target Build -> Publish workflow (`pages.yml`
+# on GitHub Actions, single-job `pages: { publish: <path> }` on GitLab 18.2).
 # Read at every mount; its verbs arrive through its plugin.
 
 [extension]
-description = "Pages site-hosting destination: deploys built sites to GitHub Pages and GitLab Pages via host-keyed CI contributions, refusing on Gitea."
+description = "Pages site-hosting destination: deploys built sites to GitHub Pages and GitLab Pages via declarative host-native CI publishing, refusing on Gitea."
 tags = ["deploy", "web", "docs"]
 api-version = 1
 plugin = "livery.extensions.pages"
@@ -13,8 +15,9 @@ doc = "static site deployment target"
 
 [destinations.providers.pages]
 kind = "site"
-doc = "GitHub Pages and GitLab Pages site hosting via host-keyed CI jobs"
+doc = "GitHub Pages and GitLab Pages site hosting via host-native CI deployment"
 hosts = ["github-actions", "gitlab-ci"]
+host-native = "pages"
 environment = "github-pages"
 
 [destinations.providers.pages.options.concurrency-group]
@@ -26,44 +29,3 @@ doc = "concurrency group name serializing Pages deployments; 'pages' when absent
 [[governance.environments]]
 name = "github-pages"
 managed = false
-
-# Join the merge gate job to upload the Pages artifact on GitHub Actions and
-# retain site/ as an artifact for GitLab Pages.
-[ci.jobs.merge.gate]
-deploy = true
-when = "livery.extensions.pages._contract:pages_enabled"
-
-[ci.jobs.merge.gate.per-host.github-actions]
-steps = [
-    { uses = "actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0", with = { path = "site" } },
-]
-
-[ci.jobs.merge.gate.per-host.gitlab-ci]
-artifact-paths = ["site"]
-
-# Dedicated Pages deploy job on merge: host-only (no checkout, no workspace
-# entry), holding only the Pages deployment grant on GitHub Actions or moving
-# site/ to public/ on GitLab CI.
-[ci.jobs.merge.pages]
-needs = ["gate"]
-access = "write"
-host-only = true
-deploy = true
-environment = "github-pages"
-environment-url = "${{ steps.deployment.outputs.page_url }}"
-concurrency = { group = "pages", cancel-in-progress = false }
-hosts = ["github-actions", "gitlab-ci"]
-when = "livery.extensions.pages._contract:pages_enabled"
-note = "The forge's pages deploy of the site the gate job uploaded: no checkout and no entry, the pages environment alone."
-
-[ci.jobs.merge.pages.per-host.github-actions]
-permissions = { contents = "read", pages = "write", id-token = "write" }
-steps = [
-    { id = "deployment", uses = "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1" },
-]
-
-[ci.jobs.merge.pages.per-host.gitlab-ci]
-steps = [
-    { run = "mv site public" },
-]
-artifact-paths = ["public"]

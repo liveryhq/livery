@@ -31,6 +31,16 @@ from livery.workshop._tokens import (
 
 _ZERO_SHA = "0" * 40
 
+#: GitLab CI pipeline sources corresponding to an explicit manual trigger.
+_MANUAL_PIPELINE_SOURCES: frozenset[str] = frozenset({"web", "api", "trigger"})
+
+
+def _is_manual_dispatch() -> bool:
+    """Whether the active CI event is an explicit manual dispatch."""
+    if os.environ.get("GITHUB_EVENT_NAME", "").strip() == "workflow_dispatch":
+        return True
+    return os.environ.get("CI_PIPELINE_SOURCE", "").strip() in _MANUAL_PIPELINE_SOURCES
+
 
 def _is_initial_branch_push() -> bool:
     """Whether the active CI push event created the branch (before SHA is all zeros)."""
@@ -63,7 +73,9 @@ def run_govern(
     environment. Outside CI, falls back to the normal admin ladder.
     """
     if if_changed:
-        if _is_initial_branch_push():
+        if _is_manual_dispatch():
+            print("  manual dispatch; reconciling full governance")
+        elif _is_initial_branch_push():
             print("  initial branch push; reconciling full governance")
         else:
             changed = contract_changed(root)

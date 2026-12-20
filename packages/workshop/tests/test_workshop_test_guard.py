@@ -107,6 +107,10 @@ def test_ambient_ci_and_snapshot_variables_are_scrubbed_per_test_and_opt_in_work
         "WORKSHOP_SKIP_NATIVE_SYNC": "1",
         "WORKSHOP_SKIP_TOOLS": "1",
         "WORKSHOP_SYNC_TOOLS": "uv,git",
+        "WORKSHOP_CHECK_ROLE": "test",
+        "WORKSHOP_COLLAPSED_CHECK": "1",
+        "WORKSHOP_PINNED_DEGRADED": "macos-latest",
+        "WORKSHOP_PINNED_SCOPE": "full",
         "GITEA_ACTIONS": "true",
         "GITLAB_CI": "true",
         "GITHUB_ACTOR": "octocat",
@@ -159,6 +163,10 @@ def test_ambient_ci_and_snapshot_variables_are_scrubbed_per_test_and_opt_in_work
                 "WORKSHOP_SKIP_NATIVE_SYNC",
                 "WORKSHOP_SKIP_TOOLS",
                 "WORKSHOP_SYNC_TOOLS",
+                "WORKSHOP_CHECK_ROLE",
+                "WORKSHOP_COLLAPSED_CHECK",
+                "WORKSHOP_PINNED_DEGRADED",
+                "WORKSHOP_PINNED_SCOPE",
             ):
                 assert key not in os.environ
             assert os.environ.get("CI") == "true"

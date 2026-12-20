@@ -9,8 +9,8 @@ import pytest
 import yaml
 
 from livery import git
+from livery.ci import backend as ci_host
 from livery.footman import Failed
-from livery.forge import ci_host
 from livery.workshop import (
     DEFAULT_PLATFORM_RUNNERS,
     RUNNER_VARIABLE,
@@ -220,15 +220,15 @@ def test_shards_accept_optional_runners_and_refuse_unknown(tmp_path: Path) -> No
         packages={"cuda": '[ci]\nrunners = ["linux-gpu"]\n'},
     )
     assert _triggers.check_shards(work) == [
-        "check-linux-3.14-1of2",
-        "check-linux-3.14-2of2",
-        "check-macos-3.14",
+        "test-linux-3.14-1of2",
+        "test-linux-3.14-2of2",
+        "test-macos-3.14",
     ]
     assert _triggers.pull_request_shards(work) == [
-        "check-linux-3.14-1of2",
-        "check-linux-3.14-2of2",
+        "test-linux-3.14-1of2",
+        "test-linux-3.14-2of2",
     ]
-    assert _triggers.optional_check_legs(work) == ["check-linux-gpu-3.14"]
+    assert _triggers.optional_check_legs(work) == ["test-linux-gpu-3.14"]
 
     # Unknown runner still refuses clearly.
     (work / "workshop.toml").write_text(
@@ -270,10 +270,10 @@ def test_defaults_resolution_and_leg_parsing() -> None:
     )
     assert resolve_runner_labels("custom-literal", mapping) == ("custom-literal",)
 
-    assert runner_of_leg("check-linux-3.14") == "linux"
-    assert runner_of_leg("check-linux-gpu-3.14") == "linux-gpu"
-    assert runner_of_leg("check-linux-gpu-3.14-1of2") == "linux-gpu"
-    assert runner_of_leg("check-ubuntu-latest-3.14t-2of4") == "ubuntu-latest"
+    assert runner_of_leg("test-linux-3.14") == "linux"
+    assert runner_of_leg("test-linux-gpu-3.14") == "linux-gpu"
+    assert runner_of_leg("test-linux-gpu-3.14-1of2") == "linux-gpu"
+    assert runner_of_leg("test-ubuntu-latest-3.14t-2of4") == "ubuntu-latest"
     assert (
         runner_of_leg(
             "check-my-custom-v2-3.14-1of3",
@@ -285,7 +285,7 @@ def test_defaults_resolution_and_leg_parsing() -> None:
     assert runner_of_leg("gate") == ""
     assert runner_of_leg("") == ""
 
-    plat = _proved.current_platform("check-linux-gpu-3.14-1of2", environ={})
+    plat = _proved.current_platform("test-linux-gpu-3.14-1of2", environ={})
     assert plat.os == "linux-gpu"
     assert plat.os_family == "linux"
 
@@ -335,23 +335,23 @@ def test_workshop_config_defaults_and_enforced_platform_runners(
 
     # Rendered workflow reflects all three layers cleanly.
     facts = _ci_generate._facts(work)
-    spec = _ci_generate.build_workspace_spec(
+    assert facts["runner_labels"]["linux"] == ("org-default", "linux")
+    assert facts["runner_labels"]["linux-gpu"] == ("repo-gpu",)
+    assert facts["runner_labels"]["macos"] == ("org-enforced-mac",)
+    spec = _ci_generate.build_pipeline_spec(
         facts, "fm", _triggers.emitted_triggers(work), host_kind="github-actions"
     )
-    assert spec.runner_labels["linux"] == ("org-default", "linux")
-    assert spec.runner_labels["linux-gpu"] == ("repo-gpu",)
-    assert spec.runner_labels["macos"] == ("org-enforced-mac",)
     wf = yaml.safe_load(
         ci_host("github-actions").render(spec)[".github/workflows/ci.yml"]
     )
     assert wf["jobs"]["gate"]["runs-on"] == ["org-default", "linux"]
-    assert wf["jobs"]["check"]["runs-on"] == "${{ matrix.runs_on }}"
+    assert wf["jobs"]["test"]["runs-on"] == "${{ matrix.runs_on }}"
 
 
 # --- Dynamic ci.legs optional runner spawning & omission ---------------------
 
 
-def test_plan_legs_omits_idle_optional_runner_and_spawns_when_affected(
+def test_plan_ci_omits_idle_optional_runner_and_spawns_when_affected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """ci.legs omits linux-gpu on CPU-only PRs and spawns it when cuda pkg changes."""
@@ -384,13 +384,13 @@ def test_plan_legs_omits_idle_optional_runner_and_spawns_when_affected(
         base_ref="main",
         head_ref="feat/cpu-only",
     )
-    matrix_cpu, planned_cpu = _legs.plan_legs(work, run=pr_cpu, store=store)
+    matrix_cpu, planned_cpu = _legs.plan_ci(work, run=pr_cpu, store=store)
     out_cpu = capsys.readouterr().out
-    assert "check-linux-gpu-3.14" not in planned_cpu
+    assert "test-linux-gpu-3.14" not in planned_cpu
     assert "omitted" in out_cpu
-    assert matrix_cpu == {
-        "include": [{"os": "linux", "runs_on": "ubuntu-latest", "python": "3.14"}]
-    }
+    assert [(e["os"], e["runs_on"], e["python"]) for e in matrix_cpu["include"]] == [
+        ("linux", "ubuntu-latest", "3.14")
+    ]
 
     # Branch 2: PR editing packages/cuda -> linux-gpu MUST spawn with runs_on list!
     git.run(work, "checkout", "main")
@@ -407,20 +407,14 @@ def test_plan_legs_omits_idle_optional_runner_and_spawns_when_affected(
         base_ref="main",
         head_ref="feat/gpu-edit",
     )
-    matrix_gpu, planned_gpu = _legs.plan_legs(work, run=pr_gpu, store=store)
-    assert "check-linux-gpu-3.14" in planned_gpu
-    assert matrix_gpu == {
-        "include": [
-            {"os": "linux", "runs_on": "ubuntu-latest", "python": "3.14"},
-            {
-                "os": "linux-gpu",
-                "runs_on": ["self-hosted", "linux", "gpu"],
-                "python": "3.14",
-            },
-        ]
-    }
+    matrix_gpu, planned_gpu = _legs.plan_ci(work, run=pr_gpu, store=store)
+    assert "test-linux-gpu-3.14" in planned_gpu
+    assert [(e["os"], e["runs_on"], e["python"]) for e in matrix_gpu["include"]] == [
+        ("linux", "ubuntu-latest", "3.14"),
+        ("linux-gpu", ["self-hosted", "linux", "gpu"], "3.14"),
+    ]
 
-    # Once all units of packages/cuda are proved green on check-linux-gpu-3.14,
+    # Once all units of packages/cuda are proved green on test-linux-gpu-3.14,
     # even a subsequent run omits linux-gpu.
     monkeypatch.setattr(_steps, "_STEPS", {})
     pkg_step = StepRecord(
@@ -448,25 +442,25 @@ def test_plan_legs_omits_idle_optional_runner_and_spawns_when_affected(
             work,
             [obs],
             base=git.slug("feat/gpu-edit"),
-            leg=git.slug("check-linux-gpu-3.14"),
+            leg=git.slug("test-linux-gpu-3.14"),
             store=store,
         )
         == ""
     )
-    matrix_proved, planned_proved = _legs.plan_legs(work, run=pr_gpu, store=store)
-    assert "check-linux-gpu-3.14" not in planned_proved
+    matrix_proved, planned_proved = _legs.plan_ci(work, run=pr_gpu, store=store)
+    assert "test-linux-gpu-3.14" not in planned_proved
     assert [entry["os"] for entry in matrix_proved["include"]] == ["linux"]
 
     # Manual workflow_dispatch always includes linux-gpu even when proved.
     dispatch_run = RunContext(
         "github", "103", "workflow_dispatch", "refs/heads/main", git.head_sha(work)
     )
-    matrix_disp, planned_disp = _legs.plan_legs(work, run=dispatch_run, store=store)
-    assert "check-linux-gpu-3.14" in planned_disp
+    matrix_disp, planned_disp = _legs.plan_ci(work, run=dispatch_run, store=store)
+    assert "test-linux-gpu-3.14" in planned_disp
     assert "linux-gpu" in [entry["os"] for entry in matrix_disp["include"]]
 
 
-def test_plan_legs_omits_untargeted_optional_runner_and_respects_degrade(
+def test_plan_ci_omits_untargeted_optional_runner_and_respects_degrade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Unused optional runner is omitted; degraded optional runner skips on PR."""
@@ -490,8 +484,8 @@ def test_plan_legs_omits_untargeted_optional_runner_and_respects_degrade(
         base_ref="main",
         head_ref="feat/x",
     )
-    _matrix, planned = _legs.plan_legs(work, run=pr_run, store=store)
-    assert planned == {"check-linux-3.14": 1}
+    _matrix, planned = _legs.plan_ci(work, run=pr_run, store=store)
+    assert planned == {"test-linux-3.14": 1}
 
 
 # --- Per-leg and local OS-family filtering -----------------------------------
@@ -521,31 +515,31 @@ def test_per_leg_and_local_os_family_package_filtering(
     )
     pkgs = discover_packages(work)
 
-    # CI check-linux-3.14: runs core alone (cuda moved to linux-gpu; coreml macos-only).
+    # CI test-linux-3.14: runs core alone (cuda moved to linux-gpu; coreml macos-only).
     ci_linux = RunContext(
-        "github", "1", "pull_request", "refs/pull/1/merge", leg="check-linux-3.14"
+        "github", "1", "pull_request", "refs/pull/1/merge", leg="test-linux-3.14"
     )
     assert [p.path for p in filter_packages_for_leg(work, pkgs, run=ci_linux)] == [
         "packages/core"
     ]
     assert suite_runs_on_leg(work, run=ci_linux) is True
 
-    # CI check-linux-gpu-3.14-1of2 (sharded hyphenated runner): runs cuda alone.
+    # CI test-linux-gpu-3.14-1of2 (sharded hyphenated runner): runs cuda alone.
     ci_gpu = RunContext(
         "github",
         "1",
         "pull_request",
         "refs/pull/1/merge",
-        leg="check-linux-gpu-3.14-1of2",
+        leg="test-linux-gpu-3.14-1of2",
     )
     assert [p.path for p in filter_packages_for_leg(work, pkgs, run=ci_gpu)] == [
         "packages/cuda"
     ]
     assert suite_runs_on_leg(work, run=ci_gpu) is False
 
-    # CI check-macos-3.14: runs core, coreml, and cuda!
+    # CI test-macos-3.14: runs core, coreml, and cuda!
     ci_mac = RunContext(
-        "github", "1", "pull_request", "refs/pull/1/merge", leg="check-macos-3.14"
+        "github", "1", "pull_request", "refs/pull/1/merge", leg="test-macos-3.14"
     )
     assert [p.path for p in filter_packages_for_leg(work, pkgs, run=ci_mac)] == [
         "packages/core",
@@ -600,7 +594,7 @@ def test_context_and_scoped_suite_respect_ci_leg_runner(
     monkeypatch.setattr("livery.workshop._quality.workspace_root", lambda: work)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
-    monkeypatch.setenv("WORKSHOP_LEG", "check-linux-gpu-3.14-1of2")
+    monkeypatch.setenv("WORKSHOP_LEG", "test-linux-gpu-3.14-1of2")
 
     ctx = _quality._context()
     assert [p.path for p in ctx.packages] == [
@@ -611,8 +605,8 @@ def test_context_and_scoped_suite_respect_ci_leg_runner(
     assert [p.path for p in ctx.judged] == ["packages/cuda"]
     assert suite_runs_on_leg(work, run=run_context()) is False
 
-    # On default runner check-linux-3.14, tests/ stays while cuda/coreml drop.
-    monkeypatch.setenv("WORKSHOP_LEG", "check-linux-3.14")
+    # On default runner test-linux-3.14, tests/ stays while cuda/coreml drop.
+    monkeypatch.setenv("WORKSHOP_LEG", "test-linux-3.14")
     ctx_linux = _quality._context()
     assert [p.path for p in ctx_linux.judged] == ["packages/core", "tests"]
 
@@ -644,7 +638,7 @@ def test_run_point_exports_fm_ci_runner_and_runner_env(
     _triggers.run_trigger(
         work,
         "pull-request",
-        "check",
+        "test",
         os_label="linux-gpu",
         python="3.14",
         spawn=fake_spawn,
@@ -886,7 +880,7 @@ def test_platform_neutral_leg_scoping_local_audit_pr_degrade_and_routes(
                 "2",
                 "schedule",
                 "refs/heads/main",
-                leg="check-macos-latest-3.14",
+                leg="test-macos-latest-3.14",
             ),
             "",
         ),
@@ -906,7 +900,7 @@ def test_platform_neutral_leg_scoping_local_audit_pr_degrade_and_routes(
         "3",
         "workflow_dispatch",
         "refs/heads/main",
-        leg="check-windows-latest-3.14",
+        leg="test-windows-latest-3.14",
     )
     assert "packages/neutral" in [
         p.path for p in filter_packages_for_leg(work, pkgs, run=audit_env_run)
@@ -922,14 +916,14 @@ def test_platform_neutral_leg_scoping_local_audit_pr_degrade_and_routes(
         "4",
         "pull_request",
         "refs/pull/9/merge",
-        leg="check-macos-latest-3.14",
+        leg="test-macos-latest-3.14",
     )
     pr_win = RunContext(
         "github",
         "4",
         "pull_request",
         "refs/pull/9/merge",
-        leg="check-windows-latest-3.14",
+        leg="test-windows-latest-3.14",
     )
     assert "packages/neutral" in [
         p.path for p in filter_packages_for_leg(work, pkgs, run=pr_mac)

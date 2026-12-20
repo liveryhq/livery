@@ -295,6 +295,10 @@ def fold_run(
                         f" skipped, nothing to fold{note}"
                     )
                 else:
+                    if main_push:
+                        promote_main_from_proved_tree(
+                            root, run=run, store=store, record=False
+                        )
                     print(
                         f"  fold: tree {verified.tree[:12]} proved on run"
                         f" {verified.run} ({verified.branch}); check skipped,"

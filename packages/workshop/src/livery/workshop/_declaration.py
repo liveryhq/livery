@@ -92,10 +92,8 @@ from typing import TYPE_CHECKING, Any, cast
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from livery.forge import (
+    from livery.ci import (
         AccessLevel,
-        CIHostKind,
-        CredentialSpec,
         OidcAudience,
         TrustLevel,
     )
@@ -112,9 +110,12 @@ if TYPE_CHECKING:
     from livery.workshop._registries import RegistryKindSpec
     from livery.workshop._steps import StepRecord
     from livery.workshop._triggers import (
+        CIHostKind,
         HostContribution,
         JobContribution,
         TriggerContribution,
+        WorkshopCredentialSpec,
+        WorkshopOidcAudience,
     )
     from livery.workshop._words import Words
 
@@ -225,8 +226,8 @@ class Additions:
     steps: tuple[StepRecord, ...] = ()
     jobs: tuple[JobContribution, ...] = ()
     triggers: tuple[TriggerContribution, ...] = ()
-    credentials: tuple[CredentialSpec, ...] = ()
-    oidc: tuple[OidcAudience, ...] = ()
+    credentials: tuple[WorkshopCredentialSpec, ...] = ()
+    oidc: tuple[WorkshopOidcAudience, ...] = ()
     hosts: tuple[HostContribution, ...] = ()
     registries: tuple[RegistryKindSpec, ...] = ()
     destination_kinds: tuple[DestinationKindSpec, ...] = ()
@@ -322,6 +323,48 @@ class DeclaredVariable:
 
 
 @dataclass(frozen=True)
+class DeclaredCache:
+    """An extension-contributed CI job cache declared under ``[ci.cache]``."""
+
+    key_prefix: str
+    path: str
+    hash_files: tuple[str, ...] = ()
+    extension: str = ""
+
+
+def _parse_ci_cache(
+    data: Mapping[str, Any], *, extension: str, path: Path
+) -> DeclaredCache | None:
+    """Parse optional ``[ci.cache]`` table from an extension declaration."""
+    ci_tbl = data.get("ci")
+    if not isinstance(ci_tbl, dict):
+        return None
+    cache_tbl = ci_tbl.get("cache")
+    if not isinstance(cache_tbl, dict) or not cache_tbl:
+        return None
+    key_prefix = str(cache_tbl.get("key-prefix", "") or "").strip()
+    cache_path = str(cache_tbl.get("path", "") or "").strip()
+    if not key_prefix:
+        raise DeclarationError(
+            f"{path}: [ci.cache] key-prefix must be a non-empty string"
+        )
+    if not cache_path:
+        raise DeclarationError(f"{path}: [ci.cache] path must be a non-empty string")
+    raw_files = cache_tbl.get("hash-files", ())
+    hash_files = (
+        tuple(str(item).strip() for item in raw_files if str(item).strip())
+        if isinstance(raw_files, list)
+        else ()
+    )
+    return DeclaredCache(
+        key_prefix=key_prefix,
+        path=cache_path,
+        hash_files=hash_files,
+        extension=extension,
+    )
+
+
+@dataclass(frozen=True)
 class Declaration:
     """An extension's declaration file, read and judged.
 
@@ -384,6 +427,7 @@ class Declaration:
     path: Path
     description: str = ""
     tags: tuple[str, ...] = ()
+    ci_cache: DeclaredCache | None = None
     api_version: int = API_VERSION
     plugin: str = ""
     requires: tuple[str, ...] = ()
@@ -630,6 +674,7 @@ class DeclMeta:
     target_fragments: Mapping[str, tuple[DeclaredOutput, ...]]
     description: str = ""
     tags: tuple[str, ...] = ()
+    ci_cache: DeclaredCache | None = None
 
 
 _META_CACHE: dict[tuple[str, str, Path, str], DeclMeta] = {}
@@ -687,6 +732,7 @@ def declaration_meta(extension: str, package: str) -> DeclMeta | None:
         },
         description=str(identity.get("description", "")).strip(),
         tags=_parse_tags(identity.get("tags", ()), path),
+        ci_cache=_parse_ci_cache(data, extension=extension, path=path),
     )
     _META_CACHE[key] = found
     return found
@@ -1128,6 +1174,7 @@ def _read(
         env=reader.variables(data),
         governance=governance,
         platform_neutral=bool(data.get("ci", {}).get("platform-neutral", False)),
+        ci_cache=_parse_ci_cache(data, extension=extension, path=path),
     )
 
 
@@ -1274,7 +1321,7 @@ class _Reader:
         self, data: dict[str, Any], prefix: tuple[str, ...]
     ) -> tuple[TriggerContribution, ...]:
         """Parse ``[ci.triggers.<name>]`` declarations."""
-        from livery.forge import ConcurrencySpec, WorkflowRunFilter
+        from livery.ci import ConcurrencySpec, WorkflowRunFilter
         from livery.workshop._triggers import (
             DECLARED,
             EVENT_NAMES,
@@ -1380,13 +1427,16 @@ class _Reader:
 
     def ci_credentials(
         self, data: dict[str, Any], prefix: tuple[str, ...]
-    ) -> tuple[tuple[CredentialSpec, ...], tuple[OidcAudience, ...]]:
+    ) -> tuple[tuple[WorkshopCredentialSpec, ...], tuple[WorkshopOidcAudience, ...]]:
         """Parse ``[credentials.<name>]`` declarations."""
-        from livery.forge import CredentialSpec, OidcAudience
-        from livery.workshop._triggers import ACCESS_LEVELS
+        from livery.workshop._triggers import (
+            ACCESS_LEVELS,
+            WorkshopCredentialSpec,
+            WorkshopOidcAudience,
+        )
 
-        creds: list[CredentialSpec] = []
-        oidcs: list[OidcAudience] = []
+        creds: list[WorkshopCredentialSpec] = []
+        oidcs: list[WorkshopOidcAudience] = []
         for name, table in data.get("credentials", {}).items():
             cred_name = str(name)
             where = (*prefix, "credentials", cred_name)
@@ -1403,7 +1453,7 @@ class _Reader:
                     " use 'write' or 'admin'",
                 )
             creds.append(
-                CredentialSpec(
+                WorkshopCredentialSpec(
                     name=cred_name,
                     access=cast("AccessLevel", access),
                     reads_as=str(table.get("reads-as", "")),
@@ -1423,7 +1473,7 @@ class _Reader:
                         "must name the environment variable when audience is set",
                     )
                 oidcs.append(
-                    OidcAudience(
+                    WorkshopOidcAudience(
                         audience=audience,
                         reads_as=oidc_var,
                         extension=self.extension,
@@ -1433,11 +1483,11 @@ class _Reader:
 
     def ci_oidc(
         self, data: dict[str, Any], prefix: tuple[str, ...]
-    ) -> tuple[OidcAudience, ...]:
+    ) -> tuple[WorkshopOidcAudience, ...]:
         """Parse ``[ci.oidc.<name>]`` declarations."""
-        from livery.forge import OidcAudience
+        from livery.workshop._triggers import WorkshopOidcAudience
 
-        oidcs: list[OidcAudience] = []
+        oidcs: list[WorkshopOidcAudience] = []
         for name, table in data.get("ci", {}).get("oidc", {}).items():
             where = (*prefix, "ci", "oidc", str(name))
             audience = str(table.get("audience", "")).strip()
@@ -1447,7 +1497,7 @@ class _Reader:
             if not reads_as:
                 raise self.refuse((*where, "reads-as"), "must be a non-empty string")
             oidcs.append(
-                OidcAudience(
+                WorkshopOidcAudience(
                     audience=audience, reads_as=reads_as, extension=self.extension
                 )
             )
@@ -1457,10 +1507,14 @@ class _Reader:
         self, data: dict[str, Any], prefix: tuple[str, ...]
     ) -> tuple[HostContribution, ...]:
         """Parse ``[ci.hosts.<host>.<access>]`` declarations."""
-        from livery.forge import DEFAULT_CI_HOSTS, HostStepSpec
-        from livery.workshop._triggers import ACCESS_LEVELS, HostContribution
+        from livery.ci import DEFAULT_BACKENDS
+        from livery.workshop._triggers import (
+            ACCESS_LEVELS,
+            HostContribution,
+            HostStepSpec,
+        )
 
-        valid_hosts = set(DEFAULT_CI_HOSTS.values())
+        valid_hosts = set(DEFAULT_BACKENDS.values())
         found: list[HostContribution] = []
         for host_name, by_access in data.get("ci", {}).get("hosts", {}).items():
             host = str(host_name)
@@ -1500,7 +1554,7 @@ class _Reader:
                     )
                 found.append(
                     HostContribution(
-                        host=host,
+                        host=cast("CIHostKind", host),
                         access=access,
                         permissions=perms,
                         steps=tuple(steps),
@@ -1520,19 +1574,16 @@ class _Reader:
         extra_triggers: dict[str, Any] | None = None,
     ) -> JobContribution:
         """The job *entry* adds to *trigger*, its functions resolved."""
-        from livery.forge import (
-            DEFAULT_CI_HOSTS,
-            ConcurrencySpec,
-            HostStepSpec,
-            OidcAudience,
-        )
+        from livery.ci import DEFAULT_BACKENDS, ConcurrencySpec
         from livery.workshop._triggers import (
             ACCESS_LEVELS,
             DECLARED,
             Entry,
             HostContribution,
+            HostStepSpec,
             Job,
             JobContribution,
+            WorkshopOidcAudience,
             contributed_jobs,
             judges_refusal,
             trigger_has_job,
@@ -1586,7 +1637,7 @@ class _Reader:
         oidc_list: list[OidcAudience] = []
         for oidc_tbl in entry.get("oidc") or ():
             oidc_list.append(
-                OidcAudience(
+                WorkshopOidcAudience(
                     audience=str(oidc_tbl.get("audience", "")),
                     reads_as=str(oidc_tbl.get("reads-as", "")),
                     extension=self.extension,
@@ -1603,7 +1654,7 @@ class _Reader:
         except Exception as err:
             raise self.refuse((*where, "access"), str(err)) from err
 
-        valid_hosts = set(DEFAULT_CI_HOSTS.values())
+        valid_hosts = set(DEFAULT_BACKENDS.values())
         hosts_raw = tuple(str(h) for h in entry.get("hosts", ()))
         for host in hosts_raw:
             if host not in valid_hosts:
@@ -3840,6 +3891,11 @@ def destination_specs_of(
             where=f"[destinations.providers.{name}.options]",
             path=path,
         )
+        extra_kwargs: dict[str, Any] = {}
+        if "host_native" in DestinationProviderSpec.__dataclass_fields__:
+            extra_kwargs["host_native"] = str(
+                table.get("host-native", "") or ""
+            ).strip()
         providers.append(
             DestinationProviderSpec(
                 name=name,
@@ -3856,6 +3912,7 @@ def destination_specs_of(
                 vars=vars_tuple,
                 options=opt_specs,
                 extension=extension,
+                **extra_kwargs,
             )
         )
     return tuple(kinds), tuple(providers)

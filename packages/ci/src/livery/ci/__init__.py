@@ -75,6 +75,7 @@ if TYPE_CHECKING:
     from livery.ci._ir import PullRequestTrigger as PullRequestTrigger
     from livery.ci._ir import PushTrigger as PushTrigger
     from livery.ci._ir import ScheduleTrigger as ScheduleTrigger
+    from livery.ci._ir import SetupUvSpec as SetupUvSpec
     from livery.ci._ir import Step as Step
     from livery.ci._ir import StepSpec as StepSpec
     from livery.ci._ir import TriggerSpec as TriggerSpec
@@ -159,6 +160,7 @@ __all__ = [
     "RunnerRef",
     "ScheduleTrigger",
     "SecretRef",
+    "SetupUvSpec",
     "Step",
     "StepOutputRef",
     "StepSpec",
@@ -243,6 +245,7 @@ _EXPORTS: dict[str, str] = {
     "RunnerRef": "livery.ci._expr",
     "ScheduleTrigger": "livery.ci._ir",
     "SecretRef": "livery.ci._expr",
+    "SetupUvSpec": "livery.ci._ir",
     "Step": "livery.ci._ir",
     "StepOutputRef": "livery.ci._expr",
     "StepSpec": "livery.ci._ir",

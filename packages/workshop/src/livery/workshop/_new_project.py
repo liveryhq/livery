@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime
 import re
 import tempfile
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
@@ -630,7 +631,7 @@ def _finish(
         # The protocol initialises a created repository with a default
         # branch, so the birth history replaces that init commit; the
         # repository is seconds old and this checkout is its author.
-        _git(root, "push", "-q", "--force", "-u", "origin", "main", env=push_env)
+        _push_created_default_branch(root, push_env=push_env)
         print("  pushed: main")
     else:
         pushed = git.call(root, "push", "-q", "-u", "origin", "main", env=push_env)
@@ -713,6 +714,28 @@ def _add_extension(root: Path, extension: str) -> None:
         print(line)
     for changed in reapply(root):
         print(f"  rendered: {changed}")
+
+
+def _push_created_default_branch(
+    root: Path,
+    *,
+    push_env: Mapping[str, str] | None = None,
+    attempts: int = 10,
+    delay: float = 0.5,
+) -> None:
+    """Force-push initial birth ``main``, absorbing GitLab unprotect cache lag."""
+    attempt = 0
+    while True:
+        pushed = git.call(
+            root, "push", "-q", "--force", "-u", "origin", "main", env=push_env
+        )
+        if pushed.code == 0:
+            return
+        detail = f"{pushed.stdout}{pushed.stderr}"
+        attempt += 1
+        if "protected branch" not in detail or attempt >= attempts:
+            fail(f"git push -q --force -u origin main exited {pushed.code}:\n{detail}")
+        time.sleep(delay)
 
 
 def _pushed_by_us(root: Path, clone_url: str) -> bool:
