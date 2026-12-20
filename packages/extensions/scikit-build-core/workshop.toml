@@ -61,7 +61,7 @@ kind = "test"
 floor = "0.5.1"
 
 [coverage]
-floor = 99.5
+floor = 100
 
 [docs]
 name = "workshop.extensions.scikit-build-core"
