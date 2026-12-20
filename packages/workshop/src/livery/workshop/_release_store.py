@@ -208,20 +208,23 @@ def sign_manifest_ssh(
 
     with tempfile.TemporaryDirectory(prefix="livery-release-sign-") as tmpdir:
         tmp_path = Path(tmpdir)
+        key_path = tmp_path / "release_signing_key"
         if existing_path is not None:
-            key_path = existing_path
+            raw_material = existing_path.read_text(encoding="utf-8")
+            if secret_obj is None:
+                secret_obj = Secret(raw_material)
         else:
             assert secret_obj is not None
-            key_path = tmp_path / "release_signing_key"
-            normalised = secret_obj.reveal().replace("\r\n", "\n")
-            if not normalised.endswith("\n"):
-                normalised += "\n"
-            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                os.write(fd, normalised.encode("utf-8"))
-            finally:
-                os.close(fd)
-            _lock_private_key_permissions(key_path)
+            raw_material = secret_obj.reveal()
+        normalised = raw_material.replace("\r\n", "\n")
+        if not normalised.endswith("\n"):
+            normalised += "\n"
+        fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, normalised.encode("utf-8"))
+        finally:
+            os.close(fd)
+        _lock_private_key_permissions(key_path)
 
         payload_path = tmp_path / RELEASE_MANIFEST_ASSET
         payload_path.write_bytes(manifest_bytes)
