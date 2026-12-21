@@ -587,6 +587,7 @@ def _emit_gitlab_child_pipeline(
         _gitlab_tags_for,
         _setup_step,
         _standard_cache_steps,
+        _workshop_config_steps,
         static_tool_subset,
     )
 
@@ -601,6 +602,7 @@ def _emit_gitlab_child_pipeline(
         static_mode, static_tools, static_hash = static_tool_subset(root)
         s_steps: list[Any] = [
             _checkout_step(facts, fetch="full"),
+            *_workshop_config_steps(facts, "gitlab-ci"),
             *_standard_cache_steps(
                 "gitlab-ci", tool_mode=static_mode, tool_subset_hash=static_hash
             ),
@@ -674,6 +676,7 @@ def _emit_gitlab_child_pipeline(
             shard_flag = f" --shard={shard_str}" if shard_str else ""
             t_steps: list[Any] = [
                 _checkout_step(facts, fetch="full"),
+                *_workshop_config_steps(facts, "gitlab-ci"),
                 *_standard_cache_steps(
                     "gitlab-ci",
                     tool_mode="subset" if sync_tools_str else "none",
@@ -720,6 +723,7 @@ def _emit_gitlab_child_pipeline(
 
     gate_steps: list[Any] = [
         _checkout_step(facts, fetch="full"),
+        *_workshop_config_steps(facts, "gitlab-ci"),
         *_gitlab_push_steps("gitlab-ci", writes=True),
         *_standard_cache_steps("gitlab-ci", tool_mode="none"),
         _setup_step(
