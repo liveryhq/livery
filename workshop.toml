@@ -246,7 +246,6 @@ provider = "cloudflare-workers"
 path = ".workshop/observatory/dist"
 build-task = "observatory.build"
 inputs = [
-    "packages/extensions/observatory/**",
     ".github/workflows/*.yml",
 ]
 

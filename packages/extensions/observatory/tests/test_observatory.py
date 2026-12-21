@@ -177,6 +177,7 @@ def _sample_metrics() -> list[dict[str, Any]]:
                     "complete": True,
                     "conclusion": "success",
                     "wall_ms": 590000.0,
+                    "steps": [{"name": "Test leg", "ms": 530000.0}],
                 },
                 "test (macos-latest, 3.14, 2of2)": {
                     "complete": True,
@@ -187,6 +188,7 @@ def _sample_metrics() -> list[dict[str, Any]]:
                     "complete": True,
                     "conclusion": "success",
                     "wall_ms": 310000.0,
+                    "steps": [{"name": "Test leg", "ms": 270000.0}],
                 },
                 "test (windows-latest, 3.14, 2of2)": {
                     "complete": True,
@@ -747,6 +749,93 @@ def test_cross_forge_detection_and_self_hosted_rates(
     assert snap_explicit_forge["forge_url"] == "https://code.example.org"
     assert snap_explicit_forge["self_hosted"] is True
 
+    # 6. PR title fetching across GitHub / Gitea / GitLab + batch formatting
+    from livery.extensions.observatory._snapshot import _fetch_pr_titles
+
+    assert _fetch_pr_titles("github", "https://github.com", "noslash") == {}
+
+    seen_urls: list[tuple[str, dict[str, str]]] = []
+    next_payload: Any = [
+        "not-a-dict",
+        {"number": 0, "title": "bad"},
+        {"number": 102, "title": "feat: " + ("x" * 70)},
+        {"number": 91, "title": "fix: batch item a"},
+        {"number": 92, "title": "chore: batch item b"},
+        {"iid": 77, "title": "feat: gitlab mr"},
+    ]
+
+    class _FakeResp:
+        def __init__(self, body: Any) -> None:
+            self._raw = json.dumps(body).encode("utf-8")
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return self._raw
+
+    def _fake_urlopen(req: Any, timeout: float = 4.0) -> _FakeResp:
+        assert timeout > 0
+        seen_urls.append((req.full_url, dict(req.header_items())))
+        if "raise.example" in req.full_url:
+            raise OSError("offline")
+        return _FakeResp(next_payload)
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.urllib.request.urlopen",
+        _fake_urlopen,
+    )
+    monkeypatch.setenv("FORGE_TOKEN", "tok-123")
+    gh_titles = _fetch_pr_titles("github", "https://github.com", "liveryhq/livery")
+    assert 102 in gh_titles
+    gh_ent = _fetch_pr_titles("github", "https://ghe.example.com", "liveryhq/livery")
+    assert 91 in gh_ent
+    gt_titles = _fetch_pr_titles("gitea", "http://127.0.0.1:3000", "acme/demo")
+    assert 92 in gt_titles
+    gl_titles = _fetch_pr_titles("gitlab", "https://gitlab.com", "acme/demo")
+    assert gl_titles == {77: "feat: gitlab mr"}
+
+    monkeypatch.delenv("FORGE_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GITLAB_TOKEN", raising=False)
+    assert _fetch_pr_titles("gitea", "http://127.0.0.1:3000", "acme/demo")[91]
+    assert _fetch_pr_titles("gitlab", "https://gitlab.com", "acme/demo")[77]
+    assert _fetch_pr_titles("github", "https://raise.example", "acme/demo") == {}
+    next_payload = {"not": "a-list"}
+    assert _fetch_pr_titles("github", "https://github.com", "acme/demo") == {}
+
+    titled_snap = collect_observatory_snapshot(
+        root,
+        offline=True,
+        metrics_rows=[
+            *_sample_metrics(),
+            {
+                "run": "9999",
+                "title": "chore: explicit row title",
+                "verdict": "green",
+                "workflow": "ci",
+                "jobs": {"plan": {"complete": True, "wall_ms": 5000.0}},
+            },
+        ],
+        batches_rows=[
+            {
+                "batch_id": "b1",
+                "branch": "livery-queue/batch-1",
+                "members": [91, 92],
+            }
+        ],
+        queue_state={},
+        pr_titles=gh_titles,
+    )
+    r_single = next(r for r in titled_snap["runs"] if r["number"] == 102)
+    assert r_single["pr_title"].startswith("feat: xxxx")
+    assert "…" in r_single["label"]
+    r_batch = next(r for r in titled_snap["runs"] if r["is_batch"])
+    assert r_batch["pr_title"] == "#91 fix: batch item a; #92 chore: batch item b"
+
 
 def test_online_remote_snapshot_and_update_index(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -807,6 +896,8 @@ def test_render_html_and_build_site(tmp_path: Path) -> None:
     html_text = render_observatory_html(snap)
     assert "Workflows &amp; Shards" in html_text
     assert "Lifecycle Flow" in html_text
+    assert 'id="diagramSplit"' in html_text
+    assert "Dock: Below" in html_text
     assert "</script><script>alert(1)" not in html_text
     assert "<\\/script>" in html_text
     for jargon in ("StepOutputRef", "PipelineSpec", "WorkflowSpec", "JobSpec"):

@@ -238,6 +238,7 @@ def _facts(root: Path, everything: tuple[Trigger, ...] | None = None) -> dict[st
         "python_versions": python_matrix(root),
         "gate_pythons": gate_pythons(root),
         "uv_pin": locked_uv_version(root),
+        "uv_external_hash": _uv_external_hash(root),
         "installs": job_installs(root, everything),
         "job_runners": job_runners(root, everything),
         "env_keys": sorted(parse_env_file(root / ".repo.env")),
@@ -1178,6 +1179,21 @@ def _extension_caches(
     return tuple(caches)
 
 
+def _uv_external_hash(root: Path | None) -> str:
+    """Return 16-hex SHA-256 of third-party PyPI distributions in ``root / uv.lock``."""
+    if root is None:
+        return ""
+    lock_file = root / "uv.lock"
+    if not lock_file.is_file():
+        return ""
+    from livery.workshop._root_attribution import uv_external_lock_hash
+
+    try:
+        return uv_external_lock_hash(lock_file.read_text(encoding="utf-8"))
+    except OSError:
+        return ""
+
+
 def _standard_cache_steps(
     host_kind: CIHostKind,
     *,
@@ -1204,6 +1220,11 @@ def _standard_cache_steps(
         if host_kind == "gitlab-ci"
         else FormatExpr((RunnerRef("temp"), "/uv-cache"))
     )
+    uv_ext_hash = (
+        str(facts.get("uv_external_hash", "") or "") if facts is not None else ""
+    )
+    uv_key_tail: ExprValue = uv_ext_hash if uv_ext_hash else HashFiles(("uv.lock",))
+    uv_key_files: tuple[str, ...] = () if uv_ext_hash else ("uv.lock",)
     steps.append(
         CacheSpec(
             paths=(uv_path,),
@@ -1214,14 +1235,14 @@ def _standard_cache_steps(
                     "-",
                     RunnerRef("arch"),
                     "-",
-                    HashFiles(("uv.lock",)),
+                    uv_key_tail,
                 )
             ),
             restore_keys=(
                 FormatExpr(("uv-", RunnerRef("os"), "-", RunnerRef("arch"), "-")),
             ),
             mode=cache_mode,
-            key_files=("uv.lock",),
+            key_files=uv_key_files,
             name="Cache uv",
         )
     )
@@ -1560,12 +1581,16 @@ def _destination_watch_paths(
     host_kind: CIHostKind,
 ) -> tuple[str, ...]:
     """Compile and compact ``paths:`` for a push-triggered destination workflow."""
-    paths: list[str] = [
-        "workshop.toml",
-        "uv.lock",
-        "toolroom.lock",
-        _self_workflow_path(host_kind, trigger.workflow),
-    ]
+    has_ext_uv_hash = bool(_uv_external_hash(root))
+    paths: list[str] = ["workshop.toml"]
+    if not has_ext_uv_hash:
+        paths.append("uv.lock")
+    paths.extend(
+        [
+            "toolroom.lock",
+            _self_workflow_path(host_kind, trigger.workflow),
+        ]
+    )
     for job in trigger.jobs:
         pin = _pin_path_for_job(root, job)
         if pin:
@@ -1604,10 +1629,20 @@ def _destination_watch_paths(
                     "packages/**/workshop.toml",
                 ]
             )
-        elif norm:
+        elif norm or dest.build_task:
+            from livery.workshop._packages import discover_packages
+            from livery.workshop._root_attribution import (
+                owner_package_for_build_task,
+            )
             from livery.workshop._triggers import _owner_buildable_package
 
-            owner = _owner_buildable_package(root, norm)
+            owner = _owner_buildable_package(root, norm) if norm else ""
+            if not owner and dest.build_task:
+                try:
+                    pkgs = discover_packages(root)
+                except ValueError:
+                    pkgs = ()
+                owner = owner_package_for_build_task(root, dest.build_task, pkgs)
             if owner:
                 for rel in _transitive_package_paths(root, owner):
                     paths.append(f"{rel}/**")
@@ -2442,11 +2477,20 @@ def _compile_warm_cache_workflow(
     runner_labels = facts.get("runner_labels") or {}
     gate_py = list(facts.get("gate_pythons", ["3.14"]))
     timeout = facts.get("timeout_minutes")
-    watch = (
-        "uv.lock",
-        "toolroom.lock",
-        "setup.sh",
-        _self_workflow_path(host_kind, "warm-cache.yml"),
+    uv_ext_hash = str(facts.get("uv_external_hash", "") or "")
+    watch: tuple[str, ...] = (
+        (
+            "toolroom.lock",
+            "setup.sh",
+            _self_workflow_path(host_kind, "warm-cache.yml"),
+        )
+        if uv_ext_hash
+        else (
+            "uv.lock",
+            "toolroom.lock",
+            "setup.sh",
+            _self_workflow_path(host_kind, "warm-cache.yml"),
+        )
     )
 
     if host_kind == "gitlab-ci":

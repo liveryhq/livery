@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import re
 import tomllib
+import urllib.parse
+import urllib.request
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -152,6 +156,65 @@ def _resolve_forge_info(
         host not in cloud_hosts and explicit_url != "https://github.com"
     )
     return kind, base_url, self_hosted
+
+
+def _fetch_pr_titles(
+    forge_kind: str,
+    forge_url: str,
+    slug: str,
+) -> dict[int, str]:
+    """Fetch recent pull/merge request titles from *forge_url* (fail-open)."""
+    if "/" not in slug:
+        return {}
+    headers: dict[str, str] = {"User-Agent": "livery-observatory/0.1"}
+    if forge_kind == "gitlab":
+        enc = urllib.parse.quote(slug, safe="")
+        url = f"{forge_url}/api/v4/projects/{enc}/merge_requests?state=all&per_page=100"
+        tok = (
+            os.environ.get("FORGE_TOKEN") or os.environ.get("GITLAB_TOKEN") or ""
+        ).strip()
+        if tok:
+            headers["PRIVATE-TOKEN"] = tok
+        num_key = "iid"
+    elif forge_kind == "gitea":
+        url = f"{forge_url}/api/v1/repos/{slug}/pulls?state=all&limit=50"
+        tok = (os.environ.get("FORGE_TOKEN") or "").strip()
+        if tok:
+            headers["Authorization"] = f"token {tok}"
+        num_key = "number"
+    else:
+        api_base = (
+            "https://api.github.com"
+            if forge_url == "https://github.com"
+            else f"{forge_url}/api/v3"
+        )
+        url = f"{api_base}/repos/{slug}/pulls?state=all&per_page=100"
+        headers["Accept"] = "application/vnd.github+json"
+        tok = (
+            os.environ.get("FORGE_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+        ).strip()
+        if tok:
+            headers["Authorization"] = f"Bearer {tok}"
+        num_key = "number"
+
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return {}
+
+    if not isinstance(payload, list):
+        return {}
+    titles: dict[int, str] = {}
+    for item in payload:
+        if not isinstance(item, Mapping):
+            continue
+        num = item.get(num_key)
+        title = str(item.get("title") or "").strip()
+        if isinstance(num, int) and not isinstance(num, bool) and num > 0 and title:
+            titles[num] = title
+    return titles
 
 
 def _package_health(
@@ -424,23 +487,41 @@ def _extract_os_leg(jobs: Mapping[str, Any], os_prefix: str) -> dict[str, Any] |
                 sj.get("wall_ms") or item.get("total_ms") or base.get("wall_ms") or 0.0
             )
             sh_conc = str(sj.get("conclusion") or conclusion or "success")
+            sh_steps = [
+                {
+                    "name": str(s.get("name") or ""),
+                    "ms": round(float(s.get("ms") or 0.0)),
+                }
+                for s in (sj.get("steps") or [])
+                if isinstance(s, Mapping) and float(s.get("ms") or 0.0) > 0
+            ][:6]
             shards_out.append(
                 {
                     "shard": sh_id,
                     "items": int(item.get("items") or 0),
                     "wall_ms": round(wall),
                     "conclusion": sh_conc,
+                    "steps": sh_steps,
                 }
             )
     elif shard_jobs:
         for sh_id in sorted(shard_jobs):
             sj = shard_jobs[sh_id]
+            sh_steps = [
+                {
+                    "name": str(s.get("name") or ""),
+                    "ms": round(float(s.get("ms") or 0.0)),
+                }
+                for s in (sj.get("steps") or [])
+                if isinstance(s, Mapping) and float(s.get("ms") or 0.0) > 0
+            ][:6]
             shards_out.append(
                 {
                     "shard": sh_id,
                     "items": 0,
                     "wall_ms": round(float(sj.get("wall_ms") or 0.0)),
                     "conclusion": str(sj.get("conclusion") or conclusion or "success"),
+                    "steps": sh_steps,
                 }
             )
 
@@ -533,6 +614,7 @@ def _transform_metrics_row(
     batches_by_branch: Mapping[str, Mapping[str, Any]],
     rates: ObservatoryRates,
     has_queue: bool,
+    pr_titles: Mapping[int, str] = {},
 ) -> dict[str, Any] | None:
     workflow = str(row.get("workflow") or "")
     if workflow and not (workflow.endswith("ci.yml") or workflow == "ci"):
@@ -660,10 +742,25 @@ def _transform_metrics_row(
     when_str = str(row.get("created_at") or row.get("when") or "")[:16].replace(
         "T", " "
     )
-    title = str(row.get("title") or f"{head_tag} ({profile_desc})")
-    label = (
-        f"{head_tag} — {status_word} in {_fmt_short_ms(total_wall_ms)} ({profile_desc})"
-    )
+    pr_title = str(row.get("title") or "").strip()
+    if not pr_title:
+        if is_batch and len(members) > 1:
+            parts = [f"#{m} {pr_titles[m]}" for m in members if m in pr_titles]
+            pr_title = "; ".join(parts)
+        elif pr_num > 0:
+            pr_title = pr_titles.get(pr_num, "")
+    title = pr_title or f"{head_tag} ({profile_desc})"
+    if pr_title:
+        short_t = (pr_title[:62] + "…") if len(pr_title) > 63 else pr_title
+        label = (
+            f"{head_tag}: {short_t} — {status_word} in"
+            f" {_fmt_short_ms(total_wall_ms)} ({profile_desc})"
+        )
+    else:
+        label = (
+            f"{head_tag} — {status_word} in"
+            f" {_fmt_short_ms(total_wall_ms)} ({profile_desc})"
+        )
 
     chain = [
         {
@@ -691,6 +788,7 @@ def _transform_metrics_row(
         "run_id": run_id,
         "number": pr_num or (members[0] if members else 0),
         "batch_members": members or ([pr_num] if pr_num else []),
+        "pr_title": pr_title,
         "label": label,
         "title": title,
         "when": when_str,
@@ -828,6 +926,7 @@ def collect_observatory_snapshot(
     metrics_rows: Sequence[Mapping[str, Any]] | None = None,
     batches_rows: Sequence[Mapping[str, Any]] | None = None,
     queue_state: Mapping[str, Any] | None = None,
+    pr_titles: Mapping[int, str] | None = None,
 ) -> dict[str, Any]:
     """Compile a plain-language Observatory telemetry & topology snapshot for *root*."""
     cfg = config if config is not None else read_observatory_config(root)
@@ -879,6 +978,12 @@ def collect_observatory_snapshot(
             }
         )
 
+    eff_pr_titles: Mapping[int, str] = (
+        pr_titles
+        if pr_titles is not None
+        else ({} if offline else _fetch_pr_titles(forge_kind, forge_url, slug))
+    )
+
     runs: list[dict[str, Any]] = []
     latest_cov: dict[str, float] = {}
     for m_row in eff_metrics:
@@ -897,6 +1002,7 @@ def collect_observatory_snapshot(
             batches_by_branch=batches_by_branch,
             rates=eff_rates,
             has_queue=has_queue,
+            pr_titles=eff_pr_titles,
         )
         if transformed is not None:
             runs.append(transformed)
@@ -1032,7 +1138,7 @@ def update_observatory_index(
             snap = collect_observatory_snapshot(
                 root,
                 config=cfg,
-                offline=True,
+                offline=False,
                 metrics_rows=m_rows,
                 batches_rows=b_rows,
                 queue_state=q_state,

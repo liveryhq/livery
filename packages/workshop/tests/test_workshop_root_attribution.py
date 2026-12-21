@@ -5,13 +5,16 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from livery.workshop._graph import affected_from_paths
+from livery.workshop._graph import affected_from_paths, classify_pr_changes
 from livery.workshop._packages import discover_packages
 from livery.workshop._root_attribution import (
     Delta,
     explained,
     lock_affected,
+    owner_package_for_build_task,
     package_delta,
+    uv_external_lock_hash,
+    workshop_toml_affected,
 )
 
 
@@ -223,3 +226,120 @@ def test_removing_a_package_affects_nothing_else(tmp_path: Path) -> None:
     assert delta.removed == (("packages/b", "acme-b"),)
     scope = affected_from_paths(root, discover_packages(root), paths, before=before)
     assert scope is not None and scope.packages == ()
+
+
+def test_uv_external_lock_hash_ignores_internal_workspace_member_changes() -> None:
+    assert uv_external_lock_hash("") == ""
+    assert uv_external_lock_hash("not toml [") == ""
+    only_internal = _lockfile(
+        _root("acme-a"),
+        _entry("acme-a", "0.1.0", '{ editable = "packages/a" }'),
+        members='"acme-a"',
+    )
+    assert uv_external_lock_hash(only_internal) == ""
+
+    base_lock = _lockfile(*BASE)
+    h1 = uv_external_lock_hash(base_lock)
+    assert len(h1) == 16
+
+    # Adding an editable workspace member or bumping an internal version
+    # leaves the external hash invariant.
+    with_new_member = _lockfile(
+        _root("acme-a", "acme-b", "acme-c", "pytest"),
+        _entry("acme-a", "0.2.0", '{ editable = "packages/a" }', "six"),
+        BASE[2],
+        _entry("acme-c", "0.1.0", '{ editable = "packages/c" }', "six"),
+        BASE[3],
+        BASE[4],
+        members='"acme-a", "acme-b", "acme-c"',
+    )
+    assert uv_external_lock_hash(with_new_member) == h1
+
+    # Upgrading an external PyPI package changes the external hash
+    upgraded_ext = base_lock.replace(
+        'name = "six"\nversion = "1.16.0"', 'name = "six"\nversion = "1.17.0"'
+    )
+    assert uv_external_lock_hash(upgraded_ext) != h1
+
+
+def test_destination_build_task_and_extension_delta_narrow_to_platform_neutral(
+    tmp_path: Path,
+) -> None:
+    root, _seed = _workspace(tmp_path)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cloudflare"]\n\n'
+        '[cloudflare]\naccount-id = "acct-123"\n',
+        encoding="utf-8",
+    )
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "enable cloudflare")
+    before = _git(root, "rev-parse", "HEAD")
+
+    ext_dir = root / "packages" / "extensions" / "obs"
+    decl_dir = ext_dir / "src" / "acme" / "extensions" / "obs"
+    decl_dir.mkdir(parents=True)
+    (ext_dir / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "acme-extensions-obs"\n'
+        "[ci]\nplatform-neutral = true\n",
+        encoding="utf-8",
+    )
+    (ext_dir / "pyproject.toml").write_text(
+        '[project]\nname = "acme-extensions-obs"\n'
+        '[project.entry-points."livery.workshop.extensions"]\n'
+        'obs = "acme.extensions.obs"\n',
+        encoding="utf-8",
+    )
+    (decl_dir / "extension.toml").write_text(
+        '[extension]\ndescription = "obs"\napi-version = 1\n'
+        'plugin = "acme.extensions.obs"\n',
+        encoding="utf-8",
+    )
+    (decl_dir / "mod.py").write_text("X = 1\n", encoding="utf-8")
+
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cloudflare", "obs"]\n\n'
+        '[cloudflare]\naccount-id = "acct-123"\n\n'
+        '[[destinations.site]]\nname = "obs"\nprovider = "cloudflare-workers"\n'
+        'path = ".workshop/obs/dist"\nbuild-task = "obs.build"\n\n'
+        '[destinations.site.options]\nscript = "obs-worker"\n',
+        encoding="utf-8",
+    )
+    (root / "pyproject.toml").write_text(
+        'members = ["packages/a", "packages/extensions/obs"]\nline-length = 88\n',
+        encoding="utf-8",
+    )
+    wf_dir = root / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "deploy-obs.yml").write_text("name: deploy-obs\n", encoding="utf-8")
+
+    pkgs = discover_packages(root)
+    assert (
+        owner_package_for_build_task(root, "obs.build", pkgs)
+        == "packages/extensions/obs"
+    )
+    assert owner_package_for_build_task(root, "", pkgs) == ""
+    assert owner_package_for_build_task(root, "unknown.task", pkgs) == ""
+
+    paths = _paths(root, before)
+    scope = affected_from_paths(root, pkgs, paths, before=before)
+    assert scope is not None
+    assert [p.path for p in scope.packages] == ["packages/extensions/obs"]
+
+    narrowing = classify_pr_changes(root, pkgs, paths, before=before)
+    assert narrowing.tier == "platform-neutral"
+    assert narrowing.single_runner is True
+
+    # Unattributable destination change widens to None (full workspace)
+    assert (
+        workshop_toml_affected(
+            root,
+            "[workspace]\n",
+            (
+                "[workspace]\n[[destinations.site]]\n"
+                'name = "mystery"\npath = ".workshop/x"\n'
+            ),
+            Delta((), ()),
+            pkgs,
+        )
+        is None
+    )

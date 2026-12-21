@@ -74,7 +74,7 @@ html[data-theme="dark"] {
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; scrollbar-gutter: stable; scroll-padding-top: 4.5rem; }
 body {
   margin: 0;
   background: var(--bg);
@@ -120,7 +120,7 @@ button, input, select { font: inherit; color: inherit; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 1.5rem;
 }
 
 .brand-group {
@@ -172,6 +172,7 @@ button, input, select { font: inherit; color: inherit; }
   display: none;
   align-items: center;
   gap: 1.35rem;
+  margin-left: auto;
   font-size: 0.875rem;
   color: var(--muted);
 }
