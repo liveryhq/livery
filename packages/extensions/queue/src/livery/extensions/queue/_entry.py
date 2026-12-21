@@ -43,6 +43,8 @@ from livery.forge import (
 from livery.workshop import (
     FollowTimedOut,
     Pending,
+    configure_ci_git_push_token,
+    connect_role_github_app,
     follow,
     forge_token,
     load_contract_unjudged,
@@ -151,6 +153,10 @@ def _isolated_context(
         fail("workshop.toml [forge] must carry kind and owner")
     url = _resolve_forge_url(kind, contract_url, env)
     owner, name = _resolve_repo_coords(root, contract_owner, env)
+    app_forge, _app_var = connect_role_github_app(root, "automation", repo=name)
+    if app_forge is not None:
+        configure_ci_git_push_token(root, app_forge.token)
+        return app_forge, app_forge.repository(owner, name), cfg
     token, _var = forge_token(kind, url)
     forge = _connect_forge(kind, url, token or None)
     return forge, forge.repository(owner, name), cfg

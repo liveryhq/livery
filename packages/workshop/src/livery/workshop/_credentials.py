@@ -547,7 +547,7 @@ def _read_pem_from_stdin(name: str, secret: str) -> str:
         return sys.stdin.read()
     print(
         f"Paste PEM private key for {name} ({secret}), then press Ctrl-D"
-        " (or pass --key-file <path>):"
+        " (or pass --key-file=<path>):"
     )
     lines: list[str] = []
     while True:

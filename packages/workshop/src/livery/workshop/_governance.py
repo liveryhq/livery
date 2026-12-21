@@ -14,6 +14,7 @@ forge-specific knowledge in their head.
 from __future__ import annotations
 
 import json
+import os
 import re
 import tomllib
 from collections.abc import Mapping, Sequence
@@ -1796,6 +1797,7 @@ def place_secret(
     if not target_env:
         target_env = secret_environment_map(root).get(cleaned, "")
 
+    used_default_admin = forge is None and repo is None
     if forge is None or repo is None:
         from livery.workshop._forge_lane import admin_forge, admin_repository
 
@@ -1804,11 +1806,64 @@ def place_secret(
         repo = repo or resolved_repo
         forge = forge or resolved_forge
 
-    if repo_scope:
+    def _configure_with_desk_fallback(config_obj: RepoConfig, label: str) -> None:
+        from livery.workshop._tokens import in_ci
+
+        assert repo is not None and forge is not None
         try:
-            repo.configure(RepoConfig(secrets={cleaned: value}))
+            repo.configure(config_obj)
+            return
         except (Unsupported, ForgeError) as error:
-            fail(f"failed to store secret {cleaned}:\n{error}")
+            is_pat_403 = (
+                isinstance(error, ForgeError)
+                and error.status == 403
+                and "Resource not accessible by personal access token" in str(error)
+            )
+            if used_default_admin and kind == "github" and is_pat_403 and not in_ci():
+                from livery.forge import GithubForge
+                from livery.workshop._forge_lane import forge_repository
+
+                forge_tbl = contract.get("forge") or {}
+                owner_name = str(forge_tbl.get("owner", "")).strip()
+                url_val = str(forge_tbl.get("url", "")).strip()
+                saved_gh_tok = os.environ.pop("GITHUB_TOKEN", None)
+                try:
+                    cli_forge = GithubForge.connect(url=url_val)
+                except ForgeError:
+                    cli_forge = None
+                finally:
+                    if saved_gh_tok is not None:
+                        os.environ["GITHUB_TOKEN"] = saved_gh_tok
+                if (
+                    cli_forge is not None
+                    and owner_name
+                    and cli_forge.token
+                    and cli_forge.token != getattr(forge, "token", "")
+                ):
+                    try:
+                        cli_repo = cli_forge.repository(
+                            owner_name, forge_repository(root)
+                        )
+                        cli_repo.configure(config_obj)
+                        print(
+                            "  note: FORGE_ADMIN_TOKEN lacked Secrets/Environments"
+                            " permission; stored secret via `gh auth token`"
+                        )
+                        return
+                    except (Unsupported, ForgeError):
+                        pass
+                fail(
+                    f"failed to store {label}:\n{error}\n"
+                    "  hint: grant 'Secrets: Read and write' and"
+                    " 'Environments: Read and write' on FORGE_ADMIN_TOKEN, or"
+                    " sign in with `gh auth login`"
+                )
+            fail(f"failed to store {label}:\n{error}")
+
+    if repo_scope:
+        _configure_with_desk_fallback(
+            RepoConfig(secrets={cleaned: value}), f"secret {cleaned}"
+        )
         return f"{cleaned}: stored at repository scope"
 
     if not forge.supports("scoped_secrets"):
@@ -1834,10 +1889,7 @@ def place_secret(
         environments=(EnvironmentConfig(name=env_key, protected_branches_only=True),),
         environment_secrets={env_key: {cleaned: value}},
     )
-    try:
-        repo.configure(cfg)
-    except (Unsupported, ForgeError) as error:
-        fail(f"failed to store scoped secret {cleaned}:\n{error}")
+    _configure_with_desk_fallback(cfg, f"scoped secret {cleaned}")
 
     if kind == "gitlab":
         return f"{cleaned}: stored as protected CI variable (protected=True)"

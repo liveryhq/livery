@@ -2185,7 +2185,9 @@ def _stamp_green_tree(
 
     stamp_legs = sorted(actually_proved | carried_legs)
     if not stamp_legs:
-        if narrowed_plan is not None and narrowed_plan.skip_check:
+        if narrowed_plan is not None and (
+            narrowed_plan.skip_check or not narrowed_plan.run_test
+        ):
             print(
                 f"  proved: tree {tree_id[:12]} not stamped"
                 " (merge base tree is not proved for unrun legs)"

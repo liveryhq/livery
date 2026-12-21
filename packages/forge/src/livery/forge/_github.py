@@ -311,6 +311,7 @@ class GithubForge:
         token: str,
         opener: Opener | None = None,
         token_provider: Callable[[], str] | None = None,
+        bot_login: str = "",
     ) -> None:
         """Bind the client to *api_base* with *token* or a live *token_provider*."""
         base_headers = {
@@ -319,6 +320,7 @@ class GithubForge:
         }
         self._token = token
         self._token_provider = token_provider
+        self._bot_login = bot_login.strip()
         if token_provider is not None:
 
             def _dynamic_headers() -> dict[str, str]:
@@ -431,11 +433,21 @@ class GithubForge:
             token=minted.token,
             opener=opener,
             token_provider=lambda: auth.mint_token(owner, repo, role=typed_role).token,
+            bot_login=minted.bot_login,
         )
 
     def whoami(self) -> str:
-        """The authenticated user's login name (``GET /user``)."""
-        data = self._client.request("/user")
+        """The authenticated user's (or GitHub App bot's) login name."""
+        if self._bot_login:
+            return self._bot_login
+        try:
+            data = self._client.request("/user")
+        except ForgeError as error:
+            if error.status == 403 and "Resource not accessible by integration" in str(
+                error
+            ):
+                return "github-actions[bot]"
+            raise
         return str(data.get("login", ""))
 
     def server_version(self) -> str:

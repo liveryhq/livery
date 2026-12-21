@@ -94,8 +94,11 @@ from livery.workshop._narrowing_report import (
 from livery.workshop._triggers import pull_request_runners, shard_counts, shards_max
 
 #: The step the forge times for the gate's own call. Every other step
-#: the forge times is the job's setup and teardown, F.
+#: the forge times is the job's setup and teardown, F. Compiled CI names
+#: the test-matrix step ``"Test leg"`` and the audit workflow step
+#: ``"Audit suite"``; legacy rows named the combined step ``"Check"``.
 CALL_STEP = "Check"
+CALL_STEPS = frozenset({CALL_STEP, "Test leg", "Audit suite"})
 
 #: The newest full green rows read per platform.
 ROWS_READ = 10
@@ -382,7 +385,7 @@ def _untraced_check_ms(job: Mapping[str, Any]) -> float:
     call_ms = sum(
         _number(step.get("ms")) or 0.0
         for step in raw_steps or []
-        if isinstance(step, Mapping) and step.get("name") == CALL_STEP
+        if isinstance(step, Mapping) and step.get("name") in CALL_STEPS
     )
     if call_ms <= 0.0:
         return 0.0
@@ -404,7 +407,7 @@ def _fixed_ms(job: Mapping[str, Any]) -> float:
         call_ms = 0.0
         for step in steps:
             ms = _number(step.get("ms")) or 0.0
-            if step.get("name") == CALL_STEP:
+            if step.get("name") in CALL_STEPS:
                 call_ms += ms
             else:
                 other += ms

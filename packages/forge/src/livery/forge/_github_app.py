@@ -112,6 +112,12 @@ class AppToken:
     installation_id: int
     permissions: tuple[tuple[str, str], ...] = ()
     repositories: tuple[str, ...] = ()
+    app_slug: str = ""
+
+    @property
+    def bot_login(self) -> str:
+        """Bot account login (``<app_slug>[bot]``) when ``app_slug`` is known."""
+        return f"{self.app_slug}[bot]" if self.app_slug else ""
 
     def is_valid(self, *, now: float | None = None, margin: float = 300.0) -> bool:
         """Whether this token still has at least *margin* seconds before expiry."""
@@ -284,6 +290,7 @@ class GithubAppAuth:
         self._clock = clock
         self._refresh_margin = refresh_margin
         self._installations: dict[tuple[str, str], int] = {}
+        self._app_slugs: dict[tuple[str, str], str] = {}
         self._tokens: dict[
             tuple[str, str, str, tuple[tuple[str, str], ...], tuple[str, ...]],
             AppToken,
@@ -343,6 +350,9 @@ class GithubAppAuth:
             raw_id = data.get("id")
             if isinstance(raw_id, int) and not isinstance(raw_id, bool) and raw_id > 0:
                 self._installations[key] = raw_id
+                slug_val = str(data.get("app_slug") or "").strip()
+                if slug_val:
+                    self._app_slugs[key] = slug_val
                 return raw_id
             raise ForgeError(
                 f"GitHub App {self._app_id}: installation response at {path}"
@@ -427,6 +437,7 @@ class GithubAppAuth:
             installation_id=inst_id,
             permissions=granted_perms,
             repositories=scoped_repos,
+            app_slug=self._app_slugs.get((owner, repo), ""),
         )
         self._tokens[cache_key] = minted
         return minted

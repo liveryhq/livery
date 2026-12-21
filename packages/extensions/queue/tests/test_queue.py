@@ -1492,6 +1492,28 @@ def test_isolated_entry_helpers_across_forges(
     assert cfg.required_context == "verdict"
     assert cfg.forge_kind == "github"
 
+    # GitHub App automation role connects refreshing app forge and sets CI push token.
+    from livery.forge import GithubForge
+
+    configured_tokens: list[str] = []
+    app_stub = GithubForge("https://api.github.com", token="ghs_app_queue_tok")
+    monkeypatch.setattr(
+        queue_entry,
+        "connect_role_github_app",
+        lambda _root, _role, *, repo="": (app_stub, "FORGE_APP_KEY"),
+    )
+    monkeypatch.setattr(
+        queue_entry,
+        "configure_ci_git_push_token",
+        lambda _root, tok: configured_tokens.append(tok),
+    )
+    f_app, r_app, _cfg_app = queue_entry._isolated_context(
+        ws, environ={"GITHUB_REPOSITORY": "acme/demo"}
+    )
+    assert f_app is app_stub
+    assert (r_app.owner, r_app.name) == ("acme", "demo")
+    assert configured_tokens == ["ghs_app_queue_tok"]
+
 
 def test_isolated_entry_main_runs_tick_and_handles_errors(
     tmp_path: Path,
@@ -1788,6 +1810,26 @@ def test_queue_workflow_emits_full_fetch_and_forge_token_for_batch_pushes(
     queue_yml = emitted[".github/workflows/queue.yml"]
     assert "fetch-depth: 0" in queue_yml
     assert "token: ${{ secrets.FORGE_TOKEN || github.token }}" in queue_yml
+
+    # Under [forge.identity.automation] source = "app", actions/checkout must NOT
+    # receive the multi-line RSA private key PEM (FORGE_APP_KEY) as `token:`, while
+    # the precheck step still receives FORGE_TOKEN: ${{ github.token }} for idle checks.
+    app_dir = tmp_path / "app-ws"
+    app_dir.mkdir()
+    app_root = _workspace(
+        app_dir,
+        '["queue"]',
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[forge.identity.automation]\nsource = "app"\napp-id = 6321039\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n'
+        '[queue]\nmode = "batched"\n',
+    )
+    with _mounted(app_root):
+        app_emitted = generate(app_root)
+    app_queue_yml = app_emitted[".github/workflows/queue.yml"]
+    assert "FORGE_APP_KEY: ${{ secrets.FORGE_APP_KEY }}" in app_queue_yml
+    assert "token: ${{ secrets.FORGE_APP_KEY }}" not in app_queue_yml
+    assert "FORGE_TOKEN: ${{ github.token }}" in app_queue_yml
 
 
 # --- Phase 1: urgent priority, label-time FIFO, eviction, and hooks --------

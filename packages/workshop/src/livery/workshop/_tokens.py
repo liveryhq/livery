@@ -16,20 +16,23 @@ before performing work.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import re
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
-from livery.footman import fail
-from livery.workshop._contract import load_contract
+from livery import git
+from livery.footman import Secret, fail
+from livery.workshop._contract import load_contract_unjudged
 
 if TYPE_CHECKING:
-    from livery.forge import GithubAppAuth
+    from livery.forge import GithubAppAuth, GithubForge
 
 #: The host a kind means when the contract carries no URL. Gitea has
 #: no public default: its contract always names the server.
@@ -333,6 +336,56 @@ def clear_app_auth_cache() -> None:
     _APP_AUTH_CACHE.clear()
 
 
+def connect_role_github_app(
+    root: Path,
+    role: Literal["automation", "admin", "org"],
+    *,
+    repo: str = "",
+    opener: Any = None,
+) -> tuple[GithubForge | None, str]:
+    """Connect a refreshing `GithubForge` when *role* is configured as a GitHub App.
+
+    Returns ``(forge, env_var_name)`` when ``[forge.identity.<role>]`` declares
+    ``source = "app"`` and the private key PEM is present in the environment;
+    otherwise returns ``(None, "")`` so callers apply their normal fallback or
+    CI refusal.
+    """
+    from livery.forge import GithubForge
+
+    contract = load_contract_unjudged(root / "workshop.toml")
+    forge_table = contract.get("forge") or {}
+    kind = str(forge_table.get("kind", "")).strip()
+    url = str(forge_table.get("url", "")).strip()
+    cfg = identity_config(contract, role)
+    if kind != "github" or cfg.source != "app":
+        return None, ""
+    qualifier = host_qualifier(kind, url)
+    key_pem, var = _lookup(cfg.effective_secret, qualifier)
+    if not key_pem and cfg.effective_secret != cfg.env_var:
+        key_pem, var = _lookup(cfg.env_var, qualifier)
+    if not key_pem:
+        return None, ""
+    pem_text = load_pem_value(key_pem)
+    auth = _cached_app_auth(cfg.app_id, pem_text, url=url, opener=opener)
+    target_repo = "" if role == "org" else repo
+    minted = auth.mint_token(cfg.owner, target_repo, role=role)
+    web = (url or "https://github.com").rstrip("/")
+    api_base = (
+        "https://api.github.com"
+        if web in ("https://github.com", "http://github.com")
+        else f"{web}/api/v3"
+    )
+    bot_login = minted.bot_login or f"github-app-{cfg.app_id}[bot]"
+    connected = GithubForge(
+        api_base,
+        token=minted.token,
+        opener=opener,
+        token_provider=lambda: auth.mint_token(cfg.owner, target_repo, role=role).token,
+        bot_login=bot_login,
+    )
+    return connected, var
+
+
 def resolve_role_token(
     root: Path,
     role: Literal["automation", "admin", "org"],
@@ -348,7 +401,7 @@ def resolve_role_token(
     and mints a narrowed, cached installation token via `GithubAppAuth`;
     for ``source = "token"`` reads the role's token ladder.
     """
-    contract = load_contract(root / "workshop.toml")
+    contract = load_contract_unjudged(root / "workshop.toml")
     forge_table = contract.get("forge") or {}
     kind = str(forge_table.get("kind", "")).strip()
     url = str(forge_table.get("url", "")).strip()
@@ -401,3 +454,93 @@ def resolve_role_token(
         if token:
             return token, var
     return forge_token(kind, url)
+
+
+def configure_ci_git_push_token(root: Path, token: str) -> None:
+    """Configure *root*'s CI checkout to authenticate HTTPS git pushes with *token*.
+
+    When ``actions/checkout`` runs without an explicit ``token:`` input (as
+    required for ``source = "app"`` roles where ``FORGE_APP_KEY`` is an RSA
+    private key PEM rather than a bearer token), ``actions/checkout`` persists
+    ``GITHUB_TOKEN`` in a temporary git credentials file referenced by
+    ``includeIf.gitdir:...path``. Replacing that ``http.<origin>/.extraheader``
+    with *token* (the minted ``<app_slug>[bot]`` installation access token)
+    ensures ``git push`` triggers downstream workflows and passes workflow-file
+    tag protections without writing secrets into ``.git/config``.
+
+    No-op outside CI (`in_ci` is ``False``), when *token* is empty, or when
+    ``origin`` is not an HTTP(S) remote.
+    """
+    if not token or not in_ci():
+        return
+    try:
+        remote = git.remote_url(root).strip()
+    except git.GitError:
+        return
+    parsed = urlsplit(remote)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    b64 = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
+    header = f"AUTHORIZATION: basic {b64}"
+
+    for key in (f"http.{origin}/.extraheader", f"http.{origin}.extraheader"):
+        git.call(root, "config", "--local", "--unset-all", key)
+
+    inc = git.call(
+        root, "config", "--local", "--get-regexp", r"^includeif\.gitdir:.*\.path$"
+    )
+    cred_files: list[Path] = []
+    if inc.code == 0:
+        for line in inc.stdout.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2:
+                candidate = Path(parts[1].strip())
+                if candidate.is_file() and candidate not in cred_files:
+                    cred_files.append(candidate)
+
+    secret_header = Secret(header)
+    if cred_files:
+        for cred_file in cred_files:
+            git.call(
+                root,
+                "config",
+                "--file",
+                str(cred_file),
+                "--unset-all",
+                f"http.{origin}.extraheader",
+            )
+            git.call(
+                root,
+                "config",
+                "--file",
+                str(cred_file),
+                "--replace-all",
+                f"http.{origin}/.extraheader",
+                secret_header,
+            )
+        return
+
+    temp_root = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir())
+    temp_root.mkdir(parents=True, exist_ok=True)
+    cred_path = temp_root / f"livery-git-credentials-{os.getpid()}.config"
+    cred_path.write_text("", encoding="utf-8")
+    if os.name != "nt":
+        cred_path.chmod(0o600)
+    git.run(
+        root,
+        "config",
+        "--file",
+        str(cred_path),
+        "--replace-all",
+        f"http.{origin}/.extraheader",
+        secret_header,
+    )
+    git_dir = Path(git.run(root, "rev-parse", "--absolute-git-dir").strip())
+    git.run(
+        root,
+        "config",
+        "--local",
+        f"includeIf.gitdir:{git_dir.as_posix()}.path",
+        cred_path.as_posix(),
+    )

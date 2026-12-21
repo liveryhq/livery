@@ -15,8 +15,9 @@ import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+from livery import git
 from livery.footman import Failed
-from livery.forge import EnvironmentConfig, RepoConfig
+from livery.forge import EnvironmentConfig, ForgeError, GithubForge, RepoConfig
 from livery.forge.testing import FakeForge
 from livery.workshop._ci_generate import generate
 from livery.workshop._credentials import (
@@ -215,6 +216,7 @@ def test_resolve_role_token_mints_github_app_and_respects_custom_secrets(
             ),
         }
     )
+    monkeypatch.delenv("FORGE_APP_KEY__GITHUB_COM", raising=False)
     monkeypatch.setenv("FORGE_APP_KEY", pem)
     assert resolve_role_token(root, "automation", repo="demo", opener=opener) == (
         "ghs_minted_auto",
@@ -836,5 +838,133 @@ def test_credential_setup_desk_host_qualifies_and_handles_multiline_app_pem(
     if os.name != "nt":
         assert stat.S_IMODE(admin_pem_file.stat().st_mode) == 0o600
     assert f"FORGE_ADMIN_APP_KEY__GITHUB_COM={admin_pem_file}" in shared_env.read_text(
+        "utf-8"
+    )
+
+    # 6. connect_role_github_app supplies bot_login (<app_slug>[bot]) without GET /user,
+    #    and place_secret falls back to `gh auth token` on 403 PAT errors at the desk.
+    from livery.workshop._governance import place_secret
+    from livery.workshop._tokens import clear_app_auth_cache, connect_role_github_app
+
+    clear_app_auth_cache()
+    (gh_root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme-demo"\nextensions = []\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[forge.identity.automation]\nsource = "app"\napp-id = 6321039\n',
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("FORGE_APP_KEY__GITHUB_COM", raising=False)
+    monkeypatch.setenv("FORGE_APP_KEY", pem)
+    app_opener = _StubOpener(
+        {
+            ("GET", "/repos/acme/acme-demo/installation"): (
+                200,
+                {"id": 910, "app_slug": "liveryhq"},
+            ),
+            ("POST", "/app/installations/910/access_tokens"): (
+                201,
+                {"token": "ghs_live_auto", "expires_at": "2099-01-01T00:00:00Z"},
+            ),
+            ("GET", "/user"): (
+                403,
+                {"message": "Resource not accessible by integration"},
+            ),
+        }
+    )
+    connected_app, app_var = connect_role_github_app(
+        gh_root, "automation", repo="acme-demo", opener=app_opener
+    )
+    assert connected_app is not None
+    assert app_var == "FORGE_APP_KEY"
+    assert connected_app.whoami() == "liveryhq[bot]"
+    clear_app_auth_cache()
+
+    # place_secret desk fallback when FORGE_ADMIN_TOKEN gets 403 PAT error.
+    git.run(gh_root, "init")
+    git.run(gh_root, "remote", "add", "origin", "https://github.com/acme/acme-demo.git")
+
+    class _Pat403Repo:
+        def configure(self, _cfg: Any) -> None:
+            raise ForgeError(
+                "HTTP 403 on PUT /repos/acme/acme-demo/environments/automation:"
+                ' {"message":"Resource not accessible by personal access token"}',
+                status=403,
+            )
+
+    configured_via_cli: list[Any] = []
+
+    class _CliRepo:
+        def configure(self, cfg: Any) -> None:
+            configured_via_cli.append(cfg)
+
+    class _CliForge:
+        token = "gho_cli_full_repo_token"
+
+        def repository(self, _o: str, _n: str) -> _CliRepo:
+            return _CliRepo()
+
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.admin_repository",
+        lambda _r: (_Pat403Repo(), "FORGE_ADMIN_TOKEN"),
+    )
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.admin_forge",
+        lambda _r: (
+            type(
+                "_AdminF",
+                (),
+                {"token": "github_pat_fine", "supports": lambda self, _c: True},
+            )(),
+            "FORGE_ADMIN_TOKEN",
+        ),
+    )
+    monkeypatch.setattr(GithubForge, "connect", lambda **_kw: _CliForge())
+    placed = place_secret(gh_root, "FORGE_APP_KEY", pem, environment="automation")
+    assert "stored in protected environment 'automation'" in placed
+    assert len(configured_via_cli) == 1
+
+    # 7. configure_ci_git_push_token replaces actions/checkout cred file in place in CI.
+    import base64
+
+    from livery.workshop._tokens import configure_ci_git_push_token
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    cred_file = tmp_path / "git-credentials-checkout.config"
+    cred_file.write_text(
+        '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic old\n',
+        encoding="utf-8",
+    )
+    git_dir = Path(git.run(gh_root, "rev-parse", "--absolute-git-dir").strip())
+    git.run(
+        gh_root,
+        "config",
+        "--local",
+        f"includeIf.gitdir:{git_dir.as_posix()}.path",
+        cred_file.as_posix(),
+    )
+    configure_ci_git_push_token(gh_root, "ghs_minted_bot_token")
+    expected_b64 = base64.b64encode(b"x-access-token:ghs_minted_bot_token").decode(
+        "ascii"
+    )
+    updated_cred = cred_file.read_text("utf-8")
+    assert f"AUTHORIZATION: basic {expected_b64}" in updated_cred
+    assert "AUTHORIZATION: basic old" not in updated_cred
+
+    # Fallback when no includeIf cred file exists yet: writes 0600 file in RUNNER_TEMP.
+    fresh_repo = tmp_path / "fresh-ci-repo"
+    fresh_repo.mkdir()
+    git.run(fresh_repo, "init")
+    git.run(
+        fresh_repo, "remote", "add", "origin", "https://github.com/acme/fresh-demo.git"
+    )
+    runner_tmp = tmp_path / "runner_temp"
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_tmp))
+    configure_ci_git_push_token(fresh_repo, "ghs_fresh_token")
+    expected_fresh = base64.b64encode(b"x-access-token:ghs_fresh_token").decode("ascii")
+    created_files = list(runner_tmp.glob("livery-git-credentials-*.config"))
+    assert len(created_files) == 1
+    assert f"AUTHORIZATION: basic {expected_fresh}" in created_files[0].read_text(
         "utf-8"
     )

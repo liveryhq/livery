@@ -184,7 +184,6 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
           filter: blob:none
-          token: ${{ secrets.FORGE_APP_KEY }}
       - name: "Verify release ref ancestry"
         shell: bash
         env:

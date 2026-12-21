@@ -776,3 +776,81 @@ def test_plan_legs_clamps_matrix_to_256_jobs_and_refuses_base_overflow(
     recorded_plan, plan_why = read_shard_plan(work, "9001", store=store)
     assert plan_why == ""
     assert recorded_plan == planned
+
+
+def test_plan_ci_skips_test_matrix_for_static_only_notes_pr(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A notes/-only PR affecting only static units emits run_test=false."""
+    from livery.workshop._graph import PRNarrowing
+    from livery.workshop._shard import read_plan_flags
+
+    work, store = _init_multi_package_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    (work / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        'extensions = ["docs"]\n\n'
+        "[ci]\n"
+        'runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
+        "affected-legs = true\n",
+        encoding="utf-8",
+    )
+    git.run(work, "add", "workshop.toml")
+    git.run(work, "commit", "-m", "chore: configure affected-legs")
+
+    git.create_branch(work, "docs/notes-only")
+    (work / "notes").mkdir(exist_ok=True)
+    (work / "notes" / "plan.md").write_text("# Plan\n\nSee [alpha](../README.md).\n")
+    git.run(work, "add", "notes/plan.md")
+    git.run(work, "commit", "-m", "docs: add plan note")
+
+    monkeypatch.setattr(
+        _legs,
+        "_pr_narrowing",
+        lambda *_a, **_kw: (
+            PRNarrowing(
+                "platform-neutral",
+                skip_check=False,
+                skip_docs=True,
+                single_runner=True,
+                reason="platform-neutral unit(s) only: lint.doclinks",
+                skip_test=True,
+            ),
+            ("notes/plan.md",),
+        ),
+    )
+
+    pr_run = RunContext(
+        forge="github",
+        run_id="92353",
+        event="pull_request",
+        ref="refs/pull/2353/merge",
+        head_sha=git.head_sha(work),
+        base_ref="main",
+        head_ref="docs/notes-only",
+    )
+    out_file = tmp_path / "gh_out_notes"
+    _matrix, planned = _legs.plan_ci(
+        work,
+        run=pr_run,
+        output=out_file,
+        store=store,
+        record=True,
+    )
+    printed = capsys.readouterr().out
+    expected = (
+        "static-only PR (platform-neutral unit(s) only: lint.doclinks);"
+        " skipping test and docs"
+    )
+    assert expected in printed
+    assert planned == {}
+    out_text = out_file.read_text("utf-8")
+    assert "run_static=true\n" in out_text
+    assert "run_docs=false\n" in out_text
+    assert "run_test=false\n" in out_text
+    flags, flags_why = read_plan_flags(work, "92353")
+    assert flags_why == ""
+    assert flags == (True, False, False)

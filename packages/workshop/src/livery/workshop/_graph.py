@@ -165,6 +165,7 @@ class PRNarrowing:
     skip_docs: bool
     single_runner: bool
     reason: str = ""
+    skip_test: bool = False
 
 
 def _active_gated_steps(root: Path) -> tuple[StepRecord, ...]:
@@ -468,9 +469,18 @@ def classify_pr_changes(
             reason="root or unexplained change",
         )
 
-    affected_units: list[tuple[str, bool]] = []
+    affected_units: list[tuple[str, bool, bool]] = []
     for package in scope.packages:
-        affected_units.append((package.path, is_platform_neutral(package)))
+        affected_units.append((package.path, is_platform_neutral(package), True))
+    for ex_path in scope.examples:
+        ex_pkg = next((p for p in packages if p.path == ex_path), None)
+        affected_units.append(
+            (
+                f"examples@{ex_path}",
+                ex_pkg is not None and is_platform_neutral(ex_pkg),
+                True,
+            )
+        )
     for raw_path in changed:
         norm_path = raw_path.strip().replace("\\", "/").lstrip("/")
         if norm_path in (
@@ -479,11 +489,11 @@ def classify_pr_changes(
             ".github/workflows/ci.yml",
             ".gitea/workflows/ci.yml",
         ):
-            affected_units.append((norm_path, False))
+            affected_units.append((norm_path, False, True))
         elif norm_path == "workshop.toml" or norm_path.startswith(
             (".github/workflows/", ".gitea/workflows/")
         ):
-            affected_units.append((norm_path, True))
+            affected_units.append((norm_path, True, True))
 
     gated_steps = _active_gated_steps(root)
     steps_by_name = {record.name: record for record in gated_steps}
@@ -494,7 +504,13 @@ def classify_pr_changes(
         if record.scope != WORKSPACE or record.extensions:
             continue
         if record.inputs is None or record.inputs.always:
-            affected_units.append((record.name, record.platform_independent))
+            affected_units.append(
+                (
+                    record.name,
+                    record.platform_independent,
+                    not record.platform_independent,
+                )
+            )
             continue
         provider = (
             extension_provider(record.extension, packages)
@@ -502,7 +518,13 @@ def classify_pr_changes(
             else ""
         )
         if _provider_closure_touched(packages, provider, changed):
-            affected_units.append((record.name, record.platform_independent))
+            affected_units.append(
+                (
+                    record.name,
+                    record.platform_independent,
+                    not record.platform_independent,
+                )
+            )
             continue
         if record.inputs.widen is not None:
             if widen_changes is None:
@@ -523,12 +545,18 @@ def classify_pr_changes(
                 reason=f"{record.name} input selection failed",
             )
         if sel.runs:
-            affected_units.append((record.name, record.platform_independent))
+            affected_units.append(
+                (
+                    record.name,
+                    record.platform_independent,
+                    not record.platform_independent,
+                )
+            )
 
     # Whenever narrowing would skip checks or narrow to a single runner, also
     # verify no base recorded test item read any changed file (for example a
     # test reading docs/ethos.md). Fail open to full on any store read error.
-    if not affected_units or all(neutral for _, neutral in affected_units):
+    if not affected_units or all(neutral for _, neutral, _ in affected_units):
         has_contract = (root / "workshop.toml").is_file()
         legs = tuple(all_check_legs(root)) if has_contract else ()
         can_query_store = (
@@ -572,7 +600,9 @@ def classify_pr_changes(
                     neutral = step_neutral or (
                         owner is not None and is_platform_neutral(owner)
                     )
-                    affected_units.append((f"{step_name}@{item}", neutral))
+                    affected_units.append(
+                        (f"{step_name}@{item}", neutral, not step_neutral)
+                    )
 
     if not affected_units:
         return PRNarrowing(
@@ -581,21 +611,25 @@ def classify_pr_changes(
             skip_docs=skip_docs,
             single_runner=False,
             reason=f"0 affected gated units ({len(changed)} path(s) changed)",
+            skip_test=True,
         )
-    if all(neutral for _, neutral in affected_units):
-        labels = ", ".join(dict.fromkeys(label for label, _ in affected_units))
+    skip_test = not any(needs_test for _, _, needs_test in affected_units)
+    if all(neutral for _, neutral, _ in affected_units):
+        labels = ", ".join(dict.fromkeys(label for label, _, _ in affected_units))
         return PRNarrowing(
             "platform-neutral",
             skip_check=False,
             skip_docs=skip_docs,
             single_runner=True,
             reason=f"platform-neutral unit(s) only: {labels}",
+            skip_test=skip_test,
         )
     return PRNarrowing(
         "full",
         skip_check=False,
         skip_docs=skip_docs,
         single_runner=False,
+        skip_test=skip_test,
     )
 
 
