@@ -1,5 +1,51 @@
 # Changelog
 
+## [0.22.0] - 2026-12-21
+
+### Added
+
+- Harden CLI parsing, require bare() opt-in, and fix Enum and completer handling by @willemkokke
+- Enforce single global run-mode spelling and annotate task effects by @willemkokke
+- Add dry-run write fences, SSH footman.run routing, and offline AST task-effect disprover by @willemkokke
+- Add extension tags, extensions.livery.sh, and split-pane tools-site by @willemkokke
+- Fix fail-fast cancellation, pytest patch restore, and Windows kill-zero probes by @willemkokke
+- Add platform-independent step scheduling and cross-OS desk proof reuse by @willemkokke
+- Speed up coverage.leg reduction, flat loading, and top-up scoping by @willemkokke
+- Version toolroom CI cache key by store layout by @willemkokke
+- Handle generated workflow drift in queue and rebase by @willemkokke
+- CI speed Wave 1 (P1, P3, P5) by @willemkokke
+- CI speed Wave 2 (P2, P4, P6, P7) by @willemkokke
+- Narrow post-merge main CI jobs and fix scheduled test flakes by @willemkokke
+- Add livery-ci compiler, platform-neutral scoping, and typed GitLab inputs by @willemkokke
+- Compile workflows via livery-ci, add dynamic plan/static/test, and raise forge to 100% coverage by @willemkokke
+- Add CI & queue observatory, interactive docs flowchart, and observatory.livery.sh target by @willemkokke
+- External uv cache key, build-task narrowing, PR titles, docked inspector, and anchored header by @willemkokke
+- Enable GitHub App automation and Observatory OAuth Worker by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+- Add multi-archive toolroom overlays, sealed views, and rust toolchain by @willemkokke
+
+### Fixed
+
+- Scope step fingerprints to real dependencies and owning root configs by @willemkokke
+- Align unit keys, path narrowing, enabled=false, and drift.check by @willemkokke
+- Input-driven CI narrowing, honest stamping, and verdict attribution by @willemkokke
+- Harden observer read-sets and unify dir_listing_digest by @willemkokke
+- Paginate GitHub reads, verify gate verdict, and harden coverage honesty by @willemkokke
+- Parallelize basedpyright checks and make scale benchmark manual-only by @willemkokke
+- Heal main proved promotion, narrow governance paths, guard shell, and raise queue to 100% by @willemkokke
+- Isolate nested run_items on active workspace and exclude workspace_suite from fallback digest by @willemkokke
+- Support audit trigger in check and spool read-only audit suite observations by @willemkokke
+- Skip redundant queue dispatches on pending PRs and gate idle queue runs behind zero-checkout precheck by @willemkokke
+- Resolve GitHub App checkout/whoami/queue auth, PR shard/static narrowing, and clean canary updates by @willemkokke
+- Include [[depends]] test dirs in isolated wheel and verify runs by @willemkokke
+
+### Changed
+
+- Retire _pytest_speed and speed-marks machinery by @willemkokke
+- Replace _pytest_triggers with standard pytest markers and fix PP1 by @willemkokke
+- Move layout and opt-in examples plugins to livery-extensions-pytest and delete console/common by @willemkokke
+- Keep footman, workshop, and git __init__.py out of unrelated test ItemReadSets by @willemkokke
+
 ## [0.21.1] - 2026-12-17
 
 ### Fixed

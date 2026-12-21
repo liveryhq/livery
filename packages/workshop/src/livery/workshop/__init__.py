@@ -771,7 +771,7 @@ if TYPE_CHECKING:
         within_semver_caret as within_semver_caret,
     )
 
-__version__ = "0.21.1"
+__version__ = "0.22.0"
 
 __all__ = [
     "AGENT",
