@@ -1,0 +1,27 @@
+# The package contract: everything the workshop knows about this
+# package it learns here. Declare dependencies on other workspace
+# members as [[depends]] edges with a kind and a floor.
+extensions = ["python"]
+name = "livery-extensions-rust"
+description = "Rust as a language and Cargo toolchain, as an extension of the livery workshop."
+
+[[depends]]
+path = "packages/workshop"
+kind = "runtime"
+floor = "0.21.0"
+
+[[depends]]
+path = "packages/extensions/cpp"
+kind = "runtime"
+floor = "0.1.1"
+
+[[depends]]
+path = "packages/footman"
+kind = "test"
+floor = "0.66.0"
+
+[coverage]
+floor = 100
+
+[docs]
+name = "workshop.extensions.rust"

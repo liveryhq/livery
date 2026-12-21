@@ -586,6 +586,7 @@ def test_the_proof_composes_exactly_astro_cmake_conan_cpp_nanobind_python() -> N
         "cpp",
         "nanobind",
         "python",
+        "rust",
         "scikit-build-core",
     ]
 

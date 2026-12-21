@@ -37,6 +37,12 @@
             "type": "string"
           }
         },
+        "executables": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "paths": {
           "type": "array",
           "items": {
@@ -72,7 +78,7 @@
         }
       }
     },
-    "Artifact": {
+    "Component": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -87,8 +93,49 @@
         "sha256": {
           "type": "string",
           "pattern": "^[a-f0-9]{64}$"
+        },
+        "root": {
+          "type": "string"
         }
       }
+    },
+    "Artifact": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "url",
+            "sha256"
+          ],
+          "properties": {
+            "url": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "components"
+          ],
+          "properties": {
+            "components": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/Component"
+              }
+            }
+          }
+        }
+      ]
     },
     "Tool": {
       "type": "object",

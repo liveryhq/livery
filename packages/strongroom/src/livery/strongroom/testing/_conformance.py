@@ -161,7 +161,7 @@ class StoreLike(Protocol):
 
     def sweep(self) -> SweepReport: ...
 
-    def view(self, tree: Digest, at: Path) -> ViewRecord: ...
+    def view(self, tree: Digest, at: Path, *, writable: bool = False) -> ViewRecord: ...
 
     def collect(
         self, at: Path, declared: Iterable[str], *, executable: Iterable[str] = ()
@@ -593,7 +593,9 @@ class _Run:
         at = self.base / step["at"]
 
         def make() -> None:
-            self.views[step["as"]] = self.store.view(tree, at)
+            self.views[step["as"]] = self.store.view(
+                tree, at, writable=bool(step.get("writable", False))
+            )
 
         self.expecting({"expect": step.get("expect", "ok")}, make)
 

@@ -113,6 +113,25 @@ def sample(store: Store) -> Digest:
 # Refusals, one per rung, then the plan's own.
 
 
+def test_read_only_view_seals_directories_against_stray_writes_and_drops_cleanly(
+    store: Store, sample: Digest, tmp_path: Path
+) -> None:
+    record = store.view(sample, tmp_path / "sealed")
+    if os.name == "posix":
+        for rel in (".", "src", "src/data"):
+            assert stat.S_IMODE((tmp_path / "sealed" / rel).stat().st_mode) == 0o555
+        with pytest.raises(PermissionError):
+            (tmp_path / "sealed" / "stray.txt").write_bytes(b"nope")
+        with pytest.raises(PermissionError):
+            (tmp_path / "sealed" / "src" / "stray.txt").write_bytes(b"nope")
+    writable = store.view(sample, tmp_path / "writable", writable=True)
+    (tmp_path / "writable" / "ok.txt").write_bytes(b"ok")
+    assert writable.writable
+    report = store.drop_view(record.id)
+    assert report.left == ()
+    assert not (tmp_path / "sealed").exists()
+
+
 def test_removal_clears_a_read_only_mark_when_the_platform_refuses_it(
     store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -351,6 +370,7 @@ def test_a_link_never_leaves_its_view(
     assert sorted(c.replace(_views._SEP, "/") for c in calls) == ["../a", "d/.."]
     # Collect refuses a link a program made that leaves the view, and
     # reads through one into the store, the link rung's own shape.
+    (tmp_path / "v").chmod(0o755)
     os.symlink("../elsewhere", tmp_path / "v" / "hand")
     with pytest.raises(FormatError, match=r"symlink 'hand' escapes the view"):
         store.collect(tmp_path / "v", ["hand"])
@@ -386,6 +406,7 @@ def test_drop_removes_only_what_the_record_lists(
     store: Store, sample: Digest, tmp_path: Path
 ) -> None:
     record = store.view(sample, tmp_path / "v")
+    (tmp_path / "v" / "src").chmod(0o755)
     (tmp_path / "v" / "src" / "hand-made.txt").write_bytes(b"mine")
     report = store.drop_view(record.id)
     assert "README.md" in report.removed
@@ -407,6 +428,7 @@ def test_a_view_with_a_directory_already_gone_still_drops_the_rest(
     """Damage since the view was made is what a drop clears, never a crash."""
     record = store.view(sample, tmp_path / "v")
     assert "src" in record.directories
+    (tmp_path / "v").chmod(0o755)
     _rungs.remove_tree(tmp_path / "v" / "src")
     report = store.drop_view(record.id)
     assert "README.md" in report.removed and "src" in report.removed

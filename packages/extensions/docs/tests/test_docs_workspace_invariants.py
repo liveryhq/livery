@@ -150,6 +150,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "extensions/queue": "workshop.extensions.queue",
         "extensions/ruff": "workshop.extensions.ruff",
         "extensions/rumdl": "workshop.extensions.rumdl",
+        "extensions/rust": "workshop.extensions.rust",
         "extensions/scikit-build-core": "workshop.extensions.scikit-build-core",
         "extensions/ssh": "workshop.extensions.ssh",
         "extensions/ty": "workshop.extensions.ty",

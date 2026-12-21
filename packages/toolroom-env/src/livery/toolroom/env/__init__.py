@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     from livery.toolroom.env._record import VERIFY_METHODS as VERIFY_METHODS
     from livery.toolroom.env._record import VERSION_VAR as VERSION_VAR
     from livery.toolroom.env._record import Artifact as Artifact
+    from livery.toolroom.env._record import Component as Component
     from livery.toolroom.env._record import Delta as RecordDelta
     from livery.toolroom.env._record import Deployment as Deployment
     from livery.toolroom.env._record import Layout as Layout
@@ -257,6 +258,7 @@ __all__ = [
     "Artifact",
     "Catalogue",
     "CatalogueError",
+    "Component",
     "DamagedView",
     "DelegatedKey",
     "Delta",
@@ -376,6 +378,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "CONFIG_FILES": ("livery.toolroom.env._table", "CONFIG_FILES"),
     "Catalogue": ("livery.toolroom.env._catalogue", "Catalogue"),
     "CatalogueError": ("livery.toolroom.env._catalogue", "CatalogueError"),
+    "Component": ("livery.toolroom.env._record", "Component"),
     "DEFAULT_INDEX": ("livery.toolroom.env._catalogue", "DEFAULT_INDEX"),
     "DEFAULT_INDEX_KEY": ("livery.toolroom.env._catalogue", "DEFAULT_INDEX_KEY"),
     "DEFAULT_INDEX_KEYS": ("livery.toolroom.env._catalogue", "DEFAULT_INDEX_KEYS"),

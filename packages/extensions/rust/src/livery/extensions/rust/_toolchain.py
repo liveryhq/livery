@@ -1,0 +1,313 @@
+"""Pinned Rust toolchain discovery, rustup file refusal, and receipt generation."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import livery.extensions.cpp as cpp
+import livery.footman as footman
+from livery.footman import fail
+from livery.workshop import (
+    PhaseContext,
+    discover_packages,
+    load_contract,
+    tool_receipts,
+    undeployed,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from livery.workshop import Package
+
+#: Rustup override filenames refused anywhere at the workspace root or in members.
+FORBIDDEN_TOOLCHAIN_FILES: tuple[str, ...] = ("rust-toolchain.toml", "rust-toolchain")
+
+#: Relative path of the Rust toolchain receipt written during `fm sync`.
+RECEIPT_REL = Path(".workshop") / "receipts" / "toolchain" / "rust.json"
+
+
+@dataclass(frozen=True)
+class ToolchainReceipt:
+    """Structured metadata describing the workspace's pinned Rust toolchain.
+
+    Attributes:
+        version: Stable `rustc` SemVer string (e.g. ``"1.100.1"``).
+        host: Host target triple reported by ``rustc -vV``.
+        commit_hash: Upstream git commit hash of ``rustc``, or empty when omitted.
+        llvm_version: Bundled LLVM release string reported by ``rustc -vV``.
+        cargo_version: Stable ``cargo`` SemVer string reported by ``cargo -V``.
+        rustc: Resolved filesystem path to the pinned ``rustc`` binary.
+        cargo: Resolved filesystem path to the pinned ``cargo`` binary.
+        linker: Host C compiler/linker command verified via ``cpp``.
+        targets: Extra compilation targets declared under ``[toolchain.rust]``.
+    """
+
+    version: str
+    host: str
+    commit_hash: str
+    llvm_version: str
+    cargo_version: str
+    rustc: str
+    cargo: str
+    linker: str
+    targets: tuple[str, ...] = ()
+
+    def to_json(self) -> dict[str, Any]:
+        """Serialise the receipt to a JSON-compatible dictionary."""
+        return {
+            "cargo": self.cargo,
+            "cargo-version": self.cargo_version,
+            "commit-hash": self.commit_hash,
+            "host": self.host,
+            "linker": self.linker,
+            "llvm-version": self.llvm_version,
+            "rustc": self.rustc,
+            "targets": list(self.targets),
+            "version": self.version,
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> ToolchainReceipt:
+        """Deserialise a `ToolchainReceipt` from a JSON object."""
+        raw_targets = data.get("targets", [])
+        targets = (
+            tuple(str(item) for item in raw_targets)
+            if isinstance(raw_targets, list)
+            else ()
+        )
+        return cls(
+            version=str(data["version"]),
+            host=str(data["host"]),
+            commit_hash=str(data.get("commit-hash", "")),
+            llvm_version=str(data.get("llvm-version", "")),
+            cargo_version=str(data.get("cargo-version", "")),
+            rustc=str(data["rustc"]),
+            cargo=str(data["cargo"]),
+            linker=str(data["linker"]),
+            targets=targets,
+        )
+
+
+def module_roots(package: Package) -> tuple[str, ...]:
+    """A pure Rust crate exposes no Python import root."""
+    del package
+    return ()
+
+
+def public_modules(package: Package) -> tuple[str, ...]:
+    """A pure Rust crate exposes no importable Python module."""
+    del package
+    return ()
+
+
+def check_no_rustup_files(root: Path) -> None:
+    """Refuse ``rust-toolchain.toml`` or ``rust-toolchain`` at *root* or in members.
+
+    Raises:
+        Failed: Naming the forbidden file and teaching ``toolroom.lock`` +
+            ``[toolchain.rust]`` in ``workshop.toml``.
+    """
+    directories = [root, *(pkg.directory for pkg in discover_packages(root))]
+    for directory in directories:
+        for filename in FORBIDDEN_TOOLCHAIN_FILES:
+            candidate = directory / filename
+            if candidate.exists() or candidate.is_symlink():
+                rel = candidate.relative_to(root).as_posix()
+                fail(
+                    f"{rel}: {filename} is not permitted in a workshop workspace;"
+                    " pin the stable Rust toolchain through toolroom.lock and"
+                    " [toolchain.rust] in workshop.toml instead"
+                )
+
+
+def _cpp_toolchain_env() -> dict[str, str]:
+    """Enter the host C/C++ environment via ``livery.extensions.cpp``."""
+    fn: Callable[[], dict[str, str]] | None = getattr(cpp, "toolchain_env", None)
+    if callable(fn):
+        return dict(fn())
+    return dict(os.environ)
+
+
+def rust_env(root: Path | None = None) -> dict[str, str]:
+    """Return the environment for invoking ``rustc`` and ``cargo`` in *root*.
+
+    Combines the ``cpp`` toolchain environment (entering MSVC on Windows)
+    with the pinned ``rust`` tool directory prepended to ``PATH`` when
+    present in ``.toolenv/receipts/rust.json``.
+    """
+    env = _cpp_toolchain_env()
+    if root is not None:
+        receipt_bin = _receipt_bin_dir(root)
+        if receipt_bin is not None:
+            current_path = env.get("PATH", "")
+            parts = [str(receipt_bin)]
+            if current_path:
+                parts.append(current_path)
+            env["PATH"] = os.pathsep.join(parts)
+    return env
+
+
+def _receipt_bin_dir(root: Path) -> Path | None:
+    try:
+        receipt = tool_receipts(root).get("rust")
+    except ValueError:
+        return None
+    if receipt is None:
+        return None
+    for entry in receipt.paths:
+        directory = Path(entry)
+        if directory.is_dir():
+            return directory.resolve()
+    return None
+
+
+def _resolve_rust_tool(root: Path, binary: str) -> Path:
+    exe_names = (f"{binary}.exe", binary) if _on_windows() else (binary,)
+    bin_dir = _receipt_bin_dir(root)
+    if bin_dir is not None:
+        for name in exe_names:
+            candidate = bin_dir / name
+            if candidate.is_file():
+                return candidate.resolve()
+    found = shutil.which(binary)
+    if found is None:
+        undeployed("rust")
+    return Path(found).resolve()
+
+
+def _on_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def _verify_host_linker(env: dict[str, str]) -> str:
+    """Verify the host C linker resolves in *env*, returning its command name."""
+    search_path = env.get("PATH")
+    chosen = env.get("CC", "").strip()
+    candidates = (chosen,) if chosen else (("cl", "cc") if _on_windows() else ("cc",))
+    for candidate in candidates:
+        resolved = (
+            candidate
+            if Path(candidate).is_file()
+            else shutil.which(candidate, path=search_path)
+        )
+        if resolved is not None:
+            return candidate
+    expected = chosen or ("cl" if _on_windows() else "cc")
+    fail(
+        f"Rust requires a host C linker ({expected}), which was not found on PATH;"
+        " install the platform C/C++ toolchain or run `fm doctor` for guidance"
+    )
+
+
+def parse_rustc_vv(output: str) -> dict[str, str]:
+    """Parse ``rustc -vV`` output into normalized lowercase metadata keys.
+
+    Raises:
+        Failed: When ``release`` or ``host`` is missing from *output*.
+    """
+    fields: dict[str, str] = {}
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    for line in lines[1:]:
+        key, sep, value = line.partition(":")
+        if sep:
+            fields[key.strip().lower()] = value.strip()
+    if "release" not in fields or "host" not in fields:
+        fail(
+            "rustc -vV did not report both 'release:' and 'host:' metadata"
+            f" (got: {output.strip()!r})"
+        )
+    return fields
+
+
+def _parse_cargo_version(output: str) -> str:
+    tokens = output.strip().split()
+    if len(tokens) >= 2 and tokens[0] == "cargo":
+        return tokens[1]
+    fail(f"cargo -V returned unexpected version output: {output.strip()!r}")
+
+
+def _declared_targets(root: Path) -> tuple[str, ...]:
+    contract_file = root / "workshop.toml"
+    if not contract_file.is_file():
+        return ()
+    contract = load_contract(contract_file)
+    toolchain_tbl = contract.get("toolchain")
+    if not isinstance(toolchain_tbl, dict):
+        return ()
+    rust_tbl = toolchain_tbl.get("rust")
+    if not isinstance(rust_tbl, dict):
+        return ()
+    raw = rust_tbl.get("targets", [])
+    if not isinstance(raw, list):
+        return ()
+    return tuple(str(item) for item in raw if str(item).strip())
+
+
+def ensure_toolchain_receipt(root: Path) -> ToolchainReceipt:
+    """Validate the workspace Rust toolchain and write its receipt under *root*."""
+    check_no_rustup_files(root)
+    env = rust_env(root)
+    linker = _verify_host_linker(env)
+    rustc_path = _resolve_rust_tool(root, "rustc")
+    cargo_path = _resolve_rust_tool(root, "cargo")
+
+    rustc_res = footman.run(
+        [str(rustc_path), "-vV"], env=env, nofail=True, recorded=False, timeout=30
+    )
+    if rustc_res.code != 0:
+        detail = (rustc_res.stderr or rustc_res.stdout or "").strip()
+        fail(f"rustc -vV exited with code {rustc_res.code}: {detail}")
+    meta = parse_rustc_vv(rustc_res.stdout or "")
+
+    cargo_res = footman.run(
+        [str(cargo_path), "-V"], env=env, nofail=True, recorded=False, timeout=30
+    )
+    if cargo_res.code != 0:
+        detail = (cargo_res.stderr or cargo_res.stdout or "").strip()
+        fail(f"cargo -V exited with code {cargo_res.code}: {detail}")
+    cargo_ver = _parse_cargo_version(cargo_res.stdout or "")
+
+    receipt = ToolchainReceipt(
+        version=meta["release"],
+        host=meta["host"],
+        commit_hash=meta.get("commit-hash", ""),
+        llvm_version=meta.get("llvm version", ""),
+        cargo_version=cargo_ver,
+        rustc=str(rustc_path),
+        cargo=str(cargo_path),
+        linker=linker,
+        targets=_declared_targets(root),
+    )
+    dest = root / RECEIPT_REL
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(
+        json.dumps(receipt.to_json(), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return receipt
+
+
+def read_toolchain_receipt(root: Path) -> ToolchainReceipt | None:
+    """Read ``.workshop/receipts/toolchain/rust.json`` if present under *root*."""
+    path = root / RECEIPT_REL
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or "version" not in data or "host" not in data:
+        return None
+    return ToolchainReceipt.from_json(data)
+
+
+def sync_toolchain(ctx: PhaseContext) -> None:
+    """Workshop ``sync.rust`` phase entry point."""
+    ensure_toolchain_receipt(ctx.root)

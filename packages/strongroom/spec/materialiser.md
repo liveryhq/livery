@@ -45,7 +45,11 @@ rung that refuses once is not tried again for that view.
 An executable entry never uses hardlink or link, because both share
 the target's mode and the object's own mode must not change. A clone
 or a copy takes the entry's mode: read-only unless the view is
-writable, executable when the entry says so.
+writable, executable when the entry says so. On POSIX, a non-writable
+view (`writable=False`) seals every directory it creates to `0o555` so
+a tool cannot create stray files or modify directories inside its own
+immutable view; `drop_view` restores `0o700` on those directories right
+before unlinking entries and removing empty directories.
 
 ## The executable bit
 

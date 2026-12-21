@@ -139,3 +139,24 @@ def test_addoption_registers_as_livery_and_the_plugin_rides_pytest11() -> None:
 
     names = {ep.value for ep in entry_points(group="pytest11")}
     assert "livery.extensions.pytest._guard" in names
+
+
+def test_runtest_teardown_unseals_read_only_directories_in_tmp_path(
+    tmp_path: Path,
+) -> None:
+    import stat
+
+    sealed = tmp_path / "sealed"
+    sealed.mkdir()
+    sealed.chmod(0o555)
+    try:
+        _guard.pytest_runtest_teardown(SimpleNamespace())  # type: ignore[arg-type]
+        _guard.pytest_runtest_teardown(
+            SimpleNamespace(funcargs={"tmp_path": tmp_path / "absent"})  # type: ignore[arg-type]
+        )
+        _guard.pytest_runtest_teardown(
+            SimpleNamespace(funcargs={"tmp_path": tmp_path})  # type: ignore[arg-type]
+        )
+        assert bool(sealed.stat().st_mode & stat.S_IWUSR)
+    finally:
+        sealed.chmod(0o755)

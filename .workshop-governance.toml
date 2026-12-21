@@ -62,9 +62,6 @@ platform-neutral = true
 [package-ci."packages/extensions/cloudflare"]
 platform-neutral = true
 
-[package-ci."packages/extensions/cpp"]
-platform-neutral = true
-
 [package-ci."packages/extensions/docs"]
 platform-neutral = true
 

@@ -326,3 +326,16 @@ def test_a_manual_surface_tool_verifies_the_binary_runs_without_extracting(
         extract=must_not_extract,
     )
     assert (ok.outcome, ok.detail) == ("ok", "pwsh runs (hand-written surface)")
+
+    def dirty_run(_a: list[str]) -> tuple[int, str]:
+        (tool_dir / "stray.cache").write_text("oops")
+        return 0, "PowerShell 7.5.4"
+
+    (dirty,) = _tasks.verify_host(
+        store=store,
+        only="pwsh",
+        run=dirty_run,
+        extract=must_not_extract,
+    )
+    assert dirty.outcome == "failed"
+    assert "tool wrote stray file(s) in tool_dir: stray.cache" in dirty.detail

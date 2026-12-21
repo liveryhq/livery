@@ -55,6 +55,7 @@ members = [
     "packages/extensions/queue",
     "packages/extensions/ruff",
     "packages/extensions/rumdl",
+    "packages/extensions/rust",
     "packages/extensions/scikit-build-core",
     "packages/extensions/ssh",
     "packages/extensions/ty",
@@ -100,6 +101,7 @@ livery-extensions-python = { workspace = true }
 livery-extensions-queue = { workspace = true }
 livery-extensions-ruff = { workspace = true }
 livery-extensions-rumdl = { workspace = true }
+livery-extensions-rust = { workspace = true }
 livery-extensions-scikit-build-core = { workspace = true }
 livery-extensions-ssh = { workspace = true }
 livery-extensions-ty = { workspace = true }
@@ -158,6 +160,7 @@ dev = [
     "livery-extensions-queue",
     "livery-extensions-ruff",
     "livery-extensions-rumdl",
+    "livery-extensions-rust",
     "livery-extensions-scikit-build-core",
     "livery-extensions-ssh",
     "livery-extensions-ty",

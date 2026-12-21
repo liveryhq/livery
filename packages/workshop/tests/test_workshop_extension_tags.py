@@ -25,6 +25,7 @@ CORE_TAGS: frozenset[str] = frozenset(
     {
         "python",
         "cpp",
+        "rust",
         "web",
         "markdown",
         "linter",

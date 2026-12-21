@@ -640,7 +640,7 @@ Depends on: none
 
 ### Phase 2: Toolroom multi-archive overlays, sealed views, and `[toolchain.rust]`
 
-Status: pending
+Status: landed
 Depends on: none
 
 **Deliverables:**
@@ -658,17 +658,23 @@ Depends on: none
   `rust` (overlaying `rustc`, `rust-std-<host>`, `cargo`, `rustfmt`,
   `clippy` from `channel-rust-<ver>.toml`, structured so extra
   `rust-std-wasm32-*` targets overlay cleanly), `llvm_tools`
-  (`llvm-cov`, `llvm-profdata`, `llvm-cxxfilt`), `cargo_nextest`
-  (`download`), `pkgconf` (`pypi`), and `abi3audit` (`pypi`).
+  (`llvm-cov`, `llvm-profdata`, plus internal `executables`),
+  `cargo_nextest` (`download`), `pkgconf` (`pypi`), and `abi3audit`
+  (`pypi`).
 - `packages/workshop/` and `packages/extensions/rust/`: `[toolchain.rust]`
   receipt under `.workshop/receipts/toolchain/`, `[env.CARGO_HOME]` +
   `[ci.cache]` placement, linker discovery via `cpp`, and refusal of
   `rust-toolchain.toml` / `rust-toolchain`.
 
 **Acceptance:**
-- [ ] `fm test packages/strongroom packages/toolroom-env packages/toolroom-registry` exits 0, testing first: a tool writing a stray file into its `writable=False` view fails with `PermissionError`; an undeclared helper loses `+x` while a declared `executables` helper keeps `+x` and stays absent from `.toolenv/bin/`; a `rust-toolchain.toml` in a workspace refuses by name.
-- [ ] `fm sync` on a fresh workspace declaring `extensions = ["rust"]` materialises `rust` from `toolroom.lock` and `rustc -vV` prints the pinned stable version.
-- [ ] `fm check` exits 0 with 100% coverage maintained across touched packages.
+- [x] `fm test packages/strongroom packages/toolroom-env packages/toolroom-registry` exits 0, testing first: a tool writing a stray file into its `writable=False` view fails with `PermissionError`; an undeclared helper loses `+x` while a declared `executables` helper keeps `+x` and stays absent from `.toolenv/bin/`; a `rust-toolchain.toml` in a workspace refuses by name.
+- [x] `fm sync` on a fresh workspace declaring `extensions = ["rust"]` materialises `rust` from `toolroom.lock` and `rustc -vV` prints the pinned stable version.
+- [x] `fm check` exits 0 with 100% coverage maintained across touched packages.
+
+**Audit (2026-12-21):**
+- Sealed `writable=False` view directories to `0o555` in `packages/strongroom/src/livery/strongroom/_views.py` (restoring `0o700` inside `drop_view`), added `writable` support in `spec/conformance/views.json`, added stray-file assertions in `packages/toolroom-registry/src/livery/toolroom/registry/_tasks.py`, and implemented multi-archive `components` overlays + internal `executables` across `packages/toolroom-env` (`spec/record.md`, `spec/vectors/record.json`, `_record.py`, `_engine.py`) and `packages/toolroom-registry` (`_ingest.py`, `_convert.py`, `records/record.schema.json`).
+- Added 6-host ledger-synced records for `rust` (`1.100.1`), `llvm_tools` (`1.100.1`), `cargo_nextest` (`0.9.154`), `pkgconf` (`3.0.7.post0`), and `abi3audit` (`0.0.26`), added shared `[contract.root.toolchain]` in `packages/workshop`, shared `toolchain_env` / `vswhere_path` in `packages/extensions/cpp`, and scaffolded `packages/extensions/rust` (`livery-extensions-rust` `0.1.0`, 100.0% line + branch coverage).
+- Live fresh-workspace `fm toolroom.lock` + `fm sync` materialised `rust` `1.100.1` (`sha256:0739c175a9cf...`) into `.toolenv/` and wrote `.workshop/receipts/toolchain/rust.json` (`rustc` `1.100.1`, `commit-hash` `20ddd01716a87c0fcf06ae4752d85a4abc15bcdf`, LLVM `23.1.5`); `fm -C=.claude/worktrees/rust-p2 check` exited 0.
 
 ---
 
