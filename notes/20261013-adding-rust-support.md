@@ -1,19 +1,18 @@
 # Adding Rust support
 
-Status: written 2026-10-13. Nothing is built. Ruled the same day: the
-coverage line format carries llvm-cov's counted ranges; the conan
-consumer helper is one copy shared with nanobind; both native kinds
-build wheels in three ABI modes, `mixed` by default; maturin builds
-Python extensions in Rust. Every other design question ends in an open item, and a phase
-whose open item is unruled does not start.
+Status: in progress (Phase 1 complete; Phases 1b through 12 ruled and ready, reviewed against `main` `2173216cd` on 2026-12-21)
 
-Timing: phase 1 follows 12e's P3 (issue #1554, PR #1569), which
-builds the line format this phase extends. Phase 9, the wheel modes
-for nanobind, needs no Rust and can land at any time. The other
-phases from 2 on need the toolchain engine, the destination plan's
-phase 14 (`notes/20261006-workshop-destination.md`), which is not
-built. Phase 11 needs the release train through phases, its phase 13.
-Phases 2 onward start only when Willem schedules them.
+Timing: Phase 1b (workspace-wide `0.1.0` default baseline, Cargo-style
+pre-1.0 version bumps, SemVer caret sibling bounds, and breaking-bump
+wave widening) and Phase 2 (Toolroom multi-archive overlays,
+`executables`, sealed read-only view directories, 6-host Rust records,
+and `[toolchain.rust]`) depend only on `main` and can execute
+immediately; Phase 9 (wheel ABI modes and `stubtest` for `nanobind`)
+needs only `abi3audit` from Phase 2 and zero Rust compiler. Phases 2
+onward pair with Stage 3 of `notes/20261217-toolroom-roadmap.md` and
+Stage 4 of `notes/20261217-workshop-roadmap.md`, directly unblocking
+Stage 5's native Rust hot-path ports (`strongroom`, `toolroom`,
+`livery-cbor`, and `coverage` v3 union).
 
 ## The prompt (Willem)
 
@@ -31,655 +30,920 @@ Phases 2 onward start only when Willem schedules them.
 
 The intent: a Rust package is a member like a Python or a C++ one.
 The gate formats, lints, builds, tests and measures it. The release
-train versions and publishes it. It links with the other kinds in
-both directions: Rust calls C and C++ from conan, C and C++ call Rust
-through a C interface, and Python imports Rust through an extension
-module.
+train versions, proves and publishes it. It links with the other kinds
+in both directions: Rust calls C and C++ from Conan, C and C++ call Rust
+through a C interface in Conan, and Python imports Rust through an
+extension module built by `maturin`.
 
-The first consumers named so far are all Rust under Python (the
-musings of 2026-09-28): a native strongroom, `livery-cbor`'s native
-implementation, and a test-selection library extracted from pants2.
+The first consumers named in the monorepo are the Stage 5 Rust
+performance core (`notes/20261217-workshop-roadmap.md`,
+`notes/20261217-toolroom-roadmap.md`): `livery-cbor`, native
+`strongroom`, the native `toolroom` binary, and `coverage` line-format
+v3 union/renumbering.
 
 ## What exists that this builds on
 
-Measured on `origin/main` at `96702420c`, 2026-10-13.
+Measured on `main` (`2173216cd`), 2026-12-21:
 
-- **The line format.** On main, a native measurer's reading is lines
-  alone: `livery.workshop._coverage_lines.Lines`, file to line to
-  hits. The cmake extension measures clang with `llvm-profdata merge
-  -sparse` and `llvm-cov export -format=lcov`, and `from_lcov` reads
-  only the `SF:` and `DA:` records
-  (`livery/extensions/cmake/_build.py`, `_coverage_lines.py`).
-  `llvm-cov` and `llvm-profdata` are found beside the compiler, on
-  `PATH`, or through `xcrun`; they are not store tools. PR #1569
-  replaces the shape with format version 1 of the coverage
-  extension's parts (`livery/extensions/coverage/_format.py`): a
-  `Measurer` that says what its reading holds, and per file an
-  `Entry` with statements, counts, excluded lines, multi-line spans,
-  branches by target or by index, functions and classes as `Region`,
-  and the contexts that reached each line. Native lines enter it as a
-  lines-only measurer. It has no column anywhere. The format is
-  version 3: 12e's P4 brought counted ranges in version 2, and version
-  3 writes each set of context indexes as digits and commas. The cmake extension
-  reads llvm-cov's JSON export and gcov's JSON format: phase 1 below
-  is done (decision record).
-- **The toolchain engine is planned, not built.** The extensions plan
-  gives the base `[toolchain.<language>]`, the receipts under
-  `.workshop/receipts/toolchain/` and the release record, and gives a
-  language extension its families, their probes and their store
-  records, "later `rust`, `go`, `zig`, `swift`"
-  (`notes/20261002-extensions-plan.md`, "Toolchains", and contract
-  23's three answers: the host's, a floor, or an exact version). The
-  same section rules that a language extension owns its ecosystem's
-  caches and switches off every installer its ecosystem brings, and
-  names rustup's toolchain file. Only the toolchain plan's phase 1,
-  the host allowance, exists in code.
-- **The tool store** installs `download`, `pypi`, `python`, `npm`,
-  `dotnet` and `system-check` records for six hosts, pinned in one
-  `toolroom.lock` per workspace. An artifact is recorded by
-  downloading and hashing it, never from a vendor's checksum file
-  (`notes/20260925-direct-downloads.md`, contract 2). The dotnet tier
-  is the precedent for a vendor index: it reads Microsoft's
-  `releases-index.json` for versions and hashes each artifact itself.
-  No record ships llvm; the toolchain plan's `llvm` profile (lld,
-  llvm-cov, llvm-profdata, the profile runtimes) is planned.
-- **Locks.** One `uv.lock` and one `toolroom.lock` per workspace.
-  `fm lock` writes both; `fm lock --check`, `fm sync --locked` (the CI
-  entry) and `fm submit` refuse a stale one (`stale_locks` in
-  `livery.workshop._sync`). `fm workflow.update.dependencies` runs
-  `uv lock --upgrade` and bumps sibling floors. The affected engine
-  attributes a `uv.lock` change to the members whose resolved closure
-  moved (`livery.workshop._root_attribution.lock_affected`); any other
-  root lock change runs everything.
-- **conan.** The `conan` extension (`requires = ["cpp"]`) declares
-  the `requirements` and version queries and the `sync.conan`,
-  `stamp`, `build` and `publish` phases. Siblings resolve from source
-  through a rendered `conanws.yml`; release legs set it aside. A C++
-  member publishes to a declared remote, the forge's registry or the
-  forge's release assets (`_registries.resolve_registry`). The
-  layering lint expects a C++ edge's home in `conanfile.py` as
-  `requires "<name>/[>=<floor>]"`.
-- **nanobind.** `python-nanobind` builds wheels with scikit-build-core
-  under cibuildwheel, one wheel per interpreter (`cp314-*`,
-  `cp314t-*`), no stable ABI. It consumes conan through cmake-conan's
-  dependency provider with `CMakeDeps`. Its consumer code lives in
-  `livery/workshop/_backends/_python_nanobind.py`: the shared consumer
-  helper the kind hierarchy plan named does not exist. On Linux,
-  cibuildwheel's container gets conan through `CIBW_BEFORE_ALL_LINUX`.
-  Its C++ is not measured, and it generates no `.pyi` stubs.
-- **Adding a language.** An extension declares itself in
-  `extension.toml`: `requires`, `[categories]`, `[queries]`,
-  `[phases.<phase>.<step>]`, fragments, `[for.<target>]` and CI jobs
-  (`livery.workshop._declaration`). conan's declaration is the one to
-  copy; cmake's build and test steps are still registered in the base
-  (`_steps.py`) and are not the model. The loop seeds one member per
-  native kind (`loop-native`, `loop-cpp` in `_e2e.py`).
+- **The coverage line format (version 3, Phase 1 complete).**
+  `packages/extensions/coverage/src/livery/extensions/coverage/_format.py`
+  is at `FORMAT = 3` and carries sub-line counted `ranges`
+  (`[start_line, start_col, end_line, end_col, count]`). The `llvm-cov`
+  JSON reader (`from_llvm_json`) and `Reading` reducer are implemented
+  and proved, but currently sit inside `livery-extensions-cmake`
+  (`packages/extensions/cmake/src/livery/extensions/cmake/_readings.py`);
+  Phase 5 lifts them into `livery-extensions-coverage` so `cmake`,
+  `rust`, and `maturin` share one reducer without `rust` depending on
+  `cmake`.
+- **Compiled-first CI (`livery-ci`, `2026-12-20`).**
+  `packages/ci/` compiles declarative extension metadata into the
+  Dynamic Gate (`plan -> [static (+docs), test[0..N]] -> gate`),
+  per-target `Build -> Publish` workflows, and standalone task workflows
+  (`notes/20261219-ci-compiled-architecture-and-cross-forge-redesign-plan.md`).
+  Steps marked `platform-independent = true` run once in `static` on
+  `primary_ci_runner`; `plan.json` computes dynamic per-leg `sync_tools`
+  subsets from each step's declared `tools = [...]` and active packages
+  (so unaffected or pure-Python legs download 0 MB of Rust tools);
+  extensions declare job caches via `[ci.cache]` in `extension.toml`
+  (as `conan` does) and pre-venv sync hooks via `before-venv = true`;
+  and workspace packages enforce `floor = 100` (100% union coverage).
+- **Toolroom (`livery-toolroom-env`, `livery-toolroom-registry`,
+  `https://tools.livery.sh`).** 61 pure-data records (`download`,
+  `pypi`, `python`, `npm`, `dotnet`, `system-check`) for six hosts
+  (`macos-arm`, `macos-x64`, `linux-x64`, `linux-arm`, `windows-x64`,
+  `windows-arm`), pinned in one `toolroom.lock` with inline `pylock` and
+  `npm-lock` graphs and verified against a two-level offline Ed25519
+  root key hierarchy (`notes/20261217-toolroom-roadmap.md`). Tool views
+  materialise over `livery-strongroom` with `writable=False` (marking
+  files `0o444`/`0o555`). Today each `download` deployment unpacks a
+  single archive, `shutil.move`s `rename` entries, links every
+  `entry_point` into `.toolenv/bin/` (moving to `.toolroom/bin/` in
+  Toolroom Stage 2), and strips `+x` (`0o111`) from every file not in
+  `entry_points`, while directories inside `writable=False` views remain
+  `0o755`. Phase 2 adds declarative multi-archive overlays, an
+  `executables` layout field for internal sysroot helpers, and sealed
+  `0o555` view directories.
+- **The toolchain engine.** Planned for Workshop Stage 4
+  (`notes/20261217-workshop-roadmap.md`): `[toolchain.<language>]`
+  supporting host allowance, minimum floor, or exact pinned toolchains
+  backed by `toolroom` runtime records, receipts under
+  `.workshop/receipts/toolchain/`, and isolated ecosystem caches. For
+  Rust, the gate uses only the pinned `toolroom` stable toolchain
+  (never ambient `PATH` or `rustup`).
+- **Workspace locks, multi-root layouts, sparse checkouts, rebase
+  healing, and supply-chain cooldown.** Core workshop currently wires
+  `uv.lock` directly in `_sync.py` (`stale_locks`, `match_lock`),
+  `_root_attribution.py` (`lock_affected`), `_rebase.py` (generated-file
+  conflict auto-heal), and `_sparse.py` (`fm sparse` cone checkouts).
+  `[workspace] package-roots` supports multi-root layouts
+  (`notes/20261215-package-layout-and-sparse-checkouts-plan.md`),
+  rendered native configs preserve `# -- workshop: region ...` blocks
+  (`_regions.py`), and `[dependencies] exclude-newer` /
+  `exclude-newer-allow` (`_dependencies.py`) cascades supply-chain
+  cooldowns across `toolroom`, `uv`, and `astro`/`npm`.
+- **Native extensions (`cpp`, `cmake`, `conan`, `nanobind`,
+  `scikit-build-core`).** Extracted into standalone distributions under
+  `packages/extensions/` (at 100% test coverage). `conan`
+  (`packages/extensions/conan/`) owns `conanws.yml`, `[registries.conan]`,
+  `[ci.cache]`, `before-venv = true` on `sync.conan`, `stamp.conan`,
+  `build.conan`, and `publish.conan`. `nanobind`
+  (`packages/extensions/nanobind/`) builds multi-platform wheels under
+  `cibuildwheel` (`_build.py`, `_container.py`, `_ci.py`), sets
+  `conanws.yml` aside during release legs (`conan.workspace_aside`), and
+  proves declared Conan sibling floors with single-interpreter
+  `one_host_wheel=True` builds (`floor_legs`). `scikit-build-core`
+  (`packages/extensions/scikit-build-core/`) establishes the workspace
+  pattern for native Python extensions: `job-built-members` deferred
+  installs (`WORKSHOP_SKIP_NATIVE_SYNC=1` in `_entry.py`), tree-side
+  editable freshness checking and auto-rebuild (`_editable.py`), and
+  `[for.pytest.queries] "python.test.extra-reads"` feeding native source
+  closures into per-item `ItemReadSet` test selection.
+- **Extensible registries, local lodges, and Tier-1 isolated
+  publishing.** Extensions declaratively own `[registries.<kind>]` in
+  `extension.toml` (`notes/20261210-extensible-registries-and-destinations-plan.md`).
+  `GiteaForge.registry_url("cargo", owner)` is already implemented in
+  `livery-forge`, and `livery-lodge` emits `[enforced.registries]
+  source = "forge"` + `oidc = false` so local Gitea lodges provide a
+  read-write Cargo registry automatically. CI release publishing runs in
+  Tier-1 isolation (`python -I -m livery.workshop._publish_entry`,
+  `notes/20261217-ci-and-credential-security-plan.md`), verifying
+  SHA-256 digests from `.release-dists.json` built by the unprivileged
+  `release.build` / `wheels` jobs; `isolated_publish_wave` in
+  `_publish.py` currently hardcodes `_PYTHON_REGISTRY` and needs an
+  ecosystem-open prebuilt uploader seam for `.crate` archives.
 
 ## Ground-truth contracts (do not violate)
 
-1. **The core knows no language.** Everything Rust lives in
-   extensions; the base gains no Rust name (the destination note's
-   ruling 1).
-2. **The store is the one installer.** rustc, cargo, the standard
-   library, llvm-tools, rustfmt, clippy and every cargo tool come
-   from store records, hashed by download. rustup, a
-   `rust-toolchain.toml`, `cargo install` and anything on the
-   developer's `PATH` never decide what the gate runs.
-3. **One lock per ecosystem per workspace, in its native format.**
-   One root `Cargo.lock`. Every cargo command the workshop runs passes
-   `--locked`, and a stale lock refuses where `uv.lock`'s does.
-4. **The line format carries the most detail a measurer gives**
-   (2026-10-12), counted ranges included (2026-10-13). The floors
-   judge what they judge today; ranges change what the pages show.
-5. **Rust consumes conan packages through `PkgConfigDeps`, through
-   one consumer helper shared with nanobind** (2026-09-26).
-6. **A dependency between members has one native home**, which the
-   layering lint reads, and edges point downward. For a Rust member
-   the home is `Cargo.toml`.
+1. **The core knows no language.** Everything Rust lives in opt-in
+   extensions; `livery-workshop` and `livery-ci` gain zero Rust or Cargo
+   names (`test_workshop_vocabulary.py`). Lockfile freshness, closure
+   attribution, rebase auto-healing, sparse-checkout projection, CI
+   caching (`[ci.cache]`), per-leg tool subsetting (`tools = [...]`),
+   and Tier-1 isolated publishing plug in through ecosystem-neutral
+   seams.
+2. **Toolroom is the one pure-data installer, and tool views are
+   strictly immutable.** `rustc`, `cargo`, `rust-std`, `rustfmt`,
+   `clippy`, `llvm-tools`, `cargo-nextest`, `pkgconf`, and `abi3audit`
+   come from declarative prebuilt `download` or `pypi` records in
+   `toolroom.lock` — zero post-install scripts, zero `cargo install`
+   source-compiling record kind, zero `rustup`, and zero reliance on
+   developer `PATH` (`rust-toolchain.toml` is refused by name). No tool
+   may modify existing files or create new files inside its own
+   `tool_dir` view (sealed `0o444`/`0o555` files and `0o555`
+   directories).
+3. **Native tool files are truth, with preserved `# -- workshop: region`
+   blocks and one root `Cargo.lock`.** Rendered root `Cargo.toml`
+   (derived from `[workspace] package-roots`), `.cargo/config.toml`,
+   `rustfmt.toml`, and `clippy.toml` preserve `# -- workshop: region ...`
+   blocks (`_regions.py`). Every Cargo command passes `--locked`, and
+   `[dependencies] exclude-newer` / `exclude-newer-allow` cascades to
+   Cargo dependency updates.
+4. **Unified `0.1.0` baseline, Cargo-style pre-1.0 bumps, and SemVer
+   caret sibling bounds across Workshop.** Untagged packages start at
+   `0.1.0`. Pre-`1.0` (`0.y.z`, `y >= 1`), compatible `feat:` and `fix:`
+   commits bump `0.y.(z+1)` while only `!:` / `BREAKING CHANGE:` bumps
+   `0.(y+1).0`; from `1.0.0` onward, standard SemVer applies. First-party
+   `[[depends]]` sibling edges carry SemVer caret bounds in every native
+   manifest (`"0.3.1"` in `Cargo.toml`, `requires("pkg/[^0.3.1]")` in
+   Conan 2, `"pkg>=0.3.1,<0.4.0a0"` / `"pkg>=1.2.3,<2.0.0a0"` in
+   `pyproject.toml`), and any breaking bump automatically widens
+   `workflow.release` to co-release published workspace dependents.
+5. **Stable toolchain only on the gate, and v3 coverage carries the most
+   detail stable gives.** The merge path uses a pinned stable Rust
+   toolchain with zero `-Z` flags. Coverage parts populate lines,
+   demangled functions, and counted column `ranges` through one shared
+   `from_llvm_json` reducer in `livery-extensions-coverage`. Every new
+   extension ships with `[coverage] floor = 100`.
+6. **Bidirectional Conan linkage without duplication or `cargo-c`.**
+   Rust consumes Conan C/C++ packages through `PkgConfigDeps` via one
+   consumer helper shared with `nanobind` (using `pkgconf` from
+   `toolroom.lock`). Explicit C-ABI Rust crates (`rust` + `conan`) build
+   `staticlib`/`cdylib` packages directly via `cargo rustc` +
+   `[build-dependencies]` `cbindgen` + `rustc --print
+   native-static-libs`, and a C/C++ link closure containing two Rust
+   `staticlib` archives refuses up front by name.
+7. **Tier-1 credential isolation is never weakened.** `cargo package
+   --locked` produces `<name>-<version>.crate` and publish metadata in
+   the unprivileged `release.build` job (recorded with SHA-256 digests
+   in `.release-dists.json`), and Tier-1 `python3 -I` `release.publish`
+   verifies digests and uploads directly over Cargo's HTTP
+   `PUT /api/v1/crates/new` protocol across all configured
+   `[[registries.cargo]]` targets without running `cargo` or `build.rs`.
 
 ## The design
 
-### Coverage: counted ranges in the line format (ruled)
+### Extension split (five extensions, ruled 2026-12-17)
 
-rustc measures with LLVM's source-based coverage, the same measurer
-as clang, so Rust and clang share one reducer. llvm-cov's unit is a
-region: a start line and column, an end line and column, and a count.
-The ruled extension adds them to the format.
+Paralleling `python` (which owns `uv`, `[registries.python]`, `stamp`,
+`build`, and `publish` in one extension while linters, test runner, and
+native wheel builders stay composable):
 
-- **The field is `ranges`.** PR #1569 already names functions and
-  classes `regions`, so llvm's regions enter as `Range(start_line,
-  start_column, end_line, end_column, count)` in `Entry.ranges`, and
-  `Measurer` says whether its reading has them. The format's version
-  moves to 2; a version-1 part refuses, named, as any other version
-  does.
-- **The reducer reads `llvm-cov export -format=text`** (JSON), not
-  lcov: lcov has no columns. From the JSON it fills line counts,
-  branches by index (true and false counts per condition), functions
-  with demangled names, and ranges. Code regions become ranges.
-  Skipped regions, the code the C preprocessor removed, mark their
-  lines excluded. Expansion regions count at the macro's call site.
-  The line counts must equal what llvm-cov's own lcov export gives
-  for the same profile; a parity test holds that.
-- **coverage.py and gcov leave `ranges` empty.** Neither gives
-  columns.
-- **A page marks the part of a line that never ran**, so `if ok { a()
-  } else { b() }` on one line shows its `else` as not run.
+1. **`rust` (`livery-extensions-rust`):** language categories,
+   `[toolchain.rust]`, `[env.CARGO_HOME]` + declarative `[ci.cache]`,
+   rendered root `Cargo.toml` and `.cargo/config.toml`, `Cargo.lock`
+   lifecycle and closure attribution, `build.cargo`, `lint.rustdoc`,
+   `docs` API mounting, `[registries.cargo]`, `stamp.rust`, isolated
+   `.crate` build + `[release] prove` (`floor` and `latest`), Tier-1
+   `.crate` HTTP publishing, `[for.conan]` C-ABI consume/export
+   integration, and presets `rust-library`, `rust-binary`, and
+   `rust-c-library`.
+2. **`rustfmt` (`livery-extensions-rustfmt`, `requires = ["rust"]`):**
+   `format.rustfmt` (`cargo fmt --check` / `cargo fmt`,
+   `platform-independent = true`, `tools = ["rust"]`), rendered
+   `rustfmt.toml` with `# -- workshop: region ...`.
+3. **`clippy` (`livery-extensions-clippy`, `requires = ["rust"]`):**
+   `lint.clippy` (`cargo clippy --locked --all-targets -- -D warnings` /
+   `cargo clippy --fix --locked --all-targets`, `tools = ["rust"]`),
+   rendered `clippy.toml` with `# -- workshop: region ...`.
+4. **`nextest` (`livery-extensions-nextest`, `requires = ["rust"]`):**
+   the single Rust test runner extension (`[toolroom] requires =
+   ["cargo_nextest"]`, `tools = ["rust", "cargo_nextest"]`), running
+   `cargo nextest run --locked` (with `--partition` sharding and JUnit
+   timing output for `[ci] speed-marks` and `fm ci.balance`), followed
+   by `cargo test --doc --locked` on crates with a library target, plus
+   `[for.coverage]` instrumentation and reduction
+   (`[for.coverage.toolroom] requires = ["llvm_tools"]`). `rust` carries
+   no fallback `test.cargo` step.
+5. **`maturin` (`livery-extensions-maturin`, `requires = ["python",
+   "rust"]`):** PyO3 Python extension wheels and sdist, two-crate
+   `maturin-module` preset, `job-built-members`, tree-side
+   `build.maturin-editable` freshness & auto-rebuild,
+   `python.test.extra-reads` for `pytest` `ItemReadSet` selection,
+   author-owned `_native.pyi` verified by `mypy.stubtest`, three wheel
+   ABI modes (`mixed` default), and Rust coverage under `pytest`.
 
-What Rust fills, and what it does not:
+### Coverage: v3 counted ranges and shared LLVM reducer (ruled)
 
-- **Lines, functions, ranges**: on stable Rust.
-- **Branches**: only with `-Zcoverage-options=branch`, a nightly flag
-  the compiler team does not plan to stabilise, which also crashes
-  `llvm-cov export` on some generic crates (rust-lang/rust#157358).
-  With stable only (open 1), Rust's branches stay empty and ranges
-  are its only detail finer than a line.
-- **Functions**: names are demangled. A generic function arrives once
-  per instantiation (`parse::<u8>`, `parse::<u16>`); the reducer
-  merges them by source position, or a page lists each one. rustc
-  emits unused generic functions at zero, so they count as not run.
-- **Classes**: Rust has none. The impl type comes from the demangled
-  path (`<crate::Parser as Iterator>::next`); llvm-cov reports
-  nothing about it itself.
-- **Excluded lines**: Rust has no per-line pragma. `#[coverage(off)]`
-  removes a whole function from instrumentation, so its lines are
-  absent, not excluded. The floor reads the same either way.
-- **The tests that reached each line**: LLVM records no contexts, but
-  processes separate them. Each file in a crate's `tests/` is its own
-  binary, so `%p` in `LLVM_PROFILE_FILE` gives one profile per test
-  file at no cost: the unit per-test-file selection uses
-  (`notes/20261012-what-a-change-affects.md`). Unit tests in `src/`
-  share one binary per crate; cargo-nextest runs each test in its own
-  process, which gives one profile per test at the cost of one
-  `llvm-profdata merge` and one `llvm-cov export` per test.
-- **The measurer's version**: llvm-cov must match rustc's own LLVM,
-  since the profile format changes between LLVM releases. Rust's
-  measurer is the `llvm-tools` component of the pinned toolchain, not
-  the clang the cpp extension finds.
+`rustc` measures with LLVM source-based coverage (`-C
+instrument-coverage`), the same JSON format as `clang`.
 
-### The toolchain from the store
+- **Phase 1 is complete at format v3** (`_format.py`, `FORMAT = 3`).
+  Phase 5 moves `Reading`, `from_llvm_json`, and `demangle` out of
+  `livery.extensions.cmake._readings` into `livery.extensions.coverage`
+  so `cmake`, `rust`/`nextest`, and `maturin` call one implementation.
+- **Stable Rust fills lines, demangled functions, and column `ranges`.**
+  Condition/branch regions remain nightly-only (`-Zcoverage-options=branch`,
+  `rust-lang/rust#79649`) and stay empty (`branches = "none"`) on stable;
+  the day `rustc` stabilises branch region emission, `from_llvm_json`'s
+  existing `_conditions()` parser picks them up with zero format change.
+- **Generic instantiations and `#[coverage(off)]`.** Generic functions
+  merge by source position (or show per instantiation where distinct),
+  unused generic functions count at zero as `rustc` emits them, and
+  `#[coverage(off)]` functions (stable since Rust 1.84) are unmapped
+  rather than excluded.
+- **Contexts and `llvm-tools` pairing.** `llvm-cov` and `llvm-profdata`
+  come from the `llvm_tools` `toolroom` record locked at the exact
+  pinned `rust` version (a profile format version mismatch refuses
+  naming both). Integration test binaries under `tests/` naturally emit
+  one `.profraw` per binary via `%p` in `LLVM_PROFILE_FILE`; under
+  `nextest`, Phase 5 benchmarks per-binary vs. per-test export so suites
+  with hundreds of unit tests do not pay `O(N)` `llvm-cov export`
+  invocations unless per-test contexts are active.
 
-The Rust project publishes each release's components as standalone
-archives per host, listed in a channel manifest
-(`static.rust-lang.org/dist/channel-rust-<version>.toml`): `rustc`,
-`cargo`, `rust-std-<target>`, `llvm-tools`, `rustfmt`, `clippy`. All
-six hosts have host tools. The bench reads the manifest for versions
-and URLs and hashes each archive itself, as the dotnet tier does with
-Microsoft's index; the manifest's own hashes are not copied
-(direct downloads, contract 2).
+### The toolchain from `toolroom` (pure data, multi-archive overlays, WASM-ready)
 
-- **One sysroot.** rustc finds its standard library relative to its
-  own binary (`<sysroot>/lib/rustlib/<target>/lib`), so `rustc` and
-  `rust-std` install into one tree. Whether a store record can
-  assemble several archives into one root is the first question
-  phase 2 answers; if it cannot, that is the store's change.
-- **The `rust` toolchain family**: a probe over `rustc -vV`, contract
-  23's three answers, a receipt with the host triple, the version, the
-  driver's digest and the sysroot, rendered into cargo's environment
-  (`RUSTC`, `CARGO_HOME`, the path).
-- **rustup is off.** The store ships no rustup. A `rust-toolchain.toml`
-  in the workspace is refused and named, since only rustup reads it
-  and its presence says something that is not true.
-- **The linker comes from the cpp toolchain.** rustc links with the
-  system C toolchain: `cc` on Linux and macOS, MSVC's `link.exe` on
-  Windows. The `rust` family requires the cpp family's receipt, and
-  on Windows enters MSVC the way the cmake extension does today.
-- **Cargo tools** (cargo-nextest, cargo-c, cbindgen, maturin) are
-  store records too. Where a tool ships no prebuilt binary for a host,
-  the store needs a record kind that builds it with the store's own
-  cargo (`cargo install --locked`). Which tools need it is read in
-  phase 2.
+Upstream publishes per-component archives in
+`static.rust-lang.org/dist/channel-rust-<version>.toml`.
 
-### Rust members, the cargo workspace, and the lock
+- **Declarative multi-archive overlays and `executables` in
+  `spec/record.md`.** Extending `toolroom`'s `download` deployment
+  schema with:
+  1. Ordered multi-archive component overlays (`components`: list of
+     `{url, sha256, root}` unpacked and directory-merged into one
+     deterministic strongroom tree), assembling `rustc` +
+     `rust-std-<host>` + `cargo` + `rustfmt` + `clippy` into one
+     sysroot (`clippy-driver` dynamically links `librustc_driver` from
+     `<sysroot>/lib`, so it must reside in the sysroot) without running
+     `install.sh` and without downloading ~80–100 MB of `rust-docs`
+     bundled in the monolithic tarball.
+  2. An `executables` layout field preserving `+x` (`0o111`) on internal
+     sysroot helper binaries (`lib/rustlib/<target>/bin/rust-lld`,
+     `lib/rustlib/<target>/bin/gcc-ld/ld.lld`) without symlinking them
+     onto `.toolroom/bin/`.
+  3. **`llvm_tools` as a separate `download` record** (`llvm-cov`,
+     `llvm-profdata`, `llvm-cxxfilt`), required only under
+     `[for.coverage.toolroom]` so non-coverage check jobs skip
+     downloading it.
+  4. **First-class WebAssembly readiness (for `fabric`):** the same
+     multi-archive component overlay design allows overlaying
+     target-only stdlib archives (`rust-std-<ver>-wasm32-wasip2`,
+     `wasm32-wasip1`, `wasm32-unknown-unknown`) directly into
+     `<sysroot>/lib/rustlib/<wasm-target>/lib` when `[toolchain.rust]`
+     declares extra targets, requiring zero `rustup target add` scripts.
+- **Sealed immutable tool views (`strongroom` + `toolroom`).** Formalise
+  in `spec/` that no tool may modify files or create new files inside
+  its `tool_dir` view (critical across hardlink and CoW tiers and for
+  clean `drop_view` / `toolroom gc`): `writable=False` views seal
+  directory permissions to `0o555` (restoring `0o700` inside `drop_view`
+  right before `rmdir`), and `toolroom-registry` surface checks assert
+  zero stray files in `tool_dir`.
+- **No `rustup`, no source-build record kind.** `rust-toolchain.toml` /
+  `rust-toolchain` in a workspace refuses by name. `cargo_nextest` is a
+  6-host prebuilt `download` record; `pkgconf` and `abi3audit` are
+  6-host prebuilt `pypi` records with inline `pylock` graphs; `maturin`
+  rides `pyproject.toml` `build-system.requires`; `cbindgen` rides
+  `Cargo.toml` `[build-dependencies]`.
+- **Linker from `cpp`.** `rustc` links through the platform C toolchain
+  (`cc` on Linux/macOS, MSVC `link.exe` on Windows, entering MSVC's
+  environment on Windows the way `cmake` does today).
 
-The cargo locking integration.
+### Cargo workspace, neutral lockfile seam, and unified SemVer sibling bounds
 
-- **One cargo workspace at the root.** Sync renders a root
-  `Cargo.toml` whose `[workspace] members` lists the Rust members, as
-  the root `pyproject.toml` lists the Python members, with one
-  `Cargo.lock` and one `target/` beside it. Cargo resolves the whole
-  workspace as one graph, which matches `uv.lock`'s one resolution.
-- **`--locked` everywhere.** Every build, test, lint and fetch the
-  workshop runs passes `--locked`, so a lock that disagrees with a
-  manifest refuses instead of being rewritten.
-- **The verbs.** `fm lock` adds `cargo generate-lockfile` beside `uv
-  lock`; `fm lock --check` and `stale_locks` add `cargo metadata
-  --locked`; `fm sync --locked` runs `cargo fetch --locked`; `fm
-  workflow.update.dependencies` runs `cargo update`, or `cargo update
-  --package <name>` for a named one, and bumps sibling floors as it
-  does for Python.
-- **The affected engine.** A `Cargo.lock` change is attributed per
-  member like `uv.lock`'s: each member whose resolved closure moved,
-  read from `cargo metadata`'s resolve graph. Without that, every
-  lock change runs everything.
-- **Hashes.** Cargo's lock records a checksum for every registry
-  package; `--locked` with a fetch verifies them, as uv's hashes are.
-- **Caches.** `CARGO_HOME`, the registry and git caches, is shared
-  machine-wide as conan's cache is, under `$RUNNER_TEMP` in CI with a
-  cache keyed by `Cargo.lock`. `target/` is a build output, cleared
-  by the clean step.
-- **Edges.** A member depends on a sibling with a path and a version
-  in `Cargo.toml` (`fmt = { path = "../fmt", version = "0.3.1" }`):
-  the path resolves at HEAD in the workspace, and the version is what
-  a published crate requires. When the dependency is needed comes
-  from the section: `[dependencies]`, `[dev-dependencies]`,
-  `[build-dependencies]`. The layering lint reads them as it reads
-  `conanfile.py`. How the floor is written is open 4.
+- **One root Cargo workspace honouring multi-root layouts.** `fm sync`
+  renders a root `Cargo.toml` whose `[workspace] members` lists all
+  discovered Rust packages across `[workspace] package-roots` (including
+  `maturin` binding crates), preserving a `# -- workshop: region ...`
+  block for `[profile.*]`, `[workspace.lints]`, or `[patch]` overrides,
+  with one committed root `Cargo.lock` and gitignored `target/`.
+- **Declarative CI caching and tool subsetting (`livery-ci`).**
+  `rust/extension.toml` declares `[env.CARGO_HOME]` (`value =
+  "{place}/cargo"`) and `[ci.cache]` (`key-prefix = "cargo"`,
+  `path = "{place}/cargo"`, `hash-files = ["Cargo.lock"]`) so CI legs
+  cache Cargo's registry/git caches without hardcoding Cargo in
+  `livery-workshop` or `livery-ci`, and declares `tools = ["rust"]` on
+  Rust steps so `plan.json` only downloads `rust` on legs that actually
+  execute Rust steps.
+- **Ecosystem-neutral lockfile seam in `livery-workshop`.** Rather than
+  naming `Cargo.lock` in core `_sync.py`, `_root_attribution.py`,
+  `_rebase.py`, or `_sparse.py`, core declares neutral lockfile queries
+  answered by `python` (`uv.lock`) and `rust` (`Cargo.lock`):
+  - `fm sync` / `fm lock`: `cargo generate-lockfile` (honouring
+    `[dependencies] exclude-newer` and `exclude-newer-allow`).
+  - `stale_locks` (`fm sync --locked`, `fm submit`): `cargo metadata
+    --locked --format-version=1` (skipped or projected cleanly under
+    `fm sparse` cone checkouts).
+  - `lock_affected`: per-member resolved closure attribution from
+    `Cargo.lock` / `cargo metadata` resolve graph so bumping a leaf crate
+    narrows to affected Rust/Python dependents alone.
+  - `fm rebase` and `queue` batch healing: classify `Cargo.lock` as
+    regenerable so lockfile rebase conflicts auto-heal offline/locked
+    alongside `uv.lock` and `.workshop-rendered`.
+  - `fm workflow.update`: runs `cargo update` (filtering candidates by
+    `[dependencies] exclude-newer` and `exclude-newer-allow`).
+- **Unified `0.1.0` baseline, Cargo-style pre-1.0 bumps, and SemVer
+  caret sibling bounds (Phase 1b, workspace-wide):**
+  - Default `baseline()` in `_versions.py` and starter templates across
+    Python, Conan, CMake, and Rust move from `0.0.0` to **`0.1.0`**.
+  - Pre-`1.0` (`0.y.z`, `y >= 1`), `_versions.py:bump` bumps `0.y.(z+1)`
+    for compatible `feat:` and `fix:` commits, and `0.(y+1).0` **only**
+    for `!:` / `BREAKING CHANGE:` commits.
+  - First-party `[[depends]]` sibling edges write native SemVer caret
+    ranges in all three ecosystems:
+    - `Cargo.toml`: `foo = { path = "../foo", version = "0.3.1" }`
+    - `conanfile.py`: `requires("foo/[^0.3.1]")`
+    - `pyproject.toml`: `"foo>=0.3.1,<0.4.0a0"` (pre-1.0) /
+      `"foo>=1.2.3,<2.0.0a0"` (post-1.0)
+  - When a package makes a breaking bump (`0.y -> 0.(y+1)` or `x ->
+    x+1`), `workflow.release` automatically widens the wave to include
+    its published workspace dependents with raised floors so
+    latest-to-latest across all siblings is always solvable and consumer
+    partial upgrades never resolve incompatible cross-major pairs.
+- **Isolated `[release] prove` (`floor`, `latest`, `head`) on `.crate`
+  archives.** During release builds, `rust` unpacks the built `.crate`
+  into a scratch directory (patching in only co-released siblings'
+  unpacked `.crate` trees):
+  - `latest`: `cargo generate-lockfile` + `nextest` (+ `--doc`).
+  - `floor`: **one combined floor build** per released crate pinning all
+    direct `Cargo.toml` dependencies simultaneously via `cargo update -p
+    <dep> --precise <lowest_non_yanked_matching_patch>` + `nextest` (+
+    `--doc`), proving both sibling floors and third-party direct floors
+    in one compile.
 
-### Rust calling C and C++
+### Rust calling C and C++ through Conan
 
-Ruled on 2026-09-26: Rust consumes conan packages through
-`PkgConfigDeps`, and the consumer helper is shared. The consumer
-helper is the code that runs `conan install` for a member and hands
-the result to that member's build. Shared means one copy of that
-code, called by every kind that builds against conan: nanobind's
-CMake build and a Rust member's `build.rs` alike. Today the only copy
-is nanobind's own, inside `_backends/_python_nanobind.py`, so the
-phase that brings Rust to conan moves it out into one helper and
-moves nanobind onto it in the same work (Willem, 2026-10-13: no
-duplication).
+- **One shared consumer helper** (extracted from
+  `packages/extensions/nanobind/` and shared by `nanobind` and `rust`
+  when `conan` is listed): runs `conan install` with `PkgConfigDeps` (or
+  `CMakeDeps` for `nanobind`), derives and validates Conan's `os`,
+  `arch`, and Windows `compiler.runtime` against the `rust` receipt's
+  target triple (refusing a CRT mismatch by name), puts generated `.pc`
+  files on `PKG_CONFIG_PATH` with `pkgconf` from `toolroom.lock`, and
+  supplies the C++ standard library (`libc++` / `libstdc++`) from the
+  `cpp` receipt when linking static C++ libraries.
+- Crate authors choose their own FFI bridge (`extern "C"`, `cxx`, or
+  `bindgen` once Stage 4's `llvm` libclang record lands).
 
-- **The helper** runs `conan install` with `PkgConfigDeps` for the
-  member's `conanfile.py`, with the profile the build uses, and puts
-  the generated `.pc` folder on `PKG_CONFIG_PATH`. The member's
-  `build.rs` reads it with the `pkg-config` crate.
-- **pkg-config on Windows.** The crate runs a `pkg-config` binary,
-  which Windows lacks. pkgconf ships for all six hosts and becomes a
-  store record.
-- **The profile must match the target.** conan's `os`, `arch` and, on
-  Windows, `compiler.runtime` must agree with rustc's target: the
-  `-msvc` targets link the dynamic CRT unless `crt-static` is set.
-  The helper derives the profile from the rust receipt's triple; a
-  mismatch refuses, named.
-- **C++ needs its standard library linked.** A C++ static library
-  pulls in libstdc++ or libc++, which a `.pc` file may not list. The
-  helper adds it from the cpp receipt's family.
-- **Bindings.** For C: `bindgen`, which needs libclang, from the store
-  once the toolchain plan's llvm record exists, or `extern "C"`
-  blocks by hand. For C++: the `cxx` crate's checked bridge. Which one
-  a member uses is the member's choice; the helper serves all three.
+### C and C++ calling Rust, and Rust in Conan (no `cargo-c`)
 
-### C and C++ calling Rust, and Rust in conan
+- **Explicit C-ABI crates only:** a package listing `rust` and `conan`
+  (scaffolded by `fm new.package.rust-c-library`) carries `Cargo.toml`,
+  `cbindgen.toml`, `build.rs` (running `cbindgen` from
+  `[build-dependencies]`, locked in `Cargo.lock`, to emit
+  `include/<crate>.h`), and `conanfile.py` with `options = {"shared":
+  [True, False]}` (`default_options = {"shared": False}`).
+- **Direct `cargo rustc` Conan build:** Conan's `build()` invokes
+  `cargo rustc --release --locked --lib --crate-type=staticlib` (when
+  `shared=False`) or `--crate-type=cdylib` (when `shared=True`, setting
+  Linux `SONAME`, macOS `@rpath` `install_name`, and packaging Windows
+  `.dll` + `.dll.lib` import library), and `package_info()` populates
+  `cpp_info.system_libs` and Apple frameworks dynamically from
+  `rustc --print native-static-libs` (while Conan's own `CMakeDeps` and
+  `PkgConfigDeps` generate consumer configs without `cargo-c`).
+- **Dual-`staticlib` graph refusal:** because multiple Rust `staticlib`
+  archives in one C/C++ link closure still collide on unmangled `libstd`
+  runtime symbols (`__rdl_alloc`, `rust_eh_personality`,
+  `rust-lang/rust#73632`), a pre-build graph check refuses any C/C++ or
+  `nanobind` target linking two Rust `staticlib` Conan packages, naming
+  both packages and both remedies (`shared=True` or a single C-ABI
+  facade crate).
+- **In-workspace and release parity:** C++ siblings resolve the crate at
+  `HEAD` through `conanws.yml` and at release through
+  `[[registries.conan]]` (including `store = "releases"` on GitHub).
 
-Willem's question: do we export Rust crates with a C interface to
-conan? The recommendation is yes, for a crate that declares a C
-interface, and only for it (open 6).
+### Python extensions in Rust (`maturin`)
 
-- **A C interface crate** sets `crate-type` to `staticlib` or `cdylib`
-  and exports `extern "C"` functions; cbindgen writes its header.
-- **cargo-c builds it**: the library, the header, a `.pc` file, an
-  import library on Windows, and an install layout. The conan
-  package's `build()` runs cargo-c with the store's toolchain, and
-  `package_info()` declares the library and the system libraries
-  Rust's standard library needs, read from `rustc --print
-  native-static-libs` for the target, never a list by hand.
-- **It publishes through conan's existing routes**: a declared
-  remote, the forge's registry, the forge's release assets. In the
-  workspace, siblings resolve from source through `conanws.yml` like
-  any C++ member.
-- **Two Rust static libraries in one binary collide.** Each carries
-  its own copy of the standard library, and `rust_eh_personality`
-  and the `__rdl_*` allocator symbols are unmangled, so the link
-  fails with duplicate symbols. An upstream change mangles the
-  personality function (rust-lang/rust#148413 with
-  llvm/llvm-project#166095); whether it has shipped, and whether it
-  covers every colliding symbol, is read in phase 8. Until then a
-  conan graph that links two Rust static libraries into one binary
-  refuses, naming both, and shared libraries have no such limit.
-- **A panic does not cross the interface.** Since Rust 1.81 a panic
-  that reaches an `extern "C"` function aborts the process. The seed
-  shows the interface returning an error code.
+- **Two-crate shape (`maturin-module` preset):** pure-Rust logic lives in
+  a standard `rust-library` member (`publish = true` or `publish =
+  false`, tested by `nextest`); the Python member holds `["python",
+  "maturin"]` with a thin `publish = false` PyO3 `cdylib` binding crate
+  (tested by `pytest`), `[tool.maturin]` placing the native module inside
+  the PEP 420 namespace (`livery.<pkg>._native` with **zero**
+  `livery/__init__.py`), and the single package version in
+  `pyproject.toml`.
+- **Workspace editable lifecycle & per-item `pytest` selection (matching
+  `scikit-build-core`):**
+  1. Answers `job-built-members` so `setup.sh` defers building `maturin`
+     members until after `toolroom` supplies `rust`, and skips them when
+     `WORKSHOP_SKIP_NATIVE_SYNC=1`.
+  2. Renders `tool.uv.cache-keys` from the binding crate's transitive
+     workspace Cargo closure **and** registers tree-side
+     `phases.build.maturin-editable` (`auto-rebuild = true`) before
+     `test.pytest` so editing `.rs` files in either the binding crate or
+     core crate rebuilds automatically on `fm test` / `fm check` without
+     manual `fm sync`.
+  3. Sets `PYO3_PYTHON` to the workspace `.venv` interpreter across
+     Cargo/Clippy commands.
+  4. Answers `[for.pytest.queries] "python.test.extra-reads"` with
+     `//`-prefixed `.rs`, `Cargo.toml`, and `Cargo.lock` closure inputs
+     so `pytest` `ItemReadSet` selection (`[tests] selection = "on"`,
+     tuned by `fm ci.balance`) invalidates affected Python tests
+     whenever underlying Rust sources change.
+- **Stubs (`_native.pyi` + `mypy.stubtest`, ruled 2026-12-17):**
+  `src/<pkg>/_native.pyi` is a committed, author-owned source file (so
+  `WORKSHOP_SKIP_NATIVE_SYNC=1`, IDEs, all four type checkers,
+  `basedpyright --verifytypes`, `lint.docstrings`, and `lint.docrefs`
+  keep full `Literal` / `@overload` / `Buffer` / generic expressiveness
+  without `PyAny -> Any` degradation or `experimental-inspect` drift),
+  and the gate runs `python -m mypy.stubtest` against the compiled
+  extension so `_native.pyi` cannot drift from the Rust exports.
+- **Release dependency split (ruled 2026-12-17):**
+  - When a Rust dependency crate is **`publish = true`**: release wheel
+    and sdist builds set workspace `path` aside (resolving co-released
+    siblings from the wave's `.crate` and non-coreleased siblings from
+    `[[registries.cargo]]`), and prove older floors with a single
+    `one_host_wheel=True` `floor` build + `python.run_isolated_test`.
+  - When a Rust dependency crate is **`publish = false`**: `maturin`
+    packs the `path` crate into the `.tar.gz` sdist and builds wheels
+    from `HEAD`, while `workflow.release` co-tags the `publish = false`
+    sibling so tag receipts and `movement_check` cover its commits.
+- **Wheels and ABI modes (`[wheels] abi`, ruled for `nanobind`,
+  `scikit-build-core`, and `maturin`):**
+  - Modes: `per-interpreter`, `stable`, and `mixed` (default).
+  - Minimums: GIL `abi3` from `3.12` on `nanobind` and `3.8` on PyO3;
+    free-threaded `abi3t` from `3.15` where supported (`3.14t` always
+    gets its own per-interpreter wheel). `stable` below a flavour's
+    minimum refuses naming `mixed`.
+  - Every stable-ABI wheel runs `abi3audit` (from `toolroom.lock`) and
+    is installed and tested across every matrix interpreter it claims;
+    free-threaded tests assert `sys._is_gil_enabled() is False` after
+    import (`#[pymodule(gil_used = false)]` / `NB_MOD_IMPL(...,
+    nb::mod_gil_not_used())`).
+  - On Linux, `cibuildwheel` mounts the host store's `rust` toolchain
+    into `manylinux` containers (`musllinux` wheels build only when a
+    matching `musl` target/toolchain is configured, skipped by default
+    matching `nanobind._build`).
 
-### Python extensions in Rust
+### Gate steps and API documentation
 
-PyO3 writes the bindings; maturin builds them. maturin is a PEP 517
-build backend, as scikit-build-core is for nanobind: given a
-`pyproject.toml` with `build-backend = "maturin"`, it runs cargo to
-build the extension module as a shared library, names it for the
-interpreter and the ABI, and packs it with the package's Python files
-into a wheel or an sdist. Its settings are `[tool.maturin]` in
-`pyproject.toml`. The `maturin` extension requires `python` and
-`rust`, as `nanobind` requires `python`, `cpp` and `conan`.
+| Step | Extension | CI Scheduling | Command | Under `--fix` |
+| --- | --- | --- | --- | --- |
+| `format.rustfmt` | `rustfmt` | `platform-independent = true` (`static`), `tools = ["rust"]` | `cargo fmt --check` | `cargo fmt` |
+| `lint.clippy` | `clippy` | per-leg, `tools = ["rust"]` | `cargo clippy --locked --all-targets -- -D warnings` | `cargo clippy --fix --locked --all-targets` |
+| `build.cargo` | `rust` | per-leg, `tools = ["rust"]` | `cargo build --locked` | |
+| `test.nextest` | `nextest` | per-leg, `tools = ["rust", "cargo_nextest"]` | `cargo nextest run --locked`, then `cargo test --doc --locked` (when `lib` target exists) | |
+| `lint.rustdoc` | `rust` | per-leg, `tools = ["rust"]` | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` (with `missing_docs`) | |
 
-**Why maturin.** The alternatives are setuptools-rust, a setuptools
-plugin, and scikit-build-core driving cargo through CMake (corrosion).
-maturin is PyO3's own tool: it knows PyO3's ABI features and names
-the wheel to match, packs workspace path dependencies into the sdist,
-and writes PyO3's stubs. The other two add a build system the Rust
-code does not otherwise need.
+- **API pages (Phase 6):** `docs` mounts `rustdoc`'s generated HTML tree
+  under the package's site section, passing `--extend-css` /
+  `--html-in-header` so typography, palette variables, and back-links
+  bridge cleanly with the Zensical site.
 
-**The shape of a member.** A Python package that gains a native
-module, which is what the first consumers are (a native strongroom,
-`livery-cbor`):
+### Multi-registry Cargo publishing in Tier-1 isolation
 
-- **Two crates.** The logic is a plain Rust member: its own tests,
-  usable from Rust and, through phase 8, from C. A thin binding crate
-  holds the PyO3 code and depends on it by path. The binding crate
-  belongs to the Python package and is never published as a crate
-  (`publish = false`). The split also decides testing: a PyO3 crate
-  built as an extension module does not link libpython, so `cargo
-  test` cannot run it; the logic's tests run under cargo, the
-  bindings' under pytest.
-- **The mixed layout.** maturin's `python-source` points at the
-  package's Python sources, and `module-name` puts the native module
-  inside the package (`livery.strongroom._native`). The namespace is
-  PEP 420: maturin must place the module without writing
-  `livery/__init__.py`, which the layering lint refuses. Phase 10
-  proves this first.
-- **One version.** maturin merges the metadata of `Cargo.toml` and
-  `pyproject.toml`, and `pyproject.toml` wins. The package's version
-  lives in `pyproject.toml`, where the python extension's stamp
-  writes it; the binding crate's own version is never read.
+- **Declarative `[registries.cargo]` in `rust/extension.toml`:**
+  `protocol = "cargo"`, `releases-fallback = false` (so unconfigured
+  public repositories on GitHub fall through to `crates.io`, matching
+  `python` -> PyPI), ecosystem default `https://index.crates.io/`
+  (`publish = "https://crates.io"`), `oidc-audience = "crates.io"`, plus
+  explicit `store = "releases"` support via `_release_store.py` (attaching
+  verified `.crate` + `.cargo-publish.json` + `livery-release-manifest.json`
+  assets to forge releases and restoring them into a local Cargo
+  `local-registry` directory for `[release] prove`, `maturin` `path`-aside
+  builds, and `repository = "owner/repo"` consumers — enabling
+  forge-agnostic GitHub repositories such as `livery-examples/example-rust`
+  to run full `publish = true` releases without touching `crates.io`).
+- **Publishing to multiple Cargo registries simultaneously (`crates.io` +
+  forge + custom registries such as Artifactory / Cloudsmith / Kellnr):**
+  - `[[registries.cargo]]` is an ordered array-of-tables in
+    `workshop.toml` (or `<org>/workshop-config`). A workspace can
+    publish simultaneously to `crates.io` (`oidc = true`), an enterprise
+    Artifactory sparse Cargo registry (`url =
+    "https://artifactory.example.com/artifactory/api/cargo/<repo>/index/"`,
+    `publish = "https://artifactory.example.com/artifactory/api/cargo/<repo>"`,
+    `token-env = "ARTIFACTORY_CARGO_TOKEN"`), and/or the active forge's
+    hosted Gitea/GitLab Cargo registry via **`store = "forge"`** (added
+    to `_registries.py` alongside `store = "releases"` so dual
+    `forge + crates.io` publishing needs zero hardcoded forge URLs; in a
+    local lodge, `[enforced.registries] source = "forge"` still
+    redirects all entries safely to the lodge's local Gitea Cargo
+    registry).
+  - **Cargo `"registry"` metadata rule across dual vs. private-only
+    targets:** `crates.io` rejects any `.crate` upload whose dependency
+    entries specify a non-`crates.io` `"registry"` URL. When
+    `[[registries.cargo]]` includes `crates.io` alongside secondary
+    targets (Artifactory or forge), `cargo package --locked` packages
+    once with default-registry sibling metadata (`"registry": null`),
+    and Tier-1 `publish` uploads that identical SHA-256-verified `.crate`
+    to every writable target (compatible with Artifactory virtual/mirror
+    Cargo repos and `[source.crates-io] replace-with`). When
+    `[[registries.cargo]]` targets *only* private registries (no
+    `crates.io`), `.cargo/config.toml` renders the named
+    `[registries.*]` index so private sibling crates resolve directly
+    without touching `crates.io`.
+- **Tier-1 `python3 -I` isolated upload & sparse-index probing:**
+  - Unprivileged `release.build` runs `cargo package --locked`, writing
+    `<pkg>/dist/<name>-<ver>.crate` and `<name>-<ver>.cargo-publish.json`
+    into `.release-dists.json` with SHA-256 digests.
+  - Privileged Tier-1 `release.publish` (`_publish_entry.py` /
+    `_publish.py`, generalised from hardcoded `_PYTHON_REGISTRY` to
+    ecosystem-keyed prebuilt uploaders) verifies `.release-dists.json`
+    digests, performs `POST
+    https://crates.io/api/v1/trusted_publishing/tokens` OIDC token
+    exchange when `oidc = true`, uploads via pure-stdlib HTTPS
+    `PUT <publish_url>/api/v1/crates/new` (`<u32_le json_len><json><u32_le
+    crate_len><.crate bytes>`), and polls every target's HTTP sparse
+    index (`<index_url>/<prefix>/<lower_name>`) via `CompositeRegistry`
+    before cutting the git receipt tag.
+  - **`crates.io` `0.1.0` OIDC bootstrap:** because `crates.io` RFC 3691
+    requires a crate to exist before a Trusted Publisher can be linked,
+    when `oidc = true` targets `crates.io` and the pre-wave sparse-index
+    probe finds `versions(name) == ()`, `publish` falls back to
+    `CARGO_REGISTRY_TOKEN` if supplied in the `publish` environment for
+    that initial `0.1.0` upload, and otherwise refuses **before** any
+    wave upload — naming the uncreated crate(s) and teaching the
+    one-time token bootstrap step.
 
-**In the workspace.** `uv sync` builds the member through maturin, as
-it builds a nanobind member through scikit-build-core. uv rebuilds a
-package only when one of its cache keys changes, so the maturin
-extension renders `tool.uv.cache-keys` from the binding crate's whole
-cargo closure (`cargo metadata`): every `.rs` file and `Cargo.toml` of
-the crates it reaches by path, and `Cargo.lock`. A key list written by
-hand misses the core crate, and the gate then tests a stale module.
-The binding crate is a member of the root cargo workspace, so the one
-`Cargo.lock` covers it. PyO3 finds its interpreter at build time
-through `PYO3_PYTHON`, which the extension sets to the workspace
-venv's interpreter for every cargo command, clippy's included.
+### What it does not cover (and post-v1 future polish)
 
-**The gate.** The Python half gets the python extension's steps:
-ruff, the four type checkers, pytest. The Rust half gets the rust
-steps: rustfmt, clippy, and cargo's tests for the logic crate. A
-change to a `.rs` file of the closure affects the Python package's
-tests, which the maturin extension's categories declare.
-
-**Free-threaded Python.** A module that does not declare
-`#[pymodule(gil_used = false)]` turns the GIL back on when 3.14t
-imports it, with a warning, and the free-threaded leg then tests the
-GIL build without failing. The seed declares it, and a test asserts
-the GIL is still off after the import. nanobind's `FREE_THREADED`
-flag is the same case, under the same test.
-
-**Wheels** build under cibuildwheel, with the same legs and publish
-job as nanobind, so a workspace has one way to build wheels.
-cibuildwheel drives any PEP 517 backend. On Linux, the manylinux
-container receives the store's Rust toolchain through a mount, never
-an installer run inside it (contract 2). maturin's own manylinux
-handling (`--zig`, maturin-action) stays unused.
-
-**The wheels' ABI** (ruled 2026-10-13, for both native kinds): a
-package chooses one of three modes, and nanobind and maturin both
-build all three.
-
-| Mode | Builds | Allowed when |
-| --- | --- | --- |
-| `per-interpreter` | one wheel per interpreter in the matrix | always |
-| `stable` | stable-ABI wheels only | the interpreter floor reaches the binding's stable-ABI minimum |
-| `mixed` | one wheel per interpreter below that minimum, a stable-ABI wheel from it | always |
-
-- **The floor** is the package's `requires-python` lower bound. Each
-  build flavour is judged against its own minimum. GIL builds use
-  `abi3`: nanobind from 3.12 (below it nanobind ignores the flag),
-  PyO3 from 3.8, its oldest supported Python. Free-threaded builds
-  use `abi3t`, from 3.15: PyO3 0.29 and maturin 1.14 build it;
-  whether nanobind does is read in phase 9. 3.14t has no stable ABI,
-  so a matrix holding 3.14t always gets a 3.14t wheel.
-- **`stable` with a floor below a minimum refuses**, naming the
-  flavour, its minimum and the `mixed` mode.
-- **A stable-ABI wheel claims every interpreter from its tag on**, so
-  the legs install it into each interpreter of the matrix it claims
-  and run the tests there, not only on the one that built it. abi3audit,
-  a store tool, checks that the wheel calls only stable-ABI symbols.
-- The key is `[wheels] abi`, read by both kinds. Its default is
-  `mixed`, which builds the fewest wheels the floor permits.
-
-**The sdist and its path dependencies.** maturin packs the crates the
-binding reaches by path into the sdist, so the sdist builds alone.
-The python kind's split, ruled 2026-09-26 for nanobind, builds against
-HEAD in the workspace and against the released floor in the isolated
-legs. Which one a Rust core crate follows is open 9.
-
-**Stubs.** The four type checkers need a `.pyi` for the native
-module. PyO3's introspection writes one (`experimental-inspect`,
-`maturin build --generate-stubs`); it is experimental (open 10).
-
-**Coverage of the Rust under pytest.** The coverage leg builds the
-extension with `-C instrument-coverage`, and the maturin extension's
-`[for.coverage]` table reduces its profile through phase 1's reducer,
-so one package page shows both languages. Per-test contexts would
-need the profile written and reset between tests through the LLVM
-runtime's own functions (`__llvm_profile_set_filename`,
-`__llvm_profile_write_file`, `__llvm_profile_reset_counters`); that
-is unproven.
-
-### The gate's steps for a Rust member
-
-Declared in the extensions' `extension.toml`, never in the base:
-
-| Step | Command | Under `--fix` |
-| --- | --- | --- |
-| `format.rustfmt` | `cargo fmt --check` | `cargo fmt` |
-| `lint.clippy` | `cargo clippy --locked --all-targets -- -D warnings` | `cargo clippy --fix` |
-| `build.cargo` | `cargo build --locked` | |
-| `test.nextest` | `cargo nextest run --locked`, then `cargo test --doc --locked` | |
-| `lint.rustdoc` | `cargo doc --no-deps --locked` with `-D warnings` and `missing_docs` | |
-
-Type checking is the build: rustc checks types, so there is no
-separate typecheck step. nextest does not run doc tests, so the test
-step runs them after it (open 3).
-
-**Docs.** rustdoc's JSON output is nightly-only, so the API pages
-place rustdoc's HTML tree in the package's site, the second of the
-two ways the destination note gives a docs generator. The
-documentation standard applies to `///` comments as to docstrings,
-with rustdoc's sections (`# Errors`, `# Panics`, `# Safety`,
-`# Examples`) in place of Google style's, and intra-doc links in
-place of `[path][]` references.
-
-### What it does not cover
-
-- Targets beyond the six hosts: cross-compilation, WebAssembly,
-  `no_std` and embedded targets. One `rust-std` per host is all the
-  store records.
-- A nightly toolchain on the merge path (open 1).
-- Dependency auditing (cargo-deny, cargo-audit) and `build.rs`
-  sandboxing. A `build.rs` runs arbitrary code at build time, as a
-  `setup.py` does.
-- Shared build caches across machines (sccache).
+- **Targets beyond the six hosts in v1 phases** (`no_std`, mobile,
+  embedded), except that Phase 2's multi-archive `toolroom` sysroot
+  schema is explicitly built so **WebAssembly targets
+  (`wasm32-wasip2`, `wasm32-wasip1`, `wasm32-unknown-unknown`)** drop in
+  as pure-data `rust-std-<wasm-target>` component overlays in the near
+  term as a first-class citizen for `livery-fabric`.
+- **Post-v1 documentation polish (`mkdocstrings-rust` + Zensical
+  upstream):** build a standalone pure-Rust `syn` AST API collector
+  crate wrapped in a thin PyO3 `abi3` package (`mkdocstrings-rust`,
+  exposing `mkdocstrings_handlers.rust` with Material templates and
+  Sphinx `objects.inv` output). This plugs directly into Zensical's
+  existing `[project.plugins.mkdocstrings.handlers.rust]` seam today
+  (`zensical/compat/mkdocstrings.py` + `autorefs` + our `lint.docrefs`)
+  for 100% consistent Zensical API pages on stable Rust without nightly
+  `rustdoc` JSON (while `lint.rustdoc` continues running `rustc` link
+  and doctest checks). Pair with an upstream ~20-line PR to
+  `zensical/config.py:_list_sources` so `zensical serve` watches `.rs`
+  paths for live reload, and offer the pure-Rust `syn` collector crate
+  upstream as Zensical migrates `compat/mkdocstrings.py` to native Rust
+  collectors.
+- **`build.rs` runtime sandboxing and `sccache`:** cross-machine build
+  artifact caching is covered in Workshop Stage 6 via `livery-fabric`
+  over `livery-strongroom`.
 
 ## Phases
 
-Each phase lands gate-green and mergeable alone, tested on the six
-hosts' legs a pull request runs. Refusals and fallbacks are tested
-before the happy paths. Every extension a phase adds is proved with
-`fm ci.e2e --extension=<name> --fresh` before it releases.
+Each phase lands gate-green (`floor = 100` on every new extension) and
+mergeable alone. Refusals and edge cases are written and tested before
+happy paths. Update only the target phase's own section per PR so
+concurrent phase PRs do not conflict.
 
-### Phase 1: counted ranges in the line format
+---
 
-After PR #1569 merges. Format version 2: `Range`, `Entry.ranges`, and
-`Measurer` saying whether its reading has them. The llvm reducer
-reads `llvm-cov export -format=text` in place of lcov and fills line
-counts, branches by index, functions with demangled names, and
-ranges; skipped regions mark their lines excluded. The renderer marks
-the part of a line that never ran. Done inside 12e's P4 (decision
-record), which also reads gcov as its JSON format.
+### Phase 1: counted ranges in the coverage line format
 
-Acceptance:
+Status: landed (`#1583`)
+Depends on: none
 
-- `test_a_part_of_format_version_1_refuses_and_names_its_version`,
-  `test_a_measurer_without_columns_leaves_ranges_empty` and
-  `test_a_range_outside_its_file_refuses`, before the happy paths.
-- `test_llvm_line_counts_from_json_equal_its_lcov_export`, on a
-  fixture profile with a macro, a skipped `#if 0` block and a
-  one-line `if`/`else`.
-- `test_a_line_with_an_unrun_range_is_drawn_partial`.
-- `fm check` green; a `fm ci.e2e --fresh` pass shows ranges on
-  `loop-cpp`'s pages from the macOS leg.
+Completed on 2026-10-13 in format v2 and carried into format v3
+(`packages/extensions/coverage/src/livery/extensions/coverage/_format.py`,
+`packages/extensions/cmake/src/livery/extensions/cmake/_readings.py`).
 
-### Phase 2: the Rust toolchain from the store
+---
 
-After the destination plan's phase 14. Store records for `rustc`,
-`cargo`, `rust-std`, `llvm-tools`, `rustfmt` and `clippy` on six
-hosts, read from the channel manifest and hashed by download, plus
-pkgconf, cargo-nextest, cargo-c and cbindgen. The `rust` toolchain
-family: probe, receipt, rendering, the cpp family as its linker. The
-answer to whether a record assembles several archives into one
-sysroot, and to which cargo tools need a build-from-source record
-kind.
+### Phase 1b: unified `0.1.0` baseline, Cargo-style pre-1.0 bumps, and SemVer caret sibling bounds
 
-Acceptance:
+Status: pending
+Depends on: none
 
-- `test_a_rust_toolchain_file_refuses_and_names_the_receipt`,
-  `test_an_exact_rust_version_the_store_lacks_refuses_naming_what_would_satisfy`,
-  `test_a_rustup_proxy_on_the_path_is_never_run`, before the happy
-  paths.
-- `fm sync` on a fresh clone of a workspace declaring
-  `[toolchain.rust]` installs it on every leg, and `rustc -vV` from
-  the receipt prints the pinned version.
+**Deliverables:**
+- `packages/workshop/src/livery/workshop/_versions.py`, `contract.toml`,
+  and starter templates (`workshop-extension`, `python`, `conan`,
+  `cmake`): change default `baseline()` and template initial versions
+  from `0.0.0` to `0.1.0`; update pre-`1.0` `bump()` so `0.y.z` (`y >=
+  1`) bumps `0.y.(z+1)` on compatible `feat:` / `fix:` commits and
+  `0.(y+1).0` only on `!:` / `BREAKING CHANGE:` commits.
+- `packages/workshop/src/livery/workshop/_packages.py` (`graph_problems`),
+  `packages/extensions/python/` (`_backend.py`), and
+  `packages/extensions/conan/` (`_package.py`): write SemVer caret
+  bounds on first-party `[[depends]]` sibling edges
+  (`"pkg>=0.3.1,<0.4.0a0"` / `"pkg>=1.2.3,<2.0.0a0"` in
+  `pyproject.toml`, `requires("pkg/[^0.3.1]")` in `conanfile.py`),
+  validate SemVer caret bounds alongside floors in `layering.graph`, and
+  align `livery`'s own workspace `[[depends]]` floors and
+  `pyproject.toml` sibling constraints to current released `0.y` series
+  ceilings.
+- `packages/extensions/workflow/` (`_release_driver.py`): automatically
+  widen a release wave to co-release published workspace dependents (and
+  raise their sibling bounds) whenever a released package crosses a
+  breaking SemVer ceiling.
 
-### Phase 3: the cargo workspace and its lock
+**Acceptance:**
+- [ ] `fm test packages/workshop packages/extensions/python packages/extensions/conan packages/extensions/workflow` exits 0, with refusal/edge-case tests first (unbounded or stale ceiling on a sibling edge refused by `layering.graph`; partial breaking release automatically widens dependents).
+- [ ] `fm layering.graph`, `fm drift.check`, and `fm check` exit 0 across `livery`.
 
-The `rust` and `cargo` extensions' first part: the rendered root
-`Cargo.toml`, the one `Cargo.lock`, `fm lock`, `fm lock --check`,
-`fm sync --locked`, `fm workflow.update.dependencies`, the per-member
-attribution of a `Cargo.lock` change, the layering lint reading
-`Cargo.toml`, `fm new.package` for a Rust member, and the `loop-rust`
-seed.
+---
 
-Acceptance:
+### Phase 2: Toolroom multi-archive overlays, sealed views, and `[toolchain.rust]`
 
-- `test_a_stale_cargo_lock_refuses_at_sync_locked_and_submit`,
-  `test_a_path_dependency_without_an_edge_refuses`,
-  `test_an_upward_cargo_edge_refuses`, before the happy paths.
-- `test_a_cargo_lock_change_affects_only_members_whose_closure_moved`.
-- `fm ci.e2e --extension=cargo --fresh` green.
+Status: pending
+Depends on: none
 
-### Phase 4: the gate's steps for a Rust member
+**Deliverables:**
+- `packages/strongroom/` (`_views.py`) and `packages/toolroom-env/`
+  (`spec/record.md`, `spec/vectors/record.json`, `_record.py`,
+  `_engine.py`):
+  - Seal `writable=False` view directories to `0o555` (restoring `0o700`
+    in `drop_view` before `rmdir`) and assert zero stray files in
+    `tool_dir` during registry surface ingestion.
+  - Add declarative multi-archive `components` overlays (ordered
+    `{url, sha256, root}` directory-merged into one tree) and
+    `executables` (internal binaries preserving `+x` without linking
+    into `.toolenv/bin/`).
+- `packages/toolroom-registry/records/`: add verified 6-host records for
+  `rust` (overlaying `rustc`, `rust-std-<host>`, `cargo`, `rustfmt`,
+  `clippy` from `channel-rust-<ver>.toml`, structured so extra
+  `rust-std-wasm32-*` targets overlay cleanly), `llvm_tools`
+  (`llvm-cov`, `llvm-profdata`, `llvm-cxxfilt`), `cargo_nextest`
+  (`download`), `pkgconf` (`pypi`), and `abi3audit` (`pypi`).
+- `packages/workshop/` and `packages/extensions/rust/`: `[toolchain.rust]`
+  receipt under `.workshop/receipts/toolchain/`, `[env.CARGO_HOME]` +
+  `[ci.cache]` placement, linker discovery via `cpp`, and refusal of
+  `rust-toolchain.toml` / `rust-toolchain`.
 
-`format.rustfmt`, `lint.clippy`, `build.cargo`, `test.nextest` and
-`lint.rustdoc`, each declared in its extension, `--fix` where the
-table gives one.
+**Acceptance:**
+- [ ] `fm test packages/strongroom packages/toolroom-env packages/toolroom-registry` exits 0, testing first: a tool writing a stray file into its `writable=False` view fails with `PermissionError`; an undeclared helper loses `+x` while a declared `executables` helper keeps `+x` and stays absent from `.toolenv/bin/`; a `rust-toolchain.toml` in a workspace refuses by name.
+- [ ] `fm sync` on a fresh workspace declaring `extensions = ["rust"]` materialises `rust` from `toolroom.lock` and `rustc -vV` prints the pinned stable version.
+- [ ] `fm check` exits 0 with 100% coverage maintained across touched packages.
 
-Acceptance:
+---
 
-- `test_an_unformatted_rust_file_fails_format_and_fix_rewrites_it`,
-  `test_a_clippy_warning_fails_lint`,
-  `test_a_failing_doc_test_fails_the_test_step`, before the happy
-  paths.
-- `fm check` on `loop-rust` runs the five steps; `fm ci.e2e
-  --extension=rust --fresh` green.
+### Phase 3: neutral lockfile seam and the Cargo workspace (`livery-extensions-rust`)
 
-### Phase 5: Rust coverage
+Status: pending
+Depends on: Phase 1b, Phase 2
 
-The test step builds with `-C instrument-coverage`, writes one profile
-per process, and the rust extension's `[for.coverage]` table reduces
-them with the toolchain's `llvm-tools` through phase 1's reducer:
-instantiations merged, impl types read from the path, contexts per
-test binary and, under nextest, per test.
+**Deliverables:**
+- `packages/workshop/` (`_queries.py`, `_sync.py`,
+  `_root_attribution.py`, `_rebase.py`, `_sparse.py`): neutral
+  extension-answered lockfile queries for lock generation, `--locked`
+  freshness checking, per-member closure attribution, `fm rebase` /
+  `queue` conflict auto-regeneration, and sparse-checkout cone handling
+  (zero `Cargo.lock` strings in `packages/workshop/src/`).
+- `packages/extensions/rust/`:
+  - Rendered root `Cargo.toml` across `[workspace] package-roots` and
+    `.cargo/config.toml`, both preserving `# -- workshop: region ...`
+    blocks.
+  - `Cargo.lock` generation, `--locked` check (`cargo metadata
+    --locked`), closure attribution, `[dependencies] exclude-newer` /
+    `exclude-newer-allow` cascade in `fm workflow.update`, `Cargo.toml`
+    caret sibling `RequirementWriter` and `layering.graph` reader, and
+    `rust-library` / `rust-binary` presets (`version = "0.1.0"`).
 
-Acceptance:
+**Acceptance:**
+- [ ] `fm test packages/workshop/tests/test_workshop_vocabulary.py packages/extensions/rust` exits 0, testing first: stale `Cargo.lock` refuses at `fm sync --locked` and `fm submit`; path dependency without `[[depends]]` refuses; upward Cargo edge refuses; `Cargo.lock` conflict auto-heals under `fm rebase`.
+- [ ] `test_a_cargo_lock_change_affects_only_members_whose_closure_moved` passes.
+- [ ] `fm check` and `fm drift.check` exit 0.
 
-- `test_a_profile_from_another_llvm_version_refuses_naming_both`,
-  `test_a_coverage_off_function_is_absent_not_counted`, before the
-  happy paths.
-- `test_two_instantiations_of_one_generic_function_draw_as_one`.
-- `test_each_integration_test_file_is_its_own_context`.
-- `fm check` judges `loop-rust`'s floor; its page draws ranges.
+---
 
-### Phase 6: the API pages
+### Phase 4: the gate's steps (`rustfmt`, `clippy`, `nextest`, `build.cargo`, `lint.rustdoc`)
 
-rustdoc's HTML tree placed in the package's site, linked from its
-navigation.
+Status: pending
+Depends on: Phase 3
 
-Acceptance: `fm docs.build` on a workspace with `loop-rust` renders
-its API under the package's pages; a broken intra-doc link fails
-`lint.rustdoc`.
+**Deliverables:**
+- `packages/extensions/rustfmt/` (`format.rustfmt` with
+  `platform-independent = true` and `tools = ["rust"]`, `rustfmt.toml`
+  with preserved region), `packages/extensions/clippy/` (`lint.clippy`
+  with `tools = ["rust"]`, `clippy.toml` with preserved region),
+  `packages/extensions/nextest/` (`test.nextest` with `tools = ["rust",
+  "cargo_nextest"]` running `cargo nextest run --locked` with
+  `--partition` shard support and JUnit timing emission + `cargo test
+  --doc --locked` on crates with a `lib` target), and `build.cargo` +
+  `lint.rustdoc` in `packages/extensions/rust/`.
 
-### Phase 7: Rust calls C and C++ through conan
+**Acceptance:**
+- [ ] `fm test packages/extensions/rust packages/extensions/rustfmt packages/extensions/clippy packages/extensions/nextest` exits 0, testing first: unformatted `.rs` fails `format.rustfmt` and `--fix` rewrites it; Clippy warning fails `lint.clippy`; failing doctest fails `test.nextest`; binary-only crate skips `--doc` cleanly; broken intra-doc link or missing public rustdoc fails `lint.rustdoc`.
+- [ ] `fm check` on a multi-crate test workspace runs all five steps green, and `plan.json` schedules `format.rustfmt` in `static` with dynamic `sync_tools` excluding `rust`/`cargo_nextest` on pure-Python legs.
 
-The shared consumer helper, `PkgConfigDeps`, the profile derived from
-the rust receipt, the C++ standard library added. nanobind moves onto
-the helper in the same phase.
+---
 
-Acceptance:
+### Phase 5: shared LLVM reducer in `coverage` and Rust coverage
 
-- `test_a_conan_profile_that_disagrees_with_the_rust_target_refuses`,
-  `test_a_missing_pc_file_refuses_naming_the_requirement`, before the
-  happy paths.
-- `loop-rust` calls a function of `loop-cpp` through conan, and its
-  test passes on every leg, Windows included.
-- `loop-native` builds through the shared helper unchanged.
+Status: pending
+Depends on: Phase 4
 
-### Phase 8: C and C++ call Rust, and Rust in conan
+**Deliverables:**
+- `packages/extensions/coverage/` and `packages/extensions/cmake/`: move
+  `Reading`, `from_llvm_json`, and `demangle` from
+  `livery.extensions.cmake._readings` into `livery.extensions.coverage`
+  (keeping `cmake` green against it with zero `rust -> cmake`
+  dependency).
+- `packages/extensions/nextest/` and `packages/extensions/rust/`:
+  `[for.coverage]` instrumentation (`-C instrument-coverage`,
+  `[for.coverage.toolroom] requires = ["llvm_tools"]`), LLVM version
+  mismatch check, generic instantiation merging, per-integration-binary
+  contexts, and benchmarked per-test vs. per-binary unit-test export.
 
-After open 6 and open 7. The C interface crate's conan package built
-with cargo-c, its system libraries from `rustc --print
-native-static-libs`, published through conan's routes; the refusal of
-two Rust static libraries in one binary, unless the upstream fix has
-shipped by then.
+**Acceptance:**
+- [ ] `fm test packages/extensions/coverage packages/extensions/cmake packages/extensions/nextest packages/extensions/rust` exits 0, testing first: `.profraw` from a mismatched LLVM version refuses naming both; `#[coverage(off)]` function is unmapped rather than counted; two instantiations of a generic function merge cleanly; each `tests/*.rs` integration binary records its own context.
+- [ ] `fm layering.graph` confirms `livery-extensions-rust` and `livery-extensions-nextest` do not depend on `livery-extensions-cmake`.
+- [ ] `fm check` judges a Rust package's coverage floor and renders column `ranges` on its coverage HTML page.
 
-Acceptance:
+---
 
-- `test_a_graph_linking_two_rust_static_libraries_refuses_naming_both`
-  first.
-- `loop-cpp` calls a `loop-rust` C function through conan on every
-  leg, statically and as a shared library.
+### Phase 6: Rust API pages in `docs`
 
-### Phase 9: the wheels' ABI modes, for nanobind
+Status: pending
+Depends on: Phase 4
 
-Needs no Rust and no toolchain engine, so it can land at any time.
-`[wheels] abi` with `per-interpreter`, `stable` and `mixed` for
-`python-nanobind`: the floor judged per flavour against nanobind's
-minimums, the wheel set each mode builds, every stable-ABI wheel
-tested on each interpreter it claims, abi3audit as a store tool, and
-the free-threaded import test. Whether nanobind builds `abi3t` is read
-here.
+**Deliverables:**
+- `packages/extensions/rust/` (`[for.docs]`): mount `cargo doc --no-deps
+  --locked` HTML output into the package's docs site section with a
+  Zensical-matched `--extend-css` / `--html-in-header` theme bridge and
+  `nav.api.toml` entry (honouring `[docs] api = false`).
 
-Acceptance:
+**Acceptance:**
+- [ ] `fm test packages/extensions/rust packages/extensions/docs` exits 0; `fm docs.build` on a workspace with a `rust-library` package renders its themed `rustdoc` API tree linked from the package's navigation, and `[docs] api = false` omits it.
+- [ ] `fm check` exits 0.
 
-- `test_stable_with_a_floor_below_the_minimum_refuses_naming_mixed`,
-  `test_a_stable_abi_wheel_calling_a_private_symbol_fails_abi3audit`,
-  `test_a_free_threaded_import_that_enables_the_gil_fails`, before
-  the happy paths.
-- `test_mixed_builds_per_interpreter_wheels_below_the_minimum_and_one_stable_wheel_from_it`.
-- `test_a_member_that_names_no_mode_builds_mixed`.
-- `fm workflow.release --local` builds `loop-native` in each of the
-  three modes, and the stable wheel's tests pass on every interpreter
-  of the matrix it claims.
+---
 
-### Phase 10: Python extensions in Rust
+### Phase 7: Rust calls C and C++ through Conan
 
-After phases 3, 4 and 9, open 9 and open 10. The `maturin` extension:
-the two-crate seed with its mixed layout under the namespace, the one
-version in `pyproject.toml`, the build in the workspace with
-`tool.uv.cache-keys` rendered from the cargo closure, `PYO3_PYTHON`,
-the categories, wheels under cibuildwheel with the mounted toolchain
-in all three ABI modes, stubs, the Rust code measured under pytest;
-a `loop-pyo3` seed.
+Status: pending
+Depends on: Phase 4
 
-Acceptance:
+**Deliverables:**
+- Shared Conan consumer helper (extracted so `nanobind` and `rust` call
+  one implementation), `PkgConfigDeps` + `pkgconf` (`[for.conan.toolroom]
+  requires = ["pkgconf"]`), Conan profile derived and validated against
+  the `rust` receipt's target triple and Windows CRT, and C++ standard
+  library linkage from the `cpp` receipt.
 
-- `test_the_wheel_writes_no_namespace_init`,
-  `test_a_change_to_the_core_crate_rebuilds_the_extension_on_sync`,
-  `test_a_module_without_stubs_fails_typecheck`,
-  `test_a_free_threaded_import_that_enables_the_gil_fails`, before
-  the happy paths.
-- `fm workflow.release --local` builds `loop-pyo3`'s wheels in each
-  ABI mode; `fm ci.e2e --extension=maturin --fresh` green.
+**Acceptance:**
+- [ ] `fm test packages/extensions/conan packages/extensions/nanobind packages/extensions/rust` exits 0, testing first: Conan profile / CRT mismatch against the Rust target refuses by name; missing `.pc` file refuses naming the requirement.
+- [ ] Workspace test proves a `rust-library` crate calls a `cpp-package` function through Conan and `nanobind` builds unchanged through the shared helper; `fm check` exits 0.
 
-### Phase 11: releases to a crate registry
+---
 
-After the destination plan's phase 13 and open 11. The `crates`
-extension: the version stamp in `Cargo.toml`, the changelog per
-crate, a cargo row in the registry ladder, `cargo publish` with
-trusted publishing where the registry offers it.
+### Phase 8: C and C++ call Rust through Conan (no `cargo-c`)
 
-Acceptance: `fm ci.e2e --scenario=release --extension=crates --fresh`
-publishes `loop-rust` to the local Gitea's cargo registry, and a
-second workspace resolves it from there.
+Status: pending
+Depends on: Phase 7
+
+**Deliverables:**
+- `packages/extensions/rust/` (`[for.conan]`) and `rust-c-library`
+  preset: `[build-dependencies]` `cbindgen` in `build.rs` emitting
+  `include/<crate>.h`, Conan `build()` driving `cargo rustc --release
+  --locked --lib --crate-type=staticlib|cdylib` (Linux `SONAME`, macOS
+  `@rpath`, Windows `.dll` + `.dll.lib`), `package_info()` populated
+  from `rustc --print native-static-libs`, `conanws.yml` workspace
+  participation, `[[registries.conan]]` publishing, and the pre-build
+  graph refusal when two Rust `staticlib` packages enter one C/C++ or
+  `nanobind` binary closure.
+
+**Acceptance:**
+- [ ] `fm test packages/extensions/rust packages/extensions/conan` exits 0, testing first: a C++ or `nanobind` target linking two Rust `staticlib` Conan packages refuses by name before compilation and teaches `shared=True` and facade-crate remedies.
+- [ ] Workspace test proves a `cpp-package` calls a `rust-c-library` `extern "C"` function (returning an error code without unwinding across FFI) both statically (`shared=False`) and dynamically (`shared=True`); `fm check` exits 0.
+
+---
+
+### Phase 9: wheel ABI modes (`mixed` default), `abi3audit`, and `stubtest` for `nanobind`
+
+Status: pending
+Depends on: Phase 2 (`abi3audit` record)
+
+**Deliverables:**
+- `[wheels] abi` (`per-interpreter`, `stable`, `mixed` default) shared
+  contract for native Python wheel builders, wired into
+  `packages/extensions/nanobind/` (and `scikit-build-core` where
+  applicable): floor validation per flavour (`abi3` >= 3.12 for
+  `nanobind`, `abi3t` >= 3.15 where supported, `3.14t` per-interpreter),
+  `abi3audit` from `toolroom.lock`, multi-interpreter test fan-out for
+  every interpreter a stable wheel claims, free-threaded
+  `sys._is_gil_enabled() is False` import check, and `python -m
+  mypy.stubtest` verification of `_native.pyi`.
+
+**Acceptance:**
+- [ ] `fm test packages/extensions/nanobind` exits 0, testing first: `stable` with `requires-python` below the flavour minimum refuses naming `mixed`; a stable-ABI wheel referencing a non-limited symbol fails `abi3audit`; a free-threaded import that re-enables the GIL fails; a `_native.pyi` signature mismatch fails `stubtest`.
+- [ ] `fm workflow.release --local` builds a `nanobind-module` fixture in all three ABI modes and runs the stable wheel's tests across every claimed matrix interpreter; `fm check` exits 0.
+
+---
+
+### Phase 10: Python extensions in Rust (`livery-extensions-maturin`)
+
+Status: pending
+Depends on: Phase 5, Phase 9
+
+**Deliverables:**
+- `packages/extensions/maturin/`:
+  - `maturin-module` preset (two-crate split, PEP 420 namespace
+    placement with zero `livery/__init__.py`, single version in
+    `pyproject.toml`, committed `src/<pkg>/_native.pyi`).
+  - `job-built-members` (`WORKSHOP_SKIP_NATIVE_SYNC=1`), rendered
+    `tool.uv.cache-keys` from the Cargo path closure, tree-side
+    `phases.build.maturin-editable` auto-rebuild, `PYO3_PYTHON`,
+    `[for.pytest.queries] "python.test.extra-reads"`, and `mypy.stubtest`
+    gate verification.
+  - Release wheel and sdist builds under `cibuildwheel` (mounting the
+    store's `rust` toolchain on Linux `manylinux`) across all three
+    `[wheels] abi` modes (`mixed` default), `publish = true` sibling
+    `path`-aside + `one_host_wheel=True` floor proof vs. `publish =
+    false` bundled sdist + co-tagging, free-threaded `gil_used = false`
+    test, and `[for.coverage]` reducing Rust `.profraw` profiles collected
+    under `pytest`.
+
+**Acceptance:**
+- [ ] `fm test packages/extensions/maturin` exits 0, testing first: wheel containing `livery/__init__.py` refuses; editing the core `.rs` crate triggers `build.maturin-editable` rebuild on `fm test` and invalidates proved `pytest` `ItemReadSet` items; `_native.pyi` drift fails `stubtest`; free-threaded import enabling the GIL fails; `publish = true` core crate resolves from registry/wave `.crate` rather than untagged `HEAD`.
+- [ ] Local lodge release run builds and verifies `maturin-module` wheels in all three ABI modes and renders combined Python + Rust coverage on one package page; `fm check` exits 0.
+
+---
+
+### Phase 11: multi-registry Cargo publishing in Tier-1 isolation
+
+Status: pending
+Depends on: Phase 5
+
+**Deliverables:**
+- `packages/workshop/src/livery/workshop/_registries.py`: support
+  `store = "forge"` on individual `[[registries.<kind>]]` entries so a
+  workspace can declare multi-target publishing combining the active
+  forge's Cargo registry with `crates.io` and/or custom sparse Cargo
+  registries (such as Artifactory) without hardcoding forge URLs.
+- `packages/workshop/src/livery/workshop/_publish.py` and
+  `packages/extensions/rust/`:
+  - Generalise `isolated_publish_wave` from hardcoded `_PYTHON_REGISTRY`
+    to ecosystem-keyed prebuilt artifact verification and upload.
+  - Unprivileged `release.build`: `cargo package --locked` into
+    `<pkg>/dist/<name>-<ver>.crate` + publish metadata JSON in
+    `.release-dists.json`, plus `[release] prove` running `latest` and
+    one combined `floor` (`cargo update --precise` across all direct
+    dependencies to their lowest non-yanked matching patch) on the
+    unpacked `.crate`.
+  - Tier-1 `python3 -I` `release.publish`: SHA-256 verification, pure
+    stdlib `PUT <publish_url>/api/v1/crates/new` uploader (and
+    `_release_store.py` release-asset upload + Cargo `local-registry`
+    verified restore when `store = "releases"` is explicitly configured),
+    sparse-index `CompositeRegistry` probing across all configured
+    `[[registries.cargo]]` targets, `crates.io` OIDC token exchange, and
+    `0.1.0` first-release `CARGO_REGISTRY_TOKEN` fallback / pre-wave
+    taught refusal.
+
+**Acceptance:**
+- [ ] `fm test packages/workshop/tests/test_workshop_registries.py packages/workshop/tests/test_workshop_publish.py packages/extensions/rust` exits 0, testing first: `.crate` SHA-256 mismatch in `.release-dists.json` refuses before upload; brand-new `0.1.0` crate on `crates.io` with `oidc = true` and no `CARGO_REGISTRY_TOKEN` refuses pre-wave with taught bootstrap instructions; stale third-party direct floor in `Cargo.toml` fails `[release] prove`'s combined `floor` leg; `[registries] source = "forge"` on GitHub refuses `publish = true` Cargo crates cleanly instead of leaking to `crates.io`.
+- [ ] `fm security.check --offline` exits 0 confirming Tier-1 `python3 -I` isolation of `release.publish`.
+- [ ] End-to-end local Gitea lodge rehearsal (`fm lodge.create`) publishes a multi-crate Rust wave (and tests dual-target `[[registries.cargo]]` fan-out against two sparse Cargo endpoints plus explicit `store = "releases"` verified restore), verifies index serving, cuts receipt tags, and resolves the published crates in a consumer workspace; `fm check` exits 0.
+
+---
+
+### Phase 12: `example-rust` live multi-forge example repository (`livery-examples`)
+
+Status: pending
+Depends on: Phase 6, Phase 8, Phase 10, Phase 11
+
+Follows the `livery-examples` contracts in
+`notes/20261214-example-repos-and-supply-chain-cooldown.md` (local lodge
+first, zero red birth CI, identical `workshop.toml` across all forges
+via `<org>/workshop-config`, 30-day supply-chain cooldown exempting
+`livery-*`, scheduled `workflow.canary`, and `examples.livery.sh`
+version-verification feed).
+
+**Deliverables:**
+- Author `example-rust` with one forge-agnostic `workshop.toml` and an
+  acyclic 5-package graph exercising all 5 new extensions (`rust`,
+  `rustfmt`, `clippy`, `nextest`, `maturin`), all 4 new presets
+  (`rust-library`, `rust-binary`, `rust-c-library`, `maturin-module`),
+  bidirectional C++/Conan linkage, mixed-ABI PyO3 wheels, combined
+  Python + Rust + C++ v3 coverage union, and docs site deployment:
+  1. `packages/cpp-codec` (`cpp-package`): C++ Conan library consumed by
+     `core-rs` through `PkgConfigDeps` (Rust calling C++).
+  2. `packages/core-rs` (`rust-library`, `publish = true`): pure-Rust
+     library calling `cpp-codec`, with generics, unit/integration/doc
+     tests, counted-range coverage, themed `rustdoc` API pages,
+     `[release] prove` (`floor` + `latest`), and Cargo publishing.
+  3. `packages/cli-rs` (`rust-binary`, `publish = true`): Rust CLI
+     binary over `core-rs`.
+  4. `packages/ffi-rs` (`rust-c-library`, `publish = true`) +
+     `packages/cpp-consumer` (`cpp-package`): C-ABI Rust crate (`extern
+     "C"`, `[build-dependencies]` `cbindgen`, Conan `staticlib`/`cdylib`)
+     called and tested from C++ `ctest` (C++ calling Rust).
+  5. `packages/py-rs` (`maturin-module`, `publish = true`): PyO3 binding
+     crate (`gil_used = false`, PEP 420 namespace, `[wheels] abi =
+     "mixed"`, `abi3audit`, committed `_native.pyi` + `mypy.stubtest`,
+     `build.maturin-editable`, `python.test.extra-reads` `ItemReadSet`
+     selection, and combined Python + Rust coverage page).
+- Update `<org>/workshop-config` across the `livery-examples` fleet
+  (`[[defaults.registries.cargo]] store = "releases"` on
+  `github.com/livery-examples`; native `[enforced.registries] source =
+  "forge"` hosted Cargo registries on local lodges, work Gitea, and
+  GitLab.com) and enroll `example-rust` in `examples.livery.sh`.
+
+**Acceptance:**
+- [ ] **Local lodge proof first:** `fm lodge.create` on `example-rust` passes birth CI -> setup PR `#1` -> feature PR through merge queue -> `fm workflow.release --all-unreleased --armed` -> `fm lodge.create <url>` clone into a second fresh lodge -> fresh `v0.1.1` release green with zero workarounds.
+- [ ] **Multi-forge fleet parity:** `example-rust` runs green from birth through initial release and `workflow.canary --dry-run` on `github.com/livery-examples/example-rust`, `gitea.humain-studios.com/livery-examples/example-rust`, and `gitlab.com/livery-examples/example-rust` with **zero** repo-level `workshop.toml` edits across forges, and reports green on `examples.livery.sh`.
 
 ## Temporary, replaced by
 
 | Temporary | Replaced by | When |
 | --- | --- | --- |
-| nanobind's consumer code in `_backends/_python_nanobind.py` | the shared consumer helper | Phase 7 |
-| nanobind's one wheel per interpreter, the only mode | `[wheels] abi` | Phase 9 |
-| clang's llvm-cov found beside the compiler | the toolchain plan's llvm record; Rust uses its own `llvm-tools` from phase 5 | the toolchain plan |
+| `0.0.0` default baseline, pre-1.0 `feat -> 0.(y+1).0` bumps, and open `>=` sibling bounds in Python/Conan | `0.1.0` baseline, Cargo-style pre-1.0 bumps (`0.y.(z+1)` for additive `feat`/`fix`), SemVer caret sibling bounds, and breaking-bump wave widening | Phase 1b |
+| Writable `0o755` directories inside `writable=False` `strongroom` views and single-archive `toolroom` downloads | Sealed `0o555` view directories, multi-archive `components` overlays, and `executables` layout key | Phase 2 |
+| `uv.lock` hardcoded in `_sync.py`, `_root_attribution.py`, `_rebase.py`, and `_sparse.py` | Ecosystem-neutral lockfile queries answered by `python` and `rust` | Phase 3 |
+| `from_llvm_json` and `Reading` inside `livery.extensions.cmake._readings` | Shared LLVM coverage reducer in `livery.extensions.coverage` | Phase 5 |
+| `nanobind`-only Conan consumer setup in `packages/extensions/nanobind/` | Shared Conan consumer helper used by `nanobind` and `rust` | Phase 7 |
+| `nanobind` per-interpreter-only wheel builds | Shared `[wheels] abi` (`mixed` default) + `abi3audit` + `mypy.stubtest` | Phase 9 |
+| `_PYTHON_REGISTRY` hardcoded in `_publish.py:isolated_publish_wave` | Ecosystem-open prebuilt `.release-dists.json` verification and Tier-1 uploader seam | Phase 11 |
+| Mounted `rustdoc` HTML API tree with `--extend-css` Zensical theme bridge | `mkdocstrings-rust` (`syn` pure-Rust collector + PyO3 `abi3` handler + Zensical live-reload/collector upstream contributions) | Post-v1 polish |
 
 ## Decision record
 
@@ -732,77 +996,83 @@ second workspace resolves it from there.
   Proved by a desk pass on macOS (loop series pass 20261013T133429Z):
   loop-cpp's stored parts carry llvm-cov's columns and its ranges with
   their counts.
+- 2026-12-17, Willem (Open 1 -> A, plus future docs polish): the gate
+  and merge path use a pinned stable Rust toolchain only, with zero `-Z`
+  flags. Phase 6 starts with mounted `rustdoc` HTML; post-v1 polish adds
+  a stable `syn`-based Markdown API extractor (`mkdocstrings-rust`, a
+  pure-Rust `syn` collector crate + PyO3 `abi3` handler plugging into
+  Zensical's `[project.plugins.mkdocstrings.handlers.rust]` seam, paired
+  with upstream Zensical `.rs` live-reload and native collector
+  contributions).
+- 2026-12-17, Willem (Open 2 -> A1): five extensions (`rust`, `rustfmt`,
+  `clippy`, `nextest`, `maturin`), matching `python` by having `rust`
+  own the language, `[toolchain.rust]`, Cargo workspace/`Cargo.lock`,
+  `build.cargo`, `lint.rustdoc`, `[registries.cargo]`, `stamp`, and
+  `publish` without separate `cargo` or `crates` ceremony extensions.
+- 2026-12-17, Willem (Open 3 -> A): `nextest` (`cargo nextest run
+  --locked`, plus `cargo test --doc --locked` on crates with a library
+  target) is the one Rust test runner extension; `rust` carries no
+  fallback `test.cargo` step.
+- 2026-12-17, Willem (Open 4 -> A2, unified across Workshop):
+  standardise default initial package baseline on `0.1.0` across
+  Workshop; adopt Cargo's pre-1.0 version derivation (`0.y.(z+1)` for
+  compatible `feat:`/`fix:`, `0.(y+1).0` only for `!:` / `BREAKING
+  CHANGE:`); write SemVer caret bounds on all first-party `[[depends]]`
+  sibling edges across Cargo (`"0.3.1"`), Conan 2 (`[^0.3.1]`), and
+  Python (`>=0.3.1,<0.4.0a0` / `>=1.2.3,<2.0.0a0`); and automatically
+  widen `workflow.release` waves to co-release published workspace
+  dependents on breaking bumps.
+- 2026-12-17, Willem (Open 5 -> A1): `[release] prove` tests unpacked
+  `.crate` archives at `latest` and in one combined `floor` build
+  pinning all direct `Cargo.toml` dependencies simultaneously via `cargo
+  update --precise` (resolved to the lowest non-yanked matching patch).
+- 2026-12-17, Willem (Opens 6 & 7 -> A, and C-ABI build -> A): only
+  explicit C-interface crates (`rust` + `conan`) export to Conan,
+  supporting both `staticlib` (`shared=False` default) and `cdylib`
+  (`shared=True`) with an up-front graph refusal when two Rust
+  `staticlib`s enter one C/C++ link closure. Drop `cargo-c` and keep
+  `toolroom` 100% pure-data prebuilt: Conan drives `cargo rustc` +
+  `rustc --print native-static-libs` directly, `cbindgen` runs from
+  `[build-dependencies]` in `build.rs`, and `pkgconf` comes from a
+  6-host `pypi` record.
+- 2026-12-17, Willem (Open 9 -> A): `maturin` release builds follow
+  whether a Rust sibling crate is `publish = true` (setting `path` aside
+  to resolve against the wave's `.crate` or `[[registries.cargo]]` and
+  proving older floors via `one_host_wheel=True`) or `publish = false`
+  (bundling by `path` into the sdist from `HEAD` and co-tagging in the
+  release wave).
+- 2026-12-17, Willem (Open 10 -> B): `maturin` modules keep committed,
+  author-owned `src/<pkg>/_native.pyi` files verified against the
+  compiled PyO3 binary in the gate by `mypy.stubtest`, preserving full
+  Python typing and docstring expressiveness across all four type
+  checkers and `basedpyright --verifytypes`.
+- 2026-12-17, Willem (Toolroom sysroot, immutable views, and WASM -> A):
+  extend declarative `toolroom` `download` records (`spec/record.md`)
+  with multi-archive `components` overlays and `executables` (with
+  `llvm_tools` as a separate `[for.coverage.toolroom]` record),
+  formalise and enforce read-only immutability on `tool_dir` directories
+  (`0o555`) as well as files so tools never write into their own views
+  across hardlink or CoW tiers, and design the sysroot overlay so
+  WebAssembly targets (`wasm32-wasip2` / `wasm32-wasip1` /
+  `wasm32-unknown-unknown`) drop in as a first-class citizen for
+  `livery-fabric`.
+- 2026-12-17, Willem (Open 11 & Tier-1 publishing -> A, with
+  multi-registry support): `release.build` packages `.crate` archives
+  into `.release-dists.json` via `cargo package --locked`, and Tier-1
+  `python3 -I` `release.publish` verifies SHA-256 digests and uploads
+  directly over Cargo's HTTP `PUT /api/v1/crates/new` endpoint across
+  all configured `[[registries.cargo]]` targets (supporting simultaneous
+  publishing to `crates.io` via OIDC + `0.1.0` token bootstrap, the
+  active forge via `store = "forge"`, and custom sparse registries such
+  as Artifactory).
+- 2026-12-18, Willem: add a dedicated `example-rust` repository to the
+  `livery-examples` fleet exercising all Rust extensions, presets,
+  bidirectional C++/Conan linkage, `maturin` mixed-ABI wheels, coverage,
+  docs, and releases end-to-end (proved on local lodges first, then
+  deployed with identical `workshop.toml` across GitHub via explicit
+  `store = "releases"` Cargo `local-registry` restore, work Gitea, and
+  GitLab.com, and tracked on `examples.livery.sh`).
 
 ## Open
 
-Owner: Willem, unless named.
-
-1. **Stable only.** (a) The merge path uses a pinned stable toolchain
-   and no `-Z` flag. (b) A nightly toolchain beside it for the
-   features that need one. (a) does not cover branch coverage,
-   rustdoc JSON or cargo's minimal-versions resolution; (b) pins a
-   toolchain that changes daily and whose flags are not promised to
-   last. Recommendation: (a).
-2. **The extensions.** (a) `rust` (the language: categories, the
-   toolchain family, coverage), `cargo` (the build system: the
-   workspace, the lock, the build and test steps), `crates` (the
-   ecosystem: registries and publishing), with `rustfmt`, `clippy`,
-   `nextest` and `maturin` as their own, as ruff and clang-tidy are.
-   (b) One `rust` extension holding all of it. (b) does not cover a
-   workspace that uses Rust without publishing crates, or a tool
-   swapped for another. Recommendation: (a), the destination note's
-   own split of language, build system and ecosystem.
-3. **The test runner.** (a) cargo-nextest, with `cargo test --doc`
-   for doc tests. (b) `cargo test` alone. (b) does not cover per-test
-   contexts for unit tests, or a test that crashes its process without
-   taking the others with it. Recommendation: (a).
-4. **How a floor is written in `Cargo.toml`.** (a) Cargo's default
-   caret requirement, `"0.3.1"`, meaning at least 0.3.1 and below
-   0.4.0. (b) `">=0.3.1"`, as conan and Python write it. (b) lets a
-   0.4 satisfy, which cargo treats as a breaking release, and makes
-   cargo keep two copies where its convention unifies them. (a) needs
-   the floor bump to move the range when a sibling's major moves.
-   Recommendation: (a).
-5. **Floor legs.** The python kind tests the released floor in
-   isolated legs; cargo's minimal-versions resolution is nightly-only.
-   (a) Resolve each direct dependency at its floor with `cargo update
-   --precise` on stable, the equivalent of `-Zdirect-minimal-versions`.
-   (b) No floor legs for Rust. (a) does not cover transitive floors.
-   Recommendation: (a).
-6. **Which crates go to conan.** (a) A crate that declares a C
-   interface (`staticlib` or `cdylib` and a cbindgen configuration)
-   gets a conan package beside its crate. (b) None; C consumers use
-   cargo-c's install layout. (c) Every library crate. (b) does not
-   cover a C++ member depending on a Rust one; (c) packages crates
-   that have no C interface to call. Recommendation: (a).
-7. **Static, shared, or both** for a C interface crate in conan. (a)
-   Both, through conan's `shared` option, with the refusal of two
-   Rust static libraries in one binary until upstream fixes it. (b)
-   Shared only until then. (b) does not cover a consumer that must
-   link statically. Recommendation: (a).
-8. **The default wheel mode.** Decided 2026-10-13: `mixed` (the
-   decision record's entry of that day).
-9. **What a Python extension's core crate builds against outside the
-   workspace.** (a) The sdist carries the path dependencies, and the
-   isolated legs build that sdist. (b) The isolated legs build against
-   the core crate's released version from a registry, the split ruled
-   for nanobind on 2026-09-26. (a) never tests the published crate;
-   (b) needs the core crate published first, and an sdist a user builds
-   needs that registry. Recommendation: (b) when the core crate is
-   published as a crate of its own, (a) when it is not.
-10. **Stubs.** (a) PyO3's introspection, generated at build time. (b)
-    `.pyi` files by hand, checked against the module by mypy's
-    stubtest. (a) is experimental in PyO3 and can change between
-    releases; (b) drifts until stubtest catches it. Recommendation:
-    (a), with PyO3 pinned and a stubtest run as the check.
-11. **Where crates publish.** GitHub has no cargo registry, and a
-    release asset is not a source cargo reads. Gitea has a cargo
-    registry; GitLab's is in beta behind its `cargo_packages` flag;
-    crates.io takes trusted publishing from GitHub Actions and
-    gitlab.com, not from a self-hosted GitLab. (a) The ladder's cargo
-    row: a declared registry, then the forge's (Gitea, GitLab with its
-    flag on), then crates.io. (b) crates.io alone. (b) does not cover a
-    private crate. Recommendation: (a). Also read before phase 11:
-    whether crates.io lets trusted publishing make a crate's first
-    release, which decides how names are claimed. Owner: the agent,
-    at phase 11.
+None.
