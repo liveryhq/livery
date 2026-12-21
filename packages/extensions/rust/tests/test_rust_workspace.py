@@ -888,7 +888,7 @@ def test_manifest_queries_sibling_requirement_writers_and_run_step(
     )
     assert ran.exit_code == 0
     assert recorded_cmds[-1] == [
-        "/bin/cargo",
+        str(Path("/bin/cargo")),
         "run",
         "--locked",
         "-p",
@@ -1080,7 +1080,14 @@ def test_cargo_lock_lifecycle_and_exclude_newer_cascade(
     (root / "Cargo.lock").unlink()
     rust.write_cargo_lock(root, offline=False)
     assert precise_calls == [
-        ["/bin/cargo", "update", "-p", "too-new@1.5.0", "--precise", "1.4.0"]
+        [
+            str(Path("/bin/cargo")),
+            "update",
+            "-p",
+            "too-new@1.5.0",
+            "--precise",
+            "1.4.0",
+        ]
     ]
 
     # Cooldown edge cases: no cooldown, missing lock, corrupt lock, no eligible version,
