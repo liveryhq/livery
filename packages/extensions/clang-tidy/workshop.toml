@@ -12,17 +12,17 @@ description = "clang-tidy as a check of the livery workshop: each cpp package's 
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.21.0"
+floor = "0.22.0"
 
 [[depends]]
 path = "packages/toolroom"
 kind = "runtime"
-floor = "0.15.0"
+floor = "0.16.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.66.0"
+floor = "0.67.0"
 
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
@@ -31,16 +31,16 @@ name = "workshop.extensions.clang-tidy"
 [[depends]]
 path = "packages/extensions/cmake"
 kind = "test"
-floor = "0.3.0"
+floor = "0.4.0"
 
 # The suite mounts a workspace whose packages list conan.
 [[depends]]
 path = "packages/extensions/conan"
 kind = "test"
-floor = "0.2.0"
+floor = "0.3.0"
 
 # The suite judges packages whose sets hold cpp.
 [[depends]]
 path = "packages/extensions/cpp"
 kind = "test"
-floor = "0.1.0"
+floor = "0.2.0"

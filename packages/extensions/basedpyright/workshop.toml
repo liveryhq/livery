@@ -12,17 +12,17 @@ description = "basedpyright as a check of the livery workshop: the type checker,
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.21.0"
+floor = "0.22.0"
 
 [[depends]]
 path = "packages/toolroom"
 kind = "runtime"
-floor = "0.15.0"
+floor = "0.16.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.66.0"
+floor = "0.67.0"
 
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
@@ -31,19 +31,19 @@ name = "workshop.extensions.basedpyright"
 [[depends]]
 path = "packages/extensions/cmake"
 kind = "test"
-floor = "0.3.0"
+floor = "0.4.0"
 
 # The suite mounts a workspace whose packages list conan.
 [[depends]]
 path = "packages/extensions/conan"
 kind = "test"
-floor = "0.2.0"
+floor = "0.3.0"
 
 # The suite judges members whose public modules python answers.
 [[depends]]
 path = "packages/extensions/python"
 kind = "test"
-floor = "0.6.0"
+floor = "0.7.0"
 
 [ci]
 platform-neutral = true

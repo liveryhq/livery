@@ -13,7 +13,7 @@ description = "Git access for the livery ecosystem: every call a function of the
 [[depends]]
 path = "packages/toolroom"
 kind = "runtime"
-floor = "0.15.0"
+floor = "0.16.0"
 
 [release]
 # The first release lands at the baseline, so a dev build before it
