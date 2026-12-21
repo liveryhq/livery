@@ -9,6 +9,18 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.4.0] - 2026-12-21
+
+### Added
+
+- Enforce single global run-mode spelling and annotate task effects by @willemkokke
+- Add dry-run write fences, SSH footman.run routing, and offline AST task-effect disprover by @willemkokke
+- Add extension tags, extensions.livery.sh, and split-pane tools-site by @willemkokke
+- Add livery-ci compiler, platform-neutral scoping, and typed GitLab inputs by @willemkokke
+- Compile workflows via livery-ci, add dynamic plan/static/test, and raise forge to 100% coverage by @willemkokke
+- Enable GitHub App automation and Observatory OAuth Worker by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+
 ## [0.3.0] - 2026-12-17
 
 ### Added
