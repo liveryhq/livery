@@ -228,6 +228,9 @@ def widen_breaking_members(
         for candidate in all_releasable:
             if candidate.path in planned:
                 continue
+            released, derived = natural[candidate.path]
+            if not released:
+                continue
             crossed = any(
                 edge.kind != "tool"
                 and bool(edge.floor)
@@ -237,13 +240,10 @@ def widen_breaking_members(
             )
             if not crossed:
                 continue
-            released, derived = natural[candidate.path]
             if derived and derived != released:
                 planned[candidate.path] = derived
-            elif released:
+            else:
                 planned[candidate.path] = _patch_bump(released)
-            else:  # pragma: no cover
-                continue
             changed = True
 
     chosen = list(members)
