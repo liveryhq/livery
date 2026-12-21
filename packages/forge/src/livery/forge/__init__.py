@@ -114,7 +114,7 @@ if TYPE_CHECKING:
     from livery.forge._types import StateFilter as StateFilter
     from livery.forge._types import Step as Step
 
-__version__ = "0.15.3"
+__version__ = "0.16.0"
 
 __all__ = [
     "MANIFEST_PERMISSIONS",
