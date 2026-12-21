@@ -900,7 +900,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-astro"
-version = "0.1.2"
+version = "0.2.0"
 source = { editable = "packages/extensions/astro" }
 dependencies = [
     { name = "livery-footman" },
