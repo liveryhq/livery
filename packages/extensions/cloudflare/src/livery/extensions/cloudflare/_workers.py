@@ -11,6 +11,9 @@ from livery.extensions.cloudflare._api import CloudflareClient, CloudflareError
 from livery.extensions.cloudflare._contract import WorkersTarget
 from livery.extensions.cloudflare._r2 import guess_content_type
 
+#: Root-level Worker script module excluded from public static asset manifests.
+WORKERS_SPECIAL_FILES = frozenset({"_worker.js"})
+
 
 @dataclass(frozen=True)
 class WorkersAssetEntry:
@@ -112,13 +115,19 @@ def deploy_workers_assets(
     which content hashes are missing, skips already-uploaded hashes, uploads
     only missing batches, and activates the Worker script with the completion JWT.
     """
+    worker_js: bytes | None = None
     if not target.assets_only:
-        raise CloudflareError(
-            f"Workers target {target.name!r}: assets-only = false is not supported"
-            " by pure-stdlib static asset deploys"
-        )
+        worker_path = directory / "_worker.js"
+        if not worker_path.is_file():
+            raise CloudflareError(
+                f"Workers target {target.name!r}: assets-only = false requires"
+                f" an ES module '_worker.js' in {directory}"
+            )
+        worker_js = worker_path.read_bytes()
     entries = collect_static_assets(
-        directory, target_label=f"Workers target {target.name!r}"
+        directory,
+        target_label=f"Workers target {target.name!r}",
+        exclude_names=WORKERS_SPECIAL_FILES,
     )
     by_hash: dict[str, WorkersAssetEntry] = {
         entry.file_hash: entry for entry in entries
@@ -169,6 +178,7 @@ def deploy_workers_assets(
         completion_jwt=completion_jwt,
         compatibility_date=target.compatibility_date,
         not_found_handling=target.not_found_handling,
+        worker_js=worker_js,
     )
     return WorkersDeployResult(
         script=target.script,

@@ -565,6 +565,23 @@ def test_workers_static_assets_deploy_skips_cached_and_handles_refusals(
             in state.workers_deployed_payloads[-1]
         )
 
+        # ES module _worker.js + static assets (assets-only = false): excludes
+        # _worker.js from public static assets manifest, preserves secret_text
+        # bindings, binds ASSETS, and uploads _worker.js as main_module.
+        state.omit_completion_jwt = False
+        worker_src = (
+            b"export default { fetch(req, env) { return env.ASSETS.fetch(req); } };\n"
+        )
+        (dist / "_worker.js").write_bytes(worker_src)
+        res3 = deploy_workers_assets(client, dist, non_assets)
+        assert res3.total_files == 2
+        deployed_body = state.workers_deployed_payloads[-1]
+        assert b'"main_module": "_worker.js"' in deployed_body
+        assert b'"keep_bindings": ["secret_text", "plain_text"]' in deployed_body
+        assert b'"run_worker_first": ["/api/*"]' in deployed_body
+        assert b'filename="_worker.js"' in deployed_body
+        assert worker_src in deployed_body
+
 
 def test_pages_direct_upload_skips_cached_and_sends_special_files(
     tmp_path: Path,

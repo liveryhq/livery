@@ -1400,7 +1400,9 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const fresh = await res.json();
         if (fresh && Array.isArray(fresh.runs) && fresh.runs.length) {
+          const prevOAuth = OBS.oauth_client_id || "";
           OBS = fresh;
+          if (!OBS.oauth_client_id && prevOAuth) OBS.oauth_client_id = prevOAuth;
           rates = Object.assign({ linux: 0, windows: 0, macos: 0 }, (OBS.cost_summary && OBS.cost_summary.rates) || rates);
           syncAuthUi();
           populateRunSelect();
@@ -1464,7 +1466,15 @@
       if (!OBS.oauth_client_id) return false;
       const redirectUri = encodeURIComponent(location.origin + location.pathname);
       const scopeParam = String(OBS.oauth_client_id).startsWith("Iv") ? "" : "&scope=repo,workflow";
-      location.href = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(OBS.oauth_client_id)}&redirect_uri=${redirectUri}${scopeParam}`;
+      let stateParam = "";
+      try {
+        const bytes = new Uint8Array(16);
+        crypto.getRandomValues(bytes);
+        const st = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+        sessionStorage.setItem("livery_obs_oauth_state", st);
+        stateParam = `&state=${encodeURIComponent(st)}`;
+      } catch (_) {}
+      location.href = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(OBS.oauth_client_id)}&redirect_uri=${redirectUri}${scopeParam}${stateParam}`;
       return true;
     }
 
@@ -1473,19 +1483,31 @@
       try {
         const params = new URLSearchParams(location.search);
         const code = params.get("code");
+        const returnedState = params.get("state") || "";
         if (code) {
+          let expectedState = "";
+          try {
+            expectedState = sessionStorage.getItem("livery_obs_oauth_state") || "";
+            sessionStorage.removeItem("livery_obs_oauth_state");
+          } catch (_) {}
           params.delete("code");
           params.delete("state");
           const clean = location.pathname + (params.toString() ? `?${params}` : "") + location.hash;
           history.replaceState(null, "", clean);
+          if (expectedState && returnedState !== expectedState) {
+            document.getElementById("syncStatus").textContent = "OAuth sign-in state mismatch; please try again.";
+            return;
+          }
           const ex = await fetch("/api/oauth/token", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ code })
           });
-          if (ex.ok) {
-            const tokData = await ex.json();
-            if (tokData && tokData.access_token) persistAuth(tokData.access_token, ghUser);
+          const tokData = await ex.json().catch(() => ({}));
+          if (ex.ok && tokData && tokData.access_token) {
+            persistAuth(tokData.access_token, ghUser);
+          } else if (tokData && tokData.error) {
+            document.getElementById("syncStatus").textContent = `OAuth sign-in failed: ${tokData.error}`;
           }
         }
       } catch (_) {}

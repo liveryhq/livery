@@ -20,6 +20,7 @@ from livery.extensions.observatory._contract import (
 from livery.extensions.observatory._render import (
     build_observatory_site,
     render_observatory_html,
+    render_observatory_worker_js,
 )
 from livery.extensions.observatory._snapshot import (
     _QUEUE_STATE,
@@ -904,8 +905,15 @@ def test_render_html_and_build_site(tmp_path: Path) -> None:
         assert jargon not in html_text
 
     # Default relative output
+    snap["oauth_client_id"] = "Iv23liTestClient"
     dest1 = build_observatory_site(root, offline=True, snapshot=snap)
     assert (dest1 / "index.html").is_file()
+    worker_text = (dest1 / "_worker.js").read_text(encoding="utf-8")
+    assert 'const DEFAULT_CLIENT_ID = "Iv23liTestClient";' in worker_text
+    assert 'url.pathname !== "/api/oauth/token"' in worker_text
+    assert "GITHUB_OAUTH_CLIENT_SECRET" in worker_text
+    assert "env.ASSETS.fetch(request)" in worker_text
+    assert 'const DEFAULT_CLIENT_ID = "";' in render_observatory_worker_js()
     assert json.loads((dest1 / "observatory-data.json").read_text(encoding="utf-8"))[
         "repo"
     ]

@@ -467,8 +467,8 @@ def test_build_app_manifest_defaults_and_presets() -> None:
             "workflows": "write",
         },
         "default_events": [],
-        "hook_attributes": {"active": False},
     }
+    assert "hook_attributes" not in auto
 
     admin = build_app_manifest(
         "acme-admin",
@@ -479,6 +479,7 @@ def test_build_app_manifest_defaults_and_presets() -> None:
     )
     assert admin["default_permissions"] == MANIFEST_PERMISSIONS["admin"]
     assert admin["description"] == "Govern settings"
+    assert "hook_attributes" not in admin
 
     custom = build_app_manifest(
         "custom-app",
@@ -486,10 +487,15 @@ def test_build_app_manifest_defaults_and_presets() -> None:
         redirect_url="http://127.0.0.1:9/cb",
         permissions={"contents": "read"},
         events=("push", "pull_request"),
+        webhook_url="https://hooks.example.com/github",
         public=True,
     )
     assert custom["default_permissions"] == {"contents": "read"}
     assert custom["default_events"] == ["push", "pull_request"]
+    assert custom["hook_attributes"] == {
+        "url": "https://hooks.example.com/github",
+        "active": True,
+    }
     assert custom["public"] is True
 
     with pytest.raises(ForgeError, match="non-empty name"):

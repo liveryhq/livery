@@ -35,6 +35,9 @@ if TYPE_CHECKING:
     from livery.extensions.observatory._render import (
         render_observatory_html as render_observatory_html,
     )
+    from livery.extensions.observatory._render import (
+        render_observatory_worker_js as render_observatory_worker_js,
+    )
     from livery.extensions.observatory._snapshot import (
         OBSERVATORY_INDEX as OBSERVATORY_INDEX,
     )
@@ -58,6 +61,7 @@ __all__ = [
     "collect_observatory_snapshot",
     "read_observatory_config",
     "render_observatory_html",
+    "render_observatory_worker_js",
     "update_observatory_index",
 ]
 
@@ -71,6 +75,7 @@ _EXPORTS: dict[str, str] = {
     "collect_observatory_snapshot": "livery.extensions.observatory._snapshot",
     "read_observatory_config": "livery.extensions.observatory._contract",
     "render_observatory_html": "livery.extensions.observatory._render",
+    "render_observatory_worker_js": "livery.extensions.observatory._render",
     "update_observatory_index": "livery.extensions.observatory._snapshot",
 }
 
