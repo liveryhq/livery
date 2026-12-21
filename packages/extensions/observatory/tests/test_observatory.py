@@ -1,0 +1,917 @@
+"""Unit tests for livery.extensions.observatory."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import livery.footman as footman
+from livery import git
+from livery.extensions.observatory._contract import (
+    DEFAULT_OUTPUT,
+    DEFAULT_WINDOW,
+    ObservatoryConfig,
+    ObservatoryRates,
+    read_observatory_config,
+)
+from livery.extensions.observatory._render import (
+    build_observatory_site,
+    render_observatory_html,
+)
+from livery.extensions.observatory._snapshot import (
+    _QUEUE_STATE,
+    INDEX_FILENAME,
+    OBSERVATORY_INDEX,
+    ceil_minutes,
+    collect_observatory_snapshot,
+    store_series,
+    update_observatory_index,
+)
+from livery.extensions.observatory._tasks import (
+    observatory_build,
+    observatory_index,
+    observatory_serve,
+    observatory_status,
+)
+from livery.footman import Failed
+from livery.workshop import METRICS_SERIES, QUEUE_BATCHES, state_store
+
+
+def _make_workspace(
+    tmp_path: Path,
+    *,
+    extensions: str = '"python", "coverage", "observatory"',
+    root_extra: str = "",
+    with_packages: bool = True,
+) -> Path:
+    root = tmp_path / "ws"
+    root.mkdir(parents=True, exist_ok=True)
+    git.run(root, "init")
+    (root / "workshop.toml").write_text(
+        f'[workspace]\nname = "demo-ws"\nextensions = [{extensions}]\n' + root_extra,
+        encoding="utf-8",
+    )
+    if with_packages:
+        pkg_a = root / "packages" / "alpha"
+        (pkg_a / "tests").mkdir(parents=True)
+        (pkg_a / "pyproject.toml").write_text(
+            '[project]\nname = "demo-alpha"\nversion = "0.1.0"\n',
+            encoding="utf-8",
+        )
+        (pkg_a / "workshop.toml").write_text(
+            'extensions = ["python"]\nname = "demo-alpha"\n'
+            'description = "Alpha"\n[coverage]\nfloor = 100\n'
+            "[ci]\nplatform-neutral = true\n"
+            '[[ci.trigger]]\nname = "tool-hosts"\ntask = "check"\nevery = "1w"\n'
+            '[[ci.trigger]]\nname = "custom-trig"\ntask = "check"\n'
+            '[[ci.trigger]]\nname = ""\ntask = "check"\n',
+            encoding="utf-8",
+        )
+        pkg_b = root / "packages" / "beta"
+        (pkg_b / "tests").mkdir(parents=True)
+        (pkg_b / "pyproject.toml").write_text(
+            '[project]\nname = "demo-beta"\nversion = "0.1.0"\n',
+            encoding="utf-8",
+        )
+        (pkg_b / "workshop.toml").write_text(
+            'extensions = ["python"]\nname = "demo-beta"\n'
+            'description = "Beta"\n[coverage]\nfloor = 90\n',
+            encoding="utf-8",
+        )
+        pkg_notests = root / "packages" / "notests"
+        pkg_notests.mkdir(parents=True)
+        (pkg_notests / "pyproject.toml").write_text(
+            '[project]\nname = "demo-notests"\nversion = "0.1.0"\n',
+            encoding="utf-8",
+        )
+        (pkg_notests / "workshop.toml").write_text(
+            'extensions = ["python"]\nname = "demo-notests"\n'
+            'description = "No tests"\n',
+            encoding="utf-8",
+        )
+    return root
+
+
+def _sample_metrics() -> list[dict[str, Any]]:
+    return [
+        {
+            "run": "9004",
+            "workflow": ".github/workflows/audit.yml",
+            "jobs": {"suite": {"wall_ms": 1000}},
+        },
+        {
+            "run": "9003",
+            "workflow": ".github/workflows/ci.yml",
+            "jobs": {},
+        },
+        {
+            "run": "9002",
+            "entry": 102,
+            "event": "pull_request",
+            "ref": "refs/pull/102/merge",
+            "sha": "abcdef1234567890",
+            "verdict": "green",
+            "run_wall_ms": 620000.0,
+            "created_at": "2026-12-20T21:16:34Z",
+            "workflow": ".github/workflows/ci.yml",
+            "sections": {
+                "coverage": {
+                    "packages": {
+                        "packages/alpha": 100.0,
+                        "packages/beta": 94.5,
+                        "packages/flag": True,
+                    }
+                }
+            },
+            "jobs": {
+                "not-a-map": "ignored",
+                "plan": {
+                    "complete": True,
+                    "conclusion": "success",
+                    "queued_ms": 1000.0,
+                    "wall_ms": 25000.0,
+                    "steps": [
+                        {"name": "Plan", "ms": 20000.0},
+                        {"name": "Zero", "ms": 0.0},
+                    ],
+                    "task_steps": [{"name": "ci.plan", "ms": 15000.0}],
+                },
+                "static": {
+                    "complete": True,
+                    "conclusion": "success",
+                    "wall_ms": 55000.0,
+                    "steps": [{"name": "Static", "ms": 50000.0}],
+                    "task_steps": [{"name": "ruff", "ms": 12000.0}],
+                },
+                "test (ubuntu-latest, 3.14)": {
+                    "complete": True,
+                    "conclusion": "success",
+                    "wall_ms": 180000.0,
+                    "packages": {
+                        "_total": {"tests_ms": 150000.0},
+                        "bad": "skip",
+                        "packages/zero": {"tests_ms": 0.0},
+                        "packages/alpha": {"tests_ms": 95000.0, "tests": 42},
+                        "packages/beta": {"tests_ms": 55000.0, "tests": 18},
+                    },
+                    "steps": [{"name": "Run tests", "ms": 170000.0}],
+                    "task_steps": [{"name": "pytest", "ms": 160000.0}],
+                },
+                "test (macos-latest, 3.14)": {
+                    "complete": True,
+                    "conclusion": "success",
+                    "wall_ms": 590000.0,
+                    "shard": {
+                        "count": 2,
+                        "shards": [
+                            "not-a-dict",
+                            {"shard": "1of2", "items": 120, "total_ms": 580000.0},
+                            {"shard": "2of2", "items": 118, "total_ms": 540000.0},
+                        ],
+                    },
+                },
+                "test (macos-latest, 3.14, 1of2)": {
+                    "complete": True,
+                    "conclusion": "success",
+                    "wall_ms": 590000.0,
+                },
+                "test (macos-latest, 3.14, 2of2)": {
+                    "complete": True,
+                    "conclusion": "success",
+                    "wall_ms": 545000.0,
+                },
+                "test (windows-latest, 3.14, 1of2)": {
+                    "complete": True,
+                    "conclusion": "success",
+                    "wall_ms": 310000.0,
+                },
+                "test (windows-latest, 3.14, 2of2)": {
+                    "complete": True,
+                    "conclusion": "success",
+                    "wall_ms": 295000.0,
+                },
+                "gate": {
+                    "complete": True,
+                    "conclusion": "",
+                    "wall_ms": 20000.0,
+                },
+            },
+        },
+        {
+            "run": "9001",
+            "event": "pull_request",
+            "ref": "refs/pull/101/merge",
+            "sha": "1111222233334444",
+            "verdict": "green",
+            "run_wall_ms": 0.0,
+            "when": "2026-12-20T20:00:00+00:00",
+            "workflow": "ci",
+            "jobs": {
+                "plan": {"complete": True, "conclusion": "success", "wall_ms": 18000.0},
+                "static": {"conclusion": "skipped", "wall_ms": 0.0},
+                "test (ubuntu-latest, 3.14)": {"conclusion": "skipped", "wall_ms": 0.0},
+                "gate": {"complete": True, "conclusion": "success", "wall_ms": 12000.0},
+            },
+        },
+        {
+            "run": "9000",
+            "event": "push",
+            "ref": "refs/heads/livery-queue/batch-1",
+            "sha": "9999888877776666",
+            "verdict": "red",
+            "run_wall_ms": 140000.0,
+            "workflow": ".github/workflows/ci.yml",
+            "jobs": {
+                "plan": {"complete": True, "conclusion": "success", "wall_ms": 15000.0},
+                "test (ubuntu-latest, 3.14)": {
+                    "complete": True,
+                    "conclusion": "failure",
+                    "wall_ms": 110000.0,
+                },
+                "test (macos-latest, 3.14)": {
+                    "complete": False,
+                    "conclusion": "",
+                    "wall_ms": 0.0,
+                },
+                "gate": {"complete": True, "conclusion": "failure", "wall_ms": 15000.0},
+            },
+        },
+        {
+            "run": "8999",
+            "event": "push",
+            "ref": "refs/heads/main",
+            "sha": "aaaa0000bbbb1111",
+            "verdict": "green",
+            "run_wall_ms": 95000.0,
+            "workflow": ".github/workflows/ci.yml",
+            "jobs": {
+                "plan": {"complete": True, "conclusion": "success", "wall_ms": 15000.0},
+                "test (ubuntu-latest, 3.14)": {
+                    "complete": True,
+                    "conclusion": "success",
+                    "wall_ms": 65000.0,
+                },
+                "test (macos-latest, 3.14)": {
+                    "complete": True,
+                    "conclusion": "success",
+                    "wall_ms": 70000.0,
+                },
+                "test (windows-latest, 3.14)": {
+                    "complete": True,
+                    "conclusion": "success",
+                    "wall_ms": 60000.0,
+                },
+                "gate": {"complete": True, "conclusion": "success", "wall_ms": 10000.0},
+            },
+        },
+    ]
+
+
+def test_read_observatory_config_defaults_and_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "c"
+    root.mkdir()
+    monkeypatch.setattr(
+        "livery.extensions.observatory._contract.read_contract",
+        lambda _r: {},
+    )
+    cfg = read_observatory_config(root)
+    assert cfg == ObservatoryConfig(
+        enabled=True,
+        output=DEFAULT_OUTPUT,
+        window=DEFAULT_WINDOW,
+        title="",
+        oauth_client_id="",
+        rates=ObservatoryRates(),
+    )
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._contract.read_contract",
+        lambda _r: {
+            "observatory": {
+                "enabled": False,
+                "output": " custom/out ",
+                "window": 10,
+                "title": " Demo ",
+                "oauth-client-id": " Iv1.abc ",
+                "rates": {"linux": 0.008, "macos": 0},
+            }
+        },
+    )
+    cfg2 = read_observatory_config(root)
+    assert cfg2.enabled is False
+    assert cfg2.output == "custom/out"
+    assert cfg2.window == 10
+    assert cfg2.title == "Demo"
+    assert cfg2.oauth_client_id == "Iv1.abc"
+    assert cfg2.rates == ObservatoryRates(linux=0.008, windows=0.010, macos=0.0)
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._contract.read_contract",
+        lambda _r: {"observatory": {"window": 12}},
+    )
+    assert read_observatory_config(root).rates == ObservatoryRates()
+
+
+@pytest.mark.parametrize(
+    ("table", "match"),
+    [
+        ({"enabled": "yes"}, "enabled"),
+        ({"output": "   "}, "output"),
+        ({"output": 12}, "output"),
+        ({"window": True}, "window"),
+        ({"window": 0}, "window"),
+        ({"title": 99}, "title"),
+        ({"oauth-client-id": 99}, "oauth-client-id"),
+        ({"rates": "flat"}, "rates: expected a table"),
+        ({"rates": {"linux": True}}, "rates\\] linux"),
+        ({"rates": {"windows": "bad"}}, "rates\\] windows"),
+        ({"rates": {"macos": -0.01}}, "must be >= 0"),
+    ],
+)
+def test_read_observatory_config_refuses_bad_values(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    table: dict[str, Any],
+    match: str,
+) -> None:
+    monkeypatch.setattr(
+        "livery.extensions.observatory._contract.read_contract",
+        lambda _r: {"observatory": table},
+    )
+    with pytest.raises(Failed, match=match):
+        read_observatory_config(tmp_path)
+
+
+def test_ceil_minutes_and_store_series(tmp_path: Path) -> None:
+    assert store_series(tmp_path) == (OBSERVATORY_INDEX,)
+    assert ceil_minutes(0) == 0
+    assert ceil_minutes(-100) == 0
+    assert ceil_minutes(500) == 1
+    assert ceil_minutes(60000) == 1
+    assert ceil_minutes(60001) == 2
+
+
+def test_collect_snapshot_transforms_metrics_batches_and_topology(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _make_workspace(
+        tmp_path,
+        extensions='"python", "observatory", "coverage", "queue", "toolroom-registry"',
+        root_extra=(
+            "[coverage]\nfloor = 100\n"
+            '[queue]\nmode = "batched"\nmax-batch-size = 8\nbatch-window-seconds = 15\n'
+            "[toolroom-publish]\n"
+            'bucket = "b"\naccount-id = "a"\nkeys = "k"\nindex-url = "https://x"\n'
+            '[[ci.tasks]]\nname = "balance"\ntask = "ci.balance"\nevery = "1w"\n'
+            '[[ci.tasks]]\nname = "balance"\ntask = "ci.balance"\nevery = "1w"\n'
+            '[[ci.tasks]]\nname = "custom-job"\ntask = "doctor"\nevery = "1d"\n'
+            '[[ci.tasks]]\ntrigger = "merge"\ntask = "doctor"\n'
+            '[[ci.tasks]]\nname = "no-every"\ntask = "doctor"\n'
+            '[[ci.tasks]]\nevery = "1d"\n'
+        ),
+    )
+
+    class _FakeDest:
+        def __init__(self, name: str, mode: str, provider: str) -> None:
+            self.name = name
+            self.mode = mode
+            self.effective_provider = provider
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.resolve_destinations",
+        lambda _r: [
+            _FakeDest("docs", "normal", "pages"),
+            _FakeDest("observatory", "normal", "cloudflare-workers"),
+            _FakeDest("local-preview", "local", "local-folder"),
+            _FakeDest("off-site", "skipped", "pages"),
+        ],
+    )
+    raw_read = read_contract_real = __import__(
+        "livery.workshop", fromlist=["read_contract"]
+    ).read_contract
+
+    def _patched_contract(p: Path) -> dict[str, Any]:
+        data = dict(raw_read(p))
+        if p == root:
+            ci_t = dict(data.get("ci") or {})
+            tasks_list = list(ci_t.get("tasks") or [])
+            tasks_list.append("not-a-dict")
+            ci_t["tasks"] = tasks_list
+            data["ci"] = ci_t
+        return data
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.read_contract",
+        _patched_contract,
+    )
+    assert read_contract_real is not None
+
+    # Exercise edge branches in _discover_schedules for packages lacking [ci]/trigger
+    class _ExtraPkg:
+        def __init__(self, path: str, directory: Path) -> None:
+            self.path = path
+            self.directory = directory
+
+    real_discover = __import__(
+        "livery.workshop", fromlist=["discover_packages"]
+    ).discover_packages
+
+    ghost_dir = tmp_path / "ghost-pkg"
+    ghost_dir.mkdir()
+    bad_trig_dir = tmp_path / "bad-trig-pkg"
+    bad_trig_dir.mkdir()
+    (bad_trig_dir / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "bad"\n'
+        'description = "x"\n[ci]\nplatform-neutral = true\n',
+        encoding="utf-8",
+    )
+    nonmap_trig_dir = tmp_path / "nonmap-trig-pkg"
+    (nonmap_trig_dir / "tests").mkdir(parents=True)
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.discover_packages",
+        lambda r: [
+            *real_discover(r),
+            _ExtraPkg("packages/ghost", ghost_dir),
+            _ExtraPkg("packages/bad-trig", bad_trig_dir),
+            _ExtraPkg("packages/nonmap", nonmap_trig_dir),
+        ],
+    )
+
+    batches: list[dict[str, Any]] = [
+        {
+            "batch_id": "deadbeef1234",
+            "branch": "livery-queue/batch-1",
+            "members": [98, 99],
+            "member_bases": ["main", "batch"],
+            "when": "2026-12-20T19:55:00Z",
+        },
+        {"batch_id": "emptybr", "branch": "", "members": []},
+    ]
+    snap = collect_observatory_snapshot(
+        root,
+        config=ObservatoryConfig(window=3, title="Custom Title"),
+        repo_slug="liveryhq/livery",
+        metrics_rows=_sample_metrics(),
+        batches_rows=batches,
+        queue_state={"slots": [{"id": "s1"}], "evictions": [{"pr": 77}]},
+    )
+
+    assert snap["repo"] == "liveryhq/livery"
+    assert snap["title"] == "Custom Title"
+    assert len(snap["runs"]) == 3
+    assert snap["runs"][0]["number"] == 102
+    assert len(snap["runs"][0]["ci"]["macos"]["shards"]) == 2
+    assert len(snap["runs"][0]["ci"]["windows"]["shards"]) == 2
+    assert snap["runs"][1]["number"] == 101
+    assert snap["runs"][2]["is_batch"] is True
+    assert snap["runs"][2]["is_red"] is True
+    assert snap["runs"][2]["batch_members"] == [98, 99]
+    assert snap["queue_overview"]["active_slots"] == 1
+    assert snap["queue_overview"]["max_batch_size"] == 8
+    assert "max 8 PRs/batch" in snap["queue_overview"]["mode"]
+    assert "15s window" in snap["queue_overview"]["mode"]
+    assert snap["health"]["packages_at_100"] == 2
+    assert snap["health"]["platform_neutral_packages"] == 1
+    wf_files = {w["file"] for w in snap["main_workflows"]}
+    assert {
+        "tools-publish.yml",
+        "pages.yml",
+        "deploy-observatory.yml",
+        "deploy-local-preview.yml",
+    } <= wf_files
+
+
+def test_slug_fallbacks_and_disabled_schedules_and_store_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _make_workspace(
+        tmp_path,
+        root_extra='[ci]\naudit-every = "off"\nmaintenance-every = "off"\n',
+        with_packages=False,
+    )
+    remote_dir = tmp_path / "origin.git"
+    git.run(tmp_path, "init", "--bare", str(remote_dir))
+    git.run(root, "remote", "add", "origin", str(remote_dir))
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.forge_repository",
+        lambda _r: "acme/rocket",
+    )
+    store = git.StateStore(
+        root=root,
+        in_ci=True,
+        identity=("test", "test@example.invalid"),
+        snapshot_variable="TEST_SNAP",
+    )
+    with git.remote_snapshot(
+        store, fetch=(METRICS_SERIES.name, QUEUE_BATCHES.name, _QUEUE_STATE.name)
+    ):
+        for idx, row in enumerate(_sample_metrics()):
+            assert (
+                METRICS_SERIES.put(store, {f"{idx:06d}.json": row}, message="m") == ""
+            )
+        assert (
+            QUEUE_BATCHES.put(
+                store,
+                {
+                    "b1.json": {
+                        "batch_id": "1234",
+                        "branch": "livery-queue/batch-1",
+                        "members": "not-a-list",
+                    }
+                },
+                message="b",
+            )
+            == ""
+        )
+        assert (
+            _QUEUE_STATE.put(
+                store,
+                {"state.json": {"slots": "bad", "evictions": "bad"}},
+                message="q",
+            )
+            == ""
+        )
+
+    snap = collect_observatory_snapshot(root, offline=False)
+    assert snap["repo"] == "acme/rocket"
+
+    # SSH or HTTPS forge remote URL resolves full owner/name directly
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.git.remote_url",
+        lambda _r: "git@github.com:liveryhq/livery.git",
+    )
+    assert (
+        collect_observatory_snapshot(
+            root, offline=True, metrics_rows=[], batches_rows=[], queue_state={}
+        )["repo"]
+        == "liveryhq/livery"
+    )
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.git.remote_url",
+        lambda _r: str(remote_dir),
+    )
+    assert snap["health"]["schedules"] == []
+    assert snap["queue_overview"]["active_slots"] == 0
+    assert snap["queue_overview"]["evictions"] == []
+
+    snap_off = collect_observatory_snapshot(root, offline=True)
+    assert snap_off["runs"] == []
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.forge_repository",
+        lambda _r: "",
+    )
+    snap2 = collect_observatory_snapshot(root, offline=True, metrics_rows=[])
+    assert snap2["repo"] == "demo-ws"
+    assert snap2["cost_summary"]["saved_pct"] == 0.0
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.read_contract",
+        lambda _r: {"workspace": {"name": "   "}, "ci": "not-a-map"},
+    )
+    snap3 = collect_observatory_snapshot(
+        root,
+        offline=True,
+        metrics_rows=[
+            {
+                "run": "1",
+                "verdict": "red",
+                "run_wall_ms": 0,
+                "workflow": "ci",
+                "jobs": {"plan": {"complete": True, "wall_ms": 0}},
+            }
+        ],
+        batches_rows=[],
+        queue_state={},
+    )
+    assert snap3["repo"] == "ws"
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.read_contract",
+        lambda _r: {
+            "ci": "not-a-map",
+            "queue": {"mode": "speculative", "max-speculative": 3, "max-batch-size": 6},
+        },
+    )
+    snap_spec = collect_observatory_snapshot(
+        root, offline=True, metrics_rows=[], batches_rows=[], queue_state={}
+    )
+    assert snap_spec["repo"] == "ws"
+    assert "3 parallel batches" in snap_spec["queue_overview"]["mode"]
+    assert "max 6 PRs/batch" in snap_spec["queue_overview"]["mode"]
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.read_contract",
+        lambda _r: {"queue": {"mode": "serial"}},
+    )
+    assert (
+        "Serial Merge Queue"
+        in (
+            collect_observatory_snapshot(
+                root, offline=True, metrics_rows=[], batches_rows=[], queue_state={}
+            )["queue_overview"]["mode"]
+        )
+    )
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.main_check_policy",
+        lambda _r: "never",
+    )
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.read_contract",
+        lambda _r: {},
+    )
+    assert (
+        "max 5 PRs/batch"
+        in (
+            collect_observatory_snapshot(
+                root, offline=True, metrics_rows=[], batches_rows=[], queue_state={}
+            )["queue_overview"]["mode"]
+        )
+    )
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.git.fetched_snapshot",
+        lambda _s: (_ for _ in ()).throw(RuntimeError("unmirrored")),
+    )
+    assert collect_observatory_snapshot(root, offline=True)["runs"] == []
+
+    class _EdgePkg:
+        def __init__(self, path: str, directory: Path) -> None:
+            self.path = path
+            self.directory = directory
+
+    edge_a = tmp_path / "edge-a"
+    edge_a.mkdir()
+    (edge_a / "workshop.toml").write_text(
+        '[ci]\ntrigger = "not-a-list"\n', encoding="utf-8"
+    )
+    edge_b = tmp_path / "edge-b"
+    edge_b.mkdir()
+    (edge_b / "workshop.toml").write_text(
+        '[ci]\ntrigger = ["not-a-dict"]\n', encoding="utf-8"
+    )
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.discover_packages",
+        lambda _r: [_EdgePkg("packages/ea", edge_a), _EdgePkg("packages/eb", edge_b)],
+    )
+    snap4 = collect_observatory_snapshot(
+        root, offline=True, metrics_rows=[], batches_rows=[], queue_state={}
+    )
+    assert snap4["runs"] == []
+
+
+def test_cross_forge_detection_and_self_hosted_rates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _make_workspace(tmp_path, with_packages=False)
+
+    # 1. Missing remote URL (GitError) -> defaults to GitHub Cloud
+    snap_default = collect_observatory_snapshot(
+        root, offline=True, metrics_rows=[], batches_rows=[], queue_state={}
+    )
+    assert snap_default["forge_kind"] == "github"
+    assert snap_default["forge_url"] == "https://github.com"
+    assert snap_default["self_hosted"] is False
+    assert snap_default["cost_summary"]["rates"]["linux"] > 0.0
+
+    # 2. Localhost / Gitea remote -> inferred gitea + self_hosted ($0/min default)
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.git.remote_url",
+        lambda _r: "http://127.0.0.1:3000/acme/demo.git",
+    )
+    snap_gitea = collect_observatory_snapshot(
+        root, offline=True, metrics_rows=[], batches_rows=[], queue_state={}
+    )
+    assert snap_gitea["forge_kind"] == "gitea"
+    assert snap_gitea["forge_url"] == "http://127.0.0.1:3000"
+    assert snap_gitea["self_hosted"] is True
+    assert snap_gitea["cost_summary"]["rates"] == {
+        "linux": 0.0,
+        "windows": 0.0,
+        "macos": 0.0,
+    }
+
+    # 3. GitLab Cloud (gitlab.com) -> gitlab + cloud rates
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.git.remote_url",
+        lambda _r: "git@gitlab.com:acme/demo.git",
+    )
+    snap_gl_cloud = collect_observatory_snapshot(
+        root, offline=True, metrics_rows=[], batches_rows=[], queue_state={}
+    )
+    assert snap_gl_cloud["forge_kind"] == "gitlab"
+    assert snap_gl_cloud["forge_url"] == "https://gitlab.com"
+    assert snap_gl_cloud["self_hosted"] is False
+    assert snap_gl_cloud["cost_summary"]["rates"]["macos"] > 0.0
+
+    # 4. Self-hosted GitLab with explicit [observatory.rates] override
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.git.remote_url",
+        lambda _r: "https://gitlab.internal.example/acme/demo.git",
+    )
+    explicit_cfg = ObservatoryConfig(
+        rates=ObservatoryRates(linux=0.01, windows=0.02, macos=0.05),
+        rates_explicit=True,
+    )
+    snap_gl_self = collect_observatory_snapshot(
+        root,
+        config=explicit_cfg,
+        offline=True,
+        metrics_rows=[],
+        batches_rows=[],
+        queue_state={},
+    )
+    assert snap_gl_self["forge_kind"] == "gitlab"
+    assert snap_gl_self["forge_url"] == "https://gitlab.internal.example"
+    assert snap_gl_self["self_hosted"] is True
+    assert snap_gl_self["cost_summary"]["rates"]["linux"] == 0.01
+
+    # 5. Explicit [forge] kind + url override in workshop.toml
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.read_contract",
+        lambda _r: {"forge": {"kind": "gitea", "url": "https://code.example.org/"}},
+    )
+    snap_explicit_forge = collect_observatory_snapshot(
+        root, offline=True, metrics_rows=[], batches_rows=[], queue_state={}
+    )
+    assert snap_explicit_forge["forge_kind"] == "gitea"
+    assert snap_explicit_forge["forge_url"] == "https://code.example.org"
+    assert snap_explicit_forge["self_hosted"] is True
+
+
+def test_online_remote_snapshot_and_update_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _make_workspace(tmp_path, with_packages=False)
+    assert update_observatory_index(root, offline=False) is None
+    assert update_observatory_index(root, offline=True) is None
+
+    remote_dir = tmp_path / "origin.git"
+    git.run(tmp_path, "init", "--bare", str(remote_dir))
+    git.run(root, "remote", "add", "origin", str(remote_dir))
+
+    snap = collect_observatory_snapshot(root, offline=False)
+    assert snap["runs"] == []
+
+    out_online = update_observatory_index(root, offline=False)
+    assert out_online is not None
+    store = state_store(root)
+    with git.remote_snapshot(store, fetch=(OBSERVATORY_INDEX.name,)):
+        rows = OBSERVATORY_INDEX.rows(store).rows
+    assert len(rows) == 1
+    assert rows[0].name == INDEX_FILENAME
+
+    monkeypatch.setattr(
+        git.Series,
+        "put",
+        lambda *_a, **_kw: "refused by remote",
+    )
+    assert update_observatory_index(root, offline=False) is None
+    monkeypatch.undo()
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.read_observatory_config",
+        lambda _r: ObservatoryConfig(enabled=False),
+    )
+    assert update_observatory_index(root, offline=False) is None
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.read_observatory_config",
+        lambda _r: ObservatoryConfig(enabled=True),
+    )
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.state_store",
+        lambda _r: (_ for _ in ()).throw(RuntimeError("read-only token")),
+    )
+    assert update_observatory_index(root, offline=False) is None
+
+
+def test_render_html_and_build_site(tmp_path: Path) -> None:
+    root = _make_workspace(tmp_path)
+    snap = collect_observatory_snapshot(
+        root,
+        metrics_rows=_sample_metrics(),
+        batches_rows=[],
+        queue_state={},
+    )
+    snap["xss_check"] = "</script><script>alert(1)</script>"
+    html_text = render_observatory_html(snap)
+    assert "Workflows &amp; Shards" in html_text
+    assert "Lifecycle Flow" in html_text
+    assert "</script><script>alert(1)" not in html_text
+    assert "<\\/script>" in html_text
+    for jargon in ("StepOutputRef", "PipelineSpec", "WorkflowSpec", "JobSpec"):
+        assert jargon not in html_text
+
+    # Default relative output
+    dest1 = build_observatory_site(root, offline=True, snapshot=snap)
+    assert (dest1 / "index.html").is_file()
+    assert json.loads((dest1 / "observatory-data.json").read_text(encoding="utf-8"))[
+        "repo"
+    ]
+
+    # Explicit output without pre-built snapshot
+    ext_out = tmp_path / "custom-site"
+    dest2 = build_observatory_site(root, output=ext_out, offline=True)
+    assert (dest2 / "index.html").is_file()
+
+
+def test_tasks_status_build_index_and_serve(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Outside workspace
+    monkeypatch.setattr(
+        "livery.extensions.observatory._tasks.workspace_root",
+        lambda: None,
+    )
+    observatory_index(offline=True)
+    with pytest.raises(Failed, match="no workspace"):
+        observatory_status()
+
+    root = _make_workspace(tmp_path, with_packages=False)
+    monkeypatch.setattr(
+        "livery.extensions.observatory._tasks.workspace_root",
+        lambda: root,
+    )
+
+    observatory_status()
+    assert "Observatory: enabled" in capsys.readouterr().out
+
+    observatory_build(offline=True)
+    assert (root / DEFAULT_OUTPUT / "index.html").is_file()
+
+    observatory_build(output="rel-out", offline=True)
+    assert (root / "rel-out" / "index.html").is_file()
+
+    abs_out = tmp_path / "outside-root"
+    observatory_build(output=str(abs_out), offline=True)
+    assert (abs_out / "index.html").is_file()
+
+    observatory_index(offline=True)
+
+    # Disabled build & status
+    monkeypatch.setattr(
+        "livery.extensions.observatory._tasks.read_observatory_config",
+        lambda _r: ObservatoryConfig(enabled=False),
+    )
+    observatory_status()
+    assert "Observatory: disabled" in capsys.readouterr().out
+    observatory_build(offline=True)
+    assert "disabled in [observatory]" in capsys.readouterr().out
+    monkeypatch.setattr(
+        "livery.extensions.observatory._tasks.read_observatory_config",
+        read_observatory_config,
+    )
+
+    # Serve refuses when unattended
+    monkeypatch.setattr(footman, "attended", lambda: False)
+    with pytest.raises(Failed, match="interactive terminal"):
+        observatory_serve(offline=True)
+
+    # Serve runs when attended (both no_open=False and no_open=True)
+    opened: list[str] = []
+    served: list[int] = []
+
+    class _FakeServer:
+        def __init__(self, addr: tuple[str, int], _handler: Any) -> None:
+            self.server_address = (addr[0], addr[1] or 18787)
+
+        def __enter__(self) -> _FakeServer:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def serve_forever(self) -> None:
+            served.append(self.server_address[1])
+
+    monkeypatch.setattr(footman, "attended", lambda: True)
+    monkeypatch.setattr(
+        "livery.extensions.observatory._tasks.http.server.ThreadingHTTPServer",
+        _FakeServer,
+    )
+
+    def _fake_open(url: str) -> bool:
+        opened.append(url)
+        return True
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._tasks.webbrowser.open",
+        _fake_open,
+    )
+
+    observatory_serve(port=0, offline=True, no_open=False)
+    observatory_serve(port=18788, offline=True, no_open=True)
+    assert served == [18787, 18788]
+    assert opened == ["http://127.0.0.1:18787/"]

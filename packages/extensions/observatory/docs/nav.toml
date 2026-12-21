@@ -1,0 +1,6 @@
+# This package's section of the workspace site, hand-authored.
+nav = [
+    { "Index" = "index.md" },
+    # nav:begin tasks
+    # nav:end tasks
+]

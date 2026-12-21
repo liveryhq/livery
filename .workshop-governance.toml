@@ -77,6 +77,9 @@ platform-neutral = true
 [package-ci."packages/extensions/mkdocstrings"]
 platform-neutral = true
 
+[package-ci."packages/extensions/observatory"]
+platform-neutral = true
+
 [package-ci."packages/extensions/pages"]
 platform-neutral = true
 

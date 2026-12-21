@@ -21,6 +21,7 @@ const startHref = onMainHost ? "/start/" : "https://livery.sh/start/";
 const toolsHref = active === "tools" ? "/" : "https://tools.livery.sh/";
 const extensionsHref = active === "extensions" ? "/" : "https://extensions.livery.sh/";
 const examplesHref = active === "examples" ? "/" : "https://examples.livery.sh/";
+const observatoryHref = active === "observatory" ? "/" : "https://observatory.livery.sh/";
 ---
 <footer class={compact ? "site-footer site-footer--compact" : "site-footer"}>
   <div class="container footer-inner">
@@ -42,6 +43,7 @@ const examplesHref = active === "examples" ? "/" : "https://examples.livery.sh/"
       <a href={toolsHref}>tools.livery.sh</a>
       <a href={extensionsHref}>extensions.livery.sh</a>
       <a href={examplesHref}>examples.livery.sh</a>
+      <a href={observatoryHref}>observatory.livery.sh</a>
       <a href="https://docs.livery.sh/">docs.livery.sh</a>
       <a href="https://docs.livery.sh/packages/footman/playground/">playground</a>
       <a href="https://github.com/liveryhq/livery">github</a>

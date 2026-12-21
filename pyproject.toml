@@ -47,6 +47,7 @@ members = [
     "packages/extensions/mkdocstrings",
     "packages/extensions/mypy",
     "packages/extensions/nanobind",
+    "packages/extensions/observatory",
     "packages/extensions/pages",
     "packages/extensions/pyrefly",
     "packages/extensions/pytest",
@@ -91,6 +92,7 @@ livery-extensions-lfs = { workspace = true }
 livery-extensions-mkdocstrings = { workspace = true }
 livery-extensions-mypy = { workspace = true }
 livery-extensions-nanobind = { workspace = true }
+livery-extensions-observatory = { workspace = true }
 livery-extensions-pages = { workspace = true }
 livery-extensions-pyrefly = { workspace = true }
 livery-extensions-pytest = { workspace = true }
@@ -148,6 +150,7 @@ dev = [
     "livery-extensions-mkdocstrings[test]",
     "livery-extensions-mypy",
     "livery-extensions-nanobind",
+    "livery-extensions-observatory",
     "livery-extensions-pages",
     "livery-extensions-pyrefly",
     "livery-extensions-pytest",

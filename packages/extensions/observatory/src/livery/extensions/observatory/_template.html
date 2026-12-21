@@ -1,0 +1,1439 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>__OBS_TITLE__ — livery.sh / observatory</title>
+  <style>
+    :root {
+      --bg: #faf9f6;
+      --surface: #ffffff;
+      --subtle: #f2f0ea;
+      --border: #e2dfd7;
+      --border-strong: #cbc6ba;
+      --fg: #141413;
+      --muted: #5a574f;
+      --accent: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --accent-fg: #ffffff;
+      --ok: #15803d;
+      --ok-soft: #f0fdf4;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --err: #b91c1c;
+      --err-soft: #fef2f2;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      html:not([data-theme="light"]) {
+        --bg: #0e1014;
+        --surface: #151820;
+        --subtle: #1b1f29;
+        --border: #262b38;
+        --border-strong: #373f52;
+        --fg: #eef1f6;
+        --muted: #9aa3b5;
+        --accent: #60a5fa;
+        --accent-soft: rgba(96, 165, 250, 0.14);
+        --accent-fg: #0b1120;
+        --ok: #4ade80;
+        --ok-soft: rgba(74, 222, 128, 0.12);
+        --warn: #fbbf24;
+        --warn-soft: rgba(251, 191, 36, 0.12);
+        --err: #f87171;
+        --err-soft: rgba(248, 113, 113, 0.12);
+      }
+    }
+    html[data-theme="dark"] {
+      --bg: #0e1014;
+      --surface: #151820;
+      --subtle: #1b1f29;
+      --border: #262b38;
+      --border-strong: #373f52;
+      --fg: #eef1f6;
+      --muted: #9aa3b5;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --accent-fg: #0b1120;
+      --ok: #4ade80;
+      --ok-soft: rgba(74, 222, 128, 0.12);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.12);
+      --err: #f87171;
+      --err-soft: rgba(248, 113, 113, 0.12);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; }
+    button, input, select { font: inherit; color: inherit; }
+    code, .mono { font-family: var(--mono); }
+    .muted { color: var(--muted); }
+    .hidden { display: none !important; }
+
+    /* Shared *.livery.sh Header & Footer */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: color-mix(in srgb, var(--bg) 92%, transparent);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+    .shell {
+      max-width: 1760px;
+      margin: 0 auto;
+      padding: 0 1.1rem;
+    }
+    .header-inner {
+      min-height: 3.75rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.45rem 0;
+    }
+    .brand-group { display: inline-flex; align-items: center; gap: 0.45rem; }
+    .brand { display: inline-flex; align-items: center; gap: 0.5rem; text-decoration: none; font-weight: 700; font-size: 14px; }
+    .brand-tld { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: -0.3rem; }
+    .brand-sep { color: var(--border-strong); }
+    .brand-section { font-size: 13.5px; font-weight: 600; color: var(--accent); text-decoration: none; }
+    .nav-links { display: flex; flex-wrap: wrap; align-items: center; gap: 1.1rem; font-size: 13.5px; color: var(--muted); }
+    .nav-links a { text-decoration: none; }
+    .nav-links a:hover { color: var(--fg); text-decoration: underline; }
+    .nav-links a[aria-current="page"] { color: var(--fg); font-weight: 600; }
+    .header-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+
+    .theme-switcher {
+      display: inline-flex; align-items: center; padding: 2px; border-radius: 6px;
+      border: 1px solid var(--border); background: var(--subtle); gap: 2px;
+    }
+    .theme-opt {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 26px; height: 24px; border: 1px solid transparent; border-radius: 4px;
+      background: transparent; color: var(--muted); cursor: pointer;
+    }
+    .theme-opt[aria-checked="true"] { background: var(--surface); color: var(--fg); border-color: var(--border); }
+    .theme-opt svg { width: 13px; height: 13px; }
+
+    /* Sub-bar & Cards */
+    .workspace-wrap { padding: 0.85rem 0 2rem; display: flex; flex-direction: column; gap: 0.75rem; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.85rem 1rem;
+    }
+    .card-flush { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; }
+    .seg {
+      display: inline-flex; align-items: center; padding: 2px; border-radius: 7px;
+      border: 1px solid var(--border); background: var(--subtle); gap: 2px; overflow-x: auto;
+    }
+    .seg-btn {
+      padding: 0.32rem 0.7rem; border-radius: 5px; border: none; background: transparent;
+      cursor: pointer; font-weight: 500; font-size: 12.5px; white-space: nowrap; color: var(--muted);
+    }
+    .seg-btn:hover { color: var(--fg); }
+    .seg-btn.active { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+
+    .btn {
+      display: inline-flex; align-items: center; gap: 0.35rem;
+      padding: 0.34rem 0.7rem; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--surface); cursor: pointer; font-size: 12.5px; font-weight: 500; text-decoration: none;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn-pri { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+    .pill {
+      display: inline-flex; align-items: center; gap: 0.35rem;
+      padding: 0.25rem 0.6rem; border-radius: 6px; border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 12px; background: var(--bg);
+    }
+    .pill-pri { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+    .pill-ok { border-color: var(--ok); color: var(--ok); background: var(--ok-soft); font-weight: 600; }
+    .pill-warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); font-weight: 600; }
+    .pill-err { border-color: var(--err); color: var(--err); background: var(--err-soft); font-weight: 600; }
+
+    .inp {
+      padding: 0.32rem 0.55rem; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--bg); font-size: 12.5px;
+    }
+    .grid-2 { display: grid; grid-template-columns: 1fr; gap: 0.75rem; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem; }
+    @media (min-width: 1024px) {
+      .grid-7-5 { display: grid; grid-template-columns: 7fr 5fr; gap: 0.75rem; }
+      .grid-5-7 { display: grid; grid-template-columns: 5fr 7fr; gap: 0.75rem; }
+      .grid-6-6 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+    }
+
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 0.45rem 0.5rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    tr.clickable:hover { background: var(--subtle); cursor: pointer; }
+
+    .bar-track {
+      width: 100%; height: 8px; border-radius: 4px; background: var(--subtle);
+      overflow: hidden; border: 1px solid var(--border);
+    }
+    .bar-fill { height: 100%; border-radius: 4px; }
+
+    @keyframes marchFlow { to { stroke-dashoffset: -28; } }
+    .edge-flow-anim { stroke-dasharray: 8 6; animation: marchFlow 0.9s linear infinite; }
+    .svg-node { cursor: pointer; transition: opacity 150ms ease; }
+    .svg-node:hover .node-shape { stroke-width: 2.8px; }
+    .svg-canvas-wrap { touch-action: pan-x pan-y; user-select: none; overflow-x: auto; background: var(--bg); }
+
+    .site-footer { border-top: 1px solid var(--border); padding: 1.2rem 0; color: var(--muted); font-size: 12.5px; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 1rem; }
+    .footer-links a { text-decoration: none; }
+    .footer-links a:hover { color: var(--fg); text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <header class="site-header" id="top">
+    <div class="shell header-inner">
+      <div class="brand-group">
+        <a href="https://livery.sh/" class="brand">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="4" rx="1" stroke="currentColor" stroke-width="1.6" />
+            <rect x="3" y="10.5" width="14" height="3.5" rx="1" stroke="currentColor" stroke-width="1.6" opacity="0.75" />
+            <rect x="3" y="16.5" width="9" height="3.5" rx="1" fill="var(--accent)" />
+          </svg>
+          <span class="mono">livery</span>
+          <span class="mono brand-tld">.sh</span>
+        </a>
+        <span class="brand-sep mono" aria-hidden="true">/</span>
+        <a href="#top" class="brand-section mono">observatory</a>
+      </div>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="https://livery.sh/">Home</a>
+        <a href="https://livery.sh/start/">Start</a>
+        <a href="https://tools.livery.sh/">Tools</a>
+        <a href="https://extensions.livery.sh/">Extensions</a>
+        <a href="https://examples.livery.sh/">Examples</a>
+        <a href="#top" aria-current="page">Observatory</a>
+        <a href="https://docs.livery.sh/">Docs &#8599;</a>
+      </nav>
+
+      <div class="header-actions">
+        <div class="theme-switcher" role="radiogroup" aria-label="Color theme">
+          <button type="button" class="theme-opt" role="radio" aria-checked="true" data-theme-option="system" title="System theme" aria-label="System theme">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" /><line x1="8" y1="21" x2="16" y2="21" /><line x1="12" y1="17" x2="12" y2="21" /></svg>
+          </button>
+          <button type="button" class="theme-opt" role="radio" aria-checked="false" data-theme-option="light" title="Light theme" aria-label="Light theme">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2m-7.07-15.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" /></svg>
+          </button>
+          <button type="button" class="theme-opt" role="radio" aria-checked="false" data-theme-option="dark" title="Dark theme" aria-label="Dark theme">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>
+          </button>
+        </div>
+        <a id="hdrGithubLink" href="https://github.com/__OBS_REPO__" class="btn">GitHub &#8599;</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="shell workspace-wrap">
+    <!-- Repo Bar + 4 Observatory Lenses + GitHub Sign-In -->
+    <section class="card">
+      <div class="toolbar">
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem;">
+          <span style="width:8px; height:8px; border-radius:999px; background:var(--ok); display:inline-block;"></span>
+          <label class="muted" for="inpRepo">Repository:</label>
+          <input id="inpRepo" type="text" value="__OBS_REPO__" class="inp mono" style="width:165px;" />
+          <button id="btnRefresh" type="button" class="btn">Refresh Live Refs</button>
+          <span id="syncStatus" class="muted" style="font-size:12px;"></span>
+        </div>
+
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem;">
+          <nav class="seg" aria-label="Observatory views">
+            <button type="button" data-tab="runs" class="seg-btn obs-tab active">Pipeline Runs</button>
+            <button type="button" data-tab="queue" class="seg-btn obs-tab">Merge Queue</button>
+            <button type="button" data-tab="cost" class="seg-btn obs-tab">Runner Time &amp; Cost</button>
+            <button type="button" data-tab="health" class="seg-btn obs-tab">Health &amp; Schedules</button>
+          </nav>
+          <button id="btnAuth" type="button" class="btn">
+            <span id="authDot" style="width:7px; height:7px; border-radius:999px; background:var(--muted);"></span>
+            <span id="authLabel">Sign in with GitHub</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Optional Forge Token Sign-In Drawer for Maintainer Queue/Workflow Controls -->
+      <div id="authDrawer" class="hidden" style="margin-top:0.75rem; padding-top:0.75rem; border-top:1px solid var(--border);">
+        <div class="toolbar">
+          <div style="flex:1; min-width:240px;">
+            <strong id="authDrawerTitle">Forge Maintainer Sign-In</strong>
+            <span class="muted"> &mdash; enter a repository access token (saved locally in this browser and auto-verified on load) to dispatch queue checks or audits directly:</span>
+          </div>
+          <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
+            <input id="inpToken" type="password" placeholder="Access token..." class="inp mono" style="width:240px;" />
+            <button id="btnSaveToken" type="button" class="btn btn-pri">Connect</button>
+            <button id="btnCancelAuth" type="button" class="btn">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 1: PIPELINE RUNS -->
+    <main id="tab-runs" style="display:flex; flex-direction:column; gap:0.75rem;">
+      <section class="card" style="display:flex; flex-direction:column; gap:0.6rem;">
+        <div class="toolbar">
+          <label style="display:flex; align-items:center; gap:0.5rem; flex:1; min-width:260px;">
+            <span class="muted" style="white-space:nowrap; font-weight:500;">Recent Run:</span>
+            <select id="selRun" class="inp" style="width:100%; font-weight:500;"></select>
+          </label>
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.4rem;">
+            <span id="runWallPill" class="pill pill-pri"></span>
+            <span id="runRunnersPill" class="pill"></span>
+            <span id="runCostPill" class="pill pill-ok"></span>
+            <button id="btnDimUnused" type="button" class="btn">Show Skipped Steps: ON</button>
+          </div>
+        </div>
+        <div id="runChainBar" style="display:flex; flex-wrap:wrap; align-items:center; gap:0.4rem; padding-top:0.45rem; border-top:1px solid var(--border);"></div>
+      </section>
+
+      <section class="card-flush">
+        <div class="toolbar" style="padding:0.55rem 0.85rem; border-bottom:1px solid var(--border); font-size:12px;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.75rem;">
+            <div class="seg" role="group" aria-label="Diagram mode">
+              <button type="button" id="btnModeShards" class="seg-btn active">Workflows &amp; Shards</button>
+              <button type="button" id="btnModeLifecycle" class="seg-btn">Lifecycle Flow</button>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.85rem;" class="muted">
+              <span style="display:inline-flex; align-items:center; gap:0.35rem;">
+                <svg width="14" height="11"><rect x="1" y="1" width="12" height="9" rx="2" fill="none" stroke="var(--ok)" stroke-width="2"/></svg>
+                Ran &amp; passed
+              </span>
+              <span style="display:inline-flex; align-items:center; gap:0.35rem;">
+                <svg width="14" height="11"><rect x="1" y="1" width="12" height="9" rx="2" fill="none" stroke="var(--accent)" stroke-width="2"/></svg>
+                Isolated queue / deploy
+              </span>
+              <span style="display:inline-flex; align-items:center; gap:0.35rem;">
+                <svg width="14" height="11"><rect x="1" y="1" width="12" height="9" rx="2" fill="none" stroke="var(--err)" stroke-width="2"/></svg>
+                Failed or cancelled
+              </span>
+              <span style="display:inline-flex; align-items:center; gap:0.3rem;">
+                <span class="mono" style="color:var(--warn); font-weight:700;">&#9733;</span>
+                Slowest shard (critical path)
+              </span>
+            </div>
+          </div>
+
+          <div style="display:flex; align-items:center; gap:0.35rem;">
+            <span class="muted">Click any shard or step for timings</span>
+            <button id="btnZoomOut" type="button" class="btn mono" style="padding:0.15rem 0.5rem;">&minus;</button>
+            <button id="btnZoomReset" type="button" class="btn mono" style="padding:0.15rem 0.5rem;">Fit</button>
+            <button id="btnZoomIn" type="button" class="btn mono" style="padding:0.15rem 0.5rem;">+</button>
+          </div>
+        </div>
+
+        <div id="svgViewport" class="svg-canvas-wrap" style="cursor:grab;">
+          <svg id="pipelineSvg" viewBox="0 0 1760 950" style="width:100%; height:auto; display:block; min-width:1020px;">
+            <defs>
+              <marker id="arr-ok" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--ok)" />
+              </marker>
+              <marker id="arr-pri" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" />
+              </marker>
+              <marker id="arr-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--warn)" />
+              </marker>
+              <marker id="arr-err" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--err)" />
+              </marker>
+              <marker id="arr-dim" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--muted)" opacity="0.45" />
+              </marker>
+            </defs>
+            <g id="layerLanes"></g>
+            <g id="layerEdgesDim"></g>
+            <g id="layerBars"></g>
+            <g id="layerEdgesLive"></g>
+            <g id="layerNodes"></g>
+            <g id="layerLabels"></g>
+          </svg>
+        </div>
+      </section>
+
+      <section class="grid-2 grid-7-5">
+        <div id="stepDetailCard" class="card" style="display:flex; flex-direction:column; gap:0.6rem;"></div>
+        <div id="runSavingsCard" class="card" style="display:flex; flex-direction:column; gap:0.6rem;"></div>
+      </section>
+    </main>
+
+    <!-- TAB 2: MERGE QUEUE -->
+    <main id="tab-queue" class="hidden" style="display:flex; flex-direction:column; gap:0.75rem;"></main>
+
+    <!-- TAB 3: RUNNER TIME & COST -->
+    <main id="tab-cost" class="hidden" style="display:flex; flex-direction:column; gap:0.75rem;"></main>
+
+    <!-- TAB 4: HEALTH & SCHEDULES -->
+    <main id="tab-health" class="hidden" style="display:flex; flex-direction:column; gap:0.75rem;"></main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="shell toolbar">
+      <div><strong class="mono" style="color:var(--fg);">observatory.livery.sh</strong> &middot; Live CI, merge queue, runner cost &amp; schedule telemetry</div>
+      <div class="footer-links">
+        <a href="https://livery.sh/">livery.sh</a>
+        <a href="https://tools.livery.sh/">tools.livery.sh</a>
+        <a href="https://extensions.livery.sh/">extensions.livery.sh</a>
+        <a href="https://docs.livery.sh/">docs.livery.sh</a>
+        <a href="https://docs.livery.sh/packages/workshop/how-changes-land/">how changes land</a>
+        <a href="https://github.com/__OBS_REPO__">github</a>
+      </div>
+    </div>
+  </footer>
+
+  <script id="observatory-seed" type="application/json">__OBS_SEED_JSON__</script>
+  <script>
+    // Shared *.livery.sh cross-subdomain theme switcher
+    (() => {
+      const KEY = "livery-theme";
+      const readTheme = () => {
+        try {
+          const m = document.cookie.match(/(?:^|;\\s*)livery-theme=(system|light|dark)(?:;|$)/);
+          if (m) return m[1];
+          const s = localStorage.getItem(KEY);
+          if (s === "system" || s === "light" || s === "dark") return s;
+        } catch (_) {}
+        return "system";
+      };
+      const applyTheme = (mode) => {
+        if (mode === "light" || mode === "dark") document.documentElement.setAttribute("data-theme", mode);
+        else document.documentElement.removeAttribute("data-theme");
+        document.querySelectorAll("[data-theme-option]").forEach((b) => {
+          b.setAttribute("aria-checked", String(b.getAttribute("data-theme-option") === mode));
+        });
+      };
+      applyTheme(readTheme());
+      document.querySelectorAll("[data-theme-option]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const mode = btn.getAttribute("data-theme-option") || "system";
+          applyTheme(mode);
+          try {
+            if (location.hostname === "livery.sh" || location.hostname.endsWith(".livery.sh")) {
+              const sec = location.protocol === "https:" ? "; Secure" : "";
+              document.cookie = `${KEY}=${mode}; Domain=.livery.sh; Path=/; Max-Age=31536000; SameSite=Lax${sec}`;
+            }
+            localStorage.setItem(KEY, mode);
+          } catch (_) {}
+        });
+      });
+    })();
+
+    const LIFECYCLE_LANES = [
+      { x: 14,   y: 6, w: 382, h: 874, title: "1. PULL REQUEST", sub: "Submit, security check & queue entry" },
+      { x: 410,  y: 6, w: 468, h: 874, title: "2. AUTOMATED CHECKS", sub: "Affected linters, tests & coverage" },
+      { x: 892,  y: 6, w: 466, h: 874, title: "3. MERGE QUEUE", sub: "Fast-track single PRs or batch busy traffic" },
+      { x: 1372, y: 6, w: 374, h: 874, title: "4. MAIN & DEPLOYMENTS", sub: "0 post-merge test VMs + path-filtered deploys" }
+    ];
+    const SHARDS_LANES = [
+      { x: 14,   y: 6, w: 382, h: 874, title: "1. PR CHECKS & PARALLEL SHARDS", sub: "Plan, individual runner shards & final verdict" },
+      { x: 410,  y: 6, w: 340, h: 874, title: "2. MERGE QUEUE", sub: "Fast idle check, batching & proof promotion" },
+      { x: 764,  y: 6, w: 556, h: 874, title: "3. MAIN BRANCH WORKFLOWS", sub: "Path-filtered build -> deploy workflows" },
+      { x: 1334, y: 6, w: 412, h: 874, title: "4. SCHEDULED SAFETY NETS", sub: "Periodic audits & maintenance jobs" }
+    ];
+
+    let OBS = JSON.parse(document.getElementById("observatory-seed").textContent);
+    let activeTab = "runs";
+    let diagramMode = "shards";
+    let selectedRunId = (OBS.runs && OBS.runs[0] && OBS.runs[0].id) || "";
+    let selectedNodeId = "";
+    let showSkipped = true;
+    let ghToken = "";
+    let ghUser = "";
+    try {
+      ghToken = localStorage.getItem("livery_obs_token") || sessionStorage.getItem("livery_obs_token") || "";
+      ghUser = localStorage.getItem("livery_obs_user") || sessionStorage.getItem("livery_obs_user") || "";
+    } catch (_) {}
+    let rates = Object.assign({ linux: 0.006, windows: 0.010, macos: 0.062 }, (OBS.cost_summary && OBS.cost_summary.rates) || {});
+    let vb = { x: 0, y: 0, w: 1760, h: 950 };
+    const VB_DEFAULT = { x: 0, y: 0, w: 1760, h: 950 };
+
+    function esc(s) {
+      return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+    function fmtMs(ms) {
+      if (ms == null || ms <= 0) return "0s";
+      if (ms < 1000) return `${Math.round(ms)}ms`;
+      const sec = ms / 1000;
+      if (sec < 60) return sec < 10 ? `${sec.toFixed(1)}s` : `${Math.round(sec)}s`;
+      const m = Math.floor(sec / 60), s = Math.round(sec % 60);
+      return s === 0 ? `${m}m` : `${m}m${String(s).padStart(2, "0")}s`;
+    }
+    function fmtUsd(v) {
+      const n = Number(v || 0);
+      return "$" + n.toFixed(n < 0.1 && n > 0 ? 3 : 2);
+    }
+    function strokeVar(tone) {
+      if (tone === "ok") return "var(--ok)";
+      if (tone === "pri") return "var(--accent)";
+      if (tone === "warn") return "var(--warn)";
+      if (tone === "err") return "var(--err)";
+      return "var(--muted)";
+    }
+    function markerOf(tone, live) {
+      if (!live) return "url(#arr-dim)";
+      if (tone === "pri") return "url(#arr-pri)";
+      if (tone === "warn") return "url(#arr-warn)";
+      if (tone === "err") return "url(#arr-err)";
+      return "url(#arr-ok)";
+    }
+    function forgeKind() { return (OBS && OBS.forge_kind) || "github"; }
+    function forgeBaseUrl() { return ((OBS && OBS.forge_url) || "https://github.com").replace(/\/+$/, ""); }
+    function forgeName() { const k = forgeKind(); return k === "gitlab" ? "GitLab" : (k === "gitea" ? "Gitea" : "GitHub"); }
+    function forgeRepoUrl(repo) { return `${forgeBaseUrl()}/${repo}`; }
+    function forgePrUrl(repo, num) {
+      const k = forgeKind(), b = forgeBaseUrl();
+      if (k === "gitlab") return `${b}/${repo}/-/merge_requests/${num}`;
+      if (k === "gitea") return `${b}/${repo}/pulls/${num}`;
+      return `${b}/${repo}/pull/${num}`;
+    }
+    function forgeRunUrl(repo, runId) {
+      const k = forgeKind(), b = forgeBaseUrl();
+      if (k === "gitlab") return `${b}/${repo}/-/pipelines/${runId}`;
+      return `${b}/${repo}/actions/runs/${runId}`;
+    }
+    function forgeRawIndexUrl(repo) {
+      const k = forgeKind(), b = forgeBaseUrl();
+      if (k === "gitlab") return `${b}/api/v4/projects/${encodeURIComponent(repo)}/repository/files/index.json/raw?ref=refs%2Fworkshop%2Fobservatory%2Findex&t=${Date.now()}`;
+      if (k === "gitea") return `${b}/api/v1/repos/${repo}/raw/refs%2Fworkshop%2Fobservatory%2Findex/index.json?t=${Date.now()}`;
+      if (b === "https://github.com") return `https://raw.githubusercontent.com/${repo}/refs/workshop/observatory/index/index.json?t=${Date.now()}`;
+      return `${b}/api/v3/repos/${repo}/contents/index.json?ref=refs/workshop/observatory/index&t=${Date.now()}`;
+    }
+    async function verifyForgeUser(tok) {
+      const k = forgeKind(), b = forgeBaseUrl();
+      if (k === "gitlab") {
+        const r = await fetch(`${b}/api/v4/user`, { headers: { "PRIVATE-TOKEN": tok } });
+        return { status: r.status, ok: r.ok, login: r.ok ? ((await r.json()).username || "maintainer") : "" };
+      }
+      if (k === "gitea") {
+        const r = await fetch(`${b}/api/v1/user`, { headers: { Authorization: `token ${tok}` } });
+        const u = r.ok ? await r.json() : {};
+        return { status: r.status, ok: r.ok, login: u.login || u.username || "maintainer" };
+      }
+      const apiBase = b === "https://github.com" ? "https://api.github.com" : `${b}/api/v3`;
+      const r = await fetch(`${apiBase}/user`, { headers: { Authorization: `Bearer ${tok}` } });
+      return { status: r.status, ok: r.ok, login: r.ok ? ((await r.json()).login || "maintainer") : "" };
+    }
+    function isMinutesOnly() { return rates.linux === 0 && rates.windows === 0 && rates.macos === 0; }
+    function computeRunBill(rec) {
+      const c = rec.cost || { linux_min: 0, win_min: 0, mac_min: 0 };
+      const nPrs = Math.max(1, (rec.batch_members || []).length);
+      const actualMins = (c.linux_min || 0) + (c.win_min || 0) + (c.mac_min || 0);
+      const baseWaveMins = 24 + 32 + 44;
+      const baselineMins = rec.is_red ? baseWaveMins : (baseWaveMins * 2 + 5) * nPrs;
+      const savedMins = Math.max(0, baselineMins - actualMins);
+      const minsPct = baselineMins > 0 ? (savedMins / baselineMins) * 100 : 0;
+      const actual = c.linux_min * rates.linux + c.win_min * rates.windows + c.mac_min * rates.macos;
+      const baseWave = 24 * rates.linux + 32 * rates.windows + 44 * rates.macos;
+      const baseline = rec.is_red ? baseWave : (baseWave * 2 + 5 * rates.linux) * nPrs;
+      const saved = Math.max(0, baseline - actual);
+      const pct = isMinutesOnly() ? minsPct : (baseline > 0 ? (saved / baseline) * 100 : 0);
+      return { actual, baseline, saved, pct, c, actualMins, baselineMins, savedMins, minsPct };
+    }
+
+    function buildWorkflowsShardsGraph(rec) {
+      const ci = rec.ci || {};
+      const dr = rec.dest_runs || {};
+      const isRed = Boolean(rec.is_red);
+      const isBatch = Boolean(rec.is_batch);
+      const landed = !isRed;
+      const nodes = [], edges = [], bars = [];
+
+      const planLive = Boolean(ci.plan && ci.plan.vms > 0 && ci.plan.conclusion !== "skipped");
+      nodes.push({
+        id: "ws_plan", shape: "rect", cx: 205, cy: 92, w: 248, h: 44,
+        line1: "Plan Checks (ci.yml)",
+        line2: planLive ? `${fmtMs(ci.plan.wall_ms)} • selects affected tests` : "Skipped",
+        tone: planLive ? "ok" : "dim",
+        tel: { run_id: ci.run_id, leg: ci.plan },
+        desc: "Inspects changed files, determines affected packages, tools, and target OSes, and calculates parallel shard assignments."
+      });
+
+      const shardSpecs = [];
+      const stObj = ci.static;
+      const stLive = Boolean(stObj && stObj.vms > 0 && stObj.conclusion !== "skipped");
+      const stFail = stObj && (stObj.conclusion === "failure" || stObj.conclusion === "cancelled");
+      shardSpecs.push({
+        id: "ws_static",
+        line1: "Lint, Types & Docs",
+        line2: stLive ? `${fmtMs(stObj.wall_ms)}${stFail ? " • Failed" : ""}${ci.critical_leg === "static" ? " ★" : ""}` : "Skipped (0 runners)",
+        tone: !stLive ? "dim" : (stFail ? "err" : "ok"),
+        tel: { run_id: ci.run_id, leg: stObj },
+        desc: "Runs code formatting, linters, typecheckers across all target platforms, and documentation build checks on Linux."
+      });
+
+      const pushOsShards = (legKey, osTitle, legObj) => {
+        const legLive = Boolean(legObj && legObj.vms > 0 && legObj.conclusion !== "skipped");
+        if (!legLive) {
+          shardSpecs.push({
+            id: `ws_${legKey}_skip`,
+            line1: `${osTitle} Tests`,
+            line2: "Skipped (0 runners)",
+            tone: "dim",
+            tel: { run_id: ci.run_id, leg: legObj },
+            desc: `${osTitle} runners were not booted because no ${osTitle}-dependent packages were affected by this run.`
+          });
+          return;
+        }
+        const shards = (legObj.shards && legObj.shards.length > 0) ? legObj.shards : null;
+        if (!shards) {
+          const isCrit = ci.critical_leg === legKey;
+          const isFail = legObj.conclusion === "failure" || legObj.conclusion === "cancelled";
+          shardSpecs.push({
+            id: `ws_${legKey}_1`,
+            line1: `${osTitle} Tests`,
+            line2: `${fmtMs(legObj.wall_ms)}${isCrit ? " ★" : ""}`,
+            tone: isFail ? "err" : "ok",
+            tel: { run_id: ci.run_id, leg: legObj },
+            desc: `Single ${osTitle} test runner executing affected tests.`
+          });
+          return;
+        }
+        const maxShardMs = Math.max(...shards.map((s) => s.wall_ms || 0));
+        shards.forEach((sh, idx) => {
+          const pretty = String(sh.shard || `${idx + 1}`).replace("of", "/");
+          const isCrit = ci.critical_leg === legKey && sh.wall_ms === maxShardMs;
+          const isFail = sh.conclusion === "failure" || sh.conclusion === "cancelled";
+          const itemsTxt = sh.items ? ` • ${sh.items} tests` : "";
+          shardSpecs.push({
+            id: `ws_${legKey}_${sh.shard || idx}`,
+            line1: `${osTitle} Shard ${pretty}`,
+            line2: `${fmtMs(sh.wall_ms)}${isFail ? " • Failed" : ""}${isCrit ? " ★" : ""}${itemsTxt}`,
+            tone: isFail ? "err" : "ok",
+            tel: { run_id: ci.run_id, leg: legObj, shard: sh, shard_title: `${osTitle} Shard ${pretty}` },
+            desc: `Parallel ${osTitle} runner shard ${pretty} (${sh.items ? `${sh.items} test files` : "balanced slice"} — ${fmtMs(sh.wall_ms)}).`
+          });
+        });
+      };
+
+      pushOsShards("ubuntu", "Linux", ci.ubuntu);
+      pushOsShards("macos", "macOS", ci.macos);
+      pushOsShards("windows", "Windows", ci.windows);
+
+      const nShards = shardSpecs.length;
+      const boxH = nShards >= 10 ? 40 : 44;
+      const pitch = nShards >= 10 ? 52 : (nShards >= 8 ? 60 : 68);
+      const blockH = (nShards - 1) * pitch;
+      const startY = Math.max(162, Math.round(464 - blockH / 2));
+      const endY = startY + blockH;
+      const anyShardLive = shardSpecs.some((s) => s.tone !== "dim");
+
+      bars.push({ x: 54, y: startY - 16, w: 5, h: blockH + 32, live: anyShardLive });
+      bars.push({ x: 356, y: startY - 16, w: 5, h: blockH + 32, live: anyShardLive });
+      edges.push({ pts: [[205, 114], [205, 134], [56, 134], [56, startY - 16]], live: anyShardLive, tone: "ok" });
+      if (!anyShardLive) edges.push({ pts: [[81, 92], [36, 92], [36, 836], [77, 836]], live: true, tone: "ok", label: { text: "0 test shards", x: 104, y: 132 } });
+
+      shardSpecs.forEach((sp, i) => {
+        const cy = startY + i * pitch;
+        const live = sp.tone !== "dim";
+        nodes.push({ id: sp.id, shape: "rect", cx: 206, cy, w: 248, h: boxH, line1: sp.line1, line2: sp.line2, tone: sp.tone, tel: sp.tel, desc: sp.desc });
+        edges.push({ pts: [[59, cy], [82, cy]], live, tone: sp.tone });
+        edges.push({ pts: [[330, cy], [356, cy]], live, tone: sp.tone });
+      });
+
+      const gateObj = ci.gate;
+      nodes.push({
+        id: "ws_gate", shape: "rect", cx: 205, cy: 836, w: 256, h: 46,
+        line1: "Final Verdict & Coverage",
+        line2: gateObj ? `${fmtMs(gateObj.wall_ms)} • ${isRed ? "Blocked merge" : "Coverage verified"}` : "Verdict",
+        tone: isRed ? "err" : "ok",
+        tel: { run_id: ci.run_id, leg: gateObj },
+        desc: "Combines all parallel shard results, enforces coverage floors across OSes, and records timing rows."
+      });
+      edges.push({ pts: [[358, endY + 16], [358, 792], [205, 792], [205, 813]], live: anyShardLive, tone: isRed ? "err" : "ok" });
+
+      // Column 2: Merge Queue
+      const qr = rec.queue_run;
+      nodes.push({
+        id: "ws_q_pre", shape: "rect", cx: 580, cy: 146, w: 256, h: 48,
+        line1: "Queue Precheck (queue.yml)", line2: "< 1s fast check • no checkout",
+        tone: "pri", tel: qr ? { forge_run: qr } : null,
+        desc: "Checks for queued PRs via API in under 1 second before downloading the repository."
+      });
+      nodes.push({
+        id: "ws_q_adv", shape: "rect", cx: 580, cy: 256, w: 256, h: 50,
+        line1: "Advance Merge Queue", line2: qr ? `${fmtMs(qr.wall_ms)} • isolated merge` : (isRed ? "Halted (PR red)" : "Merged"),
+        tone: isRed ? "dim" : "pri", tel: qr ? { forge_run: qr } : null,
+        desc: "Fast-tracks a single up-to-date green PR immediately, or stacks multiple waiting PRs onto a batch branch."
+      });
+      nodes.push({
+        id: "ws_q_batch", shape: "rect", cx: 580, cy: 374, w: 256, h: 52,
+        line1: "Combined Batch Checks",
+        line2: isBatch ? "Coalesced batch run" : "Skipped (1 PR fast-tracked)",
+        tone: isBatch ? "ok" : "dim",
+        tel: (isBatch && rec.batch_ci) ? { run_id: rec.batch_ci.run_id, leg: rec.batch_ci.ubuntu || rec.batch_ci.gate } : null,
+        desc: "Tests multiple waiting PRs together once on a synthetic batch branch, reusing tests proven on each PR."
+      });
+      nodes.push({
+        id: "ws_q_promote", shape: "rect", cx: 580, cy: 492, w: 256, h: 50,
+        line1: "Carry Proofs onto main",
+        line2: landed ? `main @ ${(rec.merged_sha || rec.head_sha).slice(0, 7)} • 0 main test VMs` : "Not merged",
+        tone: landed ? "pri" : "dim", tel: qr ? { forge_run: qr } : null,
+        desc: "Promotes test and coverage proofs onto main inline during merge so main boots zero post-merge test runners."
+      });
+
+      edges.push({ pts: [[333, 836], [402, 836], [402, 146], [452, 146]], live: !isRed, tone: "pri", label: { text: "ci.yml done", x: 422, y: 132 } });
+      edges.push({ pts: [[580, 170], [580, 231]], live: !isRed, tone: "pri" });
+      edges.push({ pts: [[580, 281], [580, 348]], live: isBatch, tone: "ok" });
+      edges.push({ pts: [[580, 400], [580, 467]], live: isBatch, tone: "pri" });
+      edges.push({ pts: [[452, 256], [430, 256], [430, 492], [452, 492]], live: !isRed && !isBatch, tone: "pri", label: { text: "1 PR", x: 432, y: 374 } });
+
+      // Column 3: Main Branch Workflows
+      const mainWfs = (OBS.main_workflows && OBS.main_workflows.length) ? OBS.main_workflows.slice(0, 9) : [
+        { file: "govern.yml", title: "Sync Repo Settings", two_stage: false, publish_label: "" },
+        { file: "pages.yml", title: "Documentation Site", two_stage: false, publish_label: "" },
+        { file: "release.yml", title: "Package Release", two_stage: true, publish_label: "Publish to PyPI" }
+      ];
+      const mPitch = Math.min(96, Math.floor(736 / Math.max(1, mainWfs.length)));
+      bars.push({ x: 788, y: 88, w: 5, h: Math.max(120, (mainWfs.length - 1) * mPitch + 56), live: landed });
+      edges.push({ pts: [[708, 492], [756, 492], [756, 112], [788, 112]], live: landed, tone: "pri", label: { text: "push main", x: 758, y: 98 } });
+
+      mainWfs.forEach((mw, idx) => {
+        const cy = 112 + idx * mPitch;
+        const runHit = dr[mw.file];
+        const live = Boolean(runHit);
+        if (mw.two_stage) {
+          nodes.push({
+            id: `ws_m_${idx}_b`, shape: "rect", cx: 924, cy, w: 214, h: 44,
+            line1: `${mw.title}: Build`, line2: live ? `${fmtMs(runHit.wall_ms)} • read-only` : "Unchanged (0 runners)",
+            tone: live ? "ok" : "dim", tel: live ? { forge_run: runHit } : null,
+            desc: `Stage 1 of ${mw.file}: builds and verifies artifacts on a read-only runner when watched files change on main.`
+          });
+          nodes.push({
+            id: `ws_m_${idx}_p`, shape: "rect", cx: 1182, cy, w: 222, h: 44,
+            line1: mw.publish_label || "Deploy", line2: live ? "Isolated deploy" : "Skipped",
+            tone: live ? "pri" : "dim", tel: live ? { forge_run: runHit } : null,
+            desc: `Stage 2 of ${mw.file}: deploys from an isolated release environment.`
+          });
+          edges.push({ pts: [[793, cy], [817, cy]], live, tone: "ok" });
+          edges.push({ pts: [[1031, cy], [1071, cy]], live, tone: "pri" });
+        } else {
+          nodes.push({
+            id: `ws_m_${idx}`, shape: "rect", cx: 962, cy, w: 290, h: 44,
+            line1: `${mw.title} (${mw.file.replace(".yml", "")})`,
+            line2: live ? `${fmtMs(runHit.wall_ms)}` : "Unchanged (0 runners)",
+            tone: live ? "pri" : "dim", tel: live ? { forge_run: runHit } : null,
+            desc: `Path-filtered main-branch workflow (${mw.file}).`
+          });
+          edges.push({ pts: [[793, cy], [817, cy]], live, tone: "pri" });
+        }
+      });
+
+      // Column 4: Scheduled Safety Nets
+      const scheds = ((OBS.health && OBS.health.schedules) || []).slice(0, 8);
+      const sPitch = Math.min(102, Math.floor(736 / Math.max(1, scheds.length)));
+      scheds.forEach((sw, idx) => {
+        const cy = 112 + idx * sPitch;
+        if (sw.two_stage) {
+          nodes.push({ id: `ws_s_${idx}_a`, shape: "rect", cx: 1450, cy, w: 196, h: 46, line1: "Full-Matrix Suite", line2: `${sw.cadence} • Scheduled`, tone: "dim", tel: null, desc: sw.desc });
+          nodes.push({ id: `ws_s_${idx}_b`, shape: "rect", cx: 1648, cy, w: 152, h: 46, line1: "Audit Verdict", line2: "Opens issue on drift", tone: "dim", tel: null, desc: sw.desc });
+          edges.push({ pts: [[1548, cy], [1572, cy]], live: false, tone: "dim" });
+        } else {
+          nodes.push({ id: `ws_s_${idx}`, shape: "rect", cx: 1540, cy, w: 368, h: 46, line1: sw.title, line2: `${sw.cadence} • Not triggered on PRs`, tone: "dim", tel: null, desc: sw.desc });
+        }
+      });
+
+      nodes.push({
+        id: "n_trace_bus", shape: "bus", cx: 880, cy: 912, w: 1720, h: 44,
+        line1: `Recorded Telemetry & Perfetto Traces (Git Refs) — ${(ci.trace_count || 0)} shard & leg traces stored for this run`,
+        line2: `Click any shard box above to inspect its timings, or run locally: fm ci.profile --from=${rec.merged_sha || rec.head_sha}`,
+        tone: "pri", tel: { run_id: ci.run_id, leg: ci.gate },
+        desc: "Every runner shard writes structured timing rows and test/coverage proofs directly to git refs."
+      });
+
+      return { lanes: SHARDS_LANES, nodes, byId: Object.fromEntries(nodes.map((n) => [n.id, n])), bars, edges };
+    }
+
+    function buildLifecycleGraph(rec) {
+      const ci = rec.ci || {};
+      const dr = rec.dest_runs || {};
+      const isSec = Boolean(rec.security_sensitive);
+      const poked = Boolean(rec.poked_on_arm);
+      const isRed = Boolean(rec.is_red);
+      const isBatch = Boolean(rec.is_batch);
+      const landed = !isRed;
+
+      const legState = (key, obj) => {
+        if (!obj || obj.conclusion === "skipped" || obj.vms === 0) return { live: false, tone: "dim", sub: "Skipped (0 runners)" };
+        const star = ci.critical_leg === key ? " ★" : "";
+        const fail = obj.conclusion === "failure" ? " • Failed" : "";
+        const tone = (obj.conclusion === "failure" || obj.conclusion === "cancelled") ? "err" : "ok";
+        return { live: true, tone, sub: `${fmtMs(obj.wall_ms)}${fail}${star} (${obj.vms} runner${obj.vms === 1 ? "" : "s"})` };
+      };
+      const stPlan = legState("plan", ci.plan), stStatic = legState("static", ci.static);
+      const stUbu = legState("ubuntu", ci.ubuntu), stMac = legState("macos", ci.macos);
+      const stWin = legState("windows", ci.windows), stGate = legState("gate", ci.gate);
+      const anyChecks = stStatic.live || stUbu.live || stMac.live || stWin.live;
+
+      const destState = (files) => {
+        const hits = files.map((f) => dr[f]).filter(Boolean);
+        if (!hits.length) return { live: false, tone: "dim", sub: "Unchanged (0 runners)", run: null };
+        return { live: true, tone: "pri", sub: `${fmtMs(Math.max(...hits.map((h) => h.wall_ms || 0)))}`, run: hits[0] };
+      };
+      const dPages = destState(["pages.yml"]), dWeb = destState(["deploy-website.yml", "deploy-observatory.yml"]);
+      const dDirs = destState(["deploy-extensions-site.yml", "deploy-tools-site.yml"]);
+      const dTools = destState(["tools-publish.yml"]), dGov = destState(["govern.yml", "warm-cache.yml"]);
+      const anyDeploy = dPages.live || dWeb.live || dDirs.live || dTools.live || dGov.live;
+      const prLabel = (rec.batch_members && rec.batch_members.length) ? `PR #${rec.batch_members.join(" + #")}` : `Run #${rec.run_id}`;
+
+      const nodes = [
+        { id: "n_pr", shape: "oval", cx: 205, cy: 86, w: 236, h: 46, line1: prLabel, line2: (rec.head_branch || "main").slice(0, 26), tone: "ok", tel: null, desc: `${rec.title} (${rec.head_sha}).` },
+        { id: "d_sec", shape: "diamond", cx: 205, cy: 184, w: 214, h: 66, line1: "Changes CI or", line2: "security config?", tone: "warn", tel: null, desc: "Checks whether workflows, workspace contracts, or security rules changed." },
+        { id: "n_sec_flag", shape: "rect", cx: 294, cy: 286, w: 184, h: 50, line1: "Flag Security Review", line2: "security:sensitive label", tone: isSec ? "warn" : "dim", tel: null, desc: "Automatically flags security-sensitive PRs for explicit review." },
+        { id: "n_arm", shape: "rect", cx: 205, cy: 404, w: 212, h: 50, line1: "Add to Merge Queue", line2: "ci:queued label", tone: "pri", tel: null, desc: "Queues the PR to land in FIFO order once checks pass." },
+        { id: "d_running", shape: "diamond", cx: 205, cy: 526, w: 204, h: 66, line1: "PR checks", line2: "still running?", tone: "warn", tel: null, desc: "Avoids waking the merge queue early while PR checks are still in progress." },
+        { id: "n_wait_ci", shape: "rect", cx: 118, cy: 652, w: 170, h: 50, line1: "Wait for Checks", line2: "0 extra runners", tone: !poked ? "ok" : "dim", tel: null, desc: "Queue wakes automatically when PR checks complete." },
+        { id: "n_wake_q", shape: "rect", cx: 300, cy: 652, w: 172, h: 50, line1: "Wake Queue Now", line2: "1 runner started", tone: poked ? "pri" : "dim", tel: null, desc: "Dispatched an immediate merge queue check." },
+
+        { id: "n_plan", shape: "rect", cx: 644, cy: 90, w: 244, h: 48, line1: "Plan Checks", line2: stPlan.sub, tone: stPlan.tone, tel: { run_id: ci.run_id, leg: ci.plan }, desc: "Determines which packages, OSes, and tools are affected." },
+        { id: "n_static", shape: "rect", cx: 718, cy: 204, w: 244, h: 48, line1: "Lint, Types & Docs", line2: stStatic.sub, tone: stStatic.tone, tel: { run_id: ci.run_id, leg: ci.static }, desc: "Formatters, linters, typecheckers, and docs verification." },
+        { id: "n_ubu", shape: "rect", cx: 718, cy: 272, w: 244, h: 48, line1: "Linux Tests", line2: stUbu.sub, tone: stUbu.tone, tel: { run_id: ci.run_id, leg: ci.ubuntu }, desc: "Affected unit tests on Linux." },
+        { id: "n_mac", shape: "rect", cx: 718, cy: 340, w: 244, h: 48, line1: "macOS Tests", line2: stMac.sub, tone: stMac.tone, tel: { run_id: ci.run_id, leg: ci.macos }, desc: "Parallel macOS shards (skipped for platform-independent packages)." },
+        { id: "n_win", shape: "rect", cx: 718, cy: 408, w: 244, h: 48, line1: "Windows Tests", line2: stWin.sub, tone: stWin.tone, tel: { run_id: ci.run_id, leg: ci.windows }, desc: "Parallel Windows shards (skipped for platform-independent packages)." },
+        { id: "n_gate", shape: "rect", cx: 644, cy: 512, w: 268, h: 52, line1: "Final Verdict & Coverage", line2: stGate.sub, tone: isRed ? "err" : stGate.tone, tel: { run_id: ci.run_id, leg: ci.gate }, desc: "Verifies combined coverage floors and posts required gate status." },
+        { id: "d_passed", shape: "diamond", cx: 644, cy: 626, w: 192, h: 64, line1: "All checks", line2: "passed?", tone: isRed ? "err" : "warn", tel: null, desc: "Required branch-protection check." },
+        { id: "n_stop_red", shape: "oval", cx: 526, cy: 754, w: 188, h: 48, line1: "Stop & Save Trace", line2: "Merge blocked", tone: isRed ? "err" : "dim", tel: null, desc: "Blocks merge and preserves failure logs and traces." },
+        { id: "n_verified", shape: "rect", cx: 756, cy: 754, w: 196, h: 48, line1: "Snapshot Verified", line2: `Tree ${(rec.head_sha || "").slice(0, 7)} proven`, tone: !isRed ? "ok" : "dim", tel: null, desc: "Stamps code snapshot as verified." },
+
+        { id: "d_queued", shape: "diamond", cx: 1084, cy: 146, w: 218, h: 64, line1: "Any queued", line2: "PRs ready?", tone: "warn", tel: null, desc: "Sub-second API precheck before downloading the repository." },
+        { id: "n_q_coord", shape: "rect", cx: 1084, cy: 262, w: 248, h: 50, line1: "Merge Queue", line2: rec.queue_run ? `${fmtMs(rec.queue_run.wall_ms)} (1 runner)` : "Checked status", tone: isRed ? "warn" : "pri", tel: rec.queue_run ? { forge_run: rec.queue_run } : null, desc: "Advances queued PRs safely in an isolated merge environment." },
+        { id: "d_batch", shape: "diamond", cx: 1084, cy: 376, w: 216, h: 66, line1: "Multiple PRs", line2: "waiting?", tone: !isRed ? "warn" : "dim", tel: null, desc: "Fast-tracks 1 ready PR or batches 2+ waiting PRs." },
+        { id: "n_fast_merge", shape: "rect", cx: 998, cy: 526, w: 182, h: 52, line1: "Single-PR Fast Track", line2: (!isRed && !isBatch) ? "Merged immediately" : "0 wait", tone: (!isRed && !isBatch) ? "pri" : "dim", tel: null, desc: "Merges 1 ready PR right away with 0 extra test runners." },
+        { id: "n_batch_test", shape: "rect", cx: 1236, cy: 496, w: 204, h: 52, line1: "Test Combined Batch", line2: isBatch ? "Coalesced batch run" : "2+ PRs stacked", tone: isBatch ? "ok" : "dim", tel: null, desc: "Tests stacked PRs together once." },
+        { id: "n_batch_land", shape: "rect", cx: 1236, cy: 600, w: 204, h: 50, line1: "Land Batch in Order", line2: isBatch ? "Batch merged" : "Sequential merge", tone: isBatch ? "pri" : "dim", tel: null, desc: "Merges verified batch onto main in order." },
+        { id: "n_carry_proofs", shape: "rect", cx: 1112, cy: 754, w: 298, h: 50, line1: "Carry Test Proofs onto main", line2: "main baseline updated inline", tone: landed ? "pri" : "dim", tel: null, desc: "Eliminates duplicate post-merge test runs on main." },
+
+        { id: "n_main", shape: "oval", cx: 1559, cy: 86, w: 232, h: 46, line1: "Landed on main", line2: landed ? `main @ ${(rec.merged_sha || rec.head_sha).slice(0, 8)}` : "Not merged", tone: landed ? "ok" : "dim", tel: null, desc: "Change is live on main." },
+        { id: "n_main_skip", shape: "rect", cx: 1559, cy: 186, w: 256, h: 48, line1: "Tests Skipped on main", line2: "0 post-merge test runners!", tone: landed ? "ok" : "dim", tel: null, desc: "Zero test runners booted after merge." },
+        { id: "d_deploy", shape: "diamond", cx: 1559, cy: 296, w: 222, h: 62, line1: "Which deployments", line2: "matched files?", tone: landed ? "warn" : "dim", tel: null, desc: "Path-filtered deployments." },
+        { id: "n_dep_docs", shape: "rect", cx: 1574, cy: 400, w: 300, h: 48, line1: "Publish Documentation", line2: dPages.sub, tone: dPages.tone, tel: null, desc: "Deploys docs.livery.sh when documentation changed." },
+        { id: "n_dep_web", shape: "rect", cx: 1574, cy: 472, w: 300, h: 48, line1: "Deploy Websites", line2: dWeb.sub, tone: dWeb.tone, tel: null, desc: "Deploys livery.sh / observatory.livery.sh when site files changed." },
+        { id: "n_dep_dirs", shape: "rect", cx: 1574, cy: 544, w: 300, h: 48, line1: "Deploy Directory Sites", line2: dDirs.sub, tone: dDirs.tone, tel: null, desc: "Updates tools.livery.sh and extensions.livery.sh." },
+        { id: "n_dep_tools", shape: "rect", cx: 1574, cy: 616, w: 300, h: 48, line1: "Publish Tool Binary Index", line2: dTools.sub, tone: dTools.tone, tel: null, desc: "Publishes signed toolroom index records." },
+        { id: "n_dep_gov", shape: "rect", cx: 1574, cy: 688, w: 300, h: 48, line1: "Sync Repo Rules & Caches", line2: dGov.sub, tone: dGov.tone, tel: null, desc: "Reconciles repository settings and warm caches." },
+        { id: "n_dep_none", shape: "oval", cx: 1574, cy: 766, w: 284, h: 44, line1: "No Deployments Needed", line2: "0 post-merge runners used!", tone: (landed && !anyDeploy) ? "ok" : "dim", tel: null, desc: "Code-only changes finish with zero post-merge runners." },
+        { id: "n_trace_bus", shape: "bus", cx: 880, cy: 912, w: 1720, h: 44, line1: `Recorded Telemetry & Perfetto Traces (Git Refs) — ${(ci.trace_count || 0)} traces stored`, line2: `Local Perfetto timeline command: fm ci.profile --from=${rec.merged_sha || rec.head_sha}`, tone: "pri", tel: { run_id: ci.run_id, leg: ci.gate }, desc: "Timings, test proofs, and Perfetto traces live in public git refs." }
+      ];
+
+      const bars = [
+        { x: 568, y: 184, w: 6, h: 244, live: anyChecks },
+        { x: 856, y: 184, w: 6, h: 244, live: anyChecks },
+        { x: 1398, y: 380, w: 5, h: 404, live: landed }
+      ];
+      const edges = [
+        { pts: [[205, 109], [205, 151]], live: true, tone: "ok" },
+        { pts: [[312, 184], [345, 184], [345, 261]], live: isSec, tone: "warn", label: { text: "yes", x: 332, y: 175 } },
+        { pts: [[294, 311], [294, 348], [205, 348], [205, 379]], live: isSec, tone: "warn" },
+        { pts: [[98, 184], [74, 184], [74, 348], [205, 348], [205, 379]], live: !isSec, tone: "ok", label: { text: "no", x: 86, y: 175 } },
+        { pts: [[205, 429], [205, 493]], live: true, tone: "pri" },
+        { pts: [[103, 526], [88, 526], [88, 627]], live: !poked, tone: "ok", label: { text: "yes", x: 88, y: 515 } },
+        { pts: [[307, 526], [322, 526], [322, 627]], live: poked, tone: "pri", label: { text: "no", x: 322, y: 515 } },
+        { pts: [[118, 677], [118, 720], [402, 720], [402, 90], [522, 90]], live: !poked, tone: "ok" },
+        { pts: [[300, 677], [300, 720], [402, 720], [402, 90], [522, 90]], live: poked, tone: "pri" },
+        { pts: [[644, 114], [644, 152], [571, 152], [571, 184]], live: anyChecks, tone: "ok" },
+        { pts: [[522, 98], [464, 98], [464, 512], [510, 512]], live: !anyChecks, tone: "ok", label: { text: "no code", x: 472, y: 290 } },
+        { pts: [[574, 204], [596, 204]], live: stStatic.live, tone: stStatic.tone },
+        { pts: [[840, 204], [856, 204]], live: stStatic.live, tone: stStatic.tone },
+        { pts: [[574, 272], [596, 272]], live: stUbu.live, tone: stUbu.tone },
+        { pts: [[840, 272], [856, 272]], live: stUbu.live, tone: stUbu.tone },
+        { pts: [[574, 340], [596, 340]], live: stMac.live, tone: stMac.tone },
+        { pts: [[840, 340], [856, 340]], live: stMac.live, tone: stMac.tone },
+        { pts: [[574, 408], [596, 408]], live: stWin.live, tone: stWin.tone },
+        { pts: [[840, 408], [856, 408]], live: stWin.live, tone: stWin.tone },
+        { pts: [[859, 428], [859, 462], [644, 462], [644, 486]], live: anyChecks, tone: isRed ? "err" : "ok" },
+        { pts: [[644, 538], [644, 594]], live: true, tone: isRed ? "err" : "ok" },
+        { pts: [[548, 626], [526, 626], [526, 730]], live: isRed, tone: "err", label: { text: "failed", x: 530, y: 616 } },
+        { pts: [[740, 626], [756, 626], [756, 730]], live: !isRed, tone: "ok", label: { text: "passed", x: 760, y: 616 } },
+        { pts: [[854, 754], [882, 754], [882, 146], [975, 146]], live: !isRed, tone: "pri", label: { text: "wakes queue", x: 924, y: 134 } },
+        { pts: [[1084, 178], [1084, 237]], live: true, tone: "pri" },
+        { pts: [[1084, 287], [1084, 343]], live: !isRed, tone: "pri" },
+        { pts: [[976, 376], [960, 376], [960, 500]], live: !isRed && !isBatch, tone: "pri", label: { text: "1 PR", x: 960, y: 366 } },
+        { pts: [[1192, 376], [1236, 376], [1236, 470]], live: isBatch, tone: "pri", label: { text: "2+ PRs", x: 1218, y: 366 } },
+        { pts: [[1236, 522], [1236, 575]], live: isBatch, tone: "ok" },
+        { pts: [[998, 552], [998, 754], [963, 754]], live: !isRed && !isBatch, tone: "pri" },
+        { pts: [[1236, 625], [1236, 729]], live: isBatch, tone: "pri" },
+        { pts: [[1261, 754], [1354, 754], [1354, 86], [1443, 86]], live: landed, tone: "pri", label: { text: "merged", x: 1392, y: 74 } },
+        { pts: [[1559, 109], [1559, 162]], live: landed, tone: "ok" },
+        { pts: [[1559, 210], [1559, 265]], live: landed, tone: "ok" },
+        { pts: [[1448, 296], [1400, 296], [1400, 380]], live: landed, tone: "ok" },
+        { pts: [[1403, 400], [1424, 400]], live: dPages.live, tone: "pri" },
+        { pts: [[1403, 472], [1424, 472]], live: dWeb.live, tone: "pri" },
+        { pts: [[1403, 544], [1424, 544]], live: dDirs.live, tone: "pri" },
+        { pts: [[1403, 616], [1424, 616]], live: dTools.live, tone: "pri" },
+        { pts: [[1403, 688], [1424, 688]], live: dGov.live, tone: "pri" },
+        { pts: [[1403, 766], [1432, 766]], live: landed && !anyDeploy, tone: "ok" }
+      ];
+      return { lanes: LIFECYCLE_LANES, nodes, byId: Object.fromEntries(nodes.map((n) => [n.id, n])), bars, edges };
+    }
+
+    function orthoPath(pts, r = 8) {
+      if (pts.length < 2) return "";
+      let d = `M ${pts[0][0]} ${pts[0][1]}`;
+      for (let i = 1; i < pts.length - 1; i++) {
+        const p = pts[i - 1], c = pts[i], nx = pts[i + 1];
+        const dx1 = c[0] - p[0], dy1 = c[1] - p[1], l1 = Math.hypot(dx1, dy1);
+        const dx2 = nx[0] - c[0], dy2 = nx[1] - c[1], l2 = Math.hypot(dx2, dy2);
+        const cr = Math.min(r, l1 / 2, l2 / 2);
+        if (cr < 1 || !l1 || !l2) d += ` L ${c[0]} ${c[1]}`;
+        else d += ` L ${(c[0] - (dx1 / l1) * cr).toFixed(1)} ${(c[1] - (dy1 / l1) * cr).toFixed(1)} Q ${c[0]} ${c[1]} ${(c[0] + (dx2 / l2) * cr).toFixed(1)} ${(c[1] + (dy2 / l2) * cr).toFixed(1)}`;
+      }
+      const last = pts[pts.length - 1];
+      return d + ` L ${last[0]} ${last[1]}`;
+    }
+
+    function renderBars(rows, maxVal, fallbackCol) {
+      const denom = Math.max(1, maxVal);
+      return rows.map((r) => {
+        const pct = Math.max(2, Math.min(100, (r.val / denom) * 100));
+        return `
+          <div style="display:flex; flex-direction:column; gap:3px;">
+            <div style="display:flex; justify-content:space-between; gap:0.5rem;">
+              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(r.left)}</span>
+              <span class="mono muted" style="white-space:nowrap;">${esc(r.right)}</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%; background:${r.col || fallbackCol};"></div></div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function dispatchWorkflow(wfFile) {
+      if (!ghToken) return;
+      const repo = (document.getElementById("inpRepo").value || OBS.repo).trim();
+      const statusEl = document.getElementById("syncStatus");
+      statusEl.textContent = `Dispatching ${wfFile} on ${forgeName()}...`;
+      try {
+        const k = forgeKind(), b = forgeBaseUrl();
+        let res;
+        if (k === "gitlab") {
+          res = await fetch(`${b}/api/v4/projects/${encodeURIComponent(repo)}/pipeline`, {
+            method: "POST",
+            headers: { "PRIVATE-TOKEN": ghToken, "Content-Type": "application/json" },
+            body: JSON.stringify({ ref: "main", variables: [{ key: "WORKSHOP_TRIGGER", value: wfFile.replace(".yml", "") }] })
+          });
+        } else if (k === "gitea") {
+          res = await fetch(`${b}/api/v1/repos/${repo}/actions/workflows/${wfFile}/dispatches`, {
+            method: "POST",
+            headers: { Authorization: `token ${ghToken}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ ref: "main" })
+          });
+        } else {
+          const apiBase = b === "https://github.com" ? "https://api.github.com" : `${b}/api/v3`;
+          res = await fetch(`${apiBase}/repos/${repo}/actions/workflows/${wfFile}/dispatches`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${ghToken}`, Accept: "application/vnd.github+json" },
+            body: JSON.stringify({ ref: "main" })
+          });
+        }
+        statusEl.textContent = res.ok ? `Dispatched ${wfFile} on main` : `Dispatch refused (HTTP ${res.status})`;
+      } catch (e) {
+        statusEl.textContent = `Dispatch error: ${e.message}`;
+      }
+    }
+
+    function renderRunsTab() {
+      const runs = OBS.runs || [];
+      if (!runs.length) {
+        document.getElementById("stepDetailCard").innerHTML = "<strong>No CI runs recorded yet</strong><p class='muted'>Run CI or click Refresh Live Refs to load telemetry from refs/workshop/observatory/index.</p>";
+        return;
+      }
+      const rec = runs.find((r) => r.id === selectedRunId) || runs[0];
+      selectedRunId = rec.id;
+      const bill = computeRunBill(rec);
+      const repo = (document.getElementById("inpRepo").value || OBS.repo).trim();
+
+      document.getElementById("runWallPill").textContent = `Total Time: ${fmtMs(rec.total_wall_ms)}`;
+      const totVms = (rec.vms.pr || 0) + (rec.vms.queue || 0) + (rec.vms.post || 0);
+      document.getElementById("runRunnersPill").textContent = `${totVms} Runners (${rec.vms.pr} PR • ${rec.vms.queue} Queue • ${rec.vms.post} Deploy)`;
+      document.getElementById("runCostPill").textContent = isMinutesOnly()
+        ? `Runner Time: ${bill.actualMins}m (saved ${bill.minsPct.toFixed(0)}%)`
+        : `Paid-Tier Equivalent: ${fmtUsd(bill.actual)} (saved ${bill.pct.toFixed(0)}%)`;
+
+      document.getElementById("btnModeShards").classList.toggle("active", diagramMode === "shards");
+      document.getElementById("btnModeLifecycle").classList.toggle("active", diagramMode === "lifecycle");
+
+      const prWord = forgeKind() === "gitlab" ? "MR !" : "PR #";
+      const prLink = rec.number ? `<a href="${esc(forgePrUrl(repo, rec.number))}" target="_blank" rel="noopener" class="pill pill-pri" style="text-decoration:none;">${prWord}${(rec.batch_members && rec.batch_members.length) ? rec.batch_members.join(" + ") : rec.number} &#8599;</a>` : "";
+      const chainHtml = (rec.chain || []).map((c, idx) => {
+        const dot = c.ok === "failure" ? "var(--err)" : (c.wf.startsWith("queue") ? "var(--accent)" : "var(--ok)");
+        const lbl = c.wf === "ci.yml" ? "PR Checks" : (c.wf === "ci.yml (batch)" ? "Combined Batch Checks" : (c.wf === "queue.yml" ? "Merge Queue" : c.wf.replace(".yml", "")));
+        return `${idx > 0 ? "<span class='muted'>&rarr;</span>" : ""}<a href="${esc(forgeRunUrl(repo, c.id))}" target="_blank" rel="noopener" class="btn" style="padding:0.2rem 0.55rem;"><span style="width:7px;height:7px;border-radius:999px;background:${dot};"></span><span>${esc(lbl)}</span><span class="mono muted">${fmtMs(c.ms)}</span></a>`;
+      }).join("");
+      document.getElementById("runChainBar").innerHTML = `${prLink}${rec.security_sensitive ? "<span class='pill pill-warn'>Security Review Flagged</span>" : ""}${chainHtml}`;
+
+      const g = diagramMode === "shards" ? buildWorkflowsShardsGraph(rec) : buildLifecycleGraph(rec);
+      if (!selectedNodeId || !g.byId[selectedNodeId] || (!showSkipped && g.byId[selectedNodeId].tone === "dim")) {
+        const star = g.nodes.find((nd) => nd.line2 && nd.line2.includes("★"));
+        selectedNodeId = (star && star.id) || g.nodes[0].id;
+      }
+
+      document.getElementById("layerLanes").innerHTML = g.lanes.map((sl) => `
+        <g>
+          <rect x="${sl.x}" y="${sl.y}" width="${sl.w}" height="${sl.h}" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.2" />
+          <text x="${sl.x + 14}" y="${sl.y + 23}" fill="var(--fg)" font-size="12.5" font-weight="700">${esc(sl.title)}</text>
+          <text x="${sl.x + 14}" y="${sl.y + 40}" fill="var(--muted)" font-size="12">${esc(sl.sub)}</text>
+          <line x1="${sl.x}" y1="${sl.y + 48}" x2="${sl.x + sl.w}" y2="${sl.y + 48}" stroke="var(--border)" stroke-width="1" />
+        </g>
+      `).join("");
+
+      document.getElementById("layerBars").innerHTML = g.bars.map((b) => {
+        if (!b.live && !showSkipped) return "";
+        return `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="3" fill="${b.live ? "var(--fg)" : "var(--muted)"}" opacity="${b.live ? "0.85" : "0.25"}" />`;
+      }).join("");
+
+      const dimE = [], liveE = [], lblE = [];
+      for (const e of g.edges) {
+        if (!e.live && !showSkipped) continue;
+        const d = orthoPath(e.pts, 8);
+        if (e.live) {
+          const col = strokeVar(e.tone);
+          liveE.push(`<path d="${d}" fill="none" stroke="${col}" stroke-width="2.3" opacity="0.3" />`);
+          liveE.push(`<path d="${d}" fill="none" stroke="${col}" stroke-width="2.3" class="edge-flow-anim" marker-end="${markerOf(e.tone, true)}" />`);
+        } else {
+          dimE.push(`<path d="${d}" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="4 4" opacity="0.28" marker-end="url(#arr-dim)" />`);
+        }
+        if (e.label) {
+          const col = e.live ? strokeVar(e.tone) : "var(--muted)";
+          const tw = e.label.text.length * 6.8 + 10;
+          lblE.push(`<g opacity="${e.live ? "1" : "0.4"}"><rect x="${e.label.x - tw / 2}" y="${e.label.y - 11}" width="${tw}" height="15" rx="4" fill="var(--bg)" stroke="${col}" stroke-width="0.9" /><text x="${e.label.x}" y="${e.label.y}" text-anchor="middle" fill="${col}" font-size="12" font-family="var(--mono)" font-weight="600">${esc(e.label.text)}</text></g>`);
+        }
+      }
+      document.getElementById("layerEdgesDim").innerHTML = dimE.join("");
+      document.getElementById("layerEdgesLive").innerHTML = liveE.join("");
+      document.getElementById("layerLabels").innerHTML = lblE.join("");
+
+      document.getElementById("layerNodes").innerHTML = g.nodes.map((n) => {
+        const isDim = n.tone === "dim";
+        if (isDim && !showSkipped) return "";
+        const isSel = n.id === selectedNodeId;
+        const stroke = isDim ? "var(--border-strong)" : strokeVar(n.tone);
+        const sw = isSel ? "3.1" : (isDim ? "1.2" : "2");
+        const dash = isDim ? 'stroke-dasharray="4 3"' : "";
+        const x0 = n.cx - n.w / 2, y0 = n.cy - n.h / 2;
+        let shape = "";
+        if (n.shape === "diamond") shape = `<polygon class="node-shape" points="${n.cx},${y0} ${x0 + n.w},${n.cy} ${n.cx},${y0 + n.h} ${x0},${n.cy}" fill="var(--surface)" stroke="${stroke}" stroke-width="${sw}" ${dash} />`;
+        else if (n.shape === "oval") shape = `<rect class="node-shape" x="${x0}" y="${y0}" width="${n.w}" height="${n.h}" rx="${n.h / 2}" fill="var(--surface)" stroke="${stroke}" stroke-width="${sw}" ${dash} />`;
+        else if (n.shape === "bus") shape = `<rect class="node-shape" x="${x0}" y="${y0}" width="${n.w}" height="${n.h}" rx="6" fill="var(--surface)" stroke="${stroke}" stroke-width="${sw}" stroke-dasharray="6 3" />`;
+        else shape = `<rect class="node-shape" x="${x0}" y="${y0}" width="${n.w}" height="${n.h}" rx="7" fill="var(--surface)" stroke="${stroke}" stroke-width="${sw}" ${dash} />`;
+        const halo = isSel ? `<rect x="${x0 - 4}" y="${y0 - 4}" width="${n.w + 8}" height="${n.h + 8}" rx="${n.shape === "oval" ? (n.h + 8) / 2 : 10}" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="3 2" />` : "";
+        const subCol = isDim ? "var(--muted)" : (n.shape === "diamond" ? "var(--fg)" : stroke);
+        return `<g class="svg-node" data-node="${n.id}" opacity="${isDim ? "0.38" : "1"}">${halo}${shape}<text x="${n.cx}" y="${n.cy - 4}" text-anchor="middle" fill="var(--fg)" font-size="12.5" font-weight="600">${esc(n.line1)}</text><text x="${n.cx}" y="${n.cy + 13}" text-anchor="middle" fill="${subCol}" font-size="12" font-family="${n.shape === "diamond" ? "inherit" : "var(--mono)"}">${esc(n.line2)}</text></g>`;
+      }).join("");
+
+      document.querySelectorAll("[data-node]").forEach((el) => {
+        el.addEventListener("click", () => { selectedNodeId = el.getAttribute("data-node"); renderRunsTab(); });
+      });
+
+      const n = g.byId[selectedNodeId] || g.nodes[0];
+      let det = `<div class="toolbar" style="padding-bottom:0.45rem; border-bottom:1px solid var(--border);"><strong>${esc(n.line1)} &mdash; <span class="mono" style="font-weight:400;">${esc(n.line2)}</span></strong><span class="pill">${n.tone === "dim" ? "Skipped (0 runners)" : "Executed"}</span></div><div class="muted">${esc(n.desc)}</div>`;
+      if (n.tel && n.tel.leg) {
+        const lg = n.tel.leg, sh = n.tel.shard;
+        det += `<div class="mono" style="font-size:12px;">Run <a href="${esc(forgeRunUrl(repo, n.tel.run_id))}" target="_blank" rel="noopener" style="color:var(--accent);">#${esc(n.tel.run_id)}</a> &bull; ${sh ? `${esc(n.tel.shard_title)}: <strong>${fmtMs(sh.wall_ms)}</strong> (${sh.items || 0} tests)` : `Duration: <strong>${fmtMs(lg.wall_ms)}</strong>`} &bull; Queue wait: ${fmtMs(lg.queued_ms)}</div>`;
+        if (lg.shards && lg.shards.length) {
+          det += `<div style="display:flex;flex-direction:column;gap:0.35rem;"><strong class="muted">Parallel Runner Shards on This OS</strong>${renderBars(lg.shards.map((s) => ({ left: `${sh && sh.shard === s.shard ? "▶ " : ""}Shard ${String(s.shard).replace("of", "/")}${s.items ? ` (${s.items} tests)` : ""}`, right: `${fmtMs(s.wall_ms)} • ${s.conclusion}`, val: s.wall_ms, col: s.conclusion !== "success" ? "var(--err)" : (sh && sh.shard === s.shard ? "var(--warn)" : "var(--accent)") })), Math.max(...lg.shards.map((s) => s.wall_ms)), "var(--accent)")}</div>`;
+        }
+        const subRows = [];
+        for (const sp of (lg.spans || [])) subRows.push({ left: sp.name, right: fmtMs(sp.dur_ms), val: sp.dur_ms, col: "var(--ok)" });
+        if (!subRows.length) {
+          for (const ts of (lg.task_steps || [])) subRows.push({ left: ts.name, right: fmtMs(ts.ms), val: ts.ms, col: "var(--ok)" });
+          for (const stp of (lg.steps || [])) subRows.push({ left: stp.name, right: fmtMs(stp.ms), val: stp.ms, col: "var(--accent)" });
+        }
+        if (subRows.length) det += `<div style="display:flex;flex-direction:column;gap:0.35rem;"><strong class="muted">Step Timings</strong>${renderBars(subRows.slice(0, 6), Math.max(...subRows.map((x) => x.val)), "var(--ok)")}</div>`;
+      }
+      document.getElementById("stepDetailCard").innerHTML = det;
+
+      const minsMode = isMinutesOnly();
+      document.getElementById("runSavingsCard").innerHTML = `
+        <div class="toolbar" style="padding-bottom:0.45rem; border-bottom:1px solid var(--border);">
+          <strong>${minsMode ? "Runner Time &amp; Capacity Saved" : "Runner Cost &amp; Savings"}</strong>
+          <span class="pill pill-ok">Saved ${minsMode ? `${bill.savedMins}m (${bill.minsPct.toFixed(1)}%)` : `${fmtUsd(bill.saved)} (${bill.pct.toFixed(1)}%)`}</span>
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:0.5rem; text-align:center;">
+          <div class="pill" style="flex-direction:column; padding:0.45rem;"><span class="muted">Linux</span><strong>${bill.c.linux_min}m</strong><span class="muted">${minsMode ? "self-hosted" : fmtUsd(bill.c.linux_min * rates.linux)}</span></div>
+          <div class="pill" style="flex-direction:column; padding:0.45rem;"><span class="muted">Windows</span><strong>${bill.c.win_min}m</strong><span class="muted">${minsMode ? "self-hosted" : fmtUsd(bill.c.win_min * rates.windows)}</span></div>
+          <div class="pill" style="flex-direction:column; padding:0.45rem;"><span class="muted">macOS</span><strong>${bill.c.mac_min}m</strong><span class="muted">${minsMode ? "self-hosted" : fmtUsd(bill.c.mac_min * rates.macos)}</span></div>
+        </div>
+        ${renderBars([
+          { left: minsMode ? "Actual runner minutes used" : "Actual runner cost (if billed on private repo)", right: minsMode ? `${bill.actualMins}m` : fmtUsd(bill.actual), val: Math.max(1, minsMode ? bill.actualMins : bill.actual * 1000), col: "var(--ok)" },
+          { left: "Un-narrowed 3-OS PR + post-merge baseline", right: minsMode ? `${bill.baselineMins}m` : fmtUsd(bill.baseline), val: Math.max(1, minsMode ? bill.baselineMins : bill.baseline * 1000), col: "var(--muted)" }
+        ], Math.max(1, minsMode ? bill.baselineMins : bill.baseline * 1000), "var(--accent)")}
+        <div class="muted" style="font-size:12px;">${minsMode ? "Self-hosted mode tracks runner capacity minutes saved (set per-minute rates in Runner Time &amp; Cost to estimate cloud spend)." : `macOS runners cost <strong>10.3&times;</strong> more per minute than Linux on paid GitHub plans (${fmtUsd(rates.macos)}/min vs ${fmtUsd(rates.linux)}/min).`}</div>
+      `;
+    }
+
+    function renderQueueTab() {
+      const qo = OBS.queue_overview || { mode: "Batched Merge Queue", active_slots: 0, recent_batches: [] };
+      const actionBar = ghToken
+        ? `<div class="toolbar" style="padding:0.6rem; border-radius:8px; border:1px solid var(--accent); background:var(--accent-soft);">
+             <span>Connected as <strong>@${esc(ghUser || "maintainer")}</strong> &mdash; live GitHub workflow dispatches enabled:</span>
+             <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+               <button type="button" id="btnDispQueue" class="btn btn-pri">Run Queue Check Now</button>
+               <button type="button" id="btnDispAudit" class="btn">Run Full-Matrix Audit</button>
+             </div>
+           </div>`
+        : `<div class="toolbar muted" style="padding:0.6rem; border-radius:8px; border:1px solid var(--border); background:var(--bg);">
+             <span>Public read-only view. Connect a GitHub token above to trigger merge queue ticks or full-matrix audits directly from Observatory.</span>
+           </div>`;
+
+      document.getElementById("tab-queue").innerHTML = `
+        <section class="card" style="display:flex; flex-direction:column; gap:0.65rem;">
+          <div class="toolbar">
+            <div><strong style="font-size:14.5px;">Merge Queue Live Status</strong><div class="muted">${esc(qo.mode)} &bull; Single ready PRs merge immediately; concurrent traffic batches together.</div></div>
+            <span class="pill pill-ok">${qo.active_slots || 0} Active Batches in Flight</span>
+          </div>
+          ${actionBar}
+        </section>
+        <section class="grid-2 grid-7-5">
+          <div class="card">
+            <strong>Recent Landings</strong>
+            <div style="overflow-x:auto; margin-top:0.5rem;">
+              <table>
+                <thead><tr><th>Run / PR</th><th>Path Taken</th><th>Total Time</th><th>PR Runners</th></tr></thead>
+                <tbody>
+                  ${(OBS.runs || []).filter((r) => !r.is_red).slice(0, 10).map((r) => `
+                    <tr class="clickable" data-jump="${esc(r.id)}">
+                      <td class="mono" style="color:var(--accent); font-weight:600;">#${(r.batch_members && r.batch_members.length) ? r.batch_members.join(" + #") : r.run_id}</td>
+                      <td>${r.is_batch ? "Coalesced Batch" : "Single-PR Fast Track"}</td>
+                      <td class="mono">${fmtMs(r.total_wall_ms)}</td>
+                      <td class="mono muted">${r.vms.pr} runners</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card" style="display:flex; flex-direction:column; gap:0.5rem;">
+            <strong>Recent Coalesced Batch Branches</strong>
+            ${(qo.recent_batches || []).length ? qo.recent_batches.slice(0, 6).map((b) => `
+              <div class="pill" style="justify-content:space-between; padding:0.5rem;">
+                <span>PRs #${(b.members || []).join(", #")} &bull; batch-${esc(b.batch_id)}</span>
+                <span class="muted">${esc(b.when)}</span>
+              </div>
+            `).join("") : "<div class='muted'>No multi-PR batch branches recorded in the current window (single PRs fast-tracked directly).</div>"}
+          </div>
+        </section>
+      `;
+      const dq = document.getElementById("btnDispQueue"); if (dq) dq.addEventListener("click", () => dispatchWorkflow("queue.yml"));
+      const da = document.getElementById("btnDispAudit"); if (da) da.addEventListener("click", () => dispatchWorkflow("audit.yml"));
+      document.querySelectorAll("[data-jump]").forEach((tr) => tr.addEventListener("click", () => {
+        selectedRunId = tr.getAttribute("data-jump"); document.getElementById("selRun").value = selectedRunId; switchTab("runs");
+      }));
+    }
+
+    function renderCostTab() {
+      let totActual = 0, totBase = 0, lMin = 0, wMin = 0, mMin = 0, totActM = 0, totBaseM = 0;
+      const rows = (OBS.runs || []).map((r) => {
+        const b = computeRunBill(r);
+        totActual += b.actual; totBase += b.baseline;
+        totActM += b.actualMins; totBaseM += b.baselineMins;
+        lMin += b.c.linux_min; wMin += b.c.win_min; mMin += b.c.mac_min;
+        return { r, b };
+      });
+      const minsMode = isMinutesOnly();
+      const totSaved = Math.max(0, totBase - totActual);
+      const totSavedM = Math.max(0, totBaseM - totActM);
+      const pct = minsMode ? (totBaseM > 0 ? (totSavedM / totBaseM) * 100 : 0) : (totBase > 0 ? (totSaved / totBase) * 100 : 0);
+      const lv = (OBS.cost_summary && OBS.cost_summary.levers) || { no_postmerge_main: 0, test_item_narrowing: 0, platform_neutral_skip: 0, path_filtered_deploys: 0 };
+
+      document.getElementById("tab-cost").innerHTML = `
+        <section class="grid-4">
+          <div class="card"><div class="muted">${minsMode ? `Runner Minutes Used (${rows.length} Runs)` : `Paid-Tier Equivalent (${rows.length} Runs)`}</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:4px;">${minsMode ? `${totActM}m` : fmtUsd(totActual)}</div><div class="muted">${lMin}m Linux &bull; ${wMin}m Win &bull; ${mMin}m macOS</div></div>
+          <div class="card"><div class="muted">Without Narrowing &amp; Merge Queue</div><div class="mono muted" style="font-size:20px;font-weight:700;margin-top:4px;">${minsMode ? `${totBaseM}m` : fmtUsd(totBase)}</div><div class="muted">Full 3-OS PR + duplicate main runs</div></div>
+          <div class="card" style="border-color:var(--ok);"><div style="color:var(--ok);font-weight:600;">${minsMode ? "Runner Capacity Saved" : "Estimated Compute Saved"}</div><div class="mono" style="font-size:20px;font-weight:700;color:var(--ok);margin-top:4px;">${minsMode ? `${totSavedM}m` : fmtUsd(totSaved)} (${pct.toFixed(1)}%)</div><div class="muted">${minsMode ? "Self-hosted runner capacity freed" : "Free on public GitHub; real cash on private repos"}</div></div>
+          <div class="card">
+            <div class="toolbar"><span class="muted">Rate Card ($/min)</span><div style="display:flex;gap:4px;"><button type="button" id="btnSelfHostedRates" class="btn" style="padding:0.1rem 0.45rem;">Self-Hosted ($0)</button><button type="button" id="btnResetRates" class="btn" style="padding:0.1rem 0.45rem;">GitHub Cloud</button></div></div>
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:0.35rem;margin-top:6px;" class="mono">
+              <label>L<input id="rateL" type="number" step="0.001" value="${rates.linux}" class="inp" style="width:100%;" /></label>
+              <label>W<input id="rateW" type="number" step="0.001" value="${rates.windows}" class="inp" style="width:100%;" /></label>
+              <label>M<input id="rateM" type="number" step="0.001" value="${rates.macos}" class="inp" style="width:100%;" /></label>
+            </div>
+          </div>
+        </section>
+        <section class="grid-2 grid-5-7">
+          <div class="card" style="display:flex;flex-direction:column;gap:0.65rem;">
+            <strong>${minsMode ? "Runner Minutes by Operating System" : "Savings Breakdown by Architectural Lever"}</strong>
+            ${minsMode ? renderBars([
+              { left: "Linux runner minutes", right: `${lMin}m`, val: Math.max(1, lMin), col: "var(--ok)" },
+              { left: "Windows runner minutes", right: `${wMin}m`, val: Math.max(1, wMin), col: "var(--accent)" },
+              { left: "macOS runner minutes", right: `${mMin}m`, val: Math.max(1, mMin), col: "var(--warn)" }
+            ], Math.max(1, lMin, wMin, mMin), "var(--ok)") : renderBars([
+              { left: "1. Zero duplicate test runs on main (queue carries proofs)", right: fmtUsd(lv.no_postmerge_main), val: Math.max(1, lv.no_postmerge_main * 100), col: "var(--accent)" },
+              { left: "2. Skipping unchanged tests & shrinking shard counts", right: fmtUsd(lv.test_item_narrowing), val: Math.max(1, lv.test_item_narrowing * 100), col: "var(--ok)" },
+              { left: "3. Linux-only checks on platform-independent & notes PRs", right: fmtUsd(lv.platform_neutral_skip), val: Math.max(1, lv.platform_neutral_skip * 100), col: "var(--warn)" },
+              { left: "4. Path-filtered deployments (0 runners when unchanged)", right: fmtUsd(lv.path_filtered_deploys), val: Math.max(1, lv.path_filtered_deploys * 100), col: "var(--accent)" }
+            ], Math.max(1, lv.no_postmerge_main * 100, lv.test_item_narrowing * 100), "var(--ok)")}
+          </div>
+          <div class="card">
+            <strong>${minsMode ? "Per-Run Runner Minutes &amp; Capacity Saved" : "Per-Run Runner Minutes &amp; Paid-Tier Cost"}</strong>
+            <div style="overflow-x:auto; margin-top:0.5rem;">
+              <table>
+                <thead><tr><th>Run</th><th>Linux</th><th>Win</th><th>macOS</th><th>${minsMode ? "Total" : "Cost"}</th><th>Saved</th></tr></thead>
+                <tbody>
+                  ${rows.map(({ r, b }) => `
+                    <tr class="clickable" data-jump="${esc(r.id)}">
+                      <td>${esc(r.label)}</td>
+                      <td class="mono">${b.c.linux_min}m</td>
+                      <td class="mono">${b.c.win_min}m</td>
+                      <td class="mono">${b.c.mac_min}m</td>
+                      <td class="mono" style="font-weight:600;">${minsMode ? `${b.actualMins}m` : fmtUsd(b.actual)}</td>
+                      <td class="mono" style="color:var(--ok);">-${minsMode ? `${b.savedMins}m` : fmtUsd(b.saved)} (${b.pct.toFixed(0)}%)</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      `;
+      ["rateL", "rateW", "rateM"].forEach((id) => document.getElementById(id).addEventListener("change", () => {
+        rates.linux = Math.max(0, parseFloat(document.getElementById("rateL").value) || 0);
+        rates.windows = Math.max(0, parseFloat(document.getElementById("rateW").value) || 0);
+        rates.macos = Math.max(0, parseFloat(document.getElementById("rateM").value) || 0);
+        renderCostTab();
+      }));
+      document.getElementById("btnSelfHostedRates").addEventListener("click", () => { rates = { linux: 0, windows: 0, macos: 0 }; renderCostTab(); });
+      document.getElementById("btnResetRates").addEventListener("click", () => { rates = { linux: 0.006, windows: 0.010, macos: 0.062 }; renderCostTab(); });
+      document.querySelectorAll("[data-jump]").forEach((tr) => tr.addEventListener("click", () => {
+        selectedRunId = tr.getAttribute("data-jump"); document.getElementById("selRun").value = selectedRunId; switchTab("runs");
+      }));
+    }
+
+    function renderHealthTab() {
+      const h = OBS.health || { tested_packages: 0, packages_at_100: 0, platform_neutral_packages: 0, shards: {}, schedules: [] };
+      const macSh = (h.shards && h.shards.macos) || [];
+      const winSh = (h.shards && h.shards.windows) || [];
+      document.getElementById("tab-health").innerHTML = `
+        <section class="grid-4">
+          <div class="card"><div class="muted">100% Coverage Packages</div><div class="mono" style="font-size:20px;font-weight:700;color:var(--ok);margin-top:4px;">${h.packages_at_100} / ${h.tested_packages}</div><div class="muted">Line &amp; branch coverage enforced across OS union</div></div>
+          <div class="card"><div class="muted">Platform-Independent Packages</div><div class="mono" style="font-size:20px;font-weight:700;color:var(--accent);margin-top:4px;">${h.platform_neutral_packages} packages</div><div class="muted">Fast Linux-only PR checks; audited on all OSes</div></div>
+          <div class="card"><div class="muted">Scheduled Safety Nets</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:4px;">${(h.schedules || []).length} workflows</div><div class="muted">Off the PR critical path</div></div>
+        </section>
+        <section class="grid-2 grid-6-6">
+          <div class="card" style="display:flex;flex-direction:column;gap:0.65rem;">
+            <strong>Parallel Shard Balance (Latest Multi-OS Run)</strong>
+            ${macSh.length ? renderBars(macSh.map((s) => ({ left: `macOS ${String(s.shard).replace("of", "/")} (${s.items} tests)`, right: fmtMs(s.wall_ms), val: s.wall_ms, col: "var(--warn)" })), Math.max(...macSh.map((s) => s.wall_ms)), "var(--warn)") : "<div class='muted'>No sharded macOS run in current window.</div>"}
+            ${winSh.length ? renderBars(winSh.map((s) => ({ left: `Windows ${String(s.shard).replace("of", "/")} (${s.items} tests)`, right: fmtMs(s.wall_ms), val: s.wall_ms, col: "var(--accent)" })), Math.max(...winSh.map((s) => s.wall_ms)), "var(--accent)") : ""}
+          </div>
+          <div class="card" style="display:flex;flex-direction:column;gap:0.5rem;">
+            <strong>Scheduled Background Workflows</strong>
+            ${(h.schedules || []).map((sc) => `
+              <div class="toolbar" style="padding:0.55rem; border-radius:7px; border:1px solid var(--border); background:var(--bg);">
+                <div><strong>${esc(sc.title)}</strong> <code class="mono muted">(${esc(sc.file)})</code><div class="muted" style="font-size:12px;">${esc(sc.desc)}</div></div>
+                <div style="display:flex; align-items:center; gap:0.4rem;">
+                  <span class="pill pill-ok">${esc(sc.cadence)}</span>
+                  ${ghToken ? `<button type="button" data-disp="${esc(sc.file)}" class="btn" style="padding:0.2rem 0.5rem;">Run now</button>` : ""}
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        </section>
+      `;
+      document.querySelectorAll("[data-disp]").forEach((b) => b.addEventListener("click", () => dispatchWorkflow(b.getAttribute("data-disp"))));
+    }
+
+    function populateRunSelect() {
+      const sel = document.getElementById("selRun");
+      const runs = OBS.runs || [];
+      sel.innerHTML = runs.map((r) => `<option value="${esc(r.id)}">${esc(r.label)}</option>`).join("");
+      if (runs.length && !runs.some((r) => r.id === selectedRunId)) selectedRunId = runs[0].id;
+      sel.value = selectedRunId;
+    }
+
+    function switchTab(tab) {
+      activeTab = tab;
+      ["runs", "queue", "cost", "health"].forEach((t) => document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tab));
+      document.querySelectorAll(".obs-tab").forEach((b) => b.classList.toggle("active", b.getAttribute("data-tab") === tab));
+      if (tab === "runs") renderRunsTab();
+      if (tab === "queue") renderQueueTab();
+      if (tab === "cost") renderCostTab();
+      if (tab === "health") renderHealthTab();
+    }
+
+    async function refreshFromRawRef(silent = false) {
+      const repo = (document.getElementById("inpRepo").value || OBS.repo).trim();
+      const hdr = document.getElementById("hdrGithubLink");
+      hdr.href = forgeRepoUrl(repo);
+      hdr.innerHTML = `${esc(forgeName())} &#8599;`;
+      const st = document.getElementById("syncStatus");
+      if (!silent) st.textContent = `Fetching refs/workshop/observatory/index from ${forgeName()}...`;
+      try {
+        const res = await fetch(forgeRawIndexUrl(repo));
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const fresh = await res.json();
+        if (fresh && Array.isArray(fresh.runs) && fresh.runs.length) {
+          OBS = fresh;
+          rates = Object.assign({ linux: 0, windows: 0, macos: 0 }, (OBS.cost_summary && OBS.cost_summary.rates) || rates);
+          syncAuthUi();
+          populateRunSelect();
+          switchTab(activeTab);
+          st.textContent = `Live ref synced (${fresh.runs.length} runs)`;
+          return;
+        }
+      } catch (_) {}
+      if (!silent) st.textContent = `Showing compiled snapshot (${(OBS.runs || []).length} runs)`;
+    }
+
+    function setAuthCookie(enabled) {
+      try {
+        if (location.hostname === "livery.sh" || location.hostname.endsWith(".livery.sh")) {
+          const sec = location.protocol === "https:" ? "; Secure" : "";
+          const age = enabled ? 31536000 : 0;
+          document.cookie = `livery-obs-auth=${enabled ? "1" : ""}; Domain=.livery.sh; Path=/; Max-Age=${age}; SameSite=Lax${sec}`;
+        }
+      } catch (_) {}
+    }
+
+    function hasReturningAuthCookie() {
+      try {
+        return /(?:^|;\s*)livery-obs-auth=1(?:;|$)/.test(document.cookie);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function persistAuth(token, login) {
+      ghToken = token;
+      ghUser = login;
+      try {
+        if (token) {
+          localStorage.setItem("livery_obs_token", token);
+          localStorage.setItem("livery_obs_user", login);
+          setAuthCookie(true);
+        } else {
+          localStorage.removeItem("livery_obs_token");
+          localStorage.removeItem("livery_obs_user");
+          sessionStorage.removeItem("livery_obs_token");
+          sessionStorage.removeItem("livery_obs_user");
+          setAuthCookie(false);
+        }
+      } catch (_) {}
+    }
+
+    function syncAuthUi() {
+      const fn = forgeName();
+      document.getElementById("authDot").style.background = ghToken ? "var(--ok)" : "var(--muted)";
+      document.getElementById("authLabel").textContent = ghToken ? `@${ghUser || "connected"} (Sign out)` : `Sign in with ${fn}`;
+      const dt = document.getElementById("authDrawerTitle");
+      if (dt) dt.textContent = `${fn} Maintainer Sign-In`;
+      const hdr = document.getElementById("hdrGithubLink");
+      if (hdr) { hdr.href = forgeRepoUrl((document.getElementById("inpRepo").value || OBS.repo).trim()); hdr.innerHTML = `${esc(fn)} &#8599;`; }
+    }
+
+    function startOAuthRedirect() {
+      if (!OBS.oauth_client_id) return false;
+      const redirectUri = encodeURIComponent(location.origin + location.pathname);
+      location.href = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(OBS.oauth_client_id)}&redirect_uri=${redirectUri}&scope=repo,workflow`;
+      return true;
+    }
+
+    async function initAuthOnLoad() {
+      // 1. Handle returning OAuth ?code= callback if present
+      try {
+        const params = new URLSearchParams(location.search);
+        const code = params.get("code");
+        if (code) {
+          params.delete("code");
+          params.delete("state");
+          const clean = location.pathname + (params.toString() ? `?${params}` : "") + location.hash;
+          history.replaceState(null, "", clean);
+          const ex = await fetch("/api/oauth/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code })
+          });
+          if (ex.ok) {
+            const tokData = await ex.json();
+            if (tokData && tokData.access_token) persistAuth(tokData.access_token, ghUser);
+          }
+        }
+      } catch (_) {}
+
+      // 2. Auto-detect & verify saved session on page load
+      if (ghToken) {
+        syncAuthUi();
+        try {
+          const v = await verifyForgeUser(ghToken);
+          if (v.status === 401) {
+            persistAuth("", "");
+          } else if (v.ok) {
+            persistAuth(ghToken, v.login || ghUser || "maintainer");
+          }
+        } catch (_) {}
+        syncAuthUi();
+        switchTab(activeTab);
+        return;
+      }
+
+      // 3. Returning OAuth user whose local token cleared: silently resume via GitHub OAuth
+      if (OBS.oauth_client_id && hasReturningAuthCookie() && !sessionStorage.getItem("livery_obs_silent_tried")) {
+        try { sessionStorage.setItem("livery_obs_silent_tried", "1"); } catch (_) {}
+        startOAuthRedirect();
+      }
+    }
+
+    document.querySelectorAll(".obs-tab").forEach((b) => b.addEventListener("click", () => switchTab(b.getAttribute("data-tab"))));
+    document.getElementById("selRun").addEventListener("change", (e) => { selectedRunId = e.target.value; selectedNodeId = ""; renderRunsTab(); });
+    document.getElementById("btnModeShards").addEventListener("click", () => { diagramMode = "shards"; selectedNodeId = ""; renderRunsTab(); });
+    document.getElementById("btnModeLifecycle").addEventListener("click", () => { diagramMode = "lifecycle"; selectedNodeId = ""; renderRunsTab(); });
+    document.getElementById("btnDimUnused").addEventListener("click", (e) => { showSkipped = !showSkipped; e.currentTarget.textContent = `Show Skipped Steps: ${showSkipped ? "ON" : "OFF"}`; renderRunsTab(); });
+    document.getElementById("btnRefresh").addEventListener("click", () => refreshFromRawRef(false));
+
+    document.getElementById("btnAuth").addEventListener("click", () => {
+      if (ghToken) {
+        persistAuth("", "");
+        syncAuthUi(); switchTab(activeTab);
+      } else if (!startOAuthRedirect()) {
+        document.getElementById("authDrawer").classList.toggle("hidden");
+      }
+    });
+    document.getElementById("btnCancelAuth").addEventListener("click", () => document.getElementById("authDrawer").classList.add("hidden"));
+    document.getElementById("btnSaveToken").addEventListener("click", async () => {
+      const tok = document.getElementById("inpToken").value.trim();
+      if (!tok) return;
+      try {
+        const v = await verifyForgeUser(tok);
+        if (!v.ok) throw new Error(`HTTP ${v.status}`);
+        persistAuth(tok, v.login);
+        document.getElementById("inpToken").value = "";
+        document.getElementById("authDrawer").classList.add("hidden");
+        syncAuthUi(); switchTab(activeTab);
+      } catch (e) {
+        document.getElementById("syncStatus").textContent = `${forgeName()} token verification failed (${e.message})`;
+      }
+    });
+
+    const svgEl = document.getElementById("pipelineSvg");
+    function applyVb() { svgEl.setAttribute("viewBox", `${vb.x.toFixed(1)} ${vb.y.toFixed(1)} ${vb.w.toFixed(1)} ${vb.h.toFixed(1)}`); }
+    function zoomBy(f) { const nw = Math.max(550, Math.min(2200, vb.w * f)), nh = nw * (VB_DEFAULT.h / VB_DEFAULT.w); vb.x += (vb.w - nw) / 2; vb.y += (vb.h - nh) / 2; vb.w = nw; vb.h = nh; applyVb(); }
+    document.getElementById("btnZoomIn").addEventListener("click", () => zoomBy(0.82));
+    document.getElementById("btnZoomOut").addEventListener("click", () => zoomBy(1.22));
+    document.getElementById("btnZoomReset").addEventListener("click", () => { vb = Object.assign({}, VB_DEFAULT); applyVb(); });
+    const vp = document.getElementById("svgViewport");
+    let drag = false, sp = { x: 0, y: 0, vbx: 0, vby: 0 };
+    vp.addEventListener("pointerdown", (e) => { if (e.target.closest(".svg-node")) return; drag = true; vp.style.cursor = "grabbing"; sp = { x: e.clientX, y: e.clientY, vbx: vb.x, vby: vb.y }; });
+    window.addEventListener("pointermove", (e) => { if (!drag) return; const r = svgEl.getBoundingClientRect(); if (!r.width) return; const sc = vb.w / r.width; vb.x = sp.vbx - (e.clientX - sp.x) * sc; vb.y = sp.vby - (e.clientY - sp.y) * sc; applyVb(); });
+    window.addEventListener("pointerup", () => { drag = false; vp.style.cursor = "grab"; });
+
+    syncAuthUi();
+    populateRunSelect();
+    switchTab("runs");
+    initAuthOnLoad();
+    refreshFromRawRef(true);
+  </script>
+</body>
+</html>
