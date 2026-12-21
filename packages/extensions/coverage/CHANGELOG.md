@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.7.0] - 2026-12-21
+
+### Added
+
+- Enforce single global run-mode spelling and annotate task effects by @willemkokke
+- Add extension tags, extensions.livery.sh, and split-pane tools-site by @willemkokke
+- Memoise coverage carry diffs and batch stale blob fetches by @willemkokke
+- Speed up coverage.leg reduction, flat loading, and top-up scoping by @willemkokke
+- CI speed Wave 1 (P1, P3, P5) by @willemkokke
+- CI speed Wave 2 (P2, P4, P6, P7) by @willemkokke
+- Add livery-ci compiler, platform-neutral scoping, and typed GitLab inputs by @willemkokke
+- Compile workflows via livery-ci, add dynamic plan/static/test, and raise forge to 100% coverage by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+
+### Fixed
+
+- Input-driven CI narrowing, honest stamping, and verdict attribution by @willemkokke
+- Paginate GitHub reads, verify gate verdict, and harden coverage honesty by @willemkokke
+- Include [[depends]] test dirs in isolated wheel and verify runs by @willemkokke
+
+### Changed
+
+- Replace _pytest_triggers with standard pytest markers and fix PP1 by @willemkokke
+
 ## [0.6.0] - 2026-12-17
 
 ### Added
