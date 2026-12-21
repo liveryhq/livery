@@ -58,8 +58,8 @@ test = [
     "pyte>=0.8",
     # The suite drives the toolroom bridge, and the playground renders
     # the tools' stubs through the store.
-    "livery-toolroom>=0.15.0",
-    "livery-toolroom-env>=0.5.2",
+    "livery-toolroom>=0.16.0,<0.17.0a0",
+    "livery-toolroom-env>=0.5.3,<0.6.0a0",
 ]
 
 [project.urls]

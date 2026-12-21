@@ -8,7 +8,7 @@ description = "Live project CI, merge queue, runner cost, and schedule health ob
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.21.1"
+floor = "0.22.0"
 
 [[depends]]
 path = "packages/ci"
@@ -18,12 +18,12 @@ floor = "0.1.0"
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.66.0"
+floor = "0.67.0"
 
 [[depends]]
 path = "packages/git"
 kind = "runtime"
-floor = "0.7.0"
+floor = "0.7.1"
 
 [release]
 baseline = "0.1.0"

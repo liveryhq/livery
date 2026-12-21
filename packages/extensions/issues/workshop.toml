@@ -9,27 +9,27 @@ description = "Optional work-tracking extension for the livery workshop: mounts 
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.21.0"
+floor = "0.22.0"
 
 [[depends]]
 path = "packages/extensions/workflow"
 kind = "runtime"
-floor = "0.6.0"
+floor = "0.7.0"
 
 [[depends]]
 path = "packages/forge"
 kind = "runtime"
-floor = "0.15.2"
+floor = "0.16.0"
 
 [[depends]]
 path = "packages/git"
 kind = "runtime"
-floor = "0.7.0"
+floor = "0.7.1"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.66.0"
+floor = "0.67.0"
 
 [coverage]
 # The coverage high-water mark the gate enforces; raise it as the
@@ -43,7 +43,7 @@ name = "workshop.extensions.issues"
 [[depends]]
 path = "packages/toolroom"
 kind = "test"
-floor = "0.15.0"
+floor = "0.16.0"
 
 [ci]
 platform-neutral = true

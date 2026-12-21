@@ -8,57 +8,57 @@ description = "Native Python extension modules built with scikit-build-core and 
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.21.0"
+floor = "0.22.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.66.0"
+floor = "0.67.0"
 
 [[depends]]
 path = "packages/toolroom"
 kind = "runtime"
-floor = "0.15.0"
+floor = "0.16.0"
 
 [[depends]]
 path = "packages/git"
 kind = "runtime"
-floor = "0.7.0"
+floor = "0.7.1"
 
 [[depends]]
 path = "packages/extensions/cpp"
 kind = "runtime"
-floor = "0.1.0"
+floor = "0.2.0"
 
 [[depends]]
 path = "packages/extensions/python"
 kind = "runtime"
-floor = "0.6.0"
+floor = "0.7.0"
 
 [[depends]]
 path = "packages/extensions/cmake"
 kind = "test"
-floor = "0.3.0"
+floor = "0.4.0"
 
 [[depends]]
 path = "packages/extensions/pytest"
 kind = "test"
-floor = "0.7.0"
+floor = "0.8.0"
 
 [[depends]]
 path = "packages/extensions/workflow"
 kind = "test"
-floor = "0.6.0"
+floor = "0.7.0"
 
 [[depends]]
 path = "packages/forge"
 kind = "test"
-floor = "0.15.0"
+floor = "0.16.0"
 
 [[depends]]
 path = "packages/toolroom-env"
 kind = "test"
-floor = "0.5.1"
+floor = "0.5.3"
 
 [coverage]
 floor = 100

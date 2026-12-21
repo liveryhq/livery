@@ -1,0 +1,216 @@
+{
+ "schema": 1,
+ "mined-at": "8f366215eba720cffa44404f1fa48dc9209d3f78",
+ "members": [
+  {
+   "dir": "ci",
+   "name": "livery-ci",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "footman",
+   "name": "livery-footman",
+   "version": "0.67.0"
+  },
+  {
+   "dir": "forge",
+   "name": "livery-forge",
+   "version": "0.16.0"
+  },
+  {
+   "dir": "strongroom",
+   "name": "livery-strongroom",
+   "version": "0.6.1"
+  },
+  {
+   "dir": "toolroom",
+   "name": "livery-toolroom",
+   "version": "0.16.0"
+  },
+  {
+   "dir": "git",
+   "name": "livery-git",
+   "version": "0.7.1"
+  },
+  {
+   "dir": "toolroom-env",
+   "name": "livery-toolroom-env",
+   "version": "0.5.3"
+  },
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.22.0"
+  },
+  {
+   "dir": "extensions/astro",
+   "name": "livery-extensions-astro",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "extensions/cloudflare",
+   "name": "livery-extensions-cloudflare",
+   "version": "0.4.0"
+  },
+  {
+   "dir": "extensions/cpp",
+   "name": "livery-extensions-cpp",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "extensions/launchers",
+   "name": "livery-extensions-launchers",
+   "version": "0.1.1"
+  },
+  {
+   "dir": "extensions/lfs",
+   "name": "livery-extensions-lfs",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/mypy",
+   "name": "livery-extensions-mypy",
+   "version": "0.5.1"
+  },
+  {
+   "dir": "extensions/observatory",
+   "name": "livery-extensions-observatory",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "extensions/pages",
+   "name": "livery-extensions-pages",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "extensions/pyrefly",
+   "name": "livery-extensions-pyrefly",
+   "version": "0.6.0"
+  },
+  {
+   "dir": "extensions/ruff",
+   "name": "livery-extensions-ruff",
+   "version": "0.6.0"
+  },
+  {
+   "dir": "extensions/rumdl",
+   "name": "livery-extensions-rumdl",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "extensions/ssh",
+   "name": "livery-extensions-ssh",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/ty",
+   "name": "livery-extensions-ty",
+   "version": "0.6.0"
+  },
+  {
+   "dir": "extensions/typos",
+   "name": "livery-extensions-typos",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "extensions/workflow",
+   "name": "livery-extensions-workflow",
+   "version": "0.7.0"
+  },
+  {
+   "dir": "extensions/conan",
+   "name": "livery-extensions-conan",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/issues",
+   "name": "livery-extensions-issues",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "extensions/python",
+   "name": "livery-extensions-python",
+   "version": "0.7.0"
+  },
+  {
+   "dir": "extensions/agents",
+   "name": "livery-extensions-agents",
+   "version": "0.2.1"
+  },
+  {
+   "dir": "extensions/coverage",
+   "name": "livery-extensions-coverage",
+   "version": "0.7.0"
+  },
+  {
+   "dir": "extensions/nanobind",
+   "name": "livery-extensions-nanobind",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/cmake",
+   "name": "livery-extensions-cmake",
+   "version": "0.4.0"
+  },
+  {
+   "dir": "extensions/basedpyright",
+   "name": "livery-extensions-basedpyright",
+   "version": "0.7.0"
+  },
+  {
+   "dir": "extensions/changelog",
+   "name": "livery-extensions-changelog",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/clang-format",
+   "name": "livery-extensions-clang-format",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/clang-tidy",
+   "name": "livery-extensions-clang-tidy",
+   "version": "0.3.2"
+  },
+  {
+   "dir": "extensions/docs",
+   "name": "livery-extensions-docs",
+   "version": "0.6.0"
+  },
+  {
+   "dir": "extensions/mkdocstrings",
+   "name": "livery-extensions-mkdocstrings",
+   "version": "0.4.0"
+  },
+  {
+   "dir": "extensions/pytest",
+   "name": "livery-extensions-pytest",
+   "version": "0.8.0"
+  },
+  {
+   "dir": "extensions/queue",
+   "name": "livery-extensions-queue",
+   "version": "0.4.0"
+  },
+  {
+   "dir": "extensions/rust",
+   "name": "livery-extensions-rust",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "extensions/scikit-build-core",
+   "name": "livery-extensions-scikit-build-core",
+   "version": "0.1.1"
+  },
+  {
+   "dir": "lodge",
+   "name": "livery-lodge",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "toolroom-registry",
+   "name": "livery-toolroom-registry",
+   "version": "0.7.0"
+  }
+ ]
+}

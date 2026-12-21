@@ -8,12 +8,12 @@ description = "SSH static-site destination extension for the livery workshop: pu
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.21.0"
+floor = "0.22.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.66.0"
+floor = "0.67.0"
 
 [docs]
 # Inside the workshop's entry of the site's Packages tree.

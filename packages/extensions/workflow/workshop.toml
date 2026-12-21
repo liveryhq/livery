@@ -9,32 +9,32 @@ description = "Trunk-based + pull-request + release-train workflow extension for
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.21.0"
+floor = "0.22.0"
 
 [[depends]]
 path = "packages/forge"
 kind = "runtime"
-floor = "0.15.2"
+floor = "0.16.0"
 
 [[depends]]
 path = "packages/git"
 kind = "runtime"
-floor = "0.7.0"
+floor = "0.7.1"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.66.0"
+floor = "0.67.0"
 
 [[depends]]
 path = "packages/toolroom"
 kind = "runtime"
-floor = "0.15.0"
+floor = "0.16.0"
 
 [[depends]]
 path = "packages/strongroom"
 kind = "test"
-floor = "0.6.0"
+floor = "0.6.1"
 
 [coverage]
 # The coverage high-water mark the gate enforces; raise it as the
@@ -48,7 +48,7 @@ name = "workshop.extensions.workflow"
 [[depends]]
 path = "packages/toolroom-env"
 kind = "test"
-floor = "0.5.2"
+floor = "0.5.3"
 
 [tests]
 selection = "on"

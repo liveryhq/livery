@@ -26,14 +26,14 @@ classifiers = [
 # verification, and small-order key rejection; footman only where a verb
 # runs, through a test extra and the plugin entry.
 dependencies = [
-    "livery-strongroom>=0.6.0,<0.7.0a0",
-    "livery-toolroom>=0.15.0,<0.16.0a0",
+    "livery-strongroom>=0.6.1,<0.7.0a0",
+    "livery-toolroom>=0.16.0,<0.17.0a0",
     "pynacl>=1.5",
 ]
 
 [project.optional-dependencies]
 test = [
-    "livery-footman>=0.66.0",
+    "livery-footman>=0.67.0,<0.68.0a0",
 ]
 
 [project.urls]
