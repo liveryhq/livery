@@ -69,6 +69,7 @@ def test_a_damaged_view_is_named_and_the_repair_views_the_tree_again(
     data, tool = _supplied(tmp_path, monkeypatch)
     whole = ["views: every tool's view is whole"]
     assert [f.what for f in _doctor.doctor(data_dir=data)] == whole
+    tool.parent.chmod(tool.parent.stat().st_mode | stat.S_IWUSR)
     tool.chmod(tool.stat().st_mode | stat.S_IWUSR)
     tool.unlink()
     # The origin is gone: the mend needs nothing from it.
@@ -89,6 +90,7 @@ def test_many_missing_files_are_counted_and_three_named(
     # A view's files are read-only, and Windows refuses to unlink one.
     gone = [tool.parent.parent / "doc" / name for name in "abc"]
     for path in (*gone, tool.parent.parent / "README"):
+        path.parent.chmod(path.parent.stat().st_mode | stat.S_IWUSR)
         path.chmod(path.stat().st_mode | stat.S_IWUSR)
         path.unlink()
     found = _doctor.doctor(data_dir=data)

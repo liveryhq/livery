@@ -33,6 +33,7 @@ export interface ExtensionRecord {
 export const CORE_TAGS: readonly string[] = [
   "python",
   "cpp",
+  "rust",
   "web",
   "markdown",
   "linter",

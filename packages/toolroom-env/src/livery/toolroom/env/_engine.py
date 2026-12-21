@@ -27,6 +27,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import uuid
 from collections.abc import Callable, Iterable
@@ -1005,7 +1006,7 @@ class Store:
             tree = self._objects.collect(
                 scratch,
                 sorted(entry.name for entry in scratch.iterdir()),
-                executable=deployment.entry_points,
+                executable=(*deployment.entry_points, *deployment.executables),
             )
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
@@ -1086,9 +1087,32 @@ class Store:
                 an archive that will not extract, or a declared root
                 the archive lacks.
         """
-        digest = Digest("sha256", deployment.sha256)
-        artifact = self._land(name, version, deployment.url, digest)
-        self._unpack(name, kind, deployment, artifact, into)
+        into.mkdir(parents=True, exist_ok=True)
+        if deployment.components:
+            for comp in deployment.components:
+                comp_digest = Digest("sha256", comp.sha256)
+                comp_artifact = self._land(name, version, comp.url, comp_digest)
+                comp_form = deployment.format or artifact_format(comp.url)
+                with tempfile.TemporaryDirectory(
+                    prefix="component-", dir=into.parent
+                ) as sub:
+                    sub_path = Path(sub) / "tree"
+                    sub_path.mkdir()
+                    self._unpack_archive(
+                        name,
+                        comp_artifact,
+                        sub_path,
+                        url=comp.url,
+                        form=comp_form,
+                        root=comp.root,
+                    )
+                    _merge_tree(sub_path, into)
+            if deployment.root:
+                _hoist_root(name, deployment.root, into)
+        else:
+            digest = Digest("sha256", deployment.sha256)
+            artifact = self._land(name, version, deployment.url, digest)
+            self._unpack(name, kind, deployment, artifact, into)
         members = tuple(sorted(p.relative_to(into).as_posix() for p in into.rglob("*")))
         if exclude:
             _exclude(deployment, into)
@@ -1591,9 +1615,52 @@ class Store:
         scratch.mkdir()
         return scratch
 
+    def _unpack_archive(
+        self,
+        name: str,
+        artifact: Path,
+        into: Path,
+        *,
+        url: str,
+        form: str,
+        root: str,
+    ) -> None:
+        into.mkdir(parents=True, exist_ok=True)
+        if not root:
+            try:
+                unpack(artifact, into, name=_archive_name(url), format=form)
+            except UnpackError as error:
+                raise StoreError(
+                    f"{name}: the archive at {url} will not extract: {error}"
+                ) from None
+            return
+        with tempfile.TemporaryDirectory(prefix="unpack-", dir=into.parent) as sub:
+            raw_dir = Path(sub) / "raw"
+            raw_dir.mkdir()
+            try:
+                unpack(artifact, raw_dir, name=_archive_name(url), format=form)
+            except UnpackError as error:
+                raise StoreError(
+                    f"{name}: the archive at {url} will not extract: {error}"
+                ) from None
+            raw_base = raw_dir.resolve()
+            hoisted = (raw_base / root).resolve()
+            if not hoisted.is_relative_to(raw_base) or hoisted == raw_base:
+                raise StoreError(f"{name}: root {root!r} escapes the install directory")
+            if not hoisted.is_dir():
+                found = (
+                    ", ".join(sorted(p.name for p in raw_dir.iterdir())) or "nothing"
+                )
+                raise StoreError(
+                    f"{name}: the archive has no root {root!r}; it holds {found}"
+                )
+            for member in list(hoisted.iterdir()):
+                shutil.move(str(member), into / member.name)
+
     def _unpack(
         self, name: str, kind: str, deployment: Deployment, artifact: Path, into: Path
     ) -> None:
+        del kind
         base = into.resolve()
         form = deployment.format or artifact_format(deployment.url)
         if form == "file":
@@ -1609,27 +1676,14 @@ class Store:
                     placed.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
                 )
             return
-        try:
-            unpack(artifact, into, name=_archive_name(deployment.url), format=form)
-        except UnpackError as error:
-            raise StoreError(
-                f"{name}: the archive at {deployment.url} will not extract: {error}"
-            ) from None
-        if deployment.root:
-            root = (base / deployment.root).resolve()
-            if not root.is_relative_to(base) or root == base:
-                raise StoreError(
-                    f"{name}: root {deployment.root!r} escapes the install directory"
-                )
-            if not root.is_dir():
-                found = ", ".join(sorted(p.name for p in into.iterdir())) or "nothing"
-                raise StoreError(
-                    f"{name}: the archive has no root {deployment.root!r};"
-                    f" it holds {found}"
-                )
-            for member in list(root.iterdir()):
-                shutil.move(str(member), into)
-            root.rmdir()
+        self._unpack_archive(
+            name,
+            artifact,
+            into,
+            url=deployment.url,
+            form=form,
+            root=deployment.root,
+        )
 
     def _view_of(self, tool_dir: Path) -> ViewRecord | None:
         """The record of the view at *tool_dir*, or None when none was made there."""
@@ -1818,15 +1872,21 @@ class Store:
                 for host, artifact in delta.artifacts.items():
                     if host not in wanted:
                         continue
-                    entries.append(
-                        (
-                            record.name,
-                            delta.version,
-                            host,
-                            artifact.url,
-                            Digest("sha256", artifact.sha256),
-                        )
+                    items = (
+                        tuple((c.url, c.sha256) for c in artifact.components)
+                        if artifact.components
+                        else ((artifact.url, artifact.sha256),)
                     )
+                    for item_url, item_sha in items:
+                        entries.append(
+                            (
+                                record.name,
+                                delta.version,
+                                host,
+                                item_url,
+                                Digest("sha256", item_sha),
+                            )
+                        )
         results: list[Fetched | None] = [None] * len(entries)
         unique_missing: dict[Digest, tuple[int, str, str, str]] = {}
         duplicate_missing: list[tuple[int, str, str, str, Digest]] = []
@@ -1882,6 +1942,46 @@ class Store:
 # --- helpers -----------------------------------------------------------------
 
 
+def _merge_tree(source: Path, destination: Path) -> None:
+    """Deterministically overlay *source* onto *destination* directory-by-directory."""
+    for item in sorted(source.iterdir(), key=lambda p: p.name):
+        target = destination / item.name
+        if item.is_dir() and not item.is_symlink():
+            if target.is_symlink() or target.is_file():
+                target.unlink()
+            target.mkdir(parents=True, exist_ok=True)
+            _merge_tree(item, target)
+        else:
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            elif target.is_symlink() or target.exists():
+                target.unlink()
+            shutil.move(str(item), str(target))
+
+
+def _hoist_root(name: str, root_rel: str, into: Path) -> None:
+    """Hoist *root_rel* inside *into* to *into*'s top level, discarding siblings."""
+    base = into.resolve()
+    hoisted = (base / root_rel).resolve()
+    if not hoisted.is_relative_to(base) or hoisted == base:
+        raise StoreError(f"{name}: root {root_rel!r} escapes the install directory")
+    if not hoisted.is_dir():
+        found = ", ".join(sorted(p.name for p in into.iterdir())) or "nothing"
+        raise StoreError(
+            f"{name}: the archive has no root {root_rel!r}; it holds {found}"
+        )
+    with tempfile.TemporaryDirectory(prefix="hoist-", dir=into.parent) as sub:
+        staged = Path(sub) / "kept"
+        shutil.move(str(hoisted), str(staged))
+        for item in list(into.iterdir()):
+            if item.is_dir() and not item.is_symlink():
+                shutil.rmtree(item)
+            else:
+                item.unlink()
+        for member in list(staged.iterdir()):
+            shutil.move(str(member), into / member.name)
+
+
 def _archive_name(url: str) -> str:
     return url.rsplit("/", 1)[-1].lower()
 
@@ -1907,34 +2007,41 @@ def _exclude(deployment: Deployment, into: Path) -> None:
 def _require_entry_points(
     name: str, version: str, host: str, deployment: Deployment, into: Path
 ) -> None:
-    """Refuse an entry point the extracted tree does not carry, naming it whole."""
+    """Refuse an entry point or internal executable the extracted tree lacks."""
     base = into.resolve()
-    for entry in deployment.entry_points:
-        target = (base / entry).resolve()
-        if not target.is_relative_to(base) or target == base:
-            raise StoreError(
-                f"{name} {version} on {host}: entry point {entry!r} escapes the"
-                " install directory"
-            )
-        if not target.is_file():
-            raise StoreError(
-                f"{name} {version} on {host}: the declared entry point"
-                f" {entry!r} is not in the extracted tree; the record's"
-                " annotation and the artifact disagree"
-            )
+    for label, paths in (
+        ("entry point", deployment.entry_points),
+        ("executable", deployment.executables),
+    ):
+        for entry in paths:
+            target = (base / entry).resolve()
+            if not target.is_relative_to(base) or target == base:
+                raise StoreError(
+                    f"{name} {version} on {host}: {label} {entry!r} escapes the"
+                    " install directory"
+                )
+            if not target.is_file():
+                raise StoreError(
+                    f"{name} {version} on {host}: the declared {label}"
+                    f" {entry!r} is not in the extracted tree; the record's"
+                    " annotation and the artifact disagree"
+                )
 
 
 def _annotate_modes(deployment: Deployment, into: Path) -> None:
     """Leave the executable bit to the annotation alone.
 
-    `collect` marks every declared entry point executable on every
-    platform; every other file loses the bit the extractor happened
-    to give it, so one archive lands one tree digest wherever it is
-    extracted. On Windows the bit does not exist and nothing moves.
+    `collect` marks every declared entry point and internal executable
+    executable on every platform; every other file loses the bit the
+    extractor happened to give it, so one archive lands one tree digest
+    wherever it is extracted. On Windows the bit does not exist and
+    nothing moves.
     """
     if sys.platform == "win32":
         return
-    declared = {into / entry for entry in deployment.entry_points}
+    declared = {
+        into / entry for entry in (*deployment.entry_points, *deployment.executables)
+    }
     for path in into.rglob("*"):
         if path.is_symlink() or not path.is_file() or path in declared:
             continue

@@ -351,6 +351,10 @@ def view(
         entries.append(ViewEntry(path, rung, entry.digest, executable=entry.executable))
     for path, link in plan.links:
         entries.append(_make_link(at, path, link))
+    if not writable and os.name == "posix":
+        for directory in reversed(plan.directories):
+            os.chmod(at / directory, 0o555)
+        os.chmod(at, 0o555)
     record = ViewRecord(
         new_view_id(),
         tree_digest,
@@ -510,6 +514,11 @@ def drop_view(store: Store, view_id: str) -> DropReport:
         return DropReport((), (f"{root}: the view's directory is already gone",))
     removed: list[str] = []
     left: list[str] = []
+    if os.name == "posix":
+        for directory in (".", *record.directories):
+            dir_path = root / directory
+            if dir_path.is_dir() and not dir_path.is_symlink():
+                os.chmod(dir_path, 0o700)
     for entry in record.entries:
         path = root / entry.path
         if entry.rung == "parked" or not _lexists(path):

@@ -360,3 +360,101 @@ def test_a_c_or_cpp_package_names_no_module(tmp_path: Path) -> None:
 
 
 # --- the loop -------------------------------------------------------------------
+
+
+def test_cpp_public_exports_and_windows_msvc_toolchain_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`livery.extensions.cpp` exports `toolchain_env` and `vswhere_path` cleanly."""
+    from types import SimpleNamespace
+
+    import livery.extensions.cpp as cpp
+    import livery.footman as footman
+    from livery.extensions.cpp import _toolchain
+
+    assert cpp.__version__
+    assert set(cpp.__all__) == {"__version__", "toolchain_env", "vswhere_path"}
+    assert callable(cpp.toolchain_env)
+    assert callable(cpp.vswhere_path)
+    assert not hasattr(cpp, "nope")
+
+    # Real platform branch before monkeypatching _on_windows.
+    _toolchain._cached_msvc_env.cache_clear()
+    monkeypatch.setenv("CXX", "c++")
+    assert cpp.toolchain_env()["CXX"] == "c++"
+
+    # Off Windows (or when CXX is already set), toolchain_env returns os.environ copy.
+    _toolchain._cached_msvc_env.cache_clear()
+    monkeypatch.setattr(_toolchain, "_on_windows", lambda: False)
+    env_posix = cpp.toolchain_env()
+    assert isinstance(env_posix, dict)
+
+    _toolchain._cached_msvc_env.cache_clear()
+    monkeypatch.setattr(_toolchain, "_on_windows", lambda: True)
+    monkeypatch.setenv("CXX", "clang++")
+    assert cpp.toolchain_env()["CXX"] == "clang++"
+
+    # On Windows without CXX: cl already on PATH skips vswhere.
+    monkeypatch.delenv("CXX", raising=False)
+    _toolchain._cached_msvc_env.cache_clear()
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda name, path=None: "C:/VC/cl.exe" if name == "cl" else None,
+    )
+    entered_cl = cpp.toolchain_env()
+    assert entered_cl["CXX"] == "cl" and entered_cl["CC"]
+
+    # vswhere_path honours PROGRAMFILES(X86), ProgramFiles(x86), and fallback.
+    assert "pf1" in str(cpp.vswhere_path({"PROGRAMFILES(X86)": str(tmp_path / "pf1")}))
+    assert "pf2" in str(cpp.vswhere_path({"ProgramFiles(x86)": str(tmp_path / "pf2")}))
+    assert "Program Files (x86)" in str(cpp.vswhere_path({}))
+
+    # Missing vswhere.exe refuses naming vswhere.
+    monkeypatch.setattr("shutil.which", lambda *_a, **_k: None)
+    monkeypatch.setenv("PROGRAMFILES(X86)", str(tmp_path / "missing-pf"))
+    _toolchain._cached_msvc_env.cache_clear()
+    with pytest.raises(Failed, match="vswhere"):
+        cpp.toolchain_env()
+
+    # Create vswhere.exe; test vswhere OSError/empty output refusal.
+    vswhere = cpp.vswhere_path({"PROGRAMFILES(X86)": str(tmp_path / "pf")})
+    vswhere.parent.mkdir(parents=True)
+    vswhere.write_text("", encoding="utf-8")
+    monkeypatch.setenv("PROGRAMFILES(X86)", str(tmp_path / "pf"))
+
+    def raise_oserror(*_a: object, **_k: object) -> object:
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr(footman, "run", raise_oserror)
+    _toolchain._cached_msvc_env.cache_clear()
+    with pytest.raises(Failed, match="no Visual Studio installation"):
+        cpp.toolchain_env()
+
+    # vswhere succeeds, cmd.exe raises OSError -> missing VCTOOLSINSTALLDIR refusal.
+    vs_root = tmp_path / "VS"
+
+    def run_cmd_fails(argv: list[str], **_k: object) -> object:
+        if Path(argv[0]).name == "vswhere.exe":
+            return SimpleNamespace(code=0, stdout=f"{vs_root}\n")
+        raise OSError("cmd failed")
+
+    monkeypatch.setattr(footman, "run", run_cmd_fails)
+    _toolchain._cached_msvc_env.cache_clear()
+    with pytest.raises(Failed, match="VCToolsInstallDir"):
+        cpp.toolchain_env()
+
+    # vswhere + cmd.exe succeed (including blank/hidden cmd lines) -> entered env!
+    def run_ok(argv: list[str], **_k: object) -> object:
+        if Path(argv[0]).name == "vswhere.exe":
+            return SimpleNamespace(code=0, stdout=f"{vs_root}\n")
+        return SimpleNamespace(
+            code=0,
+            stdout="=C:=C:\\\nNOSEP\nVCToolsInstallDir=C:\\VS\\VC\nPATH=C:\\VS\\bin\n",
+        )
+
+    monkeypatch.setattr(footman, "run", run_ok)
+    _toolchain._cached_msvc_env.cache_clear()
+    entered_vs = cpp.toolchain_env()
+    assert entered_vs["VCTOOLSINSTALLDIR"] == "C:\\VS\\VC"
+    assert entered_vs["CC"] == "cl" and entered_vs["CXX"] == "cl"
+    _toolchain._cached_msvc_env.cache_clear()

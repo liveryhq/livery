@@ -1,0 +1,3 @@
+{"name": "abi3audit", "description": "Audits Python wheels and shared objects for ABI3 compliance", "kind": "pypi", "min_version": "", "hosts": []}
+{"version": "0.0.26", "date": "2026-01-23", "artifacts": {}, "read": {"platforms": ["Linux", "Windows", "macOS"], "extractor": 3, "help": "Audits Python wheels and shared objects for ABI3 compliance"}}
+{"verb": "", "help": "Audits Python wheels and shared objects for ABI3 compliance", "wraps": false, "positional": "any", "lead": ""}

@@ -106,6 +106,7 @@ _BUILTIN_LAYOUT: dict[str, Any] = {
     "file": "",
     "format": "",
     "entry_points": (),
+    "executables": (),
     "paths": (),
     "env": {},
     "shims": {},

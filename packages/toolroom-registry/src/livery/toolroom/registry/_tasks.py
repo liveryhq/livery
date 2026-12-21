@@ -1100,6 +1100,10 @@ def verify_host(
             )
             continue
         entry = ensured.tool_dir / ensured.deployment.entry_points[0]
+        before_tree = {
+            p.relative_to(ensured.tool_dir).as_posix()
+            for p in ensured.tool_dir.rglob("*")
+        }
         flag = driver.probe_flag or driver.help_flag
         try:
             code, tail = (run or _run_entry)([str(entry), flag])
@@ -1133,7 +1137,26 @@ def verify_host(
                 )
             )
             continue
-        if driver.source == "manual":
+        spec = None
+        if driver.source != "manual":
+            with _bin_on_path(entry.parent):
+                spec = (extract or _extract)(driver)
+        after_tree = {
+            p.relative_to(ensured.tool_dir).as_posix()
+            for p in ensured.tool_dir.rglob("*")
+        }
+        strays = sorted(after_tree - before_tree)
+        if strays:
+            checks.append(
+                HostCheck(
+                    driver.key,
+                    version,
+                    "failed",
+                    f"tool wrote stray file(s) in tool_dir: {', '.join(strays)}",
+                )
+            )
+            continue
+        if spec is None:
             checks.append(
                 HostCheck(
                     driver.key,
@@ -1143,8 +1166,6 @@ def verify_host(
                 )
             )
             continue
-        with _bin_on_path(entry.parent):
-            spec = (extract or _extract)(driver)
         if not _describes_itself(spec):
             checks.append(
                 HostCheck(

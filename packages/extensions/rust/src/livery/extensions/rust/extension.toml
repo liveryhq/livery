@@ -1,0 +1,55 @@
+# Rust: language categories, pinned stable toolchain from toolroom,
+# host linker discovery through cpp, and Cargo home placement.
+
+[extension]
+description = "Rust as a language and Cargo toolchain: source and test file categories, pinned toolroom toolchain receipt, host linker check, and Cargo home placement."
+tags = ["rust", "build"]
+api-version = 1
+requires = ["cpp"]
+
+# The pinned stable Rust sysroot (rustc, cargo, rustdoc, rustfmt,
+# clippy, and host rust-std) comes from toolroom.lock.
+[toolroom]
+requires = ["rust"]
+
+# Cargo's registry and git caches live in a job-local directory whenever
+# the workshop names {place} (CI jobs, loop passes, scale fixtures), and
+# stay at Cargo's default on a developer desk.
+[env.CARGO_HOME]
+value = "{place}/cargo"
+always = true
+doc = "cargo's registry and git caches live per CI job, loop pass and scale fixture when {place} is named"
+
+# Declarative CI cache metadata for Cargo's job-local home directory.
+[ci.cache]
+key-prefix = "cargo"
+path = "{place}/cargo"
+hash-files = ["Cargo.lock"]
+
+# What a Rust package's paths are to it: integration tests and
+# benchmarks, their support files, and crate sources + build script.
+[categories]
+test = ["tests/**/*.rs", "benches/**/*.rs"]
+test-support = ["tests/**", "benches/**"]
+source = ["src/**", "build.rs"]
+
+# A pure Rust crate names no Python import module.
+[queries]
+module-roots = "livery.extensions.rust._toolchain:module_roots"
+public-modules = "livery.extensions.rust._toolchain:public_modules"
+
+# Workspace-level [toolchain.rust] settings in root workshop.toml.
+[contract.root.toolchain.rust]
+types = ["table"]
+doc = "pinned stable Rust toolchain settings for the workspace"
+
+[contract.root.toolchain.rust.targets]
+types = ["strs"]
+doc = "additional compilation targets beyond the host triple (for example wasm32-wasip2)"
+
+# Verify no rustup override files exist, check the host linker via cpp,
+# probe rustc -vV / cargo -V, and write .workshop/receipts/toolchain/rust.json.
+[phases.sync.rust]
+main = "livery.extensions.rust._toolchain:sync_toolchain"
+extensions = ["rust"]
+before-venv = true

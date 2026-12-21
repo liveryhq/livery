@@ -37,7 +37,7 @@ arguments and, where the step observes something, an `expect`.
 | `groups` | `expect` (bound group names) | the groups begun and not committed, exactly these |
 | `pin`, `unpin` | `name`, `digest` (pin only), `expect` (unpin only) | root a digest under `pins/`, or drop the pin; unpin's `expect` is `ok` or `conflict` |
 | `sweep` | `expect_removed` (names), optional `begin_during` (a name) | sweep; with `begin_during`, a publish of that target begins between marking and deleting |
-| `view` | `tree` (a name), `at` (a directory name), `as`, optional `expect` | fill the directory from the tree and bind the record to `as`; `expect` is a refusal such as `erased` |
+| `view` | `tree` (a name), `at` (a directory name), `as`, optional `writable` (a boolean), optional `expect` | fill the directory from the tree and bind the record to `as`; `expect` is a refusal such as `erased` |
 | `entry` | `view`, `path`, `expect_rung` (a list) | the recorded rung of one entry is one of the listed |
 | `collect` | `at`, `declared` (paths), optional `executable` (paths), `expect` (a name) | collect the declared paths, the named ones executable, and compare the tree's digest |
 | `drop-view` | `view`, `expect_left` (lines) | drop the view; what it left, exactly these lines |

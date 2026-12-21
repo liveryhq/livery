@@ -259,6 +259,15 @@ def _check_tree(
                     f"entry point {entry!r} is not a file in the tree",
                 )
             )
+    for exe in deployment.executables:
+        if not (into / exe).is_file():
+            found.append(
+                Finding(
+                    "entry-points",
+                    host,
+                    f"executable {exe!r} is not a file in the tree",
+                )
+            )
     for directory in deployment.paths:
         if not (into / directory).is_dir():
             found.append(
@@ -311,7 +320,11 @@ def _check_tree(
                     f"exclusion {pattern!r} matches nothing in the tree",
                 )
             )
-    declared = set(deployment.entry_points) | set(deployment.shims)
+    declared = (
+        set(deployment.entry_points)
+        | set(deployment.executables)
+        | set(deployment.shims)
+    )
     for directory in deployment.paths:
         base = into / directory
         if not base.is_dir():

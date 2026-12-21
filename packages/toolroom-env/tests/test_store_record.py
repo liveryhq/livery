@@ -569,6 +569,7 @@ def test_the_schema_names_the_three_lines_and_exports(tmp_path: Path) -> None:
         "file",
         "format",
         "entry_points",
+        "executables",
         "paths",
         "env",
         "shims",
@@ -873,6 +874,126 @@ def test_layout_containment_env_keys_and_allowed_origins_boundaries() -> None:
                     ),
                 ),
             )
+
+
+def test_multi_component_artifacts_and_internal_executables_round_trip() -> None:
+    """Multi-archive component overlays and internal executables validate and resolve."""
+    from livery.toolroom.env import Component
+
+    with pytest.raises(RecordError, match=r"not 64 lowercase hex digits"):
+        Component("https://example.test/a.tar.xz", "BAD")
+    with pytest.raises(RecordError, match=r"component without a url"):
+        Component("", SHA)
+    with pytest.raises(RecordError, match=r"comp: no sha256"):
+        Component.from_json({"url": "https://example.test/a.tar.xz"}, where="comp")
+    with pytest.raises(RecordError, match=r"comp: component sha256"):
+        Component.from_json(
+            {"url": "https://example.test/a.tar.xz", "sha256": "BAD"}, where="comp"
+        )
+
+    c1 = Component(
+        "https://example.test/dist/rustc-1.0.0.tar.xz", SHA, "rustc-{version}"
+    )
+    c2 = Component("https://example.test/dist/cargo-1.0.0.tar.xz", "b" * 64)
+    assert c1.to_json() == {
+        "url": "https://example.test/dist/rustc-1.0.0.tar.xz",
+        "sha256": SHA,
+        "root": "rustc-{version}",
+    }
+    assert c2.to_json() == {
+        "url": "https://example.test/dist/cargo-1.0.0.tar.xz",
+        "sha256": "b" * 64,
+    }
+
+    with pytest.raises(RecordError, match=r"cannot be combined with top-level url"):
+        Artifact.from_json(
+            {"url": c1.url, "sha256": SHA, "components": [c1.to_json()]}, where="art"
+        )
+    with pytest.raises(RecordError, match=r"components must be a non-empty list"):
+        Artifact.from_json({"components": []}, where="art")
+
+    single = Artifact(c2.url, c2.sha256)
+    assert single.urls == (c2.url,)
+
+    overlay = Artifact.from_json(
+        {"components": [c1.to_json(), c2.to_json()]}, where="art"
+    )
+    assert overlay.components == (c1, c2)
+    assert overlay.urls == (c1.url, c2.url)
+    assert overlay.to_json() == {"components": [c1.to_json(), c2.to_json()]}
+    # Mutating any component URL, sha256, or root changes the composite sha256.
+    mutated = Artifact.from_json(
+        {"components": [c1.to_json(), {**c2.to_json(), "root": "cargo"}]}, where="art"
+    )
+    assert mutated.sha256 != overlay.sha256
+
+    raw_record = (
+        '{"name":"rust","kind":"download","hosts":["linux-x64"],'
+        '"allowed-origins":["https://example.test/dist/"],'
+        '"layout":{"entry_points":["bin/rustc","bin/cargo"],'
+        '"executables":["lib/rustlib/bin/rust-lld"],"paths":["bin"]}}\n'
+        '{"version":"1.0.0","date":"2026-01-01","artifacts":{"linux-x64":'
+        + json.dumps(overlay.to_json())
+        + "}}\n"
+    )
+    rec = Record.parse(raw_record, where="rust.jsonl")
+    dep = resolve(rec, "1.0.0", "linux-x64")
+    assert dep.executables == ("lib/rustlib/bin/rust-lld",)
+    assert dep.components[0].root == "rustc-1.0.0"
+    assert dep.components[1].root == ""
+    dep_json = dep.to_json()
+    assert dep_json["executables"] == ["lib/rustlib/bin/rust-lld"]
+    assert len(dep_json["components"]) == 2
+    assert Deployment.from_json(dep_json, where="dep") == dep
+    assert "Component" in schema()["$defs"]
+
+    # Refusals on Deployment.from_json and Record validation for components & executables.
+    with pytest.raises(RecordError, match=r"components must be a non-empty list"):
+        Deployment.from_json({**dep_json, "components": []}, where="dep")
+    with pytest.raises(RecordError, match=r"components\[0\]\.root"):
+        Deployment.from_json(
+            {
+                **dep_json,
+                "components": [{**c1.to_json(), "root": "../escape"}],
+            },
+            where="dep",
+        )
+    with pytest.raises(RecordError, match=r"executables"):
+        Deployment.from_json({**dep_json, "executables": ["../escape"]}, where="dep")
+    with pytest.raises(RecordError, match=r"already declared in entry_points"):
+        Deployment.from_json({**dep_json, "executables": ["bin/rustc"]}, where="dep")
+
+    # Multi-component record refusals: allowed-origins on 2nd component, bare file, non-archive.
+    evil_comp = Component("https://evil.test/cargo.tar.xz", "b" * 64)
+    evil_art = Artifact.from_json(
+        {"components": [c1.to_json(), evil_comp.to_json()]}, where="art"
+    )
+    with pytest.raises(RecordError, match=r"outside allowed-origins"):
+        Record(
+            "bad",
+            hosts=("linux-x64",),
+            allowed_origins=("https://example.test/dist/",),
+            layout=Layout(entry_points=("bin/rustc",), paths=("bin",)),
+            deltas=(RecordDelta(1, "1.0.0", artifacts={"linux-x64": evil_art}),),
+        )
+    with pytest.raises(RecordError, match=r"not a bare file"):
+        Record(
+            "bad",
+            hosts=("linux-x64",),
+            layout=Layout(
+                file="rustc", format="file", entry_points=("rustc",), paths=(".",)
+            ),
+            deltas=(RecordDelta(1, "1.0.0", artifacts={"linux-x64": overlay}),),
+        )
+    raw_bin = Component("https://example.test/dist/raw.bin", "b" * 64)
+    bin_art = Artifact.from_json({"components": [raw_bin.to_json()]}, where="art")
+    with pytest.raises(RecordError, match=r"not a zip or tar archive"):
+        Record(
+            "bad",
+            hosts=("linux-x64",),
+            layout=Layout(entry_points=("bin/rustc",), paths=("bin",)),
+            deltas=(RecordDelta(1, "1.0.0", artifacts={"linux-x64": bin_art}),),
+        )
 
 
 # --- this repository's records ------------------------------------------------

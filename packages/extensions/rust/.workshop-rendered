@@ -1,0 +1,14 @@
+{
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/rust/__init__.py",
+    "src/livery/extensions/rust/py.typed",
+    "tests/test_rust_package.py"
+  ],
+  "cliff.toml": "992808ac9f7a9414f1dfcdd98fb0e6926d334ca59d2cd38b70716416f21ef369"
+}

@@ -499,6 +499,10 @@ types = ["str"]
 values = ["closure", "tree", "never"]
 doc = "fallback invalidation scope for unrecorded pytest items whose child process lost the observer hook: closure (default: package tree plus transitive declared dependencies excluding tests and docs, root lock and config, and installed distributions; full tree for root tests), tree (full workspace tree), or never (always re-run unrecorded items)"
 
+[contract.root.toolchain]
+types = ["table"]
+doc = "pinned language toolchain settings declared by mounted language extensions"
+
 [contract.root.workspace]
 types = ["table"]
 doc = "the workspace's identity and stack: its name, description, namespace, authors, extensions and hosts"

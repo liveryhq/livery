@@ -68,6 +68,7 @@ def test_the_public_surface_is_pinned() -> None:
         "Artifact",
         "Catalogue",
         "CatalogueError",
+        "Component",
         "DamagedView",
         "DelegatedKey",
         "Delta",

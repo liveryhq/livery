@@ -458,6 +458,7 @@ def test_an_install_lands_extracts_hoists_collects_and_views(
     # ref and the record checks and still answers present, the audit
     # names the path, and the resupply makes the view whole again. The
     # view's file is read-only, and Windows refuses to unlink one.
+    tool.parent.chmod(tool.parent.stat().st_mode | stat.S_IWUSR)
     tool.chmod(tool.stat().st_mode | stat.S_IWUSR)
     tool.unlink()
     assert store.probe(spec, spec.versions[-1]) is not None
@@ -2422,3 +2423,157 @@ def test_cache_dirs_exclude_tools_and_offline_rematerialises_view_from_objects(
     recovered = online.ensure(spec, spec.versions[-1])
     assert recovered.installed
     assert exe_path.read_bytes() == b"#!/bin/sh\necho hi\n"
+
+
+def test_multi_component_overlay_install_executables_link_and_fetch(
+    home: Home,
+    origin: dict[str, bytes],
+    tmp_path: Path,
+) -> None:
+    """Multi-archive component overlays merge trees, keep executables, and mirror."""
+    from livery.toolroom.env import Component
+
+    rustc_tar = make_tar(
+        {
+            "rustc-1.0.0/install.sh": b"#!/bin/sh\nexit 1\n",
+            "rustc-1.0.0/rustc/bin/rustc" + EXE: b"#!/bin/sh\necho rustc\n",
+            "rustc-1.0.0/rustc/lib/rustlib/bin/rust-lld" + EXE: b"#!/bin/sh\n",
+            "rustc-1.0.0/rustc/lib/note.txt": b"old",
+        },
+        executable=(
+            "rustc-1.0.0/install.sh",
+            "rustc-1.0.0/rustc/bin/rustc" + EXE,
+            "rustc-1.0.0/rustc/lib/rustlib/bin/rust-lld" + EXE,
+            "rustc-1.0.0/rustc/lib/note.txt",
+        ),
+    )
+    cargo_zip = make_zip(
+        {
+            "cargo-1.0.0/cargo/bin/cargo" + EXE: b"#!/bin/sh\necho cargo\n",
+            "cargo-1.0.0/cargo/lib/note.txt": b"merged",
+        },
+        executable=("cargo-1.0.0/cargo/bin/cargo" + EXE,),
+    )
+    u1 = "https://origin.test/dist/rustc-1.0.0.tar.gz"
+    u2 = "https://origin.test/dist/cargo-1.0.0.zip"
+    origin[u1] = rustc_tar
+    origin[u2] = cargo_zip
+
+    c1 = Component(u1, sha(rustc_tar), "rustc-{version}/rustc")
+    c2 = Component(u2, sha(cargo_zip), "cargo-{version}/cargo")
+    art = Artifact.from_json({"components": [c1.to_json(), c2.to_json()]}, where="art")
+    spec = Record(
+        "rust",
+        hosts=(HOST,),
+        layout=Layout(
+            entry_points=(f"bin/rustc{EXE}", f"bin/cargo{EXE}"),
+            executables=(f"lib/rustlib/bin/rust-lld{EXE}",),
+            paths=("bin",),
+        ),
+        deltas=(RecordDelta(1, "1.0.0", "", {HOST: art}),),
+    )
+
+    store = Store(home, host=HOST)
+    ensured = store.ensure(spec, "1.0.0")
+    assert ensured.installed
+    # Outer install.sh wrapper sibling was discarded by nested component root hoisting.
+    assert not (ensured.tool_dir / "install.sh").exists()
+    assert (ensured.tool_dir / "lib" / "note.txt").read_bytes() == b"merged"
+    rustc_bin = ensured.tool_dir / "bin" / f"rustc{EXE}"
+    cargo_bin = ensured.tool_dir / "bin" / f"cargo{EXE}"
+    lld_bin = ensured.tool_dir / "lib" / "rustlib" / "bin" / f"rust-lld{EXE}"
+    assert rustc_bin.is_file() and cargo_bin.is_file() and lld_bin.is_file()
+    if os.name == "posix":
+        assert rustc_bin.stat().st_mode & stat.S_IXUSR
+        assert lld_bin.stat().st_mode & stat.S_IXUSR
+        assert not (
+            (ensured.tool_dir / "lib" / "note.txt").stat().st_mode & stat.S_IXUSR
+        )
+
+    # Store.link exposes entry_points in bin_dir, NOT internal executables.
+    bin_dir = tmp_path / "linked-bin"
+    linked = store.link([ensured], bin_dir)
+    assert {p.name for p in linked} == {f"rustc{EXE}", f"cargo{EXE}"}
+    assert not (bin_dir / f"rust-lld{EXE}").exists()
+
+    # Store.fetch mirrors every component archive of a multi-component record.
+    fetched = store.fetch([spec], into=tmp_path / "mirror", hosts=(HOST,))
+    assert len(fetched) == 2
+    assert {f.digest.encoded for f in fetched} == {sha(rustc_tar), sha(cargo_zip)}
+
+    # Deployment-level root hoisting on a multi-component overlay + error branches.
+    sub_zip = make_zip({"inner/bin/t" + EXE: b"#!/bin/sh\n"})
+    u_sub = "https://origin.test/dist/sub.zip"
+    origin[u_sub] = sub_zip
+    sub_art = Artifact.from_json(
+        {"components": [Component(u_sub, sha(sub_zip)).to_json()]}, where="art"
+    )
+    hoisted_spec = Record(
+        "subtool",
+        hosts=(HOST,),
+        layout=Layout(root="inner", entry_points=(f"bin/t{EXE}",), paths=("bin",)),
+        deltas=(RecordDelta(1, "1.0.0", "", {HOST: sub_art}),),
+    )
+    ensured_sub = store.ensure(hoisted_spec, "1.0.0")
+    assert (ensured_sub.tool_dir / "bin" / f"t{EXE}").is_file()
+
+    # Missing executable in archive is refused.
+    bad_exe_spec = Record(
+        "badexe",
+        hosts=(HOST,),
+        layout=Layout(
+            root="inner",
+            entry_points=(f"bin/t{EXE}",),
+            executables=("lib/missing",),
+            paths=("bin",),
+        ),
+        deltas=(RecordDelta(1, "1.0.0", "", {HOST: sub_art}),),
+    )
+    with pytest.raises(StoreError, match=r"declared executable 'lib/missing' is not"):
+        store.ensure(bad_exe_spec, "1.0.0")
+
+
+def test_merge_tree_and_hoist_root_edge_cases(home: Home, tmp_path: Path) -> None:
+    """_merge_tree, _hoist_root, and _unpack_archive refuse bad archives and roots."""
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    # File replaced by directory and directory replaced by file during overlay merge.
+    (dst / "become_dir").write_text("file")
+    (dst / "become_file").mkdir()
+    (dst / "become_file" / "old").write_text("x")
+    (src / "become_dir").mkdir()
+    (src / "become_dir" / "child").write_text("ok")
+    (src / "become_file").write_text("new")
+    _engine._merge_tree(src, dst)
+    assert (dst / "become_dir" / "child").read_text() == "ok"
+    assert (dst / "become_file").read_text() == "new"
+    (dst / "sibling_file").write_text("drop")
+    (dst / "sibling_dir").mkdir()
+    (dst / "sibling_dir" / "sub").write_text("drop")
+    _engine._hoist_root("t", "become_dir", dst)
+    assert (dst / "child").read_text() == "ok"
+    assert not (dst / "sibling_file").exists()
+    assert not (dst / "sibling_dir").exists()
+
+    with pytest.raises(StoreError, match=r"escapes the install directory"):
+        _engine._hoist_root("t", "../outside", dst)
+    with pytest.raises(StoreError, match=r"has no root 'nope'"):
+        _engine._hoist_root("t", "nope", dst)
+
+    store = Store(home, host=HOST)
+    bad_file = tmp_path / "bad.zip"
+    bad_file.write_bytes(b"not a zip")
+    into = tmp_path / "into"
+    into.mkdir()
+    with pytest.raises(StoreError, match=r"will not extract"):
+        store._unpack_archive(
+            "t", bad_file, into, url="https://x/bad.zip", form="zip", root="sub"
+        )
+    good_file = tmp_path / "good.zip"
+    good_file.write_bytes(make_zip({"top/a": b"1"}))
+    with pytest.raises(StoreError, match=r"escapes the install directory"):
+        store._unpack_archive(
+            "t", good_file, into, url="https://x/good.zip", form="zip", root="../out"
+        )

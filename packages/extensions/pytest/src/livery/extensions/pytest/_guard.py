@@ -13,7 +13,10 @@ still prints usage.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import stat
+from pathlib import Path
 
 import pytest
 
@@ -62,3 +65,13 @@ def pytest_configure(config: pytest.Config) -> None:
         f"Pass `{FLAG}` only from an editor integration configured by `fm sync` "
         f"(or set {VARIABLE}=1 in a harness that wraps pytest)."
     )
+
+
+def pytest_runtest_teardown(item: pytest.Item) -> None:
+    """Restore owner-write bits on sealed `0o555` directories in ``tmp_path``."""
+    funcargs: object = getattr(item, "funcargs", None)
+    tmp = funcargs.get("tmp_path") if isinstance(funcargs, dict) else None
+    if isinstance(tmp, Path) and tmp.is_dir():
+        for root, _dirs, _files in os.walk(tmp):
+            with contextlib.suppress(OSError):
+                os.chmod(root, os.stat(root).st_mode | stat.S_IWUSR)

@@ -78,6 +78,48 @@
           "digest": "sha256:45033285180b76bff4d235e6c13ac7a2866912ba92c44e5038966200ad073e2e"
         }
       }
+    },
+    {
+      "id": "multi-component-overlay-with-executables",
+      "lines": [
+        {
+          "name": "rust-mini",
+          "kind": "download",
+          "hosts": ["linux-x64"],
+          "allowed-origins": ["https://static.example.test/"],
+          "layout": {
+            "entry_points": ["bin/rustc", "bin/cargo"],
+            "executables": ["lib/rustlib/bin/rust-lld"],
+            "paths": ["bin"]
+          }
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-01-01",
+          "artifacts": {
+            "linux-x64": {
+              "components": [
+                {
+                  "url": "https://static.example.test/rustc-1.0.0.tar.xz",
+                  "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+                  "root": "rustc-{version}/rustc"
+                },
+                {
+                  "url": "https://static.example.test/cargo-1.0.0.tar.xz",
+                  "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+                  "root": "cargo-{version}/cargo"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "deployments": {
+        "linux-x64": {
+          "canonical": "{\"components\":[{\"root\":\"rustc-1.0.0/rustc\",\"sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"url\":\"https://static.example.test/rustc-1.0.0.tar.xz\"},{\"root\":\"cargo-1.0.0/cargo\",\"sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"url\":\"https://static.example.test/cargo-1.0.0.tar.xz\"}],\"entry_points\":[\"bin/rustc\",\"bin/cargo\"],\"env\":{},\"exclude\":[],\"executables\":[\"lib/rustlib/bin/rust-lld\"],\"file\":\"\",\"format\":\"\",\"paths\":[\"bin\"],\"root\":\"\",\"sha256\":\"0ead6c539ff1d945c556bbd6813c222586bc4e13ec57597e1aa551518c3d40cc\",\"shims\":{},\"url\":\"https://static.example.test/rustc-1.0.0.tar.xz\"}",
+          "digest": "sha256:a645db1d60e76ec3b46644dbb2f284edee1683c9d0f30f33f753c7bdb9082d2b"
+        }
+      }
     }
   ],
   "refusals": [
@@ -178,6 +220,32 @@
         }
       ],
       "reason": "outside allowed-origins"
+    },
+    {
+      "id": "executables-duplicate-entry-point",
+      "lines": [
+        {
+          "name": "dup-exe",
+          "kind": "download",
+          "hosts": ["linux-x64"],
+          "layout": {
+            "entry_points": ["bin/tool"],
+            "executables": ["bin/tool"],
+            "paths": ["bin"]
+          }
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-01-01",
+          "artifacts": {
+            "linux-x64": {
+              "url": "https://example.test/tool.tar.gz",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        }
+      ],
+      "reason": "already declared in entry_points"
     }
   ]
 }

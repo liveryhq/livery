@@ -352,3 +352,39 @@ def test_hostless_download_version_is_a_failing_finding(tmp_path, monkeypatch):
     report2 = _ingest.verify(dropped_all, "1.1.0", store=rig.store)
     assert not report2.passed
     assert _checks(report2) == [("hosts-kept", LINUX), ("hosts-kept", WINDOWS)]
+
+
+def test_declared_internal_executables_are_verified_and_not_flagged_as_strays(
+    tmp_path, monkeypatch
+):
+    """Declared `layout.executables` must exist in the tree and allow +x helpers."""
+    rig = _Rig(tmp_path, monkeypatch)
+    missing_exe = rig.record(
+        second_layout=Layout(executables=("lib/rustlib/bin/rust-lld",)),
+    )
+    bad = _ingest.verify(missing_exe, "1.1.0", store=rig.store, hosts=(LINUX,))
+    assert _checks(bad) == [("entry-points", LINUX)]
+    assert (
+        "executable 'lib/rustlib/bin/rust-lld' is not a file" in bad.findings[0].detail
+    )
+
+    with_helper = _zip(
+        {
+            "tool-1/bin/tool": b"#!/bin/sh\n",
+            "tool-1/bin/helper": b"#!/bin/sh\n",
+            "tool-1/lib/rustlib/bin/rust-lld": b"#!/bin/sh\n",
+        },
+        executable=(
+            "tool-1/bin/tool",
+            "tool-1/bin/helper",
+            "tool-1/lib/rustlib/bin/rust-lld",
+        ),
+    )
+    good = rig.record(
+        second={LINUX: with_helper},
+        second_layout=Layout(
+            executables=("bin/helper", "lib/rustlib/bin/rust-lld"),
+        ),
+    )
+    ok = _ingest.verify(good, "1.1.0", store=rig.store, hosts=(LINUX,))
+    assert ok.passed

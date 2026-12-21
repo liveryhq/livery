@@ -14,9 +14,10 @@ optional CLI surface deltas.
    `version_key` order, carrying `version`, `date`, optional
    `published-at` (RFC 3339 UTC timestamp), optional `yanked` (non-empty
    reason string), optional `provenance` (ingestion verification record),
-   optional `artifacts` (mapping host key to `{url, sha256}`), optional
-   `layout`, optional `host_layouts`, and optional `read` (`platforms`,
-   `extractor`, `help`).
+   optional `artifacts` (mapping host key to either `{url, sha256}` for a
+   single archive/file or `{components: [{url, sha256, root?}, ...]}` for
+   an ordered multi-archive overlay), optional `layout`, optional
+   `host_layouts`, and optional `read` (`platforms`, `extractor`, `help`).
 3. **Statement lines** (optional, under a version line with `read`):
    incremental CLI surface changes (option additions/updates, verb
    updates, `gone` withdrawals, and platform `absent` records).
@@ -62,7 +63,28 @@ through four layers, most specific winning:
 4. Version `host_layouts[host]`
 
 Layout keys (`LAYOUT_KEYS`): `root`, `file`, `format` (`zip`, `tar`,
-`file`), `entry_points`, `paths`, `env`, `shims`, `rename`, `exclude`.
+`file`), `entry_points`, `executables`, `paths`, `env`, `shims`, `rename`,
+`exclude`.
+
+`executables` lists install-relative paths of internal helper binaries
+(for example `<sysroot>/lib/rustlib/<target>/bin/rust-lld`) that retain
+the executable mode bit (`0o555`) inside the materialised tool view
+without being symlinked into `.toolenv/bin/`. When `executables` is
+empty, the key is omitted from canonical `Deployment` JSON.
+
+Multi-archive overlays (`components`) unpack each `{url, sha256, root?}`
+archive in declared order, hoisting its optional `root` (`{version}`
+substituted) and deterministically directory-merging the trees into a
+single content-addressed strongroom tree before `exclude`, `rename`,
+`shims`, and mode annotation run. When `components` is empty, the key is
+omitted from canonical `Deployment` JSON.
+
+## Immutable tool views
+
+Materialised `download` tool views are strictly read-only (`writable=False`
+in `strongroom`): files carry `0o444`/`0o555` and directories are sealed
+to `0o555` (`drop_view` restores `0o700` before `rmdir`). No tool may
+modify existing files or create new files inside its own `tool_dir` view.
 
 `rename` maps install-relative source paths to install-relative
 destination paths (neither empty, absolute, nor containing `..`),

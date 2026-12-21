@@ -147,6 +147,7 @@ LAYOUT_KEYS = (
     "file",
     "format",
     "entry_points",
+    "executables",
     "paths",
     "env",
     "shims",
@@ -192,7 +193,8 @@ _VERSION_KEYS = (
 )
 _READ_KEYS = ("platforms", "extractor", "help")
 _STATEMENT_KEYS = ("verb", "option", "gone", "absent", *_VERB_FIELDS, *OPTION_KEYS)
-_ARTIFACT_KEYS = ("url", "sha256")
+_ARTIFACT_KEYS = ("url", "sha256", "components")
+_COMPONENT_KEYS = ("url", "sha256", "root")
 
 
 class RecordError(ValueError):
@@ -255,6 +257,9 @@ class Layout:
         rename: Install-relative source path to destination path,
             applied after unpacking so an asset whose executable ships
             under a platform-suffixed name lands under its command name.
+        executables: Install-relative paths of internal helper binaries
+            that must retain executable mode bits without being linked
+            into `.toolenv/bin/`.
     """
 
     root: str | None = None
@@ -266,6 +271,7 @@ class Layout:
     shims: Mapping[str, str] | None = None
     exclude: tuple[str, ...] | None = None
     rename: Mapping[str, str] | None = None
+    executables: tuple[str, ...] | None = None
 
     def set_fields(self) -> tuple[str, ...]:
         """The fields this layer sets, in `LAYOUT_KEYS` order."""
@@ -309,6 +315,9 @@ class Layout:
             rename=_mapping(data["rename"], where=f"{where} rename")
             if "rename" in data
             else None,
+            executables=_texts(data["executables"], where=f"{where} executables")
+            if "executables" in data
+            else None,
         )
 
 
@@ -317,17 +326,72 @@ def _plain(value: Any) -> Any:
 
 
 @dataclass(frozen=True)
-class Artifact:
-    """One host's artifact for one version.
+class Component:
+    """One archive layer of a multi-archive overlay deployment.
 
     Attributes:
-        url: Where the artifact downloads from.
-        sha256: The artifact's lowercase hex sha256, the object's name
-            in the store; mandatory, a record without one is refused.
+        url: Where the component archive downloads from.
+        sha256: Lowercase 64-hex-digit SHA-256 of the component archive.
+        root: Optional directory inside the archive to hoist before merging
+            (may carry `VERSION_VAR`).
     """
 
     url: str
     sha256: str
+    root: str = ""
+
+    def __post_init__(self) -> None:
+        if not _SHA256.match(self.sha256):
+            raise RecordError(
+                f"component sha256 {self.sha256!r} is not 64 lowercase hex digits"
+            )
+        if not self.url:
+            raise RecordError("component without a url")
+
+    def to_json(self) -> dict[str, str]:
+        """The component as a JSON object."""
+        out = {"url": self.url, "sha256": self.sha256}
+        if self.root:
+            out["root"] = self.root
+        return out
+
+    @classmethod
+    def from_json(cls, value: Any, *, where: str) -> Component:
+        """A component from its JSON object."""
+        data = _object(value, _COMPONENT_KEYS, where=where)
+        for required in ("url", "sha256"):
+            if required not in data:
+                raise RecordError(f"{where}: no {required}")
+        try:
+            return cls(
+                _text(data["url"], where=f"{where} url"),
+                _text(data["sha256"], where=f"{where} sha256"),
+                _text(data["root"], where=f"{where} root") if "root" in data else "",
+            )
+        except RecordError as error:
+            raise RecordError(f"{where}: {error}") from None
+
+
+def _components_digest(components: tuple[Component, ...]) -> str:
+    """Composite lowercase SHA-256 over canonical JSON of *components*."""
+    return digest_of(canonical([comp.to_json() for comp in components])).encoded
+
+
+@dataclass(frozen=True)
+class Artifact:
+    """One host's artifact (or multi-archive component overlay) for one version.
+
+    Attributes:
+        url: Primary download URL (first component's URL when *components* is set).
+        sha256: Primary lowercase hex sha256 (composite digest over *components*
+            when *components* is non-empty; mandatory 64 hex digits).
+        components: Ordered multi-archive overlay components, or empty for a
+            single-artifact deployment.
+    """
+
+    url: str
+    sha256: str
+    components: tuple[Component, ...] = ()
 
     def __post_init__(self) -> None:
         if not _SHA256.match(self.sha256):
@@ -337,8 +401,17 @@ class Artifact:
         if not self.url:
             raise RecordError("artifact without a url")
 
-    def to_json(self) -> dict[str, str]:
+    @property
+    def urls(self) -> tuple[str, ...]:
+        """Every origin URL fetched for this artifact."""
+        if self.components:
+            return tuple(comp.url for comp in self.components)
+        return (self.url,)
+
+    def to_json(self) -> dict[str, Any]:
         """The artifact as a JSON object."""
+        if self.components:
+            return {"components": [comp.to_json() for comp in self.components]}
         return {"url": self.url, "sha256": self.sha256}
 
     @classmethod
@@ -346,10 +419,24 @@ class Artifact:
         """An artifact from its JSON object.
 
         Raises:
-            RecordError: when the object is not an artifact.
+            RecordError: when the object is neither ``{url, sha256}`` nor a
+                non-empty ``{components: [...]}`` overlay.
         """
         data = _object(value, _ARTIFACT_KEYS, where=where)
-        for required in _ARTIFACT_KEYS:
+        if "components" in data:
+            if "url" in data or "sha256" in data:
+                raise RecordError(
+                    f"{where}: components cannot be combined with top-level url/sha256"
+                )
+            raw_list = data["components"]
+            if not isinstance(raw_list, list) or not raw_list:
+                raise RecordError(f"{where}: components must be a non-empty list")
+            comps = tuple(
+                Component.from_json(item, where=f"{where} components[{idx}]")
+                for idx, item in enumerate(raw_list)
+            )
+            return cls(comps[0].url, _components_digest(comps), comps)
+        for required in ("url", "sha256"):
             if required not in data:
                 raise RecordError(f"{where}: no {required}")
         try:
@@ -382,6 +469,9 @@ class Deployment:
         shims: See [livery.toolroom.env.Layout][].
         exclude: See [livery.toolroom.env.Layout][].
         rename: See [livery.toolroom.env.Layout][].
+        executables: See [livery.toolroom.env.Layout][].
+        components: Ordered multi-archive overlay components, or empty
+            for a single-artifact deployment.
     """
 
     url: str
@@ -395,6 +485,8 @@ class Deployment:
     shims: dict[str, str]
     exclude: tuple[str, ...]
     rename: dict[str, str] = field(default_factory=dict)
+    executables: tuple[str, ...] = ()
+    components: tuple[Component, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         """The deployment as a JSON object, every field, lists for the tuples.
@@ -416,6 +508,10 @@ class Deployment:
         }
         if self.rename:
             out["rename"] = dict(self.rename)
+        if self.executables:
+            out["executables"] = list(self.executables)
+        if self.components:
+            out["components"] = [comp.to_json() for comp in self.components]
         return out
 
     @classmethod
@@ -429,6 +525,15 @@ class Deployment:
         for required in _REQUIRED_DEPLOYMENT_KEYS:
             if required not in data:
                 raise RecordError(f"{where}: no {required}")
+        raw_comps = data.get("components")
+        comps: tuple[Component, ...] = ()
+        if raw_comps is not None:
+            if not isinstance(raw_comps, list) or not raw_comps:
+                raise RecordError(f"{where}: components must be a non-empty list")
+            comps = tuple(
+                Component.from_json(item, where=f"{where} components[{idx}]")
+                for idx, item in enumerate(raw_comps)
+            )
         dep = cls(
             _text(data["url"], where=f"{where} url"),
             _text(data["sha256"], where=f"{where} sha256"),
@@ -443,12 +548,18 @@ class Deployment:
             rename=_mapping(data["rename"], where=f"{where} rename")
             if "rename" in data
             else {},
+            executables=_texts(data["executables"], where=f"{where} executables")
+            if "executables" in data
+            else (),
+            components=comps,
         )
         fault = _deployment_layout_fault(
             root=dep.root,
             file=dep.file,
             paths=dep.paths,
             entry_points=dep.entry_points,
+            executables=dep.executables,
+            components=dep.components,
             env=dep.env,
             shims=dep.shims,
             rename=dep.rename,
@@ -475,8 +586,7 @@ _REQUIRED_DEPLOYMENT_KEYS = (
     "exclude",
 )
 
-_DEPLOYMENT_KEYS = (*_REQUIRED_DEPLOYMENT_KEYS, "rename")
-
+_DEPLOYMENT_KEYS = (*_REQUIRED_DEPLOYMENT_KEYS, "rename", "executables", "components")
 
 #: What a field resolves to when no layer sets it.
 _BUILTIN: dict[str, Any] = {
@@ -484,6 +594,7 @@ _BUILTIN: dict[str, Any] = {
     "file": "",
     "format": "",
     "entry_points": (),
+    "executables": (),
     "paths": (),
     "env": {},
     "shims": {},
@@ -1232,9 +1343,16 @@ def resolve(record: Record, version: str, host: str) -> Deployment:
         )
     values, _ = _resolve_fields(record, delta, host)
     artifact = delta.artifacts[host]
+    resolved_comps = tuple(
+        Component(c.url, c.sha256, c.root.replace(VERSION_VAR, version))
+        for c in artifact.components
+    )
+    resolved_sha = (
+        _components_digest(resolved_comps) if resolved_comps else artifact.sha256
+    )
     return Deployment(
         artifact.url,
-        artifact.sha256,
+        resolved_sha,
         str(values["root"]).replace(VERSION_VAR, version),
         str(values["file"]),
         str(values["format"]),
@@ -1244,6 +1362,8 @@ def resolve(record: Record, version: str, host: str) -> Deployment:
         dict(values["shims"]),
         tuple(values["exclude"]),
         rename=dict(values["rename"]),
+        executables=tuple(values["executables"]),
+        components=resolved_comps,
     )
 
 
@@ -1386,14 +1506,17 @@ def validate(record: Record) -> None:
                     f"{at}: an artifact for {host}, a host the record lacks; it"
                     f" has {', '.join(record.hosts) or 'none'}"
                 )
-            if record.allowed_origins and not any(
-                origin_matches(artifact.url, origin)
-                for origin in record.allowed_origins
-            ):
-                raise RecordError(
-                    f"{at} {host}: url {artifact.url!r} is outside allowed-origins"
-                    f" ({', '.join(record.allowed_origins)})"
-                )
+            if record.allowed_origins:
+                for candidate_url in artifact.urls:
+                    if not any(
+                        origin_matches(candidate_url, origin)
+                        for origin in record.allowed_origins
+                    ):
+                        raise RecordError(
+                            f"{at} {host}: url {candidate_url!r} is outside"
+                            " allowed-origins"
+                            f" ({', '.join(record.allowed_origins)})"
+                        )
         for host in delta.host_layouts:
             if host not in delta.artifacts:
                 raise RecordError(
@@ -1409,7 +1532,11 @@ def validate(record: Record) -> None:
             if restated:
                 raise RecordError(f"{at} {host}: {restated[0]}")
             missing = _incomplete(
-                record, values, delta.artifacts[host].url, version=delta.version
+                record,
+                values,
+                delta.artifacts[host].url,
+                version=delta.version,
+                components=delta.artifacts[host].components,
             )
             if missing:
                 raise RecordError(
@@ -1618,12 +1745,19 @@ def _deployment_layout_fault(
     env: Mapping[str, str],
     shims: Mapping[str, str],
     rename: Mapping[str, str],
+    executables: tuple[str, ...] = (),
+    components: tuple[Component, ...] = (),
 ) -> str:
     """Return the first layout containment or env-key fault, or empty when safe."""
     if root:
         fault = _relative_path_fault(root)
         if fault:
             return f"root: {fault}"
+    for idx, comp in enumerate(components):
+        if comp.root:
+            fault = _relative_path_fault(comp.root)
+            if fault:
+                return f"components[{idx}].root: {fault}"
     if file:
         fault = _relative_path_fault(file)
         if fault:
@@ -1636,6 +1770,13 @@ def _deployment_layout_fault(
         fault = _relative_path_fault(entry)
         if fault:
             return f"entry_points: {fault}"
+    entry_set = set(entry_points)
+    for exe in executables:
+        fault = _relative_path_fault(exe)
+        if fault:
+            return f"executables: {fault}"
+        if exe in entry_set:
+            return f"executables: {exe!r} is already declared in entry_points"
     for key in env:
         if not _ENV_KEY.match(key):
             return f"env key {key!r} is not a valid shell identifier"
@@ -1653,7 +1794,12 @@ def _deployment_layout_fault(
 
 
 def _incomplete(
-    record: Record, values: Mapping[str, Any], url: str = "", *, version: str = ""
+    record: Record,
+    values: Mapping[str, Any],
+    url: str = "",
+    *,
+    version: str = "",
+    components: tuple[Component, ...] = (),
 ) -> str:
     """What a resolved layout still lacks, or empty when it is whole.
 
@@ -1666,11 +1812,21 @@ def _incomplete(
         if version
         else str(values["root"])
     )
+    resolved_comps = tuple(
+        Component(
+            c.url,
+            c.sha256,
+            c.root.replace(VERSION_VAR, version) if version else c.root,
+        )
+        for c in components
+    )
     fault = _deployment_layout_fault(
         root=resolved_root,
         file=str(values["file"]),
         paths=tuple(values["paths"]),
         entry_points=tuple(values["entry_points"]),
+        executables=tuple(values["executables"]),
+        components=resolved_comps,
         env=values["env"],
         shims=values["shims"],
         rename=values["rename"],
@@ -1679,6 +1835,13 @@ def _incomplete(
         return fault
     if record.kind != "download":
         return "" if values["paths"] else "paths is empty"
+    if resolved_comps:
+        if values["file"] or values["format"] == "file":
+            return "a multi-component download unpacks archives, not a bare file"
+        for comp in resolved_comps:
+            comp_form = str(values["format"] or artifact_format(comp.url))
+            if comp_form not in ("zip", "tar"):
+                return f"component {comp.url!r} is not a zip or tar archive"
     form = str(values["format"] or artifact_format(url))
     if form not in FORMATS:
         return f"format {form!r} is not one of {', '.join(FORMATS)}"
@@ -1759,6 +1922,7 @@ def schema() -> dict[str, Any]:
             "file": {"type": "string"},
             "format": {"type": "string", "enum": list(FORMATS)},
             "entry_points": {"type": "array", "items": {"type": "string"}},
+            "executables": {"type": "array", "items": {"type": "string"}},
             "paths": {"type": "array", "items": {"type": "string"}},
             "env": {
                 "type": "object",
@@ -1770,14 +1934,40 @@ def schema() -> dict[str, Any]:
             "exclude": {"type": "array", "items": {"type": "string"}},
         },
     }
-    artifact = {
+    component = {
         "type": "object",
         "additionalProperties": False,
         "required": ["url", "sha256"],
         "properties": {
             "url": {"type": "string", "minLength": 1},
             "sha256": {"type": "string", "pattern": _SHA256.pattern},
+            "root": {"type": "string"},
         },
+    }
+    artifact = {
+        "oneOf": [
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["url", "sha256"],
+                "properties": {
+                    "url": {"type": "string", "minLength": 1},
+                    "sha256": {"type": "string", "pattern": _SHA256.pattern},
+                },
+            },
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["components"],
+                "properties": {
+                    "components": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"$ref": "#/$defs/Component"},
+                    }
+                },
+            },
+        ]
     }
     host_layouts = {
         "type": "object",
@@ -1892,6 +2082,7 @@ def schema() -> dict[str, Any]:
         ],
         "$defs": {
             "Layout": layout,
+            "Component": component,
             "Artifact": artifact,
             "Tool": tool,
             "Version": version,
