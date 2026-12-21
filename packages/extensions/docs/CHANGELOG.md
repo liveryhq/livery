@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.0] - 2026-12-21
+
+### Added
+
+- Add extension tags, extensions.livery.sh, and split-pane tools-site by @willemkokke
+- Add platform-independent step scheduling and cross-OS desk proof reuse by @willemkokke
+- Narrow post-merge main CI jobs and fix scheduled test flakes by @willemkokke
+- Add livery-ci compiler, platform-neutral scoping, and typed GitLab inputs by @willemkokke
+- Compile workflows via livery-ci, add dynamic plan/static/test, and raise forge to 100% coverage by @willemkokke
+- Add CI & queue observatory, interactive docs flowchart, and observatory.livery.sh target by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+- Add multi-archive toolroom overlays, sealed views, and rust toolchain by @willemkokke
+
 ## [0.5.0] - 2026-12-17
 
 ### Added
