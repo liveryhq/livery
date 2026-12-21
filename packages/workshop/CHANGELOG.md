@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.22.2] - 2026-12-21
+
+### Fixed
+
+- Clone workshop-config into qualified cache path across all CI jobs by @willemkokke
+
 ## [0.22.1] - 2026-12-21
 
 ### Added
