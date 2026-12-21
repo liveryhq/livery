@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.0] - 2026-12-21
+
+### Added
+
+- Add extension tags, extensions.livery.sh, and split-pane tools-site by @willemkokke
+- Add platform-independent step scheduling and cross-OS desk proof reuse by @willemkokke
+- CI speed Wave 1 (P1, P3, P5) by @willemkokke
+- Add livery-ci compiler, platform-neutral scoping, and typed GitLab inputs by @willemkokke
+- Add CI & queue observatory, interactive docs flowchart, and observatory.livery.sh target by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+- Add multi-archive toolroom overlays, sealed views, and rust toolchain by @willemkokke
+
+### Changed
+
+- Keep mkdocstrings AST surface baseline test Python 3.11 compatible by @willemkokke
+
 ## [0.3.0] - 2026-12-15
 
 ### Added
