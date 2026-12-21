@@ -1379,7 +1379,9 @@ def test_all_unreleased_and_keep_going_cli_validation(
 
     # A breaking bump on core (0.2.0 -> 0.3.0) crosses tool's ^0.2.0 caret
     # ceiling, automatically widening both --all-unreleased and solo `core`
-    # release waves to co-release tool (0.2.1) with raised sibling bounds.
+    # release waves to co-release published dependents (`tool` via patch bump,
+    # `extra` via its derived bump) with raised sibling bounds while leaving
+    # never-released publishable packages (`unpub`) out of targeted waves.
     internal = root / "packages" / "internal"
     (internal / "workshop.toml").write_text(
         (internal / "workshop.toml").read_text()
@@ -1390,19 +1392,27 @@ def test_all_unreleased_and_keep_going_cli_validation(
         .read_text()
         .replace("dependencies = []", 'dependencies = ["livery-core>=0.2.0,<0.3.0a0"]')
     )
+    member(root, "extra", floor_on="core")
+    member(root, "unpub", floor_on="core")
     _git(root, "add", "-A")
-    _git(root, "commit", "-m", "chore: internal depends on core")
+    _git(root, "commit", "-m", "chore: internal, extra, and unpub depend on core")
+    _git(root, "tag", "packages/extra/v0.2.0")
+    _grow(root, "extra", "fix: extra tweak (#3)")
     _grow(root, "core", "feat!: breaking core API (#2)")
     assert [p.member for p in _release_driver.unreleased_members(root)] == [
         "core",
+        "extra",
+        "unpub",
         "tool",
     ]
     plans = derive_plans(root, resolve_set(root, ("core",)))
     assert [(p.package.member, p.version) for p in plans] == [
         ("core", "0.3.0"),
+        ("extra", "0.2.1"),
         ("tool", "0.2.1"),
     ]
     changed = bump_set_floors(root, plans)
+    assert "packages/extra/pyproject.toml" in changed
     assert "packages/tool/pyproject.toml" in changed
     assert "packages/internal/pyproject.toml" in changed
     assert (
