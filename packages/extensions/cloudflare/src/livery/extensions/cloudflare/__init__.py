@@ -119,7 +119,7 @@ if TYPE_CHECKING:
     )
     from livery.extensions.cloudflare._workers import hash_asset as hash_asset
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "ACCOUNT_ENV",
