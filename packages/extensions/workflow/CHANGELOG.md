@@ -2,6 +2,22 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.7.0] - 2026-12-21
+
+### Added
+
+- Enforce single global run-mode spelling and annotate task effects by @willemkokke
+- Add extension tags, extensions.livery.sh, and split-pane tools-site by @willemkokke
+- Add livery-ci compiler, platform-neutral scoping, and typed GitLab inputs by @willemkokke
+- Compile workflows via livery-ci, add dynamic plan/static/test, and raise forge to 100% coverage by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+
+### Fixed
+
+- Auto-heal .workshop-rendered conflicts in self-hosting queue and fm submit self-heal by @willemkokke
+- Heal main proved promotion, narrow governance paths, guard shell, and raise queue to 100% by @willemkokke
+- Resolve GitHub App checkout/whoami/queue auth, PR shard/static narrowing, and clean canary updates by @willemkokke
+
 ## [0.6.1] - 2026-12-17
 
 ### Fixed
