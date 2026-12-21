@@ -24,7 +24,7 @@ if TYPE_CHECKING:
         read_pages_config as read_pages_config,
     )
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 __all__ = [
     "DEFAULT_CONCURRENCY_GROUP",
