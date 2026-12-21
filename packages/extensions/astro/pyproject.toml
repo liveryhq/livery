@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-astro"
-version = "0.1.2"
+version = "0.2.0"
 description = "Astro static sites as an extension of the livery workshop: dependencies synced on pinned Node, typechecked with astro check, built into a named static output, link-checked, and previewed through fm run."
 readme = "README.md"
 license = "MIT"
