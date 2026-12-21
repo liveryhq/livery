@@ -545,6 +545,12 @@ def _consume_the_library(package: Package) -> None:
             " []() { return std::string(geometry::version()); });",
         )
     )
+    stub = package.directory / "src" / "acme" / "ext" / "_native.pyi"
+    stub.write_text(
+        stub.read_text()
+        + "\ndef library_version() -> str:\n"
+        + '    """Return the linked sibling library version."""\n'
+    )
     tests = package.directory / "tests" / "test_ext_package.py"
     tests.write_text(
         tests.read_text()
