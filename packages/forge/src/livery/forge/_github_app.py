@@ -481,6 +481,7 @@ def build_app_manifest(
     permissions: Mapping[str, str] | None = None,
     role: IdentityRole = "automation",
     events: Sequence[str] = (),
+    webhook_url: str = "",
     public: bool = False,
     description: str = "",
 ) -> dict[str, Any]:
@@ -494,6 +495,10 @@ def build_app_manifest(
             `MANIFEST_PERMISSIONS` for *role* (``automation`` by default).
         role: Identity role preset used when *permissions* is omitted.
         events: Webhook event names to subscribe to (empty by default).
+        webhook_url: Optional webhook receiver URL. When empty (the default),
+            ``hook_attributes`` is omitted because GitHub rejects manifests
+            containing ``hook_attributes`` without a ``url`` key
+            (``Error: "url" wasn't supplied.``).
         public: Whether the App is public (False by default — private App).
         description: Optional short description shown on GitHub.
 
@@ -506,6 +511,7 @@ def build_app_manifest(
     cleaned_name = name.strip()
     cleaned_url = url.strip()
     cleaned_redirect = redirect_url.strip()
+    cleaned_webhook = webhook_url.strip()
     if not cleaned_name:
         raise ForgeError("GitHub App manifest requires a non-empty name")
     if not cleaned_url:
@@ -522,8 +528,12 @@ def build_app_manifest(
         "public": public,
         "default_permissions": effective_perms,
         "default_events": list(events),
-        "hook_attributes": {"active": False},
     }
+    if cleaned_webhook:
+        payload["hook_attributes"] = {
+            "url": cleaned_webhook,
+            "active": bool(events),
+        }
     if description.strip():
         payload["description"] = description.strip()
     return payload

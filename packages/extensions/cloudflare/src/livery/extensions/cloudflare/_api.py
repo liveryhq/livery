@@ -587,20 +587,36 @@ class CloudflareClient:
         completion_jwt: str,
         compatibility_date: str,
         not_found_handling: str = DEFAULT_NOT_FOUND_HANDLING,
+        worker_js: bytes | None = None,
+        run_worker_first: Sequence[str] = ("/api/*",),
     ) -> dict[str, Any]:
-        """Finalize an assets-only Worker script deployment using *completion_jwt*."""
+        """Finalize a Worker script deployment (assets-only or ES module)."""
         encoded_script = urllib.parse.quote(script, safe="")
         path = (
             f"/accounts/{urllib.parse.quote(self.account_id, safe='')}"
             f"/workers/scripts/{encoded_script}"
         )
-        metadata = {
+        assets_config: dict[str, Any] = {"not_found_handling": not_found_handling}
+        metadata: dict[str, Any] = {
             "compatibility_date": compatibility_date,
             "assets": {
                 "jwt": completion_jwt,
-                "config": {"not_found_handling": not_found_handling},
+                "config": assets_config,
             },
         }
+        extra_parts: list[tuple[str, bytes, str, str]] = []
+        if worker_js is not None:
+            assets_config["run_worker_first"] = list(run_worker_first)
+            metadata["main_module"] = "_worker.js"
+            metadata["keep_bindings"] = ["secret_text", "plain_text"]
+            metadata["bindings"] = [{"type": "assets", "name": "ASSETS"}]
+            metadata["observability"] = {
+                "enabled": True,
+                "traces": {"enabled": True},
+            }
+            extra_parts.append(
+                ("_worker.js", worker_js, "application/javascript+module", "_worker.js")
+            )
         body, content_type_hdr = encode_multipart(
             [
                 (
@@ -608,7 +624,8 @@ class CloudflareClient:
                     json.dumps(metadata).encode("utf-8"),
                     "application/json",
                     "",
-                )
+                ),
+                *extra_parts,
             ]
         )
         payload = self._request_json(

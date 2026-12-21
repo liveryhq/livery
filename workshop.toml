@@ -120,6 +120,10 @@ provider = "pages"
 kind = "github"
 owner = "liveryhq"
 
+[forge.identity.automation]
+source = "app"
+app-id = 6321039
+
 [toolroom]
 # The catalogue the lock and the stubs resolve against. This
 # repository is the authoring site, so it reads its own records under
@@ -240,6 +244,9 @@ not-found-handling = "none"
 
 # Live CI, merge queue, runner cost, and schedule health observatory
 # (https://observatory.livery.sh/).
+[observatory]
+oauth-client-id = "Iv23liQJz4ZcAXLEKaSu"
+
 [[destinations.site]]
 name = "observatory"
 provider = "cloudflare-workers"
@@ -251,7 +258,8 @@ inputs = [
 
 [destinations.site.options]
 script = "observatory-livery-sh"
-compatibility-date = "2026-12-06"
+compatibility-date = "2026-12-21"
+assets-only = false
 not-found-handling = "single-page-application"
 
 # Verified tool index frontend (https://tools.livery.sh/).

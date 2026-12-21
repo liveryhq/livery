@@ -27,7 +27,7 @@ jobs:
       actions: write
     environment: automation
     env:
-      FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || github.token }}
+      FORGE_APP_KEY: ${{ secrets.FORGE_APP_KEY }}
       GIT_COMMITTER_NAME: fm
       GIT_COMMITTER_EMAIL: "fm@fm.invalid"
     steps:
@@ -55,5 +55,5 @@ jobs:
       - name: Maintenance
         shell: bash
         env:
-          FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || github.token }}
+          FORGE_APP_KEY: ${{ secrets.FORGE_APP_KEY }}
         run: "fm ci.run --trigger=maintenance --job=maintenance"

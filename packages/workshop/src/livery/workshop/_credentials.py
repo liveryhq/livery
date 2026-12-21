@@ -879,6 +879,8 @@ def setup_github_app_manifest(
     )
     if created_app.owner_login:
         print(f"  owned-by:    {created_app.owner_login}")
+    if created_app.client_id:
+        print(f"  client-id:   {created_app.client_id}")
     print(f"  stored:      {storage_summary}")
     print(f"  install:     {created_app.install_url}")
     print(

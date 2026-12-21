@@ -25,7 +25,7 @@ jobs:
       actions: write
     environment: automation
     env:
-      FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || github.token }}
+      FORGE_APP_KEY: ${{ secrets.FORGE_APP_KEY }}
       GIT_COMMITTER_NAME: fm
       GIT_COMMITTER_EMAIL: "fm@fm.invalid"
     steps:
@@ -33,7 +33,7 @@ jobs:
         id: precheck
         shell: bash
         env:
-          FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || github.token }}
+          FORGE_APP_KEY: ${{ secrets.FORGE_APP_KEY }}
         run: |
           python3 -I -c 'import base64, json, os, subprocess, sys, urllib.parse, urllib.request
           out = os.environ.get("GITHUB_OUTPUT", "")
@@ -112,7 +112,7 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          token: ${{ secrets.FORGE_TOKEN || github.token }}
+          token: ${{ secrets.FORGE_APP_KEY }}
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         if: steps.precheck.outputs.active == 'true'
         with:
@@ -129,5 +129,5 @@ jobs:
         if: steps.precheck.outputs.active == 'true'
         shell: bash
         env:
-          FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || github.token }}
-        run: "_t1=\"${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$\" && uv venv --no-config \"$_t1\" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python \"$_t1\" -r .workshop-pins/livery-extensions-queue.txt && uv pip install --no-config --no-deps --no-index --python \"$_t1\" ./packages/footman ./packages/forge ./packages/toolroom ./packages/git ./packages/ci ./packages/strongroom ./packages/toolroom-env ./packages/workshop ./packages/extensions/queue && uv run --no-config --no-project --python \"$_t1\" -- python -I -m livery.extensions.queue._entry"
+          FORGE_APP_KEY: ${{ secrets.FORGE_APP_KEY }}
+        run: "_t1=\"${RUNNER_TEMP:-${TMPDIR:-/tmp}}/livery-t1-$$\" && uv venv --no-config \"$_t1\" && uv pip install --no-config --default-index https://pypi.org/simple --require-hashes --no-deps --python \"$_t1\" -r .workshop-pins/livery-extensions-queue--github-app.txt && uv pip install --no-config --no-deps --no-index --python \"$_t1\" ./packages/footman ./packages/forge ./packages/toolroom ./packages/git ./packages/ci ./packages/strongroom ./packages/toolroom-env ./packages/workshop ./packages/extensions/queue && uv run --no-config --no-project --python \"$_t1\" -- python -I -m livery.extensions.queue._entry"

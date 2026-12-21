@@ -25,6 +25,7 @@ def test_the_public_surface_is_pinned_and_resolvable() -> None:
         "collect_observatory_snapshot",
         "read_observatory_config",
         "render_observatory_html",
+        "render_observatory_worker_js",
         "update_observatory_index",
     }
     assert set(package.__all__) == expected
