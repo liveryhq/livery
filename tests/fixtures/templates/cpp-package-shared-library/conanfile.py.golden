@@ -11,7 +11,7 @@ class DylibConan(ConanFile):
     """Build, test, and package the library through CMake."""
 
     name = "acme-dylib"
-    version = "0.0.0"
+    version = "0.1.0"
     package_type = "shared-library"
     settings = "os", "compiler", "build_type", "arch"
     exports_sources = "CMakeLists.txt", "src/*", "tests/*"

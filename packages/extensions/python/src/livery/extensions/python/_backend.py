@@ -94,7 +94,29 @@ def module_for(package: Package) -> str:
 def current_version(package: Package) -> str:
     """The version the package's ``pyproject.toml`` declares."""
     data = tomllib.loads((package.directory / "pyproject.toml").read_text("utf-8"))
-    return str(data.get("project", {}).get("version", "0.0.0"))
+    return str(data.get("project", {}).get("version", "0.1.0"))
+
+
+def python_caret_bound(version: str) -> str:
+    """PEP 440 SemVer caret specifier ``>=<version>,<<ceiling>a0`` for *version*."""
+    parts = version.strip().split(".")
+    if len(parts) >= 3 and parts[0].isdigit() and parts[1].isdigit():
+        patch_digits = ""
+        for ch in parts[2]:
+            if ch.isdigit():
+                patch_digits += ch
+            else:
+                break
+        if patch_digits:
+            major, minor, patch = int(parts[0]), int(parts[1]), int(patch_digits)
+            if major >= 1:
+                ceiling = f"{major + 1}.0.0"
+            elif minor >= 1:
+                ceiling = f"0.{minor + 1}.0"
+            else:
+                ceiling = f"0.0.{patch + 1}"
+            return f">={version},<{ceiling}a0"
+    return f">={version}"
 
 
 def stamp_version(package: Package) -> _Stamper:
@@ -189,9 +211,10 @@ def raise_floors(package: Package, floors: Mapping[str, str]) -> list[str]:
     pyproject = package.directory / "pyproject.toml"
     text = original = pyproject.read_text("utf-8")
     for name, version in names.items():
+        bound = python_caret_bound(version)
         text = re.sub(
-            rf'("{re.escape(name)}\s*>=\s*)[0-9][^"]*(")',
-            rf"\g<1>{version}\g<2>",
+            rf'("{re.escape(name)})\s*>=\s*[0-9][^"]*(")',
+            rf"\g<1>{bound}\g<2>",
             text,
         )
     if text == original:
@@ -1184,15 +1207,16 @@ def declare_requirement(
     if dependency.name in declared_requirements(package):
         return []
     text = pyproject.read_text("utf-8")
-    entry = f'    "{dependency.name}>={floor}",\n'
+    spec = f"{dependency.name}{python_caret_bound(floor)}" if floor else dependency.name
+    entry = f'    "{spec}",\n'
     listed = _re.search(r"^dependencies = \[(.*?)^\]", text, flags=_re.M | _re.S)
     inline = _re.search(r"^dependencies = \[(.*)\]$", text, flags=_re.M)
     if listed is not None:
         head, tail = text[: listed.end() - 1], text[listed.end() - 1 :]
         text = head + entry + tail
     elif inline is not None:
-        items = [item.strip() for item in inline.group(1).split(",") if item.strip()]
-        lines = "".join(f"    {item},\n" for item in items) + entry
+        parsed = cast("list[str]", tomllib.loads(f"x = [{inline.group(1)}]")["x"])
+        lines = "".join(f'    "{item}",\n' for item in parsed) + entry
         text = (
             text[: inline.start()]
             + f"dependencies = [\n{lines}]"
@@ -1253,10 +1277,11 @@ def declare_test_requirement(
     if EXTENSION not in extension_set(dependency):
         return None
     held = declared_test_requirements(package).get(dependency.name)
-    if held is not None and (not floor or f">={floor}" in held):
+    expected = python_caret_bound(floor) if floor else ""
+    if held is not None and (not floor or held.replace(" ", "") == expected):
         return []
     pyproject = package.directory / "pyproject.toml"
-    line = f"{dependency.name}>={floor}" if floor else dependency.name
+    line = f"{dependency.name}{expected}" if floor else dependency.name
     text = _with_test_line(pyproject, dependency.name, line)
     pyproject.write_text(text, encoding="utf-8")
     return ["pyproject.toml"]

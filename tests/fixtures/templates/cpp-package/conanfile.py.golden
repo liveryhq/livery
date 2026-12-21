@@ -13,7 +13,7 @@ class LibConan(ConanFile):
     """Build, test, and package the library through CMake."""
 
     name = "acme-lib"
-    version = "0.0.0"
+    version = "0.1.0"
     package_type = "library"
     settings = "os", "compiler", "build_type", "arch"
     # fPIC is on by default: a static library that a python extension

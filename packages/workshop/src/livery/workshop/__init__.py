@@ -758,6 +758,12 @@ if TYPE_CHECKING:
     from livery.workshop._versions import derive_version as derive_version
     from livery.workshop._versions import latest_released as latest_released
     from livery.workshop._versions import release_pathspecs as release_pathspecs
+    from livery.workshop._versions import (
+        semver_caret_ceiling as semver_caret_ceiling,
+    )
+    from livery.workshop._versions import (
+        within_semver_caret as within_semver_caret,
+    )
 
 __version__ = "0.21.1"
 
@@ -1130,6 +1136,7 @@ __all__ = [
     "scoped_suite",
     "scripts_dir",
     "selected_files",
+    "semver_caret_ceiling",
     "send_change",
     "shadow_select_items",
     "shard_of",
@@ -1181,6 +1188,7 @@ __all__ = [
     "verify_workspace",
     "version_files",
     "wait_for_reset",
+    "within_semver_caret",
     "workspace_root",
     "workspace_suite",
     "workspace_variables",
@@ -1559,6 +1567,7 @@ _EXPORTS: dict[str, str] = {
     "scoped_suite": "livery.workshop._steps",
     "scripts_dir": "livery.workshop._pythons",
     "selected_files": "livery.workshop._steps",
+    "semver_caret_ceiling": "livery.workshop._versions",
     "send_change": "livery.workshop._queries",
     "shadow_select_items": "livery.workshop._proved",
     "shard_of": "livery.workshop._shard",
@@ -1608,6 +1617,7 @@ _EXPORTS: dict[str, str] = {
     "verify_workspace": "livery.workshop._packages",
     "version_files": "livery.workshop._lifecycle",
     "wait_for_reset": "livery.workshop._verdict",
+    "within_semver_caret": "livery.workshop._versions",
     "workspace_root": "livery.workshop._extensions",
     "workspace_suite": "livery.workshop._packages",
     "workspace_variables": "livery.workshop._variables",

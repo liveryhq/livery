@@ -152,7 +152,7 @@ def test_an_edge_to_a_grouped_package_passes_the_layering_lint(
         ),
         project_extra=(
             "\n[project.optional-dependencies]\n"
-            'test = ["livery-extensions-ruff>=0.1.0"]\n'
+            'test = ["livery-extensions-ruff>=0.1.0,<0.2.0a0"]\n'
         ),
     )
     assert [p.member for p in verify_workspace(tmp_path)] == [

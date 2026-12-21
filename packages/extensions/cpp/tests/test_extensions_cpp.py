@@ -53,7 +53,7 @@ def _floor_cut(requirement: str) -> str:
     name, the floor's presence and the marker stay as the wheel wrote
     them.
     """
-    return re.sub(r">=\s*\d[^\s,;]*", ">=<floor>", requirement)
+    return re.sub(r">=\s*\d[^\s,;]*,\s*<\s*\d[^\s,;]*", ">=<floor>", requirement)
 
 
 def _workspace(root: Path, members: dict[str, str]) -> Path:

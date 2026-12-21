@@ -120,7 +120,13 @@ def test_an_undeclared_internal_conan_require_refuses(tmp_path: Path) -> None:
 def test_agreeing_floors_pass(tmp_path: Path) -> None:
     skip_unless_installed("nanobind")
     _library(tmp_path)
+    # Unbounded [>=0.1.0] on a sibling Conan edge refuses; SemVer caret [^0.1.0] passes.
     _extension(tmp_path, conan_ref="acme-geometry/[>=0.1.0]", floor="0.1.0")
+    with pytest.raises(ValueError, match=r"floors at 0\.1\.0"):
+        verify_workspace(tmp_path)
+    (tmp_path / "packages" / "ext" / "conanfile.py").write_text(
+        'requires = "acme-geometry/[^0.1.0]"\n'
+    )
     packages = verify_workspace(tmp_path)
     assert [p.name for p in packages] == ["acme-ext", "acme-geometry"]
 
@@ -130,7 +136,7 @@ def test_touching_the_library_marks_the_extension(
 ) -> None:
     skip_unless_installed("nanobind")
     _library(tmp_path)
-    _extension(tmp_path, conan_ref="acme-geometry/[>=0.1.0]", floor="0.1.0")
+    _extension(tmp_path, conan_ref="acme-geometry/[^0.1.0]", floor="0.1.0")
 
     monkeypatch.setattr(
         git, "changed_paths", lambda root, base: ["packages/geometry/src/geometry.cpp"]
@@ -147,7 +153,7 @@ def test_touching_the_library_marks_the_extension(
 def test_the_order_puts_the_library_first(tmp_path: Path) -> None:
     skip_unless_installed("nanobind")
     _library(tmp_path)
-    _extension(tmp_path, conan_ref="acme-geometry/[>=0.1.0]", floor="0.1.0")
+    _extension(tmp_path, conan_ref="acme-geometry/[^0.1.0]", floor="0.1.0")
     packages = verify_workspace(tmp_path)
     ordered = order_topologically(packages)
     assert [p.name for p in ordered] == ["acme-geometry", "acme-ext"]
@@ -222,7 +228,7 @@ def test_the_set_s_floors_move_the_conan_range_in_a_consumer_s_recipe(
             )
         },
     )
-    ext_dir = _extension(tmp_path, conan_ref="acme-geometry/[>=0.1.0]", floor="0.1.0")
+    ext_dir = _extension(tmp_path, conan_ref="acme-geometry/[^0.1.0]", floor="0.1.0")
     (ext_dir / "pyproject.toml").write_text(
         '[project]\nname = "acme-ext"\nversion = "0.4.0"\ndependencies = []\n'
     )
@@ -239,7 +245,7 @@ def test_the_set_s_floors_move_the_conan_range_in_a_consumer_s_recipe(
         "packages/ext/workshop.toml",
     ]
     assert (
-        'requires = "acme-geometry/[>=0.2.0]"' in (ext_dir / "conanfile.py").read_text()
+        'requires = "acme-geometry/[^0.2.0]"' in (ext_dir / "conanfile.py").read_text()
     )
     assert 'floor = "0.2.0"' in (ext_dir / "workshop.toml").read_text()
     verify_workspace(tmp_path)
@@ -269,7 +275,7 @@ def test_conan_s_stamp_raises_a_floor_in_a_recipe_that_names_a_reference(
         + 'floor = "0.1.0"\n',
         files={
             "conanfile.py": (
-                'requires = ("acme-geometry/[>=0.1.0]",)\nname = "acme-shapes"\n'
+                'requires = ("acme-geometry/[^0.1.0]",)\nname = "acme-shapes"\n'
                 'version = "0.3.0"\n'
             )
         },
@@ -283,7 +289,7 @@ def test_conan_s_stamp_raises_a_floor_in_a_recipe_that_names_a_reference(
     )
     assert changed == ["conanfile.py", "workshop.toml"]
     recipe = (shapes / "conanfile.py").read_text()
-    assert '"acme-geometry/[>=0.2.0]"' in recipe
+    assert '"acme-geometry/[^0.2.0]"' in recipe
     assert 'version = "0.4.0"' in recipe
     assert 'floor = "0.2.0"' in (shapes / "workshop.toml").read_text()
     verify_workspace(tmp_path)

@@ -10,5 +10,5 @@
     "src/livery/git/py.typed",
     "tests/test_git_package.py"
   ],
-  "cliff.toml": "2c618440591ff08d0d5d7cab9b35beb708c385b8f12fafcbceec60abfff87983"
+  "cliff.toml": "e47f4c789af27a9d5aa038fa42dfe85b7314afc9b6af187c4e063d6409f747ca"
 }

@@ -9,5 +9,5 @@
     "src/pages/index.astro",
     "tsconfig.json"
   ],
-  "cliff.toml": "c2c7c29b0bcbe55a2b6c575a582bfddaadca997f6ff457d14ff3705b7f58eee4"
+  "cliff.toml": "26cf81fff98decfbc4a7d40dd1813d1a9fd1b1a3c7139c7c9abbf25436df682e"
 }

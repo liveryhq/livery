@@ -10,5 +10,5 @@
     "src/livery/extensions/clang/tidy/py.typed",
     "tests/test_tidy_package.py"
   ],
-  "cliff.toml": "1cc9035a98910c9db52bca062ec87dc3d4ec04ac1ce423570efc361a5a72ec6d"
+  "cliff.toml": "db1bda287a751c3576e2f967cc7ea38f8b7c3a65d230005c556cc30f8bd3d678"
 }

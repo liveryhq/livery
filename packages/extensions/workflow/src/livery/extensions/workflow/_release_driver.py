@@ -163,12 +163,105 @@ def releasable_members(root: Path) -> tuple[Package, ...]:
     return order_topologically(chosen)
 
 
+def _within_semver_caret(version: str, floor: str) -> bool:
+    """Whether *version* satisfies the SemVer caret range ``^floor``."""
+    checker = getattr(workshop, "within_semver_caret", None)
+    if callable(checker):
+        return bool(checker(version, floor))
+    v_parts = version.strip().split(".")
+    f_parts = floor.strip().split(".")
+    if (
+        len(v_parts) != 3
+        or len(f_parts) != 3
+        or not all(p.isdigit() for p in (*v_parts, *f_parts))
+    ):
+        return False
+    ver = (int(v_parts[0]), int(v_parts[1]), int(v_parts[2]))
+    fl = (int(f_parts[0]), int(f_parts[1]), int(f_parts[2]))
+    if fl[0] >= 1:
+        ceil = (fl[0] + 1, 0, 0)
+    elif fl[1] >= 1:
+        ceil = (0, fl[1] + 1, 0)
+    else:
+        ceil = (0, 0, fl[2] + 1)
+    return fl <= ver < ceil
+
+
+def _patch_bump(version: str) -> str:
+    """Increment the patch component of bare ``major.minor.patch`` *version*."""
+    major, minor, patch = (int(part) for part in version.split("."))
+    return f"{major}.{minor}.{patch + 1}"
+
+
+def widen_breaking_members(
+    root: Path, members: tuple[Package, ...]
+) -> tuple[Package, ...]:
+    """Widen *members* with releasable workspace dependents broken by a ceiling bump.
+
+    Whenever a member in *members* earns a breaking version bump that crosses
+    the SemVer caret ceiling of a published workspace dependent's ``[[depends]]``
+    floor, that dependent joins the wave automatically (transitively, in
+    topological order) so co-released siblings raise their caret bounds and
+    latest-to-latest across all published packages remains solvable.
+    """
+    from livery.extensions.workflow._release import _last_released
+
+    if not members or not hasattr(members[0], "path"):
+        return members
+    all_releasable = releasable_members(root)
+    planned: dict[str, str] = {}
+    natural: dict[str, tuple[str, str]] = {}
+    for pkg in (*members, *(p for p in all_releasable if p not in members)):
+        if pkg.path in natural:
+            continue
+        released = _last_released(root, pkg)
+        derived = derive_version(root, pkg, released=released)
+        natural[pkg.path] = (released, derived)
+    for pkg in members:
+        released, derived = natural[pkg.path]
+        if derived and derived != released:
+            planned[pkg.path] = derived
+
+    changed = True
+    while changed:
+        changed = False
+        for candidate in all_releasable:
+            if candidate.path in planned:
+                continue
+            crossed = any(
+                edge.kind != "tool"
+                and bool(edge.floor)
+                and edge.path in planned
+                and not _within_semver_caret(planned[edge.path], edge.floor)
+                for edge in candidate.depends
+            )
+            if not crossed:
+                continue
+            released, derived = natural[candidate.path]
+            if derived and derived != released:
+                planned[candidate.path] = derived
+            elif released:
+                planned[candidate.path] = _patch_bump(released)
+            else:  # pragma: no cover
+                continue
+            changed = True
+
+    chosen = list(members)
+    seen = {p.path for p in chosen}
+    for candidate in all_releasable:
+        if candidate.path in planned and candidate.path not in seen:
+            chosen.append(candidate)
+            seen.add(candidate.path)
+    return order_topologically(tuple(chosen))
+
+
 def unreleased_members(root: Path) -> tuple[Package, ...]:
     """Releasable workspace members with unreleased commits, in dependency order.
 
     Fetches origin's tags first so every receipt a wave cut is visible,
     then inspects every publishable, versioned member and keeps those
-    whose derived version differs from their newest receipt tag.
+    whose derived version differs from their newest receipt tag (widened
+    with any published dependents whose SemVer caret ceiling is crossed).
     """
     from livery.extensions.workflow._release import _last_released
 
@@ -179,7 +272,7 @@ def unreleased_members(root: Path) -> tuple[Package, ...]:
         derived = derive_version(root, package, released=released)
         if derived and derived != released:
             unreleased.append(package)
-    return tuple(unreleased)
+    return widen_breaking_members(root, tuple(unreleased))
 
 
 def derive_plans(root: Path, members: tuple[Package, ...]) -> tuple[MemberPlan, ...]:
@@ -187,23 +280,41 @@ def derive_plans(root: Path, members: tuple[Package, ...]) -> tuple[MemberPlan, 
 
     Runs before the branch is cut, from read-only state: a refusal
     here has nothing to undo. A member whose bump equals its newest
-    released tag has nothing unreleased, and minting a number the
-    index already has is refused with the options. The tag is the
-    judge, never the stamped version: a stamp can land without its
-    release cutting, and judging by it would strand that release
-    (the same rule livery.extensions.workflow._release.prepare_release keeps).
+    released tag has nothing unreleased (unless widened into the wave
+    because an upstream member crossed its SemVer caret ceiling, in
+    which case it earns a patch bump for its raised dependency bound),
+    and minting a number the index already has is refused with the
+    options. The tag is the judge, never the stamped version: a stamp
+    can land without its release cutting, and judging by it would
+    strand that release (the same rule
+    livery.extensions.workflow._release.prepare_release keeps).
     """
     from livery.extensions.workflow._release import _last_released
 
+    widened = widen_breaking_members(root, members)
     plans: list[MemberPlan] = []
+    planned: dict[str, str] = {}
     unchanged: list[str] = []
-    for package in members:
+    for package in widened:
         released = _last_released(root, package)
         derived = derive_version(root, package, released=released)
-        if not derived or derived == released:
-            unchanged.append(package.member)
+        if derived and derived != released:
+            planned[package.path] = derived
+            plans.append(MemberPlan(package=package, version=derived))
             continue
-        plans.append(MemberPlan(package=package, version=derived))
+        crossed = bool(released) and any(
+            edge.kind != "tool"
+            and bool(edge.floor)
+            and edge.path in planned
+            and not _within_semver_caret(planned[edge.path], edge.floor)
+            for edge in package.depends
+        )
+        if crossed:
+            bumped = _patch_bump(released)
+            planned[package.path] = bumped
+            plans.append(MemberPlan(package=package, version=bumped))
+            continue
+        unchanged.append(package.member)
     if unchanged:
         names = ", ".join(unchanged)
         fail(
@@ -355,21 +466,45 @@ def bump_set_floors(root: Path, plans: tuple[MemberPlan, ...]) -> list[str]:
     ``[[depends]]`` edges, as `livery.workshop._lifecycle.stamp` says.
     The files are the ones the phase reported, relative to *root*.
     """
-    if len(plans) < 2:
-        return []
     changed: list[str] = []
-    for plan in plans:
-        package = plan.package
-        floors = {
-            other.package.path: other.version
-            for other in plans
-            if other.package.path != package.path
-        }
-        current = current_version(package)
-        stamped = workshop.stamp_package(package, root, current, floors=floors)
-        changed += [
-            (package.directory / name).relative_to(root).as_posix() for name in stamped
-        ]
+    plan_versions = {plan.package.path: plan.version for plan in plans}
+    if len(plans) >= 2:
+        for plan in plans:
+            package = plan.package
+            floors = {
+                other.package.path: other.version
+                for other in plans
+                if other.package.path != package.path
+            }
+            current = current_version(package)
+            stamped = workshop.stamp_package(package, root, current, floors=floors)
+            changed += [
+                (package.directory / name).relative_to(root).as_posix()
+                for name in stamped
+            ]
+    if plan_versions:
+        for pkg in discover_packages(root):
+            if pkg.path in plan_versions or pkg.publish:
+                continue
+            crossed_floors = {
+                edge.path: plan_versions[edge.path]
+                for edge in pkg.depends
+                if edge.kind != "tool"
+                and edge.floor
+                and edge.path in plan_versions
+                and not _within_semver_caret(plan_versions[edge.path], edge.floor)
+            }
+            if not crossed_floors:
+                continue
+            with contextlib.suppress(Exception):
+                current = current_version(pkg)
+                stamped = workshop.stamp_package(
+                    pkg, root, current, floors=crossed_floors
+                )
+                changed += [
+                    (pkg.directory / name).relative_to(root).as_posix()
+                    for name in stamped
+                ]
     return changed
 
 
@@ -1205,8 +1340,13 @@ def local_release(
     changes of its own, since the restore would discard them; a change
     anywhere else in the tree is left alone.
     """
-    _require_unchanged(root, members)
     fresh_receipts(root)
+    widened = widen_breaking_members(root, members)
+    if len(widened) > len(members):
+        added = [p.member for p in widened if p not in members]
+        print(f"  widened for breaking bump: {', '.join(added)}")
+        members = widened
+    _require_unchanged(root, members)
     plans = derive_plans(root, members)
     print("  act: local; nothing leaves this machine")
     floor_changes: list[str] = []
@@ -1879,6 +2019,13 @@ def workflow_release(
     if not runs_the_train(branch):
         dev_release(root, members, local=local)
         return
+    if not all_unreleased:
+        fresh_receipts(root)
+        widened = widen_breaking_members(root, members)
+        if len(widened) > len(members):
+            added = [p.member for p in widened if p not in members]
+            print(f"  widened for breaking bump: {', '.join(added)}")
+            members = widened
     if local:
         local_release(root, members, keep_going=footman.keep_going())
         return

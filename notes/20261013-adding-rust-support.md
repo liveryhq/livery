@@ -601,7 +601,7 @@ Completed on 2026-10-13 in format v2 and carried into format v3
 
 ### Phase 1b: unified `0.1.0` baseline, Cargo-style pre-1.0 bumps, and SemVer caret sibling bounds
 
-Status: pending
+Status: landed
 Depends on: none
 
 **Deliverables:**
@@ -627,8 +627,14 @@ Depends on: none
   breaking SemVer ceiling.
 
 **Acceptance:**
-- [ ] `fm test packages/workshop packages/extensions/python packages/extensions/conan packages/extensions/workflow` exits 0, with refusal/edge-case tests first (unbounded or stale ceiling on a sibling edge refused by `layering.graph`; partial breaking release automatically widens dependents).
-- [ ] `fm layering.graph`, `fm drift.check`, and `fm check` exit 0 across `livery`.
+- [x] `fm test packages/workshop packages/extensions/python packages/extensions/conan packages/extensions/workflow` exits 0, with refusal/edge-case tests first (unbounded or stale ceiling on a sibling edge refused by `layering.graph`; partial breaking release automatically widens dependents).
+- [x] `fm layering.graph`, `fm drift.check`, and `fm check` exit 0 across `livery`.
+
+**Audit (2026-12-21):**
+- Refusal and edge-case tests proved first in `test_workshop_versions.py`, `test_workshop_layering.py`, `test_python_layering.py`, `test_conan_kind.py`, and `test_workflow_release_driver.py` (`test_all_unreleased_and_keep_going_cli_validation` proving automatic wave widening and raised `publish = false` sibling bounds on breaking `0.2.0 -> 0.3.0` bump).
+- `fm -C=.claude/worktrees/rust-p1b layering.graph` -> `ok layering.graph (1.0s)`.
+- `fm -C=.claude/worktrees/rust-p1b drift.check` -> `ok drift.check (41s)`.
+- `fm -C=.claude/worktrees/rust-p1b check` -> `ok check (3m06s)` (all 45 packages gate-green).
 
 ---
 

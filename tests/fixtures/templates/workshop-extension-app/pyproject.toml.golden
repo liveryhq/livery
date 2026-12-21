@@ -20,7 +20,7 @@ build-backend = "uv_build"
 
 [project]
 name = "acme-brand"
-version = "0.0.0"
+version = "0.1.0"
 description = "acme-brand: a package of the acme workspace."
 readme = "README.md"
 license = "MIT"

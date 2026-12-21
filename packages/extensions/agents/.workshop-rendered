@@ -10,5 +10,5 @@
     "src/livery/extensions/agents/py.typed",
     "tests/test_agents_package.py"
   ],
-  "cliff.toml": "b2c7584da3749fe6097228923afb3bc9cd3facbf5ca0f77753a30d8a1f3d13e4"
+  "cliff.toml": "6aaf6515c3b7f5a61ed3e9e8f7f33c57f4b0af309f66ca2630750a97226463e6"
 }

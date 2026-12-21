@@ -10,5 +10,5 @@
     "src/livery/extensions/cmake/py.typed",
     "tests/test_cmake_package.py"
   ],
-  "cliff.toml": "9302fa42d07e45f33c2f73a0ae855cded42f2145f6e2614cfa9d73904c21d642"
+  "cliff.toml": "d88a9a0b92c2d0c9a757a6a465c20208605e52ced1094d1df385fbff252ba2aa"
 }

@@ -10,5 +10,5 @@
     "src/livery/extensions/ty/py.typed",
     "tests/test_ty_package.py"
   ],
-  "cliff.toml": "bdb0da2c15a753e04cb4154f29e89fcac7fd769212e6ff8ca6fd99e6955a6117"
+  "cliff.toml": "d16443c750b5f1156133c2261cda4cb8360a3063130a5ac5a0ba8c31a1c1b78f"
 }

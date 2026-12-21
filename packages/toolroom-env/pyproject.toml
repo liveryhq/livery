@@ -26,8 +26,8 @@ classifiers = [
 # verification, and small-order key rejection; footman only where a verb
 # runs, through a test extra and the plugin entry.
 dependencies = [
-    "livery-strongroom>=0.6.0",
-    "livery-toolroom>=0.13.0",
+    "livery-strongroom>=0.6.0,<0.7.0a0",
+    "livery-toolroom>=0.15.0,<0.16.0a0",
     "pynacl>=1.5",
 ]
 

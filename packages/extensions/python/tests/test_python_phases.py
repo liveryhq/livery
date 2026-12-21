@@ -278,6 +278,8 @@ def test_a_test_edge_on_a_python_sibling_lands_in_the_test_extra(
     assert _lifecycle.declare_requirement(tool, core, "1.0.0", kind="test") == [
         "pyproject.toml"
     ]
-    assert _lifecycle.declared_test_requirements(tool) == {"acme-core": ">=1.0.0"}
+    assert _lifecycle.declared_test_requirements(tool) == {
+        "acme-core": ">=1.0.0,<2.0.0a0"
+    }
     # Carried at the floor already: nothing to write.
     assert _lifecycle.declare_requirement(tool, core, "1.0.0", kind="test") == []

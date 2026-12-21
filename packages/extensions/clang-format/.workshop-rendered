@@ -10,5 +10,5 @@
     "src/livery/extensions/clang/format/py.typed",
     "tests/test_format_package.py"
   ],
-  "cliff.toml": "9338f9c794a6c5d092f2d64118a981bf6e402ee1d087ad5c95b482dcbb579e6a"
+  "cliff.toml": "a3248905c3fad2c7a677725293dc522fd0d4f983db6d18221e0d1a0cbd6a6af8"
 }

@@ -7,6 +7,6 @@
 namespace headers {
 
 // The library's version, which the header defines.
-inline const char* version() { return "0.0.0"; }
+inline const char* version() { return "0.1.0"; }
 
 } // namespace headers

@@ -10,5 +10,5 @@
     "src/livery/extensions/nanobind/py.typed",
     "tests/test_nanobind_package.py"
   ],
-  "cliff.toml": "2d0416c1149814cfada89351648835bdad9f8818f348c690f687b7a71309e211"
+  "cliff.toml": "e262f9c17ed900cedd38d0f69e8c37740b1e7e84bfb3865bd2d8c32ce6df4bc6"
 }

@@ -10,5 +10,5 @@
     "src/livery/footman/py.typed",
     "tests/test_footman_package.py"
   ],
-  "cliff.toml": "47959be51b4b400a4d064f0cb9008bb1d90be4c627155d63815f7ac9ab16a8be"
+  "cliff.toml": "bd974b4956c1130046f046fb965f383c93c5501cbdad8b53fe68df052acf3199"
 }

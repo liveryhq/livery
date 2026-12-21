@@ -213,7 +213,7 @@ def _floor_cut(requirement: str) -> str:
     name, the floor's presence and the marker stay as the wheel wrote
     them.
     """
-    return re.sub(r">=\s*\d[^\s,;]*", ">=<floor>", requirement)
+    return re.sub(r">=\s*\d[^\s,;]*,\s*<\s*\d[^\s,;]*", ">=<floor>", requirement)
 
 
 def test_its_own_distribution_ships_conan_and_the_workshop_wheel_none() -> None:

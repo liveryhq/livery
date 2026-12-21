@@ -7,7 +7,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "acme-native"
-version = "0.0.0"
+version = "0.1.0"
 description = "acme-native: a package of the acme workspace."
 readme = "README.md"
 license = "MIT"

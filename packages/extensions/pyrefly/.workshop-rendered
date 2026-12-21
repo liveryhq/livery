@@ -10,5 +10,5 @@
     "src/livery/extensions/pyrefly/py.typed",
     "tests/test_pyrefly_package.py"
   ],
-  "cliff.toml": "1d59b74db9ef56b7f0c5145a9229a51c1b3c3f103e056fa9ea6bc780c65af780"
+  "cliff.toml": "8253838e31c0675ad881adbe3bec37af019b0aafe5c2b7fc8e49288683ae86ba"
 }

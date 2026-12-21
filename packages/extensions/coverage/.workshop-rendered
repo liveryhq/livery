@@ -10,5 +10,5 @@
     "src/livery/extensions/coverage/py.typed",
     "tests/test_coverage_package.py"
   ],
-  "cliff.toml": "ddf89d0a264344d77696eba9338a24c81843a891778287aca2214d0f9653b9e1"
+  "cliff.toml": "d76a0d55dae40ce7fbefcd8f4ea86bd4579159b4186c92e8def5b4769280552c"
 }

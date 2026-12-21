@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "acme-cli"
-version = "0.0.0"
+version = "0.1.0"
 description = "acme-cli: a package of the acme workspace."
 readme = "README.md"
 license = "MIT"

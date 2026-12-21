@@ -274,11 +274,11 @@ def member(root: Path, name: str, *, floor_on: str = "") -> None:
     directory = root / "packages" / name
     (directory / "src" / "livery" / name).mkdir(parents=True)
     depends = (
-        f'[[depends]]\npath = "packages/{floor_on}"\nkind = "build"\nfloor = "0.1.0"\n'
+        f'[[depends]]\npath = "packages/{floor_on}"\nkind = "build"\nfloor = "0.2.0"\n'
         if floor_on
         else ""
     )
-    requirement = f'"livery-{floor_on}>=0.1.0"' if floor_on else ""
+    requirement = f'"livery-{floor_on}>=0.2.0,<0.3.0a0"' if floor_on else ""
     (directory / "workshop.toml").write_text(
         f'extensions = ["python"]\nname = "livery-{name}"\n{depends}'
     )

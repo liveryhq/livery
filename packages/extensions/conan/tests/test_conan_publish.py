@@ -622,11 +622,11 @@ def test_the_folder_target_round_trips(
     skip_unless_installed("cmake")
     package = _render_library(tmp_path, monkeypatch, conan_homes())
     share = tmp_path / "share"
-    assert _conan.publish(package, str(share), version="0.0.0", local=True)
+    assert _conan.publish(package, str(share), version="0.1.0", local=True)
     registry = _conan.ConanRegistry(
         RegistryTarget(kind="conan", url=str(share), local=True), root=tmp_path
     )
-    assert registry.versions("acme-geometry") == ("0.0.0",)
+    assert registry.versions("acme-geometry") == ("0.1.0",)
     # A clean home restores the package from the saved archive alone.
     monkeypatch.setenv("CONAN_HOME", str(conan_homes()))
     restored = subprocess.run(
@@ -634,7 +634,7 @@ def test_the_folder_target_round_trips(
             "conan",
             "cache",
             "restore",
-            str(share / "acme-geometry-0.0.0.tgz"),
+            str(share / "acme-geometry-0.1.0.tgz"),
         ],
         capture_output=True,
         text=True,
@@ -643,7 +643,7 @@ def test_the_folder_target_round_trips(
     listed = subprocess.run(
         ["conan", "list", "acme-geometry/*"], capture_output=True, text=True
     )
-    assert "0.0.0" in listed.stdout
+    assert "0.1.0" in listed.stdout
 
 
 @needs_conan
@@ -680,14 +680,14 @@ def test_the_rig_conan_registry_round_trips(
         text=True,
     )
     assert auth.returncode == 0, auth.stderr
-    assert _conan.publish(package, remote, version="0.0.0", local=False) in (
+    assert _conan.publish(package, remote, version="0.1.0", local=False) in (
         True,
         False,  # a re-run walks past the earlier upload
     )
     registry = _conan.ConanRegistry(
         RegistryTarget(kind="conan", url=remote), root=tmp_path
     )
-    assert "0.0.0" in registry.versions("acme-geometry")
+    assert "0.1.0" in registry.versions("acme-geometry")
     # The consumer proof: a clean home installs it back from the rig.
     monkeypatch.setenv("CONAN_HOME", str(conan_homes()))
     subprocess.run(["conan", "profile", "detect", "--exist-ok"], capture_output=True)
@@ -704,7 +704,7 @@ def test_the_rig_conan_registry_round_trips(
         [
             "conan",
             "install",
-            "--requires=acme-geometry/0.0.0",
+            "--requires=acme-geometry/0.1.0",
             "-r",
             _conan.CONAN_REMOTE,
             "--build=missing",
@@ -733,37 +733,37 @@ def test_two_saved_caches_holding_one_package_restore_and_upload(
     import json
 
     package = _render_library(tmp_path, monkeypatch, conan_homes())
-    saved = _conan.save_cache(package, "0.0.0", package.directory / "dist")
+    saved = _conan.save_cache(package, "0.1.0", package.directory / "dist")
     other = next(
         host
         for host in _HOSTS
-        if _conan.cache_name("acme-geometry", "0.0.0", host) != saved.name
+        if _conan.cache_name("acme-geometry", "0.1.0", host) != saved.name
     )
     shutil.copyfile(
-        saved, saved.with_name(_conan.cache_name("acme-geometry", "0.0.0", other))
+        saved, saved.with_name(_conan.cache_name("acme-geometry", "0.1.0", other))
     )
-    assert len(_conan.collected_caches(package, "0.0.0")) == 2
+    assert len(_conan.collected_caches(package, "0.1.0")) == 2
     monkeypatch.setenv("CONAN_HOME", str(conan_homes()))
     share = tmp_path / "share"
     target = RegistryTarget(kind="conan", url=str(share), local=True)
     assert _conan.publish_artifact(
-        package, tmp_path, version="0.0.0", target=target, prebuilt=True
+        package, tmp_path, version="0.1.0", target=target, prebuilt=True
     )
     # A clean home restores the one package from the folder target alone.
     monkeypatch.setenv("CONAN_HOME", str(conan_homes()))
     restored = subprocess.run(
-        ["conan", "cache", "restore", str(share / "acme-geometry-0.0.0.tgz")],
+        ["conan", "cache", "restore", str(share / "acme-geometry-0.1.0.tgz")],
         capture_output=True,
         text=True,
     )
     assert restored.returncode == 0, restored.stderr
     listed = subprocess.run(
-        ["conan", "list", "acme-geometry/0.0.0:*", "--format=json"],
+        ["conan", "list", "acme-geometry/0.1.0:*", "--format=json"],
         capture_output=True,
         text=True,
     )
     assert listed.returncode == 0, listed.stderr
-    revisions = json.loads(listed.stdout)["Local Cache"]["acme-geometry/0.0.0"][
+    revisions = json.loads(listed.stdout)["Local Cache"]["acme-geometry/0.1.0"][
         "revisions"
     ]
     packages = [pid for rev in revisions.values() for pid in rev.get("packages", {})]

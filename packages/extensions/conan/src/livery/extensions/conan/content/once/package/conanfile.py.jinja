@@ -13,7 +13,7 @@ class {{ project_slug | capitalize }}Conan(ConanFile):
     """Build, test, and package the {{ "program" if package_type == "application" else "library" }} through CMake."""
 
     name = "{{ package_name }}"
-    version = "0.0.0"
+    version = "0.1.0"
     package_type = "{{ package_type }}"
     settings = "os", "compiler", "build_type", "arch"
 {%- if package_type == "library" %}

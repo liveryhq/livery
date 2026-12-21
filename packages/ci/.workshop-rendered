@@ -10,5 +10,5 @@
     "src/livery/ci/py.typed",
     "tests/test_ci_package.py"
   ],
-  "cliff.toml": "3449e3a6da5f39dd1fd709ce085da2a58a39ebe0b7ed3295f0d0c50db049e389"
+  "cliff.toml": "9560c9b944d00937bb3ace77f427c32d344a0a7bae615dc56c6f3c8387750cbf"
 }

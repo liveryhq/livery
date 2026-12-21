@@ -83,7 +83,7 @@ def workspace(seeds: Seeds, tmp_path: Path, notes: FakeNotes) -> tuple[FakeForge
 
 def _grow(root: Path, name: str, message: str) -> None:
     marker = root / "packages" / name / "src" / "livery" / name / "grown.py"
-    marker.write_text("x = 1\n")
+    marker.write_text(f"message = {message!r}\n")
     _git(root, "add", "-A")
     _git(root, "commit", "-m", message)
 
@@ -144,7 +144,7 @@ def test_floors_rise_within_the_set_through_the_stamp_phase(
     tool = root / "packages" / "tool"
     # python's stamp step raises the requirement, the base the edge.
     pyproject = (tool / "pyproject.toml").read_text()
-    assert '"livery-core>=0.3.0"' in pyproject
+    assert '"livery-core>=0.3.0,<0.4.0a0"' in pyproject
     assert 'floor = "0.3.0"' in (tool / "workshop.toml").read_text()
     assert sorted(changed) == [
         "packages/tool/pyproject.toml",
@@ -230,7 +230,7 @@ def test_an_untracked_file_outside_what_the_local_act_writes_does_not_refuse(
         "livery.workshop._lifecycle.build_release", lambda package, root, **kw: None
     )
     local_release(root, resolve_set(root, ("core",)))
-    assert "would release: livery-core v0.3.0" in capsys.readouterr().out
+    assert "would release: livery-core v0.2.1" in capsys.readouterr().out
     assert _files(root) == before
     assert sorted(git.dirty_paths(root)) == ["conanbuild.sh", "packages/core/notes.txt"]
 
@@ -578,7 +578,7 @@ def test_local_release_reports_builds_and_restores(
     members = resolve_set(root, ("core", "tool"))
     local_release(root, members)
     out = capsys.readouterr().out
-    assert "would release: livery-core v0.3.0, livery-tool v0.3.0" in out
+    assert "would release: livery-core v0.2.1, livery-tool v0.2.1" in out
     assert validated == ["livery-core", "livery-tool"]
     assert git.is_clean(root)  # the stamps rolled back
 
@@ -612,7 +612,7 @@ def test_a_local_rehearsal_reads_the_receipts_a_wave_cut_since_the_last_fetch(
     local_release(root, resolve_set(root, ("core",)))
     out = capsys.readouterr().out
     assert "origin could not be fetched" in out
-    assert "would release: livery-core v0.3.0" in out
+    assert "would release: livery-core v0.2.1" in out
     # A wave elsewhere cuts core's receipt at that commit; this checkout
     # has not fetched it, and the rehearsal reads it all the same.
     _git(root, "remote", "set-url", "origin", origin)
@@ -681,8 +681,8 @@ def test_the_driver_prepares_commits_and_the_engine_lands_it(
     run_workflow(driver, fake.repository(OWNER, NAME), root, current_user="fake-user")
     pr = fake.repository(OWNER, NAME).pr.get(1)
     assert pr is not None and pr.merged
-    assert pr.title == "chore(release): released livery-core v0.3.0, livery-tool v0.3.0"
-    assert "- **livery-core** v0.3.0" in pr.body
+    assert pr.title == "chore(release): released livery-core v0.2.1, livery-tool v0.2.1"
+    assert "- **livery-core** v0.2.1" in pr.body
     assert f"Changelog-At: {sha}" in pr.body
     assert "Mined-At:" not in pr.body
     # The act returned to main and dropped its local copy of the
@@ -691,13 +691,13 @@ def test_the_driver_prepares_commits_and_the_engine_lands_it(
     assert not git.local_branch_exists(root, driver.branch)
     subjects = git.log_paths(root, f"origin/main..origin/{driver.branch}", (".",))
     assert subjects == (
-        "chore(release): livery-tool v0.3.0",
-        "chore(release): livery-core v0.3.0",
+        "chore(release): livery-tool v0.2.1",
+        "chore(release): livery-core v0.2.1",
     )
     tool_pyproject = git.file_at(
         root, f"origin/{driver.branch}", "packages/tool/pyproject.toml"
     )
-    assert '"livery-core>=0.3.0"' in tool_pyproject
+    assert '"livery-core>=0.2.1,<0.3.0a0"' in tool_pyproject
 
 
 def test_an_armed_release_follows_its_pull_request_and_then_the_wave(
@@ -815,7 +815,7 @@ def test_a_release_already_stamped_on_the_base_reprepares_cleanly(
     run_workflow(driver, fake.repository(OWNER, NAME), root, current_user="fake-user")
     pr = fake.repository(OWNER, NAME).pr.get(2)
     assert pr is not None
-    assert "livery-core v0.3.0" in pr.title
+    assert "livery-core v0.2.1" in pr.title
     # The re-prepared branch touches no changelog (the stamps were on
     # the base), so the manifest is what names the set to the squash's
     # discovery.
@@ -825,7 +825,7 @@ def test_a_release_already_stamped_on_the_base_reprepares_cleanly(
     recorded = read_manifest(
         git.file_at(root, f"origin/{driver.branch}", wave_manifest)
     )
-    assert recorded == (("core", "0.3.0"),)
+    assert recorded == (("core", "0.2.1"),)
     # The same members at the same versions, and still a commit: the
     # manifest records the point this prepare mined at, so the branch
     # touches it (a forge refuses a pull request with no commits) and
@@ -1305,8 +1305,8 @@ def test_local_release_keep_going_validates_every_member_and_rolls_back(
     assert set(visited) == {"livery-core", "livery-tool", "livery-extra"}
     message = str(caught.value)
     assert "validated 1/3 member(s); 2 failed" in message
-    assert "livery-core v0.3.0: core wheel import failed" in message
-    assert "livery-tool v0.3.0: tool isolated test failed" in message
+    assert "livery-core v0.2.1: core wheel import failed" in message
+    assert "livery-tool v0.2.1: tool isolated test failed" in message
     assert _files(root) == before
     assert git.is_clean(root)
 
@@ -1377,6 +1377,41 @@ def test_all_unreleased_and_keep_going_cli_validation(
         _release_driver.workflow_release(all_unreleased=True, local=True)
     assert seen == [(("core",), True)]
 
+    # A breaking bump on core (0.2.0 -> 0.3.0) crosses tool's ^0.2.0 caret
+    # ceiling, automatically widening both --all-unreleased and solo `core`
+    # release waves to co-release tool (0.2.1) with raised sibling bounds.
+    internal = root / "packages" / "internal"
+    (internal / "workshop.toml").write_text(
+        (internal / "workshop.toml").read_text()
+        + '\n[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "0.2.0"\n'
+    )
+    (internal / "pyproject.toml").write_text(
+        (internal / "pyproject.toml")
+        .read_text()
+        .replace("dependencies = []", 'dependencies = ["livery-core>=0.2.0,<0.3.0a0"]')
+    )
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", "chore: internal depends on core")
+    _grow(root, "core", "feat!: breaking core API (#2)")
+    assert [p.member for p in _release_driver.unreleased_members(root)] == [
+        "core",
+        "tool",
+    ]
+    plans = derive_plans(root, resolve_set(root, ("core",)))
+    assert [(p.package.member, p.version) for p in plans] == [
+        ("core", "0.3.0"),
+        ("tool", "0.2.1"),
+    ]
+    changed = bump_set_floors(root, plans)
+    assert "packages/tool/pyproject.toml" in changed
+    assert "packages/internal/pyproject.toml" in changed
+    assert (
+        '"livery-core>=0.3.0,<0.4.0a0"'
+        in (root / "packages" / "tool" / "pyproject.toml").read_text()
+    )
+    assert '"livery-core>=0.3.0,<0.4.0a0"' in (internal / "pyproject.toml").read_text()
+    rollback_prepare(root, tuple(p.package for p in plans), changed)
+
 
 def test_rehearse_flow_handles_unreleased_released_failures_and_cli(
     workspace: tuple[FakeForge, Path],
@@ -1420,8 +1455,8 @@ def test_rehearse_flow_handles_unreleased_released_failures_and_cli(
     capsys.readouterr()
     _release_driver.rehearse_flow(root, members)
     out = capsys.readouterr().out
-    assert built == [("livery-core", "0.3.0"), ("livery-tool", "0.2.0")]
-    assert validated == [("livery-core", "0.3.0"), ("livery-tool", "0.2.0")]
+    assert built == [("livery-core", "0.2.1"), ("livery-tool", "0.2.0")]
+    assert validated == [("livery-core", "0.2.1"), ("livery-tool", "0.2.0")]
     assert "validated 2/2 member(s); 0 failed" in out
     assert "rehearsal passed; the tree is restored" in out
     for pkg in members:

@@ -10,5 +10,5 @@
     "src/livery/extensions/workflow/py.typed",
     "tests/test_workflow_package.py"
   ],
-  "cliff.toml": "f26875da45fc6b1205b570c36b0b5e56327ee0c8c15179d6cd2f9f213d70892f"
+  "cliff.toml": "ca0dbd56adda374ab0c55b045ff1186ba94ec454fcdbba15a49a0b5a784b81b5"
 }

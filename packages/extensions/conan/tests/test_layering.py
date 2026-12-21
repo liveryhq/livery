@@ -120,7 +120,7 @@ def test_conan_s_answer_is_a_requirement_writer(tmp_path: Path) -> None:
     assert writer(consumer, echo, "0.1.0") is None
     assert _tree(tmp_path) == before
     assert writer(consumer, lib, "0.1.0") == ["conanfile.py"]
-    assert '"acme-lib/[>=0.1.0]"' in (consumer.directory / "conanfile.py").read_text()
+    assert '"acme-lib/[^0.1.0]"' in (consumer.directory / "conanfile.py").read_text()
 
 
 def _recipe_member(root: Path, name: str, body: str) -> Package:
@@ -143,7 +143,7 @@ def test_the_conan_requirement_refuses_a_recipe_it_cannot_place_the_tuple_in(
         _FAILURES,
         match=re.escape(
             "declares its requirements without a `requires = (...)` tuple to add"
-            ' "acme-low/[>=0.3.0]" to; add the requirement by hand'
+            ' "acme-low/[^0.3.0]" to; add the requirement by hand'
         ),
     ):
         conan.declare_requirement(called, low, "0.3.0")
@@ -171,7 +171,7 @@ def test_the_conan_requirement_joins_the_tuple_or_opens_one(tmp_path: Path) -> N
     )
     assert conan.declare_requirement(seeded, low, "0.3.0") == ["conanfile.py"]
     assert (
-        'requires = ("fmt/[>=11.0]", "acme-low/[>=0.3.0]")'
+        'requires = ("fmt/[>=11.0]", "acme-low/[^0.3.0]")'
         in (seeded.directory / "conanfile.py").read_text()
     )
     assert conan.declare_requirement(seeded, low, "0.4.0") == []
@@ -180,13 +180,13 @@ def test_the_conan_requirement_joins_the_tuple_or_opens_one(tmp_path: Path) -> N
     )
     conan.declare_requirement(empty, low, "0.3.0")
     assert (
-        'requires = ("acme-low/[>=0.3.0]",)'
+        'requires = ("acme-low/[^0.3.0]",)'
         in (empty.directory / "conanfile.py").read_text()
     )
     # A recipe that declares no requirement gets the tuple after the
     # attributes of its recipe class, or first in a class that starts
     # with a method.
-    opened = '    requires = ("acme-low/[>=0.3.0]",)\n'
+    opened = '    requires = ("acme-low/[^0.3.0]",)\n'
     head = "from conan import ConanFile\n\n\n"
     for name, body, written in (
         (

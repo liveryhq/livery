@@ -82,10 +82,45 @@ def test_a_floor_disagreement_is_refused(tmp_path: Path) -> None:
         contract_extra=(
             '[[depends]]\npath = "packages/forge"\nkind = "build"\nfloor = "0.2.0"\n'
         ),
-        dependencies=("livery-forge>=0.1.0",),
+        dependencies=("livery-forge>=0.1.0,<0.2.0a0",),
     )
     with pytest.raises(ValueError, match=re.escape("floors at 0.2.0")):
         verify_workspace(tmp_path)
+
+
+def test_unbounded_or_stale_ceiling_sibling_requirement_is_refused(
+    tmp_path: Path,
+) -> None:
+    skip_unless_installed("python")
+    _forge_stub(tmp_path)
+    # Unbounded >=0.2.0 without SemVer caret ceiling is refused.
+    _package(
+        tmp_path,
+        "unbounded",
+        contract_extra=(
+            '[[depends]]\npath = "packages/forge"\nkind = "runtime"\nfloor = "0.2.0"\n'
+        ),
+        dependencies=("livery-forge>=0.2.0",),
+    )
+    with pytest.raises(ValueError, match=re.escape("floors at 0.2.0")):
+        verify_workspace(tmp_path)
+
+    # Stale/wider ceiling (<0.5.0a0 instead of <0.3.0a0) is also refused.
+    (tmp_path / "packages" / "unbounded" / "pyproject.toml").write_text(
+        '[project]\nname = "livery-unbounded"\n'
+        'dependencies = ["livery-forge>=0.2.0,<0.5.0a0"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=re.escape("floors at 0.2.0")):
+        verify_workspace(tmp_path)
+
+    # Exact SemVer caret bound passes cleanly.
+    (tmp_path / "packages" / "unbounded" / "pyproject.toml").write_text(
+        '[project]\nname = "livery-unbounded"\n'
+        'dependencies = ["livery-forge>=0.2.0,<0.3.0a0"]\n',
+        encoding="utf-8",
+    )
+    verify_workspace(tmp_path)
 
 
 def test_a_cycle_is_refused(tmp_path: Path) -> None:
@@ -123,7 +158,7 @@ def test_a_clean_tree_passes(tmp_path: Path) -> None:
         contract_extra=(
             '[[depends]]\npath = "packages/forge"\nkind = "build"\nfloor = "0.1.0"\n'
         ),
-        dependencies=("livery-forge>=0.1.0",),
+        dependencies=("livery-forge>=0.1.0,<0.2.0a0",),
     )
     packages = verify_workspace(tmp_path)
     assert [p.name for p in packages] == ["livery-forge", "livery-tool"]
@@ -327,11 +362,12 @@ def test_the_inherited_floor_is_the_highest_the_reachable_set_carries(
     _package(tmp_path, "low")
     _sourced(tmp_path, "low", "livery/low/__init__.py", "")
     for name, floor in (("mid", "1.2.0"), ("other", "2.5.1")):
+        ceil = f"{int(floor.split('.')[0]) + 1}.0.0"
         _package(
             tmp_path,
             name,
             contract_extra=_edge("packages/low", "runtime", floor),
-            dependencies=(f"livery-low>={floor}",),
+            dependencies=(f"livery-low>={floor},<{ceil}a0",),
         )
         _sourced(tmp_path, name, f"livery/{name}/__init__.py", "")
     _package(
@@ -341,7 +377,10 @@ def test_the_inherited_floor_is_the_highest_the_reachable_set_carries(
             _edge("packages/mid", "runtime", "0.1.0")
             + _edge("packages/other", "runtime", "0.1.0")
         ),
-        dependencies=("livery-mid>=0.1.0", "livery-other>=0.1.0"),
+        dependencies=(
+            "livery-mid>=0.1.0,<0.2.0a0",
+            "livery-other>=0.1.0,<0.2.0a0",
+        ),
     )
     _sourced(tmp_path, "high", "livery/high/__init__.py", "import livery.low\n")
     with pytest.raises(ValueError, match=re.escape("at floor 2.5.1")):
@@ -663,14 +702,14 @@ def test_a_reference_the_graph_reaches_is_written_at_the_inherited_floor(
         tmp_path,
         "mid",
         contract_extra=_edge("packages/low", "runtime", "1.2.0"),
-        dependencies=("livery-low>=1.2.0",),
+        dependencies=("livery-low>=1.2.0,<2.0.0a0",),
     )
     _sourced(tmp_path, "mid", "livery/mid/__init__.py", "")
     _package(
         tmp_path,
         "high",
         contract_extra=_edge("packages/mid", "runtime", "0.1.0"),
-        dependencies=("livery-mid>=0.1.0",),
+        dependencies=("livery-mid>=0.1.0,<0.2.0a0",),
     )
     _sourced(tmp_path, "high", "livery/high/__init__.py", "import livery.low\n")
     with pytest.raises(ValueError, match=re.escape("the gate's --fix writes both")):
@@ -683,7 +722,7 @@ def test_a_reference_the_graph_reaches_is_written_at_the_inherited_floor(
     contract = (tmp_path / "packages" / "high" / "workshop.toml").read_text()
     assert _edge("packages/low", "runtime", "1.2.0") in contract
     pyproject = (tmp_path / "packages" / "high" / "pyproject.toml").read_text()
-    assert '"livery-low>=1.2.0"' in pyproject
+    assert '"livery-low>=1.2.0,<2.0.0a0"' in pyproject
     # The lint is satisfied, and a second fix writes nothing.
     verify_workspace(tmp_path)
     assert write_edges(tmp_path) == []
@@ -700,14 +739,14 @@ def test_a_test_reference_writes_the_test_edge_and_its_test_requirement(
         tmp_path,
         "mid",
         contract_extra=_edge("packages/low", "runtime", "1.2.0"),
-        dependencies=("livery-low>=1.2.0",),
+        dependencies=("livery-low>=1.2.0,<2.0.0a0",),
     )
     _sourced(tmp_path, "mid", "livery/mid/__init__.py", "")
     _package(
         tmp_path,
         "high",
         contract_extra=_edge("packages/mid", "runtime", "0.1.0"),
-        dependencies=("livery-mid>=0.1.0",),
+        dependencies=("livery-mid>=0.1.0,<0.2.0a0",),
     )
     _sourced(tmp_path, "high", "livery/high/__init__.py", "")
     _tested(tmp_path, "high", "test_low.py", "import livery.low\n")
@@ -720,8 +759,8 @@ def test_a_test_reference_writes_the_test_edge_and_its_test_requirement(
     pyproject = (tmp_path / "packages" / "high" / "pyproject.toml").read_text()
     assert tomllib.loads(pyproject)["project"] == {
         "name": "livery-high",
-        "dependencies": ["livery-mid>=0.1.0"],
-        "optional-dependencies": {"test": ["livery-low>=1.2.0"]},
+        "dependencies": ["livery-mid>=0.1.0,<0.2.0a0"],
+        "optional-dependencies": {"test": ["livery-low>=1.2.0,<2.0.0a0"]},
     }
     verify_workspace(tmp_path)
 
@@ -751,7 +790,7 @@ def test_a_test_edge_whose_requirement_is_missing_is_named_and_the_fix_writes_it
     ]
     pyproject = (tmp_path / "packages" / "tool" / "pyproject.toml").read_text()
     assert tomllib.loads(pyproject)["project"]["optional-dependencies"] == {
-        "test": ["livery-forge>=0.1.0"]
+        "test": ["livery-forge>=0.1.0,<0.2.0a0"]
     }
     verify_workspace(tmp_path)
     assert write_test_requirements(tmp_path) == []
@@ -780,7 +819,9 @@ def test_a_test_requirement_at_another_floor_is_named_and_the_fix_writes_the_flo
     ):
         verify_workspace(tmp_path)
     assert len(write_test_requirements(tmp_path)) == 1
-    assert '\ntest = ["livery-forge>=0.2.0", "pyyaml"]\n' in pyproject.read_text()
+    assert (
+        '\ntest = ["livery-forge>=0.2.0,<0.3.0a0", "pyyaml"]\n' in pyproject.read_text()
+    )
     verify_workspace(tmp_path)
 
 

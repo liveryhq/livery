@@ -699,25 +699,25 @@ LANDED = {
     ("echo", "core"): (
         "pyproject.toml:",
         "+dependencies = [",
-        '+    "acme-core>=0.1.0",',
+        '+    "acme-core>=0.1.0,<0.2.0a0",',
         "+]",
     ),
     ("native", "lib"): (
         "conanfile.py:",
         '-    requires = ("fmt/[>=11.0]",)',
-        '+    requires = ("fmt/[>=11.0]", "acme-lib/[>=0.1.0]")',
+        '+    requires = ("fmt/[>=11.0]", "acme-lib/[^0.1.0]")',
     ),
     ("native", "echo"): (
         "pyproject.toml:",
         "+dependencies = [",
-        '+    "acme-echo>=0.1.0",',
+        '+    "acme-echo>=0.1.0,<0.2.0a0",',
         "+]",
     ),
     # The library's seeded recipe declares no requirement, so conan's
     # writer opens the tuple after the recipe class's attributes.
     ("lib", "geometry"): (
         "conanfile.py:",
-        '+    requires = ("acme-geometry/[>=0.1.0]",)',
+        '+    requires = ("acme-geometry/[^0.1.0]",)',
     ),
 }
 
@@ -864,7 +864,7 @@ NANOBIND_BODIES = {
 
 #: What the entries whose bodies ran answered, read from the member's seeds.
 NANOBIND_ANSWERS = {
-    "current_version": "0.0.0",
+    "current_version": "0.1.0",
     "version_files": (
         "pyproject.toml",
         "src/acme/native/__init__.py",
@@ -1026,7 +1026,7 @@ def test_a_nanobind_member_s_lifecycle_runs_these_bodies(
         "stamp": [
             PurePath(written).as_posix()
             for written in bodies.entry(
-                "stamp", lambda: _lifecycle.stamp(native, root, "0.1.0")
+                "stamp", lambda: _lifecycle.stamp(native, root, "0.2.0")
             )
         ],
         "declare_requirement": bodies.entry(

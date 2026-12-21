@@ -10,5 +10,5 @@
     "src/livery/extensions/astro/py.typed",
     "tests/test_astro_package.py"
   ],
-  "cliff.toml": "1bdc1ce53a66c763c37ef291ebd1053e6afe2b9b791ebd57a710524ae84456a6"
+  "cliff.toml": "27c06f134e4b7821abe01d9983d934d63e597d83828747372d3e963f49f00525"
 }

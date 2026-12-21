@@ -94,7 +94,7 @@ def declare_requirement(
     if dependency.name in declared:
         return []
     text = conanfile.read_text("utf-8")
-    reference = f'"{dependency.name}/[>={floor}]"'
+    reference = f'"{dependency.name}/[^{floor}]"'
     match = re.search(r"^(\s*)requires = \((.*?)\)$", text, flags=re.M | re.S)
     if match is not None:
         indent, inner = match.group(1), match.group(2).strip()
@@ -188,7 +188,7 @@ def current_version(package: Package) -> str:
     """The version the recipe's ``version`` attribute declares."""
     text = (package.directory / "conanfile.py").read_text("utf-8")
     match = re.search(r'^\s*version = "([^"]+)"$', text, re.M)
-    return match.group(1) if match else "0.0.0"
+    return match.group(1) if match else "0.1.0"
 
 
 def names_a_reference(package: Package) -> bool:
@@ -245,8 +245,8 @@ def raise_floors(package: Package, floors: Mapping[str, str]) -> list[str]:
     text = original = recipe.read_text("utf-8")
     for name, version in names.items():
         text = re.sub(
-            rf'("{re.escape(name)}/\[>=)[^\]"]+(\]")',
-            rf"\g<1>{version}\g<2>",
+            rf'("{re.escape(name)}/\[)(?:\^|>=)[^\]"]+(\]")',
+            rf"\g<1>^{version}\g<2>",
             text,
         )
     if text == original:

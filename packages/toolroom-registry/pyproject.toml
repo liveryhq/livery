@@ -26,9 +26,9 @@ classifiers = [
 # the store: all three are runtime dependencies, and a consumer of the
 # handles never installs the bench.
 dependencies = [
-    "livery-footman>=0.66.0",
-    "livery-toolroom>=0.15.0",
-    "livery-toolroom-env>=0.5.2",
+    "livery-footman>=0.66.0,<0.67.0a0",
+    "livery-toolroom>=0.15.0,<0.16.0a0",
+    "livery-toolroom-env>=0.5.2,<0.6.0a0",
 ]
 
 [project.optional-dependencies]
@@ -41,7 +41,7 @@ test = [
     # The suite drives the store's records, which strongroom names.
     "livery-strongroom>=0.6.0",
     # test_publish_entry exercises the isolated Cloudflare R2 deploy entry.
-    "livery-extensions-cloudflare>=0.3.0",
+    "livery-extensions-cloudflare>=0.3.0,<0.4.0a0",
 ]
 
 [project.entry-points."footman.tasks"]

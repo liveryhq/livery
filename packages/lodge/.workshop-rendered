@@ -10,5 +10,5 @@
     "src/livery/lodge/py.typed",
     "tests/test_lodge_package.py"
   ],
-  "cliff.toml": "b1ba3c66783329a8200c669ba1e7758547092c2c7d8566b49451b24ecbfd7a4c"
+  "cliff.toml": "d9e5d6a6bf327ce387aa1c4d560c4088cbef5abec6bbbda3ba646da39f8fbb90"
 }

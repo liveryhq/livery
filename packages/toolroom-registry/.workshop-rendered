@@ -10,5 +10,5 @@
     "src/livery/toolroom/registry/py.typed",
     "tests/test_registry_package.py"
   ],
-  "cliff.toml": "b1dffc143c68a3542a50d11790ca8e86c07f27916960de59e86c312b00d08524"
+  "cliff.toml": "32cd066afdfe22cf0167d77b898d8862203e072d25caa3a900be94e4781307a5"
 }

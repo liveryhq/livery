@@ -468,7 +468,7 @@ def test_the_chain_seeds_parent_files_under_the_leaf(tmp_path: Path) -> None:
     assert (directory / "src" / "acme" / "ext" / "_native.pyi").is_file()
     pyproject = (directory / "pyproject.toml").read_text()
     assert 'build-backend = "scikit_build_core.build"' in pyproject
-    assert 'version = "0.0.0"' in pyproject
+    assert 'version = "0.1.0"' in pyproject
     # The build is keyed on the commit, so a fresh checkout at the same
     # commit reuses it instead of rebuilding on new modification times.
     assert "cache-keys = [{ git = { commit = true } }]" in pyproject
@@ -515,7 +515,7 @@ def _consume_the_library(package: Package) -> None:
     recipe.write_text(
         recipe.read_text().replace(
             'requires = ("fmt/[>=11.0]",)',
-            'requires = ("fmt/[>=11.0]", "acme-geometry/[>=0.0.0]")',
+            'requires = ("fmt/[>=11.0]", "acme-geometry/[^0.1.0]")',
         )
     )
     cmake = package.directory / "CMakeLists.txt"
@@ -550,7 +550,7 @@ def _consume_the_library(package: Package) -> None:
         tests.read_text()
         + "\n\ndef test_the_library_beside_it_is_linked_at_head() -> None:\n"
         "    from acme.ext._native import library_version\n\n"
-        '    assert library_version() == "0.0.0"\n'
+        '    assert library_version() == "0.1.0"\n'
     )
 
 
@@ -1022,8 +1022,8 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
     source = library.directory / "src" / "geometry.cpp"
     source.write_text(
         source.read_text().replace(
-            'const char* version() { return "0.0.0"; }',
-            'const char* version() { return "0.0.0"; }\n\n'
+            'const char* version() { return "0.1.0"; }',
+            'const char* version() { return "0.1.0"; }\n\n'
             "double area(double width, double height) { return width * height; }",
         )
     )

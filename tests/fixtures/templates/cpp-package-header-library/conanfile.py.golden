@@ -11,7 +11,7 @@ class HeadersConan(ConanFile):
     """Build, test, and package the library through CMake."""
 
     name = "acme-headers"
-    version = "0.0.0"
+    version = "0.1.0"
     package_type = "header-library"
     settings = "os", "compiler", "build_type", "arch"
     exports_sources = "CMakeLists.txt", "src/*", "tests/*"
