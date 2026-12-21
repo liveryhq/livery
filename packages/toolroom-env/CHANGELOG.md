@@ -9,6 +9,22 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.5.3] - 2026-12-21
+
+### Added
+
+- Version toolroom CI cache key by store layout by @willemkokke
+- CI speed Wave 1 (P1, P3, P5) by @willemkokke
+- CI speed Wave 2 (P2, P4, P6, P7) by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+- Add multi-archive toolroom overlays, sealed views, and rust toolchain by @willemkokke
+
+### Fixed
+
+- Replace hand-rolled Ed25519 and RS256 with PyCA pynacl and cryptography by @willemkokke
+- Add signed index rollback protection, offline cache, safe delegate, and key-expiry gate by @willemkokke
+- Harden attestation verification, refresh isolation, and gated immutability by @willemkokke
+
 ## [0.5.2] - 2026-12-17
 
 ### Fixed

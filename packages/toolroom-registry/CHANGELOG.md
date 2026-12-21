@@ -9,6 +9,27 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.7.0] - 2026-12-21
+
+### Added
+
+- Harden CLI parsing, require bare() opt-in, and fix Enum and completer handling by @willemkokke
+- Enforce single global run-mode spelling and annotate task effects by @willemkokke
+- Add platform-independent step scheduling and cross-OS desk proof reuse by @willemkokke
+- CI speed Wave 1 (P1, P3, P5) by @willemkokke
+- Compile workflows via livery-ci, add dynamic plan/static/test, and raise forge to 100% coverage by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+- Add multi-archive toolroom overlays, sealed views, and rust toolchain by @willemkokke
+
+### Fixed
+
+- Add signed index rollback protection, offline cache, safe delegate, and key-expiry gate by @willemkokke
+- Harden attestation verification, refresh isolation, and gated immutability by @willemkokke
+
+### Changed
+
+- Version keys.json at v1 for rollback protection by @willemkokke
+
 ## [0.6.1] - 2026-12-17
 
 ### Fixed

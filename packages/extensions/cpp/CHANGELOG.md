@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.0] - 2026-12-21
+
+### Added
+
+- Add extension tags, extensions.livery.sh, and split-pane tools-site by @willemkokke
+- Add livery-ci compiler, platform-neutral scoping, and typed GitLab inputs by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+- Add multi-archive toolroom overlays, sealed views, and rust toolchain by @willemkokke
+
 ## [0.1.1] - 2026-12-14
 
 ### Fixed
@@ -35,4 +44,3 @@
 
 - The cpp extension leaves the workshop wheel for its own distribution, livery-extensions-cpp by @willemkokke
 - Python leaves the workshop wheel, which now ships the base alone by @willemkokke
-

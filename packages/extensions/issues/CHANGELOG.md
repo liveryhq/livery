@@ -2,6 +2,20 @@
 
 All notable changes to livery-extensions-issues are documented here.
 
+## [0.2.0] - 2026-12-21
+
+### Added
+
+- Enforce single global run-mode spelling and annotate task effects by @willemkokke
+- Add extension tags, extensions.livery.sh, and split-pane tools-site by @willemkokke
+- Add livery-ci compiler, platform-neutral scoping, and typed GitLab inputs by @willemkokke
+- External uv cache key, build-task narrowing, PR titles, docked inspector, and anchored header by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+
+### Changed
+
+- Raise issues coverage to 100% by @willemkokke
+
 ## [0.1.1] - 2026-12-17
 
 ### Fixed

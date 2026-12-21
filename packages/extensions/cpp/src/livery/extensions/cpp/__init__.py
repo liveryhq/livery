@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from livery.extensions.cpp._toolchain import toolchain_env as toolchain_env
     from livery.extensions.cpp._toolchain import vswhere_path as vswhere_path
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",

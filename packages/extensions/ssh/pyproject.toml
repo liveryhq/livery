@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-ssh"
-version = "0.2.0"
+version = "0.3.0"
 description = "SSH static-site destination extension for the livery workshop: pure-stdlib tar-over-SSH deployment with atomic swaps and key redaction."
 readme = "README.md"
 license = "MIT"
@@ -19,8 +19,8 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-footman>=0.66.0,<0.67.0a0",
-    "livery-workshop>=0.21.0,<0.22.0a0",
+    "livery-footman>=0.67.0,<0.68.0a0",
+    "livery-workshop>=0.22.0,<0.23.0a0",
 ]
 
 [project.urls]

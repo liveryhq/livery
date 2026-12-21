@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-forge"
-version = "0.15.3"
+version = "0.16.0"
 description = "One interface to GitHub, Gitea, and GitLab — the livery ecosystem's forge."
 readme = "README.md"
 license = "MIT"
@@ -30,8 +30,8 @@ github-app = ["cryptography>=42"]
 # plugin loads only through footman's own plugin().
 test = [
     "cryptography>=42",
-    "livery-footman>=0.66.0",
-    "livery-toolroom>=0.15.0",
+    "livery-footman>=0.67.0,<0.68.0a0",
+    "livery-toolroom>=0.16.0,<0.17.0a0",
 ]
 
 [project.entry-points."footman.tasks"]

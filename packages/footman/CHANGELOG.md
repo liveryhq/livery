@@ -5,6 +5,28 @@ All notable changes to footman are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). While footman is pre-1.0, minor
 versions may include breaking changes.
 
+## [0.67.0] - 2026-12-21
+
+### Added
+
+- Add task effects, --plan, safe --dry-run, and hardened built-ins by @willemkokke
+- Harden CLI parsing, require bare() opt-in, and fix Enum and completer handling by @willemkokke
+- Enforce single global run-mode spelling and annotate task effects by @willemkokke
+- Fix fail-fast cancellation, pytest patch restore, and Windows kill-zero probes by @willemkokke
+- CI speed Wave 2 (P2, P4, P6, P7) by @willemkokke
+- Narrow post-merge main CI jobs and fix scheduled test flakes by @willemkokke
+- Compile workflows via livery-ci, add dynamic plan/static/test, and raise forge to 100% coverage by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+
+### Fixed
+
+- Pass -k in test_app base-exception tests after fail-fast cancellation by @willemkokke
+- Heal main proved promotion, narrow governance paths, guard shell, and raise queue to 100% by @willemkokke
+
+### Changed
+
+- Keep footman, workshop, and git __init__.py out of unrelated test ItemReadSets by @willemkokke
+
 ## [0.66.0] - 2026-12-17
 
 ### Added

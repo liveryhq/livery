@@ -12,12 +12,12 @@ description = "The pinned tool store over strongroom: specs, a machine-wide home
 [[depends]]
 path = "packages/toolroom"
 kind = "runtime"
-floor = "0.15.0"
+floor = "0.16.0"
 
 [[depends]]
 path = "packages/strongroom"
 kind = "runtime"
-floor = "0.6.0"
+floor = "0.6.1"
 
 [release]
 # Continues the line from livery-toolroom-store (v0.5.1) after its rename.

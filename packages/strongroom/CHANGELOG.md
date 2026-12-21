@@ -9,6 +9,15 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.6.1] - 2026-12-21
+
+### Added
+
+- CI speed Wave 1 (P1, P3, P5) by @willemkokke
+- CI speed Wave 2 (P2, P4, P6, P7) by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+- Add multi-archive toolroom overlays, sealed views, and rust toolchain by @willemkokke
+
 ## [0.6.0] - 2026-12-13
 
 ### Added
@@ -128,4 +137,3 @@ while it is pre-1.0 a minor version may include breaking changes.
 ### Changed
 
 - The first release is v0.0.0, per the newborn ruling
-

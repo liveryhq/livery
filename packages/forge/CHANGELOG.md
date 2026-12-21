@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.16.0] - 2026-12-21
+
+### Added
+
+- Add dry-run write fences, SSH footman.run routing, and offline AST task-effect disprover by @willemkokke
+- Version toolroom CI cache key by store layout by @willemkokke
+- CI speed Wave 1 (P1, P3, P5) by @willemkokke
+- Narrow post-merge main CI jobs and fix scheduled test flakes by @willemkokke
+- Add livery-ci compiler, platform-neutral scoping, and typed GitLab inputs by @willemkokke
+- Compile workflows via livery-ci, add dynamic plan/static/test, and raise forge to 100% coverage by @willemkokke
+- Enable GitHub App automation and Observatory OAuth Worker by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+
+### Fixed
+
+- Paginate GitHub reads, verify gate verdict, and harden coverage honesty by @willemkokke
+- Resolve GitHub App checkout/whoami/queue auth, PR shard/static narrowing, and clean canary updates by @willemkokke
+- Include [[depends]] test dirs in isolated wheel and verify runs by @willemkokke
+
 ## [0.15.3] - 2026-12-17
 
 ### Fixed
