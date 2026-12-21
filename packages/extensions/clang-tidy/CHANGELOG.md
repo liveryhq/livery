@@ -9,6 +9,17 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.3.2] - 2026-12-21
+
+### Added
+
+- Add extension tags, extensions.livery.sh, and split-pane tools-site by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+
+### Fixed
+
+- Input-driven CI narrowing, honest stamping, and verdict attribution by @willemkokke
+
 ## [0.3.1] - 2026-12-15
 
 ### Fixed
