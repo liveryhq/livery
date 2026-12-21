@@ -767,7 +767,7 @@ Depends on: Phase 4
 
 ### Phase 6: Rust API pages in `docs`
 
-Status: pending
+Status: landed
 Depends on: Phase 4
 
 **Deliverables:**
@@ -777,8 +777,14 @@ Depends on: Phase 4
   `nav.api.toml` entry (honouring `[docs] api = false`).
 
 **Acceptance:**
-- [ ] `fm test packages/extensions/rust packages/extensions/docs` exits 0; `fm docs.build` on a workspace with a `rust-library` package renders its themed `rustdoc` API tree linked from the package's navigation, and `[docs] api = false` omits it.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/extensions/rust packages/extensions/docs` exits 0; `fm docs.build` on a workspace with a `rust-library` package renders its themed `rustdoc` API tree linked from the package's navigation, and `[docs] api = false` omits it.
+- [x] `fm check` exits 0.
+
+**Audit (2026-12-21):**
+- Implemented `[for.docs.phases.docs.rustdoc]` (`tools = ["rust"]`, `platform-independent = true`) and `[for.docs.queries] "docs.package-digests"` in `packages/extensions/rust` (`_docs.py`, `extension.toml`) to run `cargo doc --no-deps --locked --target-dir .workshop/.cache/rustdoc/target` with Zensical/Livery Paper & Slate `--extend-css` (`zensical-bridge.css`) and `--html-in-header` (`zensical-header.html` theme sync + breadcrumb bar), mounting per-package `rustdoc` HTML trees into `docs/_generated/api/`, emitting `docs/_generated/api/index.md` and `docs/_generated/nav.api.toml`, and omitting opted-out `[docs] api = false` packages.
+- Added language-agnostic `docs.package-digests` query (`extension.toml`, `_config.py`, `_digest.py`) in `packages/extensions/docs` so `docs_input_digest` invalidates deterministically when non-Markdown package API sources change while preserving `test_the_docs_extension_names_no_language`.
+- `fm -C=.claude/worktrees/feat-rust-p6-docs test.pytest packages/extensions/rust packages/extensions/docs -- -rs` exited 0 with 100.0% line + branch coverage on both `packages/extensions/rust` and `packages/extensions/docs`, covering conformance `CLAUSES`, `[docs] api = false` omission, `cargo doc` refusal, `static_tool_subset` inclusion of `rust`, `docs.package-digests`, and a live `rust` `1.100.1` + strict `zensical` `docs.build` (full site + single-package preview).
+- `fm -C=.claude/worktrees/feat-rust-p6-docs check` exited 0.
 
 ---
 

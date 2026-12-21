@@ -65,6 +65,12 @@ PageDigester = Callable[["Package", str], str]
 DigesterFactory = Callable[[Path, Sequence["Package"]], PageDigester]
 """An answer to the ``docs.page-digests`` query."""
 
+PackageDigester = Callable[["Package"], str]
+"""Return a content digest for external API sources of *package*, or ``""``."""
+
+PackageDigesterFactory = Callable[[Path, Sequence["Package"]], PackageDigester]
+"""An answer to the ``docs.package-digests`` query."""
+
 #: The query asking the installed extensions for their tables in the
 #: site's config: each answers with a `Writer`, and the answers keep
 #: composition order.
@@ -73,6 +79,13 @@ CONFIG: Query[tuple[tuple[str, Writer], ...]] = Query("docs.config")
 #: The query asking installed extensions for per-page external source
 #: digests used to stamp mounted pages for incremental site builds.
 PAGE_DIGESTS: Query[tuple[DigesterFactory, ...]] = Query("docs.page-digests")
+
+#: The query asking installed extensions for per-package external source
+#: digests used to invalidate cached site builds when non-markdown API
+#: sources move.
+PACKAGE_DIGESTS: Query[tuple[PackageDigesterFactory, ...]] = Query(
+    "docs.package-digests"
+)
 
 #: The query deciding whether private members are documented: ``public``
 #: keeps the reference's default filter, ``all`` documents every
@@ -127,6 +140,14 @@ def digesters(
 def page_digesters(root: Path, packages: Sequence[Package]) -> tuple[PageDigester, ...]:
     """Active per-page external source digesters for the workspace at *root*."""
     factories = answer(root, PAGE_DIGESTS)
+    return tuple(factory(root, packages) for factory in factories)
+
+
+def package_digesters(
+    root: Path, packages: Sequence[Package]
+) -> tuple[PackageDigester, ...]:
+    """Active per-package external source digesters for the workspace at *root*."""
+    factories = answer(root, PACKAGE_DIGESTS)
     return tuple(factory(root, packages) for factory in factories)
 
 

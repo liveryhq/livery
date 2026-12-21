@@ -332,13 +332,18 @@ def test_docs_input_digest_invariance_and_invalidation(
     after_ext_digest = docs_input_digest(root)
     assert after_ext_digest != after_snip
 
-    # Custom docs.config writer is folded into digest.
+    # Custom docs.config writer is folded into digest (empty writer adds nothing).
+    from livery.extensions.docs._config import joined
+
     orig_answer = answer
     monkeypatch.setattr(
         _digest,
         "answer",
         lambda r, q: (
-            (("ext", lambda _scope: "[extra]\nk = 1\n"),)
+            (
+                ("empty", lambda _scope: ""),
+                ("ext", lambda _scope: "[extra]\nk = 1\n"),
+            )
             if q == CONFIG
             else orig_answer(r, q)
         ),
@@ -346,6 +351,19 @@ def test_docs_input_digest_invariance_and_invalidation(
     after_cfg = docs_input_digest(root)
     assert after_cfg != after_ext_digest
     monkeypatch.setattr(_digest, "answer", orig_answer)
+
+    from livery.extensions.docs import _config as docs_config
+    from livery.extensions.docs._config import Scope
+
+    monkeypatch.setattr(
+        docs_config,
+        "answer",
+        lambda _r, _q: (("empty", lambda _scope: "\n"),),
+    )
+    assert (
+        joined("[project]\nname = 'x'\n", Scope(root, ())) == "[project]\nname = 'x'\n"
+    )
+    monkeypatch.setattr(docs_config, "answer", orig_answer)
 
     # 7. Cutting a release receipt tag invalidates digest.
     _git(root, "tag", "packages/core/v0.2.0")
@@ -375,6 +393,18 @@ def test_docs_input_digest_invariance_and_invalidation(
         encoding="utf-8",
     )
     assert len(docs_input_digest(root)) == 64
+
+    # 10. Active docs.package-digests answers invalidate digest cleanly.
+    pkg_digest_val = "pkg-digest-v1"
+    monkeypatch.setattr(
+        _digest,
+        "package_digesters",
+        lambda _r, _p: (lambda pkg: pkg_digest_val if pkg.member == "core" else "",),
+    )
+    pkg_digest_base = docs_input_digest(root)
+    assert pkg_digest_base != after_tag
+    pkg_digest_val = "pkg-digest-v2"
+    assert docs_input_digest(root) != pkg_digest_base
 
 
 def test_prepare_site_fast_path_overlay_vs_single_pass_with_coverage_record(
