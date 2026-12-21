@@ -1688,7 +1688,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-footman"
-version = "0.66.0"
+version = "0.67.0"
 source = { editable = "packages/footman" }
 
 [package.optional-dependencies]
