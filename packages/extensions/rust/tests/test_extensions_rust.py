@@ -191,7 +191,11 @@ def test_distribution_exports_and_extension_declaration() -> None:
     required = importlib.metadata.requires("livery-extensions-rust") or []
     assert sorted(_floor_cut(line) for line in required) == [
         "livery-extensions-cpp>=<floor>",
-        "livery-footman>=<floor> ; extra == 'test'",
+        "livery-extensions-workflow>=<floor> ; extra == 'test'",
+        "livery-footman>=<floor>",
+        "livery-forge>=<floor> ; extra == 'test'",
+        "livery-git>=<floor> ; extra == 'test'",
+        "livery-toolroom-env>=<floor>",
         "livery-workshop>=<floor>",
     ]
     declared = declaration("rust")

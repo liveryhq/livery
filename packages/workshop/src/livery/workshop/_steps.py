@@ -1666,13 +1666,21 @@ def _drift_widens(root: Path) -> tuple[str, ...]:
     """
     from livery.workshop._extensions import extension_names, extension_provider
     from livery.workshop._packages import discover_packages
+    from livery.workshop._queries import WORKSPACE_LOCKS, QueryError, answer
 
     packages = discover_packages(root)
     providers = {extension_provider(name, packages) for name in extension_names(root)}
+    extra_locks: tuple[str, ...] = ()
+    if (root / "workshop.toml").is_file():
+        try:
+            extra_locks = tuple(h.lock_file for h in answer(root, WORKSPACE_LOCKS))
+        except QueryError:
+            extra_locks = ()
     return (
         "workshop.toml",
         *package_files(root),
         "uv.lock",
+        *extra_locks,
         "toolroom.lock",
         *(f"{provider}/src/**" for provider in sorted(providers) if provider),
     )

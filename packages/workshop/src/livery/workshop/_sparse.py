@@ -493,6 +493,23 @@ def resolve_cone_targets(
     cone_dirs = [p.path for p in closure_pkgs]
     if include_root_tests and _has_root_tests(root):
         cone_dirs.append(WORKSPACE_TESTS)
+    if (root / CONTRACT).is_file():
+        from livery.workshop._queries import WORKSPACE_LOCKS, QueryError, answer
+
+        try:
+            ext_locks = answer(root, WORKSPACE_LOCKS)
+        except QueryError:
+            ext_locks = ()
+        for handler in ext_locks:
+            for extra_dir in handler.cone_dirs:
+                if extra_dir not in cone_dirs and (
+                    (root / extra_dir).is_dir()
+                    or (
+                        git.has_commits(root)
+                        and extra_dir in git.object_ids(root, "HEAD", (extra_dir,))
+                    )
+                ):
+                    cone_dirs.append(extra_dir)
     cone_dirs.sort()
     return ConePlan(
         targets=tuple(dict.fromkeys(cleaned_targets)),
@@ -563,6 +580,18 @@ def _sync_after_cone_change(root: Path, *, offline: bool) -> None:
     from livery.workshop._reconcile import record_receipt
     from livery.workshop._sync import sync_checkout
     from livery.workshop._uv import run_uv
+
+    if git.is_sparse_checkout(root) and (root / CONTRACT).is_file():
+        from livery.workshop._queries import WORKSPACE_LOCKS, QueryError, answer
+
+        try:
+            ext_locks = answer(root, WORKSPACE_LOCKS)
+        except QueryError:
+            ext_locks = ()
+        mat = materialized_packages(root)
+        for handler in ext_locks:
+            if handler.project_sparse is not None:
+                handler.project_sparse(root, mat)
 
     if (root / LOCK_FILE).is_file():
         sync_checkout(root, frozen=True, offline=offline)

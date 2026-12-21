@@ -680,7 +680,7 @@ Depends on: none
 
 ### Phase 3: neutral lockfile seam and the Cargo workspace (`livery-extensions-rust`)
 
-Status: pending
+Status: landed
 Depends on: Phase 1b, Phase 2
 
 **Deliverables:**
@@ -701,9 +701,15 @@ Depends on: Phase 1b, Phase 2
     `rust-library` / `rust-binary` presets (`version = "0.1.0"`).
 
 **Acceptance:**
-- [ ] `fm test packages/workshop/tests/test_workshop_vocabulary.py packages/extensions/rust` exits 0, testing first: stale `Cargo.lock` refuses at `fm sync --locked` and `fm submit`; path dependency without `[[depends]]` refuses; upward Cargo edge refuses; `Cargo.lock` conflict auto-heals under `fm rebase`.
-- [ ] `test_a_cargo_lock_change_affects_only_members_whose_closure_moved` passes.
-- [ ] `fm check` and `fm drift.check` exit 0.
+- [x] `fm test packages/workshop/tests/test_workshop_vocabulary.py packages/extensions/rust` exits 0, testing first: stale `Cargo.lock` refuses at `fm sync --locked` and `fm submit`; path dependency without `[[depends]]` refuses; upward Cargo edge refuses; `Cargo.lock` conflict auto-heals under `fm rebase`.
+- [x] `test_a_cargo_lock_change_affects_only_members_whose_closure_moved` passes.
+- [x] `fm check` and `fm drift.check` exit 0.
+
+**Audit (2026-12-21):**
+- Added neutral `WORKSPACE_LOCKS` (`WorkspaceLock`) seam across `packages/workshop` (`contract.toml`, `_queries.py`, `_sync.py`, `_graph.py`, `_steps.py`, `_packages.py`, `_rebase.py`, `_sparse.py`, `_shipped_files.py`) and `packages/extensions/workflow` (`_update_driver.py`) with zero Rust/Cargo vocabulary in `packages/workshop/src/` (`test_workshop_vocabulary.py` passed with zero new `ALLOWANCE` entries).
+- Implemented root `Cargo.toml` and `.cargo/config.toml` region-preserving rendering, sparse cone projection, `Cargo.lock` generation / `--locked` freshness checking / per-member closure attribution / `[dependencies] exclude-newer` cooldown cascade, `Cargo.toml` sibling `RequirementWriter`s and `layering.graph` native dependency reader, `run.rust`, and `rust-library` / `rust-binary` `0.1.0` presets in `packages/extensions/rust` (100.0% line + branch coverage).
+- `fm -C=.claude/worktrees/feat-rust-p3-cargo-workspace test packages/workshop/tests/test_workshop_vocabulary.py packages/extensions/rust` -> `ok test (16s)` (refusal tests proved first, including `test_stale_or_missing_cargo_lock_refuses_at_sync_locked_and_submit`, `test_path_dependency_without_depends_and_upward_cargo_edge_refuse`, `test_rendered_cargo_files_preserve_regions_and_cargo_lock_auto_heals_on_rebase`, and `test_a_cargo_lock_change_affects_only_members_whose_closure_moved`).
+- `fm -C=.claude/worktrees/feat-rust-p3-cargo-workspace drift.check` and `fm -C=.claude/worktrees/feat-rust-p3-cargo-workspace check` exited 0.
 
 ---
 

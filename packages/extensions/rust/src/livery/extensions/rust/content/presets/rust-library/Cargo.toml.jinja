@@ -1,0 +1,19 @@
+# Seeded from the rust-library preset at birth; this file is the
+# workspace's own. Edit it directly: nothing rewrites it.
+[package]
+name = "{{ package_name }}"
+version = "0.1.0"
+edition = "2024"
+description = "{{ package_description }}"
+readme = "README.md"
+license = "MIT"
+{%- if author_name and author_email %}
+authors = ["{{ author_name }} <{{ author_email }}>"]
+{%- endif %}
+{%- if forge_owner and forge_kind %}
+{%- set public_host = {'github': 'https://github.com', 'gitea': 'https://gitea.com', 'gitlab': 'https://gitlab.com'} %}
+{%- set web_root = forge_url.rstrip('/') if forge_url else public_host[forge_kind] %}
+repository = "{{ web_root }}/{{ forge_owner }}/{{ project_name }}"
+{%- endif %}
+
+[dependencies]

@@ -17,8 +17,28 @@ floor = "0.1.1"
 
 [[depends]]
 path = "packages/footman"
-kind = "test"
+kind = "runtime"
 floor = "0.66.0"
+
+[[depends]]
+path = "packages/toolroom-env"
+kind = "runtime"
+floor = "0.5.2"
+
+[[depends]]
+path = "packages/extensions/workflow"
+kind = "test"
+floor = "0.6.0"
+
+[[depends]]
+path = "packages/forge"
+kind = "test"
+floor = "0.15.2"
+
+[[depends]]
+path = "packages/git"
+kind = "test"
+floor = "0.7.0"
 
 [coverage]
 floor = 100

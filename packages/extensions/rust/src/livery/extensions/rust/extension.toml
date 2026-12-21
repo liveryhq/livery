@@ -1,8 +1,9 @@
 # Rust: language categories, pinned stable toolchain from toolroom,
-# host linker discovery through cpp, and Cargo home placement.
+# host linker discovery through cpp, Cargo workspace & lockfile lifecycle,
+# caret sibling requirements, and starter presets.
 
 [extension]
-description = "Rust as a language and Cargo toolchain: source and test file categories, pinned toolroom toolchain receipt, host linker check, and Cargo home placement."
+description = "Rust as a language and Cargo workspace: source and test file categories, pinned toolroom toolchain receipt, rendered root Cargo.toml and .cargo/config.toml, Cargo.lock lifecycle and closure attribution, caret sibling requirements, and starter presets."
 tags = ["rust", "build"]
 api-version = 1
 requires = ["cpp"]
@@ -33,10 +34,18 @@ test = ["tests/**/*.rs", "benches/**/*.rs"]
 test-support = ["tests/**", "benches/**"]
 source = ["src/**", "build.rs"]
 
-# A pure Rust crate names no Python import module.
+# Package-level and workspace-level queries answered by rust.
 [queries]
 module-roots = "livery.extensions.rust._toolchain:module_roots"
 public-modules = "livery.extensions.rust._toolchain:public_modules"
+current-version = "livery.extensions.rust._manifest:current_version"
+version-files = "livery.extensions.rust._manifest:version_files"
+executables = "livery.extensions.rust._manifest:executables"
+requirements = "livery.extensions.rust._manifest:requirements"
+requirement-writers = "livery.extensions.rust._manifest:requirement_writers"
+test-requirements = "livery.extensions.rust._manifest:test_requirements"
+test-requirement-writers = "livery.extensions.rust._manifest:test_requirement_writers"
+"workspace.locks" = "livery.extensions.rust._lock:cargo_workspace_locks"
 
 # Workspace-level [toolchain.rust] settings in root workshop.toml.
 [contract.root.toolchain.rust]
@@ -53,3 +62,25 @@ doc = "additional compilation targets beyond the host triple (for example wasm32
 main = "livery.extensions.rust._toolchain:sync_toolchain"
 extensions = ["rust"]
 before-venv = true
+
+# Run a Rust binary target via `cargo run --locked -p <crate> --bin <exe>`.
+[phases.run.rust]
+main = "livery.extensions.rust._manifest:run_step"
+reads = ["executable"]
+
+# Rendered Cargo workspace root manifest and configuration, both
+# preserving repository-owned `# -- workshop: region ...` blocks.
+[fragments."Cargo.toml"]
+render = "livery.extensions.rust._workspace:render_workspace_cargo_toml"
+
+[fragments.".cargo/config.toml"]
+render = "livery.extensions.rust._workspace:render_cargo_config"
+
+# Starter presets for `fm new.package.rust-library` and `fm new.package.rust-binary`.
+[presets.rust-library]
+doc = "a Rust library crate built with Cargo on the workspace's pinned toolchain"
+extensions = ["rust"]
+
+[presets.rust-binary]
+doc = "a Rust binary crate built with Cargo and runnable through fm run"
+extensions = ["rust"]

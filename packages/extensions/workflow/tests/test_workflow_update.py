@@ -767,3 +767,39 @@ def test_update_returns_cleanly_when_gate_fix_restores_clean_tree(
     assert driver.prepare() is None
     assert git.current_branch(root) == "main"
     assert not git.local_branch_exists(root, driver.branch)
+
+
+def test_update_driver_cascades_to_workspace_locks(
+    seeds: Seeds,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`UpdateDriver._work` cascades bare and named updates to `WORKSPACE_LOCKS`."""
+    import livery.extensions.workflow._update_driver as ud
+    from livery.workshop import WORKSPACE_LOCKS, WorkspaceLock
+
+    root = seeds("update", _build) / "ws"
+    calls: list[tuple[str, ...]] = []
+
+    def _fake_update(_r: Path, names: tuple[str, ...]) -> list[str]:
+        calls.append(names)
+        return [f"custom: {names}"]
+
+    fake_lock = WorkspaceLock(
+        lock_file="Custom.lock",
+        manifest_name="Custom.toml",
+        write=lambda *_a, **_k: None,
+        stale=lambda _r: [],
+        affected=lambda *_a: set(),
+        update=_fake_update,
+    )
+    monkeypatch.setattr(
+        "livery.workshop.answer",
+        lambda _r, query: (fake_lock,) if query is WORKSPACE_LOCKS else (),
+    )
+    monkeypatch.setattr(ud, "bump_floors", lambda *_a, **_k: [])
+
+    bare = UpdateDriver(root, "dependencies", armed=False)
+    assert "custom: ()" in bare._work()
+    named = UpdateDriver(root, "foo", armed=False, names=("foo",))
+    assert "custom: ('foo',)" in named._work()
+    assert calls == [(), ("foo",)]

@@ -931,6 +931,7 @@ def test_the_base_s_queries_are_read_from_its_contract_file() -> None:
         "ci.balance.proposals",
         "change.send",
         "sync.branch",
+        "workspace.locks",
     ]
     assert all(spec.extension == "livery.workshop" for spec in found.values())
     assert [name for name, spec in found.items() if spec.level == "workspace"] == [
@@ -955,8 +956,10 @@ def test_the_base_s_queries_are_read_from_its_contract_file() -> None:
         "ci.balance.proposals",
         "change.send",
         "sync.branch",
+        "workspace.locks",
     ]
     assert found["reaches"].combine == "union"
+    assert found["workspace.locks"].combine == "union"
     assert str(found["requirements"].combine) == "livery.workshop._queries:merged"
     assert str(found["test-requirements"].combine) == "livery.workshop._queries:merged"
     assert str(found["job-built-members"].combine) == "livery.workshop._queries:merged"

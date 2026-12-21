@@ -30,7 +30,7 @@ from workshop_installed import skip_unless_installed
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 ROOT = Path(__file__).resolve().parents[3]
-MANIFESTS = ("pyproject.toml", "conanfile.py")
+MANIFESTS = ("pyproject.toml", "conanfile.py", "Cargo.toml", "Cargo.lock")
 
 #: The base's own python runtime: (module, word) to (count, reason).
 RUNTIME: dict[tuple[str, str], tuple[int, str]] = {
@@ -189,10 +189,19 @@ def judge(
 
 
 def test_the_words_are_the_package_level_extensions_and_the_registry_kinds() -> None:
-    skip_unless_installed("cmake", "nanobind")
+    skip_unless_installed("cmake", "nanobind", "rust")
     # The scan has something to look for: every extension a package may
     # list, and the registry kind no extension is named after.
-    assert {"cmake", "conan", "cpp", "nanobind", "python", "container"} <= _words()
+    assert {
+        "cargo",
+        "cmake",
+        "conan",
+        "container",
+        "cpp",
+        "nanobind",
+        "python",
+        "rust",
+    } <= _words()
 
 
 def test_the_base_names_no_word_beyond_its_allowance() -> None:

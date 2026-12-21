@@ -1531,18 +1531,26 @@ version = "0.1.0"
 source = { editable = "packages/extensions/rust" }
 dependencies = [
     { name = "livery-extensions-cpp" },
+    { name = "livery-footman" },
+    { name = "livery-toolroom-env" },
     { name = "livery-workshop" },
 ]
 
 [package.optional-dependencies]
 test = [
-    { name = "livery-footman" },
+    { name = "livery-extensions-workflow" },
+    { name = "livery-forge" },
+    { name = "livery-git" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-cpp", editable = "packages/extensions/cpp" },
-    { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
+    { name = "livery-extensions-workflow", marker = "extra == 'test'", editable = "packages/extensions/workflow" },
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-forge", marker = "extra == 'test'", editable = "packages/forge" },
+    { name = "livery-git", marker = "extra == 'test'", editable = "packages/git" },
+    { name = "livery-toolroom-env", editable = "packages/toolroom-env" },
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]

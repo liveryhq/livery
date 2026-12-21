@@ -387,7 +387,7 @@ def test_the_listed_templates_are_the_bases_and_the_installed_sets(
     # are offered with it: nanobind requires python and conan, astro adds
     # astro-site, cmake adds cmake-package, and scikit-build-core adds its
     # module and library presets.
-    _workspace_lists(root, "astro", "cmake", "python", "scikit-build-core")
+    _workspace_lists(root, "astro", "cmake", "python", "rust", "scikit-build-core")
     member = root / "packages" / "ext"
     member.mkdir(parents=True)
     (member / "workshop.toml").write_text('extensions = ["nanobind"]\n', "utf-8")
@@ -592,7 +592,12 @@ def test_fm_new_package_alone_is_a_group_naming_each_template_s_verb(
 
     # astro, cmake, nanobind and scikit-build-core take in every extension.
     root = _workspace(
-        tmp_path / "acme", "astro", "cmake", "nanobind", "scikit-build-core"
+        tmp_path / "acme",
+        "astro",
+        "cmake",
+        "nanobind",
+        "rust",
+        "scikit-build-core",
     )
     tree = _mounted(root)
     # The refusal first: a group runs nothing, and names its verbs.
@@ -1152,6 +1157,8 @@ AVAILABLE = {
         "python-library",
     ),
     "python-library": ("python", ("python",), ""),
+    "rust-binary": ("rust", ("rust",), ""),
+    "rust-library": ("rust", ("rust",), ""),
     "scikit-build-module": (
         "scikit-build-core",
         ("scikit-build-core",),
@@ -1212,6 +1219,8 @@ OPTIONS = {
         },
         {},
     ),
+    "rust-binary": ({}, {}),
+    "rust-library": ({}, {}),
     "scikit-build-module": (
         {"module": ((), "str", ""), "dist-name": ((), "str", "")},
         {"command": ""},
@@ -1305,6 +1314,8 @@ def test_the_chain_runs_from_the_template_extended_to_the_one_born() -> None:
         "nanobind-module": ("python-library", "nanobind-module"),
         "python-cmake-library": ("python-library", "python-cmake-library"),
         "python-library": ("python-library",),
+        "rust-binary": ("rust-binary",),
+        "rust-library": ("rust-library",),
         "scikit-build-module": ("python-library", "scikit-build-module"),
         "workshop-extension": ("python-library", "workshop-extension"),
     }
