@@ -599,6 +599,31 @@ def test_changelog_pages_run_offline_cache_unchanged_packages_and_invalidate_cle
     blocker.write_text("x", encoding="utf-8")
     _write_cached_changelog(blocker / "sub" / "cache.json", "k", "page")
 
+    # _latest_release_tags ignores malformed lines and keeps the highest semver.
+    monkeypatch.setattr(
+        git,
+        "run",
+        lambda *_a, **_kw: (
+            "bad-line\npackages/bare/v0.2.0\taaa\npackages/bare/v0.1.0\tbbb\n"
+        ),
+    )
+    assert _latest_release_tags(root) == {"packages/bare": "packages/bare/v0.2.0@aaa"}
+
+    # _landing_link handles a mounted package with non-index pages or no pages.
+    from livery.extensions.docs._packages_page import _landing_link
+
+    mount_base = tmp_path / "mount"
+    (mount_base / "guide-only").mkdir(parents=True)
+    (mount_base / "guide-only" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+    guide_pkg = Package(
+        root / "packages" / "guide-only",
+        "packages/guide-only",
+        "guide-only",
+        (),
+        extensions=("python",),
+    )
+    assert _landing_link(mount_base, guide_pkg) == "guide-only/guide.md"
+
     # GitError fallbacks in tag and single/multi-package log helpers.
     def _raise_git(*_a: object, **_kw: object) -> str:
         raise git.GitError("git unavailable")

@@ -24,6 +24,7 @@ from livery.extensions.docs._config import (
     CONFIG,
     MEMBERS,
     Scope,
+    package_digesters,
     page_digesters,
 )
 from livery.extensions.docs._contract import docs_table, project_name
@@ -397,6 +398,7 @@ def docs_input_digest(root: Path) -> str:
     _hash_json(hasher, "receipt-tags", _receipt_tags(root))
 
     active_digesters = page_digesters(root, packages)
+    active_pkg_digesters = package_digesters(root, packages)
     for package in packages:
         pkg_contract = read_contract(package.directory)
         raw_pkg_docs = pkg_contract.get("docs")
@@ -451,5 +453,9 @@ def docs_input_digest(root: Path) -> str:
                     )
         if pkg_docs.get("api") is not False or pkg_docs.get("generators"):
             _hash_package_api_sources(hasher, package, include_private=include_private)
+            for idx, pkg_digester in enumerate(active_pkg_digesters):
+                val = pkg_digester(package)
+                if val:
+                    _hash_json(hasher, f"pkg-digest:{package.path}:{idx}", val)
 
     return hasher.hexdigest()

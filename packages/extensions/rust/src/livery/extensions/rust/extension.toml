@@ -113,3 +113,13 @@ extensions = ["rust"]
 [presets.rust-binary]
 doc = "a Rust binary crate built with Cargo and runnable through fm run"
 extensions = ["rust"]
+
+# While docs is listed, generate themed rustdoc API reference pages into each
+# documented Rust package's generated tree before Zensical builds the site.
+[for.docs.phases.docs.rustdoc]
+main = "livery.extensions.rust._docs:rustdoc_run"
+tools = ["rust"]
+platform-independent = true
+
+[for.docs.queries]
+"docs.package-digests" = "livery.extensions.rust._docs:package_digester"

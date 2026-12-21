@@ -341,6 +341,10 @@ def test_has_lib_target_and_crate_names_of_variants(
     (multi_dir / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
     assert rust.crate_names_of(multi_pkg) == ("multi", "sub-a-crate", "sub-b")
 
+    # Multi-crate package with crates/* only (no top-level Cargo.toml)
+    (multi_dir / "Cargo.toml").unlink()
+    assert rust.crate_names_of(multi_pkg) == ("sub-a-crate", "sub-b")
+
     # Sparse checkout fallback in has_lib_target
     sparse_dir = tmp_path / "packages" / "sparse-lib"
     sparse_dir.mkdir(parents=True)
