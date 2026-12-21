@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.22.1] - 2026-12-21
+
+### Added
+
+- Add wheel ABI modes, abi3audit, free-threaded check, and stubtest by @willemkokke
+- Add rustfmt, clippy, nextest, build.cargo, and lint.rustdoc gate steps by @willemkokke
+
+### Fixed
+
+- Strip security banner on squash and ignore non-runtime Tier-1 files by @willemkokke
+- Include livery-ci in CORE_ECOSYSTEM_DISTS for exclude-newer-allow by @willemkokke
+
 ## [0.22.0] - 2026-12-21
 
 ### Added
