@@ -19,6 +19,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "livery-extensions-conan>=0.3.0,<0.4.0a0",
     "livery-extensions-cpp>=0.2.0,<0.3.0a0",
     "livery-footman>=0.67.0,<0.68.0a0",
     "livery-toolroom-env>=0.5.3,<0.6.0a0",

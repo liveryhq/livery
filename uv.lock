@@ -1595,6 +1595,7 @@ name = "livery-extensions-rust"
 version = "0.1.0"
 source = { editable = "packages/extensions/rust" }
 dependencies = [
+    { name = "livery-extensions-conan" },
     { name = "livery-extensions-cpp" },
     { name = "livery-footman" },
     { name = "livery-toolroom-env" },
@@ -1610,6 +1611,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
+    { name = "livery-extensions-conan", editable = "packages/extensions/conan" },
     { name = "livery-extensions-cpp", editable = "packages/extensions/cpp" },
     { name = "livery-extensions-workflow", marker = "extra == 'test'", editable = "packages/extensions/workflow" },
     { name = "livery-footman", editable = "packages/footman" },

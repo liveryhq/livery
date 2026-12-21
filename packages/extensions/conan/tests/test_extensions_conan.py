@@ -281,13 +281,32 @@ def test_the_entry_module_serves_what_the_defining_module_holds_at_each_read(
     monkeypatch.undo()
     assert conan_module.save_cache is _package.save_cache
     assert conan_module.__all__ == [
+        "CONTAINER_CONAN",
+        "CONTAINER_CONAN_COMMAND",
+        "CONTAINER_WORKSPACE",
         "WORKSPACE_FILE",
         "__version__",
+        "cmake_conan_environment",
+        "conan_home_dir",
+        "conan_requirements",
+        "conan_tools",
+        "conan_version",
+        "container_conan_install",
+        "container_conan_wrapper",
+        "container_mounts",
+        "container_workspace",
+        "derive_conan_settings",
+        "install_consumer",
+        "names_a_reference",
         "raise_floors",
         "restore_from_releases",
+        "rust_crt_mode",
         "save_cache",
+        "validate_rust_profile",
+        "verify_pkgconfig_outputs",
         "workspace_aside",
         "workspace_file",
+        "write_script",
     ]
 
 

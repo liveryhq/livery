@@ -60,7 +60,7 @@ def _run_fmt(ctx: PhaseContext, *, check: bool) -> None:
         return
     cargo = rust.resolve_rust_tool(ctx.root, "cargo")
     rustfmt_bin = rust.resolve_rust_tool(ctx.root, "rustfmt")
-    env = rust.rust_env(ctx.root)
+    env = rust.rust_toolchain_env(ctx.root)
     fmt_dir = str(rustfmt_bin.parent)
     current_path = env.get("PATH", "")
     path_parts = [part for part in current_path.split(os.pathsep) if part]

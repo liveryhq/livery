@@ -13,6 +13,13 @@ requires = ["cpp"]
 [toolroom]
 requires = ["rust"]
 
+# When a Rust package also lists conan, resolve C and C++ dependencies
+# via PkgConfigDeps and pkgconf from toolroom.lock.
+[for.conan]
+
+[for.conan.toolroom]
+requires = ["pkgconf"]
+
 # Cargo's registry and git caches live in a job-local directory whenever
 # the workshop names {place} (CI jobs, loop passes, scale fixtures), and
 # stay at Cargo's default on a developer desk.

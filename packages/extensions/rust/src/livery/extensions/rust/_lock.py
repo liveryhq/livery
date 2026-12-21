@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import livery.footman as footman
 from livery.extensions.rust._manifest import crate_name_of, primary_cargo_dir
-from livery.extensions.rust._toolchain import _resolve_rust_tool, rust_env
+from livery.extensions.rust._toolchain import _resolve_rust_tool, rust_toolchain_env
 from livery.extensions.rust._workspace import (
     EXTENSION,
     discover_cargo_members,
@@ -53,7 +53,7 @@ def _run_cargo(root: Path, *args: str) -> footman.Result:
     return footman.run(
         [str(cargo), *args],
         cwd=root,
-        env=rust_env(root),
+        env=rust_toolchain_env(root),
         nofail=True,
         recorded=False,
     )

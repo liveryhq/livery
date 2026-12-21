@@ -63,6 +63,39 @@ def _on_windows() -> bool:
     return sys.platform == "win32"
 
 
+def cxx_stdlib(target: str = "", *, libcxx: str = "") -> str:
+    """Return the C++ standard library link name for *target* and *libcxx*.
+
+    Returns ``"c++"`` on Apple/Darwin targets or when Conan's
+    ``compiler.libcxx`` names ``libc++*``; ``"stdc++"`` on Linux or
+    MinGW/GNU targets or when ``compiler.libcxx`` names
+    ``libstdc++*``; and ``""`` on Windows MSVC where the CRT supplies
+    the C++ standard library without a separate link flag.
+    """
+    chosen_libcxx = libcxx.strip().lower()
+    if chosen_libcxx.startswith("libc++"):
+        return "c++"
+    if chosen_libcxx.startswith("libstdc++"):
+        return "stdc++"
+
+    triple = target.strip().lower()
+    if not triple:
+        if sys.platform == "darwin":
+            return "c++"
+        if _on_windows():
+            return ""
+        if sys.platform.startswith("linux"):
+            return "stdc++"
+        return ""
+    if "apple" in triple or "darwin" in triple:
+        return "c++"
+    if "windows" in triple:
+        return "stdc++" if "gnu" in triple else ""
+    if "linux" in triple:
+        return "stdc++"
+    return ""
+
+
 def vswhere_path(env: dict[str, str] | None = None) -> Path:
     """Return the expected path to ``vswhere.exe`` on Windows from *env*."""
     variables = dict(os.environ) if env is None else env

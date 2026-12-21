@@ -26,7 +26,50 @@ from __future__ import annotations
 # this module loads none of the extension's modules.
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    from livery.extensions.conan._consumer import (
+        CONTAINER_CONAN as CONTAINER_CONAN,
+    )
+    from livery.extensions.conan._consumer import (
+        CONTAINER_CONAN_COMMAND as CONTAINER_CONAN_COMMAND,
+    )
+    from livery.extensions.conan._consumer import (
+        CONTAINER_WORKSPACE as CONTAINER_WORKSPACE,
+    )
+    from livery.extensions.conan._consumer import (
+        cmake_conan_environment as cmake_conan_environment,
+    )
+    from livery.extensions.conan._consumer import conan_home_dir as conan_home_dir
+    from livery.extensions.conan._consumer import conan_tools as conan_tools
+    from livery.extensions.conan._consumer import conan_version as conan_version
+    from livery.extensions.conan._consumer import (
+        container_conan_install as container_conan_install,
+    )
+    from livery.extensions.conan._consumer import (
+        container_conan_wrapper as container_conan_wrapper,
+    )
+    from livery.extensions.conan._consumer import container_mounts as container_mounts
+    from livery.extensions.conan._consumer import (
+        container_workspace as container_workspace,
+    )
+    from livery.extensions.conan._consumer import (
+        derive_conan_settings as derive_conan_settings,
+    )
+    from livery.extensions.conan._consumer import install_consumer as install_consumer
+    from livery.extensions.conan._consumer import rust_crt_mode as rust_crt_mode
+    from livery.extensions.conan._consumer import (
+        validate_rust_profile as validate_rust_profile,
+    )
+    from livery.extensions.conan._consumer import (
+        verify_pkgconfig_outputs as verify_pkgconfig_outputs,
+    )
+    from livery.extensions.conan._consumer import write_script as write_script
     from livery.extensions.conan._package import WORKSPACE_FILE as WORKSPACE_FILE
+    from livery.extensions.conan._package import (
+        conan_requirements as conan_requirements,
+    )
+    from livery.extensions.conan._package import (
+        names_a_reference as names_a_reference,
+    )
     from livery.extensions.conan._package import raise_floors as raise_floors
     from livery.extensions.conan._package import (
         restore_from_releases as restore_from_releases,
@@ -38,23 +81,61 @@ if TYPE_CHECKING:
 __version__ = "0.3.0"
 
 __all__ = [
+    "CONTAINER_CONAN",
+    "CONTAINER_CONAN_COMMAND",
+    "CONTAINER_WORKSPACE",
     "WORKSPACE_FILE",
     "__version__",
+    "cmake_conan_environment",
+    "conan_home_dir",
+    "conan_requirements",
+    "conan_tools",
+    "conan_version",
+    "container_conan_install",
+    "container_conan_wrapper",
+    "container_mounts",
+    "container_workspace",
+    "derive_conan_settings",
+    "install_consumer",
+    "names_a_reference",
     "raise_floors",
     "restore_from_releases",
+    "rust_crt_mode",
     "save_cache",
+    "validate_rust_profile",
+    "verify_pkgconfig_outputs",
     "workspace_aside",
     "workspace_file",
+    "write_script",
 ]
 
 # The module each lazily served name lives in.
 _EXPORTS: dict[str, str] = {
+    "CONTAINER_CONAN": "livery.extensions.conan._consumer",
+    "CONTAINER_CONAN_COMMAND": "livery.extensions.conan._consumer",
+    "CONTAINER_WORKSPACE": "livery.extensions.conan._consumer",
     "WORKSPACE_FILE": "livery.extensions.conan._package",
+    "cmake_conan_environment": "livery.extensions.conan._consumer",
+    "conan_home_dir": "livery.extensions.conan._consumer",
+    "conan_requirements": "livery.extensions.conan._package",
+    "conan_tools": "livery.extensions.conan._consumer",
+    "conan_version": "livery.extensions.conan._consumer",
+    "container_conan_install": "livery.extensions.conan._consumer",
+    "container_conan_wrapper": "livery.extensions.conan._consumer",
+    "container_mounts": "livery.extensions.conan._consumer",
+    "container_workspace": "livery.extensions.conan._consumer",
+    "derive_conan_settings": "livery.extensions.conan._consumer",
+    "install_consumer": "livery.extensions.conan._consumer",
+    "names_a_reference": "livery.extensions.conan._package",
     "raise_floors": "livery.extensions.conan._package",
     "restore_from_releases": "livery.extensions.conan._package",
+    "rust_crt_mode": "livery.extensions.conan._consumer",
     "save_cache": "livery.extensions.conan._package",
+    "validate_rust_profile": "livery.extensions.conan._consumer",
+    "verify_pkgconfig_outputs": "livery.extensions.conan._consumer",
     "workspace_aside": "livery.extensions.conan._package",
     "workspace_file": "livery.extensions.conan._package",
+    "write_script": "livery.extensions.conan._consumer",
 }
 
 

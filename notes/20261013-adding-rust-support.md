@@ -784,7 +784,7 @@ Depends on: Phase 4
 
 ### Phase 7: Rust calls C and C++ through Conan
 
-Status: pending
+Status: landed
 Depends on: Phase 4
 
 **Deliverables:**
@@ -795,8 +795,14 @@ Depends on: Phase 4
   library linkage from the `cpp` receipt.
 
 **Acceptance:**
-- [ ] `fm test packages/extensions/conan packages/extensions/nanobind packages/extensions/rust` exits 0, testing first: Conan profile / CRT mismatch against the Rust target refuses by name; missing `.pc` file refuses naming the requirement.
-- [ ] Workspace test proves a `rust-library` crate calls a `cpp-package` function through Conan and `nanobind` builds unchanged through the shared helper; `fm check` exits 0.
+- [x] `fm test packages/extensions/conan packages/extensions/nanobind packages/extensions/rust` exits 0, testing first: Conan profile / CRT mismatch against the Rust target refuses by name; missing `.pc` file refuses naming the requirement.
+- [x] Workspace test proves a `rust-library` crate calls a `cpp-package` function through Conan and `nanobind` builds unchanged through the shared helper; `fm check` exits 0.
+
+**Audit (2026-12-21):**
+- Extracted shared Conan tool/home/version/workspace/consumer install logic into `packages/extensions/conan/src/livery/extensions/conan/_consumer.py` (lazily exported from `livery.extensions.conan` `__init__.py`), migrated `packages/extensions/nanobind/src/livery/extensions/nanobind/_container.py` onto it while preserving existing helper names and behavior, extended `conan.declare_requirement` (`_package.py`) to scaffold/update consumer `conanfile.py` recipes (`_new_consumer_recipe`), and added `packages/extensions/conan` (`>=0.3.0`) to `packages/extensions/rust` (`workshop.toml`, `pyproject.toml`, `uv.lock`).
+- Implemented Conan `os` / `arch` / Windows `compiler` + `compiler.runtime` derivation and validation against Rust target triples and CRT mode (`derive_conan_settings`, `rust_crt_mode`, `validate_rust_profile`) plus generated `.pc` completeness verification (`verify_pkgconfig_outputs`) refusing mismatches and missing `.pc` requirements by name.
+- Added `[for.conan]` and `[for.conan.toolroom] requires = ["pkgconf"]` to `packages/extensions/rust/src/livery/extensions/rust/extension.toml`, exported `cxx_stdlib` from `livery.extensions.cpp`, and implemented `packages/extensions/rust/src/livery/extensions/rust/_conan.py` + `rust_env` to resolve `pkgconf` from `toolroom.lock` (`PKG_CONFIG`), install `PkgConfigDeps` consumers into `.workshop/.cache/conan/pkgconf/packages/<member>/`, augment `.pc` `Libs:` with `-l<stdlib>` (`-lc++` / `-lstdc++`, omitted on Windows MSVC), expose `PKG_CONFIG_PATH` and `WORKSHOP_CXX_STDLIB`, and split `rust_toolchain_env` (for `rustfmt`, lock queries, and receipt creation) from `rust_env` (for `build.cargo`, `lint.rustdoc`, `run.rust`, `nextest`, and `clippy`).
+- `fm -C=.claude/worktrees/feat-rust-p7-conan-consume test.pytest packages/extensions/conan packages/extensions/nanobind packages/extensions/cpp packages/extensions/rust -- -rs` exited 0 (`conan` 100.0%, `cpp` 100.0%, `nanobind` 100.0%, `rust` `_conan.py` 100.0%), proving Conan OS/arch/CRT mismatch refusals, missing `.pc` refusals, `nanobind` consumer builds, and live end-to-end `test_live_rust_library_calls_cpp_package_stdlib_function_via_conan` (`rust-library` calling a `std::string`-backed `cpp-package` function via Conan + `pkgconf`).
 
 ---
 
