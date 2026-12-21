@@ -20,6 +20,7 @@ from livery.workshop._contract import load_contract
 #: Core livery ecosystem distributions that may be transitive dependencies of
 #: ``livery-workshop`` even when not listed directly in ``[workspace] extensions``.
 CORE_ECOSYSTEM_DISTS: tuple[str, ...] = (
+    "livery-ci",
     "livery-footman",
     "livery-forge",
     "livery-git",
