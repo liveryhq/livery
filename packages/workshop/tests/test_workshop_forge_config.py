@@ -816,10 +816,20 @@ def test_ci_env_does_not_bleed_into_workspaces_outside_github_workspace(
 def test_workshop_config_fetch_script_and_flat_fallback(tmp_path: Path) -> None:
     import base64
     import http.server
+    import shutil
+    import sys
     import threading
 
     from livery.workshop._ci_generate import _workshop_config_steps
     from livery.workshop._forge_config import forge_config_stamp, resolve_forge_config
+
+    bash_exe = shutil.which("bash") or "bash"
+    if sys.platform == "win32":
+        git_exe = shutil.which("git")
+        if git_exe:
+            git_bash = Path(git_exe).resolve().parent.parent / "bin" / "bash.exe"
+            if git_bash.is_file():
+                bash_exe = str(git_bash)
 
     def _git(cwd: Path, *args: str) -> None:
         subprocess.run(["git", "-C", str(cwd), *args], check=True)
@@ -887,18 +897,21 @@ def test_workshop_config_fetch_script_and_flat_fallback(tmp_path: Path) -> None:
             auth_headers.clear()
             env = {
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                "HOME": str(tmp_path),
-                "RUNNER_TEMP": str(runner_temp),
+                "HOME": tmp_path.as_posix(),
+                "RUNNER_TEMP": runner_temp.as_posix(),
                 "GITHUB_SERVER_URL": origin,
                 "GITHUB_REPOSITORY": "livery/app",
-                "GITHUB_WORKSPACE": str(repo),
-                "GITHUB_ENV": str(github_env),
+                "GITHUB_WORKSPACE": repo.as_posix(),
+                "GITHUB_ENV": github_env.as_posix(),
                 "_WC_TOKEN": token_val,
             }
+            for win_key in ("SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP"):
+                if win_key in os.environ:
+                    env[win_key] = os.environ[win_key]
             if ci_job_tok:
                 env["_WC_JOB_TOKEN"] = ci_job_tok
             res = subprocess.run(
-                ["bash", "-e", "-c", script],
+                [bash_exe, "-e", "-c", script],
                 cwd=repo,
                 env=env,
                 capture_output=True,
@@ -911,8 +924,9 @@ def test_workshop_config_fetch_script_and_flat_fallback(tmp_path: Path) -> None:
             ).decode("ascii")
             assert f"Basic {expected_b64}" in auth_headers
             expected_root = runner_temp / "workshop-config"
-            assert f"WORKSHOP_CONFIG_CACHE_DIR={expected_root}" in github_env.read_text(
-                "utf-8"
+            assert (
+                f"WORKSHOP_CONFIG_CACHE_DIR={expected_root.as_posix()}"
+                in github_env.read_text("utf-8").replace("\\", "/")
             )
             resolve_env = {
                 "WORKSHOP_CONFIG_CACHE_DIR": str(expected_root),
