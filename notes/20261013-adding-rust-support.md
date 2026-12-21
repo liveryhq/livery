@@ -715,7 +715,7 @@ Depends on: Phase 1b, Phase 2
 
 ### Phase 4: the gate's steps (`rustfmt`, `clippy`, `nextest`, `build.cargo`, `lint.rustdoc`)
 
-Status: pending
+Status: landed
 Depends on: Phase 3
 
 **Deliverables:**
@@ -730,8 +730,14 @@ Depends on: Phase 3
   `lint.rustdoc` in `packages/extensions/rust/`.
 
 **Acceptance:**
-- [ ] `fm test packages/extensions/rust packages/extensions/rustfmt packages/extensions/clippy packages/extensions/nextest` exits 0, testing first: unformatted `.rs` fails `format.rustfmt` and `--fix` rewrites it; Clippy warning fails `lint.clippy`; failing doctest fails `test.nextest`; binary-only crate skips `--doc` cleanly; broken intra-doc link or missing public rustdoc fails `lint.rustdoc`.
-- [ ] `fm check` on a multi-crate test workspace runs all five steps green, and `plan.json` schedules `format.rustfmt` in `static` with dynamic `sync_tools` excluding `rust`/`cargo_nextest` on pure-Python legs.
+- [x] `fm test packages/extensions/rust packages/extensions/rustfmt packages/extensions/clippy packages/extensions/nextest` exits 0, testing first: unformatted `.rs` fails `format.rustfmt` and `--fix` rewrites it; Clippy warning fails `lint.clippy`; failing doctest fails `test.nextest`; binary-only crate skips `--doc` cleanly; broken intra-doc link or missing public rustdoc fails `lint.rustdoc`.
+- [x] `fm check` on a multi-crate test workspace runs all five steps green, and `plan.json` schedules `format.rustfmt` in `static` with dynamic `sync_tools` excluding `rust`/`cargo_nextest` on pure-Python legs.
+
+**Audit (2026-12-21):**
+- Implemented `[phases.build.cargo]` and `[phases.lint.rustdoc]` in `packages/extensions/rust` (`_steps.py`, `extension.toml`) and exported `resolve_rust_tool`, `has_lib_target`, and `crate_names_of` in `livery.extensions.rust` (`__init__.py`).
+- Added PEP 420 step-only extensions `packages/extensions/rustfmt` (`livery-extensions-rustfmt` `0.1.0`), `packages/extensions/clippy` (`livery-extensions-clippy` `0.1.0`), and `packages/extensions/nextest` (`livery-extensions-nextest` `0.1.0`) with region-preserving `rustfmt.toml`, `clippy.toml`, and `.config/nextest.toml` renderers, JUnit XML timings (`.workshop/nextest/timings.json` + `ci.fold` over `nextest-timings.json`), and library-target doctests (`has_lib_target`), plus updated `packages/extensions/docs/tests/test_docs_workspace_invariants.py` and `packages/workshop/tests/test_workshop_composition.py`.
+- `fm -C=.claude/worktrees/feat-rust-p4-gate-steps test.pytest packages/extensions/rust packages/extensions/rustfmt packages/extensions/clippy packages/extensions/nextest -- -rs` exited 0 with live `rust` `1.100.1` + `cargo_nextest` `0.9.154` execution (0 skipped) and 100.0% line + branch coverage across all four packages (`clippy`, `nextest`, `rust`, `rustfmt`), covering all conformance `CLAUSES`, `format.rustfmt` failure + `--fix`, `lint.clippy` warning refusal, `test.nextest` doctest failure, binary-only skipping `--doc`, `lint.rustdoc` broken intra-doc link / `missing_docs` refusal, multi-crate `walk`, and `plan_ci` `plan.json`/`static`/`sync_tools` subsetting.
+- `fm -C=.claude/worktrees/feat-rust-p4-gate-steps check` exited 0 (`ok check (46s)`).
 
 ---
 

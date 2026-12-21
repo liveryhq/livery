@@ -28,10 +28,16 @@ if TYPE_CHECKING:
         crate_name_of as crate_name_of,
     )
     from livery.extensions.rust._manifest import (
+        crate_names_of as crate_names_of,
+    )
+    from livery.extensions.rust._manifest import (
         declare_requirement as declare_requirement,
     )
     from livery.extensions.rust._manifest import (
         declare_test_requirement as declare_test_requirement,
+    )
+    from livery.extensions.rust._manifest import (
+        has_lib_target as has_lib_target,
     )
     from livery.extensions.rust._toolchain import (
         FORBIDDEN_TOOLCHAIN_FILES as FORBIDDEN_TOOLCHAIN_FILES,
@@ -46,6 +52,9 @@ if TYPE_CHECKING:
     )
     from livery.extensions.rust._toolchain import (
         read_toolchain_receipt as read_toolchain_receipt,
+    )
+    from livery.extensions.rust._toolchain import (
+        resolve_rust_tool as resolve_rust_tool,
     )
     from livery.extensions.rust._toolchain import rust_env as rust_env
     from livery.extensions.rust._workspace import (
@@ -69,13 +78,16 @@ __all__ = [
     "cargo_workspace_locks",
     "check_no_rustup_files",
     "crate_name_of",
+    "crate_names_of",
     "declare_requirement",
     "declare_test_requirement",
     "discover_cargo_members",
     "ensure_toolchain_receipt",
+    "has_lib_target",
     "read_toolchain_receipt",
     "render_cargo_config",
     "render_workspace_cargo_toml",
+    "resolve_rust_tool",
     "rust_env",
     "stale_cargo_lock",
     "update_cargo_lock",
@@ -90,13 +102,16 @@ _EXPORTS: dict[str, str] = {
     "cargo_workspace_locks": "livery.extensions.rust._lock",
     "check_no_rustup_files": "livery.extensions.rust._toolchain",
     "crate_name_of": "livery.extensions.rust._manifest",
+    "crate_names_of": "livery.extensions.rust._manifest",
     "declare_requirement": "livery.extensions.rust._manifest",
     "declare_test_requirement": "livery.extensions.rust._manifest",
     "discover_cargo_members": "livery.extensions.rust._workspace",
     "ensure_toolchain_receipt": "livery.extensions.rust._toolchain",
+    "has_lib_target": "livery.extensions.rust._manifest",
     "read_toolchain_receipt": "livery.extensions.rust._toolchain",
     "render_cargo_config": "livery.extensions.rust._workspace",
     "render_workspace_cargo_toml": "livery.extensions.rust._workspace",
+    "resolve_rust_tool": "livery.extensions.rust._toolchain",
     "rust_env": "livery.extensions.rust._toolchain",
     "stale_cargo_lock": "livery.extensions.rust._lock",
     "update_cargo_lock": "livery.extensions.rust._lock",

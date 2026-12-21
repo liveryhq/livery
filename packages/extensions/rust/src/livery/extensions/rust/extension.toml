@@ -68,6 +68,35 @@ before-venv = true
 main = "livery.extensions.rust._manifest:run_step"
 reads = ["executable"]
 
+# Build all targets of each scoped Rust package on the tree side of the gate.
+[phases.build.cargo]
+main = "livery.extensions.rust._steps:build_cargo"
+isolated = false
+tests-only = true
+tools = ["rust"]
+
+[phases.build.cargo.inputs]
+reads = [
+    { category = "configuration", suffixes = [".toml", ".lock"] },
+    { category = "source" },
+    { category = "test" },
+    { category = "test-support" },
+]
+per-file = false
+
+# Verify intra-doc links and public rustdoc warnings on scoped Rust crates.
+[phases.lint.rustdoc]
+main = "livery.extensions.rust._steps:lint_rustdoc"
+extensions = ["rust"]
+tools = ["rust"]
+
+[phases.lint.rustdoc.inputs]
+reads = [
+    { category = "configuration", suffixes = [".toml", ".lock"] },
+    { category = "source" },
+]
+per-file = false
+
 # Rendered Cargo workspace root manifest and configuration, both
 # preserving repository-owned `# -- workshop: region ...` blocks.
 [fragments."Cargo.toml"]

@@ -581,12 +581,15 @@ def test_the_proof_composes_exactly_astro_cmake_conan_cpp_nanobind_python() -> N
     ]
     assert composing == [
         "astro",
+        "clippy",
         "cmake",
         "conan",
         "cpp",
         "nanobind",
+        "nextest",
         "python",
         "rust",
+        "rustfmt",
         "scikit-build-core",
     ]
 

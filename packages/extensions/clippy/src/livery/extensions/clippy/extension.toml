@@ -1,0 +1,25 @@
+# The clippy extension: lints Rust workspace crates with clippy against root clippy.toml.
+
+[extension]
+description = "The Rust linter clippy, judging workspace crates with warnings denied against root clippy.toml; under --fix it applies machine-applicable lint fixes."
+tags = ["rust", "linter"]
+api-version = 1
+requires = ["rust"]
+
+[fragments."clippy.toml"]
+render = "livery.extensions.clippy._steps:render_clippy_toml"
+
+[phases.lint.clippy]
+main = "livery.extensions.clippy._steps:clippy_check"
+fix = "livery.extensions.clippy._steps:clippy_fix"
+extensions = ["rust"]
+tools = ["rust"]
+
+[phases.lint.clippy.inputs]
+reads = [
+    { category = "configuration", suffixes = [".toml", ".lock"] },
+    { category = "source" },
+    { category = "test" },
+    { category = "test-support" },
+]
+per-file = false

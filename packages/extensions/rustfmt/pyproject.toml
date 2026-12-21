@@ -1,0 +1,39 @@
+[build-system]
+requires = ["uv_build>=0.11,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "livery-extensions-rustfmt"
+version = "0.1.0"
+description = "rustfmt as a check of the livery workshop: formatting Rust workspace crates and maintaining root rustfmt.toml."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+dependencies = [
+    "livery-extensions-rust>=0.1.0,<0.2.0a0",
+    "livery-footman>=0.66.0,<0.67.0a0",
+    "livery-workshop>=0.21.1,<0.22.0a0",
+]
+
+[project.optional-dependencies]
+test = [
+    "livery-toolroom-env>=0.5.2,<0.6.0a0",
+]
+
+[project.urls]
+Repository = "https://github.com/liveryhq/livery"
+
+[project.entry-points."workshop.extensions"]
+rustfmt = "livery.extensions.rustfmt"
+
+[tool.uv.build-backend]
+module-name = "livery.extensions.rustfmt"
+namespace = true

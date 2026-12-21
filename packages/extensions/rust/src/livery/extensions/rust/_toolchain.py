@@ -168,7 +168,13 @@ def _receipt_bin_dir(root: Path) -> Path | None:
     return None
 
 
-def _resolve_rust_tool(root: Path, binary: str) -> Path:
+def resolve_rust_tool(root: Path, binary: str) -> Path:
+    """Resolve *binary* (``cargo``, ``rustc``, ``rustfmt``) from receipt or PATH.
+
+    Raises:
+        Failed: via [livery.workshop.undeployed][] when neither the pinned
+            ``rust`` receipt nor ``PATH`` provides *binary*.
+    """
     exe_names = (f"{binary}.exe", binary) if _on_windows() else (binary,)
     bin_dir = _receipt_bin_dir(root)
     if bin_dir is not None:
@@ -180,6 +186,9 @@ def _resolve_rust_tool(root: Path, binary: str) -> Path:
     if found is None:
         undeployed("rust")
     return Path(found).resolve()
+
+
+_resolve_rust_tool = resolve_rust_tool
 
 
 def _on_windows() -> bool:

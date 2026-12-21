@@ -1,0 +1,32 @@
+# The nextest extension: runs cargo-nextest, parses JUnit timings, and checks doctests.
+
+[extension]
+description = "The Rust test runner cargo-nextest, judging Rust packages with partitioned test execution, JUnit timings, and library doctests against .config/nextest.toml."
+tags = ["rust", "testing"]
+api-version = 1
+requires = ["rust"]
+
+[toolroom]
+requires = ["cargo_nextest"]
+
+[queries]
+"ci.fold" = "livery.extensions.nextest._steps:fold_outputs"
+
+[fragments.".config/nextest.toml"]
+render = "livery.extensions.nextest._steps:render_nextest_toml"
+
+[phases.test.nextest]
+main = "livery.extensions.nextest._steps:run_nextest"
+isolated = false
+extensions = ["rust"]
+tools = ["rust", "cargo_nextest"]
+flags = ["trigger", "shard"]
+after = ["build.cargo"]
+
+[phases.test.nextest.inputs]
+reads = [
+    { category = "test" },
+    { category = "test-support" },
+    { category = "source" },
+    { category = "configuration", suffixes = [".toml", ".lock"] },
+]

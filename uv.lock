@@ -17,6 +17,7 @@ members = [
     "livery-extensions-changelog",
     "livery-extensions-clang-format",
     "livery-extensions-clang-tidy",
+    "livery-extensions-clippy",
     "livery-extensions-cloudflare",
     "livery-extensions-cmake",
     "livery-extensions-conan",
@@ -29,6 +30,7 @@ members = [
     "livery-extensions-mkdocstrings",
     "livery-extensions-mypy",
     "livery-extensions-nanobind",
+    "livery-extensions-nextest",
     "livery-extensions-observatory",
     "livery-extensions-pages",
     "livery-extensions-pyrefly",
@@ -38,6 +40,7 @@ members = [
     "livery-extensions-ruff",
     "livery-extensions-rumdl",
     "livery-extensions-rust",
+    "livery-extensions-rustfmt",
     "livery-extensions-scikit-build-core",
     "livery-extensions-ssh",
     "livery-extensions-ty",
@@ -769,6 +772,7 @@ dev = [
     { name = "livery-extensions-changelog" },
     { name = "livery-extensions-clang-format" },
     { name = "livery-extensions-clang-tidy" },
+    { name = "livery-extensions-clippy" },
     { name = "livery-extensions-cloudflare" },
     { name = "livery-extensions-cmake" },
     { name = "livery-extensions-conan" },
@@ -781,6 +785,7 @@ dev = [
     { name = "livery-extensions-mkdocstrings", extra = ["test"] },
     { name = "livery-extensions-mypy" },
     { name = "livery-extensions-nanobind" },
+    { name = "livery-extensions-nextest" },
     { name = "livery-extensions-observatory" },
     { name = "livery-extensions-pages" },
     { name = "livery-extensions-pyrefly" },
@@ -790,6 +795,7 @@ dev = [
     { name = "livery-extensions-ruff" },
     { name = "livery-extensions-rumdl" },
     { name = "livery-extensions-rust" },
+    { name = "livery-extensions-rustfmt" },
     { name = "livery-extensions-scikit-build-core" },
     { name = "livery-extensions-ssh" },
     { name = "livery-extensions-ty" },
@@ -826,6 +832,7 @@ dev = [
     { name = "livery-extensions-changelog", editable = "packages/extensions/changelog" },
     { name = "livery-extensions-clang-format", editable = "packages/extensions/clang-format" },
     { name = "livery-extensions-clang-tidy", editable = "packages/extensions/clang-tidy" },
+    { name = "livery-extensions-clippy", editable = "packages/extensions/clippy" },
     { name = "livery-extensions-cloudflare", editable = "packages/extensions/cloudflare" },
     { name = "livery-extensions-cmake", editable = "packages/extensions/cmake" },
     { name = "livery-extensions-conan", editable = "packages/extensions/conan" },
@@ -838,6 +845,7 @@ dev = [
     { name = "livery-extensions-mkdocstrings", extras = ["test"], editable = "packages/extensions/mkdocstrings" },
     { name = "livery-extensions-mypy", editable = "packages/extensions/mypy" },
     { name = "livery-extensions-nanobind", editable = "packages/extensions/nanobind" },
+    { name = "livery-extensions-nextest", editable = "packages/extensions/nextest" },
     { name = "livery-extensions-observatory", editable = "packages/extensions/observatory" },
     { name = "livery-extensions-pages", editable = "packages/extensions/pages" },
     { name = "livery-extensions-pyrefly", editable = "packages/extensions/pyrefly" },
@@ -847,6 +855,7 @@ dev = [
     { name = "livery-extensions-ruff", editable = "packages/extensions/ruff" },
     { name = "livery-extensions-rumdl", editable = "packages/extensions/rumdl" },
     { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
+    { name = "livery-extensions-rustfmt", editable = "packages/extensions/rustfmt" },
     { name = "livery-extensions-scikit-build-core", editable = "packages/extensions/scikit-build-core" },
     { name = "livery-extensions-ssh", editable = "packages/extensions/ssh" },
     { name = "livery-extensions-ty", editable = "packages/extensions/ty" },
@@ -1025,6 +1034,30 @@ requires-dist = [
     { name = "livery-extensions-cpp", marker = "extra == 'test'", editable = "packages/extensions/cpp" },
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-toolroom", editable = "packages/toolroom" },
+    { name = "livery-workshop", editable = "packages/workshop" },
+]
+provides-extras = ["test"]
+
+[[package]]
+name = "livery-extensions-clippy"
+version = "0.1.0"
+source = { editable = "packages/extensions/clippy" }
+dependencies = [
+    { name = "livery-extensions-rust" },
+    { name = "livery-footman" },
+    { name = "livery-workshop" },
+]
+
+[package.optional-dependencies]
+test = [
+    { name = "livery-toolroom-env" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-toolroom-env", marker = "extra == 'test'", editable = "packages/toolroom-env" },
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
@@ -1330,6 +1363,38 @@ requires-dist = [
 provides-extras = ["test"]
 
 [[package]]
+name = "livery-extensions-nextest"
+version = "0.1.0"
+source = { editable = "packages/extensions/nextest" }
+dependencies = [
+    { name = "livery-extensions-rust" },
+    { name = "livery-footman" },
+    { name = "livery-workshop" },
+]
+
+[package.optional-dependencies]
+test = [
+    { name = "livery-extensions-clippy" },
+    { name = "livery-extensions-pytest" },
+    { name = "livery-extensions-python" },
+    { name = "livery-extensions-rustfmt" },
+    { name = "livery-toolroom-env" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livery-extensions-clippy", marker = "extra == 'test'", editable = "packages/extensions/clippy" },
+    { name = "livery-extensions-pytest", marker = "extra == 'test'", editable = "packages/extensions/pytest" },
+    { name = "livery-extensions-python", marker = "extra == 'test'", editable = "packages/extensions/python" },
+    { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
+    { name = "livery-extensions-rustfmt", marker = "extra == 'test'", editable = "packages/extensions/rustfmt" },
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-toolroom-env", marker = "extra == 'test'", editable = "packages/toolroom-env" },
+    { name = "livery-workshop", editable = "packages/workshop" },
+]
+provides-extras = ["test"]
+
+[[package]]
 name = "livery-extensions-observatory"
 version = "0.1.0"
 source = { editable = "packages/extensions/observatory" }
@@ -1551,6 +1616,30 @@ requires-dist = [
     { name = "livery-forge", marker = "extra == 'test'", editable = "packages/forge" },
     { name = "livery-git", marker = "extra == 'test'", editable = "packages/git" },
     { name = "livery-toolroom-env", editable = "packages/toolroom-env" },
+    { name = "livery-workshop", editable = "packages/workshop" },
+]
+provides-extras = ["test"]
+
+[[package]]
+name = "livery-extensions-rustfmt"
+version = "0.1.0"
+source = { editable = "packages/extensions/rustfmt" }
+dependencies = [
+    { name = "livery-extensions-rust" },
+    { name = "livery-footman" },
+    { name = "livery-workshop" },
+]
+
+[package.optional-dependencies]
+test = [
+    { name = "livery-toolroom-env" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-toolroom-env", marker = "extra == 'test'", editable = "packages/toolroom-env" },
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]

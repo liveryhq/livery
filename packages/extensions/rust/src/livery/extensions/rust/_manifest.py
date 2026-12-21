@@ -73,6 +73,43 @@ def primary_cargo_dir(package: Package) -> Path | None:
     return None
 
 
+def _dir_has_lib_target(root: Path, crate_dir: Path) -> bool:
+    """Return whether *crate_dir* declares or auto-discovers a Cargo ``lib`` target."""
+    data = _read_cargo_toml(root, crate_dir)
+    if not data:
+        return False
+    if isinstance(data.get("lib"), dict):
+        return True
+    pkg_tbl = data.get("package")
+    autolib = (
+        pkg_tbl.get("autolib", True) is not False if isinstance(pkg_tbl, dict) else True
+    )
+    return autolib and (crate_dir / "src" / "lib.rs").is_file()
+
+
+def has_lib_target(package: Package) -> bool:
+    """Return whether any Cargo crate owned by *package* exposes a library target.
+
+    A crate exposes a library target when its ``Cargo.toml`` defines a
+    ``[lib]`` table, or when ``src/lib.rs`` exists and ``[package] autolib``
+    is not ``false``. Binary-only crates with only ``src/main.rs`` return
+    ``False`` so doctest runners skip ``cargo test --doc``.
+    """
+    candidates: list[Path] = []
+    if (package.directory / "Cargo.toml").is_file():
+        candidates.append(package.directory)
+    crates_dir = package.directory / "crates"
+    if crates_dir.is_dir():
+        for child in sorted(crates_dir.iterdir(), key=lambda p: p.as_posix()):
+            if child.is_dir() and (child / "Cargo.toml").is_file():
+                candidates.append(child)
+    if not candidates:
+        primary = primary_cargo_dir(package)
+        if primary is not None:
+            candidates.append(primary)
+    return any(_dir_has_lib_target(package.root, crate_dir) for crate_dir in candidates)
+
+
 def crate_name_of(package: Package) -> str:
     """Return *package*'s Cargo ``[package] name``, falling back to ``package.name``."""
     crate_dir = primary_cargo_dir(package)
@@ -82,6 +119,33 @@ def crate_name_of(package: Package) -> str:
     if isinstance(pkg_tbl, dict) and isinstance(raw_name := pkg_tbl.get("name"), str):
         return raw_name
     return package.name
+
+
+def crate_names_of(package: Package) -> tuple[str, ...]:
+    """Return all Cargo ``[package] name`` values owned by *package*."""
+    found: list[str] = []
+    crates_dir = package.directory / "crates"
+    if crates_dir.is_dir():
+        if (package.directory / "Cargo.toml").is_file():
+            pkg_tbl = _read_cargo_toml(package.root, package.directory).get("package")
+            if isinstance(pkg_tbl, dict) and isinstance(
+                raw := pkg_tbl.get("name"), str
+            ):
+                found.append(raw)
+            else:
+                found.append(package.name)
+        for child in sorted(crates_dir.iterdir(), key=lambda p: p.as_posix()):
+            if child.is_dir() and (child / "Cargo.toml").is_file():
+                pkg_tbl = _read_cargo_toml(package.root, child).get("package")
+                if isinstance(pkg_tbl, dict) and isinstance(
+                    raw := pkg_tbl.get("name"), str
+                ):
+                    found.append(raw)
+                else:
+                    found.append(child.name)
+    if not found:
+        found.append(crate_name_of(package))
+    return tuple(dict.fromkeys(found))
 
 
 def current_version(package: Package) -> str:

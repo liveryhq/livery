@@ -1,0 +1,25 @@
+# The rustfmt extension: formats Rust workspace crates against root rustfmt.toml.
+
+[extension]
+description = "The Rust formatter rustfmt, judging workspace crates against the root rustfmt.toml; under --fix it rewrites formatting in place."
+tags = ["rust", "formatter"]
+api-version = 1
+requires = ["rust"]
+
+[fragments."rustfmt.toml"]
+render = "livery.extensions.rustfmt._steps:render_rustfmt_toml"
+
+[phases.format.rustfmt]
+main = "livery.extensions.rustfmt._steps:format_check"
+fix = "livery.extensions.rustfmt._steps:format_fix"
+extensions = ["rust"]
+tools = ["rust"]
+reads-dependencies = false
+platform-independent = true
+
+[phases.format.rustfmt.inputs]
+reads = [
+    { category = "source", suffixes = [".rs"] },
+    { category = "test", suffixes = [".rs"] },
+    { category = "test-support", suffixes = [".rs"] },
+]
