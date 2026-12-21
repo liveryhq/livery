@@ -208,7 +208,7 @@ def test_a_package_listing_nanobind_holds_python_cpp_and_conan(
     assert {"test", "typecheck"} <= phases
     declared = declaration("nanobind")
     assert declared is not None
-    assert declared.tools == ("cmake", "ninja", "conan", "cmake_conan")
+    assert declared.tools == ("cmake", "ninja", "conan", "cmake_conan", "abi3audit")
 
 
 def test_the_one_wheel_skip_follows_the_hosts_libc(
@@ -544,6 +544,12 @@ def _consume_the_library(package: Package) -> None:
             '    m.def("library_version",'
             " []() { return std::string(geometry::version()); });",
         )
+    )
+    stub = package.directory / "src" / "acme" / "ext" / "_native.pyi"
+    stub.write_text(
+        stub.read_text()
+        + "\ndef library_version() -> str:\n"
+        + '    """Return the linked sibling library version."""\n'
     )
     tests = package.directory / "tests" / "test_ext_package.py"
     tests.write_text(

@@ -76,6 +76,7 @@ def conan_environment(root: Path) -> dict[str, str]:
             mounts += f" -v {workspace}:{CONTAINER_WORKSPACE}:ro"
         env["CIBW_ENVIRONMENT_PASS_LINUX"] = (
             "CMAKE_CONAN_PROVIDER CONAN_HOME CONAN_INSTALL_ARGS"
+            " SKBUILD_WHEEL_PY_API CMAKE_ARGS"
         )
         env["CIBW_CONTAINER_ENGINE"] = f"docker; create_args: {mounts}"
         env["CIBW_BEFORE_ALL_LINUX"] = container_conan_install(

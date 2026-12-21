@@ -49,6 +49,8 @@ def holds_scikit_build_core(package: Package) -> bool:
 
 def _contract_table(package: Package) -> dict[str, Any]:
     """The ``[scikit-build-core]`` table of *package*'s contract, or empty."""
+    if not (package.directory / "workshop.toml").is_file():
+        return {}
     contract = read_contract(package.directory)
     table = contract.get(EXTENSION)
     return dict(table) if isinstance(table, dict) else {}

@@ -235,6 +235,18 @@ def test_contract_readers_job_built_members_and_setup_skip(
     assert _ci.declared_wheel_platforms(unrelated) == []
     assert _ci.declared_wheel_builder(my_ext) == "cibuildwheel"
     assert _ci.declared_allow_pure_fallback(my_ext) is False
+    assert (
+        _ci.declared_wheel_builder(
+            Package(
+                path="packages/ghost",
+                directory=mounted_ws / "packages" / "ghost",
+                name="ghost",
+                depends=(),
+                extensions=("scikit-build-core",),
+            )
+        )
+        == "cibuildwheel"
+    )
     assert _ci.wheel_runners(mounted_ws) == ["ubuntu-latest", "macos-latest"]
     assert _ci.has_wheel_runners(mounted_ws) is True
 
@@ -433,8 +445,12 @@ def test_build_wheels_cibuildwheel_host_and_pure_fallback(
     assert env["CIBW_ARCHS"] == "native"
     assert calls[-1][0][:2] == ("tool", "run")
 
-    # host builder pins the active workspace interpreter so CI matches .python-version
+    # host builder builds planned pass interpreter (3.11 from python-versions)
     _build.build_wheels(pkg, mounted_ws, dist, builder="host")
+    assert calls[-1][0][:4] == ("build", "--wheel", "--python", "3.11")
+
+    # one_host_wheel pins the active interpreter so sys.executable is used directly
+    _build.build_wheels(pkg, mounted_ws, dist, builder="host", one_host_wheel=True)
     assert calls[-1][0][:4] == ("build", "--wheel", "--python", sys.executable)
 
     # build_dist + PhaseContext build()
@@ -463,6 +479,8 @@ def test_build_wheels_cibuildwheel_host_and_pure_fallback(
     fail_on.add("host")
     with pytest.raises(Failed, match=r"uv build --wheel .* exited 1"):
         _build.build_wheels(pkg, mounted_ws, dist, builder="host")
+    with pytest.raises(Failed, match=r"uv build --wheel .* exited 1"):
+        _build.build_wheels(native_lib, mounted_ws, dist)
     fail_on.clear()
 
     fail_on.add("sdist")

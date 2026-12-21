@@ -240,12 +240,13 @@ def test_a_workspace_without_nanobind_installs_none(tmp_path: Path) -> None:
     assert [line for line in _composed_dev_group(tmp_path) if "nanobind" in line] == []
     required = importlib.metadata.requires("livery-workshop") or []
     assert [line for line in required if "nanobind" in line] == []
-    # A package that lists it brings its distribution and the venv's
-    # nanobind, which an editor's configure of the module reads.
+    # A package that lists it brings its distribution, nanobind, and mypy
+    # (for stubtest) into the venv.
     _native(tmp_path, "ext", '["ubuntu-latest"]')
     dev = _composed_dev_group(tmp_path)
     assert "livery-extensions-nanobind" in dev
     assert "nanobind>=2.7" in dev
+    assert "mypy>=1.14" in dev
 
 
 def _mounted_tree(root: Path) -> Group:
@@ -396,10 +397,9 @@ def test_nanobind_declares_its_key_its_job_and_its_verb() -> None:
     # The distribution, the extension module's language and its provider.
     assert declared.requires == ("python", "cpp", "conan")
     assert declared.plugin == "livery.extensions.nanobind"
-    assert declared.tools == ("cmake", "ninja", "conan", "cmake_conan")
-    # Its steps stamp and build a package's release, which the gate never
-    # runs.
-    assert declared.additions.steps == ()
+    assert declared.tools == ("cmake", "ninja", "conan", "cmake_conan", "abi3audit")
+    # Its stubtest step runs in the gate; stamp and build serve releases.
+    assert [s.name for s in declared.additions.steps] == ["typecheck.stubtest"]
     (stamp,) = declared.phases["stamp"]
     assert (stamp.name, str(stamp.run)) == (
         "stamp.nanobind",
@@ -419,7 +419,7 @@ def test_nanobind_declares_its_key_its_job_and_its_verb() -> None:
         ("epoch",),
         (("python-distributions", "path"),),
     )
-    assert list(declared.phases) == ["stamp", "build"]
+    assert list(declared.phases) == ["stamp", "build", "typecheck"]
     # The members its wheels job builds, a question about the workspace,
     # and the venv's line an editor's configure of the module reads.
     assert declared.queries == {
@@ -431,11 +431,13 @@ def test_nanobind_declares_its_key_its_job_and_its_verb() -> None:
         "version-files": Reference(
             "livery.extensions.nanobind._stamp", "version_files"
         ),
-        "python.dev-group": DeclaredValue(["nanobind>=2.7"]),
+        "python.dev-group": DeclaredValue(["nanobind>=2.7", "mypy>=1.14"]),
     }
-    # The key a package that holds nanobind names its runners under.
+    # The keys a package that holds nanobind names its runners/builder under.
     owned = declarations()[("package", "nanobind.wheel-platforms")]
     assert (owned.owner, owned.declared.types) == ("nanobind", ("strs",))
+    builder_owned = declarations()[("package", "nanobind.wheel-builder")]
+    assert (builder_owned.owner, builder_owned.declared.types) == ("nanobind", ("str",))
     # The wheels job, and the publish job's wait on it.
     wheels, publish = declared.additions.jobs
     assert (wheels.trigger, wheels.job.name, wheels.job.joins) == (
@@ -700,13 +702,12 @@ def test_nanobind_conforms(clause: Clause, tmp_path: Path) -> None:
     (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     _native(tmp_path, "ext", '["ubuntu-latest"]')
     _mount(tmp_path)
-    # nanobind registers no gate step: its one step builds a release, on
-    # the build phase's isolated side.
+    # nanobind registers typecheck.stubtest in the gate.
     steps: tuple[StepRecord, ...] = tuple(
         record for record in steps_by_name().values() if record.extension == "nanobind"
     )
-    assert steps == ()
-    subject = Subject("livery.extensions.nanobind", sets=(("nanobind",),))
+    assert [s.name for s in steps] == ["typecheck.stubtest"]
+    subject = Subject("livery.extensions.nanobind", sets=(("nanobind",),), steps=steps)
     assert clause.judge(subject) == []
 
 

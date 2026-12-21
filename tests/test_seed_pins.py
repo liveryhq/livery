@@ -389,6 +389,7 @@ REQUIRED = {
         ("ninja", "extension nanobind"),
         ("conan", "extension nanobind"),
         ("cmake_conan", "extension nanobind"),
+        ("abi3audit", "extension nanobind"),
     ),
     "cpp-package": (
         ("uv", "the base"),
@@ -401,6 +402,7 @@ REQUIRED = {
         ("ninja", "extension nanobind"),
         ("conan", "extension nanobind"),
         ("cmake_conan", "extension nanobind"),
+        ("abi3audit", "extension nanobind"),
     ),
 }
 
@@ -663,6 +665,7 @@ JUDGED = (
     "lint.path-sort (python): echo, native, lib",
     "lint.no-kill-zero (python): echo, native, lib",
     "lint.platform-scoping (python): echo, native, lib",
+    "typecheck.stubtest (nanobind): native",
     "format.ruff (ruff): echo, native, lib",
     "lint.ruff (ruff): echo, native, lib",
 )

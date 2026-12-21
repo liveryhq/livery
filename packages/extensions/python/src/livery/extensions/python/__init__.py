@@ -27,16 +27,65 @@ if TYPE_CHECKING:
         run_isolated_test as run_isolated_test,
     )
     from livery.extensions.python._backend import stamp as stamp
+    from livery.extensions.python._wheels import WheelPass as WheelPass
+    from livery.extensions.python._wheels import (
+        audit_stable_wheels as audit_stable_wheels,
+    )
+    from livery.extensions.python._wheels import cibw_build_set as cibw_build_set
+    from livery.extensions.python._wheels import (
+        declared_wheel_abi as declared_wheel_abi,
+    )
+    from livery.extensions.python._wheels import (
+        parse_cibw_pythons as parse_cibw_pythons,
+    )
+    from livery.extensions.python._wheels import (
+        plan_wheel_passes as plan_wheel_passes,
+    )
+    from livery.extensions.python._wheels import (
+        run_wheel_passes as run_wheel_passes,
+    )
+    from livery.extensions.python._wheels import stubtest_modules as stubtest_modules
+    from livery.extensions.python._wheels import (
+        verify_free_threaded_import as verify_free_threaded_import,
+    )
+    from livery.extensions.python._wheels import (
+        verify_native_stubs as verify_native_stubs,
+    )
 
 __version__ = "0.7.0"
 
-__all__ = ["__version__", "module_docs", "run_isolated_test", "stamp"]
+__all__ = [
+    "WheelPass",
+    "__version__",
+    "audit_stable_wheels",
+    "cibw_build_set",
+    "declared_wheel_abi",
+    "module_docs",
+    "parse_cibw_pythons",
+    "plan_wheel_passes",
+    "run_isolated_test",
+    "run_wheel_passes",
+    "stamp",
+    "stubtest_modules",
+    "verify_free_threaded_import",
+    "verify_native_stubs",
+]
 
 # The module each lazily served name lives in.
 _EXPORTS: dict[str, str] = {
+    "WheelPass": "livery.extensions.python._wheels",
+    "audit_stable_wheels": "livery.extensions.python._wheels",
+    "cibw_build_set": "livery.extensions.python._wheels",
+    "declared_wheel_abi": "livery.extensions.python._wheels",
     "module_docs": "livery.extensions.python._backend",
+    "parse_cibw_pythons": "livery.extensions.python._wheels",
+    "plan_wheel_passes": "livery.extensions.python._wheels",
     "run_isolated_test": "livery.extensions.python._backend",
+    "run_wheel_passes": "livery.extensions.python._wheels",
     "stamp": "livery.extensions.python._backend",
+    "stubtest_modules": "livery.extensions.python._wheels",
+    "verify_free_threaded_import": "livery.extensions.python._wheels",
+    "verify_native_stubs": "livery.extensions.python._wheels",
 }
 
 
