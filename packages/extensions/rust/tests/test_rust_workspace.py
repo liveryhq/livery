@@ -129,6 +129,7 @@ def test_stale_or_missing_cargo_lock_refuses_at_sync_locked_and_submit(
         _toolchain, "_resolve_rust_tool", lambda _r, _b: Path("/bin/cargo")
     )
     monkeypatch.setattr(_lock, "_resolve_rust_tool", lambda _r, _b: Path("/bin/cargo"))
+    monkeypatch.setattr(_lock, "rust_env", lambda _r: {})
     real_run = footman.run
 
     def fake_cargo_run(cmd: list[str], **kw: object) -> object:
@@ -863,11 +864,12 @@ def test_manifest_queries_sibling_requirement_writers_and_run_step(
     monkeypatch.setattr(
         _manifest, "_resolve_rust_tool", lambda _r, _b: Path("/bin/cargo")
     )
+    monkeypatch.setattr(_manifest, "rust_env", lambda _r: {})
     recorded_cmds: list[list[str]] = []
 
     def fake_run(cmd: list[str], **_k: object) -> object:
         recorded_cmds.append(cmd)
-        return SimpleNamespace(code=0)
+        return SimpleNamespace(code=0, stdout="", stderr="")
 
     monkeypatch.setattr(footman, "run", fake_run)
     from livery.workshop._lifecycle import _phase_steps
@@ -931,6 +933,7 @@ def test_cargo_lock_lifecycle_and_exclude_newer_cascade(
     assert len(handlers) == 1 and handlers[0].lock_file == "Cargo.lock"
 
     monkeypatch.setattr(_lock, "_resolve_rust_tool", lambda _r, _b: Path("/bin/cargo"))
+    monkeypatch.setattr(_lock, "rust_env", lambda _r: {})
 
     # stale_cargo_lock: offline failure retrying online (ok, needs update, generic).
     (root / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
