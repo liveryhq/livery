@@ -8,12 +8,19 @@ on:
     branches: [main]
     paths:
       - "workshop.toml"
-      - "uv.lock"
       - "toolroom.lock"
       - ".github/workflows/deploy-observatory.yml"
       - ".workshop-pins/livery-extensions-cloudflare.txt"
-      - "packages/extensions/observatory/**"
       - ".github/workflows/*.yml"
+      - "packages/ci/**"
+      - "packages/extensions/observatory/**"
+      - "packages/footman/**"
+      - "packages/forge/**"
+      - "packages/git/**"
+      - "packages/strongroom/**"
+      - "packages/toolroom/**"
+      - "packages/toolroom-env/**"
+      - "packages/workshop/**"
   workflow_dispatch:
 
 concurrency:
@@ -39,7 +46,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}
+          key: uv-${{ runner.os }}-${{ runner.arch }}-f532cb331a365926
           restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-
       - name: "Cache toolroom"
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -92,7 +99,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}
+          key: uv-${{ runner.os }}-${{ runner.arch }}-f532cb331a365926
           restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-
       - name: "Publish observatory"
         shell: bash

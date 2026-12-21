@@ -109,27 +109,27 @@ individual parallel runner shards, and timings on `liveryhq/livery`, visit
       </div>
     </div>
 
-    <div id="hclViewport" class="hcl-viewport">
-      <svg id="hclSvg" viewBox="0 0 1760 980">
-        <defs>
-          <marker id="hcl-arr-active" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--hcl-ok)" /></marker>
-          <marker id="hcl-arr-primary" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--hcl-pri)" /></marker>
-          <marker id="hcl-arr-warning" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--hcl-warn)" /></marker>
-          <marker id="hcl-arr-error" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--hcl-err)" /></marker>
-          <marker id="hcl-arr-ghost" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--hcl-muted)" opacity="0.45" /></marker>
-        </defs>
-        <g id="hclSwimlanes"></g>
-        <g id="hclEdgesGhost"></g>
-        <g id="hclBars"></g>
-        <g id="hclEdgesActive"></g>
-        <g id="hclNodes"></g>
-        <g id="hclEdgeLabels"></g>
-      </svg>
+    <div class="hcl-diagram-split">
+      <div id="hclViewport" class="hcl-viewport">
+        <svg id="hclSvg" viewBox="0 0 1760 980">
+          <defs>
+            <marker id="hcl-arr-active" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--hcl-ok)" /></marker>
+            <marker id="hcl-arr-primary" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--hcl-pri)" /></marker>
+            <marker id="hcl-arr-warning" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--hcl-warn)" /></marker>
+            <marker id="hcl-arr-error" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--hcl-err)" /></marker>
+            <marker id="hcl-arr-ghost" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--hcl-muted)" opacity="0.45" /></marker>
+          </defs>
+          <g id="hclSwimlanes"></g>
+          <g id="hclEdgesGhost"></g>
+          <g id="hclBars"></g>
+          <g id="hclEdgesActive"></g>
+          <g id="hclNodes"></g>
+          <g id="hclEdgeLabels"></g>
+        </svg>
+      </div>
+      <aside id="hclInspector" class="hcl-inspector-pane"></aside>
     </div>
   </div>
 
-  <div class="hcl-bottom-grid">
-    <div id="hclInspector" class="hcl-card"></div>
-    <div id="hclSummary" class="hcl-card"></div>
-  </div>
+  <div id="hclSummary" class="hcl-card"></div>
 </div>

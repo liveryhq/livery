@@ -65,13 +65,13 @@
     }
 
     *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scrollbar-gutter: stable; scroll-padding-top: 4.5rem; }
     body {
       margin: 0;
       background: var(--bg);
       color: var(--fg);
       font-family: var(--sans);
-      font-size: 13px;
-      line-height: 1.5;
+      line-height: 1.55;
       -webkit-font-smoothing: antialiased;
     }
     a { color: inherit; }
@@ -80,7 +80,17 @@
     .muted { color: var(--muted); }
     .hidden { display: none !important; }
 
-    /* Shared *.livery.sh Header & Footer */
+    /* Unified *.livery.sh Header & Footer (exact chrome.css metrics) */
+    .container {
+      max-width: 76rem;
+      margin: 0 auto;
+      padding: 0 1.5rem;
+    }
+    .shell {
+      max-width: 1760px;
+      margin: 0 auto;
+      padding: 0 1.5rem;
+    }
     .site-header {
       position: sticky;
       top: 0;
@@ -89,45 +99,58 @@
       backdrop-filter: blur(8px);
       border-bottom: 1px solid var(--border);
     }
-    .shell {
-      max-width: 1760px;
-      margin: 0 auto;
-      padding: 0 1.1rem;
-    }
     .header-inner {
-      min-height: 3.75rem;
+      height: 4rem;
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 0.75rem;
-      padding: 0.45rem 0;
+      gap: 1.5rem;
     }
-    .brand-group { display: inline-flex; align-items: center; gap: 0.45rem; }
-    .brand { display: inline-flex; align-items: center; gap: 0.5rem; text-decoration: none; font-weight: 700; font-size: 14px; }
-    .brand-tld { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: -0.3rem; }
-    .brand-sep { color: var(--border-strong); }
-    .brand-section { font-size: 13.5px; font-weight: 600; color: var(--accent); text-decoration: none; }
-    .nav-links { display: flex; flex-wrap: wrap; align-items: center; gap: 1.1rem; font-size: 13.5px; color: var(--muted); }
-    .nav-links a { text-decoration: none; }
+    .brand-group { display: inline-flex; align-items: center; gap: 0.45rem; min-width: 0; }
+    .brand {
+      display: inline-flex; align-items: center; gap: 0.55rem;
+      text-decoration: none; font-weight: 700; letter-spacing: -0.02em;
+    }
+    .brand:hover { opacity: 0.88; }
+    .brand-tld { font-size: 0.8rem; font-weight: 400; color: var(--muted); margin-left: -0.35rem; }
+    .brand-sep { font-size: 0.82rem; color: var(--border-strong); user-select: none; }
+    .brand-section { font-size: 0.84rem; font-weight: 500; color: var(--muted); text-decoration: none; }
+    .brand-section:hover { color: var(--fg); text-decoration: underline; }
+    .nav-links { display: none; align-items: center; gap: 1.35rem; margin-left: auto; font-size: 0.875rem; color: var(--muted); }
+    .nav-links a { text-decoration: none; padding: 0.2rem 0; }
     .nav-links a:hover { color: var(--fg); text-decoration: underline; }
     .nav-links a[aria-current="page"] { color: var(--fg); font-weight: 600; }
-    .header-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
-
+    @media (min-width: 768px) { .nav-links { display: flex; } }
+    .header-actions { display: flex; align-items: center; gap: 0.5rem; font-size: 0.75rem; }
+    .btn-ghost {
+      display: inline-flex; align-items: center; gap: 0.35rem;
+      padding: 0.4rem 0.75rem; border-radius: 0.375rem; border: 1px solid var(--border);
+      background: var(--surface); color: var(--fg); text-decoration: none;
+      font-size: 0.75rem; cursor: pointer;
+    }
+    .btn-ghost:hover { border-color: var(--border-strong); }
     .theme-switcher {
-      display: inline-flex; align-items: center; padding: 2px; border-radius: 6px;
-      border: 1px solid var(--border); background: var(--subtle); gap: 2px;
+      display: inline-flex; align-items: center; padding: 0.16rem; border-radius: 0.4rem;
+      border: 1px solid var(--border); background: var(--subtle); gap: 0.12rem;
     }
     .theme-opt {
       display: inline-flex; align-items: center; justify-content: center;
-      width: 26px; height: 24px; border: 1px solid transparent; border-radius: 4px;
+      width: 1.65rem; height: 1.55rem; padding: 0; border: 1px solid transparent; border-radius: 0.28rem;
       background: transparent; color: var(--muted); cursor: pointer;
+      transition: background 120ms, color 120ms, border-color 120ms;
     }
-    .theme-opt[aria-checked="true"] { background: var(--surface); color: var(--fg); border-color: var(--border); }
-    .theme-opt svg { width: 13px; height: 13px; }
+    .theme-opt:hover { color: var(--fg); }
+    .theme-opt[aria-checked="true"] {
+      background: var(--surface); color: var(--fg); border-color: var(--border);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    }
+    .theme-opt svg { width: 0.88rem; height: 0.88rem; display: block; }
 
     /* Sub-bar & Cards */
-    .workspace-wrap { padding: 0.85rem 0 2rem; display: flex; flex-direction: column; gap: 0.75rem; }
+    .workspace-wrap {
+      padding: 0.85rem 0 2rem; display: flex; flex-direction: column;
+      gap: 0.75rem; font-size: 13px; line-height: 1.5;
+    }
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -191,20 +214,43 @@
     .edge-flow-anim { stroke-dasharray: 8 6; animation: marchFlow 0.9s linear infinite; }
     .svg-node { cursor: pointer; transition: opacity 150ms ease; }
     .svg-node:hover .node-shape { stroke-width: 2.8px; }
-    .svg-canvas-wrap { touch-action: pan-x pan-y; user-select: none; overflow-x: auto; background: var(--bg); }
+    .svg-canvas-wrap { touch-action: pan-x pan-y; user-select: none; overflow-x: auto; background: var(--bg); min-width: 0; }
 
-    .site-footer { border-top: 1px solid var(--border); padding: 1.2rem 0; color: var(--muted); font-size: 12.5px; }
-    .footer-links { display: flex; flex-wrap: wrap; gap: 1rem; }
-    .footer-links a { text-decoration: none; }
+    .diagram-split { display: grid; grid-template-columns: 1fr; }
+    .inspector-pane {
+      display: flex; flex-direction: column; gap: 0.6rem;
+      padding: 0.85rem 0.95rem; background: var(--surface);
+      border-top: 1px solid var(--border); min-width: 0;
+    }
+    @media (min-width: 1040px) {
+      .diagram-split:not(.dock-below) {
+        grid-template-columns: minmax(0, 1fr) 390px;
+        align-items: stretch;
+      }
+      .diagram-split:not(.dock-below) .inspector-pane {
+        border-top: none;
+        border-left: 1px solid var(--border);
+        max-height: 720px;
+        overflow-y: auto;
+      }
+    }
+
+    .site-footer { border-top: 1px solid var(--border); padding: 2.25rem 0; color: var(--muted); font-size: 0.78rem; }
+    .footer-inner { display: flex; flex-direction: column; gap: 0.85rem 1.5rem; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 0.45rem 0.9rem; font-family: var(--mono); font-size: 0.74rem; }
+    .footer-links a { text-decoration: none; white-space: nowrap; }
     .footer-links a:hover { color: var(--fg); text-decoration: underline; }
+    @media (min-width: 960px) {
+      .footer-inner { flex-direction: row; align-items: center; justify-content: space-between; }
+    }
   </style>
 </head>
 <body>
-  <header class="site-header" id="top">
-    <div class="shell header-inner">
+  <header class="site-header">
+    <div class="container header-inner">
       <div class="brand-group">
         <a href="https://livery.sh/" class="brand">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <rect x="3" y="4" width="18" height="4" rx="1" stroke="currentColor" stroke-width="1.6" />
             <rect x="3" y="10.5" width="14" height="3.5" rx="1" stroke="currentColor" stroke-width="1.6" opacity="0.75" />
             <rect x="3" y="16.5" width="9" height="3.5" rx="1" fill="var(--accent)" />
@@ -222,28 +268,28 @@
         <a href="https://tools.livery.sh/">Tools</a>
         <a href="https://extensions.livery.sh/">Extensions</a>
         <a href="https://examples.livery.sh/">Examples</a>
-        <a href="#top" aria-current="page">Observatory</a>
+        <a href="/" aria-current="page">Observatory</a>
         <a href="https://docs.livery.sh/">Docs &#8599;</a>
       </nav>
 
       <div class="header-actions">
         <div class="theme-switcher" role="radiogroup" aria-label="Color theme">
           <button type="button" class="theme-opt" role="radio" aria-checked="true" data-theme-option="system" title="System theme" aria-label="System theme">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" /><line x1="8" y1="21" x2="16" y2="21" /><line x1="12" y1="17" x2="12" y2="21" /></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" /><line x1="8" y1="21" x2="16" y2="21" /><line x1="12" y1="17" x2="12" y2="21" /></svg>
           </button>
           <button type="button" class="theme-opt" role="radio" aria-checked="false" data-theme-option="light" title="Light theme" aria-label="Light theme">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2m-7.07-15.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" /></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" /></svg>
           </button>
           <button type="button" class="theme-opt" role="radio" aria-checked="false" data-theme-option="dark" title="Dark theme" aria-label="Dark theme">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>
           </button>
         </div>
-        <a id="hdrGithubLink" href="https://github.com/__OBS_REPO__" class="btn">GitHub &#8599;</a>
+        <a id="hdrGithubLink" href="https://github.com/__OBS_REPO__" class="btn-ghost">GitHub &#8599;</a>
       </div>
     </div>
   </header>
 
-  <div class="shell workspace-wrap">
+  <div class="shell workspace-wrap" id="top">
     <!-- Repo Bar + 4 Observatory Lenses + GitHub Sign-In -->
     <section class="card">
       <div class="toolbar">
@@ -338,39 +384,39 @@
           </div>
         </div>
 
-        <div id="svgViewport" class="svg-canvas-wrap" style="cursor:grab;">
-          <svg id="pipelineSvg" viewBox="0 0 1760 950" style="width:100%; height:auto; display:block; min-width:1020px;">
-            <defs>
-              <marker id="arr-ok" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--ok)" />
-              </marker>
-              <marker id="arr-pri" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" />
-              </marker>
-              <marker id="arr-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--warn)" />
-              </marker>
-              <marker id="arr-err" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--err)" />
-              </marker>
-              <marker id="arr-dim" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--muted)" opacity="0.45" />
-              </marker>
-            </defs>
-            <g id="layerLanes"></g>
-            <g id="layerEdgesDim"></g>
-            <g id="layerBars"></g>
-            <g id="layerEdgesLive"></g>
-            <g id="layerNodes"></g>
-            <g id="layerLabels"></g>
-          </svg>
+        <div id="diagramSplit" class="diagram-split">
+          <div id="svgViewport" class="svg-canvas-wrap" style="cursor:grab;">
+            <svg id="pipelineSvg" viewBox="0 0 1760 950" style="width:100%; height:auto; display:block; min-width:820px;">
+              <defs>
+                <marker id="arr-ok" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--ok)" />
+                </marker>
+                <marker id="arr-pri" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" />
+                </marker>
+                <marker id="arr-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--warn)" />
+                </marker>
+                <marker id="arr-err" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--err)" />
+                </marker>
+                <marker id="arr-dim" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--muted)" opacity="0.45" />
+                </marker>
+              </defs>
+              <g id="layerLanes"></g>
+              <g id="layerEdgesDim"></g>
+              <g id="layerBars"></g>
+              <g id="layerEdgesLive"></g>
+              <g id="layerNodes"></g>
+              <g id="layerLabels"></g>
+            </svg>
+          </div>
+          <aside id="stepDetailCard" class="inspector-pane" aria-label="Selected step details"></aside>
         </div>
       </section>
 
-      <section class="grid-2 grid-7-5">
-        <div id="stepDetailCard" class="card" style="display:flex; flex-direction:column; gap:0.6rem;"></div>
-        <div id="runSavingsCard" class="card" style="display:flex; flex-direction:column; gap:0.6rem;"></div>
-      </section>
+      <section id="runSavingsCard" class="card" style="display:flex; flex-direction:column; gap:0.6rem;"></section>
     </main>
 
     <!-- TAB 2: MERGE QUEUE -->
@@ -384,14 +430,20 @@
   </div>
 
   <footer class="site-footer">
-    <div class="shell toolbar">
-      <div><strong class="mono" style="color:var(--fg);">observatory.livery.sh</strong> &middot; Live CI, merge queue, runner cost &amp; schedule telemetry</div>
+    <div class="container footer-inner">
+      <div>
+        <div class="mono" style="font-weight:600; color:var(--fg); margin-bottom:0.2rem;">observatory.livery.sh</div>
+        <div>Built and maintained by Willem Kokke &middot; MIT License</div>
+      </div>
       <div class="footer-links">
         <a href="https://livery.sh/">livery.sh</a>
+        <a href="https://livery.sh/start/">start</a>
         <a href="https://tools.livery.sh/">tools.livery.sh</a>
         <a href="https://extensions.livery.sh/">extensions.livery.sh</a>
+        <a href="https://examples.livery.sh/">examples.livery.sh</a>
+        <a href="/">observatory.livery.sh</a>
         <a href="https://docs.livery.sh/">docs.livery.sh</a>
-        <a href="https://docs.livery.sh/packages/workshop/how-changes-land/">how changes land</a>
+        <a href="https://docs.livery.sh/packages/footman/playground/">playground</a>
         <a href="https://github.com/__OBS_REPO__">github</a>
       </div>
     </div>
@@ -453,6 +505,7 @@
     let selectedRunId = (OBS.runs && OBS.runs[0] && OBS.runs[0].id) || "";
     let selectedNodeId = "";
     let showSkipped = true;
+    let dockBelow = false;
     let ghToken = "";
     let ghUser = "";
     try {
@@ -969,12 +1022,13 @@
 
       const prWord = forgeKind() === "gitlab" ? "MR !" : "PR #";
       const prLink = rec.number ? `<a href="${esc(forgePrUrl(repo, rec.number))}" target="_blank" rel="noopener" class="pill pill-pri" style="text-decoration:none;">${prWord}${(rec.batch_members && rec.batch_members.length) ? rec.batch_members.join(" + ") : rec.number} &#8599;</a>` : "";
+      const prTitleSpan = rec.pr_title ? `<strong style="font-size:13px; margin-right:0.25rem;">${esc(rec.pr_title)}</strong>` : "";
       const chainHtml = (rec.chain || []).map((c, idx) => {
         const dot = c.ok === "failure" ? "var(--err)" : (c.wf.startsWith("queue") ? "var(--accent)" : "var(--ok)");
         const lbl = c.wf === "ci.yml" ? "PR Checks" : (c.wf === "ci.yml (batch)" ? "Combined Batch Checks" : (c.wf === "queue.yml" ? "Merge Queue" : c.wf.replace(".yml", "")));
         return `${idx > 0 ? "<span class='muted'>&rarr;</span>" : ""}<a href="${esc(forgeRunUrl(repo, c.id))}" target="_blank" rel="noopener" class="btn" style="padding:0.2rem 0.55rem;"><span style="width:7px;height:7px;border-radius:999px;background:${dot};"></span><span>${esc(lbl)}</span><span class="mono muted">${fmtMs(c.ms)}</span></a>`;
       }).join("");
-      document.getElementById("runChainBar").innerHTML = `${prLink}${rec.security_sensitive ? "<span class='pill pill-warn'>Security Review Flagged</span>" : ""}${chainHtml}`;
+      document.getElementById("runChainBar").innerHTML = `${prLink}${prTitleSpan}${rec.security_sensitive ? "<span class='pill pill-warn'>Security Review Flagged</span>" : ""}<span style="margin-left:auto; display:inline-flex; flex-wrap:wrap; align-items:center; gap:0.35rem;">${chainHtml}</span>`;
 
       const g = diagramMode === "shards" ? buildWorkflowsShardsGraph(rec) : buildLifecycleGraph(rec);
       if (!selectedNodeId || !g.byId[selectedNodeId] || (!showSkipped && g.byId[selectedNodeId].tone === "dim")) {
@@ -1040,7 +1094,9 @@
       });
 
       const n = g.byId[selectedNodeId] || g.nodes[0];
-      let det = `<div class="toolbar" style="padding-bottom:0.45rem; border-bottom:1px solid var(--border);"><strong>${esc(n.line1)} &mdash; <span class="mono" style="font-weight:400;">${esc(n.line2)}</span></strong><span class="pill">${n.tone === "dim" ? "Skipped (0 runners)" : "Executed"}</span></div><div class="muted">${esc(n.desc)}</div>`;
+      const splitEl = document.getElementById("diagramSplit");
+      if (splitEl) splitEl.classList.toggle("dock-below", dockBelow);
+      let det = `<div class="toolbar" style="padding-bottom:0.45rem; border-bottom:1px solid var(--border);"><strong style="font-size:13px;">${esc(n.line1)} &mdash; <span class="mono" style="font-weight:400;">${esc(n.line2)}</span></strong><div style="display:flex;align-items:center;gap:0.35rem;"><span class="pill">${n.tone === "dim" ? "Skipped (0 runners)" : "Executed"}</span><button type="button" id="btnToggleDock" class="btn" style="padding:0.12rem 0.45rem;font-size:11px;" title="Toggle inspector position">${dockBelow ? "Dock: Side" : "Dock: Below"}</button></div></div><div class="muted">${esc(n.desc)}</div>`;
       if (n.tel && n.tel.leg) {
         const lg = n.tel.leg, sh = n.tel.shard;
         det += `<div class="mono" style="font-size:12px;">Run <a href="${esc(forgeRunUrl(repo, n.tel.run_id))}" target="_blank" rel="noopener" style="color:var(--accent);">#${esc(n.tel.run_id)}</a> &bull; ${sh ? `${esc(n.tel.shard_title)}: <strong>${fmtMs(sh.wall_ms)}</strong> (${sh.items || 0} tests)` : `Duration: <strong>${fmtMs(lg.wall_ms)}</strong>`} &bull; Queue wait: ${fmtMs(lg.queued_ms)}</div>`;
@@ -1048,7 +1104,12 @@
           det += `<div style="display:flex;flex-direction:column;gap:0.35rem;"><strong class="muted">Parallel Runner Shards on This OS</strong>${renderBars(lg.shards.map((s) => ({ left: `${sh && sh.shard === s.shard ? "▶ " : ""}Shard ${String(s.shard).replace("of", "/")}${s.items ? ` (${s.items} tests)` : ""}`, right: `${fmtMs(s.wall_ms)} • ${s.conclusion}`, val: s.wall_ms, col: s.conclusion !== "success" ? "var(--err)" : (sh && sh.shard === s.shard ? "var(--warn)" : "var(--accent)") })), Math.max(...lg.shards.map((s) => s.wall_ms)), "var(--accent)")}</div>`;
         }
         const subRows = [];
-        for (const sp of (lg.spans || [])) subRows.push({ left: sp.name, right: fmtMs(sp.dur_ms), val: sp.dur_ms, col: "var(--ok)" });
+        if (sh && sh.steps && sh.steps.length) {
+          for (const stp of sh.steps) subRows.push({ left: stp.name, right: fmtMs(stp.ms), val: stp.ms, col: "var(--accent)" });
+        }
+        if (!subRows.length) {
+          for (const sp of (lg.spans || [])) subRows.push({ left: sp.name, right: fmtMs(sp.dur_ms), val: sp.dur_ms, col: "var(--ok)" });
+        }
         if (!subRows.length) {
           for (const ts of (lg.task_steps || [])) subRows.push({ left: ts.name, right: fmtMs(ts.ms), val: ts.ms, col: "var(--ok)" });
           for (const stp of (lg.steps || [])) subRows.push({ left: stp.name, right: fmtMs(stp.ms), val: stp.ms, col: "var(--accent)" });
@@ -1056,6 +1117,8 @@
         if (subRows.length) det += `<div style="display:flex;flex-direction:column;gap:0.35rem;"><strong class="muted">Step Timings</strong>${renderBars(subRows.slice(0, 6), Math.max(...subRows.map((x) => x.val)), "var(--ok)")}</div>`;
       }
       document.getElementById("stepDetailCard").innerHTML = det;
+      const btnDock = document.getElementById("btnToggleDock");
+      if (btnDock) btnDock.addEventListener("click", () => { dockBelow = !dockBelow; renderRunsTab(); });
 
       const minsMode = isMinutesOnly();
       document.getElementById("runSavingsCard").innerHTML = `
@@ -1264,6 +1327,67 @@
       if (tab === "health") renderHealthTab();
     }
 
+    async function hydratePrTitles() {
+      const runs = OBS.runs || [];
+      if (!runs.some((r) => r.number > 0 && !r.pr_title)) return;
+      const repo = (document.getElementById("inpRepo").value || OBS.repo).trim();
+      if (!repo || !repo.includes("/")) return;
+      try {
+        const k = forgeKind(), b = forgeBaseUrl();
+        let url = "", headers = {}, numKey = "number";
+        if (k === "gitlab") {
+          url = `${b}/api/v4/projects/${encodeURIComponent(repo)}/merge_requests?state=all&per_page=100`;
+          if (ghToken) headers["PRIVATE-TOKEN"] = ghToken;
+          numKey = "iid";
+        } else if (k === "gitea") {
+          url = `${b}/api/v1/repos/${repo}/pulls?state=all&limit=50`;
+          if (ghToken) headers["Authorization"] = `token ${ghToken}`;
+        } else {
+          const apiBase = b === "https://github.com" ? "https://api.github.com" : `${b}/api/v3`;
+          url = `${apiBase}/repos/${repo}/pulls?state=all&per_page=100`;
+          headers["Accept"] = "application/vnd.github+json";
+          if (ghToken) headers["Authorization"] = `Bearer ${ghToken}`;
+        }
+        const res = await fetch(url, { headers });
+        if (!res.ok) return;
+        const list = await res.json();
+        if (!Array.isArray(list)) return;
+        const byNum = {};
+        for (const it of list) {
+          if (it && it[numKey] && it.title) byNum[it[numKey]] = String(it.title).trim();
+        }
+        let changed = false;
+        const prWord = k === "gitlab" ? "MR !" : "PR #";
+        for (const r of runs) {
+          if (r.pr_title) continue;
+          let t = "";
+          if (r.is_batch && Array.isArray(r.batch_members) && r.batch_members.length > 1) {
+            t = r.batch_members.filter((m) => byNum[m]).map((m) => `#${m} ${byNum[m]}`).join("; ");
+          } else if (r.number && byNum[r.number]) {
+            t = byNum[r.number];
+          }
+          if (t) {
+            r.pr_title = t;
+            r.title = t;
+            const shortT = t.length > 63 ? `${t.slice(0, 62)}…` : t;
+            const dashIdx = String(r.label || "").indexOf(" — ");
+            if (dashIdx > 0) {
+              const headPart = r.label.slice(0, dashIdx);
+              const tailPart = r.label.slice(dashIdx);
+              if (!headPart.includes(": ")) r.label = `${headPart}: ${shortT}${tailPart}`;
+            } else {
+              r.label = `${prWord}${r.number}: ${shortT}`;
+            }
+            changed = true;
+          }
+        }
+        if (changed) {
+          populateRunSelect();
+          switchTab(activeTab);
+        }
+      } catch (_) {}
+    }
+
     async function refreshFromRawRef(silent = false) {
       const repo = (document.getElementById("inpRepo").value || OBS.repo).trim();
       const hdr = document.getElementById("hdrGithubLink");
@@ -1282,10 +1406,12 @@
           populateRunSelect();
           switchTab(activeTab);
           st.textContent = `Live ref synced (${fresh.runs.length} runs)`;
+          hydratePrTitles();
           return;
         }
       } catch (_) {}
       if (!silent) st.textContent = `Showing compiled snapshot (${(OBS.runs || []).length} runs)`;
+      hydratePrTitles();
     }
 
     function setAuthCookie(enabled) {
@@ -1337,7 +1463,8 @@
     function startOAuthRedirect() {
       if (!OBS.oauth_client_id) return false;
       const redirectUri = encodeURIComponent(location.origin + location.pathname);
-      location.href = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(OBS.oauth_client_id)}&redirect_uri=${redirectUri}&scope=repo,workflow`;
+      const scopeParam = String(OBS.oauth_client_id).startsWith("Iv") ? "" : "&scope=repo,workflow";
+      location.href = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(OBS.oauth_client_id)}&redirect_uri=${redirectUri}${scopeParam}`;
       return true;
     }
 

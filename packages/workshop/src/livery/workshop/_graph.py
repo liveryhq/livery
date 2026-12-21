@@ -474,11 +474,16 @@ def classify_pr_changes(
     for raw_path in changed:
         norm_path = raw_path.strip().replace("\\", "/").lstrip("/")
         if norm_path in (
-            "workshop.toml",
             "setup.sh",
             ".gitlab-ci.yml",
-        ) or norm_path.startswith((".github/workflows/", ".gitea/workflows/")):
+            ".github/workflows/ci.yml",
+            ".gitea/workflows/ci.yml",
+        ):
             affected_units.append((norm_path, False))
+        elif norm_path == "workshop.toml" or norm_path.startswith(
+            (".github/workflows/", ".gitea/workflows/")
+        ):
+            affected_units.append((norm_path, True))
 
     gated_steps = _active_gated_steps(root)
     steps_by_name = {record.name: record for record in gated_steps}
@@ -785,6 +790,7 @@ def _attribute(
         explained,
         lock_affected,
         package_delta,
+        workshop_toml_affected,
     )
 
     point = before if isinstance(before, str) else before()
@@ -812,6 +818,15 @@ def _attribute(
                 return None
             seeds |= moved
             continue
+        if path == "workshop.toml" and not explained(old, new, delta):
+            dest_moved = workshop_toml_affected(root, old, new, delta, packages)
+            if dest_moved is not None:
+                print(
+                    f"  {path}: destination or listed extension change attributed"
+                    f" to {', '.join(sorted(dest_moved)) or 'added/removed members'}"
+                )
+                seeds |= dest_moved
+                continue
         if not explained(old, new, delta):
             print(f"  {path}: outside the packages; everything runs")
             return None
