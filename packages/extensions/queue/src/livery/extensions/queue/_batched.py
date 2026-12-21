@@ -193,6 +193,21 @@ def _active_failing_jobs(
     )
 
 
+_SECURITY_WARNING_MARKER = "<!-- workshop:security-warning -->"
+_SECURITY_WARNING_END = "<!-- /workshop:security-warning -->"
+_SECURITY_WARNING_BLOCK_RE = re.compile(
+    rf"{re.escape(_SECURITY_WARNING_MARKER)}.*?{re.escape(_SECURITY_WARNING_END)}\s*",
+    re.DOTALL,
+)
+
+
+def _strip_security_warning_banner(body: str) -> str:
+    """Remove any ``<!-- workshop:security-warning -->`` block from *body*."""
+    if not body or _SECURITY_WARNING_MARKER not in body:
+        return body
+    return _SECURITY_WARNING_BLOCK_RE.sub("", body).lstrip("\n")
+
+
 _SKIP_CI_RE = re.compile(
     r"\[(skip ci|ci skip|no ci|skip actions|actions skip)\]",
     re.IGNORECASE,
@@ -226,15 +241,16 @@ def _format_batch_squash_body(
     already carries ``[skip ci]``) while tip ``M_K`` neutralizes any manual
     skip-CI directive in *body* and omits ``[skip ci]``.
     """
+    cleaned = _strip_security_warning_banner(body)
     total = len(batch.members)
     is_intermediate = index < total - 1
     if total <= 1:
-        return _neutralize_skip_ci(body)
+        return _neutralize_skip_ci(cleaned)
     member = batch.members[index]
     position = index + 1
     peers = ", ".join(f"#{m.number}" for m in batch.members)
     if is_intermediate:
-        if "[skip ci]" not in body.lower():
+        if "[skip ci]" not in cleaned.lower():
             footer = (
                 f"[skip ci] ({position}/{total} in batch {batch.batch_id}:"
                 f" PR #{member.number}; batch: {peers})"
@@ -244,12 +260,12 @@ def _format_batch_squash_body(
                 f"Merged as {position}/{total} in batch {batch.batch_id}"
                 f" (PR #{member.number}; batch: {peers})"
             )
-        return _append_footer(body, footer)
+        return _append_footer(cleaned, footer)
     footer = (
         f"Merged as {position}/{total} in batch {batch.batch_id}"
         f" (PR #{member.number}; batch: {peers})"
     )
-    return _append_footer(_neutralize_skip_ci(body), footer)
+    return _append_footer(_neutralize_skip_ci(cleaned), footer)
 
 
 def _cancel_active_runs(repo: Repository, tip_sha: str) -> None:
@@ -1979,7 +1995,9 @@ def batched_queue_tick(
                     repo.pr.merge_now(
                         pr.number,
                         title=_neutralize_skip_ci(pr.title),
-                        message=_neutralize_skip_ci(pr.body),
+                        message=_neutralize_skip_ci(
+                            _strip_security_warning_banner(pr.body)
+                        ),
                         expected_head=pr.head_sha,
                     )
                 except ForgeError as exc:

@@ -353,6 +353,9 @@ if TYPE_CHECKING:
     from livery.workshop._governance import (
         required_context_string as required_context_string,
     )
+    from livery.workshop._governance import (
+        strip_security_warning_banner as strip_security_warning_banner,
+    )
     from livery.workshop._graph import order_topologically as order_topologically
     from livery.workshop._influence import Changes as Changes
     from livery.workshop._invoke import run_batched as run_batched
@@ -1170,6 +1173,7 @@ __all__ = [
     "step_option",
     "store_home",
     "store_lines",
+    "strip_security_warning_banner",
     "successor",
     "suite_runs_on_leg",
     "targeted_optional_runners",
@@ -1606,6 +1610,7 @@ _EXPORTS: dict[str, str] = {
     "step_option": "livery.workshop._steps",
     "store_home": "livery.workshop._tools",
     "store_lines": "livery.workshop._sync",
+    "strip_security_warning_banner": "livery.workshop._governance",
     "successor": "livery.workshop._runs",
     "suite_runs_on_leg": "livery.workshop._runners",
     "targeted_optional_runners": "livery.workshop._runners",

@@ -1724,6 +1724,8 @@ def test_explain_privileged_diff_reports_exact_boundaries_without_owners(
     assert "`toolroom.lock`" in joined
 
     # Banner rendering & idempotent apply/strip round-trip.
+    from livery.workshop import strip_security_warning_banner
+
     banner = render_security_warning_banner(reasons)
     assert banner.startswith(SECURITY_WARNING_MARKER)
     assert "> [!CAUTION]" in banner
@@ -1739,6 +1741,80 @@ def test_explain_privileged_diff_reports_exact_boundaries_without_owners(
     assert apply_security_warning_banner(once, ()) == "Original PR description.\n"
     # Untouched when no marker and empty reasons.
     assert apply_security_warning_banner("Plain body", ()) == "Plain body"
+    # Direct strip helper covers banner+body, leading blank lines, banner-only,
+    # no banner, and empty body.
+    assert strip_security_warning_banner(once) == "Original PR description.\n"
+    assert strip_security_warning_banner(f"\n\n{once}") == "Original PR description.\n"
+    assert strip_security_warning_banner(f"{banner}\n") == ""
+    assert strip_security_warning_banner("Plain body") == "Plain body"
+    assert strip_security_warning_banner("") == ""
+
+
+def test_explain_privileged_diff_excludes_non_runtime_tier1_package_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """tests/, docs/, CHANGELOG.md, and README.md inside Tier-1 packages do not warn."""
+    from livery import git
+    from livery.workshop import _governance
+
+    (tmp_path / "workshop.toml").write_text(
+        '[forge]\nkind = "github"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(_governance, "_git_merge_base", lambda *_a: "base123")
+    monkeypatch.setattr(
+        _governance,
+        "_privileged_paths_unjudged",
+        lambda _r: (("/packages/forge/",), ("/packages/forge/",), ()),
+    )
+    monkeypatch.setattr(git, "file_at", lambda *_a: "")
+
+    # Only non-runtime docs/test files changed -> empty warning tuple.
+    monkeypatch.setattr(
+        _governance,
+        "_git_changed_files",
+        lambda *_a: (
+            "packages/forge/tests/test_forge_cov_core.py",
+            "packages/forge/tests/nested/test_sub.py",
+            "packages/forge/docs/quirks.md",
+            "packages/forge/CHANGELOG.md",
+            "packages/forge/README.md",
+        ),
+    )
+    assert _governance.explain_privileged_diff(tmp_path, "origin/main") == ()
+
+    # Mix of non-runtime and runtime/build files -> counts only runtime/build files.
+    monkeypatch.setattr(
+        _governance,
+        "_git_changed_files",
+        lambda *_a: (
+            "packages/forge/tests/test_forge_cov_core.py",
+            "packages/forge/docs/quirks.md",
+            "packages/forge/CHANGELOG.md",
+            "packages/forge/README.md",
+            "packages/forge/src/livery/forge/_http.py",
+            "packages/forge/pyproject.toml",
+            "packages/forge/workshop.toml",
+        ),
+    )
+    reasons = _governance.explain_privileged_diff(tmp_path, "origin/main")
+    assert reasons == (
+        "`packages/forge/`: Tier-1 isolated runtime package closure modified (3 files)",
+    )
+
+    # Edge cases: similar prefix outside tests/docs dirs still warns.
+    monkeypatch.setattr(
+        _governance,
+        "_git_changed_files",
+        lambda *_a: (
+            "packages/forge/src/livery/forge/docs/guide.py",
+            "packages/forge/tests_helper.py",
+        ),
+    )
+    reasons_edge = _governance.explain_privileged_diff(tmp_path, "origin/main")
+    assert reasons_edge == (
+        "`packages/forge/`: Tier-1 isolated runtime package closure modified (2 files)",
+    )
 
 
 def test_reconcile_schedules_uses_emitted_triggers_with_typed_workflow_input(

@@ -995,13 +995,16 @@ def _try_serial_proved_tree_merge(
     if not tip_tree or not tree_proved(tip_tree):
         return None
 
-    from livery.extensions.queue._batched import _neutralize_skip_ci
+    from livery.extensions.queue._batched import (
+        _neutralize_skip_ci,
+        _strip_security_warning_banner,
+    )
 
     try:
         repo.pr.merge_now(
             pr.number,
             title=_neutralize_skip_ci(pr.title),
-            message=_neutralize_skip_ci(pr.body),
+            message=_neutralize_skip_ci(_strip_security_warning_banner(pr.body)),
             expected_head=pr.head_sha,
         )
     except ForgeError as exc:
@@ -1204,7 +1207,10 @@ def _evaluate_serial_pr(
             False,
         )
 
-    from livery.extensions.queue._batched import _neutralize_skip_ci
+    from livery.extensions.queue._batched import (
+        _neutralize_skip_ci,
+        _strip_security_warning_banner,
+    )
 
     has_git = root is not None and (root / ".git").exists()
     pre_base = (repo.branch_sha(pr.base_branch) or "") if has_git else ""
@@ -1212,7 +1218,7 @@ def _evaluate_serial_pr(
         repo.pr.merge_now(
             pr.number,
             title=_neutralize_skip_ci(pr.title),
-            message=_neutralize_skip_ci(pr.body),
+            message=_neutralize_skip_ci(_strip_security_warning_banner(pr.body)),
             expected_head=pr.head_sha,
         )
     except ForgeError as exc:

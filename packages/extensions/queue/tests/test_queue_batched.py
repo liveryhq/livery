@@ -41,6 +41,7 @@ from livery.extensions.queue._batched import (
     _format_batch_squash_body,
     _launch_batch,
     _neutralize_skip_ci,
+    _strip_security_warning_banner,
 )
 from livery.extensions.queue._engine import parse_queue_config
 from livery.extensions.queue._hooks import _queue_verdict
@@ -498,6 +499,164 @@ def test_batched_landing_appends_skip_ci_to_intermediates_only() -> None:
         _neutralize_skip_ci("docs: explain [skip ci] and [skip actions]")
         == "docs: explain (skip ci) and (skip actions)"
     )
+
+    # Security warning banners are stripped from squash commit bodies while
+    # keeping normal body text and batch trailers intact.
+    banner = (
+        "<!-- workshop:security-warning -->\n"
+        "> [!CAUTION]\n"
+        "> **Security-sensitive changes detected**\n"
+        "> - `setup.sh`: CI bootstrap script modified ([skip ci] note)\n"
+        "<!-- /workshop:security-warning -->"
+    )
+    assert _strip_security_warning_banner("") == ""
+    assert _strip_security_warning_banner("Plain body") == "Plain body"
+    assert _strip_security_warning_banner(f"{banner}\n") == ""
+    assert _strip_security_warning_banner(f"{banner}\n\nUser body.\n") == "User body.\n"
+    assert (
+        _format_batch_squash_body(f"{banner}\n\nFirst body.", batch=multi, index=0)
+        == "First body.\n\n[skip ci] (1/2 in batch abc123: PR #10; batch: #10, #11)"
+    )
+    assert (
+        _format_batch_squash_body(f"{banner}\n\nTip body.", batch=multi, index=1)
+        == "Tip body.\n\nMerged as 2/2 in batch abc123 (PR #11; batch: #10, #11)"
+    )
+    assert (
+        _format_batch_squash_body(f"{banner}\n", batch=multi, index=1)
+        == "Merged as 2/2 in batch abc123 (PR #11; batch: #10, #11)"
+    )
+    assert (
+        _format_batch_squash_body(f"{banner}\n\nSolo body.", batch=solo, index=0)
+        == "Solo body."
+    )
+
+
+def test_squash_merge_paths_strip_security_warning_banner() -> None:
+    """Batched, fast-path, and serial queue merges strip the warning banner."""
+    banner = (
+        "<!-- workshop:security-warning -->\n"
+        "> [!CAUTION]\n"
+        "> **Security-sensitive changes detected**\n"
+        "> - `setup.sh`: CI bootstrap script modified\n"
+        "<!-- /workshop:security-warning -->"
+    )
+
+    # 1. Batched multi-PR landing (intermediate + tip).
+    fake, repo = _setup_batched_repo()
+    pr1 = _open_pr(
+        fake,
+        repo,
+        "chore/one",
+        title="chore: one",
+        body=f"{banner}\n\nFirst PR summary.",
+    )
+    pr2 = _open_pr(
+        fake,
+        repo,
+        "chore/two",
+        title="chore: two",
+        body=f"{banner}\n\nSecond PR summary.",
+    )
+    builder = FakeBatchBuilder(
+        on_push=_push_batch_to_fake(fake, outcome_for=lambda _: "success", settle=True),
+    )
+    store = MemoryBatchStateStore()
+    queue_tick(
+        repo, mode="batched", batch_window_seconds=0, builder=builder, state_store=store
+    )
+    captured: list[tuple[int, str]] = []
+    original_merge = repo.pr.merge_now
+
+    def _record_merge(
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
+        captured.append((number, message))
+        original_merge(
+            number, title=title, message=message, expected_head=expected_head
+        )
+
+    _patch(repo.pr, "merge_now", _record_merge)
+    queue_tick(
+        repo, mode="batched", batch_window_seconds=0, builder=builder, state_store=store
+    )
+    assert [n for n, _ in captured] == [pr1.number, pr2.number]
+    assert "workshop:security-warning" not in captured[0][1]
+    assert "First PR summary." in captured[0][1]
+    assert "[skip ci]" in captured[0][1]
+    assert "workshop:security-warning" not in captured[1][1]
+    assert "Second PR summary." in captured[1][1]
+    assert "Merged as 2/2 in batch" in captured[1][1]
+    # Forge PR bodies retain their warning banners for human reviewers.
+    pr1_after = repo.pr.get(pr1.number)
+    pr2_after = repo.pr.get(pr2.number)
+    assert pr1_after is not None and "workshop:security-warning" in pr1_after.body
+    assert pr2_after is not None and "workshop:security-warning" in pr2_after.body
+
+    # 2. Single-PR up-to-date fast-path.
+    fake_fp, repo_fp = _setup_batched_repo()
+    pr_fp = _open_pr(
+        fake_fp,
+        repo_fp,
+        "chore/fp",
+        title="chore: fp",
+        body=f"{banner}\n\nFast-path summary.",
+    )
+    captured_fp: list[tuple[int, str]] = []
+    orig_fp = repo_fp.pr.merge_now
+
+    def _record_fp(
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
+        captured_fp.append((number, message))
+        orig_fp(number, title=title, message=message, expected_head=expected_head)
+
+    _patch(repo_fp.pr, "merge_now", _record_fp)
+    res_fp = queue_tick(
+        repo_fp,
+        mode="batched",
+        batch_window_seconds=0,
+        builder=FakeBatchBuilder(),
+        state_store=MemoryBatchStateStore(),
+    )
+    assert [(a.pr_number, a.action) for a in res_fp.actions] == [
+        (pr_fp.number, "merged")
+    ]
+    assert captured_fp == [(pr_fp.number, "Fast-path summary.")]
+
+    # 3. Serial queue mode.
+    fake_s, repo_s = _setup_batched_repo()
+    pr_s = _open_pr(
+        fake_s,
+        repo_s,
+        "chore/serial",
+        title="chore: serial",
+        body=f"{banner}\n\nSerial summary.",
+    )
+    captured_s: list[tuple[int, str]] = []
+    orig_s = repo_s.pr.merge_now
+
+    def _record_s(
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
+        captured_s.append((number, message))
+        orig_s(number, title=title, message=message, expected_head=expected_head)
+
+    _patch(repo_s.pr, "merge_now", _record_s)
+    res_s = queue_tick(repo_s, mode="serial")
+    assert [(a.pr_number, a.action) for a in res_s.actions] == [(pr_s.number, "merged")]
+    assert captured_s == [(pr_s.number, "Serial summary.")]
 
 
 def test_batched_landing_neutralizes_manual_skip_ci_on_tip() -> None:
