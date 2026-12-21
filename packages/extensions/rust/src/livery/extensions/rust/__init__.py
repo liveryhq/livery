@@ -57,6 +57,9 @@ if TYPE_CHECKING:
         resolve_rust_tool as resolve_rust_tool,
     )
     from livery.extensions.rust._toolchain import rust_env as rust_env
+    from livery.extensions.rust._toolchain import (
+        rust_toolchain_env as rust_toolchain_env,
+    )
     from livery.extensions.rust._workspace import (
         discover_cargo_members as discover_cargo_members,
     )
@@ -89,6 +92,7 @@ __all__ = [
     "render_workspace_cargo_toml",
     "resolve_rust_tool",
     "rust_env",
+    "rust_toolchain_env",
     "stale_cargo_lock",
     "update_cargo_lock",
     "write_cargo_lock",
@@ -113,6 +117,7 @@ _EXPORTS: dict[str, str] = {
     "render_workspace_cargo_toml": "livery.extensions.rust._workspace",
     "resolve_rust_tool": "livery.extensions.rust._toolchain",
     "rust_env": "livery.extensions.rust._toolchain",
+    "rust_toolchain_env": "livery.extensions.rust._toolchain",
     "stale_cargo_lock": "livery.extensions.rust._lock",
     "update_cargo_lock": "livery.extensions.rust._lock",
     "write_cargo_lock": "livery.extensions.rust._lock",

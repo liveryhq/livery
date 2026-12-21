@@ -190,6 +190,7 @@ def test_distribution_exports_and_extension_declaration() -> None:
     assert shipped is not None and shipped.name == "livery-extensions-rust"
     required = importlib.metadata.requires("livery-extensions-rust") or []
     assert sorted(_floor_cut(line) for line in required) == [
+        "livery-extensions-conan>=<floor>",
         "livery-extensions-cpp>=<floor>",
         "livery-extensions-workflow>=<floor> ; extra == 'test'",
         "livery-footman>=<floor>",
@@ -209,7 +210,10 @@ def test_rust_conforms(clause: Clause, tmp_path: Path) -> None:
 
     (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["rust"]\n')
     assert _mount(tmp_path) == ("cpp", "rust")
-    subject = Subject("livery.extensions.rust", sets=(("cpp", "rust"),))
+    subject = Subject(
+        "livery.extensions.rust",
+        sets=(("cpp", "rust"), ("cpp", "conan", "rust")),
+    )
     assert clause.judge(subject) == []
 
 

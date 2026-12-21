@@ -373,10 +373,37 @@ def test_cpp_public_exports_and_windows_msvc_toolchain_env(
     from livery.extensions.cpp import _toolchain
 
     assert cpp.__version__
-    assert set(cpp.__all__) == {"__version__", "toolchain_env", "vswhere_path"}
+    assert set(cpp.__all__) == {
+        "__version__",
+        "cxx_stdlib",
+        "toolchain_env",
+        "vswhere_path",
+    }
+    assert callable(cpp.cxx_stdlib)
     assert callable(cpp.toolchain_env)
     assert callable(cpp.vswhere_path)
     assert not hasattr(cpp, "nope")
+
+    # cxx_stdlib derives C++ runtime library from libcxx, target triple, or host.
+    assert cpp.cxx_stdlib(libcxx="libc++") == "c++"
+    assert cpp.cxx_stdlib(libcxx="libstdc++11") == "stdc++"
+    assert cpp.cxx_stdlib("aarch64-apple-darwin") == "c++"
+    assert cpp.cxx_stdlib("x86_64-unknown-linux-gnu") == "stdc++"
+    assert cpp.cxx_stdlib("x86_64-pc-windows-msvc") == ""
+    assert cpp.cxx_stdlib("x86_64-pc-windows-gnu") == "stdc++"
+    assert cpp.cxx_stdlib("wasm32-wasip2") == ""
+
+    import sys
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert cpp.cxx_stdlib() == "c++"
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert cpp.cxx_stdlib() == ""
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert cpp.cxx_stdlib() == "stdc++"
+    monkeypatch.setattr(sys, "platform", "freebsd14")
+    assert cpp.cxx_stdlib() == ""
+    monkeypatch.undo()
 
     # Real platform branch before monkeypatching _on_windows.
     _toolchain._cached_msvc_env.cache_clear()

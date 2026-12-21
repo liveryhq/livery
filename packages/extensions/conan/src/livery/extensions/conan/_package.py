@@ -70,6 +70,25 @@ def conan_requirements(conanfile: Path) -> dict[str, str]:
     return entries
 
 
+def _new_consumer_recipe(package: Package, reference: str) -> str:
+    """Create a minimal consumer ``conanfile.py`` declaring *reference*."""
+    from livery.workshop import extension_set
+
+    exts = extension_set(package)
+    generator = (
+        "PkgConfigDeps" if "rust" in exts and "cmake" not in exts else "CMakeDeps"
+    )
+    return (
+        f'"""Compile-time Conan requirements for {package.name}."""\n\n'
+        "from conan import ConanFile\n\n\n"
+        "class ConsumerConan(ConanFile):\n"
+        '    """Conan dependencies consumed at build time."""\n\n'
+        '    settings = "os", "compiler", "build_type", "arch"\n'
+        f'    generators = "{generator}"\n'
+        f"    requires = ({reference},)\n"
+    )
+
+
 def declare_requirement(
     package: Package, dependency: Package, floor: str
 ) -> list[str] | None:
@@ -82,19 +101,25 @@ def declare_requirement(
     The reference joins the recipe's ``requires`` tuple as text, so the
     recipe's own layout stays, and a recipe that declares no
     requirement gets the tuple, among the attributes of its recipe
-    class. A recipe that declares its requirements another way
-    (``self.requires`` calls, a single string) refuses naming the line
-    to add, rather than guessing where a method body wants it. Already
-    declared means nothing to write.
+    class. When *package* has no ``conanfile.py`` yet (for example a
+    ``rust`` + ``conan`` consumer crate adding its first C/C++ sibling),
+    creates a consumer recipe with ``requires = (<ref>,)``. A recipe
+    that declares its requirements another way (``self.requires`` calls,
+    a single string) refuses naming the line to add, rather than
+    guessing where a method body wants it. Already declared means
+    nothing to write.
     """
     if not is_conan_package(dependency):
         return None
     conanfile = package.directory / RECIPE_FILE
+    reference = f'"{dependency.name}/[^{floor}]"'
+    if not conanfile.is_file():
+        conanfile.write_text(_new_consumer_recipe(package, reference), encoding="utf-8")
+        return [RECIPE_FILE]
     declared = conan_requirements(conanfile)
     if dependency.name in declared:
         return []
     text = conanfile.read_text("utf-8")
-    reference = f'"{dependency.name}/[^{floor}]"'
     match = re.search(r"^(\s*)requires = \((.*?)\)$", text, flags=re.M | re.S)
     if match is not None:
         indent, inner = match.group(1), match.group(2).strip()
@@ -908,7 +933,7 @@ def profile_names_compiler(path: Path) -> bool:
 _PROFILE_LOCK = threading.Lock()
 
 
-def ensure_profile(cwd: Path) -> list[str]:
+def ensure_profile(cwd: Path, *, env: Mapping[str, str] | None = None) -> list[str]:
     """Make conan's default profile name a compiler; a line when it was replaced.
 
     `conan create` refuses a profile that names no compiler. The
@@ -931,14 +956,16 @@ def ensure_profile(cwd: Path) -> list[str]:
         Failed: when conan cannot detect or show the profile, in its
             own words, or when detection finds no compiler here.
     """
+    child_env = dict(env) if env is not None else None
+    profile_env = os.environ if env is None else env
     with _PROFILE_LOCK:
-        if profile_names_compiler(profile_path(os.environ)):
+        if profile_names_compiler(profile_path(profile_env)):
             return []
-        _detect_profile(cwd, "--exist-ok")
-        if "compiler" in _host_settings(cwd):
+        _detect_profile(cwd, "--exist-ok", env=child_env)
+        if "compiler" in _host_settings(cwd, env=child_env):
             return []
-        _detect_profile(cwd, "--force")
-        settings = _host_settings(cwd)
+        _detect_profile(cwd, "--force", env=child_env)
+        settings = _host_settings(cwd, env=child_env)
     compiler = settings.get("compiler")
     if compiler is None:
         fail(
@@ -950,9 +977,9 @@ def ensure_profile(cwd: Path) -> list[str]:
     return [f"  conan: the default profile named no compiler; detected again: {named}"]
 
 
-def _detect_profile(cwd: Path, mode: str) -> None:
+def _detect_profile(cwd: Path, mode: str, *, env: dict[str, str] | None = None) -> None:
     """Run ``conan profile detect`` with *mode*, ``--exist-ok`` or ``--force``."""
-    result = _conan(cwd, "profile", "detect", mode)
+    result = _conan(cwd, "profile", "detect", mode, env=env)
     if result.code != 0:
         fail(
             f"conan profile detect exited {result.code}:\n"
@@ -960,9 +987,9 @@ def _detect_profile(cwd: Path, mode: str) -> None:
         )
 
 
-def _host_settings(cwd: Path) -> dict[str, str]:
+def _host_settings(cwd: Path, *, env: dict[str, str] | None = None) -> dict[str, str]:
     """The host settings of conan's default profile, read from its JSON."""
-    result = _conan(cwd, "profile", "show", "--format=json")
+    result = _conan(cwd, "profile", "show", "--format=json", env=env)
     if result.code != 0:
         fail(
             f"conan profile show exited {result.code}:\n{result.stdout}{result.stderr}"

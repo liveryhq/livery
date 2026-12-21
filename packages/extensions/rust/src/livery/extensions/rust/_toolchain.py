@@ -135,12 +135,13 @@ def _cpp_toolchain_env() -> dict[str, str]:
     return dict(os.environ)
 
 
-def rust_env(root: Path | None = None) -> dict[str, str]:
-    """Return the environment for invoking ``rustc`` and ``cargo`` in *root*.
+def rust_toolchain_env(root: Path | None = None) -> dict[str, str]:
+    """Return the toolchain environment for ``rustc`` and ``cargo`` in *root*.
 
     Combines the ``cpp`` toolchain environment (entering MSVC on Windows)
     with the pinned ``rust`` tool directory prepended to ``PATH`` when
-    present in ``.toolenv/receipts/rust.json``.
+    present in ``.toolenv/receipts/rust.json``, without running Conan
+    consumer preparation.
     """
     env = _cpp_toolchain_env()
     if root is not None:
@@ -151,6 +152,22 @@ def rust_env(root: Path | None = None) -> dict[str, str]:
             if current_path:
                 parts.append(current_path)
             env["PATH"] = os.pathsep.join(parts)
+    return env
+
+
+def rust_env(root: Path | None = None) -> dict[str, str]:
+    """Return the build environment for invoking ``rustc`` and ``cargo`` in *root*.
+
+    Combines [livery.extensions.rust.rust_toolchain_env][] with Conan
+    ``PkgConfigDeps`` preparation (``PKG_CONFIG``, ``PKG_CONFIG_PATH``,
+    and ``WORKSHOP_CXX_STDLIB``) whenever *root* holds any ``rust`` +
+    ``conan`` consumer crate.
+    """
+    env = rust_toolchain_env(root)
+    if root is not None:
+        from livery.extensions.rust._conan import prepare_conan_consumers
+
+        env = prepare_conan_consumers(root, env)
     return env
 
 
@@ -262,7 +279,7 @@ def _declared_targets(root: Path) -> tuple[str, ...]:
 def ensure_toolchain_receipt(root: Path) -> ToolchainReceipt:
     """Validate the workspace Rust toolchain and write its receipt under *root*."""
     check_no_rustup_files(root)
-    env = rust_env(root)
+    env = rust_toolchain_env(root)
     linker = _verify_host_linker(env)
     rustc_path = _resolve_rust_tool(root, "rustc")
     cargo_path = _resolve_rust_tool(root, "cargo")

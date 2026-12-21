@@ -210,7 +210,7 @@ def test_format_check_and_fix_unit_paths_and_refusals(
         "resolve_rust_tool",
         lambda r, b: cargo if b == "cargo" else rustfmt_bin,
     )
-    monkeypatch.setattr(rust, "rust_env", lambda r: {"PATH": ""})
+    monkeypatch.setattr(rust, "rust_toolchain_env", lambda r: {"PATH": ""})
 
     calls: list[tuple[list[str], dict[str, str]]] = []
 
@@ -245,7 +245,9 @@ def test_format_check_and_fix_unit_paths_and_refusals(
     assert str(rustfmt_bin.parent) in calls[-1][1]["PATH"].split(os.pathsep)
 
     # Already on PATH + scoped subset -> -p core-rs and --fix omits --check
-    monkeypatch.setattr(rust, "rust_env", lambda r: {"PATH": str(rustfmt_bin.parent)})
+    monkeypatch.setattr(
+        rust, "rust_toolchain_env", lambda r: {"PATH": str(rustfmt_bin.parent)}
+    )
     _steps.format_fix(PhaseContext(root=root, packages=(pkg1, pkg2), subset=(pkg1,)))
     assert calls[-1][0] == [str(cargo), "fmt", "-p", "core-rs"]
 

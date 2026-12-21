@@ -35,6 +35,7 @@ def test_the_public_surface_is_pinned() -> None:
         "render_workspace_cargo_toml",
         "resolve_rust_tool",
         "rust_env",
+        "rust_toolchain_env",
         "stale_cargo_lock",
         "update_cargo_lock",
         "write_cargo_lock",
