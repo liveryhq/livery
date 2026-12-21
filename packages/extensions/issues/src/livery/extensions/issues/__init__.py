@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from livery.extensions.issues._core import with_closes as with_closes
     from livery.extensions.issues._core import worktree_path as worktree_path
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
