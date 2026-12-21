@@ -1449,13 +1449,24 @@ def build(package: Package, root: Path, *, epoch: int = 0) -> Path:
     at the same ref is byte-identical.
 
     Raises:
-        Failed: when ``uv build`` exits non-zero, when it writes no
-            wheel, and when it writes a wheel tagged for a platform.
+        Failed: when ``[wheels]`` is declared on a pure-Python package,
+            when ``uv build`` exits non-zero, when it writes no wheel,
+            and when it writes a wheel tagged for a platform.
             Python's build ships a pure wheel, tagged ``none-any``; a
             platform tag means compiled code built for this machine
             alone, and a package with compiled code lists the extension
             that builds a wheel for each platform.
     """
+    from livery.workshop import read_contract
+
+    if (package.directory / "workshop.toml").is_file() and "wheels" in read_contract(
+        package.directory
+    ):
+        fail(
+            f"{package.name}: [wheels] abi applies only to native extension"
+            " wheel builders (such as nanobind or scikit-build-core), not"
+            " pure-Python packages"
+        )
     dist = package.directory / "dist"
     shutil.rmtree(dist, ignore_errors=True)
     env = dict(os.environ)
@@ -1994,9 +2005,6 @@ def run_isolated_test(
             an install fails, when the toolchain install moves a direct
             dependency the leg resolved, and when the tests fail.
     """
-    import json
-    import tempfile
-
     if resolution not in RESOLUTIONS:
         fail(
             f"{package.name}: the isolated test resolves at"
@@ -2011,6 +2019,60 @@ def run_isolated_test(
     wheels = sorted(built.glob("*.whl"))
     if not wheels:
         fail(f"{package.name}: no wheel in {built} to validate; build first")
+
+    if all(wheel.name.endswith(PURE_TAG) for wheel in wheels):
+        return _run_isolated_leg(
+            package,
+            root,
+            wheel=wheels[0],
+            interp=f"{sys.version_info.major}.{sys.version_info.minor}",
+            release_dirs=release_dirs,
+            resolution=resolution,
+            strategy=strategy,
+            locked=locked,
+            check_native=False,
+        )
+
+    from livery.extensions.python import _wheels
+
+    pairs = _wheels.match_wheel_interpreters(
+        package, root, wheels, wheels_dir=wheels_dir
+    )
+    last_listing: dict[str, str] = {}
+    for interp, wheel in pairs:
+        print(f"  {package.name} {resolution} leg ({interp}): {wheel.name}")
+        last_listing = _run_isolated_leg(
+            package,
+            root,
+            wheel=wheel,
+            interp=interp,
+            release_dirs=release_dirs,
+            resolution=resolution,
+            strategy=strategy,
+            locked=locked,
+            check_native=True,
+        )
+    return last_listing
+
+
+def _run_isolated_leg(
+    package: Package,
+    root: Path,
+    *,
+    wheel: Path,
+    interp: str,
+    release_dirs: tuple[Path, ...],
+    resolution: str,
+    strategy: str,
+    locked: bool,
+    check_native: bool,
+) -> dict[str, str]:
+    """Install *wheel* into a fresh *interp* venv and execute isolated validation."""
+    import json
+    import tempfile
+
+    from livery.extensions.python import _wheels
+
     with tempfile.TemporaryDirectory() as scratch:
         from livery.workshop import venv_python
 
@@ -2053,7 +2115,7 @@ def run_isolated_test(
         _run_install(
             "venv",
             "--python",
-            f"{sys.version_info.major}.{sys.version_info.minor}",
+            interp,
             str(venv),
         )
         _run_install(
@@ -2066,7 +2128,7 @@ def run_isolated_test(
             *_refresh_args(release_dirs),
             *_index_args(root),
             *constraints,
-            _install_target(package, wheels[0]),
+            _install_target(package, wheel),
             # The declared dependencies ride the command line so
             # the resolution strategy treats them as direct; see
             # _direct_requirements.
@@ -2115,6 +2177,15 @@ def run_isolated_test(
                 " pin that tool where the two agree, or widen the member's"
                 " floor."
             )
+        leg_env = _leg_env(root, venv, package=package)
+        if check_native and interp.endswith("t"):
+            _wheels.verify_free_threaded_import(
+                python,
+                public_modules(package),
+                dist_name=package.name,
+                cwd=Path(scratch),
+                env=leg_env,
+            )
         tests = package.directory / "tests"
         if tests.is_dir():
             ignores, any_kept = _routed_test_ignores(root, package)
@@ -2139,7 +2210,7 @@ def run_isolated_test(
                         "addopts=",
                     ],
                     cwd=scratch,
-                    env=_leg_env(root, venv, package=package),
+                    env=leg_env,
                     nofail=True,
                     recorded=False,
                 )
@@ -2148,6 +2219,15 @@ def run_isolated_test(
                         f"{package.name} isolated tests ({resolution}) failed:\n"
                         f"{result.stdout[-4000:]}{result.stderr[-2000:]}"
                     )
+        if check_native and _wheels.stubtest_modules(package):
+            _wheels.verify_native_stubs(
+                package,
+                root,
+                python_executable=python,
+                cwd=Path(scratch),
+                env=leg_env,
+                install_mypy=True,
+            )
         return _listing()
 
 

@@ -818,7 +818,7 @@ Depends on: Phase 7
 
 ### Phase 9: wheel ABI modes (`mixed` default), `abi3audit`, and `stubtest` for `nanobind`
 
-Status: pending
+Status: landed
 Depends on: Phase 2 (`abi3audit` record)
 
 **Deliverables:**
@@ -833,8 +833,13 @@ Depends on: Phase 2 (`abi3audit` record)
   mypy.stubtest` verification of `_native.pyi`.
 
 **Acceptance:**
-- [ ] `fm test packages/extensions/nanobind` exits 0, testing first: `stable` with `requires-python` below the flavour minimum refuses naming `mixed`; a stable-ABI wheel referencing a non-limited symbol fails `abi3audit`; a free-threaded import that re-enables the GIL fails; a `_native.pyi` signature mismatch fails `stubtest`.
-- [ ] `fm workflow.release --local` builds a `nanobind-module` fixture in all three ABI modes and runs the stable wheel's tests across every claimed matrix interpreter; `fm check` exits 0.
+- [x] `fm test packages/extensions/nanobind` exits 0, testing first: `stable` with `requires-python` below the flavour minimum refuses naming `mixed`; a stable-ABI wheel referencing a non-limited symbol fails `abi3audit`; a free-threaded import that re-enables the GIL fails; a `_native.pyi` signature mismatch fails `stubtest`.
+- [x] `fm workflow.release --local` builds a `nanobind-module` fixture in all three ABI modes and runs the stable wheel's tests across every claimed matrix interpreter; `fm check` exits 0.
+
+**Audit (2026-12-21):**
+- Added shared `[contract.package.wheels]` / `[contract.package.wheels.abi]` (`per-interpreter`, `stable`, `mixed` default) and `packages/extensions/python/src/livery/extensions/python/_wheels.py` (`declared_wheel_abi`, `plan_wheel_passes`, `run_wheel_passes`, `audit_stable_wheels`, `match_wheel_interpreters`, `stubtest_modules`, `verify_free_threaded_import`, `verify_native_stubs`), refusing `[wheels]` on pure-Python packages in `python._backend.build` and fanning out `python._backend.run_isolated_test` over matched matrix interpreters with free-threaded `sys._is_gil_enabled() is False` and `mypy.stubtest` verification.
+- Wired `abi3audit` into `[toolroom] requires`, `plan_wheel_passes` (`abi3_min=(3, 12)` for `nanobind` and `(3, 8)` for `scikit-build-core`), `audit_stable_wheels`, `[contract.package.nanobind.wheel-builder]` (`cibuildwheel` / `host`), `CMakeLists.txt.jinja` (`OPTIONAL_COMPONENTS Development.SABIModule`, `LIVERY_STABLE_ABI`, `FREE_THREADED`), `mypy>=1.14` in `nanobind` `python.dev-group`, and `[phases.typecheck.stubtest]` (`nanobind._stubtest:stubtest`).
+- Refusal and live acceptance suites in `test_wheels.py` and `test_nanobind_abi.py` prove: `stable` below floor or with `3.14t` refuses naming `mixed`, real non-limited `PyRun_SimpleString` `cp312-abi3` fails `abi3audit --strict`, real `3.14t` import without `Py_MOD_GIL_NOT_USED` fails GIL check, mismatched `_native.pyi` fails `mypy.stubtest`, and `local_release` on `nanobind-module` builds and validates `per-interpreter`, `stable` (`3.12`/`3.13`/`3.14`), and `mixed` (`3.12`/`3.13`/`3.14` + `3.14t`) with 100.0% changed-line coverage across `python`, `nanobind`, and `scikit-build-core`.
 
 ---
 

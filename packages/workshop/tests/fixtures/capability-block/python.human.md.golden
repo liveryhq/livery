@@ -21,5 +21,7 @@ Python distributions: each package's version stamped, its wheel and sdist built,
 | `[python] private-reaches[].from` | root contract key | the distribution whose source reaches |
 | `[python] private-reaches[].reaches` | root contract key | the private it reaches, by its dotted path |
 | `[python] private-reaches[].reason` | root contract key | why the reach stays, and the public seam that will replace it |
+| `[wheels]` | package contract key | wheel ABI strategy for native Python extension wheel builders |
+| `[wheels] abi` | package contract key | wheel ABI mode: mixed (default, stable ABI where supported and per-interpreter otherwise), stable (abi3/abi3t only), or per-interpreter (cpXY-cpXY) |
 
 Contributes to pytest.

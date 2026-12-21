@@ -73,6 +73,7 @@ dev = [
     "pytest>=9.0",
     "pytest-xdist>=3.6",
     "nanobind>=2.7",
+    "mypy>=1.14",
 ]
 
 [tool.footman]

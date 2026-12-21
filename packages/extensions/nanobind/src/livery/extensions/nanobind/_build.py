@@ -1,22 +1,17 @@
 """Build a nanobind package's platform wheels and its sdist.
 
 The build phase's step for a package whose set holds nanobind:
-cibuildwheel builds and repairs each wheel, so even one host's wheel is
-manylinux-compliant, and ``uv build`` writes the sdist. The release
-train runs the step on the build phase's isolated side. Because
-nanobind requires python, its step wins ``python-distributions`` over
-python's build step in the same set, since ``uv build`` would write a
-pure wheel. The floor legs build a second
-set of wheels through `build_wheels`, which leaves the collected
-``dist/`` alone; the conan environment each build takes is the
-``_container`` module's.
+cibuildwheel (default) or ``uv build --wheel`` (``wheel-builder = "host"``)
+builds each wheel across planned ABI passes (``[wheels] abi``: ``mixed``
+default, ``stable``, or ``per-interpreter``), ``abi3audit`` verifies every
+stable-ABI wheel, and ``uv build --sdist`` writes the sdist. The release
+train runs the step on the build phase's isolated side.
 """
 
 from __future__ import annotations
 
 import os
 import shutil
-import sys
 import sysconfig
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -24,6 +19,7 @@ from typing import TYPE_CHECKING, cast
 import livery.toolroom.tools as tools
 from livery.extensions import python
 from livery.extensions.nanobind import _container
+from livery.extensions.nanobind._ci import WheelBuilder, declared_wheel_builder
 from livery.footman import fail
 
 if TYPE_CHECKING:
@@ -48,7 +44,7 @@ def build(ctx: PhaseContext) -> None:
 
 
 def build_dist(package: Package, root: Path, *, epoch: int = 0) -> Path:
-    """Build the platform wheels through cibuildwheel, and the sdist; the ``dist/``.
+    """Build the platform wheels and the sdist; the ``dist/``.
 
     Locally the run pins to the running interpreter
     (``CIBW_BUILD``, respected when the caller already set it), so
@@ -56,8 +52,8 @@ def build_dist(package: Package, root: Path, *, epoch: int = 0) -> Path:
     CI. Always from a clean ``dist/``, like python's build.
 
     Raises:
-        Failed: when cibuildwheel or ``uv build --sdist`` exits
-            non-zero, or a wheel carries no platform tag
+        Failed: when wheel building, ``abi3audit``, or ``uv build --sdist``
+            exits non-zero, or a wheel carries no platform tag
             (`assert_platform_tagged`).
     """
     dist = package.directory / "dist"
@@ -144,6 +140,7 @@ def build_wheels(
     epoch: int = 0,
     conan_install_args: str = "",
     one_host_wheel: bool = False,
+    builder: WheelBuilder | None = None,
 ) -> dict[str, str]:
     """Build this package's wheels into *dist*; the environment used.
 
@@ -157,52 +154,31 @@ def build_wheels(
     needs one interpreter, not the whole matrix.
 
     Raises:
-        Failed: when cibuildwheel exits non-zero, or the wheels it
-            wrote carry no platform tag.
+        Failed: when the wheel builder or ``abi3audit`` exits non-zero,
+            or the wheels it wrote carry no platform tag.
     """
+    chosen_builder = declared_wheel_builder(package) if builder is None else builder
+    passes = python.plan_wheel_passes(
+        package, root, abi3_min=(3, 12), one_host_wheel=one_host_wheel
+    )
     env = dict(os.environ)
     if epoch:
         env["SOURCE_DATE_EPOCH"] = str(epoch)
     if conan_install_args:
         env["CONAN_INSTALL_ARGS"] = conan_install_args
-    # One wheel for this machine: a linux run builds a manylinux and
-    # a musllinux wheel of the same arch, and the host can install
-    # only the one for its own libc, so the isolated leg would have
-    # two candidates for one venv. The skip follows the host's libc;
-    # the release matrix sets its own build set explicitly. One
-    # architecture too, the machine's own: Windows would add a
-    # 32-bit wheel beside the 64-bit one, and the isolated leg
-    # installs the wheel it finds first.
-    this_interpreter = f"cp{sys.version_info.major}{sys.version_info.minor}-*"
-    this_libc = "*-manylinux_*" if host_is_musl() else "*-musllinux_*"
-    if one_host_wheel:
-        env["CIBW_BUILD"] = this_interpreter
-        env["CIBW_SKIP"] = this_libc
-        env["CIBW_ARCHS"] = "native"
-    else:
-        env.setdefault("CIBW_BUILD", this_interpreter)
-        env.setdefault("CIBW_SKIP", this_libc)
-        env.setdefault("CIBW_ARCHS", "native")
     for key, value in _container.conan_environment(root).items():
         env.setdefault(key, value)
-    with python.module_docs(package):
-        result = tools.uv.opts(
-            cwd=package.directory, env=env, nofail=True, recorded=False
-        )(
-            "tool",
-            "run",
-            "--from",
-            CIBUILDWHEEL,
-            "cibuildwheel",
-            "--output-dir",
-            str(dist),
-        )
-    if result.code != 0:
-        # A native build's failure sits well above its end: a CMake
-        # configure line, a compiler diagnostic, a linker's reason.
-        fail(
-            f"cibuildwheel ({package.name}) exited {result.code}:\n"
-            f"{result.stdout[-20000:]}{result.stderr[-4000:]}"
-        )
+    this_libc = "*-manylinux_*" if host_is_musl() else "*-musllinux_*"
+    last_env = python.run_wheel_passes(
+        package,
+        passes,
+        dist,
+        env=env,
+        builder=chosen_builder,
+        cibuildwheel=CIBUILDWHEEL,
+        cibw_skip=this_libc,
+        one_host_wheel=one_host_wheel,
+    )
     assert_platform_tagged(package, dist)
-    return env
+    python.audit_stable_wheels(package, root, dist)
+    return last_env

@@ -20,7 +20,7 @@ verb that runs it is in this extension's ``_tasks`` module.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from livery.footman import fail
 from livery.workshop import (
@@ -37,6 +37,13 @@ EXTENSION = "nanobind"
 
 #: The package contract key naming the runner labels that build its wheels.
 WHEEL_PLATFORMS_KEY = "wheel-platforms"
+
+#: The package contract key selecting cibuildwheel vs host wheel building.
+WHEEL_BUILDER_KEY = "wheel-builder"
+
+#: Supported wheel builder strategies.
+WheelBuilder = Literal["cibuildwheel", "host"]
+WHEEL_BUILDERS: tuple[WheelBuilder, ...] = ("cibuildwheel", "host")
 
 #: The release trigger's job that builds the members before the wave: the
 #: name this extension's declaration gives it under ``[ci.jobs.release]``.
@@ -120,6 +127,20 @@ def declared_wheel_platforms(package: Package) -> list[str]:
         if not label.strip():
             fail(f"{where} entry {label!r} is not a runner label")
     return [str(label) for label in declared]
+
+
+def declared_wheel_builder(package: Package) -> WheelBuilder:
+    """Wheel builder from ``[nanobind] wheel-builder`` (default ``"cibuildwheel"``)."""
+    if not (package.directory / "workshop.toml").is_file():
+        return "cibuildwheel"
+    contract = read_contract(package.directory)
+    table = contract.get(EXTENSION) or {}
+    raw = (
+        table.get(WHEEL_BUILDER_KEY, "cibuildwheel")
+        if isinstance(table, dict)
+        else "cibuildwheel"
+    )
+    return "host" if raw == "host" else "cibuildwheel"
 
 
 def wheel_runners(root: Path) -> list[str]:

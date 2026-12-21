@@ -238,6 +238,16 @@ from = { types = ["str"], doc = "the distribution whose source reaches" }
 reaches = { types = ["str"], doc = "the private it reaches, by its dotted path" }
 reason = { types = ["str"], doc = "why the reach stays, and the public seam that will replace it" }
 
+# Wheel ABI strategy for native Python extension wheel builders.
+[contract.package.wheels]
+types = ["table"]
+doc = "wheel ABI strategy for native Python extension wheel builders"
+
+[contract.package.wheels.abi]
+types = ["str"]
+values = ["per-interpreter", "stable", "mixed"]
+doc = "wheel ABI mode: mixed (default, stable ABI where supported and per-interpreter otherwise), stable (abi3/abi3t only), or per-interpreter (cpXY-cpXY)"
+
 # Declared CI credential for uploading built Python distributions to an index.
 # Optional when OIDC trusted publishing is active ([python] trusted-publishing
 # = true or [[registries.python]] oidc = true).

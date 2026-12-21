@@ -7,7 +7,7 @@ project(native_native LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Python 3.11 COMPONENTS Interpreter Development.Module REQUIRED)
+find_package(Python 3.11 COMPONENTS Interpreter Development.Module REQUIRED OPTIONAL_COMPONENTS Development.SABIModule)
 execute_process(
   COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
   OUTPUT_VARIABLE nanobind_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE)
@@ -17,6 +17,11 @@ find_package(nanobind CONFIG REQUIRED)
 # conanfile.py is the recipe it installs.
 find_package(fmt REQUIRED)
 
-nanobind_add_module(_native src/acme/native/_native.cpp)
+option(LIVERY_STABLE_ABI "Build targeting CPython's Stable ABI (abi3)" OFF)
+if(LIVERY_STABLE_ABI)
+  nanobind_add_module(_native FREE_THREADED STABLE_ABI src/acme/native/_native.cpp)
+else()
+  nanobind_add_module(_native FREE_THREADED src/acme/native/_native.cpp)
+endif()
 target_link_libraries(_native PRIVATE fmt::fmt)
 install(TARGETS _native LIBRARY DESTINATION acme/native)

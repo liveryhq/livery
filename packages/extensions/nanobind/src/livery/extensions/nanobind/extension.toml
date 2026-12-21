@@ -26,7 +26,7 @@ requires = ["python", "cpp", "conan"]
 # holds nanobind; nanobind and scikit-build-core arrive through the
 # package's own build-system requires, never the machine.
 [toolroom]
-requires = ["cmake", "ninja", "conan", "cmake_conan"]
+requires = ["cmake", "ninja", "conan", "cmake_conan", "abi3audit"]
 
 # The members the wheels job builds before the wave: every package that
 # holds nanobind, and every package that releases a conan package. The
@@ -43,7 +43,7 @@ version-files = "livery.extensions.nanobind._stamp:version_files"
 # interpreter where nanobind's cmake directory is, so the venv carries
 # nanobind beside the build's own isolated copy.
 [queries."python.dev-group"]
-value = ["nanobind>=2.7"]
+value = ["nanobind>=2.7", "mypy>=1.14"]
 
 # The release's stamp: the version into pyproject.toml and every
 # __version__, and each floor on a member released with the package, in
@@ -67,6 +67,19 @@ isolated = true
 reads = ["epoch"]
 provides = { "python-distributions" = "path" }
 
+# Verify _native.pyi stubs match the compiled extension module when built in .venv.
+[phases.typecheck.stubtest]
+main = "livery.extensions.nanobind._stubtest:stubtest"
+scope = "package"
+extensions = ["nanobind"]
+
+[phases.typecheck.stubtest.inputs]
+reads = [
+    { category = "configuration" },
+    { category = "source" },
+]
+per-file = false
+
 # Where a package's platform wheels build.
 [contract.package.nanobind]
 types = ["table"]
@@ -75,6 +88,11 @@ doc = "how the package's platform wheels build"
 [contract.package.nanobind.wheel-platforms]
 types = ["strs"]
 doc = "the runner labels that build the package's platform wheels, one leg of the release's wheels job each; required in a package that holds nanobind"
+
+[contract.package.nanobind.wheel-builder]
+types = ["str"]
+values = ["cibuildwheel", "host"]
+doc = "how platform wheels are built: cibuildwheel (default) or host (uv build --wheel)"
 
 # Every platform's wheels, built before the wave on each runner label
 # the packages that hold nanobind name, and handed to the publish job

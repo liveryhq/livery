@@ -7,6 +7,10 @@ Supports two wheel-building modes declared under ``[scikit-build-core]``:
 - ``wheel-builder = "host"``: builds directly against the host runner via
   ``uv build --wheel`` (for self-hosted CUDA or native host runners).
 
+For ``kind = "module"``, wheels are planned across ``[wheels] abi`` passes
+(``mixed`` default, ``stable``, or ``per-interpreter``) and stable-ABI wheels
+are audited with ``abi3audit``.
+
 When ``allow-pure-fallback = false`` (default), any ``none-any`` wheel fails
 loudly so a silent CMake skip cannot ship a broken wheel. When
 ``allow-pure-fallback = true`` (for optional-CUDA packages), a ``none-any``
@@ -98,10 +102,9 @@ def build_wheels(
     """Build *package*'s wheels into *dist* and return the build environment.
 
     Raises:
-        Failed: When the configured wheel builder exits non-zero or produces
-            invalid wheels.
+        Failed: When the configured wheel builder or ``abi3audit`` exits
+            non-zero or produces invalid wheels.
     """
-    del root
     chosen_builder = declared_wheel_builder(package) if builder is None else builder
     allow_pure = (
         declared_allow_pure_fallback(package)
@@ -112,7 +115,8 @@ def build_wheels(
     if epoch:
         env["SOURCE_DATE_EPOCH"] = str(epoch)
     dist.mkdir(parents=True, exist_ok=True)
-    if chosen_builder == "host":
+
+    if declared_kind(package) == "library":
         with python.module_docs(package):
             result = tools.uv.opts(
                 cwd=package.directory, env=env, nofail=True, recorded=False
@@ -122,36 +126,26 @@ def build_wheels(
                 f"uv build --wheel ({package.name}) exited {result.code}:\n"
                 f"{result.stdout[-20000:]}{result.stderr[-4000:]}"
             )
-    else:
-        this_interpreter = f"cp{sys.version_info.major}{sys.version_info.minor}-*"
-        this_libc = "*-manylinux_*" if host_is_musl() else "*-musllinux_*"
-        if one_host_wheel:
-            env["CIBW_BUILD"] = this_interpreter
-            env["CIBW_SKIP"] = this_libc
-            env["CIBW_ARCHS"] = "native"
-        else:
-            env.setdefault("CIBW_BUILD", this_interpreter)
-            env.setdefault("CIBW_SKIP", this_libc)
-            env.setdefault("CIBW_ARCHS", "native")
-        with python.module_docs(package):
-            result = tools.uv.opts(
-                cwd=package.directory, env=env, nofail=True, recorded=False
-            )(
-                "tool",
-                "run",
-                "--from",
-                CIBUILDWHEEL,
-                "cibuildwheel",
-                "--output-dir",
-                str(dist),
-            )
-        if result.code != 0:
-            fail(
-                f"cibuildwheel ({package.name}) exited {result.code}:\n"
-                f"{result.stdout[-20000:]}{result.stderr[-4000:]}"
-            )
+        assert_wheels_valid(package, dist, allow_pure_fallback=allow_pure)
+        return env
+
+    passes = python.plan_wheel_passes(
+        package, root, abi3_min=(3, 8), one_host_wheel=one_host_wheel
+    )
+    this_libc = "*-manylinux_*" if host_is_musl() else "*-musllinux_*"
+    last_env = python.run_wheel_passes(
+        package,
+        passes,
+        dist,
+        env=env,
+        builder=chosen_builder,
+        cibuildwheel=CIBUILDWHEEL,
+        cibw_skip=this_libc,
+        one_host_wheel=one_host_wheel,
+    )
     assert_wheels_valid(package, dist, allow_pure_fallback=allow_pure)
-    return env
+    python.audit_stable_wheels(package, root, dist)
+    return last_env
 
 
 def build_dist(package: Package, root: Path, *, epoch: int = 0) -> Path:

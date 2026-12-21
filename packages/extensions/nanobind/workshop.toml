@@ -69,5 +69,5 @@ name = "workshop.extensions.nanobind"
 
 [toolroom]
 # The nanobind extension's own tests build a native extension against
-# conan and the cmake-conan provider.
-requires = ["cmake", "conan", "cmake_conan"]
+# conan and the cmake-conan provider, and audit stable-ABI wheels.
+requires = ["cmake", "conan", "cmake_conan", "abi3audit"]

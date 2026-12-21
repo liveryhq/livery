@@ -18,7 +18,7 @@ plugin = "livery.extensions.scikit.build.core"
 requires = ["python", "cpp"]
 
 [toolroom]
-requires = ["cmake", "ninja"]
+requires = ["cmake", "ninja", "abi3audit"]
 
 [queries]
 compile-commands = "livery.extensions.scikit.build.core._editable:compile_commands"

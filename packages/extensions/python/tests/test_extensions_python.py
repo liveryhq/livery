@@ -62,10 +62,20 @@ def test_the_surface_is_declared() -> None:
     import livery.extensions.python as python_module
 
     assert python_module.__all__ == [
+        "WheelPass",
         "__version__",
+        "audit_stable_wheels",
+        "cibw_build_set",
+        "declared_wheel_abi",
         "module_docs",
+        "parse_cibw_pythons",
+        "plan_wheel_passes",
         "run_isolated_test",
+        "run_wheel_passes",
         "stamp",
+        "stubtest_modules",
+        "verify_free_threaded_import",
+        "verify_native_stubs",
     ]
 
 

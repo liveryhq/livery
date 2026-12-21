@@ -208,7 +208,7 @@ def test_a_package_listing_nanobind_holds_python_cpp_and_conan(
     assert {"test", "typecheck"} <= phases
     declared = declaration("nanobind")
     assert declared is not None
-    assert declared.tools == ("cmake", "ninja", "conan", "cmake_conan")
+    assert declared.tools == ("cmake", "ninja", "conan", "cmake_conan", "abi3audit")
 
 
 def test_the_one_wheel_skip_follows_the_hosts_libc(

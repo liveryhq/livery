@@ -401,7 +401,7 @@ def test_each_native_tool_names_the_extension_that_requires_it(
     assert declared == {
         "cmake": ("cmake", "ninja"),
         "conan": ("conan",),
-        "nanobind": ("cmake", "ninja", "conan", "cmake_conan"),
+        "nanobind": ("cmake", "ninja", "conan", "cmake_conan", "abi3audit"),
     }
 
 
