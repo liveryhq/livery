@@ -338,7 +338,7 @@ def normalize(p: str) -> str:
 
 
 def test_routed_tests_os_pinned_and_non_neutral_packages_pass(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Routed tests, OS-pinned packages, workspace suite, and regular packages pass."""
     root = tmp_path / "ws"
@@ -381,6 +381,18 @@ def test_routed_tests_os_pinned_and_non_neutral_packages_pass(
     )
 
     # 4. Extension-inherited neutral package (astro declares platform-neutral = true)
+    from livery.workshop import installed_declaration
+
+    if installed_declaration("astro") is None:
+        from types import SimpleNamespace
+        from typing import Any
+
+        def _fake_decl(name: str) -> Any:
+            if name == "astro":
+                return SimpleNamespace(platform_neutral=True)
+            return installed_declaration(name)
+
+        monkeypatch.setattr(_platform_scoping, "installed_declaration", _fake_decl)
     web = _pkg(root, "web", platform_neutral=None, extensions=("astro",))
     assert _platform_scoping.is_platform_neutral_package(web) is True
     assert _platform_scoping.is_platform_neutral_package(pinned) is False

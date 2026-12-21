@@ -777,6 +777,7 @@ def test_a_module_outside_site_packages_runs_no_test(
         "no:cacheprovider",
     ]
     # Multi-root package path resolves directly without prepending packages/.
+    (tmp_path / "tree" / "apps" / "billing" / "tests").mkdir(parents=True)
     ran.clear()
     assert (
         _verify.run_tests(venv, tmp_path / "tree", "apps/billing", "acme.billing") == 0
@@ -784,6 +785,10 @@ def test_a_module_outside_site_packages_runs_no_test(
     assert ran[1][0][3] == "apps/billing/tests"
     env = ran[1][1]["env"]
     assert isinstance(env, dict) and env["LIVERY_PYTEST"] == "1"
+    assert (
+        str((tmp_path / "tree" / "apps" / "billing" / "tests").resolve())
+        in env["PYTHONPATH"]
+    )
 
 
 def test_the_released_version_installs_alone_into_a_plain_environment(

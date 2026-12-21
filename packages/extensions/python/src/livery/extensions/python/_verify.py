@@ -111,6 +111,7 @@ def run_tests(venv: Path, tree: Path, package_path: str, module: str) -> int:
     from livery.extensions.python._backend import (
         ISOLATED_TEST_MARKER,
         _routed_test_ignores,
+        dependency_test_dirs,
     )
     from livery.workshop import discover_packages
 
@@ -123,6 +124,13 @@ def run_tests(venv: Path, tree: Path, package_path: str, module: str) -> int:
             ignores, any_kept = _routed_test_ignores(tree, matched)
             if not any_kept:
                 return 0
+    run_env = {**os.environ, "LIVERY_PYTEST": "1"}
+    test_dirs = [str(path) for path in dependency_test_dirs(tree, tree / package_path)]
+    if test_dirs:
+        prior = [
+            item for item in run_env.get("PYTHONPATH", "").split(os.pathsep) if item
+        ]
+        run_env["PYTHONPATH"] = os.pathsep.join([*test_dirs, *prior])
     return run(
         [
             python,
@@ -136,7 +144,7 @@ def run_tests(venv: Path, tree: Path, package_path: str, module: str) -> int:
             "no:cacheprovider",
         ],
         cwd=tree,
-        env={**os.environ, "LIVERY_PYTEST": "1"},
+        env=run_env,
         nofail=True,
         capture=False,
     ).code

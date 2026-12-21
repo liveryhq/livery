@@ -374,6 +374,49 @@ def test_the_leg_env_leads_with_its_own_venv_and_drops_the_workspaces(
     assert env["VIRTUAL_ENV"] == str(venv)
     assert "COVERAGE_PROCESS_START" not in env  # the meter never re-points a leg
 
+    # Package with no tests/ and no root tests/ leaves PYTHONPATH untouched.
+    bare_dir = root / "packages" / "bare"
+    bare_dir.mkdir(parents=True)
+    (bare_dir / "workshop.toml").write_text("not = [valid toml\n", encoding="utf-8")
+    bare_pkg = Package(
+        directory=bare_dir,
+        path="packages/bare",
+        name="livery-bare",
+        depends=(),
+        extensions=("python",),
+    )
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    assert "PYTHONPATH" not in _leg_env(root, venv, package=bare_pkg)
+
+    # Package with [[depends]] gets its own tests/, dependency tests/, and root tests/
+    (root / "tests").mkdir(parents=True)
+    dep_dir = root / "packages" / "base"
+    (dep_dir / "tests").mkdir(parents=True)
+    (dep_dir / "workshop.toml").write_text('name = "livery-base"\n', encoding="utf-8")
+    app_dir = root / "packages" / "app"
+    (app_dir / "tests").mkdir(parents=True)
+    (app_dir / "workshop.toml").write_text(
+        'name = "livery-app"\n'
+        'depends = ["not-a-dict", {}, { path = "" }, { path = "packages/ghost" }, '
+        '{ path = "packages/base" }, { path = "packages/base" }]\n',
+        encoding="utf-8",
+    )
+    app_pkg = Package(
+        directory=app_dir,
+        path="packages/app",
+        name="livery-app",
+        depends=(),
+        extensions=("python",),
+    )
+    monkeypatch.setenv("PYTHONPATH", "/existing/helper")
+    pkg_env = _leg_env(root, venv, package=app_pkg)
+    assert pkg_env["PYTHONPATH"].split(os.pathsep) == [
+        str((app_dir / "tests").resolve()),
+        str((dep_dir / "tests").resolve()),
+        str((root / "tests").resolve()),
+        "/existing/helper",
+    ]
+
 
 def test_a_wheel_without_a_test_extra_installs_plain(tmp_path: Path) -> None:
     # The fallback first: no declared extra, no changed spelling.

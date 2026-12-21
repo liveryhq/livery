@@ -1755,7 +1755,60 @@ def _direct_requirements(package: Package) -> tuple[str, ...]:
     )
 
 
-def _leg_env(root: Path, venv: Path) -> dict[str, str]:
+def dependency_test_dirs(root: Path, package_dir: Path) -> tuple[Path, ...]:
+    """Return existing ``tests/`` directories for *package_dir* and its ``[[depends]]``.
+
+    Mirrors ``livery.extensions.pytest._layout`` when running isolated wheel
+    or post-release verification legs in plain environments without the
+    workspace's pytest layout plugin installed.
+    """
+    import tomllib
+
+    resolved_root = root.resolve()
+    lead = package_dir.resolve()
+    seen: set[Path] = set()
+    queue = [lead]
+    while queue:
+        current = queue.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        contract_file = current / "workshop.toml"
+        if not contract_file.is_file():
+            continue
+        try:
+            data = tomllib.loads(contract_file.read_text("utf-8"))
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            continue
+        depends = data.get("depends")
+        if not isinstance(depends, list):
+            continue
+        for edge in depends:
+            if not isinstance(edge, dict):
+                continue
+            dep_rel = edge.get("path")
+            if not isinstance(dep_rel, str) or not dep_rel:
+                continue
+            dep_dir = (resolved_root / dep_rel).resolve()
+            if dep_dir.is_dir() and dep_dir not in seen:
+                queue.append(dep_dir)
+
+    ordered: list[Path] = []
+    if (lead / "tests").is_dir():
+        ordered.append(lead / "tests")
+    for member in sorted(seen, key=lambda path: path.as_posix()):
+        tests_dir = member / "tests"
+        if member != lead and tests_dir.is_dir():
+            ordered.append(tests_dir)
+    root_tests = resolved_root / "tests"
+    if root_tests.is_dir() and root_tests not in ordered:
+        ordered.append(root_tests)
+    return tuple(ordered)
+
+
+def _leg_env(
+    root: Path, venv: Path, *, package: Package | None = None
+) -> dict[str, str]:
     """The isolated leg's process environment, scrubbed of the workspace.
 
     The leg's own venv leads PATH and the workspace venv's entries
@@ -1786,6 +1839,15 @@ def _leg_env(root: Path, venv: Path) -> dict[str, str]:
     # Admit pytest runs inside isolated proof legs when the package under
     # proof installs the pytest extension's guard plugin.
     env["LIVERY_PYTEST"] = "1"
+    if package is not None:
+        test_dirs = [
+            str(path) for path in dependency_test_dirs(root, package.directory)
+        ]
+        if test_dirs:
+            prior = [
+                item for item in env.get("PYTHONPATH", "").split(os.pathsep) if item
+            ]
+            env["PYTHONPATH"] = os.pathsep.join([*test_dirs, *prior])
     return env
 
 
@@ -2077,7 +2139,7 @@ def run_isolated_test(
                         "addopts=",
                     ],
                     cwd=scratch,
-                    env=_leg_env(root, venv),
+                    env=_leg_env(root, venv, package=package),
                     nofail=True,
                     recorded=False,
                 )

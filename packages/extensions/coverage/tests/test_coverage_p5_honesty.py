@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from extensions_coverage_workspace import skip_unless_installed
 from livery import git
 from livery.extensions.coverage import _floors as coverage_floors
 from livery.extensions.coverage import _format as fmt
@@ -67,7 +68,7 @@ def _init_repo_with_origin(tmp_path: Path) -> tuple[Path, git.StateStore]:
 def _write_root_contract(
     root: Path,
     *,
-    extensions: str = '["coverage", "pytest"]',
+    extensions: str = '["coverage"]',
     ci_block: str = "",
     coverage_block: str = "",
 ) -> None:
@@ -206,16 +207,21 @@ def test_unimported_500_line_module_lowers_coverage_and_appears_in_report(
     assert fallback_measured["packages/app"] == pytest.approx(100.0 * 2 / 502)
 
     # Also verify the registered arcs reduction's unreached() directly for empty,
-    # missing, omitted, and branch=False cases.
-    _write_root_contract(tmp_path)
-    arcs: Any = answer(tmp_path, coverage_parts.MEASURERS)["arcs"]
-    assert arcs.unreached(tmp_path, []) is None
-    assert arcs.unreached(tmp_path, ["packages/app/src/app/missing.py"]) is None
-    assert arcs.unreached(tmp_path, ["packages/app/src/app/omitted.py"]) is None
-    (tmp_path / ".coveragerc").write_text("[run]\nbranch = false\n", encoding="utf-8")
-    part_no_branch = arcs.unreached(tmp_path, ["packages/app/src/app/reached.py"])
-    assert part_no_branch is not None
-    assert "packages/app/src/app/reached.py" in part_no_branch["files"]
+    # missing, omitted, and branch=False cases when pytest is installed.
+    from livery.workshop._extensions import ships_declaration
+
+    if ships_declaration("pytest"):
+        _write_root_contract(tmp_path, extensions='["coverage", "pytest"]')
+        arcs: Any = answer(tmp_path, coverage_parts.MEASURERS)["arcs"]
+        assert arcs.unreached(tmp_path, []) is None
+        assert arcs.unreached(tmp_path, ["packages/app/src/app/missing.py"]) is None
+        assert arcs.unreached(tmp_path, ["packages/app/src/app/omitted.py"]) is None
+        (tmp_path / ".coveragerc").write_text(
+            "[run]\nbranch = false\n", encoding="utf-8"
+        )
+        part_no_branch = arcs.unreached(tmp_path, ["packages/app/src/app/reached.py"])
+        assert part_no_branch is not None
+        assert "packages/app/src/app/reached.py" in part_no_branch["files"]
 
 
 def test_zero_hits_scores_zero_and_zero_statements_prints_explicit_note(
@@ -267,6 +273,7 @@ def test_testless_python_and_cpp_packages_inherit_floor_and_astro_is_omitted(
     tmp_path: Path,
 ) -> None:
     """Testless Python/C++ packages fail unless required = false; Astro is omitted."""
+    skip_unless_installed("cmake", "astro")
     _write_root_contract(tmp_path)
     tested = _make_python_pkg(tmp_path, "tested")
     tested_mod = tested.directory / "src" / "tested" / "mod.py"
@@ -797,6 +804,7 @@ def test_promotion_prunes_deleted_test_unit_and_render_pages_succeeds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Deleting a test + source file prunes its main coverage row and renders pages."""
+    skip_unless_installed("pytest", "docs")
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     work, store = _init_repo_with_origin(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)

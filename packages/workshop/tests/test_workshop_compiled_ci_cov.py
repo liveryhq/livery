@@ -1456,6 +1456,9 @@ def test_verdict_accepts_folded_docs_inside_static_when_no_standalone_docs_job(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     """ci.verdict drops 'docs' from needs when ci.yml folded docs into static."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("docs")
     (tmp_path / "workshop.toml").write_text(
         '[forge]\nkind = "github"\n[workspace]\nextensions = ["docs"]\n',
         encoding="utf-8",

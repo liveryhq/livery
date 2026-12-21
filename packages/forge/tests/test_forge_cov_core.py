@@ -111,6 +111,10 @@ def test_dev_tools_declares_optional_docker() -> None:
     assert dev_tools.TOOLS == ("docker?",)
 
 
+@pytest.mark.skipif(
+    not dev_mod._FORGE_TESTS.is_dir(),
+    reason="forge._dev conformance tasks mount only in a source checkout",
+)
 def test_dev_conformance_non_live_and_github_live_and_200_probe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

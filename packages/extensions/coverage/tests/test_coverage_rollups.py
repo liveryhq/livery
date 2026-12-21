@@ -17,6 +17,7 @@ from extensions_coverage_seeds import (  # noqa: F401
     pushed,
     seed_copier,
 )
+from extensions_coverage_workspace import skip_unless_installed
 from livery import git
 from livery.extensions.coverage import _format, _leg, _pages, _parts, _record, _union
 from livery.footman import Failed
@@ -295,6 +296,7 @@ def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlc
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """PR union reuses rollups with 0 item reads and matches full-fold output."""
+    skip_unless_installed("docs")
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     _answer_items(monkeypatch)
     base, top = _packages(work)
