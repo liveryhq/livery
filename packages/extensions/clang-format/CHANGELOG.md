@@ -9,6 +9,20 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.5.0] - 2026-12-21
+
+### Added
+
+- Add extension tags, extensions.livery.sh, and split-pane tools-site by @willemkokke
+- Add platform-independent step scheduling and cross-OS desk proof reuse by @willemkokke
+- Add livery-ci compiler, platform-neutral scoping, and typed GitLab inputs by @willemkokke
+- Compile workflows via livery-ci, add dynamic plan/static/test, and raise forge to 100% coverage by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+
+### Fixed
+
+- Scope step fingerprints to real dependencies and owning root configs by @willemkokke
+
 ## [0.4.0] - 2026-12-13
 
 ### Added
@@ -78,4 +92,3 @@ while it is pre-1.0 a minor version may include breaking changes.
 ### Changed
 
 - Footman's internal modules are private, every public module under a root is its api or declared there, and other packages' sources reach footman through its api by @willemkokke
-
