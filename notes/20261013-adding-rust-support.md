@@ -743,7 +743,7 @@ Depends on: Phase 3
 
 ### Phase 5: shared LLVM reducer in `coverage` and Rust coverage
 
-Status: pending
+Status: landed
 Depends on: Phase 4
 
 **Deliverables:**
@@ -759,9 +759,16 @@ Depends on: Phase 4
   contexts, and benchmarked per-test vs. per-binary unit-test export.
 
 **Acceptance:**
-- [ ] `fm test packages/extensions/coverage packages/extensions/cmake packages/extensions/nextest packages/extensions/rust` exits 0, testing first: `.profraw` from a mismatched LLVM version refuses naming both; `#[coverage(off)]` function is unmapped rather than counted; two instantiations of a generic function merge cleanly; each `tests/*.rs` integration binary records its own context.
-- [ ] `fm layering.graph` confirms `livery-extensions-rust` and `livery-extensions-nextest` do not depend on `livery-extensions-cmake`.
-- [ ] `fm check` judges a Rust package's coverage floor and renders column `ranges` on its coverage HTML page.
+- [x] `fm test packages/extensions/coverage packages/extensions/cmake packages/extensions/nextest packages/extensions/rust` exits 0, testing first: `.profraw` from a mismatched LLVM version refuses naming both; `#[coverage(off)]` function is unmapped rather than counted; two instantiations of a generic function merge cleanly; each `tests/*.rs` integration binary records its own context.
+- [x] `fm layering.graph` confirms `livery-extensions-rust` and `livery-extensions-nextest` do not depend on `livery-extensions-cmake`.
+- [x] `fm check` judges a Rust package's coverage floor and renders column `ranges` on its coverage HTML page.
+
+**Audit (2026-12-21):**
+- Moved native reading and LLVM JSON reduction primitives (`Reading`, `from_llvm_json`, `from_gcov_json`, `from_cobertura`, `demangle`, `line_counts`, `relativise`, `within`, `write_part`, `remove_parts`, `PARTS`, `FORMAT`, `MEASURERS`, `THROW`, `CODE_REGION`, `EXPANSION_REGION`, `SKIPPED_REGION`) from `livery.extensions.cmake._readings` into `livery.extensions.coverage._readings` with lazy public exports on `livery.extensions.coverage` (`__init__.py`), pure-Python Rust legacy (`_ZN...E`) and v0 (`_R...`) demangling (`demangle_rust_symbol`, stripping `::h<16-hex>`), `Reading.add_context` / `reached` context encoding, generic instantiation count/range merging, and unmapped-region preservation. Updated `packages/extensions/cmake` (`workshop.toml`, `pyproject.toml`, `_readings.py`, `_build.py`) to depend at runtime on `livery-extensions-coverage>=0.6.0` and re-export/delegate without altering `cmake` behavior, and updated `packages/extensions/mkdocstrings/tests/test_mkdocstrings_workspace_invariants.py` for `packages/extensions/coverage/src`.
+- Extended `packages/extensions/coverage` (`_parts.py`, `_floors.py`, `_leg.py`) with `is_rust_package`, `.rs` unreached source scanning, and Cargo crate suite discovery.
+- Wired `[for.coverage]` and `[for.coverage.toolroom] requires = ["llvm_tools"]` in `packages/extensions/nextest` (`extension.toml`), shared `-C instrument-coverage` `RUSTFLAGS` between `build.cargo` (`packages/extensions/rust/_steps.py`) and `test.nextest` (`packages/extensions/nextest/_steps.py`), Rust/LLVM version & `llvm-profdata merge` mismatch refusals naming both `rust` and `llvm_tools`, `O(1)` per-binary `.profraw` merging + `llvm-cov export -format=text`, per-`tests/*.rs` integration binary contexts (`tests/<name>`), and stable-Rust `RUSTDOCFLAGS="-C instrument-coverage"` doctests with zero `-Z` flags. In `rustc 1.100.1`, `#[coverage(off)]` remains gated by `#![feature(coverage_attribute)]` (`E0658`), so production code stays pure stable Rust while unit tests and `test_live_rust_coverage_off_attribute_unmapped` (scoped to `#![feature(coverage_attribute)]` + `RUSTC_BOOTSTRAP=1` in the test fixture) verify unmapped `#[coverage(off)]` lines against live `rustc 1.100.1` + `llvm_tools 1.100.1`.
+- `fm -C=.claude/worktrees/feat-rust-p5-coverage layering.graph` exited 0 confirming `livery-extensions-rust` and `livery-extensions-nextest` have zero dependency on `livery-extensions-cmake`.
+- `fm -C=.claude/worktrees/feat-rust-p5-coverage test.pytest packages/extensions/nextest -- -rs` (with live `rust 1.100.1`, `cargo_nextest 0.9.154`, and `llvm_tools 1.100.1`) exited 0 with 100.0% coverage on `nextest`; `fm -C=.claude/worktrees/feat-rust-p5-coverage test packages/extensions/coverage packages/extensions/cmake packages/extensions/nextest packages/extensions/rust` exited 0 with 100.0% coverage on `cmake`, `nextest`, `rust`, and 99.8% (0 uncovered items on changed lines) on `coverage`.
 
 ---
 

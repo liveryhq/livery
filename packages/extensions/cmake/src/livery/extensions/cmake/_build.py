@@ -34,7 +34,7 @@ from xml.etree import ElementTree
 
 import livery.footman as footman
 import livery.toolroom.tools as tools
-from livery.extensions.cmake._readings import (
+from livery.extensions.coverage import (
     Reading,
     demangle,
     from_cobertura,

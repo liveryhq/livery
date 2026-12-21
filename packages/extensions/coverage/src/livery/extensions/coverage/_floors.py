@@ -50,6 +50,7 @@ from livery.extensions.coverage._parts import (
     is_cpp_package,
     is_measurable_package,
     is_python_package,
+    is_rust_package,
     native,
     part_files,
     read_part,
@@ -257,6 +258,7 @@ _SKIP_DIRS = frozenset(
     }
 )
 _CPP_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx"})
+_RUST_SUFFIXES = frozenset({".rs"})
 _CPP_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _CPP_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 _FALLBACK_PY_MEASURER = Measurer(
@@ -277,13 +279,14 @@ class PackageFigure:
 
 
 def _package_source_files(root: Path, package: Package) -> tuple[list[str], list[str]]:
-    """On-disk ``source`` Python and C/C++ files in *package*, sorted by POSIX path."""
+    """On-disk ``source`` Python and native files in *package*, sorted by POSIX path."""
     from livery.workshop import category_of
 
     del root
     want_py = is_python_package(package)
     want_cpp = is_cpp_package(package)
-    if not (want_py or want_cpp) or not package.directory.is_dir():
+    want_rust = is_rust_package(package) and not want_py
+    if not (want_py or want_cpp or want_rust) or not package.directory.is_dir():
         return [], []
     py_files: list[str] = []
     cpp_files: list[str] = []
@@ -294,8 +297,10 @@ def _package_source_files(root: Path, package: Package) -> tuple[list[str], list
             path = base / filename
             suffix = path.suffix.lower()
             is_py = want_py and suffix == ".py"
-            is_cpp = want_cpp and suffix in _CPP_SUFFIXES
-            if not (is_py or is_cpp):
+            is_native = (want_cpp and suffix in _CPP_SUFFIXES) or (
+                want_rust and suffix in _RUST_SUFFIXES
+            )
+            if not (is_py or is_native):
                 continue
             rel_pkg = path.relative_to(package.directory).as_posix()
             if category_of(package, rel_pkg).name != SOURCE:

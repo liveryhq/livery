@@ -182,3 +182,35 @@ def test_a_native_package_unmeasured_refuses_and_below_its_floor_shares_the_pros
         "coverage packages/n: 50.0% (floor 50.0%, epsilon 0.5%)"
         in capsys.readouterr().out
     )
+
+
+def test_is_rust_package_and_suites_of_rust_crate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.extensions.coverage._leg import suites_of
+    from livery.extensions.coverage._parts import is_measurable_package, is_rust_package
+
+    direct = Package(
+        tmp_path / "packages" / "rs1", "packages/rs1", "rs1", (), extensions=("rust",)
+    )
+    assert is_rust_package(direct)
+    assert is_measurable_package(direct)
+
+    no_toml = Package(
+        tmp_path / "packages" / "rs2", "packages/rs2", "rs2", (), extensions=()
+    )
+    assert not is_rust_package(no_toml)
+
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\n', encoding="utf-8"
+    )
+    via_toml = tmp_path / "packages" / "rs3"
+    via_toml.mkdir(parents=True)
+    (via_toml / "workshop.toml").write_text('extensions = ["nextest"]\nname = "rs3"\n')
+    (via_toml / "Cargo.toml").write_text('[package]\nname = "rs3"\nversion = "0.1.0"\n')
+    rs3 = Package(via_toml, "packages/rs3", "rs3", (), extensions=("nextest",))
+    monkeypatch.setattr(
+        "livery.workshop.extension_set", lambda pkg: ("rust", "nextest")
+    )
+    assert is_rust_package(rs3)
+    assert suites_of((rs3,)) == (rs3,)

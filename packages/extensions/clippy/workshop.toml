@@ -8,12 +8,12 @@ description = "clippy as a check of the livery workshop: linting Rust workspace 
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.21.1"
+floor = "0.22.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.66.0"
+floor = "0.67.0"
 
 [[depends]]
 path = "packages/extensions/rust"
@@ -23,7 +23,7 @@ floor = "0.1.0"
 [[depends]]
 path = "packages/toolroom-env"
 kind = "test"
-floor = "0.5.2"
+floor = "0.5.3"
 
 [coverage]
 floor = 100

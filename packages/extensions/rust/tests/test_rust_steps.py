@@ -262,6 +262,38 @@ def test_build_cargo_accepts_workspace_context_without_package(
         [str(fake_cargo), "build", "--locked", "--all-targets", "-p", "core-rs"]
     ]
 
+    # When coverage+nextest is active, build_cargo adds -C instrument-coverage cleanly.
+    assert not _steps._coverage_active(tmp_path / "missing-ws")
+    seen_rustflags: list[str] = []
+
+    def capture_flags(argv: list[str], **kwargs: object) -> SimpleNamespace:
+        del argv
+        raw_env = kwargs.get("env")
+        env = (
+            {str(k): str(v) for k, v in raw_env.items()}
+            if isinstance(raw_env, Mapping)
+            else {}
+        )
+        seen_rustflags.append(env.get("RUSTFLAGS", ""))
+        return SimpleNamespace(code=0, stdout="", stderr="")
+
+    monkeypatch.setattr(footman, "run", capture_flags)
+    monkeypatch.setattr(
+        _steps,
+        "contributions_for",
+        lambda name, root: ("nextest",) if name == "coverage" else (),
+    )
+    _steps.build_cargo(PhaseContext(root=tmp_path, packages=(pkg,)))
+    assert seen_rustflags[-1] == "-C instrument-coverage"
+
+    monkeypatch.setattr(
+        _steps,
+        "rust_env",
+        lambda root: {"RUSTFLAGS": "-D warnings -C instrument-coverage"},
+    )
+    _steps.build_cargo(PhaseContext(root=tmp_path, packages=(pkg,)))
+    assert seen_rustflags[-1] == "-D warnings -C instrument-coverage"
+
 
 def test_has_lib_target_and_crate_names_of_variants(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

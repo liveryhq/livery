@@ -141,9 +141,24 @@ def is_cpp_package(package: Package) -> bool:
     return "cmake" in composed or ("cpp" in composed and not is_py)
 
 
+def is_rust_package(package: Package) -> bool:
+    """Whether *package* holds the Rust build extension."""
+    if "rust" in package.extensions:
+        return True
+    if not (package.directory / "workshop.toml").is_file():
+        return False
+    from livery.workshop import extension_set
+
+    return "rust" in extension_set(package)
+
+
 def is_measurable_package(package: Package) -> bool:
-    """Whether *package* is a Python or C++ package judged by coverage."""
-    return is_python_package(package) or is_cpp_package(package)
+    """Whether *package* is a Python, C++, or Rust package judged by coverage."""
+    return (
+        is_python_package(package)
+        or is_cpp_package(package)
+        or is_rust_package(package)
+    )
 
 
 def native(package: Package) -> bool:

@@ -11,12 +11,21 @@ from livery.footman import fail
 from livery.workshop import (
     Package,
     PhaseContext,
+    contributions_for,
     mark_unit_skipped,
     scoped_packages,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
+
+
+def _coverage_active(root: Path) -> bool:
+    """Whether ``nextest`` contributes coverage instrumentation in *root*."""
+    if not (root / "workshop.toml").is_file():
+        return False
+    return "nextest" in contributions_for("coverage", root)
 
 
 def _crates_for(packages: Sequence[Package]) -> tuple[str, ...]:
@@ -48,10 +57,15 @@ def build_cargo(ctx: PhaseContext) -> None:
         *pkg_flags,
         *ctx.arguments,
     ]
+    env = rust_env(ctx.root)
+    if _coverage_active(ctx.root):
+        existing_flags = env.get("RUSTFLAGS", "").strip()
+        if "-C instrument-coverage" not in existing_flags:
+            env["RUSTFLAGS"] = f"{existing_flags} -C instrument-coverage".strip()
     res = footman.run(
         cmd,
         cwd=ctx.root,
-        env=rust_env(ctx.root),
+        env=env,
         nofail=True,
         recorded=False,
     )

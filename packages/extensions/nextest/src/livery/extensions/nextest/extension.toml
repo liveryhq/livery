@@ -9,6 +9,11 @@ requires = ["rust"]
 [toolroom]
 requires = ["cargo_nextest"]
 
+[for.coverage]
+
+[for.coverage.toolroom]
+requires = ["llvm_tools"]
+
 [queries]
 "ci.fold" = "livery.extensions.nextest._steps:fold_outputs"
 

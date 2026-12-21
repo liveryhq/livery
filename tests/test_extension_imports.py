@@ -1,9 +1,10 @@
-"""Nobody imports an extension but the extensions that require it.
+"""Nobody imports an extension but the extensions that require or cooperate with it.
 
 The workshop mounts an extension through its entry point, which no
 import names, and a package talks to an extension through data: the
 contracts, and the files the extension reads. An extension imports
-another only when its extension.toml requires it. A member's source is
+another only when its extension.toml requires it or declares a
+``[for.<target>]`` cooperation table for it. A member's source is
 held to that, the workshop's base among them; tests are exempt, as the
 reach test exempts them.
 
@@ -34,11 +35,12 @@ def _extensions(root: Path) -> dict[str, tuple[str, Path, frozenset[str]]]:
             declaration = directory / "extension.toml"
             requires: frozenset[str] = frozenset()
             if declaration.is_file():
-                identity = tomllib.loads(declaration.read_text(encoding="utf-8")).get(
-                    "extension", {}
-                )
+                data = tomllib.loads(declaration.read_text(encoding="utf-8"))
+                identity = data.get("extension", {})
+                for_tables = data.get("for", {})
+                targets = for_tables.keys() if isinstance(for_tables, dict) else ()
                 requires = frozenset(
-                    str(other) for other in identity.get("requires", ())
+                    str(other) for other in (*identity.get("requires", ()), *targets)
                 )
             found[str(module)] = (str(name), directory, requires)
     return found
@@ -107,6 +109,7 @@ def _member(
     *,
     extension: str = "",
     requires: tuple[str, ...] = (),
+    cooperates: tuple[str, ...] = (),
     files: dict[str, str],
 ) -> None:
     directory = root / "packages" / name
@@ -119,8 +122,10 @@ def _member(
         declaration = directory / "src" / Path(*extension.split(".")) / "extension.toml"
         declaration.parent.mkdir(parents=True)
         listed = ", ".join(f'"{other}"' for other in requires)
+        for_lines = "".join(f"\n[for.{target}]\n" for target in cooperates)
         declaration.write_text(
-            f"[extension]\napi-version = 1\nrequires = [{listed}]\n", encoding="utf-8"
+            f"[extension]\napi-version = 1\nrequires = [{listed}]\n{for_lines}",
+            encoding="utf-8",
         )
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "acme-{name}"\n{points}', encoding="utf-8"
@@ -161,6 +166,13 @@ def _workspace(root: Path) -> Path:
     )
     _member(
         root,
+        "coop",
+        extension="acme.extensions.coop",
+        cooperates=("site",),
+        files={"acme/extensions/coop/_hooks.py": "from acme.extensions import site\n"},
+    )
+    _member(
+        root,
         "bench",
         files={
             "acme/bench/__init__.py": (
@@ -198,9 +210,13 @@ def test_an_import_of_an_extension_from_outside_it_refuses_naming_its_place(
 def test_an_extension_imports_its_own_modules_and_one_it_requires(
     tmp_path: Path,
 ) -> None:
-    # site reads its own modules, and theme requires site: neither refuses.
+    # site reads its own modules, theme requires site, coop declares [for.site].
     problems = scan(_workspace(tmp_path))
-    assert not [line for line in problems if "/site/" in line or "/theme/" in line]
+    assert not [
+        line
+        for line in problems
+        if "/site/" in line or "/theme/" in line or "/coop/" in line
+    ]
 
 
 def test_no_member_imports_an_extension_it_may_not() -> None:

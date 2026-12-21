@@ -1082,6 +1082,7 @@ name = "livery-extensions-cmake"
 version = "0.4.0"
 source = { editable = "packages/extensions/cmake" }
 dependencies = [
+    { name = "livery-extensions-coverage" },
     { name = "livery-footman" },
     { name = "livery-git" },
     { name = "livery-toolroom" },
@@ -1091,14 +1092,13 @@ dependencies = [
 [package.optional-dependencies]
 test = [
     { name = "livery-extensions-conan" },
-    { name = "livery-extensions-coverage" },
     { name = "livery-extensions-nanobind" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-conan", marker = "extra == 'test'", editable = "packages/extensions/conan" },
-    { name = "livery-extensions-coverage", marker = "extra == 'test'", editable = "packages/extensions/coverage" },
+    { name = "livery-extensions-coverage", editable = "packages/extensions/coverage" },
     { name = "livery-extensions-nanobind", marker = "extra == 'test'", editable = "packages/extensions/nanobind" },
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-git", editable = "packages/git" },
@@ -1367,6 +1367,7 @@ name = "livery-extensions-nextest"
 version = "0.1.0"
 source = { editable = "packages/extensions/nextest" }
 dependencies = [
+    { name = "livery-extensions-coverage" },
     { name = "livery-extensions-rust" },
     { name = "livery-footman" },
     { name = "livery-workshop" },
@@ -1384,6 +1385,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-clippy", marker = "extra == 'test'", editable = "packages/extensions/clippy" },
+    { name = "livery-extensions-coverage", editable = "packages/extensions/coverage" },
     { name = "livery-extensions-pytest", marker = "extra == 'test'", editable = "packages/extensions/pytest" },
     { name = "livery-extensions-python", marker = "extra == 'test'", editable = "packages/extensions/python" },
     { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
