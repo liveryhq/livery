@@ -1,0 +1,43 @@
+[build-system]
+requires = ["uv_build>=0.11,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "livery-extensions-nextest"
+version = "0.1.0"
+description = "cargo-nextest as a check of the livery workshop: partitioned Rust test execution, JUnit timings, library doctests, and .config/nextest.toml."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+dependencies = [
+    "livery-extensions-rust>=0.1.0,<0.2.0a0",
+    "livery-footman>=0.66.0,<0.67.0a0",
+    "livery-workshop>=0.21.1,<0.22.0a0",
+]
+
+[project.optional-dependencies]
+test = [
+    "livery-extensions-clippy>=0.1.0,<0.2.0a0",
+    "livery-extensions-pytest>=0.7.0,<0.8.0a0",
+    "livery-extensions-python>=0.6.1,<0.7.0a0",
+    "livery-extensions-rustfmt>=0.1.0,<0.2.0a0",
+    "livery-toolroom-env>=0.5.2,<0.6.0a0",
+]
+
+[project.urls]
+Repository = "https://github.com/liveryhq/livery"
+
+[project.entry-points."workshop.extensions"]
+nextest = "livery.extensions.nextest"
+
+[tool.uv.build-backend]
+module-name = "livery.extensions.nextest"
+namespace = true

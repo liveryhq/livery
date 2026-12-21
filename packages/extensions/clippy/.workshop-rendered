@@ -1,0 +1,14 @@
+{
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/clippy/__init__.py",
+    "src/livery/extensions/clippy/py.typed",
+    "tests/test_clippy_package.py"
+  ],
+  "cliff.toml": "1e2237b02c339089e87d3a2c2445b27d01200d8421eab3f8610fcba52be84937"
+}

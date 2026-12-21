@@ -35,6 +35,7 @@ members = [
     "packages/extensions/changelog",
     "packages/extensions/clang-format",
     "packages/extensions/clang-tidy",
+    "packages/extensions/clippy",
     "packages/extensions/cloudflare",
     "packages/extensions/cmake",
     "packages/extensions/conan",
@@ -47,6 +48,7 @@ members = [
     "packages/extensions/mkdocstrings",
     "packages/extensions/mypy",
     "packages/extensions/nanobind",
+    "packages/extensions/nextest",
     "packages/extensions/observatory",
     "packages/extensions/pages",
     "packages/extensions/pyrefly",
@@ -56,6 +58,7 @@ members = [
     "packages/extensions/ruff",
     "packages/extensions/rumdl",
     "packages/extensions/rust",
+    "packages/extensions/rustfmt",
     "packages/extensions/scikit-build-core",
     "packages/extensions/ssh",
     "packages/extensions/ty",
@@ -81,6 +84,7 @@ livery-extensions-basedpyright = { workspace = true }
 livery-extensions-changelog = { workspace = true }
 livery-extensions-clang-format = { workspace = true }
 livery-extensions-clang-tidy = { workspace = true }
+livery-extensions-clippy = { workspace = true }
 livery-extensions-cloudflare = { workspace = true }
 livery-extensions-cmake = { workspace = true }
 livery-extensions-conan = { workspace = true }
@@ -93,6 +97,7 @@ livery-extensions-lfs = { workspace = true }
 livery-extensions-mkdocstrings = { workspace = true }
 livery-extensions-mypy = { workspace = true }
 livery-extensions-nanobind = { workspace = true }
+livery-extensions-nextest = { workspace = true }
 livery-extensions-observatory = { workspace = true }
 livery-extensions-pages = { workspace = true }
 livery-extensions-pyrefly = { workspace = true }
@@ -102,6 +107,7 @@ livery-extensions-queue = { workspace = true }
 livery-extensions-ruff = { workspace = true }
 livery-extensions-rumdl = { workspace = true }
 livery-extensions-rust = { workspace = true }
+livery-extensions-rustfmt = { workspace = true }
 livery-extensions-scikit-build-core = { workspace = true }
 livery-extensions-ssh = { workspace = true }
 livery-extensions-ty = { workspace = true }
@@ -140,6 +146,7 @@ dev = [
     "livery-extensions-changelog",
     "livery-extensions-clang-format",
     "livery-extensions-clang-tidy",
+    "livery-extensions-clippy",
     "livery-extensions-cloudflare",
     "livery-extensions-cmake",
     "livery-extensions-conan",
@@ -152,6 +159,7 @@ dev = [
     "livery-extensions-mkdocstrings[test]",
     "livery-extensions-mypy",
     "livery-extensions-nanobind",
+    "livery-extensions-nextest",
     "livery-extensions-observatory",
     "livery-extensions-pages",
     "livery-extensions-pyrefly",
@@ -161,6 +169,7 @@ dev = [
     "livery-extensions-ruff",
     "livery-extensions-rumdl",
     "livery-extensions-rust",
+    "livery-extensions-rustfmt",
     "livery-extensions-scikit-build-core",
     "livery-extensions-ssh",
     "livery-extensions-ty",
