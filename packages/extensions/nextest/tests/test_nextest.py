@@ -640,3 +640,695 @@ def test_live_multi_crate_gate_steps_and_ci_plan_tool_subsetting(
         assert py_matrix["include"][0]["skip_native_sync"] == "1"
     finally:
         registry.restore(state)
+
+
+def test_live_rust_coverage_off_generics_contexts_floors_and_html_ranges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.extensions.coverage import _floors as coverage_floors
+    from livery.extensions.coverage import _pages as coverage_pages
+    from livery.extensions.coverage._parts import part_files, read_part
+
+    root = tmp_path / "ws"
+    if not _try_provision_rust_and_nextest(root, monkeypatch):
+        pytest.skip(
+            "rust 1.100.1 and cargo_nextest 0.9.154 missing from toolroom store"
+        )
+    if not _provision_tool(root, "llvm_tools", "1.100.1"):
+        pytest.skip("llvm_tools 1.100.1 missing from toolroom store")
+
+    (root / "workshop.toml").write_text(
+        CONTRACT
+        + 'extensions = ["rustfmt", "clippy", "nextest", "coverage", "docs"]\n'
+        + '[ci]\nrunners = ["ubuntu-latest"]\n',
+        encoding="utf-8",
+    )
+    core_pkg = _write_rust_pkg(
+        root,
+        "core-rs",
+        extensions=("rust", "rustfmt", "clippy", "nextest"),
+        lib_rs=(
+            "/// Adds two integers.\n"
+            "///\n"
+            "/// ```\n"
+            "/// assert_eq!(core_rs::add(2, 3), 5);\n"
+            "/// ```\n"
+            "pub fn add(a: i32, b: i32) -> i32 {\n"
+            "    a + b\n"
+            "}\n\n"
+            "pub fn scale<T: std::ops::Mul<Output = T> + Copy>(x: T, f: T) -> T {\n"
+            "    x * f\n"
+            "}\n\n"
+            "pub fn pick(x: i32) -> i32 {\n"
+            "    if x > 0 { x + 1 } else { x - 1 }\n"
+            "}\n\n"
+            "pub fn alpha_only() -> i32 {\n"
+            "    10\n"
+            "}\n\n"
+            "pub fn beta_only() -> i32 {\n"
+            "    20\n"
+            "}\n\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test]\n"
+            "    fn unit_adds_and_scales_i32() {\n"
+            "        assert_eq!(super::add(1, 2), 3);\n"
+            "        assert_eq!(super::scale(3_i32, 4_i32), 12);\n"
+            "    }\n"
+            "}\n"
+        ),
+    )
+    # Write workshop.toml with docs coverage + floor
+    (core_pkg.directory / "workshop.toml").write_text(
+        'extensions = ["rust", "rustfmt", "clippy", "nextest"]\n'
+        'name = "core-rs"\n\n'
+        "[coverage]\nfloor = 50\n\n"
+        '[docs]\ncoverage = [{ label = "Rust", path = "htmlcov" }]\n',
+        encoding="utf-8",
+    )
+    tests_dir = core_pkg.directory / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "alpha.rs").write_text(
+        "#[test]\nfn runs_alpha() {\n"
+        "    assert_eq!(core_rs::alpha_only(), 10);\n"
+        "    assert_eq!(core_rs::pick(5), 6);\n"
+        "    assert_eq!(core_rs::scale(2_i64, 5_i64), 10);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tests_dir / "beta.rs").write_text(
+        "#[test]\nfn runs_beta() {\n    assert_eq!(core_rs::beta_only(), 20);\n}\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        "livery.workshop._extensions.workspace_root", lambda start=None: root
+    )
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "dev@acme.test"], cwd=root, check=True
+    )
+    subprocess.run(["git", "config", "user.name", "Acme"], cwd=root, check=True)
+
+    state = registry.snapshot()
+    try:
+        mount_extensions(root)
+        deliver(root)
+        subprocess.run(
+            [str(rust.resolve_rust_tool(root, "cargo")), "generate-lockfile"],
+            cwd=root,
+            env=rust.rust_env(root),
+            check=True,
+        )
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=root, check=True)
+
+        walk(
+            PhaseContext(root=root, packages=(core_pkg,)),
+            only=frozenset({"build.cargo", "test.nextest"}),
+        )
+
+        (written,) = part_files(root)
+        part = read_part(written, root)
+        assert part.measurer.name == "llvm-cov"
+        assert part.measurer.columns is True
+        assert "tests/alpha" in part.contexts
+        assert "tests/beta" in part.contexts
+
+        entry = part.files["packages/core-rs/src/lib.rs"]
+        # Unit test executed add() on line 7
+        assert 7 in entry.executed
+        # Generic scale<T> merged cleanly across i32 & i64 instantiations (line 11)
+        assert 11 in entry.executed
+        # tests/alpha and tests/beta recorded distinct reached contexts (lines 19, 23)
+        alpha_idx = part.contexts.index("tests/alpha")
+        beta_idx = part.contexts.index("tests/beta")
+        assert alpha_idx in entry.reached[19] and beta_idx not in entry.reached[19]
+        assert beta_idx in entry.reached[23] and alpha_idx not in entry.reached[23]
+        # Demangled functions (no ::h<16-hex>)
+        fn_names = {r.name for r in entry.regions}
+        assert any("add" in n and "::h" not in n for n in fn_names)
+
+        # Column ranges captured (else arm of pick on line 15 never ran)
+        assert entry.ranges
+        assert 15 in entry.partial
+
+        # Floor check passes at floor=50, fails when raised to floor=101
+        coverage_floors.enforce_coverage(root, (core_pkg,))
+        (core_pkg.directory / "workshop.toml").write_text(
+            'extensions = ["rust", "rustfmt", "clippy", "nextest"]\n'
+            'name = "core-rs"\n\n'
+            "[coverage]\nfloor = 101\n\n"
+            '[docs]\ncoverage = [{ label = "Rust", path = "htmlcov" }]\n',
+            encoding="utf-8",
+        )
+        from livery.workshop._contract import forget_contracts
+
+        forget_contracts()
+        with pytest.raises(Failed, match="below the committed floor"):
+            coverage_floors.enforce_coverage(root, (core_pkg,))
+
+        # Coverage HTML page renders lines, functions, and column ranges
+        assert coverage_pages.draw(root, merged=False) == ["core-rs"]
+        htmlcov = core_pkg.directory / "htmlcov"
+        assert (htmlcov / "index.html").is_file()
+        assert (htmlcov / "function_index.html").is_file()
+        page_files = list(htmlcov.glob("f_*_lib_rs.html"))
+        assert len(page_files) == 1
+        markup = page_files[0].read_text(encoding="utf-8")
+        assert ' nr">' in markup or 'class="nr"' in markup
+    finally:
+        registry.restore(state)
+
+
+def test_live_rust_coverage_off_attribute_unmapped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.extensions.coverage._parts import part_files, read_part
+
+    root = tmp_path / "ws"
+    if not _try_provision_rust_and_nextest(root, monkeypatch):
+        pytest.skip(
+            "rust 1.100.1 and cargo_nextest 0.9.154 missing from toolroom store"
+        )
+    if not _provision_tool(root, "llvm_tools", "1.100.1"):
+        pytest.skip("llvm_tools 1.100.1 missing from toolroom store")
+
+    (root / "workshop.toml").write_text(
+        CONTRACT + 'extensions = ["nextest", "coverage"]\n',
+        encoding="utf-8",
+    )
+    off_pkg = _write_rust_pkg(
+        root,
+        "off-rs",
+        extensions=("rust", "nextest"),
+        lib_rs=(
+            "#![feature(coverage_attribute)]\n\n"
+            "pub fn counted(x: i32) -> i32 {\n"
+            "    x + 1\n"
+            "}\n\n"
+            "#[coverage(off)]\n"
+            "pub fn unmapped_secret(x: i32) -> i32 {\n"
+            "    x * 7\n"
+            "}\n\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test]\n"
+            "    fn checks_counted() {\n"
+            "        assert_eq!(super::counted(1), 2);\n"
+            "        assert_eq!(super::unmapped_secret(2), 14);\n"
+            "    }\n"
+            "}\n"
+        ),
+    )
+    # rustc 1.100.1 still gates #[coverage(off)] behind #![feature(coverage_attribute)]
+    monkeypatch.setenv("RUSTC_BOOTSTRAP", "1")
+    monkeypatch.setattr(
+        "livery.workshop._extensions.workspace_root", lambda start=None: root
+    )
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "dev@acme.test"], cwd=root, check=True
+    )
+    subprocess.run(["git", "config", "user.name", "Acme"], cwd=root, check=True)
+
+    state = registry.snapshot()
+    try:
+        mount_extensions(root)
+        deliver(root)
+        subprocess.run(
+            [str(rust.resolve_rust_tool(root, "cargo")), "generate-lockfile"],
+            cwd=root,
+            env=rust.rust_env(root),
+            check=True,
+        )
+        walk(
+            PhaseContext(root=root, packages=(off_pkg,)),
+            only=frozenset({"test.nextest"}),
+        )
+        (written,) = part_files(root)
+        part = read_part(written, root)
+        entry = part.files["packages/off-rs/src/lib.rs"]
+        assert 4 in entry.executed
+        # #[coverage(off)] lines (8-10) stay unmapped (neither statements nor excluded)
+        assert not (entry.statements & {8, 9, 10})
+        assert not (entry.excluded & {8, 9, 10})
+    finally:
+        registry.restore(state)
+
+
+def test_coverage_llvm_tool_resolution_and_mismatch_refusals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Missing workshop.toml -> coverage inactive
+    assert not _steps._coverage_active(tmp_path / "absent")  # pyright: ignore[reportPrivateUsage]
+
+    # _resolve_llvm_tool across receipt, ValueError fallback, PATH, undeployed
+    tool_dir = tmp_path / "llvm-bin"
+    tool_dir.mkdir()
+    profdata = tool_dir / "llvm-profdata"
+    profdata.write_text("", encoding="utf-8")
+    profdata_exe = tool_dir / "llvm-profdata.exe"
+    profdata_exe.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(
+        _steps,
+        "tool_receipts",
+        lambda root: {
+            "llvm_tools": SimpleNamespace(
+                paths=(str(tool_dir),), tool_dir=str(tool_dir), version="1.100.1"
+            )
+        },
+    )
+    assert _steps._resolve_llvm_tool(tmp_path, "llvm-profdata") == profdata.resolve()  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert (
+        _steps._resolve_llvm_tool(tmp_path, "llvm-profdata") == profdata_exe.resolve()
+    )  # pyright: ignore[reportPrivateUsage]
+
+    empty_dir = tmp_path / "llvm-empty"
+    empty_dir.mkdir()
+    monkeypatch.setattr(
+        _steps,
+        "tool_receipts",
+        lambda root: {
+            "llvm_tools": SimpleNamespace(
+                paths=(str(empty_dir),), tool_dir=str(empty_dir), version="1.100.1"
+            )
+        },
+    )
+    monkeypatch.setattr(shutil, "which", lambda name: str(profdata))
+    assert _steps._resolve_llvm_tool(tmp_path, "llvm-profdata") == profdata.resolve()  # pyright: ignore[reportPrivateUsage]
+
+    def bad_receipts(root: Path) -> dict[str, object]:
+        del root
+        raise ValueError("corrupt")
+
+    monkeypatch.setattr(_steps, "tool_receipts", bad_receipts)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert _steps._resolve_llvm_tool(tmp_path, "llvm-cxxfilt", required=False) is None  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(Failed, match="llvm_tools is not on PATH"):
+        _steps._resolve_llvm_tool(tmp_path, "llvm-profdata", required=True)  # pyright: ignore[reportPrivateUsage]
+
+    # _check_llvm_rust_compatibility refuses naming both rust and llvm_tools
+    monkeypatch.setattr(
+        _steps,
+        "tool_receipts",
+        lambda root: {
+            "rust": SimpleNamespace(version="1.100.1"),
+            "llvm_tools": SimpleNamespace(version="1.100.1"),
+        },
+    )
+    _steps._check_llvm_rust_compatibility(tmp_path)  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(
+        _steps,
+        "tool_receipts",
+        lambda root: {
+            "rust": SimpleNamespace(version="1.100.1"),
+            "llvm_tools": SimpleNamespace(version="1.99.0"),
+        },
+    )
+    monkeypatch.setattr(
+        rust,
+        "read_toolchain_receipt",
+        lambda root: SimpleNamespace(version="1.100.1", llvm_version="21.1"),
+    )
+    with pytest.raises(
+        Failed,
+        match=(
+            r"rust toolchain is 1\.100\.1 \(LLVM 21\.1\) "
+            r"while llvm_tools is 1\.99\.0"
+        ),
+    ):
+        _steps._check_llvm_rust_compatibility(tmp_path)  # pyright: ignore[reportPrivateUsage]
+
+    # _merge_profraws failure refuses naming both rust and llvm_tools
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda *a, **kw: SimpleNamespace(code=0, stdout="", stderr=""),
+    )
+    assert (
+        _steps._merge_profraws(  # pyright: ignore[reportPrivateUsage]
+            tmp_path, profdata, [tmp_path / "a.profraw"], tmp_path / "a.profdata"
+        )
+        == tmp_path / "a.profdata"
+    )
+
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda *a, **kw: SimpleNamespace(
+            code=1, stdout="", stderr="unsupported version 99"
+        ),
+    )
+    with pytest.raises(
+        Failed,
+        match=(
+            r"llvm-profdata merge exited 1 .* "
+            r"between rust 1\.100\.1 \(LLVM 21\.1\) and llvm_tools 1\.99\.0"
+        ),
+    ):
+        _steps._merge_profraws(
+            tmp_path, profdata, [tmp_path / "a.profraw"], tmp_path / "a.profdata"
+        )  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(_steps, "tool_receipts", bad_receipts)
+    monkeypatch.setattr(rust, "read_toolchain_receipt", lambda root: None)
+    with pytest.raises(
+        Failed,
+        match=r"between rust unknown and llvm_tools unknown",
+    ):
+        _steps._profdata_mismatch_refusal(tmp_path, 2, "bad")  # pyright: ignore[reportPrivateUsage]
+
+    # [for.coverage.toolroom] requires llvm_tools only when coverage is mounted
+    ws = tmp_path / "gate-ws"
+    _write_rust_pkg(ws, "core-rs", lib_rs="pub fn f() {}\n")
+    (ws / "workshop.toml").write_text(
+        CONTRACT + 'extensions = ["nextest"]\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "livery.workshop._extensions.workspace_root", lambda start=None: ws
+    )
+    from livery.workshop._extensions import extension_tools
+    from livery.workshop._tools import tool_names
+
+    state = registry.snapshot()
+    try:
+        mount_extensions(ws)
+        assert "llvm_tools" not in extension_tools(ws)["nextest"]
+        assert "llvm_tools" not in tool_names(ws)
+
+        (ws / "workshop.toml").write_text(
+            CONTRACT + 'extensions = ["nextest", "coverage"]\n', encoding="utf-8"
+        )
+        mount_extensions(ws)
+        assert "llvm_tools" in extension_tools(ws)["nextest"]
+        assert "llvm_tools" in tool_names(ws)
+    finally:
+        registry.restore(state)
+
+
+def test_coverage_collection_unit_edges_and_refusals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
+) -> None:
+    root = tmp_path / "ws"
+    pkg = _write_rust_pkg(root, "core-rs", lib_rs="pub fn f() -> i32 { 1 }\n")
+    (root / "workshop.toml").write_text(
+        CONTRACT + 'extensions = ["nextest", "coverage"]\n', encoding="utf-8"
+    )
+    cargo = tmp_path / "bin" / "cargo"
+    nextest_bin = tmp_path / "bin" / "cargo-nextest"
+    profdata_bin = tmp_path / "bin" / "llvm-profdata"
+    cov_bin = tmp_path / "bin" / "llvm-cov"
+    cxxfilt_bin = tmp_path / "bin" / "llvm-cxxfilt"
+    lib_bin = tmp_path / "target" / "core_rs-unit"
+    alpha_bin = tmp_path / "target" / "alpha-bin"
+    for p in (
+        cargo,
+        nextest_bin,
+        profdata_bin,
+        cov_bin,
+        cxxfilt_bin,
+        lib_bin,
+        alpha_bin,
+    ):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("", encoding="utf-8")
+
+    # _append_flag deduplicates
+    env_flags: dict[str, str] = {"RUSTFLAGS": "-C instrument-coverage"}
+    _steps._append_flag(env_flags, "RUSTFLAGS", "-C instrument-coverage")  # pyright: ignore[reportPrivateUsage]
+    assert env_flags["RUSTFLAGS"] == "-C instrument-coverage"
+
+    # _list_test_suites refusals & filtering
+    crate_map = _steps._crate_to_package((pkg,))  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda *a, **kw: SimpleNamespace(code=2, stdout="", stderr="err"),
+    )
+    with pytest.raises(Failed, match="cargo nextest list exited 2"):
+        _steps._list_test_suites(root, cargo, ("-p", "core-rs"), {}, crate_map)  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda *a, **kw: SimpleNamespace(code=0, stdout="{bad", stderr=""),
+    )
+    with pytest.raises(Failed, match="cargo nextest list printed invalid JSON"):
+        _steps._list_test_suites(root, cargo, ("-p", "core-rs"), {}, crate_map)  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda *a, **kw: SimpleNamespace(
+            code=0, stdout='{"rust-suites": []}', stderr=""
+        ),
+    )
+    assert _steps._list_test_suites(root, cargo, (), {}, crate_map) == []  # pyright: ignore[reportPrivateUsage]
+
+    listed_payload = {
+        "rust-suites": {
+            "bad": "skip",
+            "unknown": {"package-name": "other", "binary-path": str(lib_bin)},
+            "missing-bin": {
+                "package-name": "core-rs",
+                "binary-path": str(tmp_path / "gone"),
+            },
+            "valid": {
+                "package-name": "core-rs",
+                "kind": "lib",
+                "binary-name": "core-rs",
+                "binary-path": str(lib_bin),
+                "testcases": "not-dict",
+            },
+        }
+    }
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda *a, **kw: SimpleNamespace(
+            code=0, stdout=json.dumps(listed_payload), stderr=""
+        ),
+    )
+    suites = _steps._list_test_suites(root, cargo, (), {}, crate_map)  # pyright: ignore[reportPrivateUsage]
+    assert len(suites) == 1 and suites[0].testcases == ()
+
+    # _profdata_functions & _match_profdatas_to_suites
+    monkeypatch.setattr(
+        footman, "run", lambda *a, **kw: SimpleNamespace(code=1, stdout="", stderr="")
+    )
+    assert (
+        _steps._profdata_functions(root, profdata_bin, tmp_path / "x.profdata") == set()
+    )  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda *a, **kw: SimpleNamespace(
+            code=0,
+            stdout=(
+                "Counters:\n"
+                "  :\n"
+                "  file.rs:_ZN4core3add17h0123456789abcdefE:\n"
+                "  _RNvCs1_4core5scale:\n"
+                "  Hash: 0x1\n"
+            ),
+            stderr="",
+        ),
+    )
+    funcs = _steps._profdata_functions(root, profdata_bin, tmp_path / "x.profdata")  # pyright: ignore[reportPrivateUsage]
+    assert funcs == {"core::add", "core::scale"}
+
+    assert _steps._match_profdatas_to_suites(root, profdata_bin, [], suites) == []  # pyright: ignore[reportPrivateUsage]
+    p1, p2 = tmp_path / "p1.profdata", tmp_path / "p2.profdata"
+    assert _steps._match_profdatas_to_suites(root, profdata_bin, [p1], [suites[0]]) == [  # pyright: ignore[reportPrivateUsage]
+        (suites[0], p1)
+    ]
+
+    # When 2 profdatas compete with 3 suites, highest score wins
+    s_lib = _steps._TestSuite(pkg, "lib", "core-rs", lib_bin, ("t_lib",))
+    s_alpha = _steps._TestSuite(pkg, "test", "alpha", alpha_bin, ("runs_alpha",))
+    s_extra = _steps._TestSuite(pkg, "test", "beta", alpha_bin, ("runs_beta",))
+
+    def fake_show(argv: list[str], **kw: object) -> SimpleNamespace:
+        del kw
+        if str(p1) in argv:
+            return SimpleNamespace(
+                code=0, stdout="Counters:\n  alpha::runs_alpha:\n", stderr=""
+            )
+        return SimpleNamespace(
+            code=0, stdout="Counters:\n  core_rs::t_lib:\n", stderr=""
+        )
+
+    monkeypatch.setattr(footman, "run", fake_show)
+    paired = _steps._match_profdatas_to_suites(  # pyright: ignore[reportPrivateUsage]
+        root, profdata_bin, [p1, p2], [s_lib, s_alpha, s_extra]
+    )
+    assert {s.binary_name: p for s, p in paired} == {"alpha": p1, "core-rs": p2}
+
+    # _run_cxxfilt failure & success
+    monkeypatch.setattr(
+        footman, "run", lambda *a, **kw: SimpleNamespace(code=1, stdout="", stderr="")
+    )
+    assert _steps._run_cxxfilt(cxxfilt_bin, ["_Z1fv"]) == ["_Z1fv"]  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda *a, **kw: SimpleNamespace(code=0, stdout="f()\n", stderr=""),
+    )
+    assert _steps._run_cxxfilt(cxxfilt_bin, ["_Z1fv"]) == ["f()"]  # pyright: ignore[reportPrivateUsage]
+
+    # _export_suite_readings failure & kind != "test"
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda *a, **kw: SimpleNamespace(code=3, stdout="", stderr="boom"),
+    )
+    with pytest.raises(Failed, match="llvm-cov export exited 3"):
+        _steps._export_suite_readings(root, cov_bin, cxxfilt_bin, s_lib, p1)  # pyright: ignore[reportPrivateUsage]
+
+    # _collect_rust_coverage: missing profraw refuses; empty writes empty part;
+    # doc_raws merges both matched lib and unmatched lib
+    profraw_dir = root / _steps.PROFRAW_REL
+    doc_dir = profraw_dir / "doctests"
+    profraw_dir.mkdir(parents=True, exist_ok=True)
+    doc_dir.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(_steps, "_list_test_suites", lambda *a: [s_lib])
+    with pytest.raises(Failed, match=r"cargo nextest run left no \.profraw"):
+        _steps._collect_rust_coverage(  # pyright: ignore[reportPrivateUsage]
+            root,
+            (pkg,),
+            cargo,
+            (),
+            {},
+            profraw_dir,
+            doc_dir,
+            profdata_bin,
+            cov_bin,
+            None,
+        )
+
+    s_empty = _steps._TestSuite(pkg, "lib", "core-rs", lib_bin, ())
+    monkeypatch.setattr(_steps, "_list_test_suites", lambda *a: [s_empty])
+    _steps._collect_rust_coverage(  # pyright: ignore[reportPrivateUsage]
+        root, (pkg,), cargo, (), {}, profraw_dir, doc_dir, profdata_bin, cov_bin, None
+    )
+    assert (
+        root / ".workshop" / "coverage" / "parts" / "llvm-cov" / "packages-core-rs.json"
+    ).is_file()
+
+    # Now with doc_raws + unmatched lib suite + matched alpha integration suite
+    (doc_dir / "1-doc.profraw").write_text("", encoding="utf-8")
+    (profraw_dir / "1-sig1.profraw").write_text("", encoding="utf-8")
+    monkeypatch.setattr(_steps, "_list_test_suites", lambda *a: [s_lib, s_alpha])
+    monkeypatch.setattr(_steps, "_merge_profraws", lambda r, pb, raws, out: out)
+    monkeypatch.setattr(
+        _steps,
+        "_match_profdatas_to_suites",
+        lambda r, pb, pds, suites_in: [(s_lib, p1), (s_alpha, p2)],
+    )
+    cov_json = json.dumps(
+        {
+            "data": [
+                {
+                    "files": [
+                        {
+                            "filename": str(
+                                (pkg.directory / "src" / "lib.rs").resolve()
+                            ),
+                            "segments": [[1, 1, 1, True, True, False]],
+                            "branches": [],
+                        }
+                    ],
+                    "functions": [],
+                }
+            ]
+        }
+    )
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda *a, **kw: SimpleNamespace(code=0, stdout=cov_json, stderr=""),
+    )
+    _steps._collect_rust_coverage(  # pyright: ignore[reportPrivateUsage]
+        root,
+        (pkg,),
+        cargo,
+        (),
+        {},
+        profraw_dir,
+        doc_dir,
+        profdata_bin,
+        cov_bin,
+        cxxfilt_bin,
+    )
+
+    # Also cover doc_raws absent (518->541) and unmatched lib with doc_raws (533-538)
+    monkeypatch.setattr(
+        _steps,
+        "_match_profdatas_to_suites",
+        lambda r, pb, pds, suites_in: [(s_alpha, p1)],
+    )
+    _steps._collect_rust_coverage(  # pyright: ignore[reportPrivateUsage]
+        root, (pkg,), cargo, (), {}, profraw_dir, doc_dir, profdata_bin, cov_bin, None
+    )
+    _steps._collect_rust_coverage(  # pyright: ignore[reportPrivateUsage]
+        root,
+        (pkg,),
+        cargo,
+        (),
+        {},
+        profraw_dir,
+        profraw_dir / "no-doctests",
+        profdata_bin,
+        cov_bin,
+        None,
+    )
+
+    # run_nextest: shard>1 skips doc, PATH deduplication, run failure, doc failure
+    monkeypatch.setattr(rust, "resolve_rust_tool", lambda r, b: cargo)
+    monkeypatch.setattr(_steps, "_resolve_cargo_nextest", lambda r: nextest_bin)
+    monkeypatch.setattr(rust, "rust_env", lambda r: {"PATH": str(nextest_bin.parent)})
+    monkeypatch.setattr(_steps, "_check_llvm_rust_compatibility", lambda r: None)
+    monkeypatch.setattr(
+        _steps,
+        "_resolve_llvm_tool",
+        lambda r, b, required=True: (
+            profdata_bin
+            if b == "llvm-profdata"
+            else (cov_bin if b == "llvm-cov" else None)
+        ),
+    )
+    monkeypatch.setattr(_steps, "ci_run", lambda: None)
+    monkeypatch.setattr(_steps, "_collect_rust_coverage", lambda *a: None)
+
+    monkeypatch.setattr(
+        footman, "run", lambda *a, **kw: SimpleNamespace(code=0, stdout="", stderr="")
+    )
+    _steps.run_nextest(PhaseContext(root=root, packages=(pkg,), shard=Shard(2, 2)))
+
+    # nextest failure
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda *a, **kw: SimpleNamespace(code=5, stdout="", stderr="fail"),
+    )
+    with pytest.raises(Failed, match="cargo nextest run exited 5"):
+        _steps.run_nextest(PhaseContext(root=root, packages=(pkg,)))
+
+    # doctest failure on shard 1 when measured=True
+    def doc_fails(argv: list[str], **kw: object) -> SimpleNamespace:
+        del kw
+        if "--doc" in argv:
+            return SimpleNamespace(code=7, stdout="", stderr="docfail")
+        return SimpleNamespace(code=0, stdout="", stderr="")
+
+    monkeypatch.setattr(footman, "run", doc_fails)
+    with pytest.raises(Failed, match="cargo test --doc exited 7"):
+        _steps.run_nextest(PhaseContext(root=root, packages=(pkg,)))

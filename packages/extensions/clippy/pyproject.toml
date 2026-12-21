@@ -19,13 +19,13 @@ classifiers = [
 ]
 dependencies = [
     "livery-extensions-rust>=0.1.0,<0.2.0a0",
-    "livery-footman>=0.66.0,<0.67.0a0",
-    "livery-workshop>=0.21.1,<0.22.0a0",
+    "livery-footman>=0.67.0,<0.68.0a0",
+    "livery-workshop>=0.22.0,<0.23.0a0",
 ]
 
 [project.optional-dependencies]
 test = [
-    "livery-toolroom-env>=0.5.2,<0.6.0a0",
+    "livery-toolroom-env>=0.5.3,<0.6.0a0",
 ]
 
 [project.urls]

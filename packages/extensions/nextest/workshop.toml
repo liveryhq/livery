@@ -8,12 +8,12 @@ description = "cargo-nextest as a check of the livery workshop: partitioned Rust
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.21.1"
+floor = "0.22.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.66.0"
+floor = "0.67.0"
 
 [[depends]]
 path = "packages/extensions/rust"
@@ -21,9 +21,14 @@ kind = "runtime"
 floor = "0.1.0"
 
 [[depends]]
+path = "packages/extensions/coverage"
+kind = "runtime"
+floor = "0.7.0"
+
+[[depends]]
 path = "packages/toolroom-env"
 kind = "test"
-floor = "0.5.2"
+floor = "0.5.3"
 
 [[depends]]
 path = "packages/extensions/rustfmt"
@@ -38,12 +43,12 @@ floor = "0.1.0"
 [[depends]]
 path = "packages/extensions/python"
 kind = "test"
-floor = "0.6.1"
+floor = "0.7.0"
 
 [[depends]]
 path = "packages/extensions/pytest"
 kind = "test"
-floor = "0.7.0"
+floor = "0.8.0"
 
 [coverage]
 floor = 100

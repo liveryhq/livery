@@ -57,9 +57,7 @@ Repository = "https://github.com/liveryhq/livery"
 coverage = "livery.extensions.coverage"
 
 [tool.uv.build-backend]
-# PEP 420 namespace: the importable package is livery.extensions.coverage,
-# which has no __init__.py, and there is no livery/__init__.py anywhere
-# in this repository. The flag lets uv ship a package with no
-# __init__.py.
+# PEP 420 namespace ancestors (`livery` and `livery.extensions` have no
+# `__init__.py`; never create `livery/__init__.py`).
 module-name = "livery.extensions.coverage"
 namespace = true

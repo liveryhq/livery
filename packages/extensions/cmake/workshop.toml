@@ -29,10 +29,10 @@ path = "packages/git"
 kind = "runtime"
 floor = "0.7.1"
 
-# The suite judges the native parts and floors with coverage's code.
+# Native coverage readings and part-writing live in coverage.
 [[depends]]
 path = "packages/extensions/coverage"
-kind = "test"
+kind = "runtime"
 floor = "0.7.0"
 
 # The suite mounts a workspace whose packages list nanobind.
