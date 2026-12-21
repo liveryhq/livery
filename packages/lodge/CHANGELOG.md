@@ -2,6 +2,18 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.2.0] - 2026-12-21
+
+### Added
+
+- Enforce single global run-mode spelling and annotate task effects by @willemkokke
+- Compile workflows via livery-ci, add dynamic plan/static/test, and raise forge to 100% coverage by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+
+### Changed
+
+- Raise toolroom and lodge coverage to 100% by @willemkokke
+
 ## [0.1.1] - 2026-12-17
 
 ### Fixed
