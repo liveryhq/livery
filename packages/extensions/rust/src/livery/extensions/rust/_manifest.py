@@ -79,10 +79,8 @@ def crate_name_of(package: Package) -> str:
     if crate_dir is None:
         return package.name
     pkg_tbl = _read_cargo_toml(package.root, crate_dir).get("package")
-    if isinstance(pkg_tbl, dict):
-        raw_name = pkg_tbl.get("name")
-        if isinstance(raw_name, str):
-            return raw_name
+    if isinstance(pkg_tbl, dict) and isinstance(raw_name := pkg_tbl.get("name"), str):
+        return raw_name
     return package.name
 
 
@@ -101,10 +99,10 @@ def current_version(package: Package) -> str:
     if isinstance(ver, dict) and ver.get("workspace") is True:
         root_data = _read_cargo_toml(package.root, package.root)
         ws_pkg = (root_data.get("workspace") or {}).get("package")
-        if isinstance(ws_pkg, dict):
-            ws_ver = ws_pkg.get("version")
-            if isinstance(ws_ver, str):
-                return ws_ver
+        if isinstance(ws_pkg, dict) and isinstance(
+            ws_ver := ws_pkg.get("version"), str
+        ):
+            return ws_ver
     return ""
 
 
@@ -138,10 +136,8 @@ def executables(package: Package) -> tuple[str, ...]:
     bins = data.get("bin")
     if isinstance(bins, list):
         for item in bins:
-            if isinstance(item, dict):
-                bin_name = item.get("name")
-                if isinstance(bin_name, str):
-                    names.append(bin_name)
+            if isinstance(item, dict) and isinstance(bin_name := item.get("name"), str):
+                names.append(bin_name)
     if autobins:
         if (crate_dir / "src" / "main.rs").is_file() and pkg_name not in names:
             names.append(pkg_name)
