@@ -265,6 +265,9 @@ def test_uv_external_lock_hash_ignores_internal_workspace_member_changes() -> No
 def test_destination_build_task_and_extension_delta_narrow_to_platform_neutral(
     tmp_path: Path,
 ) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("cloudflare", "python")
     root, _seed = _workspace(tmp_path)
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["cloudflare"]\n\n'

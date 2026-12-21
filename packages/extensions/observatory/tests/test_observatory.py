@@ -40,6 +40,91 @@ from livery.extensions.observatory._tasks import (
 from livery.footman import Failed
 from livery.workshop import METRICS_SERIES, QUEUE_BATCHES, state_store
 
+_STUB_EXTENSION_TOMLS: dict[str, tuple[str, str]] = {
+    "python": (
+        "python_stub",
+        '[extension]\ndescription = "python stub"\napi-version = 1\n'
+        "[phases.build.python]\n"
+        'main = "acme_obs_stub.python_stub._steps:noop"\n'
+        'scope = "package"\n',
+    ),
+    "coverage": (
+        "coverage_stub",
+        '[extension]\ndescription = "coverage stub"\napi-version = 1\n'
+        '[contract.root.coverage]\ntypes = ["table"]\ndoc = "coverage"\n'
+        '[contract.root.coverage.floor]\ntypes = ["number", "str"]\ndoc = "floor"\n'
+        '[contract.package.coverage]\ntypes = ["table"]\ndoc = "coverage"\n'
+        '[contract.package.coverage.floor]\ntypes = ["number", "str"]\ndoc = "floor"\n',
+    ),
+    "queue": (
+        "queue_stub",
+        '[extension]\ndescription = "queue stub"\napi-version = 1\n'
+        '[contract.root.queue]\ntypes = ["table"]\ndoc = "queue"\n'
+        '[contract.root.queue.mode]\ntypes = ["str"]\ndoc = "mode"\n'
+        '[contract.root.queue.max-batch-size]\ntypes = ["int"]\ndoc = "max"\n'
+        '[contract.root.queue.batch-window-seconds]\ntypes = ["int"]\ndoc = "win"\n',
+    ),
+    "toolroom-registry": (
+        "toolroom_registry_stub",
+        '[extension]\ndescription = "toolroom-registry stub"\napi-version = 1\n'
+        '[contract.root.toolroom-publish]\ntypes = ["table"]\ndoc = "publish"\n'
+        '[contract.root.toolroom-publish.bucket]\ntypes = ["str"]\ndoc = "b"\n'
+        '[contract.root.toolroom-publish.account-id]\ntypes = ["str"]\ndoc = "a"\n'
+        '[contract.root.toolroom-publish.keys]\ntypes = ["str"]\ndoc = "k"\n'
+        '[contract.root.toolroom-publish.index-url]\ntypes = ["str"]\ndoc = "u"\n',
+    ),
+}
+
+
+@pytest.fixture(autouse=True)
+def _stub_missing_extensions(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Register minimal fake declarations in isolated wheel runs lacking siblings."""
+    import functools
+    import importlib
+    from importlib.metadata import EntryPoint
+
+    from livery.footman import (
+        _entries,  # pyright: ignore[reportPrivateUsage]
+        installed_entry_points,
+    )
+    from livery.workshop import _contract_keys, _extensions, _phases, _queries
+    from livery.workshop._contract import forget_contracts
+
+    missing = [
+        ext for ext in _STUB_EXTENSION_TOMLS if not _extensions.ships_declaration(ext)
+    ]
+    if not missing:
+        return
+    site = tmp_path_factory.mktemp("obs_ext_stubs")
+    (site / "acme_obs_stub").mkdir(parents=True, exist_ok=True)
+    fakes: list[EntryPoint] = []
+    for ext in missing:
+        mod_name, toml_text = _STUB_EXTENSION_TOMLS[ext]
+        pkg_dir = site / "acme_obs_stub" / mod_name
+        pkg_dir.mkdir(exist_ok=True)
+        (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+        (pkg_dir / "_steps.py").write_text(
+            "def noop(ctx):\n    del ctx\n", encoding="utf-8"
+        )
+        (pkg_dir / "extension.toml").write_text(toml_text, encoding="utf-8")
+        fakes.append(EntryPoint(ext, f"acme_obs_stub.{mod_name}", _extensions.GROUP))
+    monkeypatch.syspath_prepend(str(site))
+    importlib.invalidate_caches()
+    scanned = tuple(installed_entry_points())
+    monkeypatch.setattr(_entries, "_scan", lambda: (*scanned, *fakes))
+    monkeypatch.setattr(_entries, "_SCAN", None)
+    for module, attr in (
+        (_contract_keys, "declarations"),
+        (_phases, "declared_phases"),
+        (_queries, "declared_queries"),
+    ):
+        monkeypatch.setattr(
+            module, attr, functools.cache(getattr(module, attr).__wrapped__)
+        )
+    forget_contracts()
+
 
 def _make_workspace(
     tmp_path: Path,

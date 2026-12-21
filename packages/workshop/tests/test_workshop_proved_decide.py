@@ -793,7 +793,7 @@ def test_platform_independent_desk_reuses_linux_ci_proved_rows(
 
 def test_installed_platform_independent_step_declarations() -> None:
     """OS-independent steps opt into platform-independent; host steps stay false."""
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import installed_declaration, ships_declaration
 
     # Built-in steps in workshop base.
     assert _steps.step_for("drift.check").platform_independent is True
@@ -842,6 +842,8 @@ def test_installed_platform_independent_step_declarations() -> None:
         },
     }
     for ext, checks in expected.items():
+        if not ships_declaration(ext):
+            continue
         decl = installed_declaration(ext)
         assert decl is not None, ext
         by_name = {rec.name: rec for recs in decl.phases.values() for rec in recs}

@@ -1300,6 +1300,11 @@ def test_root_config_files_scoped_to_owning_extension_and_ignore_governance_pins
     tmp_path: Path,
 ) -> None:
     """Extension-owned root configs scope to owners; pins/taplo invalidate nothing."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed(
+        "basedpyright", "mypy", "pyrefly", "pytest", "python", "ruff", "ty"
+    )
     _, clone = _make_scale_workspace(tmp_path)
     (clone / "workshop.toml").write_text(
         '[workspace]\nname = "acme"\n'
@@ -1411,6 +1416,9 @@ def test_root_config_files_scoped_to_owning_extension_and_ignore_governance_pins
 def test_installed_single_package_steps_set_reads_dependencies_false() -> None:
     """Installed ruff and clang-format opt out of upstream deps; others fail closed."""
     from livery.workshop._extensions import installed_declaration
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("ruff", "clang-format", "mkdocstrings", "clang-tidy")
 
     ruff_decl = installed_declaration("ruff")
     assert ruff_decl is not None

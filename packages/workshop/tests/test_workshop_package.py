@@ -201,7 +201,7 @@ def test_the_workshop_ships_no_pytest_plugins_or_pytest_imports() -> None:
     ]
     assert workshop_pytest11 == []
 
-    source_dir = Path(workshop_module.__file__).parents[2]
+    source_dir = Path(workshop_module.__file__).parent
     for py_file in sorted(source_dir.rglob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
