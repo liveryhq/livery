@@ -1,5 +1,5 @@
 ---
-export type SiteSection = "home" | "start" | "tools" | "extensions" | "examples";
+export type SiteSection = "home" | "start" | "tools" | "extensions" | "examples" | "observatory";
 
 interface Props {
   active: SiteSection;
@@ -13,6 +13,7 @@ const navStartHref = onMainHost ? "/start/" : "https://livery.sh/start/";
 const navToolsHref = active === "tools" ? "/" : "https://tools.livery.sh/";
 const navExtensionsHref = active === "extensions" ? "/" : "https://extensions.livery.sh/";
 const navExamplesHref = active === "examples" ? "/" : "https://examples.livery.sh/";
+const navObservatoryHref = active === "observatory" ? "/" : "https://observatory.livery.sh/";
 const navDocsHref = "https://docs.livery.sh/";
 const sectionLabel = active === "home" ? null : active;
 ---
@@ -42,6 +43,7 @@ const sectionLabel = active === "home" ? null : active;
       <a href={navToolsHref} aria-current={active === "tools" ? "page" : undefined}>Tools</a>
       <a href={navExtensionsHref} aria-current={active === "extensions" ? "page" : undefined}>Extensions</a>
       <a href={navExamplesHref} aria-current={active === "examples" ? "page" : undefined}>Examples</a>
+      <a href={navObservatoryHref} aria-current={active === "observatory" ? "page" : undefined}>Observatory</a>
       <a href={navDocsHref}>Docs &#8599;</a>
     </nav>
 

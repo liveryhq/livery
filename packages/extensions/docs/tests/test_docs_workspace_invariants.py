@@ -142,6 +142,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "extensions/mkdocstrings": "workshop.extensions.mkdocstrings",
         "extensions/mypy": "workshop.extensions.mypy",
         "extensions/nanobind": "workshop.extensions.nanobind",
+        "extensions/observatory": "workshop.extensions.observatory",
         "extensions/pages": "workshop.extensions.pages",
         "extensions/pyrefly": "workshop.extensions.pyrefly",
         "extensions/pytest": "workshop.extensions.pytest",

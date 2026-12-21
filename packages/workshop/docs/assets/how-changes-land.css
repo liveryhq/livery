@@ -1,0 +1,78 @@
+/* Interactive 'How a Change Reaches main' flowchart styling for MkDocs Material */
+.hcl-root {
+  --hcl-bg: var(--md-default-bg-color, #faf9f6);
+  --hcl-card: var(--md-code-bg-color, #ffffff);
+  --hcl-fg: var(--md-default-fg-color, #141413);
+  --hcl-muted: var(--md-default-fg-color--light, #666666);
+  --hcl-border: var(--md-default-fg-color--lightest, rgba(128, 128, 128, 0.28));
+  --hcl-pri: var(--md-primary-fg-color, #2563eb);
+  --hcl-ok: #16a34a;
+  --hcl-warn: #d97706;
+  --hcl-err: #dc2626;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  font-size: 13px;
+  margin-top: 0.75rem;
+}
+[data-md-color-scheme="slate"] .hcl-root {
+  --hcl-pri: #60a5fa;
+  --hcl-ok: #4ade80;
+  --hcl-warn: #fbbf24;
+  --hcl-err: #f87171;
+}
+.hcl-card {
+  background: var(--hcl-card);
+  border: 1px solid var(--hcl-border);
+  border-radius: 10px;
+  padding: 0.85rem 1rem;
+}
+.hcl-card-flush { padding: 0; overflow: hidden; }
+.hcl-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: space-between; gap: 0.6rem;
+}
+.hcl-badges, .hcl-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }
+.hcl-pill {
+  padding: 0.22rem 0.6rem; border-radius: 6px; border: 1px solid var(--hcl-border);
+  font-family: var(--md-code-font-family, ui-monospace, monospace); font-size: 12px;
+}
+.hcl-pill-pri { border-color: var(--hcl-pri); color: var(--hcl-pri); font-weight: 600; }
+.hcl-btn {
+  padding: 0.28rem 0.65rem; border-radius: 6px; border: 1px solid var(--hcl-border);
+  background: var(--hcl-bg); color: var(--hcl-fg); cursor: pointer; font-size: 12px;
+}
+.hcl-btn:hover { border-color: var(--hcl-pri); }
+.hcl-btn-active { background: var(--hcl-pri); color: #ffffff; border-color: var(--hcl-pri); font-weight: 600; }
+[data-md-color-scheme="slate"] .hcl-btn-active { color: #0b1120; }
+.hcl-presets {
+  display: flex; gap: 0.4rem; overflow-x: auto; padding: 0.55rem 0 0.2rem;
+}
+.hcl-presets .hcl-btn { white-space: nowrap; }
+.hcl-dials {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0.55rem; padding-top: 0.65rem; margin-top: 0.5rem; border-top: 1px solid var(--hcl-border);
+}
+.hcl-dials.hcl-hidden { display: none; }
+.hcl-field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.hcl-field span { color: var(--hcl-muted); font-weight: 600; }
+.hcl-field select {
+  padding: 0.28rem 0.45rem; border-radius: 6px; border: 1px solid var(--hcl-border);
+  background: var(--hcl-bg); color: var(--hcl-fg); font-size: 12.5px;
+}
+.hcl-legend-bar { padding: 0.55rem 0.85rem; border-bottom: 1px solid var(--hcl-border); font-size: 12px; }
+.hcl-legend { display: flex; flex-wrap: wrap; gap: 0.9rem; color: var(--hcl-muted); }
+.hcl-sw { display: inline-block; width: 12px; height: 9px; border-radius: 2px; border: 2px solid currentColor; vertical-align: middle; margin-right: 3px; }
+.hcl-sw-ok { color: var(--hcl-ok); }
+.hcl-sw-pri { color: var(--hcl-pri); }
+.hcl-sw-warn { color: var(--hcl-warn); }
+.hcl-sw-err { color: var(--hcl-err); }
+.hcl-muted { color: var(--hcl-muted); }
+.hcl-viewport { overflow-x: auto; background: var(--hcl-bg); cursor: grab; user-select: none; touch-action: pan-x pan-y; }
+.hcl-viewport svg { width: 100%; height: auto; display: block; min-width: 1020px; }
+@keyframes hclMarch { to { stroke-dashoffset: -28; } }
+.hcl-edge-anim { stroke-dasharray: 8 6; animation: hclMarch 0.9s linear infinite; }
+.hcl-node { cursor: pointer; transition: opacity 150ms ease; }
+.hcl-node:hover .hcl-shape { stroke-width: 2.8px; }
+.hcl-bottom-grid { display: grid; grid-template-columns: 1fr; gap: 0.75rem; }
+@media (min-width: 960px) { .hcl-bottom-grid { grid-template-columns: 7fr 5fr; } }

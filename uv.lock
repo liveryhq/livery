@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -29,6 +29,7 @@ members = [
     "livery-extensions-mkdocstrings",
     "livery-extensions-mypy",
     "livery-extensions-nanobind",
+    "livery-extensions-observatory",
     "livery-extensions-pages",
     "livery-extensions-pyrefly",
     "livery-extensions-pytest",
@@ -89,7 +90,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
+    { name = "pycparser", marker = "(python_full_version < '3.15' and implementation_name != 'PyPy') or (implementation_name != 'PyPy' and platform_python_implementation != 'PyPy')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -755,7 +756,6 @@ wheels = [
 name = "livery"
 version = "0.0.1"
 source = { virtual = "." }
-default-groups = ["dev", "docs"]
 
 [package.dev-dependencies]
 dev = [
@@ -779,6 +779,7 @@ dev = [
     { name = "livery-extensions-mkdocstrings", extra = ["test"] },
     { name = "livery-extensions-mypy" },
     { name = "livery-extensions-nanobind" },
+    { name = "livery-extensions-observatory" },
     { name = "livery-extensions-pages" },
     { name = "livery-extensions-pyrefly" },
     { name = "livery-extensions-pytest" },
@@ -834,6 +835,7 @@ dev = [
     { name = "livery-extensions-mkdocstrings", extras = ["test"], editable = "packages/extensions/mkdocstrings" },
     { name = "livery-extensions-mypy", editable = "packages/extensions/mypy" },
     { name = "livery-extensions-nanobind", editable = "packages/extensions/nanobind" },
+    { name = "livery-extensions-observatory", editable = "packages/extensions/observatory" },
     { name = "livery-extensions-pages", editable = "packages/extensions/pages" },
     { name = "livery-extensions-pyrefly", editable = "packages/extensions/pyrefly" },
     { name = "livery-extensions-pytest", editable = "packages/extensions/pytest" },
@@ -1322,6 +1324,25 @@ requires-dist = [
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
+
+[[package]]
+name = "livery-extensions-observatory"
+version = "0.1.0"
+source = { editable = "packages/extensions/observatory" }
+dependencies = [
+    { name = "livery-ci" },
+    { name = "livery-footman" },
+    { name = "livery-git" },
+    { name = "livery-workshop" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livery-ci", editable = "packages/ci" },
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-git", editable = "packages/git" },
+    { name = "livery-workshop", editable = "packages/workshop" },
+]
 
 [[package]]
 name = "livery-extensions-pages"

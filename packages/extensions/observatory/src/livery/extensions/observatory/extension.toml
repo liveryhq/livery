@@ -1,0 +1,61 @@
+# The observatory extension: compiles a live static dashboard and rolling
+# state-store index for recent CI runs, parallel runner shards, merge queue
+# batches, paid-tier runner time/cost savings, and schedule health.
+# Read at every mount; its verbs arrive through its plugin.
+
+[extension]
+description = "Live project CI, merge queue, runner cost, and schedule health observatory: compiles static web dashboards and rolling ref indexes from workshop state-store telemetry."
+tags = ["workflow", "testing", "deploy", "web"]
+api-version = 1
+plugin = "livery.extensions.observatory"
+
+[contract.root.observatory]
+types = ["table"]
+doc = "settings for the workspace CI, merge queue, and runner cost observatory"
+
+[contract.root.observatory.enabled]
+types = ["bool"]
+doc = "whether Observatory index updates and static site builds are enabled; true when absent"
+
+[contract.root.observatory.output]
+types = ["str"]
+doc = "output directory for `fm observatory.build`; \".workshop/observatory/dist\" when absent"
+
+[contract.root.observatory.window]
+types = ["int"]
+doc = "maximum recent CI run records included in the Observatory snapshot (integer >= 1); 25 when absent"
+
+[contract.root.observatory.title]
+types = ["str"]
+doc = "optional display title override for the Observatory header; defaults to the repository slug"
+
+[contract.root.observatory.oauth-client-id]
+types = ["str"]
+doc = "optional GitHub OAuth client ID enabling browser sign-in for queue and workflow dispatches"
+
+[contract.root.observatory.rates]
+types = ["table"]
+doc = "per-minute runner rate card (USD) used to compute paid-tier equivalent cost and narrowing savings"
+
+[contract.root.observatory.rates.linux]
+types = ["number"]
+doc = "per-minute Linux runner rate in USD; 0.006 when absent"
+
+[contract.root.observatory.rates.windows]
+types = ["number"]
+doc = "per-minute Windows runner rate in USD; 0.010 when absent"
+
+[contract.root.observatory.rates.macos]
+types = ["number"]
+doc = "per-minute macOS runner rate in USD; 0.062 when absent"
+
+# Update the rolling `refs/workshop/observatory/index` JSON summary after
+# `ci.metrics.collect` and `ci.verdict` in the gate job (fails open on
+# read-only fork runs).
+[ci.jobs.pull-request.gate]
+entries = ["observatory.index"]
+
+# Register `observatory/index` on the state store so `fm store.ls` and the
+# janitor recognise and bound it.
+[queries]
+"store.series" = "livery.extensions.observatory._snapshot:store_series"

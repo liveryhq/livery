@@ -37,7 +37,10 @@ kind = "runtime"
 floor = "0.5.2"
 
 [docs]
-extra-css = ["assets/workshop.css"]
+extra-css = ["assets/workshop.css", "assets/how-changes-land.css"]
+extra-javascript = [
+    { path = "assets/how-changes-land.js", type = "module", defer = true },
+]
 coverage = [
     { label = "Python", path = "htmlcov" },
     { label = "Native (fixture)", path = "tests/fixtures/native-htmlcov" },

@@ -50,6 +50,10 @@ extensions = [
     "mkdocstrings",
     # The type checker on every platform, configured by the root mypy.ini.
     "mypy",
+    # Live project CI, merge queue, runner cost, and schedule health
+    # observatory, deployed to https://observatory.livery.sh/, in
+    # livery-extensions-observatory.
+    "observatory",
     # GitHub Pages and GitLab Pages site-hosting destination, in a
     # distribution of its own, livery-extensions-pages.
     "pages",
@@ -233,6 +237,23 @@ inputs = [
 script = "livery-sh"
 compatibility-date = "2026-12-06"
 not-found-handling = "none"
+
+# Live CI, merge queue, runner cost, and schedule health observatory
+# (https://observatory.livery.sh/).
+[[destinations.site]]
+name = "observatory"
+provider = "cloudflare-workers"
+path = ".workshop/observatory/dist"
+build-task = "observatory.build"
+inputs = [
+    "packages/extensions/observatory/**",
+    ".github/workflows/*.yml",
+]
+
+[destinations.site.options]
+script = "observatory-livery-sh"
+compatibility-date = "2026-12-06"
+not-found-handling = "single-page-application"
 
 # Verified tool index frontend (https://tools.livery.sh/).
 # delete-stale stays false so signed pointer.json, keys.json, and objects/sha256/*
