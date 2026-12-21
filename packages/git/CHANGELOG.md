@@ -9,6 +9,20 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.7.1] - 2026-12-21
+
+### Added
+
+- Add dry-run write fences, SSH footman.run routing, and offline AST task-effect disprover by @willemkokke
+- Fix fail-fast cancellation, pytest patch restore, and Windows kill-zero probes by @willemkokke
+- Memoise coverage carry diffs and batch stale blob fetches by @willemkokke
+- CI speed Wave 2 (P2, P4, P6, P7) by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+
+### Changed
+
+- Keep footman, workshop, and git __init__.py out of unrelated test ItemReadSets by @willemkokke
+
 ## [0.7.0] - 2026-12-17
 
 ### Added
