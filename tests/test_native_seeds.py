@@ -48,6 +48,16 @@ def _supplied() -> bool:
         return False
 
 
+def _tidy_supplied() -> bool:
+    try:
+        return all(
+            runner.opts(nofail=True, recorded=False)("--version").code == 0
+            for runner in (tools.clang_tidy, tools.cmake, tools.ninja)
+        )
+    except (OSError, tools.ToolError):
+        return False
+
+
 @pytest.mark.parametrize(
     ("template", "listed", "name"),
     [
@@ -128,6 +138,9 @@ def test_a_tidy_finding_in_a_seeded_member_turns_the_gate_red(
     from livery.workshop._composition import closure
     from livery.workshop._extensions import installed_declaration
     from livery.workshop._shipped_files import settle_package
+
+    if not _tidy_supplied():
+        pytest.skip("clang-tidy/cmake/ninja not supplied in toolroom on this leg")
 
     destination = tmp_path / "packages" / "native"
     seed_into(
