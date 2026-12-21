@@ -14,13 +14,6 @@ from livery.extensions.issues import (
     branch_name,
     resolve_closes,
 )
-from livery.extensions.issues import _tasks as issue_tasks
-from livery.extensions.issues._tasks import (
-    issue_close,
-    issue_create,
-    issue_show,
-    issue_stop,
-)
 from livery.footman import Failed
 from livery.footman import _compose as compose
 from livery.footman import _registry as footman_registry
@@ -30,8 +23,16 @@ from livery.forge import ForgeError, Issue
 from livery.forge.testing import FakeForge
 
 with footman_registry.capture():
+    compose.plugin("livery.extensions.issues")
     import livery.workshop._env_tasks
     import livery.workshop._graph  # noqa: F401
+from livery.extensions.issues import _tasks as issue_tasks
+from livery.extensions.issues._tasks import (
+    issue_close,
+    issue_create,
+    issue_show,
+    issue_stop,
+)
 
 _FAILURES = (SystemExit, Failed)
 
