@@ -418,9 +418,10 @@ def test_cmake_conan_environment_and_container_helpers_cover_both_modes(
     assert _consumer.conan_version(root, str(bin_dir)) == "2.35.0"
 
     # container_mounts deduplicates nested paths (parent replacing child etc.).
+    pa, pc = Path("/a"), Path("/c")
     assert (
-        _consumer.container_mounts((Path("/a"), Path("/a/b"), Path("/c/d"), Path("/c")))
-        == "-v /a:/a -v /c:/c"
+        _consumer.container_mounts((pa, Path("/a/b"), Path("/c/d"), pc))
+        == f"-v {pa}:{pa} -v {pc}:{pc}"
     )
 
     home = Home(tmp_path / "toolroom")
