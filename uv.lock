@@ -1505,7 +1505,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-rumdl"
-version = "0.0.1"
+version = "0.1.0"
 source = { editable = "packages/extensions/rumdl" }
 dependencies = [
     { name = "livery-toolroom" },
