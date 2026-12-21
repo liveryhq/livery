@@ -10,5 +10,5 @@
     "src/livery/extensions/pages/py.typed",
     "tests/test_pages_package.py"
   ],
-  "cliff.toml": "bd9940d3f61489435815d29580061d5b04246e745adb0fcd50b8506a2f24799d"
+  "cliff.toml": "952f0ea46db3dd115fc6dd45c1cb4f9994cffbf4fa9f123b1ce16f827ad31ff8"
 }

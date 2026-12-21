@@ -12,12 +12,12 @@ description = "Coding agents for the livery workshop: AGENTS.md, the delivered g
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.20.0"
+floor = "0.21.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.65.0"
+floor = "0.66.0"
 
 # The suite lists python, whose block the next sync delivers.
 [[depends]]

@@ -10,5 +10,5 @@
     "src/livery/extensions/conan/py.typed",
     "tests/test_conan_package.py"
   ],
-  "cliff.toml": "d98c1b0d726c77b942f588260221e48a515bb863ee2a180a21ff6e221622fa63"
+  "cliff.toml": "b824db87b3a90e1445a4f21eba3c4c239d7f196a3cf0ed30e2be01dfbccd4494"
 }

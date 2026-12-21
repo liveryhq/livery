@@ -10,5 +10,5 @@
     "src/livery/extensions/rumdl/py.typed",
     "tests/test_rumdl_package.py"
   ],
-  "cliff.toml": "cf5e71295db0ef330d14168713d461bbc36ede78355507cc48576f16e169261f"
+  "cliff.toml": "60c8bbe58be847935cd43256be5bea35a69105ae4ea53279e597e0ffaf5db079"
 }

@@ -154,15 +154,15 @@ def test_prepare_derives_the_bump_and_the_entry(seeds: Seeds, notes: FakeNotes) 
     version = tomllib.loads(
         (root / "packages" / "tool" / "pyproject.toml").read_text()
     )["project"]["version"]
-    assert version == "0.3.0"  # feat bumps minor pre-1.0, footman's practice
+    assert version == "0.2.1"  # feat bumps patch pre-1.0, Cargo's practice
     text = (root / "packages" / "tool" / "CHANGELOG.md").read_text()
-    assert "## [0.3.0]" in text
-    assert notes.recorded == [("0.3.0", "## [0.3.0]\n\n- what changed")]
+    assert "## [0.2.1]" in text
+    assert notes.recorded == [("0.2.1", "## [0.2.1]\n\n- what changed")]
     assert "\n\n## 0.2.0" in text  # the previous entry keeps its own block
-    verify_release(root, "packages/tool/v0.3.0")
+    verify_release(root, "packages/tool/v0.2.1")
     # The tag closes the release; only then is a re-derivation a no-op.
     _git(root, "add", "-A")
-    _git(root, "commit", "-m", "chore: release 0.3.0 (#42)")
+    _git(root, "commit", "-m", "chore: release 0.2.1 (#42)")
     _git(root, "tag", "packages/tool/v0.3.0")
     assert prepare_release(root, "packages/tool") == []
 

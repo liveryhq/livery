@@ -190,7 +190,7 @@ def test_the_python_test_requirement_refuses_without_project_and_skips_a_strange
         _FAILURES,
         match=re.escape(
             "spells its test extra in a form this edit does not take; write"
-            ' "livery-low>=1.2.0" into it by hand'
+            ' "livery-low>=1.2.0,<2.0.0a0" into it by hand'
         ),
     ):
         _python.declare_test_requirement(taken, low, "1.2.0")
@@ -209,7 +209,7 @@ def test_the_python_test_requirement_opens_the_extra_joins_it_and_writes_the_flo
     assert _python.declare_test_requirement(bare, low, "1.2.0") == ["pyproject.toml"]
     assert (bare.directory / "pyproject.toml").read_text() == (
         '[project]\nname = "livery-bare"\n\n[project.optional-dependencies]\n'
-        f'{OPENED}test = ["livery-low>=1.2.0"]\n{urls}'
+        f'{OPENED}test = ["livery-low>=1.2.0,<2.0.0a0"]\n{urls}'
     )
     # Carried already: nothing to write.
     assert _python.declare_test_requirement(bare, low, "1.2.0") == []
@@ -224,7 +224,8 @@ def test_the_python_test_requirement_opens_the_extra_joins_it_and_writes_the_flo
     _python.declare_test_requirement(other, low, "1.2.0")
     assert (other.directory / "pyproject.toml").read_text() == (
         '[project]\nname = "livery-other"\n\n[project.optional-dependencies]\n'
-        f'# Why.\ncli = ["click"]\n{OPENED}test = ["livery-low>=1.2.0"]\n{urls}'
+        f'# Why.\ncli = ["click"]\n{OPENED}'
+        f'test = ["livery-low>=1.2.0,<2.0.0a0"]\n{urls}'
     )
     # A line at another floor is replaced where it stands, and a new one
     # joins the end while the extra fits on its line.
@@ -236,13 +237,14 @@ def test_the_python_test_requirement_opens_the_extra_joins_it_and_writes_the_flo
         "python",
     )
     _python.declare_test_requirement(inline, low, "1.2.0")
-    deep = _python_member(tmp_path, "deep", '[project]\nname = "x"\n', "python")
-    _python.declare_test_requirement(inline, deep, "10.20.30")
+    deep = _python_member(tmp_path, "d", '[project]\nname = "x"\n', "python")
+    _python.declare_test_requirement(inline, deep, "1.0.0")
     assert (
         (inline.directory / "pyproject.toml")
         .read_text()
         .endswith(
-            'test = ["livery-low>=1.2.0", "pyyaml", "livery-deep>=10.20.30"]  # kept\n'
+            'test = ["livery-low>=1.2.0,<2.0.0a0", "pyyaml",'
+            ' "livery-d>=1.0.0,<2.0.0a0"]  # kept\n'
         )
     )
     # Past 88 columns the extra spreads to a line each, comments kept.
@@ -255,10 +257,10 @@ def test_the_python_test_requirement_opens_the_extra_joins_it_and_writes_the_flo
     _python.declare_test_requirement(inline, longer, "1.0.0")
     spread = (
         "test = [  # kept\n"
-        '    "livery-low>=1.2.0",\n'
+        '    "livery-low>=1.2.0,<2.0.0a0",\n'
         '    "pyyaml",\n'
-        '    "livery-deep>=10.20.30",\n'
-        '    "livery-another-sibling-with-a-long-name>=1.0.0",\n'
+        '    "livery-d>=1.0.0,<2.0.0a0",\n'
+        '    "livery-another-sibling-with-a-long-name>=1.0.0,<2.0.0a0",\n'
         "]\n"
     )
     assert (inline.directory / "pyproject.toml").read_text().endswith(spread)
@@ -267,7 +269,9 @@ def test_the_python_test_requirement_opens_the_extra_joins_it_and_writes_the_flo
     assert (
         (inline.directory / "pyproject.toml")
         .read_text()
-        .endswith(spread.replace("livery-low>=1.2.0", "livery-low>=2.0.0"))
+        .endswith(
+            spread.replace("livery-low>=1.2.0,<2.0.0a0", "livery-low>=2.0.0,<3.0.0a0")
+        )
     )
     # No floor: the name alone.
     plain = _python_member(
@@ -299,7 +303,7 @@ def test_a_test_extra_naming_the_sibling_twice_keeps_one_line_at_the_floor(
     assert (
         (spread.directory / "pyproject.toml")
         .read_text()
-        .endswith('test = [\n    "livery-low>=1.2.0",\n    "pyyaml",\n]\n')
+        .endswith('test = [\n    "livery-low>=1.2.0,<2.0.0a0",\n    "pyyaml",\n]\n')
     )
     # On one line, the same.
     inline = _python_member(
@@ -314,7 +318,7 @@ def test_a_test_extra_naming_the_sibling_twice_keeps_one_line_at_the_floor(
     assert (
         (inline.directory / "pyproject.toml")
         .read_text()
-        .endswith('test = ["livery-low>=1.2.0", "pyyaml"]\n')
+        .endswith('test = ["livery-low>=1.2.0,<2.0.0a0", "pyyaml"]\n')
     )
     # A spread extra that does not name the sibling gains it at its end.
     other = _python_member(
@@ -327,7 +331,7 @@ def test_a_test_extra_naming_the_sibling_twice_keeps_one_line_at_the_floor(
     assert (
         (other.directory / "pyproject.toml")
         .read_text()
-        .endswith('test = [\n    "pyyaml",\n    "livery-low>=1.2.0",\n]\n')
+        .endswith('test = [\n    "pyyaml",\n    "livery-low>=1.2.0,<2.0.0a0",\n]\n')
     )
 
 
@@ -354,22 +358,34 @@ def test_the_python_requirement_joins_a_list_opens_one_or_refuses_without_projec
     assert _python.declare_requirement(listed, low, "1.2.0") == ["pyproject.toml"]
     assert (listed.directory / "pyproject.toml").read_text() == (
         '[project]\nname = "livery-listed"\ndependencies = [\n'
-        '    "pyyaml",\n    "livery-low>=1.2.0",\n]\n'
+        '    "pyyaml",\n    "livery-low>=1.2.0,<2.0.0a0",\n]\n'
     )
     inline = member("inline", '[project]\nname = "livery-inline"\ndependencies = []\n')
     _python.declare_requirement(inline, low, "1.2.0")
     assert (inline.directory / "pyproject.toml").read_text() == (
         '[project]\nname = "livery-inline"\ndependencies = [\n'
-        '    "livery-low>=1.2.0",\n]\n'
+        '    "livery-low>=1.2.0,<2.0.0a0",\n]\n'
     )
     bare = member("bare", '[project]\nname = "livery-bare"\n')
     _python.declare_requirement(bare, low, "1.2.0")
-    assert '"livery-low>=1.2.0"' in (bare.directory / "pyproject.toml").read_text()
+    assert (
+        '"livery-low>=1.2.0,<2.0.0a0"'
+        in (bare.directory / "pyproject.toml").read_text()
+    )
     # Already declared, at any constraint: nothing to write.
     assert _python.declare_requirement(bare, low, "9.9.9") == []
     orphan = member("orphan", "[tool.uv]\npackage = false\n")
     with pytest.raises(_FAILURES, match="no \\[project\\] table"):
         _python.declare_requirement(orphan, low, "1.2.0")
+
+
+def test_python_caret_bound_covers_every_semver_form() -> None:
+    assert _python.python_caret_bound("1.2.3") == ">=1.2.3,<2.0.0a0"
+    assert _python.python_caret_bound("0.3.1") == ">=0.3.1,<0.4.0a0"
+    assert _python.python_caret_bound("0.3.1.dev5") == ">=0.3.1.dev5,<0.4.0a0"
+    assert _python.python_caret_bound("0.0.2") == ">=0.0.2,<0.0.3a0"
+    assert _python.python_caret_bound("0.1") == ">=0.1"
+    assert _python.python_caret_bound("0.1.x") == ">=0.1.x"
 
 
 # The one parse, and the rules an extension registers into it.

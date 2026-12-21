@@ -528,4 +528,4 @@ def test_cpp_package_builds_and_tests_each_package_type(
         text=True,
         check=False,
     )
-    assert (ran.returncode, ran.stdout) == (0, "acme-tool 0.0.0\n")
+    assert (ran.returncode, ran.stdout) == (0, "acme-tool 0.1.0\n")

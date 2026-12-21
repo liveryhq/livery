@@ -1802,6 +1802,23 @@ def _nested_contract_problems(
     return problems
 
 
+def _matches_caret_floor(constraint: str, floor: str) -> bool:
+    """Whether *constraint* declares a SemVer caret range starting at *floor*."""
+    from livery.workshop._versions import semver_caret_ceiling
+
+    compact = constraint.replace(" ", "")
+    try:
+        ceiling = semver_caret_ceiling(floor)
+    except ValueError:
+        return f">={floor}" in compact
+    return compact in (
+        f">={floor},<{ceiling}a0",
+        f"[^{floor}]",
+        floor,
+        f"^{floor}",
+    )
+
+
 def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
     """Every violation of the graph's invariants, verbatim; empty when they hold."""
     from livery.workshop import _lifecycle
@@ -1888,7 +1905,7 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
                         f" declared in the package's manifests ({dep.name} missing;"
                         f" {edge.path} holds {held})"
                     )
-                elif edge.floor and f">={edge.floor}" not in constraint:
+                elif edge.floor and not _matches_caret_floor(constraint, edge.floor):
                     problems.append(
                         f"{package.path}: the edge on {edge.path} floors at"
                         f" {edge.floor}, and the declared requirement says"
@@ -2108,7 +2125,7 @@ def inherited_floor(by_path: Mapping[str, Package], reach: set[str], dep: str) -
         if edge.path == dep and edge.floor
     ]
     if not floors:
-        return "0.0.0"
+        return "0.1.0"
     return max(floors, key=_version_key)
 
 
@@ -2266,7 +2283,7 @@ def _test_problems(
             f" package's test requirements ({dependency.name} missing;"
             f" {edge.path} holds {held}); the gate's --fix writes it"
         ]
-    if edge.floor and f">={edge.floor}" not in constraint:
+    if edge.floor and not _matches_caret_floor(constraint, edge.floor):
         return [
             f"{package.path}: the test edge on {edge.path} floors at {edge.floor},"
             " and the declared test requirement says"

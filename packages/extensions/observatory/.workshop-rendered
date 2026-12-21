@@ -10,5 +10,5 @@
     "src/livery/extensions/observatory/py.typed",
     "tests/test_observatory_package.py"
   ],
-  "cliff.toml": "815984dd853d3ec37c5ac3c247a603c8f724ab1a374ba2901dd557806e12855e"
+  "cliff.toml": "9e2c655e424ba22b225d11c5d9adf7074ea01f595457f8e70f97fe05c62d5dc3"
 }

@@ -10,5 +10,5 @@
     "src/livery/toolroom/env/py.typed",
     "tests/test_env_package.py"
   ],
-  "cliff.toml": "daf024e303dfe032f6608693730922b5c403b61ad5a6b5d566951e879e641f4a"
+  "cliff.toml": "645b1150508126e29d91f2b73a6c677519d54be3ee58c343a9d0acaa97e890a4"
 }

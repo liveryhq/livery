@@ -94,6 +94,11 @@ def prepare_release(root: Path, path: str, version: str = "") -> list[str]:
         # heading without its tag under-documents what actually
         # ships either way.
         entry_body = notes.entry(root, package, version)
+        if not entry_body:
+            entry_body = (
+                f"## [{version}]\n\n### Changed\n\n"
+                "- Raise workspace sibling dependency bounds."
+            )
     changed = workshop.stamp_package(package, root, version)
     if notes is not None:
         changed += notes.record(package, version, entry_body)

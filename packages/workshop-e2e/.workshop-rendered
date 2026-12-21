@@ -10,5 +10,5 @@
     "src/livery/workshop/e2e/py.typed",
     "tests/test_e2e_package.py"
   ],
-  "cliff.toml": "50dd7c99c15fa93c48368d6615fd634482ccea6713ae7091f3a346beb75b10b4"
+  "cliff.toml": "114b778e5a433caa2597a27c8279bb64f9c02942451b79dfccfc856e38ee4a67"
 }

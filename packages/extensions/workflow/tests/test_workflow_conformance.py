@@ -320,21 +320,21 @@ def test_direct_push_trunk_and_tag_triggered_release_from_neutral_core_blocks(
     assert latest_released(git.tags(root)) == {"packages/core": "0.1.0"}
 
     next_ver = derive_version(root, pkg)
-    assert next_ver == "0.2.0"
+    assert next_ver == "0.1.1"
 
     # Stamp package manifests via core stamp phase and cut a release tag on trunk.
     with registry.capture():
         extensions.mount_extensions(root)
     stamp_package(pkg, root, next_ver)
     _git(root, "add", "-A")
-    _git(root, "commit", "-qm", "chore(release): tag core v0.2.0")
+    _git(root, "commit", "-qm", "chore(release): tag core v0.1.1")
     tag_name = f"{pkg.path}/v{next_ver}"
     _git(root, "tag", "-a", tag_name, "-m", f"Release {pkg.name} {next_ver}")
     _git(root, "push", "-q", "origin", "main", tag_name)
 
     # Verify the tag parses via neutral core `release_tag` and is on origin.
-    assert release_tag(tag_name) == ("packages/core", "0.2.0")
-    assert latest_released(git.tags(root)) == {"packages/core": "0.2.0"}
+    assert release_tag(tag_name) == ("packages/core", "0.1.1")
+    assert latest_released(git.tags(root)) == {"packages/core": "0.1.1"}
     remote_tags = _git(bare, "tag", "--list").splitlines()
     assert tag_name in remote_tags
 

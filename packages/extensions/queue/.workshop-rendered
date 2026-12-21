@@ -10,5 +10,5 @@
     "src/livery/extensions/queue/py.typed",
     "tests/test_queue_package.py"
   ],
-  "cliff.toml": "03803e0bac4a9975a1f9b45517b893b1886451a08f5c1f7e28f94eee22c7c6ec"
+  "cliff.toml": "e2b69849c8d8d3e3ade49cb607fb93ec71c536b35d53036739162604ba0072c8"
 }

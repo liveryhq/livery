@@ -11,7 +11,7 @@ class ToolConan(ConanFile):
     """Build, test, and package the program through CMake."""
 
     name = "acme-tool"
-    version = "0.0.0"
+    version = "0.1.0"
     package_type = "application"
     settings = "os", "compiler", "build_type", "arch"
     exports_sources = "CMakeLists.txt", "src/*", "tests/*"

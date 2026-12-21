@@ -22,9 +22,9 @@ classifiers = [
 ]
 
 dependencies = [
-    "livery-footman>=0.64.0",
-    "livery-toolroom>=0.14.0",
-    "livery-workshop>=0.17.0",
+    "livery-footman>=0.66.0,<0.67.0a0",
+    "livery-toolroom>=0.15.0,<0.16.0a0",
+    "livery-workshop>=0.21.0,<0.22.0a0",
 ]
 
 [project.urls]

@@ -676,7 +676,7 @@ def test_multi_root_package_uses_package_path_in_cliff_config_and_tag(
     written = deliver(root)
     assert "  wrote apps/billing/cliff.toml" in written
     body = (billing_dir / "cliff.toml").read_text("utf-8")
-    assert 'initial_tag = "apps/billing/v0.0.0"' in body
+    assert 'initial_tag = "apps/billing/v0.1.0"' in body
     assert 'tag_pattern = "^apps/billing/v?(.+)$"' in body
     assert 'include_paths = ["apps/billing/**"]' in body
 

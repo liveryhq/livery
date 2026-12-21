@@ -10,5 +10,5 @@
     "src/livery/strongroom/py.typed",
     "tests/test_strongroom_package.py"
   ],
-  "cliff.toml": "9e438cad9395dd8320a065ed58c6558c8c578038b4860b5f573966cd26f27d0b"
+  "cliff.toml": "05a20e53e854d9ced4e729899cbd58bac79f8390eb4b41dc9d618f99dfe91ecf"
 }

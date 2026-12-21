@@ -10,5 +10,5 @@
     "src/livery/extensions/issues/py.typed",
     "tests/test_issues_package.py"
   ],
-  "cliff.toml": "a27634abf2fe317010dc2dc1e3504526c985db8a7c772c39e6df28a23fc01f0d"
+  "cliff.toml": "c877ddd750b56762e25014cc08fa9f6ea015ff45fc855d000a196a38ecff5f63"
 }

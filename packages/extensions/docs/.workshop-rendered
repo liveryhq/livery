@@ -10,5 +10,5 @@
     "src/livery/extensions/docs/py.typed",
     "tests/test_docs_package.py"
   ],
-  "cliff.toml": "061ca4ccf6938bd480be85330cb46d882f6705b16d1f5467ea74a7cb13d9e0fe"
+  "cliff.toml": "46d90639e172a0c0fd351ccd76d354f48ae3f708c297e4c26c7932768e6b69a2"
 }

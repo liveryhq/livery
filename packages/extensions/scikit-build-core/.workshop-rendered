@@ -10,5 +10,5 @@
     "src/livery/extensions/scikit/build/core/py.typed",
     "tests/test_core_package.py"
   ],
-  "cliff.toml": "048a5aaf67b0fa4543ee5931b807bc57a3cc2dd2b19497ca1739de45f5dc71c5"
+  "cliff.toml": "f404839e8796b5893a56ab7007328588c1f2d850bef2d36e6821b4d1ab82f362"
 }

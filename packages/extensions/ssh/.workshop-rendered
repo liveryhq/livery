@@ -10,5 +10,5 @@
     "src/livery/extensions/ssh/py.typed",
     "tests/test_ssh_package.py"
   ],
-  "cliff.toml": "ad65bc5f85ba1fa05b478d84419948c963e3f9de2d376007074dd3db084b7e46"
+  "cliff.toml": "a6b83518439378b9a3423e3c47d8c3ad60546946aa8621f0de156865563f7ece"
 }

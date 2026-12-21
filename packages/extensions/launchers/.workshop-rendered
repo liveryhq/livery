@@ -10,5 +10,5 @@
     "src/livery/extensions/launchers/py.typed",
     "tests/test_launchers_package.py"
   ],
-  "cliff.toml": "6613f61ce993fb62fa2993207b8f277e231bf46ca5f36a9ebe7f39ccfee22e8b"
+  "cliff.toml": "656ceabfcd4d48902bd9454760ed40d8f7006331040eb45379022bb507e1d822"
 }

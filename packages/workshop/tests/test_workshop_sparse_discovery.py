@@ -79,7 +79,7 @@ def _build_workspace(
                 f"{extra_owner}{extra_dep}"
             )
         (pkg_dir / "workshop.toml").write_text(contract_text, encoding="utf-8")
-        dep_line = '"sparse-demo-00>=0.1.0"' if idx == 1 else ""
+        dep_line = '"sparse-demo-00>=0.1.0,<0.2.0a0"' if idx == 1 else ""
         (pkg_dir / "pyproject.toml").write_text(
             f'[project]\nname = "sparse-demo-{idx:02d}"\nversion = "0.1.0"\n'
             f"dependencies = [{dep_line}]\n",

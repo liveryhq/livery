@@ -10,5 +10,5 @@
     "src/livery/extensions/ruff/py.typed",
     "tests/test_ruff_package.py"
   ],
-  "cliff.toml": "bd12c680aa7cd9d564d42caf00c046388b25e8b6d4ddde4399666241f1eb43b5"
+  "cliff.toml": "44a6e4a35c5d8889e5087a7d97843fb78d1d89ecd8b428f18e2002dd6ba25999"
 }

@@ -10,5 +10,5 @@
     "src/livery/extensions/mkdocstrings/py.typed",
     "tests/test_mkdocstrings_package.py"
   ],
-  "cliff.toml": "3824ae67a09024c96fe4f0ad16b93deff1c74f3cd8bfc69e5d997db6d47a58a8"
+  "cliff.toml": "b376e1f40516ade5362cf1605a392ca5c0ec69965e574aa48901cf457502aac3"
 }

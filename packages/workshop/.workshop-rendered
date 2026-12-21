@@ -10,5 +10,5 @@
     "src/livery/workshop/py.typed",
     "tests/test_workshop_package.py"
   ],
-  "cliff.toml": "455d506f0455310ab8ec5d5409a7f603fe04f999edc67a3a023fa8337bbc4f2a"
+  "cliff.toml": "4f584c5e9179bc63db78d6851afcebe5bbbbcf44419ec2e10b20dec7b8bf121c"
 }

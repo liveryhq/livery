@@ -9,7 +9,7 @@ description = "Git LFS for the livery workshop: the git-lfs tool locked, its hoo
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.20.0"
+floor = "0.21.0"
 
 [[depends]]
 path = "packages/toolroom"
@@ -19,7 +19,7 @@ floor = "0.15.0"
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.65.0"
+floor = "0.66.0"
 
 [docs]
 # Inside the workshop's entry of the site's Packages tree.

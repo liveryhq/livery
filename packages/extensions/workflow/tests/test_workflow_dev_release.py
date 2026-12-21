@@ -83,13 +83,13 @@ def test_a_stamped_ahead_pyproject_is_not_an_unchanged_refusal(tmp_path: Path) -
     # must not read as "nothing unreleased".
     root = _workspace(tmp_path)
     member = root / "packages" / "core"
-    stamped = (member / "pyproject.toml").read_text().replace("0.2.0", "0.3.0")
+    stamped = (member / "pyproject.toml").read_text().replace("0.2.0", "0.2.1")
     (member / "pyproject.toml").write_text(stamped)
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "feat: grow past the stamp")
     _git(root, "checkout", "-b", "feat/9-widget")
     version = dev_version(root, discover_packages(root)[0], stamp="20260901")
-    assert version.startswith("0.3.0-dev.feat.9-widget.")
+    assert version.startswith("0.2.1-dev.feat.9-widget.")
 
 
 def test_no_index_degrades_to_local_with_the_teaching(
@@ -313,8 +313,8 @@ def test_the_version_grammar_and_its_pep440_form(tmp_path: Path) -> None:
     version = dev_version(root, packages[0], stamp="20260901")
     distance, sha = describe_distance(root, packages[0])
     assert distance == 1
-    assert version == f"0.3.0-dev.feat.9-widget.1+g{sha}.20260901"
-    assert semver_to_pep440(version) == f"0.3.0.dev1+feat.9-widget.g{sha}.20260901"
+    assert version == f"0.2.1-dev.feat.9-widget.1+g{sha}.20260901"
+    assert semver_to_pep440(version) == f"0.2.1.dev1+feat.9-widget.g{sha}.20260901"
     # A dirty tree marks the wheel no commit describes.
     (root / "packages" / "core" / "workshop.toml").write_text(
         'extensions = ["python"]\nname = "livery-core"\n# dirt\n'
@@ -467,8 +467,8 @@ def test_a_build_failing_mid_set_restores_every_file_the_set_touched(
     with pytest.raises(_FAILURES, match="uv build exploded"):
         dev_release(root, discover_packages(root), local=True)
     requirement, contract = seen
-    assert '"livery-core>=0.3.0.dev1"' in requirement
-    assert 'floor = "0.3.0.dev1"' in contract
+    assert '"livery-core>=0.2.1.dev1,<0.3.0a0"' in requirement
+    assert 'floor = "0.2.1.dev1"' in contract
     # Every file the raise and the stamps touched is back, byte for
     # byte, with its timestamp.
     assert _files_under(root / "packages") == before
@@ -489,7 +489,7 @@ def test_a_member_built_alone_moves_no_floor(
     monkeypatch.setattr("livery.workshop._lifecycle.build_release", _build)
     alone = tuple(p for p in discover_packages(root) if p.member == "app")
     dev_release(root, alone, local=True)
-    assert len(seen) == 1 and '"livery-core>=0.1.0"' in seen[0]
+    assert len(seen) == 1 and '"livery-core>=0.2.0,<0.3.0a0"' in seen[0]
     assert "floors raised" not in capsys.readouterr().out
 
 
@@ -518,8 +518,8 @@ def test_a_set_s_requirer_wheel_admits_its_co_member_s_dev_wheel(
     import livery.toolroom.tools as tools
 
     skip_unless_installed("python")
-    # core was never released: its dev version, 0.0.0.devN, sorts below
-    # the 0.0.0 app's floor names, so only a raised floor admits it.
+    # core was never released: its dev version, 0.1.0.devN, sorts below
+    # the 0.1.0 app's floor names, so only a raised floor admits it.
     root = tmp_path / "ws"
     root.mkdir()
     _git(root, "init", "-q", "--initial-branch=main")
@@ -528,20 +528,22 @@ def test_a_set_s_requirer_wheel_admits_its_co_member_s_dev_wheel(
     member(root, "app")
     core, app = root / "packages" / "core", root / "packages" / "app"
     (core / "pyproject.toml").write_text(
-        _BUILT.format(name="core", version="0.0.0", dependencies="")
+        _BUILT.format(name="core", version="0.1.0", dependencies="")
     )
     (core / "src" / "livery" / "core" / "__init__.py").write_text(
-        '__version__ = "0.0.0"\n'
+        '__version__ = "0.1.0"\n'
     )
     (app / "pyproject.toml").write_text(
-        _BUILT.format(name="app", version="0.0.0", dependencies='"livery-core>=0.0.0"')
+        _BUILT.format(
+            name="app", version="0.1.0", dependencies='"livery-core>=0.1.0,<0.2.0a0"'
+        )
     )
     (app / "src" / "livery" / "app" / "__init__.py").write_text(
-        '__version__ = "0.0.0"\n'
+        '__version__ = "0.1.0"\n'
     )
     (app / "workshop.toml").write_text(
         'extensions = ["python"]\nname = "livery-app"\n'
-        '[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "0.0.0"\n'
+        '[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "0.1.0"\n'
     )
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "feat: seed")
@@ -562,10 +564,9 @@ def test_a_set_s_requirer_wheel_admits_its_co_member_s_dev_wheel(
         if line.startswith("Version: ")
     ]
     public = core_version.partition("+")[0]
-    assert public.startswith("0.0.0.dev")
-    assert [line for line in _metadata(app) if "livery-core" in line] == [
-        f"Requires-Dist: livery-core>={public}"
-    ]
+    assert public.startswith("0.1.0.dev")
+    (req_line,) = [line for line in _metadata(app) if "livery-core" in line]
+    assert f">={public}" in req_line and "<0.2.0a0" in req_line
     # The resolver takes core's dev wheel for app's requirement.
     (tmp_path / "requirements.in").write_text("livery-app\n")
     compiled = tools.uv.opts(cwd=tmp_path, nofail=True, recorded=False)(

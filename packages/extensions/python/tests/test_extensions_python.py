@@ -48,14 +48,14 @@ def _mount(root: Path) -> tuple[str, ...]:
 
 
 def _floor_cut(requirement: str) -> str:
-    """*requirement* with its floor's version written ``<floor>``.
+    """*requirement* with its caret range written ``>=<floor>``.
 
     A release raises a floor on a member released beside it to that
     member's new version, so the value is the release's to move. The
-    name, the floor's presence and the marker stay as the wheel wrote
-    them.
+    name, the caret bound's presence and the marker stay as the wheel
+    wrote them.
     """
-    return re.sub(r">=\s*\d[^\s,;]*", ">=<floor>", requirement)
+    return re.sub(r">=\s*\d[^\s,;]*,\s*<\s*\d[^\s,;]*", ">=<floor>", requirement)
 
 
 def test_the_surface_is_declared() -> None:
@@ -331,7 +331,7 @@ def test_python_s_stamp_raises_a_co_member_s_floor_and_reports_the_file(
     )
     assert changed == ["pyproject.toml"]
     text = pyproject.read_text()
-    assert text.count('"acme-core>=0.3.0"') == 2
+    assert text.count('"acme-core>=0.3.0,<0.4.0a0"') == 2
     assert 'version = "0.3.0"' in text
     # A floor on a member the pyproject does not name moves nothing.
     assert (

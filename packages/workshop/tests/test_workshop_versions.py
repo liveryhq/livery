@@ -15,13 +15,23 @@ from pathlib import Path
 import pytest
 
 from livery.workshop._packages import discover_packages
-from livery.workshop._versions import bump, derive_version
+from livery.workshop._versions import (
+    bump,
+    derive_version,
+    semver_caret_ceiling,
+    within_semver_caret,
+)
 
 #: (name, baseline, [(tag before this commit or "", subject, body, path)], expected)
 Step = tuple[str, str, str, str]
 SCENARIOS: list[tuple[str, str, list[Step], str]] = [
-    ("no tag yet: the baseline", "0.1.0", [("", "feat: start", "", "member")], "0.1.0"),
-    ("no tag and no baseline: 0.0.0", "", [("", "feat: start", "", "member")], "0.0.0"),
+    (
+        "no tag yet: explicit baseline",
+        "0.2.0",
+        [("", "feat: start", "", "member")],
+        "0.2.0",
+    ),
+    ("no tag and no baseline: 0.1.0", "", [("", "feat: start", "", "member")], "0.1.0"),
     (
         "tagged with nothing since: unchanged",
         "",
@@ -56,15 +66,24 @@ SCENARIOS: list[tuple[str, str, list[Step], str]] = [
         "0.3.2",
     ),
     (
-        "a feature before 1.0: a minor",
+        "a feature before 1.0: a patch",
         "",
-        [("0.3.1", "feat: start", "", "member"), ("", "feat(x): y", "", "member")],
-        "0.4.0",
+        [("0.3.1", "feat(x): y", "", "member"), ("", "feat(x): z", "", "member")],
+        "0.3.2",
     ),
     (
         "a break before 1.0: a minor",
         "",
         [("0.3.1", "feat: start", "", "member"), ("", "fix!: y", "", "member")],
+        "0.4.0",
+    ),
+    (
+        "a breaking footer before 1.0: a minor",
+        "",
+        [
+            ("0.3.1", "feat: start", "", "member"),
+            ("", "feat: y", "BREAKING CHANGE: incompatible API", "member"),
+        ],
         "0.4.0",
     ),
     (
@@ -100,7 +119,7 @@ SCENARIOS: list[tuple[str, str, list[Step], str]] = [
         [
             ("0.3.1", "feat: start", "", "member"),
             ("", "fix: a", "", "member"),
-            ("", "feat: b", "", "member"),
+            ("", "feat!: b", "", "member"),
             ("", "docs: c", "", "member"),
         ],
         "0.4.0",
@@ -162,6 +181,29 @@ def test_the_derivation_follows_the_version_rules(
 def test_a_version_that_is_not_semver_refuses() -> None:
     with pytest.raises(ValueError):
         bump("1.2", [("fix: x", "")])
+    with pytest.raises(ValueError):
+        semver_caret_ceiling("1.2")
+    with pytest.raises(ValueError):
+        semver_caret_ceiling("0.1.x")
+    assert not within_semver_caret("bad", "0.1.0")
+    assert not within_semver_caret("0.1.0", "bad")
+
+
+def test_semver_caret_ceiling_and_within_semver_caret() -> None:
+    assert semver_caret_ceiling("0.0.0") == "0.0.1"
+    assert semver_caret_ceiling("0.0.3") == "0.0.4"
+    assert semver_caret_ceiling("0.3.1") == "0.4.0"
+    assert semver_caret_ceiling("0.3.1.dev5") == "0.4.0"
+    assert semver_caret_ceiling("1.2.3") == "2.0.0"
+
+    assert within_semver_caret("0.3.1", "0.3.1")
+    assert within_semver_caret("0.3.9", "0.3.1")
+    assert not within_semver_caret("0.3.0", "0.3.1")
+    assert not within_semver_caret("0.4.0", "0.3.1")
+    assert within_semver_caret("1.9.0", "1.2.0")
+    assert not within_semver_caret("2.0.0", "1.2.0")
+    assert within_semver_caret("0.0.2", "0.0.2")
+    assert not within_semver_caret("0.0.3", "0.0.2")
 
 
 def test_a_given_receipt_skips_reading_the_tags(tmp_path: Path) -> None:
@@ -209,9 +251,9 @@ def test_untagged_package_respects_workspace_depends_floors(
     member_dir = root / "packages" / "member"
     other_dir = root / "packages" / "other"
 
-    # With no baseline and no floor, an untagged package starts at 0.0.0.
+    # With no baseline and no floor, an untagged package starts at 0.1.0.
     (package,) = (p for p in discover_packages(root) if p.directory.name == "member")
-    assert derive_version(root, package) == "0.0.0"
+    assert derive_version(root, package) == "0.1.0"
 
     # A workspace [[depends]] floor raises the initial version automatically.
     (other_dir / "workshop.toml").write_text(

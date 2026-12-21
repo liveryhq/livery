@@ -9,7 +9,7 @@ namespace {{ project_slug }} {
 {% set package_type = package_type | default("library") -%}
 {% if package_type == "header-library" -%}
 // The library's version, which the header defines.
-inline const char* version() { return "0.0.0"; }
+inline const char* version() { return "0.1.0"; }
 {%- else -%}
 // The library's version, as the build stamped it.
 const char* version();

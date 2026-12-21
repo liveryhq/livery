@@ -10,5 +10,5 @@
     "src/livery/extensions/lfs/py.typed",
     "tests/test_lfs_package.py"
   ],
-  "cliff.toml": "b95a19975f93e5f5bcd8679c2fbd94d69669d8ed022559c6d4f5896c098da5b5"
+  "cliff.toml": "e64dd569c225d34979f701e5155b04851af9584ba18f9d1d5dd2191933703159"
 }

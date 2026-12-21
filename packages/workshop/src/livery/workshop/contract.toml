@@ -723,7 +723,7 @@ doc = "how the release train releases the package"
 
 [contract.package.release.baseline]
 types = ["str"]
-doc = "the version the package's line continues from, for a package released elsewhere before; 0.0.0 when absent"
+doc = "the version the package's line continues from, for a package released elsewhere before; 0.1.0 when absent"
 
 [contract.package.release.exclude]
 types = ["strs"]
