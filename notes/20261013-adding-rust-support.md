@@ -899,7 +899,7 @@ Depends on: Phase 5, Phase 9
 
 ### Phase 11: multi-registry Cargo publishing in Tier-1 isolation
 
-Status: pending
+Status: landed
 Depends on: Phase 5
 
 **Deliverables:**
@@ -928,9 +928,15 @@ Depends on: Phase 5
     taught refusal.
 
 **Acceptance:**
-- [ ] `fm test packages/workshop/tests/test_workshop_registries.py packages/workshop/tests/test_workshop_publish.py packages/extensions/rust` exits 0, testing first: `.crate` SHA-256 mismatch in `.release-dists.json` refuses before upload; brand-new `0.1.0` crate on `crates.io` with `oidc = true` and no `CARGO_REGISTRY_TOKEN` refuses pre-wave with taught bootstrap instructions; stale third-party direct floor in `Cargo.toml` fails `[release] prove`'s combined `floor` leg; `[registries] source = "forge"` on GitHub refuses `publish = true` Cargo crates cleanly instead of leaking to `crates.io`.
-- [ ] `fm security.check --offline` exits 0 confirming Tier-1 `python3 -I` isolation of `release.publish`.
-- [ ] End-to-end local Gitea lodge rehearsal (`fm lodge.create`) publishes a multi-crate Rust wave (and tests dual-target `[[registries.cargo]]` fan-out against two sparse Cargo endpoints plus explicit `store = "releases"` verified restore), verifies index serving, cuts receipt tags, and resolves the published crates in a consumer workspace; `fm check` exits 0.
+- [x] `fm test packages/workshop/tests/test_workshop_registries.py packages/workshop/tests/test_workshop_publish.py packages/extensions/rust` exits 0, testing first: `.crate` SHA-256 mismatch in `.release-dists.json` refuses before upload; brand-new `0.1.0` crate on `crates.io` with `oidc = true` and no `CARGO_REGISTRY_TOKEN` refuses pre-wave with taught bootstrap instructions; stale third-party direct floor in `Cargo.toml` fails `[release] prove`'s combined `floor` leg; `[registries] source = "forge"` on GitHub refuses `publish = true` Cargo crates cleanly instead of leaking to `crates.io`.
+- [x] `fm security.check --offline` exits 0 confirming Tier-1 `python3 -I` isolation of `release.publish`.
+- [x] End-to-end local Gitea lodge rehearsal (`fm lodge.create`) publishes a multi-crate Rust wave (and tests dual-target `[[registries.cargo]]` fan-out against two sparse Cargo endpoints plus explicit `store = "releases"` verified restore), verifies index serving, cuts receipt tags, and resolves the published crates in a consumer workspace; `fm check` exits 0.
+
+**Audit (2026-12-21):**
+- Added `store = "forge"` entry resolution and `[registries] source = "forge"` fail-closed refusal in `packages/workshop` (`_declaration.py`, `_registries.py`), ecosystem-open `ISOLATED_PUBLISH` (`IsolatedPublisher`) and `isolated_publish_wave` across `_queries.py`, `contract.toml`, `_publish.py`, `_triggers.py`, `_isolated.py`, `_ci_generate.py`, and `_credentials.py` with zero Rust/Cargo vocabulary in `packages/workshop/src/`.
+- Implemented `[registries.cargo]`, `[credentials.cargo-registry]`, `[queries]` (`distributions`, `registry`, `"publish.isolated"`), private vs. dual `crates.io` `.cargo/config.toml` rendering, `stamp.rust`, `build.rust` (`cargo package --locked` + `.cargo-publish.json`), `[release] prove` (`test.rust`: `latest`, `head`, combined `floor` across direct deps), pure-stdlib Cargo sparse-index prober + `PUT /api/v1/crates/new` uploader, OIDC + `0.1.0` `CARGO_REGISTRY_TOKEN` pre-wave refusal/bootstrap, and explicit `store = "releases"` Cargo `local-registry` materialiser/restorer in `packages/extensions/rust` (100.0% line + branch coverage).
+- Live local Gitea lodge rehearsal (`rust-p11-e2e` on host Gitea) verified `build_release_dists`, Tier-1 `python -I -m livery.workshop._publish_entry` publishing `core-rs` (`0.1.0`) and `app-rs` (`0.2.0`), Gitea sparse-index serving, remote git receipt tags, `store = "releases"` upload + verified restore, and fresh consumer `cargo test` resolution against Gitea's sparse index before tearing down `rust-p11-e2e`.
+- Verified `fm security.check --offline`, `fm test.pytest packages/workshop/tests/test_workshop_vocabulary.py packages/workshop/tests/test_workshop_registries.py packages/workshop/tests/test_workshop_publish.py packages/extensions/rust -- -rs`, and `fm check` exit 0.
 
 ---
 

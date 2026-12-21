@@ -543,7 +543,7 @@ def _prepare_paths(
     these, and the local act refuses while one of them has changes of
     its own, so the two read the same list.
     """
-    from livery.workshop import CONTRACT, release_manifest_path
+    from livery.workshop import CONTRACT, WORKSPACE_LOCKS, answer, release_manifest_path
 
     paths = [Path(name).as_posix() for name in reported]
     for package in members:
@@ -556,6 +556,10 @@ def _prepare_paths(
                 home.relative_to(root).as_posix() for home in version_files(package)
             )
     paths.append("uv.lock")
+    if (root / "workshop.toml").is_file():
+        with contextlib.suppress(Exception):
+            for lock in answer(root, WORKSPACE_LOCKS):
+                paths.append(lock.lock_file)
     if members:
         paths.append(release_manifest_path([p.member for p in members]))
     return tuple(dict.fromkeys(paths))
@@ -2413,7 +2417,13 @@ def workflow_release_publish(
     import os
 
     from livery.forge import Registry
-    from livery.workshop import publish_release, resolve_registries, workspace_root
+    from livery.workshop import (
+        discover_packages,
+        distributions,
+        publish_release,
+        resolve_registries,
+        workspace_root,
+    )
 
     root = workspace_root()
     if root is None:
@@ -2423,24 +2433,35 @@ def workflow_release_publish(
             "sparse cone active: cannot run workflow.release from a partial"
             f" checkout; run '{footman.prog()} sparse.reset' first"
         )
-    resolved_targets = resolve_registries(root, "python")
-    writable = tuple(item for item in resolved_targets if not item.read_only)
-    if not writable or not any(item.releases or item.publish_url for item in writable):
-        from livery.extensions.workflow._dev_release import INDEX_VAR
+    ecosystems: set[str] = set()
+    for pkg in discover_packages(root):
+        if pkg.publish:
+            with contextlib.suppress(Failed):
+                for eco, _dist_name in distributions(pkg):
+                    ecosystems.add(eco)
+    publish_index = ""
+    publish_token = ""
+    if "python" in ecosystems or not ecosystems:
+        resolved_targets = resolve_registries(root, "python")
+        writable = tuple(item for item in resolved_targets if not item.read_only)
+        if not writable or not any(
+            item.releases or item.publish_url for item in writable
+        ):
+            from livery.extensions.workflow._dev_release import INDEX_VAR
 
-        fail(
-            "no publish address resolved for python: the declaration"
-            " names only a read index, and an upload endpoint is"
-            " never defaulted. Declare [[registries.python]] publish or"
-            f" store = 'releases' in workshop.toml, or set {INDEX_VAR}."
+            fail(
+                "no publish address resolved for python: the declaration"
+                " names only a read index, and an upload endpoint is"
+                " never defaulted. Declare [[registries.python]] publish or"
+                f" store = 'releases' in workshop.toml, or set {INDEX_VAR}."
+            )
+        single_http = len(writable) == 1 and not writable[0].releases
+        publish_index = writable[0].publish_url if single_http else ""
+        publish_token = (
+            (os.environ.get("UV_PUBLISH_TOKEN", "") or writable[0].token)
+            if single_http
+            else os.environ.get("UV_PUBLISH_TOKEN", "")
         )
-    single_http = len(writable) == 1 and not writable[0].releases
-    publish_index = writable[0].publish_url if single_http else ""
-    publish_token = (
-        (os.environ.get("UV_PUBLISH_TOKEN", "") or writable[0].token)
-        if single_http
-        else os.environ.get("UV_PUBLISH_TOKEN", "")
-    )
     if not prebuilt:
         prebuilt = collected_wheels(root, ref)
     # Each member's probe is its extensions' answer, asked once and

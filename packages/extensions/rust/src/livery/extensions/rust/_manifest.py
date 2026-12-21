@@ -469,3 +469,164 @@ def run_step(ctx: PhaseContext) -> None:
     """Workshop ``run.rust`` phase entry point."""
     exe = cast("str", ctx.read("executable"))
     ctx.exit(run_executable(ctx.member, ctx.root, exe, ctx.arguments))
+
+
+def _replace_package_version(text: str, version: str, manifest: Path) -> str:
+    """Update ``[package] version = "..."`` in *text* without touching dependencies."""
+    headers = list(_HEADER_RE.finditer(text))
+    pkg_hdr = next((m for m in headers if m.group(1).strip() == "package"), None)
+    if pkg_hdr is None:
+        fail(f"{manifest}: missing [package] table to stamp version")
+    idx = headers.index(pkg_hdr)
+    body_start = pkg_hdr.end()
+    body_end = headers[idx + 1].start() if idx + 1 < len(headers) else len(text)
+    body = text[body_start:body_end]
+    new_body, count = re.subn(
+        r'^([ \t]*version[ \t]*=[ \t]*")[^"]*(")',
+        rf"\g<1>{version}\g<2>",
+        body,
+        count=1,
+        flags=re.M,
+    )
+    if count != 1:
+        fail(f"{manifest}: [package] has no string version line to stamp")
+    return text[:body_start] + new_body + text[body_end:]
+
+
+def _raise_dep_floors_in_text(text: str, crate_floors: Mapping[str, str]) -> str:
+    """Raise Cargo caret floors for *crate_floors* in dependency declarations."""
+    if not crate_floors:
+        return text
+    headers = list(_HEADER_RE.finditer(text))
+    dep_sections = ("dependencies", "dev-dependencies", "build-dependencies")
+    out: list[str] = []
+    pos = 0
+    for idx, hdr in enumerate(headers):
+        sec_name = hdr.group(1).strip()
+        body_start = hdr.end()
+        body_end = headers[idx + 1].start() if idx + 1 < len(headers) else len(text)
+        body = text[body_start:body_end]
+        out.append(text[pos:body_start])
+        pos = body_end
+
+        is_dep_table = sec_name in dep_sections or (
+            sec_name.startswith("target.")
+            and sec_name.rsplit(".", 1)[-1] in dep_sections
+        )
+        is_sub_table = any(
+            sec_name.startswith(f"{s}.")
+            or (sec_name.startswith("target.") and f".{s}." in sec_name)
+            for s in dep_sections
+        )
+        if is_dep_table:
+            for crate, ver in crate_floors.items():
+                # 1. Inline table: crate = { ..., version = "0.1.0", ... }
+                pat_inline = (
+                    rf"^([ \t]*{re.escape(crate)}[ \t]*=[ \t]*"
+                    rf'\{{[^\n]*?\bversion[ \t]*=[ \t]*")[^"]*(")'
+                )
+                body = re.sub(
+                    pat_inline,
+                    rf"\g<1>{ver}\g<2>",
+                    body,
+                    flags=re.M,
+                )
+                # 2. Renamed inline table: alias = { package = "...", version = "..." }
+                pat_alias = (
+                    rf"^([ \t]*[A-Za-z0-9_-]+[ \t]*=[ \t]*\{{[^\n]*?"
+                    rf'\bpackage[ \t]*=[ \t]*"{re.escape(crate)}"[^\n]*?'
+                    rf'\bversion[ \t]*=[ \t]*")[^"]*(")'
+                )
+                body = re.sub(
+                    pat_alias,
+                    rf"\g<1>{ver}\g<2>",
+                    body,
+                    flags=re.M,
+                )
+                # 3. Bare version string: crate = "0.1.0"
+                body = re.sub(
+                    rf'^([ \t]*{re.escape(crate)}[ \t]*=[ \t]*")[^"]*(")',
+                    rf"\g<1>{ver}\g<2>",
+                    body,
+                    flags=re.M,
+                )
+        elif is_sub_table:
+            sub_key = sec_name.rsplit(".", 1)[-1]
+            pkg_match = re.search(
+                r'^[ \t]*package[ \t]*=[ \t]*"([^"]+)"', body, flags=re.M
+            )
+            target_crate = pkg_match.group(1) if pkg_match else sub_key
+            if target_crate in crate_floors:
+                ver = crate_floors[target_crate]
+                body = re.sub(
+                    r'^([ \t]*version[ \t]*=[ \t]*")[^"]*(")',
+                    rf"\g<1>{ver}\g<2>",
+                    body,
+                    count=1,
+                    flags=re.M,
+                )
+        out.append(body)
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _refresh_cargo_lock_after_stamp(package: Package) -> None:
+    """Refresh workspace crate versions in ``Cargo.lock`` offline when present."""
+    lock_path = package.root / "Cargo.lock"
+    if not lock_path.is_file():
+        return
+    crates = crate_names_of(package)
+    if not crates:
+        return
+    cargo = _resolve_rust_tool(package.root, "cargo")
+    env = rust_env(package.root)
+    args = [str(cargo), "update", "--offline", *(a for c in crates for a in ("-p", c))]
+    res = footman.run(args, cwd=package.root, env=env, nofail=True, recorded=False)
+    if res.code != 0:
+        gen = footman.run(
+            [str(cargo), "generate-lockfile", "--offline"],
+            cwd=package.root,
+            env=env,
+            nofail=True,
+            recorded=False,
+        )
+        if gen.code != 0:
+            detail = (
+                gen.stderr or gen.stdout or res.stderr or res.stdout or ""
+            ).strip()
+            fail(f"cargo lock update after stamping {package.path} failed:\n{detail}")
+
+
+def stamp(
+    package: Package,
+    version: str,
+    floors: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Stamp *version* into ``Cargo.toml`` files and raise sibling floors."""
+    manifests = version_files(package)
+    if not manifests:
+        fail(f"{package.path}: has no Cargo.toml to stamp version {version!r}")
+
+    active_floors = floors or {}
+    crate_floors: dict[str, str] = {}
+    if active_floors:
+        for member in discover_packages(package.root):
+            if (
+                member.path in active_floors
+                and member.path != package.path
+                and EXTENSION in extension_set(member)
+            ):
+                crate_floors[crate_name_of(member)] = active_floors[member.path]
+
+    changed: list[str] = []
+    for manifest in manifests:
+        original = manifest.read_text("utf-8")
+        updated = _replace_package_version(original, version, manifest)
+        updated = _raise_dep_floors_in_text(updated, crate_floors)
+        if updated != original:
+            manifest.write_text(updated, encoding="utf-8")
+            changed.append(manifest.relative_to(package.directory).as_posix())
+
+    if changed:
+        _refresh_cargo_lock_after_stamp(package)
+    return changed

@@ -250,13 +250,23 @@ def all_credentials(root: Path) -> tuple[DeclaredCredential, ...]:
         seen_names.add("deploy-key")
 
     # 2. Mounted extension credentials declared via [credentials.<name>].
+    from livery.workshop._registries import (
+        _workspace_registry_scope,
+        all_registry_specs,
+    )
+
+    publish_cred_vars = {
+        spec.credential_var
+        for spec in all_registry_specs(_workspace_registry_scope(root)).values()
+        if spec.credential_var
+    }
     for spec in declared_credentials():
         if spec.name in seen_names:
             continue
         oidc_active = _oidc_active_for_extension(contract, spec.extension)
         target_env = (
             envs["publish"]
-            if spec.name == "package-index"
+            if spec.name == "package-index" or spec.secret_name in publish_cred_vars
             else (envs["govern"] if spec.access == "admin" else envs["automation"])
         )
         if oidc_active and spec.optional:

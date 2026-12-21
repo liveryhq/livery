@@ -52,7 +52,35 @@ requirements = "livery.extensions.rust._manifest:requirements"
 requirement-writers = "livery.extensions.rust._manifest:requirement_writers"
 test-requirements = "livery.extensions.rust._manifest:test_requirements"
 test-requirement-writers = "livery.extensions.rust._manifest:test_requirement_writers"
+distributions = "livery.extensions.rust._answers:distributions"
+registry = "livery.extensions.rust._answers:registry"
+"publish.isolated" = "livery.extensions.rust._publish:isolated_publisher"
 "workspace.locks" = "livery.extensions.rust._lock:cargo_workspace_locks"
+
+# Cargo registry metadata: resolves [[registries.cargo]] to crates.io (OIDC
+# or CARGO_REGISTRY_TOKEN bootstrap), store = "forge", custom sparse endpoints,
+# or explicit store = "releases".
+[registries.cargo]
+protocol = "cargo"
+doc = "ordered Cargo registry destinations ([[registries.cargo]]); crates.io or the active forge's Cargo registry when absent"
+env-vars = ["CARGO_REGISTRY_INDEX", "CARGO_REGISTRY_PUBLISH_URL"]
+credential-var = "CARGO_REGISTRY_TOKEN"
+ecosystem-read = "https://index.crates.io/"
+ecosystem-publish = "https://crates.io"
+oidc-audience = "crates.io"
+oidc-reads-as = "CARGO_ID_TOKEN"
+forge-simple-suffix = false
+releases-fallback = false
+
+# Declared CI credential for Cargo publishing (optional when OIDC or store = "forge"
+# is active, required for initial 0.1.0 bootstrap on crates.io).
+[credentials.cargo-registry]
+doc = "uploads Cargo crates to crates.io or private sparse Cargo registries"
+access = "write"
+optional = true
+reads-as = "CARGO_REGISTRY_TOKEN"
+secret = "CARGO_REGISTRY_TOKEN"
+create = "https://crates.io/settings/tokens"
 
 # Workspace-level [toolchain.rust] settings in root workshop.toml.
 [contract.root.toolchain.rust]
@@ -74,6 +102,43 @@ before-venv = true
 [phases.run.rust]
 main = "livery.extensions.rust._manifest:run_step"
 reads = ["executable"]
+
+# Release lifecycle steps: stamp version & sibling floors, isolated .crate
+# packaging, isolated [release] prove (latest / head / combined floor),
+# and Tier-1 pure-stdlib publishing.
+[phases.stamp.rust]
+main = "livery.extensions.rust._steps:stamp_rust"
+reads = ["version", "floors"]
+provides = { "rust-changed" = "strs" }
+
+[phases.build.rust]
+main = "livery.extensions.rust._steps:build_rust"
+isolated = true
+reads = ["epoch"]
+provides = { "cargo-distributions" = "path" }
+
+[phases.test.rust]
+main = "livery.extensions.rust._steps:isolated_test_rust"
+isolated = true
+scope = "package"
+extensions = ["rust"]
+reads = ["resolution", "release-dirs"]
+provides = { resolved = "table" }
+
+[phases.publish.rust]
+main = "livery.extensions.rust._steps:publish_rust"
+reads = ["version", "registry-target"]
+provides = { "rust-published" = "bool" }
+
+# Include livery-extensions-rust in Tier-1 isolated publish/receipts pins
+# whenever a workspace uses the rust extension.
+[ci.jobs.release.publish]
+access = "write"
+isolated-with = ["livery-extensions-rust"]
+
+[ci.jobs.release.receipts]
+access = "write"
+isolated-with = ["livery-extensions-rust"]
 
 # Build all targets of each scoped Rust package on the tree side of the gate.
 [phases.build.cargo]

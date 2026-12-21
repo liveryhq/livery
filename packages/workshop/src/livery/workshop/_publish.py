@@ -39,6 +39,7 @@ from livery.workshop import _lifecycle
 from livery.workshop._packages import Package, discover_packages
 
 if TYPE_CHECKING:
+    from livery.workshop._queries import IsolatedPublisher
     from livery.workshop._registries import RegistryTarget
 
 #: Directory holding per-wave release manifests (``<wave-slug>.json``) so
@@ -1085,6 +1086,15 @@ def isolated_publish_release(
     ).receipts
 
 
+def _isolated_publisher(package: Package) -> IsolatedPublisher | None:
+    """Return the Tier-1 isolated publisher contributed for *package*, or None."""
+    if not package.extensions:
+        return None
+    from livery.workshop._queries import ISOLATED_PUBLISH, answer
+
+    return answer(package, ISOLATED_PUBLISH)
+
+
 def isolated_publish_wave(
     root: Path,
     *,
@@ -1103,7 +1113,12 @@ def isolated_publish_wave(
 
     from livery.forge import SimpleRegistry
     from livery.workshop._contract import unjudged
-    from livery.workshop._registries import RegistryTarget, resolve_registries
+    from livery.workshop._packages import runtime_manifest_version
+    from livery.workshop._registries import (
+        RegistryTarget,
+        registry_kind_spec,
+        resolve_registries,
+    )
     from livery.workshop._release_store import (
         CompositeRegistry,
         ReleaseRegistry,
@@ -1139,98 +1154,184 @@ def isolated_publish_wave(
         manifest = {package.name: version for package, version in discovered}
         verify_release_dists(root, resolved_ref)
 
-        writable_targets: tuple[RegistryTarget, ...]
-        if index_url:
-            read_url = index_url
-            resolved_token = token
-            resolved_oidc = False
-            if registry_for is None:
-                all_targets = resolve_registries(root, _PYTHON_REGISTRY)
-                first = next(
-                    (t for t in all_targets if not t.read_only), all_targets[0]
+        def _has_runtime_manifest(package: Package) -> bool:
+            return bool(runtime_manifest_version(package))
+
+        publishers_by_path: dict[str, IsolatedPublisher] = {}
+        is_publishing: dict[str, bool] = {}
+        python_paths: set[str] = set()
+        eco_packages: dict[str, list[Package]] = {}
+        eco_publishers: dict[str, IsolatedPublisher] = {}
+        generic_release_paths: set[str] = set()
+
+        for package in ordered:
+            publisher = _isolated_publisher(package)
+            if publisher is not None:
+                eco = publisher.ecosystem
+                shared = eco_publishers.setdefault(eco, publisher)
+                publishers_by_path[package.path] = shared
+                if not package.publish or not shared.is_publishable(package):
+                    is_publishing[package.path] = False
+                    continue
+                is_publishing[package.path] = True
+                eco_packages.setdefault(eco, []).append(package)
+            elif _has_runtime_manifest(package):
+                is_publishing[package.path] = True
+                python_paths.add(package.path)
+            else:
+                is_publishing[package.path] = True
+                generic_release_paths.add(package.path)
+
+        targets_by_eco: dict[str, tuple[RegistryTarget, ...]] = {}
+        if (
+            python_paths
+            or index_url
+            or (not eco_packages and not generic_release_paths)
+        ):
+            if index_url:
+                read_url = index_url
+                resolved_token = token
+                resolved_oidc = False
+                if registry_for is None:
+                    all_targets = resolve_registries(root, _PYTHON_REGISTRY)
+                    first = next(
+                        (t for t in all_targets if not t.read_only), all_targets[0]
+                    )
+                    read_url = first.url or index_url
+                    resolved_token = token or first.token
+                    resolved_oidc = first.oidc
+                targets_by_eco[_PYTHON_REGISTRY] = (
+                    RegistryTarget(
+                        kind=_PYTHON_REGISTRY,
+                        url=read_url,
+                        publish_url=index_url,
+                        token=resolved_token,
+                        oidc=resolved_oidc,
+                    ),
                 )
-                read_url = first.url or index_url
-                resolved_token = token or first.token
-                resolved_oidc = first.oidc
-            writable_targets = (
-                RegistryTarget(
-                    kind=_PYTHON_REGISTRY,
-                    url=read_url,
-                    publish_url=index_url,
-                    token=resolved_token,
-                    oidc=resolved_oidc,
-                ),
-            )
-        else:
-            all_targets = resolve_registries(root, _PYTHON_REGISTRY)
-            candidates = tuple(t for t in all_targets if not t.read_only)
-            # Apply ambient UV_PUBLISH_TOKEN only to a lone non-OIDC,
-            # non-releases target without an explicit token-env, so a fallback
-            # token never overwrites a secondary registry or oidc = true target.
+            else:
+                all_targets = resolve_registries(root, _PYTHON_REGISTRY)
+                candidates = tuple(t for t in all_targets if not t.read_only)
+                # Apply ambient UV_PUBLISH_TOKEN only to a lone non-OIDC,
+                # non-releases target without an explicit token-env, so a fallback
+                # token never overwrites a secondary registry or oidc = true target.
+                http_targets = [t for t in candidates if not t.releases]
+                apply_ambient = (
+                    bool(token)
+                    and len(http_targets) == 1
+                    and not http_targets[0].oidc
+                    and not http_targets[0].token_env
+                    and not http_targets[0].token
+                )
+                targets_by_eco[_PYTHON_REGISTRY] = tuple(
+                    replace(t, token=token) if (apply_ambient and not t.releases) else t
+                    for t in candidates
+                )
+            if python_paths and not receipts_only:
+                py_targets = targets_by_eco[_PYTHON_REGISTRY]
+                if not py_targets:
+                    fail(
+                        "no writable python registry target resolved:"
+                        " every declared entry is read-only"
+                    )
+                if any(not t.releases and not t.publish_url for t in py_targets):
+                    fail(
+                        "no publish address resolved: declare [[registries.python]]"
+                        " publish or store = 'releases' in workshop.toml or set"
+                        " PYTHON_PUBLISH_INDEX"
+                    )
+
+        for eco in eco_packages:
+            if eco == _PYTHON_REGISTRY and eco in targets_by_eco:
+                continue
+            all_eco_targets = resolve_registries(root, eco)
+            candidates = tuple(t for t in all_eco_targets if not t.read_only)
+            spec = registry_kind_spec(eco)
+            ambient_var = spec.credential_var if spec is not None else ""
+            ambient_val = os.environ.get(ambient_var, "") if ambient_var else ""
             http_targets = [t for t in candidates if not t.releases]
             apply_ambient = (
-                bool(token)
+                bool(ambient_val)
                 and len(http_targets) == 1
                 and not http_targets[0].oidc
                 and not http_targets[0].token_env
                 and not http_targets[0].token
             )
-            writable_targets = tuple(
-                replace(t, token=token) if (apply_ambient and not t.releases) else t
+            eco_targets = tuple(
+                replace(t, token=ambient_val)
+                if (apply_ambient and not t.releases)
+                else t
                 for t in candidates
             )
-
-    from livery.workshop._packages import runtime_manifest_version
-
-    def _has_runtime_manifest(package: Package) -> bool:
-        return bool(runtime_manifest_version(package))
-
-    runtime_publish = any(p.publish and _has_runtime_manifest(p) for p in ordered)
-    if runtime_publish and not receipts_only:
-        if not writable_targets:
-            fail(
-                "no writable python registry target resolved:"
-                " every declared entry is read-only"
-            )
-        if any(not t.releases and not t.publish_url for t in writable_targets):
-            fail(
-                "no publish address resolved: declare [[registries.python]] publish"
-                " or store = 'releases' in workshop.toml or set PYTHON_PUBLISH_INDEX"
-            )
+            if not receipts_only:
+                if not eco_targets:
+                    fail(
+                        f"no writable {eco} registry target resolved:"
+                        " every declared entry is read-only"
+                    )
+                if any(not t.releases and not t.publish_url for t in eco_targets):
+                    fail(
+                        f"no publish address resolved for {eco}: declare"
+                        f" [[registries.{eco}]] publish or store = 'releases'"
+                        " in workshop.toml"
+                    )
+            targets_by_eco[eco] = eco_targets
 
     if registry_for is None:
-        probe_targets = (
-            tuple(t for t in writable_targets if not t.releases)
-            if receipts_only
-            else writable_targets
-        )
-        probes: list[Registry] = [
-            ReleaseRegistry(root, target=target)
-            if target.releases
-            else SimpleRegistry(target.url, token=target.token)
-            for target in probe_targets
-        ]
-        if probes:
-            combined_probe: Registry = (
-                probes[0] if len(probes) == 1 else CompositeRegistry(probes)
+        python_probe: Registry | None = None
+        if _PYTHON_REGISTRY in targets_by_eco:
+            py_writable = targets_by_eco[_PYTHON_REGISTRY]
+            probe_targets = (
+                tuple(t for t in py_writable if not t.releases)
+                if receipts_only
+                else py_writable
             )
+            probes: list[Registry] = [
+                ReleaseRegistry(root, target=target)
+                if target.releases
+                else SimpleRegistry(target.url, token=target.token)
+                for target in probe_targets
+            ]
+            if probes:
+                python_probe = (
+                    probes[0] if len(probes) == 1 else CompositeRegistry(probes)
+                )
 
-            def _default_registry(_package: Package) -> Registry:
-                return combined_probe
+        def _default_registry(package: Package) -> Registry:
+            pkg_publisher = publishers_by_path.get(package.path)
+            if pkg_publisher is None:
+                pkg_publisher = _isolated_publisher(package)
+                if pkg_publisher is not None:
+                    publishers_by_path[package.path] = pkg_publisher
+            if pkg_publisher is not None:
+                eco = pkg_publisher.ecosystem
+                if eco not in targets_by_eco:
+                    all_eco = resolve_registries(root, eco)
+                    targets_by_eco[eco] = tuple(t for t in all_eco if not t.read_only)
+                eco_writable = targets_by_eco[eco]
+                probe_targets = (
+                    tuple(t for t in eco_writable if not t.releases)
+                    if receipts_only
+                    else eco_writable
+                )
+                return pkg_publisher.registry_for(root, package, probe_targets)
+            if python_probe is not None:
+                return python_probe
+            fail(f"{package.name}: no registry configured")
 
-            probe_for: Callable[[Package], Registry] = _default_registry
-        else:
-
-            def _unused_registry(package: Package) -> Registry:  # pragma: no cover
-                fail(f"{package.name}: no python registry configured")
-
-            probe_for = _unused_registry
+        probe_for: Callable[[Package], Registry] = _default_registry
     else:
         probe_for = registry_for
 
     def _upload_to_targets(package: Package, version: str) -> bool:
+        pkg_publisher = publishers_by_path.get(package.path)
+        pkg_targets = (
+            targets_by_eco[pkg_publisher.ecosystem]
+            if pkg_publisher is not None
+            else targets_by_eco[_PYTHON_REGISTRY]
+        )
         uploaded_any = False
-        for target in writable_targets:
+        for target in pkg_targets:
             if target.releases:
                 dists = _dist_files(package)
                 did = upload_release_assets(
@@ -1242,6 +1343,10 @@ def isolated_publish_wave(
                 )
             elif uploader is not None:
                 did = uploader(package, target.publish_url, target.token)
+            elif pkg_publisher is not None:
+                did = pkg_publisher.upload(
+                    package, root, version=version, target=target
+                )
             else:
                 did = _uv_publish_dists(
                     package,
@@ -1259,13 +1364,26 @@ def isolated_publish_wave(
             tag = f"{package.path}/v{manifest[package.name]}"
             verify_release(root, tag, coreleased=coreleased, isolated=True)
             movement_check(root, package, resolved_ref)
-            if package.publish and _has_runtime_manifest(package) and not receipts_only:
+            if (
+                is_publishing[package.path]
+                and package.path not in generic_release_paths
+                and not receipts_only
+            ):
                 floor_probe(package, by_path, probe_for, coreleased=coreleased)
-        runtime_ordered = tuple(p for p in ordered if _has_runtime_manifest(p))
+        if not receipts_only:
+            for eco, eco_pkgs in eco_packages.items():
+                eco_publishers[eco].validate_wave(
+                    root, tuple(eco_pkgs), targets_by_eco[eco], manifest
+                )
+        publishable_ordered = tuple(
+            p
+            for p in ordered
+            if is_publishing[p.path] and p.path not in generic_release_paths
+        )
         new_projects, first_upload = (
             ([], _NewProjectGate(()))
             if receipts_only
-            else _order_new_projects(runtime_ordered, probe_for)
+            else _order_new_projects(publishable_ordered, probe_for)
         )
 
     chosen = {p.path for p in ordered}
@@ -1310,7 +1428,7 @@ def isolated_publish_wave(
                                 f"{package.name}: its dependency {edge.path} failed,"
                                 " so this member never started"
                             )
-                if not package.publish:
+                if not is_publishing[package.path]:
                     if tag not in git.tags(root):
                         _try_cut_tag(tag)
                     with lock:
@@ -1318,7 +1436,7 @@ def isolated_publish_wave(
                             package, version, tag, published=False
                         )
                     return
-                if not _has_runtime_manifest(package):
+                if package.path in generic_release_paths:
                     tagged = True
                     if tag not in git.tags(root):
                         tagged = _try_cut_tag(tag)
@@ -1345,6 +1463,12 @@ def isolated_publish_wave(
                         )
                     print(f"  {package.name} v{version}: published, tagged")
                     return
+                pkg_publisher = publishers_by_path.get(package.path)
+                pkg_targets = (
+                    targets_by_eco[pkg_publisher.ecosystem]
+                    if pkg_publisher is not None
+                    else targets_by_eco[_PYTHON_REGISTRY]
+                )
                 if receipts_only:
                     if tag in git.tags(root):
                         with lock:
@@ -1352,8 +1476,8 @@ def isolated_publish_wave(
                                 package, version, tag, published=False
                             )
                         return
-                    has_http = any(not t.releases for t in writable_targets)
-                    has_releases = any(t.releases for t in writable_targets)
+                    has_http = any(not t.releases for t in pkg_targets)
+                    has_releases = any(t.releases for t in pkg_targets)
                     if has_http:
                         served_versions = probe_for(package).versions(package.name)
                         if version not in served_versions:
@@ -1393,13 +1517,13 @@ def isolated_publish_wave(
                     published = False
                 else:
                     if (
-                        any(t.releases for t in writable_targets)
+                        any(t.releases for t in pkg_targets)
                         and tag not in git.tags(root)
                         and not _try_cut_tag(tag)
                     ):
                         # Defer GitHub Release asset upload to receipts job;
                         # still upload any non-releases HTTP index targets.
-                        http_only = tuple(t for t in writable_targets if not t.releases)
+                        http_only = tuple(t for t in pkg_targets if not t.releases)
                         if not http_only:
                             with lock:
                                 receipts[package.path] = Receipt(

@@ -2443,6 +2443,12 @@ combine = "union"
 level = "workspace"
 combine = "union"
 
+# Tier-1 isolated release publisher contributed by an ecosystem extension so
+# `python -I -m livery.workshop._publish_entry` can validate, probe, and
+# upload distributions of that ecosystem without running repo build scripts.
+[queries."publish.isolated"]
+combine = "nearest"
+
 # The base's presets, in the grammar an extension declares one in
 # under the same table of its extension.toml; files belonging to no
 # extension live under content/presets/<name>/ beside this file. The

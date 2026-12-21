@@ -534,6 +534,7 @@ if TYPE_CHECKING:
     from livery.workshop._queries import CURRENT_VERSION as CURRENT_VERSION
     from livery.workshop._queries import DISTRIBUTIONS as DISTRIBUTIONS
     from livery.workshop._queries import EXECUTABLES as EXECUTABLES
+    from livery.workshop._queries import ISOLATED_PUBLISH as ISOLATED_PUBLISH
     from livery.workshop._queries import JOB_BUILT_MEMBERS as JOB_BUILT_MEMBERS
     from livery.workshop._queries import MODULE_ROOTS as MODULE_ROOTS
     from livery.workshop._queries import PUBLIC_MODULES as PUBLIC_MODULES
@@ -549,6 +550,7 @@ if TYPE_CHECKING:
     from livery.workshop._queries import ChangeRequest as ChangeRequest
     from livery.workshop._queries import ChangeResult as ChangeResult
     from livery.workshop._queries import ChangeSender as ChangeSender
+    from livery.workshop._queries import IsolatedPublisher as IsolatedPublisher
     from livery.workshop._queries import Query as Query
     from livery.workshop._queries import RequirementWriter as RequirementWriter
     from livery.workshop._queries import SyncBranchHook as SyncBranchHook
@@ -807,6 +809,7 @@ __all__ = [
     "EXIT_UNREACHABLE",
     "GOVERNED_PATHS",
     "HUMAN",
+    "ISOLATED_PUBLISH",
     "JOB_BUILT_MEMBERS",
     "LOCAL_FOLDER_PROVIDER",
     "LOCAL_RUNNER_VARIABLE",
@@ -886,6 +889,7 @@ __all__ = [
     "ForgeConfigEntry",
     "ForgeUnreachable",
     "GovernanceContribution",
+    "IsolatedPublisher",
     "ItemReadSet",
     "ItemSelection",
     "JobWatch",
@@ -1270,6 +1274,8 @@ _EXPORTS: dict[str, str] = {
     "GOVERNED_PATHS": "livery.workshop._governance",
     "GovernanceContribution": "livery.workshop._governance",
     "HUMAN": "livery.workshop._prose",
+    "ISOLATED_PUBLISH": "livery.workshop._queries",
+    "IsolatedPublisher": "livery.workshop._queries",
     "ItemReadSet": "livery.workshop._proved",
     "ItemSelection": "livery.workshop._proved",
     "JOB_BUILT_MEMBERS": "livery.workshop._queries",

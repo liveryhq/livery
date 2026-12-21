@@ -3608,7 +3608,7 @@ def _registry_contract_keys(specs: tuple[RegistryKindSpec, ...]) -> list[Declare
                 (),
                 (
                     f"one {kind} registry destination: a URL, local folder,"
-                    " or store = 'releases'"
+                    " store = 'forge', or store = 'releases'"
                 ),
             )
         )
@@ -3653,10 +3653,11 @@ def _registry_contract_keys(specs: tuple[RegistryKindSpec, ...]) -> list[Declare
                     "root",
                     f"{prefix}.store",
                     ("str",),
-                    ("releases",),
+                    ("releases", "forge"),
                     (
-                        "use forge releases as the artifact store;"
-                        " cannot be combined with url or publish"
+                        "use 'releases' for forge releases or 'forge' for the"
+                        " active forge's hosted package registry; cannot be"
+                        " combined with url, publish, repository, or verify-*"
                     ),
                 ),
                 Declared(
