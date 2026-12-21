@@ -185,7 +185,7 @@ def resolve_rust_tool(root: Path, binary: str) -> Path:
     found = shutil.which(binary)
     if found is None:
         undeployed("rust")
-    return Path(found).resolve()
+    return Path(os.path.abspath(found))
 
 
 _resolve_rust_tool = resolve_rust_tool

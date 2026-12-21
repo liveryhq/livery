@@ -471,11 +471,10 @@ def test_live_rustdoc_and_zensical_docs_build_end_to_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     docs_site = pytest.importorskip("livery.extensions.docs._site")
-    if not _try_provision_rust(tmp_path, monkeypatch):
-        pytest.skip("rust 1.100.1 is not cached in the offline toolroom store")
-
     root = tmp_path / "ws"
     root.mkdir()
+    if not _try_provision_rust(root, monkeypatch):
+        pytest.skip("rust 1.100.1 is not cached in the offline toolroom store")
     (root / "docs").mkdir()
     (root / "docs" / "index.md").write_text(
         "# Home\n\nWorkspace home.\n", encoding="utf-8"
