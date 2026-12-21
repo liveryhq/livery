@@ -4106,10 +4106,37 @@ def run_trigger(
         # off, nothing is assembled from the box at all.
         drop = scope.enter_context(profile_box()) if _tracing(root) else None
         pushing = drop is not None and _pushing(root)
+        app_minted_tok = ""
+        if (
+            run is not None
+            and run.forge == "github"
+            and (root / "workshop.toml").is_file()
+        ):
+            from livery.workshop._contract import load_contract_unjudged
+            from livery.workshop._forge_lane import _repo_name_or_empty
+            from livery.workshop._tokens import (
+                configure_ci_git_push_token,
+                identity_config,
+                resolve_role_token,
+            )
+
+            if (
+                identity_config(
+                    load_contract_unjudged(root / "workshop.toml"), "automation"
+                ).source
+                == "app"
+            ):
+                app_minted_tok, _ = resolve_role_token(
+                    root, "automation", repo=_repo_name_or_empty(root)
+                )
+                if app_minted_tok:
+                    configure_ci_git_push_token(root, app_minted_tok)
         published = scope.enter_context(
             remote_snapshot(state_store(root), publish=True)
         )
         env = {**os.environ, LEG_VARIABLE: label, TRIGGER_VARIABLE: resolved}
+        if app_minted_tok and not env.get("FORGE_TOKEN"):
+            env["FORGE_TOKEN"] = app_minted_tok
         from livery.workshop._runners import RUNNER_VARIABLE
 
         runner_key = os_label

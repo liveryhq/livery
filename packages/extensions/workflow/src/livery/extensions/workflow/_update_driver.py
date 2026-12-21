@@ -155,7 +155,8 @@ class UpdateDriver:
         # venv so new extensions' queries and templates resolve cleanly.
         run_uv("sync", root=self._root)
         notes += [f"composed: {path}" for path in run_apply_project(self._root)]
-        if git.is_clean(root):
+
+        def _finish_clean() -> Submission | None:
             if resumed:
                 # A refresh with nothing new: the committed work stands.
                 subjects = git.subjects_ahead(root, self.base)
@@ -163,9 +164,18 @@ class UpdateDriver:
             git.switch(root, self.base)
             git.delete_branch(root, self.branch)
             return None
+
+        if git.is_clean(root):
+            return _finish_clean()
         run_gate(self._root)
+        if git.is_clean(root):
+            return _finish_clean()
+        git.run(root, "add", "-A")
+        if git.call(root, "diff", "--cached", "--quiet").code == 0:
+            return _finish_clean()
         title = f"chore: {self.name.replace('/', ' ')}"
-        git.commit_all(root, title + "\n\n" + "\n".join(f"- {n}" for n in notes))
+        body = "\n".join(f"- {n}" for n in notes)
+        git.run(root, "commit", "-m", f"{title}\n\n{body}")
         toolchain_after = _locked_workshop(self._root)
         if (
             toolchain_after != toolchain_before
@@ -270,7 +280,7 @@ def run_gate(root: Path) -> None:
         env={**os.environ, "LIVERY_ALLOW_CI_FIX": "1"},
         nofail=True,
         recorded=False,
-    )("run", "fm", "check", "--fix")
+    )("run", footman.prog(), "check", "--fix")
     if result.code != 0:
         fail(
             f"the gate is red on the update's changes (exit"

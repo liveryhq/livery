@@ -34,6 +34,7 @@ jobs:
         shell: bash
         env:
           FORGE_APP_KEY: ${{ secrets.FORGE_APP_KEY }}
+          FORGE_TOKEN: ${{ github.token }}
         run: |
           python3 -I -c 'import base64, json, os, subprocess, sys, urllib.parse, urllib.request
           out = os.environ.get("GITHUB_OUTPUT", "")
@@ -112,7 +113,6 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          token: ${{ secrets.FORGE_APP_KEY }}
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         if: steps.precheck.outputs.active == 'true'
         with:

@@ -740,3 +740,30 @@ def test_new_package_renders_and_wires(
     assert '"packages/scratch"' in (root / "pyproject.toml").read_text()
     with pytest.raises(_FAILURES):
         create("scratch")  # already exists
+
+
+def test_update_returns_cleanly_when_gate_fix_restores_clean_tree(
+    seeds: Seeds,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If check --fix restores the working tree to match HEAD, prepare exits cleanly."""
+    import livery.extensions.workflow._update_driver as ud
+
+    root = seeds("update", _build) / "ws"
+    _fake, root = _fake_pair(monkeypatch, root)
+
+    def _dirty_work(_self: UpdateDriver) -> list[str]:
+        (root / "tasks.py").write_text("# transient edit\n", encoding="utf-8")
+        return ["lock: upgraded every dependency"]
+
+    monkeypatch.setattr(UpdateDriver, "_work", _dirty_work)
+    monkeypatch.setattr(ud, "run_uv", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ud, "run_apply_project", lambda _r: [])
+    monkeypatch.setattr(
+        ud, "run_gate", lambda r: git.run(r, "checkout", "--", "tasks.py")
+    )
+
+    driver = UpdateDriver(root, "dependencies", armed=True)
+    assert driver.prepare() is None
+    assert git.current_branch(root) == "main"
+    assert not git.local_branch_exists(root, driver.branch)

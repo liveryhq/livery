@@ -30,6 +30,7 @@ from livery.workshop import _stack
 from livery.workshop._contract import load_contract
 from livery.workshop._tokens import (
     admin_token,
+    connect_role_github_app,
     forge_token,
     host_qualifier,
     identity_config,
@@ -137,7 +138,14 @@ def this_forge(root: Path) -> Forge:
     if not kind:
         fail("workshop.toml [forge] must carry kind and owner")
     cfg = identity_config(contract, "automation")
-    if cfg.source == "app" or cfg.secret:
+    if cfg.source == "app":
+        repo_name = _repo_name_or_empty(root)
+        app_forge, _ = connect_role_github_app(root, "automation", repo=repo_name)
+        if app_forge is not None:
+            return app_forge
+        token, _ = resolve_role_token(root, "automation", repo=repo_name)
+        return _connect(kind, url, token or None)
+    if cfg.secret:
         token, _ = resolve_role_token(
             root, "automation", repo=_repo_name_or_empty(root)
         )
@@ -159,6 +167,11 @@ def admin_forge(root: Path) -> tuple[Forge, str]:
     kind = str(table.get("kind", ""))
     url = str(table.get("url", ""))
     cfg = identity_config(contract, "admin")
+    if cfg.source == "app":
+        repo_name = _repo_name_or_empty(root)
+        app_forge, app_var = connect_role_github_app(root, "admin", repo=repo_name)
+        if app_forge is not None:
+            return app_forge, app_var
     if cfg.source == "app" or cfg.secret:
         token, var = resolve_role_token(root, "admin", repo=_repo_name_or_empty(root))
         if not token:
@@ -206,6 +219,10 @@ def org_forge(root: Path) -> tuple[Forge, str]:
     if not kind:
         fail("workshop.toml [forge] must carry kind and owner")
     cfg = identity_config(contract, "org")
+    if cfg.source == "app":
+        app_forge, app_var = connect_role_github_app(root, "org")
+        if app_forge is not None:
+            return app_forge, app_var
     token, var = resolve_role_token(root, "org")
     if not token:
         if in_ci():

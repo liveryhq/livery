@@ -294,6 +294,22 @@ def test_item_narrowed_full_leg_is_excluded_from_balance_readings() -> None:
     assert (reading.seen, reading.rows) == (1, 1)
 
 
+@pytest.mark.parametrize("call_step", ["Test leg", "Audit suite"])
+def test_compiled_ci_call_steps_are_excluded_from_fixed_ms(call_step: str) -> None:
+    rows: list[dict[str, Any]] = []
+    for n in range(3):
+        job = _job(fixed=24_000.0, call=300_000.0)
+        job["steps"] = [
+            {"name": "Set up job", "ms": 12_000.0},
+            {"name": "Setup workspace", "ms": 12_000.0},
+            {"name": call_step, "ms": 300_000.0},
+            {"name": "Complete job", "ms": None},
+        ]
+        rows.append(_row(100 - n, {"test (ubuntu-latest, 3.14)": job}))
+    (reading,) = _balance.readings(rows)
+    assert reading.fixed == 24.0
+
+
 # --- the prediction -----------------------------------------------------------
 
 

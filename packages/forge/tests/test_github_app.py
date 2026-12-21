@@ -349,12 +349,19 @@ def test_github_forge_connect_app_mints_and_authenticates() -> None:
     _, _, _, pkcs1_pem, _ = _test_rsa_keypair()
     recorded: list[tuple[str, str, dict[str, Any] | None, str]] = []
     routes: dict[tuple[str, str], tuple[int, dict[str, Any]]] = {
-        ("GET", "/repos/acme/demo/installation"): (200, {"id": 500}),
+        ("GET", "/repos/acme/demo/installation"): (
+            200,
+            {"id": 500, "app_slug": "liveryhq"},
+        ),
         ("POST", "/app/installations/500/access_tokens"): (
             201,
             {"token": "ghs_connected", "expires_at": "2099-01-01T00:00:00Z"},
         ),
-        ("GET", "/user"): (200, {"login": "livery-bot[bot]"}),
+        # Real GitHub rejects GET /user for ghs_ installation tokens with 403!
+        ("GET", "/user"): (
+            403,
+            {"message": "Resource not accessible by integration"},
+        ),
     }
     forge = GithubForge.connect_app(
         42,
@@ -365,7 +372,24 @@ def test_github_forge_connect_app_mints_and_authenticates() -> None:
         opener=_make_opener(routes, recorded),
     )
     assert forge.token == "ghs_connected"
-    assert forge.whoami() == "livery-bot[bot]"
+    assert forge.whoami() == "liveryhq[bot]"
+    assert not any(path == "/user" for _, path, _, _ in recorded)
+
+    # Raw ghs_ integration token (e.g. GITHUB_TOKEN without app_slug) falls back
+    # to github-actions[bot], while unrelated 403 errors still raise ForgeError.
+    raw_integration = GithubForge.connect(
+        token="ghs_actions", opener=_make_opener(routes, recorded)
+    )
+    assert raw_integration.whoami() == "github-actions[bot]"
+
+    other_403_routes: dict[tuple[str, str], tuple[int, dict[str, Any]]] = {
+        ("GET", "/user"): (403, {"message": "API rate limit exceeded"}),
+    }
+    blocked = GithubForge.connect(
+        token="ghp_blocked", opener=_make_opener(other_403_routes, recorded)
+    )
+    with pytest.raises(ForgeError, match="API rate limit exceeded"):
+        blocked.whoami()
 
 
 def test_automation_role_includes_checks_and_statuses_read() -> None:

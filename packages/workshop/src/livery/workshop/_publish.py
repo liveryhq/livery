@@ -1111,6 +1111,28 @@ def isolated_publish_wave(
     )
 
     with unjudged(live=True):
+        if (root / "workshop.toml").is_file():
+            from livery.workshop._contract import load_contract_unjudged
+            from livery.workshop._forge_lane import _repo_name_or_empty
+            from livery.workshop._tokens import (
+                configure_ci_git_push_token,
+                identity_config,
+                in_ci,
+                resolve_role_token,
+            )
+
+            if (
+                in_ci()
+                and identity_config(
+                    load_contract_unjudged(root / "workshop.toml"), "automation"
+                ).source
+                == "app"
+            ):
+                app_tok, _ = resolve_role_token(
+                    root, "automation", repo=_repo_name_or_empty(root)
+                )
+                if app_tok:
+                    configure_ci_git_push_token(root, app_tok)
         resolved_ref = ref or git.head_sha(root)
         discovered = discover_release(root, resolved_ref)
         ordered = tuple(package for package, _version in discovered)

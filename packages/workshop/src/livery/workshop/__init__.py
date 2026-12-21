@@ -711,6 +711,12 @@ if TYPE_CHECKING:
     from livery.workshop._sync import store_lines as store_lines
     from livery.workshop._templates import apply_project as apply_project
     from livery.workshop._templates import render_member as render_member
+    from livery.workshop._tokens import (
+        configure_ci_git_push_token as configure_ci_git_push_token,
+    )
+    from livery.workshop._tokens import (
+        connect_role_github_app as connect_role_github_app,
+    )
     from livery.workshop._tokens import forge_token as forge_token
     from livery.workshop._tools import ToolReceipt as ToolReceipt
     from livery.workshop._tools import catalogue as catalogue
@@ -945,7 +951,9 @@ __all__ = [
     "coding_agent",
     "collected",
     "compiled_watch_paths",
+    "configure_ci_git_push_token",
     "connect_forge",
+    "connect_role_github_app",
     "continue_on_moved_code",
     "continue_rebase",
     "contract_changed",
@@ -1375,7 +1383,9 @@ _EXPORTS: dict[str, str] = {
     "coding_agent": "livery.workshop._shell",
     "collected": "livery.workshop._publish",
     "compiled_watch_paths": "livery.workshop._ci_generate",
+    "configure_ci_git_push_token": "livery.workshop._tokens",
     "connect_forge": "livery.workshop._forge_lane",
+    "connect_role_github_app": "livery.workshop._tokens",
     "continue_on_moved_code": "livery.workshop._sync",
     "continue_rebase": "livery.workshop._rebase",
     "contract_changed": "livery.workshop._governance",

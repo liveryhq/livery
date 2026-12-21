@@ -1019,22 +1019,23 @@ def _job_tool_scope(
     return "full", (), "", None
 
 
-def _role_token_override(root: Path | None, token: str) -> tuple[str, str]:
-    """Return ``(token_var, token_secret)`` overrides from ``[forge.identity.*]``."""
+def _role_token_override(root: Path | None, token: str) -> tuple[str, str, bool]:
+    """Return ``(token_var, token_secret, is_app)`` overrides from ``[forge.identity.*]``."""
     if root is None or token not in ("repository", "secret", "admin"):
-        return "", ""
+        return "", "", False
+    from livery.workshop._contract import load_contract_unjudged
     from livery.workshop._tokens import identity_config
 
-    contract = load_contract(root / "workshop.toml")
+    contract = load_contract_unjudged(root / "workshop.toml")
     role: Literal["automation", "admin", "org"] = (
         "admin" if token == "admin" else "automation"
     )
     cfg = identity_config(contract, role)
     if cfg.source == "app":
-        return cfg.env_var, cfg.effective_secret
+        return cfg.env_var, cfg.effective_secret, True
     if cfg.secret:
-        return cfg.env_var, cfg.secret
-    return "", ""
+        return cfg.env_var, cfg.secret, False
+    return "", "", False
 
 
 def _plain_cred(cred: CredentialSpec) -> CredentialSpec:
@@ -1486,7 +1487,7 @@ def _token_env_and_checkout(
     pushes: bool,
 ) -> tuple[list[tuple[str, ExprValue]], ExprValue | None]:
     """Return ``(job_env_pairs, checkout_token_expr)`` for *token*."""
-    token_var, token_secret = _role_token_override(root, token)
+    token_var, token_secret, is_app = _role_token_override(root, token)
     env: list[tuple[str, ExprValue]] = []
     ck_token: ExprValue | None = None
     if token == "job":
@@ -1502,13 +1503,13 @@ def _token_env_and_checkout(
             else Coalesce((SecretRef(secret), DefaultToken()))
         )
         env.append((var, expr))
-        if pushes:
+        if pushes and not is_app:
             ck_token = expr
     elif token == "secret":
         var = token_var or "FORGE_TOKEN"
         secret = token_secret or "FORGE_TOKEN"
         env.append((var, SecretRef(secret)))
-        if pushes:
+        if pushes and not is_app:
             ck_token = SecretRef(secret)
     elif token == "admin":
         var = token_var or "FORGE_ADMIN_TOKEN"
@@ -3798,13 +3799,16 @@ def _compile_single_job(
     if host_kind != "gitlab-ci" and job.precheck is not None:
         precheck_cmd = job.precheck(root_path, host_kind)
         if precheck_cmd:
+            precheck_env = list(scoped_step_env)
+            if not any(k == "FORGE_TOKEN" for k, _ in precheck_env):
+                precheck_env.append(("FORGE_TOKEN", DefaultToken()))
             active_cond = Eq(StepOutputRef("precheck", "active"), "true")
             gated_steps: list[Step] = [
                 StepSpec(
                     name="Check job preconditions",
                     id="precheck",
                     run=precheck_cmd,
-                    env=tuple(scoped_step_env),
+                    env=tuple(precheck_env),
                     shell="bash",
                 )
             ]

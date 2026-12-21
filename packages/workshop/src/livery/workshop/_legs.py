@@ -812,6 +812,7 @@ def _pr_narrowing(
     if (
         narrowing.tier == "full"
         and not narrowing.skip_check
+        and not narrowing.skip_test
         and not narrowing.skip_docs
         and not narrowing.single_runner
     ):
@@ -877,6 +878,7 @@ def _queue_narrowing(
     if (
         narrowing.tier == "full"
         and not narrowing.skip_check
+        and not narrowing.skip_test
         and not narrowing.skip_docs
         and not narrowing.single_runner
     ):
@@ -1852,6 +1854,42 @@ def plan_ci(
                 placeholder_matrix,
                 {},
                 run_static=False,
+                run_docs=run_docs,
+                run_test=False,
+            )
+
+    if narrowing is not None and narrowing.skip_test:
+        tree_id = head_tree_id(root)
+        if tree_id:
+            if record:
+                write_plan_meta(
+                    root,
+                    active_run.run_id if active_run is not None else "",
+                    {},
+                    narrowed_tier=narrowing.tier,
+                    narrowed_tree=tree_id,
+                    skip_check=False,
+                    skip_docs=narrowing.skip_docs,
+                    run_static=True,
+                    run_docs=run_docs,
+                    run_test=False,
+                )
+            skipped = "test and docs" if narrowing.skip_docs else "test"
+            print(
+                f"  plan: static-only {subject} ({narrowing.reason});"
+                f" skipping {skipped}"
+            )
+            _write_plan_output(
+                output,
+                placeholder_matrix,
+                run_static=True,
+                run_docs=run_docs,
+                run_test=False,
+            )
+            return _finish(
+                placeholder_matrix,
+                {},
+                run_static=True,
                 run_docs=run_docs,
                 run_test=False,
             )
