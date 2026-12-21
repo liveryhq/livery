@@ -1960,7 +1960,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-workshop"
-version = "0.22.0"
+version = "0.22.1"
 source = { editable = "packages/workshop" }
 dependencies = [
     { name = "livery-ci" },
