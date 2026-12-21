@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-typos"
-version = "0.0.0"
+version = "0.1.0"
 description = "typos as a check of the livery workshop: the fast Rust source-code spell checker, configured by the root typos.toml."
 readme = "README.md"
 license = "MIT"
