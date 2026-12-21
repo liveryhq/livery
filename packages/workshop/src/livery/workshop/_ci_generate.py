@@ -1335,33 +1335,72 @@ def _checkout_step(
 def _workshop_config_steps(
     facts: dict[str, Any],
     host_kind: CIHostKind,
+    *,
+    token: ExprValue | None = None,
 ) -> list[Step]:
     """Emit the optional ``Fetch workshop-config`` step when org config is active."""
     wc_repo = str(facts.get("workshop_config_repo") or "").strip()
     if not wc_repo:
         return []
+    wc_token = token if token is not None else DefaultToken()
+    step_env: list[tuple[str, ExprValue]] = [("_WC_TOKEN", wc_token)]
+    if host_kind == "gitlab-ci":
+        step_env.extend(
+            [
+                ("_WC_SERVER_URL", VarRef("CI_SERVER_URL")),
+                ("_WC_NAMESPACE", VarRef("CI_PROJECT_NAMESPACE")),
+                ("_WC_JOB_TOKEN", VarRef("CI_JOB_TOKEN")),
+            ]
+        )
     script = (
-        "_origin=\"$(git remote get-url origin | sed -n 's|^\\(https\\?://[^/]*\\).*|\\1|p')\"\n"
-        'if [ -n "$_origin" ] && [ -n "${_WC_TOKEN:-}" ]; then\n'
-        '  _wc_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/workshop-config"\n'
+        '_origin="${_WC_SERVER_URL:-${GITHUB_SERVER_URL:-}}"\n'
+        'if [ -z "$_origin" ]; then\n'
+        "  _origin=\"$(git remote get-url origin | sed -E -n 's|^(https?://)([^/@]*@)?([^/]+).*|\\1\\3|p')\"\n"
+        "fi\n"
+        '_origin="${_origin%/}"\n'
+        '_wc_ns="${_WC_NAMESPACE:-${GITHUB_REPOSITORY:+${GITHUB_REPOSITORY%/*}}}"\n'
+        '_wc_repo="${_wc_ns:+${_wc_ns}/workshop-config}"\n'
+        '_wc_path="${_wc_repo:+${_wc_repo}.git}"\n'
+        f'_wc_path="${{_wc_path:-{wc_repo}.git}}"\n'
+        f'_wc_rel="${{_wc_repo:-{wc_repo}}}"\n'
+        'if [ -n "$_origin" ] && [ -n "$_wc_rel" ]; then\n'
+        '  _wc_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/workshop-config"\n'
+        "  _qual=$(printf '%s' \"$_origin\" | sed -E 's|^https?://||; s|/$||; s|_|__U|g; s|-|__H|g; s|[^A-Za-z0-9_]|_|g' | tr '[:lower:]' '[:upper:]')\n"
+        '  _wc_dir="$_wc_root/$_qual/$_wc_rel"\n'
         '  rm -rf "$_wc_dir"\n'
-        "  GIT_CONFIG_COUNT=1 \\\n"
-        '    GIT_CONFIG_KEY_0="http.${_origin}.extraHeader" \\\n'
-        '    GIT_CONFIG_VALUE_0="Authorization: Bearer ${_WC_TOKEN}" \\\n'
-        f'    git clone --depth=1 --quiet "${{_origin}}/{wc_repo}.git" "$_wc_dir" || true\n'
-        '  if [ -d "$_wc_dir" ]; then\n'
-        '    export WORKSHOP_CONFIG_CACHE_DIR="$_wc_dir"\n'
-        '    if [ -n "${GITHUB_ENV:-}" ]; then\n'
-        '      echo "WORKSHOP_CONFIG_CACHE_DIR=$_wc_dir" >> "$GITHUB_ENV"\n'
+        '  mkdir -p "$(dirname "$_wc_dir")"\n'
+        '  if [ -n "${_WC_TOKEN:-}" ]; then\n'
+        '    if [ -n "${_WC_JOB_TOKEN:-}" ] && [ "$_WC_TOKEN" = "$_WC_JOB_TOKEN" ]; then\n'
+        '      _wc_user="gitlab-ci-token"\n'
+        "    else\n"
+        '      _wc_user="oauth2"\n'
         "    fi\n"
+        "    _b64=$(printf '%s:%s' \"$_wc_user\" \"$_WC_TOKEN\" | base64 | tr -d '\\r\\n')\n"
+        "    (\n"
+        '      cd "$_wc_root" &&\n'
+        "      GIT_CONFIG_COUNT=1 \\\n"
+        '        GIT_CONFIG_KEY_0="http.${_origin}.extraHeader" \\\n'
+        '        GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic ${_b64}" \\\n'
+        '        git -c credential.helper= clone --quiet "${_origin}/${_wc_path}" "$_wc_dir"\n'
+        "    ) || true\n"
+        "  else\n"
+        "    (\n"
+        '      cd "$_wc_root" &&\n'
+        '      git -c credential.helper= clone --quiet "${_origin}/${_wc_path}" "$_wc_dir"\n'
+        "    ) || true\n"
         "  fi\n"
-        "fi"
+        '  export WORKSHOP_CONFIG_CACHE_DIR="$_wc_root"\n'
+        '  if [ -n "${GITHUB_ENV:-}" ]; then\n'
+        '    echo "WORKSHOP_CONFIG_CACHE_DIR=$_wc_root" >> "$GITHUB_ENV"\n'
+        "  fi\n"
+        "fi\n"
+        "unset _WC_TOKEN _WC_JOB_TOKEN"
     )
     return [
         StepSpec(
             name="Fetch workshop-config",
             run=script,
-            env=(("_WC_TOKEN", DefaultToken()),),
+            env=tuple(step_env),
             shell="bash",
         )
     ]
@@ -1829,6 +1868,7 @@ def _compile_ci_workflow(
         # GitLab >= 18.2 dynamic child pipeline: plan -> ci-child
         plan_steps: list[Step] = [
             _checkout_step(facts, fetch="full"),
+            *_workshop_config_steps(facts, host_kind),
             *_standard_cache_steps(host_kind, facts=facts, tool_mode="none"),
             _setup_step(facts, tool_mode="none", skip_native_sync=True),
             StepSpec(
@@ -1980,7 +2020,10 @@ def _compile_ci_workflow(
         gate_needs: list[str] = ["test"]
         if docs_job is not None and not docs_folded:
             apt = _install_apt_step(docs_installs, host_kind=host_kind)
-            d_steps: list[Step] = [_checkout_step(facts, fetch="tags")]
+            d_steps: list[Step] = [
+                _checkout_step(facts, fetch="tags"),
+                *_workshop_config_steps(facts, host_kind),
+            ]
             if apt is not None:
                 d_steps.append(apt)
             d_steps.extend(
@@ -2071,6 +2114,7 @@ def _compile_ci_workflow(
         )
         static_steps: list[Step] = [
             _checkout_step(facts, fetch="full+tags" if docs_folded else "full"),
+            *_workshop_config_steps(facts, host_kind),
             *_standard_cache_steps(
                 host_kind,
                 facts=facts,
@@ -2166,7 +2210,10 @@ def _compile_ci_workflow(
         gate_needs = ["plan", "static", "test"]
         if docs_job is not None and not docs_folded:
             apt = _install_apt_step(docs_installs, host_kind=host_kind)
-            d_steps = [_checkout_step(facts, fetch="tags")]
+            d_steps = [
+                _checkout_step(facts, fetch="tags"),
+                *_workshop_config_steps(facts, host_kind),
+            ]
             if apt is not None:
                 d_steps.append(apt)
             d_steps.extend(
@@ -2311,6 +2358,7 @@ def _compile_ci_workflow(
     # Gate job (always=True, read-only PR + contents:write for store stamps, ZERO actions:write)
     gate_steps: list[Step] = [
         _checkout_step(facts, fetch="full"),
+        *_workshop_config_steps(facts, host_kind),
         *_gitlab_push_steps(host_kind, writes=True),
     ]
     if not collapsed:
@@ -2417,6 +2465,7 @@ def _compile_govern_workflow(
     )
     steps: list[Step] = [
         _checkout_step(facts, fetch=fetch),
+        *_workshop_config_steps(facts, host_kind),
         *(
             [
                 SetupUvSpec(
@@ -2497,6 +2546,7 @@ def _compile_warm_cache_workflow(
     if host_kind == "gitlab-ci":
         steps: list[Step] = [
             _checkout_step(facts),
+            *_workshop_config_steps(facts, host_kind),
             *_standard_cache_steps(
                 host_kind, facts=facts, tool_mode="full", cache_mode="restore-save"
             ),
@@ -2537,6 +2587,7 @@ def _compile_warm_cache_workflow(
     )
     steps = [
         _checkout_step(facts),
+        *_workshop_config_steps(facts, host_kind),
         *_standard_cache_steps(
             host_kind, facts=facts, tool_mode="full", cache_mode="restore-save"
         ),
@@ -2616,6 +2667,7 @@ def _compile_audit_workflow(
                 output_name="changed",
             ),
             _checkout_step(facts, fetch="full"),
+            *_workshop_config_steps(facts, host_kind),
             *_standard_cache_steps(host_kind, facts=facts, tool_mode="full"),
             *ext_caches,
             _setup_step(facts, python_expr=MatrixRef(_PYTHON_AXIS), tool_mode="full"),
@@ -2669,6 +2721,7 @@ def _compile_audit_workflow(
                 timeout_minutes=timeout,
                 steps=(
                     _checkout_step(facts, fetch="full"),
+                    *_workshop_config_steps(facts, host_kind),
                     *_gitlab_push_steps(host_kind, writes=True),
                     _setup_step(
                         facts,
@@ -2724,6 +2777,7 @@ def _compile_audit_workflow(
         )
         suite_steps = [
             _checkout_step(facts, fetch="full"),
+            *_workshop_config_steps(facts, host_kind),
             *_standard_cache_steps(host_kind, facts=facts, tool_mode="full"),
             *ext_caches,
             _setup_step(facts, python_expr=MatrixRef(_PYTHON_AXIS), tool_mode="full"),
@@ -2780,6 +2834,7 @@ def _compile_audit_workflow(
                 timeout_minutes=timeout,
                 steps=(
                     _checkout_step(facts, fetch="full"),
+                    *_workshop_config_steps(facts, host_kind),
                     *_gitlab_push_steps(host_kind, writes=True),
                     ArtifactDownloadSpec(
                         pattern="run-legs-*",
@@ -3103,7 +3158,7 @@ def _compile_release_workflow(
 
         p_steps: list[Step] = [
             _checkout_step(facts, fetch="full", ref=checkout_ref, token=ck_token),
-            *_workshop_config_steps(facts, host_kind),
+            *_workshop_config_steps(facts, host_kind, token=ck_token),
             StepSpec(
                 name="Verify release ref ancestry",
                 run=(
@@ -3300,7 +3355,10 @@ def _compile_destination_workflow(
         tool_mode, tool_subset, tool_hash, skip_native = _job_tool_scope(
             root_path, trigger, job, ()
         )
-        steps: list[Step] = [_checkout_step(facts, fetch=job.fetch or "full")]
+        steps: list[Step] = [
+            _checkout_step(facts, fetch=job.fetch or "full"),
+            *_workshop_config_steps(facts, host_kind),
+        ]
         apt = _install_apt_step(_installs(facts, trigger, job), host_kind=host_kind)
         if apt is not None:
             steps.append(apt)
@@ -3436,7 +3494,7 @@ def _compile_destination_workflow(
         steps = (
             _build_steps(build_job)
             if build_job is not None
-            else [_checkout_step(facts)]
+            else [_checkout_step(facts), *_workshop_config_steps(facts, host_kind)]
         )
         deploy_env = (
             _resolve_env_name(facts, deploy_job.environment)
@@ -3670,6 +3728,7 @@ def _compile_single_job(
 
     steps: list[Step] = [
         _checkout_step(facts, fetch=job.fetch, token=ck_token),
+        *_workshop_config_steps(facts, host_kind, token=ck_token),
         *_gitlab_push_steps(host_kind, writes=job.writes or job.pushes),
     ]
     if host_kind != "gitlab-ci":

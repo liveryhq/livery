@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -530,11 +531,32 @@ def test_ci_workflows_emit_optional_workshop_config_fetch(tmp_path: Path) -> Non
     assert "Fetch workshop-config" in ci_yml
     assert "livery/workshop-config.git" in ci_yml
     assert 'GIT_CONFIG_KEY_0="http.${_origin}.extraHeader"' in ci_yml
+    assert "AUTHORIZATION: Basic ${_b64}" in ci_yml
     assert "oauth2:${_WC_TOKEN}@" not in ci_yml
     # Minimal PR check leg never exposes secrets.FORGE_TOKEN in its fetch step.
     assert "_WC_TOKEN: ${{ github.token }}" in ci_yml
-    release_yml = gitea_files[".gitea/workflows/release.yml"]
-    assert "Fetch workshop-config" in release_yml
+    import yaml
+
+    parsed_ci = yaml.safe_load(ci_yml)
+    for job_name in ("static", "test", "gate"):
+        if job_name in parsed_ci["jobs"]:
+            step_names = [s.get("name") for s in parsed_ci["jobs"][job_name]["steps"]]
+            assert "Fetch workshop-config" in step_names, (
+                f"missing in ci.yml/{job_name}"
+            )
+    for wf_rel in (
+        ".gitea/workflows/govern.yml",
+        ".gitea/workflows/warm-cache.yml",
+        ".gitea/workflows/audit.yml",
+        ".gitea/workflows/maintenance.yml",
+        ".gitea/workflows/release.yml",
+    ):
+        if wf_rel in gitea_files:
+            assert "Fetch workshop-config" in gitea_files[wf_rel], wf_rel
+    if ".gitea/workflows/govern.yml" in gitea_files:
+        govern_yml = gitea_files[".gitea/workflows/govern.yml"]
+        assert "_WC_TOKEN: ${{ github.token }}" in govern_yml
+        assert "_WC_TOKEN: ${{ secrets.FORGE_ADMIN_TOKEN }}" not in govern_yml
 
     # GitLab CI also emits the optional fetch script when workshop-config is active.
     _seed_cache_git(
@@ -553,8 +575,6 @@ def test_ci_workflows_emit_optional_workshop_config_fetch(tmp_path: Path) -> Non
     gitlab_files = generate(repo)
     assert "livery/workshop-config.git" in gitlab_files[".gitlab-ci.yml"]
     assert "WORKSHOP_CONFIG_CACHE_DIR" in gitlab_files[".gitlab-ci.yml"]
-    import yaml
-
     parsed_docs = [
         doc for doc in yaml.safe_load_all(gitlab_files[".gitlab-ci.yml"]) if doc
     ]
@@ -568,7 +588,26 @@ def test_ci_workflows_emit_optional_workshop_config_fetch(tmp_path: Path) -> Non
         if isinstance(line, str)
     )
     assert 'GIT_CONFIG_KEY_0="http.${_origin}.extraHeader"' in gl_scripts
+    assert "AUTHORIZATION: Basic ${_b64}" in gl_scripts
     assert "gitlab-ci-token:${CI_JOB_TOKEN}@" not in gitlab_files[".gitlab-ci.yml"]
+
+    # Dynamic GitLab child pipeline jobs also fetch workshop-config.
+    from livery.workshop._legs import _emit_gitlab_child_pipeline
+
+    child_path = tmp_path / "child.yml"
+    _emit_gitlab_child_pipeline(
+        repo,
+        child_path,
+        matrix={"include": [{"os": "linux", "python": "3.14"}]},
+        run_static=True,
+        run_docs=False,
+        run_test=True,
+        runner_labels={},
+        primary_runner="linux",
+        primary_py="3.14",
+    )
+    child_text = child_path.read_text("utf-8")
+    assert child_text.count("AUTHORIZATION: Basic ${_b64}") >= 3
 
 
 # --- Core [ci] deploy = false skips deploy jobs with narrowing notice --------
@@ -772,3 +811,142 @@ def test_ci_env_does_not_bleed_into_workspaces_outside_github_workspace(
     in_ci = candidate_targets(ci_repo, environ=env)
     assert len(in_ci) == 1 and in_ci[0].owner == "livery"
     assert candidate_targets(other, environ=env) == ()
+
+
+def test_workshop_config_fetch_script_and_flat_fallback(tmp_path: Path) -> None:
+    import base64
+    import http.server
+    import threading
+
+    from livery.workshop._ci_generate import _workshop_config_steps
+    from livery.workshop._forge_config import forge_config_stamp, resolve_forge_config
+
+    def _git(cwd: Path, *args: str) -> None:
+        subprocess.run(["git", "-C", str(cwd), *args], check=True)
+
+    # 1. Serve a real bare git repo over dumb HTTP and verify Basic auth headers.
+    src_repo = tmp_path / "wc-src"
+    src_repo.mkdir()
+    _git(src_repo, "init", "-b", "main")
+    _git(src_repo, "config", "user.email", "t@t.invalid")
+    _git(src_repo, "config", "user.name", "t")
+    config_text = (
+        '[enforced.forge]\nkind = "github"\nowner = "livery"\n'
+        '[defaults.ci]\nrunners = ["linux"]\n'
+    )
+    (src_repo / "config.toml").write_text(config_text, encoding="utf-8")
+    _git(src_repo, "add", "config.toml")
+    _git(src_repo, "commit", "-m", "init config")
+
+    http_root = tmp_path / "http"
+    bare_dir = http_root / "livery" / "workshop-config.git"
+    bare_dir.parent.mkdir(parents=True)
+    _git(tmp_path, "clone", "--bare", str(src_repo), str(bare_dir))
+    _git(bare_dir, "update-server-info")
+
+    auth_headers: list[str] = []
+
+    class _Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, directory=str(http_root), **kwargs)  # type: ignore[arg-type]
+
+        def do_GET(self) -> None:
+            auth_headers.append(self.headers.get("Authorization", ""))
+            super().do_GET()
+
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        from livery.ci import StepSpec
+
+        step = _workshop_config_steps(
+            {"workshop_config_repo": "livery/workshop-config"}, "github-actions"
+        )[0]
+        assert isinstance(step, StepSpec)
+        script = step.run
+        origin = f"http://127.0.0.1:{port}"
+        repo = _init_repo(
+            tmp_path / "app",
+            origin=f"{origin}/livery/app.git",
+            contract='[workspace]\nname = "app"\nextensions = ["python"]\n',
+        )
+        runner_temp = tmp_path / "runner-temp"
+        runner_temp.mkdir()
+        github_env = tmp_path / "github_env"
+        github_env.write_text("", encoding="utf-8")
+
+        for token_val, expected_user, ci_job_tok in (
+            ("gh-tok", "oauth2", ""),
+            ("gl-tok", "gitlab-ci-token", "gl-tok"),
+        ):
+            auth_headers.clear()
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "HOME": str(tmp_path),
+                "RUNNER_TEMP": str(runner_temp),
+                "GITHUB_SERVER_URL": origin,
+                "GITHUB_REPOSITORY": "livery/app",
+                "GITHUB_WORKSPACE": str(repo),
+                "GITHUB_ENV": str(github_env),
+                "_WC_TOKEN": token_val,
+            }
+            if ci_job_tok:
+                env["_WC_JOB_TOKEN"] = ci_job_tok
+            res = subprocess.run(
+                ["bash", "-e", "-c", script],
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res.returncode == 0, res.stderr
+            expected_b64 = base64.b64encode(
+                f"{expected_user}:{token_val}".encode()
+            ).decode("ascii")
+            assert f"Basic {expected_b64}" in auth_headers
+            expected_root = runner_temp / "workshop-config"
+            assert f"WORKSHOP_CONFIG_CACHE_DIR={expected_root}" in github_env.read_text(
+                "utf-8"
+            )
+            resolve_env = {
+                "WORKSHOP_CONFIG_CACHE_DIR": str(expected_root),
+                "GITHUB_SERVER_URL": origin,
+                "GITHUB_REPOSITORY": "livery/app",
+                "GITHUB_WORKSPACE": str(repo),
+            }
+            active = resolve_forge_config(repo, environ=resolve_env)
+            assert active is not None
+            assert active.source == (
+                expected_root
+                / f"127_0_0_1_{port}"
+                / "livery"
+                / "workshop-config"
+                / "config.toml"
+            )
+            assert active.enforced == {"forge": {"kind": "github", "owner": "livery"}}
+            stamp = forge_config_stamp(repo, environ=resolve_env)
+            assert stamp[0] == origin and stamp[1] == "livery" and stamp[-1] is not None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # 2. Legacy flat WORKSHOP_CONFIG_CACHE_DIR containing config.toml directly.
+    flat_dir = tmp_path / "flat-wc"
+    flat_dir.mkdir()
+    (flat_dir / "config.toml").write_text(config_text, encoding="utf-8")
+    flat_env = {
+        "WORKSHOP_CONFIG_CACHE_DIR": str(flat_dir),
+        "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_REPOSITORY": "livery/app",
+        "GITHUB_WORKSPACE": str(tmp_path / "app"),
+    }
+    flat_active = resolve_forge_config(tmp_path / "app", environ=flat_env)
+    assert flat_active is not None
+    assert flat_active.source == flat_dir / "config.toml"
+    assert forge_config_stamp(tmp_path / "app", environ=flat_env)[-1] is not None

@@ -106,18 +106,37 @@ class ActiveForgeConfig:
     entries: tuple[ForgeConfigEntry, ...] = ()
 
 
-def cache_root() -> Path:
+def cache_root(environ: Mapping[str, str] | None = None) -> Path:
     """Root directory holding cached ``workshop-config`` checkouts."""
-    override = os.environ.get(CACHE_DIR_ENV, "").strip()
+    env = os.environ if environ is None else environ
+    override = env.get(CACHE_DIR_ENV, "").strip()
     if override:
         return Path(override)
     return footman.data_dir() / CONFIG_REPO
 
 
-def repo_cache_dir(qualifier: str, owner: str) -> Path:
+def repo_cache_dir(
+    qualifier: str, owner: str, *, environ: Mapping[str, str] | None = None
+) -> Path:
     """Cache path for ``(qualifier, owner)/workshop-config``."""
     parts = [segment for segment in owner.strip("/").split("/") if segment]
-    return cache_root().joinpath(qualifier, *parts, CONFIG_REPO)
+    return cache_root(environ).joinpath(qualifier, *parts, CONFIG_REPO)
+
+
+def _resolve_target_cache_dir(
+    target: ForgeConfigTarget, *, environ: Mapping[str, str] | None = None
+) -> Path | None:
+    """Return the cached ``workshop-config`` directory for *target*, or None."""
+    qualified = repo_cache_dir(target.qualifier, target.owner, environ=environ)
+    if qualified.is_dir():
+        return qualified
+    env = os.environ if environ is None else environ
+    override = env.get(CACHE_DIR_ENV, "").strip()
+    if override:
+        flat = Path(override)
+        if (flat / CONFIG_FILE).is_file():
+            return flat
+    return None
 
 
 def parse_remote_url(url: str) -> tuple[str, str, str] | None:
@@ -343,8 +362,8 @@ def resolve_forge_config(
 ) -> ActiveForgeConfig | None:
     """Resolve the active cached ``workshop-config`` for *root*, or None."""
     for target in candidate_targets(root, environ=environ):
-        cache_dir = repo_cache_dir(target.qualifier, target.owner)
-        if not cache_dir.is_dir():
+        cache_dir = _resolve_target_cache_dir(target, environ=environ)
+        if cache_dir is None:
             continue
         loaded = _load_raw_config_doc(target, cache_dir, root, live=live)
         if loaded is None:
@@ -376,7 +395,9 @@ def forge_config_stamp(
     pin = None if live else read_forge_config_pin(root)
     pin_key = tuple(sorted(pin.items())) if pin else ()
     for target in candidate_targets(root, environ=environ):
-        cache_dir = repo_cache_dir(target.qualifier, target.owner)
+        cache_dir = _resolve_target_cache_dir(target, environ=environ)
+        if cache_dir is None:
+            continue
         config_path = cache_dir / CONFIG_FILE
         if config_path.is_file():
             try:
