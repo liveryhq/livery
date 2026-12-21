@@ -30,7 +30,7 @@ from __future__ import annotations
 import functools
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, cast
 
@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     )
     from livery.workshop._influence import Changes
     from livery.workshop._packages import Package, SourceReferences
+    from livery.workshop._root_attribution import Delta
     from livery.workshop._verdict import Verdict
 
 T = TypeVar("T")
@@ -503,6 +504,45 @@ class SyncBranchHook(Protocol):
         ...
 
 
+def _noop_lock_update(root: Path, names: tuple[str, ...]) -> tuple[str, ...]:
+    del root, names
+    return ()
+
+
+@dataclass(frozen=True)
+class WorkspaceLock:
+    """An ecosystem workspace lockfile managed alongside ``uv.lock``.
+
+    Attributes:
+        lock_file: Workspace-root-relative lockfile name.
+        manifest_name: Basename of root/member manifests driving this lockfile.
+        write: Callable ``(root, *, upgrade=False, check=False, offline=False) -> None``
+            writing, upgrading, or checking the lockfile.
+        stale: Callable ``(root) -> Sequence[str]`` reporting freshness problems
+            under ``--locked`` and ``fm submit``.
+        affected: Callable ``(root, before, now, delta) -> set[str] | None``
+            attributing a lockfile diff to affected member paths (or ``None``
+            when the whole workspace must run).
+        update: Callable ``(root, names) -> Sequence[str]`` running ecosystem
+            dependency upgrades for ``fm workflow.update``.
+        cone_dirs: Optional root-relative directories to keep materialised in
+            ``fm sparse`` cones when tracked in ``HEAD`` or present on disk.
+        project_sparse: Optional callable ``(root, materialized_packages) -> None``
+            projecting a cone-scoped workspace under ``.workshop/sparse/``.
+    """
+
+    lock_file: str
+    manifest_name: str
+    write: Callable[..., None]
+    stale: Callable[[Path], Sequence[str]]
+    affected: Callable[[Path, str, str, Delta], set[str] | None]
+    update: Callable[[Path, tuple[str, ...]], Sequence[str]] = field(
+        default=_noop_lock_update
+    )
+    cone_dirs: tuple[str, ...] = ()
+    project_sparse: Callable[[Path, tuple[Package, ...]], None] | None = None
+
+
 #: The modules that declare the package's public API, by import path:
 #: what a type-completeness step verifies.
 PUBLIC_MODULES: Query[tuple[str, ...]] = Query("public-modules")
@@ -653,6 +693,9 @@ CHANGE_SEND: Query[ChangeSender | None] = Query("change.send")
 
 #: Non-default branch hooks run before ``fm sync`` fast-forwards or rebases.
 SYNC_BRANCH_HOOK: Query[tuple[SyncBranchHook, ...]] = Query("sync.branch")
+
+#: Ecosystem workspace lockfile handlers managed alongside ``uv.lock``.
+WORKSPACE_LOCKS: Query[tuple[WorkspaceLock, ...]] = Query("workspace.locks")
 
 
 def send_change(root: Path, request: ChangeRequest) -> ChangeResult:

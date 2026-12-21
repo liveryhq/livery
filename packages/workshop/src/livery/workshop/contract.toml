@@ -2436,6 +2436,13 @@ combine = "nearest"
 level = "workspace"
 combine = "union"
 
+# Additional ecosystem workspace lockfiles managed alongside uv.lock (lock
+# generation, --locked freshness checking, per-member closure attribution,
+# rebase conflict regeneration, sparse cone projection, and workflow.update).
+[queries."workspace.locks"]
+level = "workspace"
+combine = "union"
+
 # The base's presets, in the grammar an extension declares one in
 # under the same table of its extension.toml; files belonging to no
 # extension live under content/presets/<name>/ beside this file. The

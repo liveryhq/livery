@@ -191,6 +191,8 @@ class UpdateDriver:
         return Submission(title=title, body="\n".join(f"- {n}" for n in notes))
 
     def _work(self) -> list[str]:
+        from livery.workshop import WORKSPACE_LOCKS, answer
+
         notes: list[str] = []
         # A named workspace sibling resolves from source, so the lock
         # cannot move it: its movement is the floor, and only the
@@ -199,14 +201,24 @@ class UpdateDriver:
         siblings = {p.name for p in discover_packages(self._root)}
         named_siblings = tuple(n for n in self._names if n in siblings)
         external = tuple(n for n in self._names if n not in siblings)
+        ext_locks = (
+            answer(self._root, WORKSPACE_LOCKS)
+            if (self._root / "workshop.toml").is_file()
+            else ()
+        )
         if not self._names:
             run_uv("lock", "--upgrade", root=self._root)
             notes.append("lock: upgraded every dependency")
+            for handler in ext_locks:
+                notes += list(handler.update(self._root, ()))
             notes += bump_floors(self._root)
             return notes
         for name in external:
             run_uv("lock", "--upgrade-package", name, root=self._root)
             notes.append(f"lock: upgraded {name}")
+        if external:
+            for handler in ext_locks:
+                notes += list(handler.update(self._root, external))
         if named_siblings:
             notes += bump_floors(self._root, only=named_siblings)
         return notes

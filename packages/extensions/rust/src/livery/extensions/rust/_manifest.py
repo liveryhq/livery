@@ -1,0 +1,411 @@
+"""Cargo manifest queries, caret sibling ``RequirementWriter``, and executables."""
+
+from __future__ import annotations
+
+import os
+import re
+import tomllib
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
+
+import livery.footman as footman
+from livery.extensions.rust._toolchain import _resolve_rust_tool, rust_env
+from livery.footman import fail
+from livery.workshop import (
+    Package,
+    PhaseContext,
+    RequirementWriter,
+    discover_packages,
+    extension_set,
+    is_sparse_checkout,
+    sparse_head_blobs,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+EXTENSION = "rust"
+_HEADER_RE = re.compile(r"^\[([^\]]+)\]\s*$", flags=re.M)
+
+
+def _read_cargo_toml(root: Path, directory: Path) -> dict[str, Any]:
+    """Read *directory*'s ``Cargo.toml`` from disk or ``HEAD`` in a sparse cone."""
+    manifest = directory / "Cargo.toml"
+    if manifest.is_file():
+        try:
+            return tomllib.loads(manifest.read_text("utf-8"))
+        except tomllib.TOMLDecodeError:
+            return {}
+    if (root / "workshop.toml").is_file() and is_sparse_checkout(root):
+        rel = directory.relative_to(root).as_posix()
+        blobs = sparse_head_blobs(root, roots=(rel,), filenames=("Cargo.toml",))
+        raw = blobs.get(f"{rel}/Cargo.toml")
+        if raw is not None:
+            try:
+                return tomllib.loads(raw.decode("utf-8", errors="replace"))
+            except tomllib.TOMLDecodeError:
+                return {}
+    return {}
+
+
+def primary_cargo_dir(package: Package) -> Path | None:
+    """Return *package*'s primary crate directory (root or single ``crates/*``)."""
+    if (package.directory / "Cargo.toml").is_file():
+        return package.directory
+    crates_dir = package.directory / "crates"
+    if crates_dir.is_dir():
+        candidates = sorted(
+            (
+                child
+                for child in crates_dir.iterdir()
+                if child.is_dir() and (child / "Cargo.toml").is_file()
+            ),
+            key=lambda p: p.as_posix(),
+        )
+        if candidates:
+            return candidates[0]
+    if (package.root / "workshop.toml").is_file() and is_sparse_checkout(package.root):
+        blobs = sparse_head_blobs(
+            package.root, roots=(package.path,), filenames=("Cargo.toml",)
+        )
+        if f"{package.path}/Cargo.toml" in blobs:
+            return package.directory
+    return None
+
+
+def crate_name_of(package: Package) -> str:
+    """Return *package*'s Cargo ``[package] name``, falling back to ``package.name``."""
+    crate_dir = primary_cargo_dir(package)
+    if crate_dir is None:
+        return package.name
+    pkg_tbl = _read_cargo_toml(package.root, crate_dir).get("package")
+    if isinstance(pkg_tbl, dict):
+        raw_name = pkg_tbl.get("name")
+        if isinstance(raw_name, str):
+            return raw_name
+    return package.name
+
+
+def current_version(package: Package) -> str:
+    """Return the version declared in *package*'s ``Cargo.toml`` (or ``""``)."""
+    crate_dir = primary_cargo_dir(package)
+    if crate_dir is None:
+        return ""
+    data = _read_cargo_toml(package.root, crate_dir)
+    pkg_tbl = data.get("package")
+    if not isinstance(pkg_tbl, dict):
+        return ""
+    ver = pkg_tbl.get("version")
+    if isinstance(ver, str):
+        return ver
+    if isinstance(ver, dict) and ver.get("workspace") is True:
+        root_data = _read_cargo_toml(package.root, package.root)
+        ws_pkg = (root_data.get("workspace") or {}).get("package")
+        if isinstance(ws_pkg, dict):
+            ws_ver = ws_pkg.get("version")
+            if isinstance(ws_ver, str):
+                return ws_ver
+    return ""
+
+
+def version_files(package: Package) -> tuple[Path, ...]:
+    """Return every ``Cargo.toml`` inside *package* carrying its version or floors."""
+    found: list[Path] = []
+    top = package.directory / "Cargo.toml"
+    if top.is_file():
+        found.append(top)
+    crates_dir = package.directory / "crates"
+    if crates_dir.is_dir():
+        for child in sorted(crates_dir.iterdir(), key=lambda p: p.as_posix()):
+            manifest = child / "Cargo.toml"
+            if child.is_dir() and manifest.is_file():
+                found.append(manifest)
+    return tuple(found)
+
+
+def executables(package: Package) -> tuple[str, ...]:
+    """Return binary target names declared or auto-discovered in *package*."""
+    crate_dir = primary_cargo_dir(package)
+    if crate_dir is None:
+        return ()
+    data = _read_cargo_toml(package.root, crate_dir)
+    pkg_tbl = data.get("package")
+    if not isinstance(pkg_tbl, dict):
+        return ()
+    pkg_name = str(pkg_tbl.get("name") or package.name)
+    autobins = pkg_tbl.get("autobins", True) is not False
+    names: list[str] = []
+    bins = data.get("bin")
+    if isinstance(bins, list):
+        for item in bins:
+            if isinstance(item, dict):
+                bin_name = item.get("name")
+                if isinstance(bin_name, str):
+                    names.append(bin_name)
+    if autobins:
+        if (crate_dir / "src" / "main.rs").is_file() and pkg_name not in names:
+            names.append(pkg_name)
+        bin_dir = crate_dir / "src" / "bin"
+        if bin_dir.is_dir():
+            for entry in sorted(bin_dir.iterdir(), key=lambda p: p.as_posix()):
+                if entry.is_file() and entry.suffix == ".rs":
+                    stem = entry.stem
+                    if stem not in names:
+                        names.append(stem)
+                elif (
+                    entry.is_dir()
+                    and (entry / "main.rs").is_file()
+                    and entry.name not in names
+                ):
+                    names.append(entry.name)
+    return tuple(names)
+
+
+def _sibling_maps(root: Path) -> tuple[dict[Path, Package], dict[str, Package]]:
+    """Return ``(by_resolved_dir, by_crate_name)`` across workspace packages."""
+    if not (root / "workshop.toml").is_file():
+        return {}, {}
+    by_dir: dict[Path, Package] = {}
+    by_crate: dict[str, Package] = {}
+    for sib in discover_packages(root):
+        by_dir[sib.directory.resolve()] = sib
+        if EXTENSION in extension_set(sib):
+            crate_dir = primary_cargo_dir(sib)
+            if crate_dir is not None:
+                by_dir[crate_dir.resolve()] = sib
+                by_crate[crate_name_of(sib)] = sib
+    return by_dir, by_crate
+
+
+def _extract_dep_tables(
+    data: Mapping[str, Any], sections: tuple[str, ...]
+) -> list[dict[str, Any]]:
+    tables: list[dict[str, Any]] = []
+    for sec in sections:
+        tbl = data.get(sec)
+        if isinstance(tbl, dict):
+            tables.append(tbl)
+    targets = data.get("target")
+    if isinstance(targets, dict):
+        for target_cfg in targets.values():
+            if isinstance(target_cfg, dict):
+                for sec in sections:
+                    tbl = target_cfg.get(sec)
+                    if isinstance(tbl, dict):
+                        tables.append(tbl)
+    return tables
+
+
+def _collect_requirements(
+    package: Package, sections: tuple[str, ...]
+) -> dict[str, str]:
+    crate_dir = primary_cargo_dir(package)
+    if crate_dir is None:
+        return {}
+    data = _read_cargo_toml(package.root, crate_dir)
+    root_ws_deps: Mapping[str, Any] = {}
+    if (package.root / "Cargo.toml").is_file():
+        root_data = _read_cargo_toml(package.root, package.root)
+        raw_ws_deps = (root_data.get("workspace") or {}).get("dependencies")
+        if isinstance(raw_ws_deps, dict):
+            root_ws_deps = raw_ws_deps
+    by_dir, by_crate = _sibling_maps(package.root)
+    own_root = package.directory.resolve()
+    out: dict[str, str] = {}
+    for tbl in _extract_dep_tables(data, sections):
+        for raw_key, spec in tbl.items():
+            resolved_spec = spec
+            if (
+                isinstance(spec, dict)
+                and spec.get("workspace") is True
+                and raw_key in root_ws_deps
+            ):
+                ws_entry = root_ws_deps[raw_key]
+                if isinstance(ws_entry, str):
+                    resolved_spec = {"version": ws_entry}
+                elif isinstance(ws_entry, dict):
+                    resolved_spec = {
+                        **ws_entry,
+                        **{k: v for k, v in spec.items() if k != "workspace"},
+                    }
+            if isinstance(resolved_spec, str):
+                key = by_crate[raw_key].name if raw_key in by_crate else raw_key
+                out[key] = resolved_spec
+                continue
+            if not isinstance(resolved_spec, dict):
+                continue
+            crate_name = str(resolved_spec.get("package") or raw_key)
+            version_str = str(resolved_spec.get("version") or "")
+            raw_path = resolved_spec.get("path")
+            if isinstance(raw_path, str) and raw_path.strip():
+                target_dir = (crate_dir / raw_path).resolve()
+                if target_dir == own_root or own_root in target_dir.parents:
+                    continue
+                sib = by_dir.get(target_dir)
+                if sib is None:
+                    out[f"__undeclared_path__:{raw_path}"] = version_str
+                else:
+                    out[sib.name] = version_str
+                continue
+            key = by_crate[crate_name].name if crate_name in by_crate else crate_name
+            out[key] = version_str
+    return out
+
+
+def _undeclared_dev_path_requirements(package: Package) -> dict[str, str]:
+    """Return ``path`` entries in ``[dev-dependencies]`` lacking ``[[depends]]``."""
+    crate_dir = primary_cargo_dir(package)
+    if crate_dir is None:
+        return {}
+    data = _read_cargo_toml(package.root, crate_dir)
+    by_dir, _by_crate = _sibling_maps(package.root)
+    own_root = package.directory.resolve()
+    declared_paths = {edge.path for edge in package.depends}
+    out: dict[str, str] = {}
+    for tbl in _extract_dep_tables(data, ("dev-dependencies",)):
+        for spec in tbl.values():
+            if not isinstance(spec, dict):
+                continue
+            raw_path = spec.get("path")
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                continue
+            target_dir = (crate_dir / raw_path).resolve()
+            if target_dir == own_root or own_root in target_dir.parents:
+                continue
+            version_str = str(spec.get("version") or "")
+            sib = by_dir.get(target_dir)
+            if sib is None:
+                out[f"__undeclared_path__:{raw_path}"] = version_str
+            elif sib.path not in declared_paths:
+                out[sib.name] = version_str
+    return out
+
+
+def requirements(package: Package) -> Mapping[str, str]:
+    """Return *package*'s runtime and build dependencies from ``Cargo.toml``."""
+    collected = _collect_requirements(package, ("dependencies", "build-dependencies"))
+    for key, val in _undeclared_dev_path_requirements(package).items():
+        collected.setdefault(key, val)
+    return collected
+
+
+def test_requirements(package: Package) -> Mapping[str, str]:
+    """Return *package*'s ``[dev-dependencies]`` from ``Cargo.toml``."""
+    return _collect_requirements(package, ("dev-dependencies",))
+
+
+def _write_cargo_dependency(
+    package: Package,
+    dependency: Package,
+    floor: str,
+    *,
+    section: str,
+) -> list[str] | None:
+    if EXTENSION not in extension_set(dependency):
+        return None
+    dep_dir = primary_cargo_dir(dependency)
+    if dep_dir is None:
+        return None
+    own_dir = primary_cargo_dir(package)
+    if own_dir is None:
+        fail(
+            f"{package.path}: has no Cargo.toml to declare dependency {dependency.name}"
+        )
+    manifest = own_dir / "Cargo.toml"
+    dep_crate = crate_name_of(dependency)
+    rel_path = os.path.relpath(dep_dir, own_dir).replace("\\", "/")
+    fields = [f'path = "{rel_path}"']
+    if floor:
+        fields.append(f'version = "{floor}"')
+    wanted_line = f"{dep_crate} = {{ {', '.join(fields)} }}"
+
+    text = manifest.read_text("utf-8")
+    headers = list(_HEADER_RE.finditer(text))
+    sec_match = next((m for m in headers if m.group(1).strip() == section), None)
+    rel_manifest = manifest.relative_to(package.directory).as_posix()
+    if sec_match is None:
+        updated = text.rstrip("\n") + f"\n\n[{section}]\n{wanted_line}\n"
+        manifest.write_text(updated, encoding="utf-8")
+        return [rel_manifest]
+
+    sec_idx = headers.index(sec_match)
+    body_start = sec_match.end()
+    body_end = headers[sec_idx + 1].start() if sec_idx + 1 < len(headers) else len(text)
+    body = text[body_start:body_end]
+    key_re = re.compile(
+        rf"^[ \t]*{re.escape(dep_crate)}[ \t]*=[^\n]*$",
+        flags=re.M,
+    )
+    existing = key_re.search(body)
+    if existing is not None:
+        if existing.group(0).strip() == wanted_line:
+            return []
+        new_body = body[: existing.start()] + wanted_line + body[existing.end() :]
+    else:
+        stripped = body.rstrip("\n")
+        tail = body[len(stripped) :] if stripped else "\n"
+        prefix = f"{stripped}\n" if stripped else "\n"
+        new_body = f"{prefix}{wanted_line}{tail}"
+    updated = text[:body_start] + new_body + text[body_end:]
+    manifest.write_text(updated, encoding="utf-8")
+    return [rel_manifest]
+
+
+def declare_requirement(
+    package: Package, dependency: Package, floor: str
+) -> list[str] | None:
+    """Write a sibling Rust crate into ``[dependencies]`` with SemVer caret *floor*."""
+    return _write_cargo_dependency(package, dependency, floor, section="dependencies")
+
+
+def declare_test_requirement(
+    package: Package, dependency: Package, floor: str
+) -> list[str] | None:
+    """Write a sibling crate into ``[dev-dependencies]`` with SemVer caret *floor*."""
+    return _write_cargo_dependency(
+        package, dependency, floor, section="dev-dependencies"
+    )
+
+
+def requirement_writers(package: Package) -> tuple[RequirementWriter, ...]:
+    """Return the ``Cargo.toml`` runtime sibling requirement writer."""
+    del package
+    return (declare_requirement,)
+
+
+def test_requirement_writers(package: Package) -> tuple[RequirementWriter, ...]:
+    """Return the ``Cargo.toml`` ``[dev-dependencies]`` sibling requirement writer."""
+    del package
+    return (declare_test_requirement,)
+
+
+def run_executable(
+    package: Package, root: Path, name: str, arguments: tuple[str, ...]
+) -> int:
+    """Start Cargo binary *name* of *package* with *arguments* and return exit code."""
+    allowed = executables(package)
+    if name not in allowed:
+        listed = ", ".join(allowed) or "none"
+        fail(
+            f"{package.path}: unknown Rust binary {name!r}; declared binaries: {listed}"
+        )
+    cargo = _resolve_rust_tool(root, "cargo")
+    crate_name = crate_name_of(package)
+    cmd = [
+        str(cargo),
+        "run",
+        "--locked",
+        "-p",
+        crate_name,
+        "--bin",
+        name,
+        *(("--", *arguments) if arguments else ()),
+    ]
+    res = footman.run(cmd, cwd=root, env=rust_env(root), capture=False, nofail=True)
+    return res.code
+
+
+def run_step(ctx: PhaseContext) -> None:
+    """Workshop ``run.rust`` phase entry point."""
+    exe = cast("str", ctx.read("executable"))
+    ctx.exit(run_executable(ctx.member, ctx.root, exe, ctx.arguments))

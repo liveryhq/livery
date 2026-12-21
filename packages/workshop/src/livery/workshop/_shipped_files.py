@@ -925,7 +925,22 @@ def computed_outputs(
                         once=fragment.once,
                     )
                 else:
-                    body = str(value).encode("utf-8")
+                    rendered_text = str(value)
+                    if (
+                        not fragment.local
+                        and not fragment.once
+                        and "-- workshop: region " in rendered_text
+                        and (root / path).is_file()
+                    ):
+                        from livery.workshop._fragment_engine import (
+                            _splice,  # pyright: ignore[reportPrivateUsage]
+                        )
+
+                        rendered_text = _splice(
+                            rendered_text,
+                            (root / path).read_text(encoding="utf-8"),
+                        )
+                    body = rendered_text.encode("utf-8")
                     outputs_by_path[path] = Output(
                         path,
                         body,

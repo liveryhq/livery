@@ -627,6 +627,7 @@ def lock(
     tools alone, because a tool is not a package in ``uv.lock``: for one
     package there, ``uv lock --upgrade-package`` is the verb.
     """
+    from livery.workshop._queries import WORKSPACE_LOCKS, WorkspaceLock, answer
     from livery.workshop._tool_tasks import tools_lock
     from livery.workshop._uv import run_uv
 
@@ -645,6 +646,10 @@ def lock(
         root=root,
     )
     tools_lock(upgrade_tool=upgrade_tool)
+    if (root / "workshop.toml").is_file():
+        ext_locks: tuple[WorkspaceLock, ...] = answer(root, WORKSPACE_LOCKS)
+        for handler in ext_locks:
+            handler.write(root, upgrade=upgrade, check=check)
 
 
 @task(interactive=True)
@@ -938,6 +943,11 @@ def sync_checkout(
         )
     deliver_files(root, local_only=local_only)()
     if not local_only:
+        if not git.is_sparse_checkout(root) and (root / "workshop.toml").is_file():
+            from livery.workshop._queries import WORKSPACE_LOCKS, answer
+
+            for handler in answer(root, WORKSPACE_LOCKS):
+                handler.write(root, offline=offline)
         from livery.workshop._forge_config import refresh_forge_config
 
         pin = refresh_forge_config(root, offline=offline)
@@ -999,6 +1009,15 @@ def stale_locks(root: Path, *, skip_tool_lock: bool = False) -> list[str]:
         current, why = lock_is_current(root)
         if not current:
             problems.append(f"{LOCK_FILE} is not current ({why})")
+    if not git.is_sparse_checkout(root) and (root / "workshop.toml").is_file():
+        from livery.workshop._queries import WORKSPACE_LOCKS, QueryError, answer
+
+        try:
+            ext_locks = answer(root, WORKSPACE_LOCKS)
+        except QueryError:
+            ext_locks = ()
+        for handler in ext_locks:
+            problems.extend(handler.stale(root))
     return problems
 
 

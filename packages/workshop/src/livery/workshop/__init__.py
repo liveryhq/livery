@@ -540,6 +540,7 @@ if TYPE_CHECKING:
     from livery.workshop._queries import SYNC_BRANCH_HOOK as SYNC_BRANCH_HOOK
     from livery.workshop._queries import TEST_ITEMS as TEST_ITEMS
     from livery.workshop._queries import VERSION_FILES as VERSION_FILES
+    from livery.workshop._queries import WORKSPACE_LOCKS as WORKSPACE_LOCKS
     from livery.workshop._queries import ArmHandler as ArmHandler
     from livery.workshop._queries import BalanceProposer as BalanceProposer
     from livery.workshop._queries import ChangeRequest as ChangeRequest
@@ -549,6 +550,7 @@ if TYPE_CHECKING:
     from livery.workshop._queries import RequirementWriter as RequirementWriter
     from livery.workshop._queries import SyncBranchHook as SyncBranchHook
     from livery.workshop._queries import VerdictContributor as VerdictContributor
+    from livery.workshop._queries import WorkspaceLock as WorkspaceLock
     from livery.workshop._queries import answer as answer
     from livery.workshop._queries import send_change as send_change
     from livery.workshop._rebase import RebaseResult as RebaseResult
@@ -611,6 +613,7 @@ if TYPE_CHECKING:
     from livery.workshop._release_store import (
         verify_manifest_ssh as verify_manifest_ssh,
     )
+    from livery.workshop._root_attribution import Delta as Delta
     from livery.workshop._runners import (
         DEFAULT_PLATFORM_RUNNERS as DEFAULT_PLATFORM_RUNNERS,
     )
@@ -851,6 +854,7 @@ __all__ = [
     "UNRECORDED_FALLBACK_MODES",
     "VERSION_FILES",
     "WHOLE",
+    "WORKSPACE_LOCKS",
     "WORKSPACE_TESTS",
     "ActiveForgeConfig",
     "ArmHandler",
@@ -867,6 +871,7 @@ __all__ = [
     "DeclaredLabel",
     "DeclaredProtection",
     "DegradedRunner",
+    "Delta",
     "DeployPolicy",
     "DeployResult",
     "DestinationFieldSpec",
@@ -917,6 +922,7 @@ __all__ = [
     "VerdictContributor",
     "VerifiedBranch",
     "VerifiedPlan",
+    "WorkspaceLock",
     "__version__",
     "active_degraded_runners",
     "active_escaped_packages",
@@ -1235,6 +1241,7 @@ _EXPORTS: dict[str, str] = {
     "DeclaredLabel": "livery.workshop._governance",
     "DeclaredProtection": "livery.workshop._governance",
     "DegradedRunner": "livery.workshop._degrade",
+    "Delta": "livery.workshop._root_attribution",
     "DeployPolicy": "livery.workshop._destinations",
     "DeployResult": "livery.workshop._destinations",
     "DestinationFieldSpec": "livery.workshop._destinations",
@@ -1348,7 +1355,9 @@ _EXPORTS: dict[str, str] = {
     "VerifiedBranch": "livery.workshop._scope",
     "VerifiedPlan": "livery.workshop._shard",
     "WHOLE": "livery.workshop._steps",
+    "WORKSPACE_LOCKS": "livery.workshop._queries",
     "WORKSPACE_TESTS": "livery.workshop._packages",
+    "WorkspaceLock": "livery.workshop._queries",
     "active_degraded_runners": "livery.workshop._degrade",
     "is_degradable_run": "livery.workshop._degrade",
     "active_escaped_packages": "livery.workshop._proved",

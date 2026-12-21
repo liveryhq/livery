@@ -819,6 +819,7 @@ def _attribute(
     named: without *before* there is nothing to compare with, and a
     change the package set does not explain configures every gate.
     """
+    from livery.workshop._queries import WORKSPACE_LOCKS, WorkspaceLock, answer
     from livery.workshop._root_attribution import (
         LOCK,
         explained,
@@ -831,6 +832,12 @@ def _attribute(
     if root is None or not point:
         print(f"  {paths[0]}: outside the packages; everything runs")
         return None
+    ext_locks: dict[str, WorkspaceLock] = {}
+    if (root / "workshop.toml").is_file():
+        try:
+            ext_locks = {h.lock_file: h for h in answer(root, WORKSPACE_LOCKS)}
+        except Exception:
+            ext_locks = {}
     delta = package_delta(root, point, packages)
     seeds = {package.path for package in delta.added}
     for path in paths:
@@ -845,6 +852,15 @@ def _attribute(
             return None
         if path == LOCK:
             moved = lock_affected(old, new, delta)
+            if moved is None:
+                print(
+                    f"  {path}: a resolution beyond the members moved; everything runs"
+                )
+                return None
+            seeds |= moved
+            continue
+        if path in ext_locks:
+            moved = ext_locks[path].affected(root, old, new, delta)
             if moved is None:
                 print(
                     f"  {path}: a resolution beyond the members moved; everything runs"

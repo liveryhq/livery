@@ -1913,6 +1913,13 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
                     )
             internal_names = set(names_by_path.values())
             for name in native:
+                if name.startswith("__undeclared_path__:"):
+                    raw_path = name.removeprefix("__undeclared_path__:")
+                    problems.append(
+                        f"{package.path}: depends on path {raw_path} natively,"
+                        " which is not a workspace package"
+                    )
+                    continue
                 if name in internal_names and name != package.name:
                     dep_path = next(
                         path for path, n in names_by_path.items() if n == name

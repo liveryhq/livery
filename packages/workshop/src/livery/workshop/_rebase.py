@@ -20,7 +20,7 @@ import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 import livery.footman as footman
 from livery import git
@@ -28,6 +28,9 @@ from livery.footman import Failed, doc, fail, task
 from livery.workshop._contract import CONTRACT
 from livery.workshop._extensions import workspace_root
 from livery.workshop._shipped_files import PROJECT_FILE
+
+if TYPE_CHECKING:
+    from livery.workshop._queries import WorkspaceLock
 
 
 @dataclass(frozen=True)
@@ -190,19 +193,19 @@ def _contract_conflicts(root: Path, unmerged: Sequence[str]) -> list[str]:
     return sorted(broken)
 
 
-def _pyproject_conflicts(root: Path, remaining_unmerged: Sequence[str]) -> list[str]:
-    """Conflicted or unparseable project manifests in *root*."""
+def _toml_manifest_conflicts(
+    root: Path, filename: str, remaining_unmerged: Sequence[str]
+) -> list[str]:
+    """Conflicted or unparseable TOML manifests named *filename* in *root*."""
     broken: set[str] = {
-        p for p in remaining_unmerged if PurePosixPath(p).name == PROJECT_FILE
+        p for p in remaining_unmerged if PurePosixPath(p).name == filename
     }
     tracked = git.run(root, "ls-files")
     candidates = {
-        line
-        for line in tracked.splitlines()
-        if PurePosixPath(line).name == PROJECT_FILE
+        line for line in tracked.splitlines() if PurePosixPath(line).name == filename
     }
-    if (root / PROJECT_FILE).is_file():
-        candidates.add(PROJECT_FILE)
+    if (root / filename).is_file():
+        candidates.add(filename)
     for rel in sorted(candidates):
         if rel in broken:
             continue
@@ -214,6 +217,23 @@ def _pyproject_conflicts(root: Path, remaining_unmerged: Sequence[str]) -> list[
         except (OSError, tomllib.TOMLDecodeError):
             broken.add(rel)
     return sorted(broken)
+
+
+def _pyproject_conflicts(root: Path, remaining_unmerged: Sequence[str]) -> list[str]:
+    """Conflicted or unparseable project manifests in *root*."""
+    return _toml_manifest_conflicts(root, PROJECT_FILE, remaining_unmerged)
+
+
+def _extension_locks(root: Path, *, contract_ok: bool) -> tuple[WorkspaceLock, ...]:
+    """Registered `WorkspaceLock` handlers active for *root*."""
+    if not contract_ok or not (root / CONTRACT).is_file():
+        return ()
+    from livery.workshop._queries import WORKSPACE_LOCKS, answer
+
+    try:
+        return answer(root, WORKSPACE_LOCKS)
+    except Exception:
+        return ()
 
 
 def _emitted_generated_paths(
@@ -451,18 +471,26 @@ def _is_manifest_or_lock(path: str) -> bool:
     return path == "uv.lock" or _is_manifest_path(path)
 
 
-def _staged_manifests_changed(root: Path) -> bool:
-    """Whether any ``pyproject.toml`` has staged changes in the index."""
+def _staged_manifests_changed(root: Path, filename: str = PROJECT_FILE) -> bool:
+    """Whether any manifest named *filename* has staged changes in the index."""
     res = git.call(root, "diff", "--cached", "--name-only")
     if res.code != 0:
         return False
-    return any(_is_manifest_path(line) for line in res.stdout.splitlines() if line)
+    return any(
+        PurePosixPath(line).name == filename for line in res.stdout.splitlines() if line
+    )
 
 
-def _both_sides_touched_manifests(
-    root: Path, merge_base: str, ours: str, theirs: str
+def _both_sides_touched_lock_or_manifest(
+    root: Path,
+    merge_base: str,
+    ours: str,
+    theirs: str,
+    *,
+    lock_file: str = "uv.lock",
+    manifest_name: str = PROJECT_FILE,
 ) -> bool:
-    """Whether both sides changed manifests or ``uv.lock`` since *merge_base*."""
+    """Whether both sides changed *manifest_name* or *lock_file* since *merge_base*."""
     if not merge_base or merge_base in (ours, theirs):
         return False
     ours_res = git.call(root, "diff", "--name-only", merge_base, ours)
@@ -470,13 +498,24 @@ def _both_sides_touched_manifests(
     if ours_res.code != 0 or theirs_res.code != 0:
         return False
     ours_hit = any(
-        _is_manifest_or_lock(line) for line in ours_res.stdout.splitlines() if line
+        line == lock_file or PurePosixPath(line).name == manifest_name
+        for line in ours_res.stdout.splitlines()
+        if line
     )
     if not ours_hit:
         return False
     return any(
-        _is_manifest_or_lock(line) for line in theirs_res.stdout.splitlines() if line
+        line == lock_file or PurePosixPath(line).name == manifest_name
+        for line in theirs_res.stdout.splitlines()
+        if line
     )
+
+
+def _both_sides_touched_manifests(
+    root: Path, merge_base: str, ours: str, theirs: str
+) -> bool:
+    """Whether both sides changed manifests or ``uv.lock`` since *merge_base*."""
+    return _both_sides_touched_lock_or_manifest(root, merge_base, ours, theirs)
 
 
 def _is_generated_trigger(path: str) -> bool:
@@ -585,33 +624,68 @@ def _refresh_lock_after_clean_merge(
     """Refresh and amend ``uv.lock`` when a clean merge combined both sides."""
     from livery.workshop._uv import run_uv
 
-    if "uv.lock" in auto_resolved or not (root / "uv.lock").is_file():
-        return tuple(auto_resolved)
-    if not _both_sides_touched_manifests(root, merge_base, ours, theirs):
-        return tuple(auto_resolved)
-    bad_pyprojects = _pyproject_conflicts(root, ())
-    if bad_pyprojects:
-        fail(f"cannot refresh uv.lock: {', '.join(bad_pyprojects)} is not valid TOML")
-    lock_path = root / "uv.lock"
-    before_lock = lock_path.read_bytes()
-    uv_args = ("lock", "--offline") if offline else ("lock",)
-    try:
-        run_uv(*uv_args, root=root)
-    except Failed:
-        lock_path.write_bytes(before_lock)
-        raise
-    if lock_path.read_bytes() != before_lock:
-        git.add(root, "uv.lock")
-        git.run(
-            root,
-            "commit",
-            "--amend",
-            "--no-edit",
-            env={**os.environ, "GIT_EDITOR": "true"},
-        )
-        print("  refreshed uv.lock to match merged pyproject.toml")
-        return tuple(dict.fromkeys((*auto_resolved, "uv.lock")))
-    return tuple(auto_resolved)
+    resolved_list = list(auto_resolved)
+    if (
+        "uv.lock" not in resolved_list
+        and (root / "uv.lock").is_file()
+        and _both_sides_touched_manifests(root, merge_base, ours, theirs)
+    ):
+        bad_pyprojects = _pyproject_conflicts(root, ())
+        if bad_pyprojects:
+            listed = ", ".join(bad_pyprojects)
+            fail(f"cannot refresh uv.lock: {listed} is not valid TOML")
+        lock_path = root / "uv.lock"
+        before_lock = lock_path.read_bytes()
+        uv_args = ("lock", "--offline") if offline else ("lock",)
+        try:
+            run_uv(*uv_args, root=root)
+        except Failed:
+            lock_path.write_bytes(before_lock)
+            raise
+        if lock_path.read_bytes() != before_lock:
+            git.add(root, "uv.lock")
+            git.run(
+                root,
+                "commit",
+                "--amend",
+                "--no-edit",
+                env={**os.environ, "GIT_EDITOR": "true"},
+            )
+            print("  refreshed uv.lock to match merged pyproject.toml")
+            resolved_list.append("uv.lock")
+
+    for handler in _extension_locks(root, contract_ok=True):
+        lf = handler.lock_file
+        mf = handler.manifest_name
+        if lf in resolved_list or not (root / lf).is_file():
+            continue
+        if not _both_sides_touched_lock_or_manifest(
+            root, merge_base, ours, theirs, lock_file=lf, manifest_name=mf
+        ):
+            continue
+        bad_manifests = _toml_manifest_conflicts(root, mf, ())
+        if bad_manifests:
+            fail(f"cannot refresh {lf}: {', '.join(bad_manifests)} is not valid TOML")
+        ext_lock_path = root / lf
+        before_ext = ext_lock_path.read_bytes()
+        try:
+            handler.write(root, offline=offline)
+        except Failed:
+            ext_lock_path.write_bytes(before_ext)
+            raise
+        if ext_lock_path.read_bytes() != before_ext:
+            git.add(root, lf)
+            git.run(
+                root,
+                "commit",
+                "--amend",
+                "--no-edit",
+                env={**os.environ, "GIT_EDITOR": "true"},
+            )
+            print(f"  refreshed {lf} to match merged {mf}")
+            resolved_list.append(lf)
+
+    return tuple(dict.fromkeys(resolved_list))
 
 
 def resolve_generated_conflicts(
@@ -643,12 +717,14 @@ def resolve_generated_conflicts(
         path for path in unmerged if PurePosixPath(path).name == RENDERED_MANIFEST
     ]
     lock_conflict = "uv.lock" in unmerged_set
+    ext_locks = _extension_locks(root, contract_ok=not contract_bad)
+    ext_lock_files = {h.lock_file for h in ext_locks}
 
     generated_content: list[str] = []
     merged_regions_by_path: dict[str, dict[str, str]] = {}
     authored: list[str] = []
     for path in unmerged:
-        if path in receipt_conflicts or path == "uv.lock":
+        if path in receipt_conflicts or path == "uv.lock" or path in ext_lock_files:
             continue
         if path in managed_rendered or path in emitted_set:
             ok, regions = _merge_file_regions(root, path)
@@ -793,6 +869,61 @@ def resolve_generated_conflicts(
                 if lock_path.read_bytes() != before_lock:
                     git.add(root, "uv.lock")
                     resolved.append("uv.lock")
+
+    for handler in ext_locks:
+        lf = handler.lock_file
+        mf = handler.manifest_name
+        ext_conflict = lf in unmerged_set
+        mf_regenerated = any(PurePosixPath(p).name == mf for p in resolved)
+        mf_staged = _staged_manifests_changed(root, mf)
+        mf_skipped = any(PurePosixPath(p).name == mf for p, _ in skipped)
+        refresh_ext = (
+            not ext_conflict
+            and (root / lf).is_file()
+            and not contract_bad
+            and not mf_skipped
+            and (mf_regenerated or mf_staged)
+        )
+        if ext_conflict:
+            bad_mf = _toml_manifest_conflicts(root, mf, git.unmerged_paths(root))
+            if bad_mf:
+                skipped.append((lf, f"{', '.join(bad_mf)} has an unresolved conflict"))
+            else:
+                _checkout_clean_base(root, lf)
+                try:
+                    handler.write(root, offline=offline)
+                except Failed as error:
+                    _restore_conflict(root, lf)
+                    first_line = (
+                        str(error).splitlines()[0]
+                        if str(error)
+                        else f"{lf} lock failed"
+                    )
+                    skipped.append((lf, first_line))
+                else:
+                    git.add(root, lf)
+                    resolved.append(lf)
+        elif refresh_ext:
+            bad_mf = _toml_manifest_conflicts(root, mf, git.unmerged_paths(root))
+            if bad_mf:
+                skipped.append((lf, f"{', '.join(bad_mf)} has an unresolved conflict"))
+            else:
+                ext_path = root / lf
+                before_ext = ext_path.read_bytes()
+                try:
+                    handler.write(root, offline=offline)
+                except Failed as error:
+                    ext_path.write_bytes(before_ext)
+                    first_line = (
+                        str(error).splitlines()[0]
+                        if str(error)
+                        else f"{lf} lock failed"
+                    )
+                    skipped.append((lf, first_line))
+                else:
+                    if ext_path.read_bytes() != before_ext:
+                        git.add(root, lf)
+                        resolved.append(lf)
 
     return ConflictStep(
         resolved=tuple(dict.fromkeys(resolved)),
