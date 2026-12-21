@@ -1977,6 +1977,19 @@ def remove_secret(
     return f"{cleaned}: deleted from environment {target_env!r}"
 
 
+_NON_RUNTIME_PACKAGE_DIRS: tuple[str, ...] = ("tests/", "docs/")
+_NON_RUNTIME_PACKAGE_FILES: frozenset[str] = frozenset({"CHANGELOG.md", "README.md"})
+
+
+def _is_non_runtime_package_path(rel_path: str, pkg_dir: str) -> bool:
+    """Whether *rel_path* inside *pkg_dir* is test or docs content not in the wheel."""
+    prefix = f"{pkg_dir.strip().strip('/')}/"
+    inner = rel_path.strip().lstrip("/").removeprefix(prefix)
+    return inner in _NON_RUNTIME_PACKAGE_FILES or inner.startswith(
+        _NON_RUNTIME_PACKAGE_DIRS
+    )
+
+
 def _path_matches_privileged(rel_path: str, pattern: str) -> bool:
     """Whether root-relative POSIX *rel_path* matches privileged *pattern*."""
     cleaned = rel_path.strip().lstrip("/")
@@ -2451,7 +2464,8 @@ def explain_privileged_diff(
             "",
         )
         if iso_match:
-            isolated_hits.setdefault(iso_match, []).append(path)
+            if not _is_non_runtime_package_path(path, iso_match):
+                isolated_hits.setdefault(iso_match, []).append(path)
             continue
         gov_match = next(
             (
@@ -2532,15 +2546,21 @@ def render_security_warning_banner(reasons: Sequence[str]) -> str:
     )
 
 
+def strip_security_warning_banner(body: str) -> str:
+    """Remove any security warning banner block and leading blank lines from *body*."""
+    original = body or ""
+    if not original or SECURITY_WARNING_MARKER not in original:
+        return original
+    return _SECURITY_WARNING_BLOCK_RE.sub("", original).lstrip("\n")
+
+
 def apply_security_warning_banner(body: str, reasons: Sequence[str]) -> str:
     """Idempotently prepend, update, or strip the security warning banner on *body*."""
     original = body or ""
     banner = render_security_warning_banner(reasons)
+    stripped = strip_security_warning_banner(original)
     if not banner:
-        if SECURITY_WARNING_MARKER not in original:
-            return original
-        return _SECURITY_WARNING_BLOCK_RE.sub("", original).lstrip("\n")
-    stripped = _SECURITY_WARNING_BLOCK_RE.sub("", original).lstrip("\n")
+        return stripped
     if not stripped:
         return banner
     return f"{banner}\n\n{stripped}"
