@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from livery.extensions.ssh._transport import is_ci as is_ci
     from livery.extensions.ssh._transport import redact_secrets as redact_secrets
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "CI_ENV_VARS",
