@@ -9,6 +9,35 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.8.0] - 2026-12-21
+
+### Added
+
+- Add extension tags, extensions.livery.sh, and split-pane tools-site by @willemkokke
+- Speed up coverage.leg reduction, flat loading, and top-up scoping by @willemkokke
+- CI speed Wave 1 (P1, P3, P5) by @willemkokke
+- CI speed Wave 2 (P2, P4, P6, P7) by @willemkokke
+- Narrow post-merge main CI jobs and fix scheduled test flakes by @willemkokke
+- Compile workflows via livery-ci, add dynamic plan/static/test, and raise forge to 100% coverage by @willemkokke
+- Adopt 0.1.0 baseline, Cargo pre-1.0 bumps, and SemVer caret bounds by @willemkokke
+- Add multi-archive toolroom overlays, sealed views, and rust toolchain by @willemkokke
+
+### Fixed
+
+- Align unit keys, path narrowing, enabled=false, and drift.check by @willemkokke
+- Input-driven CI narrowing, honest stamping, and verdict attribution by @willemkokke
+- Harden observer read-sets and unify dir_listing_digest by @willemkokke
+- Paginate GitHub reads, verify gate verdict, and harden coverage honesty by @willemkokke
+- Isolate nested run_items on active workspace and exclude workspace_suite from fallback digest by @willemkokke
+- Support audit trigger in check and spool read-only audit suite observations by @willemkokke
+
+### Changed
+
+- Retire _pytest_speed and speed-marks machinery by @willemkokke
+- Replace _pytest_triggers with standard pytest markers and fix PP1 by @willemkokke
+- Move layout and opt-in examples plugins to livery-extensions-pytest and delete console/common by @willemkokke
+- Keep footman, workshop, and git __init__.py out of unrelated test ItemReadSets by @willemkokke
+
 ## [0.7.0] - 2026-12-17
 
 ### Added
