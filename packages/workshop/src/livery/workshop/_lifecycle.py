@@ -165,7 +165,19 @@ def stamp(
     """
     given = dict(floors or {})
     ctx = _served(package, "stamp", root, {"version": version, "floors": given})
-    changed = list(cast("list[str]", _provided(ctx, "changed", (list, tuple))))
+    lists = [
+        value
+        for _key, value in sorted(ctx.provided().items())
+        if isinstance(value, (list, tuple))
+    ]
+    if not lists:
+        from livery.footman import fail
+
+        fail(
+            f"{ctx.member.path}: the {ctx.phase} phase's steps provide no changed,"
+            " which the release train reads from the phase"
+        )
+    changed = list(dict.fromkeys(str(item) for seq in lists for item in seq))
     if _raise_depends_floors(package, given):
         from livery.workshop._contract import CONTRACT
 

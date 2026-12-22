@@ -1708,11 +1708,24 @@ def composed_triggers(root: Path | None = None) -> tuple[Trigger, ...]:
 
 
 def _waiting(job: Job, joins: Sequence[Job]) -> Job:
-    """*job* with the needs of each of *joins* that joins it added to its own."""
-    extra = [need for join in joins if join.name == job.name for need in join.needs]
-    if not extra:
+    """*job* with needs and isolated-with extras of matching joins added."""
+    matching = [join for join in joins if join.name == job.name]
+    if not matching:
         return job
-    return replace(job, needs=tuple(dict.fromkeys((*job.needs, *extra))))
+    extra_needs = tuple(
+        dict.fromkeys((*job.needs, *(need for join in matching for need in join.needs)))
+    )
+    extra_with = tuple(
+        dict.fromkeys(
+            (
+                *job.isolated_with,
+                *(pkg for join in matching for pkg in join.isolated_with),
+            )
+        )
+    )
+    if extra_needs == job.needs and extra_with == job.isolated_with:
+        return job
+    return replace(job, needs=extra_needs, isolated_with=extra_with)
 
 
 def _apply_periodic_policy(

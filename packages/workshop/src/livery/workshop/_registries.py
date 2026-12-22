@@ -447,7 +447,7 @@ def _resolve_declared_entries(
         if not isinstance(raw_entry, Mapping):
             fail(
                 f"{where}: expected a table; use [[registries.{kind}]] with"
-                ' url / publish or store = "releases"'
+                ' url, publish, store = "forge", or store = "releases"'
             )
         unknown_keys = sorted(set(raw_entry) - _ALLOWED_ENTRY_KEYS)
         if unknown_keys:
@@ -482,16 +482,64 @@ def _resolve_declared_entries(
             or verify_workflow
         )
         if store:
-            if store != "releases":
+            if store not in ("releases", "forge"):
                 fail(
-                    f'{where}: store {store!r} is not supported; use store = "releases"'
+                    f"{where}: store {store!r} is not supported; use"
+                    ' store = "releases" or store = "forge"'
                 )
             if read_url or pub_url:
                 fail(
-                    f'{where}: cannot combine store = "releases" with url or'
+                    f"{where}: cannot combine store = {store!r} with url or"
                     " publish; declare them as separate [[registries."
                     f"{kind}]] entries"
                 )
+            if store == "forge":
+                if has_verify:
+                    fail(
+                        f'{where}: verify-* keys are only valid with store = "releases"'
+                    )
+                if repo_name:
+                    fail(
+                        f"{where}: repository = {repo_name!r} is only valid with"
+                        ' store = "releases"'
+                    )
+                resolved = _forge_once()
+                if resolved is None:
+                    forge_table = contract.get("forge") or {}
+                    forge_kind = (
+                        str(forge_table.get("kind", "")).strip() or "this forge"
+                    )
+                    owner = str(forge_table.get("owner", "")).strip()
+                    if not owner:
+                        fail(
+                            f'{where}: store = "forge" requires [forge] owner'
+                            " in workshop.toml"
+                        )
+                    fail(
+                        f'{where}: store = "forge" failed: {forge_kind} hosts no'
+                        f" {kind} ({spec.forge_protocol}) registry"
+                    )
+                forge_url, lane_token = resolved
+                if token_env:
+                    entry_token = os.environ.get(token_env, "")
+                elif lone and kind_token:
+                    entry_token = kind_token
+                else:
+                    entry_token = ""
+                if not entry_token and not oidc and not token_env:
+                    entry_token = lane_token
+                targets.append(
+                    _forge_target(
+                        spec,
+                        forge_url,
+                        entry_token,
+                        kind_token="",
+                        token_env=token_env,
+                        oidc=oidc,
+                        audience=audience,
+                    )
+                )
+                continue
             if verify_scheme and verify_scheme not in ("ssh", "sigstore"):
                 fail(
                     f"{where}: verify-scheme {verify_scheme!r} is not supported;"
@@ -546,7 +594,10 @@ def _resolve_declared_entries(
                 ' store = "releases"'
             )
         if not read_url and not pub_url:
-            fail(f'{where}: entry must declare url, publish, or store = "releases"')
+            fail(
+                f"{where}: entry must declare url, publish,"
+                ' store = "forge", or store = "releases"'
+            )
 
         effective_read = read_url or pub_url
         if token_env:
@@ -587,18 +638,29 @@ def _forge_target(
     lane_token: str,
     *,
     kind_token: str,
+    token_env: str = "",
+    oidc: bool = False,
+    audience: str = "",
 ) -> RegistryTarget:
+    token = kind_token or lane_token
     if spec.forge_simple_suffix:
         return RegistryTarget(
             kind=spec.kind,
             url=f"{forge_url}/simple",
             publish_url=forge_url,
-            token=kind_token or lane_token,
+            token=token,
+            token_env=token_env,
+            oidc=oidc,
+            audience=audience,
         )
     return RegistryTarget(
         kind=spec.kind,
         url=forge_url,
-        token=kind_token or lane_token,
+        publish_url=forge_url,
+        token=token,
+        token_env=token_env,
+        oidc=oidc,
+        audience=audience,
     )
 
 
@@ -653,10 +715,13 @@ def resolve_registries(root: Path, kind: str) -> tuple[RegistryTarget, ...]:
             return (_forge_target(spec, forge_url, lane_token, kind_token=kind_token),)
         if spec.releases_fallback:
             return (_resolve_release_entry(root, kind),)
+        forge_label = (
+            str((contract.get("forge") or {}).get("kind", "")).strip() or "this forge"
+        )
         fail(
-            f"no {kind} registry resolves on this forge"
+            f"no {kind} registry resolves on {forge_label}"
             " ([registries] source = 'forge'):"
-            f" this forge hosts no {spec.forge_protocol} registry"
+            f" {forge_label} hosts no {spec.forge_protocol} registry"
             " (public ecosystem defaults are disabled)"
         )
 

@@ -562,3 +562,119 @@ def test_python_bootstrap_and_runtime_registry_work_without_extensions_installed
         assert resolve_registry(custom_root, "custom").url == "https://custom.example"
     finally:
         declarations.cache_clear()
+
+
+def test_store_forge_resolves_multi_target_respects_token_env_and_refuses_invalid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``store = "forge"`` resolves forge registries and refuses invalid combos."""
+    from livery.forge import GiteaForge, GithubForge
+    from livery.workshop._registries import RegistryKindSpec, register_registry_kind
+
+    register_registry_kind(
+        RegistryKindSpec(
+            kind="cargo",
+            protocol="cargo",
+            env_vars=("CARGO_REGISTRY_INDEX", "CARGO_REGISTRY_PUBLISH_URL"),
+            credential_var="CARGO_REGISTRY_TOKEN",
+            ecosystem_read="https://index.crates.io/",
+            ecosystem_publish="https://crates.io",
+            oidc_audience="crates.io",
+            oidc_reads_as="CARGO_ID_TOKEN",
+            releases_fallback=False,
+        )
+    )
+
+    # 1. Invalid combinations refuse clearly before resolving.
+    for suffix, extra in (
+        ("with-url", 'url = "https://idx.example/"\n'),
+        ("with-publish", 'publish = "https://idx.example/"\n'),
+        ("with-repo", 'repository = "other/repo"\n'),
+        ("with-verify", 'verify-scheme = "ssh"\n'),
+    ):
+        bad = _workspace(
+            tmp_path / f"bad-{suffix}",
+            "[workspace]\n"
+            '[forge]\nkind = "gitea"\nowner = "acme"\n'
+            f'[[registries.cargo]]\nstore = "forge"\n{extra}',
+        )
+        with pytest.raises(_FAILURES):
+            resolve_registries(bad, "cargo")
+
+    # 2. Missing [forge] owner refuses clearly.
+    no_owner = _workspace(
+        tmp_path / "no-owner",
+        '[workspace]\n[[registries.cargo]]\nstore = "forge"\n',
+    )
+    with pytest.raises(_FAILURES, match="requires \\[forge\\] owner"):
+        resolve_registries(no_owner, "cargo")
+
+    # 3. GitHub hosts no Cargo registry -> store = "forge" refuses naming forge & kind.
+    gh_root = _workspace(
+        tmp_path / "gh",
+        "[workspace]\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[registries.cargo]]\nstore = "forge"\n',
+    )
+    gh = GithubForge("https://api.github.com", token="gh-tok")
+    monkeypatch.setattr("livery.workshop._forge_lane.this_forge", lambda _r: gh)
+    with pytest.raises(_FAILURES, match=r"github hosts no cargo"):
+        resolve_registries(gh_root, "cargo")
+
+    # 4. [registries] source = "forge" on GitHub refuses Cargo rather than crates.io.
+    gh_source_forge = _workspace(
+        tmp_path / "gh-src-forge",
+        "[workspace]\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[registries]\nsource = "forge"\n',
+    )
+    with pytest.raises(_FAILURES, match=r"hosts no cargo registry"):
+        resolve_registries(gh_source_forge, "cargo")
+
+    # 5. Multi-target crates.io + Artifactory + store="forge" on Gitea resolves all.
+    gitea = GiteaForge(api_base="http://localhost:51234/api/v1", token="gitea-lane-tok")
+    monkeypatch.setattr("livery.workshop._forge_lane.this_forge", lambda _r: gitea)
+    monkeypatch.setenv("CARGO_REGISTRY_TOKEN", "crates-tok")
+    monkeypatch.setenv("CUSTOM_TOK_1", "art-tok")
+    monkeypatch.setenv("CUSTOM_TOK_2", "custom-forge-tok")
+
+    multi = _workspace(
+        tmp_path / "multi",
+        "[workspace]\n"
+        '[forge]\nkind = "gitea"\nowner = "livery"\nurl = "http://localhost:51234"\n'
+        "[registries]\n"
+        "[[registries.cargo]]\n"
+        'url = "https://index.crates.io/"\n'
+        'publish = "https://crates.io"\n'
+        'token-env = "CARGO_REGISTRY_TOKEN"\n'
+        "[[registries.cargo]]\n"
+        'url = "https://artifactory.example/api/cargo/team/index/"\n'
+        'publish = "https://artifactory.example/api/cargo/team"\n'
+        'token-env = "CUSTOM_TOK_1"\n'
+        "[[registries.cargo]]\n"
+        'store = "forge"\n',
+    )
+    targets = resolve_registries(multi, "cargo")
+    assert len(targets) == 3
+    assert targets[0].url == "https://index.crates.io/"
+    assert targets[0].publish_url == "https://crates.io"
+    assert targets[0].token == "crates-tok"
+    assert targets[1].publish_url == "https://artifactory.example/api/cargo/team"
+    assert targets[1].token == "art-tok"
+    assert targets[2].url == "http://localhost:51234/api/packages/livery/cargo"
+    assert targets[2].publish_url == "http://localhost:51234/api/packages/livery/cargo"
+    assert targets[2].token == "gitea-lane-tok"
+
+    # 6. token-env on store = "forge" overrides the lane token cleanly.
+    tok_override = _workspace(
+        tmp_path / "tok-override",
+        "[workspace]\n"
+        '[forge]\nkind = "gitea"\nowner = "livery"\nurl = "http://localhost:51234"\n'
+        '[[registries.cargo]]\nstore = "forge"\ntoken-env = "CUSTOM_TOK_2"\n',
+    )
+    (forge_target,) = resolve_registries(tok_override, "cargo")
+    assert forge_target.token == "custom-forge-tok"
+    assert forge_target.token_env == "CUSTOM_TOK_2"
+    assert (
+        forge_target.publish_url == "http://localhost:51234/api/packages/livery/cargo"
+    )

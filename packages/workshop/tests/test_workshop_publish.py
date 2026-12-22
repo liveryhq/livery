@@ -1386,3 +1386,200 @@ def test_isolated_publish_defers_workflow_tag_refusal_and_receipts_only_verifies
             registry_for=lambda _p: _FakeIndex(),
             receipts_only=True,
         )
+
+
+def test_isolated_publish_wave_supports_ecosystem_open_isolated_publisher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``isolated_publish_wave`` routes custom ecosystems via ``ISOLATED_PUBLISH``."""
+    import hashlib
+    import json
+    from typing import Any
+
+    from livery.footman import fail
+    from livery.workshop._publish import (
+        format_manifest_trailer,
+        isolated_publish_wave,
+        release_manifest_path,
+    )
+    from livery.workshop._registries import RegistryKindSpec, register_registry_kind
+
+    register_registry_kind(
+        RegistryKindSpec(
+            kind="hex",
+            protocol="hex",
+            credential_var="HEX_API_TOKEN",
+            ecosystem_read="https://repo.hex.pm/",
+            ecosystem_publish="https://hex.pm",
+        )
+    )
+
+    repo = tmp_path / "ws"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.com")
+    (repo / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[[registries.hex]]\nurl = "https://one.hex.example/"\n'
+        'publish = "https://one.hex.example/api"\ntoken-env = "HEX_ONE_TOK"\n'
+        '[[registries.hex]]\nurl = "https://two.hex.example/"\n'
+        'publish = "https://two.hex.example/api"\ntoken-env = "HEX_TWO_TOK"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HEX_ONE_TOK", "tok-one")
+    monkeypatch.setenv("HEX_TWO_TOK", "tok-two")
+
+    pub_pkg = repo / "packages" / "pub_mod"
+    priv_pkg = repo / "packages" / "priv_mod"
+    pub_pkg.mkdir(parents=True)
+    priv_pkg.mkdir(parents=True)
+    (pub_pkg / "workshop.toml").write_text(
+        'name = "acme-pub"\nextensions = ["hex"]\n', encoding="utf-8"
+    )
+    (priv_pkg / "workshop.toml").write_text(
+        'name = "acme-priv"\nextensions = ["hex"]\n', encoding="utf-8"
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "feat: seed hex")
+    base_sha = git.head_sha(repo)
+
+    payload = {
+        "schema": 1,
+        "mined-at": base_sha,
+        "members": [
+            {"dir": "pub_mod", "name": "acme-pub", "version": "0.1.0"},
+            {"dir": "priv_mod", "name": "acme-priv", "version": "0.1.0"},
+        ],
+    }
+    mpath = repo / release_manifest_path(("pub_mod", "priv_mod"))
+    mpath.parent.mkdir(parents=True, exist_ok=True)
+    mpath.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(
+        repo,
+        "commit",
+        "-qm",
+        "chore(release): released acme-pub v0.1.0",
+        "-m",
+        f"Changelog-At: {base_sha}\n{format_manifest_trailer(payload)}",
+    )
+    sha = git.head_sha(repo)
+
+    dist_dir = pub_pkg / "dist"
+    dist_dir.mkdir()
+    tarball = dist_dir / "acme-pub-0.1.0.tar"
+    tarball.write_bytes(b"hex-tarball")
+    good_digest = hashlib.sha256(b"hex-tarball").hexdigest()
+
+    # 1. Pre-upload SHA-256 mismatch refuses before any validate_wave or upload.
+    (repo / "packages" / ".release-dists.json").write_text(
+        json.dumps(
+            {
+                "ref": sha,
+                "members": {
+                    "packages/pub_mod": {
+                        "name": "acme-pub",
+                        "version": "0.1.0",
+                        "files": {tarball.name: "0" * 64},
+                    }
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    served_by_target: dict[str, set[str]] = {
+        "https://one.hex.example/": set(),
+        "https://two.hex.example/": set(),
+    }
+    uploads: list[tuple[str, str, str]] = []
+    pre_wave_blocked = {"flag": False}
+
+    class _HexProbe:
+        def __init__(self, url: str) -> None:
+            self._url = url
+
+        def versions(self, name: str) -> tuple[str, ...]:
+            del name
+            return tuple(sorted(served_by_target[self._url]))
+
+    from livery.workshop._release_store import CompositeRegistry
+
+    class _HexPublisher:
+        ecosystem = "hex"
+
+        def is_publishable(self, package: Any) -> bool:
+            return bool(package.name != "acme-priv")
+
+        def registry_for(
+            self, _root: Path, _package: Any, targets: tuple[Any, ...]
+        ) -> Any:
+            return CompositeRegistry([_HexProbe(t.url) for t in targets])
+
+        def validate_wave(
+            self,
+            _root: Path,
+            packages: tuple[Any, ...],
+            _targets: tuple[Any, ...],
+            _manifest: Any,
+        ) -> None:
+            if pre_wave_blocked["flag"]:
+                fail(f"pre-wave bootstrap required for {packages[0].name}")
+
+        def upload(
+            self,
+            package: Any,
+            _root: Path,
+            *,
+            version: str,
+            target: Any,
+        ) -> bool:
+            uploads.append((package.name, target.publish_url, target.token))
+            served_by_target[target.url].add(version)
+            return True
+
+    publisher = _HexPublisher()
+    monkeypatch.setattr(
+        "livery.workshop._publish._isolated_publisher", lambda _pkg: publisher
+    )
+    monkeypatch.setattr("livery.workshop._publish.cut_tag", lambda *_a, **_k: None)
+
+    with pytest.raises(Failed, match="digest mismatch"):
+        isolated_publish_wave(repo, ref=sha, probe_poll=0.01)
+    assert uploads == []
+
+    # Fix digest, then verify pre-wave validation refuses before any upload.
+    (repo / "packages" / ".release-dists.json").write_text(
+        json.dumps(
+            {
+                "ref": sha,
+                "members": {
+                    "packages/pub_mod": {
+                        "name": "acme-pub",
+                        "version": "0.1.0",
+                        "files": {tarball.name: good_digest},
+                    }
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    pre_wave_blocked["flag"] = True
+    with pytest.raises(Failed, match="pre-wave bootstrap required for acme-pub"):
+        isolated_publish_wave(repo, ref=sha, probe_poll=0.01)
+    assert uploads == []
+
+    # 3. Happy path: uploads publishable crate to both targets and skips private one.
+    pre_wave_blocked["flag"] = False
+    outcome = isolated_publish_wave(repo, ref=sha, probe_poll=0.01)
+    assert uploads == [
+        ("acme-pub", "https://one.hex.example/api", "tok-one"),
+        ("acme-pub", "https://two.hex.example/api", "tok-two"),
+    ]
+    by_name = {r.package.name: r for r in outcome.receipts}
+    assert by_name["acme-pub"].published is True
+    assert by_name["acme-priv"].published is False
