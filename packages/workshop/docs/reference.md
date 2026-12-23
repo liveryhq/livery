@@ -1907,9 +1907,9 @@ hand. This repository's scheduled workflow runs it weekly through a
 also be set by hand in the contract; the next write that is due
 replaces it.
 
-## The runner footprint
+## Runner usage
 
-`fm ci.footprint` sums the same timing rows into runner-minutes, so a
+`fm ci.usage` sums the same timing rows into runner-minutes, so a
 workspace that inherited a runner matrix sees what it spends. Every
 job of every run in the window, or of the newest `--since` runs, is
 counted on one runner label: a check leg on the runner its job name

@@ -12,6 +12,7 @@ from livery import git
 from livery.footman import Failed
 from livery.workshop import _proved, _store_tasks
 from livery.workshop._ci_context import RunContext
+from livery.workshop._footprint import file_digest
 from livery.workshop._packages import discover_packages
 from livery.workshop._phases import PhaseContext
 from livery.workshop._steps import PACKAGE, StepRecord
@@ -719,7 +720,7 @@ def test_is_item_proved_refuses_flaky_unrecorded_non_green_and_missing_reads(
     """Refusal-first rules for item-level proof: flaky, unrecorded, red, missing."""
     (tmp_path / "src.py").write_text("x = 1\n", encoding="utf-8")
     rs_ok = _proved.ItemReadSet(
-        files={"src.py": _proved._file_digest(tmp_path, "src.py")},
+        files={"src.py": file_digest(tmp_path, "src.py")},
         absent=(),
         dirs={},
         dists={},
@@ -727,7 +728,7 @@ def test_is_item_proved_refuses_flaky_unrecorded_non_green_and_missing_reads(
         unrecorded=False,
     )
     rs_unrec = _proved.ItemReadSet(
-        files={"src.py": _proved._file_digest(tmp_path, "src.py")},
+        files={"src.py": file_digest(tmp_path, "src.py")},
         absent=(),
         dirs={},
         dists={},
@@ -843,7 +844,7 @@ def test_shadow_select_items_desk_offline_and_empty_measures(
 
     (clone / "a.py").write_text("A = 1\n", encoding="utf-8")
     rs = _proved.ItemReadSet(
-        files={"a.py": _proved._file_digest(clone, "a.py")},
+        files={"a.py": file_digest(clone, "a.py")},
         absent=(),
         dirs={},
         dists={},
@@ -894,7 +895,7 @@ def test_sharded_ci_leg_ignores_per_vm_image_version_while_unsharded_stays_stric
     store = _ci_store(clone)
     (clone / "a.py").write_text("A = 1\n", encoding="utf-8")
     rs = _proved.ItemReadSet(
-        files={"a.py": _proved._file_digest(clone, "a.py")},
+        files={"a.py": file_digest(clone, "a.py")},
         absent=(),
         dirs={},
         dists={},
@@ -1019,7 +1020,7 @@ def test_copy_branch_rows_to_main_updates_published_snapshot_for_next_child(
         unrecorded=False,
     )
     rs_new = _proved.ItemReadSet(
-        files={"a.py": _proved._file_digest(clone, "a.py")},
+        files={"a.py": file_digest(clone, "a.py")},
         absent=(),
         dirs={},
         dists={},

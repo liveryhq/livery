@@ -21,6 +21,7 @@ from livery.footman import (
     doc,
     dry_run,
     fail,
+    group,
     post_tasks,
     pre_tasks,
     task,
@@ -175,3 +176,31 @@ def forge_dry_run_fence(inv: Invocation, task_handle: object) -> Iterator[None]:
 # The phase verbs, generated from the steps registered above: every
 # module that registers a step was imported first.
 _steps_module.generate_verbs()
+
+graph = group("graph", help="The workspace dependency graph")
+
+
+@graph.task(name="affected", effect="query")
+def graph_affected(base: str = "main") -> None:
+    """Print the affected packages for this branch, one per line.
+
+    Args:
+        base: the branch the change will merge into
+    """
+    from livery import git
+    from livery.workshop._extensions import workspace_root
+
+    root = workspace_root()
+    if root is None:
+        print("  no workspace: no workshop.toml above the working directory")
+        return
+    git.fetch(root)
+    affected = _graph.affected_packages(root, base=base)
+    if affected is None:
+        print("  everything: a change outside the packages configures every gate")
+        return
+    if not affected:
+        print("  nothing: the branch changes no files")
+        return
+    for package in affected:
+        print(f"  {package.path} ({package.name})")

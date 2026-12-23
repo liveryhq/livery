@@ -10,6 +10,7 @@ import pytest
 from livery import git
 from livery.workshop import _proved, _quality, _scope, _steps
 from livery.workshop._ci_context import RunContext
+from livery.workshop._footprint import file_digest
 from livery.workshop._packages import discover_packages
 from livery.workshop._phases import PhaseContext
 from livery.workshop._steps import PACKAGE, WORKSPACE, StepRecord
@@ -898,7 +899,7 @@ def test_proved_item_keys_bounds_sharded_reads_and_preserves_since(
 
     rs_v1 = _proved.ItemReadSet(
         files={
-            "packages/base/src/base/mod.py": _proved._file_digest(
+            "packages/base/src/base/mod.py": file_digest(
                 clone, "packages/base/src/base/mod.py"
             )
         }
@@ -934,7 +935,7 @@ def test_proved_item_keys_bounds_sharded_reads_and_preserves_since(
     item_late = "packages/alone/tests/test_alone.py"
     rs_late = _proved.ItemReadSet(
         files={
-            "packages/alone/src/alone/mod.py": _proved._file_digest(
+            "packages/alone/src/alone/mod.py": file_digest(
                 clone, "packages/alone/src/alone/mod.py"
             )
         }

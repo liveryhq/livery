@@ -29,6 +29,7 @@ from livery.workshop import (
     _steps,
     proved_unit_keys,
 )
+from livery.workshop._footprint import file_digest
 from livery.workshop._packages import Edge
 from livery.workshop._phases import PhaseContext
 from livery.workshop._scope import VERIFIED, write_marker
@@ -1311,12 +1312,12 @@ def test_unified_key_ignores_stale_legacy_owner_closure_and_drops_it_on_write(
     base, item_one, item_two = _selection_on_base(work)
     _base_pkg, top = _packages(work)
     packages = (base, top)
-    mod_digest = _proved._file_digest(work, "packages/base/src/base/mod.py")
+    mod_digest = file_digest(work, "packages/base/src/base/mod.py")
     rs_one = ItemReadSet(files={"packages/base/src/base/mod.py": mod_digest})
     rs_two = ItemReadSet(
         files={
             "packages/base/src/base/mod.py": mod_digest,
-            item_two: _proved._file_digest(work, item_two),
+            item_two: file_digest(work, item_two),
         }
     )
     fp_one = rs_one.fingerprint()
@@ -1726,18 +1727,18 @@ def test_sharded_top_up_ignores_mid_run_proved_drift_and_folds_cleanly(
     leg_slug = git.slug(UBUNTU)
     monkeypatch.setattr(_proved, "current_platform", lambda leg="": plat)
 
-    mod_digest = _proved._file_digest(work, "packages/base/src/base/mod.py")
+    mod_digest = file_digest(work, "packages/base/src/base/mod.py")
     rs_one = ItemReadSet(files={"packages/base/src/base/mod.py": mod_digest})
     rs_two_new = ItemReadSet(
         files={
             "packages/base/src/base/mod.py": mod_digest,
-            item_two: _proved._file_digest(work, item_two),
+            item_two: file_digest(work, item_two),
         }
     )
     rs_one_new = ItemReadSet(
         files={
             "packages/base/src/base/mod.py": mod_digest,
-            item_one: _proved._file_digest(work, item_one),
+            item_one: file_digest(work, item_one),
         }
     )
     fp_one = rs_one.fingerprint()

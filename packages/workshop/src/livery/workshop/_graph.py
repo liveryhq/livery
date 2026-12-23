@@ -17,22 +17,1041 @@ the reflex and the CI legs scope work to it.
 
 from __future__ import annotations
 
+import contextlib
 import functools
-from collections.abc import Callable, Iterable, Mapping
+import hashlib
+import json
+import re
+import tomllib
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast
 
 from livery import git
-from livery.footman import group
-from livery.workshop._packages import Package, discover_packages, is_platform_neutral
+from livery.workshop._footprint import PathTable, normalize_relpath
+from livery.workshop._packages import (
+    SKIP_DIRS,
+    Package,
+    discover_packages,
+    is_platform_neutral,
+    match_posix_glob,
+    raw_package_roots,
+)
 
 if TYPE_CHECKING:
     from livery.git import StateStore
     from livery.workshop._influence import Inputs
     from livery.workshop._steps import StepRecord
 
-graph = group("graph", help="The workspace dependency graph")
+#: Canonical package part names in the repository dependency graph.
+PART_SOURCE = "source"
+PART_INTERFACE = "interface"
+PART_TESTS = "tests"
+PART_TEST_HARNESS = "test-harness"
+PART_BENCHES = "benches"
+PART_DOCS = "docs"
+PART_EXAMPLES = "examples"
+PART_CONFIG = "config"
+PART_NAMES: tuple[str, ...] = (
+    PART_SOURCE,
+    PART_INTERFACE,
+    PART_TESTS,
+    PART_TEST_HARNESS,
+    PART_BENCHES,
+    PART_DOCS,
+    PART_EXAMPLES,
+    PART_CONFIG,
+)
+
+#: Purposes supported by `RepositoryGraph.reach` and `RepositoryGraph.readers`.
+ReachPurpose: TypeAlias = Literal["static", "build", "test", "release", "deploy"]
+
+
+def node_id(owner: str, part: str) -> str:
+    """Return the canonical graph node identifier ``<owner>:<part>``."""
+    clean_owner = normalize_relpath(owner).rstrip("/") or "."
+    return f"{clean_owner}:{part}"
+
+
+@dataclass(frozen=True)
+class PartRule:
+    """File-ownership rule assigning paths inside an owner to a named *part*.
+
+    Glob *patterns* are evaluated ahead of *directories* in descending
+    *precedence* order (so colocated test patterns win over source directories).
+    """
+
+    part: str
+    directories: tuple[str, ...] = ()
+    patterns: tuple[str, ...] = ()
+    precedence: int = 0
+
+
+#: Default language-neutral part rules inside any package or root owner.
+DEFAULT_PART_RULES: tuple[PartRule, ...] = (
+    PartRule(
+        part=PART_DOCS,
+        directories=("docs",),
+        patterns=("README*", "CHANGELOG*", "LICENSE*"),
+        precedence=10,
+    ),
+    PartRule(part=PART_SOURCE, directories=("src",), precedence=0),
+    PartRule(part=PART_TESTS, directories=("tests",), precedence=0),
+    PartRule(part=PART_BENCHES, directories=("benches",), precedence=0),
+    PartRule(part=PART_EXAMPLES, directories=("examples",), precedence=0),
+)
+
+
+@dataclass(frozen=True)
+class ManifestEdge:
+    """One sibling edge extracted from a native manifest by a language extension."""
+
+    target: str
+    kind: str
+    floor: str = ""
+    source_subtarget: str = ""
+
+
+@dataclass(frozen=True)
+class SubTarget:
+    """One extension-projected build or test sub-target inside a package."""
+
+    name: str
+    directory: str = ""
+    part_rules: tuple[PartRule, ...] = ()
+    edges: tuple[ManifestEdge, ...] = ()
+
+
+@dataclass(frozen=True)
+class GraphEdge:
+    """One directed typed edge between two graph node IDs."""
+
+    source: str
+    target: str
+    kind: str
+
+
+@dataclass(frozen=True)
+class Partition:
+    """Result of intersecting a change bundle with a `RepositoryGraph`."""
+
+    by_node: Mapping[str, tuple[str, ...]]
+    changes_by_node: Mapping[str, tuple[tuple[str, str], ...]]
+    outside: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _OwnerSpec:
+    owner_id: str
+    owner_dir: str
+    rules: tuple[PartRule, ...]
+    has_interface: bool = False
+
+
+class RepositoryGraph:
+    """Language-neutral repository dependency graph over package parts and sub-targets.
+
+    Supports ``O(depth)`` path location with precedence-ordered pattern
+    ownership, bundle partitioning, typed cycle detection, and purpose-aware
+    `reach` / `readers` traversal.
+    """
+
+    def __init__(
+        self,
+        *,
+        owners: Sequence[_OwnerSpec],
+        edges: Sequence[GraphEdge],
+        outside_patterns: Sequence[str] = (),
+        path_table: PathTable | None = None,
+    ) -> None:
+        self.path_table: PathTable = PathTable() if path_table is None else path_table
+        self._owners_by_dir: dict[str, _OwnerSpec] = {
+            spec.owner_dir: spec for spec in owners
+        }
+        self._has_interface: set[str] = {
+            spec.owner_id for spec in owners if spec.has_interface
+        }
+        self.edges: tuple[GraphEdge, ...] = tuple(edges)
+        self.outside_patterns: tuple[str, ...] = tuple(outside_patterns)
+
+        # Precompute canonical pattern/dir tables per owner for fast locate().
+        self._owner_patterns: dict[str, tuple[tuple[str, str], ...]] = {}
+        self._owner_dirs: dict[str, tuple[tuple[str, str], ...]] = {}
+        node_set: set[str] = set()
+        for spec in owners:
+            for part in PART_NAMES:
+                if part == PART_INTERFACE and not spec.has_interface:
+                    continue
+                node_set.add(node_id(spec.owner_id, part))
+            sorted_rules = sorted(spec.rules, key=lambda r: (-r.precedence, r.part))
+            pats: list[tuple[str, str]] = []
+            dirs: list[tuple[str, str]] = []
+            for rule in sorted_rules:
+                for pat in rule.patterns:
+                    pats.append((pat, rule.part))
+                for d in rule.directories:
+                    clean_d = normalize_relpath(d).strip("/")
+                    if clean_d:
+                        dirs.append((clean_d, rule.part))
+            # Longest directory prefix wins when matching by directory.
+            dirs.sort(key=lambda item: (-len(item[0]), item[0]))
+            self._owner_patterns[spec.owner_id] = tuple(pats)
+            self._owner_dirs[spec.owner_id] = tuple(dirs)
+        for edge in self.edges:
+            node_set.add(edge.source)
+            node_set.add(edge.target)
+        self.nodes: frozenset[str] = frozenset(node_set)
+
+        self._adj: dict[str, list[GraphEdge]] = {}
+        self._radj: dict[str, list[GraphEdge]] = {}
+        for edge in self.edges:
+            self._adj.setdefault(edge.source, []).append(edge)
+            self._radj.setdefault(edge.target, []).append(edge)
+
+    def _is_outside(self, norm_path: str) -> bool:
+        return any(match_posix_glob(norm_path, pat) for pat in self.outside_patterns)
+
+    def locate(self, path: str) -> str | None:
+        """Return the owning graph node ID for *path*, or ``None`` if outside."""
+        norm = normalize_relpath(path).strip("/")
+        if not norm or self._is_outside(norm):
+            return None
+        # Walk ancestor directories from deepest prefix up to root ("").
+        prefix = norm
+        owner: _OwnerSpec | None = None
+        while True:
+            slash = prefix.rfind("/")
+            if slash == -1:
+                owner = self._owners_by_dir.get("")
+                break
+            prefix = prefix[:slash]
+            found = self._owners_by_dir.get(prefix)
+            if found is not None:
+                owner = found
+                break
+        if owner is None:
+            return None
+        rel = norm if not owner.owner_dir else norm[len(owner.owner_dir) + 1 :]
+        for pat, part in self._owner_patterns[owner.owner_id]:
+            if match_posix_glob(rel, pat):
+                return node_id(owner.owner_id, part)
+        for dir_prefix, part in self._owner_dirs[owner.owner_id]:
+            if rel == dir_prefix or rel.startswith(dir_prefix + "/"):
+                return node_id(owner.owner_id, part)
+        return node_id(owner.owner_id, PART_CONFIG)
+
+    def partition(self, bundle: Mapping[str, str] | Iterable[str]) -> Partition:
+        """Split a change bundle into owning graph nodes and declared outside paths."""
+        items = (
+            sorted(bundle.items())
+            if isinstance(bundle, Mapping)
+            else [(path, "changed") for path in sorted(bundle)]
+        )
+        grouped: dict[str, list[str]] = {}
+        grouped_changes: dict[str, list[tuple[str, str]]] = {}
+        outside: list[str] = []
+        for raw_path, change_kind in items:
+            norm = normalize_relpath(raw_path).strip("/")
+            if norm:
+                self.path_table.intern(norm)
+            owner = self.locate(norm)
+            if owner is None:
+                outside.append(norm)
+                continue
+            grouped.setdefault(owner, []).append(norm)
+            grouped_changes.setdefault(owner, []).append((norm, str(change_kind)))
+        return Partition(
+            by_node={k: tuple(v) for k, v in sorted(grouped.items())},
+            changes_by_node={k: tuple(v) for k, v in sorted(grouped_changes.items())},
+            outside=tuple(outside),
+        )
+
+    def cycles(self) -> tuple[tuple[str, ...], ...]:
+        """Return canonical minimal cycles across all graph edges (empty if acyclic)."""
+        index = 0
+        indices: dict[str, int] = {}
+        lowlink: dict[str, int] = {}
+        stack: list[str] = []
+        on_stack: set[str] = set()
+        sccs: list[list[str]] = []
+
+        def _strongconnect(node: str) -> None:
+            nonlocal index
+            indices[node] = index
+            lowlink[node] = index
+            index += 1
+            stack.append(node)
+            on_stack.add(node)
+            for edge in self._adj.get(node, ()):
+                nxt = edge.target
+                if nxt not in indices:
+                    _strongconnect(nxt)
+                    lowlink[node] = min(lowlink[node], lowlink[nxt])
+                elif nxt in on_stack:
+                    lowlink[node] = min(lowlink[node], indices[nxt])
+            if lowlink[node] == indices[node]:
+                comp: list[str] = []
+                while True:
+                    popped = stack.pop()
+                    on_stack.remove(popped)
+                    comp.append(popped)
+                    if popped == node:
+                        break
+                if len(comp) > 1 or any(
+                    e.target == comp[0] for e in self._adj.get(comp[0], ())
+                ):
+                    sccs.append(sorted(comp))
+
+        for node in sorted(self.nodes):
+            if node not in indices:
+                _strongconnect(node)
+        return tuple(tuple(comp) for comp in sorted(sccs))
+
+    def _edge_allowed_for_purpose(
+        self, edge: GraphEdge, *, purpose: ReachPurpose, from_seed: bool
+    ) -> bool:
+        kind = edge.kind
+        if purpose == "release":
+            return kind in ("runtime", "build")
+        if purpose == "static":
+            if kind in ("runtime", "build", "inner", "enclosing"):
+                return True
+            return from_seed and (kind == "test" or kind.startswith("extra:"))
+        if purpose in ("build", "deploy"):
+            return kind in ("runtime", "build", "tool", "inner", "enclosing")
+        # purpose == "test": direct test/extra/harness edges from seed only;
+        # transitive runtime/build/tool/inner/enclosing from reached sources.
+        if kind in ("runtime", "build", "tool", "inner", "enclosing"):
+            return True
+        if kind == "harness":
+            return from_seed
+        return from_seed and (kind == "test" or kind.startswith("extra:"))
+
+    def _static_step_target(self, edge: GraphEdge) -> str:
+        """Redirect cross-package static edges onto ``:interface`` when present."""
+        if edge.kind in ("runtime", "build", "test") or edge.kind.startswith("extra:"):
+            owner, sep, part = edge.target.rpartition(":")
+            if sep and part == PART_SOURCE and owner in self._has_interface:
+                return node_id(owner, PART_INTERFACE)
+        return edge.target
+
+    def reach(
+        self,
+        start: str | Iterable[str],
+        *,
+        purpose: ReachPurpose = "build",
+    ) -> frozenset[str]:
+        """Return every node reachable from *start* for *purpose*."""
+        seeds = (start,) if isinstance(start, str) else tuple(start)
+        visited: set[str] = set()
+        frontier: list[tuple[str, bool]] = []
+        for seed in seeds:
+            if seed not in visited:
+                visited.add(seed)
+                frontier.append((seed, True))
+        while frontier:
+            current, is_seed = frontier.pop()
+            for edge in self._adj.get(current, ()):
+                if not self._edge_allowed_for_purpose(
+                    edge, purpose=purpose, from_seed=is_seed
+                ):
+                    continue
+                target = (
+                    self._static_step_target(edge)
+                    if purpose == "static"
+                    else edge.target
+                )
+                # Static traversal stops at a dependency's :interface node.
+                follow_seed = (
+                    False
+                    if (purpose == "static" and target != edge.target)
+                    else (is_seed and edge.kind == "inner")
+                )
+                if purpose == "test" and is_seed and edge.kind == "harness":
+                    follow_seed = False
+                if target not in visited:
+                    visited.add(target)
+                    if not (purpose == "static" and target != edge.target):
+                        frontier.append((target, follow_seed))
+        return frozenset(visited)
+
+    def readers(
+        self,
+        changed_nodes: Iterable[str],
+        *,
+        purpose: ReachPurpose = "test",
+    ) -> frozenset[str]:
+        """Return every graph node whose *purpose* reach intersects *changed_nodes*."""
+        targets = frozenset(changed_nodes)
+        if not targets:
+            return frozenset()
+        return frozenset(
+            node for node in self.nodes if self.reach(node, purpose=purpose) & targets
+        )
+
+
+def build_repository_graph(
+    root: Path,
+    packages: Sequence[Package],
+    *,
+    part_rules: Mapping[str, Sequence[PartRule]] | None = None,
+    subtargets: Mapping[str, Sequence[SubTarget]] | None = None,
+    manifest_edges: Mapping[str, Sequence[ManifestEdge]] | None = None,
+    interface_owners: Collection[str] = (),
+    harness_map: Mapping[str, Sequence[str]] | None = None,
+    outside_patterns: Sequence[str] | None = None,
+    path_table: PathTable | None = None,
+) -> RepositoryGraph:
+    """Build a `RepositoryGraph` from packages, part rules, sub-targets, and edges."""
+    del root
+    custom_rules = part_rules or {}
+    subtarget_map = subtargets or {}
+    ext_edges = manifest_edges or {}
+    harnesses = harness_map or {}
+    iface_set = set(interface_owners)
+    by_path = {pkg.path: pkg for pkg in packages}
+    by_name = {pkg.name: pkg.path for pkg in packages}
+
+    owners: list[_OwnerSpec] = [
+        _OwnerSpec(
+            owner_id=".",
+            owner_dir="",
+            rules=tuple(custom_rules.get(".", DEFAULT_PART_RULES)),
+            has_interface=("." in iface_set),
+        )
+    ]
+    graph_edges: list[GraphEdge] = []
+
+    def _add_owner_internal_edges(owner_key: str) -> None:
+        has_iface = owner_key in iface_set
+        for part in (PART_TESTS, PART_BENCHES, PART_DOCS, PART_EXAMPLES):
+            graph_edges.append(
+                GraphEdge(
+                    node_id(owner_key, part), node_id(owner_key, PART_SOURCE), "inner"
+                )
+            )
+            graph_edges.append(
+                GraphEdge(
+                    node_id(owner_key, part), node_id(owner_key, PART_CONFIG), "inner"
+                )
+            )
+        if has_iface:
+            graph_edges.append(
+                GraphEdge(
+                    node_id(owner_key, PART_SOURCE),
+                    node_id(owner_key, PART_INTERFACE),
+                    "inner",
+                )
+            )
+        graph_edges.append(
+            GraphEdge(
+                node_id(owner_key, PART_SOURCE),
+                node_id(owner_key, PART_CONFIG),
+                "inner",
+            )
+        )
+        graph_edges.append(
+            GraphEdge(
+                node_id(owner_key, PART_SOURCE),
+                node_id(".", PART_CONFIG),
+                "enclosing",
+            )
+        )
+        graph_edges.append(
+            GraphEdge(
+                node_id(owner_key, PART_TESTS),
+                node_id(".", PART_CONFIG),
+                "enclosing",
+            )
+        )
+        for harness_owner in harnesses.get(owner_key, ()):
+            graph_edges.append(
+                GraphEdge(
+                    node_id(owner_key, PART_TESTS),
+                    node_id(harness_owner, PART_TEST_HARNESS),
+                    "harness",
+                )
+            )
+
+    def _resolve_target_owner(raw_target: str) -> str:
+        clean = normalize_relpath(raw_target).rstrip("/")
+        if clean in by_path:
+            return clean
+        return by_name.get(raw_target, clean)
+
+    def _add_edge(source_owner: str, target_owner: str, kind: str) -> None:
+        if kind == "test" or kind.startswith("extra:"):
+            src_node = node_id(source_owner, PART_TESTS)
+        else:
+            src_node = node_id(source_owner, PART_SOURCE)
+        dst_node = node_id(target_owner, PART_SOURCE)
+        graph_edges.append(GraphEdge(src_node, dst_node, kind))
+
+    for pkg in packages:
+        rules = tuple(custom_rules.get(pkg.path, DEFAULT_PART_RULES))
+        owners.append(
+            _OwnerSpec(
+                owner_id=pkg.path,
+                owner_dir=normalize_relpath(pkg.path).strip("/"),
+                rules=rules,
+                has_interface=(pkg.path in iface_set),
+            )
+        )
+        _add_owner_internal_edges(pkg.path)
+        for edge in pkg.depends:
+            _add_edge(pkg.path, _resolve_target_owner(edge.path), edge.kind)
+        for m_edge in ext_edges.get(pkg.path, ()):
+            src_owner = (
+                f"{pkg.path}/{normalize_relpath(m_edge.source_subtarget).strip('/')}"
+                if m_edge.source_subtarget
+                else pkg.path
+            )
+            _add_edge(src_owner, _resolve_target_owner(m_edge.target), m_edge.kind)
+        for sub in subtarget_map.get(pkg.path, ()):
+            sub_dir = normalize_relpath(sub.directory).strip("/")
+            sub_owner_id = f"{pkg.path}/{sub.name}"
+            sub_owner_dir = f"{pkg.path}/{sub_dir}" if sub_dir else pkg.path
+            owners.append(
+                _OwnerSpec(
+                    owner_id=sub_owner_id,
+                    owner_dir=sub_owner_dir,
+                    rules=tuple(sub.part_rules or rules),
+                    has_interface=(sub_owner_id in iface_set),
+                )
+            )
+            _add_owner_internal_edges(sub_owner_id)
+            for s_edge in sub.edges:
+                _add_edge(
+                    sub_owner_id, _resolve_target_owner(s_edge.target), s_edge.kind
+                )
+
+    effective_outside = (
+        tuple(outside_patterns)
+        if outside_patterns is not None
+        else (*NO_PACKAGE, f"{NOTES}**")
+    )
+    return RepositoryGraph(
+        owners=owners,
+        edges=graph_edges,
+        outside_patterns=effective_outside,
+        path_table=path_table,
+    )
+
+
+# --- Root attribution (lock closures, package deltas, and destination owners) ---
+
+#: The lock every runtime-language member resolves through.
+LOCK = "uv.lock"
+
+
+@dataclass(frozen=True)
+class Delta:
+    """The packages that exist on one side of a change and not the other.
+
+    Attributes:
+        added: The packages the change adds, as discovery sees them now.
+        removed: The removed packages' paths and distribution names,
+            as their contracts said before the change.
+        extra_tokens: Additional extension names and module prefixes
+            declared by added or removed packages.
+    """
+
+    added: tuple[Package, ...]
+    removed: tuple[tuple[str, str], ...]
+    extra_tokens: tuple[str, ...] = ()
+
+    @property
+    def tokens(self) -> tuple[str, ...]:
+        """Every path, distribution, and extension token naming a delta package."""
+        names = [
+            token for package in self.added for token in (package.path, package.name)
+        ]
+        names += [token for path, name in self.removed for token in (path, name)]
+        names += list(self.extra_tokens)
+        return tuple(dict.fromkeys(token for token in names if token))
+
+    def holds(self, path: str) -> bool:
+        """Whether *path* lies under a removed package's directory."""
+        return any(path.startswith(f"{removed}/") for removed, _ in self.removed)
+
+
+def _extension_decl_tokens(ext_name: str, text: str) -> tuple[str, ...]:
+    """Extract workshop extension name and plugin module from ``extension.toml``."""
+    out: list[str] = []
+    clean_name = ext_name.strip()
+    if clean_name:
+        out.append(clean_name)
+    if text:
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            data = {}
+        ext_tbl = data.get("extension")
+        if isinstance(ext_tbl, Mapping):
+            plugin = str(ext_tbl.get("plugin") or "").strip()
+            if plugin:
+                out.append(plugin)
+    return tuple(out)
+
+
+def _roots_at(root: Path, before: str) -> tuple[str, ...]:
+    """Union of current package roots and those configured at *before*."""
+    from livery.workshop._packages import PACKAGES_DIR
+
+    roots: list[str] = list(raw_package_roots(root))
+    text = git.file_at(root, before, "workshop.toml")
+    if text:
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            data = {}
+        workspace = data.get("workspace")
+        if isinstance(workspace, dict) and isinstance(
+            workspace.get("package-roots"), list
+        ):
+            for entry in workspace["package-roots"]:
+                if isinstance(entry, str):
+                    norm = entry.strip().replace("\\", "/").strip("/")
+                    if norm and norm not in roots:
+                        roots.append(norm)
+    return tuple(roots) or (PACKAGES_DIR,)
+
+
+def package_delta(root: Path, before: str, packages: Iterable[Package]) -> Delta:
+    """The packages added and removed between *before* and the working tree."""
+    search_roots = _roots_at(root, before)
+    listed = git.run(root, "ls-tree", "-r", "--name-only", before, "--", *search_roots)
+    candidates = sorted(
+        (
+            line.removesuffix("/workshop.toml")
+            for line in listed.splitlines()
+            if line.endswith("/workshop.toml")
+            and not any(
+                part.startswith(".") or part in SKIP_DIRS
+                for part in line.removesuffix("/workshop.toml").split("/")
+            )
+        ),
+        key=lambda path: (path.count("/"), path),
+    )
+    contracts: set[str] = set()
+    for pkg_path in candidates:
+        probe = pkg_path
+        nested = False
+        while "/" in probe:
+            probe = probe.rsplit("/", 1)[0]
+            if probe in contracts:
+                nested = True
+                break
+        if not nested:
+            contracts.add(pkg_path)
+    now = list(packages)
+    present = {package.path for package in now}
+    added = tuple(package for package in now if package.path not in contracts)
+    extra: list[str] = []
+    for package in added:
+        for decl in sorted(
+            package.directory.rglob("extension.toml"),
+            key=lambda p: p.as_posix(),
+        ):
+            with contextlib.suppress(OSError):
+                extra.extend(
+                    _extension_decl_tokens(
+                        decl.parent.name, decl.read_text(encoding="utf-8")
+                    )
+                )
+    listed_lines = listed.splitlines()
+    removed: list[tuple[str, str]] = []
+    for path in sorted(contracts - present):
+        try:
+            contract = tomllib.loads(git.file_at(root, before, f"{path}/workshop.toml"))
+        except tomllib.TOMLDecodeError:
+            contract = {}
+        removed.append((path, str(contract.get("name") or "")))
+        for line in listed_lines:
+            if line.startswith(f"{path}/") and line.endswith("/extension.toml"):
+                parent_name = line.removesuffix("/extension.toml").rsplit("/", 1)[-1]
+                extra.extend(
+                    _extension_decl_tokens(parent_name, git.file_at(root, before, line))
+                )
+    return Delta(added, tuple(removed), tuple(extra))
+
+
+def _boundary(token: str) -> str:
+    """*token* as a pattern that does not match inside a longer name."""
+    return rf"(?<![\w.-]){re.escape(token)}(?![\w.-])"
+
+
+def _without(text: str, tokens: tuple[str, ...]) -> str:
+    """*text* with every entry naming one of *tokens* removed, whitespace dropped."""
+    for token in tokens:
+        text = re.sub(rf'"/?{re.escape(token)}(?:[/\[][^"]*)?"', "", text)
+    patterns = [re.compile(_boundary(token)) for token in tokens]
+    kept = [
+        line
+        for line in text.splitlines()
+        if not any(pattern.search(line) for pattern in patterns)
+    ]
+    flat = re.sub(r"\s+", "", "\n".join(kept))
+    flat = re.sub(r",+", ",", flat)
+    return re.sub(r"\[,", "[", re.sub(r",\]", "]", flat))
+
+
+def explained(before: str, now: str, delta: Delta) -> bool:
+    """Whether a root file's change names only *delta*'s packages."""
+    tokens = delta.tokens
+    if not tokens:
+        return False
+    return _without(before, tokens) == _without(now, tokens)
+
+
+def _lock(text: str) -> dict[str, Any] | None:
+    """The parsed lock, or None when there is none or it does not parse."""
+    if not text:
+        return None
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+
+
+Node = tuple[str, str, str]
+
+
+def _norm_name(name: str) -> str:
+    """Normalize a distribution name to lowercase-hyphen form."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _node(entry: Mapping[str, Any]) -> Node:
+    """Locked entry identity: name, version, and canonical source JSON."""
+    source = json.dumps(entry.get("source") or {}, sort_keys=True)
+    return (str(entry.get("name", "")), str(entry.get("version", "")), source)
+
+
+def _edges(entry: Mapping[str, Any]) -> list[str]:
+    """Direct dependency distribution names across runtime, optional, and dev groups."""
+    named = list(cast("list[dict[str, Any]]", entry.get("dependencies") or []))
+    for section in ("optional-dependencies", "dev-dependencies"):
+        groups = cast("dict[str, list[dict[str, Any]]]", entry.get(section) or {})
+        for entries in groups.values():
+            named.extend(entries)
+    return [str(item.get("name", "")) for item in named]
+
+
+def _traverse_closure(
+    starts: Iterable[Mapping[str, Any]],
+    by_name: Mapping[str, list[dict[str, Any]]],
+) -> frozenset[Node]:
+    """Transitive closure of locked entries reachable from *starts*."""
+    seen: dict[Node, Mapping[str, Any]] = {}
+    stack: list[Mapping[str, Any]] = []
+    for entry in starts:
+        key = _node(entry)
+        if key not in seen:
+            seen[key] = entry
+            stack.append(entry)
+    while stack:
+        for name in _edges(stack.pop()):
+            for entry in by_name.get(_norm_name(name), []):
+                key = _node(entry)
+                if key not in seen:
+                    seen[key] = entry
+                    stack.append(entry)
+    return frozenset(seen)
+
+
+def _closures(
+    lock: dict[str, Any],
+) -> tuple[dict[str, frozenset[Node]], frozenset[Node]]:
+    """Each workspace member's resolved closure, by package path, and the root's."""
+    entries = cast("list[dict[str, Any]]", lock.get("package") or [])
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        by_name.setdefault(_norm_name(str(entry.get("name", ""))), []).append(entry)
+
+    members: dict[str, frozenset[Node]] = {}
+    root: frozenset[Node] = frozenset()
+    for entry in entries:
+        source = cast("dict[str, Any]", entry.get("source") or {})
+        if "editable" in source:
+            path = normalize_relpath(str(source["editable"]))
+            members[path] = _traverse_closure((entry,), by_name)
+        elif "virtual" in source:
+            root = _traverse_closure((entry,), by_name)
+    return members, root
+
+
+@dataclass(frozen=True)
+class LockClosures:
+    """Parsed ``uv.lock`` resolution settings and per-member/dist closures."""
+
+    settings: Mapping[str, Any]
+    members: Mapping[str, frozenset[Node]]
+    root: frozenset[Node]
+    _by_name: Mapping[str, list[dict[str, Any]]]
+
+    def dist_closure(self, dist_name: str) -> frozenset[Node] | None:
+        """Resolved lock closure starting at distribution *dist_name*, or ``None``."""
+        if not dist_name:
+            return None
+        starts = self._by_name.get(_norm_name(dist_name))
+        if not starts:
+            return None
+        return _traverse_closure(starts, self._by_name)
+
+
+def parse_lock_closures(text: str) -> LockClosures | None:
+    """Parse ``uv.lock`` text into resolution settings and per-member closures."""
+    lock = _lock(text)
+    if lock is None:
+        return None
+    settings = {
+        key: lock[key] for key in sorted(lock) if key not in ("package", "manifest")
+    }
+    entries = cast("list[dict[str, Any]]", lock.get("package") or [])
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        by_name.setdefault(_norm_name(str(entry.get("name", ""))), []).append(entry)
+    members, root = _closures(lock)
+    return LockClosures(
+        settings=settings,
+        members=members,
+        root=root,
+        _by_name=by_name,
+    )
+
+
+def lock_affected(before: str, now: str, delta: Delta) -> set[str] | None:
+    """Package paths whose resolution the lock's change moves; None for everything."""
+    old, new = _lock(before), _lock(now)
+    if old is None or new is None:
+        return None
+    settings = {key for key in (*old, *new) if key not in ("package", "manifest")}
+    if any(old.get(key) != new.get(key) for key in settings):
+        return None
+    tokens = delta.tokens
+    old_manifest = json.dumps(old.get("manifest") or {}, sort_keys=True)
+    new_manifest = json.dumps(new.get("manifest") or {}, sort_keys=True)
+    if old_manifest != new_manifest and (
+        not tokens or _without(old_manifest, tokens) != _without(new_manifest, tokens)
+    ):
+        return None
+    old_members, old_root = _closures(old)
+    new_members, new_root = _closures(new)
+    affected = {
+        path
+        for path in new_members
+        if new_members[path] != old_members.get(path, frozenset())
+    }
+    covered: set[Node] = set()
+    for path in affected | {path for path, _ in delta.removed}:
+        covered |= new_members.get(path, frozenset())
+        covered |= old_members.get(path, frozenset())
+    moved = (old_root ^ new_root) - covered
+    if moved:
+        return None
+    return affected
+
+
+def uv_external_lock_hash(text: str) -> str:
+    """Return a 16-hex SHA-256 digest of third-party distributions in ``uv.lock``."""
+    lock = _lock(text)
+    if lock is None:
+        return ""
+    settings = {
+        key: lock[key] for key in sorted(lock) if key not in ("package", "manifest")
+    }
+    entries = cast("list[dict[str, Any]]", lock.get("package") or [])
+    external: list[dict[str, Any]] = []
+    for entry in entries:
+        source = entry.get("source")
+        src_map = source if isinstance(source, Mapping) else {}
+        if "editable" in src_map or "virtual" in src_map:
+            continue
+        external.append(
+            {
+                "name": _norm_name(str(entry.get("name", ""))),
+                "version": str(entry.get("version", "")),
+                "source": dict(src_map),
+                "sdist": entry.get("sdist"),
+                "wheels": entry.get("wheels"),
+            }
+        )
+    if not external:
+        return ""
+    external.sort(
+        key=lambda item: (
+            item["name"],
+            item["version"],
+            json.dumps(item["source"], sort_keys=True),
+        )
+    )
+    payload = json.dumps(
+        {"settings": settings, "packages": external},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
+def owner_package_for_build_task(
+    root: Path,
+    build_task: str,
+    packages: tuple[Package, ...],
+) -> str:
+    """Resolve a dotted destination ``build-task`` to its owning package path."""
+    task = build_task.strip()
+    if not task:
+        return ""
+    ext_prefix = task.partition(".")[0].strip()
+    if not ext_prefix:
+        return ""
+
+    from livery.workshop._extensions import extension_provider
+    from livery.workshop._steps import BASE_EXTENSION, steps_by_name
+
+    rec = steps_by_name().get(task)
+    if rec is not None and rec.extension != BASE_EXTENSION:
+        found = extension_provider(rec.extension, packages)
+        if found:
+            return found
+
+    found_direct = extension_provider(ext_prefix, packages)
+    if found_direct:
+        return found_direct
+
+    for pkg in packages:
+        for decl in sorted(
+            pkg.directory.rglob("extension.toml"),
+            key=lambda p: p.as_posix(),
+        ):
+            if decl.parent.name == ext_prefix:
+                return pkg.path
+    return ""
+
+
+def _owner_package_for_path(path_str: str, packages: tuple[Package, ...]) -> str:
+    norm = normalize_relpath(path_str).strip("/")
+    if not norm:
+        return ""
+    best = ""
+    for pkg in packages:
+        if (norm == pkg.path or norm.startswith(pkg.path + "/")) and len(
+            pkg.path
+        ) > len(best):
+            best = pkg.path
+    return best
+
+
+def _index_destinations(raw: object) -> dict[tuple[str, str], Mapping[str, Any]] | None:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        return None
+    out: dict[tuple[str, str], Mapping[str, Any]] = {}
+    for kind, entries in raw.items():
+        if not isinstance(entries, list):
+            return None
+        for idx, item in enumerate(entries):
+            if not isinstance(item, Mapping):
+                return None
+            name = str(item.get("name") or f"#{idx}").strip()
+            out[(str(kind), name)] = item
+    return out
+
+
+def workshop_toml_affected(
+    root: Path,
+    before: str,
+    now: str,
+    delta: Delta,
+    packages: tuple[Package, ...],
+) -> set[str] | None:
+    """Attribute a ``workshop.toml`` diff to owning packages for destinations/delta."""
+    if explained(before, now, delta):
+        return set()
+    if not before or not now:
+        return None
+    try:
+        old_data = tomllib.loads(before)
+        new_data = tomllib.loads(now)
+    except tomllib.TOMLDecodeError:
+        return None
+    if old_data == new_data:
+        return None
+
+    tokens = set(delta.tokens)
+    delta_matched = False
+    all_keys = set(old_data) | set(new_data)
+    for key in all_keys:
+        if key == "destinations":
+            continue
+        if key == "workspace":
+            old_ws = old_data.get("workspace")
+            new_ws = new_data.get("workspace")
+            if not isinstance(old_ws, Mapping) or not isinstance(new_ws, Mapping):
+                if old_ws != new_ws:
+                    return None
+                continue
+            old_clean = dict(old_ws)
+            new_clean = dict(new_ws)
+            if old_clean == new_clean:
+                continue
+            old_raw_exts = old_clean.pop("extensions", None)
+            new_raw_exts = new_clean.pop("extensions", None)
+            if (old_raw_exts is not None and not isinstance(old_raw_exts, list)) or (
+                new_raw_exts is not None and not isinstance(new_raw_exts, list)
+            ):
+                return None
+            if (old_raw_exts is None) != (new_raw_exts is None) and not tokens:
+                return None
+            old_exts = [x for x in (old_raw_exts or []) if x not in tokens]
+            new_exts = [x for x in (new_raw_exts or []) if x not in tokens]
+            if len(old_exts) != len(old_raw_exts or []) or len(new_exts) != len(
+                new_raw_exts or []
+            ):
+                delta_matched = True
+            if old_exts != new_exts or old_clean != new_clean:
+                return None
+            continue
+        if old_data.get(key) != new_data.get(key):
+            if key in tokens:
+                delta_matched = True
+                continue
+            return None
+
+    old_dests = _index_destinations(old_data.get("destinations"))
+    new_dests = _index_destinations(new_data.get("destinations"))
+    if old_dests is None or new_dests is None:
+        return None
+
+    affected: set[str] = set()
+    for dkey in set(old_dests) | set(new_dests):
+        old_entry = old_dests.get(dkey)
+        new_entry = new_dests.get(dkey)
+        if old_entry == new_entry:
+            continue
+        entry_owners: set[str] = set()
+        for candidate in (new_entry, old_entry):
+            if candidate is None:
+                continue
+            bt = str(candidate.get("build-task") or "").strip()
+            if bt:
+                bt_owner = owner_package_for_build_task(root, bt, packages)
+                if bt_owner:
+                    entry_owners.add(bt_owner)
+            p_raw = str(candidate.get("path") or "").strip()
+            if p_raw:
+                p_owner = _owner_package_for_path(p_raw, packages)
+                if p_owner:
+                    entry_owners.add(p_owner)
+        if not entry_owners:
+            return None
+        affected |= entry_owners
+    if not affected and not delta_matched:
+        return None
+    return affected
 
 
 def dependents_closure(
@@ -723,8 +1742,7 @@ def affected_from_paths(
     outside every package reaches everything, unless *before* (the
     commit or tree the paths were taken from) shows the change is
     about the packages added or removed, or, for ``uv.lock``, about
-    the members whose resolution it moves
-    ([livery.workshop._root_attribution][]): then it reaches those.
+    the members whose resolution it moves: then it reaches those.
     A change inside a package reaches further when a listed extension
     says so: each answer to the ``reaches`` query is called with the
     change, and every member it names for a changed path runs with
@@ -820,13 +1838,6 @@ def _attribute(
     change the package set does not explain configures every gate.
     """
     from livery.workshop._queries import WORKSPACE_LOCKS, WorkspaceLock, answer
-    from livery.workshop._root_attribution import (
-        LOCK,
-        explained,
-        lock_affected,
-        package_delta,
-        workshop_toml_affected,
-    )
 
     point = before if isinstance(before, str) else before()
     if root is None or not point:
@@ -938,31 +1949,6 @@ def _reached(
             print(f"  {path}: {why}; it reaches {len(found)} package(s)")
             seeds.update(found)
     return seeds
-
-
-@graph.task(name="affected", effect="query")
-def graph_affected(base: str = "main") -> None:
-    """Print the affected packages for this branch, one per line.
-
-    Args:
-        base: the branch the change will merge into
-    """
-    from livery.workshop._extensions import workspace_root
-
-    root = workspace_root()
-    if root is None:
-        print("  no workspace: no workshop.toml above the working directory")
-        return
-    git.fetch(root)
-    affected = affected_packages(root, base=base)
-    if affected is None:
-        print("  everything: a change outside the packages configures every gate")
-        return
-    if not affected:
-        print("  nothing: the branch changes no files")
-        return
-    for package in affected:
-        print(f"  {package.path} ({package.name})")
 
 
 def order_topologically(packages: tuple[Package, ...]) -> tuple[Package, ...]:

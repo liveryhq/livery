@@ -39,17 +39,44 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias, TypeVar
 
 from livery import git
+from livery.workshop._footprint import (
+    Footprint as Footprint,
+)
+from livery.workshop._footprint import (
+    ItemReadSet as ItemReadSet,
+)
+from livery.workshop._footprint import (
+    _gitignore_dir_names as _gitignore_dir_names,  # pyright: ignore[reportPrivateUsage]
+)
+from livery.workshop._footprint import (
+    _is_ignored_dir_entry as _is_ignored_dir_entry,  # pyright: ignore[reportPrivateUsage]
+)
+from livery.workshop._footprint import (
+    dir_listing_digest as dir_listing_digest,
+)
+from livery.workshop._footprint import (
+    file_digest as _file_digest,
+)
+from livery.workshop._footprint import (
+    footprint_matches_cached as _footprint_matches_cached,
+)
+from livery.workshop._footprint import (
+    normalize_relpath as _normalize_relpath,
+)
+from livery.workshop._footprint import (
+    tracked_repo_paths as tracked_repo_paths,
+)
 from livery.workshop._fragment_engine import RENDERED_MANIFEST
-from livery.workshop._root_attribution import _normalize_relpath
+from livery.workshop._packages import RUNTIME_LANGUAGE
 from livery.workshop._shipped_files import PROJECT_FILE
 
 if TYPE_CHECKING:
     from livery.workshop._ci_context import RunContext
+    from livery.workshop._graph import LockClosures, Node
     from livery.workshop._influence import InputEntry
     from livery.workshop._packages import Package
     from livery.workshop._phases import PhaseContext
     from livery.workshop._queries import ProvedPartsValidRows
-    from livery.workshop._root_attribution import LockClosures, Node
     from livery.workshop._steps import StepRecord
 
 #: Row schema version for the proved family and local desk series.
@@ -71,7 +98,7 @@ UNFINISHED = "unfinished"
 VERDICTS: tuple[str, ...] = (GREEN, RED, SKIPPED, UNFINISHED)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class Platform:
     """The execution platform recorded on every proved row.
 
@@ -79,12 +106,52 @@ class Platform:
         os: Runner or host OS label (e.g. ``ubuntu-latest`` or ``darwin``).
         image: Runner image identifier and version when reported by CI, or
             the host OS release outside CI.
-        python: Exact Python interpreter version (``major.minor.micro``).
+        runtimes: Sorted ``(runtime_name, version)`` tokens identifying the
+            execution runtimes used on this platform.
     """
 
     os: str
     image: str
-    python: str
+    runtimes: tuple[tuple[str, str], ...]
+
+    def __init__(
+        self,
+        os: str,
+        image: str = "",
+        python: str = "",
+        *,
+        runtimes: Iterable[tuple[str, str]] = (),
+    ) -> None:
+        merged: dict[str, str] = {}
+        for name, version in runtimes:
+            clean_name = name.strip()
+            clean_ver = version.strip()
+            if clean_name and clean_ver:
+                merged[clean_name] = clean_ver
+        clean_py = python.strip()
+        if clean_py and RUNTIME_LANGUAGE not in merged:
+            merged[RUNTIME_LANGUAGE] = clean_py
+        object.__setattr__(self, "os", os)
+        object.__setattr__(self, "image", image)
+        object.__setattr__(self, "runtimes", tuple(sorted(merged.items())))
+
+    def runtime_version(self, name: str) -> str:
+        """Exact version recorded for runtime *name*, or empty string."""
+        for rt_name, rt_ver in self.runtimes:
+            if rt_name == name:
+                return rt_ver
+        return ""
+
+    def runtime_minor(self, name: str) -> str:
+        """Major.minor version for runtime *name*, or empty string."""
+        ver = self.runtime_version(name)
+        parts = ver.strip().split(".")
+        return ".".join(parts[:2]) if len(parts) >= 2 else ver.strip()
+
+    @property
+    def python(self) -> str:
+        """Exact runtime-language interpreter version (compatibility accessor)."""
+        return self.runtime_version(RUNTIME_LANGUAGE)
 
     @property
     def os_family(self) -> str:
@@ -102,8 +169,7 @@ class Platform:
     @property
     def python_minor(self) -> str:
         """Major.minor interpreter version (e.g. ``3.14`` from ``3.14.6``)."""
-        parts = self.python.strip().split(".")
-        return ".".join(parts[:2]) if len(parts) >= 2 else self.python.strip()
+        return self.runtime_minor(RUNTIME_LANGUAGE)
 
     def matches(
         self,
@@ -114,28 +180,51 @@ class Platform:
     ) -> bool:
         """Whether *self* proves work for *other*.
 
-        CI requires an exact OS family, runner image, and exact interpreter
-        version; a desk reading CI's mirrored rows matches OS family and
-        major.minor interpreter version. When *ignore_os* is true (for
-        ``platform-independent`` steps), OS family differences are ignored.
+        CI requires an exact OS family, runner image, and exact runtime
+        versions; a desk reading CI's mirrored rows matches OS family and
+        major.minor versions across the same runtime set. When *ignore_os* is
+        true (for ``platform-independent`` steps), OS family differences are
+        ignored.
         """
         if not ignore_os and self.os_family != other.os_family:
             return False
         if exact_image:
-            return self.image == other.image and self.python == other.python
-        return self.python_minor == other.python_minor
+            return self.image == other.image and self.runtimes == other.runtimes
+        self_names = {name for name, _ in self.runtimes}
+        other_names = {name for name, _ in other.runtimes}
+        if self_names != other_names:
+            return False
+        return all(
+            self.runtime_minor(name) == other.runtime_minor(name) for name in self_names
+        )
 
-    def to_dict(self) -> dict[str, str]:
-        """Serialize as a JSON-compatible dictionary."""
-        return {"image": self.image, "os": self.os, "python": self.python}
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary (v1 shape for single runtime)."""
+        out: dict[str, Any] = {
+            "image": self.image,
+            "os": self.os,
+            "python": self.python,
+        }
+        if any(name != RUNTIME_LANGUAGE for name, _ in self.runtimes):
+            out["runtimes"] = dict(self.runtimes)
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Platform:
         """Deserialize from a row's ``platform`` mapping."""
+        raw_runtimes = data.get("runtimes")
+        parsed: list[tuple[str, str]] = []
+        if isinstance(raw_runtimes, Mapping):
+            parsed.extend((str(k), str(v)) for k, v in raw_runtimes.items())
+        elif isinstance(raw_runtimes, list):
+            for entry in raw_runtimes:
+                if isinstance(entry, (list, tuple)) and len(entry) == 2:
+                    parsed.append((str(entry[0]), str(entry[1])))
         return cls(
             os=str(data.get("os", "")),
             image=str(data.get("image", "")),
             python=str(data.get("python", "")),
+            runtimes=parsed,
         )
 
 
@@ -199,273 +288,9 @@ _FALLBACK_ROOT_IGNORED: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class ItemReadSet:
-    """What one test item read while executing, language-agnostic.
-
-    Attributes:
-        files: Repository-relative paths opened or imported, mapped to their
-            SHA-256 hex digest at observation time.
-        absent: Sorted repository-relative paths opened or checked that did
-            not exist at observation time; creating one invalidates the item.
-        dirs: Repository-relative directories listed during execution, mapped
-            to the SHA-256 digest of their sorted direct child names.
-        dists: Third-party distributions imported during execution, mapped to
-            their installed version string.
-        native_tools: Sorted basenames of non-Python executables spawned
-            while the item ran.
-        native_tool_versions: Pinned ``toolroom.lock`` version tokens for
-            entries in ``native_tools`` that were locked at observation time.
-        unrecorded: ``True`` when a child process lost the observer hook, so
-            the recorded reads cannot prove the item on their own.
-        fallback_fingerprint: Coarse SHA-256 fallback digest recorded when
-            ``unrecorded`` is True (package closure or full tree plus root
-            lock/config and installed distributions). Empty on recorded items
-            or unrecorded items without a fallback fingerprint.
-    """
-
-    files: Mapping[str, str]
-    absent: tuple[str, ...] = ()
-    dirs: Mapping[str, str] = field(default_factory=dict)
-    dists: Mapping[str, str] = field(default_factory=dict)
-    native_tools: tuple[str, ...] = ()
-    native_tool_versions: Mapping[str, str] = field(default_factory=dict)
-    unrecorded: bool = False
-    fallback_fingerprint: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize as a canonical JSON-compatible dictionary."""
-        out: dict[str, Any] = {
-            "absent": sorted(self.absent),
-            "dirs": dict(sorted(self.dirs.items())),
-            "dists": dict(sorted(self.dists.items())),
-            "files": dict(sorted(self.files.items())),
-            "native-tools": sorted(self.native_tools),
-            "unrecorded": self.unrecorded,
-        }
-        if self.native_tool_versions:
-            out["native-tool-versions"] = dict(
-                sorted(self.native_tool_versions.items())
-            )
-        if self.fallback_fingerprint:
-            out["fallback-fingerprint"] = self.fallback_fingerprint
-        return out
-
-    @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> ItemReadSet:
-        """Deserialize from a ``reads/<digest>.json`` blob payload."""
-        raw_files = data.get("files")
-        raw_dirs = data.get("dirs")
-        raw_dists = data.get("dists")
-        raw_absent = data.get("absent")
-        raw_tools = data.get("native-tools")
-        raw_tool_versions = data.get("native-tool-versions")
-        return cls(
-            files={str(k): str(v) for k, v in raw_files.items()}
-            if isinstance(raw_files, Mapping)
-            else {},
-            absent=tuple(sorted(str(item) for item in raw_absent))
-            if isinstance(raw_absent, list)
-            else (),
-            dirs={str(k): str(v) for k, v in raw_dirs.items()}
-            if isinstance(raw_dirs, Mapping)
-            else {},
-            dists={str(k): str(v) for k, v in raw_dists.items()}
-            if isinstance(raw_dists, Mapping)
-            else {},
-            native_tools=tuple(sorted(str(item) for item in raw_tools))
-            if isinstance(raw_tools, list)
-            else (),
-            native_tool_versions={str(k): str(v) for k, v in raw_tool_versions.items()}
-            if isinstance(raw_tool_versions, Mapping)
-            else {},
-            unrecorded=bool(data.get("unrecorded", False)),
-            fallback_fingerprint=str(data.get("fallback-fingerprint", "")),
-        )
-
-    def fingerprint(self) -> str:
-        """Deterministic SHA-256 hex digest of this read-set.
-
-        Unrecorded read-sets key on ``unrecorded`` and ``fallback-fingerprint``
-        alone, ignoring partial ``files``, ``absent``, ``dirs``, ``dists``, and
-        ``native-tools`` captured before the observer hook was lost.
-        """
-        payload: dict[str, Any] = (
-            {
-                "fallback-fingerprint": self.fallback_fingerprint,
-                "unrecorded": True,
-            }
-            if self.unrecorded
-            else self.to_dict()
-        )
-        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 def read_set_blob_name(digest: str) -> str:
     """Content-addressed blob path on a proved ref for read-set *digest*."""
     return f"{READS_PREFIX}{digest}.json"
-
-
-def _is_ignored_dir_entry(name: str) -> bool:
-    """Whether *name* is an ephemeral VCS, cache, build, or profile entry."""
-    return (
-        name
-        in (
-            ".git",
-            ".workshop",
-            ".venv",
-            "__pycache__",
-            ".DS_Store",
-            "fm-gate.json",
-            "htmlcov",
-            "dist",
-            "build",
-            "site",
-            "node_modules",
-        )
-        or (name.startswith(".") and name.endswith("_cache"))
-        or name == ".coverage"
-        or name.startswith(".coverage.")
-        or name.startswith("fm-profile")
-    )
-
-
-_TRACKED_CACHE: dict[
-    Path, tuple[tuple[int, int, int], frozenset[str], frozenset[str]]
-] = {}
-
-
-def _git_index_stamp(root: Path) -> tuple[int, int, int] | None:
-    """Cache stamp ``(ino, mtime_ns, size)`` for *root*'s git index, or ``None``."""
-    dot_git = root / ".git"
-    if dot_git.is_dir():
-        index = dot_git / "index"
-    elif dot_git.is_file():
-        try:
-            text = dot_git.read_text("utf-8").strip()
-        except OSError:
-            return None
-        if not text.startswith("gitdir:"):
-            return None
-        raw_dir = text.partition(":")[2].strip()
-        gitdir = Path(raw_dir)
-        if not gitdir.is_absolute():
-            gitdir = (root / gitdir).resolve()
-        index = gitdir / "index"
-    else:
-        return None
-    try:
-        st = index.stat()
-    except OSError:
-        return None
-    return (st.st_ino, st.st_mtime_ns, st.st_size)
-
-
-def _ancestor_dirs(paths: Iterable[str]) -> frozenset[str]:
-    """All non-empty POSIX ancestor directory paths of *paths*."""
-    dirs: set[str] = set()
-    for rel in paths:
-        cur = rel.rpartition("/")[0]
-        while cur and cur not in dirs:
-            dirs.add(cur)
-            cur = cur.rpartition("/")[0]
-    return frozenset(dirs)
-
-
-def tracked_repo_paths(root: Path) -> tuple[frozenset[str], frozenset[str]]:
-    """Return ``(tracked_files, tracked_dirs)`` for git repo *root*.
-
-    Returns empty sets when *root* is not a git repository or ``git ls-files``
-    cannot run. Cached per resolved root and git index stat stamp.
-    """
-    if not (root / ".git").exists():
-        return frozenset(), frozenset()
-    resolved = root.resolve()
-    stamp = _git_index_stamp(resolved)
-    if stamp is not None:
-        cached = _TRACKED_CACHE.get(resolved)
-        if cached is not None and cached[0] == stamp:
-            return cached[1], cached[2]
-    res = git.call(resolved, "ls-files", "-z", "--cached")
-    if res.code != 0:
-        return frozenset(), frozenset()
-    tracked_files = frozenset(
-        norm
-        for raw in res.stdout.split("\0")
-        if raw and (norm := _normalize_relpath(raw))
-    )
-    tracked_dirs = _ancestor_dirs(tracked_files)
-    if stamp is not None:
-        if len(_TRACKED_CACHE) >= 64:
-            _TRACKED_CACHE.clear()
-        _TRACKED_CACHE[resolved] = (stamp, tracked_files, tracked_dirs)
-    return tracked_files, tracked_dirs
-
-
-def _gitignore_dir_names(root: Path) -> frozenset[str]:
-    """Simple directory-name patterns declared in *root*'s ``.gitignore``."""
-    gitignore = root / ".gitignore"
-    if not gitignore.is_file():
-        return frozenset()
-    try:
-        lines = gitignore.read_text("utf-8").splitlines()
-    except OSError:
-        return frozenset()
-    names: set[str] = set()
-    for raw in lines:
-        line = raw.strip()
-        if not line or line.startswith(("#", "!")) or not line.endswith("/"):
-            continue
-        body = line.rstrip("/")
-        if "/" not in body and not any(ch in body for ch in "*?["):
-            names.add(body)
-        elif "/**/" in body:
-            tail = body.rsplit("/**/", 1)[1]
-            if tail and "/" not in tail and not any(ch in tail for ch in "*?["):
-                names.add(tail)
-    return frozenset(names)
-
-
-def dir_listing_digest(
-    root: Path,
-    relative: str,
-    *,
-    tracked: Collection[str] | None = None,
-) -> str:
-    """SHA-256 of sorted direct entry names under ``root / relative``.
-
-    Drops only untracked ephemeral/ignored entries; tracked files and
-    directories containing tracked files (including names such as ``build``,
-    ``dist``, ``site``, or ``node_modules``) are always retained.
-    """
-    norm_rel = _normalize_relpath(relative)
-    target = root if not norm_rel else root / norm_rel
-    if not target.is_dir():
-        return "missing"
-    if tracked is not None:
-        tracked_files = frozenset(
-            norm for raw in tracked if raw and (norm := _normalize_relpath(raw))
-        )
-        tracked_dirs = _ancestor_dirs(tracked_files)
-    else:
-        tracked_files, tracked_dirs = tracked_repo_paths(root)
-    extra_ignored = _gitignore_dir_names(root)
-    try:
-        names: list[str] = []
-        for entry in target.iterdir():
-            name = entry.name
-            entry_rel = name if not norm_rel else f"{norm_rel}/{name}"
-            if (
-                entry_rel in tracked_files
-                or entry_rel in tracked_dirs
-                or (not _is_ignored_dir_entry(name) and name not in extra_ignored)
-            ):
-                names.append(name)
-        names.sort()
-    except OSError:
-        return "unreadable"
-    return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
 
 
 def unrecorded_fallback_mode(root: Path) -> str:
@@ -851,14 +676,16 @@ def _item_read_set_matches_cached(
     workspace_files: Sequence[str] | None = None,
     fallback_cache: dict[str, str] | None = None,
 ) -> tuple[bool, str]:
-    """Cached implementation of `item_read_set_matches` shared across items."""
-    if read_set.unrecorded:
+    """Cached implementation of `item_read_set_matches` delegating to `_footprint`."""
+    aliases: dict[str, str] | None = None
+
+    def _unrecorded(fp: Footprint) -> tuple[bool, str]:
         mode = (
             unrecorded_fallback_mode(root)
             if unrecorded_fallback is None
             else unrecorded_fallback
         )
-        if mode != "never" and read_set.fallback_fingerprint and item:
+        if mode != "never" and fp.fallback_fingerprint and item:
             current = unrecorded_fallback_fingerprint(
                 root,
                 item,
@@ -869,54 +696,30 @@ def _item_read_set_matches_cached(
                 workspace_files=workspace_files,
                 fallback_cache=fallback_cache,
             )
-            if current and current == read_set.fallback_fingerprint:
+            if current and current == fp.fallback_fingerprint:
                 return True, ""
             return False, f"unrecorded ({mode} changed)"
         return False, "unrecorded (child lost observer hook)"
-    for path, expected in sorted(read_set.files.items()):
-        actual = file_cache.get(path)
-        if actual is None:
-            actual = _file_digest(root, path)
-            file_cache[path] = actual
-        if actual != expected:
-            return False, path
-    for path in sorted(read_set.absent):
-        if (root / path).exists():
-            return False, path
-    for dir_path, expected in sorted(read_set.dirs.items()):
-        actual_dir = dir_cache.get(dir_path)
-        if actual_dir is None:
-            actual_dir = dir_listing_digest(root, dir_path)
-            dir_cache[dir_path] = actual_dir
-        if actual_dir != expected:
-            return False, dir_path
-    if read_set.dists:
-        versions = (
-            installed_dists
-            if installed_dists is not None
-            else _installed_distributions()
-        )
-        for dist, expected in sorted(read_set.dists.items()):
-            actual_ver = versions.get(dist, "")
-            if not actual_ver and not check_missing_dists:
-                continue
-            if actual_ver != expected:
-                return False, f"dist:{dist}"
-    if read_set.native_tools or read_set.native_tool_versions:
-        current_tools = (
-            tool_versions
-            if tool_versions is not None
-            else _read_toolroom_versions(root)
-        )
-        aliases = _receipt_tool_aliases(root) if current_tools else {}
-        for tool in sorted(
-            set(read_set.native_tools) | set(read_set.native_tool_versions)
-        ):
-            expected_tool = read_set.native_tool_versions.get(tool, "")
-            actual_tool = _lookup_tool_version(tool, current_tools, aliases)
-            if actual_tool != expected_tool:
-                return False, f"tool:{tool}"
-    return True, ""
+
+    def _tool_lookup(tool: str, current_tools: Mapping[str, str]) -> str:
+        nonlocal aliases
+        if aliases is None:
+            aliases = _receipt_tool_aliases(root) if current_tools else {}
+        return _lookup_tool_version(tool, current_tools, aliases)
+
+    return _footprint_matches_cached(
+        read_set,
+        root,
+        file_cache=file_cache,
+        dir_cache=dir_cache,
+        installed_dists=installed_dists,
+        installed_dists_loader=_installed_distributions,
+        tool_versions=tool_versions,
+        tool_versions_loader=_read_toolroom_versions,
+        tool_lookup=_tool_lookup,
+        check_missing_dists=check_missing_dists,
+        unrecorded_check=_unrecorded,
+    )
 
 
 def _installed_distributions() -> dict[str, str]:
@@ -4625,15 +4428,7 @@ def _read_toolroom_versions(root: Path) -> dict[str, str]:
     return out
 
 
-def _file_digest(root: Path, relative: str) -> str:
-    """SHA-256 hex digest of *relative* under *root*, or ``missing``."""
-    path = root / relative
-    if not path.is_file():
-        return "missing"
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return "unreadable"
+# `_file_digest` is re-exported from `livery.workshop._footprint` above.
 
 
 #: Path categories of an upstream dependency that cannot affect downstream units.
@@ -4926,7 +4721,7 @@ def _cache_put(cache: dict[str, _CacheVal], key: str, value: _CacheVal) -> _Cach
 
 def _unrecorded_lock_digest(root: Path, closure_paths: frozenset[str]) -> str:
     """Closure-scoped ``uv.lock`` digest for unrecorded fallback, with raw fallback."""
-    from livery.workshop._root_attribution import parse_lock_closures
+    from livery.workshop._graph import parse_lock_closures
 
     lock_path = root / "uv.lock"
     if not lock_path.is_file():
@@ -5175,7 +4970,7 @@ class FingerprintContext:
     def _load_lock(self) -> tuple[bool, LockClosures | None]:
         """Parse root ``uv.lock`` once and cache its resolved closures."""
         if not self._lock_loaded:
-            from livery.workshop._root_attribution import LOCK, parse_lock_closures
+            from livery.workshop._graph import LOCK, parse_lock_closures
 
             lock_path = self.root / LOCK
             if not lock_path.is_file():

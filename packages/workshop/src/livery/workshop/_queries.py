@@ -46,10 +46,11 @@ if TYPE_CHECKING:
         QueryAnswers,
         Reference,
     )
+    from livery.workshop._footprint import PieceDigester
+    from livery.workshop._graph import Delta, ManifestEdge
     from livery.workshop._influence import Changes
     from livery.workshop._packages import Package, SourceReferences
     from livery.workshop._registries import RegistryTarget
-    from livery.workshop._root_attribution import Delta
     from livery.workshop._verdict import Verdict
 
 T = TypeVar("T")
@@ -740,6 +741,14 @@ WORKSPACE_LOCKS: Query[tuple[WorkspaceLock, ...]] = Query("workspace.locks")
 
 #: Tier-1 isolated release publisher contributed by an ecosystem extension.
 ISOLATED_PUBLISH: Query[IsolatedPublisher | None] = Query("publish.isolated")
+
+#: Sibling dependency edges extracted from a package's native manifests.
+GRAPH_MANIFEST_EDGES: Query[tuple[ManifestEdge, ...]] = Query("graph.manifest-edges")
+
+#: Sub-file piece digesters keyed by exact basename or suffix.
+GRAPH_PIECE_DIGESTERS: Query[Mapping[str, PieceDigester]] = Query(
+    "graph.piece-digesters"
+)
 
 
 def send_change(root: Path, request: ChangeRequest) -> ChangeResult:
