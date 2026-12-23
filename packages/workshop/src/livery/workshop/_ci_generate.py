@@ -1573,48 +1573,21 @@ def _deploy_package_watch_globs(root: Path, pkg_path: str) -> tuple[str, ...]:
     pkg_dir = root / pkg_path
     if not pkg_dir.is_dir():
         return (f"{pkg_path}/**",)
-    has_src = (pkg_dir / "src").is_dir()
-    if has_src:
-        globs: list[str] = [f"{pkg_path}/src/**"]
-        for name in (
-            "workshop.toml",
-            "pyproject.toml",
-            "Cargo.toml",
-            "Cargo.lock",
-            "conanfile.py",
-            "conanfile.txt",
-            "CMakeLists.txt",
-            "package.json",
-            "package-lock.json",
-            "bun.lock",
-            "bun.lockb",
-            "deno.json",
-            "deno.lock",
-            "tsconfig.json",
-            "astro.config.mjs",
-            "astro.config.ts",
-            "astro.config.js",
-            "README.md",
-        ):
-            if (pkg_dir / name).is_file():
-                globs.append(f"{pkg_path}/{name}")
-        for extra_dir in ("public", "content", "assets", "overrides", "include"):
-            if (pkg_dir / extra_dir).is_dir():
-                globs.append(f"{pkg_path}/{extra_dir}/**")
-        return tuple(globs)
-    # Non-src layouts (for example Astro/web sites): watch top-level entries and
-    # subdirectories except tests/ and benches/.
-    globs = []
+    globs: list[str] = []
     for entry in sorted(pkg_dir.iterdir(), key=lambda p: p.name):
-        if entry.name in (
+        if entry.name.startswith(".") or entry.name in (
             "tests",
             "test",
             "benches",
             "bench",
-            ".venv",
-            "node_modules",
+            "docs",
+            "examples",
             "dist",
+            "build",
+            "target",
+            "node_modules",
             "__pycache__",
+            "CHANGELOG.md",
         ):
             continue
         if entry.is_dir():

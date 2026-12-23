@@ -2365,6 +2365,7 @@ def _evaluate_leg_plan(
     pr_affected_paths: frozenset[str] | None,
     changed_paths: tuple[str, ...],
     load_durations: bool,
+    tool_affected_paths: frozenset[str] | None = None,
 ) -> tuple[LegPlan | None, str, int, int, int, tuple[str, ...]]:
     """Compute an authoritative `LegPlan` uniting static, proved, and read-sets."""
     from livery.workshop._ci_generate import leg_tool_subset
@@ -2710,11 +2711,17 @@ def _evaluate_leg_plan(
         count = max(1, max_shards)
 
     full_leg_paths = tuple(sorted(leg_pkg_paths))
-    active_pkg_paths = (
-        tool_pkgs
-        if scope_name == "affected"
-        else (() if scope_name == "nothing" else full_leg_paths)
-    )
+    if scope_name == "affected":
+        active_pkg_paths = tool_pkgs
+    elif scope_name == "nothing":
+        active_pkg_paths = ()
+    elif tool_affected_paths is not None:
+        narrowed_tools = tuple(
+            sorted((leg_pkg_paths & tool_affected_paths) | woke_by_readset)
+        )
+        active_pkg_paths = narrowed_tools if narrowed_tools else full_leg_paths
+    else:
+        active_pkg_paths = full_leg_paths
     leg_tools, skip_native = leg_tool_subset(root, active_pkg_paths)
 
     plan = LegPlan(
@@ -3050,12 +3057,12 @@ def plan_run(
     static_proving_branch = ""
     run_static = True
 
-    opt_affected_paths = (
+    diff_affected_paths = (
         pr_affected_paths
         if pr_affected_paths is not None
         else (
             _pr_affected_package_paths(ws_root, packages, run)
-            if opt_runners and run is not None and run.event == "pull_request"
+            if run is not None and run.event == "pull_request"
             else None
         )
     )
@@ -3090,7 +3097,7 @@ def plan_run(
                     ci=ci,
                     escaped=escaped,
                     installed_dists=installed_dists,
-                    pr_affected_paths=opt_affected_paths,
+                    pr_affected_paths=diff_affected_paths,
                     run=run,
                     trigger=trigger,
                     store=proved,
@@ -3149,6 +3156,7 @@ def plan_run(
                 pr_affected_paths=pr_affected_paths,
                 changed_paths=pr_changed_paths,
                 load_durations=has_split and bool(items_by_step),
+                tool_affected_paths=diff_affected_paths,
             )
             return leg, lp, note, sel_count, total_items, extra_count, max_shards
 
