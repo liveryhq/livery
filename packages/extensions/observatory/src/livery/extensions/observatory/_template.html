@@ -176,7 +176,15 @@
       background: var(--surface); cursor: pointer; font-size: 12.5px; font-weight: 500; text-decoration: none;
     }
     .btn:hover { border-color: var(--accent); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; border-color: var(--border); }
     .btn-pri { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+    .btn-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn); font-weight: 600; }
+    .btn-warn:hover:not(:disabled) { border-color: var(--warn); filter: brightness(0.96); }
+    .degraded-banner {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 0.6rem; padding: 0.65rem 0.95rem; border-radius: 10px;
+      border: 1px solid var(--warn); background: var(--warn-soft);
+    }
     .pill {
       display: inline-flex; align-items: center; gap: 0.35rem;
       padding: 0.25rem 0.6rem; border-radius: 6px; border: 1px solid var(--border);
@@ -330,6 +338,9 @@
         </div>
       </div>
     </section>
+
+    <!-- Prominent Degraded CI Banner (shown whenever LIVERY_SKIP_RUNNERS has active bypasses) -->
+    <section id="degradedBanner" class="degraded-banner hidden" role="status" aria-live="polite"></section>
 
     <!-- TAB 1: PIPELINE RUNS -->
     <main id="tab-runs" style="display:flex; flex-direction:column; gap:0.75rem;">
@@ -513,6 +524,12 @@
       ghUser = localStorage.getItem("livery_obs_user") || sessionStorage.getItem("livery_obs_user") || "";
     } catch (_) {}
     let rates = Object.assign({ linux: 0.006, windows: 0.010, macos: 0.062 }, (OBS.cost_summary && OBS.cost_summary.rates) || {});
+    const DEGRADE_VAR = "LIVERY_SKIP_RUNNERS";
+    let liveDegraded = null;
+    let degradedSource = "snapshot";
+    let degradedError = "";
+    let degradedBusy = false;
+    let selectedTtlHours = 4;
     let vb = { x: 0, y: 0, w: 1760, h: 950 };
     const VB_DEFAULT = { x: 0, y: 0, w: 1760, h: 950 };
 
@@ -999,6 +1016,268 @@
       }
     }
 
+    function configuredRunners() {
+      const list = OBS.health && Array.isArray(OBS.health.configured_runners) ? OBS.health.configured_runners : [];
+      return list.length ? list : ["ubuntu-latest"];
+    }
+
+    function optionalRunners() {
+      return (OBS.health && Array.isArray(OBS.health.optional_runners)) ? OBS.health.optional_runners : [];
+    }
+
+    function parseDegradedRaw(raw) {
+      if (!raw || !String(raw).trim()) return [];
+      const nowMs = Date.now();
+      const byRunner = {};
+      for (const piece of String(raw).split(",")) {
+        const tok = piece.trim();
+        const at = tok.indexOf("@");
+        if (at <= 0) continue;
+        const runner = tok.slice(0, at).trim();
+        const stamp = tok.slice(at + 1).trim();
+        if (!runner || !stamp) continue;
+        const ms = Date.parse(stamp);
+        if (!Number.isFinite(ms) || ms <= nowMs) continue;
+        const iso = new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+        if (!byRunner[runner] || Date.parse(byRunner[runner]) < ms) {
+          byRunner[runner] = iso;
+        }
+      }
+      return Object.keys(byRunner).sort().map((runner) => ({ runner, expires_at: byRunner[runner] }));
+    }
+
+    function formatDegradedRaw(entries) {
+      return [...entries]
+        .sort((a, b) => a.runner.localeCompare(b.runner))
+        .map((e) => `${e.runner}@${e.expires_at}`)
+        .join(",");
+    }
+
+    function formatRemaining(iso) {
+      const ms = Date.parse(iso) - Date.now();
+      if (!Number.isFinite(ms) || ms <= 0) return "expired";
+      const totalSec = Math.floor(ms / 1000);
+      if (totalSec < 60) return "<1m";
+      const totalMin = Math.floor(totalSec / 60);
+      const h = Math.floor(totalMin / 60), m = totalMin % 60;
+      if (h && m) return `${h}h ${m}m`;
+      return h ? `${h}h` : `${m}m`;
+    }
+
+    function activeDegradedList() {
+      const rawList = liveDegraded !== null
+        ? liveDegraded
+        : ((OBS.health && Array.isArray(OBS.health.degraded)) ? OBS.health.degraded : []);
+      const nowMs = Date.now();
+      const byRunner = {};
+      for (const entry of rawList) {
+        if (!entry || !entry.runner || !entry.expires_at) continue;
+        const ms = Date.parse(entry.expires_at);
+        if (!Number.isFinite(ms) || ms <= nowMs) continue;
+        if (!byRunner[entry.runner] || Date.parse(byRunner[entry.runner]) < ms) {
+          byRunner[entry.runner] = entry.expires_at;
+        }
+      }
+      return Object.keys(byRunner).sort().map((runner) => ({ runner, expires_at: byRunner[runner] }));
+    }
+
+    function canDegradeRunner(runner, activeEntries) {
+      const defaults = configuredRunners();
+      if (!defaults.includes(runner)) return true;
+      const activeSet = new Set(activeEntries.map((e) => e.runner));
+      const remainingDefaults = defaults.filter((r) => r !== runner && !activeSet.has(r));
+      return remainingDefaults.length >= 1;
+    }
+
+    function forgeVariableEndpoint(repo) {
+      const k = forgeKind(), b = forgeBaseUrl();
+      if (k === "gitlab") {
+        const base = `${b}/api/v4/projects/${encodeURIComponent(repo)}/variables`;
+        return { kind: k, itemUrl: `${base}/${encodeURIComponent(DEGRADE_VAR)}`, listUrl: base, headers: { "PRIVATE-TOKEN": ghToken, "Content-Type": "application/json" } };
+      }
+      if (k === "gitea") {
+        const item = `${b}/api/v1/repos/${repo}/actions/variables/${encodeURIComponent(DEGRADE_VAR)}`;
+        return { kind: k, itemUrl: item, listUrl: item, headers: { Authorization: `token ${ghToken}`, "Content-Type": "application/json" } };
+      }
+      const apiBase = b === "https://github.com" ? "https://api.github.com" : `${b}/api/v3`;
+      const base = `${apiBase}/repos/${repo}/actions/variables`;
+      return { kind: "github", itemUrl: `${base}/${encodeURIComponent(DEGRADE_VAR)}`, listUrl: base, headers: { Authorization: `Bearer ${ghToken}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" } };
+    }
+
+    async function fetchLiveDegraded() {
+      const repo = (document.getElementById("inpRepo").value || OBS.repo).trim();
+      if (!ghToken || !repo || !repo.includes("/")) {
+        liveDegraded = null;
+        degradedSource = "snapshot";
+        degradedError = "";
+        renderDegradedBanner();
+        return;
+      }
+      const ep = forgeVariableEndpoint(repo);
+      try {
+        const res = await fetch(ep.itemUrl, { headers: ep.headers });
+        if (res.status === 404) {
+          liveDegraded = [];
+          degradedSource = "live";
+          degradedError = "";
+        } else if (res.ok) {
+          const data = await res.json();
+          const rawVal = ep.kind === "gitea" ? (data && (data.data != null ? data.data : data.value)) : (data && data.value);
+          liveDegraded = parseDegradedRaw(rawVal || "");
+          degradedSource = "live";
+          degradedError = "";
+        } else if (res.status === 403) {
+          degradedError = `Token lacks repository Variables permission on ${forgeName()} (HTTP 403 — enable Actions Variables: Read and write).`;
+        } else {
+          degradedError = `Could not read ${DEGRADE_VAR} (HTTP ${res.status}).`;
+        }
+      } catch (e) {
+        degradedError = `Could not reach ${forgeName()} Variables API (${e.message}).`;
+      }
+      renderDegradedBanner();
+      if (activeTab === "health") renderHealthTab();
+    }
+
+    async function writeDegradedVariable(entries) {
+      if (!ghToken) return;
+      if (!entries.length) {
+        await deleteDegradedVariable();
+        return;
+      }
+      const repo = (document.getElementById("inpRepo").value || OBS.repo).trim();
+      const statusEl = document.getElementById("syncStatus");
+      const value = formatDegradedRaw(entries);
+      const ep = forgeVariableEndpoint(repo);
+      degradedBusy = true;
+      degradedError = "";
+      renderDegradedBanner();
+      if (activeTab === "health") renderHealthTab();
+      statusEl.textContent = `Updating ${DEGRADE_VAR} on ${forgeName()}...`;
+      try {
+        let res;
+        if (ep.kind === "gitlab") {
+          const body = JSON.stringify({ key: DEGRADE_VAR, value, masked: false, protected: false });
+          res = await fetch(ep.itemUrl, { method: "PUT", headers: ep.headers, body });
+          if (res.status === 404) {
+            res = await fetch(ep.listUrl, { method: "POST", headers: ep.headers, body });
+          }
+        } else if (ep.kind === "gitea") {
+          const body = JSON.stringify({ value });
+          res = await fetch(ep.itemUrl, { method: "PUT", headers: ep.headers, body });
+          if (res.status === 404) {
+            res = await fetch(ep.listUrl, { method: "POST", headers: ep.headers, body });
+          }
+        } else {
+          const body = JSON.stringify({ name: DEGRADE_VAR, value });
+          res = await fetch(ep.itemUrl, { method: "PATCH", headers: ep.headers, body });
+          if (res.status === 404) {
+            res = await fetch(ep.listUrl, { method: "POST", headers: ep.headers, body });
+          }
+        }
+        if (res.ok) {
+          liveDegraded = entries;
+          degradedSource = "live";
+          statusEl.textContent = `Updated ${DEGRADE_VAR} (${entries.map((e) => e.runner).join(", ")})`;
+        } else if (res.status === 403) {
+          degradedError = `Update refused (HTTP 403) — grant Variables: Read and write (actions_variables) to your ${forgeName()} token/app.`;
+          statusEl.textContent = `${DEGRADE_VAR} update refused (HTTP 403)`;
+        } else {
+          degradedError = `Update failed (HTTP ${res.status}).`;
+          statusEl.textContent = `${DEGRADE_VAR} update failed (HTTP ${res.status})`;
+        }
+      } catch (e) {
+        degradedError = `Update error: ${e.message}`;
+        statusEl.textContent = `${DEGRADE_VAR} error: ${e.message}`;
+      } finally {
+        degradedBusy = false;
+        renderDegradedBanner();
+        if (activeTab === "health") renderHealthTab();
+      }
+    }
+
+    async function deleteDegradedVariable() {
+      if (!ghToken) return;
+      const repo = (document.getElementById("inpRepo").value || OBS.repo).trim();
+      const statusEl = document.getElementById("syncStatus");
+      const ep = forgeVariableEndpoint(repo);
+      degradedBusy = true;
+      degradedError = "";
+      renderDegradedBanner();
+      if (activeTab === "health") renderHealthTab();
+      statusEl.textContent = `Clearing ${DEGRADE_VAR} on ${forgeName()}...`;
+      try {
+        const res = await fetch(ep.itemUrl, { method: "DELETE", headers: ep.headers });
+        if (res.ok || res.status === 404) {
+          liveDegraded = [];
+          degradedSource = "live";
+          statusEl.textContent = `Cleared ${DEGRADE_VAR} — all CI runners restored`;
+        } else if (res.status === 403) {
+          degradedError = `Clear refused (HTTP 403) — grant Variables: Read and write (actions_variables) to your ${forgeName()} token/app.`;
+          statusEl.textContent = `${DEGRADE_VAR} clear refused (HTTP 403)`;
+        } else {
+          degradedError = `Clear failed (HTTP ${res.status}).`;
+          statusEl.textContent = `${DEGRADE_VAR} clear failed (HTTP ${res.status})`;
+        }
+      } catch (e) {
+        degradedError = `Clear error: ${e.message}`;
+        statusEl.textContent = `${DEGRADE_VAR} error: ${e.message}`;
+      } finally {
+        degradedBusy = false;
+        renderDegradedBanner();
+        if (activeTab === "health") renderHealthTab();
+      }
+    }
+
+    async function degradeRunner(runner, ttlHours) {
+      const active = activeDegradedList();
+      if (!canDegradeRunner(runner, active)) {
+        degradedError = `Cannot degrade ${runner}: at least one default runner must stay active.`;
+        if (activeTab === "health") renderHealthTab();
+        return;
+      }
+      const hours = Math.min(24, Math.max(1, Number(ttlHours) || 4));
+      const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      const next = active.filter((e) => e.runner !== runner).concat([{ runner, expires_at: expiresAt }]);
+      await writeDegradedVariable(next);
+    }
+
+    async function restoreRunner(runner) {
+      const next = activeDegradedList().filter((e) => e.runner !== runner);
+      await writeDegradedVariable(next);
+    }
+
+    function renderDegradedBanner() {
+      const el = document.getElementById("degradedBanner");
+      if (!el) return;
+      const active = activeDegradedList();
+      if (!active.length) {
+        el.classList.add("hidden");
+        el.innerHTML = "";
+        return;
+      }
+      const chips = active.map((e) =>
+        `<span class="pill pill-warn" title="Expires ${esc(e.expires_at)}">${esc(e.runner)} &middot; ${esc(formatRemaining(e.expires_at))} left</span>`
+      ).join("");
+      const srcNote = degradedSource === "live" ? "live variable" : "snapshot";
+      el.classList.remove("hidden");
+      el.innerHTML = `
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem;">
+          <span style="width:8px; height:8px; border-radius:999px; background:var(--warn); display:inline-block;"></span>
+          <strong style="color:var(--warn);">Degraded CI Active</strong>
+          ${chips}
+          <span class="muted" style="font-size:12px;">(${esc(srcNote)} &middot; PR &amp; queue runs skip degraded runners)</span>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.4rem;">
+          ${activeTab !== "health" ? `<button type="button" id="btnJumpHealthDegrade" class="btn">Manage Runners</button>` : ""}
+          ${ghToken ? `<button type="button" id="btnClearDegradedTop" class="btn btn-warn" ${degradedBusy ? "disabled" : ""}>Restore / Clear</button>` : ""}
+        </div>
+      `;
+      const jumpBtn = document.getElementById("btnJumpHealthDegrade");
+      if (jumpBtn) jumpBtn.addEventListener("click", () => switchTab("health"));
+      const clearBtn = document.getElementById("btnClearDegradedTop");
+      if (clearBtn) clearBtn.addEventListener("click", () => deleteDegradedVariable());
+    }
+
     function renderRunsTab() {
       const runs = OBS.runs || [];
       if (!runs.length) {
@@ -1280,12 +1559,85 @@
       const h = OBS.health || { tested_packages: 0, packages_at_100: 0, platform_neutral_packages: 0, shards: {}, schedules: [] };
       const macSh = (h.shards && h.shards.macos) || [];
       const winSh = (h.shards && h.shards.windows) || [];
+      const defaults = configuredRunners();
+      const optionals = optionalRunners();
+      const allRunners = [
+        ...defaults.map((r) => ({ runner: r, optional: false })),
+        ...optionals.map((r) => ({ runner: r, optional: true })),
+      ];
+      const active = activeDegradedList();
+      const activeMap = Object.fromEntries(active.map((e) => [e.runner, e]));
+      const totalRunners = allRunners.length;
+      const degradedCount = active.length;
+
       document.getElementById("tab-health").innerHTML = `
         <section class="grid-4">
           <div class="card"><div class="muted">100% Coverage Packages</div><div class="mono" style="font-size:20px;font-weight:700;color:var(--ok);margin-top:4px;">${h.packages_at_100} / ${h.tested_packages}</div><div class="muted">Line &amp; branch coverage enforced across OS union</div></div>
           <div class="card"><div class="muted">Platform-Independent Packages</div><div class="mono" style="font-size:20px;font-weight:700;color:var(--accent);margin-top:4px;">${h.platform_neutral_packages} packages</div><div class="muted">Fast Linux-only PR checks; audited on all OSes</div></div>
           <div class="card"><div class="muted">Scheduled Safety Nets</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:4px;">${(h.schedules || []).length} workflows</div><div class="muted">Off the PR critical path</div></div>
+          <div class="card" style="${degradedCount ? "border-color:var(--warn);" : ""}"><div class="muted">CI Runner Pool</div><div class="mono" style="font-size:20px;font-weight:700;color:${degradedCount ? "var(--warn)" : "var(--ok)"};margin-top:4px;">${degradedCount ? `${degradedCount} Degraded` : `All ${totalRunners} Active`}</div><div class="muted">${degradedCount ? `Skipping ${active.map((e) => e.runner).join(", ")}` : `${defaults.length} default${optionals.length ? ` • ${optionals.length} optional` : ""}`}</div></div>
         </section>
+
+        <section class="card" id="runnerOutageCard" style="display:flex; flex-direction:column; gap:0.65rem; ${degradedCount ? "border-color:var(--warn);" : ""}">
+          <div class="toolbar">
+            <div>
+              <strong style="font-size:14.5px;">Runner Outage / Degrade CI</strong>
+              <div class="muted" style="font-size:12px;">Time-bounded <code class="mono">${DEGRADE_VAR}</code> valve (max 24h). PR and merge-queue runs skip degraded runners; <code class="mono">main</code> pushes and scheduled audits always run every runner, and at least one default runner stays active.</div>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.4rem;">
+              <label style="display:inline-flex; align-items:center; gap:0.35rem; font-size:12px;" class="muted">
+                TTL:
+                <select id="selDegradeTtl" class="inp mono" style="padding:0.22rem 0.45rem;">
+                  <option value="1" ${selectedTtlHours === 1 ? "selected" : ""}>1h</option>
+                  <option value="4" ${selectedTtlHours === 4 ? "selected" : ""}>4h</option>
+                  <option value="8" ${selectedTtlHours === 8 ? "selected" : ""}>8h</option>
+                  <option value="24" ${selectedTtlHours === 24 ? "selected" : ""}>24h</option>
+                </select>
+              </label>
+              ${ghToken ? `<button type="button" id="btnRefreshDegraded" class="btn" ${degradedBusy ? "disabled" : ""}>Refresh Live</button>` : ""}
+              ${ghToken && degradedCount ? `<button type="button" id="btnClearDegradedCard" class="btn btn-warn" ${degradedBusy ? "disabled" : ""}>Undo / Clear All</button>` : ""}
+            </div>
+          </div>
+
+          ${degradedError ? `<div class="pill pill-err" style="justify-content:space-between;"><span>${esc(degradedError)}</span></div>` : ""}
+          ${!ghToken ? `<div class="muted" style="font-size:12px; padding:0.45rem 0.65rem; border-radius:7px; border:1px solid var(--border); background:var(--bg);">Read-only view (${esc(degradedSource === "live" ? "live variable" : "snapshot")}). Sign in with ${esc(forgeName())} above to degrade or restore runners from the UI, or run <code class="mono">fm ci.degrade</code> locally.</div>` : ""}
+
+          <div style="overflow-x:auto;">
+            <table>
+              <thead>
+                <tr><th>Runner</th><th>Role</th><th>Status</th><th style="text-align:right;">Action</th></tr>
+              </thead>
+              <tbody>
+                ${allRunners.map(({ runner, optional }) => {
+                  const deg = activeMap[runner];
+                  const allowed = canDegradeRunner(runner, active);
+                  const statusPill = deg
+                    ? `<span class="pill pill-warn" title="Expires ${esc(deg.expires_at)}">Skipped &mdash; ${esc(formatRemaining(deg.expires_at))} remaining</span>`
+                    : `<span class="pill pill-ok">Active</span>`;
+                  let actionHtml = `<span class="muted" style="font-size:12px;">Sign in to manage</span>`;
+                  if (ghToken) {
+                    if (deg) {
+                      actionHtml = `<button type="button" class="btn btn-warn" data-restore-runner="${esc(runner)}" ${degradedBusy ? "disabled" : ""}>Restore</button>`;
+                    } else {
+                      const disAttr = (!allowed || degradedBusy) ? "disabled" : "";
+                      const disTitle = !allowed ? "At least one default runner must remain active" : `Skip ${runner} for ${selectedTtlHours}h`;
+                      actionHtml = `<button type="button" class="btn" data-degrade-runner="${esc(runner)}" ${disAttr} title="${esc(disTitle)}">Degrade (${selectedTtlHours}h)</button>`;
+                    }
+                  }
+                  return `
+                    <tr>
+                      <td class="mono" style="font-weight:600;">${esc(runner)}</td>
+                      <td><span class="pill">${optional ? "optional" : "default"}</span></td>
+                      <td>${statusPill}</td>
+                      <td style="text-align:right;">${actionHtml}</td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
         <section class="grid-2 grid-6-6">
           <div class="card" style="display:flex;flex-direction:column;gap:0.65rem;">
             <strong>Parallel Shard Balance (Latest Multi-OS Run)</strong>
@@ -1306,6 +1658,14 @@
           </div>
         </section>
       `;
+      const ttlSel = document.getElementById("selDegradeTtl");
+      if (ttlSel) ttlSel.addEventListener("change", (e) => { selectedTtlHours = parseInt(e.target.value, 10) || 4; renderHealthTab(); });
+      const refDeg = document.getElementById("btnRefreshDegraded");
+      if (refDeg) refDeg.addEventListener("click", () => fetchLiveDegraded());
+      const clrDeg = document.getElementById("btnClearDegradedCard");
+      if (clrDeg) clrDeg.addEventListener("click", () => deleteDegradedVariable());
+      document.querySelectorAll("[data-degrade-runner]").forEach((b) => b.addEventListener("click", () => degradeRunner(b.getAttribute("data-degrade-runner"), selectedTtlHours)));
+      document.querySelectorAll("[data-restore-runner]").forEach((b) => b.addEventListener("click", () => restoreRunner(b.getAttribute("data-restore-runner"))));
       document.querySelectorAll("[data-disp]").forEach((b) => b.addEventListener("click", () => dispatchWorkflow(b.getAttribute("data-disp"))));
     }
 
@@ -1321,6 +1681,7 @@
       activeTab = tab;
       ["runs", "queue", "cost", "health"].forEach((t) => document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tab));
       document.querySelectorAll(".obs-tab").forEach((b) => b.classList.toggle("active", b.getAttribute("data-tab") === tab));
+      renderDegradedBanner();
       if (tab === "runs") renderRunsTab();
       if (tab === "queue") renderQueueTab();
       if (tab === "cost") renderCostTab();
@@ -1409,11 +1770,13 @@
           switchTab(activeTab);
           st.textContent = `Live ref synced (${fresh.runs.length} runs)`;
           hydratePrTitles();
+          if (ghToken) fetchLiveDegraded();
           return;
         }
       } catch (_) {}
       if (!silent) st.textContent = `Showing compiled snapshot (${(OBS.runs || []).length} runs)`;
       hydratePrTitles();
+      if (ghToken) fetchLiveDegraded();
     }
 
     function setAuthCookie(enabled) {
@@ -1525,6 +1888,7 @@
         } catch (_) {}
         syncAuthUi();
         switchTab(activeTab);
+        if (ghToken) fetchLiveDegraded();
         return;
       }
 
@@ -1545,6 +1909,9 @@
     document.getElementById("btnAuth").addEventListener("click", () => {
       if (ghToken) {
         persistAuth("", "");
+        liveDegraded = null;
+        degradedSource = "snapshot";
+        degradedError = "";
         syncAuthUi(); switchTab(activeTab);
       } else if (!startOAuthRedirect()) {
         document.getElementById("authDrawer").classList.toggle("hidden");
@@ -1561,6 +1928,7 @@
         document.getElementById("inpToken").value = "";
         document.getElementById("authDrawer").classList.add("hidden");
         syncAuthUi(); switchTab(activeTab);
+        fetchLiveDegraded();
       } catch (e) {
         document.getElementById("syncStatus").textContent = `${forgeName()} token verification failed (${e.message})`;
       }
@@ -1583,6 +1951,10 @@
     switchTab("runs");
     initAuthOnLoad();
     refreshFromRawRef(true);
+    setInterval(() => {
+      renderDegradedBanner();
+      if (activeTab === "health") renderHealthTab();
+    }, 30000);
   </script>
 </body>
 </html>

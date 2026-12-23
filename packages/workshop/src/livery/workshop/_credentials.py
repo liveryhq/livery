@@ -66,7 +66,7 @@ _ROLE_DOCS: dict[str, str] = {
     ),
     "admin": (
         "governs repository settings, branch protection, protected"
-        " environments, and CI secrets"
+        " environments, CI secrets, and CI variables"
     ),
     "org": ("creates organisation repositories and deletes repositories it created"),
 }
@@ -989,6 +989,17 @@ def setup_credential(
     if cred.source == "app" and role_perms is not None:
         perms = ", ".join(f"{k}:{v}" for k, v in sorted(role_perms.items()))
         print(f"  app-id:  {cred.app_id} (required permissions: {perms})")
+    elif (
+        cred.source == "token"
+        and cred.role == "admin"
+        and cred.create == _CREATE_URLS[("github", "token")]
+    ):
+        print(
+            "  scopes:  fine-grained PAT repository permissions — Administration:"
+            " Read and write, Contents: Read and write, Environments: Read and"
+            " write, Secrets: Read and write, Variables: Read and write"
+            " (actions_variables)"
+        )
 
     secret_value = value
     if key_file.strip() and not secret_value:

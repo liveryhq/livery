@@ -333,6 +333,8 @@ def test_credential_status_and_setup_across_core_and_extensions(
     assert "no changes made" in msg
     out = capsys.readouterr().out
     assert "credential.setup admin --from-env" in out
+    assert "Variables: Read and write" in out
+    assert "actions_variables" in out
 
     # Unknown credential refuses listing known names.
     with pytest.raises(Failed, match="unknown credential 'nope'"):

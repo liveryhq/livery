@@ -1099,3 +1099,98 @@ def test_tasks_status_build_index_and_serve(
     observatory_serve(port=18788, offline=True, no_open=True)
     assert served == [18787, 18788]
     assert opened == ["http://127.0.0.1:18787/"]
+
+
+def test_snapshot_emits_runners_and_degraded_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Snapshot emits configured/optional runners and enforces degraded invariants."""
+    from datetime import UTC, datetime
+
+    from livery.extensions.observatory._snapshot import (
+        _configured_runner_lists,
+        _parse_degraded_snapshot,
+    )
+
+    # Default contract with no [ci] table falls back to ubuntu-latest.
+    assert _configured_runner_lists({}) == (["ubuntu-latest"], [])
+    assert _configured_runner_lists(
+        {
+            "ci": {
+                "runners": ["ubuntu-latest", "", "ubuntu-latest", "macos-latest"],
+                "optional-runners": ["linux-gpu", "ubuntu-latest", "linux-gpu", ""],
+            }
+        }
+    ) == (["ubuntu-latest", "macos-latest"], ["linux-gpu"])
+
+    # Direct parser branch coverage: empty, malformed, naive, expired, duplicates,
+    # unknown runners, naive `now`, and "keep at least one default runner active".
+    fixed_now = datetime(2026, 12, 23, 12, 0, 0, tzinfo=UTC)
+    naive_now = datetime(2026, 12, 23, 12, 0, 0)
+    assert _parse_degraded_snapshot("", configured=["ubuntu-latest"], optional=[]) == []
+    parsed = _parse_degraded_snapshot(
+        ",".join(
+            [
+                "",
+                "no-at-sign",
+                "unknown-os@2026-12-24T00:00:00Z",
+                "macos-latest@not-a-timestamp",
+                "macos-latest@2026-12-24T00:00:00",  # naive timestamp
+                "windows-latest@2026-12-23T11:00:00Z",  # expired
+                "macos-latest@2026-12-23T14:00:00Z",
+                "macos-latest@2026-12-23T18:00:00Z",  # later expiry wins
+                "macos-latest@2026-12-23T15:00:00Z",  # earlier does not overwrite
+                "linux-gpu@2026-12-23T16:00:00Z",
+            ]
+        ),
+        configured=["ubuntu-latest", "macos-latest", "windows-latest"],
+        optional=["linux-gpu"],
+        now=naive_now,
+    )
+    assert parsed == [
+        {"runner": "linux-gpu", "expires_at": "2026-12-23T16:00:00Z"},
+        {"runner": "macos-latest", "expires_at": "2026-12-23T18:00:00Z"},
+    ]
+
+    # Degrading all default runners preserves configured[0] active.
+    kept_one = _parse_degraded_snapshot(
+        "ubuntu-latest@2026-12-23T18:00:00Z,macos-latest@2026-12-23T18:00:00Z",
+        configured=["ubuntu-latest", "macos-latest"],
+        optional=[],
+        now=fixed_now,
+    )
+    assert kept_one == [
+        {"runner": "macos-latest", "expires_at": "2026-12-23T18:00:00Z"}
+    ]
+
+    # End-to-end snapshot + rendered HTML check.
+    root = _make_workspace(
+        tmp_path,
+        root_extra=(
+            '\n[ci]\nrunners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
+            'optional-runners = ["linux-gpu"]\n'
+        ),
+        with_packages=False,
+    )
+    monkeypatch.setenv("LIVERY_SKIP_RUNNERS", "macos-latest@2099-01-01T00:00:00Z")
+    snap = collect_observatory_snapshot(
+        root, offline=True, metrics_rows=[], batches_rows=[], queue_state={}
+    )
+    assert snap["health"]["configured_runners"] == [
+        "ubuntu-latest",
+        "macos-latest",
+        "windows-latest",
+    ]
+    assert snap["health"]["optional_runners"] == ["linux-gpu"]
+    assert snap["health"]["degraded"] == [
+        {"runner": "macos-latest", "expires_at": "2099-01-01T00:00:00Z"}
+    ]
+
+    html = render_observatory_html(snap)
+    assert 'id="degradedBanner"' in html
+    assert "Runner Outage / Degrade CI" in html
+    assert "LIVERY_SKIP_RUNNERS" in html
+    assert "/actions/variables" in html
+    assert "/api/v4/projects/" in html
+    assert "/api/v1/repos/" in html
+    assert "macos-latest@2099-01-01T00:00:00Z" in html or "macos-latest" in html

@@ -42,6 +42,8 @@ INDEX_FILENAME = "index.json"
 _QUEUE_STATE = git.Series("queue/state", window=50, ci_only=False)
 
 _PR_REF_RE = re.compile(r"^refs/pull/(\d+)/")
+_RUNNER_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_SKIP_RUNNERS_ENV = "LIVERY_SKIP_RUNNERS"
 _ORIGIN_SLUG_RE = re.compile(
     r"^(?:https?://[^/]+/|[^@/\s]+@[^:/\s]+:)([^/:]+/[^/:]+?)(?:\.git)?/?$"
 )
@@ -917,6 +919,83 @@ def _read_queue_settings(
     return label, max_batch, max_spec, batch_win
 
 
+def _configured_runner_lists(
+    contract: Mapping[str, Any],
+) -> tuple[list[str], list[str]]:
+    """Return ``(configured_runners, optional_runners)`` declared under ``[ci]``."""
+    ci_raw = contract.get("ci")
+    ci_map = ci_raw if isinstance(ci_raw, Mapping) else {}
+
+    configured: list[str] = []
+    seen: set[str] = set()
+    raw_runners = ci_map.get("runners")
+    if isinstance(raw_runners, list):
+        for item in raw_runners:
+            label = str(item).strip()
+            if label and label not in seen:
+                configured.append(label)
+                seen.add(label)
+    if not configured:
+        configured = ["ubuntu-latest"]
+        seen.add("ubuntu-latest")
+
+    optional: list[str] = []
+    raw_opt = ci_map.get("optional-runners")
+    if isinstance(raw_opt, list):
+        for item in raw_opt:
+            label = str(item).strip()
+            if label and label not in seen:
+                optional.append(label)
+                seen.add(label)
+    return configured, optional
+
+
+def _parse_degraded_snapshot(
+    raw: str,
+    *,
+    configured: Sequence[str],
+    optional: Sequence[str],
+    now: datetime | None = None,
+) -> list[dict[str, str]]:
+    """Parse active non-expired ``LIVERY_SKIP_RUNNERS`` entries for snapshot output."""
+    if not raw or not raw.strip():
+        return []
+    current = (
+        datetime.now(UTC)
+        if now is None
+        else (now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC))
+    )
+    allowed = set(configured) | set(optional)
+    by_runner: dict[str, datetime] = {}
+    for piece in raw.split(","):
+        token = piece.strip()
+        if "@" not in token:
+            continue
+        runner, stamp = token.split("@", 1)
+        runner = runner.strip()
+        stamp = stamp.strip()
+        if runner not in allowed or not _RUNNER_LABEL_RE.match(runner) or not stamp:
+            continue
+        try:
+            expires_at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if expires_at.tzinfo is None:
+            continue
+        expires_utc = expires_at.astimezone(UTC)
+        if expires_utc <= current:
+            continue
+        existing = by_runner.get(runner)
+        if existing is None or expires_utc > existing:
+            by_runner[runner] = expires_utc
+    if configured and all(r in by_runner for r in configured):
+        del by_runner[configured[0]]
+    return [
+        {"runner": name, "expires_at": dt.strftime("%Y-%m-%dT%H:%M:%SZ")}
+        for name, dt in sorted(by_runner.items())
+    ]
+
+
 def collect_observatory_snapshot(
     root: Path,
     *,
@@ -927,6 +1006,8 @@ def collect_observatory_snapshot(
     batches_rows: Sequence[Mapping[str, Any]] | None = None,
     queue_state: Mapping[str, Any] | None = None,
     pr_titles: Mapping[int, str] | None = None,
+    skip_runners: str | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Compile a plain-language Observatory telemetry & topology snapshot for *root*."""
     cfg = config if config is not None else read_observatory_config(root)
@@ -1062,6 +1143,16 @@ def collect_observatory_snapshot(
     pkg_rows, pkg_100, pkg_neutral = _package_health(root, latest_cov)
     main_wfs = _discover_main_workflows(root)
     schedules = _discover_schedules(root)
+    configured_runners, optional_runners = _configured_runner_lists(contract)
+    eff_skip = (
+        os.environ.get(_SKIP_RUNNERS_ENV, "") if skip_runners is None else skip_runners
+    )
+    degraded_runners = _parse_degraded_snapshot(
+        eff_skip,
+        configured=configured_runners,
+        optional=optional_runners,
+        now=now,
+    )
 
     return {
         "schema": 1,
@@ -1108,6 +1199,9 @@ def collect_observatory_snapshot(
             "packages": pkg_rows,
             "shards": {"macos": mac_shards, "windows": win_shards},
             "schedules": schedules,
+            "configured_runners": configured_runners,
+            "optional_runners": optional_runners,
+            "degraded": degraded_runners,
         },
     }
 
