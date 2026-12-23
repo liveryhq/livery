@@ -11,6 +11,7 @@ from livery import git
 from livery.extensions.pytest import _runner as pytest_runner
 from livery.extensions.pytest import _slice as pytest_slice
 from livery.workshop import (
+    ItemSelection,
     LegPlan,
     RunContext,
     RunPlan,
@@ -121,3 +122,96 @@ def test_pytest_shard_consumes_run_plan_without_refetching_refs(
     )
     assert len(outcomes) == 1
     assert outcomes[0].verdict == "green"
+
+    # ci_item_runner reads RunPlan durations without re-fetching read_durations.
+    monkeypatch.setattr(pytest_runner, "read_durations", _forbid)
+    monkeypatch.setattr(
+        pytest_runner, "_record_package_verdicts", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(
+        pytest_runner, "record_item_observations", lambda *_a, **_kw: ("", ())
+    )
+    monkeypatch.setattr(pytest_runner, "record_ran_items", lambda *_a, **_kw: None)
+    assert (
+        pytest_runner.ci_item_runner(
+            dirs=("packages/alpha/tests",),
+            root=work,
+            env={},
+            serial=True,
+        )
+        == []
+    )
+
+    # Fallback branches when RunPlan exists but lacks loaded durations / selection.
+    fallback_leg = LegPlan(
+        leg="test-ubuntu-latest-3.14",
+        runner="ubuntu-latest",
+        version="3.14",
+        shards=1,
+        scope="affected",
+        packages=("packages/alpha",),
+        skip_units=(),
+        selected_items={},
+        skipped_fingerprints={},
+        durations={},
+        duration_head=0.0,
+        duration_rows=(),
+        durations_loaded=False,
+    )
+    fallback_plan = RunPlan(
+        tree=tree,
+        run_id="p2-pytest-shard-1",
+        scope="affected",
+        tier="affected",
+        reason="",
+        run_static=True,
+        run_docs=False,
+        run_test=True,
+        skip_check=False,
+        skip_docs=True,
+        legs={"test-ubuntu-latest-3.14": fallback_leg},
+        shards={"test-ubuntu-latest-3.14": 1},
+    )
+    write_run_plan(work, fallback_plan)
+    monkeypatch.setattr(
+        pytest_slice, "read_durations", lambda *_a, **_kw: ({}, 0.0, (), "")
+    )
+    monkeypatch.setattr(
+        pytest_runner, "read_durations", lambda *_a, **_kw: ({}, 0.0, (), "")
+    )
+    monkeypatch.setattr(
+        pytest_runner,
+        "shadow_select_items",
+        lambda *_a, **_kw: (
+            ItemSelection(
+                selected=("packages/alpha/tests/test_alpha.py",),
+                skipped=(),
+                reasons={"packages/alpha/tests/test_alpha.py": "unproved"},
+            ),
+            "",
+        ),
+    )
+    monkeypatch.setattr(
+        pytest_runner, "active_escaped_packages", lambda *_a, **_kw: (frozenset(), "")
+    )
+    assert pytest_slice.share(ctx, (alpha,), step="test.pytest")["packages/alpha"] == (
+        "packages/alpha/tests/test_alpha.py",
+    )
+    fallback_outcomes = pytest_runner.run_items(
+        work,
+        ("packages/alpha/tests/test_alpha.py",),
+        select=True,
+        shadow=True,
+        record=False,
+    )
+    assert len(fallback_outcomes) == 1
+    assert fallback_outcomes[0].verdict == "green"
+    assert (
+        pytest_runner.ci_item_runner(
+            dirs=("packages/alpha/tests",),
+            root=work,
+            env={},
+            serial=True,
+        )
+        == []
+    )
