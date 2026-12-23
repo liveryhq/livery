@@ -20,9 +20,9 @@ from livery.workshop import (
     _credentials,
     _doctor,
     _governance,
-    _legs,
     _materialise,
     _packages,
+    _plan,
     _publish_entry,
     _shell,
     _sweep,
@@ -648,10 +648,6 @@ def test_ci_generate_tool_subsets_watch_paths_and_custom_docs_workflow(
         encoding="utf-8",
     )
     (pkg_b / "workshop.toml").write_text("", encoding="utf-8")
-    assert _ci_generate._transitive_package_paths(tmp_path, "packages/a") == (
-        "packages/a",
-        "packages/b",
-    )
     assert _ci_generate._package_build_tools(tmp_path, ("packages/missing",)) is None
     bt = _ci_generate._package_build_tools(tmp_path, ("packages/a",))
     assert bt is not None and "ruff" in bt[0] and bt[1] is True
@@ -801,7 +797,7 @@ def test_ci_tasks_audit_verdict_reconcile_plan_and_flows(
         '[forge]\nkind = "github"\n', encoding="utf-8"
     )
     monkeypatch.setattr(_ci_tasks, "workspace_root", lambda: tmp_path)
-    monkeypatch.setattr(_legs, "plan_ci", lambda *_a, **_kw: ({}, {}))
+    monkeypatch.setattr(_plan, "plan_ci", lambda *_a, **_kw: ({}, {}))
     ci_ctx = RunContext(
         forge="github",
         run_id="99",
@@ -965,15 +961,15 @@ def test_ci_tasks_audit_verdict_reconcile_plan_and_flows(
 def test_legs_queue_batch_verification_and_promote_main_never(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    """Cover _legs queue diffing, batch-member verification, and main-check=never."""
+    """Cover _plan queue diffing, batch-member verification, and main-check=never."""
     (tmp_path / "workshop.toml").write_text(
         '[forge]\nkind = "github"\n[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n',
         encoding="utf-8",
     )
-    monkeypatch.setattr(_legs, "gate_pythons", lambda _r: ("3.14",))
+    monkeypatch.setattr(_plan, "gate_pythons", lambda _r: ("3.14",))
 
     # _queue_changed_paths empty & fetch fallback
-    assert _legs._queue_changed_paths(tmp_path, "") is None
+    assert _plan._queue_changed_paths(tmp_path, "") is None
     calls = 0
 
     def _diff_after_fetch(_r: Path, *args: str) -> SimpleNamespace:
@@ -986,7 +982,7 @@ def test_legs_queue_batch_verification_and_promote_main_never(
         return SimpleNamespace(code=1, stdout="")
 
     monkeypatch.setattr(git, "call", _diff_after_fetch)
-    assert _legs._queue_changed_paths(tmp_path, "deadbeef") == ("packages/a/x.py",)
+    assert _plan._queue_changed_paths(tmp_path, "deadbeef") == ("packages/a/x.py",)
 
     # _queue_narrowing guards
     push_ctx = RunContext(
@@ -996,22 +992,11 @@ def test_legs_queue_batch_verification_and_promote_main_never(
         ref="refs/heads/livery-queue/batch-1",
         head_sha="aaaa1111",
     )
-    assert _legs._queue_narrowing(tmp_path, (), None, prov=None) == (None, ())
+    assert _plan._queue_narrowing(tmp_path, (), None, prov=None) == (None, ())
     empty_prov = BatchProvenance(
         batch_id="1", branch="livery-queue/batch-1", base_sha=""
     )
-    assert _legs._queue_narrowing(tmp_path, (), push_ctx, prov=empty_prov) == (None, ())
-    every_prov = BatchProvenance(
-        batch_id="1",
-        branch="livery-queue/batch-1",
-        base_sha="deadbeef",
-        every_runner=True,
-    )
-    monkeypatch.setattr(_legs, "_queue_changed_paths", lambda *_a: ("a.py",))
-    assert _legs._queue_narrowing(tmp_path, (), push_ctx, prov=every_prov) == (
-        None,
-        ("a.py",),
-    )
+    assert _plan._queue_narrowing(tmp_path, (), push_ctx, prov=empty_prov) == (None, ())
 
     # _verify_batch_member_tree & _validate_proved_main_tree
     expected = ("test-ubuntu-latest-3.14", "test-macos-latest-3.14")
@@ -1025,7 +1010,7 @@ def test_legs_queue_batch_verification_and_promote_main_never(
         batch_tree="",
     )
     assert (
-        _legs._verify_batch_member_tree(
+        _plan._verify_batch_member_tree(
             tmp_path, no_ref_member, expected_legs=expected
         )[0]
         is None
@@ -1033,7 +1018,7 @@ def test_legs_queue_batch_verification_and_promote_main_never(
 
     tip_store: dict[str, tuple[ProvedTree | None, str]] = {}
     monkeypatch.setattr(
-        _legs,
+        _plan,
         "read_proved_tree",
         lambda _r, tid, **_kw: tip_store.get(tid, (None, "")),
     )
@@ -1048,13 +1033,13 @@ def test_legs_queue_batch_verification_and_promote_main_never(
     )
     assert (
         "missing from proved/trees"
-        in _legs._verify_batch_member_tree(tmp_path, member, expected_legs=expected)[1]
+        in _plan._verify_batch_member_tree(tmp_path, member, expected_legs=expected)[1]
     )
 
     tip_store["tip1234567890"] = (None, "corrupt blob")
     assert (
         "corrupt blob"
-        in _legs._verify_batch_member_tree(tmp_path, member, expected_legs=expected)[1]
+        in _plan._verify_batch_member_tree(tmp_path, member, expected_legs=expected)[1]
     )
 
     tip_store["tip1234567890"] = (
@@ -1070,7 +1055,7 @@ def test_legs_queue_batch_verification_and_promote_main_never(
     )
     assert (
         "expected 'direct'"
-        in _legs._verify_batch_member_tree(tmp_path, member, expected_legs=expected)[1]
+        in _plan._verify_batch_member_tree(tmp_path, member, expected_legs=expected)[1]
     )
 
     degraded_tip = ProvedTree(
@@ -1084,17 +1069,17 @@ def test_legs_queue_batch_verification_and_promote_main_never(
     )
     tip_store["tip1234567890"] = (degraded_tip, "")
     assert (
-        _legs._validate_proved_main_tree(
+        _plan._validate_proved_main_tree(
             tmp_path, member, expected_legs=expected, allow_degraded=True
         )
         == ""
     )
-    assert "missing proved leg" in _legs._validate_proved_main_tree(
+    assert "missing proved leg" in _plan._validate_proved_main_tree(
         tmp_path, member, expected_legs=expected, allow_degraded=False
     )
 
     # _can_promote_proved_tree_read_only
-    assert _legs._can_promote_proved_tree_read_only(
+    assert _plan._can_promote_proved_tree_read_only(
         tmp_path, member, expected_legs=expected
     ) == (False, "batch-member tree")
     main_direct = ProvedTree(
@@ -1105,7 +1090,7 @@ def test_legs_queue_batch_verification_and_promote_main_never(
         legs=expected,
         kind=PROVED_TREE_DIRECT,
     )
-    assert _legs._can_promote_proved_tree_read_only(
+    assert _plan._can_promote_proved_tree_read_only(
         tmp_path, main_direct, expected_legs=expected
     ) == (True, "")
 
@@ -1119,13 +1104,13 @@ def test_legs_queue_batch_verification_and_promote_main_never(
         kind=PROVED_TREE_DIRECT,
     )
     fake_store: Any = object()
-    monkeypatch.setattr(_legs, "PROVED_FAMILY", SimpleNamespace(listed=lambda _s: None))
-    assert _legs._can_promote_proved_tree_read_only(
+    monkeypatch.setattr(_plan, "PROVED_FAMILY", SimpleNamespace(listed=lambda _s: None))
+    assert _plan._can_promote_proved_tree_read_only(
         tmp_path, pr_direct, expected_legs=expected, store=fake_store
     ) == (False, "proved refs could not be listed")
 
-    monkeypatch.setattr(_legs, "PROVED_FAMILY", SimpleNamespace(listed=lambda _s: ()))
-    ok, why = _legs._can_promote_proved_tree_read_only(
+    monkeypatch.setattr(_plan, "PROVED_FAMILY", SimpleNamespace(listed=lambda _s: ()))
+    ok, why = _plan._can_promote_proved_tree_read_only(
         tmp_path, pr_direct, expected_legs=expected, store=fake_store
     )
     assert not ok and "missing source proved ref" in why
@@ -1134,21 +1119,21 @@ def test_legs_queue_batch_verification_and_promote_main_never(
     from contextlib import nullcontext
 
     monkeypatch.setattr(git, "remote_snapshot", lambda *_a, **_kw: nullcontext())
-    monkeypatch.setattr(_legs, "head_tree_id", lambda _r: "t1")
-    monkeypatch.setattr(_legs, "is_superseded_on_main", lambda *_a: True)
-    monkeypatch.setattr(_legs, "write_plan_meta", lambda *_a, **_kw: None)
-    monkeypatch.setattr(_legs, "_has_contributed_docs", lambda _r: False)
+    monkeypatch.setattr(_plan, "head_tree_id", lambda _r: "t1")
+    monkeypatch.setattr(_plan, "is_superseded_on_main", lambda *_a: True)
+    monkeypatch.setattr(_plan, "write_plan_meta", lambda *_a, **_kw: None)
+    monkeypatch.setattr(_plan, "_has_contributed_docs", lambda _r: False)
     tip_store["t1"] = (member, "")
     main_run = RunContext(
         forge="github", run_id="100", event="push", ref="refs/heads/main", head_sha="s1"
     )
-    assert _legs._promote_main_never(
+    assert _plan._promote_main_never(
         tmp_path, run=main_run, store=fake_store, record=True
     ) == (False, True, True)
 
-    monkeypatch.setattr(_legs, "head_tree_id", lambda _r: "t3")
+    monkeypatch.setattr(_plan, "head_tree_id", lambda _r: "t3")
     tip_store["t3"] = (pr_direct, "")
-    assert _legs._promote_main_never(
+    assert _plan._promote_main_never(
         tmp_path, run=main_run, store=fake_store, record=False, read_only=True
     ) == (False, False, False)
 

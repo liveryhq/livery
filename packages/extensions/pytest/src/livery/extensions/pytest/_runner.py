@@ -60,9 +60,12 @@ from livery.workshop import (
     detect_item_escapes,
     dir_listing_digest,
     discover_packages,
+    head_tree_id,
     item_selection_disabled,
     native_tool_versions_for,
+    platform_leg,
     read_durations,
+    read_run_plan,
     record_escapes,
     record_item_observations,
     record_ran_items,
@@ -993,30 +996,56 @@ def run_items(
 
     fallback_mode = unrecorded_fallback_mode(root)
     selection: ItemSelection | None = None
+    planned_escaped: frozenset[str] | None = None
     if shadow or select or audit:
         active_run = ci_run()
-        bound = None
-        if active_run is not None and active_run.shard.count > 1:
-            from livery import git as _git
+        used_plan = False
+        if not audit and active_run is not None and active_run.leg:
+            run_plan, _plan_why = read_run_plan(
+                root, active_run.run_id, expected_tree=head_tree_id(root)
+            )
+            if run_plan is not None:
+                lp = run_plan.legs.get(platform_leg(active_run.leg))
+                if lp is not None and step in lp.selected_items:
+                    sel_set = set(lp.selected_items[step])
+                    sel_items = tuple(item for item in ordered if item in sel_set)
+                    skip_items = tuple(item for item in ordered if item not in sel_set)
+                    fps = dict(lp.skipped_fingerprints.get(step, {}))
+                    reasons = {
+                        item: ("proved" if item in skip_items else "planned")
+                        for item in ordered
+                    }
+                    selection = ItemSelection(
+                        selected=sel_items,
+                        skipped=skip_items,
+                        reasons=reasons,
+                        fingerprints=fps,
+                    )
+                    planned_escaped = frozenset(run_plan.escaped_packages)
+                    used_plan = True
+        if not used_plan:
+            bound = None
+            if active_run is not None and active_run.shard.count > 1:
+                from livery import git as _git
 
-            try:
-                bound = checkout_time(root)
-            except _git.GitError:
-                bound = None
-        selection, shadow_why = shadow_select_items(
-            root,
-            ordered,
-            step=step,
-            run=active_run,
-            store=store,
-            before=bound,
-            unrecorded_fallback=fallback_mode,
-            packages=packages,
-        )
-        if shadow_why:
-            print(f"  proved (shadow items): {shadow_why}")
-            selection = None
-        elif shadow:
+                try:
+                    bound = checkout_time(root)
+                except _git.GitError:
+                    bound = None
+            selection, shadow_why = shadow_select_items(
+                root,
+                ordered,
+                step=step,
+                run=active_run,
+                store=store,
+                before=bound,
+                unrecorded_fallback=fallback_mode,
+                packages=packages,
+            )
+            if shadow_why:
+                print(f"  proved (shadow items): {shadow_why}")
+                selection = None
+        if selection is not None and shadow:
             print(
                 f"  proved (shadow items): would run"
                 f" {len(selection.selected)}/{len(ordered)} item(s),"
@@ -1027,7 +1056,10 @@ def run_items(
     skipped_live: tuple[str, ...] = ()
     skipped_fps: dict[str, str] = {}
     if select and not audit and selection is not None:
-        escaped_pkgs, _esc_why = active_escaped_packages(root, store=store)
+        if planned_escaped is not None:
+            escaped_pkgs = planned_escaped
+        else:
+            escaped_pkgs, _esc_why = active_escaped_packages(root, store=store)
         to_run, skipped_live = _filter_selected_items(
             ordered,
             packages=packages,
@@ -1371,10 +1403,17 @@ def ci_item_runner(
     run = ci_run()
     durations: dict[str, float] = {}
     if run is not None and run.leg:
-        loaded, _head, _rows, _why = read_durations(
-            root, run.leg, before=checkout_time(root)
+        run_plan, _plan_why = read_run_plan(
+            root, run.run_id, expected_tree=head_tree_id(root)
         )
-        durations = dict(loaded)
+        lp = run_plan.legs.get(platform_leg(run.leg)) if run_plan is not None else None
+        if lp is not None and lp.durations_loaded:
+            durations = dict(lp.durations)
+        else:
+            loaded, _head, _rows, _why = read_durations(
+                root, run.leg, before=checkout_time(root)
+            )
+            durations = dict(loaded)
     is_scheduled = env.get(TRIGGER_VARIABLE, os.environ.get(TRIGGER_VARIABLE, "")) in (
         "audit",
         "scheduled",

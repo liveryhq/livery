@@ -76,7 +76,6 @@ from livery.workshop._contract import load_contract
 from livery.workshop._pythons import gate_pythons, python_matrix
 from livery.workshop._shard import Shard
 from livery.workshop._triggers import (
-    EVERY_RUNNER_LABEL,
     CIHostKind,
     Job,
     Trigger,
@@ -89,8 +88,6 @@ from livery.workshop._triggers import (
     job_installs,
     job_runners,
     main_check_policy,
-    pull_request_listed,
-    pull_request_runners,
     shard_counts,
     triggers,
 )
@@ -123,29 +120,12 @@ _GATED_VERB_TASKS: frozenset[str] = frozenset(
 def _shard_facts(
     ci: dict[str, Any],
     runners: Sequence[str],
-    narrowed: Sequence[str],
     optional: Sequence[str] = (),
-) -> tuple[dict[str, int], dict[str, int]]:
-    """The shards per runner label: every event's, and a pull request's."""
+) -> dict[str, int]:
+    """The shards per runner label across all events."""
     all_allowed = (*runners, *optional)
     all_listed = "[ci] runners or [ci] optional-runners" if optional else "[ci] runners"
-    shards = shard_counts(ci, key="shards", runners=all_allowed, listed=all_listed)
-    if ci.get("pull-request-shards") is None:
-        pr_keys = (*narrowed, *optional)
-        return shards, {runner: shards[runner] for runner in pr_keys}
-    pr_allowed = (*narrowed, *optional)
-    pr_listed = (
-        f"{pull_request_listed(ci)} or [ci] optional-runners"
-        if optional
-        else pull_request_listed(ci)
-    )
-    pull = shard_counts(
-        ci,
-        key="pull-request-shards",
-        runners=pr_allowed,
-        listed=pr_listed,
-    )
-    return shards, pull
+    return shard_counts(ci, key="shards", runners=all_allowed, listed=all_listed)
 
 
 def _facts(root: Path, everything: tuple[Trigger, ...] | None = None) -> dict[str, Any]:
@@ -191,8 +171,7 @@ def _facts(root: Path, everything: tuple[Trigger, ...] | None = None) -> dict[st
     runners = list(root_runners(ci))
     opt_runners = list(optional_runners(ci))
     runner_labels = platform_runners(contract)
-    narrowed = pull_request_runners(ci)
-    shards, pull_request_shards = _shard_facts(ci, runners, narrowed, opt_runners)
+    shards = _shard_facts(ci, runners, opt_runners)
     try:
         pkg_roots = package_roots(root)
     except ValueError:
@@ -222,11 +201,9 @@ def _facts(root: Path, everything: tuple[Trigger, ...] | None = None) -> dict[st
         "workshop_config_repo": workshop_config_repo,
         "checkout_inputs": dict(answer(root, CHECKOUT_INPUTS)),
         "runners": runners,
-        "pull_request_runners": narrowed,
         "optional_runners": opt_runners,
         "runner_labels": runner_labels,
         "shards": shards,
-        "pull_request_shards": pull_request_shards,
         "affected_legs": bool(ci.get("affected-legs", False)) and has_suites,
         "selection_enabled": selection_enabled,
         "main_check": main_check_policy(root),
@@ -1591,36 +1568,60 @@ def _pin_path_for_job(root: Path | None, job: Job) -> str:
     return f"{PINS_DIR}/{pin_name}.txt"
 
 
-def _transitive_package_paths(root: Path, pkg_path: str) -> tuple[str, ...]:
-    """Return *pkg_path* and all its transitive workspace ``[[depends]]`` paths."""
-    from livery.workshop._packages import (
-        discover_packages,
-        is_sparse_checkout,
-        package_roots,
-    )
-
-    try:
-        has_packages = any(
-            (root / pkg_root).is_dir() for pkg_root in package_roots(root)
-        ) or is_sparse_checkout(root)
-        packages = discover_packages(root) if has_packages else ()
-    except ValueError:
-        return (pkg_path,)
-    by_path = {pkg.path: pkg for pkg in packages}
-    seen: list[str] = []
-    stack = [pkg_path]
-    while stack:
-        cur = stack.pop()
-        if cur in seen:
+def _deploy_package_watch_globs(root: Path, pkg_path: str) -> tuple[str, ...]:
+    """Non-test, non-bench watch globs for one package reached by a deploy build."""
+    pkg_dir = root / pkg_path
+    if not pkg_dir.is_dir():
+        return (f"{pkg_path}/**",)
+    has_src = (pkg_dir / "src").is_dir()
+    if has_src:
+        globs: list[str] = [f"{pkg_path}/src/**"]
+        for name in (
+            "workshop.toml",
+            "pyproject.toml",
+            "Cargo.toml",
+            "Cargo.lock",
+            "conanfile.py",
+            "conanfile.txt",
+            "CMakeLists.txt",
+            "package.json",
+            "package-lock.json",
+            "bun.lock",
+            "bun.lockb",
+            "deno.json",
+            "deno.lock",
+            "tsconfig.json",
+            "astro.config.mjs",
+            "astro.config.ts",
+            "astro.config.js",
+            "README.md",
+        ):
+            if (pkg_dir / name).is_file():
+                globs.append(f"{pkg_path}/{name}")
+        for extra_dir in ("public", "content", "assets", "overrides", "include"):
+            if (pkg_dir / extra_dir).is_dir():
+                globs.append(f"{pkg_path}/{extra_dir}/**")
+        return tuple(globs)
+    # Non-src layouts (for example Astro/web sites): watch top-level entries and
+    # subdirectories except tests/ and benches/.
+    globs = []
+    for entry in sorted(pkg_dir.iterdir(), key=lambda p: p.name):
+        if entry.name in (
+            "tests",
+            "test",
+            "benches",
+            "bench",
+            ".venv",
+            "node_modules",
+            "dist",
+            "__pycache__",
+        ):
             continue
-        seen.append(cur)
-        pkg = by_path.get(cur)
-        if pkg is None:
-            continue
-        for dep in pkg.depends:
-            if dep.path and dep.path not in seen:
-                stack.append(dep.path)
-    return tuple(sorted(seen))
+        if entry.is_dir():
+            globs.append(f"{pkg_path}/{entry.name}/**")
+        elif entry.is_file():
+            globs.append(f"{pkg_path}/{entry.name}")
+    return tuple(globs) if globs else (f"{pkg_path}/**",)
 
 
 def _destination_watch_paths(
@@ -1629,7 +1630,12 @@ def _destination_watch_paths(
     *,
     host_kind: CIHostKind,
 ) -> tuple[str, ...]:
-    """Compile and compact ``paths:`` for a push-triggered destination workflow."""
+    """Compile and compact ``paths:`` for a push-triggered destination workflow.
+
+    Derives watched package closures directly from `livery.workshop._graph`
+    (`RepositoryGraph.reach(..., purpose="deploy")`), excluding test-only
+    dependencies and ``tests/`` / ``benches/`` directories.
+    """
     has_ext_uv_hash = bool(_uv_external_hash(root))
     paths: list[str] = ["workshop.toml"]
     if not has_ext_uv_hash:
@@ -1649,6 +1655,19 @@ def _destination_watch_paths(
         return compact_path_globs(tuple(dict.fromkeys(paths)), limit=_MAX_PATH_GLOBS)
 
     from livery.workshop._destinations import resolve_destinations
+    from livery.workshop._graph import (
+        PART_CONFIG,
+        PART_SOURCE,
+        build_repository_graph,
+        node_id,
+        owner_package_for_build_task,
+    )
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
+    from livery.workshop._triggers import _owner_buildable_package
 
     dest = next(
         (
@@ -1666,38 +1685,56 @@ def _destination_watch_paths(
         is_docs = dest.build_task == "docs.build" or (
             not dest.build_task and norm == "site"
         )
+        try:
+            has_packages = any(
+                (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+            ) or is_sparse_checkout(root)
+            pkgs = discover_packages(root) if has_packages else ()
+        except ValueError:
+            pkgs = ()
+        graph = build_repository_graph(root, pkgs) if pkgs else None
         if is_docs:
-            paths.extend(
-                [
-                    "docs/**",
-                    "README.md",
-                    "overrides/**",
-                    "packages/**/docs/**",
-                    "packages/**/src/**",
-                    "packages/**/README.md",
-                    "packages/**/workshop.toml",
-                ]
-            )
+            paths.extend(["docs/**", "README.md", "overrides/**"])
+            if graph is not None and graph.packages:
+                for pkg in graph.packages:
+                    paths.append(f"{pkg.path}/docs/**")
+                    paths.append(f"{pkg.path}/src/**")
+                    paths.append(f"{pkg.path}/README.md")
+                    paths.append(f"{pkg.path}/workshop.toml")
         elif norm or dest.build_task:
-            from livery.workshop._graph import owner_package_for_build_task
-            from livery.workshop._packages import discover_packages
-            from livery.workshop._triggers import _owner_buildable_package
-
             owner = _owner_buildable_package(root, norm) if norm else ""
-            if not owner and dest.build_task:
-                try:
-                    pkgs = discover_packages(root)
-                except ValueError:
-                    pkgs = ()
+            if not owner and dest.build_task and pkgs:
                 owner = owner_package_for_build_task(root, dest.build_task, pkgs)
             if owner:
-                for rel in _transitive_package_paths(root, owner):
-                    paths.append(f"{rel}/**")
+                reached_pkgs: set[str] = {owner}
+                if graph is not None:
+                    seeds = [
+                        nid
+                        for part in (PART_SOURCE, PART_CONFIG)
+                        if (nid := node_id(owner, part)) in graph.nodes
+                    ]
+                    if seeds:
+                        reached = graph.reach(seeds, purpose="deploy")
+                        pkg_paths = {p.path for p in pkgs}
+                        for nid in reached:
+                            cand_owner, sep, _part = nid.rpartition(":")
+                            if not sep or cand_owner == ".":
+                                continue
+                            if cand_owner in pkg_paths:
+                                reached_pkgs.add(cand_owner)
+                            else:
+                                for pkg_path in pkg_paths:
+                                    if cand_owner.startswith(f"{pkg_path}/"):
+                                        reached_pkgs.add(pkg_path)
+                for rel in sorted(reached_pkgs):
+                    paths.extend(_deploy_package_watch_globs(root, rel))
     return compact_path_globs(tuple(dict.fromkeys(paths)), limit=_MAX_PATH_GLOBS)
 
 
 def _govern_watch_paths(host_kind: CIHostKind) -> tuple[str, ...]:
-    """Narrow push path filters for standalone ``govern.yml`` (never ``packages/**/workshop.toml``)."""
+    """Narrow push path filters for standalone ``govern.yml`` from `GOVERNED_PATHS`."""
+    from livery.workshop._governance import GOVERNED_PATHS
+
     codeowners = (
         ".gitlab/CODEOWNERS"
         if host_kind == "gitlab-ci"
@@ -1705,11 +1742,12 @@ def _govern_watch_paths(host_kind: CIHostKind) -> tuple[str, ...]:
         if host_kind == "gitea-actions"
         else ".github/CODEOWNERS"
     )
+    governed = [
+        p for p in GOVERNED_PATHS if not p.endswith("CODEOWNERS") or p == codeowners
+    ]
     return compact_path_globs(
         (
-            "workshop.toml",
-            ".workshop-governance.toml",
-            codeowners,
+            *governed,
             _self_workflow_path(host_kind, "govern.yml"),
             ".workshop-pins/*",
         ),
@@ -1796,7 +1834,6 @@ def _compile_ci_workflow(
     root_path = root if isinstance(root, Path) else None
     default_branch = str(facts.get("default_branch", "main") or "main")
     runners: list[str] = list(facts.get("runners", ["ubuntu-latest"]))
-    pr_runners: list[str] = list(facts.get("pull_request_runners", runners[:1]))
     opt_runners: list[str] = list(facts.get("optional_runners", ()))
     runner_labels: dict[str, tuple[str, ...]] = {
         str(k): (
@@ -1807,7 +1844,6 @@ def _compile_ci_workflow(
         for k, v in (facts.get("runner_labels") or {}).items()
     }
     shards: dict[str, int] = dict(facts.get("shards") or {})
-    pr_shards: dict[str, int] = dict(facts.get("pull_request_shards") or {})
     gate_py: list[str] = list(facts.get("gate_pythons", ["3.14"]))
     main_check = str(facts.get("main_check", "if-unproved"))
     queue_batch = bool(facts.get("queue_batch_branches", False))
@@ -1821,18 +1857,7 @@ def _compile_ci_workflow(
     primary_py = gate_py[-1]
 
     # Triggers: under main-check = "never", ZERO push: [main]!
-    # Keep `labeled` (filtered to ci:every-runner) only when PR runners are a
-    # strict subset of full runners or optional runners exist.
-    needs_labeled = bool(opt_runners) or pr_runners != runners
-    pr_types = pr_trig.pull_request_types
-    if not needs_labeled:
-        pr_types = tuple(t for t in pr_types if t != "labeled")
-    pr_spec = PullRequestTrigger(
-        types=pr_types,
-        label_filter=(
-            EVERY_RUNNER_LABEL if (host_kind != "gitlab-ci" and needs_labeled) else ""
-        ),
-    )
+    pr_spec = PullRequestTrigger(types=pr_trig.pull_request_types)
     push_branches: list[str] = []
     if main_check != "never":
         push_branches.append(default_branch)
@@ -1863,7 +1888,7 @@ def _compile_ci_workflow(
         and (not j.only_hosts or host_kind in j.only_hosts)
     ]
 
-    has_split = any(c > 1 for c in (*shards.values(), *pr_shards.values()))
+    has_split = any(c > 1 for c in shards.values())
     collapsed = (
         len(runners) == 1 and not opt_runners and not has_split and len(gate_py) == 1
     )
@@ -2122,6 +2147,12 @@ def _compile_ci_workflow(
         static_steps: list[Step] = [
             _checkout_step(facts, fetch="full+tags" if docs_folded else "full"),
             *_workshop_config_steps(facts, host_kind),
+            ArtifactDownloadSpec(
+                name="plan-meta",
+                path=".workshop/plan-meta",
+                continue_on_error=True,
+                step_name="Download plan-meta",
+            ),
             *_standard_cache_steps(
                 host_kind,
                 facts=facts,
@@ -2296,6 +2327,12 @@ def _compile_ci_workflow(
         test_steps = [
             _checkout_step(facts, fetch="full"),
             *_workshop_config_steps(facts, host_kind),
+            ArtifactDownloadSpec(
+                name="plan-meta",
+                path=".workshop/plan-meta",
+                continue_on_error=True,
+                step_name="Download plan-meta",
+            ),
             *_standard_cache_steps(host_kind, facts=facts, tool_mode="full"),
             *ext_caches,
             _setup_step(
@@ -2647,10 +2684,33 @@ def _compile_audit_workflow(
     timeout = facts.get("timeout_minutes")
     ext_caches = _extension_caches(root_path, host_kind)
 
-    # Unified unique suite legs: (runners x gate_pythons) U (runners[0] x non_gate_pythons)
+    # Filter audit runners to those targeted by at least one package or ws_suite.
+    audit_runners = list(runners)
+    if root_path is not None and (root_path / "workshop.toml").is_file():
+        from livery.workshop._packages import discover_packages, workspace_suite
+        from livery.workshop._runners import package_all_runners
+
+        ci_table = load_contract(root_path / "workshop.toml").get("ci") or {}
+        try:
+            audit_pkgs = discover_packages(root_path)
+        except ValueError:
+            audit_pkgs = ()
+        ws_suite = workspace_suite(root_path)
+        audit_units = (*audit_pkgs, ws_suite) if ws_suite is not None else audit_pkgs
+        if audit_units:
+            targeted = {
+                r
+                for unit in audit_units
+                for r in package_all_runners(unit, ci_table)
+                if r in runners
+            }
+            if targeted:
+                audit_runners = [r for r in runners if r in targeted]
+
+    # Unified unique suite legs: (audit_runners x gate_pythons) U (runners[0] x non_gate_pythons)
     seen_legs: set[tuple[str, str]] = set()
     unique_legs: list[tuple[str, str]] = []
-    for r in runners:
+    for r in audit_runners:
         for py in gate_py:
             if (r, py) not in seen_legs:
                 seen_legs.add((r, py))

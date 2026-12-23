@@ -40,7 +40,6 @@ from livery.extensions.issues._core import (
 from livery.footman import Arg, ask, doc, fail, group, inherited, suggest
 from livery.forge import ForgeError, Issue, Repository
 from livery.workshop import (
-    EVERY_RUNNER_LABEL,
     this_forge,
     this_repository,
     workspace_root,
@@ -741,14 +740,6 @@ def submit_default(
     force: Annotated[
         bool, doc("force-push with a lease after a deliberate history rewrite")
     ] = False,
-    every_runner: Annotated[
-        bool,
-        doc(
-            f"label the PR {EVERY_RUNNER_LABEL} so the gate runs every runner: for"
-            " a change only another platform reaches while the pull request's"
-            " legs run on fewer"
-        ),
-    ] = False,
     sync_pr: Annotated[
         bool,
         doc("update an existing open PR's title and body from HEAD"),
@@ -792,7 +783,6 @@ def submit_default(
             local_check=local_check,
             fix=fix,
             force=force,
-            every_runner=every_runner,
             sync_pr=sync_pr,
             follow=follow,
             interval=interval,

@@ -14,7 +14,7 @@ from livery.workshop import (
     BatchProvenance,
     ItemReadSet,
     RunContext,
-    _legs,
+    _plan,
     _proved,
     _steps,
     discover_packages,
@@ -304,7 +304,7 @@ def test_disjoint_member_branches_narrow_batch_run_to_cross_cutting_units_only(
     )
 
     # Prefetch includes queue/batches and both member PR branches.
-    prefixes = _legs._prefetch_prefixes(
+    prefixes = _plan._prefetch_prefixes(
         ["ubuntu-latest"],
         ["3.14"],
         batch_run,
@@ -365,9 +365,9 @@ def test_disjoint_member_branches_narrow_batch_run_to_cross_cutting_units_only(
 
         return {test_step.name: _lister}
 
-    monkeypatch.setattr(_legs, "answer", _fake_answer)
+    monkeypatch.setattr(_plan, "answer", _fake_answer)
     gh_out = tmp_path / "batch_legs_out.txt"
-    _matrix, planned = _legs.plan_ci(
+    _matrix, planned = _plan.plan_ci(
         work,
         run=dataclasses.replace(batch_run, leg=""),
         output=gh_out,
@@ -560,7 +560,7 @@ def test_plan_legs_accounts_for_extra_items_and_prefetches_proved_parts(
         pull_request=4,
     )
 
-    prefixes = _legs._prefetch_prefixes(
+    prefixes = _plan._prefetch_prefixes(
         ["ubuntu-latest"],
         ["3.14"],
         pr_run,
@@ -584,7 +584,7 @@ def test_plan_legs_accounts_for_extra_items_and_prefetches_proved_parts(
     from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
 
     monkeypatch.setattr(
-        _legs,
+        _plan,
         "answer",
         lambda _r, q: (
             {"test.pytest": _lister}
@@ -594,18 +594,30 @@ def test_plan_legs_accounts_for_extra_items_and_prefetches_proved_parts(
             else {}
         ),
     )
+    from livery.workshop._proved import ItemSelection as _ItemSelection
+
     monkeypatch.setattr(
-        _legs,
-        "_selected_items_for_leg",
-        lambda *_a, **_kw: ((all_items[0],), "", "affected", ("packages/alpha",), {}),
+        _plan,
+        "shadow_select_items",
+        lambda *_a, **_kw: (
+            _ItemSelection(
+                selected=(all_items[0],),
+                skipped=all_items[1:],
+                reasons={
+                    i: ("selected" if i == all_items[0] else "proved")
+                    for i in all_items
+                },
+            ),
+            "",
+        ),
     )
     monkeypatch.setattr(
-        _legs,
+        _plan,
         "read_durations",
         lambda *_a, **_kw: (dict.fromkeys(all_items, 60.0), "", 1, ""),
     )
 
-    _matrix, planned = _legs.plan_ci(
+    _matrix, planned = _plan.plan_ci(
         work,
         run=pr_run,
         store=store,
@@ -676,11 +688,11 @@ def test_balance_readings_reads_tail_only_via_only_filter(
         return res
 
     monkeypatch.setattr(git.Series, "rows", _spy_rows)
-    got = _legs._balance_readings(
+    got = _plan._balance_readings(
         work, store=store, platforms=[("ubuntu-latest", "3.14")]
     )
     # First call lists names (0 blobs parsed), second reads only the newest tail batch.
-    assert read_counts == [0, _legs._BALANCE_TAIL_BATCH]
+    assert read_counts == [0, _plan._BALANCE_TAIL_BATCH]
     full_expected = {
         (r.os, r.python): r
         for r in _balance.readings(
@@ -696,12 +708,12 @@ def test_balance_readings_reads_tail_only_via_only_filter(
     }
     assert git.put(store, _metrics.SERIES.ref, sparse_files, message="sparse") == ""
     read_counts.clear()
-    widened = _legs._balance_readings(
+    widened = _plan._balance_readings(
         work, store=store, platforms=[("ubuntu-latest", "3.14")]
     )
     assert ("ubuntu-latest", "3.14") in widened
     assert widened[("ubuntu-latest", "3.14")].seen == _balance.ROWS_READ
-    assert read_counts[0] == 0 and read_counts[1] == _legs._BALANCE_TAIL_BATCH
+    assert read_counts[0] == 0 and read_counts[1] == _plan._BALANCE_TAIL_BATCH
 
 
 def test_plan_legs_clamps_matrix_to_256_jobs_and_refuses_base_overflow(
@@ -716,7 +728,7 @@ def test_plan_legs_clamps_matrix_to_256_jobs_and_refuses_base_overflow(
     # Refusal first: (runner x python) itself exceeds 256.
     too_many_runners = [f"r-{i:03d}" for i in range(65)]
     with pytest.raises(Failed, match="256"):
-        _legs._clamp_matrix_shards(
+        _plan._clamp_matrix_shards(
             too_many_runners,
             ["3.11", "3.12", "3.13", "3.14"],
             {},
@@ -729,8 +741,8 @@ def test_plan_legs_clamps_matrix_to_256_jobs_and_refuses_base_overflow(
         (r, v): (8 if i < 20 else 2) for i, r in enumerate(runners) for v in versions
     }
     assert sum(raw_counts.values()) == 400
-    clamped, changes = _legs._clamp_matrix_shards(runners, versions, raw_counts)
-    assert sum(clamped.values()) == _legs.MAX_GITHUB_MATRIX_JOBS
+    clamped, changes = _plan._clamp_matrix_shards(runners, versions, raw_counts)
+    assert sum(clamped.values()) == _plan.MAX_GITHUB_MATRIX_JOBS
     assert all(count >= 1 for count in clamped.values())
     assert all(clamped[k] <= raw_counts[k] for k in raw_counts)
     assert changes
@@ -760,7 +772,7 @@ def test_plan_legs_clamps_matrix_to_256_jobs_and_refuses_base_overflow(
         head_sha=sha,
     )
     out_file = tmp_path / "github_output"
-    matrix, planned = _legs.plan_ci(
+    matrix, planned = _plan.plan_ci(
         work,
         run=push_run,
         output=out_file,
@@ -769,8 +781,8 @@ def test_plan_legs_clamps_matrix_to_256_jobs_and_refuses_base_overflow(
     )
     printed = capsys.readouterr().out
     assert "clamped test matrix from 384 to 256 job(s) (limit 256)" in printed
-    assert len(matrix["include"]) == _legs.MAX_GITHUB_MATRIX_JOBS
-    assert sum(planned.values()) == _legs.MAX_GITHUB_MATRIX_JOBS
+    assert len(matrix["include"]) == _plan.MAX_GITHUB_MATRIX_JOBS
+    assert sum(planned.values()) == _plan.MAX_GITHUB_MATRIX_JOBS
     assert all(count >= 1 for count in planned.values())
 
     recorded_plan, plan_why = read_shard_plan(work, "9001", store=store)
@@ -784,7 +796,7 @@ def test_plan_ci_skips_test_matrix_for_static_only_notes_pr(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A notes/-only PR affecting only static units emits run_test=false."""
-    from livery.workshop._graph import PRNarrowing
+    from livery.workshop._plan import _ChangeClassification
     from livery.workshop._shard import read_plan_flags
 
     work, store = _init_multi_package_repo(tmp_path)
@@ -808,18 +820,15 @@ def test_plan_ci_skips_test_matrix_for_static_only_notes_pr(
     git.run(work, "commit", "-m", "docs: add plan note")
 
     monkeypatch.setattr(
-        _legs,
-        "_pr_narrowing",
-        lambda *_a, **_kw: (
-            PRNarrowing(
-                "platform-neutral",
-                skip_check=False,
-                skip_docs=True,
-                single_runner=True,
-                reason="platform-neutral unit(s) only: lint.doclinks",
-                skip_test=True,
-            ),
-            ("notes/plan.md",),
+        _plan,
+        "_classify_changes",
+        lambda *_a, **_kw: _ChangeClassification(
+            "platform-neutral",
+            skip_check=False,
+            skip_docs=True,
+            single_runner=True,
+            reason="platform-neutral unit(s) only: lint.doclinks",
+            skip_test=True,
         ),
     )
 
@@ -833,7 +842,7 @@ def test_plan_ci_skips_test_matrix_for_static_only_notes_pr(
         head_ref="docs/notes-only",
     )
     out_file = tmp_path / "gh_out_notes"
-    _matrix, planned = _legs.plan_ci(
+    _matrix, planned = _plan.plan_ci(
         work,
         run=pr_run,
         output=out_file,
@@ -854,3 +863,574 @@ def test_plan_ci_skips_test_matrix_for_static_only_notes_pr(
     flags, flags_why = read_plan_flags(work, "92353")
     assert flags_why == ""
     assert flags == (True, False, False)
+
+
+# --- Phase 2 acceptance regression tests ------------------------------------
+
+
+def test_plan_run_empty_affected_set_returns_nothing(tmp_path: Path) -> None:
+    """Empty changed_paths=() and notes-only diff both plan scope='nothing'."""
+    from livery.workshop import _graph, _plan
+
+    work, store = _init_multi_package_repo(tmp_path)
+    graph = _graph.build_repository_graph(work)
+    tree = _proved.head_tree_id(work)
+    run = RunContext(
+        forge="github",
+        run_id="p2-empty-1",
+        event="pull_request",
+        ref="refs/pull/1/merge",
+        head_sha=git.head_sha(work),
+        base_ref="main",
+        head_ref="feat/empty",
+    )
+
+    for paths in ((), ("notes/plan.md",)):
+        plan = _plan.plan_run(
+            graph,
+            tree,
+            store,
+            _plan.RunPolicy(
+                platform_neutral_mode="primary",
+                use_proved=True,
+                use_diff_narrowing=True,
+                changed_paths=paths,
+            ),
+            root=work,
+            run=run,
+            trigger="pull-request",
+        )
+        assert plan.scope == "nothing", paths
+        assert plan.skip_check is True, paths
+        assert plan.run_static is False, paths
+        assert plan.run_test is False, paths
+        assert plan.legs == {}, paths
+
+
+def test_platform_pinned_package_honored_without_affected_legs(tmp_path: Path) -> None:
+    """[ci] runners pins PR/main push and audit even when affected-legs = false."""
+    from livery.workshop import _ci_generate, _graph, _plan
+    from livery.workshop._triggers import Trigger
+
+    work, store = _init_multi_package_repo(tmp_path)
+    (work / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        "extensions = []\n\n"
+        "[ci]\n"
+        'runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
+        'python-versions = ["3.14"]\n'
+        "affected-legs = false\n",
+        encoding="utf-8",
+    )
+    for name in ("alpha", "beta", "gamma"):
+        (work / "packages" / name / "workshop.toml").write_text(
+            f'name = "demo-{name}"\nextensions = []\n'
+            '[ci]\nrunners = ["ubuntu-latest"]\n',
+            encoding="utf-8",
+        )
+    # Remove root workspace tests so only the pinned packages target runners.
+    (work / "tests" / "test_cross.py").unlink()
+    (work / "tests").rmdir()
+    git.run(work, "add", "-A")
+    git.run(work, "commit", "-m", "chore: pin all packages to ubuntu-latest")
+
+    graph = _graph.build_repository_graph(work)
+    tree = _proved.head_tree_id(work)
+    for event, ref, trigger in (
+        ("pull_request", "refs/pull/2/merge", "pull-request"),
+        ("push", "refs/heads/main", "push"),
+    ):
+        run = RunContext(
+            forge="github",
+            run_id=f"p2-pin-{event}",
+            event=event,
+            ref=ref,
+            head_sha=git.head_sha(work),
+            base_ref="main",
+            head_ref="feat/pin",
+        )
+        plan = _plan.plan_run(
+            graph,
+            tree,
+            store,
+            _plan.RunPolicy(
+                platform_neutral_mode="primary",
+                use_proved=True,
+                use_diff_narrowing=False,
+            ),
+            root=work,
+            run=run,
+            trigger=trigger,
+        )
+        assert [lp.runner for lp in plan.legs.values()] == ["ubuntu-latest"]
+
+    audit_spec = _ci_generate._compile_audit_workflow(
+        {
+            "root": work,
+            "default_branch": "main",
+            "runners": ["ubuntu-latest", "macos-latest", "windows-latest"],
+            "python_versions": ["3.14"],
+            "gate_pythons": ["3.14"],
+        },
+        "fm",
+        Trigger("audit", "audit.yml", ("schedule",), cron="0 3 * * *"),
+        host_kind="github-actions",
+    )
+    rendered = "\n".join(str(j.matrix) for j in audit_spec.jobs if j.matrix)
+    assert "ubuntu-latest" in rendered
+    assert "macos-latest" not in rendered
+    assert "windows-latest" not in rendered
+
+
+def test_platform_neutral_package_primary_vs_audit_all_without_affected_legs(
+    tmp_path: Path,
+) -> None:
+    """platform-neutral = true runs 1 primary runner on PR/main, all on audit."""
+    from livery.workshop import _graph, _plan
+
+    work, store = _init_multi_package_repo(tmp_path)
+    (work / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        "extensions = []\n\n"
+        "[ci]\n"
+        'runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
+        'python-versions = ["3.14"]\n'
+        "affected-legs = false\n",
+        encoding="utf-8",
+    )
+    for name in ("alpha", "beta", "gamma"):
+        (work / "packages" / name / "workshop.toml").write_text(
+            f'name = "demo-{name}"\nextensions = []\n[ci]\nplatform-neutral = true\n',
+            encoding="utf-8",
+        )
+    (work / "tests" / "test_cross.py").unlink()
+    (work / "tests").rmdir()
+    git.run(work, "add", "-A")
+    git.run(work, "commit", "-m", "chore: mark packages platform-neutral")
+
+    graph = _graph.build_repository_graph(work)
+    tree = _proved.head_tree_id(work)
+    pr_plan = _plan.plan_run(
+        graph,
+        tree,
+        store,
+        _plan.RunPolicy(
+            platform_neutral_mode="primary",
+            use_proved=True,
+            use_diff_narrowing=False,
+        ),
+        root=work,
+        run=RunContext(
+            forge="github",
+            run_id="p2-pn-pr",
+            event="pull_request",
+            ref="refs/pull/3/merge",
+            head_sha=git.head_sha(work),
+        ),
+        trigger="pull-request",
+    )
+    main_plan = _plan.plan_run(
+        graph,
+        tree,
+        store,
+        _plan.RunPolicy(
+            platform_neutral_mode="primary",
+            use_proved=True,
+            use_diff_narrowing=False,
+        ),
+        root=work,
+        run=RunContext(
+            forge="github",
+            run_id="p2-pn-main",
+            event="push",
+            ref="refs/heads/main",
+            head_sha=git.head_sha(work),
+        ),
+        trigger="push",
+    )
+    audit_plan = _plan.plan_run(
+        graph,
+        tree,
+        store,
+        _plan.RunPolicy(
+            platform_neutral_mode="all",
+            use_proved=False,
+            use_diff_narrowing=False,
+        ),
+        root=work,
+        run=RunContext(
+            forge="github",
+            run_id="p2-pn-audit",
+            event="schedule",
+            ref="refs/heads/main",
+            head_sha=git.head_sha(work),
+        ),
+        trigger="audit",
+    )
+    assert [lp.runner for lp in pr_plan.legs.values()] == ["ubuntu-latest"]
+    assert [lp.runner for lp in main_plan.legs.values()] == ["ubuntu-latest"]
+    assert sorted(lp.runner for lp in audit_plan.legs.values()) == [
+        "macos-latest",
+        "ubuntu-latest",
+        "windows-latest",
+    ]
+
+
+def test_monotonic_union_footprint_woken_unit_survives_pinned_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A footprint-woken unit stays in LegPlan.packages and out of skip_units."""
+    from livery.workshop import _graph, _plan
+
+    work, store = _init_multi_package_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    (work / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        "extensions = []\n\n"
+        "[ci]\n"
+        'runners = ["ubuntu-latest"]\n'
+        'python-versions = ["3.14"]\n'
+        "shards = { ubuntu-latest = 2 }\n"
+        "affected-legs = true\n",
+        encoding="utf-8",
+    )
+    (work / "docs").mkdir(exist_ok=True)
+    (work / "docs" / "shared.md").write_text("v1\n", encoding="utf-8")
+    git.run(work, "add", "-A")
+    git.run(work, "commit", "-m", "docs: add shared fixture")
+    base_sha = git.head_sha(work)
+
+    # Record a proved green unit for beta and an item observation on docs/shared.md.
+    saved = _steps.snapshot()
+    try:
+        step_rec = StepRecord(
+            "pytest",
+            "test",
+            lambda _ctx: None,
+            scope=PACKAGE,
+            extensions=(_steps.BASE_EXTENSION,),
+        )
+        _steps.register_step(step_rec)
+        packages = discover_packages(work)
+        ctx = PhaseContext(root=work, packages=packages, trigger="pull-request")
+        beta_fp = _proved.step_fingerprint(step_rec, ctx, "packages/beta")
+        obs = (
+            _proved.Observation(
+                step="test.pytest",
+                target="packages/beta",
+                verdict=_proved.GREEN,
+                fingerprint=beta_fp,
+                platform=_proved.Platform(os="ubuntu-latest", image="", python="3.14"),
+                run="10",
+                sha=base_sha,
+                branch="main",
+            ),
+            _proved.Observation(
+                step="test.pytest",
+                target="packages/beta/tests/test_beta.py",
+                verdict=_proved.GREEN,
+                fingerprint="fp-beta-item",
+                platform=_proved.Platform(os="ubuntu-latest", image="", python="3.14"),
+                run="10",
+                sha=base_sha,
+                branch="main",
+                read_set=ItemReadSet(files={"docs/shared.md": "old-digest"}),
+            ),
+        )
+        assert (
+            _proved.write_observations(
+                work,
+                obs,
+                base=_proved.MAIN,
+                leg="test-ubuntu-latest-3.14",
+                store=store,
+            )
+            == ""
+        )
+
+        # Modify docs/shared.md -> footprint wakes packages/beta/tests/test_beta.py.
+        (work / "docs" / "shared.md").write_text("v2\n", encoding="utf-8")
+        git.run(work, "add", "docs/shared.md")
+        git.run(work, "commit", "-m", "docs: update shared fixture")
+
+        graph = _graph.build_repository_graph(work)
+        tree = _proved.head_tree_id(work)
+        plan = _plan.plan_run(
+            graph,
+            tree,
+            store,
+            _plan.RunPolicy(
+                platform_neutral_mode="primary",
+                use_proved=True,
+                use_diff_narrowing=True,
+                changed_paths=("docs/shared.md",),
+                before_ref=base_sha,
+            ),
+            root=work,
+            run=RunContext(
+                forge="github",
+                run_id="p2-mono",
+                event="pull_request",
+                ref="refs/pull/4/merge",
+                head_sha=git.head_sha(work),
+                base_ref="main",
+            ),
+            trigger="pull-request",
+        )
+        lp = plan.legs["test-ubuntu-latest-3.14"]
+        assert "packages/beta" in lp.packages
+        assert _proved.unit_id("test.pytest", "packages/beta") not in lp.skip_units
+    finally:
+        _steps.restore(saved)
+
+
+def test_shard_consumes_run_plan_without_refetching_refs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_quality._run_check reads RunPlan without re-fetching proved rows."""
+    from livery.workshop import _plan, _quality, _shard
+
+    work, _store = _init_multi_package_repo(tmp_path)
+    tree = _proved.head_tree_id(work)
+    run = RunContext(
+        forge="github",
+        run_id="p2-shard-1",
+        event="pull_request",
+        ref="refs/pull/5/merge",
+        head_sha=git.head_sha(work),
+        leg="test-ubuntu-latest-3.14",
+    )
+    leg_plan = _plan.LegPlan(
+        leg="test-ubuntu-latest-3.14",
+        runner="ubuntu-latest",
+        version="3.14",
+        shards=1,
+        scope="affected",
+        packages=("packages/alpha",),
+        skip_units=(),
+        selected_items={"test.pytest": ("packages/alpha/tests/test_alpha.py",)},
+        skipped_fingerprints={"test.pytest": {}},
+        durations={"packages/alpha/tests/test_alpha.py": 1.2},
+        duration_head=0.0,
+        duration_rows=("row-1",),
+        durations_loaded=True,
+    )
+    run_plan = _plan.RunPlan(
+        tree=tree,
+        run_id="p2-shard-1",
+        scope="affected",
+        tier="affected",
+        reason="",
+        run_static=True,
+        run_docs=False,
+        run_test=True,
+        skip_check=False,
+        skip_docs=True,
+        legs={"test-ubuntu-latest-3.14": leg_plan},
+        shards={"test-ubuntu-latest-3.14": 1},
+    )
+    _plan.write_run_plan(work, run_plan)
+
+    def _forbid(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("shard must not re-fetch")
+
+    monkeypatch.setattr(_proved, "lookup_proved_rows_for_decision", _forbid)
+    monkeypatch.setattr(_proved, "shadow_select_items", _forbid)
+    monkeypatch.setattr(_proved, "active_escaped_packages", _forbid)
+    monkeypatch.setattr(_shard, "read_durations", _forbid)
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: run)
+    monkeypatch.setattr(_quality, "workspace_root", lambda: work)
+
+    # _quality._run_check executes from RunPlan without lookup_proved_rows.
+    ran: list[str] = []
+    monkeypatch.setattr(_quality, "walk", lambda _ctx, **_kw: ran.append("walked"))
+    _quality._run_check(False, False, "", trigger="pull-request", role="test")
+    assert ran == ["walked"]
+
+
+def test_unified_plan_run_proved_main_push_and_audit(tmp_path: Path) -> None:
+    """Proved main push runs 0 legs; unproved PR/main runs 1 primary; audit runs all."""
+    from livery.workshop import _graph, _plan
+
+    work, store = _init_multi_package_repo(tmp_path)
+    (work / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        "extensions = []\n\n"
+        "[ci]\n"
+        'runners = ["ubuntu-latest", "macos-latest"]\n'
+        'python-versions = ["3.14"]\n'
+        'main-check = "if-unproved"\n'
+        "affected-legs = false\n",
+        encoding="utf-8",
+    )
+    for name in ("alpha", "beta", "gamma"):
+        (work / "packages" / name / "workshop.toml").write_text(
+            f'name = "demo-{name}"\nextensions = []\n[ci]\nplatform-neutral = true\n',
+            encoding="utf-8",
+        )
+    (work / "tests" / "test_cross.py").unlink()
+    (work / "tests").rmdir()
+    git.run(work, "add", "-A")
+    git.run(work, "commit", "-m", "chore: unified main/audit test")
+    tree = _proved.head_tree_id(work)
+    graph = _graph.build_repository_graph(work)
+
+    # Unproved main push: 1 primary runner.
+    unproved = _plan.plan_run(
+        graph,
+        tree,
+        store,
+        _plan.RunPolicy(
+            platform_neutral_mode="primary",
+            use_proved=True,
+            use_diff_narrowing=False,
+            main_check="if-unproved",
+        ),
+        root=work,
+        run=RunContext(
+            forge="github",
+            run_id="p2-u-1",
+            event="push",
+            ref="refs/heads/main",
+            head_sha=git.head_sha(work),
+        ),
+        trigger="push",
+    )
+    assert [lp.runner for lp in unproved.legs.values()] == ["ubuntu-latest"]
+
+    # Stamp proved tree for all expected legs -> proved main push runs 0 legs.
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree,
+            branch="feat/ok",
+            run_id="100",
+            sha=git.head_sha(work),
+            legs=_plan.main_expected_legs(work),
+            store=store,
+        )
+        == ""
+    )
+    proved_main = _plan.plan_run(
+        graph,
+        tree,
+        store,
+        _plan.RunPolicy(
+            platform_neutral_mode="primary",
+            use_proved=True,
+            use_diff_narrowing=False,
+            main_check="if-unproved",
+        ),
+        root=work,
+        run=RunContext(
+            forge="github",
+            run_id="p2-u-2",
+            event="push",
+            ref="refs/heads/main",
+            head_sha=git.head_sha(work),
+        ),
+        trigger="push",
+    )
+    assert proved_main.legs == {}
+    assert proved_main.skip_check is True
+
+    # Audit ignores proved stamp and runs all platforms.
+    audit = _plan.plan_run(
+        graph,
+        tree,
+        store,
+        _plan.RunPolicy(
+            platform_neutral_mode="all",
+            use_proved=False,
+            use_diff_narrowing=False,
+        ),
+        root=work,
+        run=RunContext(
+            forge="github",
+            run_id="p2-u-3",
+            event="schedule",
+            ref="refs/heads/main",
+            head_sha=git.head_sha(work),
+        ),
+        trigger="audit",
+    )
+    assert sorted(lp.runner for lp in audit.legs.values()) == [
+        "macos-latest",
+        "ubuntu-latest",
+    ]
+
+
+def test_deploy_watch_paths_exclude_test_only_dependencies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_destination_watch_paths excludes test-only dependencies via reach(deploy)."""
+    from livery.workshop import _ci_generate, _destinations, _graph
+    from livery.workshop._destinations import (
+        DestinationKindSpec,
+        DestinationProviderSpec,
+    )
+    from livery.workshop._triggers import Trigger
+
+    work = tmp_path / "deploy-ws"
+    work.mkdir()
+    (work / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        "extensions = []\n\n"
+        "[forge]\n"
+        'kind = "github"\n'
+        'owner = "acme"\n\n'
+        "[[destinations.site]]\n"
+        'name = "web"\n'
+        'path = "packages/web/dist"\n'
+        'build-task = "web.build"\n'
+        'provider = "test-prov"\n',
+        encoding="utf-8",
+    )
+    (work / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.14"\n',
+        encoding="utf-8",
+    )
+    for name, extra in (
+        (
+            "web",
+            '\n[[depends]]\npath = "packages/runtime"\nkind = "runtime"\n'
+            '\n[[depends]]\npath = "packages/testhelper"\nkind = "test"\n',
+        ),
+        ("runtime", ""),
+        ("testhelper", ""),
+    ):
+        pkg = work / "packages" / name
+        (pkg / "src").mkdir(parents=True)
+        (pkg / "workshop.toml").write_text(
+            f'name = "demo-{name}"\nextensions = []\n{extra}',
+            encoding="utf-8",
+        )
+        (pkg / "src" / f"{name}.py").write_text("X = 1\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        _graph, "owner_package_for_build_task", lambda *_a: "packages/web"
+    )
+    dest_saved = _destinations.snapshot()
+    try:
+        _destinations.register_destination_kind(
+            DestinationKindSpec(kind="site", extension="test-site")
+        )
+        _destinations.register_destination_provider(
+            DestinationProviderSpec(name="test-prov", kind="site")
+        )
+        paths = _ci_generate._destination_watch_paths(
+            work,
+            Trigger("deploy-web", "deploy-web.yml", ("push",), destination_name="web"),
+            host_kind="github-actions",
+        )
+        joined = "\n".join(paths)
+        assert "packages/web" in joined
+        assert "packages/runtime" in joined
+        assert "packages/testhelper" not in joined
+    finally:
+        _destinations.restore(dest_saved)

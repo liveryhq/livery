@@ -31,7 +31,7 @@ from livery.forge import (
     Repository,
 )
 from livery.forge.testing import FakeForge
-from livery.workshop import EVERY_RUNNER_LABEL, _legs, _proved, state_store
+from livery.workshop import _plan, _proved, state_store
 
 
 def _patch(obj: object, name: str, value: object) -> None:
@@ -59,7 +59,6 @@ def _setup_repo(
             labels=(
                 Label(name=DEFAULT_LABEL, color="0e8a16", description="queued"),
                 Label(name=DEFAULT_URGENT_LABEL, color="d93f0b", description="urgent"),
-                Label(name=EVERY_RUNNER_LABEL, color="0052cc", description="all"),
             ),
         )
     )
@@ -342,7 +341,7 @@ def test_serial_proved_tree_fast_path_and_refusals(tmp_path: Path) -> None:
     _patch(repo.pr, "update_branch", lambda num: serial_updates.append(num))
 
     # Stamp merged_tree as proved across all configured legs in real proved/trees.
-    all_legs = _legs.main_expected_legs(work)
+    all_legs = _plan.main_expected_legs(work)
     assert (
         _proved.stamp_proved_tree(
             work,
@@ -367,7 +366,7 @@ def test_serial_proved_tree_fast_path_and_refusals(tmp_path: Path) -> None:
 def test_batched_proved_tree_fast_path_merges_without_pushing_ci_branch() -> None:
     """Batched mode merges a proved synthesized multi-PR tree with zero pushes."""
     fake, repo = _setup_repo()
-    pr1 = _open_pr(fake, repo, "feat/one", extra_labels=(EVERY_RUNNER_LABEL,))
+    pr1 = _open_pr(fake, repo, "feat/one")
     pr2 = _open_pr(fake, repo, "feat/two")
     proved_tree = "a" * 40
 
@@ -379,8 +378,7 @@ def test_batched_proved_tree_fast_path_merges_without_pushing_ci_branch() -> Non
     )
     store = MemoryBatchStateStore()
 
-    # Refusal: when tree is NOT proved, batch pushes a livery-queue/* branch normally
-    # and propagates every_runner=True onto BatchProvenance.
+    # Refusal: when tree is NOT proved, batch pushes a livery-queue/* branch normally.
     res_unproved = queue_tick(
         repo,
         mode="batched",
@@ -390,8 +388,6 @@ def test_batched_proved_tree_fast_path_merges_without_pushing_ci_branch() -> Non
         tree_proved=lambda _tree: False,
     )
     assert len(builder.pushed_branches) == 1
-    assert store.provenances[-1].every_runner is True
-    assert store.state.slots[0].every_runner is True
     assert res_unproved.actions[0].action == "waiting"
 
     # Happy path: with proved/trees vouching for the synthesized tree, merges

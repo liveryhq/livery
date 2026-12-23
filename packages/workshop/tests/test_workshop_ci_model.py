@@ -452,7 +452,7 @@ pythons = ["3.13"]
             declared(bad)
 
 
-def test_ci_generate_helpers_pull_request_shards_and_checkout_refusals(
+def test_ci_generate_helpers_shards_and_checkout_refusals(
     tmp_path: Path,
 ) -> None:
     from livery.workshop._ci_generate import (
@@ -465,15 +465,12 @@ def test_ci_generate_helpers_pull_request_shards_and_checkout_refusals(
     )
     from livery.workshop._queries import QueryError
 
-    # pull-request-shards configures PR shard counts independently.
     root = _workspace(
         tmp_path / "shards",
-        '[ci.shards]\n"ubuntu-latest" = 2\n'
-        '[ci.pull-request-shards]\n"ubuntu-latest" = 1\n',
+        '[ci.shards]\n"ubuntu-latest" = 2\n',
     )
     facts = _facts(root)
     assert facts["shards"] == {"ubuntu-latest": 2}
-    assert facts["pull_request_shards"] == {"ubuntu-latest": 1}
 
     # matrix_for_leg_counts covers sharded (single + multi) and unsharded modes.
     unsharded = matrix_for_leg_counts(["ubuntu-latest"], ["3.13"], {}, sharded=False)
@@ -591,42 +588,23 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
     assert any("merge_request_event" in str(rule.get("if", "")) for rule in test_rules)
 
 
-def test_pull_request_labeled_type_depends_on_runner_narrowing(tmp_path: Path) -> None:
-    full_pr = tmp_path / "full-pr"
-    full_pr.mkdir()
-    (full_pr / "workshop.toml").write_text(
+def test_pull_request_never_emits_labeled_type(tmp_path: Path) -> None:
+    ws = tmp_path / "multi-pr"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(
         "[workspace]\nextensions = []\n\n"
         '[forge]\nkind = "github"\nowner = "acme"\n\n'
         '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n'
+        'optional-runners = ["gpu"]\n'
         'python-versions = ["3.13"]\n',
         encoding="utf-8",
     )
-    (full_pr / "pyproject.toml").write_text(
+    (ws / "pyproject.toml").write_text(
         '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
     )
-    full_doc = yaml.safe_load(generate(full_pr)[".github/workflows/ci.yml"])
-    full_on = full_doc.get("on", full_doc.get(True))
-    assert full_on["pull_request"] == {"types": ["opened", "synchronize", "reopened"]}
-
-    narrow_pr = tmp_path / "narrow-pr"
-    narrow_pr.mkdir()
-    (narrow_pr / "workshop.toml").write_text(
-        "[workspace]\nextensions = []\n\n"
-        '[forge]\nkind = "github"\nowner = "acme"\n\n'
-        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest"]\n'
-        'python-versions = ["3.13"]\n',
-        encoding="utf-8",
-    )
-    (narrow_pr / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
-    )
-    narrow_doc = yaml.safe_load(generate(narrow_pr)[".github/workflows/ci.yml"])
-    narrow_on = narrow_doc.get("on", narrow_doc.get(True))
-    assert narrow_on["pull_request"] == {
-        "types": ["opened", "synchronize", "reopened", "labeled"]
-    }
+    doc = yaml.safe_load(generate(ws)[".github/workflows/ci.yml"])
+    on_block = doc.get("on", doc.get(True))
+    assert on_block["pull_request"] == {"types": ["opened", "synchronize", "reopened"]}
 
 
 def test_queue_branch_push_never_promotes_to_merge_trigger_or_govern(
@@ -825,7 +803,6 @@ def test_ci_timeout_minutes_validates_and_renders_across_all_ci_hosts(
             f'[forge]\nkind = "{kind}"\nowner = "acme"\n\n'
             "[ci]\n"
             'runners = ["ubuntu-latest", "windows-latest"]\n'
-            'pull-request-runners = ["ubuntu-latest"]\n'
             'python-versions = ["3.13"]\n'
             "timeout-minutes = 45\n",
             encoding="utf-8",

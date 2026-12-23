@@ -107,7 +107,6 @@ def render_workshop_config(
     base_url = url.rstrip("/")
     ci_host = _ci_host_for(forge_kind)
     runner_list = list(runners) or [f"{lodge_name}-host-01"]
-    pr_runners = [runner_list[0]]
     host_list = list(dict.fromkeys(hosts)) or ["macos-arm"]
     platform_map = _platform_runners_for_lodge(runner_list, host_list)
     platform_block = ""
@@ -154,9 +153,7 @@ def render_workshop_config(
         "[enforced.ci]\n"
         f"host = {_quote(ci_host)}\n"
         f"runners = {_toml_list(runner_list)}\n"
-        f"pull-request-runners = {_toml_list(pr_runners)}\n"
         "shards = {}\n"
-        "pull-request-shards = {}\n"
         "environments = {}\n"
         f"{platform_block}"
         "\n"

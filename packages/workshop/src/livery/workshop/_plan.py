@@ -1,0 +1,3591 @@
+"""Single-home event-agnostic CI and desk run planner (``plan_run``).
+
+Every trigger — desk (``fm check``), pull requests, merge-queue batch
+branches, ``main`` pushes, and periodic ``audit`` / ``workflow_dispatch`` —
+passes through `plan_run` differing only in `RunPolicy`:
+
+- ``platform_neutral_mode``: ``"primary"`` for desk, PR, queue batch, and
+  ``main`` pushes (so ``platform-neutral = true`` packages run only on the
+  workspace's fixed primary runner), ``"all"`` for ``audit`` and
+  ``workflow_dispatch``.
+- ``use_proved``: ``True`` when proved unit/item records may skip already-green
+  work, ``False`` on fresh ``audit`` / ``workflow_dispatch`` / ``--full`` runs.
+- ``use_diff_narrowing``: ``True`` when ``[ci] affected-legs`` diff narrowing
+  is enabled (per-package ``[ci] runners`` and ``platform-neutral = true``
+  runner scoping apply unconditionally regardless of ``affected-legs``).
+
+`plan_run` produces one authoritative `RunPlan` (serialized to
+``.workshop/plan-meta/run-plan.json`` alongside ``plan.json``) consumed
+directly by ``static`` and ``test`` shards without re-fetching proved,
+escapes, or durations refs or recomputing selection.
+
+This module registers NO footman group or task at import time; the
+``fm ci.plan`` CLI verb lives in ``livery.workshop._ci_tasks``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import functools
+import json
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from contextvars import copy_context
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
+
+from livery import git
+from livery.footman import fail
+from livery.workshop._balance import ROWS_READ, Reading, readings
+from livery.workshop._ci_context import (
+    RunContext,
+    is_main_push,
+    run_context,
+    state_store,
+)
+from livery.workshop._contract import load_contract
+from livery.workshop._degrade import (
+    SKIP_RUNNERS_VAR,
+    DegradedRunner,
+    active_degraded_runners,
+    apply_degraded_runners,
+    is_degradable_run,
+)
+from livery.workshop._metrics import SERIES
+from livery.workshop._packages import (
+    Package,
+    discover_packages,
+    is_platform_neutral,
+    workspace_suite,
+)
+from livery.workshop._proved import (
+    FAMILY as PROVED_FAMILY,
+)
+from livery.workshop._proved import (
+    MAIN as PROVED_MAIN,
+)
+from livery.workshop._proved import (
+    PROVED_PARTS,
+    PROVED_TREE_BATCH_MEMBER,
+    PROVED_TREE_DIRECT,
+    QUEUE_BATCHES,
+    BatchProvenance,
+    Platform,
+    ProvedTree,
+    _installed_distributions,
+    _known_runners_for_root,
+    active_escaped_packages,
+    affected_recorded_items,
+    current_platform,
+    decide_units,
+    head_tree_id,
+    is_queue_branch,
+    is_superseded_on_main,
+    leg_base,
+    lookup_proved_rows_for_decision,
+    non_degraded_legs,
+    promote_proved_tree_to_main,
+    read_batch_provenance,
+    read_proved_tree,
+    shadow_select_items,
+    unit_id,
+)
+from livery.workshop._pythons import gate_pythons
+from livery.workshop._queries import LEG_EXTRA_ITEMS, TEST_ITEMS, answer
+from livery.workshop._runners import (
+    allowed_runners,
+    effective_package_runners,
+    has_remapped_runners,
+    optional_runners,
+    package_all_runners,
+    package_test_route_runners,
+    platform_runners,
+    resolve_runner_labels,
+    root_runners,
+    runner_of_leg,
+    test_file_runners,
+    validate_package_test_routes,
+)
+from livery.workshop._shard import (
+    ONE,
+    Shard,
+    checkout_time,
+    read_durations,
+    shards_for_selection,
+    write_plan_meta,
+)
+from livery.workshop._triggers import main_check_policy, shard_counts
+
+if TYPE_CHECKING:
+    from livery.git import StateStore
+    from livery.workshop._graph import RepositoryGraph
+    from livery.workshop._influence import Inputs
+    from livery.workshop._steps import StepRecord
+
+#: Authoritative serialized `RunPlan` path inside the ``plan-meta`` artifact.
+RUN_PLAN_FILE = ".workshop/plan-meta/run-plan.json"
+
+#: Fallback path checked when reading a standalone serialized `RunPlan`.
+LEGACY_RUN_PLAN_FILE = ".workshop/run-plan.json"
+
+#: Maximum number of jobs GitHub Actions permits in a single ``strategy.matrix``.
+MAX_GITHUB_MATRIX_JOBS = 256
+
+#: Initial newest-row tail read from ``refs/workshop/metrics`` for balance sizing.
+_BALANCE_TAIL_BATCH = 50
+
+#: Upper bound on newest rows read when recent runs are narrowed or red.
+_BALANCE_TAIL_MAX = 200
+
+#: Narrowing tier name produced by `_classify_changes`.
+PlanTier: TypeAlias = Literal[
+    "no-check", "verified", "platform-neutral", "affected", "full"
+]
+
+#: Mode controlling which runners ``platform-neutral = true`` packages require.
+PlatformNeutralMode: TypeAlias = Literal["primary", "all"]
+
+
+@dataclass(frozen=True)
+class RunPolicy:
+    """Policy parameters differentiating desk, PR, batch, ``main``, and audit runs."""
+
+    platform_neutral_mode: PlatformNeutralMode = "primary"
+    use_proved: bool = True
+    use_diff_narrowing: bool = True
+    allow_degrade: bool = False
+    main_check: str = "if-unproved"
+    changed_paths: tuple[str, ...] | None = None
+    before_ref: str = ""
+    extra_bases: tuple[str, ...] = ()
+    fetch_reads: bool = False
+
+
+@dataclass(frozen=True)
+class LegPlan:
+    """Authoritative execution plan for one ``test-<runner>-<python>`` leg."""
+
+    leg: str
+    runner: str
+    version: str
+    shards: int
+    scope: Literal["full", "affected", "nothing"]
+    packages: tuple[str, ...] = ()
+    skip_units: tuple[str, ...] = ()
+    proving_branch: str = ""
+    selected_items: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    skipped_fingerprints: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    durations: Mapping[str, float] = field(default_factory=dict)
+    duration_head: float = 0.0
+    duration_rows: tuple[str, ...] = ()
+    durations_loaded: bool = False
+    sync_tools: tuple[str, ...] = ()
+    skip_native_sync: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "leg": self.leg,
+            "runner": self.runner,
+            "version": self.version,
+            "shards": self.shards,
+            "scope": self.scope,
+            "packages": list(self.packages),
+            "skip_units": list(self.skip_units),
+            "proving_branch": self.proving_branch,
+            "selected_items": {
+                step: list(items) for step, items in sorted(self.selected_items.items())
+            },
+            "skipped_fingerprints": {
+                step: dict(sorted(fps.items()))
+                for step, fps in sorted(self.skipped_fingerprints.items())
+            },
+            "durations": dict(sorted(self.durations.items())),
+            "duration_head": self.duration_head,
+            "duration_rows": list(self.duration_rows),
+            "durations_loaded": self.durations_loaded,
+            "sync_tools": list(self.sync_tools),
+            "skip_native_sync": self.skip_native_sync,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> LegPlan:
+        """Deserialize a `LegPlan` from JSON mapping data."""
+        raw_scope = str(data.get("scope", "full") or "full")
+        scope: Literal["full", "affected", "nothing"]
+        if raw_scope == "affected":
+            scope = "affected"
+        elif raw_scope == "nothing":
+            scope = "nothing"
+        else:
+            scope = "full"
+        raw_sel = data.get("selected_items") or {}
+        selected_items: dict[str, tuple[str, ...]] = (
+            {
+                str(step): tuple(str(i) for i in items)
+                for step, items in raw_sel.items()
+                if isinstance(items, list)
+            }
+            if isinstance(raw_sel, Mapping)
+            else {}
+        )
+        raw_fps = data.get("skipped_fingerprints") or {}
+        skipped_fingerprints: dict[str, dict[str, str]] = (
+            {
+                str(step): {str(k): str(v) for k, v in fps.items()}
+                for step, fps in raw_fps.items()
+                if isinstance(fps, Mapping)
+            }
+            if isinstance(raw_fps, Mapping)
+            else {}
+        )
+        raw_dur = data.get("durations") or {}
+        durations: dict[str, float] = (
+            {str(k): float(v) for k, v in raw_dur.items()}
+            if isinstance(raw_dur, Mapping)
+            else {}
+        )
+        return cls(
+            leg=str(data.get("leg", "") or ""),
+            runner=str(data.get("runner", "") or ""),
+            version=str(data.get("version", "") or ""),
+            shards=int(data.get("shards", 1) or 1),
+            scope=scope,
+            packages=tuple(str(p) for p in data.get("packages") or ()),
+            skip_units=tuple(str(u) for u in data.get("skip_units") or ()),
+            proving_branch=str(data.get("proving_branch", "") or ""),
+            selected_items=selected_items,
+            skipped_fingerprints=skipped_fingerprints,
+            durations=durations,
+            duration_head=float(data.get("duration_head", 0.0) or 0.0),
+            duration_rows=tuple(str(r) for r in data.get("duration_rows") or ()),
+            durations_loaded=bool(data.get("durations_loaded", False)),
+            sync_tools=tuple(str(t) for t in data.get("sync_tools") or ()),
+            skip_native_sync=bool(data.get("skip_native_sync", False)),
+        )
+
+
+@dataclass(frozen=True)
+class RunPlan:
+    """Authoritative plan emitted once by `plan_run` and consumed by all jobs."""
+
+    tree: str
+    run_id: str
+    scope: Literal["full", "affected", "nothing"]
+    tier: str
+    run_static: bool
+    run_docs: bool
+    run_test: bool
+    skip_check: bool
+    skip_docs: bool
+    reason: str = ""
+    static_skip_units: tuple[str, ...] = ()
+    static_proving_branch: str = ""
+    legs: Mapping[str, LegPlan] = field(default_factory=dict)
+    matrix: dict[str, Any] = field(default_factory=dict)
+    shards: dict[str, int] = field(default_factory=dict)
+    escaped_packages: tuple[str, ...] = ()
+    degraded_runners: tuple[str, ...] = ()
+    verified_tree: str = ""
+    verified_branch: str = ""
+    verified_run: str = ""
+    verified_kind: str = ""
+    verified_superseded: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "version": 1,
+            "tree": self.tree,
+            "run_id": self.run_id,
+            "scope": self.scope,
+            "tier": self.tier,
+            "reason": self.reason,
+            "run_static": self.run_static,
+            "run_docs": self.run_docs,
+            "run_test": self.run_test,
+            "skip_check": self.skip_check,
+            "skip_docs": self.skip_docs,
+            "static_skip_units": list(self.static_skip_units),
+            "static_proving_branch": self.static_proving_branch,
+            "legs": {
+                name: leg_plan.to_dict() for name, leg_plan in sorted(self.legs.items())
+            },
+            "matrix": self.matrix,
+            "shards": dict(self.shards),
+            "escaped_packages": list(self.escaped_packages),
+            "degraded_runners": list(self.degraded_runners),
+            "verified_tree": self.verified_tree,
+            "verified_branch": self.verified_branch,
+            "verified_run": self.verified_run,
+            "verified_kind": self.verified_kind,
+            "verified_superseded": self.verified_superseded,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RunPlan:
+        """Deserialize a `RunPlan` from JSON mapping data."""
+        raw_scope = str(data.get("scope", "full") or "full")
+        scope: Literal["full", "affected", "nothing"]
+        if raw_scope == "affected":
+            scope = "affected"
+        elif raw_scope == "nothing":
+            scope = "nothing"
+        else:
+            scope = "full"
+        raw_legs = data.get("legs") or {}
+        legs = (
+            {
+                str(name): LegPlan.from_dict(val)
+                for name, val in raw_legs.items()
+                if isinstance(val, Mapping)
+            }
+            if isinstance(raw_legs, Mapping)
+            else {}
+        )
+        raw_matrix = data.get("matrix")
+        matrix = dict(raw_matrix) if isinstance(raw_matrix, Mapping) else {}
+        raw_shards = data.get("shards") or {}
+        shards = (
+            {str(k): int(v) for k, v in raw_shards.items()}
+            if isinstance(raw_shards, Mapping)
+            else {}
+        )
+        return cls(
+            tree=str(data.get("tree", "") or ""),
+            run_id=str(data.get("run_id", "") or ""),
+            scope=scope,
+            tier=str(data.get("tier", "full") or "full"),
+            reason=str(data.get("reason", "") or ""),
+            run_static=bool(data.get("run_static", False)),
+            run_docs=bool(data.get("run_docs", False)),
+            run_test=bool(data.get("run_test", False)),
+            skip_check=bool(data.get("skip_check", False)),
+            skip_docs=bool(data.get("skip_docs", False)),
+            static_skip_units=tuple(
+                str(u) for u in data.get("static_skip_units") or ()
+            ),
+            static_proving_branch=str(data.get("static_proving_branch", "") or ""),
+            legs=legs,
+            matrix=matrix,
+            shards=shards,
+            escaped_packages=tuple(str(p) for p in data.get("escaped_packages") or ()),
+            degraded_runners=tuple(str(r) for r in data.get("degraded_runners") or ()),
+            verified_tree=str(data.get("verified_tree", "") or ""),
+            verified_branch=str(data.get("verified_branch", "") or ""),
+            verified_run=str(data.get("verified_run", "") or ""),
+            verified_kind=str(data.get("verified_kind", "") or ""),
+            verified_superseded=bool(data.get("verified_superseded", False)),
+        )
+
+
+def write_run_plan(root: Path, plan: RunPlan) -> Path:
+    """Write *plan* to ``.workshop/plan-meta/run-plan.json`` under *root*."""
+    dest = root / RUN_PLAN_FILE
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(plan.to_dict(), sort_keys=True) + "\n", "utf-8")
+    return dest
+
+
+def read_run_plan(
+    root: Path,
+    run_id: str = "",
+    *,
+    expected_tree: str = "",
+) -> tuple[RunPlan | None, str]:
+    """Read and validate the serialized `RunPlan` under *root*."""
+    path: Path | None = None
+    for rel in (RUN_PLAN_FILE, LEGACY_RUN_PLAN_FILE):
+        candidate = root / rel
+        if candidate.is_file():
+            path = candidate
+            break
+    if path is None:
+        return None, "run-plan.json absent"
+    try:
+        raw = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError) as error:
+        return None, f"unreadable run-plan.json: {error}"
+    if not isinstance(raw, Mapping):
+        return None, "malformed run-plan.json"
+    plan = RunPlan.from_dict(raw)
+    if run_id and plan.run_id and plan.run_id != run_id:
+        return None, f"run-plan run_id mismatch ({plan.run_id} != {run_id})"
+    if expected_tree and plan.tree and plan.tree != expected_tree:
+        return (
+            None,
+            f"run-plan tree mismatch ({plan.tree[:12]} != {expected_tree[:12]})",
+        )
+    return plan, ""
+
+
+@dataclass(frozen=True)
+class _ChangeClassification:
+    """Internal classification of changed paths for docs/static/test planning."""
+
+    tier: Literal["no-check", "platform-neutral", "full"]
+    skip_check: bool
+    skip_docs: bool
+    single_runner: bool
+    reason: str = ""
+    skip_test: bool = False
+
+
+def _active_gated_steps(root: Path) -> tuple[StepRecord, ...]:
+    """Every active gated step for *root*, from mounted steps and declarations."""
+    from livery.workshop._extensions import (
+        enabled_steps,
+        extension_names,
+        installed_declaration,
+        ships_declaration,
+    )
+    from livery.workshop._phases import declared_phases
+    from livery.workshop._steps import (
+        BASE_EXTENSION,
+        option_addresses,
+        root_step_options,
+        steps_by_name,
+    )
+
+    has_contract = (root / "workshop.toml").is_file()
+    listed = extension_names(root) if has_contract else ()
+    scope = frozenset(listed)
+    phases = declared_phases(scope if listed else None)
+    enabled_in_root = enabled_steps(root) if has_contract else frozenset()
+    root_tables = dict(root_step_options(root)) if has_contract else {}
+
+    def _root_disabled(record: StepRecord) -> bool:
+        disabled = False
+        for address in option_addresses(record):
+            for key, value in root_tables.get(address, ()):
+                if key == "enabled" and isinstance(value, bool):
+                    disabled = not value
+        return disabled
+
+    by_name: dict[str, StepRecord] = {}
+    for record in steps_by_name().values():
+        spec = phases.get(record.phase)
+        if spec is None or not spec.gated or record.isolated is True:
+            continue
+        if (
+            record.extension != BASE_EXTENSION
+            and record.extension not in scope
+            and ships_declaration(record.extension)
+        ):
+            continue
+        if _root_disabled(record):
+            continue
+        by_name[record.name] = record
+
+    for ext in listed:
+        decl = installed_declaration(ext, within=scope)
+        if decl is None:
+            continue
+        records: list[StepRecord] = [
+            rec for held in decl.phases.values() for rec in held
+        ]
+        for target, additions in decl.targets.items():
+            if target in scope:
+                records.extend(additions.steps)
+        for record in records:
+            if record.name in by_name or record.isolated is True:
+                continue
+            spec = phases.get(record.phase)
+            if spec is None or not spec.gated:
+                continue
+            if not record.enabled and record.name not in enabled_in_root:
+                continue
+            if _root_disabled(record):
+                continue
+            by_name[record.name] = record
+    return tuple(by_name.values())
+
+
+def _docs_job_spec(root: Path) -> tuple[bool, Inputs | None, str]:
+    """Return ``(exists, inputs, contributor_extension)`` for ``pull-request/docs``."""
+    from livery.workshop._extensions import extension_names, installed_declaration
+    from livery.workshop._triggers import contributed_jobs
+
+    has_contract = (root / "workshop.toml").is_file()
+    listed = extension_names(root) if has_contract else ()
+    scope = frozenset(listed)
+    for item in contributed_jobs("pull-request"):
+        if item.job.name == "docs" and (not has_contract or item.extension in scope):
+            return True, item.job.inputs, item.extension
+    for ext in listed:
+        decl = installed_declaration(ext, within=scope)
+        if decl is None:
+            continue
+        for item in decl.additions.jobs:
+            if item.trigger == "pull-request" and item.job.name == "docs":
+                return True, item.job.inputs, ext
+        for target, additions in decl.targets.items():
+            if target not in scope:
+                continue
+            for item in additions.jobs:
+                if item.trigger == "pull-request" and item.job.name == "docs":
+                    return True, item.job.inputs, ext
+    return False, None, ""
+
+
+def _has_contributed_docs(root: Path) -> bool:
+    """Whether ``pull-request`` has a contributed ``docs`` job."""
+    return _docs_job_spec(root)[0]
+
+
+def _provider_closure_touched(
+    packages: tuple[Package, ...],
+    provider_path: str,
+    changed: tuple[str, ...],
+) -> bool:
+    """Whether any changed path lies under *provider_path* or its workspace deps."""
+    from livery.workshop._graph import dependencies_closure
+
+    if not provider_path:
+        return False
+    closure_pkgs = dependencies_closure(packages, {provider_path})
+    prefixes = tuple(f"{pkg.path}/src/" for pkg in closure_pkgs)
+    return any(path.startswith(prefixes) for path in changed)
+
+
+def _docs_should_skip(
+    root: Path,
+    packages: tuple[Package, ...],
+    changed: tuple[str, ...],
+    *,
+    resolve_before: Callable[[], str],
+) -> bool:
+    """Whether ``docs`` can be skipped from ``[ci.jobs.pull-request.docs.inputs]``."""
+    from livery.workshop._extensions import (
+        extension_names,
+        extension_provider,
+        installed_declaration,
+    )
+    from livery.workshop._influence import Changes, select
+
+    exists, docs_inputs, contributor = _docs_job_spec(root)
+    if not exists:
+        return False
+    if docs_inputs is None or docs_inputs.always:
+        return False
+    provider = extension_provider(contributor, packages) if contributor else ""
+    before_val = resolve_before() if docs_inputs.widen is not None else ""
+    changes = Changes(root, changed, before_val)
+    try:
+        if select(docs_inputs, changes, provider=provider, packages=packages).runs:
+            return False
+    except Exception:
+        return False
+    if _provider_closure_touched(packages, provider, changed):
+        return False
+    listed = extension_names(root) if (root / "workshop.toml").is_file() else ()
+    scope = frozenset(listed)
+    for ext in listed:
+        decl = installed_declaration(ext, within=scope)
+        if decl is None:
+            continue
+        contributes_docs = (
+            "docs" in decl.phases
+            or any(q.startswith("docs.") for q in decl.queries)
+            or any(
+                any(rec.phase == "docs" for rec in t_add.steps)
+                or any(q.startswith("docs.") for q in decl.target_queries.get(t, ()))
+                for t, t_add in decl.targets.items()
+                if t in scope
+            )
+        )
+        if contributes_docs:
+            ext_provider = extension_provider(ext, packages)
+            if _provider_closure_touched(packages, ext_provider, changed):
+                return False
+    return True
+
+
+def _item_owner_package(
+    root: Path, packages: tuple[Package, ...], item: str
+) -> Package | None:
+    """Owning package (or workspace test suite) for recorded test *item*."""
+    from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
+
+    best: Package | None = None
+    for pkg in packages:
+        if item.startswith(pkg.path + "/") and (
+            best is None or len(pkg.path) > len(best.path)
+        ):
+            best = pkg
+    if best is not None:
+        return best
+    if item.startswith(WORKSPACE_TESTS + "/"):
+        return workspace_suite(root)
+    return None
+
+
+def _classify_changes(
+    root: Path,
+    packages: tuple[Package, ...],
+    paths: Iterable[str],
+    *,
+    before: str | Callable[[], str] = "",
+    store: StateStore | None = None,
+    fetch_reads: bool = False,
+) -> _ChangeClassification:
+    """Classify changed paths into docs/static/test narrowing using graph + footprints.
+
+    An empty diff returns ``no-check`` (``skip_check=True``) instead of
+    falling open to ``full``.
+    """
+    from livery.workshop._extensions import extension_provider
+    from livery.workshop._graph import affected_from_paths
+    from livery.workshop._influence import Changes, select
+    from livery.workshop._steps import BASE_EXTENSION, WORKSPACE
+    from livery.workshop._triggers import all_check_legs
+
+    changed = tuple(paths)
+    if isinstance(before, str):
+        before_str = before
+
+        def resolve_before() -> str:
+            return before_str
+    else:
+        resolve_before = functools.cache(before)
+
+    if not changed:
+        skip_docs = _docs_should_skip(
+            root, packages, changed, resolve_before=resolve_before
+        )
+        return _ChangeClassification(
+            "no-check",
+            skip_check=True,
+            skip_docs=skip_docs,
+            single_runner=False,
+            reason="0 changed paths",
+            skip_test=True,
+        )
+
+    skip_docs = _docs_should_skip(
+        root, packages, changed, resolve_before=resolve_before
+    )
+
+    scope = affected_from_paths(root, packages, changed, before=resolve_before)
+    if scope is None:
+        return _ChangeClassification(
+            "full",
+            skip_check=False,
+            skip_docs=skip_docs,
+            single_runner=False,
+            reason="root or unexplained change",
+        )
+
+    affected_units: list[tuple[str, bool, bool]] = []
+    for package in scope.packages:
+        affected_units.append((package.path, is_platform_neutral(package), True))
+    for ex_path in scope.examples:
+        ex_pkg = next((p for p in packages if p.path == ex_path), None)
+        affected_units.append(
+            (
+                f"examples@{ex_path}",
+                ex_pkg is not None and is_platform_neutral(ex_pkg),
+                True,
+            )
+        )
+    for raw_path in changed:
+        norm_path = raw_path.strip().replace("\\", "/").lstrip("/")
+        if norm_path in (
+            "setup.sh",
+            ".gitlab-ci.yml",
+            ".github/workflows/ci.yml",
+            ".gitea/workflows/ci.yml",
+        ):
+            affected_units.append((norm_path, False, True))
+        elif norm_path == "workshop.toml" or norm_path.startswith(
+            (".github/workflows/", ".gitea/workflows/")
+        ):
+            affected_units.append((norm_path, True, True))
+
+    gated_steps = _active_gated_steps(root)
+    steps_by_name = {record.name: record for record in gated_steps}
+    plain_changes = Changes(root, changed, "")
+    widen_changes: Changes | None = None
+
+    for record in gated_steps:
+        if record.scope != WORKSPACE or record.extensions:
+            continue
+        if record.inputs is None or record.inputs.always:
+            affected_units.append(
+                (
+                    record.name,
+                    record.platform_independent,
+                    not record.platform_independent,
+                )
+            )
+            continue
+        provider = (
+            extension_provider(record.extension, packages)
+            if record.extension != BASE_EXTENSION
+            else ""
+        )
+        if _provider_closure_touched(packages, provider, changed):
+            affected_units.append(
+                (
+                    record.name,
+                    record.platform_independent,
+                    not record.platform_independent,
+                )
+            )
+            continue
+        if record.inputs.widen is not None:
+            if widen_changes is None:
+                widen_changes = Changes(root, changed, resolve_before())
+            step_changes = widen_changes
+        else:
+            step_changes = plain_changes
+        try:
+            sel = select(
+                record.inputs, step_changes, provider=provider, packages=packages
+            )
+        except Exception:
+            return _ChangeClassification(
+                "full",
+                skip_check=False,
+                skip_docs=skip_docs,
+                single_runner=False,
+                reason=f"{record.name} input selection failed",
+            )
+        if sel.runs:
+            affected_units.append(
+                (
+                    record.name,
+                    record.platform_independent,
+                    not record.platform_independent,
+                )
+            )
+
+    if not affected_units or all(neutral for _, neutral, _ in affected_units):
+        has_contract = (root / "workshop.toml").is_file()
+        legs = tuple(all_check_legs(root)) if has_contract else ()
+        can_query_store = (
+            store is not None
+            or fetch_reads
+            or (
+                (root / ".git").exists()
+                and git.call(root, "remote", "get-url", "origin").code == 0
+            )
+        )
+        if can_query_store:
+            try:
+                before_ref = resolve_before()
+            except git.GitError:
+                before_ref = ""
+            item_hits, item_why = affected_recorded_items(
+                root,
+                changed,
+                before=before_ref,
+                store=store,
+                legs=legs,
+                fetch_on_miss=fetch_reads,
+            )
+            if item_why:
+                return _ChangeClassification(
+                    "full",
+                    skip_check=False,
+                    skip_docs=skip_docs,
+                    single_runner=False,
+                    reason=f"recorded item read-sets unavailable ({item_why})",
+                )
+            for step_name, items in item_hits.items():
+                step_record = steps_by_name.get(step_name)
+                step_neutral = (
+                    step_record.platform_independent
+                    if step_record is not None
+                    else False
+                )
+                for item in items:
+                    owner = _item_owner_package(root, packages, item)
+                    neutral = step_neutral or (
+                        owner is not None and is_platform_neutral(owner)
+                    )
+                    affected_units.append(
+                        (f"{step_name}@{item}", neutral, not step_neutral)
+                    )
+
+    if not affected_units:
+        return _ChangeClassification(
+            "no-check",
+            skip_check=True,
+            skip_docs=skip_docs,
+            single_runner=False,
+            reason=f"0 affected gated units ({len(changed)} path(s) changed)",
+            skip_test=True,
+        )
+    skip_test = not any(needs_test for _, _, needs_test in affected_units)
+    if all(neutral for _, neutral, _ in affected_units):
+        labels = ", ".join(dict.fromkeys(label for label, _, _ in affected_units))
+        return _ChangeClassification(
+            "platform-neutral",
+            skip_check=False,
+            skip_docs=skip_docs,
+            single_runner=True,
+            reason=f"platform-neutral unit(s) only: {labels}",
+            skip_test=skip_test,
+        )
+    return _ChangeClassification(
+        "full",
+        skip_check=False,
+        skip_docs=skip_docs,
+        single_runner=False,
+        skip_test=skip_test,
+    )
+
+
+def _configured_runner_plan(
+    root: Path, run: RunContext | None = None
+) -> tuple[
+    list[str],
+    list[str],
+    dict[str, int],
+    dict[str, tuple[str, ...]],
+    bool,
+    dict[str, Any],
+]:
+    """Configured default runners, optional runners, shard counts, and label mapping."""
+    del run
+    contract = load_contract(root / "workshop.toml")
+    ci = contract.get("ci") or {}
+    all_runners = list(root_runners(ci))
+    opt_runners = list(optional_runners(ci))
+    allowed = list(allowed_runners(ci))
+    labels = platform_runners(contract)
+    include_runs_on = has_remapped_runners(allowed, labels)
+    all_listed = (
+        "[ci] runners or [ci] optional-runners" if opt_runners else "[ci] runners"
+    )
+    all_shards = shard_counts(ci, key="shards", runners=allowed, listed=all_listed)
+    return all_runners, opt_runners, all_shards, labels, include_runs_on, ci
+
+
+def _package_runners_for_policy(
+    pkg: Package,
+    ci: Mapping[str, Any],
+    *,
+    primary_runner: str,
+    platform_neutral_mode: PlatformNeutralMode,
+) -> tuple[str, ...]:
+    """Runners required by *pkg* under *platform_neutral_mode*."""
+    if is_platform_neutral(pkg):
+        if platform_neutral_mode == "primary" and primary_runner:
+            return (primary_runner,)
+        return package_all_runners(pkg, ci)
+    return package_all_runners(pkg, ci)
+
+
+def _prefetch_prefixes(
+    runners: list[str],
+    versions: list[str],
+    run: RunContext | None,
+    *,
+    extra_bases: Sequence[str] = (),
+    extra_part_namespaces: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Store ref prefixes `plan_run` reads, fetched once in a single snapshot."""
+    prefixes: list[str] = ["metrics", "escapes"]
+    bases = [PROVED_MAIN]
+    if run is not None:
+        base = leg_base(run)
+        if base != PROVED_MAIN:
+            bases.append(base)
+        branch = run.head_ref or run.ref.removeprefix("refs/heads/")
+        if is_queue_branch(branch):
+            prefixes.append(QUEUE_BATCHES.name)
+    for eb in extra_bases:
+        clean = eb.strip().removeprefix("refs/heads/")
+        if not clean:
+            continue
+        slugged = PROVED_MAIN if clean == PROVED_MAIN else git.slug(clean)
+        if slugged not in bases:
+            bases.append(slugged)
+    if extra_bases and QUEUE_BATCHES.name not in prefixes:
+        prefixes.append(QUEUE_BATCHES.name)
+    namespaces = tuple(
+        dict.fromkeys(git.slug(ns) for ns in extra_part_namespaces if ns)
+    )
+    for runner in runners:
+        for version in versions:
+            leg_slug = git.slug(f"test-{runner}-{version}")
+            prefixes.append(f"durations/{leg_slug}")
+            for base in bases:
+                prefixes.append(f"{PROVED_FAMILY.name}/{base}/{leg_slug}")
+                for ns in namespaces:
+                    prefixes.append(f"{PROVED_PARTS.name}/{ns}/{base}/{leg_slug}")
+    return tuple(dict.fromkeys(prefixes))
+
+
+def _balance_readings(
+    root: Path,
+    *,
+    store: StateStore | None = None,
+    platforms: Sequence[tuple[str, str]] | None = None,
+) -> dict[tuple[str, str], Reading]:
+    """Latest per-(os, version) balance readings; empty when store cannot be read."""
+    target_store = state_store(root) if store is None else store
+    listing = SERIES.rows(target_store, only=lambda _name: False)
+    if listing.failed or not listing.unread:
+        return {}
+    newest_names = sorted(listing.unread, reverse=True)
+    target_platforms = (
+        tuple(dict.fromkeys(platforms)) if platforms is not None else None
+    )
+    batch_end = min(len(newest_names), _BALANCE_TAIL_BATCH)
+    selected_names = set(newest_names[:batch_end])
+    found = SERIES.rows(target_store, only=selected_names.__contains__)
+    if found.failed or not found.rows:
+        return {}
+    by_platform = {
+        (r.os, r.python): r for r in readings([row.data for row in found.rows])
+    }
+    if batch_end < len(newest_names) and batch_end < _BALANCE_TAIL_MAX:
+        needs_more = (
+            any(
+                (entry := by_platform.get(plat)) is None or entry.seen < ROWS_READ
+                for plat in target_platforms
+            )
+            if target_platforms is not None
+            else any(entry.seen < ROWS_READ for entry in by_platform.values())
+        )
+        if needs_more:
+            wider_end = min(len(newest_names), _BALANCE_TAIL_MAX)
+            wider_names = set(newest_names[:wider_end])
+            found = SERIES.rows(target_store, only=wider_names.__contains__)
+            if not found.failed and found.rows:
+                by_platform = {
+                    (r.os, r.python): r
+                    for r in readings([row.data for row in found.rows])
+                }
+    return by_platform
+
+
+def _clamp_matrix_shards(
+    runners: Sequence[str],
+    versions: Sequence[str],
+    leg_counts: Mapping[tuple[str, str], int],
+    *,
+    limit: int = MAX_GITHUB_MATRIX_JOBS,
+) -> tuple[dict[tuple[str, str], int], list[str]]:
+    """Scale per-leg shards proportionally so total matrix jobs stay within *limit*."""
+    keys = [(runner, version) for runner in runners for version in versions]
+    base_legs = len(keys)
+    if base_legs > limit:
+        fail(
+            f"planned check matrix has {base_legs} (runner, python) leg(s)"
+            f" ({len(runners)} runner(s) x {len(versions)} python(s)), exceeding"
+            f" GitHub Actions' {limit}-job matrix limit: reduce [ci] runners or"
+            " [ci] python-versions"
+        )
+    normalized = {key: max(1, leg_counts.get(key, 1)) for key in keys}
+    total = sum(normalized.values())
+    if total <= limit:
+        return normalized, []
+    budget = limit - base_legs
+    extras = {key: normalized[key] - 1 for key in keys}
+    total_extra = sum(extras.values())
+    floors: dict[tuple[str, str], int] = {}
+    remainders: list[tuple[float, int, tuple[str, str]]] = []
+    for key in keys:
+        exact = (extras[key] * budget / total_extra) if total_extra else 0.0
+        whole = min(extras[key], int(exact))
+        floors[key] = whole
+        remainders.append((exact - whole, extras[key], key))
+    leftover = budget - sum(floors.values())
+    remainders.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    for _rem, _orig_extra, key in remainders:
+        if leftover <= 0:
+            break
+        if floors[key] < extras[key]:
+            floors[key] += 1
+            leftover -= 1
+    clamped = {key: 1 + floors[key] for key in keys}
+    changes = [
+        f"test-{runner}-{version}: {normalized[(runner, version)]}"
+        f" -> {clamped[(runner, version)]}"
+        for runner, version in keys
+        if clamped[(runner, version)] != normalized[(runner, version)]
+    ]
+    return clamped, changes
+
+
+def _selected_items_for_leg(
+    root: Path,
+    *,
+    leg: str,
+    os_label: str,
+    version: str,
+    suites: tuple[Package, ...],
+    items_by_step: Mapping[str, Mapping[str, tuple[str, ...]]],
+    all_items: tuple[str, ...],
+    escaped: frozenset[str],
+    run: RunContext | None,
+    trigger: str,
+    store: StateStore | None = None,
+    installed_dists: Mapping[str, str] | None = None,
+    extra_bases: Sequence[str] = (),
+    changed_paths: tuple[str, ...] = (),
+) -> tuple[tuple[str, ...], str, str, tuple[str, ...], dict[str, str]]:
+    """Compute selected test items and pinned scope for *leg*; fails open."""
+    from livery.footman import Failed
+    from livery.workshop import _scope, _steps
+    from livery.workshop._phases import PhaseContext
+
+    if not all_items:
+        return (), "", _scope.NOTHING, (), {}
+    if run is not None and run.event == "workflow_dispatch":
+        return all_items, "workflow_dispatch runs full gate", _scope.FULL, (), {}
+
+    leg_run = dataclasses.replace(run, leg=leg) if run is not None else None
+    target_platform = Platform(os=os_label, image="", python=version)
+    local_os_family = current_platform().os_family
+    same_os = target_platform.os_family == local_os_family
+    suite_by_path = {suite.path: suite for suite in suites}
+
+    skipped_units: set[str] = set()
+    candidates: list[tuple[_steps.StepRecord, str]] = []
+    for step_name, by_suite in items_by_step.items():
+        try:
+            record = _steps.step_for(step_name)
+        except (KeyError, Failed):
+            continue
+        for suite_path in by_suite:
+            candidates.append((record, suite_path))
+
+    has_proved_rows = False
+    if candidates:
+        primary, branch_rows, _why = lookup_proved_rows_for_decision(
+            root,
+            run=leg_run,
+            platform=target_platform,
+            store=store,
+            extra_bases=extra_bases,
+        )
+        if primary or branch_rows:
+            has_proved_rows = True
+            packages = tuple(s for s in suites if s.path != "tests")
+            ctx = PhaseContext(
+                root=root,
+                packages=packages,
+                trigger=trigger,
+                shard=ONE,
+            )
+            decision = decide_units(
+                ctx,
+                candidate_units=candidates,
+                primary_rows=primary,
+                branch_rows=branch_rows,
+                platform=target_platform,
+                exact_image=False,
+            )
+            skipped_units.update(decision.proved)
+            if changed_paths and skipped_units:
+                bases = tuple(
+                    dict.fromkeys(
+                        (
+                            PROVED_MAIN,
+                            leg_base(leg_run) if leg_run is not None else PROVED_MAIN,
+                            *extra_bases,
+                        )
+                    )
+                )
+                before_ref = ""
+                if run is not None and run.base_ref:
+                    try:
+                        before_ref = git.merge_base(root, run.base_ref)
+                    except git.GitError:
+                        before_ref = ""
+                item_hits, item_why = affected_recorded_items(
+                    root,
+                    changed_paths,
+                    before=before_ref,
+                    store=store,
+                    bases=bases,
+                    legs=(leg,),
+                )
+                if item_why:
+                    skipped_units.clear()
+                elif item_hits:
+                    for step_name, hit_items in item_hits.items():
+                        for item in hit_items:
+                            owner = ""
+                            for s in suites:
+                                if item.startswith(s.path + "/") and len(s.path) > len(
+                                    owner
+                                ):
+                                    owner = s.path
+                            if owner:
+                                skipped_units.discard(unit_id(step_name, owner))
+
+    all_test_pkgs = {tgt for _, tgt in candidates}
+    running_test_pkgs = {
+        tgt for rec, tgt in candidates if unit_id(rec.name, tgt) not in skipped_units
+    }
+    pinned_pkgs: tuple[str, ...] = ()
+    if not has_proved_rows or (all_test_pkgs and running_test_pkgs >= all_test_pkgs):
+        pinned_scope = _scope.FULL
+    elif not running_test_pkgs:
+        pinned_scope = _scope.NOTHING
+    else:
+        pinned_scope, pinned_pkgs = _scope.AFFECTED, tuple(sorted(running_test_pkgs))
+
+    selected: set[str] = set()
+    skipped_fps: dict[str, str] = {}
+    file_cache: dict[str, str] = {}
+    dir_cache: dict[str, str] = {}
+    for step_name, by_suite in items_by_step.items():
+        selectable: list[str] = []
+        for suite_path, suite_items in by_suite.items():
+            if not suite_items:
+                continue
+            if unit_id(step_name, suite_path) in skipped_units:
+                continue
+            suite = suite_by_path.get(suite_path)
+            if (
+                suite is not None
+                and suite.test_selection == "on"
+                and suite_path not in escaped
+            ):
+                selectable.extend(suite_items)
+            else:
+                selected.update(suite_items)
+        if selectable:
+            sel, why = shadow_select_items(
+                root,
+                selectable,
+                step=step_name,
+                run=leg_run,
+                store=store,
+                exact_image=False,
+                platform=target_platform,
+                check_missing_dists=same_os,
+                extra_bases=extra_bases,
+                file_cache=file_cache,
+                dir_cache=dir_cache,
+                installed_dists=installed_dists,
+            )
+            if why:
+                selected.update(selectable)
+            else:
+                selected.update(sel.selected)
+                for item in sel.skipped:
+                    if item in sel.fingerprints:
+                        skipped_fps[item] = sel.fingerprints[item]
+    return tuple(sorted(selected)), "", pinned_scope, pinned_pkgs, skipped_fps
+
+
+def _encode_pinned_scope(scope_name: str, packages: Sequence[str]) -> str:
+    """Encode a pinned leg scope into a compact matrix string."""
+    if scope_name == "affected" and packages:
+        return "affected:" + ",".join(sorted(dict.fromkeys(packages)))
+    return scope_name or "full"
+
+
+def _write_plan_output(
+    output: Path | None,
+    matrix: Mapping[str, Any],
+    *,
+    run_static: bool,
+    run_docs: bool,
+    run_test: bool,
+) -> None:
+    """Append ``matrix``, ``run_static``, ``run_docs``, and ``run_test`` to *output*."""
+    if output is None:
+        return
+    encoded = json.dumps(matrix, separators=(",", ":"))
+    with output.open("a", encoding="utf-8") as handle:
+        handle.write(f"matrix={encoded}\n")
+        handle.write(f"run_static={'true' if run_static else 'false'}\n")
+        handle.write(f"run_docs={'true' if run_docs else 'false'}\n")
+        handle.write(f"run_test={'true' if run_test else 'false'}\n")
+
+
+def _placeholder_entry(
+    runner: str,
+    version: str,
+    *,
+    runner_labels: Mapping[str, tuple[str, ...]],
+    include_runs_on: bool = True,
+) -> dict[str, Any]:
+    """Non-empty placeholder matrix include entry for skipped ``test`` jobs."""
+    from livery.workshop._ci_generate import _PYTHON_AXIS
+
+    del include_runs_on
+    labels = resolve_runner_labels(runner, runner_labels)
+    entry: dict[str, Any] = {
+        "label": f"test ({runner}, {version})",
+        "os": runner,
+        "runs_on": labels[0] if len(labels) == 1 else list(labels),
+    }
+    entry[_PYTHON_AXIS] = version
+    entry["shard"] = ""
+    entry["scope"] = "nothing"
+    entry["degraded"] = ""
+    entry["sync_tools"] = ""
+    entry["skip_native_sync"] = "1"
+    return {"include": [entry]}
+
+
+def _emit_gitlab_child_pipeline(
+    root: Path,
+    dest: Path,
+    *,
+    matrix: Mapping[str, Any],
+    run_static: bool,
+    run_docs: bool,
+    run_test: bool,
+    runner_labels: Mapping[str, tuple[str, ...]],
+    primary_runner: str,
+    primary_py: str,
+) -> Path:
+    """Render GitLab >= 18.2 dynamic ``child.yml`` via ``livery.ci.GitlabCI``."""
+    import livery.footman as footman
+    from livery.ci import (
+        ArtifactUploadSpec,
+        DefaultToken,
+        GitlabCI,
+        JobSpec,
+        StepSpec,
+        WorkflowSpec,
+    )
+    from livery.workshop._ci_generate import (
+        _PYTHON_AXIS,
+        _checkout_step,
+        _extension_caches,
+        _facts,
+        _gitlab_committer_env,
+        _gitlab_push_steps,
+        _gitlab_tags_for,
+        _setup_step,
+        _standard_cache_steps,
+        _workshop_config_steps,
+        static_tool_subset,
+    )
+
+    prog = footman.prog()
+    facts = _facts(root)
+    ext_caches = _extension_caches(root, "gitlab-ci")
+    timeout = facts.get("timeout_minutes")
+    jobs: list[JobSpec] = []
+    upstream: list[str] = []
+
+    if run_static or run_docs:
+        static_mode, static_tools, static_hash = static_tool_subset(root)
+        s_steps: list[Any] = [
+            _checkout_step(facts, fetch="full"),
+            *_workshop_config_steps(facts, "gitlab-ci"),
+            *_standard_cache_steps(
+                "gitlab-ci", tool_mode=static_mode, tool_subset_hash=static_hash
+            ),
+            _setup_step(
+                facts,
+                python_expr=primary_py,
+                tool_mode=static_mode,
+                tool_subset=static_tools,
+                skip_native_sync=True,
+            ),
+        ]
+        if run_static:
+            s_steps.append(
+                StepSpec(
+                    name="Static checks",
+                    run=f"{prog} ci.run --trigger=pull-request --job=static",
+                    shell="bash",
+                )
+            )
+        if run_docs:
+            s_steps.append(
+                StepSpec(
+                    name="Docs check",
+                    run=f"{prog} ci.run --trigger=pull-request --job=docs",
+                    shell="bash",
+                )
+            )
+        s_steps.append(
+            ArtifactUploadSpec(
+                name="run-legs-static",
+                paths=(".workshop/run-legs",),
+                retention_days=1,
+                always=True,
+                if_no_files_found="ignore",
+            )
+        )
+        jobs.append(
+            JobSpec(
+                name="static",
+                image=f"{_PYTHON_AXIS}:{primary_py}",
+                tags=_gitlab_tags_for(primary_runner, runner_labels),
+                access="minimal",
+                timeout_minutes=timeout,
+                steps=tuple(s_steps),
+                stage="check",
+                note="Platform-independent static checks (and folded docs).",
+            )
+        )
+        upstream.append("static")
+
+    if run_test:
+        for entry in matrix.get("include", ()):
+            os_label = str(entry.get("os", primary_runner))
+            py_ver = str(entry.get(_PYTHON_AXIS, primary_py))
+            shard_str = str(entry.get("shard", "") or "")
+            scope_str = str(entry.get("scope", "full") or "full")
+            degraded_str = str(entry.get("degraded", "") or "")
+            sync_tools_str = str(entry.get("sync_tools", "") or "")
+            skip_native_str = str(entry.get("skip_native_sync", "") or "")
+            job_label = str(
+                entry.get("label")
+                or (
+                    f"test ({os_label}, {py_ver}, {shard_str})"
+                    if shard_str
+                    else f"test ({os_label}, {py_ver})"
+                )
+            )
+            job_slug = git.slug(
+                f"test-{os_label}-{py_ver}" + (f"-{shard_str}" if shard_str else "")
+            )
+            shard_flag = f" --shard={shard_str}" if shard_str else ""
+            t_steps: list[Any] = [
+                _checkout_step(facts, fetch="full"),
+                *_workshop_config_steps(facts, "gitlab-ci"),
+                *_standard_cache_steps(
+                    "gitlab-ci",
+                    tool_mode="subset" if sync_tools_str else "none",
+                ),
+                *ext_caches,
+                _setup_step(
+                    facts,
+                    python_expr=py_ver,
+                    dynamic_sync_tools=sync_tools_str,
+                    skip_native_sync=(skip_native_str == "1"),
+                ),
+                StepSpec(
+                    name="Test leg",
+                    run=(
+                        f"{prog} ci.run --trigger=pull-request --job=test"
+                        f" --os={os_label} --python={py_ver}{shard_flag}"
+                    ),
+                    env=(
+                        ("WORKSHOP_PINNED_SCOPE", scope_str),
+                        ("WORKSHOP_PINNED_DEGRADED", degraded_str),
+                    ),
+                    shell="bash",
+                ),
+                ArtifactUploadSpec(
+                    name=f"run-legs-{job_slug}",
+                    paths=(".workshop/run-legs",),
+                    retention_days=1,
+                    always=True,
+                    if_no_files_found="ignore",
+                ),
+            ]
+            jobs.append(
+                JobSpec(
+                    name=job_label,
+                    image=f"{_PYTHON_AXIS}:{py_ver}",
+                    tags=_gitlab_tags_for(os_label, runner_labels),
+                    access="minimal",
+                    timeout_minutes=timeout,
+                    steps=tuple(t_steps),
+                    stage="check",
+                )
+            )
+            upstream.append(job_label)
+
+    gate_steps: list[Any] = [
+        _checkout_step(facts, fetch="full"),
+        *_workshop_config_steps(facts, "gitlab-ci"),
+        *_gitlab_push_steps("gitlab-ci", writes=True),
+        *_standard_cache_steps("gitlab-ci", tool_mode="none"),
+        _setup_step(
+            facts,
+            python_expr=primary_py,
+            tool_mode="none",
+            skip_native_sync=True,
+        ),
+        StepSpec(
+            name="Verdict",
+            run=f"{prog} ci.run --trigger=pull-request --job=gate",
+            shell="bash",
+        ),
+    ]
+    jobs.append(
+        JobSpec(
+            name=str(facts.get("required_context", "gate") or "gate"),
+            image=f"{_PYTHON_AXIS}:{primary_py}",
+            tags=_gitlab_tags_for(primary_runner, runner_labels),
+            needs=tuple(upstream),
+            parent_needs=(("WORKSHOP_PARENT_PIPELINE_ID", "plan"),),
+            always=True,
+            access="minimal",
+            env=(
+                ("FORGE_TOKEN", DefaultToken()),
+                *_gitlab_committer_env("gitlab-ci", prog, writes=True),
+            ),
+            timeout_minutes=timeout,
+            steps=tuple(gate_steps),
+            stage="gate",
+        )
+    )
+    child_wf = WorkflowSpec(
+        name="ci-child",
+        jobs=tuple(jobs),
+        default_branch=str(facts.get("default_branch", "main") or "main"),
+    )
+    rendered = GitlabCI().render_child(child_wf)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(rendered, encoding="utf-8")
+    return dest
+
+
+def _pr_narrowing(
+    root: Path,
+    packages: tuple[Package, ...],
+    run: RunContext | None,
+    *,
+    store: StateStore | None = None,
+) -> tuple[_ChangeClassification | None, tuple[str, ...]]:
+    """Classify a pull request's changed files into its narrowing tier, or ``None``."""
+    from livery.workshop._quality import affected_legs
+
+    if run is None or run.event != "pull_request" or not run.base_ref:
+        return None, ()
+    base = run.base_ref
+    try:
+        paths = tuple(
+            p for p in git.changed_paths(root, base) if not p.startswith(".workshop/")
+        )
+    except git.GitError:
+        try:
+            git.fetch(root)
+            paths = tuple(
+                p
+                for p in git.changed_paths(root, base)
+                if not p.startswith(".workshop/")
+            )
+        except git.GitError as error:
+            if affected_legs(root):
+                print(f"  plan: no diff against origin/{base} ({error}); full matrix")
+            return None, ()
+    if not affected_legs(root):
+        return None, paths
+    narrowing = _classify_changes(
+        root,
+        packages,
+        paths,
+        before=lambda: git.merge_base(root, base),
+        store=store,
+        fetch_reads=store is None,
+    )
+    if (
+        narrowing.tier == "full"
+        and not narrowing.skip_check
+        and not narrowing.skip_test
+        and not narrowing.skip_docs
+        and not narrowing.single_runner
+    ):
+        return None, paths
+    return narrowing, paths
+
+
+def _queue_changed_paths(root: Path, base_sha: str) -> tuple[str, ...] | None:
+    """Repo-relative paths changed between *base_sha* and ``HEAD``, or ``None``."""
+    if not base_sha:
+        return None
+    res = git.call(root, "diff", "--name-only", "--no-renames", "-z", base_sha, "HEAD")
+    if res.code != 0:
+        fetched = git.call(root, "fetch", "--no-tags", "origin", base_sha)
+        if fetched.code != 0:
+            git.call(root, "fetch", "--no-tags", "origin")
+        res = git.call(
+            root, "diff", "--name-only", "--no-renames", "-z", base_sha, "HEAD"
+        )
+        if res.code != 0:
+            return None
+    return tuple(sorted({p for p in res.stdout.split("\0") if p}))
+
+
+def _queue_narrowing(
+    root: Path,
+    packages: tuple[Package, ...],
+    run: RunContext | None,
+    *,
+    prov: BatchProvenance | None,
+    store: StateStore | None = None,
+) -> tuple[_ChangeClassification | None, tuple[str, ...]]:
+    """Classify a queue batch branch's diff against ``prov.base_sha``."""
+    from livery.workshop._quality import affected_legs
+
+    if run is None or prov is None or not prov.base_sha:
+        return None, ()
+    raw_paths = _queue_changed_paths(root, prov.base_sha)
+    if raw_paths is None:
+        return None, ()
+    paths = tuple(p for p in raw_paths if not p.startswith(".workshop/"))
+    if not affected_legs(root):
+        return None, paths
+    narrowing = _classify_changes(
+        root,
+        packages,
+        paths,
+        before=prov.base_sha,
+        store=store,
+        fetch_reads=store is None,
+    )
+    if (
+        narrowing.tier == "full"
+        and not narrowing.skip_check
+        and not narrowing.skip_test
+        and not narrowing.skip_docs
+        and not narrowing.single_runner
+    ):
+        return None, paths
+    return narrowing, paths
+
+
+def _try_verified_queue_early_out(
+    root: Path,
+    *,
+    active_run: RunContext | None,
+    expected_legs: tuple[str, ...],
+    placeholder_matrix: dict[str, Any],
+    output: Path | None,
+    store: StateStore | None,
+    record: bool,
+) -> tuple[dict[str, Any], dict[str, int]] | None:
+    """Short-circuit a queue batch push whose HEAD tree is already proved."""
+    if active_run is None or active_run.event != "push" or active_run.is_fork_pr:
+        return None
+    run_branch = active_run.head_ref or active_run.ref.removeprefix("refs/heads/")
+    if not is_queue_branch(run_branch) or not expected_legs:
+        return None
+    if record and not active_run.run_id:
+        return None
+    tree_id = head_tree_id(root)
+    if not tree_id:
+        return None
+    target_store = state_store(root) if store is None else store
+    with git.remote_snapshot(target_store, fetch=("proved/trees", "escapes")):
+        escaped, escaped_why = active_escaped_packages(root, store=store)
+        if escaped_why or escaped:
+            return None
+        found_tree, why = read_proved_tree(root, tree_id, store=store)
+        if why or found_tree is None or found_tree.degraded:
+            return None
+        if found_tree.kind == PROVED_TREE_BATCH_MEMBER:
+            batch_tip, member_why = _verify_batch_member_tree(
+                root,
+                found_tree,
+                expected_legs=expected_legs,
+                store=store,
+                allow_degraded=False,
+            )
+            if member_why or batch_tip is None or batch_tip.degraded:
+                return None
+        else:
+            invalid_why = _validate_proved_main_tree(
+                root,
+                found_tree,
+                expected_legs=expected_legs,
+                store=store,
+                allow_degraded=False,
+            )
+            if invalid_why:
+                return None
+        if record:
+            write_plan_meta(
+                root,
+                active_run.run_id,
+                {},
+                verified_tree=tree_id,
+                verified_branch=found_tree.branch,
+                verified_run=found_tree.run,
+                verified_kind=found_tree.kind,
+                skip_docs=True,
+                run_static=False,
+                run_docs=False,
+                run_test=False,
+            )
+            write_run_plan(
+                root,
+                RunPlan(
+                    tree=tree_id,
+                    run_id=active_run.run_id,
+                    scope="nothing",
+                    tier="verified",
+                    reason=f"queue tree {tree_id[:12]} already proved green",
+                    run_static=False,
+                    run_docs=False,
+                    run_test=False,
+                    skip_check=True,
+                    skip_docs=True,
+                    matrix=placeholder_matrix,
+                    verified_tree=tree_id,
+                    verified_branch=found_tree.branch,
+                    verified_run=found_tree.run,
+                    verified_kind=found_tree.kind,
+                ),
+            )
+    print(
+        f"  plan: queue tree {tree_id[:12]} already proved green on run"
+        f" {found_tree.run} ({found_tree.branch}) across all"
+        f" {len(expected_legs)} leg(s); skipping static, test, and docs"
+    )
+    _write_plan_output(
+        output, placeholder_matrix, run_static=False, run_docs=False, run_test=False
+    )
+    return placeholder_matrix, {}
+
+
+def main_expected_legs(root: Path) -> tuple[str, ...]:
+    """Every ``test-<runner>-<python>`` leg configured for ``main`` runs."""
+    contract = load_contract(root / "workshop.toml")
+    ci = contract.get("ci") or {}
+    runners = [str(runner) for runner in ci.get("runners") or ["ubuntu-latest"]]
+    versions = gate_pythons(root)
+    return tuple(
+        f"test-{runner}-{version}" for runner in runners for version in versions
+    )
+
+
+def _verify_batch_member_tree(
+    root: Path,
+    proved_tree: ProvedTree,
+    *,
+    expected_legs: tuple[str, ...],
+    store: StateStore | None = None,
+    allow_degraded: bool = False,
+) -> tuple[ProvedTree | None, str]:
+    """Verify a ``batch-member`` tree references a directly proved ``batch_tree``."""
+    if not proved_tree.batch_tree:
+        return None, "batch-member tree has no batch_tree reference"
+    batch_tip, tip_why = read_proved_tree(root, proved_tree.batch_tree, store=store)
+    if tip_why:
+        return (
+            None,
+            "could not read referenced batch_tree"
+            f" {proved_tree.batch_tree[:12]}: {tip_why}",
+        )
+    if batch_tip is None:
+        return (
+            None,
+            f"referenced batch_tree {proved_tree.batch_tree[:12]}"
+            " is missing from proved/trees",
+        )
+    if batch_tip.kind != PROVED_TREE_DIRECT:
+        return (
+            None,
+            f"referenced batch_tree {proved_tree.batch_tree[:12]} has kind"
+            f" {batch_tip.kind!r}, expected {PROVED_TREE_DIRECT!r}",
+        )
+    known = _known_runners_for_root(root)
+    valid_legs = non_degraded_legs(batch_tip, known_runners=known)
+    if allow_degraded and batch_tip.degraded:
+        degraded_set = set(batch_tip.degraded)
+        required = {
+            leg
+            for leg in expected_legs
+            if runner_of_leg(leg, known) not in degraded_set
+        }
+        if not required:
+            return (
+                None,
+                f"referenced batch_tree {proved_tree.batch_tree[:12]} has no"
+                " non-degraded proved leg",
+            )
+    else:
+        required = set(expected_legs)
+    missing = sorted(required - valid_legs)
+    if missing:
+        return (
+            None,
+            f"referenced batch_tree {proved_tree.batch_tree[:12]} missing proved"
+            f" leg(s): {', '.join(missing)}",
+        )
+    return batch_tip, ""
+
+
+def _validate_proved_main_tree(
+    root: Path,
+    proved_tree: ProvedTree,
+    *,
+    expected_legs: tuple[str, ...],
+    store: StateStore | None = None,
+    allow_degraded: bool = False,
+) -> str:
+    """Return ``""`` when *proved_tree* covers *expected_legs*, else a reason."""
+    if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
+        _batch_tip, member_why = _verify_batch_member_tree(
+            root,
+            proved_tree,
+            expected_legs=expected_legs,
+            store=store,
+            allow_degraded=allow_degraded,
+        )
+        return member_why
+    known = _known_runners_for_root(root)
+    valid_legs = non_degraded_legs(proved_tree, known_runners=known)
+    if allow_degraded and proved_tree.degraded:
+        degraded_set = set(proved_tree.degraded)
+        required = {
+            leg
+            for leg in expected_legs
+            if runner_of_leg(leg, known) not in degraded_set
+        }
+        if not required:
+            return "no non-degraded leg proved"
+    else:
+        required = set(expected_legs)
+    missing = sorted(required - valid_legs)
+    if missing:
+        return f"missing proved leg(s): {', '.join(missing)}"
+    return ""
+
+
+def _can_promote_proved_tree_read_only(
+    root: Path,
+    proved_tree: ProvedTree,
+    *,
+    expected_legs: Sequence[str],
+    store: StateStore | None = None,
+) -> tuple[bool, str]:
+    """Read-only check that source ``proved/<branch>/<leg>`` refs exist on *store*."""
+    from livery.workshop._shard import platform_leg
+
+    if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
+        return False, "batch-member tree"
+    if proved_tree.branch == PROVED_MAIN:
+        return True, ""
+    target_store = state_store(root) if store is None else store
+    branch_slug = git.slug(proved_tree.branch.strip().removeprefix("refs/heads/"))
+    if proved_tree.degraded:
+        degraded_set = set(proved_tree.degraded)
+        known = _known_runners_for_root(root)
+        eff_legs = [
+            leg
+            for leg in expected_legs
+            if runner_of_leg(leg, known) not in degraded_set
+        ]
+    else:
+        eff_legs = list(expected_legs)
+    leg_slugs = sorted({git.slug(platform_leg(leg)) for leg in eff_legs if leg})
+    if not leg_slugs:
+        return True, ""
+    listed = PROVED_FAMILY.listed(target_store)
+    if listed is None:
+        return False, "proved refs could not be listed"
+    available = {leg_s for base_s, leg_s in listed if base_s == branch_slug}
+    if not is_queue_branch(proved_tree.branch):
+        missing = [leg_s for leg_s in leg_slugs if leg_s not in available]
+        if missing:
+            return False, f"missing source proved ref(s): {', '.join(missing)}"
+    return True, ""
+
+
+def _promote_main_never(
+    root: Path,
+    *,
+    run: RunContext,
+    store: StateStore | None = None,
+    record: bool = True,
+    extra_skip_docs: bool = False,
+    read_only: bool = False,
+) -> tuple[bool, bool, bool]:
+    """Promote HEAD's proved + coverage records under ``main-check = "never"``."""
+    expected_legs = main_expected_legs(root)
+    tree_id = head_tree_id(root)
+    if not tree_id or not expected_legs:
+        print("  fold: main-check=never; no tree or legs to promote")
+        return False, extra_skip_docs, False
+    target_store = state_store(root) if store is None else store
+    with git.remote_snapshot(target_store, fetch=("proved/trees",)):
+        proved_tree, why = read_proved_tree(root, tree_id, store=store)
+        if why or proved_tree is None:
+            detail = why or "no proved/trees record"
+            print(
+                f"  fold: main-check=never; tree {tree_id[:12]} not promoted ({detail})"
+            )
+            return False, extra_skip_docs, False
+        invalid_why = _validate_proved_main_tree(
+            root,
+            proved_tree,
+            expected_legs=expected_legs,
+            store=store,
+            allow_degraded=True,
+        )
+        if invalid_why:
+            print(
+                f"  fold: main-check=never; tree {tree_id[:12]}"
+                f" not promoted ({invalid_why})"
+            )
+            return False, extra_skip_docs, False
+        if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
+            superseded = is_superseded_on_main(root, run.head_sha)
+            eff_skip = superseded or extra_skip_docs
+            plan_written = False
+            if record and run.run_id:
+                write_plan_meta(
+                    root,
+                    run.run_id,
+                    {},
+                    verified_tree=tree_id,
+                    verified_branch=proved_tree.branch,
+                    verified_run=proved_tree.run,
+                    verified_kind=PROVED_TREE_BATCH_MEMBER,
+                    verified_superseded=superseded,
+                    skip_docs=eff_skip,
+                    run_static=False,
+                    run_docs=(_has_contributed_docs(root) and not eff_skip),
+                    run_test=False,
+                )
+                plan_written = True
+            suffix = "; superseded on origin/main" if superseded else ""
+            print(
+                f"  fold: main-check=never; tree {tree_id[:12]} is a"
+                f" batch-member of {proved_tree.batch_tree[:12]}; skipping"
+                f" premature promotion to main{suffix}"
+            )
+            return False, eff_skip, plan_written
+        if proved_tree.degraded:
+            print(
+                f"  note: tree proved in degraded mode"
+                f" (skipped: {', '.join(proved_tree.degraded)})"
+            )
+        if read_only:
+            promoted, promo_why = _can_promote_proved_tree_read_only(
+                root,
+                proved_tree,
+                expected_legs=expected_legs,
+                store=store,
+            )
+        else:
+            promoted, promo_why = promote_proved_tree_to_main(
+                root,
+                proved_tree,
+                expected_legs=expected_legs,
+                store=store,
+            )
+        if not promoted:
+            print(
+                f"  fold: main-check=never; tree {tree_id[:12]} promotion to"
+                f" main failed ({promo_why})"
+            )
+            return False, extra_skip_docs, False
+        plan_written = False
+        if record and run.run_id:
+            write_plan_meta(
+                root,
+                run.run_id,
+                {},
+                verified_tree=tree_id,
+                verified_branch=proved_tree.branch,
+                verified_run=proved_tree.run,
+                skip_docs=extra_skip_docs,
+                run_static=False,
+                run_docs=(_has_contributed_docs(root) and not extra_skip_docs),
+                run_test=False,
+            )
+            plan_written = True
+    known = _known_runners_for_root(root)
+    degraded_set = set(proved_tree.degraded)
+    promoted_count = (
+        sum(1 for leg in expected_legs if runner_of_leg(leg, known) not in degraded_set)
+        if degraded_set
+        else len(expected_legs)
+    )
+    degraded_note = (
+        f" (degraded, skipped: {', '.join(proved_tree.degraded)})"
+        if proved_tree.degraded
+        else ""
+    )
+    print(
+        f"  fold: main-check=never; promoted tree {tree_id[:12]} from run"
+        f" {proved_tree.run} ({proved_tree.branch}) across"
+        f" {promoted_count} leg(s){degraded_note}"
+    )
+    return True, extra_skip_docs, plan_written
+
+
+def promote_main_from_proved_tree(
+    root: Path,
+    *,
+    run: RunContext,
+    store: StateStore | None = None,
+    record: bool = True,
+) -> bool:
+    """Directly promote HEAD's proved + coverage records to ``main`` in ``gate``."""
+    promoted, _skip_docs, _written = _promote_main_never(
+        root, run=run, store=store, record=record
+    )
+    return promoted
+
+
+def _try_verified_main_early_out(
+    root: Path,
+    *,
+    active_run: RunContext | None,
+    expected_legs: tuple[str, ...],
+    placeholder_matrix: dict[str, Any],
+    output: Path | None,
+    store: StateStore | None,
+    record: bool,
+    read_only: bool = False,
+) -> tuple[dict[str, Any], dict[str, int]] | None:
+    """Apply ``[ci] main-check`` policy and proved-tree early-out on ``main`` pushes."""
+    if (
+        active_run is None
+        or not is_main_push(active_run)
+        or not active_run.run_id
+        or not expected_legs
+    ):
+        return None
+    policy = main_check_policy(root)
+    has_docs = _has_contributed_docs(root)
+
+    if policy == "never":
+        _promoted, skip_docs, _plan_written = _promote_main_never(
+            root,
+            run=active_run,
+            store=store,
+            record=record,
+            read_only=read_only,
+        )
+        run_docs = has_docs and not skip_docs
+        _write_plan_output(
+            output,
+            placeholder_matrix,
+            run_static=False,
+            run_docs=run_docs,
+            run_test=False,
+        )
+        return placeholder_matrix, {}
+
+    if policy == "always":
+        return None
+
+    tree_id = head_tree_id(root)
+    if not tree_id:
+        return None
+    target_store = state_store(root) if store is None else store
+
+    with git.remote_snapshot(target_store, fetch=("proved/trees", "escapes")):
+        escaped, escaped_why = active_escaped_packages(root, store=store)
+        if escaped_why or escaped:
+            return None
+        found_tree, why = read_proved_tree(root, tree_id, store=store)
+        if why or found_tree is None:
+            return None
+        proved_tree = found_tree
+        invalid_why = _validate_proved_main_tree(
+            root,
+            proved_tree,
+            expected_legs=expected_legs,
+            store=store,
+        )
+        if invalid_why:
+            return None
+        if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
+            superseded = is_superseded_on_main(root, active_run.head_sha)
+            run_docs = has_docs and not superseded
+            if record:
+                write_plan_meta(
+                    root,
+                    active_run.run_id,
+                    {},
+                    verified_tree=tree_id,
+                    verified_branch=proved_tree.branch,
+                    verified_run=proved_tree.run,
+                    verified_kind=PROVED_TREE_BATCH_MEMBER,
+                    verified_superseded=superseded,
+                    skip_docs=not run_docs,
+                    run_static=False,
+                    run_docs=run_docs,
+                    run_test=False,
+                )
+                write_run_plan(
+                    root,
+                    RunPlan(
+                        tree=tree_id,
+                        run_id=active_run.run_id,
+                        scope="nothing",
+                        tier="verified",
+                        reason=f"batch-member of {proved_tree.batch_tree[:12]}",
+                        run_static=False,
+                        run_docs=run_docs,
+                        run_test=False,
+                        skip_check=True,
+                        skip_docs=not run_docs,
+                        matrix=placeholder_matrix,
+                        verified_tree=tree_id,
+                        verified_branch=proved_tree.branch,
+                        verified_run=proved_tree.run,
+                        verified_kind=PROVED_TREE_BATCH_MEMBER,
+                        verified_superseded=superseded,
+                    ),
+                )
+            extra = " and docs (superseded on origin/main)" if superseded else ""
+            print(
+                f"  plan: tree {tree_id[:12]} is a batch-member of"
+                f" {proved_tree.batch_tree[:12]} (run {proved_tree.run});"
+                f" skipping static and test{extra} without premature promotion"
+            )
+            _write_plan_output(
+                output,
+                placeholder_matrix,
+                run_static=False,
+                run_docs=run_docs,
+                run_test=False,
+            )
+            return placeholder_matrix, {}
+        if proved_tree.degraded:
+            print(
+                f"  note: tree proved in degraded mode"
+                f" (skipped: {', '.join(proved_tree.degraded)})"
+            )
+        if read_only:
+            promoted, promo_why = _can_promote_proved_tree_read_only(
+                root,
+                proved_tree,
+                expected_legs=expected_legs,
+                store=store,
+            )
+        else:
+            promoted, promo_why = promote_proved_tree_to_main(
+                root,
+                proved_tree,
+                expected_legs=expected_legs,
+                store=store,
+            )
+        if not promoted:
+            print(
+                f"  plan: tree {tree_id[:12]} proved on run {proved_tree.run}"
+                f" ({proved_tree.branch}), but promotion to main failed"
+                f" ({promo_why}); running checks"
+            )
+            return None
+        if record:
+            write_plan_meta(
+                root,
+                active_run.run_id,
+                {},
+                verified_tree=tree_id,
+                verified_branch=proved_tree.branch,
+                verified_run=proved_tree.run,
+                skip_docs=False,
+                run_static=False,
+                run_docs=has_docs,
+                run_test=False,
+            )
+            write_run_plan(
+                root,
+                RunPlan(
+                    tree=tree_id,
+                    run_id=active_run.run_id,
+                    scope="nothing",
+                    tier="verified",
+                    reason=f"tree {tree_id[:12]} already proved green",
+                    run_static=False,
+                    run_docs=has_docs,
+                    run_test=False,
+                    skip_check=True,
+                    skip_docs=False,
+                    matrix=placeholder_matrix,
+                    verified_tree=tree_id,
+                    verified_branch=proved_tree.branch,
+                    verified_run=proved_tree.run,
+                ),
+            )
+    print(
+        f"  plan: tree {tree_id[:12]} already proved green on run {proved_tree.run}"
+        f" ({proved_tree.branch}) across all {len(expected_legs)} leg(s);"
+        " skipping static and test"
+    )
+    _write_plan_output(
+        output,
+        placeholder_matrix,
+        run_static=False,
+        run_docs=has_docs,
+        run_test=False,
+    )
+    return placeholder_matrix, {}
+
+
+def _pr_affected_package_paths(
+    root: Path,
+    packages: tuple[Package, ...],
+    run: RunContext | None,
+) -> frozenset[str] | None:
+    """Package paths affected by a PR diff against ``base_ref``, or ``None`` if full."""
+    from livery.workshop._graph import affected_from_paths
+
+    if run is None or run.event != "pull_request" or not run.base_ref:
+        return None
+    base = run.base_ref
+    try:
+        paths = tuple(
+            p for p in git.changed_paths(root, base) if not p.startswith(".workshop/")
+        )
+    except git.GitError:
+        try:
+            git.fetch(root)
+            paths = tuple(
+                p
+                for p in git.changed_paths(root, base)
+                if not p.startswith(".workshop/")
+            )
+        except git.GitError:
+            return None
+    scope = affected_from_paths(
+        root,
+        packages,
+        paths,
+        before=lambda: git.merge_base(root, base),
+    )
+    if scope is None:
+        return None
+    return frozenset({pkg.path for pkg in scope.packages} | set(scope.examples))
+
+
+def _leg_items_for_runner(
+    runner: str,
+    suites: tuple[Package, ...],
+    items_by_step: Mapping[str, Mapping[str, tuple[str, ...]]],
+    ci: Mapping[str, Any],
+) -> tuple[
+    tuple[Package, ...],
+    dict[str, dict[str, tuple[str, ...]]],
+    tuple[str, ...],
+]:
+    """Filter *suites* and *items_by_step* to items that run on logical *runner*."""
+    leg_suites = tuple(
+        suite for suite in suites if runner in package_all_runners(suite, ci)
+    )
+    suite_by_path = {suite.path: suite for suite in leg_suites}
+    leg_items_by_step: dict[str, dict[str, tuple[str, ...]]] = {}
+    for step_name, by_suite in items_by_step.items():
+        filtered_suites: dict[str, tuple[str, ...]] = {}
+        for suite_path, suite_items in by_suite.items():
+            suite = suite_by_path.get(suite_path)
+            if suite is None:
+                continue
+            kept_items = tuple(
+                item
+                for item in suite_items
+                if runner in test_file_runners(suite, item, ci)
+            )
+            if kept_items:
+                filtered_suites[suite_path] = kept_items
+        if filtered_suites:
+            leg_items_by_step[step_name] = filtered_suites
+    leg_all_items = tuple(
+        sorted(
+            {
+                item
+                for by_suite in leg_items_by_step.values()
+                for suite_items in by_suite.values()
+                for item in suite_items
+            }
+        )
+    )
+    return leg_suites, leg_items_by_step, leg_all_items
+
+
+def _optional_runner_needed(
+    root: Path,
+    *,
+    runner: str,
+    version: str,
+    all_packages: tuple[Package, ...],
+    leg_packages: tuple[Package, ...],
+    test_only_paths: frozenset[str] = frozenset(),
+    items_by_step: Mapping[str, Mapping[str, tuple[str, ...]]] = {},
+    ci: Mapping[str, Any] = {},
+    escaped: frozenset[str] = frozenset(),
+    installed_dists: Mapping[str, str] | None = None,
+    pr_affected_paths: frozenset[str] | None,
+    run: RunContext | None,
+    trigger: str,
+    store: StateStore | None = None,
+    extra_bases: Sequence[str] = (),
+) -> tuple[bool, str]:
+    """Decide whether optional runner leg ``test-<runner>-<version>`` needs to run."""
+    from livery.workshop._phases import PhaseContext
+    from livery.workshop._quality import _candidate_units
+
+    if not leg_packages:
+        return False, f"no package targets {runner}"
+    if run is not None and run.event == "workflow_dispatch":
+        return True, "workflow_dispatch runs full gate"
+    leg_pkg_paths = {pkg.path for pkg in leg_packages}
+    if pr_affected_paths is not None and not (leg_pkg_paths & pr_affected_paths):
+        return False, f"no package targeting {runner} affected by PR"
+    leg = f"test-{runner}-{version}"
+    leg_run = dataclasses.replace(run, leg=leg) if run is not None else None
+    target_platform = Platform(os=runner, image="", python=version)
+    ctx = PhaseContext(
+        root=root,
+        packages=all_packages,
+        subset=leg_packages,
+        test_only_packages=test_only_paths,
+        trigger=trigger,
+        shard=ONE,
+    )
+    candidates = [
+        (rec, tgt)
+        for rec, tgt in _candidate_units(ctx, leg=leg)
+        if tgt in leg_pkg_paths
+    ]
+    skipped_units: set[str] = set()
+    running_units: list[tuple[Any, str]] = list(candidates)
+    if candidates:
+        primary, branch_rows, _why = lookup_proved_rows_for_decision(
+            root,
+            run=leg_run,
+            platform=target_platform,
+            store=store,
+            extra_bases=extra_bases,
+        )
+        if primary or branch_rows:
+            decision = decide_units(
+                ctx,
+                candidate_units=candidates,
+                primary_rows=primary,
+                branch_rows=branch_rows,
+                platform=target_platform,
+                exact_image=False,
+            )
+            if not decision.running:
+                return (
+                    False,
+                    f"all {len(leg_packages)} targeting package(s) proved green",
+                )
+            skipped_units.update(decision.proved)
+            running_units = [(rec, tgt) for rec, tgt, _ in decision.running]
+    if any(rec.phase != "test" for rec, _ in running_units):
+        return True, f"{len(leg_packages)} targeting package(s) unproved"
+    if test_only_paths and items_by_step:
+        leg_suites, leg_items_by_step, leg_all_items = _leg_items_for_runner(
+            runner, leg_packages, items_by_step, ci
+        )
+        if not leg_all_items and leg_pkg_paths <= test_only_paths:
+            return False, f"no test files routed to {runner}"
+        covered_suites = {
+            suite_path
+            for by_suite in leg_items_by_step.values()
+            for suite_path in by_suite
+        }
+        uncovered_normal = [
+            pkg
+            for pkg in leg_packages
+            if pkg.path not in test_only_paths
+            and pkg.path not in covered_suites
+            and (not skipped_units or any(tgt == pkg.path for _, tgt in running_units))
+        ]
+        if uncovered_normal:
+            return True, f"{len(leg_packages)} targeting package(s) unproved"
+        suite_by_path = {suite.path: suite for suite in leg_suites}
+        local_os_family = current_platform().os_family
+        same_os = target_platform.os_family == local_os_family
+        selected: set[str] = set()
+        file_cache: dict[str, str] = {}
+        dir_cache: dict[str, str] = {}
+        for step_name, by_suite in leg_items_by_step.items():
+            selectable: list[str] = []
+            for suite_path, suite_items in by_suite.items():
+                if not suite_items or unit_id(step_name, suite_path) in skipped_units:
+                    continue
+                suite = suite_by_path.get(suite_path)
+                if (
+                    suite is not None
+                    and suite.test_selection != "off"
+                    and suite_path not in escaped
+                    and (suite.test_selection == "on" or suite_path in test_only_paths)
+                ):
+                    selectable.extend(suite_items)
+                else:
+                    selected.update(suite_items)
+            if selectable:
+                sel, why = shadow_select_items(
+                    root,
+                    selectable,
+                    step=step_name,
+                    run=leg_run,
+                    store=store,
+                    exact_image=False,
+                    platform=target_platform,
+                    check_missing_dists=same_os,
+                    extra_bases=extra_bases,
+                    file_cache=file_cache,
+                    dir_cache=dir_cache,
+                    installed_dists=installed_dists,
+                )
+                if why:
+                    selected.update(selectable)
+                else:
+                    selected.update(sel.selected)
+        if not selected:
+            return (
+                False,
+                f"all {len(leg_all_items)} routed test item(s) proved green",
+            )
+        return (
+            True,
+            f"{len(selected)} of {len(leg_all_items)} routed test item(s) unproved",
+        )
+    return True, f"{len(leg_packages)} targeting package(s) unproved"
+
+
+def _evaluate_leg_plan(
+    root: Path,
+    *,
+    leg: str,
+    runner: str,
+    version: str,
+    max_shards: int,
+    packages: tuple[Package, ...],
+    ws_suite: Package | None,
+    suites: tuple[Package, ...],
+    items_by_step: Mapping[str, Mapping[str, tuple[str, ...]]],
+    extra_item_providers: Mapping[str, Any],
+    ci: Mapping[str, Any],
+    primary_runner: str,
+    policy: RunPolicy,
+    escaped: frozenset[str],
+    installed_dists: Mapping[str, str] | None,
+    active_run: RunContext | None,
+    trigger: str,
+    store: StateStore | None,
+    measured: Mapping[tuple[str, str], Reading],
+    before_time: Any,
+    pr_affected_paths: frozenset[str] | None,
+    changed_paths: tuple[str, ...],
+    load_durations: bool,
+) -> tuple[LegPlan | None, str, int, int, int, tuple[str, ...]]:
+    """Compute an authoritative `LegPlan` uniting static, proved, and read-sets."""
+    from livery.workshop._ci_generate import leg_tool_subset
+    from livery.workshop._phases import PhaseContext
+    from livery.workshop._quality import _candidate_units
+
+    leg_packages = tuple(
+        pkg
+        for pkg in packages
+        if runner
+        in _package_runners_for_policy(
+            pkg,
+            ci,
+            primary_runner=primary_runner,
+            platform_neutral_mode=policy.platform_neutral_mode,
+        )
+    )
+    leg_ws = (
+        ws_suite
+        if ws_suite is not None and runner in package_all_runners(ws_suite, ci)
+        else None
+    )
+    leg_pkg_paths = {pkg.path for pkg in leg_packages}
+    if leg_ws is not None:
+        leg_pkg_paths.add(leg_ws.path)
+    if not leg_pkg_paths:
+        return None, f"no package targets {runner}", 0, 0, 0, ()
+
+    leg_run = (
+        dataclasses.replace(active_run, leg=leg) if active_run is not None else None
+    )
+    target_platform = Platform(os=runner, image="", python=version)
+    has_proved_rows = False
+    skipped_units: set[str] = set()
+    proving_branch = ""
+    candidates: list[tuple[Any, str]] = []
+    woke_by_readset: set[str] = set()
+    readset_store_error = False
+
+    if policy.use_proved:
+        leg_all_suites = (*leg_packages, leg_ws) if leg_ws is not None else leg_packages
+        ctx = PhaseContext(
+            root=root,
+            packages=packages,
+            subset=leg_all_suites,
+            trigger=trigger,
+            shard=ONE,
+        )
+        candidates = [
+            (rec, tgt)
+            for rec, tgt in _candidate_units(ctx, leg=leg)
+            if tgt in leg_pkg_paths
+        ]
+        if candidates:
+            primary, branch_rows, _why = lookup_proved_rows_for_decision(
+                root,
+                run=leg_run,
+                platform=target_platform,
+                store=store,
+                extra_bases=policy.extra_bases,
+            )
+            if primary or branch_rows:
+                has_proved_rows = True
+                decision = decide_units(
+                    ctx,
+                    candidate_units=candidates,
+                    primary_rows=primary,
+                    branch_rows=branch_rows,
+                    platform=target_platform,
+                    exact_image=False,
+                )
+                skipped_units.update(decision.proved)
+                if decision.copied:
+                    proving_branch = next(
+                        (
+                            obs.branch
+                            for obs in decision.copied
+                            if obs.branch and obs.branch != PROVED_MAIN
+                        ),
+                        "",
+                    )
+        if changed_paths:
+            bases = tuple(
+                dict.fromkeys(
+                    (
+                        PROVED_MAIN,
+                        leg_base(leg_run) if leg_run is not None else PROVED_MAIN,
+                        *policy.extra_bases,
+                    )
+                )
+            )
+            before_ref = policy.before_ref
+            if not before_ref and active_run is not None and active_run.base_ref:
+                try:
+                    before_ref = git.merge_base(root, active_run.base_ref)
+                except git.GitError:
+                    before_ref = ""
+            item_hits, item_why = affected_recorded_items(
+                root,
+                changed_paths,
+                before=before_ref,
+                store=store,
+                bases=bases,
+                legs=(leg,),
+            )
+            if item_why:
+                readset_store_error = True
+                skipped_units.clear()
+            elif item_hits:
+                for step_name, hit_items in item_hits.items():
+                    for item in hit_items:
+                        owner = ""
+                        for s in suites:
+                            if item.startswith(s.path + "/") and len(s.path) > len(
+                                owner
+                            ):
+                                owner = s.path
+                        if owner:
+                            uid = unit_id(step_name, owner)
+                            skipped_units.discard(uid)
+                            woke_by_readset.add(owner)
+
+    # Monotonic union of:
+    #   (a) unproved units from decide_units + read-set wakes
+    #   (b) static diff reach (when use_diff_narrowing and diff available)
+    leg_suites, leg_items_by_step, leg_all_items = _leg_items_for_runner(
+        runner, suites, items_by_step, ci
+    )
+    leg_suites = tuple(s for s in leg_suites if s.path in leg_pkg_paths)
+    leg_items_by_step = {
+        step: {sp: items for sp, items in by_s.items() if sp in leg_pkg_paths}
+        for step, by_s in leg_items_by_step.items()
+    }
+    leg_items_by_step = {k: v for k, v in leg_items_by_step.items() if v}
+    leg_all_items = tuple(
+        sorted(
+            {
+                item
+                for by_s in leg_items_by_step.values()
+                for items in by_s.values()
+                for item in items
+            }
+        )
+    )
+
+    all_test_pkgs = {tgt for rec, tgt in candidates if rec.phase == "test"}
+    if not all_test_pkgs:
+        all_test_pkgs = set(leg_pkg_paths)
+
+    if has_proved_rows and not readset_store_error:
+        running_test_pkgs = {
+            tgt
+            for rec, tgt in candidates
+            if rec.phase == "test" and unit_id(rec.name, tgt) not in skipped_units
+        }
+        running_test_pkgs.update(woke_by_readset & leg_pkg_paths)
+        if not running_test_pkgs and not any(
+            unit_id(rec.name, tgt) not in skipped_units for rec, tgt in candidates
+        ):
+            return (
+                None,
+                f"all {len(leg_pkg_paths)} targeting package(s) proved green",
+                0,
+                len(leg_all_items),
+                0,
+                (),
+            )
+    elif pr_affected_paths is not None:
+        running_test_pkgs = (leg_pkg_paths & pr_affected_paths) | (
+            woke_by_readset & leg_pkg_paths
+        )
+        if not running_test_pkgs:
+            return (
+                None,
+                f"no package targeting {runner} affected",
+                0,
+                len(leg_all_items),
+                0,
+                (),
+            )
+    else:
+        running_test_pkgs = set(leg_pkg_paths)
+
+    # Also ensure static-diff-affected packages on this leg aren't skipped when
+    # proved rows didn't cover them or when read-set woke them.
+    if pr_affected_paths is not None and not has_proved_rows:
+        for rec, tgt in candidates:
+            if tgt not in running_test_pkgs:
+                skipped_units.add(unit_id(rec.name, tgt))
+
+    if not running_test_pkgs and not leg_all_items:
+        return None, f"no units remain on {runner}", 0, 0, 0, ()
+
+    if all_test_pkgs and running_test_pkgs >= all_test_pkgs and not has_proved_rows:
+        scope_name: Literal["full", "affected", "nothing"] = "full"
+        scope_pkgs: tuple[str, ...] = ()
+    elif not running_test_pkgs:
+        scope_name = "nothing"
+        scope_pkgs = ()
+    else:
+        scope_name = "affected"
+        scope_pkgs = tuple(sorted(running_test_pkgs))
+
+    # Item-level selection (populates RunPlan so pytest shards never re-fetch).
+    selected_by_step: dict[str, tuple[str, ...]] = {}
+    skipped_fps_by_step: dict[str, dict[str, str]] = {}
+    flat_skipped_fps: dict[str, str] = {}
+    selected_all: set[str] = set()
+    note = ""
+    if leg_items_by_step:
+        if not policy.use_proved:
+            for step_name, by_suite in leg_items_by_step.items():
+                step_sel = sorted(
+                    {
+                        item
+                        for sp, suite_items in by_suite.items()
+                        if sp in running_test_pkgs
+                        for item in suite_items
+                    }
+                )
+                if step_sel:
+                    selected_by_step[step_name] = tuple(step_sel)
+                    selected_all.update(step_sel)
+            note = (
+                "workflow_dispatch runs full gate"
+                if active_run is not None and active_run.event == "workflow_dispatch"
+                else ""
+            )
+        else:
+            suite_by_path = {suite.path: suite for suite in leg_suites}
+            local_os_family = current_platform().os_family
+            same_os = target_platform.os_family == local_os_family
+            file_cache: dict[str, str] = {}
+            dir_cache: dict[str, str] = {}
+            for step_name, by_suite in leg_items_by_step.items():
+                step_selected: set[str] = set()
+                step_fps: dict[str, str] = {}
+                selectable: list[str] = []
+                for suite_path, suite_items in by_suite.items():
+                    if not suite_items:
+                        continue
+                    if (
+                        unit_id(step_name, suite_path) in skipped_units
+                        and suite_path not in woke_by_readset
+                    ):
+                        continue
+                    suite = suite_by_path.get(suite_path)
+                    if (
+                        suite is not None
+                        and suite.test_selection == "on"
+                        and suite_path not in escaped
+                    ):
+                        selectable.extend(suite_items)
+                    else:
+                        step_selected.update(suite_items)
+                if selectable:
+                    sel, why = shadow_select_items(
+                        root,
+                        selectable,
+                        step=step_name,
+                        run=leg_run,
+                        store=store,
+                        exact_image=False,
+                        platform=target_platform,
+                        check_missing_dists=same_os,
+                        extra_bases=policy.extra_bases,
+                        file_cache=file_cache,
+                        dir_cache=dir_cache,
+                        installed_dists=installed_dists,
+                    )
+                    if why:
+                        step_selected.update(selectable)
+                    else:
+                        step_selected.update(sel.selected)
+                        for item in sel.skipped:
+                            if item in sel.fingerprints:
+                                step_fps[item] = sel.fingerprints[item]
+                                flat_skipped_fps[item] = sel.fingerprints[item]
+                if step_selected:
+                    ordered_step = tuple(sorted(step_selected))
+                    selected_by_step[step_name] = ordered_step
+                    selected_all.update(ordered_step)
+                if step_fps:
+                    skipped_fps_by_step[step_name] = step_fps
+
+    selected_tuple = tuple(sorted(selected_all))
+    extra_items: set[str] = set()
+    if max_shards > 1 and leg_items_by_step:
+        for provider_name, provider in sorted(extra_item_providers.items()):
+            try:
+                found_extra = provider(
+                    root,
+                    leg=leg,
+                    suites=leg_suites,
+                    selected=frozenset(selected_tuple),
+                    skipped_fingerprints=flat_skipped_fps,
+                    scope=scope_name,
+                    scope_packages=scope_pkgs,
+                    run=active_run,
+                    extra_bases=policy.extra_bases,
+                )
+            except Exception as error:
+                print(
+                    f"  plan: {leg}: extra-items provider {provider_name}"
+                    f" failed ({error})"
+                )
+                continue
+            extra_items.update(item for item in found_extra if item not in selected_all)
+
+    sizing_items = (
+        tuple(sorted(selected_all | extra_items)) if extra_items else selected_tuple
+    )
+    sizing_suites = {
+        s.path
+        for s in leg_suites
+        if any(item.startswith(f"{s.path}/") for item in sizing_items)
+    }
+    tool_pkgs = tuple(sorted(set(scope_pkgs) | sizing_suites))
+
+    durations: dict[str, float] = {}
+    dur_head = 0.0
+    dur_rows: tuple[str, ...] = ()
+    dur_loaded = False
+    if load_durations and before_time is not None and leg_items_by_step:
+        loaded, dur_head, dur_rows, dur_why = read_durations(
+            root, leg, before=before_time
+        )
+        durations = dict(loaded)
+        dur_loaded = not dur_why
+
+    if max_shards > 1 and leg_items_by_step:
+        reading = measured.get((runner, version))
+        count = shards_for_selection(
+            sizing_items,
+            leg_all_items,
+            durations,
+            max_shards=max_shards,
+            fixed=reading.fixed if reading is not None and reading.enough else 0.0,
+            other=reading.other if reading is not None and reading.enough else 0.0,
+            speed=reading.speed if reading is not None and reading.enough else 0.0,
+        )
+    else:
+        count = max(1, max_shards)
+
+    full_leg_paths = tuple(sorted(leg_pkg_paths))
+    active_pkg_paths = (
+        tool_pkgs
+        if scope_name == "affected"
+        else (() if scope_name == "nothing" else full_leg_paths)
+    )
+    leg_tools, skip_native = leg_tool_subset(root, active_pkg_paths)
+
+    plan = LegPlan(
+        leg=leg,
+        runner=runner,
+        version=version,
+        shards=count,
+        scope=scope_name,
+        packages=scope_pkgs,
+        skip_units=tuple(sorted(skipped_units)),
+        proving_branch=proving_branch,
+        selected_items=selected_by_step,
+        skipped_fingerprints=skipped_fps_by_step,
+        durations=durations,
+        duration_head=dur_head,
+        duration_rows=dur_rows,
+        durations_loaded=dur_loaded,
+        sync_tools=tuple(leg_tools),
+        skip_native_sync=skip_native,
+    )
+    return (
+        plan,
+        note,
+        len(selected_tuple),
+        len(leg_all_items),
+        len(extra_items),
+        tool_pkgs,
+    )
+
+
+def _build_matrix_from_legs(
+    active_runners: Sequence[str],
+    versions: Sequence[str],
+    leg_plans: Mapping[str, LegPlan],
+    *,
+    runner_labels: Mapping[str, tuple[str, ...]],
+    degraded_str: str,
+    pr_affected_active: bool,
+) -> dict[str, Any]:
+    """Assemble the Actions/GitLab matrix dict from planned `LegPlan` entries."""
+    from livery.workshop._ci_generate import _PYTHON_AXIS
+
+    include_entries: list[dict[str, Any]] = []
+    for runner in active_runners:
+        for version in versions:
+            leg = f"test-{runner}-{version}"
+            lp = leg_plans.get(leg)
+            if lp is None:
+                continue
+            count = max(1, lp.shards)
+            pinned_scope_val = (
+                ""
+                if lp.scope == "full" and not pr_affected_active and count <= 1
+                else _encode_pinned_scope(lp.scope, lp.packages)
+            )
+            shard_labels = (
+                [""]
+                if count <= 1
+                else [str(Shard(idx, count)) for idx in range(1, count + 1)]
+            )
+            labels = resolve_runner_labels(runner, runner_labels)
+            for shard_str in shard_labels:
+                label_str = (
+                    f"test ({runner}, {version}, {shard_str})"
+                    if shard_str
+                    else f"test ({runner}, {version})"
+                )
+                entry: dict[str, Any] = {
+                    "label": label_str,
+                    "os": runner,
+                    "runs_on": labels[0] if len(labels) == 1 else list(labels),
+                }
+                entry[_PYTHON_AXIS] = version
+                entry["shard"] = shard_str
+                entry["scope"] = pinned_scope_val
+                entry["degraded"] = degraded_str
+                entry["sync_tools"] = ",".join(lp.sync_tools)
+                entry["skip_native_sync"] = "1" if lp.skip_native_sync else ""
+                include_entries.append(entry)
+    return {"include": include_entries}
+
+
+def plan_run(
+    graph: RepositoryGraph,
+    tree: str,
+    proved: StateStore | None,
+    policy: RunPolicy,
+    *,
+    root: Path | None = None,
+    run: RunContext | None = None,
+    trigger: str = "pull-request",
+) -> RunPlan:
+    """Compute one authoritative `RunPlan` for any event (pre-main or post-main).
+
+    Differentiates desk, PR, merge-queue batch, ``main`` push, and ``audit``
+    exclusively through *policy*.
+    """
+    from livery.workshop._graph import affected_from_paths
+
+    ws_root = root if root is not None else graph.root
+    if ws_root is None:
+        fail("plan_run requires a workspace root on graph.root or root=")
+    runners, opt_runners, configured, runner_labels, include_runs_on, ci = (
+        _configured_runner_plan(ws_root, run)
+    )
+    versions = gate_pythons(ws_root)
+    primary_runner = runners[0]
+    placeholder_matrix = _placeholder_entry(
+        primary_runner,
+        versions[0],
+        runner_labels=runner_labels,
+        include_runs_on=include_runs_on,
+    )
+    has_docs = _has_contributed_docs(ws_root)
+    packages = graph.packages
+    for pkg in packages:
+        if pkg.runners:
+            effective_package_runners(pkg, ci)
+        if pkg.test_routes:
+            validate_package_test_routes(pkg, ci)
+
+    degraded_skipped: tuple[DegradedRunner, ...] = ()
+    if policy.allow_degrade:
+        degraded = active_degraded_runners(ws_root)
+        if degraded:
+            runners, default_skipped = apply_degraded_runners(runners, degraded)
+            degraded_names = {entry.runner for entry in degraded}
+            opt_skipped = tuple(
+                entry for entry in degraded if entry.runner in set(opt_runners)
+            )
+            opt_runners = [r for r in opt_runners if r not in degraded_names]
+            degraded_skipped = (*default_skipped, *opt_skipped)
+            primary_runner = runners[0]
+            for deg in degraded_skipped:
+                print(
+                    f"WARNING: degraded mode — skipping {deg.runner}"
+                    f" until {deg.format_expiry()} ({SKIP_RUNNERS_VAR})"
+                )
+    elif run is not None and run.event in ("schedule", "workflow_dispatch"):
+        degraded = active_degraded_runners(ws_root)
+        if degraded:
+            names = ", ".join(entry.runner for entry in degraded)
+            print(
+                f"  plan: ignoring degraded mode on {run.event} run"
+                f" ({SKIP_RUNNERS_VAR}: {names})"
+            )
+
+    run_id = run.run_id if run is not None else ""
+    skipped_names = tuple(entry.runner for entry in degraded_skipped)
+
+    # Proved main push early-out: unified plan_run returns 0 check legs when
+    # the HEAD tree is already proved green and non-degraded across expected legs.
+    if policy.use_proved and run is not None and is_main_push(run):
+        from livery.workshop._proved import is_tree_proved
+
+        expected_main_legs = main_expected_legs(ws_root)
+        if expected_main_legs and is_tree_proved(
+            ws_root,
+            tree,
+            expected_legs=expected_main_legs,
+            store=proved,
+            fetch=policy.fetch_reads,
+        ):
+            return RunPlan(
+                tree=tree,
+                run_id=run_id,
+                scope="nothing",
+                tier="verified",
+                reason=f"tree {tree[:12]} already proved on all expected legs",
+                run_static=False,
+                run_docs=has_docs,
+                run_test=False,
+                skip_check=True,
+                skip_docs=not has_docs,
+                matrix=placeholder_matrix,
+                shards={},
+                degraded_runners=skipped_names,
+            )
+
+    # Classification for diff-based narrowing (only when enabled AND diff exists).
+    narrowing: _ChangeClassification | None = None
+    pr_changed_paths: tuple[str, ...] = (
+        policy.changed_paths if policy.changed_paths is not None else ()
+    )
+    pr_affected_paths: frozenset[str] | None = None
+    if policy.use_diff_narrowing and policy.changed_paths is not None:
+        narrowing = _classify_changes(
+            ws_root,
+            packages,
+            policy.changed_paths,
+            before=policy.before_ref,
+            store=proved,
+            fetch_reads=policy.fetch_reads,
+        )
+        if narrowing.skip_check:
+            skip_docs = narrowing.skip_docs
+            run_docs = has_docs and not skip_docs
+            return RunPlan(
+                tree=tree,
+                run_id=run_id,
+                scope="nothing",
+                tier="no-check",
+                reason=narrowing.reason,
+                run_static=False,
+                run_docs=run_docs,
+                run_test=False,
+                skip_check=True,
+                skip_docs=skip_docs,
+                matrix=placeholder_matrix,
+                shards={},
+                degraded_runners=skipped_names,
+            )
+        if narrowing.skip_test:
+            skip_docs = narrowing.skip_docs
+            run_docs = has_docs and not skip_docs
+            return RunPlan(
+                tree=tree,
+                run_id=run_id,
+                scope="affected",
+                tier=narrowing.tier,
+                reason=narrowing.reason,
+                run_static=True,
+                run_docs=run_docs,
+                run_test=False,
+                skip_check=False,
+                skip_docs=skip_docs,
+                matrix=placeholder_matrix,
+                shards={},
+                degraded_runners=skipped_names,
+            )
+        aff = affected_from_paths(
+            ws_root,
+            packages,
+            policy.changed_paths,
+            before=policy.before_ref,
+        )
+        if aff is not None:
+            pr_affected_paths = frozenset(
+                {pkg.path for pkg in aff.packages} | set(aff.examples)
+            )
+    if (
+        policy.use_diff_narrowing
+        and pr_affected_paths is None
+        and run is not None
+        and run.event == "pull_request"
+    ):
+        pr_affected_paths = _pr_affected_package_paths(ws_root, packages, run)
+
+    skip_docs = narrowing.skip_docs if narrowing is not None else False
+    run_docs = has_docs and not skip_docs
+    tier = narrowing.tier if narrowing is not None else "full"
+
+    # Per-package runner scoping (Faults 1 & 2): independent of affected-legs!
+    ws_suite = workspace_suite(ws_root)
+    suites = (*packages, ws_suite) if ws_suite is not None else packages
+
+    targeted_defaults: set[str] = set()
+    if packages or ws_suite is not None:
+        for pkg in packages:
+            for r in _package_runners_for_policy(
+                pkg,
+                ci,
+                primary_runner=primary_runner,
+                platform_neutral_mode=policy.platform_neutral_mode,
+            ):
+                if r in runners:
+                    targeted_defaults.add(r)
+        if ws_suite is not None:
+            ws_needed = pr_affected_paths is None or ws_suite.path in pr_affected_paths
+            if ws_needed:
+                for r in package_all_runners(ws_suite, ci):
+                    if r in runners:
+                        targeted_defaults.add(r)
+    else:
+        targeted_defaults.update(runners)
+
+    candidate_runners = [r for r in runners if r in targeted_defaults]
+    if not candidate_runners and runners:
+        candidate_runners = [primary_runner]
+    if (
+        narrowing is not None
+        and narrowing.single_runner
+        and (len(candidate_runners) > 1 or configured.get(primary_runner, 1) > 1)
+    ):
+        candidate_runners = [primary_runner]
+        tier = "platform-neutral"
+
+    has_split = any(
+        configured.get(runner, 1) > 1 for runner in (*candidate_runners, *opt_runners)
+    )
+    items_by_step: dict[str, dict[str, tuple[str, ...]]] = {}
+    has_test_routes = any(pkg.test_routes for pkg in packages)
+    collect_items = (
+        has_split or (bool(opt_runners) and has_test_routes) or policy.use_proved
+    )
+    if collect_items:
+        listers = answer(ws_root, TEST_ITEMS)
+        for step_name, lister in sorted(listers.items()):
+            by_suite: dict[str, tuple[str, ...]] = {}
+            for suite in suites:
+                found_items = tuple(sorted(lister(suite)))
+                if found_items:
+                    by_suite[suite.path] = found_items
+            if by_suite:
+                items_by_step[step_name] = by_suite
+
+    needs_snapshot = (
+        bool(opt_runners) or policy.use_proved or (has_split and bool(items_by_step))
+    )
+    extra_item_providers = (
+        answer(ws_root, LEG_EXTRA_ITEMS) if has_split and items_by_step else {}
+    )
+    snapshot_ctx = (
+        git.remote_snapshot(
+            state_store(ws_root) if proved is None else proved,
+            fetch=_prefetch_prefixes(
+                [*candidate_runners, *opt_runners],
+                versions,
+                run,
+                extra_bases=policy.extra_bases,
+                extra_part_namespaces=tuple(sorted(extra_item_providers)),
+            ),
+        )
+        if needs_snapshot
+        else nullcontext()
+    )
+
+    escaped: frozenset[str] = frozenset()
+    active_runners: list[str] = list(candidate_runners)
+    leg_plans: dict[str, LegPlan] = {}
+    planned_shards: dict[str, int] = {}
+    static_skip_units: tuple[str, ...] = ()
+    static_proving_branch = ""
+    run_static = True
+
+    opt_affected_paths = (
+        pr_affected_paths
+        if pr_affected_paths is not None
+        else (
+            _pr_affected_package_paths(ws_root, packages, run)
+            if opt_runners and run is not None and run.event == "pull_request"
+            else None
+        )
+    )
+    with snapshot_ctx:
+        if collect_items and items_by_step and policy.use_proved:
+            escaped, _escaped_why = active_escaped_packages(ws_root, store=proved)
+        installed_dists = (
+            _installed_distributions() if collect_items and items_by_step else None
+        )
+
+        # Evaluate optional runners (must pass explicit runner/route/proof checks).
+        for opt_runner in opt_runners:
+            leg_pkgs = tuple(
+                pkg for pkg in packages if opt_runner in package_all_runners(pkg, ci)
+            )
+            test_only_paths = frozenset(
+                pkg.path
+                for pkg in leg_pkgs
+                if opt_runner not in effective_package_runners(pkg, ci)
+                and opt_runner in package_test_route_runners(pkg)
+            )
+            needed_any = False
+            for version in versions:
+                needed, reason = _optional_runner_needed(
+                    ws_root,
+                    runner=opt_runner,
+                    version=version,
+                    all_packages=packages,
+                    leg_packages=leg_pkgs,
+                    test_only_paths=test_only_paths,
+                    items_by_step=items_by_step,
+                    ci=ci,
+                    escaped=escaped,
+                    installed_dists=installed_dists,
+                    pr_affected_paths=opt_affected_paths,
+                    run=run,
+                    trigger=trigger,
+                    store=proved,
+                    extra_bases=policy.extra_bases,
+                )
+                if needed:
+                    needed_any = True
+                else:
+                    print(f"  plan: test-{opt_runner}-{version}: {reason}; omitted")
+            if needed_any and opt_runner not in active_runners:
+                active_runners.append(opt_runner)
+
+        active_platforms = [
+            (runner, version) for runner in active_runners for version in versions
+        ]
+        measured = (
+            _balance_readings(ws_root, store=proved, platforms=active_platforms)
+            if has_split and items_by_step
+            else {}
+        )
+        before_time = checkout_time(ws_root) if has_split and items_by_step else None
+
+        specs: list[tuple[str, str, int, str]] = []
+        for runner in active_runners:
+            max_shards = 1 if tier == "platform-neutral" else configured.get(runner, 1)
+            for version in versions:
+                specs.append((runner, version, max_shards, f"test-{runner}-{version}"))
+
+        resolved_root: Path = ws_root
+
+        def _eval_one(
+            spec: tuple[str, str, int, str],
+        ) -> tuple[str, LegPlan | None, str, int, int, int, int]:
+            runner, version, max_shards, leg = spec
+            lp, note, sel_count, total_items, extra_count, _tools = _evaluate_leg_plan(
+                resolved_root,
+                leg=leg,
+                runner=runner,
+                version=version,
+                max_shards=max_shards,
+                packages=packages,
+                ws_suite=ws_suite,
+                suites=suites,
+                items_by_step=items_by_step,
+                extra_item_providers=extra_item_providers,
+                ci=ci,
+                primary_runner=primary_runner,
+                policy=policy,
+                escaped=escaped,
+                installed_dists=installed_dists,
+                active_run=run,
+                trigger=trigger,
+                store=proved,
+                measured=measured,
+                before_time=before_time,
+                pr_affected_paths=pr_affected_paths,
+                changed_paths=pr_changed_paths,
+                load_durations=has_split and bool(items_by_step),
+            )
+            return leg, lp, note, sel_count, total_items, extra_count, max_shards
+
+        if len(specs) > 1:
+            with ThreadPoolExecutor(max_workers=len(specs)) as pool:
+                futures = [
+                    pool.submit(copy_context().run, _eval_one, spec) for spec in specs
+                ]
+                results = [future.result() for future in futures]
+        else:
+            results = [_eval_one(spec) for spec in specs]
+
+        for leg, lp, note, sel_count, total_items, extra_count, max_shards in results:
+            if lp is None:
+                print(f"  plan: {leg}: {note}; omitted")
+                continue
+            leg_plans[leg] = lp
+            planned_shards[leg] = lp.shards
+            extra_note = f" (+{extra_count} extra)" if extra_count else ""
+            suffix = f" ({note})" if note else ""
+            print(
+                f"  plan: {leg}: {sel_count} of {total_items} item(s)"
+                f" selected{extra_note} -> {lp.shards} of {max_shards} shard(s){suffix}"
+            )
+
+        # Evaluate static skip units when proved rows exist.
+        if policy.use_proved and run is not None:
+            from livery.workshop._phases import PhaseContext
+            from livery.workshop._quality import _candidate_units
+
+            static_ctx = PhaseContext(
+                root=ws_root,
+                packages=packages,
+                trigger=trigger,
+                shard=ONE,
+            )
+            static_cands = _candidate_units(static_ctx, role="static")
+            if static_cands:
+                plat = current_platform(f"test-{primary_runner}-{versions[-1]}")
+                primary_rows, branch_rows, _s_why = lookup_proved_rows_for_decision(
+                    ws_root,
+                    run=run,
+                    platform=plat,
+                    platform_independent_steps=frozenset(
+                        rec.name
+                        for rec, _ in static_cands
+                        if getattr(rec, "platform_independent", False)
+                    ),
+                    store=proved,
+                    extra_bases=policy.extra_bases,
+                )
+                if primary_rows or branch_rows:
+                    s_dec = decide_units(
+                        static_ctx,
+                        candidate_units=static_cands,
+                        primary_rows=primary_rows,
+                        branch_rows=branch_rows,
+                        platform=plat,
+                        exact_image=False,
+                    )
+                    static_skip_units = tuple(sorted(s_dec.proved))
+                    if s_dec.copied:
+                        static_proving_branch = next(
+                            (
+                                obs.branch
+                                for obs in s_dec.copied
+                                if obs.branch and obs.branch != PROVED_MAIN
+                            ),
+                            "",
+                        )
+                    if not s_dec.running:
+                        run_static = False
+
+    # Clamp total matrix jobs to GitHub Actions' 256-job cap.
+    kept_runners = [
+        r for r in active_runners if any(lp.runner == r for lp in leg_plans.values())
+    ]
+    if leg_plans:
+        leg_counts = {(lp.runner, lp.version): lp.shards for lp in leg_plans.values()}
+        before_total = sum(
+            max(1, leg_counts.get((runner, version), 1))
+            for runner in kept_runners
+            for version in versions
+        )
+        leg_counts, clamped_changes = _clamp_matrix_shards(
+            kept_runners, versions, leg_counts
+        )
+        if clamped_changes:
+            for (runner, version), count in leg_counts.items():
+                leg = f"test-{runner}-{version}"
+                if leg in leg_plans:
+                    leg_plans[leg] = dataclasses.replace(leg_plans[leg], shards=count)
+                    planned_shards[leg] = count
+            after_total = sum(leg_counts.values())
+            print(
+                f"  plan: clamped test matrix from {before_total} to {after_total}"
+                f" job(s) (limit {MAX_GITHUB_MATRIX_JOBS}):"
+                f" {', '.join(clamped_changes)}"
+            )
+
+    run_test = bool(leg_plans)
+    if not run_test and not run_static:
+        plan_scope: Literal["full", "affected", "nothing"] = "nothing"
+        matrix = placeholder_matrix
+    elif run_test:
+        plan_scope = (
+            "affected"
+            if any(lp.scope == "affected" for lp in leg_plans.values())
+            else "full"
+        )
+        matrix = _build_matrix_from_legs(
+            kept_runners,
+            versions,
+            leg_plans,
+            runner_labels=runner_labels,
+            degraded_str=",".join(skipped_names),
+            pr_affected_active=pr_affected_paths is not None,
+        )
+    else:
+        plan_scope = "affected"
+        matrix = placeholder_matrix
+
+    return RunPlan(
+        tree=tree,
+        run_id=run_id,
+        scope=plan_scope,
+        tier=tier if (run_test or run_static) else "no-check",
+        reason=narrowing.reason if narrowing is not None else "",
+        run_static=run_static,
+        run_docs=run_docs,
+        run_test=run_test,
+        skip_check=not (run_static or run_test),
+        skip_docs=skip_docs,
+        static_skip_units=static_skip_units,
+        static_proving_branch=static_proving_branch,
+        legs=leg_plans,
+        matrix=matrix,
+        shards=planned_shards,
+        escaped_packages=tuple(sorted(escaped)),
+        degraded_runners=skipped_names,
+    )
+
+
+def _policy_for_run(
+    root: Path,
+    packages: tuple[Package, ...],
+    active_run: RunContext | None,
+    *,
+    store: StateStore | None,
+    batch_prov: BatchProvenance | None,
+) -> tuple[RunPolicy, _ChangeClassification | None, tuple[str, ...]]:
+    """Derive `RunPolicy` for an active CI run (PR, queue, main, or audit)."""
+    from livery.workshop._quality import affected_legs
+
+    is_audit_or_dispatch = active_run is not None and active_run.event in (
+        "schedule",
+        "workflow_dispatch",
+    )
+    pn_mode: PlatformNeutralMode = "all" if is_audit_or_dispatch else "primary"
+    allow_degrade = active_run is not None and is_degradable_run(
+        active_run.event, active_run.ref
+    )
+    mc_policy = main_check_policy(root)
+    use_proved = not is_audit_or_dispatch and not (
+        active_run is not None and is_main_push(active_run) and mc_policy == "always"
+    )
+    use_diff = affected_legs(root)
+    run_branch = (
+        active_run.head_ref or active_run.ref.removeprefix("refs/heads/")
+        if active_run is not None
+        else ""
+    )
+    is_queue_push = (
+        active_run is not None
+        and active_run.event == "push"
+        and not active_run.is_fork_pr
+        and is_queue_branch(run_branch)
+    )
+    extra_bases = batch_prov.lookup_bases() if batch_prov is not None else ()
+    changed_paths: tuple[str, ...] | None = None
+    before_ref = ""
+    narrowing: _ChangeClassification | None = None
+    raw_changed: tuple[str, ...] = ()
+
+    if is_queue_push and batch_prov is not None and batch_prov.base_sha:
+        raw_q = _queue_changed_paths(root, batch_prov.base_sha)
+        if raw_q is not None:
+            raw_changed = tuple(p for p in raw_q if not p.startswith(".workshop/"))
+            changed_paths = raw_changed
+            before_ref = batch_prov.base_sha
+    elif (
+        active_run is not None
+        and active_run.event == "pull_request"
+        and active_run.base_ref
+    ):
+        base = active_run.base_ref
+        paths_ok = False
+        paths: tuple[str, ...] = ()
+        try:
+            paths = tuple(
+                p
+                for p in git.changed_paths(root, base)
+                if not p.startswith(".workshop/")
+            )
+            paths_ok = True
+        except git.GitError:
+            try:
+                git.fetch(root)
+                paths = tuple(
+                    p
+                    for p in git.changed_paths(root, base)
+                    if not p.startswith(".workshop/")
+                )
+                paths_ok = True
+            except git.GitError as error:
+                if use_diff:
+                    print(
+                        f"  plan: no diff against origin/{base} ({error}); full matrix"
+                    )
+        if paths_ok:
+            raw_changed = paths
+            changed_paths = paths
+            try:
+                before_ref = git.merge_base(root, base)
+            except git.GitError:
+                before_ref = ""
+
+    policy = RunPolicy(
+        platform_neutral_mode=pn_mode,
+        use_proved=use_proved,
+        use_diff_narrowing=use_diff,
+        allow_degrade=allow_degrade,
+        main_check=mc_policy,
+        changed_paths=changed_paths,
+        before_ref=before_ref,
+        extra_bases=extra_bases,
+        fetch_reads=store is None,
+    )
+    return policy, narrowing, raw_changed
+
+
+def plan_ci(
+    root: Path,
+    *,
+    trigger: str = "pull-request",
+    run: RunContext | None = None,
+    output: Path | None = None,
+    emit_gitlab_child: Path | None = None,
+    store: StateStore | None = None,
+    record: bool = True,
+    read_only: bool = False,
+) -> tuple[dict[str, Any], dict[str, int]]:
+    """Plan ``static`` / ``docs`` / ``test`` jobs, tool subsets, and ``plan-meta``."""
+    from livery.workshop._graph import build_repository_graph
+
+    active_run = run_context() if run is None else run
+    runners, _opt_runners, _configured, runner_labels, include_runs_on, _ci = (
+        _configured_runner_plan(root, active_run)
+    )
+    versions = gate_pythons(root)
+    expected_legs = main_expected_legs(root)
+    placeholder_matrix = _placeholder_entry(
+        runners[0],
+        versions[0],
+        runner_labels=runner_labels,
+        include_runs_on=include_runs_on,
+    )
+    has_docs = _has_contributed_docs(root)
+
+    def _finish(
+        matrix_val: dict[str, Any],
+        counts_val: dict[str, int],
+        *,
+        run_static: bool,
+        run_docs: bool,
+        run_test: bool,
+    ) -> tuple[dict[str, Any], dict[str, int]]:
+        if emit_gitlab_child is not None:
+            _emit_gitlab_child_pipeline(
+                root,
+                emit_gitlab_child,
+                matrix=matrix_val,
+                run_static=run_static,
+                run_docs=run_docs,
+                run_test=run_test,
+                runner_labels=runner_labels,
+                primary_runner=runners[0],
+                primary_py=versions[-1],
+            )
+        return matrix_val, counts_val
+
+    early_out = _try_verified_main_early_out(
+        root,
+        active_run=active_run,
+        expected_legs=expected_legs,
+        placeholder_matrix=placeholder_matrix,
+        output=output,
+        store=store,
+        record=record,
+        read_only=read_only,
+    )
+    if early_out is not None:
+        return _finish(
+            early_out[0],
+            early_out[1],
+            run_static=False,
+            run_docs=has_docs,
+            run_test=False,
+        )
+
+    queue_early_out = _try_verified_queue_early_out(
+        root,
+        active_run=active_run,
+        expected_legs=expected_legs,
+        placeholder_matrix=placeholder_matrix,
+        output=output,
+        store=store,
+        record=record,
+    )
+    if queue_early_out is not None:
+        return _finish(
+            queue_early_out[0],
+            queue_early_out[1],
+            run_static=False,
+            run_docs=False,
+            run_test=False,
+        )
+
+    packages = discover_packages(root)
+    run_branch = (
+        active_run.head_ref or active_run.ref.removeprefix("refs/heads/")
+        if active_run is not None
+        else ""
+    )
+    is_queue_push = (
+        active_run is not None
+        and active_run.event == "push"
+        and not active_run.is_fork_pr
+        and is_queue_branch(run_branch)
+    )
+    batch_prov: BatchProvenance | None = None
+    if is_queue_push:
+        target_store = state_store(root) if store is None else store
+        with git.remote_snapshot(target_store, fetch=(QUEUE_BATCHES.name,)):
+            prov, prov_why = read_batch_provenance(root, run_branch, store=target_store)
+        if not prov_why and prov is not None:
+            batch_prov = prov
+
+    policy, _narrowing, _raw_changed = _policy_for_run(
+        root, packages, active_run, store=store, batch_prov=batch_prov
+    )
+    graph = build_repository_graph(root, packages)
+    tree_id = head_tree_id(root)
+    plan = plan_run(
+        graph,
+        tree_id,
+        store,
+        policy,
+        root=root,
+        run=active_run,
+        trigger=trigger,
+    )
+
+    if plan.tier in ("no-check", "platform-neutral") or plan.skip_docs:
+        subject = "queue batch" if is_queue_push else "PR"
+        if plan.skip_check:
+            skipped = "static, test, and docs" if plan.skip_docs else "static and test"
+            print(f"  plan: {plan.tier} {subject} ({plan.reason}); skipping {skipped}")
+        elif not plan.run_test:
+            skipped = "test and docs" if plan.skip_docs else "test"
+            print(f"  plan: static-only {subject} ({plan.reason}); skipping {skipped}")
+        elif plan.tier == "platform-neutral":
+            print(
+                f"  plan: {plan.tier} {subject} ({plan.reason});"
+                f" running {runners[0]} alone (1 shard)"
+            )
+
+    if record:
+        planned_scopes = {
+            leg: {"scope": lp.scope, "packages": list(lp.packages)}
+            for leg, lp in plan.legs.items()
+            if lp.shards > 1
+        }
+        narrowed_tier = (
+            plan.tier
+            if (
+                plan.tier in ("no-check", "platform-neutral")
+                or plan.skip_check
+                or plan.skip_docs
+                or not plan.run_test
+            )
+            else ""
+        )
+        write_plan_meta(
+            root,
+            active_run.run_id if active_run is not None else "",
+            dict(plan.shards),
+            scopes=planned_scopes or None,
+            narrowed_tier=narrowed_tier,
+            narrowed_tree=tree_id if narrowed_tier else "",
+            skip_check=plan.skip_check,
+            skip_docs=plan.skip_docs,
+            run_static=plan.run_static,
+            run_docs=plan.run_docs,
+            run_test=plan.run_test,
+            degraded_runners=plan.degraded_runners or None,
+            degraded_tree=tree_id if plan.degraded_runners else "",
+        )
+        write_run_plan(root, plan)
+
+    _write_plan_output(
+        output,
+        plan.matrix,
+        run_static=plan.run_static,
+        run_docs=plan.run_docs,
+        run_test=plan.run_test,
+    )
+    return _finish(
+        plan.matrix,
+        dict(plan.shards),
+        run_static=plan.run_static,
+        run_docs=plan.run_docs,
+        run_test=plan.run_test,
+    )
+
+
+__all__ = [
+    "LEGACY_RUN_PLAN_FILE",
+    "MAX_GITHUB_MATRIX_JOBS",
+    "RUN_PLAN_FILE",
+    "LegPlan",
+    "RunPlan",
+    "RunPolicy",
+    "main_expected_legs",
+    "plan_ci",
+    "plan_run",
+    "promote_main_from_proved_tree",
+    "read_run_plan",
+    "write_run_plan",
+]

@@ -142,7 +142,6 @@ class BatchState:
             earlier speculative train branches and their member branches).
         flaky_retried: Whether a bounded flaky rerun was already triggered.
         created_at: ISO-8601 UTC timestamp when the batch started.
-        every_runner: Whether any batch member carries ``ci:every-runner``.
         pushed: Whether ``branch`` was pushed to the forge remote (False when a
             speculative slot's synthesized tree was already proved in
             ``proved/trees`` and skipped pushing a CI branch).
@@ -159,7 +158,6 @@ class BatchState:
     extra_bases: tuple[str, ...] = ()
     flaky_retried: bool = False
     created_at: str = ""
-    every_runner: bool = False
     pushed: bool = True
 
     @property
@@ -193,8 +191,6 @@ class BatchState:
             "status": self.status,
             "tip_sha": self.tip_sha,
         }
-        if self.every_runner:
-            payload["every_runner"] = True
         if not self.pushed:
             payload["pushed"] = False
         return payload
@@ -243,7 +239,6 @@ class BatchState:
             extra_bases=extra_bases,
             flaky_retried=bool(data.get("flaky_retried", False)),
             created_at=str(data.get("created_at", "") or "").strip(),
-            every_runner=bool(data.get("every_runner", False)),
             pushed=bool(data.get("pushed", True)),
         )
 
@@ -525,7 +520,6 @@ def batch_provenance_for(batch: BatchState) -> BatchProvenance:
         extra_bases=batch.extra_bases,
         expected_trees=batch.expected_trees,
         when=batch.created_at or datetime.now(UTC).isoformat(timespec="seconds"),
-        every_runner=batch.every_runner,
     )
 
 

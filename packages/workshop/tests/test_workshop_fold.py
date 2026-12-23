@@ -695,14 +695,6 @@ def test_the_matrix_s_sharded_platform_folds_and_the_folded_ref_counts_as_presen
     # The folded ref stands for the platform the matrix splits.
     _fold.fold_run(work, RUN, folders=FOLDERS)
     assert capsys.readouterr().out == f"  fold: {WINDOWS}: already folded, 2 shard(s)\n"
-    # A pull request's matrix is the pull request's: no shards there.
-    _contract(
-        work,
-        'shards = { "windows-latest" = 2 }\npull-request-runners = ["ubuntu-latest"]\n'
-        "pull-request-shards = {}",
-    )
-    pull = _ci_context.RunContext("gitea", "1013", "pull_request", "refs/pull/3/merge")
-    assert _fold.expected_shards(work, pull) == {}
     assert _fold.expected_shards(work, RUN) == {WINDOWS: (WIN1, WIN2)}
 
 

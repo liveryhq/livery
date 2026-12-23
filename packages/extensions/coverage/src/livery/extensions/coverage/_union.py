@@ -66,32 +66,30 @@ def _platform_neutral_planned_legs(root: Path, run: RunContext) -> set[str] | No
 def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
     """The check legs the gate produces, and the ones *run*'s event runs.
 
-    A pull request runs the legs ``[ci] pull-request-runners`` names,
-    the first runner's alone while that key is absent, unless it
-    carries [livery.workshop.EVERY_RUNNER_LABEL][]; when ``plan-meta/plan.json``
-    narrowed the pull request to platform-neutral packages, only the
-    planned single-runner legs are due. Optional runner legs targeted by
-    at least one package belong to *every* (so absent optional legs carry
-    from the records) and join *due* whenever ``plan-meta/plan.json`` planned
-    them. On pull requests, runners bypassed via degraded mode
-    (``LIVERY_SKIP_RUNNERS`` or recorded in ``plan-meta/plan.json``) are
-    excluded from *due* while remaining in *every* so coverage carries
-    their suites from the records. Every other event runs them all. Both
-    empty without a root contract, as a test workspace may be.
+    Every event starts from ``check_legs(root)`` plus any targeted optional
+    runner legs. When ``plan-meta/plan.json`` recorded the legs planned for
+    this run (via ``plan_run``), *due* is restricted to those planned legs
+    so any leg omitted by per-package ``[ci] runners``, ``platform-neutral``,
+    or already-proved checks is carried from the records. Without a plan
+    record on a non-audit, non-dispatch run, workspaces whose packages are
+    all ``platform-neutral`` expect only the primary runner's leg. On
+    degradable runs, bypassed runners (``LIVERY_SKIP_RUNNERS`` or recorded
+    in ``plan-meta/plan.json``) are excluded from *due* while remaining in
+    *every* so coverage carries their suites from the records. Both empty
+    without a root contract, as a test workspace may be.
     """
     from livery.workshop import (
-        EVERY_RUNNER_LABEL,
         active_degraded_runners,
         allowed_runners,
         check_legs,
         discover_packages,
         head_tree_id,
         is_degradable_run,
-        is_queue_branch,
+        is_platform_neutral,
         optional_check_legs,
-        pull_request_legs,
         read_contract,
         read_degraded_runners,
+        read_narrowed_plan,
         read_shard_plan,
         runner_of_leg,
         targeted_optional_runners,
@@ -101,20 +99,40 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
         return [], []
     base_every = check_legs(root)
     opt_legs = optional_check_legs(root)
+    packages = discover_packages(root)
     if opt_legs:
-        targeted = set(targeted_optional_runners(root, discover_packages(root)))
+        targeted = set(targeted_optional_runners(root, packages))
         opt_legs = [leg for leg in opt_legs if runner_of_leg(leg) in targeted]
     every = [*base_every, *opt_legs]
-    narrowed = run.event == "pull_request" and EVERY_RUNNER_LABEL not in run.labels
-    due = list(pull_request_legs(root) if narrowed else base_every)
-    if opt_legs and run.run_id:
-        planned_map, plan_why = read_shard_plan(root, run.run_id)
-        if not plan_why and planned_map:
-            due.extend(leg for leg in opt_legs if leg in planned_map and leg not in due)
-    if narrowed or (run.event == "push" and is_queue_branch(run.ref)):
-        planned = _platform_neutral_planned_legs(root, run)
-        if planned is not None:
-            due = [label for label in due if label in planned]
+    due = list(base_every)
+    planned_map: dict[str, int] | None = None
+    if run.run_id:
+        narrowed, n_why = read_narrowed_plan(root, run.run_id)
+        narrowed_stale = (
+            not n_why
+            and narrowed is not None
+            and bool(narrowed.tree)
+            and narrowed.tree != head_tree_id(root)
+        )
+        if not narrowed_stale:
+            raw_planned, plan_why = read_shard_plan(root, run.run_id)
+            if not plan_why and raw_planned:
+                planned_map = raw_planned
+    if planned_map is not None:
+        due = [leg for leg in every if leg in planned_map]
+    elif (
+        run.event != "workflow_dispatch"
+        and packages
+        and all(is_platform_neutral(pkg) for pkg in packages)
+    ):
+        known = allowed_runners(read_contract(root).get("ci") or {})
+        primary = known[0] if known else ""
+        if primary:
+            prim_due = [
+                leg for leg in base_every if runner_of_leg(leg, known) == primary
+            ]
+            if prim_due:
+                due = prim_due
     if is_degradable_run(run.event, run.ref):
         degraded_names: set[str] = set()
         if run.run_id:
@@ -286,7 +304,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     reruns what it cannot reuse, the safe direction.
 
     A leg the contract names and a pull request did not run, one
-    outside ``[ci] pull-request-runners``, is carried whole from the
+    omitted by planned runner scoping, is carried whole from the
     records, so the narrowed run judges the same global union and a
     line only another platform reaches stays covered by main's
     measurement of it. A file the change touched keeps that leg's
@@ -443,7 +461,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             else (
                 "[ci] optional-runners"
                 if label in opt_set
-                else "[ci] pull-request-runners"
+                else "planned runner scoping"
             )
         )
         print(
@@ -1402,10 +1420,12 @@ def _workspace_uses_selective_parts(root: Path, packages: tuple[Package, ...]) -
     """Whether *root*'s contract enables any selective CI or PR-branch part consumer."""
     from livery.workshop import (
         check_legs,
+        is_platform_neutral,
         main_check_policy,
         optional_check_legs,
-        pull_request_legs,
+        package_all_runners,
         read_contract,
+        root_runners,
         runner_of_leg,
         targeted_optional_runners,
     )
@@ -1421,8 +1441,15 @@ def _workspace_uses_selective_parts(root: Path, packages: tuple[Package, ...]) -
     if policy == "never":
         return True
     base_every = check_legs(root)
-    pr_legs = pull_request_legs(root)
-    if set(pr_legs) != set(base_every):
+    configured = set(root_runners(ci_cfg if isinstance(ci_cfg, dict) else {}))
+    if len(configured) > 1 and any(
+        is_platform_neutral(pkg)
+        or (
+            isinstance(ci_cfg, dict)
+            and bool(configured - set(package_all_runners(pkg, ci_cfg)))
+        )
+        for pkg in packages
+    ):
         return True
     opt_legs = optional_check_legs(root)
     if opt_legs:
@@ -1431,6 +1458,7 @@ def _workspace_uses_selective_parts(root: Path, packages: tuple[Package, ...]) -
         targeted = set(targeted_optional_runners(root, packages))
         if any(runner_of_leg(leg) in targeted for leg in opt_legs):
             return True
+    del base_every
     return False
 
 

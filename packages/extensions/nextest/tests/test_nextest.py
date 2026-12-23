@@ -29,7 +29,7 @@ from livery.workshop._extensions import (
     register_declared,
     shipping_distribution,
 )
-from livery.workshop._legs import plan_ci
+from livery.workshop._plan import plan_ci
 from livery.workshop._quality import walk
 from livery.workshop._shipped_files import deliver, shipped_drift
 from livery.workshop._steps import StepRecord, steps_by_name, tools_for
@@ -618,7 +618,7 @@ def test_live_multi_crate_gate_steps_and_ci_plan_tool_subsetting(
         assert "cargo_nextest" in matrix["include"][0]["sync_tools"].split(",")
 
         monkeypatch.setattr(
-            "livery.workshop._legs._pr_affected_package_paths",
+            "livery.workshop._plan._pr_affected_package_paths",
             lambda r, pkgs, active_run: frozenset({"packages/py-only"}),
         )
         py_matrix, _ = plan_ci(

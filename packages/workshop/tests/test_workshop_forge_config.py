@@ -592,7 +592,7 @@ def test_ci_workflows_emit_optional_workshop_config_fetch(tmp_path: Path) -> Non
     assert "gitlab-ci-token:${CI_JOB_TOKEN}@" not in gitlab_files[".gitlab-ci.yml"]
 
     # Dynamic GitLab child pipeline jobs also fetch workshop-config.
-    from livery.workshop._legs import _emit_gitlab_child_pipeline
+    from livery.workshop._plan import _emit_gitlab_child_pipeline
 
     child_path = tmp_path / "child.yml"
     _emit_gitlab_child_pipeline(

@@ -39,7 +39,7 @@ from livery.workshop import (
     _ci_generate,
     _ci_tasks,
     _entry,
-    _legs,
+    _plan,
     _triggers,
 )
 from workshop_installed import skip_unless_installed
@@ -284,12 +284,12 @@ def test_ci_plan_writes_ephemeral_plan_meta_with_zero_git_refs_and_fork_parity(
         is_fork_pr=True,
     )
 
-    monkeypatch.setattr(_legs, "run_context", lambda: same_ctx)
-    _legs.plan_ci(root, trigger="pull-request", output=out_same)
+    monkeypatch.setattr(_plan, "run_context", lambda: same_ctx)
+    _plan.plan_ci(root, trigger="pull-request", output=out_same)
     same_plan = json.loads((root / ".workshop/plan-meta/plan.json").read_text("utf-8"))
 
-    monkeypatch.setattr(_legs, "run_context", lambda: fork_ctx)
-    _legs.plan_ci(root, trigger="pull-request", output=out_fork)
+    monkeypatch.setattr(_plan, "run_context", lambda: fork_ctx)
+    _plan.plan_ci(root, trigger="pull-request", output=out_fork)
     fork_plan = json.loads((root / ".workshop/plan-meta/plan.json").read_text("utf-8"))
 
     # Zero refs/workshop/plan/* git refs written!
@@ -380,7 +380,7 @@ def test_gitlab_child_pipeline_rendering_and_parent_run_context(
     _init_git_repo(root)
     child_path = tmp_path / "child.yml"
     monkeypatch.setattr(
-        _legs,
+        _plan,
         "run_context",
         lambda: _ci_context.RunContext(
             forge="gitlab",
@@ -389,7 +389,7 @@ def test_gitlab_child_pipeline_rendering_and_parent_run_context(
             ref="refs/heads/main",
         ),
     )
-    _legs.plan_ci(root, trigger="pull-request", emit_gitlab_child=child_path)
+    _plan.plan_ci(root, trigger="pull-request", emit_gitlab_child=child_path)
     assert child_path.is_file()
     doc = _doc(child_path.read_text("utf-8"))
     assert "static" in doc

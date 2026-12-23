@@ -17,7 +17,6 @@ def _contract(root: Path) -> None:
         '[forge]\nkind = "github"\nowner = "acme"\n\n'
         "[ci]\n"
         'runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
         'python-versions = ["3.14"]\n',
         encoding="utf-8",
     )

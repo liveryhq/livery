@@ -20,7 +20,7 @@ When listed, it provides:
   `fm workflow.update`, and `fm release.verify`.
 - **Static repository governance:** squash-only merges, auto-delete branch on
   merge, auto-merge enabled, protected receipt tag globs (`packages/*/v*`,
-  `packages/*/*/v*`), the `ci:every-runner` label, and `gate` branch
+  `packages/*/*/v*`), and `gate` branch
   protection.
 - **Workshop seams:** answers `change.send` (branch + commit + pull request)
   and `sync.branch` (step off merged PR branches and respect reserved

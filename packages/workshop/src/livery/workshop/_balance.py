@@ -32,17 +32,14 @@ costs more setup than it saves is not proposed. Every other platform
 takes the smallest count whose wall is within
 [livery.workshop._balance.TOLERANCE][] of the slowest
 platform's at its count; one that cannot get there at the cap takes
-the cap and is named. The pull request counts apply the same rule
-over a pull request's runners when they are fewer than ``[ci]
-runners`` names. A platform with fewer than
-[livery.workshop._balance.ROWS_NEEDED][] readable rows keeps its count
-and takes no part. The cap is ``[ci] shards-max``, which the verb
-reads and never writes.
+    the cap and is named. A platform with fewer than
+    [livery.workshop._balance.ROWS_NEEDED][] readable rows keeps its count
+    and takes no part. The cap is ``[ci] shards-max``, which the verb
+    reads and never writes.
 
-The verb prints the table and the TOML the contract would hold. With
-``--write`` it rewrites ``[ci] shards``, and ``[ci]
-pull-request-shards`` when the pull request runners are fewer, in the
-root ``workshop.toml``, keeping every comment and every other key:
+    The verb prints the table and the TOML the contract would hold. With
+    ``--write`` it rewrites ``[ci] shards`` in the
+    root ``workshop.toml``, keeping every comment and every other key:
 when a count differs from the contract's and the predicted wall at
 the proposed counts differs from the wall at the contract's by more
 than [livery.workshop._balance.HYSTERESIS][], so a count does not move
@@ -91,7 +88,7 @@ from livery.workshop._narrowing_report import (
     render_split_advisory,
     split_threshold_seconds,
 )
-from livery.workshop._triggers import pull_request_runners, shard_counts, shards_max
+from livery.workshop._triggers import shard_counts, shards_max
 
 #: The step the forge times for the gate's own call. Every other step
 #: the forge times is the job's setup and teardown, F. Compiled CI names
@@ -141,10 +138,6 @@ _MEASURES_TAIL_LIMIT = 200
 COMMENTS = {
     "shards": (
         "# The shards each runner's check leg runs as; fm ci.balance --write sets them."
-    ),
-    "pull-request-shards": (
-        "# The shards a pull request's check legs run as; fm ci.balance --write"
-        " sets them."
     ),
     "affected-legs": (
         "# Narrow pull requests to affected packages; fm ci.balance --write sets it."
@@ -642,17 +635,13 @@ def report(
     *,
     cap: int,
     runners: Sequence[str],
-    pull_request_runners: Sequence[str] | None = None,
     current: Mapping[str, int] | None = None,
-    pull_request_current: Mapping[str, int] | None = None,
 ) -> list[str]:
     """The lines the verb prints below the window line: the tables, then the proposal.
 
     Every reading gets its table or its reason; a runner in *runners*
     without a reading keeps its count and says so. The proposal is
-    over the readings of *runners*; the pull request proposal over
-    *pull_request_runners* when that list is shorter, else the counts
-    are the same and say so. When *current* (or *pull_request_current*)
+    over the readings of *runners*. When *current*
     is given, runners that kept their count retain their contract count
     in the printed TOML line.
     """
@@ -669,29 +658,7 @@ def report(
     full = propose([r for r in readings if r.os in runners], cap=cap)
     lines.extend(_named_capped(readings, full, cap))
     lines.append(_toml_line("shards", full, runners, current))
-    narrower = pull_request_runners is not None and len(pull_request_runners) < len(
-        runners
-    )
-    pulls = (
-        propose([r for r in readings if r.os in (pull_request_runners or ())], cap=cap)
-        if narrower
-        else None
-    )
-    if pulls is not None:
-        lines.extend(_named_capped(readings, pulls, cap))
-        lines.append(
-            _toml_line(
-                "pull-request-shards",
-                pulls,
-                pull_request_runners or (),
-                pull_request_current,
-            )
-        )
-    elif full.counts:
-        lines.append("  [ci] pull-request-shards: the same")
     lines.extend(_wall_line("run", full))
-    if pulls is not None:
-        lines.extend(_wall_line("pull request", pulls))
     return lines
 
 
@@ -719,7 +686,7 @@ class Counts:
     """One key's count per runner: the contract's, the proposal's, walls, and runner s.
 
     Attributes:
-        key: ``shards`` or ``pull-request-shards``.
+        key: ``shards``.
         runners: The runners the key covers, in the contract's order.
         current: The count per runner the contract gives, one where it
             is silent.
@@ -800,10 +767,6 @@ class Balance:
         shards: The counts of ``[ci] shards`` over ``[ci] runners``;
             None when the record proposed nothing, and ``reason`` says
             why.
-        pull_request: The counts of ``[ci] pull-request-shards`` over
-            ``[ci] pull-request-runners`` when that list is shorter than
-            ``[ci] runners``; None otherwise, and a write leaves the key
-            as it is.
         reason: Why the record proposed nothing; empty when it did.
         rows: The newest-first raw metrics rows read from the store, forwarded
             to ``ci.balance.proposals`` contributors.
@@ -814,7 +777,6 @@ class Balance:
 
     lines: list[str]
     shards: Counts | None = None
-    pull_request: Counts | None = None
     reason: str = ""
     rows: tuple[Mapping[str, Any], ...] = ()
     measures: tuple[Mapping[str, Any], ...] = ()
@@ -974,8 +936,7 @@ def read(root: Path, *, cap: int = 0) -> Balance:
 
     Reads the newest metrics tail via ``only=`` batches (avoiding full-history
     blob scans) alongside selection measures and the root contract's ``[ci]
-    runners``, ``[ci] pull-request-runners``, ``[ci] shards``, ``[ci]
-    pull-request-shards`` and ``[ci] shards-max``. *cap* is ``--max``,
+    runners``, ``[ci] shards`` and ``[ci] shards-max``. *cap* is ``--max``,
     zero for the contract's cap. An unreadable series prints its reason
     and proposes nothing; an empty one says so.
     """
@@ -1021,7 +982,6 @@ def read(root: Path, *, cap: int = 0) -> Balance:
     )
     ci = load_contract(root / "workshop.toml").get("ci") or {}
     runners = [str(runner) for runner in ci.get("runners") or ["ubuntu-latest"]]
-    pulls = pull_request_runners(ci)
     cap = _cap(ci, cap)
     measured = readings(entries)
     measure_rows = _read_measures_tail(target_store)
@@ -1029,9 +989,7 @@ def read(root: Path, *, cap: int = 0) -> Balance:
         root, runners=runners, measured=measured, store=target_store
     )
     if not any(r.enough and r.os in runners for r in measured):
-        lines.extend(
-            report(measured, cap=cap, runners=runners, pull_request_runners=pulls)
-        )
+        lines.extend(report(measured, cap=cap, runners=runners))
         lines.extend(render_split_advisory(advisories))
         return Balance(
             lines,
@@ -1045,36 +1003,11 @@ def read(root: Path, *, cap: int = 0) -> Balance:
         )
     current = shard_counts(ci, key="shards", runners=runners, listed="[ci] runners")
     shards = counts(measured, key="shards", runners=runners, current=current, cap=cap)
-    pull_request = None
-    held: dict[str, int] | None = None
-    if len(pulls) < len(runners):
-        if ci.get("pull-request-shards") is None:
-            held = {runner: current[runner] for runner in pulls}
-        else:
-            held = shard_counts(
-                ci,
-                key="pull-request-shards",
-                runners=pulls,
-                listed="[ci] pull-request-runners",
-            )
-        pull_request = counts(
-            measured, key="pull-request-shards", runners=pulls, current=held, cap=cap
-        )
-    lines.extend(
-        report(
-            measured,
-            cap=cap,
-            runners=runners,
-            pull_request_runners=pulls,
-            current=current,
-            pull_request_current=held,
-        )
-    )
+    lines.extend(report(measured, cap=cap, runners=runners, current=current))
     lines.extend(render_split_advisory(advisories))
     return Balance(
         lines,
         shards,
-        pull_request,
         rows=tuple(entries),
         measures=measure_rows,
         split_advisories=advisories,
@@ -1096,22 +1029,15 @@ def judge(balance: Balance) -> Verdict:
     count is the contract's, when the predicted wall and runner seconds
     stay within the hysteresis of the contract's counts, or when the
     change inflates runner seconds more than it reduces predicted wall.
-    The run wall decides, over ``[ci] runners``; when the run's counts
-    are the contract's and only the pull request's differ, the pull
-    request wall decides. Otherwise the tables are ``[ci] shards`` and,
-    when the pull request runners are fewer, ``[ci]
-    pull-request-shards``, both at the proposal.
+    The run wall decides, over ``[ci] runners``. Otherwise the table is
+    ``[ci] shards`` at the proposal.
     """
     shards = balance.shards
     if shards is None:
         return Verdict(None, f"nothing written: {balance.reason}")
-    pulls = balance.pull_request
-    if shards.changed:
-        judged, what = shards, "run"
-    elif pulls is not None and pulls.changed:
-        judged, what = pulls, "pull request"
-    else:
+    if not shards.changed:
         return Verdict(None, "nothing written: every count is the contract's")
+    judged, what = shards, "run"
     if not judged.moved:
         return Verdict(
             None,
@@ -1138,8 +1064,6 @@ def judge(balance: Balance) -> Verdict:
             )
         return Verdict(None, reason)
     tables = {"shards": shards.table}
-    if pulls is not None:
-        tables["pull-request-shards"] = pulls.table
     return Verdict(
         tables,
         "",
@@ -1406,7 +1330,7 @@ def write(root: Path, balance: Balance) -> dict[str, dict[str, int]] | None:
             )
         text = rewrite(text, key, table)
     path.write_text(text, encoding="utf-8")
-    for found in (balance.shards, balance.pull_request):
+    for found in (balance.shards,):
         if found is not None and found.key in verdict.tables:
             print(
                 f"  [ci] {found.key}: {spell(found.held)} becomes"
@@ -1659,8 +1583,8 @@ def affected_legs_proposal(
     if not suites:
         return None, current
     measured = readings(rows)
-    pulls = pull_request_runners(ci)
-    able = [r for r in measured if r.os in pulls and r.enough]
+    runners = [str(r) for r in ci.get("runners") or ["ubuntu-latest"]]
+    able = [r for r in measured if r.os in runners and r.enough]
     if not able:
         return None, current
 
@@ -1671,11 +1595,7 @@ def affected_legs_proposal(
     else:
         walls = package_walls(packages, measured, rows)
         closures = _affected_closures(packages)
-        pr_counts = (
-            balance.pull_request.proposed
-            if balance.pull_request is not None
-            else (balance.shards.proposed if balance.shards is not None else {})
-        )
+        pr_counts = balance.shards.proposed if balance.shards is not None else {}
         suite_paths = [pkg.path for pkg in suites]
         saved_by_os: list[float] = []
         runner_saved_by_os: list[float] = []
@@ -2333,15 +2253,10 @@ def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
 
 
 def _subject(balance: Balance, tables: Mapping[str, Mapping[str, int]]) -> str:
-    """The commit subject's words: the counts, and a pull request's that differ."""
+    """The commit subject's words: the proposed shard counts."""
+    del balance
     shards = tables["shards"]
-    words = f"the check legs run as {_spoken(shards)}"
-    pulls = balance.pull_request
-    if pulls is not None:
-        same = {r: n for r, n in shards.items() if r in pulls.runners}
-        if tables["pull-request-shards"] != same:
-            words += f", pull requests as {_spoken(tables['pull-request-shards'])}"
-    return words
+    return f"the check legs run as {_spoken(shards)}"
 
 
 def _spoken(table: Mapping[str, int]) -> str:

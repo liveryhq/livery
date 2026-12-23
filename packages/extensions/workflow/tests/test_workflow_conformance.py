@@ -443,7 +443,8 @@ def test_workflow_issues_and_queue_compose_cleanly(tmp_path: Path) -> None:
     assert cfg.required_contexts == ("gate",)
     assert cfg.protected_tag_patterns == ("packages/*/v*", "packages/*/*/v*")
     label_names = {label.name for label in (cfg.labels or ())}
-    assert {"ci:every-runner", "ci:queued"} <= label_names
+    assert {"security:sensitive", "ci:queued"} <= label_names
+    assert "ci:every-runner" not in label_names
 
     # Sanity check FakeForge accepts the merged RepoConfig cleanly.
     fake = FakeForge()

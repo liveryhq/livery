@@ -1496,6 +1496,12 @@ def test_a_leg_that_ran_a_suite_and_left_its_lines_out_refuses_naming_them(
     python_steps: object,
 ) -> None:
     x = _suite(tmp_path, "x")
+    (x.directory / "pyproject.toml").write_text(
+        '[project]\nname = "x"\nversion = "0.1.0"\n'
+    )
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["coverage", "python"]\n'
+    )
     _own_tests(tmp_path)
     _in_ci(monkeypatch, "gate")
     _union(monkeypatch, [_leg("check-a", "full")])
@@ -1756,10 +1762,10 @@ def test_a_skipped_leg_reuses_every_unit_from_mains_record_and_writes_its_branch
     )
 
 
-def test_the_due_legs_follow_the_event_and_the_every_runner_label(
+def test_the_due_legs_follow_the_plan_meta_and_event(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop import RunContext
+    from livery.workshop import RunContext, write_plan_meta
 
     # Without a root contract both lists are empty, as a test workspace.
     run = RunContext("github", "7", "pull_request", "refs/pull/1/merge")
@@ -1768,20 +1774,14 @@ def test_the_due_legs_follow_the_event_and_the_every_runner_label(
         '[project]\nname = "scratch"\nrequires-python = ">=3.14"\n'
     )
     (tmp_path / "workshop.toml").write_text(
-        '[workspace]\n\n[ci]\nrunners = ["a", "b"]\npull-request-runners = ["b"]\n'
+        '[workspace]\n\n[ci]\nrunners = ["a", "b"]\n'
     )
     every = ["test-a-3.14", "test-b-3.14"]
-    # A pull request is due the narrowed legs; one carrying the label
-    # is due every leg, as a push is.
+    # Without a plan-meta record, all configured legs are due.
+    assert coverage_union.expected_legs(tmp_path, run) == (every, every)
+    # When plan-meta/plan.json records a narrowed subset, due matches it.
+    write_plan_meta(tmp_path, "7", {"test-b-3.14": 1})
     assert coverage_union.expected_legs(tmp_path, run) == (every, ["test-b-3.14"])
-    labelled = RunContext(
-        "github",
-        "7",
-        "pull_request",
-        "refs/pull/1/merge",
-        labels=("kind/feat", "ci:every-runner"),
-    )
-    assert coverage_union.expected_legs(tmp_path, labelled) == (every, every)
     push = RunContext("github", "8", "push", "refs/heads/main")
     assert coverage_union.expected_legs(tmp_path, push) == (every, every)
 
@@ -1811,7 +1811,7 @@ def test_a_leg_a_pull_request_does_not_run_is_carried_whole_from_the_records(
     out = capsys.readouterr().out
     assert (
         "coverage: leg check-b did not run on this pull request"
-        " ([ci] pull-request-runners); every suite carried from the records" in out
+        " (planned runner scoping); every suite carried from the records" in out
     )
     assert "coverage: packages/x on check-b: reused from run 7 (1 files), main's" in out
     assert "the union of 1 leg(s) and 1 reused suite(s)" in out

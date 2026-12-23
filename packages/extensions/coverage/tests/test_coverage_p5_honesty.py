@@ -99,6 +99,10 @@ def _make_python_pkg(
         f'extensions = ["python"]\nname = "demo-{name}"\n{extra_toml}',
         encoding="utf-8",
     )
+    (directory / "pyproject.toml").write_text(
+        f'[project]\nname = "demo-{name}"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
     forget_contracts()
     return Package(
         directory=directory,
@@ -474,10 +478,12 @@ def test_stale_only_file_fails_on_normal_pr_and_warns_under_ci_degrade(
         work,
         ci_block=(
             'runners = ["ubuntu-latest", "windows-latest"]\n'
-            'pull-request-runners = ["ubuntu-latest"]\n'
             'python-versions = ["3.14"]\n'
         ),
     )
+    from livery.workshop import write_plan_meta
+
+    write_plan_meta(work, "2", {"test-ubuntu-latest-3.14": 1})
     app = _make_python_pkg(work, "app", extra_toml="[coverage]\nfloor = 50\n")
     common = app.directory / "src" / "app" / "common.py"
     win_only = app.directory / "src" / "app" / "win_only.py"
@@ -585,7 +591,6 @@ def test_stale_only_file_fails_on_normal_pr_and_warns_under_ci_degrade(
         coverage_floors.enforce_coverage(work, (app, other))
     err = str(caught.value)
     assert "stale carried coverage for packages/app/src/app/win_only.py" in err
-    assert "submit --every-runner" in err
 
     # 2. Active ci.degrade (LIVERY_SKIP_RUNNERS skips windows-latest):
     #    carried reading stays carried with explicit WARNING: and enforce passes!
@@ -612,9 +617,7 @@ def test_degraded_runner_matching_is_exact_not_prefix(
     _write_root_contract(
         tmp_path,
         ci_block=(
-            'runners = ["ubuntu", "ubuntu-latest"]\n'
-            'pull-request-runners = ["ubuntu", "ubuntu-latest"]\n'
-            'python-versions = ["3.14"]\n'
+            'runners = ["ubuntu", "ubuntu-latest"]\npython-versions = ["3.14"]\n'
         ),
     )
     future = (datetime.now(UTC) + timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")

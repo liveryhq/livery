@@ -2129,7 +2129,7 @@ def test_slimmed_metrics_rows_strip_shas_and_stay_readable_across_readers(
 ) -> None:
     """Slimmed rows drop redundant fields, strip 40-char SHAs, and stay readable."""
     from livery.forge._types import Job, Run
-    from livery.workshop import _balance, _legs, _triggers, _usage
+    from livery.workshop import _balance, _plan, _triggers, _usage
 
     sha = "d" * 40
     run = _ci_context.RunContext("github", "3050", "push", "refs/heads/main", sha)
@@ -2258,7 +2258,7 @@ def test_slimmed_metrics_rows_strip_shas_and_stay_readable_across_readers(
     assert "1 run(s), latest 3050" in "\n".join(_metrics.render(work))
     used = _usage.usage([entry], default_runner="ubuntu-latest")
     assert used.runs == 1 and used.minutes > 0
-    assert ("ubuntu-latest", "3.14") in _legs._balance_readings(
+    assert ("ubuntu-latest", "3.14") in _plan._balance_readings(
         work, store=state_store(work), platforms=[("ubuntu-latest", "3.14")]
     )
     assert _triggers.last_verdict_sha(work, trigger="merge", ref="refs/heads/main") == (

@@ -1844,19 +1844,25 @@ class _GithubChecks:
             per_page=100,
             none_on=(404, 422),
         )
-        check_runs = _dedupe_check_runs(raw_check_runs)
         # A skipped run is not a verdict (the GitLab fold's rule,
         # held here too): a workflow whose jobs all skip completes in
         # seconds, and counting it would report a commit green before
-        # the real gate has even started.
-        judged = []
-        for run in check_runs:
-            run_state, conclusion = _run_state(
-                str(run.get("status", "")), str(run.get("conclusion") or "")
-            )
-            if run_state == "completed" and conclusion == "skipped":
-                continue
-            judged.append((run_state, conclusion))
+        # the real gate has even started. Skipped runs are dropped
+        # *before* the newest-per-name dedupe: GitHub files a skipped
+        # check run for every job whose ``if:`` is false on a later event
+        # for the same commit (a ``labeled`` event, say), and as the
+        # newest attempt it would otherwise hide the earlier real
+        # verdict, turning a green gate into "none" and a red one green.
+        decided = [
+            run
+            for run in raw_check_runs
+            if _run_state(str(run.get("status", "")), str(run.get("conclusion") or ""))
+            != ("completed", "skipped")
+        ]
+        judged = [
+            _run_state(str(run.get("status", "")), str(run.get("conclusion") or ""))
+            for run in _dedupe_check_runs(decided)
+        ]
         contexts = len(statuses) + len(judged)
         if contexts == 0:
             return CombinedStatus(state="none", contexts=0)

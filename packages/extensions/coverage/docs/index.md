@@ -169,12 +169,10 @@ onto the branch's record; a suite no record can supply is red by name,
 never a smaller union. So is a check leg the run runs that left no parts
 on its per-run ref: its write was refused or it died before it, its own
 log says which, and the legs that did write never stand in for the lines
-only its platform reaches. The legs a run owes are the event's: a pull
-request owes the legs `[ci] pull-request-runners` names (the first runner
-`[ci] runners` names when the key is absent), and a leg it does not run
-is carried whole from the records; a pull request labelled
-`ci:every-runner` (`fm submit --every-runner`), a push and a dispatch
-owe every leg `[ci] runners` names.
+only its platform reaches. The legs a run owes are the planned legs: a run that omits a runner
+because of per-package `[ci] runners`, `platform-neutral = true`,
+`[ci] optional-runners`, or degraded mode carries that leg whole from
+the records.
 A platform leg that runs as several shards
 leaves, on each shard, the parts of the suites with a test file in that
 shard's share, the items its record names; a suite whose share is

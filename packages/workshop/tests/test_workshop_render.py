@@ -100,11 +100,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
     triggers = _triggers(doc)
     assert set(triggers) == {"pull_request", "push", "workflow_dispatch"}
     assert triggers["push"] == {"branches": ["main"]}
-    # A label set after the push starts a run of its own, so plan
-    # reads it: labeled joins the default pull request types.
-    assert triggers["pull_request"] == {
-        "types": ["opened", "synchronize", "reopened", "labeled"]
-    }
+    assert triggers["pull_request"] == {"types": ["opened", "synchronize", "reopened"]}
     jobs = doc["jobs"]
     # Primitive 1: dynamic plan -> [static (+folded docs), test] -> gate on
     # both GitHub Actions and Gitea Actions (>= 28.0 native fromJSON).
@@ -192,11 +188,13 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         (n, s["with"].get("name") or s["with"].get("pattern"), s["with"]["path"])
         for n, s in downloads
     ] == [
+        ("static", "plan-meta", ".workshop/plan-meta"),
+        ("test", "plan-meta", ".workshop/plan-meta"),
         ("gate", "plan-meta", ".workshop/plan-meta"),
         ("gate", "run-legs-*", ".workshop/run-legs"),
     ]
-    assert downloads[0][1]["continue-on-error"] is True
-    assert downloads[1][1]["continue-on-error"] is True
+    for _, step in downloads:
+        assert step["continue-on-error"] is True
 
 
 def test_the_github_gate_grants_the_store_writes_and_the_pages_deploy(
@@ -685,97 +683,6 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
     )
 
 
-def _root_narrowing(tmp_path: Path, kind: str, declared: str) -> Path:
-    root = _root(tmp_path, kind)
-    contract = root / "workshop.toml"
-    contract.write_text(contract.read_text() + f"pull-request-runners = {declared}\n")
-    return root
-
-
-@pytest.mark.parametrize("kind", KINDS)
-def test_a_pull_request_runner_outside_runners_refuses_naming_both(
-    tmp_path: Path, kind: str
-) -> None:
-    root = _root_narrowing(tmp_path, kind, '["windows-latest"]')
-    with pytest.raises(
-        footman.Failed,
-        match=(
-            r"pull-request-runners names windows-latest, which \[ci\] runners"
-            r" does not list \(ubuntu-latest, macos-latest\)"
-        ),
-    ):
-        generate(root)
-
-
-def test_an_empty_pull_request_runners_list_refuses(tmp_path: Path) -> None:
-    root = _root_narrowing(tmp_path, "github", "[]")
-    with pytest.raises(footman.Failed, match=r"pull-request-runners is empty"):
-        generate(root)
-
-
-@pytest.mark.parametrize("kind", KINDS)
-def test_pull_request_runners_narrow_the_check_legs_on_a_pull_request_alone(
-    tmp_path: Path, kind: str
-) -> None:
-    skip_unless_installed("docs")
-    root = _root_narrowing(tmp_path, kind, '["ubuntu-latest"]')
-    rendered = generate(root)[f".{kind}/workflows/ci.yml"]
-    jobs = _doc(rendered)["jobs"]
-    # Both GitHub Actions and Gitea Actions (>= 28.0) emit plan -> [static, test]
-    # -> gate where `plan` computes narrowed PR legs + tool subsets via `ci.plan`.
-    assert list(jobs) == ["plan", "static", "test", "gate"]
-    assert jobs["plan"]["runs-on"] == "ubuntu-latest"
-    assert jobs["plan"]["outputs"] == {
-        "matrix": "${{ steps.plan.outputs.matrix }}",
-        "run_static": "${{ steps.plan.outputs.run_static }}",
-        "run_docs": "${{ steps.plan.outputs.run_docs }}",
-        "run_test": "${{ steps.plan.outputs.run_test }}",
-    }
-    assert _calls(jobs["plan"]) == [
-        'ci.plan --trigger=pull-request --output="$GITHUB_OUTPUT"'
-    ]
-    assert _needs_list(jobs["test"]) == ["plan"]
-    assert (
-        jobs["test"]["strategy"]["matrix"]
-        == "${{ fromJSON(needs.plan.outputs.matrix) }}"
-    )
-    assert jobs["test"]["runs-on"] == "${{ matrix.runs_on }}"
-    assert _needs_list(jobs["gate"]) == ["plan", "static", "test"]
-
-
-def test_pull_request_runners_equal_to_the_runners_render_the_plain_list(
-    tmp_path: Path,
-) -> None:
-    root = _root_narrowing(tmp_path, "github", '["ubuntu-latest", "macos-latest"]')
-    jobs = _doc(generate(root)[".github/workflows/ci.yml"])["jobs"]
-    # Multi-runner workspace still uses dynamic plan -> [static, test] -> gate,
-    # while omitting the `labeled` trigger event when PR runners == all runners.
-    assert list(jobs) == ["plan", "static", "test", "gate"]
-    assert (
-        jobs["test"]["strategy"]["matrix"]
-        == "${{ fromJSON(needs.plan.outputs.matrix) }}"
-    )
-
-
-@pytest.mark.parametrize("kind", KINDS)
-def test_a_pull_request_runs_the_first_runner_alone_while_the_key_is_absent(
-    tmp_path: Path, kind: str
-) -> None:
-    # No pull-request-runners key: plan dynamically computes the narrowed
-    # PR matrix (first runner alone unless labeled ci:every-runner).
-    root = _root(tmp_path, kind)
-    facts = _facts(root)
-    assert facts["pull_request_runners"] == ["ubuntu-latest"]
-    rendered = generate(root)[f".{kind}/workflows/ci.yml"]
-    jobs = _doc(rendered)["jobs"]
-    assert list(jobs) == ["plan", "static", "test", "gate"]
-    assert "ci:every-runner" in jobs["plan"]["if"]
-    assert (
-        jobs["test"]["strategy"]["matrix"]
-        == "${{ fromJSON(needs.plan.outputs.matrix) }}"
-    )
-
-
 def _root_sharded(tmp_path: Path, kind: str, ci: str) -> Path:
     root = _root(tmp_path, kind)
     contract = root / "workshop.toml"
@@ -794,16 +701,6 @@ def _root_sharded(tmp_path: Path, kind: str, ci: str) -> Path:
             'shards = { "windows-latest" = 2 }\n',
             r"\[ci\] shards names windows-latest, which \[ci\] runners does not list",
         ),
-        (
-            'pull-request-shards = { "ubuntu-latest" = 0 }\n',
-            r"\[ci\] pull-request-shards gives ubuntu-latest 0; a count is at least 1",
-        ),
-        (
-            'pull-request-shards = { "macos-latest" = 2 }\n',
-            r"\[ci\] pull-request-shards names macos-latest, which \[ci\]"
-            r" pull-request-runners \(absent, so the first of \[ci\] runners\)"
-            r" does not list \(ubuntu-latest\)",
-        ),
     ],
 )
 def test_a_shard_count_outside_the_contract_refuses_at_render(
@@ -820,9 +717,6 @@ def test_the_facts_carry_one_shard_per_runner_while_no_shard_is_declared(
 ) -> None:
     facts = _facts(_root(tmp_path, "github"))
     assert facts["shards"] == {"ubuntu-latest": 1, "macos-latest": 1}
-    # A pull request's facts cover its runners: the first alone without the key.
-    assert facts["pull_request_runners"] == ["ubuntu-latest"]
-    assert facts["pull_request_shards"] == {"ubuntu-latest": 1}
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -832,8 +726,7 @@ def test_a_shard_count_renders_the_check_matrix_as_include_entries_in_order(
     root = _root_sharded(
         tmp_path,
         kind,
-        'shards = { "macos-latest" = 2 }\n'
-        'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n',
+        'shards = { "macos-latest" = 2 }\n',
     )
     text = generate(root)[f".{kind}/workflows/ci.yml"]
     jobs = _doc(text)["jobs"]
@@ -852,53 +745,6 @@ def test_a_shard_count_renders_the_check_matrix_as_include_entries_in_order(
         ' ${WORKSHOP_LEG_SHARD:+--shard="$WORKSHOP_LEG_SHARD"}'
     ]
     assert "test" in _needs_list(jobs["gate"])
-
-
-def test_pull_request_shards_that_differ_render_the_legs_job_with_include_literals(
-    tmp_path: Path,
-) -> None:
-    root = _root_sharded(
-        tmp_path,
-        "github",
-        'shards = { "macos-latest" = 2 }\n'
-        'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n'
-        'pull-request-shards = { "ubuntu-latest" = 2 }\n',
-    )
-    facts = _facts(root)
-    assert facts["shards"] == {"ubuntu-latest": 1, "macos-latest": 2}
-    assert facts["pull_request_shards"] == {"ubuntu-latest": 2, "macos-latest": 1}
-    jobs = _doc(generate(root)[".github/workflows/ci.yml"])["jobs"]
-    assert list(jobs) == ["plan", "static", "test", "gate"]
-    assert _needs_list(jobs["test"]) == ["plan"]
-    assert (
-        jobs["test"]["strategy"]["matrix"]
-        == "${{ fromJSON(needs.plan.outputs.matrix) }}"
-    )
-    assert _calls(jobs["test"]) == [
-        'ci.run --trigger=pull-request --job=test --os="$WORKSHOP_LEG_OS"'
-        ' --python="$WORKSHOP_LEG_PY"'
-        ' ${WORKSHOP_LEG_SHARD:+--shard="$WORKSHOP_LEG_SHARD"}'
-    ]
-
-
-def test_narrowed_pull_request_runners_with_a_shard_render_include_literals_for_both(
-    tmp_path: Path,
-) -> None:
-    root = _root_sharded(
-        tmp_path,
-        "github",
-        'shards = { "macos-latest" = 2 }\npull-request-runners = ["ubuntu-latest"]\n',
-    )
-    facts = _facts(root)
-    assert facts["pull_request_runners"] == ["ubuntu-latest"]
-    assert facts["pull_request_shards"] == {"ubuntu-latest": 1}
-    jobs = _doc(generate(root)[".github/workflows/ci.yml"])["jobs"]
-    assert list(jobs) == ["plan", "static", "test", "gate"]
-    assert _calls(jobs["test"]) == [
-        'ci.run --trigger=pull-request --job=test --os="$WORKSHOP_LEG_OS"'
-        ' --python="$WORKSHOP_LEG_PY"'
-        ' ${WORKSHOP_LEG_SHARD:+--shard="$WORKSHOP_LEG_SHARD"}'
-    ]
 
 
 def test_the_gitlab_check_job_runs_the_first_runners_shards_as_a_parallel_matrix(
@@ -931,8 +777,7 @@ def test_check_uploads_ephemeral_run_legs_artifact_without_write_permission(
     root = _root_sharded(
         tmp_path,
         kind,
-        'shards = { "macos-latest" = 2 }\n'
-        'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n',
+        'shards = { "macos-latest" = 2 }\n',
     )
     jobs = _doc(generate(root)[f".{kind}/workflows/ci.yml"])["jobs"]
     test_job = jobs["test"]
@@ -995,24 +840,19 @@ def test_gitlab_check_uploads_run_legs_always_with_one_day_expiry(
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_pull_request_types_omits_labeled_when_all_runners_run_on_pr(
-    tmp_path: Path, kind: str
-) -> None:
-    # When pull-request-runners equals runners, ci:every-runner is a no-op, so
-    # "labeled" is omitted to avoid firing a duplicate run when labels apply.
-    same_dir = tmp_path / "same"
-    same_dir.mkdir()
-    same = _root_sharded(
-        same_dir,
+def test_pull_request_types_never_includes_labeled(tmp_path: Path, kind: str) -> None:
+    # The unified runner model never triggers ci.yml on `labeled`.
+    (tmp_path / "multi").mkdir(parents=True, exist_ok=True)
+    multi = _root_sharded(
+        tmp_path / "multi",
         kind,
-        'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n',
+        'optional-runners = ["gpu"]\n',
     )
-    same_triggers = _triggers(_doc(generate(same)[f".{kind}/workflows/ci.yml"]))
-    assert same_triggers["pull_request"] == {
+    multi_triggers = _triggers(_doc(generate(multi)[f".{kind}/workflows/ci.yml"]))
+    assert multi_triggers["pull_request"] == {
         "types": ["opened", "synchronize", "reopened"]
     }
 
-    # Single-runner workspace also has pull-request-runners == runners by default.
     single = tmp_path / "single" / kind
     single.mkdir(parents=True)
     (single / "workshop.toml").write_text(
@@ -1026,20 +866,6 @@ def test_pull_request_types_omits_labeled_when_all_runners_run_on_pr(
     single_triggers = _triggers(_doc(generate(single)[f".{kind}/workflows/ci.yml"]))
     assert single_triggers["pull_request"] == {
         "types": ["opened", "synchronize", "reopened"]
-    }
-
-    # When pull-request-runners is a strict subset of runners, "labeled" stays
-    # so applying ci:every-runner still triggers the full matrix.
-    subset_dir = tmp_path / "subset"
-    subset_dir.mkdir()
-    subset = _root_sharded(
-        subset_dir,
-        kind,
-        'pull-request-runners = ["ubuntu-latest"]\n',
-    )
-    subset_triggers = _triggers(_doc(generate(subset)[f".{kind}/workflows/ci.yml"]))
-    assert subset_triggers["pull_request"] == {
-        "types": ["opened", "synchronize", "reopened", "labeled"]
     }
 
 
@@ -1113,9 +939,7 @@ def test_sharded_workspace_with_affected_legs_and_selection_off_renders_dynamic_
     root = _root_sharded(
         tmp_path,
         "github",
-        'shards = { "ubuntu-latest" = 2 }\n'
-        'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n\n'
-        '[tests]\nselection = "off"\n',
+        'shards = { "ubuntu-latest" = 2 }\n\n[tests]\nselection = "off"\n',
     )
     pkg = root / "packages" / "demo"
     (pkg / "tests").mkdir(parents=True)

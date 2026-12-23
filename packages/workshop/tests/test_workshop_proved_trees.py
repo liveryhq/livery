@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from livery import git
-from livery.workshop import _ci_tasks, _fold, _legs, _proved, _shard
+from livery.workshop import _ci_tasks, _fold, _plan, _proved, _shard
 from livery.workshop._ci_context import RunContext, state_store
 from workshop_seeds import copy_seed
 
@@ -232,7 +232,7 @@ def test_proved_tree_stamp_promote_and_plan_legs_early_out(
         leg="",
     )
     gh_output = tmp_path / "gh_output.txt"
-    matrix, planned = _legs.plan_ci(work, run=main_run, output=gh_output, store=store)
+    matrix, planned = _plan.plan_ci(work, run=main_run, output=gh_output, store=store)
     assert planned == {}
     # Matrix is a valid non-empty placeholder so GitHub accepts strategy.matrix.
     assert matrix["include"]
@@ -280,7 +280,7 @@ def test_proved_tree_stamp_promote_and_plan_legs_early_out(
         head_sha=sha,
         leg="",
     )
-    _dispatch_matrix, dispatch_planned = _legs.plan_ci(
+    _dispatch_matrix, dispatch_planned = _plan.plan_ci(
         work, run=dispatch_run, output=dispatch_out, store=store
     )
     assert dispatch_planned
@@ -317,7 +317,7 @@ def test_plan_legs_misses_when_not_all_main_legs_proved(
         head_sha=sha,
         leg="",
     )
-    _matrix, planned = _legs.plan_ci(work, run=main_run, output=out, store=store)
+    _matrix, planned = _plan.plan_ci(work, run=main_run, output=out, store=store)
     assert len(planned) == 2
     assert "run_test=true" in out.read_text("utf-8").splitlines()
 
@@ -695,7 +695,7 @@ def test_main_check_always_runs_checks_even_on_proved_tree(
         head_sha=sha,
         leg="",
     )
-    _matrix, planned = _legs.plan_ci(work, run=main_run, output=out, store=store)
+    _matrix, planned = _plan.plan_ci(work, run=main_run, output=out, store=store)
     assert len(planned) == 2
     assert "run_test=true" in out.read_text("utf-8").splitlines()
 
@@ -866,7 +866,7 @@ def test_main_check_never_promotes_directly_in_gate_and_accepts_skipped_legs(
 
     # Direct plan_ci under main-check=never emits run_test=false.
     out = tmp_path / "never_out.txt"
-    _m, planned = _legs.plan_ci(work, run=main_run, output=out, store=store)
+    _m, planned = _plan.plan_ci(work, run=main_run, output=out, store=store)
     assert planned == {}
     assert "run_test=false" in out.read_text("utf-8").splitlines()
 
@@ -900,7 +900,7 @@ def test_queue_mode_empty_state_store_never_fails_main_check_policies(
     # 1. Empty state store (e.g. birth push or wiped refs/workshop/*) under
     #    queue + main-check="if-unproved" -> falls back to running check legs.
     miss_out = tmp_path / "miss.txt"
-    _mm, miss_planned = _legs.plan_ci(work, run=main_run, output=miss_out, store=store)
+    _mm, miss_planned = _plan.plan_ci(work, run=main_run, output=miss_out, store=store)
     assert len(miss_planned) == 2
     assert "run_test=true" in miss_out.read_text("utf-8").splitlines()
 
@@ -925,7 +925,7 @@ def test_queue_mode_empty_state_store_never_fails_main_check_policies(
         == ""
     )
     partial_out = tmp_path / "partial.txt"
-    _pm, partial_planned = _legs.plan_ci(
+    _pm, partial_planned = _plan.plan_ci(
         work, run=main_run, output=partial_out, store=store
     )
     assert len(partial_planned) == 2
@@ -942,7 +942,7 @@ def test_queue_mode_empty_state_store_never_fails_main_check_policies(
         head_sha=sha,
         leg="",
     )
-    _dm, d_planned = _legs.plan_ci(
+    _dm, d_planned = _plan.plan_ci(
         work, run=dispatch_run, output=dispatch_out, store=store
     )
     assert d_planned
@@ -963,7 +963,7 @@ def test_queue_mode_empty_state_store_never_fails_main_check_policies(
         == ""
     )
     ok_out = tmp_path / "ok.txt"
-    _m, ok_planned = _legs.plan_ci(work, run=main_run, output=ok_out, store=store)
+    _m, ok_planned = _plan.plan_ci(work, run=main_run, output=ok_out, store=store)
     assert ok_planned == {}
     assert "run_test=false" in ok_out.read_text("utf-8").splitlines()
 
@@ -972,7 +972,7 @@ def test_queue_mode_empty_state_store_never_fails_main_check_policies(
         base_toml + 'main-check = "always"\n', encoding="utf-8"
     )
     always_out = tmp_path / "always.txt"
-    _am, always_planned = _legs.plan_ci(
+    _am, always_planned = _plan.plan_ci(
         work, run=main_run, output=always_out, store=store
     )
     assert len(always_planned) == 2
@@ -987,7 +987,7 @@ def test_queue_mode_empty_state_store_never_fails_main_check_policies(
     new_sha = git.head_sha(work)
     unproved_run = dataclasses.replace(main_run, run_id="923", head_sha=new_sha)
     unproved_out = tmp_path / "always_unproved.txt"
-    _um, unproved_planned = _legs.plan_ci(
+    _um, unproved_planned = _plan.plan_ci(
         work, run=unproved_run, output=unproved_out, store=store
     )
     assert len(unproved_planned) == 2
@@ -1032,7 +1032,7 @@ def test_queue_mode_main_check_never_tolerates_wiped_store_and_promotes_when_pro
 
     # Direct plan_ci under queue + main-check=never also skips cleanly.
     never_out = tmp_path / "never_miss.txt"
-    _nm, never_planned = _legs.plan_ci(
+    _nm, never_planned = _plan.plan_ci(
         work, run=main_run, output=never_out, store=store
     )
     assert never_planned == {}
@@ -1063,7 +1063,7 @@ def test_queue_mode_main_check_never_tolerates_wiped_store_and_promotes_when_pro
     dispatch_run = dataclasses.replace(
         main_run, run_id="931", event="workflow_dispatch"
     )
-    _dm, d_planned = _legs.plan_ci(
+    _dm, d_planned = _plan.plan_ci(
         work, run=dispatch_run, output=dispatch_out, store=store
     )
     assert d_planned
@@ -1121,7 +1121,7 @@ def test_non_queue_main_check_never_does_not_fail_on_unproved_tree(
 
     out = tmp_path / "non_queue_never.txt"
     with pytest.raises(Failed, match="queue"):
-        _legs.plan_ci(work, run=main_run, output=out, store=store)
+        _plan.plan_ci(work, run=main_run, output=out, store=store)
 
 
 def test_batch_member_without_proved_batch_tree_skips_promotion_without_failing(
@@ -1172,7 +1172,7 @@ def test_batch_member_without_proved_batch_tree_skips_promotion_without_failing(
     assert "batch-member tree has no batch_tree reference" in capsys.readouterr().out
     verified_empty, _ = _shard.read_verified_plan(work, "950", store=store)
     assert verified_empty is None
-    _legs.plan_ci(work, run=main_run, store=store)
+    _plan.plan_ci(work, run=main_run, store=store)
     assert "batch-member tree has no batch_tree reference" in capsys.readouterr().out
 
     # 2. batch-member pointing to a batch_tree absent from proved/trees -> not promoted.
@@ -1418,7 +1418,7 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
         head_sha=m1_sha,
     )
     m1_out = tmp_path / "m1_out.txt"
-    _matrix1, planned1 = _legs.plan_ci(work, run=m1_run, output=m1_out, store=store)
+    _matrix1, planned1 = _plan.plan_ci(work, run=m1_run, output=m1_out, store=store)
     assert planned1 == {}
     m1_lines = m1_out.read_text("utf-8").splitlines()
     assert "run_test=false" in m1_lines
@@ -1521,7 +1521,7 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
         head_sha=m2_sha,
     )
     m2_out = tmp_path / "m2_out.txt"
-    _matrix2, planned2 = _legs.plan_ci(work, run=m2_run, output=m2_out, store=store)
+    _matrix2, planned2 = _plan.plan_ci(work, run=m2_run, output=m2_out, store=store)
     assert planned2 == {}
     m2_lines = m2_out.read_text("utf-8").splitlines()
     assert "run_test=false" in m2_lines

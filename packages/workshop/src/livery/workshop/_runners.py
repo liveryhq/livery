@@ -6,7 +6,7 @@ Workspaces may declare abstract logical platform names (``linux``, ``macos``,
 labels via ``[ci.platform-runners]`` (or an organisation's ``workshop-config``).
 
 Logical runner identity remains canonical everywhere inside ``livery-workshop``
-(``[ci.shards]``, ``[ci.pull-request-shards]``, ``[ci.runner-env]``, ``proved``
+(``[ci.shards]``, ``[ci.runner-env]``, ``proved``
 leg keys, ``ci.timings``, ``ci.balance``, and ``ci.degrade``). Translation to
 concrete forge runner labels happens only at workflow emission and runner
 dispatch time.
@@ -656,15 +656,7 @@ def _primary_runner_from_ci(
         from livery.workshop._ci_context import run_context
 
         eff_run = run_context()
-    if (
-        eff_run is not None
-        and eff_run.event == "pull_request"
-        and "ci:every-runner" not in eff_run.labels
-        and root_ci.get("pull-request-runners")
-    ):
-        runners = tuple(str(r) for r in root_ci["pull-request-runners"])
-    else:
-        runners = root_runners(root_ci)
+    runners = root_runners(root_ci)
     if not runners:
         return ""
     if root is not None and (

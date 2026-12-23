@@ -1501,7 +1501,7 @@ def merge(
                 left_out.append(
                     f"{name}: dropped stale carried reading of {kept} (checkout"
                     f" content is {at_checkout[:12]}); treating file as uncovered"
-                    " until measured (run `fm submit --every-runner` on narrowed PRs)"
+                    " until measured"
                 )
                 continue
             left_out.append(

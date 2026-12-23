@@ -37,7 +37,6 @@ def _make_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
         "extensions = []\n\n"
         "[ci]\n"
         'runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
         'python-versions = ["3.14"]\n',
         encoding="utf-8",
     )
@@ -49,6 +48,12 @@ def _make_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
     pkg.mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
         'name = "demo-site"\nextensions = []\n[ci]\nplatform-neutral = true\n',
+        encoding="utf-8",
+    )
+    core = work / "packages" / "core"
+    core.mkdir(parents=True)
+    (core / "workshop.toml").write_text(
+        'name = "demo-core"\nextensions = []\n',
         encoding="utf-8",
     )
     git.run(work, "add", ".")
@@ -895,9 +900,6 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         '[workspace]\nname = "d"\n[ci]\nrunners = ["ubuntu-latest"]\n'
         'optional-runners = ["gpu"]\nmain-check = "if-unproved"\n'
         '[tests]\nselection = "off"\n',
-        '[workspace]\nname = "d"\n[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest"]\nmain-check = "always"\n'
-        '[tests]\nselection = "off"\n',
     ):
         (work / "workshop.toml").write_text(variant, encoding="utf-8")
         assert (
@@ -1054,11 +1056,13 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
 
     (work / "workshop.toml").write_text(
         '[workspace]\nname = "demo"\nextensions = []\n\n'
-        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest"]\n\n'
+        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n\n'
         '[tests]\nselection = "off"\n',
         encoding="utf-8",
     )
+    from livery.workshop import write_plan_meta
+
+    write_plan_meta(work, pr_run.run_id, {ubu_leg: 1})
     pkgs_off = discover_packages(work)
     coverage_union.persist_partial_legs(work, pr_run, (ubu_leg,))
     capsys.readouterr()
@@ -1108,8 +1112,7 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
     )
     (work / "workshop.toml").write_text(
         '[workspace]\nname = "demo"\nextensions = []\n\n'
-        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest"]\n\n'
+        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n\n'
         '[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
@@ -1184,6 +1187,7 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         head_ref="feat/off-to-on",
     )
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda *_a: pr_run_2)
+    write_plan_meta(work, "402", {ubu_leg: 1})
     pkgs_on = discover_packages(work)
     capsys.readouterr()
     assert coverage_union.combine_union(work, pkgs_on) == pkgs_on

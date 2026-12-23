@@ -533,11 +533,10 @@ def test_engine_and_hooks_small_edges(
         tip_sha="b" * 40,
         status="running",
         members=(),
-        every_runner=True,
         pushed=False,
     )
     d = bs.to_dict()
-    assert d["every_runner"] is True and d["pushed"] is False
+    assert d["pushed"] is False
     bqs = BatchQueueState()
     assert bqs.with_red_tree(RedTreeRecord(tree="", detail="x")) is bqs
     assert bqs.red_tree_for("") is None

@@ -1406,7 +1406,7 @@ class _Reader:
                 str(t)
                 for t in (
                     table.get("pull-request-types")
-                    or ("opened", "synchronize", "reopened", "labeled")
+                    or ("opened", "synchronize", "reopened")
                 )
             )
             trust: TrustLevel = "untrusted" if "pull_request" in events else "trusted"

@@ -105,13 +105,7 @@ section of the run's row with [livery.workshop.leave_section][]. The
 branch whose run proved the checkout's tree, a
 [livery.workshop.VerifiedBranch][], is what
 [livery.workshop.verified_branch][] reads. The check legs the gate produces
-are [livery.workshop.check_legs][], and those a pull request's run
-produces are [livery.workshop.pull_request_legs][], unless the pull
-request carries [livery.workshop.EVERY_RUNNER_LABEL][], when its run
-produces every leg; split into the
-shards the contract gives each runner they are
-[livery.workshop.check_shards][] and
-[livery.workshop.pull_request_shards][], each shard spelled by a
+are [livery.workshop.check_legs][], each shard spelled by a
 [livery.workshop.Shard][] at the end of its label, which
 [livery.workshop.platform_leg][] and [livery.workshop.shard_of][]
 split. A shard's share of the items a test step partitions, pytest's
@@ -376,7 +370,6 @@ if TYPE_CHECKING:
     from livery.workshop._isolated import (
         validate_workshop_version as validate_workshop_version,
     )
-    from livery.workshop._legs import plan_ci as plan_ci
     from livery.workshop._lifecycle import build_release as build_release
     from livery.workshop._lifecycle import current_version as current_version
     from livery.workshop._lifecycle import distributions as distributions
@@ -412,6 +405,7 @@ if TYPE_CHECKING:
     from livery.workshop._packages import (
         holds_runtime_language as holds_runtime_language,
     )
+    from livery.workshop._packages import is_platform_neutral as is_platform_neutral
     from livery.workshop._packages import is_sparse_checkout as is_sparse_checkout
     from livery.workshop._packages import neighbours as neighbours
     from livery.workshop._packages import package_directories as package_directories
@@ -427,6 +421,13 @@ if TYPE_CHECKING:
         record_target_verdicts as record_target_verdicts,
     )
     from livery.workshop._phases import run_phase as run_phase
+    from livery.workshop._plan import LegPlan as LegPlan
+    from livery.workshop._plan import RunPlan as RunPlan
+    from livery.workshop._plan import RunPolicy as RunPolicy
+    from livery.workshop._plan import plan_ci as plan_ci
+    from livery.workshop._plan import plan_run as plan_run
+    from livery.workshop._plan import read_run_plan as read_run_plan
+    from livery.workshop._plan import write_run_plan as write_run_plan
     from livery.workshop._prose import AGENT as AGENT
     from livery.workshop._prose import HUMAN as HUMAN
     from livery.workshop._prose import Prose as Prose
@@ -752,13 +753,10 @@ if TYPE_CHECKING:
     from livery.workshop._traces import drop_run as drop_run
     from livery.workshop._traces import record_about as record_about
     from livery.workshop._traces import runs_about as runs_about
-    from livery.workshop._triggers import EVERY_RUNNER_LABEL as EVERY_RUNNER_LABEL
     from livery.workshop._triggers import check_legs as check_legs
     from livery.workshop._triggers import check_shards as check_shards
     from livery.workshop._triggers import main_check_policy as main_check_policy
     from livery.workshop._triggers import optional_check_legs as optional_check_legs
-    from livery.workshop._triggers import pull_request_legs as pull_request_legs
-    from livery.workshop._triggers import pull_request_shards as pull_request_shards
     from livery.workshop._uv import run_uv as run_uv
     from livery.workshop._variables import declared_variables as declared_variables
     from livery.workshop._variables import placed as placed
@@ -810,7 +808,6 @@ __all__ = [
     "DISTRIBUTIONS",
     "DRIVER_DIST",
     "DURATIONS",
-    "EVERY_RUNNER_LABEL",
     "EXECUTABLES",
     "EXIT_BEHIND",
     "EXIT_CI_FAILED",
@@ -910,6 +907,7 @@ __all__ = [
     "ItemReadSet",
     "ItemSelection",
     "JobWatch",
+    "LegPlan",
     "LegScope",
     "ManifestEdge",
     "NarrowedPlan",
@@ -939,6 +937,8 @@ __all__ = [
     "RequirementWriter",
     "ResolvedDestination",
     "RunContext",
+    "RunPlan",
+    "RunPolicy",
     "Shard",
     "ShardMarker",
     "SourceReferences",
@@ -1049,6 +1049,7 @@ __all__ = [
     "is_degradable_run",
     "is_example",
     "is_main_push",
+    "is_platform_neutral",
     "is_queue_branch",
     "is_sparse_checkout",
     "is_superseded_batch_member",
@@ -1101,6 +1102,7 @@ __all__ = [
     "place_secret",
     "placed",
     "plan_ci",
+    "plan_run",
     "platform_leg",
     "platform_runners",
     "prepare_merge_commit",
@@ -1114,8 +1116,6 @@ __all__ = [
     "publish_package",
     "publish_release",
     "pull_request_for",
-    "pull_request_legs",
-    "pull_request_shards",
     "put_proved_part",
     "python_matrix",
     "read_batch_provenance",
@@ -1131,6 +1131,7 @@ __all__ = [
     "read_ran_items",
     "read_ratchet_series",
     "read_rendered",
+    "read_run_plan",
     "read_shard",
     "read_shard_plan",
     "read_verified_plan",
@@ -1279,7 +1280,6 @@ _EXPORTS: dict[str, str] = {
     "DestinationFieldSpec": "livery.workshop._destinations",
     "DestinationKindSpec": "livery.workshop._destinations",
     "DestinationProviderSpec": "livery.workshop._destinations",
-    "EVERY_RUNNER_LABEL": "livery.workshop._triggers",
     "EXECUTABLES": "livery.workshop._queries",
     "EXIT_BEHIND": "livery.workshop._verdict",
     "EXIT_CI_FAILED": "livery.workshop._verdict",
@@ -1320,6 +1320,7 @@ _EXPORTS: dict[str, str] = {
     "MANIFESTS_DIR": "livery.workshop._publish",
     "MANIFEST_TRAILER": "livery.workshop._publish",
     "MAX_DEGRADE_HOURS": "livery.workshop._degrade",
+    "LegPlan": "livery.workshop._plan",
     "LegScope": "livery.workshop._scope",
     "METRICS_SERIES": "livery.workshop._metrics",
     "MODULE_ROOTS": "livery.workshop._queries",
@@ -1497,6 +1498,7 @@ _EXPORTS: dict[str, str] = {
     "installed_extensions": "livery.workshop._extensions",
     "is_example": "livery.workshop._examples",
     "is_main_push": "livery.workshop._ci_context",
+    "is_platform_neutral": "livery.workshop._packages",
     "is_queue_branch": "livery.workshop._proved",
     "is_sparse_checkout": "livery.workshop._packages",
     "is_superseded_batch_member": "livery.workshop._proved",
@@ -1548,7 +1550,10 @@ _EXPORTS: dict[str, str] = {
     "partition": "livery.workshop._shard",
     "place_secret": "livery.workshop._governance",
     "placed": "livery.workshop._variables",
-    "plan_ci": "livery.workshop._legs",
+    "RunPlan": "livery.workshop._plan",
+    "RunPolicy": "livery.workshop._plan",
+    "plan_ci": "livery.workshop._plan",
+    "plan_run": "livery.workshop._plan",
     "platform_leg": "livery.workshop._shard",
     "platform_runners": "livery.workshop._runners",
     "prepare_merge_commit": "livery.workshop._rebase",
@@ -1562,14 +1567,13 @@ _EXPORTS: dict[str, str] = {
     "publish_package": "livery.workshop._lifecycle",
     "publish_release": "livery.workshop._publish",
     "pull_request_for": "livery.workshop._forge_lane",
-    "pull_request_legs": "livery.workshop._triggers",
-    "pull_request_shards": "livery.workshop._triggers",
     "put_proved_part": "livery.workshop._proved",
     "python_matrix": "livery.workshop._pythons",
     "read_batch_provenance": "livery.workshop._proved",
     "read_contract": "livery.workshop._contract",
     "read_degraded_runners": "livery.workshop._shard",
     "read_deploy_policy": "livery.workshop._destinations",
+    "read_run_plan": "livery.workshop._plan",
     "read_durations": "livery.workshop._shard",
     "read_leg_json": "livery.workshop._metrics",
     "read_manifest": "livery.workshop._publish",

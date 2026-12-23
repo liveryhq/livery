@@ -16,8 +16,8 @@ from livery.workshop import (
     _ci_context,
     _ci_tasks,
     _fold,
-    _legs,
     _metrics,
+    _plan,
     _proved,
     _traces,
 )
@@ -264,7 +264,7 @@ def test_fork_pr_performs_zero_state_store_writes_across_all_ci_steps(
 
     # 2. plan_ci writes only local ephemeral plan-meta (zero state-store writes).
     out_file = tmp_path / "gh_output.txt"
-    _matrix, _planned = _legs.plan_ci(work, run=fork_run, output=out_file)
+    _matrix, _planned = _plan.plan_ci(work, run=fork_run, output=out_file)
     capsys.readouterr()
 
     # 3. put_leg writes locally to .workshop/run-legs/ with zero pushes.

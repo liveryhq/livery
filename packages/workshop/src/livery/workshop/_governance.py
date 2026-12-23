@@ -1498,7 +1498,7 @@ def contract_config(root: Path) -> RepoConfig:
     from ``[ci.environments]``, owner-derived approval counts from
     `governance_config`, and an explicit ``[ci] required-context`` if set in
     the contract. Workflow-specific rules (such as squash-only merges,
-    auto-merge, protected receipt tags, the ``ci:every-runner`` label, and
+    auto-merge, protected receipt tags, and
     default ``gate`` protection) arrive purely as static ``[governance]`` data
     via `extension_governance` / `.workshop-governance.toml`.
     """
