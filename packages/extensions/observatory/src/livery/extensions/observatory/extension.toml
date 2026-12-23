@@ -31,7 +31,7 @@ doc = "optional display title override for the Observatory header; defaults to t
 
 [contract.root.observatory.oauth-client-id]
 types = ["str"]
-doc = "optional GitHub OAuth client ID enabling browser sign-in for queue and workflow dispatches"
+doc = "optional OAuth client ID (GitHub App / OAuth App, GitLab public PKCE app, or Gitea public PKCE app) enabling browser sign-in for queue dispatches and runner controls"
 
 [contract.root.observatory.rates]
 types = ["table"]

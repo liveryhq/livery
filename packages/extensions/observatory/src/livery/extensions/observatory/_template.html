@@ -519,9 +519,11 @@
     let dockBelow = false;
     let ghToken = "";
     let ghUser = "";
+    let ghAuthKind = "pat";
     try {
       ghToken = localStorage.getItem("livery_obs_token") || sessionStorage.getItem("livery_obs_token") || "";
       ghUser = localStorage.getItem("livery_obs_user") || sessionStorage.getItem("livery_obs_user") || "";
+      ghAuthKind = localStorage.getItem("livery_obs_auth_kind") || sessionStorage.getItem("livery_obs_auth_kind") || "pat";
     } catch (_) {}
     let rates = Object.assign({ linux: 0.006, windows: 0.010, macos: 0.062 }, (OBS.cost_summary && OBS.cost_summary.rates) || {});
     const DEGRADE_VAR = "LIVERY_SKIP_RUNNERS";
@@ -584,19 +586,34 @@
       if (b === "https://github.com") return `https://raw.githubusercontent.com/${repo}/refs/workshop/observatory/index/index.json?t=${Date.now()}`;
       return `${b}/api/v3/repos/${repo}/contents/index.json?ref=refs/workshop/observatory/index&t=${Date.now()}`;
     }
-    async function verifyForgeUser(tok) {
+    function forgeAuthHeaders(tok, kind = ghAuthKind, extra = {}) {
+      const k = forgeKind();
+      const headers = Object.assign({}, extra);
+      if (tok) {
+        if (k === "gitlab") {
+          if (kind === "oauth") headers["Authorization"] = `Bearer ${tok}`;
+          else headers["PRIVATE-TOKEN"] = tok;
+        } else if (k === "gitea") {
+          headers["Authorization"] = kind === "oauth" ? `Bearer ${tok}` : `token ${tok}`;
+        } else {
+          headers["Authorization"] = `Bearer ${tok}`;
+        }
+      }
+      return headers;
+    }
+    async function verifyForgeUser(tok, kind = ghAuthKind) {
       const k = forgeKind(), b = forgeBaseUrl();
       if (k === "gitlab") {
-        const r = await fetch(`${b}/api/v4/user`, { headers: { "PRIVATE-TOKEN": tok } });
+        const r = await fetch(`${b}/api/v4/user`, { headers: forgeAuthHeaders(tok, kind) });
         return { status: r.status, ok: r.ok, login: r.ok ? ((await r.json()).username || "maintainer") : "" };
       }
       if (k === "gitea") {
-        const r = await fetch(`${b}/api/v1/user`, { headers: { Authorization: `token ${tok}` } });
+        const r = await fetch(`${b}/api/v1/user`, { headers: forgeAuthHeaders(tok, kind) });
         const u = r.ok ? await r.json() : {};
         return { status: r.status, ok: r.ok, login: u.login || u.username || "maintainer" };
       }
       const apiBase = b === "https://github.com" ? "https://api.github.com" : `${b}/api/v3`;
-      const r = await fetch(`${apiBase}/user`, { headers: { Authorization: `Bearer ${tok}` } });
+      const r = await fetch(`${apiBase}/user`, { headers: forgeAuthHeaders(tok, kind) });
       return { status: r.status, ok: r.ok, login: r.ok ? ((await r.json()).login || "maintainer") : "" };
     }
     function isMinutesOnly() { return rates.linux === 0 && rates.windows === 0 && rates.macos === 0; }
@@ -993,20 +1010,20 @@
         if (k === "gitlab") {
           res = await fetch(`${b}/api/v4/projects/${encodeURIComponent(repo)}/pipeline`, {
             method: "POST",
-            headers: { "PRIVATE-TOKEN": ghToken, "Content-Type": "application/json" },
+            headers: forgeAuthHeaders(ghToken, ghAuthKind, { "Content-Type": "application/json" }),
             body: JSON.stringify({ ref: "main", variables: [{ key: "WORKSHOP_TRIGGER", value: wfFile.replace(".yml", "") }] })
           });
         } else if (k === "gitea") {
           res = await fetch(`${b}/api/v1/repos/${repo}/actions/workflows/${wfFile}/dispatches`, {
             method: "POST",
-            headers: { Authorization: `token ${ghToken}`, "Content-Type": "application/json" },
+            headers: forgeAuthHeaders(ghToken, ghAuthKind, { "Content-Type": "application/json" }),
             body: JSON.stringify({ ref: "main" })
           });
         } else {
           const apiBase = b === "https://github.com" ? "https://api.github.com" : `${b}/api/v3`;
           res = await fetch(`${apiBase}/repos/${repo}/actions/workflows/${wfFile}/dispatches`, {
             method: "POST",
-            headers: { Authorization: `Bearer ${ghToken}`, Accept: "application/vnd.github+json" },
+            headers: forgeAuthHeaders(ghToken, ghAuthKind, { Accept: "application/vnd.github+json", "Content-Type": "application/json" }),
             body: JSON.stringify({ ref: "main" })
           });
         }
@@ -1093,15 +1110,33 @@
       const k = forgeKind(), b = forgeBaseUrl();
       if (k === "gitlab") {
         const base = `${b}/api/v4/projects/${encodeURIComponent(repo)}/variables`;
-        return { kind: k, itemUrl: `${base}/${encodeURIComponent(DEGRADE_VAR)}`, listUrl: base, headers: { "PRIVATE-TOKEN": ghToken, "Content-Type": "application/json" } };
+        return {
+          kind: k,
+          itemUrl: `${base}/${encodeURIComponent(DEGRADE_VAR)}`,
+          listUrl: base,
+          readHeaders: forgeAuthHeaders(ghToken, ghAuthKind),
+          writeHeaders: forgeAuthHeaders(ghToken, ghAuthKind, { "Content-Type": "application/json" }),
+        };
       }
       if (k === "gitea") {
         const item = `${b}/api/v1/repos/${repo}/actions/variables/${encodeURIComponent(DEGRADE_VAR)}`;
-        return { kind: k, itemUrl: item, listUrl: item, headers: { Authorization: `token ${ghToken}`, "Content-Type": "application/json" } };
+        return {
+          kind: k,
+          itemUrl: item,
+          listUrl: item,
+          readHeaders: forgeAuthHeaders(ghToken, ghAuthKind),
+          writeHeaders: forgeAuthHeaders(ghToken, ghAuthKind, { "Content-Type": "application/json" }),
+        };
       }
       const apiBase = b === "https://github.com" ? "https://api.github.com" : `${b}/api/v3`;
       const base = `${apiBase}/repos/${repo}/actions/variables`;
-      return { kind: "github", itemUrl: `${base}/${encodeURIComponent(DEGRADE_VAR)}`, listUrl: base, headers: { Authorization: `Bearer ${ghToken}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" } };
+      return {
+        kind: "github",
+        itemUrl: `${base}/${encodeURIComponent(DEGRADE_VAR)}`,
+        listUrl: base,
+        readHeaders: forgeAuthHeaders(ghToken, ghAuthKind, { Accept: "application/vnd.github+json" }),
+        writeHeaders: forgeAuthHeaders(ghToken, ghAuthKind, { Accept: "application/vnd.github+json", "Content-Type": "application/json" }),
+      };
     }
 
     async function fetchLiveDegraded() {
@@ -1115,7 +1150,7 @@
       }
       const ep = forgeVariableEndpoint(repo);
       try {
-        const res = await fetch(ep.itemUrl, { headers: ep.headers });
+        const res = await fetch(ep.itemUrl, { headers: ep.readHeaders });
         if (res.status === 404) {
           liveDegraded = [];
           degradedSource = "live";
@@ -1157,21 +1192,21 @@
         let res;
         if (ep.kind === "gitlab") {
           const body = JSON.stringify({ key: DEGRADE_VAR, value, masked: false, protected: false });
-          res = await fetch(ep.itemUrl, { method: "PUT", headers: ep.headers, body });
+          res = await fetch(ep.itemUrl, { method: "PUT", headers: ep.writeHeaders, body });
           if (res.status === 404) {
-            res = await fetch(ep.listUrl, { method: "POST", headers: ep.headers, body });
+            res = await fetch(ep.listUrl, { method: "POST", headers: ep.writeHeaders, body });
           }
         } else if (ep.kind === "gitea") {
           const body = JSON.stringify({ value });
-          res = await fetch(ep.itemUrl, { method: "PUT", headers: ep.headers, body });
+          res = await fetch(ep.itemUrl, { method: "PUT", headers: ep.writeHeaders, body });
           if (res.status === 404) {
-            res = await fetch(ep.listUrl, { method: "POST", headers: ep.headers, body });
+            res = await fetch(ep.listUrl, { method: "POST", headers: ep.writeHeaders, body });
           }
         } else {
           const body = JSON.stringify({ name: DEGRADE_VAR, value });
-          res = await fetch(ep.itemUrl, { method: "PATCH", headers: ep.headers, body });
+          res = await fetch(ep.itemUrl, { method: "PATCH", headers: ep.writeHeaders, body });
           if (res.status === 404) {
-            res = await fetch(ep.listUrl, { method: "POST", headers: ep.headers, body });
+            res = await fetch(ep.listUrl, { method: "POST", headers: ep.writeHeaders, body });
           }
         }
         if (res.ok) {
@@ -1206,7 +1241,7 @@
       if (activeTab === "health") renderHealthTab();
       statusEl.textContent = `Clearing ${DEGRADE_VAR} on ${forgeName()}...`;
       try {
-        const res = await fetch(ep.itemUrl, { method: "DELETE", headers: ep.headers });
+        const res = await fetch(ep.itemUrl, { method: "DELETE", headers: ep.readHeaders });
         if (res.ok || res.status === 404) {
           liveDegraded = [];
           degradedSource = "live";
@@ -1698,16 +1733,15 @@
         let url = "", headers = {}, numKey = "number";
         if (k === "gitlab") {
           url = `${b}/api/v4/projects/${encodeURIComponent(repo)}/merge_requests?state=all&per_page=100`;
-          if (ghToken) headers["PRIVATE-TOKEN"] = ghToken;
+          headers = forgeAuthHeaders(ghToken, ghAuthKind);
           numKey = "iid";
         } else if (k === "gitea") {
           url = `${b}/api/v1/repos/${repo}/pulls?state=all&limit=50`;
-          if (ghToken) headers["Authorization"] = `token ${ghToken}`;
+          headers = forgeAuthHeaders(ghToken, ghAuthKind);
         } else {
           const apiBase = b === "https://github.com" ? "https://api.github.com" : `${b}/api/v3`;
           url = `${apiBase}/repos/${repo}/pulls?state=all&per_page=100`;
-          headers["Accept"] = "application/vnd.github+json";
-          if (ghToken) headers["Authorization"] = `Bearer ${ghToken}`;
+          headers = forgeAuthHeaders(ghToken, ghAuthKind, { Accept: "application/vnd.github+json" });
         }
         const res = await fetch(url, { headers });
         if (!res.ok) return;
@@ -1797,19 +1831,23 @@
       }
     }
 
-    function persistAuth(token, login) {
+    function persistAuth(token, login, kind = ghAuthKind) {
       ghToken = token;
       ghUser = login;
+      ghAuthKind = token ? (kind === "oauth" ? "oauth" : "pat") : "pat";
       try {
         if (token) {
           localStorage.setItem("livery_obs_token", token);
           localStorage.setItem("livery_obs_user", login);
+          localStorage.setItem("livery_obs_auth_kind", ghAuthKind);
           setAuthCookie(true);
         } else {
           localStorage.removeItem("livery_obs_token");
           localStorage.removeItem("livery_obs_user");
+          localStorage.removeItem("livery_obs_auth_kind");
           sessionStorage.removeItem("livery_obs_token");
           sessionStorage.removeItem("livery_obs_user");
+          sessionStorage.removeItem("livery_obs_auth_kind");
           setAuthCookie(false);
         }
       } catch (_) {}
@@ -1825,65 +1863,171 @@
       if (hdr) { hdr.href = forgeRepoUrl((document.getElementById("inpRepo").value || OBS.repo).trim()); hdr.innerHTML = `${esc(fn)} &#8599;`; }
     }
 
-    function startOAuthRedirect() {
+    function base64UrlEncode(bytes) {
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    }
+
+    async function generatePkcePair() {
+      if (!window.crypto || !window.crypto.subtle) return null;
+      const bytes = new Uint8Array(32);
+      crypto.getRandomValues(bytes);
+      const verifier = base64UrlEncode(bytes);
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+      return { verifier, challenge: base64UrlEncode(new Uint8Array(digest)) };
+    }
+
+    function buildOAuthAuthorizeUrl(redirectUri, state, pkceChallenge) {
+      const k = forgeKind(), b = forgeBaseUrl();
+      const clientId = String(OBS.oauth_client_id || "").trim();
+      const q = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri });
+      if (state) q.set("state", state);
+      if (k === "gitlab") {
+        q.set("response_type", "code");
+        q.set("scope", "api");
+        if (pkceChallenge) {
+          q.set("code_challenge", pkceChallenge);
+          q.set("code_challenge_method", "S256");
+        }
+        return `${b}/oauth/authorize?${q.toString()}`;
+      }
+      if (k === "gitea") {
+        q.set("response_type", "code");
+        if (pkceChallenge) {
+          q.set("code_challenge", pkceChallenge);
+          q.set("code_challenge_method", "S256");
+        }
+        return `${b}/login/oauth/authorize?${q.toString()}`;
+      }
+      if (!clientId.startsWith("Iv")) q.set("scope", "repo,workflow");
+      return `${b}/login/oauth/authorize?${q.toString()}`;
+    }
+
+    async function exchangeOAuthCode(code, redirectUri, verifier) {
+      const k = forgeKind(), b = forgeBaseUrl();
+      if (k === "gitlab" || k === "gitea") {
+        if (!verifier) {
+          return { ok: false, error: "OAuth PKCE session expired; please sign in again." };
+        }
+        const tokenUrl = k === "gitlab" ? `${b}/oauth/token` : `${b}/login/oauth/access_token`;
+        const form = new URLSearchParams({
+          client_id: String(OBS.oauth_client_id || "").trim(),
+          code,
+          grant_type: "authorization_code",
+          redirect_uri: redirectUri,
+          code_verifier: verifier,
+        });
+        const ex = await fetch(tokenUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            Accept: "application/json",
+          },
+          body: form.toString(),
+        });
+        const tokData = await ex.json().catch(() => ({}));
+        if (ex.ok && tokData && tokData.access_token) {
+          return { ok: true, access_token: tokData.access_token };
+        }
+        return {
+          ok: false,
+          error: (tokData && (tokData.error_description || tokData.error)) || `HTTP ${ex.status}`,
+        };
+      }
+      const ex = await fetch("/api/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code })
+      });
+      const tokData = await ex.json().catch(() => ({}));
+      if (ex.ok && tokData && tokData.access_token) {
+        return { ok: true, access_token: tokData.access_token };
+      }
+      return {
+        ok: false,
+        error: (tokData && (tokData.error_description || tokData.error)) || `HTTP ${ex.status}`,
+      };
+    }
+
+    async function startOAuthRedirect() {
       if (!OBS.oauth_client_id) return false;
-      const redirectUri = encodeURIComponent(location.origin + location.pathname);
-      const scopeParam = String(OBS.oauth_client_id).startsWith("Iv") ? "" : "&scope=repo,workflow";
-      let stateParam = "";
+      const k = forgeKind();
+      const redirectUri = location.origin + location.pathname;
+      let st = "";
       try {
         const bytes = new Uint8Array(16);
         crypto.getRandomValues(bytes);
-        const st = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+        st = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
         sessionStorage.setItem("livery_obs_oauth_state", st);
-        stateParam = `&state=${encodeURIComponent(st)}`;
+        sessionStorage.setItem("livery_obs_oauth_redirect", redirectUri);
       } catch (_) {}
-      location.href = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(OBS.oauth_client_id)}&redirect_uri=${redirectUri}${scopeParam}${stateParam}`;
+      let challenge = "";
+      if (k === "gitlab" || k === "gitea") {
+        const pkce = await generatePkcePair();
+        if (!pkce) {
+          document.getElementById("syncStatus").textContent = `${forgeName()} PKCE OAuth requires HTTPS or localhost; sign in with an access token instead.`;
+          return false;
+        }
+        challenge = pkce.challenge;
+        try { sessionStorage.setItem("livery_obs_oauth_verifier", pkce.verifier); } catch (_) {}
+      }
+      location.href = buildOAuthAuthorizeUrl(redirectUri, st, challenge);
       return true;
     }
 
     async function initAuthOnLoad() {
-      // 1. Handle returning OAuth ?code= callback if present
+      // 1. Handle returning OAuth ?code= or ?error= callback if present
       try {
         const params = new URLSearchParams(location.search);
         const code = params.get("code");
+        const oauthErr = params.get("error");
+        const oauthErrDesc = params.get("error_description") || "";
         const returnedState = params.get("state") || "";
-        if (code) {
-          let expectedState = "";
+        if (code || oauthErr) {
+          let expectedState = "", verifier = "", savedRedirect = "";
           try {
             expectedState = sessionStorage.getItem("livery_obs_oauth_state") || "";
+            verifier = sessionStorage.getItem("livery_obs_oauth_verifier") || "";
+            savedRedirect = sessionStorage.getItem("livery_obs_oauth_redirect") || "";
             sessionStorage.removeItem("livery_obs_oauth_state");
+            sessionStorage.removeItem("livery_obs_oauth_verifier");
+            sessionStorage.removeItem("livery_obs_oauth_redirect");
           } catch (_) {}
           params.delete("code");
           params.delete("state");
+          params.delete("error");
+          params.delete("error_description");
           const clean = location.pathname + (params.toString() ? `?${params}` : "") + location.hash;
           history.replaceState(null, "", clean);
-          if (expectedState && returnedState !== expectedState) {
+          if (oauthErr) {
+            document.getElementById("syncStatus").textContent = `OAuth sign-in cancelled: ${oauthErrDesc || oauthErr}`;
+          } else if (expectedState && returnedState !== expectedState) {
             document.getElementById("syncStatus").textContent = "OAuth sign-in state mismatch; please try again.";
             return;
-          }
-          const ex = await fetch("/api/oauth/token", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ code })
-          });
-          const tokData = await ex.json().catch(() => ({}));
-          if (ex.ok && tokData && tokData.access_token) {
-            persistAuth(tokData.access_token, ghUser);
-          } else if (tokData && tokData.error) {
-            document.getElementById("syncStatus").textContent = `OAuth sign-in failed: ${tokData.error}`;
+          } else if (code) {
+            const redirectUri = savedRedirect || (location.origin + location.pathname);
+            const ex = await exchangeOAuthCode(code, redirectUri, verifier);
+            if (ex.ok && ex.access_token) {
+              persistAuth(ex.access_token, ghUser, "oauth");
+            } else if (ex.error) {
+              document.getElementById("syncStatus").textContent = `OAuth sign-in failed: ${ex.error}`;
+            }
           }
         }
-      } catch (_) {}
+      } catch (e) {
+        document.getElementById("syncStatus").textContent = `OAuth sign-in error: ${e.message}`;
+      }
 
       // 2. Auto-detect & verify saved session on page load
       if (ghToken) {
         syncAuthUi();
         try {
-          const v = await verifyForgeUser(ghToken);
+          const v = await verifyForgeUser(ghToken, ghAuthKind);
           if (v.status === 401) {
             persistAuth("", "");
           } else if (v.ok) {
-            persistAuth(ghToken, v.login || ghUser || "maintainer");
+            persistAuth(ghToken, v.login || ghUser || "maintainer", ghAuthKind);
           }
         } catch (_) {}
         syncAuthUi();
@@ -1892,10 +2036,10 @@
         return;
       }
 
-      // 3. Returning OAuth user whose local token cleared: silently resume via GitHub OAuth
+      // 3. Returning OAuth user whose local token cleared: silently resume via forge OAuth
       if (OBS.oauth_client_id && hasReturningAuthCookie() && !sessionStorage.getItem("livery_obs_silent_tried")) {
         try { sessionStorage.setItem("livery_obs_silent_tried", "1"); } catch (_) {}
-        startOAuthRedirect();
+        await startOAuthRedirect();
       }
     }
 
@@ -1906,14 +2050,14 @@
     document.getElementById("btnDimUnused").addEventListener("click", (e) => { showSkipped = !showSkipped; e.currentTarget.textContent = `Show Skipped Steps: ${showSkipped ? "ON" : "OFF"}`; renderRunsTab(); });
     document.getElementById("btnRefresh").addEventListener("click", () => refreshFromRawRef(false));
 
-    document.getElementById("btnAuth").addEventListener("click", () => {
+    document.getElementById("btnAuth").addEventListener("click", async () => {
       if (ghToken) {
         persistAuth("", "");
         liveDegraded = null;
         degradedSource = "snapshot";
         degradedError = "";
         syncAuthUi(); switchTab(activeTab);
-      } else if (!startOAuthRedirect()) {
+      } else if (!(await startOAuthRedirect())) {
         document.getElementById("authDrawer").classList.toggle("hidden");
       }
     });
@@ -1922,9 +2066,9 @@
       const tok = document.getElementById("inpToken").value.trim();
       if (!tok) return;
       try {
-        const v = await verifyForgeUser(tok);
+        const v = await verifyForgeUser(tok, "pat");
         if (!v.ok) throw new Error(`HTTP ${v.status}`);
-        persistAuth(tok, v.login);
+        persistAuth(tok, v.login, "pat");
         document.getElementById("inpToken").value = "";
         document.getElementById("authDrawer").classList.add("hidden");
         syncAuthUi(); switchTab(activeTab);
