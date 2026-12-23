@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -132,11 +133,16 @@ def test_pytest_shard_consumes_run_plan_without_refetching_refs(
         pytest_runner, "record_item_observations", lambda *_a, **_kw: ("", ())
     )
     monkeypatch.setattr(pytest_runner, "record_ran_items", lambda *_a, **_kw: None)
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("WORKSHOP_TRIGGER", "WORKSHOP_NO_SELECT")
+    }
     assert (
         pytest_runner.ci_item_runner(
             dirs=("packages/alpha/tests",),
             root=work,
-            env={},
+            env=clean_env,
             serial=True,
         )
         == []
@@ -210,7 +216,7 @@ def test_pytest_shard_consumes_run_plan_without_refetching_refs(
         pytest_runner.ci_item_runner(
             dirs=("packages/alpha/tests",),
             root=work,
-            env={},
+            env=clean_env,
             serial=True,
         )
         == []
