@@ -42,6 +42,9 @@ def _package(root: Path, name: str, depends: tuple[str, ...] = ()) -> Package:
     (directory / "workshop.toml").write_text(
         f'extensions = ["python"]\nname = "livery-{name}"\n\n[coverage]\nfloor = 80.0\n'
     )
+    (directory / "pyproject.toml").write_text(
+        f'[project]\nname = "livery-{name}"\nversion = "0.1.0"\n'
+    )
     return Package(
         directory=directory,
         path=f"packages/{name}",

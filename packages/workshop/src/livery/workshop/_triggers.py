@@ -539,7 +539,6 @@ class Trigger:
         "opened",
         "synchronize",
         "reopened",
-        "labeled",
     )
     push_paths: tuple[str, ...] = ()
     concurrency: ConcurrencySpec | None = None
@@ -3617,74 +3616,6 @@ def asked_tasks(root: Path, trigger: str, only: str) -> tuple[str, ...]:
     return asked
 
 
-#: The label a pull request carries so the gate runs every runner for
-#: it, where its check legs run on fewer. `fm submit
-#: --every-runner` sets it through the forge, and a person sets it on
-#: the forge by hand; the gate workflow runs on ``labeled``, its legs
-#: job picks the full matrix while the label is there, and the coverage
-#: union expects every leg. The repository configuration creates the
-#: label (`fm workflow.configure`).
-EVERY_RUNNER_LABEL = "ci:every-runner"
-
-
-def pull_request_runners(ci: dict[str, Any]) -> list[str]:
-    """The runners a pull request's check legs fan out to.
-
-    ``[ci] pull-request-runners`` when the contract declares it, else
-    the first runner ``[ci] runners`` names (``ubuntu-latest`` without
-    that key). A one-runner pull request carries the other legs'
-    coverage rows from main's record, so a package whose floor needs
-    the platform legs' fresh rows on a pull request lists every runner.
-    A label the runners list does not name refuses naming both lists,
-    since a pull request's legs run on runners every event runs on; an
-    empty list refuses too.
-    """
-    runners = [str(runner) for runner in ci.get("runners") or ["ubuntu-latest"]]
-    declared: Any = ci.get("pull-request-runners")
-    if declared is None:
-        return runners[:1]
-    chosen = [str(runner) for runner in declared]
-    strangers = [runner for runner in chosen if runner not in runners]
-    if strangers:
-        fail(
-            f"[ci] pull-request-runners names {', '.join(strangers)}, which [ci]"
-            f" runners does not list ({', '.join(runners)}); a pull request's"
-            " legs run on runners every event runs on"
-        )
-    if not chosen:
-        fail(
-            "[ci] pull-request-runners is empty; name a runner [ci] runners"
-            " lists, or remove the key so the first runner runs"
-        )
-    return chosen
-
-
-def pull_request_listed(ci: dict[str, Any]) -> str:
-    """Name the list a pull request's runners come from, for a shard refusal.
-
-    ``[ci] pull-request-runners`` when the contract declares it. When
-    the key is absent the refusal names it and the first runner
-    ``[ci] runners`` names, which stands in for it.
-    """
-    if ci.get("pull-request-runners") is not None:
-        return "[ci] pull-request-runners"
-    return "[ci] pull-request-runners (absent, so the first of [ci] runners)"
-
-
-def pull_request_legs(root: Path) -> list[str]:
-    """Name the test legs a pull request's run produces, ``test-<os>-<python>`` each."""
-    from livery.workshop._pythons import gate_pythons
-
-    contract = load_contract(root / "workshop.toml")
-    ci = contract.get("ci") or {}
-    pythons = gate_pythons(root)
-    return [
-        f"test-{runner}-{python}"
-        for runner in pull_request_runners(ci)
-        for python in pythons
-    ]
-
-
 def check_legs(root: Path) -> list[str]:
     """Name the test legs the gate produces, ``test-<os>-<python>`` each."""
     from livery.workshop._pythons import gate_pythons
@@ -3821,56 +3752,18 @@ def check_shards(root: Path) -> list[str]:
     return _shard_legs(runners, gate_pythons(root), counts)
 
 
-def pull_request_shards(root: Path) -> list[str]:
-    """Name the shard legs a pull request's run produces, split as the contract says.
-
-    One leg per runner and Python [livery.workshop.pull_request_legs][]
-    names, split as [livery.workshop.check_shards][] splits the gate's:
-    by ``[ci] pull-request-shards``, judged against the pull request's
-    runners, or by ``[ci] shards`` when that key is absent. The task
-    fails as `check_shards` fails, and as `pull_request_legs` fails.
-    """
-    from livery.workshop._pythons import gate_pythons
-    from livery.workshop._runners import allowed_runners, optional_runners
-
-    contract = load_contract(root / "workshop.toml")
-    ci = contract.get("ci") or {}
-    runners = pull_request_runners(ci)
-    opt = optional_runners(ci)
-    if ci.get("pull-request-shards") is None:
-        allowed = allowed_runners(ci)
-        listed = "[ci] runners or [ci] optional-runners" if opt else "[ci] runners"
-        counts = shard_counts(ci, key="shards", runners=allowed, listed=listed)
-    else:
-        pr_allowed = (*runners, *opt)
-        pr_listed = (
-            f"{pull_request_listed(ci)} or [ci] optional-runners"
-            if opt
-            else pull_request_listed(ci)
-        )
-        counts = shard_counts(
-            ci,
-            key="pull-request-shards",
-            runners=pr_allowed,
-            listed=pr_listed,
-        )
-    return _shard_legs(runners, gate_pythons(root), counts)
-
-
 def sharded_legs(root: Path) -> list[str]:
     """The platform legs the contract splits into shards, on any event.
 
-    Each platform leg once, in matrix order: one ``[ci] shards`` or
-    ``[ci] pull-request-shards`` gives above one
-    ([livery.workshop.check_shards][],
-    [livery.workshop.pull_request_shards][]). Empty without a root
-    contract. The task fails as those fail, naming the key and the
-    runner.
+    Each platform leg once, in matrix order: one ``[ci] shards`` gives
+    above one ([livery.workshop.check_shards][]). Empty without a root
+    contract. The task fails as `check_shards` fails, naming the key and
+    the runner.
     """
     if not (root / "workshop.toml").is_file():
         return []
     found: dict[str, None] = {}
-    for leg in (*check_shards(root), *pull_request_shards(root)):
+    for leg in check_shards(root):
         if shard_of(leg) != ONE:
             found.setdefault(platform_leg(leg), None)
     return list(found)

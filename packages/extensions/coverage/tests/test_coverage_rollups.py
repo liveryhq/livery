@@ -75,7 +75,6 @@ def _fill_workspace(repo: Path) -> None:
         '[workspace]\nname = "acme"\nnamespace = "acme"\n'
         'extensions = ["docs", "python", "coverage"]\n\n'
         '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest"]\n'
         'python-versions = ["3.14"]\n',
         encoding="utf-8",
     )
@@ -476,6 +475,9 @@ def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlc
         units=pr_ubuntu_units,
         item_keys=pr_keys,
     )
+    from livery.workshop._shard import write_plan_meta
+
+    write_plan_meta(work, pr_run.run_id, {UBUNTU: 1})
 
     real_series_rows = git.Series.rows
     read_from_main: list[tuple[str, list[str]]] = []
@@ -586,6 +588,9 @@ def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlc
         units=pr_ubuntu_units,
         item_keys=pr_keys,
     )
+    from livery.workshop._shard import write_plan_meta
+
+    write_plan_meta(work, pr_run.run_id, {UBUNTU: 1})
     monkeypatch.setattr("livery.workshop.ci_run", lambda: pr_run)
     monkeypatch.setattr(
         _union,
@@ -601,6 +606,7 @@ def test_coverage_union_rollups_reuse_unchanged_skip_item_reads_and_render_htmlc
         head_sha=pr_sha,
     )
     monkeypatch.setattr("livery.workshop.ci_run", lambda: pr_legacy_run)
+    write_plan_meta(work, "103", {UBUNTU: 1})
     assert _union.combine_union(work, packages) == packages
     legacy_union = _parts.read_union(work)
     assert legacy_union is not None
@@ -1084,6 +1090,9 @@ def test_rollup_edge_cases_invalidation_revert_and_absent_paths(
         units={top_a: ut1, top_b: ut2},
         item_keys={base_a: "ka", base_b: "kb", top_a: "kt1", top_b: "kt2"},
     )
+    from livery.workshop._shard import write_plan_meta
+
+    write_plan_meta(work, pr_run.run_id, {UBUNTU: 1})
     monkeypatch.setattr("livery.workshop.ci_run", lambda: pr_run)
     monkeypatch.setattr(
         "livery.extensions.coverage._union._moved_on", lambda *a, **kw: ("", "")

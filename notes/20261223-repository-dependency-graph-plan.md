@@ -215,7 +215,7 @@ Deliverables:
 
 ### Phase 2: Single-home event-agnostic planner (`livery.workshop._plan`), unified runner model, and skipped-check dedupe fix
 
-Status: pending
+Status: landed
 Depends on: Phase 1
 
 Deliverables:
@@ -274,11 +274,11 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `packages/workshop/src/livery/workshop/_legs.py` is deleted and zero
+- [x] `packages/workshop/src/livery/workshop/_legs.py` is deleted and zero
   references remain to `classify_pr_changes`, `merge_docs_should_skip`, or
   `workshop._legs` (`rg "_legs|classify_pr_changes|merge_docs_should_skip"`
   returns empty outside historical notes).
-- [ ] `fm -C=.claude/worktrees/depgraph-p2 test packages/ci/tests/test_ci_actions_backends.py packages/forge/tests/test_github_p4_pagination.py packages/workshop/tests/test_workshop_plan.py packages/workshop/tests/test_workshop_ci_narrowing.py packages/workshop/tests/test_workshop_c7_shards.py packages/extensions/observatory`
+- [x] `fm -C=.claude/worktrees/depgraph-p2 test packages/ci/tests/test_ci_actions_backends.py packages/forge/tests/test_github_p4_pagination.py packages/workshop/tests/test_workshop_plan.py packages/workshop/tests/test_workshop_ci_narrowing.py packages/workshop/tests/test_workshop_c7_shards.py packages/extensions/observatory`
   exits 0 with regression tests proving: skipped check runs never mask earlier
   green or red verdicts; `always=True` jobs obey `label_filter`; empty
   affected sets return `scope = "nothing"`; platform-pinned and
@@ -287,8 +287,19 @@ Deliverables:
   consume `RunPlan` without re-fetching refs; and pre-main/post-main both
   invoke `plan_run` (0 check legs on a proved `main` push, 1 primary runner on
   an unproved `platform-neutral` `main` push or PR, full platforms on `audit`).
-- [ ] `fm -C=.claude/worktrees/depgraph-p2 drift.check` and
+- [x] `fm -C=.claude/worktrees/depgraph-p2 drift.check` and
   `fm -C=.claude/worktrees/depgraph-p2 check` exit 0.
+
+#### Audit (2026-12-23)
+
+- Retired `packages/workshop/src/livery/workshop/_legs.py`, `classify_pr_changes`, `merge_docs_should_skip`, `[ci] pull-request-runners`, `[ci] pull-request-shards`, `EVERY_RUNNER_LABEL` (`ci:every-runner`), `every_runner`, `needs_labeled`, and PR `labeled` default triggers across `src/`, contracts, docs, golden fixtures, and all 14 workshop test files.
+- `packages/extensions/observatory` and `packages/workshop/src/livery/workshop/_credentials.py` remained completely untouched (confirmed empty `git diff --name-only`; parallel Issue #2375 merged cleanly on `origin/main` as `45d4aa98b`).
+- Folded in both library fixes: `livery.ci._actions._effective_job_condition` now gates all `if job.always:` branches with `label_cond`; `livery.forge._github._GithubChecks.status` filters `("completed", "skipped")` check runs before `_dedupe_check_runs` (documented in `packages/forge/docs/quirks.md`).
+- Added `livery.workshop._plan` (`plan_run(graph, tree, proved, policy) -> RunPlan`), exported `LegPlan`, `RunPlan`, `RunPolicy`, `plan_run`, `read_run_plan`, `write_run_plan`, wired `Download plan-meta` into `static` and `test` jobs, derived Tier-1 `deploy-*.yml` / `govern.yml` watch globs from `RepositoryGraph.reach(..., purpose="deploy")` and `GOVERNED_PATHS`, and kept `test_pytest_run_plan.py` in `packages/extensions/pytest/tests/` to satisfy `layering.sibling-references`.
+- Added/fixed 7 Phase 2 acceptance regression tests in `test_workshop_plan.py` plus `test_pytest_run_plan.py`; fixed two real planner bugs they surfaced (footprint wake check running even when unit `skipped_units` is empty; optional-runner diff routing staying active when `affected-legs = false`; unified `plan_run` proved-main early-out; `_destination_watch_paths` using module-level `node_id` and `frozenset` `graph.nodes`).
+- Leftover greps returned empty for `_legs`, `classify_pr_changes`, `merge_docs_should_skip`, `pull-request-runners`, `pull-request-shards`, `EVERY_RUNNER_LABEL`, and `needs_labeled` across `packages/`, `docs/`, `workshop.toml`, and `.workshop-governance.toml`.
+- Re-rendered workflows via `fm -C=.claude/worktrees/depgraph-p2 sync` (`ok sync`, 5.0s): `.github/workflows/{ci,deploy-tools-site,deploy-extensions-site,pages,deploy-website,deploy-observatory}.yml` and `.workshop-governance.toml`.
+- Verified green: `drift.check` (`ok`, 4.5s); `check --role=static` (`ok check`, 46s across all 373 units); `test_ci_actions_backends.py`, `test_github_p4_pagination.py`, `packages/extensions/observatory`, `packages/extensions/coverage`, `test_pytest_run_plan.py`, `test_workshop_plan.py` (13/13, 21s), `test_workshop_ci_narrowing.py`, `test_workshop_c7_shards.py`, `test_workshop_degrade.py`, `test_workshop_p2_soundness.py`, `test_workshop_runner_routing.py`, `test_workshop_test_routes.py`, `test_workshop_render.py`, `test_workshop_root_attribution.py`, `test_workshop_proved_trees.py`, `test_workshop_fork_pr.py`. Full `test.pytest` verified by CI on the PR (sandbox denies loopback/HTTP for lodge/queue/forge_config socket tests).
 
 ### Phase 3: Native-manifest-first edges and manifest-only version stamping
 

@@ -18,8 +18,8 @@ from livery.workshop import (
     _ci_generate,
     _forge_config,
     _governance,
-    _legs,
     _packages,
+    _plan,
     _proved,
     _quality,
     _steps,
@@ -202,18 +202,14 @@ def test_package_runners_refuses_empty_invalid_and_undeclared(tmp_path: Path) ->
 
 
 def test_shards_accept_optional_runners_and_refuse_unknown(tmp_path: Path) -> None:
-    """[ci] shards and pull-request-shards allow optional-runners and refuse unknown."""
+    """[ci] shards allows optional-runners and refuses unknown."""
     work, _store = _init_repo(
         tmp_path,
         root_ci=(
             'runners = ["linux", "macos"]\n'
             'optional-runners = ["linux-gpu"]\n'
-            'pull-request-runners = ["linux"]\n'
             'python-versions = ["3.14"]\n'
             "[ci.shards]\n"
-            "linux = 2\n"
-            "linux-gpu = 2\n"
-            "[ci.pull-request-shards]\n"
             "linux = 2\n"
             "linux-gpu = 2\n"
         ),
@@ -223,10 +219,6 @@ def test_shards_accept_optional_runners_and_refuse_unknown(tmp_path: Path) -> No
         "test-linux-3.14-1of2",
         "test-linux-3.14-2of2",
         "test-macos-3.14",
-    ]
-    assert _triggers.pull_request_shards(work) == [
-        "test-linux-3.14-1of2",
-        "test-linux-3.14-2of2",
     ]
     assert _triggers.optional_check_legs(work) == ["test-linux-gpu-3.14"]
 
@@ -359,7 +351,6 @@ def test_plan_ci_omits_idle_optional_runner_and_spawns_when_affected(
         tmp_path,
         root_ci=(
             'runners = ["linux", "windows", "macos"]\n'
-            'pull-request-runners = ["linux"]\n'
             'optional-runners = ["linux-gpu"]\n'
             'python-versions = ["3.14"]\n'
             "[ci.platform-runners]\n"
@@ -384,12 +375,14 @@ def test_plan_ci_omits_idle_optional_runner_and_spawns_when_affected(
         base_ref="main",
         head_ref="feat/cpu-only",
     )
-    matrix_cpu, planned_cpu = _legs.plan_ci(work, run=pr_cpu, store=store)
+    matrix_cpu, planned_cpu = _plan.plan_ci(work, run=pr_cpu, store=store)
     out_cpu = capsys.readouterr().out
     assert "test-linux-gpu-3.14" not in planned_cpu
     assert "omitted" in out_cpu
     assert [(e["os"], e["runs_on"], e["python"]) for e in matrix_cpu["include"]] == [
-        ("linux", "ubuntu-latest", "3.14")
+        ("linux", "ubuntu-latest", "3.14"),
+        ("windows", "windows-latest", "3.14"),
+        ("macos", "macos-latest", "3.14"),
     ]
 
     # Branch 2: PR editing packages/cuda -> linux-gpu MUST spawn with runs_on list!
@@ -407,10 +400,12 @@ def test_plan_ci_omits_idle_optional_runner_and_spawns_when_affected(
         base_ref="main",
         head_ref="feat/gpu-edit",
     )
-    matrix_gpu, planned_gpu = _legs.plan_ci(work, run=pr_gpu, store=store)
+    matrix_gpu, planned_gpu = _plan.plan_ci(work, run=pr_gpu, store=store)
     assert "test-linux-gpu-3.14" in planned_gpu
     assert [(e["os"], e["runs_on"], e["python"]) for e in matrix_gpu["include"]] == [
         ("linux", "ubuntu-latest", "3.14"),
+        ("windows", "windows-latest", "3.14"),
+        ("macos", "macos-latest", "3.14"),
         ("linux-gpu", ["self-hosted", "linux", "gpu"], "3.14"),
     ]
 
@@ -447,15 +442,19 @@ def test_plan_ci_omits_idle_optional_runner_and_spawns_when_affected(
         )
         == ""
     )
-    matrix_proved, planned_proved = _legs.plan_ci(work, run=pr_gpu, store=store)
+    matrix_proved, planned_proved = _plan.plan_ci(work, run=pr_gpu, store=store)
     assert "test-linux-gpu-3.14" not in planned_proved
-    assert [entry["os"] for entry in matrix_proved["include"]] == ["linux"]
+    assert [entry["os"] for entry in matrix_proved["include"]] == [
+        "linux",
+        "windows",
+        "macos",
+    ]
 
     # Manual workflow_dispatch always includes linux-gpu even when proved.
     dispatch_run = RunContext(
         "github", "103", "workflow_dispatch", "refs/heads/main", git.head_sha(work)
     )
-    matrix_disp, planned_disp = _legs.plan_ci(work, run=dispatch_run, store=store)
+    matrix_disp, planned_disp = _plan.plan_ci(work, run=dispatch_run, store=store)
     assert "test-linux-gpu-3.14" in planned_disp
     assert "linux-gpu" in [entry["os"] for entry in matrix_disp["include"]]
 
@@ -481,10 +480,10 @@ def test_plan_ci_omits_untargeted_optional_runner_and_respects_degrade(
         "pull_request",
         "refs/pull/9/merge",
         git.head_sha(work),
-        base_ref="main",
+        base_ref="",
         head_ref="feat/x",
     )
-    _matrix, planned = _legs.plan_ci(work, run=pr_run, store=store)
+    _matrix, planned = _plan.plan_ci(work, run=pr_run, store=store)
     assert planned == {"test-linux-3.14": 1}
 
 
@@ -707,7 +706,7 @@ def test_platform_neutral_leg_scoping_local_audit_pr_degrade_and_routes(
     """Platform-neutral packages scope to primary in PR/check, all in suite/local."""
     from datetime import UTC, datetime, timedelta
 
-    from livery.workshop import _graph, _packages
+    from livery.workshop import _packages
     from livery.workshop._runners import (
         filter_test_files_for_leg,
         package_runs_test_routes_only_on_leg,
@@ -718,9 +717,6 @@ def test_platform_neutral_leg_scoping_local_audit_pr_degrade_and_routes(
         tmp_path,
         root_ci=(
             'runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
-            "pull-request-runners = [\n"
-            '  "ubuntu-latest", "macos-latest", "windows-latest"\n'
-            "]\n"
             'python-versions = ["3.14"]\n'
             "timing = false\n"
         ),
@@ -744,7 +740,6 @@ def test_platform_neutral_leg_scoping_local_audit_pr_degrade_and_routes(
     by_path = {p.path: p for p in pkgs}
     ci = {
         "runners": ["ubuntu-latest", "macos-latest", "windows-latest"],
-        "pull-request-runners": ["ubuntu-latest", "macos-latest", "windows-latest"],
     }
 
     # is_platform_neutral accounts for non-primary test-routes and explicit runners.
@@ -760,20 +755,20 @@ def test_platform_neutral_leg_scoping_local_audit_pr_degrade_and_routes(
         is True
     )
 
-    # classify_pr_changes never drops routed non-primary runners on packages/routed,
+    # _classify_changes never drops routed non-primary runners on packages/routed,
     # while primary-only routes and pure platform-neutral packages still narrow.
     assert (
-        _graph.classify_pr_changes(work, pkgs, ["packages/routed/src/routed.py"]).tier
+        _plan._classify_changes(work, pkgs, ["packages/routed/src/routed.py"]).tier
         == "full"
     )
     assert (
-        _graph.classify_pr_changes(
+        _plan._classify_changes(
             work, pkgs, ["packages/primary-route/src/primary-route.py"]
         ).tier
         == "platform-neutral"
     )
     assert (
-        _graph.classify_pr_changes(work, pkgs, ["packages/neutral/src/neutral.py"]).tier
+        _plan._classify_changes(work, pkgs, ["packages/neutral/src/neutral.py"]).tier
         == "platform-neutral"
     )
 

@@ -70,7 +70,7 @@ from livery.forge import (
     Unsupported,
     classify_merge_refusal,
 )
-from livery.workshop import EVERY_RUNNER_LABEL, flaky_failing_units
+from livery.workshop import flaky_failing_units
 
 if TYPE_CHECKING:
     from livery.extensions.queue._engine import QueueEntry, QueueTickResult
@@ -905,11 +905,6 @@ def _launch_batch_outcome(
                 actions.append(evicted_red)
             return None, False
 
-        every_runner = any(
-            EVERY_RUNNER_LABEL in pr_by_num[m.number].labels
-            for m in synthesized.members
-            if m.number in pr_by_num
-        )
         is_proved = tree_proved is not None and bool(tip_tree) and tree_proved(tip_tree)
         if is_proved and not existing_slots:
             fast_batch = BatchState(
@@ -924,7 +919,6 @@ def _launch_batch_outcome(
                 extra_bases=cur_extra,
                 flaky_retried=False,
                 created_at=datetime.now(UTC).isoformat(timespec="seconds"),
-                every_runner=every_runner,
                 pushed=False,
             )
             landed_actions, aborted = _land_batch(
@@ -956,7 +950,6 @@ def _launch_batch_outcome(
             extra_bases=cur_extra,
             flaky_retried=False,
             created_at=datetime.now(UTC).isoformat(timespec="seconds"),
-            every_runner=every_runner,
             pushed=not is_proved,
         )
         if batch.pushed:

@@ -1195,7 +1195,7 @@ def ci_plan(
     """
     from livery.footman.profile import as_trace
     from livery.workshop._ci_context import run_context
-    from livery.workshop._legs import plan_ci
+    from livery.workshop._plan import plan_ci
     from livery.workshop._traces import plan_spool_dir, policy, spool
 
     root = workspace_root()
@@ -1717,40 +1717,6 @@ def _matrix_tokens(job_name: str, needed: str) -> frozenset[str]:
     return frozenset()
 
 
-def _excluded_pr_runner_tokens(root: Path | None, run: RunContext) -> frozenset[str]:
-    """Matrix tokens for check legs excluded by ``[ci] pull-request-runners``.
-
-    On static-matrix forges (such as Gitea), runners outside
-    ``[ci] pull-request-runners`` still appear in the ``check`` matrix with
-    ``pr_runner: false`` and are intentionally skipped on ``pull_request``
-    runs unless the pull request carries the every-runner label.
-    """
-    from livery.workshop._contract import load_contract
-    from livery.workshop._runners import platform_runners, root_runners
-    from livery.workshop._triggers import EVERY_RUNNER_LABEL, pull_request_runners
-
-    if root is None or run.event != "pull_request" or EVERY_RUNNER_LABEL in run.labels:
-        return frozenset()
-    contract_path = root / "workshop.toml"
-    if not contract_path.is_file():
-        return frozenset()
-    contract = load_contract(contract_path)
-    ci = contract.get("ci") or {}
-    included = set(pull_request_runners(ci))
-    excluded = set(root_runners(ci)) - included
-    if not excluded:
-        return frozenset()
-    labels = platform_runners(contract)
-    included_tokens = set(included)
-    for runner in included:
-        included_tokens.update(labels.get(runner, ()))
-    excluded_tokens: set[str] = set()
-    for runner in excluded:
-        excluded_tokens.add(runner)
-        excluded_tokens.update(labels.get(runner, ()))
-    return frozenset(excluded_tokens - included_tokens)
-
-
 def _judge_jobs(
     repo: Repository,
     forge_run: Run,
@@ -1763,7 +1729,6 @@ def _judge_jobs(
     static_skipped: bool = False,
     test_skipped: bool = False,
     docs_skipped: bool = False,
-    excluded_pr_runners: frozenset[str] = frozenset(),
 ) -> tuple[list[str], tuple[str, ...]]:
     """Judge one ``jobs`` snapshot: ``(red_lines, unsettled_needed_names)``.
 
@@ -1812,19 +1777,8 @@ def _judge_jobs(
         if not matching:
             terminal_red = True
             red.append(f"{needed}: not among the run's jobs")
-        has_pr_runner = False
         for found in matching:
-            is_excluded_pr = bool(
-                needed == "test"
-                and excluded_pr_runners
-                and (_matrix_tokens(found.name, needed) & excluded_pr_runners)
-            )
-            if not is_excluded_pr:
-                has_pr_runner = True
-            _record(found, allow_skipped=is_excluded_pr)
-        if needed == "test" and excluded_pr_runners and matching and not has_pr_runner:
-            terminal_red = True
-            red.append(f"{needed}: no pull-request runner among the run's jobs")
+            _record(found)
     for found in jobs:
         if found.name == job or any(line.startswith(found.name) for line in red):
             continue
@@ -1956,9 +1910,6 @@ def _evaluate_verdict(
             or (verified_plan is not None and verified_plan.skip_docs)
         )
     )
-    excluded_pr_runners = (
-        frozenset() if test_skipped else _excluded_pr_runner_tokens(root, run)
-    )
     last_red: list[str] = []
     last_jobs: tuple[Job, ...] = ()
 
@@ -1984,7 +1935,6 @@ def _evaluate_verdict(
             static_skipped=static_skipped,
             test_skipped=test_skipped,
             docs_skipped=docs_skipped,
-            excluded_pr_runners=excluded_pr_runners,
         )
         last_red, last_jobs = red, jobs
         if unsettled and settle_timeout > 0:
@@ -2060,7 +2010,7 @@ def _stamp_green_tree(
 ) -> None:
     """Stamp ``proved/trees/<head_tree>.json`` after a green verdict; fails open."""
     from livery.workshop._ci_context import run_context
-    from livery.workshop._legs import main_expected_legs
+    from livery.workshop._plan import main_expected_legs
     from livery.workshop._proved import (
         QUEUE_BATCHES,
         TREES,
@@ -2810,9 +2760,7 @@ def ci_balance(
             " 4 when the contract is silent"
         ),
     ] = 0,
-    write: Annotated[
-        bool, doc("rewrite [ci] shards and [ci] pull-request-shards when due")
-    ] = False,
+    write: Annotated[bool, doc("rewrite [ci] shards when due")] = False,
     submit: Annotated[
         bool,
         doc(
@@ -2842,16 +2790,13 @@ def ci_balance(
     shard, takes the largest count whose every added shard saved at
     least F; every other platform takes the smallest count whose
     wall is within 15% of the slowest platform's, or the cap, named.
-    The pull request counts follow the same rule over
-    ``[ci] pull-request-runners`` when that list is shorter than
-    ``[ci] runners``. The proposal prints as the TOML ``[ci] shards``
-    and ``[ci] pull-request-shards`` would hold, with the predicted
+    The proposal prints as the TOML ``[ci] shards`` would hold, with the predicted
     wall of the slowest leg beside its wall at one shard. A platform
     with fewer than three such rows keeps its count and is named. A
     store that cannot be read prints why and proposes nothing.
 
-    Without a flag the verb changes nothing. ``--write`` rewrites the
-    two keys in the root ``workshop.toml`` when a count differs from
+    Without a flag the verb changes nothing. ``--write`` rewrites ``[ci] shards``
+    in the root ``workshop.toml`` when a count differs from
     the contract's and the predicted wall at the proposed counts
     differs from the wall at the contract's counts by more than 10%,
     so a count does not move back and forth; every comment and every

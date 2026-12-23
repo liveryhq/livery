@@ -885,8 +885,7 @@ def enforce_coverage(root: Path, packages: tuple[Package, ...]) -> dict[str, flo
         if pkg_stale:
             problems.append(
                 f"{package.path}: stale carried coverage for {', '.join(pkg_stale)}"
-                " (no reading matches the checkout content; run"
-                f" `{footman.prog()} submit --every-runner` on narrowed PRs)"
+                " (no reading matches the checkout content)"
             )
         percent = measured.get(package.path, 0.0)
         if not policy.ratchet:

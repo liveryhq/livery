@@ -21,7 +21,7 @@ from livery.footman import Failed
 from livery.forge.testing import FakeForge
 from livery.workshop import _balance, _metrics
 from livery.workshop._ci_context import state_store
-from livery.workshop._triggers import check_shards, pull_request_shards
+from livery.workshop._triggers import check_shards
 from workshop_seeds import (  # noqa: F401
     Seeds,
     _seed_home,
@@ -374,29 +374,14 @@ def test_a_platform_without_enough_rows_takes_no_part() -> None:
     assert proposal.slowest == "macos-latest, 3.14"
 
 
-def test_the_pull_request_counts_apply_over_the_narrower_runner_list() -> None:
+def test_the_report_proposes_the_counts_over_the_runner_list() -> None:
     lines = _balance.report(
         [UBUNTU, MACOS, WINDOWS],
         cap=4,
         runners=RUNNERS,
-        pull_request_runners=["ubuntu-latest", "macos-latest"],
     )
     assert '  [ci] shards = { "macos-latest" = 3, "windows-latest" = 4 }' in lines
     assert "  predicted run wall: 307 s for the slowest leg, from 1020 s" in lines
-    # macos is the slowest of the two: 712, 393, 287, 233 s; the fourth
-    # shard saves 53 s against a setup of 74 s.
-    assert '  [ci] pull-request-shards = { "macos-latest" = 3 }' in lines
-    assert "  predicted pull request wall: 287 s for the slowest leg, from 712 s" in (
-        lines
-    )
-
-
-def test_the_pull_request_counts_are_the_counts_over_the_same_runners() -> None:
-    lines = _balance.report(
-        [UBUNTU, MACOS, WINDOWS], cap=4, runners=RUNNERS, pull_request_runners=RUNNERS
-    )
-    assert "  [ci] pull-request-shards: the same" in lines
-    assert not any("pull request wall" in line for line in lines)
 
 
 def test_a_proposal_of_ones_says_so() -> None:
@@ -482,7 +467,7 @@ def _store(work: Path, files: dict[str, str]) -> None:
 def test_the_measures_rows_propose_one_three_and_four_through_the_store(
     work: Path,
 ) -> None:
-    _contract(work, 'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n')
+    _contract(work, "")
     _store(work, _measures_files(SHAPES))
     lines = _balance.render(work, cap=4)
     assert lines[0] == (
@@ -498,7 +483,6 @@ def test_the_measures_rows_propose_one_three_and_four_through_the_store(
     assert table[1].split() == ["1", "1020", "s", "1020", "s"]
     assert table[4].split() == ["4", "307", "s", "1227", "s"]
     assert '  [ci] shards = { "macos-latest" = 3, "windows-latest" = 4 }' in lines
-    assert '  [ci] pull-request-shards = { "macos-latest" = 3 }' in lines
     assert "  predicted run wall: 307 s for the slowest leg, from 1020 s" in lines
 
 
@@ -517,8 +501,6 @@ owner = "owner"
 [ci]
 # Every tier-1 platform gates.
 runners = ["ubuntu-latest", "macos-latest", "windows-latest"]
-# A pull request's legs run on two of them.
-pull-request-runners = ["ubuntu-latest", "macos-latest"]
 # The one status name branch protection requires.
 required-context = "gate"
 
@@ -531,9 +513,6 @@ once = true
 
 SHARDS_COMMENT = (
     "# The shards each runner's check leg runs as; fm ci.balance --write sets them."
-)
-PULLS_COMMENT = (
-    "# The shards a pull request's check legs run as; fm ci.balance --write sets them."
 )
 
 
@@ -646,21 +625,17 @@ def test_a_changed_count_over_the_threshold_rewrites_the_two_keys_and_keeps_the_
     written = _balance.write(work, _balance.read(work))
     assert written == {
         "shards": {"macos-latest": 3, "windows-latest": 4},
-        "pull-request-shards": {"macos-latest": 3},
     }
     at = before.index('required-context = "gate"') + 1
     assert _lines(work) == [
         *before[:at],
         SHARDS_COMMENT,
         'shards = { "macos-latest" = 3, "windows-latest" = 4 }',
-        PULLS_COMMENT,
-        'pull-request-shards = { "macos-latest" = 3 }',
         *before[at:],
     ]
     out = capsys.readouterr().out.splitlines()
     assert out == [
         '  [ci] shards: none becomes { "macos-latest" = 3, "windows-latest" = 4 }',
-        '  [ci] pull-request-shards: none becomes { "macos-latest" = 3 }',
         "  the predicted run wall moves from 1020 s to 320 s",
     ]
     # The contract reads back as the legs the matrix fans out to.
@@ -668,10 +643,6 @@ def test_a_changed_count_over_the_threshold_rewrites_the_two_keys_and_keeps_the_
         "test-ubuntu-latest-3.14",
         *(f"test-macos-latest-3.14-{i}of3" for i in (1, 2, 3)),
         *(f"test-windows-latest-3.14-{i}of4" for i in (1, 2, 3, 4)),
-    ]
-    assert pull_request_shards(work) == [
-        "test-ubuntu-latest-3.14",
-        *(f"test-macos-latest-3.14-{i}of3" for i in (1, 2, 3)),
     ]
     # A second write finds the contract at the counts and leaves it.
     after = _lines(work)
@@ -731,27 +702,6 @@ def test_the_judge_writes_nothing_without_a_proposal_or_a_change() -> None:
     assert _balance.judge(same).why == "nothing written: every count is the contract's"
 
 
-def test_the_judge_reads_the_pull_request_wall_when_only_those_counts_change() -> None:
-    shards = _counts("shards", 3, 3, 300.0, 300.0)
-    moved = _balance.Balance(
-        [], shards, _counts("pull-request-shards", 1, 3, 600.0, 300.0)
-    )
-    verdict = _balance.judge(moved)
-    assert verdict.tables == {"shards": {"a": 3}, "pull-request-shards": {"a": 3}}
-    assert (verdict.what, verdict.before, verdict.after) == (
-        "pull request",
-        600.0,
-        300.0,
-    )
-    still = _balance.Balance(
-        [], shards, _counts("pull-request-shards", 2, 3, 300.0, 280.0)
-    )
-    assert _balance.judge(still).why == (
-        "nothing written: the predicted pull request wall moves from 300 s to"
-        " 280 s, within 10%"
-    )
-
-
 # --- the rewrite, on text alone ----------------------------------------------
 
 
@@ -774,10 +724,10 @@ def test_the_rewrite_adds_a_missing_key_after_the_last_key_of_the_table() -> Non
         '[ci]  # the table\n# a\nrunners = ["a"]\n\n# The refresh.\n'
         '[[ci.tasks]]\ntrigger = "scheduled"\n'
     )
-    out = _balance.rewrite(text, "pull-request-shards", {"a": 2})
+    out = _balance.rewrite(text, "shards", {"a": 2})
     assert out == (
         '[ci]  # the table\n# a\nrunners = ["a"]\n'
-        f'{PULLS_COMMENT}\npull-request-shards = {{ "a" = 2 }}\n'
+        f'{SHARDS_COMMENT}\nshards = {{ "a" = 2 }}\n'
         '\n# The refresh.\n[[ci.tasks]]\ntrigger = "scheduled"\n'
     )
     # A table with no key takes it right under the header.
@@ -979,8 +929,7 @@ def test_a_second_submit_the_same_day_with_the_same_counts_opens_nothing(
     _store(work, _measures_files(SHAPES))
     _origin_holding(
         work,
-        'shards = { "macos-latest" = 3, "windows-latest" = 4 }\n'
-        'pull-request-shards = { "macos-latest" = 3 }\n',
+        'shards = { "macos-latest" = 3, "windows-latest" = 4 }\n',
     )
     before = _lines(work)
     _balance.submit(work, on=DAY)
@@ -1008,10 +957,9 @@ def test_a_second_submit_the_same_day_with_other_counts_refuses_by_name(
         _balance.submit(work, on=DAY)
     assert str(caught.value) == (
         f'{BRANCH} on origin holds other counts ([ci] shards {{ "windows-latest" = 2'
-        " }; [ci] pull-request-shards none) than this reading proposes ([ci]"
-        ' shards { "macos-latest" = 3, "windows-latest" = 4 }; [ci]'
-        ' pull-request-shards { "macos-latest" = 3 }): merge or close its pull'
-        " request, then run the balancer again; nothing is written"
+        ' }) than this reading proposes ([ci] shards { "macos-latest" = 3,'
+        ' "windows-latest" = 4 }): merge or close its pull request, then run'
+        " the balancer again; nothing is written"
     )
     assert git.current_branch(work) == "main"
 
@@ -1051,7 +999,6 @@ def test_a_due_change_is_committed_on_the_days_branch_and_submitted_unarmed(
     assert sorted(changed) == ["rendered.txt", "workshop.toml"]
     held = _git(work, "show", f"{BRANCH}:workshop.toml")
     assert 'shards = { "macos-latest" = 3, "windows-latest" = 4 }' in held
-    assert 'pull-request-shards = { "macos-latest" = 3 }' in held
     # The pull request is open and parked: never armed.
     pr = repo.pr.find_by_head(BRANCH)
     assert pr is not None and pr.title == title and pr.state == "open"

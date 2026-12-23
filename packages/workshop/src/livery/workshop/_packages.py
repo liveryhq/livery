@@ -454,9 +454,6 @@ def _package_primary_runner(package: Package) -> str:
     from livery.workshop._runners import root_runners
 
     ci = load_contract(contract_path).get("ci") or {}
-    pr_raw = ci.get("pull-request-runners")
-    if isinstance(pr_raw, list) and pr_raw:
-        return str(pr_raw[0])
     base = root_runners(ci)
     return base[0] if base else ""
 

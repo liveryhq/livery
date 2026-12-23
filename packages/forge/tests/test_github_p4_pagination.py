@@ -326,7 +326,9 @@ def test_github_status_deduplicates_check_runs_by_newest_id() -> None:
     )
     opener2.verify_exhausted()
 
-    # 3. Newer skipped attempt supersedes older failure; anonymous rows stay distinct.
+    # 3. A newer skipped attempt is not a verdict, so it never hides an older
+    # failure (a later `labeled` event files skipped runs for the same commit);
+    # anonymous rows stay distinct.
     opener3, forge3 = _gh_repo(
         [
             empty_status,
@@ -357,9 +359,70 @@ def test_github_status_deduplicates_check_runs_by_newest_id() -> None:
         ]
     )
     assert forge3.repository("acme", "ws").checks.status(sha) == CombinedStatus(
-        state="success", contexts=2
+        state="failure", contexts=3
     )
     opener3.verify_exhausted()
+
+    # 4. A newer skipped attempt leaves an older green verdict standing (the
+    # `labeled`-event run that skips every job must not turn `gate` into none).
+    opener4, forge4 = _gh_repo(
+        [
+            empty_status,
+            _exchange(
+                "GET",
+                f"{base}/commits/{sha}/check-runs?per_page=100&page=1",
+                200,
+                {
+                    "total_count": 2,
+                    "check_runs": [
+                        {
+                            "id": 30,
+                            "name": "gate",
+                            "status": "completed",
+                            "conclusion": "success",
+                        },
+                        {
+                            "id": 40,
+                            "name": "gate",
+                            "status": "completed",
+                            "conclusion": "skipped",
+                        },
+                    ],
+                },
+            ),
+        ]
+    )
+    assert forge4.repository("acme", "ws").checks.status(sha) == CombinedStatus(
+        state="success", contexts=1
+    )
+    opener4.verify_exhausted()
+
+    # 5. Only skipped attempts is still no verdict at all.
+    opener5, forge5 = _gh_repo(
+        [
+            empty_status,
+            _exchange(
+                "GET",
+                f"{base}/commits/{sha}/check-runs?per_page=100&page=1",
+                200,
+                {
+                    "total_count": 1,
+                    "check_runs": [
+                        {
+                            "id": 50,
+                            "name": "gate",
+                            "status": "completed",
+                            "conclusion": "skipped",
+                        }
+                    ],
+                },
+            ),
+        ]
+    )
+    assert forge5.repository("acme", "ws").checks.status(sha) == CombinedStatus(
+        state="none", contexts=0
+    )
+    opener5.verify_exhausted()
 
 
 def test_github_remaining_six_reads_paginate_without_truncation() -> None:

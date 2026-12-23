@@ -22,10 +22,9 @@ from livery.workshop import (
     _ci_tasks,
     _degrade,
     _fold,
-    _graph,
-    _legs,
     _metrics,
     _packages,
+    _plan,
     _proved,
     _quality,
     _shard,
@@ -96,7 +95,6 @@ def _init_repo(
         'owner = "acme"\n\n'
         "[ci]\n"
         f"runners = {runners_toml}\n"
-        f"pull-request-runners = {runners_toml}\n"
         'python-versions = ["3.14"]\n'
         f'main-check = "{main_check}"\n'
         "affected-legs = true\n",
@@ -166,15 +164,13 @@ def test_docs_pr_and_recorded_item_read_set_wakes_test_and_full_matrix(
     skip_unless_installed("docs", "rumdl", "mkdocstrings")
     work, store = _init_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
 
     packages = _packages.discover_packages(work)
     # Without any recorded item reading docs/ethos.md, only platform-neutral
     # doc/markdown steps match -> single runner, docs job still runs.
-    narrowed = _graph.classify_pr_changes(
-        work, packages, ["docs/ethos.md"], store=store
-    )
+    narrowed = _plan._classify_changes(work, packages, ["docs/ethos.md"], store=store)
     assert narrowed.tier == "platform-neutral"
     assert narrowed.skip_check is False
     assert narrowed.skip_docs is False
@@ -212,8 +208,8 @@ def test_docs_pr_and_recorded_item_read_set_wakes_test_and_full_matrix(
     assert why == ""
     assert hits == {"test.pytest": ("tests/test_docs_ethos.py",)}
 
-    # Now classify_pr_changes sees tests/test_docs_ethos.py (non-neutral) -> full!
-    full = _graph.classify_pr_changes(work, packages, ["docs/ethos.md"], store=store)
+    # Now _classify_changes sees tests/test_docs_ethos.py (non-neutral) -> full!
+    full = _plan._classify_changes(work, packages, ["docs/ethos.md"], store=store)
     assert full.tier == "full"
     assert full.skip_check is False
     assert full.skip_docs is False
@@ -264,7 +260,7 @@ def test_docs_pr_and_recorded_item_read_set_wakes_test_and_full_matrix(
             base_ref="main",
             head_ref="docs/ethos",
         )
-        selected, _note, _scope, _pkgs, _fps = _legs._selected_items_for_leg(
+        selected, _note, _scope, _pkgs, _fps = _plan._selected_items_for_leg(
             work,
             leg="test-ubuntu-latest-3.14",
             os_label="ubuntu-latest",
@@ -286,12 +282,12 @@ def test_docs_pr_and_recorded_item_read_set_wakes_test_and_full_matrix(
 def test_binary_root_file_fails_open_without_unicode_crash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A non-UTF-8 file outside packages never crashes classify_pr_changes/plan_legs."""
+    """A non-UTF-8 file outside packages never crashes _classify_changes/plan_legs."""
     work, store = _init_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
-    monkeypatch.setattr(_legs, "answer", lambda _r, _q: {})
+    monkeypatch.setattr(_plan, "answer", lambda _r, _q: {})
 
     git.run(work, "checkout", "-q", "-b", "chore/binary-root")
     (work / "logo.bin").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe\x00\x80")
@@ -300,7 +296,7 @@ def test_binary_root_file_fails_open_without_unicode_crash(
 
     packages = _packages.discover_packages(work)
     base_sha = git.merge_base(work, "main")
-    result = _graph.classify_pr_changes(
+    result = _plan._classify_changes(
         work, packages, ["logo.bin"], before=base_sha, store=store
     )
     assert result.tier == "full"
@@ -317,8 +313,8 @@ def test_binary_root_file_fails_open_without_unicode_crash(
         base_ref="main",
         head_ref="chore/binary-root",
     )
-    _matrix, planned = _legs.plan_ci(work, run=pr_run, store=store)
-    assert set(planned) == set(_legs.main_expected_legs(work))
+    _matrix, planned = _plan.plan_ci(work, run=pr_run, store=store)
+    assert set(planned) == set(_plan.main_expected_legs(work))
 
 
 def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
@@ -327,7 +323,7 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
     """Narrowed PR on an unproved or degraded base stamps only legs that ran."""
     work, store = _init_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
 
@@ -347,7 +343,7 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         base_ref="main",
         head_ref="docs/note-unproved",
     )
-    _legs.plan_ci(work, run=note_run, store=store)
+    _plan.plan_ci(work, run=note_run, store=store)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: note_run)
     repo_note = _fake_repo(
         "601",
@@ -365,7 +361,9 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
     assert "merge base tree is not proved" in capsys.readouterr().out
 
     # 2. platform-neutral PR on UNPROVED main -> stamps ONLY ubuntu-latest.
-    _shard.plan_meta_path(work).unlink(missing_ok=True)
+    import shutil
+
+    shutil.rmtree(work / ".workshop" / "plan-meta", ignore_errors=True)
     git.run(work, "checkout", "-q", "main")
     git.run(work, "checkout", "-q", "-b", "feat/site-unproved")
     (work / "packages" / "site" / "src" / "index.html").write_text(
@@ -384,8 +382,8 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
         base_ref="main",
         head_ref="feat/site-unproved",
     )
-    monkeypatch.setattr(_legs, "answer", lambda _r, _q: {})
-    _legs.plan_ci(work, run=site_run, store=store)
+    monkeypatch.setattr(_plan, "answer", lambda _r, _q: {})
+    _plan.plan_ci(work, run=site_run, store=store)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: site_run)
     repo_site = _fake_repo(
         "602",
@@ -425,7 +423,7 @@ def test_stamping_never_fabricates_unrun_legs_on_unproved_or_degraded_base(
     )
     git.run(work, "checkout", "-q", "feat/site-unproved")
     site_run2 = dataclasses.replace(site_run, run_id="603")
-    _legs.plan_ci(work, run=site_run2, store=store)
+    _plan.plan_ci(work, run=site_run2, store=store)
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: site_run2)
     repo_site2 = _fake_repo(
         "603",
@@ -463,7 +461,7 @@ def test_base_proved_requires_non_degraded_proved_tree_and_exact_runner_match(
         main_check="if-unproved",
     )
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     main_sha = git.head_sha(work)
     main_tree = head_tree_id(work)
@@ -532,10 +530,10 @@ def test_base_proved_requires_non_degraded_proved_tree_and_exact_runner_match(
         head_sha=main_sha,
     )
     assert (
-        _legs._try_verified_main_early_out(
+        _plan._try_verified_main_early_out(
             work,
             active_run=main_run,
-            expected_legs=_legs.main_expected_legs(work),
+            expected_legs=_plan.main_expected_legs(work),
             placeholder_matrix={"include": [{"os": "linux", "python": "3.14"}]},
             output=None,
             store=store,

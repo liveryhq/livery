@@ -457,9 +457,7 @@ def test_render_workshop_config_enforces_lodge_isolation() -> None:
     assert enforced["deploy"] == {"mode": "local"}
     assert enforced["ci"]["environments"] == {}
     assert enforced["ci"]["shards"] == {}
-    assert enforced["ci"]["pull-request-shards"] == {}
     assert enforced["ci"]["runners"] == ["smoke-macos-arm-01", "smoke-macos-arm-02"]
-    assert enforced["ci"]["pull-request-runners"] == ["smoke-macos-arm-01"]
     assert enforced["ci"]["platform-runners"] == {"macos": "smoke-macos-arm-01"}
     assert enforced["toolroom"]["hosts"] == ["macos-arm"]
     assert enforced["registries"] == {

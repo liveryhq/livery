@@ -308,7 +308,6 @@ def _make_test_routes_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
         'extensions = ["pytest"]\n\n'
         "[ci]\n"
         'runners = ["linux", "macos"]\n'
-        'pull-request-runners = ["linux", "macos"]\n'
         'optional-runners = ["linux-gpu"]\n'
         'python-versions = ["3.14"]\n',
         encoding="utf-8",
@@ -586,7 +585,6 @@ def test_combine_union_platform_neutral_multi_os_pr_and_degraded_failover(
         "extensions = []\n\n"
         "[ci]\n"
         'runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
         'python-versions = ["3.14"]\n',
         encoding="utf-8",
     )

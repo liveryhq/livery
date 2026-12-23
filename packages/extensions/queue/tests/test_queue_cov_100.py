@@ -799,7 +799,7 @@ def test_batch_models_merges_and_pyproject_remaining_branches(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 197, 199: BatchState.to_dict with every_runner=True and pushed=False.
+    # 199: BatchState.to_dict with pushed=False.
     bs = BatchState(
         batch_id="b1",
         branch="livery-queue/batch-b1",
@@ -807,11 +807,9 @@ def test_batch_models_merges_and_pyproject_remaining_branches(
         tip_sha="tip",
         status="running",
         members=(BatchMember(number=1, head_sha="h1", branch="f1", title="feat: f1"),),
-        every_runner=True,
         pushed=False,
     )
     as_dict = bs.to_dict()
-    assert as_dict["every_runner"] is True
     assert as_dict["pushed"] is False
 
     # 410, 422, 460->459, 462->459 on BatchQueueState red_trees.

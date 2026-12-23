@@ -1318,8 +1318,6 @@ class BatchProvenance:
         skip_docs: Whether the docs job can be skipped for this batch.
         platform_neutral: Whether the batch touches only platform-neutral units.
         skip_check: Whether the check matrix can be skipped for this batch.
-        every_runner: Whether any batch member carries ``ci:every-runner``,
-            forcing every configured runner to run without narrowing.
     """
 
     batch_id: str
@@ -1334,7 +1332,6 @@ class BatchProvenance:
     skip_docs: bool = False
     platform_neutral: bool = False
     skip_check: bool = False
-    every_runner: bool = False
 
     @property
     def parent_base(self) -> str:
@@ -1361,7 +1358,6 @@ class BatchProvenance:
             "base_sha": self.base_sha,
             "batch_id": self.batch_id,
             "branch": self.branch,
-            "every_runner": self.every_runner,
             "expected_trees": list(self.expected_trees),
             "extra_bases": list(self.extra_bases),
             "member_bases": list(self.member_bases),
@@ -1425,7 +1421,6 @@ class BatchProvenance:
             skip_docs=bool(data.get("skip_docs", False)),
             platform_neutral=bool(data.get("platform_neutral", False)),
             skip_check=bool(data.get("skip_check", False)),
-            every_runner=bool(data.get("every_runner", False)),
         )
 
 

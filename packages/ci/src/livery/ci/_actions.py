@@ -767,11 +767,19 @@ class _ActionsBackendBase:
     ) -> Condition | None:
         terms: list[Condition] = []
         if job.always:
+            # An always() job runs whatever its upstream did, so the label
+            # filter must gate it too: on a `labeled` event for any other
+            # label every upstream job skips, and a verdict job that still
+            # ran would judge legs that never existed and go red.
             if job.condition is None:
-                return Always()
+                return Always() if label_cond is None else And((Always(), label_cond))
             if _contains_always(job.condition):
-                return job.condition
-            return And((Always(), job.condition))
+                if label_cond is None:
+                    return job.condition
+                return And((job.condition, label_cond))
+            if label_cond is None:
+                return And((Always(), job.condition))
+            return And((Always(), job.condition, label_cond))
 
         always_needs = tuple(n for n in job.needs if n in always_jobs)
         if always_needs:

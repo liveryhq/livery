@@ -328,51 +328,6 @@ def test_an_entry_off_its_day_is_skipped_and_says_when(
     assert seen[3][-1] == "--submit"
 
 
-def test_the_pull_request_runners_refuse_a_stranger_and_an_empty_list() -> None:
-    with pytest.raises(
-        Failed,
-        match=(
-            r"pull-request-runners names c, which \[ci\] runners does not list"
-            r" \(a, b\)"
-        ),
-    ):
-        _triggers.pull_request_runners(
-            {"runners": ["a", "b"], "pull-request-runners": ["c"]}
-        )
-    with pytest.raises(Failed, match=r"pull-request-runners is empty"):
-        _triggers.pull_request_runners(
-            {"runners": ["a", "b"], "pull-request-runners": []}
-        )
-
-
-def test_the_pull_request_runners_are_the_first_runner_while_the_key_is_absent() -> (
-    None
-):
-    # The first of [ci] runners, ubuntu-latest without that key; the
-    # declared list as declared.
-    assert _triggers.pull_request_runners({"runners": ["a", "b"]}) == ["a"]
-    assert _triggers.pull_request_runners({}) == ["ubuntu-latest"]
-    assert _triggers.pull_request_runners(
-        {"runners": ["a", "b"], "pull-request-runners": ["a", "b"]}
-    ) == ["a", "b"]
-
-
-def test_a_pull_requests_legs_follow_its_runners_and_the_first_runner_otherwise(
-    tmp_path: Path,
-) -> None:
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "scratch"\nrequires-python = ">=3.14"\n'
-    )
-    root = _root(tmp_path, '\n[ci]\nrunners = ["a", "b"]\n')
-    assert _triggers.check_legs(root) == ["test-a-3.14", "test-b-3.14"]
-    assert _triggers.pull_request_legs(root) == ["test-a-3.14"]
-    (tmp_path / "workshop.toml").write_text(
-        (tmp_path / "workshop.toml").read_text() + 'pull-request-runners = ["b"]\n'
-    )
-    assert _triggers.check_legs(root) == ["test-a-3.14", "test-b-3.14"]
-    assert _triggers.pull_request_legs(root) == ["test-b-3.14"]
-
-
 def test_a_shard_outside_the_form_refuses_naming_the_text(tmp_path: Path) -> None:
     root = _root(tmp_path)
 
@@ -1074,16 +1029,13 @@ def test_the_sharded_legs_are_each_split_platform_once_or_none(tmp_path: Path) -
     )
     contract.write_text(head + 'shards = { "windows-latest" = 1 }\n')
     assert _triggers.sharded_legs(tmp_path) == []
-    # A platform either key splits counts once, in matrix order.
+    # Each split platform counts once, in matrix order.
     contract.write_text(
-        head
-        + 'shards = { "windows-latest" = 2 }\n'
-        + 'pull-request-runners = ["ubuntu-latest", "windows-latest"]\n'
-        + 'pull-request-shards = { "windows-latest" = 3, "ubuntu-latest" = 2 }\n'
+        head + 'shards = { "windows-latest" = 2, "ubuntu-latest" = 2 }\n'
     )
     assert _triggers.sharded_legs(tmp_path) == [
-        "test-windows-latest-3.14",
         "test-ubuntu-latest-3.14",
+        "test-windows-latest-3.14",
     ]
 
 
@@ -1502,15 +1454,6 @@ def _sharded(tmp_path: Path, ci: str) -> Path:
         ),
         ("shards-max = 0\n", r"\[ci\] shards-max is 0; the cap is at least 1"),
         ('shards = { a = "two" }\n', r"shards.*two"),
-        (
-            'pull-request-runners = ["b"]\npull-request-shards = { a = 2 }\n',
-            r"\[ci\] pull-request-shards names a, which \[ci\] pull-request-runners",
-        ),
-        (
-            "pull-request-shards = { b = 2 }\n",
-            r"\[ci\] pull-request-shards names b, which \[ci\] pull-request-runners"
-            r" \(absent, so the first of \[ci\] runners\) does not list \(a\)",
-        ),
     ],
 )
 def test_a_shard_count_outside_the_contract_refuses_naming_the_key_and_the_runner(
@@ -1518,10 +1461,7 @@ def test_a_shard_count_outside_the_contract_refuses_naming_the_key_and_the_runne
 ) -> None:
     root = _sharded(tmp_path, ci)
     with pytest.raises(Failed, match=said):
-        if "pull-request" in ci:
-            _triggers.pull_request_shards(root)
-        else:
-            _triggers.check_shards(root)
+        _triggers.check_shards(root)
 
 
 def test_a_shard_count_that_is_no_whole_number_refuses_by_name() -> None:
@@ -1548,35 +1488,12 @@ def test_the_shard_legs_are_the_check_legs_split_as_the_contract_says(
     # Without the key every runner is one shard: the legs are the check legs.
     root = _sharded(tmp_path, "")
     assert _triggers.check_shards(root) == _triggers.check_legs(root)
-    assert _triggers.pull_request_shards(root) == _triggers.pull_request_legs(root)
     root = _sharded(tmp_path, "shards = { b = 3 }\n")
     assert _triggers.check_shards(root) == [
         "test-a-3.14",
         "test-b-3.14-1of3",
         "test-b-3.14-2of3",
         "test-b-3.14-3of3",
-    ]
-    # A pull request's legs take [ci] shards while pull-request-shards is
-    # absent, over its own runners: the first alone without the key.
-    assert _triggers.pull_request_shards(root) == ["test-a-3.14"]
-    root = _sharded(tmp_path, "shards = { a = 2 }\n")
-    assert _triggers.pull_request_shards(root) == [
-        "test-a-3.14-1of2",
-        "test-a-3.14-2of2",
-    ]
-    root = _sharded(
-        tmp_path,
-        'shards = { b = 3 }\npull-request-runners = ["b"]\n'
-        "pull-request-shards = { b = 2 }\n",
-    )
-    assert _triggers.check_shards(root)[1:] == [
-        "test-b-3.14-1of3",
-        "test-b-3.14-2of3",
-        "test-b-3.14-3of3",
-    ]
-    assert _triggers.pull_request_shards(root) == [
-        "test-b-3.14-1of2",
-        "test-b-3.14-2of2",
     ]
     # A count of one spells the platform leg itself, and the cap is the
     # contract's to raise.

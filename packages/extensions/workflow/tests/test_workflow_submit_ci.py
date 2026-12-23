@@ -407,9 +407,7 @@ def test_rerun_keeps_failed_only_when_a_check_shard_fails(
     repo, asked = _red_leg(fake, monkeypatch)
     _sharded_contract(
         root,
-        'shards = { "windows-latest" = 2 }\n'
-        'pull-request-runners = ["ubuntu-latest", "windows-latest"]\n'
-        'pull-request-shards = { "windows-latest" = 3, "ubuntu-latest" = 2 }',
+        'shards = { "windows-latest" = 3, "ubuntu-latest" = 2 }',
     )
     rerun_flow(repo, root)
     assert asked == [True]

@@ -735,13 +735,22 @@ def _align_with_sibling(
 
     if sibling.scope == _scope.AFFECTED:
         wanted = set(sibling.packages)
+        for rec, tgt, why_run in running_units:
+            if rec.phase == "test" and "recorded item" in why_run:
+                wanted.add(tgt)
         for rec, tgt in test_units:
             uid = _proved.unit_id(rec.name, tgt)
             if tgt in wanted:
                 skip_units.discard(uid)
             else:
                 skip_units.add(uid)
-        return frozenset(skip_units), False, _scope.AFFECTED, sibling.packages, branch
+        return (
+            frozenset(skip_units),
+            False,
+            _scope.AFFECTED,
+            tuple(sorted(wanted)),
+            branch,
+        )
 
     for rec, tgt in test_units:
         skip_units.add(_proved.unit_id(rec.name, tgt))
@@ -1302,8 +1311,82 @@ def _run_check(
         and root_for_ci is not None
         and run is not None
     ):
-        has_pinned_scope = bool(os.environ.get("WORKSHOP_PINNED_SCOPE", "").strip())
+        from livery.workshop._plan import read_run_plan
+        from livery.workshop._shard import platform_leg
+
         sibling = _sibling_scope(root_for_ci, run) if shard != ONE else None
+        if sibling is None:
+            head_tree = ""
+            try:
+                head_tree = _proved.head_tree_id(root_for_ci)
+            except Exception:
+                head_tree = ""
+            run_plan, _plan_why = read_run_plan(
+                root_for_ci, run.run_id, expected_tree=head_tree
+            )
+            if run_plan is not None:
+                ctx_all = _context(
+                    root=root_for_ci
+                    if (root_for_ci / "workshop.toml").is_file()
+                    else None,
+                    trigger=trigger,
+                    shard=shard,
+                )
+                if eff_role == "static":
+                    s_skip = frozenset(run_plan.static_skip_units)
+                    s_cands = _candidate_units(ctx_all, role="static")
+                    if s_cands and all(
+                        _proved.unit_id(rec.name, tgt) in s_skip for rec, tgt in s_cands
+                    ):
+                        say_skipped(
+                            f"proved: all {len(s_cands)} static unit(s) proved"
+                            " green (from RunPlan); skipping static"
+                        )
+                        return
+                    walk(
+                        ctx_all,
+                        skip_units=s_skip,
+                        record_proved=True,
+                        role=eff_role,
+                    )
+                    return
+                base_leg = platform_leg(run.leg) if run.leg else ""
+                leg_plan = run_plan.legs.get(base_leg)
+                if leg_plan is not None:
+                    l_skip = frozenset(leg_plan.skip_units)
+                    if not dry:
+                        _scope.write_marker(
+                            root_for_ci,
+                            leg_plan.scope,
+                            leg_plan.packages,
+                            leg=run.leg,
+                            branch=leg_plan.proving_branch,
+                        )
+                    l_cands = (
+                        _candidate_units(ctx_all, role=eff_role)
+                        if eff_role
+                        else _candidate_units(ctx_all)
+                    )
+                    if leg_plan.scope in (_scope.NOTHING, _scope.VERIFIED) or (
+                        l_cands
+                        and all(
+                            _proved.unit_id(rec.name, tgt) in l_skip
+                            for rec, tgt in l_cands
+                        )
+                    ):
+                        say_skipped(
+                            f"proved: {leg_plan.leg} has no units to run"
+                            " (from RunPlan); skipping the gate"
+                        )
+                        return
+                    walk(
+                        ctx_all,
+                        skip_units=l_skip,
+                        record_proved=True,
+                        role=eff_role,
+                    )
+                    return
+        has_pinned_scope = bool(os.environ.get("WORKSHOP_PINNED_SCOPE", "").strip())
         planned = (
             _planned_scope(root_for_ci, run)
             if sibling is None and (shard != ONE or has_pinned_scope)

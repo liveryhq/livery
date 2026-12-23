@@ -8,7 +8,6 @@ from pathlib import Path
 from livery.workshop._graph import (
     Delta,
     affected_from_paths,
-    classify_pr_changes,
     explained,
     lock_affected,
     owner_package_for_build_task,
@@ -17,6 +16,7 @@ from livery.workshop._graph import (
     workshop_toml_affected,
 )
 from livery.workshop._packages import discover_packages
+from livery.workshop._plan import _classify_changes
 
 
 def _delta(*added: tuple[str, str]) -> Delta:
@@ -329,7 +329,7 @@ def test_destination_build_task_and_extension_delta_narrow_to_platform_neutral(
     assert scope is not None
     assert [p.path for p in scope.packages] == ["packages/extensions/obs"]
 
-    narrowing = classify_pr_changes(root, pkgs, paths, before=before)
+    narrowing = _classify_changes(root, pkgs, paths, before=before)
     assert narrowing.tier == "platform-neutral"
     assert narrowing.single_runner is True
 

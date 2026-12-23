@@ -1500,23 +1500,18 @@ absence.
      `fm ci.reconcile` (which recovers overdue dropped crons past a 6h grace
      window, dispatches unstarted release manifests on non-queue repos, and
      reconciles missed path-filtered workflows via `git diff --quiet`).
-- A pull request's test legs run on the runners
-  `[ci] pull-request-runners` names, the first runner `[ci] runners`
-  names when the key is absent; a push to main, a dispatch and the
-  audit run every runner `[ci] runners` names. A package declaring
-  `platform-neutral = true` runs only on the primary runner during PRs and
-  on all runners during `audit.yml`. A one-runner pull
-  request carries the other legs' coverage rows from main's record, so
-  a package whose floor needs the platform legs' fresh rows on a pull
-  request lists every runner, as the workshop's own repository does.
-  A pull request that changes a line only another platform
-  reaches is red by name on a narrowed run: `fm submit --every-runner`
-  labels it `ci:every-runner` through the forge, the label starts a
-  run (the workflow runs on `labeled`), and `fm ci.plan` takes the
-  full list while the label is there. A person sets the same label on
-  the forge by hand. The repository's configuration creates the label
-  (`fm workflow.configure`), and the coverage union expects every leg
-  from a labelled pull request.
+- Every trigger (pull requests, queue batches, `main` pushes, and `audit.yml`)
+  runs through the single event-agnostic planner `livery.workshop._plan.plan_run`,
+  differing only in policy (`platform-neutral` runner mode and `use_proved`).
+  A package's runners come from its own `[ci] runners` (or `[[ci.test-routes]]`)
+  and root `[ci] runners` / `[ci] optional-runners`: a platform-pinned package
+  only boots the runners it targets on PRs, merges, and `audit.yml`, and a
+  package declaring `platform-neutral = true` runs only on the workspace's fixed
+  primary runner (`runners[0]`) on PRs, queue batches, and unproved `main`
+  pushes and on all default runners during `audit.yml` or `workflow_dispatch`.
+  A run that omits a runner carries that leg's coverage rows from `main`'s
+  record; a `main` push whose tree is already proved in `proved/trees` plans
+  zero check legs.
 - `fm ci.degrade`: time-bounded outage valve for temporarily bypassing a
   broken CI runner platform on pull requests without committing a
   workflow change. `fm ci.degrade --skip=macos-latest --for=4h` writes
@@ -1537,13 +1532,10 @@ absence.
   `[ci] shards` maps a runner label to a count, one for a runner it
   does not name, so `shards = { "windows-latest" = 4 }` splits the
   Windows leg into `test-windows-latest-3.14-1of4` to `4of4` and
-  leaves every other runner one leg; `[ci] pull-request-shards` holds
-  the counts for a pull request's legs, judged against its runners,
-  and `[ci] shards` applies when it is absent; `[ci] shards-max` caps
-  every count, 4 when absent. The keys hold the counts the test legs'
+  leaving every other runner one leg; `[ci] shards-max` caps
+  every count, 4 when absent. The key holds the counts the test legs'
   shard list is derived from: `livery.workshop.check_shards` names the
-  gate's shard legs and `livery.workshop.pull_request_shards` a pull
-  request's, and a key that names a runner the runner lists do not
+  gate's shard legs, and a key that names a runner the runner lists do not
   hold, a count below 1 or above the cap, or one that is not a whole
   number, refuses naming the key and the runner. A shard's label is
   its platform leg, `test-<os>-<python>`, with `-<i>of<n>` at the
@@ -1861,23 +1853,19 @@ count up to the cap, `[ci] shards-max` (4 when absent) or a `--max`
 under it. The slowest platform takes the
 largest count whose every added shard saved at least its own setup;
 every other platform takes the smallest count whose wall is within
-15% of the slowest platform's, or the cap, named. The pull request
-counts follow the same rule over the pull request's runners when they
-are fewer than `[ci] runners` names. The proposal prints as the TOML
-`[ci] shards` and `[ci] pull-request-shards` would hold, with the
-predicted wall of the slowest leg beside its wall at one shard. A
+15% of the slowest platform's, or the cap, named. The proposal prints
+as the TOML `[ci] shards` would hold, with the predicted wall of the
+slowest leg beside its wall at one shard. A
 platform with fewer than three such rows keeps its count and is
 named, and a store that cannot be read prints why and proposes
 nothing. Without a flag the verb changes nothing.
 
-`fm ci.balance --write` rewrites `[ci] shards`, and `[ci]
-pull-request-shards` when the pull request runners are fewer, in the
+`fm ci.balance --write` rewrites `[ci] shards` in the
 root `workshop.toml`, when a count differs from the contract's and
 the predicted wall at the proposed counts differs from the wall at the
 contract's counts by more than 10%: the hysteresis, so two readings
 that predict about the same wall do not move a count back and forth.
-The run wall decides, over `[ci] runners`; when only the pull
-request's counts differ, the pull request wall does. The rewrite
+The run wall decides, over `[ci] runners`. The rewrite
 keeps every comment and every other key, writes each table on one
 line, leaves a count of one out of a table and removes a table that
 would be empty, and adds a key the contract lacks under a one-line

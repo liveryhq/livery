@@ -553,3 +553,77 @@ def test_setup_uv_and_expr_cache_paths_across_backends() -> None:
 
     gl_yml = GitlabCI().render(pipe)[".gitlab-ci.yml"]
     assert "uv --version" in gl_yml
+
+
+def _job_if(yml: str, job: str) -> str:
+    """The ``if:`` line of *job* in rendered Actions YAML, or empty."""
+    block = yml.split(f"\n  {job}:\n", 1)[1]
+    for line in block.splitlines():
+        if line.startswith("  ") and not line.startswith("    "):
+            break
+        if line.startswith("    if: "):
+            return line.removeprefix("    if: ")
+    return ""
+
+
+def test_label_filter_also_gates_always_jobs() -> None:
+    label = "github.event.label.name == 'ci:every-runner'"
+    root = JobSpec(name="plan", steps=(StepSpec(run="echo p"),))
+
+    def render(
+        gate: JobSpec, *, label_filter: str, backend: GithubActions | GiteaActions
+    ) -> str:
+        wf = WorkflowSpec(
+            name="ci",
+            triggers=TriggerSpec(
+                pull_request=PullRequestTrigger(label_filter=label_filter),
+            ),
+            jobs=(root, gate),
+        )
+        files = backend.render(PipelineSpec(workflows=(wf,)))
+        return next(iter(files.values()))
+
+    for backend in (GithubActions(), GiteaActions()):
+        # No condition: always() alone without a filter, filtered with one, so a
+        # `labeled` event for any other label skips the verdict job too.
+        bare = JobSpec(name="gate", needs=("plan",), always=True)
+        assert _job_if(render(bare, label_filter="", backend=backend), "gate") == (
+            "always()"
+        )
+        filtered = _job_if(
+            render(bare, label_filter="ci:every-runner", backend=backend), "gate"
+        )
+        assert filtered.startswith("always() && (")
+        assert label in filtered
+
+        # A condition that already carries always() keeps it and gains the filter.
+        carries = JobSpec(
+            name="gate",
+            needs=("plan",),
+            always=True,
+            condition=And((Always(), Eq(EventRef("name"), "pull_request"))),
+        )
+        assert _job_if(render(carries, label_filter="", backend=backend), "gate") == (
+            "always() && github.event_name == 'pull_request'"
+        )
+        with_filter = _job_if(
+            render(carries, label_filter="ci:every-runner", backend=backend), "gate"
+        )
+        assert with_filter.startswith("always() && github.event_name == 'pull_request'")
+        assert label in with_filter
+
+        # A plain condition is joined with always() and the filter.
+        plain = JobSpec(
+            name="gate",
+            needs=("plan",),
+            always=True,
+            condition=Eq(EventRef("name"), "pull_request"),
+        )
+        assert _job_if(render(plain, label_filter="", backend=backend), "gate") == (
+            "always() && github.event_name == 'pull_request'"
+        )
+        both = _job_if(
+            render(plain, label_filter="ci:every-runner", backend=backend), "gate"
+        )
+        assert both.startswith("always() && github.event_name == 'pull_request' && (")
+        assert label in both

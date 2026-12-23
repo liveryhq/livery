@@ -13,7 +13,15 @@ on:
       - "packages/*/pyproject.toml"
       - "packages/footman/docs/examples/index.py"
       - "packages/extensions/**/extension.toml"
-      - "packages/website/**"
+      - "packages/website/README.md"
+      - "packages/website/astro.config.mjs"
+      - "packages/website/cliff.toml"
+      - "packages/website/package-lock.json"
+      - "packages/website/package.json"
+      - "packages/website/public/**"
+      - "packages/website/src/**"
+      - "packages/website/tsconfig.json"
+      - "packages/website/workshop.toml"
   workflow_dispatch:
 
 concurrency:

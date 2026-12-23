@@ -26,7 +26,7 @@ from livery.workshop._degrade import (
     parse_degraded_runners,
     parse_duration,
 )
-from livery.workshop._legs import (
+from livery.workshop._plan import (
     plan_ci,
     promote_main_from_proved_tree,
 )
@@ -77,12 +77,11 @@ def _git_workspace(
         subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
 
     runner_list = runners or ["ubuntu-latest", "macos-latest", "windows-latest"]
-    pr_list = pr_runners or runner_list
     ext_list = extensions if extensions is not None else ["queue"]
     ci_lines = [
         f"runners = {json.dumps(runner_list)}",
-        f"pull-request-runners = {json.dumps(pr_list)}",
         'python-versions = ["3.14"]',
+        "affected-legs = false",
     ]
     if shards:
         pairs = ", ".join(f'"{k}" = {v}' for k, v in shards.items())
@@ -97,6 +96,10 @@ def _git_workspace(
         "[ci]\n" + "\n".join(ci_lines) + "\n",
         encoding="utf-8",
     )
+    app = root / "packages" / "app"
+    (app / "tests").mkdir(parents=True, exist_ok=True)
+    (app / "workshop.toml").write_text('name = "demo-app"\nextensions = []\n')
+    (app / "tests" / "test_app.py").write_text("def test_ok() -> None:\n    pass\n")
     subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
     subprocess.run(
         ["git", "commit", "-m", "chore: init"],
@@ -285,14 +288,12 @@ def test_plan_ci_refuses_to_empty_pr_runners_when_all_degraded(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    # Test refusing to skip all runners on PR when only one runner exists.
     root, store = _git_workspace(
         tmp_path,
-        runners=["ubuntu-latest", "macos-latest"],
-        pr_runners=["ubuntu-latest"],
+        runners=["ubuntu-latest"],
     )
     future = (datetime.now(UTC) + timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    # ubuntu-latest is valid in [ci] runners (macos-latest stays active there),
-    # but it is the ONLY runner in pull-request-runners -> plan_ci keeps it.
     monkeypatch.setenv(SKIP_RUNNERS_VAR, f"ubuntu-latest@{future}")
     pr_run = RunContext(
         forge="github",
@@ -350,7 +351,7 @@ def test_proved_tree_degraded_roundtrip_and_main_narrowing_promotion(
         extensions=["queue"],
     )
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
 
     future = (datetime.now(UTC) + timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")

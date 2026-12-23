@@ -213,14 +213,12 @@ def expected_shards(root: Path, run: RunContext) -> dict[str, tuple[str, ...]]:
     """The shard labels the matrix produces, by platform leg, where it splits one.
 
     Reads the run's planned shard counts (``plan/<run_id>`` written by
-    ``fm ci.legs``) when present; otherwise falls back to ``[ci]
-    pull-request-shards`` on a pull request and ``[ci] shards`` otherwise
-    ([livery.workshop.pull_request_shards][],
-    [livery.workshop.check_shards][]). A platform of one shard is left
+    ``fm ci.plan``) when present; otherwise falls back to ``[ci] shards``
+    ([livery.workshop.check_shards][]). A platform of one shard is left
     out. Empty without a root contract, as a test workspace may be.
     """
     from livery.workshop._shard import read_shard_plan
-    from livery.workshop._triggers import check_shards, pull_request_shards
+    from livery.workshop._triggers import check_shards
 
     if not (root / "workshop.toml").is_file():
         return {}
@@ -234,9 +232,7 @@ def expected_shards(root: Path, run: RunContext) -> dict[str, tuple[str, ...]]:
                 for platform, count in planned.items()
                 if count > 1
             }
-    legs = (
-        pull_request_shards(root) if run.event == "pull_request" else check_shards(root)
-    )
+    legs = check_shards(root)
     from livery.workshop._degrade import active_degraded_runners, is_degradable_run
     from livery.workshop._proved import _known_runners_for_root
     from livery.workshop._runners import runner_of_leg
@@ -281,7 +277,7 @@ def fold_run(
             be put; the shards' refs then stay for the next run.
     """
     store = state_store(root)
-    from livery.workshop._legs import promote_main_from_proved_tree
+    from livery.workshop._plan import promote_main_from_proved_tree
     from livery.workshop._proved import head_tree_id
     from livery.workshop._shard import (
         read_narrowed_plan,

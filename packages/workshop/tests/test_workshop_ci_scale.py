@@ -22,7 +22,6 @@ def _workspace(tmp_path: Path, *, kind: str = "github") -> Path:
         f'[forge]\nkind = "{kind}"\nowner = "acme"\n\n'
         "[ci]\n"
         'runners = ["ubuntu-latest", "macos-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest"]\n'
         'python-versions = ["3.13"]\n'
         'shards = { "ubuntu-latest" = 2, "macos-latest" = 1 }\n',
         encoding="utf-8",

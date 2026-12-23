@@ -73,55 +73,6 @@ def test_a_second_submit_reuses_the_pr(rig: tuple[FakeForge, Path]) -> None:
     assert len([p for p in [repo.pr.get(first)] if p]) == 1
 
 
-def test_every_runner_refuses_by_name_after_the_pull_request_exists(
-    rig: tuple[FakeForge, Path],
-) -> None:
-    # The refusal first: a repository without the label cannot carry it
-    # on a pull request, and the forge's words name the label. The pull
-    # request is open by then, so a re-run labels that one.
-    fake, root = rig
-    with pytest.raises(_FAILURES) as caught:
-        _submit(fake, root, armed=False, follow_to_verdict=False, every_runner=True)
-    assert "ci:every-runner" in str(caught.value)
-    assert "workflow.configure" in str(caught.value)
-    pr = _repo(fake).pr.find_by_head("feat/1-first")
-    assert pr is not None
-    assert pr.labels == ()
-
-
-def test_every_runner_labels_the_pull_request_once(
-    rig: tuple[FakeForge, Path], capsys: pytest.CaptureFixture[str]
-) -> None:
-    fake, root = rig
-    _repo(fake).configure(
-        RepoConfig(labels=(Label(name="ci:every-runner", color="1d76db"),))
-    )
-    first = _submit(fake, root, armed=False, follow_to_verdict=False, every_runner=True)
-    out = capsys.readouterr().out
-    assert (
-        "  every runner: labelled ci:every-runner; the gate runs every runner for"
-        " this pull request" in out
-    )
-    pr = _repo(fake).pr.get(first)
-    assert pr is not None
-    assert pr.labels == ("ci:every-runner",)
-    # A second submit of the same branch reuses the pull request and
-    # labels it again without a second label; without the flag the
-    # label stays.
-    (root / "work.txt").write_text("more\n")
-    _git(root, "commit", "-am", "feat: more work")
-    second = _submit(
-        fake, root, armed=False, follow_to_verdict=False, every_runner=True
-    )
-    assert second == first
-    (root / "work.txt").write_text("even more\n")
-    _git(root, "commit", "-am", "feat: even more work")
-    _submit(fake, root, armed=False, follow_to_verdict=False)
-    pr = _repo(fake).pr.get(first)
-    assert pr is not None
-    assert pr.labels == ("ci:every-runner",)
-
-
 def test_an_unarmed_green_submit_parks_cleanly(rig: tuple[FakeForge, Path]) -> None:
     # Deliberately unarmed and green is the run finishing its job, so
     # it returns instead of raising; 11 is reserved for an armed submit
@@ -1214,7 +1165,6 @@ def test_submit_urgent_refusals_and_queue_forwarding(
     from workshop_installed import skip_unless_installed
 
     skip_unless_installed("queue")
-    from livery.forge import Label, RepoConfig
 
     fake, root = verbs
     repo = _repo(fake)
@@ -1267,7 +1217,6 @@ def test_release_train_arms_urgent_when_queue_is_listed(
     from livery.extensions.workflow._release_driver import ReleaseDriver
     from livery.extensions.workflow._workflow_engine import Submission, run_workflow
     from livery.extensions.workflow._workflow_state import WorkflowKind
-    from livery.forge import Label, RepoConfig
 
     fake, root = rig
     repo = _repo(fake)
@@ -1435,7 +1384,6 @@ def test_submit_applies_and_reverts_security_warning_banner_and_label(
     rig: tuple[FakeForge, Path],
 ) -> None:
     """Submit adds CAUTION + security:sensitive without [owners] and reverts cleanly."""
-    from livery.forge import Label, RepoConfig
     from livery.workshop._governance import (
         SECURITY_SENSITIVE_LABEL,
         SECURITY_WARNING_END,

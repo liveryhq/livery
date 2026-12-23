@@ -174,11 +174,6 @@ prove = ["head"]
 # working drive (the gate measured at 486 s there against 576 s on
 # the system temp), and the timing plan carries the rest.
 runners = ["ubuntu-latest", "macos-latest", "windows-latest"]
-# A pull request's check legs run on every runner above, as the merge
-# and scheduled triggers do: the coverage union judges a package's floor
-# over every platform's branches, and a row carried from main's record
-# cannot stand in for a file the change moved (ruled 2026-10-12, #1499).
-pull-request-runners = ["ubuntu-latest", "macos-latest", "windows-latest"]
 # Each runner's check leg runs as the shards named here, one for a
 # runner not named; the slowest legs split so every platform ends at
 # about the same time (`fm ci.balance` proposes the counts from the
@@ -307,7 +302,7 @@ selection = "off"
 
 # The balancer, weekly: reads the timing rows and, when a count should
 # move and the predicted wall moves by more than 10%, writes the counts
-# into `[ci] shards` and `[ci] pull-request-shards` on the day's branch,
+# into `[ci] shards` on the day's branch,
 # renders the workflows, and submits the change (armed when
 # `[ci] auto-balance = true`).
 [[ci.tasks]]

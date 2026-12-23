@@ -47,7 +47,6 @@ from livery.workshop import (
     CONVENTIONAL_TYPES as TYPES,
 )
 from livery.workshop import (
-    EVERY_RUNNER_LABEL,
     EXIT_BEHIND,
     EXIT_CONFLICTS,
     EXIT_DISARMED,
@@ -891,31 +890,6 @@ def _heal_context_rename(
     )
 
 
-def label_every_runner(repo: Repository, number: int) -> None:
-    """Put [livery.workshop.EVERY_RUNNER_LABEL][] on pull request *number*.
-
-    The gate then runs every runner for it, where its check legs run on
-    fewer. Idempotent: a label the
-    pull request already carries stays. A forge that refuses, one
-    whose repository does not carry the label among them, fails with
-    the forge's words; the pull request exists by then, so a re-run
-    labels the same one.
-    """
-    try:
-        repo.pr.add_labels(number, (EVERY_RUNNER_LABEL,))
-    except ForgeError as error:
-        fail(
-            f"PR #{number} exists, but {EVERY_RUNNER_LABEL} could not be set on"
-            f" it: {error}\n  `{footman.prog()} workflow.configure` creates the"
-            " label on the repository; then re-run"
-            f" `{footman.prog()} submit --every-runner`"
-        )
-    print(
-        f"  every runner: labelled {EVERY_RUNNER_LABEL}; the gate runs every"
-        " runner for this pull request"
-    )
-
-
 def _security_reasons(
     root: Path,
     base: str,
@@ -968,7 +942,6 @@ def push_and_pr(
     armed: bool,
     urgent: bool = False,
     force: bool = False,
-    every_runner: bool = False,
     sync_pr: bool = False,
     head_repo: str = "",
     base_remote: str = "origin",
@@ -1016,8 +989,6 @@ def push_and_pr(
             print("  body updated")
         body = target_body
     _sync_security_sensitive_label(repo, pr, reasons)
-    if every_runner:
-        label_every_runner(repo, pr.number)
     if armed:
         _arm_for_merge(
             repo,
@@ -1098,7 +1069,6 @@ def submit_flow(
     local_check: bool = True,
     fix: bool = False,
     force: bool = False,
-    every_runner: bool = False,
     sync_pr: bool = False,
     follow_to_verdict: bool = True,
     interval: float = 15,
@@ -1270,7 +1240,6 @@ def submit_flow(
         armed=armed,
         urgent=urgent,
         force=force,
-        every_runner=every_runner,
         sync_pr=sync_pr,
         head_repo=fork.fork_owner,
         base_remote=fork.base_remote,
@@ -1341,7 +1310,6 @@ def submit_flow(
                     armed=armed,
                     urgent=urgent,
                     force=force,
-                    every_runner=every_runner,
                     sync_pr=sync_pr,
                     head_repo=fork.fork_owner,
                     base_remote=fork.base_remote,
@@ -1444,14 +1412,6 @@ def submit_default(
     force: Annotated[
         bool, doc("force-push with a lease after a deliberate history rewrite")
     ] = False,
-    every_runner: Annotated[
-        bool,
-        doc(
-            f"label the PR {EVERY_RUNNER_LABEL} so the gate runs every runner: for"
-            " a change only another platform reaches while the pull request's"
-            " legs run on fewer"
-        ),
-    ] = False,
     sync_pr: Annotated[
         bool,
         doc("update an existing open PR's title and body from HEAD"),
@@ -1472,10 +1432,6 @@ def submit_default(
     ``--fix`` runs the gate's format and lint in their fix modes and
     folds any rewrites into the branch before pushing: amended into
     HEAD while unpushed, a follow-up commit otherwise.
-    ``--every-runner`` labels the pull request ``ci:every-runner``, so
-    the gate runs every runner for it where its check legs run on
-    fewer: for a change to a line only another platform reaches, which
-    a narrowed run judges red by name.
     """
     root = _root()
     from livery.workshop import fork_context, this_repository
@@ -1510,7 +1466,6 @@ def submit_default(
             local_check=local_check,
             force=force,
             fix=fix,
-            every_runner=every_runner,
             sync_pr=sync_pr,
             follow_to_verdict=follow,
             interval=interval,

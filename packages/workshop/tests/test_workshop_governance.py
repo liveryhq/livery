@@ -1201,11 +1201,12 @@ def test_static_extension_governance_manifest_drift_retirement_and_contract_conf
     assert (root / GOVERNANCE_MANIFEST).is_file()
     assert project_drift(root) == []
 
-    # contract_config merges queue's ci:queued label alongside ci:every-runner
+    # contract_config merges queue's ci:queued label alongside security:sensitive
     # and propagates queue's strict = true into block_on_outdated.
     cfg = contract_config(root)
     label_names = [label.name for label in (cfg.labels or ())]
-    assert "ci:every-runner" in label_names
+    assert "security:sensitive" in label_names
+    assert "ci:every-runner" not in label_names
     assert "ci:queued" in label_names
     assert cfg.block_on_outdated is True
 

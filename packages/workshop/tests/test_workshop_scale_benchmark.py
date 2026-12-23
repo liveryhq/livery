@@ -27,8 +27,8 @@ from livery import git
 from livery.git import _objects
 from livery.workshop import (
     _contract,
-    _legs,
     _metrics,
+    _plan,
     _prose,
     _proved,
     _shipped_files,
@@ -910,7 +910,7 @@ def test_refusals_empty_store_and_deleted_cache_fallbacks(
 
     # Empty store fallbacks.
     assert _proved.sweep_proved_store(clone, remote=False, store=desk) == []
-    assert _legs._balance_readings(clone, store=ci) == {}
+    assert _plan._balance_readings(clone, store=ci) == {}
     assert _proved.lookup_proved_item_rows(
         clone,
         frozenset({"test.pytest@packages/pkg-000/tests/test_item_0.py"}),
@@ -1153,7 +1153,7 @@ def test_phase_s6_scale_benchmarks_and_storage_audit(
 
         monkeypatch.setattr(_objects, "read_blob", _spy_read_blob)
         monkeypatch.setattr(_objects, "tree_files", _spy_tree_files)
-        readings = _legs._balance_readings(
+        readings = _plan._balance_readings(
             clone,
             store=ci,
             platforms=[("ubuntu-latest", "3.14"), ("macos-latest", "3.14")],
@@ -1166,7 +1166,7 @@ def test_phase_s6_scale_benchmarks_and_storage_audit(
         assert len(read_blob_calls) <= 20
         decompressed_rows = sum(tree_files_blobs)
         assert tree_files_blobs[0] == 0
-        assert decompressed_rows == _legs._BALANCE_TAIL_BATCH
+        assert decompressed_rows == _plan._BALANCE_TAIL_BATCH
         assert decompressed_rows < 836
         metrics_stats[scale] = {
             "stored_bytes": stored_bytes,

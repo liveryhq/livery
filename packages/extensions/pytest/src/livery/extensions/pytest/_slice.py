@@ -177,7 +177,24 @@ def share(
             " weighs the same"
         )
     else:
-        durations, head, rows, why = read_durations(ctx.root, leg, before=before)
+        from livery.workshop import head_tree_id, read_run_plan
+
+        used_plan = False
+        run_plan, _plan_why = read_run_plan(
+            ctx.root,
+            run.run_id if run is not None else "",
+            expected_tree=head_tree_id(ctx.root),
+        )
+        if run_plan is not None:
+            lp = run_plan.legs.get(platform_leg(leg))
+            if lp is not None and lp.durations_loaded:
+                durations = dict(lp.durations)
+                head = lp.duration_head
+                rows = tuple(lp.duration_rows)
+                why = ""
+                used_plan = True
+        if not used_plan:
+            durations, head, rows, why = read_durations(ctx.root, leg, before=before)
         if why:
             print(
                 f"  {step}: the durations of {platform_leg(leg)} could not be read"

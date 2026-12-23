@@ -15,9 +15,9 @@ from livery.workshop import (
     RunContext,
     TestRoute,
     _governance,
-    _legs,
     _packages,
     _phases,
+    _plan,
     _proved,
     _quality,
     _steps,
@@ -42,7 +42,6 @@ def _init_ml_repo(
     *,
     root_ci: str = (
         'runners = ["linux", "windows", "macos"]\n'
-        'pull-request-runners = ["linux"]\n'
         'optional-runners = ["linux-gpu"]\n'
         'python-versions = ["3.14"]\n'
         "[ci.platform-runners]\n"
@@ -636,7 +635,7 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
     from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
 
     monkeypatch.setattr(
-        _legs,
+        _plan,
         "answer",
         lambda _r, q: {"test.pytest": _collected_for_test} if q == _TEST_ITEMS else {},
     )
@@ -707,13 +706,17 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
             base_ref="main",
             head_ref="feat/cpu-only-in-ml",
         )
-        matrix_cpu, planned_cpu = _legs.plan_ci(work, run=pr_cpu, store=store)
+        matrix_cpu, planned_cpu = _plan.plan_ci(work, run=pr_cpu, store=store)
         out_cpu = capsys.readouterr().out
         assert "test-linux-gpu-3.14" not in planned_cpu
         assert "routed test item(s) proved green; omitted" in out_cpu
         assert [
             (e["os"], e["runs_on"], e["python"]) for e in matrix_cpu["include"]
-        ] == [("linux", "ubuntu-latest", "3.14")]
+        ] == [
+            ("linux", "ubuntu-latest", "3.14"),
+            ("windows", "windows-latest", "3.14"),
+            ("macos", "macos-latest", "3.14"),
+        ]
 
         # PR 2: CUDA edit inside packages/ml (src/ml/cuda.py)!
         # Invalidates tests/gpu/test_cuda.py read-set -> linux-gpu MUST SPAWN!
@@ -731,12 +734,14 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
             base_ref="main",
             head_ref="feat/cuda-edit-in-ml",
         )
-        matrix_cuda, planned_cuda = _legs.plan_ci(work, run=pr_cuda, store=store)
+        matrix_cuda, planned_cuda = _plan.plan_ci(work, run=pr_cuda, store=store)
         assert "test-linux-gpu-3.14" in planned_cuda
         assert [
             (e["os"], e["runs_on"], e["python"]) for e in matrix_cuda["include"]
         ] == [
             ("linux", "ubuntu-latest", "3.14"),
+            ("windows", "windows-latest", "3.14"),
+            ("macos", "macos-latest", "3.14"),
             ("linux-gpu", ["self-hosted", "linux", "gpu"], "3.14"),
         ]
 
@@ -745,14 +750,13 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
             '[workspace]\nname = "demo"\nextensions = []\n\n'
             "[ci]\n"
             'runners = ["linux", "macos"]\n'
-            'pull-request-runners = ["linux"]\n'
             'optional-runners = ["linux-gpu"]\n'
             'python-versions = ["3.14"]\n'
             "shards = { linux = 2, linux-gpu = 2 }\n",
             encoding="utf-8",
         )
         capsys.readouterr()
-        _m_sharded, planned_sharded = _legs.plan_ci(work, run=pr_cuda, store=store)
+        _m_sharded, planned_sharded = _plan.plan_ci(work, run=pr_cuda, store=store)
         out_sharded = capsys.readouterr().out
         assert "test-linux-gpu-3.14" in planned_sharded
         # test-linux-3.14 sees core + ml CPU (2 items, NOT gpu/coreml);
@@ -763,7 +767,7 @@ def test_plan_legs_skips_linux_gpu_on_cpu_edit_and_spawns_on_cuda_edit(
         # Route matching zero test files on disk omits linux-gpu.
         (work / "packages/ml/tests/gpu/test_cuda.py").unlink()
         capsys.readouterr()
-        _m_empty, planned_empty = _legs.plan_ci(work, run=pr_cuda, store=store)
+        _m_empty, planned_empty = _plan.plan_ci(work, run=pr_cuda, store=store)
         out_empty = capsys.readouterr().out
         assert "test-linux-gpu-3.14" not in planned_empty
         assert "no test files routed to linux-gpu; omitted" in out_empty

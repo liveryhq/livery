@@ -15,15 +15,13 @@ from livery.forge import Job, Run
 from livery.workshop import (
     _ci_tasks,
     _fold,
-    _graph,
-    _legs,
     _packages,
+    _plan,
     _proved,
     _shard,
 )
 from livery.workshop._ci_context import RunContext, state_store
 from livery.workshop._ci_generate import generate
-from livery.workshop._triggers import EVERY_RUNNER_LABEL
 
 
 def _init_narrowing_workspace(
@@ -56,7 +54,6 @@ def _init_narrowing_workspace(
         'owner = "acme"\n\n'
         "[ci]\n"
         'runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
         'python-versions = ["3.14"]\n'
         'shards = { "ubuntu-latest" = 2, "macos-latest" = 2, "windows-latest" = 2 }\n'
         "affected-legs = true\n",
@@ -159,14 +156,14 @@ def _stamp_main_proved(work: Path, store: git.StateStore) -> None:
             branch="main",
             run_id="700",
             sha=sha,
-            legs=_legs.main_expected_legs(work),
+            legs=_plan.main_expected_legs(work),
             store=store,
         )
         == ""
     )
 
 
-def test_classify_pr_changes_input_driven_tiers(tmp_path: Path) -> None:
+def test_classify_changes_input_driven_tiers(tmp_path: Path) -> None:
     """Every path category maps accurately from registered inputs and neutrality."""
     from workshop_installed import skip_unless_installed
 
@@ -186,14 +183,14 @@ def test_classify_pr_changes_input_driven_tiers(tmp_path: Path) -> None:
     assert ws is not None and _packages.is_platform_neutral(ws) is False
 
     # Pure notes/ edit: 0 affected gated units and nothing docs reads -> skip both.
-    t1 = _graph.classify_pr_changes(work, packages, ["notes/init.md"])
+    t1 = _plan._classify_changes(work, packages, ["notes/init.md"])
     assert t1.tier == "no-check"
     assert t1.skip_check is True
     assert t1.skip_docs is True
     assert t1.single_runner is False
 
     # Deleting a file wakes lint.doclinks (on-removal = true, platform-neutral).
-    t1_del = _graph.classify_pr_changes(work, packages, ["notes/deleted.md"])
+    t1_del = _plan._classify_changes(work, packages, ["notes/deleted.md"])
     assert t1_del.tier == "platform-neutral"
     assert t1_del.skip_check is False
     assert t1_del.skip_docs is True
@@ -204,7 +201,7 @@ def test_classify_pr_changes_input_driven_tiers(tmp_path: Path) -> None:
     (work / "docs" / "assets" / "og.svg").write_text("<svg/>\n", encoding="utf-8")
     (work / "zensical.toml").write_text("site_name = 'demo'\n", encoding="utf-8")
     for asset_paths in (["docs/assets/og.svg"], ["zensical.toml"]):
-        t_asset = _graph.classify_pr_changes(work, packages, asset_paths)
+        t_asset = _plan._classify_changes(work, packages, asset_paths)
         assert t_asset.tier == "no-check", (
             f"expected no-check for {asset_paths}, got {t_asset}"
         )
@@ -220,7 +217,7 @@ def test_classify_pr_changes_input_driven_tiers(tmp_path: Path) -> None:
         ["README.md"],
         ["notes/init.md", "docs/index.md"],
     ):
-        t2 = _graph.classify_pr_changes(work, packages, docs_paths)
+        t2 = _plan._classify_changes(work, packages, docs_paths)
         assert t2.tier == "platform-neutral", (
             f"expected platform-neutral for {docs_paths}, got {t2}"
         )
@@ -235,14 +232,14 @@ def test_classify_pr_changes_input_driven_tiers(tmp_path: Path) -> None:
         ["packages/site/src/index.astro", "packages/astro-site/src/page.astro"],
         ["packages/astro-site/src/page.astro", "notes/init.md"],
     ):
-        t3 = _graph.classify_pr_changes(work, packages, neutral_paths)
+        t3 = _plan._classify_changes(work, packages, neutral_paths)
         assert t3.tier == "platform-neutral", f"expected neutral for {neutral_paths}"
         assert t3.skip_check is False
         assert t3.skip_docs is True
         assert t3.single_runner is True
 
     # Platform-neutral package + docs page: 1 runner and docs runs.
-    t3_docs = _graph.classify_pr_changes(
+    t3_docs = _plan._classify_changes(
         work, packages, ["packages/astro-site/src/page.astro", "docs/index.md"]
     )
     assert t3_docs.tier == "platform-neutral"
@@ -250,9 +247,14 @@ def test_classify_pr_changes_input_driven_tiers(tmp_path: Path) -> None:
     assert t3_docs.skip_docs is False
     assert t3_docs.single_runner is True
 
+    # Empty diff plans no-check (skip check and docs).
+    t_empty = _plan._classify_changes(work, packages, [])
+    assert t_empty.tier == "no-check"
+    assert t_empty.skip_check is True
+    assert t_empty.skip_docs is True
+
     # Full matrix: code, examples, .py docs scripts, fixtures, opt-out, root config.
     for full_paths, expect_skip_docs in (
-        ([], False),
         (["packages/alpha/src/alpha/mod.py"], True),
         (["packages/alpha/docs/examples/demo.py"], False),
         (["docs/scripts/generate.py"], False),
@@ -268,7 +270,7 @@ def test_classify_pr_changes_input_driven_tiers(tmp_path: Path) -> None:
         (["workshop.toml"], True),
         ([".github/workflows/ci.yml"], True),
     ):
-        t4 = _graph.classify_pr_changes(work, packages, full_paths)
+        t4 = _plan._classify_changes(work, packages, full_paths)
         assert t4.tier == "full", f"expected full for {full_paths}, got {t4}"
         assert t4.skip_check is False
         assert t4.skip_docs is expect_skip_docs, (
@@ -288,7 +290,7 @@ def test_notes_only_pr_end_to_end_to_main_queue_narrowing(
         tmp_path, with_queue=True, extra_extensions=("docs", "rumdl")
     )
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._fold.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
@@ -312,7 +314,7 @@ def test_notes_only_pr_end_to_end_to_main_queue_narrowing(
         pull_request=10,
     )
     out = tmp_path / "pr_output.txt"
-    _matrix, planned = _legs.plan_ci(work, run=pr_run, output=out, store=store)
+    _matrix, planned = _plan.plan_ci(work, run=pr_run, output=out, store=store)
     assert planned == {}
     lines = out.read_text("utf-8").splitlines()
     assert "run_static=false" in lines
@@ -352,7 +354,7 @@ def test_notes_only_pr_end_to_end_to_main_queue_narrowing(
     stamped, stamp_why = _proved.read_proved_tree(work, pr_tree, store=store)
     assert stamp_why == ""
     assert stamped is not None
-    assert set(stamped.legs) == set(_legs.main_expected_legs(work))
+    assert set(stamped.legs) == set(_plan.main_expected_legs(work))
 
     # Merge to main: push promotes the proved tree and folds cleanly!
     git.run(work, "checkout", "-q", "main")
@@ -385,7 +387,7 @@ def test_docs_only_pr_skips_check_requires_docs_and_stamps_tree(
         tmp_path, with_queue=True, extra_extensions=("docs",)
     )
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._fold.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
@@ -410,7 +412,7 @@ def test_docs_only_pr_skips_check_requires_docs_and_stamps_tree(
         pull_request=11,
     )
     out = tmp_path / "docs_pr_output.txt"
-    _matrix, planned = _legs.plan_ci(work, run=pr_run, output=out, store=store)
+    _matrix, planned = _plan.plan_ci(work, run=pr_run, output=out, store=store)
     assert planned == {}
     lines = out.read_text("utf-8").splitlines()
     assert "run_static=false" in lines
@@ -450,7 +452,7 @@ def test_docs_only_pr_skips_check_requires_docs_and_stamps_tree(
 
     stamped, why = _proved.read_proved_tree(work, pr_tree, store=store)
     assert why == "" and stamped is not None
-    assert set(stamped.legs) == set(_legs.main_expected_legs(work))
+    assert set(stamped.legs) == set(_plan.main_expected_legs(work))
 
 
 def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
@@ -464,10 +466,10 @@ def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
         tmp_path, with_queue=True, extra_extensions=("docs",)
     )
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
-    monkeypatch.setattr(_legs, "answer", lambda _r, _q: {})
+    monkeypatch.setattr(_plan, "answer", lambda _r, _q: {})
     _stamp_main_proved(work, store)
 
     git.run(work, "checkout", "-q", "-b", "feat/astro-page")
@@ -490,7 +492,7 @@ def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
         pull_request=12,
     )
     out = tmp_path / "neutral_output.txt"
-    matrix, planned = _legs.plan_ci(work, run=pr_run, output=out, store=store)
+    matrix, planned = _plan.plan_ci(work, run=pr_run, output=out, store=store)
     assert planned == {"test-ubuntu-latest-3.14": 1}
     assert len(matrix["include"]) == 1
     assert matrix["include"][0]["os"] == "ubuntu-latest"
@@ -519,16 +521,9 @@ def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
     _ci_tasks.ci_verdict(needs="plan,static,test")
     stamped, why = _proved.read_proved_tree(work, pr_tree, store=store)
     assert why == "" and stamped is not None
-    assert set(stamped.legs) == set(_legs.main_expected_legs(work))
+    assert set(stamped.legs) == set(_plan.main_expected_legs(work))
 
-    # Guardrail 1: ci:every-runner label forces all 3 runners.
-    labeled_run = dataclasses.replace(
-        pr_run, run_id="822", labels=(EVERY_RUNNER_LABEL,)
-    )
-    _m_all, planned_all = _legs.plan_ci(work, run=labeled_run, store=store)
-    assert set(planned_all) == set(_legs.main_expected_legs(work))
-
-    # Guardrail 2: workflow_dispatch forces all 3 runners.
+    # Guardrail: workflow_dispatch forces all 3 runners.
     dispatch_run = RunContext(
         forge="github",
         run_id="823",
@@ -536,8 +531,8 @@ def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
         ref="refs/heads/feat/astro-page",
         head_sha=pr_sha,
     )
-    _m_disp, planned_disp = _legs.plan_ci(work, run=dispatch_run, store=store)
-    assert set(planned_disp) == set(_legs.main_expected_legs(work))
+    _m_disp, planned_disp = _plan.plan_ci(work, run=dispatch_run, store=store)
+    assert set(planned_disp) == set(_plan.main_expected_legs(work))
 
 
 @pytest.mark.parametrize(
@@ -560,7 +555,6 @@ def test_rendered_ci_yml_wires_skip_docs_and_preserves_main_push(
         '[forge]\nkind = "github"\nowner = "acme"\n\n'
         "[ci]\n"
         'runners = ["ubuntu-latest", "windows-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest", "windows-latest"]\n'
         'python-versions = ["3.14"]\n'
         'shards = { "windows-latest" = 2 }\n'
         f'main-check = "{main_check}"\n',
@@ -657,7 +651,7 @@ def test_notes_addition_skips_check_with_toolroom_registry_and_stale_root_dir_re
     # Both with before=base_sha and without before, adding notes/foo.md does not
     # touch "." and does not trigger security.toolroom-keys or immutability.
     for before_arg in (base_sha, ""):
-        res = _graph.classify_pr_changes(
+        res = _plan._classify_changes(
             work, packages, ["notes/foo.md"], before=before_arg, store=store
         )
         assert res.tier == "no-check", (before_arg, res)
@@ -668,7 +662,7 @@ def test_notes_addition_skips_check_with_toolroom_registry_and_stale_root_dir_re
     # toolroom-registry security steps (while notes/foo.md wakes neither).
     from livery.workshop import _influence
 
-    active_by_name = {rec.name: rec for rec in _graph._active_gated_steps(work)}
+    active_by_name = {rec.name: rec for rec in _plan._active_gated_steps(work)}
     keys_step = active_by_name["security.toolroom-keys"]
     immut_step = active_by_name["security.toolroom-immutability"]
     assert keys_step.inputs is not None and immut_step.inputs is not None
@@ -698,7 +692,7 @@ def test_notes_addition_skips_check_with_toolroom_registry_and_stale_root_dir_re
     (work / "packages" / "site" / "src" / "keys.json").write_text(
         "{}\n", encoding="utf-8"
     )
-    keys_res = _graph.classify_pr_changes(
+    keys_res = _plan._classify_changes(
         work, packages, ["packages/site/src/keys.json"], before=base_sha, store=store
     )
     assert keys_res.tier == "platform-neutral"
@@ -711,7 +705,7 @@ def test_notes_addition_skips_check_with_toolroom_registry_and_stale_root_dir_re
     (work / "records" / "ruff.record.toml").write_text(
         "name = 'ruff'\n", encoding="utf-8"
     )
-    rec_res = _graph.classify_pr_changes(
+    rec_res = _plan._classify_changes(
         work,
         packages,
         ["records/ruff.record.toml"],
@@ -743,7 +737,7 @@ def test_notes_addition_skips_check_with_toolroom_registry_and_stale_root_dir_re
         )
         == ""
     )
-    woke = _graph.classify_pr_changes(
+    woke = _plan._classify_changes(
         work, packages, ["notes/foo.md"], before=base_sha, store=store
     )
     assert woke.tier == "full"
@@ -761,7 +755,7 @@ def test_always_inputs_step_marks_pr_affected_even_on_notes_only_change(
     base_sha = git.head_sha(work)
 
     # Baseline without an always-on step: notes/init.md is no-check.
-    plain = _graph.classify_pr_changes(
+    plain = _plan._classify_changes(
         work, packages, ["notes/init.md"], before=base_sha, store=store
     )
     assert plain.tier == "no-check"
@@ -780,13 +774,13 @@ def test_always_inputs_step_marks_pr_affected_even_on_notes_only_change(
         _influence.select(always_inputs, _influence.Changes(work, ("notes/init.md",)))
         == _influence.WHOLE
     )
-    orig_active = _graph._active_gated_steps
+    orig_active = _plan._active_gated_steps
     monkeypatch.setattr(
-        _graph,
+        _plan,
         "_active_gated_steps",
         lambda root: (*orig_active(root), always_step),
     )
-    marked = _graph.classify_pr_changes(
+    marked = _plan._classify_changes(
         work, packages, ["notes/init.md"], before=base_sha, store=store
     )
     assert marked.tier == "platform-neutral"
@@ -801,7 +795,7 @@ def test_batch_provenance_extended_fields_and_legacy_backwards_compat(
     work, store = _init_narrowing_workspace(tmp_path)
     sha = git.head_sha(work)
 
-    # Legacy payload lacking new narrowing/every_runner keys parses cleanly.
+    # Legacy payload lacking new narrowing keys parses cleanly.
     legacy = _proved.BatchProvenance.from_dict(
         {
             "batch_id": "legacy01",
@@ -816,7 +810,6 @@ def test_batch_provenance_extended_fields_and_legacy_backwards_compat(
     assert legacy.skip_docs is False
     assert legacy.platform_neutral is False
     assert legacy.skip_check is False
-    assert legacy.every_runner is False
 
     # Full extended BatchProvenance round-trips through QUEUE_BATCHES.
     extended = _proved.BatchProvenance(
@@ -828,7 +821,6 @@ def test_batch_provenance_extended_fields_and_legacy_backwards_compat(
         skip_docs=True,
         platform_neutral=True,
         skip_check=False,
-        every_runner=True,
     )
     assert _proved.write_batch_provenance(work, extended, store=store) == ""
     loaded, why = _proved.read_batch_provenance(
@@ -840,7 +832,6 @@ def test_batch_provenance_extended_fields_and_legacy_backwards_compat(
     assert loaded.skip_docs is True
     assert loaded.platform_neutral is True
     assert loaded.skip_check is False
-    assert loaded.every_runner is True
 
 
 def test_is_tree_proved_refusals_and_happy_paths(
@@ -853,7 +844,7 @@ def test_is_tree_proved_refusals_and_happy_paths(
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     tree = _proved.head_tree_id(work)
     sha = git.head_sha(work)
-    all_legs = _legs.main_expected_legs(work)
+    all_legs = _plan.main_expected_legs(work)
 
     # Refusal: empty tree, missing contract, or unstamped tree.
     assert _proved.is_tree_proved(work, "", store=store, fetch=False) is False
@@ -943,11 +934,11 @@ def test_plan_legs_queue_push_proved_tree_early_out_and_degraded_refusal(
     """Queue push early-outs skip_check+skip_docs on proved tree; refuses degraded."""
     work, store = _init_narrowing_workspace(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._fold.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
-    monkeypatch.setattr(_legs, "answer", lambda _r, _q: {})
+    monkeypatch.setattr(_plan, "answer", lambda _r, _q: {})
 
     base_sha = git.head_sha(work)
     git.run(work, "checkout", "-q", "-b", "livery-queue/batch-proved01")
@@ -958,7 +949,7 @@ def test_plan_legs_queue_push_proved_tree_early_out_and_degraded_refusal(
     git.run(work, "commit", "-q", "-m", "feat(alpha): change mod")
     batch_sha = git.head_sha(work)
     batch_tree = _proved.head_tree_id(work)
-    all_legs = _legs.main_expected_legs(work)
+    all_legs = _plan.main_expected_legs(work)
 
     # Refusal: degraded stamp on batch_tree must NOT early-out.
     assert (
@@ -982,7 +973,7 @@ def test_plan_legs_queue_push_proved_tree_early_out_and_degraded_refusal(
         head_sha=batch_sha,
     )
     out_deg = tmp_path / "queue_degraded.txt"
-    _m_deg, planned_deg = _legs.plan_ci(
+    _m_deg, planned_deg = _plan.plan_ci(
         work, run=degraded_run, output=out_deg, store=store
     )
     assert set(planned_deg) == set(all_legs)
@@ -1025,7 +1016,7 @@ def test_plan_legs_queue_push_proved_tree_early_out_and_degraded_refusal(
         head_sha=batch_sha,
     )
     out_ok = tmp_path / "queue_proved.txt"
-    _m_ok, planned_ok = _legs.plan_ci(work, run=queue_run, output=out_ok, store=store)
+    _m_ok, planned_ok = _plan.plan_ci(work, run=queue_run, output=out_ok, store=store)
     assert planned_ok == {}
     lines = out_ok.read_text("utf-8").splitlines()
     assert "run_static=false" in lines
@@ -1071,7 +1062,7 @@ def test_plan_legs_queue_push_proved_tree_early_out_and_degraded_refusal(
 def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Queue pushes narrow against BatchProvenance.base_sha and honor every_runner."""
+    """Queue pushes narrow against BatchProvenance.base_sha."""
     from workshop_installed import skip_unless_installed
 
     skip_unless_installed("astro", "docs", "rumdl")
@@ -1079,14 +1070,14 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
         tmp_path, with_queue=True, extra_extensions=("astro", "docs", "rumdl")
     )
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._fold.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_tasks.state_store", lambda _r: store)
-    monkeypatch.setattr(_legs, "answer", lambda _r, _q: {})
+    monkeypatch.setattr(_plan, "answer", lambda _r, _q: {})
     _stamp_main_proved(work, store)
     base_sha = git.head_sha(work)
-    all_legs = _legs.main_expected_legs(work)
+    all_legs = _plan.main_expected_legs(work)
 
     # 1. Platform-neutral queue batch narrows to runners[0] (1 shard) and skips docs.
     git.run(work, "checkout", "-q", "-b", "livery-queue/batch-neutral01")
@@ -1120,7 +1111,7 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
         head_sha=neutral_sha,
     )
     out_neutral = tmp_path / "queue_neutral.txt"
-    matrix_n, planned_n = _legs.plan_ci(
+    matrix_n, planned_n = _plan.plan_ci(
         work, run=neutral_run, output=out_neutral, store=store
     )
     assert planned_n == {"test-ubuntu-latest-3.14": 1}
@@ -1153,43 +1144,7 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
     assert stamp_why == "" and stamped_n is not None
     assert set(stamped_n.legs) == set(all_legs)
 
-    # 2. every_runner=True overrides narrowing on a platform-neutral queue batch.
-    git.run(work, "checkout", "-q", "-B", "livery-queue/batch-every01", base_sha)
-    (work / "packages" / "astro-site" / "src" / "page.astro").write_text(
-        "<p>Every runner</p>\n", encoding="utf-8"
-    )
-    git.run(work, "add", ".")
-    git.run(work, "commit", "-q", "-m", "feat(astro-site): force every runner")
-    every_sha = git.head_sha(work)
-    assert (
-        _proved.write_batch_provenance(
-            work,
-            _proved.BatchProvenance(
-                batch_id="every01",
-                branch="livery-queue/batch-every01",
-                base_sha=base_sha,
-                members=(22,),
-                every_runner=True,
-            ),
-            store=store,
-        )
-        == ""
-    )
-    every_run = RunContext(
-        forge="github",
-        run_id="922",
-        event="push",
-        ref="refs/heads/livery-queue/batch-every01",
-        head_sha=every_sha,
-    )
-    out_every = tmp_path / "queue_every.txt"
-    _m_ev, planned_ev = _legs.plan_ci(
-        work, run=every_run, output=out_every, store=store
-    )
-    assert set(planned_ev) == set(all_legs)
-    assert "run_docs=true" in out_every.read_text("utf-8").splitlines()
-
-    # 3. Non-docs code batch runs all runners and skips docs.
+    # 2. Non-docs code batch runs all runners and skips docs.
     git.run(work, "checkout", "-q", "-B", "livery-queue/batch-code01", base_sha)
     (work / "packages" / "alpha" / "src" / "alpha" / "mod.py").write_text(
         "X = 99\n", encoding="utf-8"
@@ -1218,7 +1173,7 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
         head_sha=code_sha,
     )
     out_code = tmp_path / "queue_code.txt"
-    _m_code, planned_code = _legs.plan_ci(
+    _m_code, planned_code = _plan.plan_ci(
         work, run=code_run, output=out_code, store=store
     )
     assert set(planned_code) == set(all_legs)
@@ -1253,7 +1208,7 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
         head_sha=notes_sha,
     )
     out_notes = tmp_path / "queue_notes.txt"
-    _m_notes, planned_notes = _legs.plan_ci(
+    _m_notes, planned_notes = _plan.plan_ci(
         work, run=notes_run, output=out_notes, store=store
     )
     assert planned_notes == {}
@@ -1271,7 +1226,7 @@ def test_plan_legs_queue_push_narrows_using_batch_provenance_base_sha(
         head_sha=notes_sha,
     )
     out_missing = tmp_path / "queue_missing.txt"
-    _m_miss, planned_miss = _legs.plan_ci(
+    _m_miss, planned_miss = _plan.plan_ci(
         work, run=missing_run, output=out_missing, store=store
     )
     assert set(planned_miss) == set(all_legs)

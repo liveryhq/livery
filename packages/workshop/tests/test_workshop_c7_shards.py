@@ -16,7 +16,7 @@ import yaml
 import livery.footman as footman
 from livery import git
 from livery.forge import Job, Repository, Run
-from livery.workshop import _fold, _legs, _metrics, _proved, _shard
+from livery.workshop import _fold, _metrics, _plan, _proved, _shard
 from livery.workshop._ci_context import RunContext
 from livery.workshop._ci_generate import generate
 from livery.workshop._packages import Package
@@ -65,7 +65,6 @@ def _make_workspace_with_remote(
         '[forge]\nkind = "github"\nowner = "acme"\n\n'
         "[ci]\n"
         'runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
         'python-versions = ["3.14"]\n'
         'shards = { "macos-latest" = 2, "windows-latest" = 4 }\n'
         "affected-legs = true\n"
@@ -228,7 +227,6 @@ def test_sharded_workspace_with_selection_on_renders_dynamic_legs_job(
         "[workspace]\nextensions = []\n\n[forge]\n"
         f'kind = "{kind}"\nowner = "acme"\n\n[ci]\n'
         'runners = ["ubuntu-latest", "windows-latest"]\n'
-        'pull-request-runners = ["ubuntu-latest", "windows-latest"]\n'
         'python-versions = ["3.14"]\n'
         'shards = { "windows-latest" = 4 }\n'
     )
@@ -277,7 +275,7 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
         tmp_path, num_items=20, shared_count=5, selection="on"
     )
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._fold.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._metrics.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
@@ -297,7 +295,7 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
     from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
 
     monkeypatch.setattr(
-        _legs,
+        _plan,
         "answer",
         lambda _r, q: {"test.pytest": _lister} if q == _TEST_ITEMS else {},
     )
@@ -400,7 +398,7 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
         pull_request=42,
     )
     gh_output = tmp_path / "github_output.txt"
-    matrix, planned = _legs.plan_ci(
+    matrix, planned = _plan.plan_ci(
         work, trigger="gate", run=pr_run, output=gh_output, store=store
     )
 
@@ -622,7 +620,7 @@ def test_plan_ci_fails_open_on_dispatch_cold_store_and_escaped_package(
     """workflow_dispatch, cold proved store, and escaped packages keep max_shards."""
     work, store, sha1 = _make_workspace_with_remote(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
 
     def _lister(suite: Package) -> tuple[str, ...]:
@@ -636,7 +634,7 @@ def test_plan_ci_fails_open_on_dispatch_cold_store_and_escaped_package(
     from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
 
     monkeypatch.setattr(
-        _legs,
+        _plan,
         "answer",
         lambda _r, q: {"test.pytest": _lister} if q == _TEST_ITEMS else {},
     )
@@ -648,9 +646,9 @@ def test_plan_ci_fails_open_on_dispatch_cold_store_and_escaped_package(
         "pull_request",
         "refs/pull/1/merge",
         head_sha=sha1,
-        base_ref="main",
+        base_ref="",
     )
-    _matrix, planned = _legs.plan_ci(work, run=pr_run, store=store, record=False)
+    _matrix, planned = _plan.plan_ci(work, run=pr_run, store=store, record=False)
     assert planned == {
         "test-ubuntu-latest-3.14": 1,
         "test-macos-latest-3.14": 2,
@@ -661,7 +659,7 @@ def test_plan_ci_fails_open_on_dispatch_cold_store_and_escaped_package(
     dispatch = RunContext(
         "github", "802", "workflow_dispatch", "refs/heads/main", head_sha=sha1
     )
-    _matrix, planned = _legs.plan_ci(work, run=dispatch, store=store, record=False)
+    _matrix, planned = _plan.plan_ci(work, run=dispatch, store=store, record=False)
     assert planned["test-windows-latest-3.14"] == 4
     assert planned["test-macos-latest-3.14"] == 2
 
@@ -679,7 +677,7 @@ def test_plan_ci_fails_open_on_dispatch_cold_store_and_escaped_package(
         when=datetime.now(UTC).isoformat(),
     )
     assert _proved.record_escapes(work, [escape], store=store) == ""
-    _matrix, planned = _legs.plan_ci(work, run=pr_run, store=store, record=False)
+    _matrix, planned = _plan.plan_ci(work, run=pr_run, store=store, record=False)
     assert planned["test-windows-latest-3.14"] == 4
     assert planned["test-macos-latest-3.14"] == 2
 
@@ -694,7 +692,7 @@ def test_plan_ci_pins_shard_scopes_and_shards_align_against_mid_run_proved_drift
 
     work, store, sha1 = _make_workspace_with_remote(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._quality.state_store", lambda _r: store)
 
@@ -739,7 +737,7 @@ def test_plan_ci_pins_shard_scopes_and_shards_align_against_mid_run_proved_drift
     from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
 
     monkeypatch.setattr(
-        _legs,
+        _plan,
         "answer",
         lambda _r, q: {"test.pytest": _lister} if q == _TEST_ITEMS else {},
     )
@@ -749,9 +747,9 @@ def test_plan_ci_pins_shard_scopes_and_shards_align_against_mid_run_proved_drift
         "pull_request",
         "refs/pull/9/merge",
         head_sha=sha1,
-        base_ref="main",
+        base_ref="",
     )
-    _matrix, planned = _legs.plan_ci(work, run=pr_run, store=store, record=True)
+    _matrix, planned = _plan.plan_ci(work, run=pr_run, store=store, record=True)
     assert planned["test-macos-latest-3.14"] == 2
     assert planned["test-ubuntu-latest-3.14"] == 1
     mac_scope, mac_why = _shard.read_planned_scope(
@@ -892,7 +890,7 @@ def test_pin_and_align_root_and_workspace_test_units_against_mid_run_drift(
 
     work, store, sha1 = _make_workspace_with_remote(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
-    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._quality.state_store", lambda _r: store)
 
@@ -916,7 +914,7 @@ def test_pin_and_align_root_and_workspace_test_units_against_mid_run_drift(
     step_map = {"test.pytest": rec_pytest, "test.rootcheck": rec_root}
     monkeypatch.setattr(_steps, "step_for", lambda name: step_map[name])
     monkeypatch.setattr(
-        _legs,
+        _plan,
         "lookup_proved_rows_for_decision",
         lambda *_a, **_kw: ({"seed": object()}, {}, ""),
     )
@@ -942,13 +940,13 @@ def test_pin_and_align_root_and_workspace_test_units_against_mid_run_drift(
 
     def _pin_for(proved: frozenset[str]) -> tuple[str, tuple[str, ...]]:
         monkeypatch.setattr(
-            _legs,
+            _plan,
             "decide_units",
             lambda *_a, **_kw: _proved.UnitDecision(
                 proved=proved, running=(), copied=(), matched_branches=()
             ),
         )
-        _sel, _note, scope_name, scope_pkgs, _fps = _legs._selected_items_for_leg(
+        _sel, _note, scope_name, scope_pkgs, _fps = _plan._selected_items_for_leg(
             work,
             leg="test-macos-latest-3.14",
             os_label="macos-latest",
