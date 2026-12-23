@@ -1194,3 +1194,29 @@ def test_snapshot_emits_runners_and_degraded_state(
     assert "/api/v4/projects/" in html
     assert "/api/v1/repos/" in html
     assert "macos-latest@2099-01-01T00:00:00Z" in html or "macos-latest" in html
+
+
+def test_rendered_html_supports_multiforge_oauth_pkce(tmp_path: Path) -> None:
+    """Rendered HTML wires PKCE OAuth for GitLab/Gitea and Worker OAuth for GitHub."""
+    root = _make_workspace(tmp_path, with_packages=False)
+    snap = collect_observatory_snapshot(
+        root, offline=True, metrics_rows=[], batches_rows=[], queue_state={}
+    )
+    snap["oauth_client_id"] = "pub-client-123"
+    html = render_observatory_html(snap)
+    for needle in (
+        "function forgeAuthHeaders(",
+        "async function generatePkcePair(",
+        "function buildOAuthAuthorizeUrl(",
+        "async function exchangeOAuthCode(",
+        "/oauth/authorize?",
+        "/oauth/token",
+        "/login/oauth/authorize?",
+        "/login/oauth/access_token",
+        'q.set("code_challenge_method", "S256")',
+        'grant_type: "authorization_code"',
+        "livery_obs_oauth_verifier",
+        "livery_obs_auth_kind",
+    ):
+        assert needle in html
+    assert "https://github.com/login/oauth/authorize" not in html

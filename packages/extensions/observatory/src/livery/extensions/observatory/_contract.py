@@ -49,7 +49,8 @@ class ObservatoryConfig:
         output: Relative or absolute directory where static assets are written.
         window: Maximum recent CI runs retained in the compiled snapshot.
         title: Optional header display title override.
-        oauth_client_id: Optional GitHub OAuth client ID for browser sign-in.
+        oauth_client_id: Optional OAuth client ID for browser sign-in (GitHub
+            App / OAuth App, GitLab public PKCE app, or Gitea public PKCE app).
         rates: Per-minute runner rate card for paid-tier cost comparisons.
         rates_explicit: Whether ``[observatory.rates]`` was explicitly declared.
     """
