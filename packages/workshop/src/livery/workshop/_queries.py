@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from livery.workshop._graph import Delta, ManifestEdge
     from livery.workshop._influence import Changes
     from livery.workshop._packages import Package, SourceReferences
+    from livery.workshop._registries import RegistryTarget
     from livery.workshop._verdict import Verdict
 
 T = TypeVar("T")
@@ -544,6 +545,46 @@ class WorkspaceLock:
     project_sparse: Callable[[Path, tuple[Package, ...]], None] | None = None
 
 
+class IsolatedPublisher(Protocol):
+    """Tier-1 isolated release publisher contributed by an ecosystem extension."""
+
+    @property
+    def ecosystem(self) -> str:
+        """Registry kind name resolved for packages released by this ecosystem."""
+        ...
+
+    def is_publishable(self, package: Package) -> bool:
+        """Whether *package* uploads distributions to an ecosystem registry."""
+        ...
+
+    def registry_for(
+        self, root: Path, package: Package, targets: tuple[RegistryTarget, ...]
+    ) -> Registry:
+        """Build a `Registry` probe across *targets* for *package*."""
+        ...
+
+    def validate_wave(
+        self,
+        root: Path,
+        packages: tuple[Package, ...],
+        targets: tuple[RegistryTarget, ...],
+        manifest: Mapping[str, str],
+    ) -> None:
+        """Validate pre-wave preconditions across *packages* before any upload."""
+        ...
+
+    def upload(
+        self,
+        package: Package,
+        root: Path,
+        *,
+        version: str,
+        target: RegistryTarget,
+    ) -> bool:
+        """Upload *package* at *version* to HTTP *target*; False if already served."""
+        ...
+
+
 #: The modules that declare the package's public API, by import path:
 #: what a type-completeness step verifies.
 PUBLIC_MODULES: Query[tuple[str, ...]] = Query("public-modules")
@@ -697,6 +738,9 @@ SYNC_BRANCH_HOOK: Query[tuple[SyncBranchHook, ...]] = Query("sync.branch")
 
 #: Ecosystem workspace lockfile handlers managed alongside ``uv.lock``.
 WORKSPACE_LOCKS: Query[tuple[WorkspaceLock, ...]] = Query("workspace.locks")
+
+#: Tier-1 isolated release publisher contributed by an ecosystem extension.
+ISOLATED_PUBLISH: Query[IsolatedPublisher | None] = Query("publish.isolated")
 
 #: Sibling dependency edges extracted from a package's native manifests.
 GRAPH_MANIFEST_EDGES: Query[tuple[ManifestEdge, ...]] = Query("graph.manifest-edges")

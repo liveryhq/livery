@@ -822,6 +822,7 @@ def isolated_override_shell_command(
     args: Sequence[str] = (),
     *,
     package: str = DRIVER_DIST,
+    extra_packages: Sequence[str] = (),
     extras: Sequence[str] = (),
     version_var: str,
     default_index: str = _PYPI_SIMPLE,
@@ -830,6 +831,11 @@ def isolated_override_shell_command(
     tail = shlex.join(["--", _PYTHON_BIN, "-I", "-m", module, *args])
     pkg_extras, need_forge_app = _split_package_extras(package, extras)
     spec = _with_extras(package, pkg_extras)
+    extra_with = "".join(
+        f" --with {shlex.quote(extra)}"
+        for extra in dict.fromkeys(p.strip() for p in extra_packages if p.strip())
+        if extra != package
+    )
     forge_with = (
         f" --with {_with_extras(FORGE_DIST, (GITHUB_APP_EXTRA,))}"
         if need_forge_app
@@ -846,7 +852,7 @@ def isolated_override_shell_command(
     return (
         f"{guard} && uv run --no-config --isolated --no-project"
         f" --default-index {idx}"
-        f' --with "{spec}==${{{version_var}}}"{forge_with} {tail}'
+        f' --with "{spec}==${{{version_var}}}"{extra_with}{forge_with} {tail}'
     )
 
 

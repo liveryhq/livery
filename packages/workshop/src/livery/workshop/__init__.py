@@ -549,6 +549,7 @@ if TYPE_CHECKING:
     from livery.workshop._queries import (
         GRAPH_PIECE_DIGESTERS as GRAPH_PIECE_DIGESTERS,
     )
+    from livery.workshop._queries import ISOLATED_PUBLISH as ISOLATED_PUBLISH
     from livery.workshop._queries import JOB_BUILT_MEMBERS as JOB_BUILT_MEMBERS
     from livery.workshop._queries import MODULE_ROOTS as MODULE_ROOTS
     from livery.workshop._queries import PUBLIC_MODULES as PUBLIC_MODULES
@@ -564,6 +565,7 @@ if TYPE_CHECKING:
     from livery.workshop._queries import ChangeRequest as ChangeRequest
     from livery.workshop._queries import ChangeResult as ChangeResult
     from livery.workshop._queries import ChangeSender as ChangeSender
+    from livery.workshop._queries import IsolatedPublisher as IsolatedPublisher
     from livery.workshop._queries import Query as Query
     from livery.workshop._queries import RequirementWriter as RequirementWriter
     from livery.workshop._queries import SyncBranchHook as SyncBranchHook
@@ -823,6 +825,7 @@ __all__ = [
     "GRAPH_MANIFEST_EDGES",
     "GRAPH_PIECE_DIGESTERS",
     "HUMAN",
+    "ISOLATED_PUBLISH",
     "JOB_BUILT_MEMBERS",
     "LOCAL_FOLDER_PROVIDER",
     "LOCAL_RUNNER_VARIABLE",
@@ -903,6 +906,7 @@ __all__ = [
     "ForgeConfigEntry",
     "ForgeUnreachable",
     "GovernanceContribution",
+    "IsolatedPublisher",
     "ItemReadSet",
     "ItemSelection",
     "JobWatch",
@@ -1297,6 +1301,8 @@ _EXPORTS: dict[str, str] = {
     "Footprint": "livery.workshop._footprint",
     "GRAPH_MANIFEST_EDGES": "livery.workshop._queries",
     "GRAPH_PIECE_DIGESTERS": "livery.workshop._queries",
+    "ISOLATED_PUBLISH": "livery.workshop._queries",
+    "IsolatedPublisher": "livery.workshop._queries",
     "ItemReadSet": "livery.workshop._footprint",
     "ManifestEdge": "livery.workshop._graph",
     "PartRule": "livery.workshop._graph",

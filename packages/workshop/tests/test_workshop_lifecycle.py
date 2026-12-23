@@ -396,6 +396,57 @@ def test_a_package_whose_extensions_add_steps_goes_through_its_phases(
     assert _lifecycle.publish(package, tmp_path, version="2", target=target) is True
 
 
+def test_stamp_unions_distinct_changed_outputs_from_unrelated_extensions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.workshop._extensions import declaration
+    from livery.workshop._phases import phase_problems
+
+    fake_package_extensions(
+        tmp_path,
+        monkeypatch,
+        alpha=PACKAGE + '\n[phases.stamp.alpha]\nmain = "{package}._steps:stamp"\n'
+        'reads = ["version"]\nprovides = { changed = "strs" }\n',
+        beta=PACKAGE + '\n[phases.stamp.beta]\nmain = "{package}._steps:stamp"\n'
+        'reads = ["version"]\nprovides = { "beta-changed" = "strs" }\n',
+        empty=PACKAGE + '\n[phases.stamp.empty]\nmain = "{package}._steps:stamp"\n'
+        'reads = ["version"]\nprovides = { "empty-changed" = "strs" }\n',
+    )
+    fake_steps(
+        tmp_path,
+        "alpha",
+        "def stamp(ctx):\n"
+        "    ctx.provide('changed', ['shared.txt', 'alpha-' + ctx.read('version')])\n",
+    )
+    fake_steps(
+        tmp_path,
+        "beta",
+        "def stamp(ctx):\n"
+        "    ctx.provide(\n"
+        "        'beta-changed', ['beta-' + ctx.read('version'), 'shared.txt']\n"
+        "    )\n",
+    )
+    fake_steps(tmp_path, "empty", "def stamp(ctx):\n    return None\n")
+    alpha_decl = declaration("acme.alpha")
+    beta_decl = declaration("acme.beta")
+    assert alpha_decl is not None and beta_decl is not None
+    assert (
+        phase_problems(
+            "stamp", (*alpha_decl.phases["stamp"], *beta_decl.phases["stamp"])
+        )
+        == []
+    )
+    dual = _member_listing(tmp_path, "dual", "acme.alpha", "acme.beta")
+    assert _lifecycle.stamp(dual, tmp_path, "1.2.3") == [
+        "beta-1.2.3",
+        "shared.txt",
+        "alpha-1.2.3",
+    ]
+    none_pkg = _member_listing(tmp_path, "none", "acme.empty")
+    with pytest.raises(Failed, match="provide no changed"):
+        _lifecycle.stamp(none_pkg, tmp_path, "1.2.3")
+
+
 def _member_listing(tmp_path: Path, name: str, *extensions: str) -> Package:
     """A python package at ``packages/<name>`` listing *extensions*."""
     return Package(

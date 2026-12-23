@@ -436,6 +436,8 @@ def _publishes_index_for(root: Path | None, job: Job) -> bool:
     from livery.workshop._registries import (
         RESERVED_REGISTRY_KEYS,
         _kind_trusted_publishing,
+        _workspace_registry_scope,
+        all_registry_specs,
     )
 
     contract = load_contract(root / "workshop.toml")
@@ -448,13 +450,13 @@ def _publishes_index_for(root: Path | None, job: Job) -> bool:
         if key not in RESERVED_REGISTRY_KEYS and isinstance(entries, list) and entries
     ]
     if declared_lists:
-        all_releases = all(
+        all_store_only = all(
             isinstance(item, Mapping)
-            and str(item.get("store", "")).strip() == "releases"
+            and str(item.get("store", "")).strip() in ("releases", "forge")
             for entries in declared_lists
             for item in entries
         )
-        if all_releases:
+        if all_store_only:
             return False
     runtime_entries = registries.get(RUNTIME_LANGUAGE)
     has_runtime_entries = isinstance(runtime_entries, list) and bool(runtime_entries)
@@ -466,17 +468,23 @@ def _publishes_index_for(root: Path | None, job: Job) -> bool:
         and isinstance(entries, list)
         and entries
     ]
-    if declared_non_runtime and not has_runtime_entries:
-        from livery.workshop._packages import (
-            discover_packages,
-            runtime_manifest_version,
-        )
+    active_non_runtime_specs = [
+        spec
+        for spec in all_registry_specs(_workspace_registry_scope(root)).values()
+        if spec.kind != RUNTIME_LANGUAGE
+    ]
+    if (declared_non_runtime or active_non_runtime_specs) and not has_runtime_entries:
+        from livery.workshop._composition import extension_set
+        from livery.workshop._packages import discover_packages
 
         try:
             members = discover_packages(root)
         except ValueError:
             members = ()
-        if not any(runtime_manifest_version(pkg) for pkg in members):
+        has_runtime_member = any(
+            pkg.publish and RUNTIME_LANGUAGE in extension_set(pkg) for pkg in members
+        )
+        if (members or declared_non_runtime) and not has_runtime_member:
             return False
     if registries.get("oidc") is not False:
         if has_runtime_entries and isinstance(runtime_entries, list):
@@ -484,7 +492,7 @@ def _publishes_index_for(root: Path | None, job: Job) -> bool:
                 isinstance(item, Mapping)
                 and (
                     bool(item.get("oidc"))
-                    or str(item.get("store", "")).strip() == "releases"
+                    or str(item.get("store", "")).strip() in ("releases", "forge")
                 )
                 for item in runtime_entries
             ):
@@ -560,6 +568,7 @@ def _isolated_commands(
         job.isolated,
         args,
         package=package,
+        extra_packages=job.isolated_with,
         extras=extras,
         version_var=override_env,
         default_index=locked_index_url(root, package)
@@ -3126,8 +3135,77 @@ def _compile_release_workflow(
                         )
                     )
                 reg_table = contract.get("registries") or {}
+                policy_source = (
+                    str(reg_table.get("source", "") or "").strip()
+                    if isinstance(reg_table, Mapping)
+                    else ""
+                )
+                existing = {c.env_var for c in creds}
+                if policy_source != "forge":
+                    from livery.workshop._packages import RUNTIME_LANGUAGE
+                    from livery.workshop._registries import (
+                        _workspace_registry_scope,
+                        all_registry_specs,
+                    )
+
+                    forge_kind = str(
+                        (contract.get("forge") or {}).get("kind", "")
+                    ).strip()
+                    for spec in all_registry_specs(
+                        _workspace_registry_scope(root_path)
+                    ).values():
+                        if spec.kind == RUNTIME_LANGUAGE or not spec.credential_var:
+                            continue
+                        if spec.credential_var in existing:
+                            continue
+                        raw_entries = (
+                            reg_table.get(spec.kind)
+                            if isinstance(reg_table, Mapping)
+                            else None
+                        )
+                        needs_default_cred = False
+                        if isinstance(raw_entries, list) and raw_entries:
+                            for entry in raw_entries:
+                                if not isinstance(entry, Mapping):
+                                    continue
+                                if str(entry.get("store", "")).strip() in (
+                                    "releases",
+                                    "forge",
+                                ):
+                                    continue
+                                if str(entry.get("token-env", "")).strip():
+                                    continue
+                                is_oidc = bool(entry.get("oidc", False))
+                                entry_url = str(
+                                    entry.get("url") or entry.get("publish") or ""
+                                ).strip()
+                                targets_ecosystem = bool(
+                                    spec.ecosystem_publish
+                                    and (
+                                        not entry_url
+                                        or entry_url.rstrip("/")
+                                        in (
+                                            spec.ecosystem_read.rstrip("/"),
+                                            spec.ecosystem_publish.rstrip("/"),
+                                        )
+                                    )
+                                )
+                                if not is_oidc or targets_ecosystem:
+                                    needs_default_cred = True
+                                    break
+                        elif spec.ecosystem_publish and forge_kind != "gitea":
+                            needs_default_cred = True
+                        if needs_default_cred:
+                            creds.append(
+                                CredentialSpec(
+                                    name=f"registry-{spec.kind}",
+                                    access="write",
+                                    reads_as=spec.credential_var,
+                                    secret=spec.credential_var,
+                                )
+                            )
+                            existing.add(spec.credential_var)
                 if isinstance(reg_table, Mapping):
-                    existing = {c.env_var for c in creds}
                     for reg_kind, entries in sorted(reg_table.items()):
                         if reg_kind in RESERVED_REGISTRY_KEYS or not isinstance(
                             entries, list

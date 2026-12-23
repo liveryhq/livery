@@ -1,10 +1,13 @@
-"""Rust gate steps: ``build.cargo`` and ``lint.rustdoc``."""
+"""Rust gate and release lifecycle steps."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import livery.footman as footman
+from livery.extensions.rust import _answers, _manifest, _publish, _release
 from livery.extensions.rust._manifest import crate_names_of
 from livery.extensions.rust._toolchain import resolve_rust_tool, rust_env
 from livery.footman import fail
@@ -18,7 +21,6 @@ from livery.workshop import (
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
 
 def _coverage_active(root: Path) -> bool:
@@ -105,3 +107,46 @@ def lint_rustdoc(ctx: PhaseContext) -> None:
     if res.code != 0:
         detail = f"{res.stdout or ''}{res.stderr or ''}".strip()
         fail(f"cargo doc exited {res.code}:\n{detail}")
+
+
+def stamp_rust(ctx: PhaseContext) -> None:
+    """Write *version* into ``Cargo.toml`` files and raise sibling floors."""
+    version = cast("str", ctx.read("version"))
+    floors = cast("Mapping[str, str]", ctx.read("floors"))
+    ctx.provide("rust-changed", _manifest.stamp(ctx.member, version, floors))
+
+
+def build_rust(ctx: PhaseContext) -> None:
+    """Package the isolated ``.crate`` and ``.cargo-publish.json`` into ``dist/``."""
+    if not _answers.is_cargo_publishable(ctx.member):
+        return
+    epoch = cast("int", ctx.read("epoch"))
+    ctx.provide(
+        "cargo-distributions", _release.build_release(ctx.member, ctx.root, epoch=epoch)
+    )
+
+
+def isolated_test_rust(ctx: PhaseContext) -> None:
+    """Validate the packaged ``.crate`` at ``floor``, ``latest``, or ``head``."""
+    resolution = cast("str", ctx.read("resolution"))
+    dirs = tuple(Path(path) for path in cast("list[Path]", ctx.read("release-dirs")))
+    resolved = _release.isolated_test(
+        ctx.member, ctx.root, release_dirs=dirs, resolution=resolution
+    )
+    ctx.provide("resolved", dict(resolved))
+
+
+def publish_rust(ctx: PhaseContext) -> None:
+    """Upload prebuilt Cargo distributions to *registry-target*."""
+    if not _answers.is_cargo_publishable(ctx.member):
+        return
+    from livery.workshop import RegistryTarget
+
+    version = cast("str", ctx.read("version"))
+    target = RegistryTarget.from_table(
+        cast("Mapping[str, object]", ctx.read("registry-target"))
+    )
+    published = _publish.publish_artifact(
+        ctx.member, ctx.root, version=version, target=target
+    )
+    ctx.provide("rust-published", published)

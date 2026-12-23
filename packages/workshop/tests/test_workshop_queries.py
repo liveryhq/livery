@@ -932,6 +932,7 @@ def test_the_base_s_queries_are_read_from_its_contract_file() -> None:
         "change.send",
         "sync.branch",
         "workspace.locks",
+        "publish.isolated",
         "graph.manifest-edges",
         "graph.piece-digesters",
     ]

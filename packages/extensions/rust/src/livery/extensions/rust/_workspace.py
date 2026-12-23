@@ -80,13 +80,88 @@ def render_workspace_cargo_toml(root: Path) -> str:
     return f'{header}[workspace]\nresolver = "2"\n{members_block}\n{TABLES_REGION}'
 
 
+def _committed_cargo_registries(root: Path) -> tuple[tuple[str, str], ...]:
+    """Return private ``(name, sparse_url)`` pairs from committed ``workshop.toml``.
+
+    Follows the Cargo registry metadata rule: when ``[[registries.cargo]]``
+    includes ``crates.io`` alongside secondary targets (dual publishing),
+    no named ``[registries.*]`` entries are rendered so Cargo preserves
+    default-registry sibling metadata (``"registry": null``). Only when
+    committed entries target private registries exclusively are named
+    ``[registries.*]`` sparse indexes rendered.
+    """
+    import tomllib
+    from urllib.parse import urlsplit
+
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return ()
+    try:
+        data = tomllib.loads(contract_path.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return ()
+    registries = data.get("registries")
+    if not isinstance(registries, dict):
+        return ()
+    forge_tbl = data.get("forge") if isinstance(data.get("forge"), dict) else {}
+    forge_kind = str((forge_tbl or {}).get("kind", "")).strip()
+    forge_owner = str((forge_tbl or {}).get("owner", "")).strip()
+    forge_url = str((forge_tbl or {}).get("url", "")).strip().rstrip("/")
+    gitea_cargo_url = (
+        f"{forge_url}/api/packages/{forge_owner}/cargo/"
+        if forge_kind == "gitea" and forge_owner and forge_url
+        else ""
+    )
+
+    policy_source = str(registries.get("source", "") or "").strip()
+    if policy_source == "forge":
+        return (("forge", gitea_cargo_url),) if gitea_cargo_url else ()
+
+    raw_entries = registries.get("cargo")
+    if not isinstance(raw_entries, list) or not raw_entries:
+        return ()
+
+    private: list[tuple[str, str]] = []
+    saw_crates_io = False
+    http_idx = 0
+    for entry in raw_entries:
+        if not isinstance(entry, dict):
+            continue
+        store = str(entry.get("store", "") or "").strip()
+        if store == "releases":
+            continue
+        if store == "forge":
+            if gitea_cargo_url:
+                private.append(("forge", gitea_cargo_url))
+            continue
+        raw_url = str(entry.get("url") or entry.get("publish") or "").strip()
+        if not raw_url:
+            continue
+        host = (urlsplit(raw_url).hostname or "").lower()
+        if host in ("crates.io", "index.crates.io"):
+            saw_crates_io = True
+            continue
+        http_idx += 1
+        name = "workshop" if http_idx == 1 else f"workshop-{http_idx}"
+        private.append((name, f"{raw_url.rstrip('/')}/"))
+
+    if saw_crates_io:
+        return ()
+    return tuple(private)
+
+
 def render_cargo_config(root: Path) -> str:
     """Render ``.cargo/config.toml`` preserving its repository-owned region."""
     from livery.workshop import generated_header
 
-    del root
     header = generated_header("#")
-    return f"{header}\n{CONFIG_REGION}"
+    entries = _committed_cargo_registries(root)
+    if not entries:
+        return f"{header}\n{CONFIG_REGION}"
+    blocks = "".join(
+        f'[registries.{name}]\nindex = "sparse+{url}"\n\n' for name, url in entries
+    )
+    return f"{header}{blocks}{CONFIG_REGION}"
 
 
 def project_sparse_cargo(root: Path, materialized: tuple[Package, ...]) -> None:
