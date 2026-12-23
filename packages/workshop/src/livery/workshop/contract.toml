@@ -2443,6 +2443,20 @@ combine = "union"
 level = "workspace"
 combine = "union"
 
+# Sibling dependency edges extracted directly from a package's native
+# manifests by its language extensions (`pyproject.toml`, `Cargo.toml`,
+# `conanfile.py`, `package.json`, ...). Each extension answers with a tuple of
+# `livery.workshop.ManifestEdge` records.
+[queries."graph.manifest-edges"]
+level = "package"
+combine = "union"
+
+# Sub-file piece digesters contributed by extensions, mapping basename or suffix
+# (e.g. `workshop.toml`, `.toml`, `.lock`) to a `livery.workshop.PieceDigester`.
+[queries."graph.piece-digesters"]
+level = "workspace"
+combine = "livery.workshop._queries:merged"
+
 # The base's presets, in the grammar an extension declares one in
 # under the same table of its extension.toml; files belonging to no
 # extension live under content/presets/<name>/ beside this file. The

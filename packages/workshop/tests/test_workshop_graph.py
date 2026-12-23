@@ -9,12 +9,24 @@ from pathlib import Path
 import pytest
 
 from livery.workshop._graph import (
+    PART_CONFIG,
+    PART_DOCS,
+    PART_INTERFACE,
+    PART_SOURCE,
+    PART_TEST_HARNESS,
+    PART_TESTS,
+    ManifestEdge,
+    PartRule,
+    RepositoryGraph,
+    SubTarget,
     affected_from_paths,
     affected_packages,
+    build_repository_graph,
     dependents_closure,
+    node_id,
 )
 from livery.workshop._influence import Changes
-from livery.workshop._packages import Package, discover_packages
+from livery.workshop._packages import Edge, Package, discover_packages
 from workshop_extension_fakes import fake_extensions, fake_steps
 from workshop_installed import skip_unless_installed
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
@@ -541,3 +553,180 @@ def test_a_path_an_answer_widens_runs_the_members_it_names_and_their_dependents(
     ]
     out = capsys.readouterr().out
     assert "packages/aside/thing.py: it is loaded everywhere" in out
+
+
+def test_repository_graph_locate_partition_cycles_and_reach(tmp_path: Path) -> None:
+    """RepositoryGraph partitions paths, checks cycles, and walks reach/readers."""
+    for name in ("base", "app", "test_only", "cycle_a", "cycle_b"):
+        pkg_dir = tmp_path / "packages" / name
+        (pkg_dir / "src").mkdir(parents=True)
+        (pkg_dir / "tests").mkdir(parents=True)
+        (pkg_dir / "docs").mkdir(parents=True)
+        (pkg_dir / "src" / "lib.py").write_text("x = 1\n")
+        (pkg_dir / "tests" / "test_lib.py").write_text("def test_ok(): pass\n")
+        (pkg_dir / "docs" / "guide.md").write_text("# guide\n")
+
+    packages = (
+        Package(tmp_path / "packages" / "base", "packages/base", "pkg-base", ()),
+        Package(
+            tmp_path / "packages" / "app",
+            "packages/app",
+            "pkg-app",
+            (Edge("packages/base", "runtime", ""),),
+        ),
+        Package(
+            tmp_path / "packages" / "test_only",
+            "packages/test_only",
+            "pkg-test-only",
+            (Edge("packages/app", "test", ""),),
+        ),
+        Package(
+            tmp_path / "packages" / "cycle_a",
+            "packages/cycle_a",
+            "pkg-a",
+            (Edge("packages/cycle_b", "build", ""),),
+        ),
+        Package(
+            tmp_path / "packages" / "cycle_b",
+            "packages/cycle_b",
+            "pkg-b",
+            (Edge("packages/cycle_a", "runtime", ""),),
+        ),
+    )
+    colocated_rules = (
+        PartRule(
+            part=PART_TESTS,
+            directories=("tests",),
+            patterns=("**/*_test.go", "**/*.test.ts", "**/*.spec.ts"),
+            precedence=50,
+        ),
+        PartRule(
+            part=PART_TEST_HARNESS,
+            patterns=("**/conftest.py",),
+            precedence=60,
+        ),
+        PartRule(part=PART_SOURCE, directories=("src", ""), precedence=10),
+        PartRule(part=PART_DOCS, directories=("docs",), precedence=10),
+    )
+    graph = build_repository_graph(
+        tmp_path,
+        packages,
+        part_rules={"packages/base": colocated_rules},
+        subtargets={
+            "packages/base": (
+                SubTarget(
+                    name="plugin",
+                    directory="src/plugin",
+                    edges=(ManifestEdge(target="packages/app", kind="test"),),
+                ),
+            ),
+        },
+        manifest_edges={
+            "packages/app": (
+                ManifestEdge(target="packages/base", kind="test"),
+                ManifestEdge(target="pkg-base", kind="runtime"),
+            ),
+        },
+        interface_owners=("packages/base",),
+        harness_map={"packages/app": ("packages/base",)},
+    )
+
+    assert graph.locate("packages/base/src/lib.py") == node_id(
+        "packages/base", PART_SOURCE
+    )
+    assert graph.locate("packages/base/src/new_test.go") == node_id(
+        "packages/base", PART_TESTS
+    )
+    assert graph.locate("packages/base/src/foo.test.ts") == node_id(
+        "packages/base", PART_TESTS
+    )
+    assert graph.locate("packages/base/tests/conftest.py") == node_id(
+        "packages/base", PART_TEST_HARNESS
+    )
+    assert graph.locate("packages/base/src/plugin/mod.py") == node_id(
+        "packages/base/plugin", PART_CONFIG
+    )
+    assert graph.locate("packages/base/workshop.toml") == node_id(
+        "packages/base", PART_CONFIG
+    )
+    assert graph.locate("notes/plan.md") is None
+    assert graph.locate("workshop.toml") == node_id(".", PART_CONFIG)
+
+    part = graph.partition(
+        {
+            "packages/base/src/new_test.go": "added",
+            "packages/base/docs/guide.md": "modified",
+            "notes/plan.md": "modified",
+        }
+    )
+    assert part.by_node == {
+        node_id("packages/base", PART_DOCS): ("packages/base/docs/guide.md",),
+        node_id("packages/base", PART_TESTS): ("packages/base/src/new_test.go",),
+    }
+    assert part.changes_by_node == {
+        node_id("packages/base", PART_DOCS): (
+            ("packages/base/docs/guide.md", "modified"),
+        ),
+        node_id("packages/base", PART_TESTS): (
+            ("packages/base/src/new_test.go", "added"),
+        ),
+    }
+    assert part.outside == ("notes/plan.md",)
+
+    # Reach and readers respect purpose and interface boundaries.
+    assert node_id("packages/base", PART_INTERFACE) in graph.reach(
+        node_id("packages/app", PART_SOURCE), purpose="static"
+    )
+    assert node_id("packages/base", PART_SOURCE) not in graph.reach(
+        node_id("packages/app", PART_SOURCE), purpose="static"
+    )
+    assert node_id("packages/base", PART_SOURCE) in graph.reach(
+        node_id("packages/app", PART_SOURCE), purpose="build"
+    )
+    assert node_id("packages/base", PART_TEST_HARNESS) in graph.reach(
+        node_id("packages/app", PART_TESTS), purpose="test"
+    )
+    assert node_id("packages/app", PART_SOURCE) in graph.readers(
+        {node_id("packages/base", PART_INTERFACE)}, purpose="static"
+    )
+    assert node_id("packages/app", PART_SOURCE) in graph.readers(
+        {node_id("packages/base", PART_SOURCE)}, purpose="release"
+    )
+    assert node_id("packages/test_only", PART_TESTS) in graph.readers(
+        {node_id("packages/app", PART_SOURCE)}, purpose="test"
+    )
+
+    # Cycles detect cycle_a <-> cycle_b, while pkg:tests -> dep:source is acyclic.
+    found_cycles = graph.cycles()
+    assert found_cycles == (
+        (
+            node_id("packages/cycle_a", PART_SOURCE),
+            node_id("packages/cycle_b", PART_SOURCE),
+        ),
+    )
+    # Pure test-edge graph (app:tests -> base:source, base:tests -> app:source).
+    acyclic = build_repository_graph(
+        tmp_path,
+        (
+            Package(
+                tmp_path / "packages" / "base",
+                "packages/base",
+                "pkg-base",
+                (Edge("packages/app", "test", ""),),
+            ),
+            Package(
+                tmp_path / "packages" / "app",
+                "packages/app",
+                "pkg-app",
+                (Edge("packages/base", "test", ""),),
+            ),
+        ),
+    )
+    assert acyclic.cycles() == ()
+    assert RepositoryGraph(owners=(), edges=()).locate("outside.txt") is None
+    assert graph.partition(["", "packages/base/src/lib.py"]).by_node == {
+        node_id("packages/base", PART_SOURCE): ("packages/base/src/lib.py",)
+    }
+    dup = node_id("packages/base", PART_SOURCE)
+    assert dup in graph.reach([dup, dup], purpose="build")
+    assert graph.readers(()) == frozenset()

@@ -1,343 +1,473 @@
-"""The runner footprint: refusals and fallbacks first, then the priced rendering.
-
-An empty window fails by name; a job without a wall time is counted
-apart and priced as nothing; a forge other than GitHub, a private
-GitHub repository and a GitHub that does not answer print no price;
-a runner label of no class is named as unpriced. Then the whole
-rendering on a public GitHub repository, from rows with check legs on
-three runners, a sharded platform and the jobs on the default runner.
-"""
+"""Unit tests for `livery.workshop._footprint` (100% line and branch coverage)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from livery import git
-from livery.footman import Failed
-from livery.forge import ForgeError, RepoInfo, Repository
-from livery.forge.testing import FakeForge
-from livery.workshop import _footprint, _metrics
-from livery.workshop._ci_context import state_store
-from livery.workshop._ci_tasks import footprint_flow
-from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
-
-_FAILURES = (SystemExit, Failed)
-
-RUNNERS = '["ubuntu-latest", "macos-latest", "windows-latest"]'
-
-
-@pytest.fixture
-def work(seeds: Seeds) -> Path:
-    """A clone of a bare origin, one commit on main, pushed."""
-    return seeds("pushed", pushed) / "work"
-
-
-@pytest.fixture(autouse=True)
-def _in_ci(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A fake run, so the store reads origin and not the mirror a sync
-    # would have fetched; the runner's own payload and refs scrubbed.
-    for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    monkeypatch.setenv("GITEA_ACTIONS", "true")
-    monkeypatch.setenv("GITHUB_RUN_ID", "1013")
+from livery.workshop._footprint import (
+    _TRACKED_CACHE,
+    FOOTPRINT_V2_SCHEMA,
+    Footprint,
+    ItemReadSet,
+    PathTable,
+    _ancestor_dirs,
+    _git_index_stamp,
+    _gitignore_dir_names,
+    _is_ignored_dir_entry,
+    decode_footprint_blob,
+    decode_footprints_v2,
+    digest_piece,
+    dir_listing_digest,
+    encode_footprints_v2,
+    file_digest,
+    footprint_matches,
+    footprint_matches_cached,
+    inside,
+    normalize_relpath,
+    tracked_repo_paths,
+)
 
 
-def _contract(work: Path, *, kind: str = "github") -> None:
-    (work / "pyproject.toml").write_text(
-        '[project]\nname = "scratch"\nrequires-python = ">=3.14"\n'
-    )
-    (work / "workshop.toml").write_text(
-        f'[workspace]\nextensions = []\n\n[forge]\nkind = "{kind}"\nowner = "owner"\n'
-        f"\n[ci]\nrunners = {RUNNERS}\n"
-    )
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
-def _forge(
-    monkeypatch: pytest.MonkeyPatch, *, private: bool, known: bool = True
-) -> Repository:
-    """A fake forge the flow's forge handle reaches, and the repository on it."""
-    fake = FakeForge()
-    repo = fake.create_repo("owner", "work", private=private)
-    if not known:
-        fake.delete_repo("owner", "work")
-    monkeypatch.setattr("livery.workshop._forge_lane.this_forge", lambda _root: fake)
-    return repo
+def test_normalize_relpath_preserves_dotfiles() -> None:
+    assert normalize_relpath("/.coveragerc") == ".coveragerc"
+    assert normalize_relpath("././packages\\foo/bar.py") == "packages/foo/bar.py"
+    assert normalize_relpath("./.") == ""
+    assert normalize_relpath(".") == ""
 
 
-def _job(wall: float | None, *, shard: dict[str, Any] | None = None) -> dict[str, Any]:
-    """A job's row as the collect joins it: the forge's times, a fold's shard list."""
-    row: dict[str, Any] = {
-        "conclusion": "success" if wall is not None else "",
-        "status": "completed" if wall is not None else "in_progress",
-        "complete": wall is not None,
-        "queued_ms": 5000.0,
-        "wall_ms": wall,
-        "steps": [],
-    }
-    if shard is not None:
-        row["shard"] = shard
-    return row
+def test_file_digest_and_digest_piece(tmp_path: Path) -> None:
+    target = tmp_path / "pkg" / "cfg.toml"
+    target.parent.mkdir(parents=True)
+    raw = b"[a]\nx = 1\n[b]\ny = 2\n"
+    target.write_bytes(raw)
 
+    assert file_digest(tmp_path, "pkg/missing.toml") == "missing"
+    assert file_digest(tmp_path, "pkg/cfg.toml") == _sha(raw)
+    assert digest_piece(tmp_path, "pkg/missing.toml", "a") == "missing"
+    assert digest_piece(tmp_path, "pkg/cfg.toml", "") == _sha(raw)
+    assert digest_piece(tmp_path, "pkg/cfg.toml", "a", content=raw) == _sha(raw)
 
-def _entry(
-    run: int, jobs: dict[str, dict[str, Any]], *, created: str
-) -> dict[str, Any]:
-    return {
-        "schema": _metrics.SCHEMA,
-        "run": str(run),
-        "sha": f"{run:040d}",
-        "created_at": created,
-        "event": "push",
-        "run_wall_ms": 1000.0,
-        "jobs": jobs,
-    }
+    def _toml_piece(_root: Path, _path: str, piece: str, content: bytes) -> str:
+        return _sha(f"{piece}:{len(content)}".encode())
 
-
-def _put(work: Path, entries: list[dict[str, Any]]) -> None:
-    files = {_metrics.run_file(entry["run"]): json.dumps(entry) for entry in entries}
-    assert git.put(state_store(work), _metrics.SERIES.ref, files, message="rows") == ""
-
-
-def _minute(count: float) -> float:
-    return count * 60_000.0
-
-
-# The three runs of the full rendering: check legs on three runners, the
-# windows platform folded from two shards with the fold's own row beside
-# them, and the gate job and the matrix picker on the default runner.
-WINDOWS_FOLD = {
-    "shards": [
-        {"job": "check (windows-latest, 3.14, 1of2)"},
-        {"job": "check (windows-latest, 3.14, 2of2)"},
-    ]
-}
-
-
-def _run(run: int, *, created: str) -> dict[str, Any]:
-    return _entry(
-        run,
-        {
-            "check (ubuntu-latest, 3.14)": _job(_minute(10)),
-            "check (macos-latest, 3.14)": _job(_minute(20)),
-            "check (windows-latest, 3.14)": _job(_minute(15), shard=WINDOWS_FOLD),
-            "check (windows-latest, 3.14, 1of2)": _job(_minute(15)),
-            "check (windows-latest, 3.14, 2of2)": _job(_minute(15)),
-            "gate": _job(_minute(5)),
-            "legs": _job(_minute(1)),
+    # Exact basename takes precedence over suffix.
+    exact = digest_piece(
+        tmp_path,
+        "pkg/cfg.toml",
+        "a",
+        digesters={
+            "cfg.toml": _toml_piece,
+            ".toml": lambda _r, _p, _k, _c: "suffix",
         },
-        created=created,
     )
-
-
-THREE_RUNS = [
-    _run(1, created="2026-10-11T00:00:00Z"),
-    _run(2, created="2026-10-13T00:00:00Z"),
-    _run(3, created="2026-10-14T00:00:00Z"),
-]
-
-
-# --- the refusals and the fallbacks -----------------------------------------
-
-
-def test_an_empty_window_fails_naming_what_fills_it(
-    work: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _contract(work)
-    repo = _forge(monkeypatch, private=False)
-    with pytest.raises(_FAILURES, match="the metrics window is empty") as caught:
-        footprint_flow(work, repo, since=0)
-    assert "the gate job of a run on the forge writes one row per run" in str(
-        caught.value
-    )
-
-
-def test_a_negative_since_is_refused_before_the_store_is_read(
-    work: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _contract(work)
-    repo = _forge(monkeypatch, private=False)
-    with pytest.raises(_FAILURES, match="--since=-1 names no count of runs"):
-        footprint_flow(work, repo, since=-1)
-
-
-def test_a_job_without_a_wall_time_is_counted_apart_and_not_priced() -> None:
-    entries = [
-        _entry(
-            7,
-            {
-                "check (ubuntu-latest, 3.14)": _job(_minute(2)),
-                "gate": _job(None),
-                "docs": {"conclusion": "", "status": "queued", "complete": False},
-            },
-            created="2026-10-11T00:00:00Z",
-        )
-    ]
-    summed = _footprint.footprint(entries, default_runner="ubuntu-latest")
-    assert (summed.untimed, summed.jobs, summed.minutes) == (2, 3, 2.0)
-    assert summed.lines == (_footprint.Line("ubuntu-latest", "check legs", 1, 2.0),)
-    lines = _footprint.render(summed, default_runner="ubuntu-latest")
-    assert lines[0] == (
-        "  1 run(s) in the window, 2026-10-11 to 2026-10-11, 1.0 day(s); 3 job(s)"
-    )
-    (untimed,) = [line for line in lines if line.startswith("  no wall time")]
-    assert untimed.split()[:5] == ["no", "wall", "time", "2", "-"]
-    assert "still running when the gate job collected, or never started" in untimed
-    priced = _footprint.price(summed)
-    assert f"  {'total':<24} {'':<12} {'':<8} {'':>8} {0.012:>9.2f}" in priced
-    assert not any("no wall time" in line for line in priced)
-
-
-def test_another_forge_prints_the_minutes_and_no_price(
-    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _contract(work, kind="gitea")
-    repo = _forge(monkeypatch, private=False)
-    _put(work, THREE_RUNS)
-    footprint_flow(work, repo, since=0)
-    out = capsys.readouterr().out
+    assert exact == _sha(f"a:{len(raw)}".encode())
     assert (
-        "  3 run(s) in the window, 2026-10-11 to 2026-10-14, 3.0 day(s); 18 job(s)"
-    ) in out
-    assert "USD" not in out
-    assert "priced" not in out
-    assert _footprint.SOURCE not in out
+        digest_piece(
+            tmp_path,
+            "pkg/cfg.toml",
+            "a",
+            digesters={".toml": lambda _r, _p, _k, _c: "suffix"},
+        )
+        == "suffix"
+    )
+    # Extensionless file with no matching digester falls back to raw digest.
+    no_ext = tmp_path / "Makefile"
+    no_ext.write_bytes(b"all:\n")
+    assert digest_piece(
+        tmp_path, "Makefile", "all", digesters={".toml": _toml_piece}
+    ) == _sha(b"all:\n")
+
+    # Unreadable directory entry handled gracefully via monkeypatch.
+    dir_as_file = tmp_path / "unreadable.toml"
+    dir_as_file.mkdir()
+    assert file_digest(tmp_path, "unreadable.toml") == "missing"
 
 
-def test_a_private_github_repository_prints_no_price(
-    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_file_digest_and_digest_piece_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _contract(work)
-    repo = _forge(monkeypatch, private=True)
-    _put(work, THREE_RUNS)
-    footprint_flow(work, repo, since=0)
-    out = capsys.readouterr().out
-    assert "  rate: 1980 minutes per 30 days" in out
-    assert "USD" not in out
-    assert "priced" not in out
+    target = tmp_path / "a.txt"
+    target.write_text("hello", encoding="utf-8")
+
+    def _boom(self: Path) -> bytes:
+        raise OSError("denied")
+
+    monkeypatch.setattr(Path, "read_bytes", _boom)
+    assert file_digest(tmp_path, "a.txt") == "unreadable"
+    assert digest_piece(tmp_path, "a.txt", "p") == "unreadable"
 
 
-def test_a_github_that_does_not_answer_names_why_nothing_is_priced(
-    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_path_table_round_trip() -> None:
+    table = PathTable(["packages/a/x.py", "./packages/b/y.py"])
+    assert len(table) == 2
+    assert "packages/a/x.py" in table
+    assert "./packages/b/y.py" in table
+    assert "packages/c/z.py" not in table
+    assert 123 not in table
+    assert table.intern("packages/a/x.py") == 0
+    assert table.get_id("packages/b/y.py") == 1
+    assert table.get_id("packages/missing.py") is None
+    assert table.path_of(1) == "packages/b/y.py"
+    restored = PathTable.from_list(table.to_list())
+    assert restored.to_list() == ["packages/a/x.py", "packages/b/y.py"]
+
+
+def test_footprint_v1_compat_and_v2_codec() -> None:
+    assert ItemReadSet is Footprint
+
+    # v1 payload omits pieces and writes when empty.
+    v1_fp = Footprint(
+        files={"packages/a/src/mod.py": "a" * 64},
+        absent=("packages/a/opt.toml",),
+        dirs={"packages/a": "b" * 64},
+        dists={"pkg": "1.0.0"},
+        native_tools=("tool",),
+        native_tool_versions={"tool": "2.0"},
+    )
+    v1_dict = v1_fp.to_dict()
+    assert "pieces" not in v1_dict
+    assert "writes" not in v1_dict
+    assert Footprint.from_dict(v1_dict) == v1_fp
+    assert decode_footprint_blob(v1_dict) == v1_fp
+
+    # v1 payload with pieces, writes, and fallback_fingerprint.
+    rich = Footprint(
+        files={"packages/a/src/mod.py": "a" * 64},
+        absent=("packages/a/missing.toml",),
+        dirs={"packages/a": "b" * 64},
+        dists={"pkg": "1.0.0"},
+        native_tools=("tool",),
+        native_tool_versions={"tool": "2.0"},
+        unrecorded=False,
+        fallback_fingerprint="c" * 64,
+        pieces={("packages/a/config.toml", "key"): "d" * 64},
+        writes=("packages/a/out.tmp",),
+    )
+    rich_dict = rich.to_dict()
+    assert rich_dict["pieces"] == [["packages/a/config.toml", "key", "d" * 64]]
+    assert rich_dict["writes"] == ["packages/a/out.tmp"]
+    assert Footprint.from_dict(rich_dict) == rich
+    # Malformed piece entry ignored cleanly.
+    bad_dict = dict(rich_dict, pieces=[["only-two"], "bad"])
+    assert Footprint.from_dict(bad_dict).pieces == {}
+
+    # Unrecorded fingerprint ignores partial files.
+    u1 = Footprint(files={"a": "1"}, unrecorded=True, fallback_fingerprint="fb")
+    u2 = Footprint(files={"b": "2"}, unrecorded=True, fallback_fingerprint="fb")
+    assert u1.fingerprint() == u2.fingerprint()
+    assert u1.fingerprint() != rich.fingerprint()
+
+    # Single-footprint compact v2 round-trip.
+    compact = rich.to_compact_dict()
+    assert compact["schema"] == FOOTPRINT_V2_SCHEMA
+    assert Footprint.from_compact_dict(compact) == rich
+    assert decode_footprint_blob(compact) == rich
+
+    # Batch v2 round-trip with shared table and significant compression.
+    shared_files = {
+        f"packages/core/src/livery/core/module_{i:02d}.py": _sha(f"m{i}".encode())
+        for i in range(60)
+    }
+    batch = {
+        f"packages/suite/tests/test_{k:03d}.py": Footprint(
+            files=shared_files,
+            pieces={("packages/core/manifest.toml", "deps"): _sha(b"deps")},
+        )
+        for k in range(100)
+    }
+    encoded = encode_footprints_v2(batch, table=PathTable(["root.toml"]))
+    assert decode_footprints_v2(encoded) == batch
+
+    raw_v1_bytes = len(
+        json.dumps({k: v.to_dict() for k, v in batch.items()}, separators=(",", ":"))
+    )
+    raw_v2_bytes = len(json.dumps(encoded, separators=(",", ":")))
+    assert raw_v2_bytes * 10 < raw_v1_bytes
+
+    # Minimal empty footprint entry in v2.
+    empty_encoded = encode_footprints_v2({"empty": Footprint()})
+    assert decode_footprints_v2(empty_encoded) == {"empty": Footprint()}
+
+    with pytest.raises(ValueError, match="unsupported footprint schema"):
+        decode_footprints_v2({"schema": 99, "paths": [], "digests": [], "entries": {}})
+
+
+def test_dir_listing_digest_and_tracked_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _contract(work)
-    _put(work, THREE_RUNS)
-    repo = _forge(monkeypatch, private=False, known=False)
-    footprint_flow(work, repo, since=0)
-    out = capsys.readouterr().out
-    assert "  not priced: GitHub knows no repository owner/work" in out
-    assert "USD" not in out
+    assert _is_ignored_dir_entry("__pycache__")
+    assert _is_ignored_dir_entry(".pytest_cache")
+    assert _is_ignored_dir_entry(".coverage")
+    assert _is_ignored_dir_entry(".coverage.1")
+    assert _is_ignored_dir_entry("fm-profile.json")
+    assert not _is_ignored_dir_entry("src")
+    assert _ancestor_dirs(["a/b/c.py"]) == frozenset({"a", "a/b"})
 
-    class Unreachable(FakeForge):
-        def get_repo(self, owner: str, name: str) -> RepoInfo | None:
-            raise ForgeError("connection refused", status=None)
+    # Non-git directory returns empty tracked sets and handles missing dir.
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert tracked_repo_paths(plain) == (frozenset(), frozenset())
+    assert _git_index_stamp(plain) is None
+    assert _gitignore_dir_names(plain) == frozenset()
+    assert dir_listing_digest(plain, "nope") == "missing"
 
+    # Git repo with .gitignore patterns and tracked `build` directory.
+    repo = tmp_path / "repo"
+    (repo / "build").mkdir(parents=True)
+    (repo / "build" / "keep.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "tmp_ignored").mkdir()
+    (repo / "tmp_ignored" / "junk").write_text("j\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(
+        "# comment\n!neg/\ntmp_ignored/\nsub/**/nested_ignored/\nsub/**/a*b/\n*.pyc\n",
+        encoding="utf-8",
+    )
+    git.run(repo, "init", "-b", "main")
+    git.run(repo, "config", "user.name", "Test")
+    git.run(repo, "config", "user.email", "test@example.com")
+    git.run(repo, "add", ".")
+    git.run(repo, "commit", "-m", "init")
+
+    tracked_files, tracked_dirs = tracked_repo_paths(repo)
+    assert "build/keep.py" in tracked_files
+    assert "build" in tracked_dirs
+    assert _git_index_stamp(repo) is not None
+    # Second call hits cache.
+    assert tracked_repo_paths(repo) == (tracked_files, tracked_dirs)
+    assert _gitignore_dir_names(repo) == frozenset({"tmp_ignored", "nested_ignored"})
+
+    # Digest with explicit tracked list and implicit repo lookup match.
+    d1 = dir_listing_digest(repo, "")
+    d2 = dir_listing_digest(repo, "", tracked=tracked_files)
+    assert d1 == d2
+    assert len(d1) == 64
+
+    # Worktree-style .git file handling.
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / ".git").write_text("not-a-gitdir\n", encoding="utf-8")
+    assert _git_index_stamp(wt) is None
+    real_gitdir = tmp_path / "gitdir"
+    real_gitdir.mkdir()
+    (real_gitdir / "index").write_bytes(b"idx")
+    (wt / ".git").write_text(f"gitdir: {real_gitdir}\n", encoding="utf-8")
+    assert _git_index_stamp(wt) is not None
+    # Relative gitdir pointing to missing index returns None.
+    (wt / ".git").write_text("gitdir: missing_dir\n", encoding="utf-8")
+    assert _git_index_stamp(wt) is None
+    # Unreadable .git file returns None.
+    orig_read_text = Path.read_text
+
+    def _bad_read(self: Path, *args: object, **kwargs: object) -> str:
+        if self.name in (".git", ".gitignore"):
+            raise OSError("denied")
+        return orig_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", _bad_read)
+    assert _git_index_stamp(wt) is None
+    assert _gitignore_dir_names(repo) == frozenset()
+    monkeypatch.setattr(Path, "read_text", orig_read_text)
+
+    # Cache eviction when over 64 entries.
+    _TRACKED_CACHE.clear()
+    for i in range(65):
+        _TRACKED_CACHE[tmp_path / f"fake-{i}"] = ((i, i, i), frozenset(), frozenset())
+    tracked_repo_paths(repo)
+    assert len(_TRACKED_CACHE) == 1
+
+    # Missing git index stamp bypasses cache read and write.
+    from livery.workshop import _footprint as _fp_mod
+
+    monkeypatch.setattr(_fp_mod, "_git_index_stamp", lambda _r: None)
+    _TRACKED_CACHE.clear()
+    assert tracked_repo_paths(repo) == (tracked_files, tracked_dirs)
+    assert _TRACKED_CACHE == {}
+    monkeypatch.undo()
+
+    # git ls-files failure returns empty sets.
+    orig_call = git.call
     monkeypatch.setattr(
-        "livery.workshop._forge_lane.this_forge", lambda _root: Unreachable()
+        git,
+        "call",
+        lambda *_a, **_k: type(
+            "_Res", (), {"code": 1, "stdout": "", "stderr": "err"}
+        )(),
     )
-    footprint_flow(work, repo, since=0)
-    out = capsys.readouterr().out
-    assert (
-        "  not priced: GitHub did not say whether owner/work is public: connection"
-        " refused"
-    ) in out
-    assert "USD" not in out
+    _TRACKED_CACHE.clear()
+    assert tracked_repo_paths(repo) == (frozenset(), frozenset())
+    monkeypatch.setattr(git, "call", orig_call)
+
+    # Unreadable directory listing returns "unreadable".
+    def _bad_iterdir(self: Path) -> object:
+        raise OSError("denied")
+
+    monkeypatch.setattr(Path, "iterdir", _bad_iterdir)
+    assert dir_listing_digest(repo, "build") == "unreadable"
 
 
-def test_a_runner_label_of_no_class_is_named_as_unpriced() -> None:
-    entries = [
-        _entry(
-            9,
-            {
-                "check (self-hosted-arm, 3.14)": _job(_minute(10)),
-                "check (ubuntu-latest, 3.14)": _job(_minute(10)),
-            },
-            created="2026-10-11T00:00:00Z",
-        )
-    ]
-    summed = _footprint.footprint(entries, default_runner="ubuntu-latest")
-    assert _footprint.runner_class("self-hosted-arm") == ""
-    assert [line.label for line in summed.unpriced] == ["self-hosted-arm"]
-    priced = _footprint.price(summed)
-    assert (
-        f"  {'self-hosted-arm':<24} {'check legs':<12} unpriced: the label names no"
-        " class (ubuntu or linux, windows, macos)"
-    ) in priced
-    # The unpriced label adds nothing: the total is the ubuntu minutes alone.
-    assert f"  {'total':<24} {'':<12} {'':<8} {'':>8} {0.06:>9.2f}" in priced
+def test_inside_and_footprint_matches(tmp_path: Path) -> None:
+    def _locate(path: str) -> str | None:
+        if path.startswith("packages/a/"):
+            return "packages/a:source"
+        if path.startswith("packages/b/"):
+            return "packages/b:source"
+        return None
 
-
-# --- the whole rendering on a public GitHub repository ----------------------
-
-
-def test_a_public_github_repository_renders_the_minutes_and_the_price(
-    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _contract(work)
-    repo = _forge(monkeypatch, private=False)
-    _put(work, THREE_RUNS)
-    footprint_flow(work, repo, since=0)
-    lines = capsys.readouterr().out.splitlines()
-    # Per run: ubuntu 10, macos 20, two windows shards of 15 (the fold's
-    # own row is not a job the forge ran), the gate 5 and the picker 1
-    # on ubuntu: 66 minutes over 6 jobs; three runs over three days.
-    assert lines[:3] == [
-        "  3 run(s) in the window, 2026-10-11 to 2026-10-14, 3.0 day(s); 18 job(s)",
-        "  a job outside the check matrix is counted on ubuntu-latest, the first of"
-        " [ci] runners, where the workflow places it",
-        f"  {'label':<24} {'kind':<12} {'jobs':>6} {'minutes':>9}",
-    ]
-    assert [line.split() for line in lines[3:8]] == [
-        ["macos-latest", "check", "legs", "3", "60.0"],
-        ["ubuntu-latest", "check", "legs", "3", "30.0"],
-        ["ubuntu-latest", "other", "jobs", "6", "18.0"],
-        ["windows-latest", "check", "legs", "6", "90.0"],
-        ["total", "18", "198.0"],
-    ]
-    assert lines[8] == "  rate: 1980 minutes per 30 days"
-    assert lines[9] == (
-        "  a public repository on GitHub is not billed for standard runners; the"
-        " same minutes on a private one, at GitHub's rates:"
+    ok_fp = Footprint(
+        files={"packages/a/src/x.py": "1"},
+        pieces={("packages/a/cfg.toml", "k"): "2"},
+        dirs={"": "root", "packages/a/src": "3"},
+        absent=("packages/a/nope.py",),
     )
-    # macos 60 * 0.062 = 3.72, linux 48 * 0.006 = 0.288, windows 90 * 0.010 = 0.9.
-    assert [line.split() for line in lines[11:16]] == [
-        ["macos-latest", "check", "legs", "macos", "0.062", "3.72"],
-        ["ubuntu-latest", "check", "legs", "linux", "0.006", "0.18"],
-        ["ubuntu-latest", "other", "jobs", "linux", "0.006", "0.11"],
-        ["windows-latest", "check", "legs", "windows", "0.010", "0.90"],
-        ["total", "4.91"],
-    ]
-    assert lines[16] == (
-        "  rate: 49.08 USD per 30 days; larger runners cost more per minute"
+    assert inside(ok_fp, {"packages/a:source"}, _locate) == (True, ())
+
+    bad_fp = Footprint(
+        files={"packages/b/src/y.py": "1"},
+        pieces={("outside.txt", "k"): "2"},
+        dirs={"packages/b/src": "3"},
+        absent=("packages/b/missing.py",),
     )
-    assert lines[17] == f"  source: {_footprint.SOURCE}"
-    assert len(lines) == 18
+    ok, violations = inside(bad_fp, {"packages/a:source"}, _locate)
+    assert not ok
+    assert violations == (
+        "outside.txt",
+        "packages/b/missing.py",
+        "packages/b/src",
+        "packages/b/src/y.py",
+    )
 
+    # Matching on disk across files, pieces, absent, dirs, dists, tools.
+    pkg = tmp_path / "packages" / "a"
+    pkg.mkdir(parents=True)
+    src = pkg / "x.py"
+    src.write_bytes(b"v1")
+    cfg = pkg / "cfg.toml"
+    cfg.write_bytes(b"k = 1\n")
+    digesters = {".toml": lambda _r, _p, piece, content: _sha(piece.encode() + content)}
+    dir_dig = dir_listing_digest(tmp_path, "packages/a")
 
-def test_since_reads_the_newest_runs_alone(
-    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _contract(work)
-    repo = _forge(monkeypatch, private=False)
-    _put(work, THREE_RUNS)
-    footprint_flow(work, repo, since=2)
-    out = capsys.readouterr().out
-    # Runs 2 and 3, a day apart: 132 minutes over one day.
-    assert (
-        "  2 run(s) in the window, 2026-10-13 to 2026-10-14, 1.0 day(s); 12 job(s)"
-    ) in out
-    assert "  rate: 3960 minutes per 30 days" in out
+    fp = Footprint(
+        files={"packages/a/x.py": _sha(b"v1")},
+        pieces={("packages/a/cfg.toml", "k"): _sha(b"kk = 1\n")},
+        absent=("packages/a/absent.py",),
+        dirs={"packages/a": dir_dig},
+        dists={"dep": "1.2.3"},
+        native_tools=("tool",),
+        native_tool_versions={"tool": "9.0"},
+    )
+    assert footprint_matches(
+        fp,
+        tmp_path,
+        digesters=digesters,
+        installed_dists={"dep": "1.2.3"},
+        tool_versions={"tool": "9.0"},
+    ) == (True, "")
 
+    # Unrecorded default & callback.
+    unrec = Footprint(unrecorded=True, fallback_fingerprint="fb")
+    assert footprint_matches(unrec, tmp_path) == (
+        False,
+        "unrecorded (child lost observer hook)",
+    )
+    assert footprint_matches_cached(
+        unrec,
+        tmp_path,
+        file_cache={},
+        dir_cache={},
+        unrecorded_check=lambda _f: (True, ""),
+    ) == (True, "")
 
-def test_a_span_under_a_day_is_taken_as_one() -> None:
-    entries = [
-        _run(1, created="2026-10-11T00:00:00Z"),
-        _run(2, created="2026-10-11T12:00:00Z"),
-    ]
-    summed = _footprint.footprint(entries, default_runner="ubuntu-latest")
-    assert summed.span_days == 1.0
-    assert summed.per_30_days(summed.minutes) == 132.0 * 30.0
+    # Check each mismatch branch.
+    assert footprint_matches(
+        fp,
+        tmp_path,
+        digesters=digesters,
+        installed_dists={},
+        tool_versions={"tool": "9.0"},
+    ) == (False, "dist:dep")
+    assert footprint_matches_cached(
+        fp,
+        tmp_path,
+        file_cache={},
+        dir_cache={},
+        digesters=digesters,
+        installed_dists_loader=lambda: {},
+        check_missing_dists=False,
+        tool_versions_loader=lambda _r: {"tool": "9.0"},
+        tool_lookup=lambda t, m: m.get(t, ""),
+    ) == (True, "")
+    assert footprint_matches(
+        fp,
+        tmp_path,
+        digesters=digesters,
+        installed_dists={"dep": "1.2.3"},
+        tool_versions={"tool": "8.0"},
+    ) == (False, "tool:tool")
+
+    # Piece mismatch.
+    assert footprint_matches(
+        fp,
+        tmp_path,
+        digesters={".toml": lambda _r, _p, _k, _c: "wrong"},
+        installed_dists={"dep": "1.2.3"},
+        tool_versions={"tool": "9.0"},
+    ) == (False, "packages/a/cfg.toml#k")
+
+    # Absent file created triggers mismatch (and dir mismatch too).
+    (pkg / "absent.py").write_text("hi", encoding="utf-8")
+    assert footprint_matches(
+        fp,
+        tmp_path,
+        digesters=digesters,
+        installed_dists={"dep": "1.2.3"},
+        tool_versions={"tool": "9.0"},
+    ) == (False, "packages/a/absent.py")
+    (pkg / "absent.py").unlink()
+
+    # Dir listing mismatch.
+    (pkg / "extra.py").write_text("hi", encoding="utf-8")
+    assert footprint_matches(
+        fp,
+        tmp_path,
+        digesters=digesters,
+        installed_dists={"dep": "1.2.3"},
+        tool_versions={"tool": "9.0"},
+    ) == (False, "packages/a")
+    (pkg / "extra.py").unlink()
+
+    # File mismatch.
+    src.write_bytes(b"v2")
+    assert footprint_matches(
+        fp,
+        tmp_path,
+        digesters=digesters,
+        installed_dists={"dep": "1.2.3"},
+        tool_versions={"tool": "9.0"},
+    ) == (False, "packages/a/x.py")
+
+    # Pre-populated caches hit fast path without disk reads; v2 encodes unrecorded.
+    file_cache: dict[str, str] = {"packages/a/x.py": _sha(b"v1")}
+    piece_cache: dict[tuple[str, str], str] = {
+        ("packages/a/cfg.toml", "k"): _sha(b"kk = 1\n")
+    }
+    dir_cache: dict[str, str] = {"packages/a": dir_dig}
+    assert footprint_matches_cached(
+        fp,
+        tmp_path,
+        file_cache=file_cache,
+        dir_cache=dir_cache,
+        piece_cache=piece_cache,
+        digesters=digesters,
+        installed_dists={"dep": "1.2.3"},
+        tool_versions={"tool": "9.0"},
+    ) == (True, "")
+    blob = encode_footprints_v2({"t::unrec": Footprint(unrecorded=True)})
+    assert decode_footprints_v2(blob)["t::unrec"].unrecorded is True

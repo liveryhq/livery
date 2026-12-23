@@ -16,7 +16,7 @@ import pytest
 import workshop_python_steps as fake_steps
 from livery.footman import Failed
 from livery.forge.testing import FakeForge
-from livery.workshop import _ci_tasks, _graph, _phases, _quality
+from livery.workshop import _ci_tasks, _phases, _quality, _tasks
 
 # The site's jobs are the docs extension's, added as the mount adds them.
 from workshop_docs_declared import docs_jobs  # noqa: F401
@@ -120,11 +120,11 @@ def test_graph_affected_prints_the_reach(
     (root / "packages" / "thing" / "src" / "livery" / "thing" / "mod.py").write_text(
         "x = 2\n"
     )
-    _graph.graph_affected()
+    _tasks.graph_affected()
     out = capsys.readouterr().out
     assert "packages/thing (livery-thing)" in out
     (root / "workshop.toml").write_text("[workspace]\n# root\n")
-    _graph.graph_affected()
+    _tasks.graph_affected()
     out = capsys.readouterr().out
     assert "everything" in out
 

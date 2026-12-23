@@ -17,6 +17,7 @@ from livery.workshop import (
     _templates,
     _words,
 )
+from livery.workshop._footprint import file_digest
 from livery.workshop._influence import Changes, InputEntry, Inputs, select
 from livery.workshop._packages import discover_packages, workspace_suite
 from livery.workshop._phases import PhaseContext, StepOutcome, walk_steps
@@ -218,7 +219,7 @@ def test_toolroom_lock_moves_astro_and_wakes_only_matching_pytest_items(
 
         # Record three items on the v1 lock: node-spawning, pure-python, unrecorded.
         item_file = "packages/app/tests/test_app.py"
-        item_digest = _proved._file_digest(tmp_path, item_file)
+        item_digest = file_digest(tmp_path, item_file)
         rs_node = _proved.ItemReadSet(
             files={item_file: item_digest},
             native_tools=("npm",),

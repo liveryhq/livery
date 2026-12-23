@@ -296,6 +296,12 @@ if TYPE_CHECKING:
     from livery.workshop._extensions import root_set as root_set
     from livery.workshop._extensions import shipped_content as shipped_content
     from livery.workshop._extensions import workspace_root as workspace_root
+    from livery.workshop._footprint import Footprint as Footprint
+    from livery.workshop._footprint import ItemReadSet as ItemReadSet
+    from livery.workshop._footprint import PathTable as PathTable
+    from livery.workshop._footprint import PieceDigester as PieceDigester
+    from livery.workshop._footprint import dir_listing_digest as dir_listing_digest
+    from livery.workshop._footprint import tracked_repo_paths as tracked_repo_paths
     from livery.workshop._forge_config import ActiveForgeConfig as ActiveForgeConfig
     from livery.workshop._forge_config import ForgeConfigEntry as ForgeConfigEntry
     from livery.workshop._forge_config import (
@@ -355,6 +361,14 @@ if TYPE_CHECKING:
     )
     from livery.workshop._governance import (
         strip_security_warning_banner as strip_security_warning_banner,
+    )
+    from livery.workshop._graph import Delta as Delta
+    from livery.workshop._graph import ManifestEdge as ManifestEdge
+    from livery.workshop._graph import PartRule as PartRule
+    from livery.workshop._graph import RepositoryGraph as RepositoryGraph
+    from livery.workshop._graph import SubTarget as SubTarget
+    from livery.workshop._graph import (
+        build_repository_graph as build_repository_graph,
     )
     from livery.workshop._graph import order_topologically as order_topologically
     from livery.workshop._influence import Changes as Changes
@@ -428,7 +442,6 @@ if TYPE_CHECKING:
     )
     from livery.workshop._proved import BatchProvenance as BatchProvenance
     from livery.workshop._proved import Escape as Escape
-    from livery.workshop._proved import ItemReadSet as ItemReadSet
     from livery.workshop._proved import ItemSelection as ItemSelection
     from livery.workshop._proved import ProvedTree as ProvedTree
     from livery.workshop._proved import RanItems as RanItems
@@ -440,7 +453,6 @@ if TYPE_CHECKING:
     from livery.workshop._proved import base_proved as base_proved
     from livery.workshop._proved import clear_ratchet_series as clear_ratchet_series
     from livery.workshop._proved import detect_item_escapes as detect_item_escapes
-    from livery.workshop._proved import dir_listing_digest as dir_listing_digest
     from livery.workshop._proved import flaky_failing_units as flaky_failing_units
     from livery.workshop._proved import head_tree_id as head_tree_id
     from livery.workshop._proved import is_queue_branch as is_queue_branch
@@ -484,7 +496,6 @@ if TYPE_CHECKING:
     from livery.workshop._proved import (
         stamp_batch_proved_trees as stamp_batch_proved_trees,
     )
-    from livery.workshop._proved import tracked_repo_paths as tracked_repo_paths
     from livery.workshop._proved import (
         unrecorded_fallback_fingerprint as unrecorded_fallback_fingerprint,
     )
@@ -534,6 +545,10 @@ if TYPE_CHECKING:
     from livery.workshop._queries import CURRENT_VERSION as CURRENT_VERSION
     from livery.workshop._queries import DISTRIBUTIONS as DISTRIBUTIONS
     from livery.workshop._queries import EXECUTABLES as EXECUTABLES
+    from livery.workshop._queries import GRAPH_MANIFEST_EDGES as GRAPH_MANIFEST_EDGES
+    from livery.workshop._queries import (
+        GRAPH_PIECE_DIGESTERS as GRAPH_PIECE_DIGESTERS,
+    )
     from livery.workshop._queries import JOB_BUILT_MEMBERS as JOB_BUILT_MEMBERS
     from livery.workshop._queries import MODULE_ROOTS as MODULE_ROOTS
     from livery.workshop._queries import PUBLIC_MODULES as PUBLIC_MODULES
@@ -616,7 +631,6 @@ if TYPE_CHECKING:
     from livery.workshop._release_store import (
         verify_manifest_ssh as verify_manifest_ssh,
     )
-    from livery.workshop._root_attribution import Delta as Delta
     from livery.workshop._runners import (
         DEFAULT_PLATFORM_RUNNERS as DEFAULT_PLATFORM_RUNNERS,
     )
@@ -806,6 +820,8 @@ __all__ = [
     "EXIT_TIMEOUT",
     "EXIT_UNREACHABLE",
     "GOVERNED_PATHS",
+    "GRAPH_MANIFEST_EDGES",
+    "GRAPH_PIECE_DIGESTERS",
     "HUMAN",
     "JOB_BUILT_MEMBERS",
     "LOCAL_FOLDER_PROVIDER",
@@ -883,6 +899,7 @@ __all__ = [
     "Edge",
     "Escape",
     "FollowTimedOut",
+    "Footprint",
     "ForgeConfigEntry",
     "ForgeUnreachable",
     "GovernanceContribution",
@@ -890,12 +907,16 @@ __all__ = [
     "ItemSelection",
     "JobWatch",
     "LegScope",
+    "ManifestEdge",
     "NarrowedPlan",
     "Neighbours",
     "Pace",
     "Package",
+    "PartRule",
+    "PathTable",
     "Pending",
     "PhaseContext",
+    "PieceDigester",
     "Proposal",
     "Prose",
     "ProvedTree",
@@ -910,12 +931,14 @@ __all__ = [
     "ReleaseNotes",
     "ReleasePlan",
     "ReleaseRegistry",
+    "RepositoryGraph",
     "RequirementWriter",
     "ResolvedDestination",
     "RunContext",
     "Shard",
     "ShardMarker",
     "SourceReferences",
+    "SubTarget",
     "SyncBranchHook",
     "TestRoute",
     "ToolReceipt",
@@ -942,6 +965,7 @@ __all__ = [
     "build_release",
     "build_release_dists",
     "build_release_manifest",
+    "build_repository_graph",
     "cancel_superseded_runs",
     "canonical",
     "canonical_extensions",
@@ -1245,7 +1269,7 @@ _EXPORTS: dict[str, str] = {
     "DeclaredLabel": "livery.workshop._governance",
     "DeclaredProtection": "livery.workshop._governance",
     "DegradedRunner": "livery.workshop._degrade",
-    "Delta": "livery.workshop._root_attribution",
+    "Delta": "livery.workshop._graph",
     "DeployPolicy": "livery.workshop._destinations",
     "DeployResult": "livery.workshop._destinations",
     "DestinationFieldSpec": "livery.workshop._destinations",
@@ -1270,7 +1294,17 @@ _EXPORTS: dict[str, str] = {
     "GOVERNED_PATHS": "livery.workshop._governance",
     "GovernanceContribution": "livery.workshop._governance",
     "HUMAN": "livery.workshop._prose",
-    "ItemReadSet": "livery.workshop._proved",
+    "Footprint": "livery.workshop._footprint",
+    "GRAPH_MANIFEST_EDGES": "livery.workshop._queries",
+    "GRAPH_PIECE_DIGESTERS": "livery.workshop._queries",
+    "ItemReadSet": "livery.workshop._footprint",
+    "ManifestEdge": "livery.workshop._graph",
+    "PartRule": "livery.workshop._graph",
+    "PathTable": "livery.workshop._footprint",
+    "PieceDigester": "livery.workshop._footprint",
+    "RepositoryGraph": "livery.workshop._graph",
+    "SubTarget": "livery.workshop._graph",
+    "build_repository_graph": "livery.workshop._graph",
     "ItemSelection": "livery.workshop._proved",
     "JOB_BUILT_MEMBERS": "livery.workshop._queries",
     "JobWatch": "livery.workshop._verdict",
@@ -1413,8 +1447,8 @@ _EXPORTS: dict[str, str] = {
     "deploy_destinations": "livery.workshop._destinations",
     "derive_version": "livery.workshop._versions",
     "detect_item_escapes": "livery.workshop._proved",
-    "dir_listing_digest": "livery.workshop._proved",
-    "tracked_repo_paths": "livery.workshop._proved",
+    "dir_listing_digest": "livery.workshop._footprint",
+    "tracked_repo_paths": "livery.workshop._footprint",
     "discover_packages": "livery.workshop._packages",
     "discover_release": "livery.workshop._publish",
     "distribution_of": "livery.workshop._extensions",

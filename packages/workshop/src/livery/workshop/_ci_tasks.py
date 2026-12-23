@@ -22,9 +22,9 @@ workflows. ``ci.run`` runs one job of a trigger
 that store (livery.workshop._metrics), ``ci.balance`` reads the
 same rows to predict each platform's wall at one to several shards
 and propose the counts (livery.workshop._balance), and
-``ci.footprint`` sums the same rows into runner-minutes per runner
+``ci.usage`` sums the same rows into runner-minutes per runner
 label, priced where GitHub would bill them
-(livery.workshop._footprint), ``ci.flaky`` lists flaky tests still
+(livery.workshop._usage), ``ci.flaky`` lists flaky tests still
 active on the current checkout from the proved record
 (livery.workshop._proved), and ``ci.narrowing`` reports per-item
 blast-radius, undeclared cross-package coupling, and branch diff
@@ -2902,14 +2902,14 @@ def _github_public(root: Path, repo: Repository) -> tuple[bool, str]:
     return not info.private, ""
 
 
-def footprint_flow(root: Path, repo: Repository, *, since: int) -> None:
+def usage_flow(root: Path, repo: Repository, *, since: int) -> None:
     """Print the window's runner-minutes by runner label; price them where GitHub would.
 
     Fails when the window holds no row, naming what writes one.
     """
     from livery.git import remote_snapshot
-    from livery.workshop._footprint import default_runner, footprint, price, render
     from livery.workshop._metrics import SERIES, read_tail_window
+    from livery.workshop._usage import default_runner, price, render, usage
 
     if since < 0:
         fail(f"--since={since} names no count of runs: 0 reads the whole window")
@@ -2936,7 +2936,7 @@ def footprint_flow(root: Path, repo: Repository, *, since: int) -> None:
             " writes one row per run; nothing to sum"
         )
     runner = default_runner(root)
-    summed = footprint(entries, default_runner=runner)
+    summed = usage(entries, default_runner=runner)
     for line in render(summed, default_runner=runner):
         print(line)
     public, why = _github_public(root, repo)
@@ -2947,8 +2947,8 @@ def footprint_flow(root: Path, repo: Repository, *, since: int) -> None:
             print(line)
 
 
-@ci.task(name="footprint", effect="query")
-def ci_footprint(
+@ci.task(name="usage", effect="query")
+def ci_usage(
     since: Annotated[int, doc("the newest runs read; 0 reads the whole window")] = 0,
 ) -> None:
     """Sum the window's runner-minutes by runner label; price them where GitHub would.
@@ -2976,7 +2976,7 @@ def ci_footprint(
     forge writes one.
     """
     repo, root = _resolved()
-    footprint_flow(root, repo, since=since)
+    usage_flow(root, repo, since=since)
 
 
 def _flaky_data(

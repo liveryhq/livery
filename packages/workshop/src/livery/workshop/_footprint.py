@@ -1,302 +1,703 @@
-"""The runner footprint: the runner-minutes the metrics window holds, by runner label.
+"""The unit execution footprint: what one unit read, probed, listed, ran, or wrote.
 
-What ``fm ci.footprint`` prints. Each row of the ``metrics`` series
-([livery.workshop._metrics.SERIES][]) is one run with the forge's wall
-time of every job. A job whose display name lists its matrix, ``check
-(macos-latest, 3.14)`` or ``check (windows-latest, 3.14, 2of4)``, ran
-on the runner the first item names; every other job (the gate job, the
-docs build, the release jobs, the matrix picker) ran on the first
-runner ``[ci] runners`` names, where the workflow places them. The
-folded row of a platform's shards is left out: the forge never ran it,
-and the shards' own rows carry the minutes. A job without a wall time,
-still running when the gate job collected or never started, is counted
-apart and priced as nothing.
+Single home for `Footprint` construction, path normalization, integer-indexed
+`PathTable` storage, sub-file `(path, piece)` digesting via `PieceDigester`,
+canonical directory-listing digests, compact v2 serialization (with seamless v1
+compatibility), static-reach containment checks (`inside`), and on-disk
+matching (`footprint_matches`).
 
-The price is GitHub's, for the standard runners of a private
-repository; `fm ci.footprint` decides when to print it. A public
-repository on GitHub is not billed for them, so the price says what
-the same minutes would cost a private one.
+Language-neutral: extensions supply raw observed paths/pieces (for example a
+test observer hook or a compiler depfile reader) and piece digesters through
+the `graph.piece-digesters` query.
 """
 
 from __future__ import annotations
 
-import re
-from collections import defaultdict
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from datetime import datetime
+import hashlib
+import json
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
-from livery.workshop._contract import load_contract
+from livery import git
 
-#: GitHub's rates in USD per minute for the standard runners of a
-#: private repository, by the class a runner label names: Linux
-#: 2-core, Windows 2-core, macOS 4-core (M1), as the page
-#: https://docs.github.com/en/billing/reference/actions-runner-pricing
-#: lists them. Larger runners cost more per minute and are not priced
-#: here; a public repository is not billed for standard runners at all.
-RATES: Mapping[str, float] = {"linux": 0.006, "windows": 0.010, "macos": 0.062}
+#: Compact batch/blob schema version for integer-indexed footprints.
+FOOTPRINT_V2_SCHEMA = 2
 
-#: The page the rates come from, printed under the price.
-SOURCE = "https://docs.github.com/en/billing/reference/actions-runner-pricing"
+#: Ephemeral VCS, cache, build, and profile directory/file names ignored when
+#: untracked inside directory-listing digests.
+_IGNORED_ENTRIES: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".workshop",
+        ".venv",
+        "__pycache__",
+        ".DS_Store",
+        "fm-gate.json",
+        "htmlcov",
+        "dist",
+        "build",
+        "site",
+        "node_modules",
+    }
+)
 
-#: The two kinds a line sums: the check matrix's legs, and every other job.
-LEGS = "check legs"
-OTHER = "other jobs"
 
-#: A matrix job's display name: the job, then its runner first inside
-#: the parentheses, then at least one more item (the Python, a shard).
-_MATRIX = re.compile(r"^[^ (]+ \((?P<runner>[^,)]+), [^)]+\)$")
+def normalize_relpath(raw: str) -> str:
+    """Normalise a relative path without stripping leading dots from dotfiles."""
+    norm = raw.replace("\\", "/")
+    while norm.startswith(("./", "/")):
+        norm = norm[2:] if norm.startswith("./") else norm[1:]
+    return "" if norm == "." else norm
 
 
-@dataclass(frozen=True)
-class Line:
-    """The jobs and minutes of one kind on one runner label.
+def file_digest(root: Path, relative: str) -> str:
+    """SHA-256 hex digest of *relative* under *root*, or ``missing``/``unreadable``."""
+    path = root / relative
+    if not path.is_file():
+        return "missing"
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return "unreadable"
 
-    Attributes:
-        label: The runner label, ``macos-latest``.
-        kind: `LEGS` for the check matrix's legs, `OTHER` for every
-            other job, counted on the first runner ``[ci] runners``
-            names.
-        jobs: How many jobs with a wall time the line sums.
-        minutes: Their summed wall time in minutes.
+
+class PieceDigester(Protocol):
+    """Compute a deterministic digest for one named *piece* of a file."""
+
+    def __call__(self, root: Path, path: str, piece: str, content: bytes, /) -> str:
+        """Return a hex digest for ``(path, piece)`` given raw *content* bytes."""
+        ...
+
+
+def digest_piece(
+    root: Path,
+    path: str,
+    piece: str = "",
+    *,
+    content: bytes | None = None,
+    digesters: Mapping[str, PieceDigester] = {},
+) -> str:
+    """Return the digest of ``(path, piece)`` under *root*.
+
+    For an empty *piece*, hashes the raw file bytes. Otherwise dispatches to a
+    registered `PieceDigester` matching the path's exact basename first, then
+    its suffix; falls back to the whole-file digest when no digester claims the
+    path. Returns ``missing`` when the file does not exist and *content* is not
+    given, or ``unreadable`` when reading fails.
     """
+    norm = normalize_relpath(path)
+    if content is None:
+        target = root / norm
+        if not target.is_file():
+            return "missing"
+        try:
+            content = target.read_bytes()
+        except OSError:
+            return "unreadable"
+    if not piece:
+        return hashlib.sha256(content).hexdigest()
+    basename = norm.rsplit("/", 1)[-1]
+    digester = digesters.get(basename)
+    if digester is None and "." in basename:
+        suffix = "." + basename.rsplit(".", 1)[1]
+        digester = digesters.get(suffix)
+    if digester is None:
+        return hashlib.sha256(content).hexdigest()
+    return digester(root, norm, piece, content)
 
-    label: str
-    kind: str
-    jobs: int
-    minutes: float
 
-    @property
-    def runner_class(self) -> str:
-        """The class the label names, a key of `RATES`; empty for none."""
-        return runner_class(self.label)
+class PathTable:
+    """Bidirectional repository-relative POSIX path <-> integer ID table."""
 
-    @property
-    def usd(self) -> float | None:
-        """The line's minutes at the class's rate; None for a label of no class."""
-        rate = RATES.get(self.runner_class)
-        return None if rate is None else self.minutes * rate
+    def __init__(self, paths: Iterable[str] = ()) -> None:
+        self._paths: list[str] = []
+        self._ids: dict[str, int] = {}
+        for path in paths:
+            self.intern(path)
+
+    def __len__(self) -> int:
+        return len(self._paths)
+
+    def __contains__(self, path: object) -> bool:
+        return isinstance(path, str) and normalize_relpath(path) in self._ids
+
+    def intern(self, path: str) -> int:
+        """Return the compact integer ID for *path*, assigning one if new."""
+        norm = normalize_relpath(path)
+        existing = self._ids.get(norm)
+        if existing is not None:
+            return existing
+        idx = len(self._paths)
+        self._paths.append(norm)
+        self._ids[norm] = idx
+        return idx
+
+    def path_of(self, idx: int) -> str:
+        """Return the normalized path stored at *idx*."""
+        return self._paths[idx]
+
+    def get_id(self, path: str) -> int | None:
+        """Return the ID for *path* if interned, else ``None``."""
+        return self._ids.get(normalize_relpath(path))
+
+    def to_list(self) -> list[str]:
+        """Serialize the table as an ordered list of paths."""
+        return list(self._paths)
+
+    @classmethod
+    def from_list(cls, paths: Sequence[str]) -> PathTable:
+        """Reconstruct a `PathTable` preserving exact index order."""
+        return cls(paths)
 
 
 @dataclass(frozen=True)
 class Footprint:
-    """The runner-minutes of a window of runs, by runner label and kind.
+    """What one unit read, probed, listed, executed, or wrote while running.
 
-    Attributes:
-        runs: How many runs the window holds.
-        first_day: The day of the oldest run, ISO; empty when no run
-            says when it was created.
-        last_day: The day of the newest run, ISO; empty likewise.
-        span_days: The days from the oldest run to the newest, at
-            least one: the rate per 30 days divides by it.
-        lines: One per runner label and kind, by label then kind.
-        untimed: The jobs without a wall time, counted apart.
+    Language-agnostic: attaches to test items, benchmarks, or build targets.
     """
 
-    runs: int
-    first_day: str
-    last_day: str
-    span_days: float
-    lines: tuple[Line, ...]
-    untimed: int
+    files: Mapping[str, str] = field(default_factory=dict)
+    absent: tuple[str, ...] = ()
+    dirs: Mapping[str, str] = field(default_factory=dict)
+    dists: Mapping[str, str] = field(default_factory=dict)
+    native_tools: tuple[str, ...] = ()
+    native_tool_versions: Mapping[str, str] = field(default_factory=dict)
+    unrecorded: bool = False
+    fallback_fingerprint: str = ""
+    pieces: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    writes: tuple[str, ...] = ()
 
-    @property
-    def jobs(self) -> int:
-        """Every job the window holds, the ones without a wall time included."""
-        return sum(line.jobs for line in self.lines) + self.untimed
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a canonical JSON-compatible v1-compatible dictionary.
 
-    @property
-    def minutes(self) -> float:
-        """The summed runner-minutes."""
-        return sum(line.minutes for line in self.lines)
+        Omits ``pieces`` and ``writes`` when empty so existing v1 fingerprints
+        stay byte-identical.
+        """
+        out: dict[str, Any] = {
+            "absent": sorted(self.absent),
+            "dirs": dict(sorted(self.dirs.items())),
+            "dists": dict(sorted(self.dists.items())),
+            "files": dict(sorted(self.files.items())),
+            "native-tools": sorted(self.native_tools),
+            "unrecorded": self.unrecorded,
+        }
+        if self.native_tool_versions:
+            out["native-tool-versions"] = dict(
+                sorted(self.native_tool_versions.items())
+            )
+        if self.fallback_fingerprint:
+            out["fallback-fingerprint"] = self.fallback_fingerprint
+        if self.pieces:
+            out["pieces"] = [
+                [path, piece, digest]
+                for (path, piece), digest in sorted(self.pieces.items())
+            ]
+        if self.writes:
+            out["writes"] = sorted(self.writes)
+        return out
 
-    @property
-    def usd(self) -> float:
-        """The priced lines' USD; a label of no class adds nothing."""
-        return sum(line.usd or 0.0 for line in self.lines)
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Footprint:
+        """Deserialize from a canonical v1 dictionary payload."""
+        raw_files = data.get("files")
+        raw_dirs = data.get("dirs")
+        raw_dists = data.get("dists")
+        raw_absent = data.get("absent")
+        raw_tools = data.get("native-tools")
+        raw_tool_versions = data.get("native-tool-versions")
+        raw_pieces = data.get("pieces")
+        raw_writes = data.get("writes")
+        parsed_pieces: dict[tuple[str, str], str] = {}
+        if isinstance(raw_pieces, list):
+            for item in raw_pieces:
+                if isinstance(item, list) and len(item) == 3:
+                    parsed_pieces[(str(item[0]), str(item[1]))] = str(item[2])
+        return cls(
+            files={str(k): str(v) for k, v in raw_files.items()}
+            if isinstance(raw_files, Mapping)
+            else {},
+            absent=tuple(sorted(str(item) for item in raw_absent))
+            if isinstance(raw_absent, list)
+            else (),
+            dirs={str(k): str(v) for k, v in raw_dirs.items()}
+            if isinstance(raw_dirs, Mapping)
+            else {},
+            dists={str(k): str(v) for k, v in raw_dists.items()}
+            if isinstance(raw_dists, Mapping)
+            else {},
+            native_tools=tuple(sorted(str(item) for item in raw_tools))
+            if isinstance(raw_tools, list)
+            else (),
+            native_tool_versions={str(k): str(v) for k, v in raw_tool_versions.items()}
+            if isinstance(raw_tool_versions, Mapping)
+            else {},
+            unrecorded=bool(data.get("unrecorded", False)),
+            fallback_fingerprint=str(data.get("fallback-fingerprint", "")),
+            pieces=parsed_pieces,
+            writes=tuple(sorted(str(item) for item in raw_writes))
+            if isinstance(raw_writes, list)
+            else (),
+        )
 
-    @property
-    def unpriced(self) -> tuple[Line, ...]:
-        """The lines whose label names no class."""
-        return tuple(line for line in self.lines if line.usd is None)
+    def to_compact_dict(self) -> dict[str, Any]:
+        """Serialize this footprint using the compact integer-indexed v2 layout."""
+        batch = encode_footprints_v2({"": self})
+        return {
+            "schema": FOOTPRINT_V2_SCHEMA,
+            "paths": batch["paths"],
+            "digests": batch["digests"],
+            "pieces": batch["pieces"],
+            "entry": batch["entries"][""],
+        }
 
-    def per_30_days(self, value: float) -> float:
-        """*value*, a total over the window, as a rate per 30 days."""
-        return value * 30.0 / self.span_days
+    @classmethod
+    def from_compact_dict(cls, data: Mapping[str, Any]) -> Footprint:
+        """Deserialize a single-footprint compact v2 payload."""
+        decoded = decode_footprints_v2(
+            {
+                "schema": data["schema"],
+                "paths": data["paths"],
+                "digests": data["digests"],
+                "pieces": data["pieces"],
+                "entries": {"": data["entry"]},
+            }
+        )
+        return decoded[""]
 
+    def fingerprint(self) -> str:
+        """Deterministic SHA-256 hex digest of this footprint.
 
-def runner_class(label: str) -> str:
-    """The class *label* names: ``linux``, ``windows``, ``macos``, or empty.
-
-    By substring of the lowercased label: ``ubuntu`` or ``linux`` is
-    linux, ``windows`` is windows, ``macos`` is macos. A label naming
-    none, a self-hosted runner's say, is empty, and prices as nothing.
-    """
-    lowered = label.lower()
-    if "ubuntu" in lowered or "linux" in lowered:
-        return "linux"
-    if "windows" in lowered:
-        return "windows"
-    if "macos" in lowered:
-        return "macos"
-    return ""
-
-
-def runner_of(display: str, *, default: str) -> tuple[str, str]:
-    """The runner label the job *display* ran on, and the kind of line it counts in.
-
-    A matrix job, ``check (macos-latest, 3.14)`` or ``check
-    (windows-latest, 3.14, 2of4)``, ran on the first item in its
-    parentheses and counts as `LEGS`. Every other display name ran on
-    *default* and counts as `OTHER`.
-    """
-    matched = _MATRIX.match(display)
-    if matched is None:
-        return default, OTHER
-    return matched["runner"].strip(), LEGS
-
-
-def _folded(row: Mapping[str, Any]) -> bool:
-    """Whether *row* is a fold's own row: its ``shard`` lists the shards."""
-    shard = row.get("shard")
-    return isinstance(shard, Mapping) and "shards" in shard
+        Unrecorded footprints key on ``unrecorded`` and
+        ``fallback-fingerprint`` alone, ignoring partial fields captured before
+        observation was lost.
+        """
+        payload: dict[str, Any] = (
+            {
+                "fallback-fingerprint": self.fallback_fingerprint,
+                "unrecorded": True,
+            }
+            if self.unrecorded
+            else self.to_dict()
+        )
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _moment(entry: Mapping[str, Any]) -> datetime | None:
-    stamp = str(entry.get("created_at") or entry.get("when") or "")
-    if not stamp:
+#: Compatibility alias for callers still naming `ItemReadSet`.
+ItemReadSet = Footprint
+
+
+def _intern_value(value: str, items: list[str], index: dict[str, int]) -> int:
+    existing = index.get(value)
+    if existing is not None:
+        return existing
+    idx = len(items)
+    items.append(value)
+    index[value] = idx
+    return idx
+
+
+def encode_footprints_v2(
+    footprints: Mapping[str, Footprint],
+    *,
+    table: PathTable | None = None,
+) -> dict[str, Any]:
+    """Encode multiple footprints with shared path, digest, and piece tables."""
+    paths = PathTable(table.to_list()) if table is not None else PathTable()
+    digests: list[str] = []
+    digest_ids: dict[str, int] = {}
+    piece_names: list[str] = []
+    piece_ids: dict[str, int] = {}
+
+    entries: dict[str, dict[str, Any]] = {}
+    for key in sorted(footprints):
+        fp = footprints[key]
+        entry: dict[str, Any] = {}
+        if fp.files:
+            entry["f"] = [
+                [paths.intern(path), _intern_value(digest, digests, digest_ids)]
+                for path, digest in sorted(fp.files.items())
+            ]
+        if fp.absent:
+            entry["a"] = [paths.intern(path) for path in sorted(fp.absent)]
+        if fp.dirs:
+            entry["d"] = [
+                [paths.intern(path), _intern_value(digest, digests, digest_ids)]
+                for path, digest in sorted(fp.dirs.items())
+            ]
+        if fp.dists:
+            entry["x"] = dict(sorted(fp.dists.items()))
+        if fp.native_tools:
+            entry["t"] = sorted(fp.native_tools)
+        if fp.native_tool_versions:
+            entry["tv"] = dict(sorted(fp.native_tool_versions.items()))
+        if fp.unrecorded:
+            entry["u"] = True
+        if fp.fallback_fingerprint:
+            entry["ff"] = _intern_value(fp.fallback_fingerprint, digests, digest_ids)
+        if fp.pieces:
+            entry["p"] = [
+                [
+                    paths.intern(path),
+                    _intern_value(piece, piece_names, piece_ids),
+                    _intern_value(digest, digests, digest_ids),
+                ]
+                for (path, piece), digest in sorted(fp.pieces.items())
+            ]
+        if fp.writes:
+            entry["w"] = [paths.intern(path) for path in sorted(fp.writes)]
+        entries[key] = entry
+
+    return {
+        "schema": FOOTPRINT_V2_SCHEMA,
+        "paths": paths.to_list(),
+        "digests": digests,
+        "pieces": piece_names,
+        "entries": entries,
+    }
+
+
+def decode_footprints_v2(data: Mapping[str, Any]) -> dict[str, Footprint]:
+    """Decode a v2 compact footprint batch produced by `encode_footprints_v2`."""
+    schema = data.get("schema")
+    if schema != FOOTPRINT_V2_SCHEMA:
+        raise ValueError(
+            f"unsupported footprint schema {schema!r}; expected {FOOTPRINT_V2_SCHEMA}"
+        )
+    paths = [str(p) for p in data["paths"]]
+    digests = [str(d) for d in data["digests"]]
+    piece_names = [str(n) for n in data.get("pieces", ())]
+    raw_entries = data["entries"]
+    out: dict[str, Footprint] = {}
+    for key, entry in raw_entries.items():
+        files = {paths[int(p)]: digests[int(d)] for p, d in entry.get("f", ())}
+        absent = tuple(sorted(paths[int(p)] for p in entry.get("a", ())))
+        dirs = {paths[int(p)]: digests[int(d)] for p, d in entry.get("d", ())}
+        raw_dists = entry.get("x")
+        dists = (
+            {str(k): str(v) for k, v in raw_dists.items()}
+            if isinstance(raw_dists, Mapping)
+            else {}
+        )
+        tools = tuple(sorted(str(t) for t in entry.get("t", ())))
+        raw_tv = entry.get("tv")
+        tool_versions = (
+            {str(k): str(v) for k, v in raw_tv.items()}
+            if isinstance(raw_tv, Mapping)
+            else {}
+        )
+        unrecorded = bool(entry.get("u", False))
+        ff_idx = entry.get("ff")
+        fallback_fp = digests[int(ff_idx)] if ff_idx is not None else ""
+        pieces = {
+            (paths[int(p)], piece_names[int(n)]): digests[int(d)]
+            for p, n, d in entry.get("p", ())
+        }
+        writes = tuple(sorted(paths[int(p)] for p in entry.get("w", ())))
+        out[str(key)] = Footprint(
+            files=files,
+            absent=absent,
+            dirs=dirs,
+            dists=dists,
+            native_tools=tools,
+            native_tool_versions=tool_versions,
+            unrecorded=unrecorded,
+            fallback_fingerprint=fallback_fp,
+            pieces=pieces,
+            writes=writes,
+        )
+    return out
+
+
+def decode_footprint_blob(data: Mapping[str, Any]) -> Footprint:
+    """Decode either a v1 `to_dict()` blob or a compact v2 single-footprint blob."""
+    if data.get("schema") == FOOTPRINT_V2_SCHEMA and "entry" in data:
+        return Footprint.from_compact_dict(data)
+    return Footprint.from_dict(data)
+
+
+def _is_ignored_dir_entry(name: str) -> bool:
+    """Whether *name* is an ephemeral VCS, cache, build, or profile entry."""
+    return (
+        name in _IGNORED_ENTRIES
+        or (name.startswith(".") and name.endswith("_cache"))
+        or name == ".coverage"
+        or name.startswith(".coverage.")
+        or name.startswith("fm-profile")
+    )
+
+
+_TRACKED_CACHE: dict[
+    Path, tuple[tuple[int, int, int], frozenset[str], frozenset[str]]
+] = {}
+
+
+def _git_index_stamp(root: Path) -> tuple[int, int, int] | None:
+    """Cache stamp ``(ino, mtime_ns, size)`` for *root*'s git index, or ``None``."""
+    dot_git = root / ".git"
+    if dot_git.is_dir():
+        index = dot_git / "index"
+    elif dot_git.is_file():
+        try:
+            text = dot_git.read_text("utf-8").strip()
+        except OSError:
+            return None
+        if not text.startswith("gitdir:"):
+            return None
+        raw_dir = text.partition(":")[2].strip()
+        gitdir = Path(raw_dir)
+        if not gitdir.is_absolute():
+            gitdir = (root / gitdir).resolve()
+        index = gitdir / "index"
+    else:
         return None
     try:
-        return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-    except ValueError:
+        st = index.stat()
+    except OSError:
         return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
 
 
-def footprint(
-    entries: Sequence[Mapping[str, Any]], *, default_runner: str
-) -> Footprint:
-    """Sum the runner-minutes of *entries*, the rows of a window of runs.
+def _ancestor_dirs(paths: Iterable[str]) -> frozenset[str]:
+    """All non-empty POSIX ancestor directory paths of *paths*."""
+    dirs: set[str] = set()
+    for rel in paths:
+        cur = rel.rpartition("/")[0]
+        while cur and cur not in dirs:
+            dirs.add(cur)
+            cur = cur.rpartition("/")[0]
+    return frozenset(dirs)
 
-    Every job of every row is counted on one runner label, as
-    `runner_of` attributes it with *default_runner*; a fold's own row
-    is left out, since the shards' rows carry its minutes. A job whose
-    ``wall_ms`` is no number is counted apart. The span is from the
-    oldest row's creation to the newest, at least one day; a row that
-    says no moment is left out of it.
+
+def tracked_repo_paths(root: Path) -> tuple[frozenset[str], frozenset[str]]:
+    """Return ``(tracked_files, tracked_dirs)`` for git repo *root*.
+
+    Returns empty sets when *root* is not a git repository or ``git ls-files``
+    cannot run. Cached per resolved root and git index stat stamp.
     """
-    jobs: dict[tuple[str, str], int] = defaultdict(int)
-    minutes: dict[tuple[str, str], float] = defaultdict(float)
-    untimed = 0
-    for entry in entries:
-        rows = entry.get("jobs")
-        if not isinstance(rows, Mapping):
+    if not (root / ".git").exists():
+        return frozenset(), frozenset()
+    resolved = root.resolve()
+    stamp = _git_index_stamp(resolved)
+    if stamp is not None:
+        cached = _TRACKED_CACHE.get(resolved)
+        if cached is not None and cached[0] == stamp:
+            return cached[1], cached[2]
+    res = git.call(resolved, "ls-files", "-z", "--cached")
+    if res.code != 0:
+        return frozenset(), frozenset()
+    tracked_files = frozenset(
+        norm
+        for raw in res.stdout.split("\0")
+        if raw and (norm := normalize_relpath(raw))
+    )
+    tracked_dirs = _ancestor_dirs(tracked_files)
+    if stamp is not None:
+        if len(_TRACKED_CACHE) >= 64:
+            _TRACKED_CACHE.clear()
+        _TRACKED_CACHE[resolved] = (stamp, tracked_files, tracked_dirs)
+    return tracked_files, tracked_dirs
+
+
+def _gitignore_dir_names(root: Path) -> frozenset[str]:
+    """Simple directory-name patterns declared in *root*'s ``.gitignore``."""
+    gitignore = root / ".gitignore"
+    if not gitignore.is_file():
+        return frozenset()
+    try:
+        lines = gitignore.read_text("utf-8").splitlines()
+    except OSError:
+        return frozenset()
+    names: set[str] = set()
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith(("#", "!")) or not line.endswith("/"):
             continue
-        for display, row in rows.items():
-            if not isinstance(row, Mapping) or _folded(row):
-                continue
-            wall = row.get("wall_ms")
-            if not isinstance(wall, int | float):
-                untimed += 1
-                continue
-            key = runner_of(str(display), default=default_runner)
-            jobs[key] += 1
-            minutes[key] += float(wall) / 60_000.0
-    moments = sorted(m for m in (_moment(entry) for entry in entries) if m is not None)
-    first, last = (moments[0], moments[-1]) if moments else (None, None)
-    span = (last - first).total_seconds() / 86_400.0 if first and last else 0.0
-    return Footprint(
-        runs=len(entries),
-        first_day=first.date().isoformat() if first else "",
-        last_day=last.date().isoformat() if last else "",
-        span_days=max(1.0, span),
-        lines=tuple(
-            Line(label, kind, jobs[label, kind], minutes[label, kind])
-            for label, kind in sorted(jobs)
-        ),
-        untimed=untimed,
-    )
+        body = line.rstrip("/")
+        if "/" not in body and not any(ch in body for ch in "*?["):
+            names.add(body)
+        elif "/**/" in body:
+            tail = body.rsplit("/**/", 1)[1]
+            if tail and "/" not in tail and not any(ch in tail for ch in "*?["):
+                names.add(tail)
+    return frozenset(names)
 
 
-def default_runner(root: Path) -> str:
-    """The first runner the root contract's ``[ci] runners`` names.
+def dir_listing_digest(
+    root: Path,
+    relative: str,
+    *,
+    tracked: Collection[str] | None = None,
+) -> str:
+    """SHA-256 of sorted direct entry names under ``root / relative``.
 
-    ``ubuntu-latest`` when the contract names none, as the workflow
-    renders it.
+    Drops only untracked ephemeral/ignored entries; tracked files and
+    directories containing tracked files are always retained.
     """
-    ci = load_contract(root / "workshop.toml").get("ci") or {}
-    runners = [str(runner) for runner in ci.get("runners") or ["ubuntu-latest"]]
-    return runners[0]
-
-
-def render(summed: Footprint, *, default_runner: str) -> list[str]:
-    """The footprint as ``fm ci.footprint`` prints it: the window, a table, the rate.
-
-    The window line gives the runs, the days and the span. One table
-    line per runner label and kind, the total, and a line for the
-    jobs without a wall time when there are any. Then the minutes per
-    30 days from the span.
-    """
-    days = (
-        f", {summed.first_day} to {summed.last_day}"
-        if summed.first_day and summed.last_day
-        else ""
-    )
-    lines = [
-        f"  {summed.runs} run(s) in the window{days}, {summed.span_days:.1f} day(s);"
-        f" {summed.jobs} job(s)",
-        f"  a job outside the check matrix is counted on {default_runner}, the first"
-        " of [ci] runners, where the workflow places it",
-        f"  {'label':<24} {'kind':<12} {'jobs':>6} {'minutes':>9}",
-    ]
-    lines.extend(
-        f"  {line.label:<24} {line.kind:<12} {line.jobs:>6} {line.minutes:>9.1f}"
-        for line in summed.lines
-    )
-    timed = summed.jobs - summed.untimed
-    lines.append(f"  {'total':<24} {'':<12} {timed:>6} {summed.minutes:>9.1f}")
-    if summed.untimed:
-        lines.append(
-            f"  {'no wall time':<24} {'':<12} {summed.untimed:>6} {'-':>9}   still"
-            " running when the gate job collected, or never started"
+    norm_rel = normalize_relpath(relative)
+    target = root if not norm_rel else root / norm_rel
+    if not target.is_dir():
+        return "missing"
+    if tracked is not None:
+        tracked_files = frozenset(
+            norm for raw in tracked if raw and (norm := normalize_relpath(raw))
         )
-    lines.append(
-        f"  rate: {summed.per_30_days(summed.minutes):.0f} minutes per 30 days"
-    )
-    return lines
+        tracked_dirs = _ancestor_dirs(tracked_files)
+    else:
+        tracked_files, tracked_dirs = tracked_repo_paths(root)
+    extra_ignored = _gitignore_dir_names(root)
+    try:
+        names: list[str] = []
+        for entry in target.iterdir():
+            name = entry.name
+            entry_rel = name if not norm_rel else f"{norm_rel}/{name}"
+            if (
+                entry_rel in tracked_files
+                or entry_rel in tracked_dirs
+                or (not _is_ignored_dir_entry(name) and name not in extra_ignored)
+            ):
+                names.append(name)
+        names.sort()
+    except OSError:
+        return "unreadable"
+    return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
 
 
-def price(summed: Footprint) -> list[str]:
-    """The footprint priced at GitHub's rates for a private repository, as printed.
+def inside(
+    footprint: Footprint,
+    reach_nodes: Collection[str],
+    locate: Callable[[str], str | None],
+) -> tuple[bool, tuple[str, ...]]:
+    """Verify every path in *footprint* locates to a node inside *reach_nodes*.
 
-    Only for a public repository on GitHub, which is not billed for
-    standard runners: the table says what the same minutes would cost
-    a private one, one line per runner label and kind at its class's
-    rate, a label of no class named as unpriced, then the total, the
-    USD per 30 days, and the source page.
+    Returns ``(ok, violations)`` where *violations* is the sorted tuple of
+    out-of-reach repository-relative paths. The repository root directory
+    listing (``""``) is allowed only when the owning unit explicitly holds the
+    root config node or passes it in *reach_nodes*.
     """
-    lines = [
-        "  a public repository on GitHub is not billed for standard runners; the"
-        " same minutes on a private one, at GitHub's rates:",
-        f"  {'label':<24} {'kind':<12} {'class':<8} {'USD/min':>8} {'USD':>9}",
-    ]
-    for line in summed.lines:
-        usd = line.usd
-        if usd is None:
-            lines.append(
-                f"  {line.label:<24} {line.kind:<12} unpriced: the label names no"
-                " class (ubuntu or linux, windows, macos)"
+    checked: set[str] = set()
+    checked.update(footprint.files)
+    checked.update(path for path, _piece in footprint.pieces)
+    checked.update(footprint.absent)
+    for dir_path in footprint.dirs:
+        if dir_path:
+            checked.add(dir_path)
+    violations: list[str] = []
+    for raw_path in sorted(checked):
+        norm = normalize_relpath(raw_path)
+        owner = locate(norm)
+        if owner is None or owner not in reach_nodes:
+            violations.append(norm)
+    return (not violations, tuple(violations))
+
+
+def footprint_matches_cached(
+    footprint: Footprint,
+    root: Path,
+    *,
+    file_cache: dict[str, str],
+    dir_cache: dict[str, str],
+    piece_cache: dict[tuple[str, str], str] | None = None,
+    digesters: Mapping[str, PieceDigester] = {},
+    installed_dists: Mapping[str, str] | None = None,
+    installed_dists_loader: Callable[[], Mapping[str, str]] | None = None,
+    tool_versions: Mapping[str, str] | None = None,
+    tool_versions_loader: Callable[[Path], Mapping[str, str]] | None = None,
+    tool_lookup: Callable[[str, Mapping[str, str]], str] | None = None,
+    check_missing_dists: bool = True,
+    unrecorded_check: Callable[[Footprint], tuple[bool, str]] | None = None,
+) -> tuple[bool, str]:
+    """Check whether *footprint* still matches *root* on disk.
+
+    Returns ``(True, "")`` when every recorded file, piece, absent path,
+    directory listing, distribution version, and native tool version matches;
+    otherwise returns ``(False, first_mismatch)``.
+    """
+    if footprint.unrecorded:
+        if unrecorded_check is not None:
+            return unrecorded_check(footprint)
+        return False, "unrecorded (child lost observer hook)"
+    for path, expected in sorted(footprint.files.items()):
+        actual = file_cache.get(path)
+        if actual is None:
+            actual = file_digest(root, path)
+            file_cache[path] = actual
+        if actual != expected:
+            return False, path
+    if footprint.pieces:
+        p_cache = {} if piece_cache is None else piece_cache
+        for (path, piece), expected in sorted(footprint.pieces.items()):
+            key = (path, piece)
+            actual_piece = p_cache.get(key)
+            if actual_piece is None:
+                actual_piece = digest_piece(root, path, piece, digesters=digesters)
+                p_cache[key] = actual_piece
+            if actual_piece != expected:
+                return False, f"{path}#{piece}"
+    for path in sorted(footprint.absent):
+        if (root / path).exists():
+            return False, path
+    for dir_path, expected in sorted(footprint.dirs.items()):
+        actual_dir = dir_cache.get(dir_path)
+        if actual_dir is None:
+            actual_dir = dir_listing_digest(root, dir_path)
+            dir_cache[dir_path] = actual_dir
+        if actual_dir != expected:
+            return False, dir_path
+    if footprint.dists:
+        versions = (
+            installed_dists
+            if installed_dists is not None
+            else (
+                installed_dists_loader() if installed_dists_loader is not None else {}
             )
-            continue
-        lines.append(
-            f"  {line.label:<24} {line.kind:<12} {line.runner_class:<8}"
-            f" {RATES[line.runner_class]:>8.3f} {usd:>9.2f}"
         )
-    lines.append(f"  {'total':<24} {'':<12} {'':<8} {'':>8} {summed.usd:>9.2f}")
-    lines.append(
-        f"  rate: {summed.per_30_days(summed.usd):.2f} USD per 30 days; larger"
-        " runners cost more per minute"
+        for dist, expected in sorted(footprint.dists.items()):
+            actual_ver = versions.get(dist, "")
+            if not actual_ver and not check_missing_dists:
+                continue
+            if actual_ver != expected:
+                return False, f"dist:{dist}"
+    if footprint.native_tools or footprint.native_tool_versions:
+        current_tools = (
+            tool_versions
+            if tool_versions is not None
+            else (
+                tool_versions_loader(root) if tool_versions_loader is not None else {}
+            )
+        )
+        for tool in sorted(
+            set(footprint.native_tools) | set(footprint.native_tool_versions)
+        ):
+            expected_tool = footprint.native_tool_versions.get(tool, "")
+            actual_tool = (
+                tool_lookup(tool, current_tools)
+                if tool_lookup is not None
+                else current_tools.get(tool, "")
+            )
+            if actual_tool != expected_tool:
+                return False, f"tool:{tool}"
+    return True, ""
+
+
+def footprint_matches(
+    footprint: Footprint,
+    root: Path,
+    *,
+    digesters: Mapping[str, PieceDigester] = {},
+    installed_dists: Mapping[str, str] | None = None,
+    tool_versions: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Uncached convenience wrapper around `footprint_matches_cached`."""
+    return footprint_matches_cached(
+        footprint,
+        root,
+        file_cache={},
+        dir_cache={},
+        digesters=digesters,
+        installed_dists=installed_dists,
+        tool_versions=tool_versions,
     )
-    lines.append(f"  source: {SOURCE}")
-    return lines

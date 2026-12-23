@@ -12,6 +12,7 @@ from livery import git
 from livery.footman import Failed
 from livery.workshop import _proved, _store_tasks
 from livery.workshop._ci_context import RunContext
+from livery.workshop._footprint import file_digest
 from livery.workshop._packages import _validate_test_selection, discover_packages
 
 _ENV = {
@@ -169,8 +170,8 @@ def test_escape_record_blocks_package_until_contract_or_item_changes(
         audit_sha="2" * 40,
         audit_run="91",
         leg="check-ubuntu-latest-3.14",
-        contract_digest=_proved._file_digest(clone, "packages/demo/workshop.toml"),
-        item_digest=_proved._file_digest(clone, "packages/demo/tests/test_demo.py"),
+        contract_digest=file_digest(clone, "packages/demo/workshop.toml"),
+        item_digest=file_digest(clone, "packages/demo/tests/test_demo.py"),
         when="2026-12-04T05:00:00+00:00",
     )
     assert _proved.record_escapes(clone, [esc], local=True, store=store) == ""

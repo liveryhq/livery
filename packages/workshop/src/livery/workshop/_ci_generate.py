@@ -1187,7 +1187,7 @@ def _uv_external_hash(root: Path | None) -> str:
     lock_file = root / "uv.lock"
     if not lock_file.is_file():
         return ""
-    from livery.workshop._root_attribution import uv_external_lock_hash
+    from livery.workshop._graph import uv_external_lock_hash
 
     try:
         return uv_external_lock_hash(lock_file.read_text(encoding="utf-8"))
@@ -1670,10 +1670,8 @@ def _destination_watch_paths(
                 ]
             )
         elif norm or dest.build_task:
+            from livery.workshop._graph import owner_package_for_build_task
             from livery.workshop._packages import discover_packages
-            from livery.workshop._root_attribution import (
-                owner_package_for_build_task,
-            )
             from livery.workshop._triggers import _owner_buildable_package
 
             owner = _owner_buildable_package(root, norm) if norm else ""

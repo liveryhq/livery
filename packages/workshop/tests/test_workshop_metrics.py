@@ -2129,7 +2129,7 @@ def test_slimmed_metrics_rows_strip_shas_and_stay_readable_across_readers(
 ) -> None:
     """Slimmed rows drop redundant fields, strip 40-char SHAs, and stay readable."""
     from livery.forge._types import Job, Run
-    from livery.workshop import _balance, _footprint, _legs, _triggers
+    from livery.workshop import _balance, _legs, _triggers, _usage
 
     sha = "d" * 40
     run = _ci_context.RunContext("github", "3050", "push", "refs/heads/main", sha)
@@ -2253,11 +2253,11 @@ def test_slimmed_metrics_rows_strip_shas_and_stay_readable_across_readers(
         "Run actions/checkout"
     ]
 
-    # Readable across all consumers: balance, timings, footprint, legs, if-changed.
+    # Readable across all consumers: balance, timings, usage, legs, if-changed.
     assert len(_balance.readings([entry])) == 1
     assert "1 run(s), latest 3050" in "\n".join(_metrics.render(work))
-    fp = _footprint.footprint([entry], default_runner="ubuntu-latest")
-    assert fp.runs == 1 and fp.minutes > 0
+    used = _usage.usage([entry], default_runner="ubuntu-latest")
+    assert used.runs == 1 and used.minutes > 0
     assert ("ubuntu-latest", "3.14") in _legs._balance_readings(
         work, store=state_store(work), platforms=[("ubuntu-latest", "3.14")]
     )
@@ -2268,10 +2268,10 @@ def test_slimmed_metrics_rows_strip_shas_and_stay_readable_across_readers(
     )
 
 
-def test_read_tail_and_footprint_since_avoid_full_history_reads(
+def test_read_tail_and_usage_since_avoid_full_history_reads(
     work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """read_tail and footprint_flow(since=5) read only the newest tail via only=."""
+    """read_tail and usage_flow(since=5) read only the newest tail via only=."""
     from livery.workshop import _ci_tasks
 
     (work / "workshop.toml").write_text(
@@ -2334,7 +2334,7 @@ def test_read_tail_and_footprint_since_avoid_full_history_reads(
         ),
         (),
     )
-    _ci_tasks.footprint_flow(work, repo, since=5)
+    _ci_tasks.usage_flow(work, repo, since=5)
     out = capsys.readouterr().out
     assert "5 run(s) in the window" in out
     assert read_counts == [5]

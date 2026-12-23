@@ -46,9 +46,10 @@ if TYPE_CHECKING:
         QueryAnswers,
         Reference,
     )
+    from livery.workshop._footprint import PieceDigester
+    from livery.workshop._graph import Delta, ManifestEdge
     from livery.workshop._influence import Changes
     from livery.workshop._packages import Package, SourceReferences
-    from livery.workshop._root_attribution import Delta
     from livery.workshop._verdict import Verdict
 
 T = TypeVar("T")
@@ -696,6 +697,14 @@ SYNC_BRANCH_HOOK: Query[tuple[SyncBranchHook, ...]] = Query("sync.branch")
 
 #: Ecosystem workspace lockfile handlers managed alongside ``uv.lock``.
 WORKSPACE_LOCKS: Query[tuple[WorkspaceLock, ...]] = Query("workspace.locks")
+
+#: Sibling dependency edges extracted from a package's native manifests.
+GRAPH_MANIFEST_EDGES: Query[tuple[ManifestEdge, ...]] = Query("graph.manifest-edges")
+
+#: Sub-file piece digesters keyed by exact basename or suffix.
+GRAPH_PIECE_DIGESTERS: Query[Mapping[str, PieceDigester]] = Query(
+    "graph.piece-digesters"
+)
 
 
 def send_change(root: Path, request: ChangeRequest) -> ChangeResult:

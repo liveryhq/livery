@@ -5,10 +5,10 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from livery.workshop._graph import affected_from_paths, classify_pr_changes
-from livery.workshop._packages import discover_packages
-from livery.workshop._root_attribution import (
+from livery.workshop._graph import (
     Delta,
+    affected_from_paths,
+    classify_pr_changes,
     explained,
     lock_affected,
     owner_package_for_build_task,
@@ -16,6 +16,7 @@ from livery.workshop._root_attribution import (
     uv_external_lock_hash,
     workshop_toml_affected,
 )
+from livery.workshop._packages import discover_packages
 
 
 def _delta(*added: tuple[str, str]) -> Delta:

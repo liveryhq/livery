@@ -1298,7 +1298,7 @@ def test_relpath_normalisation_preserves_dotfiles_and_strips_dot_slash(
     tmp_path: Path,
 ) -> None:
     """Workspace file listing, git diffs, and lock closures preserve leading dots."""
-    from livery.workshop import _root_attribution
+    from livery.workshop import _footprint, _graph
 
     repo = tmp_path / "repo"
     (repo / ".github" / "workflows").mkdir(parents=True)
@@ -1336,7 +1336,7 @@ def test_relpath_normalisation_preserves_dotfiles_and_strips_dot_slash(
     changed = _proved._changed_since_sha(repo, base_sha)
     assert changed == (".coveragerc", ".github/workflows/ci.yml")
 
-    members, _ = _root_attribution._closures(
+    members, _ = _graph._closures(
         {
             "package": [
                 {
@@ -1354,15 +1354,47 @@ def test_relpath_normalisation_preserves_dotfiles_and_strips_dot_slash(
         }
     )
     assert set(members) == {".pkg", "packages/foo", ""}
-    assert _root_attribution._normalize_relpath("/.coveragerc") == ".coveragerc"
-    assert _root_attribution._normalize_relpath(".\\packages\\foo") == "packages/foo"
-    assert _root_attribution._normalize_relpath("./.") == ""
+    assert _footprint.normalize_relpath("/.coveragerc") == ".coveragerc"
+    assert _footprint.normalize_relpath(".\\packages\\foo") == "packages/foo"
+    assert _footprint.normalize_relpath("./.") == ""
 
 
 def test_lodge_runner_os_family_and_static_promotion_to_main(tmp_path: Path) -> None:
     """Self-hosted runner labels resolve os_family and promote static rows to main."""
     assert _proved.Platform("gitea28-macos-arm-01", "", "3.14").os_family == "macos"
     assert _proved.Platform("gitlab18-linux-x64-01", "", "3.14").os_family == "linux"
+
+
+def test_platform_runtimes_generalization_and_v1_compat(tmp_path: Path) -> None:
+    """Platform keys on (os, image, runtimes) while staying v1-compatible."""
+    v1_dict = {"os": "ubuntu-latest", "image": "u24:1", "python": "3.14.6"}
+    p_v1 = _proved.Platform.from_dict(v1_dict)
+    assert p_v1.python == "3.14.6"
+    assert p_v1.python_minor == "3.14"
+    assert p_v1.runtimes == (("python", "3.14.6"),)
+    assert p_v1.to_dict() == v1_dict
+
+    p_bun_1 = _proved.Platform("ubuntu-latest", "u24:1", runtimes=(("bun", "1.3.2"),))
+    p_bun_2 = _proved.Platform("ubuntu-latest", "u24:2", runtimes=(("bun", "1.3.9"),))
+    p_node = _proved.Platform("ubuntu-latest", "u24:1", runtimes=(("node", "22.1.0"),))
+    assert p_bun_1.python == ""
+    assert p_bun_1.runtime_version("bun") == "1.3.2"
+    assert p_bun_1.runtime_minor("bun") == "1.3"
+    assert p_bun_1.matches(p_bun_2, exact_image=False)
+    assert not p_bun_1.matches(p_bun_2, exact_image=True)
+    assert not p_bun_1.matches(p_node, exact_image=False)
+    assert _proved.Platform.from_dict(p_bun_1.to_dict()) == p_bun_1
+
+    p_poly = _proved.Platform.from_dict(
+        {
+            "os": "ubuntu-latest",
+            "image": "u24:1",
+            "runtimes": [["rust", "1.97.1"], ["python", "3.14.2"]],
+        }
+    )
+    assert p_poly.runtimes == (("python", "3.14.2"), ("rust", "1.97.1"))
+    assert p_poly.to_dict()["runtimes"] == {"python": "3.14.2", "rust": "1.97.1"}
+    assert _proved.Platform.from_dict(p_poly.to_dict()) == p_poly
     assert _proved.Platform("corp-windows-arm64-02", "", "3.14").os_family == "windows"
     assert _proved.Platform("freebsd-14", "", "3.14").os_family == "freebsd-14"
 
