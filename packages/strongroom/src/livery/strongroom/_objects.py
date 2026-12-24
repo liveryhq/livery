@@ -1,0 +1,842 @@
+"""SQLite-free v2 object engine: packs, `midx`, recipes, and erasure."""
+
+from __future__ import annotations
+
+import bisect
+import io
+import os
+import secrets
+import threading
+import time
+import uuid
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final, Literal
+
+from livery.strongroom._backends._local import LocalTierBackend, durable_sync_fd
+from livery.strongroom._canonical import FormatError
+from livery.strongroom._errors import (
+    ErasedObject,
+    IntegrityError,
+    ManifestError,
+    MissingObject,
+)
+from livery.strongroom._formats._blake3 import (
+    DIGEST_SIZE,
+    build_bao_outboard,
+    compute_digest_bytes,
+)
+from livery.strongroom._formats._compression import (
+    ENCODING_PLAIN,
+    ENCODING_ZSTD,
+    ENCODING_ZSTD_DELTA,
+    ENCODING_ZSTD_DICT,
+    compress_with_bypass,
+    compress_zstd,
+)
+from livery.strongroom._formats._manifest import (
+    LAYOUT_VERSION,
+    MANIFEST_NAME,
+    AlgorithmName,
+    Manifest,
+    ProfileName,
+)
+from livery.strongroom._formats._midx import (
+    LOOSE_PACK_ID,
+    MidxRecord,
+    MultiPackIndex,
+    build_midx,
+    decode_midx,
+    decode_verified_log,
+    encode_verified_log_entry,
+)
+from livery.strongroom._formats._pack import (
+    PackIndex,
+    PackInputEntry,
+    build_pack_and_idx,
+    decode_idx,
+    pack_read_entry,
+    rebuild_idx_from_pack,
+)
+from livery.strongroom._formats._policy import DurabilityMode, StoragePolicy
+from livery.strongroom._formats._recipe import (
+    MAGIC_RECIPE,
+    ChunkSeg,
+    HoleSeg,
+    LiteralSeg,
+    Recipe,
+    SliceSeg,
+    SpanSeg,
+)
+from livery.strongroom._formats._records import Tombstone, WriterLease
+from livery.strongroom._sources import Unreachable
+from livery.strongroom._tier import Grant, PolicyDenied, TierBackend
+
+ObjectLocation = Literal["unsealed", "packed", "loose", "erased", "absent"]
+_SHARD_COUNT: Final = 64
+_RECIPE_PREFIX_MAGIC: Final = b"\x84\x44" + MAGIC_RECIPE
+_DEFAULT_POLICY: Final = StoragePolicy()
+
+
+@dataclass(frozen=True)
+class ObjectStat:
+    """Metadata returned by `stat` and `stat_many`."""
+
+    digest: bytes
+    size: int
+    location: ObjectLocation
+    pack_name: str | None = None
+
+
+class _UnsealedTable:
+    """64-way sharded in-process visibility map for unsealed arena entries."""
+
+    def __init__(self) -> None:
+        self._shards: tuple[tuple[threading.Lock, dict[bytes, bytes]], ...] = tuple(
+            (threading.Lock(), {}) for _ in range(_SHARD_COUNT)
+        )
+
+    def put(self, digest: bytes, data: bytes) -> None:
+        lock, bucket = self._shards[digest[0] & 63]
+        with lock:
+            bucket[digest] = data
+
+    def get(self, digest: bytes) -> bytes | None:
+        lock, bucket = self._shards[digest[0] & 63]
+        with lock:
+            return bucket.get(digest)
+
+    def remove_many(self, digests: Sequence[bytes]) -> None:
+        for digest in digests:
+            lock, bucket = self._shards[digest[0] & 63]
+            with lock:
+                bucket.pop(digest, None)
+
+
+class _ThreadArena:
+    """Mutable per-thread buffer of small objects awaiting pack sealing."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.entries: dict[bytes, PackInputEntry] = {}
+        self.payload_bytes = 0
+
+
+class RecipeStream:
+    """Seekable virtual binary stream over an `SRR1` `Recipe` tree."""
+
+    def __init__(
+        self,
+        engine: ObjectEngine,
+        recipe: Recipe,
+        *,
+        grant: Grant | None = None,
+    ) -> None:
+        self._engine = engine
+        self._recipe = recipe
+        self._grant = grant
+        self._pos = 0
+        self._ends: list[int] = []
+        running = 0
+        for seg in recipe.segments:
+            running += seg.span_len
+            self._ends.append(running)
+        self._total = running
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._pos
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if whence == io.SEEK_SET:
+            target = offset
+        elif whence == io.SEEK_CUR:
+            target = self._pos + offset
+        elif whence == io.SEEK_END:
+            target = self._total + offset
+        else:
+            raise ValueError(f"invalid whence {whence!r}")
+        if target < 0:
+            raise ValueError(f"negative seek position {target}")
+        self._pos = target
+        return self._pos
+
+    def _read_slice(self, start: int, count: int) -> bytes:
+        if start >= self._total or count == 0:
+            return b""
+        remaining = min(count, self._total - start)
+        out = bytearray()
+        cursor = start
+        idx = bisect.bisect_right(self._ends, cursor)
+        while remaining > 0 and idx < len(self._recipe.segments):
+            seg = self._recipe.segments[idx]
+            seg_start = 0 if idx == 0 else self._ends[idx - 1]
+            rel = cursor - seg_start
+            take = min(remaining, seg.span_len - rel)
+            if isinstance(seg, HoleSeg):
+                out.extend(b"\x00" * take)
+            elif isinstance(seg, LiteralSeg):
+                out.extend(seg.data[rel : rel + take])
+            elif isinstance(seg, ChunkSeg):
+                blob = self._engine.get(seg.digest, grant=self._grant)
+                out.extend(blob[rel : rel + take])
+            elif isinstance(seg, SliceSeg):
+                blob = self._engine.get(seg.digest, grant=self._grant)
+                s_off = seg.offset + rel
+                out.extend(blob[s_off : s_off + take])
+            else:
+                assert isinstance(seg, SpanSeg)
+                child = Recipe.decode(self._engine.get(seg.digest, grant=self._grant))
+                sub = RecipeStream(self._engine, child, grant=self._grant)
+                out.extend(sub._read_slice(rel, take))
+            cursor += take
+            remaining -= take
+            idx += 1
+        return bytes(out)
+
+    def read(self, size: int = -1) -> bytes:
+        count = max(0, self._total - self._pos) if size is None or size < 0 else size
+        chunk = self._read_slice(self._pos, count)
+        self._pos += len(chunk)
+        return chunk
+
+    def readinto(self, buffer: bytearray | memoryview[int], /) -> int:
+        view = memoryview(buffer).cast("B")
+        data = self.read(len(view))
+        view[: len(data)] = data
+        return len(data)
+
+
+class ObjectEngine:
+    """SQLite-free multithreaded content-addressed object engine."""
+
+    def __init__(
+        self,
+        root: Path,
+        manifest: Manifest,
+        *,
+        policy: StoragePolicy = _DEFAULT_POLICY,
+        sources: Sequence[TierBackend] = (),
+        durability: DurabilityMode | None = None,
+    ) -> None:
+        self.root = root
+        self.manifest = manifest
+        self.policy = policy
+        self.durability: DurabilityMode = (
+            durability
+            if durability is not None
+            else policy.default_namespace.durability
+        )
+        self.sources: tuple[TierBackend, ...] = tuple(sources)
+        self._local = LocalTierBackend(root, durability=self.durability)
+        self._pack_dir = root / "objects" / "pack"
+        self._index_dir = root / "index"
+        self._writers_dir = self._index_dir / "writers"
+        self._outboards_dir = self._index_dir / "outboards"
+        self._extracted_dir = self._index_dir / "extracted"
+        self._midx_path = self._index_dir / "midx"
+        self._vlog_path = self._index_dir / "verified.log"
+        self._unsealed = _UnsealedTable()
+        self._arenas_lock = threading.Lock()
+        self._arenas: list[_ThreadArena] = []
+        self._tls = threading.local()
+        self._vlog_lock = threading.Lock()
+        self._seal_lock = threading.Lock()
+        self._midx_lock = threading.Lock()
+        self._midx: MultiPackIndex | None = None
+        self._pack_fd_lock = threading.Lock()
+        self._pack_idx_cache: dict[str, PackIndex] = {}
+        self._pack_data_cache: dict[str, bytes] = {}
+        self._check_self_sources()
+        self._load_midx_if_present()
+
+    @classmethod
+    def create(
+        cls,
+        root: Path,
+        *,
+        algorithm: AlgorithmName = "sha256",
+        profile: ProfileName | None = None,
+        policy: StoragePolicy = _DEFAULT_POLICY,
+        sources: Sequence[TierBackend] = (),
+        durability: DurabilityMode | None = None,
+    ) -> ObjectEngine:
+        """Create a new strongroom v2 object store at *root*."""
+        root.mkdir(parents=True, exist_ok=True)
+        manifest_path = root / MANIFEST_NAME
+        if manifest_path.exists():
+            raise ManifestError(f"store already exists at {root}")
+        manifest = Manifest(
+            algorithm=algorithm,
+            layout=LAYOUT_VERSION,
+            store_id=secrets.token_bytes(16),
+            profile=profile,
+        )
+        (root / "objects" / "pack").mkdir(parents=True, exist_ok=True)
+        (root / "refs").mkdir(parents=True, exist_ok=True)
+        (root / "index" / "writers").mkdir(parents=True, exist_ok=True)
+        backend = LocalTierBackend(
+            root,
+            durability=durability
+            if durability is not None
+            else policy.default_namespace.durability,
+        )
+        backend.put(MANIFEST_NAME, manifest.encode())
+        return cls(
+            root,
+            manifest,
+            policy=policy,
+            sources=sources,
+            durability=durability,
+        )
+
+    @classmethod
+    def open(
+        cls,
+        root: Path,
+        *,
+        policy: StoragePolicy = _DEFAULT_POLICY,
+        sources: Sequence[TierBackend] = (),
+        durability: DurabilityMode | None = None,
+    ) -> ObjectEngine:
+        """Open an existing strongroom v2 object store at *root*."""
+        manifest_path = root / MANIFEST_NAME
+        if not manifest_path.is_file():
+            raise ManifestError(f"no {MANIFEST_NAME} in {root}")
+        manifest = Manifest.decode(manifest_path.read_bytes())
+        return cls(
+            root,
+            manifest,
+            policy=policy,
+            sources=sources,
+            durability=durability,
+        )
+
+    def _check_self_sources(self) -> None:
+        for source in self.sources:
+            try:
+                raw = source.get(MANIFEST_NAME)
+            except (MissingObject, Unreachable, PolicyDenied):
+                continue
+            remote = Manifest.decode(raw)
+            if remote.store_id == self.manifest.store_id:
+                raise ManifestError("refusing to configure store as its own source")
+
+    def _load_midx_if_present(self) -> None:
+        if not self._midx_path.is_file():
+            return
+        try:
+            decoded = decode_midx(
+                self._midx_path.read_bytes(), algorithm=self.manifest.algorithm
+            )
+        except FormatError:
+            return
+        with self._midx_lock:
+            self._midx = decoded
+
+    def _loose_key(self, digest: bytes) -> str:
+        hex_d = digest.hex()
+        return f"objects/{self.manifest.algorithm}/{hex_d[:2]}/{hex_d[2:]}"
+
+    def _tombstone_key(self, digest: bytes) -> str:
+        return f"{self._loose_key(digest)}.tombstone"
+
+    def _tombstone_path(self, digest: bytes) -> Path:
+        return self.root / Path(*self._tombstone_key(digest).split("/"))
+
+    def _loose_path(self, digest: bytes) -> Path:
+        return self.root / Path(*self._loose_key(digest).split("/"))
+
+    def _is_erased(self, digest: bytes) -> bool:
+        return self._tombstone_path(digest).is_file()
+
+    def _digest_of(self, data: bytes) -> bytes:
+        return compute_digest_bytes(data, self.manifest.algorithm)
+
+    def _thread_arena(self) -> _ThreadArena:
+        arena: _ThreadArena | None = getattr(self._tls, "arena", None)
+        if arena is None:
+            arena = _ThreadArena()
+            self._tls.arena = arena
+            with self._arenas_lock:
+                self._arenas.append(arena)
+        return arena
+
+    @contextmanager
+    def writer_lease(self) -> Generator[WriterLease, None, None]:
+        """Register an active writer epoch lease under `index/writers/`."""
+        self._writers_dir.mkdir(parents=True, exist_ok=True)
+        writer_id = uuid.uuid4().hex
+        lease = WriterLease(
+            writer_id=writer_id,
+            pid=os.getpid(),
+            epoch_ns=time.time_ns(),
+            token=secrets.token_hex(8),
+        )
+        rel = f"index/writers/{writer_id}.cbor"
+        self._local.put(rel, lease.encode())
+        try:
+            yield lease
+        finally:
+            self._local.delete(rel)
+
+    def _append_verified_log(
+        self, digest: bytes, size: int, kind_hint: int = 0
+    ) -> None:
+        self._index_dir.mkdir(parents=True, exist_ok=True)
+        record = encode_verified_log_entry(digest, size, kind_hint)
+        with self._vlog_lock:
+            fd = os.open(
+                self._vlog_path,
+                os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+                0o644,
+            )
+            try:
+                os.write(fd, record)
+                durable_sync_fd(fd, self.durability)
+            finally:
+                os.close(fd)
+
+    def _write_loose(self, digest: bytes, data: bytes, kind_hint: int = 0) -> None:
+        self._local.put(self._loose_key(digest), data)
+        if self.manifest.algorithm == "blake3":
+            _root, outboard = build_bao_outboard(data)
+            self._local.put(f"index/outboards/{digest.hex()}.bao", outboard)
+        self._append_verified_log(digest, len(data), kind_hint)
+
+    def put(
+        self,
+        data: bytes,
+        *,
+        expected: bytes | None = None,
+        kind_hint: int = 0,
+    ) -> bytes:
+        """Store *data*, packing small objects into thread-local arenas."""
+        digest = self._digest_of(data)
+        if expected is not None and digest != expected:
+            raise IntegrityError("put bytes do not match expected digest")
+        if self._is_erased(digest):
+            raise ErasedObject(f"object {digest.hex()} is erased")
+        if len(data) > self.policy.pack_threshold:
+            with self.writer_lease():
+                self._write_loose(digest, data, kind_hint)
+            return digest
+        encoding, payload = compress_with_bypass(
+            data,
+            level=self.policy.zstd_level,
+            min_savings_pct=self.policy.min_savings_pct,
+        )
+        entry = PackInputEntry(
+            digest=digest,
+            payload=payload,
+            plain_size=len(data),
+            kind_hint=kind_hint,
+            encoding=encoding,
+        )
+        arena = self._thread_arena()
+        should_seal = False
+        with arena.lock:
+            if digest not in arena.entries:
+                arena.entries[digest] = entry
+                arena.payload_bytes += len(payload)
+                should_seal = arena.payload_bytes >= self.policy.pack_target
+        self._unsealed.put(digest, data)
+        if should_seal:
+            self.seal()
+        return digest
+
+    def put_many(
+        self,
+        items: Sequence[tuple[bytes, bytes | None]],
+        *,
+        kind_hint: int = 0,
+    ) -> list[bytes]:
+        """Store a batch of `(data, expected_digest_or_none)` items."""
+        results: list[bytes] = []
+        with self.writer_lease():
+            for data, expected in items:
+                digest = self._digest_of(data)
+                if expected is not None and digest != expected:
+                    raise IntegrityError("put_many bytes do not match expected digest")
+                if self._is_erased(digest):
+                    raise ErasedObject(f"object {digest.hex()} is erased")
+                if len(data) > self.policy.pack_threshold:
+                    self._write_loose(digest, data, kind_hint)
+                else:
+                    encoding, payload = compress_with_bypass(
+                        data,
+                        level=self.policy.zstd_level,
+                        min_savings_pct=self.policy.min_savings_pct,
+                    )
+                    entry = PackInputEntry(
+                        digest=digest,
+                        payload=payload,
+                        plain_size=len(data),
+                        kind_hint=kind_hint,
+                        encoding=encoding,
+                    )
+                    arena = self._thread_arena()
+                    with arena.lock:
+                        if digest not in arena.entries:
+                            arena.entries[digest] = entry
+                            arena.payload_bytes += len(payload)
+                    self._unsealed.put(digest, data)
+                results.append(digest)
+        return results
+
+    def _collect_dirty_entries(self) -> list[PackInputEntry]:
+        merged: dict[bytes, PackInputEntry] = {}
+        with self._arenas_lock:
+            arenas = list(self._arenas)
+        for arena in arenas:
+            with arena.lock:
+                for digest, entry in arena.entries.items():
+                    merged.setdefault(digest, entry)
+                arena.entries.clear()
+                arena.payload_bytes = 0
+        return list(merged.values())
+
+    def seal(self) -> list[str]:
+        """Seal all dirty thread-local arenas into immutable pack/idx pairs."""
+        with self._seal_lock:
+            entries = self._collect_dirty_entries()
+            written_packs: list[str] = []
+            if entries:
+                with self.writer_lease():
+                    pack_bytes, idx_bytes, pack_digest = build_pack_and_idx(
+                        entries, algorithm=self.manifest.algorithm
+                    )
+                    pack_name = f"{pack_digest.hex()}.pack"
+                    idx_name = f"{pack_digest.hex()}.idx"
+                    self._pack_dir.mkdir(parents=True, exist_ok=True)
+                    self._local.put(f"objects/pack/{pack_name}", pack_bytes)
+                    self._local.put(f"objects/pack/{idx_name}", idx_bytes)
+                    written_packs.append(pack_name)
+                    self._rebuild_midx_locked()
+                    self._unsealed.remove_many([e.digest for e in entries])
+            elif self._vlog_path.is_file() or not self._midx_path.is_file():
+                self._rebuild_midx_locked()
+            return written_packs
+
+    def _rebuild_midx_locked(self) -> MultiPackIndex:
+        pack_names: list[str] = []
+        records_by_digest: dict[bytes, MidxRecord] = {}
+        if self._pack_dir.exists():
+            pack_files = sorted(self._pack_dir.glob("*.pack"))
+            for pack_id, pack_path in enumerate(pack_files, start=1):
+                idx_path = pack_path.with_suffix(".idx")
+                if idx_path.is_file():
+                    idx = decode_idx(
+                        idx_path.read_bytes(), algorithm=self.manifest.algorithm
+                    )
+                else:
+                    idx_bytes = rebuild_idx_from_pack(
+                        pack_path.read_bytes(), algorithm=self.manifest.algorithm
+                    )
+                    self._local.put(f"objects/pack/{idx_path.name}", idx_bytes)
+                    idx = decode_idx(idx_bytes, algorithm=self.manifest.algorithm)
+                pack_names.append(pack_path.name)
+                for digest, row in zip(idx.digests, idx.rows, strict=True):
+                    offset, plain_size, _crc, _enc, _flags = row
+                    records_by_digest[digest] = MidxRecord(
+                        digest=digest,
+                        pack_id=pack_id,
+                        offset_or_size=offset,
+                        plain_size=plain_size,
+                    )
+        # Fold verified loose records from existing midx + verified.log.
+        if self._midx is not None:
+            for rec in self._midx.iter_entries():
+                if (
+                    rec.pack_id == LOOSE_PACK_ID
+                    and rec.digest not in records_by_digest
+                    and self._loose_path(rec.digest).is_file()
+                ):
+                    records_by_digest[rec.digest] = rec
+        if self._vlog_path.is_file():
+            for digest, size, kind_hint in decode_verified_log(
+                self._vlog_path.read_bytes()
+            ):
+                if (
+                    digest not in records_by_digest
+                    and self._loose_path(digest).is_file()
+                ):
+                    records_by_digest[digest] = MidxRecord(
+                        digest=digest,
+                        pack_id=LOOSE_PACK_ID,
+                        offset_or_size=size,
+                        plain_size=size,
+                        kind_hint=kind_hint,
+                    )
+        midx_bytes = build_midx(
+            pack_names,
+            list(records_by_digest.values()),
+            algorithm=self.manifest.algorithm,
+        )
+        self._index_dir.mkdir(parents=True, exist_ok=True)
+        self._local.put("index/midx", midx_bytes)
+        self._vlog_path.unlink(missing_ok=True)
+        decoded = decode_midx(midx_bytes, algorithm=self.manifest.algorithm)
+        with self._midx_lock:
+            self._midx = decoded
+        return decoded
+
+    def rebuild_index(self) -> MultiPackIndex:
+        """Rebuild `index/midx` from scratch by scanning `objects/`."""
+        with self._seal_lock:
+            with self._midx_lock:
+                self._midx = None
+            alg_dir = self.root / "objects" / self.manifest.algorithm
+            if alg_dir.exists():
+                for path in sorted(alg_dir.rglob("*")):
+                    if not path.is_file() or path.name.endswith(".tombstone"):
+                        continue
+                    data = path.read_bytes()
+                    digest = self._digest_of(data)
+                    if digest.hex() != path.parent.name + path.name:
+                        raise IntegrityError(f"loose object {path} digest mismatch")
+                    self._append_verified_log(digest, len(data), 0)
+            return self._rebuild_midx_locked()
+
+    def _read_from_pack(self, pack_name: str, offset: int, digest: bytes) -> bytes:
+        with self._pack_fd_lock:
+            cached_data = self._pack_data_cache.get(pack_name)
+            cached_idx = self._pack_idx_cache.get(pack_name)
+            if cached_data is None or cached_idx is None:
+                pack_path = self._pack_dir / pack_name
+                idx_path = pack_path.with_suffix(".idx")
+                cached_data = pack_path.read_bytes()
+                cached_idx = decode_idx(
+                    idx_path.read_bytes(), algorithm=self.manifest.algorithm
+                )
+                self._pack_data_cache[pack_name] = cached_data
+                self._pack_idx_cache[pack_name] = cached_idx
+        return pack_read_entry(
+            cached_data,
+            offset,
+            expected_digest=digest,
+            idx=cached_idx,
+            algorithm=self.manifest.algorithm,
+        )
+
+    def _close_pack_cache(self, pack_name: str) -> None:
+        with self._pack_fd_lock:
+            self._pack_data_cache.pop(pack_name, None)
+            self._pack_idx_cache.pop(pack_name, None)
+
+    def stat(self, digest: bytes) -> ObjectStat:
+        """Inspect object presence and location without reading payload bytes."""
+        if self._is_erased(digest):
+            return ObjectStat(digest=digest, size=0, location="erased")
+        unsealed = self._unsealed.get(digest)
+        if unsealed is not None:
+            return ObjectStat(digest=digest, size=len(unsealed), location="unsealed")
+        with self._midx_lock:
+            midx = self._midx
+        if midx is not None:
+            rec = midx.lookup(digest)
+            if rec is not None:
+                if rec.pack_id == LOOSE_PACK_ID:
+                    return ObjectStat(
+                        digest=digest, size=rec.plain_size, location="loose"
+                    )
+                return ObjectStat(
+                    digest=digest,
+                    size=rec.plain_size,
+                    location="packed",
+                    pack_name=midx.pack_names[rec.pack_id - 1],
+                )
+        loose = self._loose_path(digest)
+        if loose.is_file():
+            return ObjectStat(
+                digest=digest, size=loose.stat().st_size, location="loose"
+            )
+        return ObjectStat(digest=digest, size=0, location="absent")
+
+    def stat_many(self, digests: Sequence[bytes]) -> list[ObjectStat]:
+        return [self.stat(d) for d in digests]
+
+    def _fetch_from_sources(
+        self, digest: bytes, *, grant: Grant | None = None
+    ) -> bytes:
+        key = self._loose_key(digest)
+        for source in self.sources:
+            try:
+                data = source.get(key, grant=grant)
+            except PolicyDenied:
+                raise
+            except (MissingObject, Unreachable):
+                continue
+            if self._digest_of(data) != digest:
+                raise IntegrityError(
+                    f"source bytes for {digest.hex()} failed digest check"
+                )
+            self.put(data, expected=digest)
+            return data
+        raise MissingObject(f"object {digest.hex()} is absent")
+
+    def get(self, digest: bytes, *, grant: Grant | None = None) -> bytes:
+        """Read and verify object bytes for *digest*."""
+        if self._is_erased(digest):
+            raise ErasedObject(f"object {digest.hex()} is erased")
+        unsealed = self._unsealed.get(digest)
+        if unsealed is not None:
+            return unsealed
+        with self._midx_lock:
+            midx = self._midx
+        if midx is not None:
+            rec = midx.lookup(digest)
+            if rec is not None and rec.pack_id != LOOSE_PACK_ID:
+                pack_name = midx.pack_names[rec.pack_id - 1]
+                return self._read_from_pack(pack_name, rec.offset_or_size, digest)
+        loose = self._loose_path(digest)
+        if loose.is_file():
+            data = loose.read_bytes()
+            if self._digest_of(data) != digest:
+                raise IntegrityError(f"loose object {digest.hex()} failed digest check")
+            return data
+        return self._fetch_from_sources(digest, grant=grant)
+
+    def get_many(
+        self, digests: Sequence[bytes], *, grant: Grant | None = None
+    ) -> list[bytes]:
+        return [self.get(d, grant=grant) for d in digests]
+
+    def fetch_many(
+        self, digests: Sequence[bytes], *, grant: Grant | None = None
+    ) -> dict[bytes, bytes]:
+        return {d: self.get(d, grant=grant) for d in digests}
+
+    def open_stream(
+        self,
+        digest: bytes,
+        *,
+        follow_recipe: bool = True,
+        max_unverified_remote_bytes: int = 64 * 1024 * 1024,
+        on_fallback: Callable[[str], None] | None = None,
+        grant: Grant | None = None,
+    ) -> RecipeStream | io.BytesIO:
+        """Open a seekable verified stream over a blob or `SRR1` `Recipe`."""
+        info = self.stat(digest)
+        if info.location == "erased":
+            raise ErasedObject(f"object {digest.hex()} is erased")
+        if info.location == "absent" and self.sources:
+            key = self._loose_key(digest)
+            for source in self.sources:
+                try:
+                    meta = source.head(key, grant=grant)
+                except PolicyDenied:
+                    raise
+                except (MissingObject, Unreachable):
+                    continue
+                if meta.size > max_unverified_remote_bytes:
+                    raise FormatError(
+                        f"remote object {digest.hex()} ({meta.size} bytes) exceeds"
+                        " unsliceable stream limit"
+                    )
+                if on_fallback is not None:
+                    on_fallback(
+                        f"downloading remote object {digest.hex()} ({meta.size} bytes)"
+                    )
+                break
+        data = self.get(digest, grant=grant)
+        if follow_recipe and data.startswith(_RECIPE_PREFIX_MAGIC):
+            recipe = Recipe.decode(data)
+            return RecipeStream(self, recipe, grant=grant)
+        return io.BytesIO(data)
+
+    def erase(
+        self,
+        digest: bytes,
+        *,
+        by_kind: str,
+        by_value: str,
+        reason: str,
+        at_ns: int | None = None,
+    ) -> Tombstone:
+        """Physically erase *digest* from loose storage, caches, and all local packs."""
+        self.seal()
+        if len(digest) != DIGEST_SIZE:
+            raise FormatError("erase digest must be 32 bytes")
+        stone = Tombstone(
+            digest=digest,
+            at_ns=time.time_ns() if at_ns is None else at_ns,
+            by_kind=by_kind,
+            by_value=by_value,
+            reason=reason,
+        )
+        self._local.put(self._tombstone_key(digest), stone.encode())
+        self._local.delete(self._loose_key(digest))
+        (self._outboards_dir / f"{digest.hex()}.bao").unlink(missing_ok=True)
+        (self._extracted_dir / digest.hex()).unlink(missing_ok=True)
+
+        with self._seal_lock:
+            if self._pack_dir.exists():
+                for pack_path in sorted(self._pack_dir.glob("*.pack")):
+                    idx_path = pack_path.with_suffix(".idx")
+                    pack_data = pack_path.read_bytes()
+                    idx = decode_idx(
+                        idx_path.read_bytes(), algorithm=self.manifest.algorithm
+                    )
+                    if idx.lookup(digest) is None:
+                        continue
+                    survivors: list[PackInputEntry] = []
+                    for row_digest, row in zip(idx.digests, idx.rows, strict=True):
+                        if row_digest == digest:
+                            continue
+                        offset, plain_size, _crc, enc, _flags = row
+                        plain = pack_read_entry(
+                            pack_data,
+                            offset,
+                            expected_digest=row_digest,
+                            idx=idx,
+                            algorithm=self.manifest.algorithm,
+                        )
+                        if enc in (ENCODING_ZSTD_DICT, ENCODING_ZSTD_DELTA):
+                            new_enc, new_payload = compress_with_bypass(
+                                plain,
+                                level=self.policy.zstd_level,
+                                min_savings_pct=self.policy.min_savings_pct,
+                            )
+                        elif enc == ENCODING_ZSTD:
+                            new_enc = ENCODING_ZSTD
+                            new_payload = compress_zstd(
+                                plain, level=self.policy.zstd_level
+                            )
+                        else:
+                            new_enc = ENCODING_PLAIN
+                            new_payload = plain
+                        survivors.append(
+                            PackInputEntry(
+                                digest=row_digest,
+                                payload=new_payload,
+                                plain_size=plain_size,
+                                encoding=new_enc,
+                            )
+                        )
+                    self._close_pack_cache(pack_path.name)
+                    pack_path.unlink(missing_ok=True)
+                    idx_path.unlink(missing_ok=True)
+                    if survivors:
+                        new_pack, new_idx, new_digest = build_pack_and_idx(
+                            survivors, algorithm=self.manifest.algorithm
+                        )
+                        self._local.put(
+                            f"objects/pack/{new_digest.hex()}.pack", new_pack
+                        )
+                        self._local.put(f"objects/pack/{new_digest.hex()}.idx", new_idx)
+            self._rebuild_midx_locked()
+        return stone
+
+    def close(self) -> None:
+        """Clear cached pack buffers and indexes."""
+        with self._pack_fd_lock:
+            self._pack_data_cache.clear()
+            self._pack_idx_cache.clear()

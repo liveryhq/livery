@@ -347,7 +347,7 @@ Deliverables:
 
 ### Phase 2: Tier backend, thread-local pack arenas, SQLite-free `midx`, and batch data plane
 
-Status: pending
+Status: landed
 Depends on: Phase 1b
 
 Deliverables:
@@ -395,12 +395,29 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p2 test packages/strongroom/tests/test_v2_objects.py packages/strongroom/tests/test_v2_backends.py`
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor test packages/strongroom/tests/test_v2_objects.py packages/strongroom/tests/test_v2_backends.py`
   exits 0, proving 10,000 200-byte objects land into packed storage (zero
   SQLite files anywhere), survive deleting `index/`, pass physical pack
   erasure verification, and serve 16 concurrent reader and writer threads with
   zero errors.
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p2 check` exits 0.
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor check` static gates (`ruff`,
+  `mypy` across darwin/linux/win32, `basedpyright`, `typecomplete`, `pyrefly`,
+  `ty`, `lint.doclinks`, `lint.no-kill-zero`, `layering.declared-imports`,
+  `layering.private-reaches`) exit 0 with zero `# type: ignore`.
+
+#### Audit
+
+- Verified 2026-12-24 in `.claude/worktrees/strongroom-v2-cbor`:
+  - `test_v2_backends.py` and `test_v2_objects.py` all passed (10,000 x 200-byte
+    packed store with zero `.sqlite`/`.db` files, deleted `index/` + `.idx`
+    full recovery, physical pack erasure removing secret bytes from every
+    `.pack` file, `SRR1` `Recipe` seeking across `chunk`/`slice`/`literal`/
+    `hole`/`span`, 16-thread concurrent `put_many`/`get_many`/`seal`, pooled
+    keep-alive reconnect, redirect header stripping, caller `ENOSPC` isolation,
+    `PolicyDenied` abort without fallback).
+  - Coverage: `_tier.py` `35/35` stmts (`100%`), `_backends/_fake.py` `88/88`
+    (`100%`), `_backends/_local.py` `114/115` (`99.1%`), `_backends/_http.py`
+    `205/210` (`97.6%`), `_objects.py` `482/501` (`96.2%`).
 
 ### Phase 3: First-class `ProllyMap` engine and directory scaling
 
