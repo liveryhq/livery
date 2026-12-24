@@ -1,11 +1,8 @@
 # The strongroom redesign plan: livery-cbor, the spec rewritten, the freeze
 
-Status: phase 1 landed 2026-09-25 (issue #690, PR #692) and
-livery-cbor 0.0.0 shipped through the release train the same day.
-On 2026-10-01 the codec moved into strongroom as
-`livery.strongroom.cbor` and the `livery-cbor` distribution retired
-(the empty shell plan's phase 3, issue #1000). Phases 2 to 11 wait for
-Willem's go one at a time. The plan executes
+Status: superseded by [20261224-strongroom-v2-plan.md](20261224-strongroom-v2-plan.md)
+on 2026-12-24 (Phase 1 landed 2026-09-25 as `livery.strongroom.cbor`; Phases 2
+to 11 replaced by the v2 plan). The plan executes
 the twelve rulings of
 [the design record](20260925-strongroom-redesign.md). Phases land one
 at a time, gate-green, each updating this note in the same change.
@@ -493,6 +490,12 @@ Acceptance:
   deliverables below name the paths as they were built.
 - 2026-10-04, at Willem's request: the tier interface's missing grant
   parameter is recorded as open item 4, against phase 3.
+- 2026-12-24, Willem: Phases 2 to 11 are superseded by
+  [20261224-strongroom-v2-plan.md](20261224-strongroom-v2-plan.md), which
+  drops SQLite, promotes `ProllyNode` to a first-class sorted map, unifies
+  `Recipe` with `literal` and `hole` segments, adds namespace retention,
+  merge, and durability policies with group commit, and validates `#2381`
+  directly in Python before freezing formats for the Rust port.
 
 ## Open
 

@@ -60,8 +60,12 @@ reserved and refused; 31 marks an indefinite length and is refused.
 8. An integer and a float are different values with different
    encodings: `1` is `01` and `1.0` is `f93c00`. A producer says
    which it means.
-9. Containers nest at most 512 deep.
-10. A decoder reads exactly one item and refuses bytes after it.
+9. Containers nest at most 512 deep. Encoders and decoders enforce this
+   bound iteratively with an explicit stack so inputs near the limit use
+   constant call-stack space.
+10. A decoder reads exactly one item and refuses bytes after it. Any upfront
+    string or container allocation is bounded by the remaining input bytes
+    so truncated 64-bit lengths fail immediately in constant memory.
 
 ## Three hazards at the boundary
 
@@ -101,13 +105,13 @@ holds the value, by rule 7.
 | `1c`, `1d`, `1e`, `1f`, `fc` | reserved additional information |
 | `c074…`, `d9d9f7…` | tags are refused |
 | `f7`, `f0`, `f820` | simple value |
-| `fa3f800000`, `fb3ff0000000000000` | float is not in its shortest form |
+| `fa3f800000`, `fa80000000`, `fa33800000`, `fb3ff0000000000000` | float is not in its shortest form |
 | `fa7fc00000`, `fb7ff8000000000000`, `f97e01` | NaN is not the canonical NaN |
 | `a10102`, `a1416101` | map key is not a text string |
 | `a26162016161 02` | map keys are not sorted |
 | `a26161016161 02` | duplicate map key |
 | `62c328`, `63eda080` | not valid UTF-8 |
-| `6261`, `8201`, `1a0000`, an empty input | truncated |
+| `6261`, `8201`, `1a0000`, `5bffffffffffffffff`, `9bffffffffffffffff`, an empty input | truncated |
 | `0101` | trailing bytes |
 | an integer past 2^64 - 1 or below -2^64, on encode | integer past 64 bits |
 | a map key that is not text, on encode | map key is not a text string |

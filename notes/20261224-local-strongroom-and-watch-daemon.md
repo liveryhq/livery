@@ -133,11 +133,13 @@ windows from measured step cost:
 
 ## Staged path
 
-1. **Issue `#2381` (immediate seam):** introduce the narrow local-desk
-   `ProofStore` / `CoverageStore` boundary storing `proved-local` under
-   worktree-local `.workshop/` instead of `.git/objects/` — unblocking agent
-   sandboxes and parallel worktrees without locking in an ad-hoc permanent file
-   format.
+1. **Issue `#2381` (immediate seam):** build the local-desk `ProofStore` /
+   `CoverageStore` boundary directly on Python `strongroom` v2 under
+   `.workshop/strongroom/`
+   ([20261224-strongroom-v2-plan.md](20261224-strongroom-v2-plan.md) Phase 8),
+   unblocking agent sandboxes and parallel worktrees with zero interim ad-hoc
+   format before Stage 5 swaps in the native Rust engine over the same frozen
+   store layout.
 2. **Roadmap Stage 5:** back that seam with native Rust `strongroom`, Rust
    coverage/footprint hot paths, and the `fm watch` daemon.
 3. **Roadmap Stage 6:** layer `livery-fabric` build derivations and optional
