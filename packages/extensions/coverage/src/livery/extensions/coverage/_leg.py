@@ -102,19 +102,26 @@ def expand_units(
 
 
 def suites_of(packages: tuple[Package, ...]) -> tuple[Package, ...]:
-    """The packages with a test directory or Cargo crate: the units the record keys."""
-    from livery.extensions.coverage._parts import is_python_package, is_rust_package
+    """The measurable packages with a test directory or Cargo crate."""
+    from livery.extensions.coverage._parts import (
+        is_measurable_package,
+        is_python_package,
+        is_rust_package,
+    )
 
     return tuple(
         package
         for package in packages
-        if (package.directory / "tests").is_dir()
-        or (
-            is_rust_package(package)
-            and not is_python_package(package)
-            and (
-                (package.directory / "Cargo.toml").is_file()
-                or (package.directory / "crates").is_dir()
+        if is_measurable_package(package)
+        and (
+            (package.directory / "tests").is_dir()
+            or (
+                is_rust_package(package)
+                and not is_python_package(package)
+                and (
+                    (package.directory / "Cargo.toml").is_file()
+                    or (package.directory / "crates").is_dir()
+                )
             )
         )
     )
