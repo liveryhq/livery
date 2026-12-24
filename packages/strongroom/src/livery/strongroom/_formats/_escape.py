@@ -6,7 +6,7 @@ import unicodedata
 from collections.abc import Sequence
 from typing import Final, Literal
 
-from livery.strongroom._canonical import FormatError
+from livery.strongroom._errors import FormatError
 
 Profile = Literal["portable", "permissive"]
 NAME_BUDGET: Final = 255

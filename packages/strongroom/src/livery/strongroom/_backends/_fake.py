@@ -25,18 +25,18 @@ class FakeTierBackend:
         *,
         capabilities: TierCapabilities | None = None,
     ) -> None:
-        self.capabilities = (
+        self.capabilities: TierCapabilities = (
             capabilities if capabilities is not None else TierCapabilities()
         )
         self._lock = threading.Lock()
         self.objects: dict[str, bytes] = {}
         self.faults: dict[str, Exception] = {}
         self.torn_ranges: set[str] = set()
-        self.gets = 0
-        self.range_gets = 0
-        self.heads = 0
-        self.puts = 0
-        self.deletes = 0
+        self.gets: int = 0
+        self.range_gets: int = 0
+        self.heads: int = 0
+        self.puts: int = 0
+        self.deletes: int = 0
         self.last_grants: list[Grant | None] = []
 
     def inject_fault(self, key: str, error: Exception) -> None:

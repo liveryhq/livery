@@ -37,7 +37,7 @@ from livery.strongroom import (
 if TYPE_CHECKING:
     from livery.toolroom.env._lock import Graph
 
-LAYOUT_VERSION: int = 2
+LAYOUT_VERSION: int = 3
 """Version of the on-disk directory layout under [livery.toolroom.env.Home][].
 
 Bump whenever a change to `Home`'s directory naming, ref metadata, or
@@ -67,7 +67,10 @@ URLS = "urls"
 """The namespace of URL-keyed downloads, the convention strongroom
 publishes; volatile."""
 
-NAMESPACES = (Namespace(TOOLS, "volatile"), Namespace(URLS, "volatile"))
+NAMESPACES = (
+    Namespace(TOOLS, "volatile", merge="lww", history="none"),
+    Namespace(URLS, "volatile", merge="lww", history="none"),
+)
 """The store's namespaces. `tools/<name>@<version>` names the tree a
 version runs from and moves by compare-and-swap when the record's
 layout for the version changes; the deployment that produced the tree
@@ -238,7 +241,14 @@ class Home:
         object it lacks, *offline* keeps it from every origin, and
         *progress* receives any source skips strongroom reports.
         """
-        if not (self.store / "strongroom.json").is_file():
+        import shutil
+
+        if (self.store / "strongroom.json").exists() and not (
+            self.store / "strongroom.cbor"
+        ).is_file():
+            shutil.rmtree(self.store, ignore_errors=True)
+            shutil.rmtree(self.tools, ignore_errors=True)
+        if not (self.store / "strongroom.cbor").is_file():
             self.root.mkdir(parents=True, exist_ok=True)
             try:
                 return Store.create(

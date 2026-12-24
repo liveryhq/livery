@@ -25,6 +25,7 @@ from typing import Literal, cast
 from urllib.parse import urljoin, urlsplit
 
 from livery.strongroom._digest import Digest
+from livery.strongroom._errors import Unreachable
 
 FillPolicy = Literal["copy", "reference"]
 """What a folder hit does: land a local copy, or answer into the folder."""
@@ -128,22 +129,6 @@ class OriginHint:
 
 Source = FolderSource | HttpSource | OriginHint
 """Anything a store may consult for an object."""
-
-
-class Unreachable(Exception):
-    """A source did not answer for this object; the fetch skips it and reports.
-
-    Attributes:
-        status: The HTTP status the source answered with, when the
-            refusal is an answer (a 404, a 503) rather than a connection
-            that failed or a chain that did not end; None otherwise. A
-            caller deciding whether to try again reads it: a connection
-            failure and a 5xx are worth another try, a 404 is not.
-    """
-
-    def __init__(self, message: str, *, status: int | None = None) -> None:
-        super().__init__(message)
-        self.status = status
 
 
 REDIRECTS = 5

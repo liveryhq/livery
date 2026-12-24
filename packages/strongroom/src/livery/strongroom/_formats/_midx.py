@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from livery.strongroom import cbor
-from livery.strongroom._canonical import FormatError
+from livery.strongroom._errors import FormatError
 from livery.strongroom._formats._blake3 import DIGEST_SIZE, compute_digest_bytes
 
 MAGIC_MIDX: Final = b"SRMIDX\x00\x01"

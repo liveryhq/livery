@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from livery.strongroom import cbor
-from livery.strongroom._canonical import FormatError
+from livery.strongroom._errors import FormatError
 from livery.strongroom._formats._manifest import PROFILES, ProfileName
 
 MutationMode = Literal["write-once", "monotone", "volatile"]

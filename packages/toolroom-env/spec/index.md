@@ -5,17 +5,17 @@ Clients resolve tools through a `Catalogue`, opened from an index
 `https://tools.livery.sh`), a directory of `.jsonl` records, or a
 layered combination of an index and local records.
 
-## Index layout (`schema = 1`)
+## Index layout (`schema = 2`)
 
-An index is a strongroom store with a root `pointer.json` document, an
-optional `keys.json` delegation document, and a `THIRD-PARTY-LICENSES`
-file:
+An index is a strongroom v2 store (`strongroom.cbor`, `layout = 1`) with a root
+`pointer.json` document, a `listing.cbor` pack directory listing, an optional
+`keys.json` delegation document, and a `THIRD-PARTY-LICENSES` file:
 
 ```json
 {
   "algorithm": "sha256",
   "expires": "2027-01-16T00:00:00Z",
-  "schema": 1,
+  "schema": 2,
   "tools": {
     "<name>": {
       "core": "sha256:<core-blob-digest>",
@@ -47,7 +47,7 @@ network.
 Core tool data and CLI surface/stub data are strictly separated:
 
 1. **Core blob (`tools[name]["core"]`, required):** one strongroom blob
-   per tool containing canonical JSON:
+   per tool containing deterministic CBOR matching this shape:
 
    ```json
    {
@@ -68,14 +68,15 @@ Core tool data and CLI surface/stub data are strictly separated:
    ```
 
    Optional per-version fields (`published-at`, `yanked`, `provenance`,
-   `hosts`) are omitted when empty. One HTTP GET per tool supplies
-   `Listed` and every host `Deployment`.
+   `hosts`) are omitted when empty. One HTTP GET (or HTTP `Range` request
+   against a `.pack`) per tool supplies `Listed` and every host `Deployment`.
 
 2. **Surface tree (`tools[name]["surface"]`, optional):** one strongroom
-   tree mapping `<version>` to a subtree containing:
-   - `observation` (blob): reading metadata (`date`, `help`,
-     `platforms`, `extractor`, `absent`).
-   - `surface` (blob): resolved verb/option tree for that version.
+   `SRT1` tree mapping `<version>` to a subtree containing:
+   - `observation` (blob, deterministic CBOR): reading metadata (`date`,
+     `help`, `platforms`, `extractor`, `absent`).
+   - `surface` (blob, deterministic CBOR): resolved verb/option tree for that
+     version.
 
    Omitted for download-only records with no surface observations. Never
    fetched by `toolroom lock` or `toolroom create`; fetched only on
@@ -144,7 +145,11 @@ Over HTTP(S), static files sit at:
 ```text
 <base>/pointer.json
 <base>/keys.json
+<base>/strongroom.cbor
+<base>/listing.cbor
 <base>/THIRD-PARTY-LICENSES
+<base>/objects/pack/<name>.pack
+<base>/objects/pack/<name>.idx
 <base>/objects/<algorithm>/<hex[0:2]>/<hex[2:]>
 ```
 

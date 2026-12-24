@@ -17,7 +17,7 @@ import re
 from dataclasses import dataclass
 from typing import IO, Final, Protocol
 
-from livery.strongroom._canonical import FormatError
+from livery.strongroom._errors import FormatError
 
 # The OCI grammar: algorithm ":" encoded. The registry narrows the
 # encoded form per algorithm; the grammar alone admits nothing.

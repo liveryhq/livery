@@ -13,8 +13,8 @@ from typing import Final
 
 from livery.strongroom import cbor
 from livery.strongroom._backends._local import durable_sync_fd
-from livery.strongroom._canonical import FormatError
 from livery.strongroom._errors import (
+    FormatError,
     LockTimeout,
     NotFastForward,
     RefConflict,
@@ -67,6 +67,9 @@ class _EngineBlockStore:
         return self._engine.get(digest)
 
 
+_REF_META_HEADER: Final[str] = "ref_meta"
+
+
 class _PendingCommit:
     """One caller request queued inside an in-process namespace `GroupCommit`."""
 
@@ -74,9 +77,11 @@ class _PendingCommit:
         self,
         updates: Mapping[str, bytes | None],
         headers: Sequence[tuple[str, cbor.Value]],
+        meta_updates: Mapping[str, cbor.Value | None] | None = None,
     ) -> None:
         self.updates = dict(updates)
         self.headers = tuple(headers)
+        self.meta_updates = dict(meta_updates) if meta_updates is not None else {}
         self.done = threading.Event()
         self.error: BaseException | None = None
         self.result: bytes | None = None
@@ -355,6 +360,7 @@ class RefEngine:
         expected_map: Mapping[str, bytes | _UnsetType | None] | None = None,
         base_version: bytes | None = None,
         headers: Sequence[tuple[str, cbor.Value]] = (),
+        meta_updates: Mapping[str, cbor.Value | None] | None = None,
         resolve_mode: bool = False,
     ) -> bytes:
         cfg = self._config(namespace)
@@ -418,7 +424,34 @@ class RefEngine:
             parents: tuple[bytes, ...] = ()
             if cfg.history != "none" and cur_head_d is not None:
                 parents = (cur_head_d,)
-            new_ver = Version(tree=new_tree, parents=parents, headers=tuple(headers))
+            merged_headers = [(hk, hv) for hk, hv in headers if hk != _REF_META_HEADER]
+            existing_meta: dict[str, cbor.Value] = {}
+            has_existing_meta = False
+            if cur_ver is not None:
+                for hk, hv in cur_ver.headers:
+                    if hk == _REF_META_HEADER and type(hv) is dict:
+                        existing_meta.update(hv)
+                        has_existing_meta = True
+            has_incoming_meta = bool(meta_updates)
+            if has_existing_meta or has_incoming_meta:
+                for key, target in updates.items():
+                    if target is None and (
+                        meta_updates is None or key not in meta_updates
+                    ):
+                        existing_meta.pop(key, None)
+                if meta_updates:
+                    for mk, mv in meta_updates.items():
+                        if mv is None:
+                            existing_meta.pop(mk, None)
+                        else:
+                            existing_meta[mk] = mv
+                if existing_meta:
+                    merged_headers.append(
+                        (_REF_META_HEADER, dict(sorted(existing_meta.items())))
+                    )
+            new_ver = Version(
+                tree=new_tree, parents=parents, headers=tuple(merged_headers)
+            )
             ver_digest = self.engine.put(new_ver.encode())
             # Seal-before-ref invariant.
             self.engine.seal()
@@ -432,9 +465,10 @@ class RefEngine:
         namespace: str,
         updates: Mapping[str, bytes | None],
         headers: Sequence[tuple[str, cbor.Value]],
+        meta_updates: Mapping[str, cbor.Value | None] | None = None,
     ) -> bytes:
         batcher = self._batchers[namespace]
-        req = _PendingCommit(updates, headers)
+        req = _PendingCommit(updates, headers, meta_updates)
         with batcher.lock:
             batcher.queue.append(req)
             if batcher.active:
@@ -457,14 +491,17 @@ class RefEngine:
                     break
             merged_updates: dict[str, bytes | None] = {}
             merged_headers: list[tuple[str, cbor.Value]] = []
+            merged_meta: dict[str, cbor.Value | None] = {}
             for item in batch:
                 merged_updates.update(item.updates)
                 merged_headers.extend(item.headers)
+                merged_meta.update(item.meta_updates)
             try:
                 ver_digest = self._apply_under_lock(
                     namespace,
                     merged_updates,
                     headers=merged_headers,
+                    meta_updates=merged_meta or None,
                 )
             except BaseException as error:
                 for item in batch:
@@ -488,17 +525,19 @@ class RefEngine:
         expected: bytes | _UnsetType | None = _UNSET,
         base_version: bytes | None = None,
         headers: Sequence[tuple[str, cbor.Value]] = (),
+        meta_updates: Mapping[str, cbor.Value | None] | None = None,
     ) -> bytes:
         """Set or delete a single ref, coalescing concurrent in-process writers."""
         self._config(namespace)
         if expected is _UNSET and base_version is None:
-            return self._submit_grouped(namespace, {key: target}, headers)
+            return self._submit_grouped(namespace, {key: target}, headers, meta_updates)
         return self._apply_under_lock(
             namespace,
             {key: target},
             expected_map={key: expected},
             base_version=base_version,
             headers=headers,
+            meta_updates=meta_updates,
         )
 
     def set_refs(
@@ -508,16 +547,18 @@ class RefEngine:
         *,
         base_version: bytes | None = None,
         headers: Sequence[tuple[str, cbor.Value]] = (),
+        meta_updates: Mapping[str, cbor.Value | None] | None = None,
     ) -> bytes:
         """Atomically apply a batch of ref updates to *namespace*."""
         self._config(namespace)
         if base_version is None:
-            return self._submit_grouped(namespace, updates, headers)
+            return self._submit_grouped(namespace, updates, headers, meta_updates)
         return self._apply_under_lock(
             namespace,
             updates,
             base_version=base_version,
             headers=headers,
+            meta_updates=meta_updates,
         )
 
     def resolve_ref(

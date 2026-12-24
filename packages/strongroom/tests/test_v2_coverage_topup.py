@@ -1,0 +1,550 @@
+"""Targeted coverage tests for strongroom v2 modules and multi-namespace sweep."""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import hashlib
+import http.server
+import io
+import os
+import struct
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from livery.strongroom import (
+    Digest,
+    EngineBlockStore,
+    ErasedObject,
+    FormatError,
+    IntegrityError,
+    LockTimeout,
+    MissingObject,
+    Namespace,
+    OriginHint,
+    RefConflict,
+    Store,
+    Subject,
+    _rungs,
+    _v2_views,
+    cbor,
+    digest_stream,
+)
+from livery.strongroom._backends._fake import FakeTierBackend
+from livery.strongroom._backends._http import HttpTierBackend
+from livery.strongroom._compact import compact
+from livery.strongroom._formats._annotation import Annotation, AnnotationRule
+from livery.strongroom._formats._compression import (
+    ENCODING_ZSTD,
+    ENCODING_ZSTD_DELTA,
+    ENCODING_ZSTD_DICT,
+    compress_zstd,
+    compress_zstd_delta,
+    compress_zstd_dict,
+    train_dictionary,
+)
+from livery.strongroom._formats._pack import PackInputEntry, build_pack_and_idx
+from livery.strongroom._formats._policy import NamespaceConfig, StoragePolicy
+from livery.strongroom._formats._prolly import SCHEMA_DIRECTORY, SCHEMA_REFS
+from livery.strongroom._formats._recipe import (
+    ChunkSeg,
+    HoleSeg,
+    Recipe,
+    SliceSeg,
+    SpanSeg,
+)
+from livery.strongroom._formats._records import PrunedCut, TierListing, WriterLease
+from livery.strongroom._formats._tree import (
+    KIND_BLOB,
+    KIND_CONFLICT,
+    KIND_EXECUTABLE,
+    KIND_TREE,
+    KIND_VERSION,
+    Tree,
+    TreeEntry,
+)
+from livery.strongroom._formats._version import Version
+from livery.strongroom._objects import ObjectEngine
+from livery.strongroom._prolly_map import build_from_sorted
+from livery.strongroom._refs import RefEngine
+from livery.strongroom._sweep import sweep
+from livery.strongroom._tier import TierCapabilities
+
+
+def test_digest_and_subject_and_rungs_edges(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(FormatError, match="not in the registry"):
+        Digest("md5", "0" * 32)
+    with pytest.raises(FormatError, match="not a full lowercase"):
+        Digest("sha256", "ABCD")
+    assert digest_stream(io.BytesIO(b"hello")) == Digest(
+        "sha256", hashlib.sha256(b"hello").hexdigest()
+    )
+
+    valid_hex = hashlib.sha256(b"ok").hexdigest()
+    valid_d = str(Digest("sha256", valid_hex))
+    assert Subject("receipt", valid_d).value == valid_d
+    assert Subject("code", valid_d).value == valid_d
+    with pytest.raises(FormatError):
+        Subject("receipt", "not-a-digest")
+
+    monkeypatch.setattr(_rungs, "_DARWIN_LIBC", None)
+    monkeypatch.setattr(ctypes.util, "find_library", lambda _name: None)
+    with pytest.raises(_rungs.RungUnavailable, match="libc not found"):
+        _rungs._darwin_libc()
+
+
+def test_http_backend_query_string() -> None:
+    seen: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append(self.path)
+            body = b"pong"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            del format, args
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        backend = HttpTierBackend(f"http://127.0.0.1:{port}")
+        status, _headers, body = backend._request_once(
+            "GET", f"http://127.0.0.1:{port}/a/b?token=1", {}
+        )
+        assert status == 200 and body == b"pong"
+        assert seen == ["/a/b?token=1"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        t.join(timeout=2)
+
+
+def test_compact_edge_cases_and_dict_training(tmp_path: Path) -> None:
+    eng = ObjectEngine.create(
+        tmp_path / "empty", policy=StoragePolicy(pack_threshold=64)
+    )
+    assert compact(eng).packs_before == 0
+    (eng._pack_dir).mkdir(parents=True, exist_ok=True)
+    assert compact(eng).packs_before == 0
+    eng.close()
+
+    eng2 = ObjectEngine.create(
+        tmp_path / "dict", policy=StoragePolicy(pack_threshold=512, min_savings_pct=100)
+    )
+    digests: list[bytes] = []
+    for i in range(16):
+        sample = (
+            f'{{"kind":"workshop-record","index":{i:03d},'
+            f'"prefix":"alpha-beta-gamma-delta-epsilon-zeta-eta-theta-{i:03d}"}}'
+        ).encode()
+        digests.append(eng2.put(sample))
+    eng2.seal()
+    res = compact(
+        eng2,
+        train_dict=True,
+        dict_size=4096,
+        delta_pairs={
+            digests[0]: digests[0],  # self-delta ignored
+            b"\x01" * 32: digests[0],  # missing target ignored
+        },
+    )
+    assert res.packs_after == 1
+    for i, d in enumerate(digests):
+        assert f'"index":{i:03d}'.encode() in eng2.get(d)
+
+    # Short base delta skipped.
+    short_b = eng2.put(b"tiny")
+    target_b = eng2.put(b"target payload bytes " * 4)
+    eng2.seal()
+    compact(eng2, delta_pairs={target_b: short_b})
+    assert eng2.get(target_b) == b"target payload bytes " * 4
+
+    # Live filter keeping nothing removes all packs.
+    res_empty = compact(eng2, live_digests=set())
+    assert res_empty.packs_after == 0
+    eng2.close()
+
+
+def test_sweep_structured_nodes_leases_cuts_and_unlisted_heads(tmp_path: Path) -> None:
+    eng = ObjectEngine.create(
+        tmp_path / "store", policy=StoragePolicy(pack_threshold=16)
+    )
+    refs = RefEngine(eng, {"ns": NamespaceConfig(mutation="volatile", history="full")})
+
+    # Corrupt + dead-PID writer leases.
+    writers_dir = eng.root / "index" / "writers"
+    writers_dir.mkdir(parents=True, exist_ok=True)
+    (writers_dir / "corrupt.cbor").write_bytes(b"\xff\xff")
+    dead_lease = WriterLease(
+        writer_id="dead-writer", pid=999999, epoch_ns=time.time_ns(), token="tok"
+    )
+    (writers_dir / "dead.cbor").write_bytes(dead_lease.encode())
+
+    # Unreferenced pack (to test whole-pack reclamation).
+    orphan_d = eng.put(b"orphan pack data")
+    eng.seal()
+
+    # Large loose blob (to test unmarked loose skip/reclaim and keep).
+    big_live = eng.put(b"L" * 64)
+    big_dead = eng.put(b"D" * 64)
+
+    # Structured nodes reachable from namespace head.
+    adapter = EngineBlockStore(eng)
+    att_blob = eng.put(b"attachment")
+    rec_blob = eng.put(b"receipt")
+    chunk_d = eng.put(b"chunk-data-123456")
+    span_target = eng.put(b"span-target-bytes")
+    recipe_d = eng.put(
+        Recipe(
+            segments=(
+                ChunkSeg(digest=chunk_d, size=len(b"chunk-data-123456")),
+                SliceSeg(digest=chunk_d, offset=0, size=5),
+                HoleSeg(size=4),
+                SpanSeg(digest=span_target, span_size=len(b"span-target-bytes")),
+            ),
+            total_size=len(b"chunk-data-123456") + 5 + 4 + len(b"span-target-bytes"),
+        ).encode()
+    )
+    ann_target = eng.put(b"annotated-target")
+    ann_d = eng.put(
+        Annotation(
+            target=ann_target,
+            rules=(AnnotationRule(prefix="", claims={"k": "v"}),),
+        ).encode()
+    )
+    nested_ver_d = eng.put(
+        Version(
+            tree=eng.put(b"nested-tree"),
+            attachments={"a": att_blob},
+            receipt=rec_blob,
+        ).encode()
+    )
+    dir_leaf_d = build_from_sorted(
+        adapter,
+        [
+            (
+                b"f.txt",
+                TreeEntry(KIND_BLOB, "f.txt", 64, big_live).to_prolly_value(),
+            ),
+            (
+                b"sub",
+                TreeEntry(KIND_TREE, "sub", 0, recipe_d).to_prolly_value(),
+            ),
+        ],
+        schema_id=SCHEMA_DIRECTORY,
+    )
+    refs_leaf_d = build_from_sorted(
+        adapter,
+        [(b"c", sorted([ann_d, nested_ver_d]))],
+        schema_id=SCHEMA_REFS,
+    )
+    root_tree_d = eng.put(
+        Tree(
+            entries=tuple(
+                sorted(
+                    (
+                        TreeEntry(KIND_EXECUTABLE, "exec", 64, big_live),
+                        TreeEntry(KIND_TREE, "dir", 0, dir_leaf_d),
+                        TreeEntry(KIND_TREE, "refs", 0, refs_leaf_d),
+                        TreeEntry(KIND_VERSION, "ver", 0, nested_ver_d),
+                        TreeEntry(
+                            KIND_CONFLICT,
+                            "conf",
+                            candidates=tuple(sorted((recipe_d, ann_d))),
+                        ),
+                    ),
+                    key=lambda e: e.name.encode("utf-8"),
+                )
+            )
+        ).encode()
+    )
+    old_ver_d = eng.put(Version(tree=eng.put(b"old-cut")).encode())
+    pruned_dir = eng.root / "index" / "pruned"
+    pruned_dir.mkdir(parents=True, exist_ok=True)
+    (pruned_dir / f"{old_ver_d.hex()}.cbor").write_bytes(
+        PrunedCut(
+            version_digest=old_ver_d,
+            namespace="ns",
+            pruned_at_ns=time.time_ns(),
+        ).encode()
+    )
+    head_ver_d = eng.put(
+        Version(
+            tree=root_tree_d,
+            parents=(old_ver_d,),
+            attachments={"att": att_blob},
+            receipt=rec_blob,
+        ).encode()
+    )
+    refs.set_ref("ns", "root", head_ver_d)
+
+    # Another worktree's unlisted namespace head protecting its own live object.
+    other_live = eng.put(b"other-worktree-live-blob")
+    other_tree = eng.put(
+        Tree(entries=(TreeEntry(KIND_BLOB, "o", 24, other_live),)).encode()
+    )
+    other_ver = eng.put(Version(tree=other_tree).encode())
+    (eng.root / "refs" / "proofs-wt2").write_text(f"{other_ver.hex()}\n", "ascii")
+    (eng.root / "refs" / ".hidden").write_text("ignore", "ascii")
+    (eng.root / "refs" / "bad-hex").write_text("not-hex\n", "ascii")
+
+    eng.seal()
+    past = time.time() - 60
+    os.utime(eng._loose_path(big_dead), (past, past))
+    for pack_p in eng._pack_dir.glob("*.pack"):
+        os.utime(pack_p, (past, past))
+
+    res = sweep(eng, refs, grace_ns=10**9)
+    assert res.deleted_loose >= 1
+    assert res.deleted_packs >= 1
+    assert eng.get(other_live) == b"other-worktree-live-blob"
+    assert eng.get(ann_target) == b"annotated-target"
+    assert eng.get(span_target) == b"span-target-bytes"
+    assert not (writers_dir / "dead.cbor").exists()
+    assert eng.stat(orphan_d).location == "absent"
+    eng.close()
+
+
+def test_remote_pack_encodings_and_listing_edges(tmp_path: Path) -> None:
+    src_store = ObjectEngine.create(
+        tmp_path / "src", policy=StoragePolicy(pack_threshold=16)
+    )
+    loose_d = src_store.put(b"Z" * 32)
+    (
+        src_store._loose_path(loose_d).with_name(
+            src_store._loose_path(loose_d).name + ".tombstone"
+        )
+    ).write_bytes(b"")
+    listing = src_store.build_listing()
+    assert loose_d in listing.loose
+    src_store.close()
+
+    # Build a synthetic pack holding ZSTD, ZSTD_DICT, and ZSTD_DELTA entries.
+    base_bytes = b"shared-prefix-content-" * 12
+    target_bytes = base_bytes + b"suffix-delta-extra"
+    dict_bytes = train_dictionary(
+        [f'{{"rec":{i},"text":"{"abcdefghij" * 8}"}}'.encode() for i in range(16)],
+        dict_size=4096,
+    )
+    dict_item = b'{"rec":99,"text":"' + (b"abcdefghij" * 8) + b'"}'
+
+    base_d = hashlib.sha256(base_bytes).digest()
+    target_d = hashlib.sha256(target_bytes).digest()
+    dict_d = hashlib.sha256(dict_bytes).digest()
+    dict_item_d = hashlib.sha256(dict_item).digest()
+    zstd_bytes = b"compressible-zstd-" * 10
+    zstd_d = hashlib.sha256(zstd_bytes).digest()
+
+    entries = [
+        PackInputEntry(
+            base_d, compress_zstd(base_bytes), len(base_bytes), 0, ENCODING_ZSTD
+        ),
+        PackInputEntry(
+            target_d,
+            compress_zstd_delta(target_bytes, base_bytes),
+            len(target_bytes),
+            0,
+            ENCODING_ZSTD_DELTA,
+            ref_digest=base_d,
+        ),
+        PackInputEntry(
+            dict_d, compress_zstd(dict_bytes), len(dict_bytes), 0, ENCODING_ZSTD
+        ),
+        PackInputEntry(
+            dict_item_d,
+            compress_zstd_dict(dict_item, dict_bytes),
+            len(dict_item),
+            0,
+            ENCODING_ZSTD_DICT,
+            ref_digest=dict_d,
+        ),
+        PackInputEntry(
+            zstd_d, compress_zstd(zstd_bytes), len(zstd_bytes), 0, ENCODING_ZSTD
+        ),
+    ]
+    pack_bytes, idx_bytes, pack_digest = build_pack_and_idx(entries)
+    pack_name = f"{pack_digest.hex()}.pack"
+    idx_name = f"{pack_digest.hex()}.idx"
+
+    fake = FakeTierBackend(
+        capabilities=TierCapabilities(random_read=True, list_prefix=False)
+    )
+    fake.put(
+        "listing.cbor",
+        TierListing(store_id=b"\xaa" * 16, packs=(pack_name,), loose=()).encode(),
+    )
+    fake.put(f"objects/pack/{pack_name}", pack_bytes)
+    fake.put(f"objects/pack/{idx_name}", idx_bytes)
+
+    dst = ObjectEngine.create(tmp_path / "dst", sources=[fake])
+    assert dst.get(zstd_d) == zstd_bytes
+    assert dst.get(target_d) == target_bytes
+    assert dst.get(dict_item_d) == dict_item
+    # Cached pack listing hit on second lookup.
+    assert len(dst._source_packs(fake)) == 1
+
+    # Corrupt payload triggers IntegrityError.
+    bad_pack = bytearray(pack_bytes)
+    hdr_end = 16
+    bad_pack[hdr_end + 25] ^= 0xFF
+    bad_fake = FakeTierBackend(
+        capabilities=TierCapabilities(random_read=True, list_prefix=False)
+    )
+    bad_fake.put(
+        "listing.cbor",
+        TierListing(store_id=b"\xbb" * 16, packs=(pack_name,), loose=()).encode(),
+    )
+    bad_fake.put(f"objects/pack/{pack_name}", bytes(bad_pack))
+    bad_fake.put(f"objects/pack/{idx_name}", idx_bytes)
+    dst_bad = ObjectEngine.create(tmp_path / "dst_bad", sources=[bad_fake])
+    with pytest.raises(IntegrityError):
+        dst_bad.get(base_d)
+
+    # Header mismatch (flags != 0) caught.
+    bad_hdr = bytearray(pack_bytes)
+    struct.pack_into(">B", bad_hdr, 16 + 2, 1)
+    hdr_fake = FakeTierBackend(
+        capabilities=TierCapabilities(random_read=True, list_prefix=False)
+    )
+    hdr_fake.put(
+        "listing.cbor",
+        TierListing(store_id=b"\xcc" * 16, packs=(pack_name,), loose=()).encode(),
+    )
+    hdr_fake.put(f"objects/pack/{pack_name}", bytes(bad_hdr))
+    hdr_fake.put(f"objects/pack/{idx_name}", idx_bytes)
+    dst_hdr = ObjectEngine.create(tmp_path / "dst_hdr", sources=[hdr_fake])
+    with pytest.raises(FormatError):
+        dst_hdr.get(base_d)
+
+    dst.close()
+    dst_bad.close()
+    dst_hdr.close()
+
+
+def test_refs_lock_timeout_and_resolve_refusals(tmp_path: Path) -> None:
+    eng = ObjectEngine.create(tmp_path / "store")
+    refs = RefEngine(
+        eng,
+        {"ns": NamespaceConfig(mutation="volatile", merge="conflict")},
+        lock_timeout=0.05,
+        stale_lock_ns=10**15,
+    )
+    d1 = eng.put(b"one")
+    d2 = eng.put(b"two")
+    # Lock held by live PID times out.
+    refs._refs_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = refs._lock_path("ns")
+    lock_path.write_bytes(
+        cbor.encode({"pid": os.getpid(), "token": "held", "at_ns": time.time_ns()})
+    )
+    with pytest.raises(LockTimeout):
+        refs.set_ref("ns", "k", d1)
+    lock_path.unlink()
+
+    # Dead PID lock is broken cleanly.
+    lock_path.write_bytes(
+        cbor.encode({"pid": 999999, "token": "dead", "at_ns": time.time_ns()})
+    )
+    refs.set_ref("ns", "k", d1)
+    assert refs.get_ref("ns", "k") == d1
+
+    with pytest.raises(RefConflict, match="not in conflict"):
+        refs.resolve_ref("ns", "k", d2)
+    eng.close()
+
+
+def test_views_copy_fallback_and_prefetch_dedup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = ObjectEngine.create(tmp_path / "store")
+    blob = eng.put(b"hello view")
+    sub = eng.put(Tree(entries=(TreeEntry(KIND_BLOB, "a.txt", 10, blob),)).encode())
+    root = eng.put(
+        Tree(
+            entries=(
+                TreeEntry(KIND_TREE, "one", 0, sub),
+                TreeEntry(KIND_TREE, "two", 0, sub),
+            )
+        ).encode()
+    )
+
+    def _fail_clone(_src: Path, _dst: Path) -> None:
+        raise _rungs.RungUnavailable(0, "no clone")
+
+    def _fail_hardlink(_src: Path, _dst: Path) -> None:
+        raise _rungs.RungUnavailable(0, "no hardlink")
+
+    monkeypatch.setattr(_rungs, "CLONE", _fail_clone)
+    monkeypatch.setattr(_rungs, "hardlink", _fail_hardlink)
+    report = _v2_views.view(eng, root, tmp_path / "v", writable=True)
+    assert (tmp_path / "v" / "one" / "a.txt").read_bytes() == b"hello view"
+    assert _v2_views.prefetch(eng, root) == 2
+    _v2_views.drop_view(tmp_path / "v", report.view_id)
+    eng.close()
+
+
+def test_store_facade_extra_methods(tmp_path: Path) -> None:
+    ns = Namespace("docs", mutation="volatile", history="none")
+    store = Store.create(tmp_path / "store", namespaces=[ns])
+    d1, d2 = store.put_many([(b"alpha", None), (b"beta", None)])
+    assert store.read(d1) == b"alpha"
+    assert store.state(d1) == "present"
+    assert store.state(Digest("sha256", "0" * 64)) == "absent"
+    assert store.object_path(d1).name == d1.encoded[2:]
+    with store.open_stream(d2) as stream:
+        assert stream.read() == b"beta"
+
+    p_file = tmp_path / "in.bin"
+    p_file.write_bytes(b"gamma")
+    landed = store.land(p_file)
+    assert landed.fresh and landed.size == 5
+    assert not store.land(io.BytesIO(b"gamma")).fresh
+    with pytest.raises(IntegrityError):
+        store.land(b"gamma", expected=d1)
+
+    # collect with symlink, subdir, and allow_names.
+    src_dir = tmp_path / "src"
+    (src_dir / "sub").mkdir(parents=True)
+    (src_dir / "sub" / "f.txt").write_bytes(b"hi")
+    (src_dir / "skip.txt").write_bytes(b"no")
+    (src_dir / "lnk").symlink_to("sub/f.txt")
+    (src_dir / ".strongroom-view").write_text("marker", "utf-8")
+    tree = store.collect(src_dir, names=["sub", "lnk"])
+    assert store.prefetch(tree.digest()) >= 1
+    assert tree.digest() in store.reachable(tree.digest())
+
+    # OriginHint unreachable logs progress and raises MissingObject.
+    logs: list[str] = []
+    missing_d = Digest("sha256", hashlib.sha256(b"never").hexdigest())
+    hint = OriginHint(
+        missing_d, "http://127.0.0.1:1/never", connect_timeout=0.1, transfer_timeout=0.1
+    )
+    with pytest.raises(MissingObject):
+        store.fetch(missing_d, origin=hint)
+    store.progress = logs.append
+    with pytest.raises(MissingObject):
+        store.fetch(missing_d, origin=hint)
+    assert logs
+
+    assert store.scrub().corrupt == ()
+    assert store.sweep().reachable_objects >= 0
+    assert store.shed(d1).removed is False
+    with pytest.raises(FormatError, match="no view recorded"):
+        store.drop_view("missing-view-id")
+
+    store.erase(d2, by=Subject("person", "tester"), reason="cleanup")
+    assert store.state(d2) == "erased"
+    with pytest.raises(ErasedObject):
+        store.fetch(d2)
+    store.close()

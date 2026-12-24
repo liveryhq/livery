@@ -2,14 +2,48 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Final
+from datetime import datetime
+from typing import Final, Literal
 
 from livery.strongroom import cbor
-from livery.strongroom._canonical import FormatError
+from livery.strongroom._digest import Digest
+from livery.strongroom._errors import FormatError
 from livery.strongroom._formats._blake3 import DIGEST_SIZE
 
-SUBJECT_KINDS: Final[tuple[str, ...]] = ("person", "call", "receipt", "code")
+SubjectKind = Literal["person", "call", "receipt", "code"]
+SUBJECT_KINDS: Final[tuple[SubjectKind, ...]] = ("person", "call", "receipt", "code")
+_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$")
+
+
+@dataclass(frozen=True)
+class Subject:
+    """A subject identity slot: person, call key, receipt digest, or code digest."""
+
+    kind: SubjectKind
+    value: str
+
+    def __post_init__(self) -> None:
+        if self.kind not in SUBJECT_KINDS:
+            known = ", ".join(SUBJECT_KINDS)
+            raise FormatError(f"subject.kind {self.kind!r} is not one of {known}")
+        if not isinstance(self.value, str) or not self.value:
+            raise FormatError("subject.value is empty")
+        if self.kind in ("receipt", "code"):
+            Digest.parse(self.value)
+
+
+def check_timestamp(value: str, *, where: str = "timestamp") -> str:
+    """Validate an RFC 3339 UTC timestamp ending with `Z`."""
+    if not isinstance(value, str) or _TIMESTAMP.match(value) is None:
+        raise FormatError(f"{where} {value!r} is not RFC 3339 UTC ending in Z")
+    stem = value[:-1].split(".", 1)[0]
+    try:
+        datetime.strptime(stem, "%Y-%m-%dT%H:%M:%S")
+    except ValueError as error:
+        raise FormatError(f"{where} {value!r} is invalid: {error}") from None
+    return value
 
 
 def _check_digest(value: object, where: str) -> bytes:

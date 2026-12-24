@@ -32,7 +32,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from livery.strongroom import Digest, digest_of
+from livery.strongroom import Digest, FormatError, digest_of
 from livery.toolroom.env._catalogue import Catalogue, CatalogueError, Listed
 from livery.toolroom.env._record import DOWNLOAD_KINDS, HOSTS, version_key
 from livery.toolroom.env._requirement import Scope, Spec, SpecError
@@ -195,7 +195,7 @@ class Graph:
             raise LockError(f"{where}: the graph is not one")
         try:
             digest = Digest.parse(raw_digest)
-        except ValueError as error:
+        except (ValueError, FormatError) as error:
             raise LockError(f"{where}: {error}") from None
         actual = digest_of(content.encode("utf-8"))
         if actual != digest:
@@ -365,7 +365,7 @@ class Lock:
                 digests = {
                     host: Digest.parse(digest) for host, digest in raw_hosts.items()
                 }
-            except ValueError as error:
+            except (ValueError, FormatError) as error:
                 raise LockError(f"{where}: {name}: {error}") from None
             raw_graph = entry.get("graph")
             graph = (

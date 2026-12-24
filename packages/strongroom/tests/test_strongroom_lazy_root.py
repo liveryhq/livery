@@ -29,7 +29,7 @@ def test_importing_the_root_loads_no_module_of_the_package() -> None:
 
 def test_one_name_loads_only_the_module_that_defines_it() -> None:
     assert _loaded_after("from livery.strongroom import FormatError") == [
-        "livery.strongroom._canonical"
+        "livery.strongroom._errors"
     ]
 
 

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from livery.strongroom import cbor
-from livery.strongroom._canonical import FormatError
+from livery.strongroom._errors import FormatError
 
 MANIFEST_NAME: Final = "strongroom.cbor"
 LAYOUT_VERSION: Final = 1

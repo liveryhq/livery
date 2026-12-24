@@ -182,7 +182,10 @@ def _render_r2_contract(
             f"path = {_toml_str(str(target_dir))}",
             'provider = "cloudflare-r2"',
             'immutable = ["objects/*"]',
-            f"last = [{_toml_str(KEYS_FILE)}, {_toml_str(POINTER)}]",
+            (
+                f'last = ["strongroom.cbor", "listing.cbor",'
+                f" {_toml_str(KEYS_FILE)}, {_toml_str(POINTER)}]"
+            ),
             f"delete-stale = {'true' if delete_stale else 'false'}",
         ]
     )

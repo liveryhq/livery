@@ -12,7 +12,7 @@ import importlib
 import struct
 from typing import Final, Protocol, cast
 
-from livery.strongroom._canonical import FormatError
+from livery.strongroom._errors import FormatError
 
 DIGEST_SIZE: Final = 32
 CHUNK_LEN: Final = 1024

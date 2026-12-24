@@ -374,7 +374,7 @@ def test_toolenv_allow_host_stat_caching_delegated_graph_and_home_sweep(
     assert source_mark(str(records_dir))
     idx = tmp_path / "idx"
     idx.mkdir()
-    (idx / "pointer.json").write_text('{"schema": 1, "tools": {}}', encoding="utf-8")
+    (idx / "pointer.json").write_text('{"schema": 2, "tools": {}}', encoding="utf-8")
     assert source_mark(str(idx)).startswith("sha256:")
 
 
@@ -479,7 +479,7 @@ def test_toolenv_runtimes_receipt_branches_check_gaps_and_nonempty_remove(
     index = tmp_path / "idx"
     ObjectStore.create(index)
     (index / "pointer.json").write_text(
-        '{"schema": 1, "tools": {}}\n', encoding="utf-8"
+        '{"schema": 2, "tools": {}}\n', encoding="utf-8"
     )
     assert Catalogue.at(str(index), home=home).tools == {}
 

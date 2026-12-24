@@ -19,11 +19,10 @@ from livery.strongroom._backends._local import (
     LocalTierBackend,
     durable_sync_fd,
 )
-from livery.strongroom._errors import IntegrityError, MissingObject
+from livery.strongroom._errors import IntegrityError, MissingObject, Unreachable
 from livery.strongroom._formats._manifest import MANIFEST_NAME, Manifest
 from livery.strongroom._formats._pack import PackInputEntry, build_pack_and_idx
 from livery.strongroom._formats._records import TierListing
-from livery.strongroom._sources import Unreachable
 from livery.strongroom._tier import Grant, PolicyDenied, validate_tier_key
 
 

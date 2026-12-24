@@ -127,10 +127,29 @@ def sweep(
         return rec.kind_hint == KIND_HINT_STRUCTURED
 
     work: list[tuple[bytes, str]] = []
+    seen_heads: set[bytes] = set()
     for ns in sorted(refs.namespaces):
         head = refs.head_version_digest(ns)
-        if head is not None:
+        if head is not None and head not in seen_heads:
+            seen_heads.add(head)
             work.append((head, "version"))
+    refs_dir = engine.root / "refs"
+    if refs_dir.is_dir():
+        for head_file in sorted(refs_dir.iterdir(), key=lambda p: p.name):
+            if (
+                not head_file.is_file()
+                or head_file.name.startswith(".")
+                or head_file.name.endswith(".lock")
+            ):
+                continue
+            try:
+                text = head_file.read_text("ascii").strip()
+                head = bytes.fromhex(text)
+            except (OSError, UnicodeDecodeError, ValueError):
+                continue
+            if len(head) == 32 and head not in seen_heads:
+                seen_heads.add(head)
+                work.append((head, "version"))
 
     while work:
         digest, kind = work.pop()
@@ -178,7 +197,7 @@ def sweep(
                                 for item in v_raw:
                                     if type(item) is bytes:
                                         work.append((item, "any_node"))
-            elif data.startswith(b"\x84\x44SRV1"):
+            elif data.startswith(b"\x86\x44SRV1"):
                 ver = Version.decode(data)
                 work.append((ver.tree, "any_node"))
                 for parent in ver.parents:

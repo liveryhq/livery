@@ -1,48 +1,27 @@
-# The strongroom standard
+# Strongroom v2 Specification
 
-The store is a standard implementable in any language. The Python
-package beside this directory is its reference implementation, not
-its definition. The line: the standard covers what has to be
-byte-identical, the conformance suite covers what has to be
-behaviour-identical, and everything else is an implementation's
-business.
+This directory defines the byte-level formats, algorithms, policies, and
+runtime contracts for strongroom v2 (`layout = 1`). All structured objects
+encode with deterministic CBOR ([cbor.md](cbor.md)) using integer-only schemas
+and 4-byte ASCII magic tags at array element `0`.
 
-## What this directory holds
+## Documents
 
-Bytes, each with golden vectors under `vectors/`:
-
-| File | Specifies |
-| --- | --- |
-| [digest.md](digest.md) | the digest string grammar and the algorithm registry |
-| [canonical.md](canonical.md) | the canonical JSON every structured format hashes |
-| [cbor.md](cbor.md) | deterministic CBOR: one encoding per value, the codec's subset and refusals |
-| [tree.md](tree.md) | the tree: a directory as a manifest, with the portable-name rules |
-| [version.md](version.md) | the version: provenance over a tree |
-| [records.md](records.md) | the ref record and the tombstone |
-| [layout.md](layout.md) | the on-disk layout, the root manifest, and the HTTP mapping |
-| [sources.md](sources.md) | sources and tiers: the read path, verification, offline, and fill |
-| [lifecycle.md](lifecycle.md) | roots, marking by shape, the sweep, the pending publish, erasure |
-| [materialiser.md](materialiser.md) | the ladder and its rules, symlink entries, the path budget, the removal doctrine, warming and shedding |
-| [namespaces.md](namespaces.md) | the two ref namespaces the store owns and the conventions it publishes |
-
-A vector file has cases and refusals. A case pins the canonical bytes
-of an input, typed by hand, and the digest of those bytes. A refusal
-pins the rule that rejects an input, by a phrase the implementation's
-error must contain. An implementation runs every vector.
-
-## What a vector proves
-
-Everything persisted is one of these formats or a raw blob. A change to
-a format after its vector lands is a migration, priced as one. The
-vectors exist so that a second implementation, in another language or
-in wasm, can be written from this directory alone and be checked
-against the first byte for byte.
-
-## Out of the standard
-
-The local index an implementation keeps, the strategy it picks within
-the materialiser's ladder, a service's framework, encryption mechanics,
-and anything a consumer adds above the formats. Behaviour (landing,
-verification, compare-and-swap, the lifecycle, the materialiser's
-safety rules) is conformance material and arrives with the code that
-implements it, as cases under `conformance/`.
+- [digest.md](digest.md): address spaces, `sha256`, optional `blake3`, and Bao outboards.
+- [tree.md](tree.md): flat `SRT1` directory trees and entry kinds.
+- [prolly.md](prolly.md): `SRP1` content-defined sorted maps with parent aggregates.
+- [version.md](version.md): `SRV1` immutable version objects and ordered headers.
+- [recipe.md](recipe.md): `SRR1` unified recipes for chunks, slices, literals, holes, and spans.
+- [chunkers.md](chunkers.md): `fixed` and normalized `fastcdc` with pinned gear table.
+- [refs.md](refs.md): single-head MVCC namespaces, conflict entries, and group commit.
+- [records.md](records.md): `Tombstone`, `TierListing`, `WriterLease`, `PrunedCut`, and `ViewMarker`.
+- [pack.md](pack.md): `.pack` (`SRPACK\x00\x01`) and `.idx` (`SRPIDX\x00\x01`) binary layouts.
+- [midx.md](midx.md): `midx` (`SRMIDX\x00\x01`) multi-pack and verified-loose index plus `verified.log`.
+- [compression.md](compression.md): `plain`, `zstd`, trained dictionaries, and raw-prefix deltas.
+- [annotation.md](annotation.md): `SRA1` detached path-scoped claims and coverage resolution.
+- [profiles.md](profiles.md): `portable` and `permissive` filesystem profiles and `%XX` escaping.
+- [policy.md](policy.md): orthogonal namespace policies and store defaults.
+- [layout.md](layout.md): on-disk `strongroom.cbor`, `objects/`, `refs/`, and SQLite-free `index/`.
+- [sources.md](sources.md): tier backend contract, grants, redirects, and `PolicyDenied`.
+- [lifecycle.md](lifecycle.md): writer epochs, zero-leaf-read `sweep`, compaction, and physical erasure.
+- [materialiser.md](materialiser.md): staged parallel views, containment, and stat cache.

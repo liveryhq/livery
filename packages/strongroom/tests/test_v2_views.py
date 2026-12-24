@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from livery.strongroom import _rungs
-from livery.strongroom._canonical import FormatError
+from livery.strongroom._errors import FormatError
 from livery.strongroom._formats._annotation import Annotation, AnnotationRule
 from livery.strongroom._formats._escape import escape_name
 from livery.strongroom._formats._tree import (

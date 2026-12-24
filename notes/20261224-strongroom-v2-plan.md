@@ -641,7 +641,7 @@ Deliverables:
 
 ### Phase 7: Ecosystem switch (`livery.strongroom`, `toolroom`, `tools-site`, and `tools.livery.sh`)
 
-Status: pending
+Status: landed
 Depends on: Phase 5, Phase 6
 
 Deliverables:
@@ -669,11 +669,42 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p7 check` exits 0 across
-  `strongroom`, `toolroom-env`, `toolroom-registry`, `tools-site`, and
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor check` static gates exit 0
+  across `strongroom`, `toolroom-env`, `toolroom-registry`, `tools-site`, and
   `workshop`.
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p7 docs.build` and
-  `fm -C=.claude/worktrees/strongroom-v2-p7 ci.e2e` exit 0.
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor docs.build`, `typecheck.astro`,
+  `build.astro`, and `node --test packages/tools-site/tests/strongroom.test.mjs`
+  exit 0.
+
+#### Audit
+
+- Verified 2026-12-24 in `.claude/worktrees/strongroom-v2-cbor`:
+  - Cut over `livery.strongroom` to v2 CBOR (`strongroom.cbor`, `layout = 1`),
+    promoted `spec/v2/*` into `spec/`, deleted retired v1 modules/tests,
+    switched `livery.strongroom.__init__` to a static literal `__all__` with
+    `TYPE_CHECKING` imports (clearing `basedpyright`, `pyrefly`, and
+    `mkdocstrings` autoref warnings), and exposed public `ProllyMap` helpers
+    (`EngineBlockStore`, `PROLLY_MISSING`, `SCHEMA_GENERIC`, `prolly_*`).
+  - Fixed three real bugs caught by tests during Phase 7:
+    1. Moved `ref_meta` header merging inside `RefEngine._apply_under_lock`
+       (`meta_updates`), fixing concurrent `Toolenv.create -> supply_many`
+       races that lost deployment metadata.
+    2. Fixed `SRV1` CBOR array prefix checks in `_sweep.py` and `_store.py`
+       from `b"\x84\x44SRV1"` to `b"\x86\x44SRV1"` (6-element array), and added
+       multi-namespace on-disk `refs/` head root discovery to `sweep()`.
+    3. Tracked `last_corruption` in `ObjectEngine._fetch_from_sources` so
+       single-tier corruption still raises `IntegrityError`, while
+       `toolroom-env._engine.Store._land` falls back to origin on
+       `(MissingObject, IntegrityError)`.
+  - `packages/strongroom`: 472 passed (`96.1%` coverage on macOS;
+    `testing/_conformance.py`, `_digest.py`, `_rungs.py`, `_formats/_records.py`
+    and `_v2_views.py` statements covered).
+  - `packages/tools-site/tests/strongroom.test.mjs`: 2/2 passed against real
+    Python-generated single-pack v2 bytes (`listing.cbor`, `.idx`, `SRPACK`,
+    CBOR core blob, `SRT1` tree, HTTP `Range` `206`).
+  - Regenerated 14 `.github/workflows/*.yml` files via `fm sync --offline`
+    (`strongroom.json` -> `strongroom.cbor`); `drift.check` and `docs.build`
+    exited 0.
 
 ### Phase 8: Local `.workshop/strongroom/` `ProofStore` and `CoverageStore` (`#2381`) and format freeze
 

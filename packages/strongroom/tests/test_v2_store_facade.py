@@ -1,0 +1,254 @@
+"""Tests for the v2 `Store` facade and remote packed-source `Range` fetches."""
+
+from __future__ import annotations
+
+import functools
+import http.server
+import io
+import threading
+from pathlib import Path
+
+import pytest
+
+from livery.strongroom import (
+    Digest,
+    Entry,
+    ErasedObject,
+    FolderSource,
+    FormatError,
+    HttpSource,
+    IntegrityError,
+    Link,
+    ManifestError,
+    MissingObject,
+    Namespace,
+    OriginHint,
+    StoragePolicy,
+    Store,
+    Subject,
+    Tree,
+    check_timestamp,
+    digest_of,
+    testing,
+)
+from livery.strongroom._backends._local import LocalTierBackend
+from livery.strongroom._compact import compact
+from livery.strongroom._objects import ObjectEngine
+
+
+def test_store_facade_lifecycle_refs_views_and_errors(tmp_path: Path) -> None:
+    ns = Namespace("tools", "volatile", merge="lww", history="none", durability="os")
+    with pytest.raises(FormatError):
+        Namespace("bad/name")
+    with pytest.raises(FormatError):
+        Namespace("ok", mutation="bogus")  # type: ignore[arg-type]
+    with pytest.raises(FormatError):
+        Namespace("ok", merge="bogus")  # type: ignore[arg-type]
+    with pytest.raises(FormatError):
+        Namespace("ok", history="bogus")  # type: ignore[arg-type]
+    with pytest.raises(FormatError):
+        Namespace("ok", durability="bogus")  # type: ignore[arg-type]
+    with pytest.raises(ManifestError):
+        Store.create(tmp_path / "bad", algorithm="md5")
+    with pytest.raises(ManifestError):
+        Store.open(tmp_path / "missing")
+
+    # Subject and timestamp validation.
+    with pytest.raises(FormatError):
+        Subject("bogus", "x")  # type: ignore[arg-type]
+    with pytest.raises(FormatError):
+        Subject("person", "")
+    assert check_timestamp("2026-12-24T10:00:00Z") == "2026-12-24T10:00:00Z"
+    with pytest.raises(FormatError):
+        check_timestamp("not-a-timestamp")
+    with pytest.raises(FormatError):
+        check_timestamp("2026-13-45T99:99:99Z")
+
+    store = Store.create(tmp_path / "store", namespaces=[ns])
+    d1 = store.put(b"alpha")
+    landed = store.land(io.BytesIO(b"beta"))
+    assert landed.fresh is True
+    assert store.land(b"beta").fresh is False
+    with pytest.raises(IntegrityError):
+        store.land(b"gamma", expected=d1)
+    assert store.state(d1) == "present"
+    assert store.state(digest_of(b"absent")) == "absent"
+    assert store.get(d1) == b"alpha"
+    with store.open_stream(d1) as stream:
+        assert stream.read() == b"alpha"
+    assert store.path(d1).read_bytes() == b"alpha"
+
+    # Refs and RefRecord metadata round-trip.
+    by = Subject("person", "willem")
+    rec = store.set_ref("tools", "a", d1, by=by, meta={"note": "first"})
+    assert rec.digest == d1
+    assert store.ref("tools", "a") == d1
+    assert store.refs("tools") == ["a"]
+    loaded = store.record("tools", "a")
+    assert loaded is not None and loaded.meta == {"note": "first"}
+    store.drop_ref("tools", "a")
+    assert store.ref("tools", "a") is None
+    assert store.record("tools", "a") is None
+
+    # Tree / Entry / Link CBOR round-trip and views.
+    tree = Tree.of(
+        [
+            Entry("hello.txt", "blob", d1, 5),
+            Entry("run.sh", "blob", landed.digest, 4, executable=True),
+            Link("latest.txt", "hello.txt"),
+        ]
+    )
+    tree_bytes = tree.encode()
+    tree_d = store.put(tree_bytes)
+    assert Tree.decode(tree_bytes) == tree
+    assert tree.digest() == tree_d
+    store.set_ref("tools", "tree", tree_d, by=by)
+
+    v_at = tmp_path / "view"
+    v_rec = store.view(tree_d, v_at, writable=True)
+    assert v_rec.tree == tree_d
+    assert store.view_record(v_at) == v_rec
+    assert len(store.views()) == 1
+    assert (v_at / "hello.txt").read_bytes() == b"alpha"
+    collected = store.collect(v_at, executable=("run.sh",))
+    assert store.prefetch(collected.digest()) == 1
+    drop_rep = store.drop_view(v_at)
+    assert drop_rep.view_id == v_rec.id
+    assert not v_at.exists()
+
+    # Sweep, compact, scrub, erase.
+    store.put(b"orphan-blob")
+    sw = store.sweep()
+    assert sw.reachable_objects >= 1
+    store.compact(train_dict=False)
+    scrub = store.scrub()
+    assert scrub.corrupt == ()
+    store.erase(landed.digest, by=by, reason="test")
+    assert store.state(landed.digest) == "erased"
+    with pytest.raises(ErasedObject):
+        store.fetch(landed.digest)
+
+    # Re-open existing store and run v2 conformance kit.
+    store.close()
+    reopened = Store.open(tmp_path / "store", namespaces=[ns])
+    assert reopened.ref("tools", "tree") == tree_d
+    reopened.close()
+
+    scenarios = testing.load_scenarios()
+    assert scenarios
+    testing.run_scenario(scenarios[0], tmp_path / "conf")
+
+
+def test_remote_packed_source_fetch_local_and_http(tmp_path: Path) -> None:
+    origin_dir = tmp_path / "origin"
+    origin = ObjectEngine.create(origin_dir, policy=StoragePolicy(min_savings_pct=100))
+    p_plain = origin.put(b"plain packed payload " * 10)
+    p_v1 = origin.put(b"line one\nline two\nline three\n" * 40)
+    p_v2 = origin.put(b"line one\nline two\nline FOUR\n" * 40)
+    origin.seal()
+    # Build a pack with dict/delta entries too.
+    origin_dict_dir = tmp_path / "origin_dict"
+    origin_dict = ObjectEngine.create(origin_dict_dir)
+    d_base = origin_dict.put(b"common prefix data " * 60)
+    d_target = origin_dict.put(b"common prefix data " * 60 + b"tail!")
+    d_smalls = [
+        origin_dict.put(f"item-{i}-shared-template-body".encode()) for i in range(12)
+    ]
+    origin_dict.seal()
+    compact(
+        origin_dict, train_dict=True, delta_pairs={d_target: d_base}, dict_size=4096
+    )
+    origin_dict.write_listing()
+    origin.write_listing()
+
+    # 1. LocalTierBackend / FolderSource (list_prefix=True) fetches packed entry.
+    client_local = Store.create(
+        tmp_path / "client_local",
+        sources=[FolderSource(origin_dir)],
+    )
+    assert client_local.fetch(Digest("sha256", p_plain.hex())).read_bytes() == (
+        b"plain packed payload " * 10
+    )
+    assert client_local.fetch(Digest("sha256", p_v1.hex())).read_bytes() == (
+        b"line one\nline two\nline three\n" * 40
+    )
+    client_local.close()
+
+    # 2. HttpSource (list_prefix=False, uses listing.cbor + Range) over dict+delta pack.
+    handler = functools.partial(
+        http.server.SimpleHTTPRequestHandler, directory=str(origin_dict_dir)
+    )
+
+    class _RangeHandler(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self) -> None:
+            rng = self.headers.get("Range")
+            if rng and rng.startswith("bytes="):
+                path = Path(self.translate_path(self.path))
+                if not path.is_file():
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                spec = rng.removeprefix("bytes=").split("-", 1)
+                start = int(spec[0])
+                end = int(spec[1])
+                data = path.read_bytes()[start : end + 1]
+                self.send_response(206)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            super().do_GET()
+
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+    del handler
+    httpd = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        functools.partial(_RangeHandler, directory=str(origin_dict_dir)),
+    )
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        skips: list[str] = []
+        client_http = Store.create(
+            tmp_path / "client_http",
+            sources=[HttpSource(f"http://127.0.0.1:{port}")],
+            progress=skips.append,
+        )
+        assert client_http.fetch(Digest("sha256", d_target.hex())).read_bytes() == (
+            b"common prefix data " * 60 + b"tail!"
+        )
+        assert client_http.fetch(Digest("sha256", d_smalls[0].hex())).read_bytes() == (
+            b"item-0-shared-template-body"
+        )
+        # Missing object records HTTP 404 skip and raises MissingObject.
+        missing = digest_of(b"nope")
+        with pytest.raises(MissingObject):
+            client_http.fetch(missing)
+        assert any("HTTP 404" in msg for msg in skips)
+        client_http.close()
+
+        # OriginHint works when online and is skipped when offline.
+        hint_target = origin_dict_dir / "hint.bin"
+        hint_target.write_bytes(b"origin-bytes")
+        hint = OriginHint(
+            digest_of(b"origin-bytes"), f"http://127.0.0.1:{port}/hint.bin"
+        )
+        off = Store.create(tmp_path / "off", offline=True, sources=[hint])
+        with pytest.raises(MissingObject):
+            off.fetch(hint.digest)
+        on = Store.create(tmp_path / "on", offline=False, sources=[hint])
+        assert on.fetch(hint.digest).read_bytes() == b"origin-bytes"
+        off.close()
+        on.close()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+    # Suppress unused warning on p_v2 / LocalTierBackend import.
+    assert p_v2 != p_v1
+    assert LocalTierBackend(origin_dir).capabilities.list_prefix is True
+    origin.close()
+    origin_dict.close()

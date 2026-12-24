@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from livery.strongroom import Digest, canonical, digest_of
+from livery.strongroom import Digest, digest_of
 from livery.toolroom.env import (
     HOSTS,
     Graph,
@@ -35,6 +35,7 @@ from livery.toolroom.env import (
     verify_pointer,
     version_key,
 )
+from livery.toolroom.env._record import _canonical_json as canonical
 
 VECTORS = Path(__file__).resolve().parents[1] / "spec" / "vectors"
 

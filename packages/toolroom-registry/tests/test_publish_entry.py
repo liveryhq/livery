@@ -19,7 +19,6 @@ from typing import Any
 import pytest
 
 from livery.footman import Failed
-from livery.strongroom import canonical
 from livery.toolroom.env import (
     KEYS_FILE,
     POINTER,
@@ -38,6 +37,7 @@ from livery.toolroom.env import (
     key_id,
     verify_keys_document,
 )
+from livery.toolroom.env._signing import _canonical_json as canonical
 from livery.toolroom.registry import _index, _publish_entry, _tasks
 
 
@@ -66,6 +66,20 @@ def _fake_r2_and_public_server(state: _FakeR2Bucket) -> Iterator[tuple[str, str]
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+
+        def do_HEAD(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            key = parsed.path.removeprefix("/public/").lstrip("/")
+            stored = state.objects.get(key)
+            if stored is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            body, ctype, _cc = stored
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
@@ -105,6 +119,18 @@ def _fake_r2_and_public_server(state: _FakeR2Bucket) -> Iterator[tuple[str, str]
                 self.end_headers()
                 return
             body, ctype, _cc = stored
+            rng = self.headers.get("Range")
+            if rng and rng.startswith("bytes="):
+                start_s, end_s = rng.removeprefix("bytes=").split("-", 1)
+                start = int(start_s)
+                end = int(end_s) if end_s else len(body) - 1
+                chunk = body[start : end + 1]
+                self.send_response(206)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+                return
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))

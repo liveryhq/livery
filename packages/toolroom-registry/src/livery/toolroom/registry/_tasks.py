@@ -3733,7 +3733,6 @@ def index_delegate(
     import tempfile
     from datetime import UTC, datetime
 
-    from livery.strongroom import canonical
     from livery.toolroom.env import (
         DEFAULT_INDEX_KEYS,
         KEYS_SCHEMA,
@@ -3749,6 +3748,15 @@ def index_delegate(
         sign_keys_document,
         verify_keys_document,
     )
+
+    def canonical(value: Any) -> bytes:
+        return json.dumps(
+            value,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
 
     try:
         decode_public_key(public_key.strip())

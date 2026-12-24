@@ -6,6 +6,7 @@ import bisect
 import io
 import os
 import secrets
+import struct
 import threading
 import time
 import uuid
@@ -16,12 +17,13 @@ from pathlib import Path
 from typing import Final, Literal
 
 from livery.strongroom._backends._local import LocalTierBackend, durable_sync_fd
-from livery.strongroom._canonical import FormatError
 from livery.strongroom._errors import (
     ErasedObject,
+    FormatError,
     IntegrityError,
     ManifestError,
     MissingObject,
+    Unreachable,
 )
 from livery.strongroom._formats._blake3 import (
     DIGEST_SIZE,
@@ -35,6 +37,9 @@ from livery.strongroom._formats._compression import (
     ENCODING_ZSTD_DICT,
     compress_with_bypass,
     compress_zstd,
+    decompress_zstd,
+    decompress_zstd_delta,
+    decompress_zstd_dict,
 )
 from livery.strongroom._formats._manifest import (
     LAYOUT_VERSION,
@@ -56,6 +61,7 @@ from livery.strongroom._formats._pack import (
     PackIndex,
     PackInputEntry,
     build_pack_and_idx,
+    crc32c,
     decode_idx,
     pack_read_entry,
     rebuild_idx_from_pack,
@@ -70,8 +76,7 @@ from livery.strongroom._formats._recipe import (
     SliceSeg,
     SpanSeg,
 )
-from livery.strongroom._formats._records import Tombstone, WriterLease
-from livery.strongroom._sources import Unreachable
+from livery.strongroom._formats._records import TierListing, Tombstone, WriterLease
 from livery.strongroom._tier import Grant, PolicyDenied, TierBackend
 
 ObjectLocation = Literal["unsealed", "packed", "loose", "erased", "absent"]
@@ -281,6 +286,10 @@ class ObjectEngine:
         self._pack_fd_lock = threading.Lock()
         self._pack_idx_cache: dict[str, PackIndex] = {}
         self._pack_data_cache: dict[str, bytes] = {}
+        self._source_idx_lock = threading.Lock()
+        self._source_idx_cache: dict[
+            int, list[tuple[str, PackIndex, int, tuple[int, ...]]]
+        ] = {}
         self._check_self_sources()
         self._load_midx_if_present()
 
@@ -337,7 +346,10 @@ class ObjectEngine:
         manifest_path = root / MANIFEST_NAME
         if not manifest_path.is_file():
             raise ManifestError(f"no {MANIFEST_NAME} in {root}")
-        manifest = Manifest.decode(manifest_path.read_bytes())
+        try:
+            manifest = Manifest.decode(manifest_path.read_bytes())
+        except FormatError as error:
+            raise ManifestError(str(error)) from None
         return cls(
             root,
             manifest,
@@ -706,23 +718,200 @@ class ObjectEngine:
     def stat_many(self, digests: Sequence[bytes]) -> list[ObjectStat]:
         return [self.stat(d) for d in digests]
 
+    def build_listing(self) -> TierListing:
+        """Build a deterministic `TierListing` of sealed packs and loose objects."""
+        self.seal()
+        packs: list[str] = []
+        if self._pack_dir.exists():
+            packs = sorted(p.name for p in self._pack_dir.glob("*.pack"))
+        loose: list[bytes] = []
+        alg_dir = self.root / "objects" / self.manifest.algorithm
+        if alg_dir.exists():
+            for path in alg_dir.rglob("*"):
+                if not path.is_file() or path.name.endswith(".tombstone"):
+                    continue
+                hex_name = path.parent.name + path.name
+                if len(hex_name) == DIGEST_SIZE * 2:
+                    loose.append(bytes.fromhex(hex_name))
+        return TierListing(
+            store_id=self.manifest.store_id,
+            packs=tuple(packs),
+            loose=tuple(sorted(set(loose))),
+        )
+
+    def write_listing(self, key: str = "listing.cbor") -> Path:
+        """Write `listing.cbor` atomically at the store root."""
+        data = self.build_listing().encode()
+        self._local.put(key, data)
+        return self.root / key
+
+    def _source_packs(
+        self, source: TierBackend, *, grant: Grant | None = None
+    ) -> list[tuple[str, PackIndex, int, tuple[int, ...]]]:
+        sid = id(source)
+        with self._source_idx_lock:
+            cached = self._source_idx_cache.get(sid)
+        if cached is not None:
+            return cached
+        pack_names: list[str] = []
+        if source.capabilities.list_prefix:
+            try:
+                listed = source.list("objects/pack/", grant=grant)
+            except PolicyDenied:
+                raise
+            except (MissingObject, Unreachable):
+                listed = []
+            pack_names = sorted(
+                meta.key.rsplit("/", 1)[-1]
+                for meta in listed
+                if meta.key.endswith(".pack")
+            )
+        else:
+            try:
+                raw_listing = source.get("listing.cbor", grant=grant)
+            except PolicyDenied:
+                raise
+            except (MissingObject, Unreachable):
+                raw_listing = b""
+            if raw_listing:
+                pack_names = list(TierListing.decode(raw_listing).packs)
+        entries: list[tuple[str, PackIndex, int, tuple[int, ...]]] = []
+        for name in pack_names:
+            pack_key = f"objects/pack/{name}"
+            idx_key = f"objects/pack/{name.removesuffix('.pack')}.idx"
+            try:
+                idx_raw = source.get(idx_key, grant=grant)
+                meta = source.head(pack_key, grant=grant)
+            except PolicyDenied:
+                raise
+            except (MissingObject, Unreachable):
+                continue
+            idx = decode_idx(idx_raw, algorithm=self.manifest.algorithm)
+            offsets = tuple(sorted(row[0] for row in idx.rows))
+            entries.append((pack_key, idx, meta.size, offsets))
+        with self._source_idx_lock:
+            self._source_idx_cache[sid] = entries
+        return entries
+
+    def _read_remote_pack_entry(
+        self,
+        source: TierBackend,
+        pack_key: str,
+        idx: PackIndex,
+        pack_size: int,
+        sorted_offsets: tuple[int, ...],
+        digest: bytes,
+        *,
+        grant: Grant | None = None,
+    ) -> bytes | None:
+        row = idx.lookup(digest)
+        if row is None:
+            return None
+        pos = bisect.bisect_left(sorted_offsets, row.offset)
+        end = (
+            sorted_offsets[pos + 1]
+            if pos + 1 < len(sorted_offsets)
+            else pack_size - DIGEST_SIZE
+        )
+        length = end - row.offset
+        if length < 20:
+            raise FormatError(f"truncated remote pack entry in {pack_key}")
+        raw = source.get_range(pack_key, row.offset, length, grant=grant)
+        _kind_hint, encoding, flags, has_ref, plain_size, payload_len = (
+            struct.unpack_from(">BBBBQQ", raw, 0)
+        )
+        if flags != 0 or encoding != row.encoding or plain_size != row.plain_size:
+            raise FormatError(f"remote pack entry header mismatch in {pack_key}")
+        cursor = 20
+        ref_digest: bytes | None = None
+        if has_ref == 1:
+            if len(raw) < cursor + DIGEST_SIZE:
+                raise FormatError(f"remote pack entry ref truncated in {pack_key}")
+            ref_digest = raw[cursor : cursor + DIGEST_SIZE]
+            cursor += DIGEST_SIZE
+        elif has_ref != 0:
+            raise FormatError(f"invalid remote pack has_ref {has_ref}")
+        payload = raw[cursor : cursor + payload_len]
+        if len(payload) != payload_len or crc32c(payload) != row.crc32c:
+            raise IntegrityError(f"remote pack entry CRC mismatch in {pack_key}")
+        if encoding == ENCODING_PLAIN:
+            plain = payload
+        elif encoding == ENCODING_ZSTD:
+            plain = decompress_zstd(payload)
+        else:
+            if ref_digest is None:
+                raise FormatError(f"missing ref_digest for encoded entry in {pack_key}")
+            ref_bytes = self._read_remote_pack_entry(
+                source,
+                pack_key,
+                idx,
+                pack_size,
+                sorted_offsets,
+                ref_digest,
+                grant=grant,
+            )
+            if ref_bytes is None:
+                raise FormatError(f"missing ref_digest target in {pack_key}")
+            if encoding == ENCODING_ZSTD_DICT:
+                plain = decompress_zstd_dict(payload, ref_bytes)
+            elif encoding == ENCODING_ZSTD_DELTA:
+                plain = decompress_zstd_delta(payload, ref_bytes)
+            else:
+                raise FormatError(f"unknown pack entry encoding {encoding}")
+        if len(plain) != row.plain_size or self._digest_of(plain) != digest:
+            raise IntegrityError(
+                f"remote packed object {digest.hex()} failed digest check"
+            )
+        return plain
+
     def _fetch_from_sources(
         self, digest: bytes, *, grant: Grant | None = None
     ) -> bytes:
         key = self._loose_key(digest)
+        last_corruption: IntegrityError | None = None
         for source in self.sources:
             try:
                 data = source.get(key, grant=grant)
             except PolicyDenied:
                 raise
             except (MissingObject, Unreachable):
-                continue
-            if self._digest_of(data) != digest:
-                raise IntegrityError(
-                    f"source bytes for {digest.hex()} failed digest check"
-                )
-            self.put(data, expected=digest)
-            return data
+                data = None
+            if data is not None:
+                if self._digest_of(data) != digest:
+                    last_corruption = IntegrityError(
+                        f"source object {digest.hex()} failed digest verification"
+                    )
+                    continue
+                self.put(data, expected=digest)
+                return data
+            if source.capabilities.random_read:
+                try:
+                    with self._source_idx_lock:
+                        self._source_idx_cache.pop(id(source), None)
+                    packed = None
+                    for pack_key, idx, pack_size, offsets in self._source_packs(
+                        source, grant=grant
+                    ):
+                        packed = self._read_remote_pack_entry(
+                            source,
+                            pack_key,
+                            idx,
+                            pack_size,
+                            offsets,
+                            digest,
+                            grant=grant,
+                        )
+                        if packed is not None:
+                            self.put(packed, expected=digest)
+                            return packed
+                except PolicyDenied:
+                    raise
+                except IntegrityError as exc:
+                    last_corruption = exc
+                except (MissingObject, Unreachable):
+                    pass
+        if last_corruption is not None:
+            raise last_corruption
         raise MissingObject(f"object {digest.hex()} is absent")
 
     def get(self, digest: bytes, *, grant: Grant | None = None) -> bytes:

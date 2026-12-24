@@ -30,7 +30,7 @@ from livery.strongroom._formats import (
     _version,
 )
 
-VECTORS = Path(__file__).resolve().parents[1] / "spec" / "v2" / "vectors"
+VECTORS = Path(__file__).resolve().parents[1] / "spec" / "vectors"
 
 D1 = hashlib.sha256(b"one").digest()
 D2 = hashlib.sha256(b"two").digest()

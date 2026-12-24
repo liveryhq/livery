@@ -10,11 +10,10 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
-from livery.strongroom._errors import IntegrityError, MissingObject
+from livery.strongroom._errors import IntegrityError, MissingObject, Unreachable
 from livery.strongroom._formats._manifest import MANIFEST_NAME, Manifest
 from livery.strongroom._formats._pack import PackIndex, decode_idx
 from livery.strongroom._formats._records import TierListing
-from livery.strongroom._sources import Unreachable
 from livery.strongroom._tier import (
     Grant,
     ObjectMeta,
@@ -76,13 +75,13 @@ class HttpTierBackend:
         parsed = urllib.parse.urlsplit(base_url)
         if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
             raise ValueError(f"unsupported base URL {base_url!r}")
-        self.base_url = base_url.rstrip("/")
+        self.base_url: str = base_url.rstrip("/")
         self.timeout = timeout
         self.default_grant = default_grant
         self.max_redirects = max_redirects
         self.coalesce_gap = coalesce_gap
         self.algorithm = algorithm
-        self.capabilities = TierCapabilities(
+        self.capabilities: TierCapabilities = TierCapabilities(
             random_read=True,
             conditional_put=False,
             list_prefix=False,

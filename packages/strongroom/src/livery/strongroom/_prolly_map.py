@@ -13,10 +13,13 @@ import bisect
 import zlib
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal, Protocol
+from typing import TYPE_CHECKING, Final, Literal, Protocol
 
 from livery.strongroom import cbor
-from livery.strongroom._canonical import FormatError
+
+if TYPE_CHECKING:
+    from livery.strongroom._objects import ObjectEngine
+from livery.strongroom._errors import FormatError
 from livery.strongroom._formats._blake3 import DIGEST_SIZE, compute_digest_bytes
 from livery.strongroom._formats._prolly import (
     MAX_PROLLY_LEVEL,
@@ -47,7 +50,24 @@ class _MissingType:
     """Sentinel distinguishing an absent key from a stored `None` value."""
 
 
+ProllyMissing = _MissingType
 _MISSING: Final = _MissingType()
+PROLLY_MISSING: Final[ProllyMissing] = _MISSING
+
+
+class EngineBlockStore:
+    """`BlockStore` adapter backed by a strongroom `ObjectEngine`."""
+
+    def __init__(self, engine: ObjectEngine) -> None:
+        self._engine = engine
+
+    def put_node(self, data: bytes) -> bytes:
+        """Persist encoded node bytes and return their raw digest."""
+        return self._engine.put(data)
+
+    def get_node(self, digest: bytes) -> bytes:
+        """Fetch and verify encoded node bytes for *digest*."""
+        return self._engine.get(digest)
 
 
 class BlockStore(Protocol):
@@ -859,3 +879,11 @@ def update_directory(
     for entry in puts:
         by_name[entry.name] = entry
     return write_directory(store, list(by_name.values()), mask=mask)
+
+
+prolly_apply_mutations = apply_mutations
+prolly_build_from_sorted = build_from_sorted
+prolly_diff = diff
+prolly_get = get
+prolly_merge = merge
+prolly_range_iter = range_iter

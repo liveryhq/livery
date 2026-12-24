@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import Final
 
-from livery.strongroom._canonical import FormatError
+from livery.strongroom._errors import FormatError
 
 MIN_FIXED_CHUNK: Final = 4096
 DEFAULT_FIXED_CHUNK: Final = 65536

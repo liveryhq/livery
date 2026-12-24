@@ -56,7 +56,7 @@ class LocalTierBackend:
     ) -> None:
         self.root = root
         self.durability: DurabilityMode = durability
-        self.capabilities = TierCapabilities(
+        self.capabilities: TierCapabilities = TierCapabilities(
             random_read=True,
             conditional_put=True,
             list_prefix=True,

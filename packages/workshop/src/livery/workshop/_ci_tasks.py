@@ -3353,7 +3353,7 @@ def ci_cache_prepare(
         from livery.workshop._tools import store_home
 
         home = store_home()
-        if (home.store / "strongroom.json").is_file():
+        if (home.store / "strongroom.cbor").is_file():
             removed, error = home.sweep()
             if error:
                 print(f"  toolroom sweep skipped ({error})")

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from livery.strongroom import Digest, Entry, ManifestError, Tree
+from livery.strongroom import Digest, Entry, ManifestError, Tree, cbor
 from livery.toolroom.env import (
     Artifact,
     Layout,
@@ -83,7 +83,7 @@ def _entry(store: Any, tree: Tree, *path: str) -> Entry:
 
 
 def _read(store: Any, tree: Tree, *path: str) -> Any:
-    return json.loads(store.read(_entry(store, tree, *path).digest))
+    return cbor.decode(store.read(_entry(store, tree, *path).digest))
 
 
 # --- the refusals ---------------------------------------------------------------
@@ -106,9 +106,9 @@ def test_a_pointer_that_is_not_one_is_refused_naming_the_file(tmp_path):
     with pytest.raises(ValueError, match=r"pointer\.json: not JSON"):
         _index.build(root, into)
     (into / _index.POINTER).write_text('{"schema": 99, "tools": {}}')
-    with pytest.raises(ValueError, match=r"not a pointer document of schema 1"):
+    with pytest.raises(ValueError, match=r"not a pointer document of schema 2"):
         _index.build(root, into)
-    (into / _index.POINTER).write_text('{"schema": 1, "tools": []}')
+    (into / _index.POINTER).write_text('{"schema": 2, "tools": []}')
     with pytest.raises(ValueError, match=r"names no tools object"):
         _index.build(root, into)
     # ...and from genesis the pointer is not read at all.
@@ -120,7 +120,7 @@ def test_a_directory_holding_another_layout_is_refused(tmp_path):
     root = _records(tmp_path, _installable())
     into = tmp_path / "index"
     into.mkdir()
-    (into / "strongroom.json").write_text('{"layout": 99, "algorithm": "sha256"}')
+    (into / "strongroom.cbor").write_bytes(b"\xa1flayout\x18\x63")
     with pytest.raises(ManifestError):
         _index.build(root, into)
 
@@ -136,7 +136,7 @@ def test_a_tool_lands_as_core_blob_and_optional_surface_tree(tmp_path):
     store = _index.open_index(tmp_path / "index")
 
     # Core blob holds the tool axis, versions, and every host deployment.
-    core = json.loads(store.read(Digest.parse(built.tools["tool"])))
+    core: Any = cbor.decode(store.read(Digest.parse(built.tools["tool"])))
     assert core["tool"] == record.to_json()
     assert [v["version"] for v in core["versions"]] == ["1.0.0", "1.1.0"]
     v1, v2 = core["versions"]
@@ -203,6 +203,14 @@ def test_two_builds_from_genesis_land_equal_objects_and_equal_pointers(tmp_path)
     assert one == two and one
 
 
+def _content_objects(store) -> set[Digest]:
+    return {
+        d
+        for d in store.objects()
+        if not any(tag in store.get(d)[:8] for tag in (b"SRV1", b"SRP1"))
+    }
+
+
 def test_a_new_delta_writes_only_the_objects_it_reaches(tmp_path):
     a = _installable()
     b = history("other", ("2.0.0", "2026-03-01", with_flags("x")))
@@ -210,7 +218,7 @@ def test_a_new_delta_writes_only_the_objects_it_reaches(tmp_path):
     into = tmp_path / "index"
     before = _index.build(root, into)
     store = _index.open_index(into)
-    was = set(store.objects())
+    was = _content_objects(store)
 
     # One new version of `other`, its verb widened; `tool` did not move.
     grown = _surfaces.place(
@@ -229,7 +237,7 @@ def test_a_new_delta_writes_only_the_objects_it_reaches(tmp_path):
     new_core = Digest.parse(after.tools["other"])
     old_surf = Digest.parse(before.surfaces["other"])
     new_surf = Digest.parse(after.surfaces["other"])
-    written = set(store.objects()) - was
+    written = _content_objects(store) - was
     expected_new = {new_core} | (
         set(store.reachable(new_surf)) - set(store.reachable(old_surf))
     )
@@ -241,10 +249,12 @@ def test_a_new_delta_writes_only_the_objects_it_reaches(tmp_path):
     assert store.ref(_index.INDEX, "other") == new_core
     assert store.ref(_index.SURFACES, "other") == new_surf
 
+    all_after = set(store.objects())
     # From genesis lands the same result, every tool rebuilt.
     again = _index.build(root, into, from_genesis=True)
     assert again.rebuilt == ("other", "tool") and again.tools == after.tools
-    assert set(store.objects()) == was | written
+    assert _content_objects(store) == was | written
+    assert set(store.objects()) == all_after
 
 
 def test_a_reused_tool_is_rebuilt_when_its_tree_left_the_store(tmp_path):
@@ -320,7 +330,6 @@ def test_the_checked_in_records_build_and_keys_verify_against_the_default_root()
     The build and key delegation are what ``tools-publish.yml`` runs on
     ``main``, so both must hold on the checkout as it is.
     """
-    import json
     import tempfile
 
     from livery.toolroom.env import _catalogue, _signing

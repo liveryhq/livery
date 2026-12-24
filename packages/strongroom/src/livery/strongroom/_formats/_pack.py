@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from livery.strongroom._canonical import FormatError
+from livery.strongroom._errors import FormatError
 from livery.strongroom._formats._blake3 import DIGEST_SIZE, compute_digest_bytes
 from livery.strongroom._formats._compression import (
     ENCODING_PLAIN,

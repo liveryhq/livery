@@ -13,8 +13,7 @@ from pathlib import Path
 from typing import Final
 
 from livery.strongroom import _rungs, cbor
-from livery.strongroom._canonical import FormatError
-from livery.strongroom._errors import MissingObject
+from livery.strongroom._errors import FormatError, MissingObject
 from livery.strongroom._formats._annotation import (
     Annotation,
     resolve_annotation_claims,

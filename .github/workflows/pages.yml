@@ -90,8 +90,8 @@ jobs:
             ${{ runner.temp }}/footman/toolroom/dotnet
             ${{ runner.temp }}/footman/toolroom/graphs
             ${{ runner.temp }}/footman/toolroom/indexes
-          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
+          key: tools-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          restore-keys: tools-v3-${{ runner.os }}-${{ runner.arch }}-
       - name: "Enter the workspace"
         shell: bash
         env:

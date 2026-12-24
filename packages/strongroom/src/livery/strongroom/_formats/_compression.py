@@ -13,7 +13,7 @@ import threading
 from collections.abc import Sequence
 from typing import Final, Protocol, cast
 
-from livery.strongroom._canonical import FormatError
+from livery.strongroom._errors import FormatError
 
 ENCODING_PLAIN: Final = 0
 ENCODING_ZSTD: Final = 1

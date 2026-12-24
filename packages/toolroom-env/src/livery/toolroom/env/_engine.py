@@ -45,8 +45,8 @@ from livery.strongroom import (
     Source,
     Subject,
     Unreachable,
-    Value,
     ViewRecord,
+    cbor,
     digest_of,
 )
 from livery.strongroom import Store as ObjectStore
@@ -1012,7 +1012,7 @@ class Store:
             shutil.rmtree(scratch, ignore_errors=True)
         current = self._objects.ref(TOOLS, key)
         made_from = self._objects.record(TOOLS, key)
-        produced: dict[str, Value] = {DEPLOYMENT: str(dep_digest)}
+        produced: dict[str, cbor.Value] = {DEPLOYMENT: str(dep_digest)}
         if (
             current != tree.digest()
             or made_from is None
@@ -1586,7 +1586,7 @@ class Store:
         """The artifact's path here: the tiers first, then the origin unless offline."""
         try:
             return self._objects.fetch(digest)
-        except MissingObject as miss:
+        except (MissingObject, IntegrityError) as miss:
             if self.offline:
                 raise StoreError(
                     f"{name}@{version}: {digest} is in no source and the store is"

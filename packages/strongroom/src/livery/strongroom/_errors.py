@@ -68,3 +68,20 @@ class GroupHalfApplied(StoreError):
 
 class RefProtected(StoreError):
     """The ref's mutation class does not allow dropping it."""
+
+
+class FormatError(StoreError):
+    """Encoded bytes violate a strongroom format specification."""
+
+
+class Unreachable(StoreError):
+    """A source did not answer for this object; the fetch skips it and reports.
+
+    Attributes:
+        status: The HTTP status the source answered with, or `None` for
+            transport errors and broken redirect chains.
+    """
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status

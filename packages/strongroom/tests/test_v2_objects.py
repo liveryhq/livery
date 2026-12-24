@@ -16,6 +16,7 @@ from livery.strongroom._errors import (
     IntegrityError,
     ManifestError,
     MissingObject,
+    Unreachable,
 )
 from livery.strongroom._formats._manifest import MANIFEST_NAME, Manifest
 from livery.strongroom._formats._policy import StoragePolicy
@@ -28,7 +29,6 @@ from livery.strongroom._formats._recipe import (
     SpanSeg,
 )
 from livery.strongroom._objects import ObjectEngine
-from livery.strongroom._sources import Unreachable
 from livery.strongroom._tier import PolicyDenied
 
 # 1. Refusals first.

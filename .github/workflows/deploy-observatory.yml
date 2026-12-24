@@ -37,6 +37,7 @@ on:
       - "packages/strongroom/cliff.toml"
       - "packages/strongroom/notes/**"
       - "packages/strongroom/pyproject.toml"
+      - "packages/strongroom/scripts/**"
       - "packages/strongroom/spec/**"
       - "packages/strongroom/src/**"
       - "packages/strongroom/workshop.toml"
@@ -51,6 +52,7 @@ on:
       - "packages/workshop/LICENSE"
       - "packages/workshop/README.md"
       - "packages/workshop/cliff.toml"
+      - "packages/workshop/htmlcov/**"
       - "packages/workshop/pyproject.toml"
       - "packages/workshop/src/**"
       - "packages/workshop/workshop.toml"
@@ -91,8 +93,8 @@ jobs:
             ${{ runner.temp }}/footman/toolroom/dotnet
             ${{ runner.temp }}/footman/toolroom/graphs
             ${{ runner.temp }}/footman/toolroom/indexes
-          key: tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: tools-v2-${{ runner.os }}-${{ runner.arch }}-
+          key: tools-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          restore-keys: tools-v3-${{ runner.os }}-${{ runner.arch }}-
       - name: "Enter the workspace"
         shell: bash
         env:

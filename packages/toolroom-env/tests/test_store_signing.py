@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 
 from livery.strongroom import Store as ObjectStore
-from livery.strongroom import canonical
 from livery.toolroom.env import (
     DEFAULT_INDEX_KEY,
     KEYS_FILE,
@@ -34,6 +33,7 @@ from livery.toolroom.env import (
     verify_keys_document,
     verify_pointer,
 )
+from livery.toolroom.env._signing import _canonical_json as canonical
 
 # Official RFC 8032 Section 7.1 test vectors 1, 2, and 3.
 _RFC8032_VECTORS = [
@@ -294,7 +294,7 @@ def test_catalogue_of_index_enforces_signatures_and_index_key_table_setting(
         )
     )
     base_pointer = {
-        "schema": 1,
+        "schema": 2,
         "tools": {"ruff": {"core": str(core), "record": "x"}},
     }
     signed_pointer = sign_document(base_pointer, ci_seed)
@@ -374,7 +374,6 @@ def test_fido2_sk_sshsig_verification_multi_root_and_refusals(tmp_path: Path) ->
     import base64
     from datetime import UTC, datetime
 
-    from livery.strongroom import canonical
     from livery.toolroom.env import (
         SSHSIG_KEYS_NAMESPACE,
         SSHSIG_POINTER_NAMESPACE,
@@ -392,6 +391,7 @@ def test_fido2_sk_sshsig_verification_multi_root_and_refusals(tmp_path: Path) ->
         SSH_ED25519_KEY_TYPE,
         _ssh_pack_string,
     )
+    from livery.toolroom.env._signing import _canonical_json as canonical
 
     primary_seed = bytes.fromhex(
         "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
@@ -696,7 +696,7 @@ def test_fido2_sk_sshsig_verification_multi_root_and_refusals(tmp_path: Path) ->
     assert active == {key_id(ci_pub): ci_pub}
 
     # Pointer signed by delegated CI key verifies against (primary_sk, backup_sk).
-    pointer = sign_document({"schema": 1, "tools": {}}, ci_seed)
+    pointer = sign_document({"schema": 2, "tools": {}}, ci_seed)
     assert verify_pointer(
         pointer, (primary_sk, backup_sk), keys_doc=keys_doc, now=now
     ) == key_id(ci_pub)
@@ -752,7 +752,6 @@ def test_ssh_ed25519_sshsig_verification_and_refusals() -> None:
     import base64
     from datetime import UTC, datetime
 
-    from livery.strongroom import canonical
     from livery.toolroom.env import (
         SSH_SIGNATURE_ALG,
         SSHSIG_KEYS_NAMESPACE,
@@ -765,6 +764,7 @@ def test_ssh_ed25519_sshsig_verification_and_refusals() -> None:
         SSH_ED25519_KEY_TYPE,
         _ssh_pack_string,
     )
+    from livery.toolroom.env._signing import _canonical_json as canonical
 
     root_seed = bytes.fromhex(
         "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
@@ -887,7 +887,7 @@ def test_ssh_ed25519_sshsig_verification_and_refusals() -> None:
 
     now = datetime(2026, 6, 1, tzinfo=UTC)
     assert verify_keys_document(keys_doc, root_pub, now=now) == {key_id(ci_pub): ci_pub}
-    pointer = sign_document({"schema": 1, "tools": {}}, ci_seed)
+    pointer = sign_document({"schema": 2, "tools": {}}, ci_seed)
     assert verify_pointer(pointer, root_pub, keys_doc=keys_doc, now=now) == key_id(
         ci_pub
     )
@@ -943,7 +943,7 @@ def test_catalogue_from_table_and_at_enforce_index_key_with_custom_readers(
         )
     )
     signed_ptr = sign_document(
-        {"schema": 1, "tools": {"ruff": {"core": str(core), "record": "x"}}},
+        {"schema": 2, "tools": {"ruff": {"core": str(core), "record": "x"}}},
         root_seed,
     )
     (index / "pointer.json").write_text(json.dumps(signed_ptr), encoding="utf-8")
@@ -1146,7 +1146,7 @@ def test_signed_index_rollback_expiry_offline_cache_and_keys_fetch_errors(
     base_tools = {"ruff": {"core": str(core), "record": "x"}}
     ptr_http_v1 = sign_document(
         {
-            "schema": 1,
+            "schema": 2,
             "version": 1,
             "expires": "2099-01-01T00:00:00Z",
             "tools": base_tools,
@@ -1155,7 +1155,7 @@ def test_signed_index_rollback_expiry_offline_cache_and_keys_fetch_errors(
     )
     ptr_http_v2 = sign_document(
         {
-            "schema": 1,
+            "schema": 2,
             "version": 2,
             "expires": "2099-01-01T00:00:00Z",
             "tools": base_tools,
@@ -1164,7 +1164,7 @@ def test_signed_index_rollback_expiry_offline_cache_and_keys_fetch_errors(
     )
     ptr_revoked_v3 = sign_document(
         {
-            "schema": 1,
+            "schema": 2,
             "version": 3,
             "expires": "2099-01-01T00:00:00Z",
             "tools": base_tools,
@@ -1276,7 +1276,7 @@ def test_signed_index_rollback_expiry_offline_cache_and_keys_fetch_errors(
     direct_url = "https://direct-root.test"
     direct_ptr = sign_document(
         {
-            "schema": 1,
+            "schema": 2,
             "version": 1,
             "expires": "2099-01-01T00:00:00Z",
             "tools": base_tools,

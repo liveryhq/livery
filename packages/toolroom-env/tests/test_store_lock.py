@@ -363,13 +363,13 @@ def test_an_index_that_is_not_one_is_refused_naming_the_source(tmp_path):
         Catalogue.of_index(str(tmp_path / "nowhere"), home=home)
     index = tmp_path / "index"
     index.mkdir()
-    (index / "pointer.json").write_text('{"schema": 1, "tools": {"ruff": "x"}}')
+    (index / "pointer.json").write_text('{"schema": 2, "tools": {"ruff": "x"}}')
     with pytest.raises(
         CatalogueError, match=r"the pointer's entry for ruff is not one"
     ):
         Catalogue.of_index(str(index), home=home)
-    (index / "pointer.json").write_text('{"schema": 2, "tools": {}}')
-    with pytest.raises(CatalogueError, match=r"not a pointer document of schema 1"):
+    (index / "pointer.json").write_text('{"schema": 1, "tools": {}}')
+    with pytest.raises(CatalogueError, match=r"not a pointer document of schema 2"):
         Catalogue.of_index(str(index), home=home)
 
 
@@ -531,7 +531,9 @@ def test_the_lock_round_trips_through_its_file(tmp_path):
 
 def _core_blob(store: Any, record: Record) -> Digest:
     """Materialise *record*'s core blob (tool axis + versions + deployments)."""
-    from livery.strongroom import canonical
+    from livery.strongroom import cbor as _cbor
+
+    canonical = _cbor.encode
 
     versions: list[dict[str, Any]] = []
     for delta in record.deltas:
@@ -574,7 +576,7 @@ def test_the_catalogue_reads_the_same_deployments_from_the_records_and_the_index
     pointer: dict[str, object] = {}
     for record in (tea, _delegated("ruff", "0.16.4")):
         pointer[record.name] = {"core": str(_core_blob(store, record)), "record": "x"}
-    (index / "pointer.json").write_text(json.dumps({"schema": 1, "tools": pointer}))
+    (index / "pointer.json").write_text(json.dumps({"schema": 2, "tools": pointer}))
 
     from_index = Catalogue.of_index(str(index), home=Home(tmp_path / "home"))
     assert set(from_index.tools) == {"ruff", "tea"}
@@ -638,9 +640,9 @@ def _index_store(tmp_path: Path) -> Any:
 
 
 def _blob(store: Any, name: str, value: Any) -> Any:
-    from livery.strongroom import Entry, canonical
+    from livery.strongroom import Entry, cbor
 
-    data = canonical(value)
+    data = cbor.encode(value)
     return Entry(name, "blob", store.put(data), len(data))
 
 
@@ -652,7 +654,7 @@ def _tree_entry(store: Any, name: str, entries: list[Any]) -> Any:
 
 
 def _pointer(index: Path, tools: dict[str, Any]) -> None:
-    (index / "pointer.json").write_text(json.dumps({"schema": 1, "tools": tools}))
+    (index / "pointer.json").write_text(json.dumps({"schema": 2, "tools": tools}))
 
 
 def test_an_index_version_whose_reading_is_off_its_shape_is_refused(tmp_path):
@@ -662,8 +664,10 @@ def test_an_index_version_whose_reading_is_off_its_shape_is_refused(tmp_path):
     or it may parse to something other than an object; each names the
     tool, the version and the fault.
     """
-    from livery.strongroom import canonical
+    from livery.strongroom import cbor as _cbor
     from livery.toolroom.env import Home
+
+    canonical = _cbor.encode
 
     store = _index_store(tmp_path)
     index = tmp_path / "index"
@@ -722,8 +726,10 @@ def test_an_index_whose_core_blobs_are_off_their_shape_refuses_naming_the_tool(
     tmp_path,
 ):
     """Each refusal lands when the tool is asked for; the pointer alone opens it."""
-    from livery.strongroom import canonical
+    from livery.strongroom import cbor as _cbor
     from livery.toolroom.env import Home
+
+    canonical = _cbor.encode
 
     store = _index_store(tmp_path)
     index = tmp_path / "index"
@@ -822,7 +828,7 @@ def test_a_published_index_is_read_by_url_through_an_http_source(tmp_path, monke
     )
 
     seed, pub = generate_keypair()
-    signed = sign_document({"schema": 1, "tools": {}}, seed)
+    signed = sign_document({"schema": 2, "tools": {}}, seed)
     served = json.dumps(signed).encode("utf-8")
     asked: list[str] = []
 
@@ -838,7 +844,7 @@ def test_a_published_index_is_read_by_url_through_an_http_source(tmp_path, monke
     assert isinstance(_catalogue._source_of("https://x.test/index"), HttpSource)
 
     # An unsigned HTTP pointer is refused cleanly.
-    unsigned = json.dumps({"schema": 1, "tools": {}}).encode("utf-8")
+    unsigned = json.dumps({"schema": 2, "tools": {}}).encode("utf-8")
     monkeypatch.setattr(_engine, "download", lambda url: unsigned)
     with pytest.raises(CatalogueError, match=r"unsigned document"):
         Catalogue.of_index("https://x.test/index/", home=Home(tmp_path / "home2"))
@@ -847,8 +853,10 @@ def test_a_published_index_is_read_by_url_through_an_http_source(tmp_path, monke
 def test_an_observation_is_read_from_the_index_and_refused_for_a_version_never_read(
     tmp_path,
 ):
-    from livery.strongroom import canonical
+    from livery.strongroom import cbor as _cbor
     from livery.toolroom.env import Home
+
+    canonical = _cbor.encode
 
     store = _index_store(tmp_path)
     index = tmp_path / "index"
@@ -945,8 +953,10 @@ def test_the_index_is_read_on_demand_a_tool_at_a_time_and_surface_only_when_aske
     tmp_path,
 ):
     """Opening reads the pointer alone; listing reads one core blob; surface stays unread."""
-    from livery.strongroom import canonical
+    from livery.strongroom import cbor as _cbor
     from livery.toolroom.env import Home, read_pointer
+
+    canonical = _cbor.encode
 
     store = _index_store(tmp_path)
     index = tmp_path / "index"
@@ -964,7 +974,7 @@ def test_the_index_is_read_on_demand_a_tool_at_a_time_and_surface_only_when_aske
             "gone": {"core": missing, "record": "x"},
         },
     )
-    assert read_pointer(str(index))["schema"] == 1
+    assert read_pointer(str(index))["schema"] == 2
     with pytest.raises(CatalogueError, match=r"no pointer can be read"):
         read_pointer(str(tmp_path / "nowhere"))
     catalogue = Catalogue.of_index(str(index), home=Home(tmp_path / "home"))
@@ -1023,7 +1033,7 @@ def test_the_fingerprint_moves_with_a_file_and_the_build_record_gates_on_it(tmp_
     assert build_current(index) is False  # no record, no pointer
     (index / BUILD_FILE).write_text('{"schema": 1}')
     assert build_current(index) is False  # a record, no pointer
-    (index / "pointer.json").write_text('{"schema": 1, "tools": {}}')
+    (index / "pointer.json").write_text('{"schema": 2, "tools": {}}')
     for off_shape in (
         "not json",
         "[]",
@@ -1107,8 +1117,10 @@ def test_the_host_allowance_rides_the_entry_and_a_lock_without_it_reads_unchange
 
 def test_a_catalogue_read_roots_the_tools_core_blob_so_a_sweep_keeps_it(tmp_path):
     """Core blobs fetched from the index survive the store's sweep via `tools/index/<name>`."""
-    from livery.strongroom import canonical
+    from livery.strongroom import cbor as _cbor
     from livery.toolroom.env import TOOLS, Home
+
+    canonical = _cbor.encode
 
     store = _index_store(tmp_path)
     index = tmp_path / "index"
@@ -1171,7 +1183,10 @@ def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -
     blob eviction, as well as refusals when the pointer has not moved or
     cannot be re-read.
     """
-    from livery.strongroom import Digest, canonical
+    from livery.strongroom import Digest
+    from livery.strongroom import cbor as _cbor
+
+    canonical = _cbor.encode
     from livery.toolroom.env import Deployment, Home
 
     index = tmp_path / "index"
@@ -1251,7 +1266,7 @@ def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -
     )
 
     def _evict(digest: Digest) -> None:
-        store.object_path(digest).unlink(missing_ok=True)
+        store.evict(digest)
 
     # 1. Missing core blob -> pointer moved -> listed() refreshes and succeeds.
     _pointer(
@@ -1434,7 +1449,7 @@ def test_catalogue_retries_transient_http_fetches_and_stops_on_404(
         if calls == 1:
             skips.append("skipped http https://example.test: HTTP 503")
             raise MissingObject(str(digest))
-        return store.object_path(digest)
+        return store.path(digest)
 
     monkeypatch.setattr(store, "fetch", flaky_fetch)
     assert (
@@ -1472,11 +1487,11 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
     assert _catalogue._not_found_skip(["skipped http https://x: HTTP 404"])
 
     # Build a tiny split core+surface index in a local store behind a mocked HTTP source.
-    from livery.strongroom import Entry, Tree, canonical
+    from livery.strongroom import Entry, Tree, cbor
 
     source_store = Home(tmp_path / "remote").open_store()
     core_blob = source_store.put(
-        canonical(
+        cbor.encode(
             {
                 "tool": {
                     "name": "ruff",
@@ -1489,11 +1504,9 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
         )
     )
     obs_blob = source_store.land(
-        json.dumps(
-            {"date": "2026-12-03", "platforms": ["Linux"], "help": "ruff"}
-        ).encode()
+        cbor.encode({"date": "2026-12-03", "platforms": ["Linux"], "help": "ruff"})
     ).digest
-    surf_blob = source_store.land(json.dumps({"": {"help": "ruff"}}).encode()).digest
+    surf_blob = source_store.land(cbor.encode({"": {"help": "ruff"}})).digest
     ver_tree = source_store.put(
         Tree(
             (
@@ -1506,7 +1519,7 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
     tools_entries: dict[str, dict[str, Any]] = {
         "ruff": {"core": str(core_blob), "surface": str(surf_tree)}
     }
-    pointer: dict[str, Any] = {"schema": 1, "tools": tools_entries}
+    pointer: dict[str, Any] = {"schema": 2, "tools": tools_entries}
 
     local_home = Home(tmp_path / "local")
     local_store = local_home.open_store()
@@ -1519,7 +1532,7 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
             attempts += 1
             skips.append("skipped http https://index.test: HTTP 404")
             raise MissingObject(str(digest))
-        return source_store.object_path(digest)
+        return source_store.path(digest)
 
     monkeypatch.setattr(local_store, "fetch", propagating_fetch)
     monkeypatch.setattr(

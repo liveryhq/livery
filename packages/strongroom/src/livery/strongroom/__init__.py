@@ -1,60 +1,32 @@
-# Seeded from the python-library template at
-# birth; this file is the workspace's own. Edit it directly:
-# nothing rewrites it.
 """Content-addressed storage: one address space, every tenant.
 
-The store names bytes by their digest, keeps trees and versions as
-blobs in specified formats, moves refs by compare-and-swap with a
-record beside each, and hands a real path to a program that needs
-one. It knows no tool, no call and no dataset: a consumer composes
-the formats and owns its namespaces.
+Strongroom v2 stores objects in deterministic CBOR and aligned binary
+pack files (`.pack` / `.idx`) with a SQLite-free `index/midx`,
+wait-free MVCC `ProllyMap` ref namespaces (`SRV1` / `SRP1` / `SRT1`),
+unified `Recipe` streams (`SRR1`), path-scoped `Annotation`s (`SRA1`),
+and orthogonal namespace policies (`mutation`, `merge`, `history`,
+`durability`).
 
-This release carries the formats: [livery.strongroom.canonical][] for
-the one hashed encoding, [livery.strongroom.Digest][] for names,
-[livery.strongroom.Tree][] and [livery.strongroom.Version][] for the
-two objects with structure, and [livery.strongroom.RefRecord][] and
-[livery.strongroom.Tombstone][] for the two records beside names. The
-standard they implement is the `spec/` directory beside this package,
-with the golden vectors the tests run.
-
-[livery.strongroom.Store][] is the local store over those formats:
-objects landed by digest and verified, refs moved by compare-and-swap
-under a per-ref lock with a record beside each, and a mutation class
-per namespace. Its refusals are the classes under
-[livery.strongroom.StoreError][]. A store opened with sources
-([livery.strongroom.FolderSource][], [livery.strongroom.HttpSource][],
-[livery.strongroom.OriginHint][]) fetches what it lacks through them,
-verified and in order, with [livery.strongroom.Store.fetch][], and
-builds a mirror with [livery.strongroom.Store.fill][]. The lifecycle
-is the store's too: [livery.strongroom.Store.publish_begin][] and
-[livery.strongroom.Store.publish_commit][] for the fail-closed
-publish, [livery.strongroom.Store.sweep][] for reachability, and
-[livery.strongroom.Store.erase][] for the tombstone. The materialiser
-is [livery.strongroom.Store.view][], [livery.strongroom.Store.collect][]
-and [livery.strongroom.Store.drop_view][]: the only route from a digest
-to a path, by the cheapest safe rung, under a doctrine about what may
-be removed. [livery.strongroom.testing][] runs the conformance
-scenarios under `spec/conformance` against any implementation of the
-same API; importing this package does not load it. The codec,
-[livery.strongroom.cbor][], is part of the public API, declared here and
-imported by its own path; importing this module does not load it either.
+Reach for [livery.strongroom.Store][] for the unified local/remote
+store facade, or [livery.strongroom.ObjectEngine][] and
+[livery.strongroom.RefEngine][] for lower-level control. The codec
+[livery.strongroom.cbor][] and conformance kit
+[livery.strongroom.testing][] load only when imported explicitly.
 """
 
 from __future__ import annotations
 
 from importlib.metadata import version as _distribution_version
+from typing import TYPE_CHECKING
 
-# The literal-False spelling the checkers honour without importing
-# `typing`: the names below are what a checker sees, and at runtime
-# `__getattr__` serves each from its module on first use, so a program
-# that needs one name never pays for the modules it does not touch.
-TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.strongroom import cbor as cbor
     from livery.strongroom import testing as testing
-    from livery.strongroom._canonical import FormatError as FormatError
-    from livery.strongroom._canonical import Value as Value
-    from livery.strongroom._canonical import canonical as canonical
+    from livery.strongroom._backends._fake import FakeTierBackend as FakeTierBackend
+    from livery.strongroom._backends._http import HttpTierBackend as HttpTierBackend
+    from livery.strongroom._backends._local import LocalTierBackend as LocalTierBackend
+    from livery.strongroom._compact import CompactResult as CompactResult
+    from livery.strongroom._compact import compact as compact
     from livery.strongroom._digest import ALGORITHMS as ALGORITHMS
     from livery.strongroom._digest import SHA256 as SHA256
     from livery.strongroom._digest import Algorithm as Algorithm
@@ -64,6 +36,7 @@ if TYPE_CHECKING:
     from livery.strongroom._digest import digest_of as digest_of
     from livery.strongroom._digest import digest_stream as digest_stream
     from livery.strongroom._errors import ErasedObject as ErasedObject
+    from livery.strongroom._errors import FormatError as FormatError
     from livery.strongroom._errors import GroupHalfApplied as GroupHalfApplied
     from livery.strongroom._errors import IntegrityError as IntegrityError
     from livery.strongroom._errors import LockTimeout as LockTimeout
@@ -77,19 +50,58 @@ if TYPE_CHECKING:
     from livery.strongroom._errors import RefTampered as RefTampered
     from livery.strongroom._errors import StoreError as StoreError
     from livery.strongroom._errors import UnknownNamespace as UnknownNamespace
+    from livery.strongroom._errors import Unreachable as Unreachable
     from livery.strongroom._errors import WriteOnceRefused as WriteOnceRefused
-    from livery.strongroom._fields import Subject as Subject
-    from livery.strongroom._fields import SubjectKind as SubjectKind
-    from livery.strongroom._fields import check_timestamp as check_timestamp
-    from livery.strongroom._groups import Group as Group
-    from livery.strongroom._groups import Move as Move
-    from livery.strongroom._groups import Transaction as Transaction
-    from livery.strongroom._lifecycle import PENDING as PENDING
-    from livery.strongroom._lifecycle import PINS as PINS
-    from livery.strongroom._lifecycle import Pending as Pending
-    from livery.strongroom._lifecycle import SweepReport as SweepReport
-    from livery.strongroom._records import RefRecord as RefRecord
-    from livery.strongroom._records import Tombstone as Tombstone
+    from livery.strongroom._formats._annotation import Annotation as Annotation
+    from livery.strongroom._formats._annotation import AnnotationRule as AnnotationRule
+    from livery.strongroom._formats._escape import NAME_BUDGET as NAME_BUDGET
+    from livery.strongroom._formats._manifest import LAYOUT_VERSION as LAYOUT_VERSION
+    from livery.strongroom._formats._manifest import MANIFEST_NAME as MANIFEST_NAME
+    from livery.strongroom._formats._manifest import Manifest as Manifest
+    from livery.strongroom._formats._policy import DurabilityMode as DurabilityMode
+    from livery.strongroom._formats._policy import HistoryMode as HistoryMode
+    from livery.strongroom._formats._policy import MergeMode as MergeMode
+    from livery.strongroom._formats._policy import MutationMode as MutationMode
+    from livery.strongroom._formats._policy import NamespaceConfig as NamespaceConfig
+    from livery.strongroom._formats._policy import StoragePolicy as StoragePolicy
+    from livery.strongroom._formats._prolly import SCHEMA_GENERIC as SCHEMA_GENERIC
+    from livery.strongroom._formats._prolly import ProllyChild as ProllyChild
+    from livery.strongroom._formats._prolly import ProllyInternal as ProllyInternal
+    from livery.strongroom._formats._prolly import ProllyLeaf as ProllyLeaf
+    from livery.strongroom._formats._prolly import ProllyNode as ProllyNode
+    from livery.strongroom._formats._recipe import ChunkSeg as ChunkSeg
+    from livery.strongroom._formats._recipe import HoleSeg as HoleSeg
+    from livery.strongroom._formats._recipe import LiteralSeg as LiteralSeg
+    from livery.strongroom._formats._recipe import Recipe as Recipe
+    from livery.strongroom._formats._recipe import SliceSeg as SliceSeg
+    from livery.strongroom._formats._recipe import SpanSeg as SpanSeg
+    from livery.strongroom._formats._records import Subject as Subject
+    from livery.strongroom._formats._records import SubjectKind as SubjectKind
+    from livery.strongroom._formats._records import TierListing as TierListing
+    from livery.strongroom._formats._records import Tombstone as Tombstone
+    from livery.strongroom._formats._records import ViewMarker as ViewMarker
+    from livery.strongroom._formats._records import WriterLease as WriterLease
+    from livery.strongroom._formats._records import check_timestamp as check_timestamp
+    from livery.strongroom._formats._version import Version as Version
+    from livery.strongroom._objects import ObjectEngine as ObjectEngine
+    from livery.strongroom._objects import ObjectStat as ObjectStat
+    from livery.strongroom._objects import RecipeStream as RecipeStream
+    from livery.strongroom._prolly_map import PROLLY_MISSING as PROLLY_MISSING
+    from livery.strongroom._prolly_map import BlockStore as BlockStore
+    from livery.strongroom._prolly_map import DiffEntry as DiffEntry
+    from livery.strongroom._prolly_map import EngineBlockStore as EngineBlockStore
+    from livery.strongroom._prolly_map import ProllyMissing as ProllyMissing
+    from livery.strongroom._prolly_map import (
+        prolly_apply_mutations as prolly_apply_mutations,
+    )
+    from livery.strongroom._prolly_map import (
+        prolly_build_from_sorted as prolly_build_from_sorted,
+    )
+    from livery.strongroom._prolly_map import prolly_diff as prolly_diff
+    from livery.strongroom._prolly_map import prolly_get as prolly_get
+    from livery.strongroom._prolly_map import prolly_merge as prolly_merge
+    from livery.strongroom._prolly_map import prolly_range_iter as prolly_range_iter
+    from livery.strongroom._refs import RefEngine as RefEngine
     from livery.strongroom._rungs import RUNGS as RUNGS
     from livery.strongroom._rungs import MadeRung as MadeRung
     from livery.strongroom._rungs import Rung as Rung
@@ -100,86 +112,225 @@ if TYPE_CHECKING:
     from livery.strongroom._sources import OriginHint as OriginHint
     from livery.strongroom._sources import Progress as Progress
     from livery.strongroom._sources import Source as Source
-    from livery.strongroom._sources import Unreachable as Unreachable
     from livery.strongroom._sources import fetch_url as fetch_url
-    from livery.strongroom._store import LAYOUT_VERSION as LAYOUT_VERSION
-    from livery.strongroom._store import MANIFEST_NAME as MANIFEST_NAME
     from livery.strongroom._store import MUTATION_CLASSES as MUTATION_CLASSES
-    from livery.strongroom._store import OWNED as OWNED
     from livery.strongroom._store import Clock as Clock
+    from livery.strongroom._store import DropReport as DropReport
+    from livery.strongroom._store import Entry as Entry
+    from livery.strongroom._store import EntryKind as EntryKind
     from livery.strongroom._store import Landed as Landed
-    from livery.strongroom._store import Manifest as Manifest
+    from livery.strongroom._store import Link as Link
     from livery.strongroom._store import MutationClass as MutationClass
     from livery.strongroom._store import Namespace as Namespace
     from livery.strongroom._store import ObjectState as ObjectState
+    from livery.strongroom._store import RefRecord as RefRecord
     from livery.strongroom._store import ScrubReport as ScrubReport
+    from livery.strongroom._store import ShedReport as ShedReport
     from livery.strongroom._store import Store as Store
+    from livery.strongroom._store import SweepReport as SweepReport
+    from livery.strongroom._store import Tree as Tree
+    from livery.strongroom._store import ViewEntry as ViewEntry
+    from livery.strongroom._store import ViewRecord as ViewRecord
     from livery.strongroom._store import now as now
     from livery.strongroom._store import silent as silent
-    from livery.strongroom._tree import NAME_BUDGET as NAME_BUDGET
-    from livery.strongroom._tree import Entry as Entry
-    from livery.strongroom._tree import EntryKind as EntryKind
-    from livery.strongroom._tree import Link as Link
-    from livery.strongroom._tree import Tree as Tree
-    from livery.strongroom._tree import check_name as check_name
-    from livery.strongroom._tree import check_target as check_target
-    from livery.strongroom._version import Version as Version
-    from livery.strongroom._views import ENTRY_RUNGS as ENTRY_RUNGS
-    from livery.strongroom._views import PATH_BUDGET as PATH_BUDGET
-    from livery.strongroom._views import DropReport as DropReport
-    from livery.strongroom._views import EntryRung as EntryRung
-    from livery.strongroom._views import ShedReport as ShedReport
-    from livery.strongroom._views import ViewEntry as ViewEntry
-    from livery.strongroom._views import ViewRecord as ViewRecord
+    from livery.strongroom._sweep import SweepResult as SweepResult
+    from livery.strongroom._sweep import sweep as sweep
+    from livery.strongroom._tier import Grant as Grant
+    from livery.strongroom._tier import ObjectMeta as ObjectMeta
+    from livery.strongroom._tier import PolicyDenied as PolicyDenied
+    from livery.strongroom._tier import TierBackend as TierBackend
+    from livery.strongroom._tier import TierCapabilities as TierCapabilities
+
+__version__: str = _distribution_version("livery-strongroom")
+
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "ALGORITHMS": ("livery.strongroom._digest", "ALGORITHMS"),
+    "LAYOUT_VERSION": ("livery.strongroom._formats._manifest", "LAYOUT_VERSION"),
+    "MANIFEST_NAME": ("livery.strongroom._formats._manifest", "MANIFEST_NAME"),
+    "MUTATION_CLASSES": ("livery.strongroom._store", "MUTATION_CLASSES"),
+    "NAME_BUDGET": ("livery.strongroom._formats._escape", "NAME_BUDGET"),
+    "RUNGS": ("livery.strongroom._rungs", "RUNGS"),
+    "SHA256": ("livery.strongroom._digest", "SHA256"),
+    "Algorithm": ("livery.strongroom._digest", "Algorithm"),
+    "Annotation": ("livery.strongroom._formats._annotation", "Annotation"),
+    "AnnotationRule": ("livery.strongroom._formats._annotation", "AnnotationRule"),
+    "BlockStore": ("livery.strongroom._prolly_map", "BlockStore"),
+    "ChunkSeg": ("livery.strongroom._formats._recipe", "ChunkSeg"),
+    "Clock": ("livery.strongroom._store", "Clock"),
+    "CompactResult": ("livery.strongroom._compact", "CompactResult"),
+    "DiffEntry": ("livery.strongroom._prolly_map", "DiffEntry"),
+    "Digest": ("livery.strongroom._digest", "Digest"),
+    "DropReport": ("livery.strongroom._store", "DropReport"),
+    "DurabilityMode": ("livery.strongroom._formats._policy", "DurabilityMode"),
+    "EngineBlockStore": ("livery.strongroom._prolly_map", "EngineBlockStore"),
+    "Entry": ("livery.strongroom._store", "Entry"),
+    "EntryKind": ("livery.strongroom._store", "EntryKind"),
+    "ErasedObject": ("livery.strongroom._errors", "ErasedObject"),
+    "FakeTierBackend": ("livery.strongroom._backends._fake", "FakeTierBackend"),
+    "FillPolicy": ("livery.strongroom._sources", "FillPolicy"),
+    "FolderSource": ("livery.strongroom._sources", "FolderSource"),
+    "FormatError": ("livery.strongroom._errors", "FormatError"),
+    "Grant": ("livery.strongroom._tier", "Grant"),
+    "GroupHalfApplied": ("livery.strongroom._errors", "GroupHalfApplied"),
+    "HashConstructor": ("livery.strongroom._digest", "HashConstructor"),
+    "Hasher": ("livery.strongroom._digest", "Hasher"),
+    "HistoryMode": ("livery.strongroom._formats._policy", "HistoryMode"),
+    "HoleSeg": ("livery.strongroom._formats._recipe", "HoleSeg"),
+    "HttpSource": ("livery.strongroom._sources", "HttpSource"),
+    "HttpTierBackend": ("livery.strongroom._backends._http", "HttpTierBackend"),
+    "IntegrityError": ("livery.strongroom._errors", "IntegrityError"),
+    "Landed": ("livery.strongroom._store", "Landed"),
+    "Link": ("livery.strongroom._store", "Link"),
+    "LiteralSeg": ("livery.strongroom._formats._recipe", "LiteralSeg"),
+    "LocalTierBackend": ("livery.strongroom._backends._local", "LocalTierBackend"),
+    "LockTimeout": ("livery.strongroom._errors", "LockTimeout"),
+    "MadeRung": ("livery.strongroom._rungs", "MadeRung"),
+    "Manifest": ("livery.strongroom._formats._manifest", "Manifest"),
+    "ManifestError": ("livery.strongroom._errors", "ManifestError"),
+    "MergeMode": ("livery.strongroom._formats._policy", "MergeMode"),
+    "MissingObject": ("livery.strongroom._errors", "MissingObject"),
+    "MutationClass": ("livery.strongroom._store", "MutationClass"),
+    "MutationMode": ("livery.strongroom._formats._policy", "MutationMode"),
+    "Namespace": ("livery.strongroom._store", "Namespace"),
+    "NamespaceConfig": ("livery.strongroom._formats._policy", "NamespaceConfig"),
+    "NoSuchPending": ("livery.strongroom._errors", "NoSuchPending"),
+    "NotAGroup": ("livery.strongroom._errors", "NotAGroup"),
+    "NotFastForward": ("livery.strongroom._errors", "NotFastForward"),
+    "ObjectEngine": ("livery.strongroom._objects", "ObjectEngine"),
+    "ObjectMeta": ("livery.strongroom._tier", "ObjectMeta"),
+    "ObjectStat": ("livery.strongroom._objects", "ObjectStat"),
+    "ObjectState": ("livery.strongroom._store", "ObjectState"),
+    "OriginHint": ("livery.strongroom._sources", "OriginHint"),
+    "PROLLY_MISSING": ("livery.strongroom._prolly_map", "PROLLY_MISSING"),
+    "PolicyDenied": ("livery.strongroom._tier", "PolicyDenied"),
+    "Progress": ("livery.strongroom._sources", "Progress"),
+    "ProllyChild": ("livery.strongroom._formats._prolly", "ProllyChild"),
+    "ProllyInternal": ("livery.strongroom._formats._prolly", "ProllyInternal"),
+    "ProllyLeaf": ("livery.strongroom._formats._prolly", "ProllyLeaf"),
+    "ProllyMissing": ("livery.strongroom._prolly_map", "ProllyMissing"),
+    "ProllyNode": ("livery.strongroom._formats._prolly", "ProllyNode"),
+    "Recipe": ("livery.strongroom._formats._recipe", "Recipe"),
+    "RecipeStream": ("livery.strongroom._objects", "RecipeStream"),
+    "RefConflict": ("livery.strongroom._errors", "RefConflict"),
+    "RefEngine": ("livery.strongroom._refs", "RefEngine"),
+    "RefProtected": ("livery.strongroom._errors", "RefProtected"),
+    "RefRecord": ("livery.strongroom._store", "RefRecord"),
+    "RefTampered": ("livery.strongroom._errors", "RefTampered"),
+    "Rung": ("livery.strongroom._rungs", "Rung"),
+    "RungUnavailable": ("livery.strongroom._rungs", "RungUnavailable"),
+    "SCHEMA_GENERIC": ("livery.strongroom._formats._prolly", "SCHEMA_GENERIC"),
+    "ScrubReport": ("livery.strongroom._store", "ScrubReport"),
+    "ShedReport": ("livery.strongroom._store", "ShedReport"),
+    "SliceSeg": ("livery.strongroom._formats._recipe", "SliceSeg"),
+    "Source": ("livery.strongroom._sources", "Source"),
+    "SpanSeg": ("livery.strongroom._formats._recipe", "SpanSeg"),
+    "StoragePolicy": ("livery.strongroom._formats._policy", "StoragePolicy"),
+    "Store": ("livery.strongroom._store", "Store"),
+    "StoreError": ("livery.strongroom._errors", "StoreError"),
+    "Subject": ("livery.strongroom._formats._records", "Subject"),
+    "SubjectKind": ("livery.strongroom._formats._records", "SubjectKind"),
+    "SweepReport": ("livery.strongroom._store", "SweepReport"),
+    "SweepResult": ("livery.strongroom._sweep", "SweepResult"),
+    "TierBackend": ("livery.strongroom._tier", "TierBackend"),
+    "TierCapabilities": ("livery.strongroom._tier", "TierCapabilities"),
+    "TierListing": ("livery.strongroom._formats._records", "TierListing"),
+    "Tombstone": ("livery.strongroom._formats._records", "Tombstone"),
+    "Tree": ("livery.strongroom._store", "Tree"),
+    "UnknownNamespace": ("livery.strongroom._errors", "UnknownNamespace"),
+    "Unreachable": ("livery.strongroom._errors", "Unreachable"),
+    "Version": ("livery.strongroom._formats._version", "Version"),
+    "ViewEntry": ("livery.strongroom._store", "ViewEntry"),
+    "ViewMarker": ("livery.strongroom._formats._records", "ViewMarker"),
+    "ViewRecord": ("livery.strongroom._store", "ViewRecord"),
+    "WriteOnceRefused": ("livery.strongroom._errors", "WriteOnceRefused"),
+    "WriterLease": ("livery.strongroom._formats._records", "WriterLease"),
+    "check_timestamp": ("livery.strongroom._formats._records", "check_timestamp"),
+    "compact": ("livery.strongroom._compact", "compact"),
+    "digest_of": ("livery.strongroom._digest", "digest_of"),
+    "digest_stream": ("livery.strongroom._digest", "digest_stream"),
+    "fetch_url": ("livery.strongroom._sources", "fetch_url"),
+    "now": ("livery.strongroom._store", "now"),
+    "prolly_apply_mutations": ("livery.strongroom._prolly_map", "apply_mutations"),
+    "prolly_build_from_sorted": ("livery.strongroom._prolly_map", "build_from_sorted"),
+    "prolly_diff": ("livery.strongroom._prolly_map", "diff"),
+    "prolly_get": ("livery.strongroom._prolly_map", "get"),
+    "prolly_merge": ("livery.strongroom._prolly_map", "merge"),
+    "prolly_range_iter": ("livery.strongroom._prolly_map", "range_iter"),
+    "silent": ("livery.strongroom._store", "silent"),
+    "sweep": ("livery.strongroom._sweep", "sweep"),
+}
 
 __all__ = [
     "ALGORITHMS",
-    "ENTRY_RUNGS",
     "LAYOUT_VERSION",
     "MANIFEST_NAME",
     "MUTATION_CLASSES",
     "NAME_BUDGET",
-    "OWNED",
-    "PATH_BUDGET",
-    "PENDING",
-    "PINS",
+    "PROLLY_MISSING",
     "RUNGS",
+    "SCHEMA_GENERIC",
     "SHA256",
     "Algorithm",
+    "Annotation",
+    "AnnotationRule",
+    "BlockStore",
+    "ChunkSeg",
     "Clock",
+    "CompactResult",
+    "DiffEntry",
     "Digest",
     "DropReport",
+    "DurabilityMode",
+    "EngineBlockStore",
     "Entry",
     "EntryKind",
-    "EntryRung",
     "ErasedObject",
+    "FakeTierBackend",
     "FillPolicy",
     "FolderSource",
     "FormatError",
-    "Group",
+    "Grant",
     "GroupHalfApplied",
     "HashConstructor",
     "Hasher",
+    "HistoryMode",
+    "HoleSeg",
     "HttpSource",
+    "HttpTierBackend",
     "IntegrityError",
     "Landed",
     "Link",
+    "LiteralSeg",
+    "LocalTierBackend",
     "LockTimeout",
     "MadeRung",
     "Manifest",
     "ManifestError",
+    "MergeMode",
     "MissingObject",
-    "Move",
     "MutationClass",
+    "MutationMode",
     "Namespace",
+    "NamespaceConfig",
     "NoSuchPending",
     "NotAGroup",
     "NotFastForward",
+    "ObjectEngine",
+    "ObjectMeta",
+    "ObjectStat",
     "ObjectState",
     "OriginHint",
-    "Pending",
+    "PolicyDenied",
     "Progress",
+    "ProllyChild",
+    "ProllyInternal",
+    "ProllyLeaf",
+    "ProllyMissing",
+    "ProllyNode",
+    "Recipe",
+    "RecipeStream",
     "RefConflict",
+    "RefEngine",
     "RefProtected",
     "RefRecord",
     "RefTampered",
@@ -187,141 +338,67 @@ __all__ = [
     "RungUnavailable",
     "ScrubReport",
     "ShedReport",
+    "SliceSeg",
     "Source",
+    "SpanSeg",
+    "StoragePolicy",
     "Store",
     "StoreError",
     "Subject",
     "SubjectKind",
     "SweepReport",
+    "SweepResult",
+    "TierBackend",
+    "TierCapabilities",
+    "TierListing",
     "Tombstone",
-    "Transaction",
     "Tree",
     "UnknownNamespace",
     "Unreachable",
-    "Value",
     "Version",
     "ViewEntry",
+    "ViewMarker",
     "ViewRecord",
     "WriteOnceRefused",
+    "WriterLease",
     "__version__",
-    "canonical",
     "cbor",
-    "check_name",
-    "check_target",
     "check_timestamp",
+    "compact",
     "digest_of",
     "digest_stream",
     "fetch_url",
     "now",
+    "prolly_apply_mutations",
+    "prolly_build_from_sorted",
+    "prolly_diff",
+    "prolly_get",
+    "prolly_merge",
+    "prolly_range_iter",
     "silent",
+    "sweep",
     "testing",
 ]
 
-__version__: str = _distribution_version("livery-strongroom")
-
-
-# The module and attribute each lazily served name comes from.
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "ALGORITHMS": ("livery.strongroom._digest", "ALGORITHMS"),
-    "Algorithm": ("livery.strongroom._digest", "Algorithm"),
-    "Clock": ("livery.strongroom._store", "Clock"),
-    "Digest": ("livery.strongroom._digest", "Digest"),
-    "DropReport": ("livery.strongroom._views", "DropReport"),
-    "ENTRY_RUNGS": ("livery.strongroom._views", "ENTRY_RUNGS"),
-    "Entry": ("livery.strongroom._tree", "Entry"),
-    "EntryKind": ("livery.strongroom._tree", "EntryKind"),
-    "EntryRung": ("livery.strongroom._views", "EntryRung"),
-    "ErasedObject": ("livery.strongroom._errors", "ErasedObject"),
-    "FillPolicy": ("livery.strongroom._sources", "FillPolicy"),
-    "FolderSource": ("livery.strongroom._sources", "FolderSource"),
-    "FormatError": ("livery.strongroom._canonical", "FormatError"),
-    "Group": ("livery.strongroom._groups", "Group"),
-    "GroupHalfApplied": ("livery.strongroom._errors", "GroupHalfApplied"),
-    "HashConstructor": ("livery.strongroom._digest", "HashConstructor"),
-    "Hasher": ("livery.strongroom._digest", "Hasher"),
-    "HttpSource": ("livery.strongroom._sources", "HttpSource"),
-    "IntegrityError": ("livery.strongroom._errors", "IntegrityError"),
-    "LAYOUT_VERSION": ("livery.strongroom._store", "LAYOUT_VERSION"),
-    "Landed": ("livery.strongroom._store", "Landed"),
-    "Link": ("livery.strongroom._tree", "Link"),
-    "LockTimeout": ("livery.strongroom._errors", "LockTimeout"),
-    "MANIFEST_NAME": ("livery.strongroom._store", "MANIFEST_NAME"),
-    "MUTATION_CLASSES": ("livery.strongroom._store", "MUTATION_CLASSES"),
-    "MadeRung": ("livery.strongroom._rungs", "MadeRung"),
-    "Manifest": ("livery.strongroom._store", "Manifest"),
-    "ManifestError": ("livery.strongroom._errors", "ManifestError"),
-    "MissingObject": ("livery.strongroom._errors", "MissingObject"),
-    "Move": ("livery.strongroom._groups", "Move"),
-    "MutationClass": ("livery.strongroom._store", "MutationClass"),
-    "NAME_BUDGET": ("livery.strongroom._tree", "NAME_BUDGET"),
-    "Namespace": ("livery.strongroom._store", "Namespace"),
-    "NoSuchPending": ("livery.strongroom._errors", "NoSuchPending"),
-    "NotAGroup": ("livery.strongroom._errors", "NotAGroup"),
-    "NotFastForward": ("livery.strongroom._errors", "NotFastForward"),
-    "OWNED": ("livery.strongroom._store", "OWNED"),
-    "ObjectState": ("livery.strongroom._store", "ObjectState"),
-    "OriginHint": ("livery.strongroom._sources", "OriginHint"),
-    "PATH_BUDGET": ("livery.strongroom._views", "PATH_BUDGET"),
-    "PENDING": ("livery.strongroom._lifecycle", "PENDING"),
-    "PINS": ("livery.strongroom._lifecycle", "PINS"),
-    "Pending": ("livery.strongroom._lifecycle", "Pending"),
-    "Progress": ("livery.strongroom._sources", "Progress"),
-    "RUNGS": ("livery.strongroom._rungs", "RUNGS"),
-    "RefConflict": ("livery.strongroom._errors", "RefConflict"),
-    "RefProtected": ("livery.strongroom._errors", "RefProtected"),
-    "RefRecord": ("livery.strongroom._records", "RefRecord"),
-    "RefTampered": ("livery.strongroom._errors", "RefTampered"),
-    "Rung": ("livery.strongroom._rungs", "Rung"),
-    "RungUnavailable": ("livery.strongroom._rungs", "RungUnavailable"),
-    "SHA256": ("livery.strongroom._digest", "SHA256"),
-    "ScrubReport": ("livery.strongroom._store", "ScrubReport"),
-    "ShedReport": ("livery.strongroom._views", "ShedReport"),
-    "Source": ("livery.strongroom._sources", "Source"),
-    "Store": ("livery.strongroom._store", "Store"),
-    "StoreError": ("livery.strongroom._errors", "StoreError"),
-    "Subject": ("livery.strongroom._fields", "Subject"),
-    "SubjectKind": ("livery.strongroom._fields", "SubjectKind"),
-    "SweepReport": ("livery.strongroom._lifecycle", "SweepReport"),
-    "Tombstone": ("livery.strongroom._records", "Tombstone"),
-    "Transaction": ("livery.strongroom._groups", "Transaction"),
-    "Tree": ("livery.strongroom._tree", "Tree"),
-    "UnknownNamespace": ("livery.strongroom._errors", "UnknownNamespace"),
-    "Unreachable": ("livery.strongroom._sources", "Unreachable"),
-    "Value": ("livery.strongroom._canonical", "Value"),
-    "Version": ("livery.strongroom._version", "Version"),
-    "ViewEntry": ("livery.strongroom._views", "ViewEntry"),
-    "ViewRecord": ("livery.strongroom._views", "ViewRecord"),
-    "WriteOnceRefused": ("livery.strongroom._errors", "WriteOnceRefused"),
-    "canonical": ("livery.strongroom._canonical", "canonical"),
-    "check_name": ("livery.strongroom._tree", "check_name"),
-    "check_target": ("livery.strongroom._tree", "check_target"),
-    "check_timestamp": ("livery.strongroom._fields", "check_timestamp"),
-    "digest_of": ("livery.strongroom._digest", "digest_of"),
-    "digest_stream": ("livery.strongroom._digest", "digest_stream"),
-    "fetch_url": ("livery.strongroom._sources", "fetch_url"),
-    "now": ("livery.strongroom._store", "now"),
-    "silent": ("livery.strongroom._store", "silent"),
-}
-
-
-#: The public packages beneath the root: each keeps its own import path,
-#: and is declared here so the checkers verify it with this module.
-_PACKAGES = ("cbor", "testing")
-
 
 def __getattr__(name: str) -> object:
-    """Serve a public name from its module on first use, then keep it."""
+    if name in ("cbor", "testing"):
+        import importlib
+
+        value = importlib.import_module(f"livery.strongroom.{name}")
+        globals()[name] = value
+        return value
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
     import importlib
 
-    if name in _PACKAGES:
-        value: object = importlib.import_module(f"livery.strongroom.{name}")
-    else:
-        found = _EXPORTS.get(name)
-        if found is None:
-            raise AttributeError(
-                f"module 'livery.strongroom' has no attribute {name!r}"
-            )
-        module, attribute = found
-        value = getattr(importlib.import_module(module), attribute)
+    module = importlib.import_module(module_name)
+    value = getattr(module, attr_name)
     globals()[name] = value
     return value
+
+
+def __dir__() -> list[str]:
+    return sorted([*globals(), *__all__])
