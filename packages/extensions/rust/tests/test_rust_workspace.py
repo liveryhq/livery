@@ -163,8 +163,8 @@ def test_stale_or_missing_cargo_lock_refuses_at_sync_locked_and_submit(
 def test_path_dependency_without_depends_and_upward_cargo_edge_refuse(
     tmp_path: Path,
 ) -> None:
-    """`layering.graph` refuses undeclared Cargo path deps and upward Cargo edges."""
-    # 1. Path dependency in [dependencies] without [[depends]] refuses.
+    """`layering.graph` reads Cargo path deps natively and refuses bad/upward edges."""
+    # 1. Path dependency in [dependencies] is discovered natively with no [[depends]].
     root = _init_rust_workspace(
         tmp_path / "undeclared",
         {
@@ -181,14 +181,14 @@ def test_path_dependency_without_depends_and_upward_cargo_edge_refuse(
         },
     )
     _mount(root)
-    problems = graph_problems(root, discover_packages(root))
-    assert problems == [
-        "packages/cli-rs: depends on core-rs natively, with no [[depends]] edge on"
-        " packages/core-rs"
+    pkgs = {p.name: p for p in discover_packages(root)}
+    assert [(e.path, e.kind, e.floor) for e in pkgs["cli-rs"].depends] == [
+        ("packages/core-rs", "runtime", "0.1.0")
     ]
+    assert graph_problems(root, tuple(pkgs.values())) == []
 
-    # 2. Path dependency in [dev-dependencies] without [[depends]] also refuses,
-    # and an external path pointing outside workspace packages refuses by path!
+    # 2. External path pointing outside workspace packages refuses by path,
+    # and redundant same-ecosystem [[depends]] in workshop.toml refuses!
     (root / "outside").mkdir()
     (root / "packages" / "cli-rs" / "crates" / "dev-helper").mkdir(parents=True)
     (root / "packages" / "cli-rs" / "Cargo.toml").write_text(
@@ -207,12 +207,8 @@ def test_path_dependency_without_depends_and_upward_cargo_edge_refuse(
         "packages/cli-rs: depends on path ../../outside natively, which is not a"
         " workspace package" in problems_ext
     )
-    assert (
-        "packages/cli-rs: depends on core-rs natively, with no [[depends]] edge on"
-        " packages/core-rs" in problems_ext
-    )
 
-    # Declaring kind = "test" [[depends]] satisfies the [dev-dependencies] path edge!
+    # Redundant [[depends]] duplicating Rust Cargo.toml is refused.
     (root / "packages" / "cli-rs" / "workshop.toml").write_text(
         'name = "cli-rs"\nextensions = ["rust"]\n'
         '[[depends]]\npath = "packages/core-rs"\nkind = "test"\nfloor = "0.1.0"\n',
@@ -223,6 +219,16 @@ def test_path_dependency_without_depends_and_upward_cargo_edge_refuse(
         '[dev-dependencies]\ncore-rs = { path = "../core-rs", version = "0.1.0" }\n',
         encoding="utf-8",
     )
+    redundant = graph_problems(root, discover_packages(root))
+    assert any(
+        "redundant [[depends]] test edge on packages/core-rs" in p for p in redundant
+    )
+
+    # Removing redundant [[depends]] leaves the native [dev-dependencies] edge clean!
+    (root / "packages" / "cli-rs" / "workshop.toml").write_text(
+        'name = "cli-rs"\nextensions = ["rust"]\n',
+        encoding="utf-8",
+    )
     assert graph_problems(root, discover_packages(root)) == []
 
     # 3. Upward Cargo edge violating [subtrees] forbid-imports-from refuses,
@@ -231,17 +237,13 @@ def test_path_dependency_without_depends_and_upward_cargo_edge_refuse(
         tmp_path / "layered",
         {
             "packages/core/base-rs": (
-                'name = "base-rs"\nextensions = ["rust"]\n'
-                "[[depends]]\n"
-                'path = "packages/app/top-rs"\nkind = "runtime"\nfloor = "0.1.0"\n',
+                'name = "base-rs"\nextensions = ["rust"]\n',
                 '[package]\nname = "base-rs"\nversion = "0.1.0"\nedition = "2024"\n'
                 "[dependencies]\n"
                 'top-rs = { path = "../../app/top-rs", version = "0.1.0" }\n',
             ),
             "packages/app/top-rs": (
-                'name = "top-rs"\nextensions = ["rust"]\n'
-                "[[depends]]\n"
-                'path = "packages/core/base-rs"\nkind = "runtime"\nfloor = "0.1.0"\n',
+                'name = "top-rs"\nextensions = ["rust"]\n',
                 '[package]\nname = "top-rs"\nversion = "0.1.0"\nedition = "2024"\n'
                 "[dependencies]\n"
                 'base-rs = { path = "../../core/base-rs", version = "0.1.0" }\n',
@@ -1211,11 +1213,4 @@ def test_presets_scaffold_0_1_0_crates_and_compile_with_pinned_rust_when_availab
 
     # Wire sibling dependency using RequirementWriter and verify layering.graph passes!
     rust.declare_requirement(pkgs["packages/cli-rs"], pkgs["packages/core-rs"], "0.1.0")
-    cli_ws = root / "packages" / "cli-rs" / "workshop.toml"
-    cli_ws.write_text(
-        cli_ws.read_text("utf-8")
-        + "\n[[depends]]\n"
-        + 'path = "packages/core-rs"\nkind = "runtime"\nfloor = "0.1.0"\n',
-        encoding="utf-8",
-    )
     assert graph_problems(root, discover_packages(root)) == []

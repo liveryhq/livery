@@ -12,12 +12,13 @@ import livery.footman as footman
 from livery.extensions.rust._toolchain import _resolve_rust_tool, rust_env
 from livery.footman import fail
 from livery.workshop import (
+    ManifestEdge,
     Package,
     PhaseContext,
     RequirementWriter,
-    discover_packages,
     extension_set,
     is_sparse_checkout,
+    raw_packages,
     sparse_head_blobs,
 )
 
@@ -227,14 +228,35 @@ def _sibling_maps(root: Path) -> tuple[dict[Path, Package], dict[str, Package]]:
         return {}, {}
     by_dir: dict[Path, Package] = {}
     by_crate: dict[str, Package] = {}
-    for sib in discover_packages(root):
+    for sib in raw_packages(root):
         by_dir[sib.directory.resolve()] = sib
         if EXTENSION in extension_set(sib):
-            crate_dir = primary_cargo_dir(sib)
-            if crate_dir is not None:
-                by_dir[crate_dir.resolve()] = sib
-                by_crate[crate_name_of(sib)] = sib
+            for cdir in _package_crate_dirs(root, sib):
+                by_dir[cdir.resolve()] = sib
+                pkg_tbl = _read_cargo_toml(root, cdir).get("package")
+                if isinstance(pkg_tbl, dict) and isinstance(
+                    cname := pkg_tbl.get("name"), str
+                ):
+                    by_crate[cname] = sib
+            by_crate.setdefault(crate_name_of(sib), sib)
     return by_dir, by_crate
+
+
+def _package_crate_dirs(root: Path, package: Package) -> list[Path]:
+    """Return all crate directories owned by *package* (root and ``crates/*``)."""
+    dirs: list[Path] = []
+    if (package.directory / "Cargo.toml").is_file():
+        dirs.append(package.directory)
+    crates_dir = package.directory / "crates"
+    if crates_dir.is_dir():
+        for child in sorted(crates_dir.iterdir(), key=lambda p: p.as_posix()):
+            if child.is_dir() and (child / "Cargo.toml").is_file():
+                dirs.append(child)
+    if not dirs and (root / "workshop.toml").is_file() and is_sparse_checkout(root):
+        primary = primary_cargo_dir(package)
+        if primary is not None:
+            dirs.append(primary)
+    return dirs
 
 
 def _extract_dep_tables(
@@ -313,14 +335,13 @@ def _collect_requirements(
 
 
 def _undeclared_dev_path_requirements(package: Package) -> dict[str, str]:
-    """Return ``path`` entries in ``[dev-dependencies]`` lacking ``[[depends]]``."""
+    """Return ``path`` entries in ``[dev-dependencies]`` outside workspace packages."""
     crate_dir = primary_cargo_dir(package)
     if crate_dir is None:
         return {}
     data = _read_cargo_toml(package.root, crate_dir)
     by_dir, _by_crate = _sibling_maps(package.root)
     own_root = package.directory.resolve()
-    declared_paths = {edge.path for edge in package.depends}
     out: dict[str, str] = {}
     for tbl in _extract_dep_tables(data, ("dev-dependencies",)):
         for spec in tbl.values():
@@ -333,12 +354,82 @@ def _undeclared_dev_path_requirements(package: Package) -> dict[str, str]:
             if target_dir == own_root or own_root in target_dir.parents:
                 continue
             version_str = str(spec.get("version") or "")
-            sib = by_dir.get(target_dir)
-            if sib is None:
+            if target_dir not in by_dir:
                 out[f"__undeclared_path__:{raw_path}"] = version_str
-            elif sib.path not in declared_paths:
-                out[sib.name] = version_str
     return out
+
+
+def _cargo_floor(version_spec: str) -> str:
+    """Extract a clean SemVer floor from a Cargo version constraint string."""
+    match = re.search(r"(\d+(?:\.\d+)*)", version_spec)
+    return match.group(1) if match else ""
+
+
+def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
+    """Extract sibling edges from all ``Cargo.toml`` files owned by *package*."""
+    crate_dirs = _package_crate_dirs(package.root, package)
+    if not crate_dirs:
+        return ()
+    root_ws_deps: Mapping[str, Any] = {}
+    if (package.root / "Cargo.toml").is_file():
+        root_data = _read_cargo_toml(package.root, package.root)
+        raw_ws_deps = (root_data.get("workspace") or {}).get("dependencies")
+        if isinstance(raw_ws_deps, dict):
+            root_ws_deps = raw_ws_deps
+    by_dir, by_crate = _sibling_maps(package.root)
+    own_root = package.directory.resolve()
+    section_kinds = (
+        ("dependencies", "runtime"),
+        ("build-dependencies", "build"),
+        ("dev-dependencies", "test"),
+    )
+    edges: list[ManifestEdge] = []
+    seen: set[tuple[str, str, str]] = set()
+    for crate_dir in crate_dirs:
+        data = _read_cargo_toml(package.root, crate_dir)
+        for sec, kind in section_kinds:
+            for tbl in _extract_dep_tables(data, (sec,)):
+                for raw_key, spec in tbl.items():
+                    resolved_spec = spec
+                    if (
+                        isinstance(spec, dict)
+                        and spec.get("workspace") is True
+                        and raw_key in root_ws_deps
+                    ):
+                        ws_entry = root_ws_deps[raw_key]
+                        if isinstance(ws_entry, str):
+                            resolved_spec = {"version": ws_entry}
+                        elif isinstance(ws_entry, dict):
+                            resolved_spec = {
+                                **ws_entry,
+                                **{k: v for k, v in spec.items() if k != "workspace"},
+                            }
+                    sib: Package | None = None
+                    version_str = ""
+                    if isinstance(resolved_spec, str):
+                        sib = by_crate.get(raw_key)
+                        version_str = resolved_spec
+                    elif isinstance(resolved_spec, dict):
+                        crate_name = str(resolved_spec.get("package") or raw_key)
+                        version_str = str(resolved_spec.get("version") or "")
+                        raw_path = resolved_spec.get("path")
+                        if isinstance(raw_path, str) and raw_path.strip():
+                            target_dir = (crate_dir / raw_path).resolve()
+                            if target_dir == own_root or own_root in target_dir.parents:
+                                continue
+                            sib = by_dir.get(target_dir)
+                        else:
+                            sib = by_crate.get(crate_name)
+                    if sib is None or sib.path == package.path:
+                        continue
+                    floor = _cargo_floor(version_str)
+                    key = (sib.path, kind, floor)
+                    if key not in seen:
+                        seen.add(key)
+                        edges.append(
+                            ManifestEdge(target=sib.path, kind=kind, floor=floor)
+                        )
+    return tuple(edges)
 
 
 def requirements(package: Package) -> Mapping[str, str]:
@@ -610,7 +701,7 @@ def stamp(
     active_floors = floors or {}
     crate_floors: dict[str, str] = {}
     if active_floors:
-        for member in discover_packages(package.root):
+        for member in raw_packages(package.root):
             if (
                 member.path in active_floors
                 and member.path != package.path

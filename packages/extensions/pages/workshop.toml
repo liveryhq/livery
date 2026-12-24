@@ -5,21 +5,6 @@ extensions = ["python"]
 name = "livery-extensions-pages"
 description = "Pages site-hosting destination extension for the livery workshop: deploys built sites to GitHub Pages and GitLab Pages, refusing on Gitea."
 
-[[depends]]
-path = "packages/workshop"
-kind = "runtime"
-floor = "0.22.0"
-
-[[depends]]
-path = "packages/ci"
-kind = "runtime"
-floor = "0.1.0"
-
-[[depends]]
-path = "packages/footman"
-kind = "runtime"
-floor = "0.67.0"
-
 [coverage]
 # The coverage high-water mark the gate enforces; raise it as the
 # suite grows, lower it only deliberately.

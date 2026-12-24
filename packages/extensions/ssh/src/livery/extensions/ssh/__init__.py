@@ -10,6 +10,8 @@ injection, post-deploy commands, and full private-key redaction.
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.extensions.ssh._contract import (
@@ -42,7 +44,7 @@ if TYPE_CHECKING:
     from livery.extensions.ssh._transport import is_ci as is_ci
     from livery.extensions.ssh._transport import redact_secrets as redact_secrets
 
-__version__ = "0.3.0"
+__version__: str = _distribution_version("livery-extensions-ssh")
 
 __all__ = [
     "CI_ENV_VARS",

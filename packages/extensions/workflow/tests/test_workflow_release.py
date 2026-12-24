@@ -90,20 +90,13 @@ def test_verify_lists_every_disagreement(seeds: Seeds, notes: FakeNotes) -> None
 
 def test_verify_reads_the_version_where_the_stamper_writes_it(seeds: Seeds) -> None:
     skip_unless_installed("python")
-    # The refusal first: a root module that does not declare the version.
+    # Manifest-only stamping: pyproject.toml is the single source of truth;
+    # __init__.py need not carry a literal __version__.
     root = _workspace(seeds)
     package = root / "packages" / "tool" / "src" / "livery" / "tool"
     (package / "__init__.py").write_text('"""The tool."""\n')
-    with pytest.raises(_FAILURES) as caught:
-        verify_release(root, "packages/tool/v0.2.0")
-    assert 'no __init__.py under src/ declares __version__ = "0.2.0"' in str(
-        caught.value
-    )
-    # A root keeps its version in its __init__.py.
-    (package / "__init__.py").write_text('__version__ = "0.2.0"\n')
     assert verify_release(root, "packages/tool/v0.2.0").version == "0.2.0"
-    # A root with no public names has no module to carry it: the
-    # manifest alone does.
+    # A root module with importlib.metadata or no __init__.py also passes.
     (package / "__init__.py").unlink()
     (package / "_extension.py").write_text("API_VERSION = 1\n")
     assert verify_release(root, "packages/tool/v0.2.0").version == "0.2.0"
@@ -330,3 +323,52 @@ def test_a_declared_provider_is_imported_when_the_train_first_asks_it(
     assert declared.record(package, "1.0.0", entry) == ["CHANGELOG.md"]
     assert declared.verify(package, "1.0.0") == []
     assert provider.recorded == [("1.0.0", entry)]
+
+
+def test_release_ordering_and_floor_bumps_ignore_test_edges(
+    seeds: Seeds,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Release wave widening and floor bumps ignore test and extra:* edges."""
+    from livery.extensions.workflow import _release, _release_driver
+    from livery.extensions.workflow._release_driver import widen_breaking_members
+    from livery.workshop import discover_packages
+
+    root = _workspace(seeds)
+    # Give core a test edge back on tool and an extra:* edge on tool; release
+    # logic must ignore both when widening breaking waves or bumping floors.
+    core_py = root / "packages" / "core" / "pyproject.toml"
+    core_py.write_text(
+        core_py.read_text(encoding="utf-8") + "\n[project.optional-dependencies]\n"
+        'test = ["livery-tool>=0.1.0,<0.2.0a0"]\n'
+        'cli = ["livery-tool>=0.1.0,<0.2.0a0"]\n',
+        encoding="utf-8",
+    )
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", "feat: add test and cli extras on core")
+    _git(root, "tag", "-f", "packages/core/v0.1.0")
+    _git(root, "tag", "-f", "packages/tool/v0.1.0")
+    pkgs = tuple(discover_packages(root))
+    by_name = {p.name: p for p in pkgs}
+    assert any(
+        e.path == "packages/tool" and e.kind == "test"
+        for e in by_name["livery-core"].depends
+    )
+    monkeypatch.setattr(
+        _release,
+        "_last_released",
+        lambda _root, pkg: "0.1.0",
+    )
+    monkeypatch.setattr(
+        _release_driver,
+        "derive_version",
+        lambda _root, pkg, released="": (
+            "1.0.0" if pkg.name == "livery-tool" else "0.1.0"
+        ),
+    )
+    widened = widen_breaking_members(root, (by_name["livery-tool"],))
+    assert [p.name for p in widened] == ["livery-tool"]
+
+    _git(root, "tag", "packages/tool/v0.2.0")
+    bumped = bump_floors(root, only=("livery-tool",))
+    assert bumped == []

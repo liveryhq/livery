@@ -9,41 +9,9 @@ extensions = ["python"]
 name = "livery-extensions-clang-format"
 description = "clang-format as a check of the livery workshop: each native package's C and C++ sources, formatted by its own .clang-format."
 
-[[depends]]
-path = "packages/workshop"
-kind = "runtime"
-floor = "0.22.0"
-
-[[depends]]
-path = "packages/toolroom"
-kind = "runtime"
-floor = "0.16.0"
-
-[[depends]]
-path = "packages/footman"
-kind = "runtime"
-floor = "0.67.0"
-
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.clang-format"
-
-[[depends]]
-path = "packages/extensions/cmake"
-kind = "test"
-floor = "0.4.0"
-
-# The suite mounts a workspace whose packages list conan.
-[[depends]]
-path = "packages/extensions/conan"
-kind = "test"
-floor = "0.3.0"
-
-# The suite judges packages whose sets hold cpp.
-[[depends]]
-path = "packages/extensions/cpp"
-kind = "test"
-floor = "0.2.0"
 
 [ci]
 platform-neutral = true

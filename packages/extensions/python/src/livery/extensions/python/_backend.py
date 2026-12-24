@@ -25,7 +25,13 @@ from livery.toolroom.tools import pytest
 from livery.workshop import Neighbours, Package, Query, SourceReferences
 
 if TYPE_CHECKING:
-    from livery.workshop import Changes, RegistryTarget
+    from livery.workshop import (
+        Changes,
+        ManifestEdge,
+        PartRule,
+        RegistryTarget,
+        SubTarget,
+    )
 
 #: The name a package lists this extension by.
 EXTENSION = "python"
@@ -131,16 +137,11 @@ class _Stamper:
         self._package = package
 
     def homes(self) -> list[Path]:
-        """``pyproject.toml``, and every module that may carry ``__version__``.
-
-        That is a package's ``__init__.py``.
-        """
-        src = self._package.directory / "src"
-        modules = [*src.rglob("__init__.py")] if src.is_dir() else []
-        return [self._package.directory / "pyproject.toml", *sorted(modules)]
+        """``pyproject.toml``, the single native file where the version lives."""
+        return [self._package.directory / "pyproject.toml"]
 
     def stamp(self, version: str) -> list[str]:
-        """Write *version* into pyproject and ``__version__``; what changed."""
+        """Write *version* into ``pyproject.toml`` alone; what changed."""
         import re as _re
 
         changed = []
@@ -158,31 +159,16 @@ class _Stamper:
         if stamped != text:
             pyproject.write_text(stamped, encoding="utf-8")
             changed.append("pyproject.toml")
-        for init in self.homes()[1:]:
-            text = init.read_text("utf-8")
-            stamped, count = _re.subn(
-                r'^__version__ = "[^"]+"$',
-                f'__version__ = "{version}"',
-                text,
-                count=1,
-                flags=_re.M,
-            )
-            if count and stamped != text:
-                init.write_text(stamped, encoding="utf-8")
-                # The release commit's paths: forward slashes on every
-                # platform, as the manifest's name above.
-                changed.append(init.relative_to(self._package.directory).as_posix())
         return changed
 
 
 def stamp(package: Package, version: str, floors: Mapping[str, str]) -> list[str]:
-    """Write *version* and raise *package*'s floors in its manifests; the files changed.
+    """Write *version* and raise *package*'s floors in ``pyproject.toml``.
 
-    The version goes into ``pyproject.toml`` and every ``__version__``
-    (`stamp_version`), and each requirement on one of *floors*, the
+    The version goes into ``pyproject.toml`` alone (`stamp_version`), never
+    mutating Python source files, and each requirement on one of *floors*, the
     members released with *package*, takes that member's version
-    (`raise_floors`). Each file once, relative to the package's
-    directory.
+    (`raise_floors`). Each file once, relative to the package's directory.
     """
     changed = stamp_version(package).stamp(version)
     changed += raise_floors(package, floors)
@@ -213,7 +199,7 @@ def raise_floors(package: Package, floors: Mapping[str, str]) -> list[str]:
     for name, version in names.items():
         bound = python_caret_bound(version)
         text = re.sub(
-            rf'("{re.escape(name)})\s*>=\s*[0-9][^"]*(")',
+            rf'("{re.escape(name)}(?:\[[^\]]+\])?)\s*>=\s*[0-9][^"]*(")',
             rf"\g<1>{bound}\g<2>",
             text,
         )
@@ -1766,43 +1752,349 @@ def _direct_requirements(package: Package) -> tuple[str, ...]:
     )
 
 
+def _norm_dist(name: str) -> str:
+    """Normalize a distribution name to lowercase-hyphen form."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _extract_pep508_floor(requirement: str) -> tuple[str, str]:
+    """Return ``(normalized_dist_name, semver_floor)`` from a PEP 508 string."""
+    raw = requirement.split(";", 1)[0].strip()
+    name = _named(raw)
+    rest = raw[len(name) :].strip()
+    if rest.startswith("["):
+        end_bracket = rest.find("]")
+        rest = rest[end_bracket + 1 :].strip() if end_bracket != -1 else ""
+    floor = ""
+    match = re.search(r"(?:>=|==|~=)\s*(\d+(?:\.\d+)*)", rest)
+    if match:
+        floor = match.group(1)
+    return _norm_dist(name), floor
+
+
+def _python_entry_point_groups(package: Package) -> dict[str, tuple[str, ...]]:
+    """Map plugin entry-point group names to distinct submodule dotted names."""
+    pyproject = package.directory / "pyproject.toml"
+    if not pyproject.is_file():
+        return {}
+    try:
+        data = tomllib.loads(pyproject.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    ep_groups = data.get("project", {}).get("entry-points", {})
+    if not isinstance(ep_groups, dict):
+        return {}
+    roots = set(module_roots(package))
+    found: dict[str, tuple[str, ...]] = {}
+    for group_name, entries in ep_groups.items():
+        if not isinstance(entries, dict):
+            continue
+        mods: list[str] = []
+        for target in entries.values():
+            mod = str(target).partition(":")[0].strip()
+            if not mod or mod in roots:
+                continue
+            if mod not in mods:
+                mods.append(mod)
+        if mods:
+            found[str(group_name)] = tuple(mods)
+    return found
+
+
+def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
+    """Extract sibling dependency edges from *package*'s ``pyproject.toml``."""
+    from livery.workshop import (
+        ManifestEdge,
+        holds_runtime_language,
+        is_sparse_checkout,
+        raw_packages,
+        sparse_file_bytes,
+    )
+
+    pyproject = package.directory / "pyproject.toml"
+    text: str | None = None
+    if pyproject.is_file():
+        try:
+            text = pyproject.read_text("utf-8")
+        except OSError:
+            return ()
+    elif (package.root / "workshop.toml").is_file() and is_sparse_checkout(
+        package.root
+    ):
+        raw = sparse_file_bytes(package.root, f"{package.path}/pyproject.toml")
+        if raw is not None:
+            text = raw.decode("utf-8", errors="replace")
+    if not text:
+        return ()
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return ()
+
+    try:
+        siblings = raw_packages(package.root)
+    except ValueError:
+        return ()
+    by_norm = {
+        _norm_dist(sib.name): sib
+        for sib in siblings
+        if sib.path != package.path and holds_runtime_language(sib)
+    }
+
+    edges: list[ManifestEdge] = []
+    seen: set[tuple[str, str, str, str]] = set()
+
+    def _emit(req: object, kind: str, source_subtarget: str = "") -> None:
+        if not isinstance(req, str):
+            return
+        dist_norm, floor = _extract_pep508_floor(req)
+        sib = by_norm.get(dist_norm)
+        if sib is None:
+            return
+        key = (sib.path, kind, floor, source_subtarget)
+        if key not in seen:
+            seen.add(key)
+            edges.append(
+                ManifestEdge(
+                    target=sib.path,
+                    kind=kind,
+                    floor=floor,
+                    source_subtarget=source_subtarget,
+                )
+            )
+
+    build_sys = data.get("build-system")
+    if isinstance(build_sys, dict):
+        for req in build_sys.get("requires") or []:
+            _emit(req, "build")
+
+    project = data.get("project")
+    if isinstance(project, dict):
+        for req in project.get("dependencies") or []:
+            _emit(req, "runtime")
+        extras = project.get("optional-dependencies")
+        if isinstance(extras, dict):
+            for extra_name, reqs in extras.items():
+                if not isinstance(reqs, list):
+                    continue
+                kind = (
+                    TEST_EXTRA
+                    if str(extra_name) == TEST_EXTRA
+                    else f"extra:{extra_name}"
+                )
+                for req in reqs:
+                    _emit(req, kind)
+
+    dep_groups = data.get("dependency-groups")
+    if isinstance(dep_groups, dict):
+        for reqs in dep_groups.values():
+            if not isinstance(reqs, list):
+                continue
+            for req in reqs:
+                _emit(req, TEST_EXTRA)
+
+    # Autodetect plugin sub-target edges on footman host.
+    if _norm_dist(package.name) != _norm_dist(RUNNER_DISTRIBUTION):
+        runner_sib = by_norm.get(_norm_dist(RUNNER_DISTRIBUTION))
+        if runner_sib is not None:
+            ep_groups = _python_entry_point_groups(package)
+            for group_name in ("footman.tasks", "footman.builtin"):
+                if group_name in ep_groups:
+                    edges.append(
+                        ManifestEdge(
+                            target=runner_sib.path,
+                            kind="runtime",
+                            floor="",
+                            source_subtarget=f"plugin:{group_name}",
+                        )
+                    )
+    return tuple(edges)
+
+
+def subtargets(package: Package) -> tuple[SubTarget, ...]:
+    """Autodetect plugin sub-targets from ``[project.entry-points]``."""
+    from livery.workshop import (
+        ManifestEdge,
+        PartRule,
+        SubTarget,
+        holds_runtime_language,
+        raw_packages,
+    )
+
+    if _norm_dist(package.name) == _norm_dist(RUNNER_DISTRIBUTION):
+        return ()
+    ep_groups = _python_entry_point_groups(package)
+    runner_sib = None
+    if (package.root / "workshop.toml").is_file():
+        runner_sib = next(
+            (
+                sib
+                for sib in raw_packages(package.root)
+                if sib.path != package.path
+                and holds_runtime_language(sib)
+                and _norm_dist(sib.name) == _norm_dist(RUNNER_DISTRIBUTION)
+            ),
+            None,
+        )
+    found: list[SubTarget] = []
+    for idx, group_name in enumerate(("footman.tasks", "footman.builtin")):
+        mods = ep_groups.get(group_name)
+        if not mods:
+            continue
+        patterns: list[str] = []
+        for mod in mods:
+            rel_base = "/".join(mod.split("."))
+            patterns.append(f"src/{rel_base}.py")
+            patterns.append(f"src/{rel_base}/**")
+        sub_edges: list[ManifestEdge] = [
+            ManifestEdge(target=package.path, kind="runtime")
+        ]
+        if runner_sib is not None:
+            sub_edges.append(ManifestEdge(target=runner_sib.path, kind="runtime"))
+        found.append(
+            SubTarget(
+                name=f"plugin:{group_name}",
+                directory="",
+                part_rules=(
+                    PartRule(
+                        part="source",
+                        patterns=tuple(patterns),
+                        precedence=20 - idx,
+                    ),
+                ),
+                edges=tuple(sub_edges),
+            )
+        )
+    return tuple(found)
+
+
+def part_rules(package: Package) -> tuple[PartRule, ...]:
+    """Autodetect ``test-harness`` file ownership from ``pytest11`` entry points."""
+    from livery.workshop import PartRule
+
+    ep_groups = _python_entry_point_groups(package)
+    patterns: list[str] = []
+    for group_name in ("pytest11", "footman.test_guards"):
+        for mod in ep_groups.get(group_name, ()):
+            rel_base = "/".join(mod.split("."))
+            patterns.append(f"src/{rel_base}.py")
+            patterns.append(f"src/{rel_base}/**")
+    if not patterns:
+        return ()
+    return (
+        PartRule(
+            part="test-harness",
+            patterns=tuple(dict.fromkeys(patterns)),
+            precedence=25,
+        ),
+    )
+
+
+def _pyproject_sibling_deps(
+    root: Path,
+    package_dir: Path,
+    by_norm: Mapping[str, Path],
+    *,
+    include_test: bool,
+) -> list[Path]:
+    """Resolve sibling package dirs referenced by *package_dir*'s pyproject."""
+    pyproject = package_dir / "pyproject.toml"
+    if not pyproject.is_file():
+        return []
+    try:
+        data = tomllib.loads(pyproject.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return []
+    reqs: list[object] = []
+    build_sys = data.get("build-system")
+    if isinstance(build_sys, dict):
+        reqs.extend(build_sys.get("requires") or [])
+    project = data.get("project")
+    if isinstance(project, dict):
+        reqs.extend(project.get("dependencies") or [])
+        if include_test:
+            extras = project.get("optional-dependencies")
+            if isinstance(extras, dict):
+                reqs.extend(extras.get(TEST_EXTRA) or [])
+    found: list[Path] = []
+    for req in reqs:
+        if not isinstance(req, str):
+            continue
+        dist_norm, _floor = _extract_pep508_floor(req)
+        dep_dir = by_norm.get(dist_norm)
+        if dep_dir is not None and dep_dir != package_dir:
+            found.append(dep_dir)
+    return found
+
+
 def dependency_test_dirs(root: Path, package_dir: Path) -> tuple[Path, ...]:
-    """Return existing ``tests/`` directories for *package_dir* and its ``[[depends]]``.
+    """Return existing ``tests/`` directories for *package_dir* and its dependencies.
 
     Mirrors ``livery.extensions.pytest._layout`` when running isolated wheel
     or post-release verification legs in plain environments without the
-    workspace's pytest layout plugin installed.
+    workspace's pytest layout plugin installed. Resolves both ``workshop.toml``
+    ``[[depends]]`` and ``pyproject.toml`` sibling requirements (with ``test``
+    extra followed 1 hop from the lead package).
     """
-    import tomllib
+    from livery.workshop import package_directories
 
     resolved_root = root.resolve()
     lead = package_dir.resolve()
+    by_norm: dict[str, Path] = {}
+    for pkg_dir in package_directories(resolved_root):
+        wt = pkg_dir / "workshop.toml"
+        pkg_name = ""
+        if wt.is_file():
+            try:
+                d = tomllib.loads(wt.read_text("utf-8"))
+            except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+                d = {}
+            raw_name = d.get("name")
+            if isinstance(raw_name, str) and raw_name:
+                pkg_name = raw_name
+        if not pkg_name:
+            py = pkg_dir / "pyproject.toml"
+            if py.is_file():
+                try:
+                    pd = tomllib.loads(py.read_text("utf-8"))
+                except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+                    pd = {}
+                proj = pd.get("project")
+                if isinstance(proj, dict):
+                    raw_py_name = proj.get("name")
+                    if isinstance(raw_py_name, str) and raw_py_name:
+                        pkg_name = raw_py_name
+        if pkg_name:
+            by_norm[_norm_dist(pkg_name)] = pkg_dir.resolve()
     seen: set[Path] = set()
-    queue = [lead]
+    queue: list[tuple[Path, bool]] = [(lead, True)]
     while queue:
-        current = queue.pop()
+        current, is_seed = queue.pop()
         if current in seen:
             continue
         seen.add(current)
         contract_file = current / "workshop.toml"
-        if not contract_file.is_file():
-            continue
-        try:
-            data = tomllib.loads(contract_file.read_text("utf-8"))
-        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-            continue
-        depends = data.get("depends")
-        if not isinstance(depends, list):
-            continue
-        for edge in depends:
-            if not isinstance(edge, dict):
-                continue
-            dep_rel = edge.get("path")
-            if not isinstance(dep_rel, str) or not dep_rel:
-                continue
-            dep_dir = (resolved_root / dep_rel).resolve()
+        if contract_file.is_file():
+            try:
+                data = tomllib.loads(contract_file.read_text("utf-8"))
+            except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+                data = {}
+            depends = data.get("depends")
+            if isinstance(depends, list):
+                for edge in depends:
+                    if not isinstance(edge, dict):
+                        continue
+                    dep_rel = edge.get("path")
+                    if not isinstance(dep_rel, str) or not dep_rel:
+                        continue
+                    dep_dir = (resolved_root / dep_rel).resolve()
+                    if dep_dir.is_dir() and dep_dir not in seen:
+                        queue.append((dep_dir, False))
+        for dep_dir in _pyproject_sibling_deps(
+            resolved_root, current, by_norm, include_test=is_seed
+        ):
             if dep_dir.is_dir() and dep_dir not in seen:
-                queue.append(dep_dir)
+                queue.append((dep_dir, False))
 
     ordered: list[Path] = []
     if (lead / "tests").is_dir():

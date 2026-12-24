@@ -31,6 +31,7 @@ import sys as _sys  # noqa: F401
 import threading as _threading
 import types as _types  # noqa: F401
 from collections.abc import Callable, Iterator, Sequence
+from importlib.metadata import version as _distribution_version  # noqa: F401
 from pathlib import Path as _Path
 from typing import Any, Generic, Literal, NamedTuple, Self, TypeAlias
 from typing import cast as _cast  # noqa: F401

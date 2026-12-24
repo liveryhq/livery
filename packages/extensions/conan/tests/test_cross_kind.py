@@ -54,9 +54,13 @@ def _library(root: Path, *, requires: str = "") -> Path:
     )
 
 
-def _extension(root: Path, *, conan_ref: str, floor: str = "0.1.0") -> Path:
+def _extension(
+    root: Path, *, conan_ref: str, floor: str = "0.1.0", declare_depends: bool = False
+) -> Path:
     tail = (
         f'[[depends]]\npath = "packages/geometry"\nkind = "build"\nfloor = "{floor}"\n'
+        if declare_depends
+        else ""
     )
     files = {
         "pyproject.toml": '[project]\nname = "acme-ext"\ndependencies = []\n',
@@ -72,11 +76,18 @@ def _extension(root: Path, *, conan_ref: str, floor: str = "0.1.0") -> Path:
 def test_disagreeing_floors_refuse_naming_both(tmp_path: Path) -> None:
     skip_unless_installed("nanobind")
     _library(tmp_path)
-    _extension(tmp_path, conan_ref="acme-geometry/[>=0.1.0]", floor="0.2.0")
+    # Redundant same-ecosystem [[depends]] on Conan is refused, and unbounded
+    # Conan range [>=0.1.0] is flagged on the native manifest directly.
+    _extension(
+        tmp_path,
+        conan_ref="acme-geometry/[>=0.1.0]",
+        floor="0.2.0",
+        declare_depends=True,
+    )
     with pytest.raises(ValueError) as caught:
         verify_workspace(tmp_path)
     message = str(caught.value)
-    assert "floors at 0.2.0" in message
+    assert "redundant [[depends]]" in message
     assert "acme-geometry[>=0.1.0]" in message
 
 
@@ -85,33 +96,28 @@ def test_a_missing_conan_requirement_refuses_naming_the_sibling_s_set(
 ) -> None:
     skip_unless_installed("cmake", "nanobind")
     _library(tmp_path)
-    _extension(tmp_path, conan_ref="", floor="0.1.0")
+    _extension(tmp_path, conan_ref="", floor="0.1.0", declare_depends=True)
     with pytest.raises(ValueError) as caught:
         verify_workspace(tmp_path)
-    # The sibling's set says which ecosystem's manifest the requirement
-    # belongs in.
-    assert (
-        "packages/ext: the build edge on packages/geometry is not declared in the"
-        " package's manifests (acme-geometry missing; packages/geometry holds"
-        " cmake, cpp, conan)"
-    ) in str(caught.value)
+    assert "redundant [[depends]] build edge on packages/geometry" in str(caught.value)
+    assert "conan manifest alone" in str(caught.value)
 
 
 def test_an_undeclared_internal_conan_require_refuses(tmp_path: Path) -> None:
     skip_unless_installed("nanobind")
     _library(tmp_path)
-    # The extension requires the library natively but declares no edge.
+    # Native-manifest-first: conanfile.py alone supplies the edge without [[depends]].
     _member(
         tmp_path,
         "ext",
         contract_tail=NANOBIND,
         files={
             "pyproject.toml": '[project]\nname = "acme-ext"\ndependencies = []\n',
-            "conanfile.py": 'requires = "acme-geometry/[>=0.1.0]"\n',
+            "conanfile.py": 'requires = "acme-geometry/[^0.1.0]"\n',
         },
     )
-    with pytest.raises(ValueError, match=r"no\s+\[\[depends\]\] edge"):
-        verify_workspace(tmp_path)
+    packages = {p.name: p for p in verify_workspace(tmp_path)}
+    assert [e.path for e in packages["acme-ext"].depends] == ["packages/geometry"]
 
 
 # Agreement holds, the graph crosses ecosystems, the order is stable.
@@ -238,16 +244,12 @@ def test_the_set_s_floors_move_the_conan_range_in_a_consumer_s_recipe(
         MemberPlan(package=packages["acme-ext"], version="0.5.0"),
     )
     changed = bump_set_floors(tmp_path, plans)
-    # nanobind's stamp raises the recipe's range through conan, and the
-    # base the contract's floor, so the lint stays green.
-    assert sorted(changed) == [
-        "packages/ext/conanfile.py",
-        "packages/ext/workshop.toml",
-    ]
+    # nanobind's stamp raises the recipe's range through conan alone; no
+    # workshop.toml [[depends]] block is needed or touched.
+    assert sorted(changed) == ["packages/ext/conanfile.py"]
     assert (
         'requires = "acme-geometry/[^0.2.0]"' in (ext_dir / "conanfile.py").read_text()
     )
-    assert 'floor = "0.2.0"' in (ext_dir / "workshop.toml").read_text()
     verify_workspace(tmp_path)
 
 
@@ -270,9 +272,7 @@ def test_conan_s_stamp_raises_a_floor_in_a_recipe_that_names_a_reference(
     shapes = _member(
         tmp_path,
         "shapes",
-        contract_tail=LIBRARY
-        + '[[depends]]\npath = "packages/geometry"\nkind = "runtime"\n'
-        + 'floor = "0.1.0"\n',
+        contract_tail=LIBRARY,
         files={
             "conanfile.py": (
                 'requires = ("acme-geometry/[^0.1.0]",)\nname = "acme-shapes"\n'
@@ -287,11 +287,10 @@ def test_conan_s_stamp_raises_a_floor_in_a_recipe_that_names_a_reference(
     changed = _lifecycle.stamp(
         shaped, tmp_path, "0.4.0", floors={"packages/geometry": "0.2.0"}
     )
-    assert changed == ["conanfile.py", "workshop.toml"]
+    assert changed == ["conanfile.py"]
     recipe = (shapes / "conanfile.py").read_text()
     assert '"acme-geometry/[^0.2.0]"' in recipe
     assert 'version = "0.4.0"' in recipe
-    assert 'floor = "0.2.0"' in (shapes / "workshop.toml").read_text()
     verify_workspace(tmp_path)
     # A recipe that names none of the floors changes nothing for them.
     geometry = packages["acme-geometry"]
@@ -301,3 +300,37 @@ def test_conan_s_stamp_raises_a_floor_in_a_recipe_that_names_a_reference(
         )
         == []
     )
+
+
+def test_conan_manifest_edges_covers_method_calls_dedupe_and_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover self.requires calls, duplicate edges, slashless refs, and ValueError."""
+    from livery.workshop import ManifestEdge
+
+    skip_unless_installed("cmake", "conan")
+    _library(tmp_path)
+    app = _member(
+        tmp_path,
+        "app",
+        contract_tail=LIBRARY,
+        files={
+            "conanfile.py": (
+                "class App:\n"
+                '    requires = ("noversion", "acme-geometry/[^0.1.0]")\n'
+                "    def requirements(self):\n"
+                '        self.requires("acme-geometry/[^0.1.0]")\n'
+                '        self.tool_requires("acme-geometry/[^0.1.0]")\n'
+            )
+        },
+    )
+    app_pkg = Package(app, "packages/app", "acme-app", (), extensions=("conan",))
+    assert _conan.manifest_edges(app_pkg) == (
+        ManifestEdge(target="packages/geometry", kind="runtime", floor="0.1.0"),
+        ManifestEdge(target="packages/geometry", kind="build", floor="0.1.0"),
+    )
+    monkeypatch.setattr(
+        "livery.workshop.raw_packages",
+        lambda _r: (_ for _ in ()).throw(ValueError("broken ws")),
+    )
+    assert _conan.manifest_edges(app_pkg) == ()

@@ -1316,7 +1316,7 @@ def _run_deferred_sync(ctx: PhaseContext, units: Sequence[_Unit]) -> None:
                 universe = ctx.packages
                 known = {pkg.path for pkg in universe}
                 if any(
-                    edge.path not in known
+                    edge.kind in ("runtime", "build", "tool") and edge.path not in known
                     for pkg in active.values()
                     for edge in pkg.depends
                 ):

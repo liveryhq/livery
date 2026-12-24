@@ -9,21 +9,6 @@ extensions = ["python"]
 name = "livery-extensions-mypy"
 description = "mypy as a check of the livery workshop: the type checker, on every platform, configured by the root mypy.ini."
 
-[[depends]]
-path = "packages/workshop"
-kind = "runtime"
-floor = "0.22.0"
-
-[[depends]]
-path = "packages/toolroom"
-kind = "runtime"
-floor = "0.16.0"
-
-[[depends]]
-path = "packages/footman"
-kind = "runtime"
-floor = "0.67.0"
-
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.mypy"

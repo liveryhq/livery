@@ -742,7 +742,9 @@ def test_editable_freshness_auto_rebuild_and_pytest_extra_reads(
 
 def test_presets_create_scikit_build_module_and_python_cmake_library(
     mounted_ws: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import importlib.metadata
     import importlib.util
 
     # Enable cmake alongside scikit-build-core so python-cmake-library composes both.
@@ -792,11 +794,18 @@ def test_presets_create_scikit_build_module_and_python_cmake_library(
     assert 'kind = "library"' in lib_contract
 
     # Editable checkout resolves include_dir() and cmake_dir() at the package root.
+    real_version = importlib.metadata.version
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda name: "0.1.0" if name == "demo-scanner-native" else real_version(name),
+    )
     init_path = lib_dir / "src" / "demo" / "scanner" / "native" / "__init__.py"
     spec = importlib.util.spec_from_file_location("_test_scanner_native", init_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    assert mod.__version__ == importlib.metadata.version("demo-scanner-native")
     assert mod.include_dir() == (lib_dir / "include").resolve()
     assert mod.cmake_dir() == (lib_dir / "cmake").resolve()
 

@@ -18,7 +18,15 @@ from __future__ import annotations
 import contextlib
 import os
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from itertools import takewhile
 from pathlib import Path, PurePosixPath
@@ -144,6 +152,7 @@ class Package:
     platform_neutral: bool | None = None
     runners: tuple[str, ...] = ()
     test_routes: tuple[TestRoute, ...] = ()
+    contract_depends: tuple[Edge, ...] = ()
 
     @property
     def member(self) -> str:
@@ -1489,25 +1498,160 @@ def _package_from_contract(
         platform_neutral=platform_neutral,
         runners=pkg_runners,
         test_routes=pkg_test_routes,
+        contract_depends=depends,
     )
 
 
-def discover_packages(root: Path) -> tuple[Package, ...]:
-    """Every package the workspace carries, by its contract, sorted by path.
+_EDGE_KIND_PRECEDENCE: Mapping[str, int] = {
+    "build": 4,
+    "runtime": 3,
+    "test": 2,
+    "tool": 0,
+}
 
-    Raises ValueError, with every finding listed, when a directory
-    under a configured package root lacks its contract, or holds the
-    runtime's language (`holds_runtime_language`) and lacks the runtime
-    manifest a distribution of that language carries: a half-present
-    package is a wrong state, not a lesser one. A directory holding only
-    what a removed package left behind is named as such, with the
-    ``fm sync`` that removes it. A package that lists no extension holds
-    none, and needs no project file. When a sparse checkout is active,
-    unmaterialized siblings present in ``HEAD`` and the git index are
-    discovered from ``HEAD``'s tree while materialized directories read
-    from disk.
+
+def _edge_rank(kind: str) -> int:
+    if kind in _EDGE_KIND_PRECEDENCE:
+        return _EDGE_KIND_PRECEDENCE[kind]
+    if kind.startswith("extra:"):
+        return 1
+    return 0
+
+
+def _merge_effective_depends(
+    contract_edges: tuple[Edge, ...], manifest_edges: Sequence[Edge]
+) -> tuple[Edge, ...]:
+    """Merge native-manifest edges and contract edges, deduplicated by target path."""
+    by_target: dict[str, Edge] = {}
+    order: list[str] = []
+    for edge in (*manifest_edges, *contract_edges):
+        prev = by_target.get(edge.path)
+        if prev is None:
+            by_target[edge.path] = edge
+            order.append(edge.path)
+            continue
+        new_rank = _edge_rank(edge.kind)
+        prev_rank = _edge_rank(prev.kind)
+        if new_rank > prev_rank:
+            chosen_kind = edge.kind
+            chosen_floor = edge.floor or prev.floor
+        elif new_rank < prev_rank:
+            chosen_kind = prev.kind
+            chosen_floor = prev.floor or edge.floor
+        else:
+            chosen_kind = prev.kind
+            if prev.floor and edge.floor:
+                chosen_floor = max((prev.floor, edge.floor), key=_version_key)
+            else:
+                chosen_floor = prev.floor or edge.floor
+        by_target[edge.path] = Edge(
+            path=edge.path, kind=chosen_kind, floor=chosen_floor
+        )
+    return tuple(by_target[path] for path in order)
+
+
+def _runtime_manifest_fallback_edges(
+    package: Package, by_norm_name: Mapping[str, str]
+) -> list[Edge]:
+    """Extract sibling edges from `_RUNTIME_MANIFEST` when its extension is absent.
+
+    Used only in Tier-1 isolated environments where workspace extensions are
+    not installed.
+    """
+    import tomllib
+
+    manifest = package.directory / _RUNTIME_MANIFEST
+    text: str | None = None
+    if manifest.is_file():
+        try:
+            text = manifest.read_text("utf-8")
+        except OSError:
+            return []
+    else:
+        try:
+            ws_root = package.root
+        except ValueError:
+            ws_root = None
+        if ws_root is not None and is_sparse_checkout(ws_root):
+            raw = sparse_file_bytes(ws_root, f"{package.path}/{_RUNTIME_MANIFEST}")
+            if raw is not None:
+                text = raw.decode("utf-8", errors="replace")
+    if not text:
+        return []
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return []
+    found: list[Edge] = []
+
+    def _collect(reqs: Iterable[object], kind: str) -> None:
+        for raw_req in reqs:
+            if not isinstance(raw_req, str):
+                continue
+            cleaned = raw_req.split(";", 1)[0].strip()
+            name = cleaned
+            for cut in "[>=<!~; ":
+                name = name.partition(cut)[0]
+            norm = re.sub(r"[-_.]+", "-", name).lower()
+            target_path = by_norm_name.get(norm)
+            if not target_path or target_path == package.path:
+                continue
+            rest = cleaned[len(name) :].strip()
+            if rest.startswith("["):
+                end_b = rest.find("]")
+                rest = rest[end_b + 1 :].strip() if end_b != -1 else ""
+            match = re.search(r"(?:>=|==|~=)\s*(\d+(?:\.\d+)*)", rest)
+            floor = match.group(1) if match else ""
+            found.append(Edge(path=target_path, kind=kind, floor=floor))
+
+    build_sys = data.get("build-system")
+    if isinstance(build_sys, dict):
+        _collect(build_sys.get("requires") or [], "build")
+    project = data.get("project")
+    if isinstance(project, dict):
+        _collect(project.get("dependencies") or [], "runtime")
+        extras = project.get("optional-dependencies")
+        if isinstance(extras, dict):
+            for extra_name, reqs in extras.items():
+                if isinstance(reqs, list):
+                    kind = (
+                        "test" if str(extra_name) == "test" else f"extra:{extra_name}"
+                    )
+                    _collect(reqs, kind)
+    return found
+
+
+_ACTIVE_RAW_PACKAGES: ContextVar[dict[Path, tuple[Package, ...]] | None] = ContextVar(
+    "_ACTIVE_RAW_PACKAGES", default=None
+)
+
+
+@contextlib.contextmanager
+def raw_packages_cache() -> Generator[None]:
+    """Memoize `raw_packages` per workspace root for the duration of this scope."""
+    if _ACTIVE_RAW_PACKAGES.get() is not None:
+        yield
+        return
+    token = _ACTIVE_RAW_PACKAGES.set({})
+    try:
+        yield
+    finally:
+        _ACTIVE_RAW_PACKAGES.reset(token)
+
+
+def raw_packages(root: Path) -> tuple[Package, ...]:
+    """Discover workspace packages from ``workshop.toml`` contracts alone.
+
+    Unlike `discover_packages`, this never queries ``graph.manifest-edges``,
+    so language extensions may call it inside their manifest-edge providers
+    without recursion.
     """
     from livery.workshop._contract import load_contract_text
+
+    resolved_root = root.resolve()
+    active = _ACTIVE_RAW_PACKAGES.get()
+    if active is not None and resolved_root in active:
+        return active[resolved_root]
 
     roots = package_roots(root)
     root_tests = _root_tests_table(root)
@@ -1515,8 +1659,6 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
     problems: list[str] = []
     packages: list[Package] = []
     disk_paths: set[str] = set()
-    # A workspace born a moment ago has no members yet; zero packages
-    # is a legal answer, not a missing directory.
     for directory in package_directories(root, roots=roots):
         pkg_path = directory.relative_to(root).as_posix()
         member = (
@@ -1575,7 +1717,73 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
             "packages missing a file they need:\n  " + "\n  ".join(problems)
         )
     packages.sort(key=lambda pkg: pkg.path)
-    return tuple(packages)
+    result = tuple(packages)
+    if active is not None:
+        active[resolved_root] = result
+    return result
+
+
+def discover_packages(root: Path) -> tuple[Package, ...]:
+    """Every package the workspace carries, with manifest and contract edges merged.
+
+    Raises ValueError, with every finding listed, when a directory
+    under a configured package root lacks its contract, or holds the
+    runtime's language (`holds_runtime_language`) and lacks the runtime
+    manifest a distribution of that language carries: a half-present
+    package is a wrong state, not a lesser one. A directory holding only
+    what a removed package left behind is named as such, with the
+    ``fm sync`` that removes it. A package that lists no extension holds
+    none, and needs no project file. When a sparse checkout is active,
+    unmaterialized siblings present in ``HEAD`` and the git index are
+    discovered from ``HEAD``'s tree while materialized directories read
+    from disk.
+    """
+    from dataclasses import replace
+
+    from livery.workshop._extensions import ships_declaration
+    from livery.workshop._queries import GRAPH_MANIFEST_EDGES, answer
+
+    with raw_packages_cache():
+        raw = raw_packages(root)
+        if not raw:
+            return ()
+        runtime_ext_installed = ships_declaration(RUNTIME_LANGUAGE)
+        by_norm_name = {
+            re.sub(r"[-_.]+", "-", pkg.name).lower(): pkg.path
+            for pkg in raw
+            if pkg.name and holds_runtime_language(pkg)
+        }
+        enriched: list[Package] = []
+        for package in raw:
+            m_edges: list[Edge] = []
+            if package.extensions:
+                try:
+                    answered = answer(package, GRAPH_MANIFEST_EDGES)
+                except Exception:
+                    answered = ()
+                for m_edge in answered:
+                    if m_edge.source_subtarget:
+                        continue
+                    m_edges.append(
+                        Edge(path=m_edge.target, kind=m_edge.kind, floor=m_edge.floor)
+                    )
+            if (
+                not m_edges
+                and not runtime_ext_installed
+                and holds_runtime_language(package)
+            ):
+                m_edges = _runtime_manifest_fallback_edges(package, by_norm_name)
+            merged = (
+                _merge_effective_depends(package.contract_depends, m_edges)
+                if m_edges
+                else package.contract_depends
+            )
+            enriched.append(
+                package
+                if merged == package.depends
+                else replace(package, depends=merged)
+            )
+        return tuple(enriched)
 
 
 def verify_workspace(root: Path) -> tuple[Package, ...]:
@@ -1822,7 +2030,7 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
     from livery.workshop._composition import extension_set
     from livery.workshop._contract import contract_eval_cache
 
-    with contract_eval_cache():
+    with contract_eval_cache(), raw_packages_cache():
         by_path = {package.path: package for package in packages}
         names_by_path = {package.path: package.name for package in packages}
         problems: list[str] = []
@@ -1851,6 +2059,41 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
 
         problems.extend(_nested_contract_problems(root, packages, sparse_nested))
 
+        from livery.workshop._queries import (
+            GRAPH_MANIFEST_EDGES,
+            REQUIREMENTS,
+            TEST_REQUIREMENTS,
+        )
+        from livery.workshop._queries import (
+            answers as query_answers,
+        )
+
+        def _manifest_ecosystems(pkg: Package) -> frozenset[str]:
+            """Ecosystem extension names providing manifest edges on *pkg*."""
+            if not pkg.extensions:
+                return frozenset()
+            try:
+                provided = set(query_answers(pkg, GRAPH_MANIFEST_EDGES))
+            except Exception:
+                provided = set()
+            if not provided:
+                with contextlib.suppress(Exception):
+                    provided |= set(query_answers(pkg, REQUIREMENTS))
+                with contextlib.suppress(Exception):
+                    provided |= set(query_answers(pkg, TEST_REQUIREMENTS))
+            return frozenset(provided)
+
+        def _target_ecosystems(pkg: Package) -> frozenset[str]:
+            """Ecosystem names matching *pkg*'s native manifests and distributions."""
+            ecos = set(pkg_manifest_ecos[pkg.path])
+            ecos.update(eco for eco, _name in _lifecycle.distributions(pkg))
+            if holds_runtime_language(pkg):
+                ecos.add(RUNTIME_LANGUAGE)
+            return frozenset(ecos)
+
+        pkg_manifest_ecos = {pkg.path: _manifest_ecosystems(pkg) for pkg in packages}
+        pkg_target_ecos = {pkg.path: _target_ecosystems(pkg) for pkg in packages}
+
         for package in packages:
             # The set's answers say what the package declares natively:
             # each ecosystem's manifest requirements, combined.
@@ -1869,13 +2112,46 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
                     merged_tested = dict(tested)
                     merged_tested.update(sparse_tested)
                     tested = merged_tested
-            declared = {edge.path: edge for edge in package.depends}
-            for edge in package.depends:
+            contract_edges: tuple[Edge, ...] = package.contract_depends
+            # Direct Package(...) constructions in tests pass `depends` without
+            # setting `contract_depends`; treat `depends` as contract_depends only
+            # when the package carries no manifest ecosystem providers.
+            if (
+                not contract_edges
+                and package.depends
+                and not pkg_manifest_ecos[package.path]
+            ):
+                contract_edges = package.depends
+            for edge in contract_edges:
                 if edge.path not in by_path:
                     problems.append(
                         f"{package.path}: declares an edge on {edge.path},"
                         " which is not a package here"
                     )
+                    continue
+                if edge.kind == "tool":
+                    continue
+                dep = by_path[edge.path]
+                own_ecos = pkg_manifest_ecos[package.path]
+                dep_ecos = pkg_target_ecos[dep.path]
+                shared_ecos = sorted(own_ecos & dep_ecos)
+                if shared_ecos:
+                    joined = ", ".join(shared_ecos)
+                    problems.append(
+                        f"{package.path}: redundant [[depends]] {edge.kind} edge on"
+                        f" {edge.path}; declare it in the native {joined} manifest"
+                        " alone (workshop.toml [[depends]] is only for cross-ecosystem,"
+                        " tool, or manifestless edges)"
+                    )
+                elif not package.extensions and edge.kind in ("build", "runtime"):
+                    held = ", ".join(extension_set(dep)) or "no extension"
+                    problems.append(
+                        f"{package.path}: the {edge.kind} edge on {edge.path} is not"
+                        f" declared in the package's manifests ({dep.name} missing;"
+                        f" {edge.path} holds {held})"
+                    )
+            for edge in package.depends:
+                if edge.path not in by_path:
                     continue
                 violation = forbidden_import_match(package.path, edge.path, subtrees)
                 if violation is not None:
@@ -1885,31 +2161,10 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
                         f' forbidden by [subtrees."{st_prefix}"] forbid-imports-from'
                         f" (matched {pattern!r})"
                     )
-                if edge.kind == "test":
-                    if tested is not None:
-                        problems.extend(_test_problems(package, edge, by_path, tested))
-                    continue
-                if edge.kind not in ("build", "runtime"):
-                    continue  # a tool edge has no native home
-                dep = by_path[edge.path]
-                constraint = native.get(dep.name)
-                if constraint is None:
-                    # The sibling's set says which ecosystem's manifest the
-                    # requirement belongs in: a writer takes its own alone.
-                    held = ", ".join(extension_set(dep)) or "no extension"
-                    problems.append(
-                        f"{package.path}: the {edge.kind} edge on {edge.path} is not"
-                        f" declared in the package's manifests ({dep.name} missing;"
-                        f" {edge.path} holds {held})"
-                    )
-                elif edge.floor and not _matches_caret_floor(constraint, edge.floor):
-                    problems.append(
-                        f"{package.path}: the edge on {edge.path} floors at"
-                        f" {edge.floor}, and the declared requirement says"
-                        f" {dep.name}{constraint or ''}"
-                    )
+            # Check undeclared external path references and SemVer caret floors on
+            # native workspace sibling requirements.
             internal_names = set(names_by_path.values())
-            for name in native:
+            for name, constraint in native.items():
                 if name.startswith("__undeclared_path__:"):
                     raw_path = name.removeprefix("__undeclared_path__:")
                     problems.append(
@@ -1921,11 +2176,34 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
                     dep_path = next(
                         path for path, n in names_by_path.items() if n == name
                     )
-                    if dep_path not in declared:
+                    floor_match = re.search(
+                        r"(?:>=|==|~=|\^)\s*(\d+(?:\.\d+)*)", constraint
+                    )
+                    if floor_match and not _matches_caret_floor(
+                        constraint, floor_match.group(1)
+                    ):
                         problems.append(
-                            f"{package.path}: depends on {name} natively, with no"
-                            f" [[depends]] edge on {dep_path}"
+                            f"{package.path}: the edge on {dep_path} floors at"
+                            f" {floor_match.group(1)}, and the declared requirement"
+                            f" says {name}{constraint or ''}"
                         )
+            if tested is not None:
+                for name, constraint in tested.items():
+                    if name in internal_names and name != package.name:
+                        dep_path = next(
+                            path for path, n in names_by_path.items() if n == name
+                        )
+                        floor_match = re.search(
+                            r"(?:>=|==|~=|\^)\s*(\d+(?:\.\d+)*)", constraint
+                        )
+                        if floor_match and not _matches_caret_floor(
+                            constraint, floor_match.group(1)
+                        ):
+                            problems.append(
+                                f"{package.path}: the test edge on {dep_path} floors"
+                                f" at {floor_match.group(1)}, and the declared test"
+                                f" requirement says {name}{constraint or ''}"
+                            )
 
         problems.extend(_cycles(packages))
         from livery.workshop._extensions import closure_problems
@@ -2102,15 +2380,23 @@ def neighbours(packages: tuple[Package, ...]) -> Neighbours:
 
 
 def _reachable(by_path: Mapping[str, Package], start: str) -> set[str]:
-    """Every package path *start* reaches through declared edges."""
+    """Every package path *start* reaches through source/build/tool edges."""
     seen: set[str] = set()
-    queue = [edge.path for edge in by_path[start].depends]
+    queue = [
+        edge.path
+        for edge in by_path[start].depends
+        if edge.kind in ("runtime", "build", "tool")
+    ]
     while queue:
         path = queue.pop()
         if path in seen or path not in by_path:
             continue
         seen.add(path)
-        queue += [edge.path for edge in by_path[path].depends]
+        queue += [
+            edge.path
+            for edge in by_path[path].depends
+            if edge.kind in ("runtime", "build", "tool")
+        ]
     return seen
 
 
@@ -2215,22 +2501,17 @@ def declare_edge(
 ) -> list[str]:
     """Declare *package*'s *kind* edge on *dependency* at *floor*; the files written.
 
-    For a build, runtime or test edge, the writers of the package's set
-    first write the native requirement at the same floor
-    (``_lifecycle.declare_requirement``), so ``layering.graph`` finds
-    the two in agreement; then the ``[[depends]]`` edge joins the
-    package's contract. A sibling no writer takes refuses before the
-    contract changes. A test edge in a set with no writer of a test
-    requirement, and a tool edge, write no requirement. The files are
-    relative to the package, the contract first.
+    For a build, runtime, or test edge on a package whose set provides a
+    native manifest writer for *dependency*, writes the requirement into the
+    native manifest alone (single source of truth; no duplicate ``[[depends]]``
+    entry in ``workshop.toml``). For a ``tool`` edge, or when no native
+    manifest writer applies, appends ``[[depends]]`` to ``workshop.toml``.
     """
     from livery.workshop import _lifecycle
 
-    required = (
-        _lifecycle.declare_requirement(package, dependency, floor, kind=kind)
-        if kind != "tool"
-        else []
-    )
+    if kind != "tool":
+        required = _lifecycle.declare_requirement(package, dependency, floor, kind=kind)
+        return list(required)
     contract = package.directory / "workshop.toml"
     text = contract.read_text("utf-8")
     edge = (
@@ -2238,7 +2519,7 @@ def declare_edge(
         f'floor = "{floor}"\n'
     )
     contract.write_text(text.rstrip("\n") + "\n" + edge, encoding="utf-8")
-    return ["workshop.toml", *required]
+    return ["workshop.toml"]
 
 
 def write_edges(root: Path) -> list[str]:
@@ -2338,9 +2619,14 @@ def write_test_requirements(root: Path) -> list[str]:
 
 
 def _cycles(packages: tuple[Package, ...]) -> list[str]:
-    """A cycle report, empty when dependencies only point downward."""
+    """A cycle report over source/build/tool edges (test/extra leave from tests)."""
     edges = {
-        package.path: [edge.path for edge in package.depends] for package in packages
+        package.path: [
+            edge.path
+            for edge in package.depends
+            if edge.kind in ("runtime", "build", "tool")
+        ]
+        for package in packages
     }
     seen: set[str] = set()
     stack: list[str] = []

@@ -6,17 +6,6 @@ extensions = ["python"]
 name = "livery-extensions-cpp"
 description = "C and C++ as languages, as an extension of the livery workshop: which of a package's files are sources, tests and test support, and the compilers the host must provide."
 
-[[depends]]
-path = "packages/workshop"
-kind = "runtime"
-floor = "0.22.0"
-
-# The suite reads footman's refusals and mounts into its task tree.
-[[depends]]
-path = "packages/footman"
-kind = "test"
-floor = "0.67.0"
-
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.cpp"

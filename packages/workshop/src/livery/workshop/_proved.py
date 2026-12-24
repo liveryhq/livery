@@ -383,7 +383,7 @@ def _owning_package(item: str, packages: Sequence[Package]) -> Package | None:
 def _transitive_depends(
     packages: Sequence[Package], package: Package
 ) -> tuple[Package, ...]:
-    """Strict transitive ``[[depends]]`` packages of *package*, sorted by path."""
+    """Direct test/extra plus strict transitive source/build/tool dependencies."""
     by_path = {pkg.path: pkg for pkg in packages}
     seen: dict[str, Package] = {}
     pending = [by_path[edge.path] for edge in package.depends if edge.path in by_path]
@@ -393,7 +393,9 @@ def _transitive_depends(
             continue
         seen[current.path] = current
         pending.extend(
-            by_path[edge.path] for edge in current.depends if edge.path in by_path
+            by_path[edge.path]
+            for edge in current.depends
+            if edge.kind in ("runtime", "build", "tool") and edge.path in by_path
         )
     return tuple(seen[path] for path in sorted(seen))
 

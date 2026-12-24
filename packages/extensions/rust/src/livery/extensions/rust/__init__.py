@@ -7,6 +7,8 @@ through this module's public exports.
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.extensions.rust._lock import (
@@ -70,7 +72,7 @@ if TYPE_CHECKING:
         render_workspace_cargo_toml as render_workspace_cargo_toml,
     )
 
-__version__ = "0.1.0"
+__version__: str = _distribution_version("livery-extensions-rust")
 
 __all__ = [
     "FORBIDDEN_TOOLCHAIN_FILES",

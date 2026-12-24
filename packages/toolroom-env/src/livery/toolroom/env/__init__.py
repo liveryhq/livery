@@ -20,6 +20,8 @@ Reach for [livery.toolroom.env.Record][] to read a record,
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 # The literal-False spelling the checkers honour without importing
 # `typing`: the names below are what a checker sees, and at runtime
 # `__getattr__` serves each from its module on first use, so a program
@@ -365,7 +367,7 @@ __all__ = [
     "write_trampoline",
 ]
 
-__version__ = "0.5.3"
+__version__: str = _distribution_version("livery-toolroom-env")
 
 
 # The module and attribute each lazily served name comes from.

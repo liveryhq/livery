@@ -410,8 +410,10 @@ if TYPE_CHECKING:
     from livery.workshop._packages import neighbours as neighbours
     from livery.workshop._packages import package_directories as package_directories
     from livery.workshop._packages import package_roots as package_roots
+    from livery.workshop._packages import raw_packages as raw_packages
     from livery.workshop._packages import receipt_member as receipt_member
     from livery.workshop._packages import release_tag as release_tag
+    from livery.workshop._packages import sparse_file_bytes as sparse_file_bytes
     from livery.workshop._packages import sparse_head_blobs as sparse_head_blobs
     from livery.workshop._packages import verify_workspace as verify_workspace
     from livery.workshop._packages import workspace_suite as workspace_suite
@@ -547,9 +549,11 @@ if TYPE_CHECKING:
     from livery.workshop._queries import DISTRIBUTIONS as DISTRIBUTIONS
     from livery.workshop._queries import EXECUTABLES as EXECUTABLES
     from livery.workshop._queries import GRAPH_MANIFEST_EDGES as GRAPH_MANIFEST_EDGES
+    from livery.workshop._queries import GRAPH_PART_RULES as GRAPH_PART_RULES
     from livery.workshop._queries import (
         GRAPH_PIECE_DIGESTERS as GRAPH_PIECE_DIGESTERS,
     )
+    from livery.workshop._queries import GRAPH_SUBTARGETS as GRAPH_SUBTARGETS
     from livery.workshop._queries import ISOLATED_PUBLISH as ISOLATED_PUBLISH
     from livery.workshop._queries import JOB_BUILT_MEMBERS as JOB_BUILT_MEMBERS
     from livery.workshop._queries import MODULE_ROOTS as MODULE_ROOTS
@@ -791,7 +795,7 @@ if TYPE_CHECKING:
         within_semver_caret as within_semver_caret,
     )
 
-__version__ = "0.22.2"
+__version__: str
 
 __all__ = [
     "AGENT",
@@ -820,7 +824,9 @@ __all__ = [
     "EXIT_UNREACHABLE",
     "GOVERNED_PATHS",
     "GRAPH_MANIFEST_EDGES",
+    "GRAPH_PART_RULES",
     "GRAPH_PIECE_DIGESTERS",
+    "GRAPH_SUBTARGETS",
     "HUMAN",
     "ISOLATED_PUBLISH",
     "JOB_BUILT_MEMBERS",
@@ -1118,6 +1124,7 @@ __all__ = [
     "pull_request_for",
     "put_proved_part",
     "python_matrix",
+    "raw_packages",
     "read_batch_provenance",
     "read_contract",
     "read_degraded_runners",
@@ -1191,6 +1198,7 @@ __all__ = [
     "sign_manifest_ssh",
     "skipped_destinations",
     "sources",
+    "sparse_file_bytes",
     "sparse_head_blobs",
     "stack",
     "stale_locks",
@@ -1300,7 +1308,9 @@ _EXPORTS: dict[str, str] = {
     "HUMAN": "livery.workshop._prose",
     "Footprint": "livery.workshop._footprint",
     "GRAPH_MANIFEST_EDGES": "livery.workshop._queries",
+    "GRAPH_PART_RULES": "livery.workshop._queries",
     "GRAPH_PIECE_DIGESTERS": "livery.workshop._queries",
+    "GRAPH_SUBTARGETS": "livery.workshop._queries",
     "ISOLATED_PUBLISH": "livery.workshop._queries",
     "IsolatedPublisher": "livery.workshop._queries",
     "ItemReadSet": "livery.workshop._footprint",
@@ -1569,6 +1579,7 @@ _EXPORTS: dict[str, str] = {
     "pull_request_for": "livery.workshop._forge_lane",
     "put_proved_part": "livery.workshop._proved",
     "python_matrix": "livery.workshop._pythons",
+    "raw_packages": "livery.workshop._packages",
     "read_batch_provenance": "livery.workshop._proved",
     "read_contract": "livery.workshop._contract",
     "read_degraded_runners": "livery.workshop._shard",
@@ -1643,6 +1654,7 @@ _EXPORTS: dict[str, str] = {
     "sign_manifest_ssh": "livery.workshop._release_store",
     "skipped_destinations": "livery.workshop._destinations",
     "sources": "livery.workshop._tools",
+    "sparse_file_bytes": "livery.workshop._packages",
     "sparse_head_blobs": "livery.workshop._packages",
     "stack": "livery.workshop._stack",
     "stale_locks": "livery.workshop._sync",
@@ -1707,6 +1719,10 @@ def __getattr__(name: str) -> object:
     """
     import importlib
 
+    if name == "__version__":
+        import importlib.metadata
+
+        return importlib.metadata.version("livery-workshop")
     if name in _PACKAGES:
         value: object = importlib.import_module(f"livery.workshop.{name}")
     else:

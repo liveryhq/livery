@@ -93,6 +93,22 @@ _DIST_CACHE: dict[str, tuple[tuple[str, str], ...]] | None = None
 _DIST_GRAPH: dict[str, tuple[str, tuple[str, ...]]] | None = None
 
 
+class _Paused:
+    """Context manager suspending observer recording on the current thread."""
+
+    def __enter__(self) -> None:
+        self._prev = bool(getattr(_LOCAL, "busy", False))
+        _LOCAL.busy = True
+
+    def __exit__(self, *_exc: object) -> None:
+        _LOCAL.busy = self._prev
+
+
+def paused() -> _Paused:
+    """Temporarily pause observer audit recording on the current thread."""
+    return _Paused()
+
+
 def ensure_pth(site_packages: Path | None = None) -> Path:
     """Idempotently install `PTH_NAME` into *site_packages* (or active purelib)."""
     from pathlib import Path

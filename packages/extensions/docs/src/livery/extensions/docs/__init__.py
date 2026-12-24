@@ -20,6 +20,8 @@ in the package's generated tree, and imports nothing from here for it.
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 # The literal-False spelling the checkers honour without importing
 # `typing`: the names below are what a checker sees, and at runtime
 # `__getattr__` serves each from its module when it is read, so importing
@@ -38,7 +40,7 @@ if TYPE_CHECKING:
     )
     from livery.extensions.docs._taskref import task_page as task_page
 
-__version__ = "0.6.0"
+__version__: str = _distribution_version("livery-extensions-docs")
 
 __all__ = [
     "ALL_MEMBERS",

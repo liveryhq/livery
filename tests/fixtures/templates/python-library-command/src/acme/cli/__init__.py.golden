@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 __all__ = ["__version__", "hello"]
 
-__version__ = "0.1.0"
+__version__: str = _distribution_version("acme-cli")
 
 
 def hello() -> str:

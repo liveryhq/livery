@@ -95,7 +95,7 @@ if TYPE_CHECKING:
     from livery.ci._yaml import DEFAULT_PATH_GLOB_LIMIT as DEFAULT_PATH_GLOB_LIMIT
     from livery.ci._yaml import compact_path_globs as compact_path_globs
 
-__version__ = "0.1.0"
+__version__: str
 """Package version of `livery-ci`."""
 
 __all__ = [
@@ -273,8 +273,12 @@ def __getattr__(name: str) -> object:
     """Serve a public name from its private module on first use, then cache it."""
     import importlib
 
-    if name in _PACKAGES:
-        value: object = importlib.import_module(f"livery.ci.{name}")
+    if name == "__version__":
+        import importlib.metadata
+
+        value: object = importlib.metadata.version("livery-ci")
+    elif name in _PACKAGES:
+        value = importlib.import_module(f"livery.ci.{name}")
     else:
         module = _EXPORTS.get(name)
         if module is None:

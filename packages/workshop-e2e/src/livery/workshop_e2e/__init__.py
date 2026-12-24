@@ -10,6 +10,8 @@ Exposes the loop stack helpers ([livery.workshop_e2e.LOOP_MEMBERS][],
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.workshop_e2e._e2e import LOOP_MEMBERS as LOOP_MEMBERS
@@ -20,7 +22,7 @@ if TYPE_CHECKING:
     from livery.workshop_e2e._e2e import write_dev_index as write_dev_index
     from livery.workshop_e2e._sweep import report_loop as report_loop
 
-__version__ = "0.0.1"
+__version__: str = _distribution_version("livery-workshop-e2e")
 
 __all__ = [
     "LOOP_MEMBERS",

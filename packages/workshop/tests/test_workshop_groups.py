@@ -146,10 +146,6 @@ def test_an_edge_to_a_grouped_package_passes_the_layering_lint(
     _package(
         tmp_path,
         "tool",
-        contract_extra=(
-            '[[depends]]\npath = "packages/extensions/ruff"\nkind = "test"\n'
-            'floor = "0.1.0"\n'
-        ),
         project_extra=(
             "\n[project.optional-dependencies]\n"
             'test = ["livery-extensions-ruff>=0.1.0,<0.2.0a0"]\n'

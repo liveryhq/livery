@@ -51,8 +51,8 @@ the extensions it requires; conan's build and publish steps produce
 `conan-package` and `conan-published` only for recipes that name a
 reference, so a consumer's recipe cooperates with no overrides. The
 release's stamp is nanobind's own: it writes the version into
-`pyproject.toml` and every `__version__` and raises the pyproject's
-floors through python, and raises the recipe's floors through conan,
+`pyproject.toml` and raises the pyproject's floors through python, and
+raises the recipe's floors through conan,
 since one step of a package reports the files the stamp changed.
 nanobind answers the `version-files` query with the recipe, the one
 file the step writes beyond python's, so the release keeps and restores

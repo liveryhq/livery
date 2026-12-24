@@ -9,45 +9,9 @@ extensions = ["python"]
 name = "livery-extensions-pytest"
 description = "pytest as a check of the livery workshop: each python package's suite and documentation examples, configured by the root pytest.toml and .coveragerc."
 
-[[depends]]
-path = "packages/workshop"
-kind = "runtime"
-floor = "0.22.0"
-
-[[depends]]
-path = "packages/footman"
-kind = "test"
-floor = "0.67.0"
-
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.pytest"
-
-[[depends]]
-path = "packages/git"
-kind = "test"
-floor = "0.7.1"
-
-[[depends]]
-path = "packages/extensions/cmake"
-kind = "test"
-floor = "0.4.0"
-
-[[depends]]
-path = "packages/extensions/docs"
-kind = "test"
-floor = "0.6.0"
-
-[[depends]]
-path = "packages/extensions/coverage"
-kind = "test"
-floor = "0.7.0"
-
-# The suite runs the suites and the examples through python's runners.
-[[depends]]
-path = "packages/extensions/python"
-kind = "test"
-floor = "0.7.0"
 
 [tests]
 selection = "on"

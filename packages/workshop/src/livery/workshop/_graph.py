@@ -163,6 +163,8 @@ class RepositoryGraph:
         path_table: PathTable | None = None,
         root: Path | None = None,
         packages: Sequence[Package] = (),
+        subtarget_patterns: Mapping[str, Sequence[tuple[str, str, str]]] | None = None,
+        subtarget_dirs: Mapping[str, Sequence[tuple[str, str, str]]] | None = None,
     ) -> None:
         self.root: Path | None = root
         self.packages: tuple[Package, ...] = tuple(packages)
@@ -172,6 +174,12 @@ class RepositoryGraph:
         }
         self._has_interface: set[str] = {
             spec.owner_id for spec in owners if spec.has_interface
+        }
+        self._subtarget_patterns: dict[str, tuple[tuple[str, str, str], ...]] = {
+            k: tuple(v) for k, v in (subtarget_patterns or {}).items()
+        }
+        self._subtarget_dirs: dict[str, tuple[tuple[str, str, str], ...]] = {
+            k: tuple(v) for k, v in (subtarget_dirs or {}).items()
         }
         self.edges: tuple[GraphEdge, ...] = tuple(edges)
         self.outside_patterns: tuple[str, ...] = tuple(outside_patterns)
@@ -234,6 +242,14 @@ class RepositoryGraph:
         if owner is None:
             return None
         rel = norm if not owner.owner_dir else norm[len(owner.owner_dir) + 1 :]
+        for pat, sub_owner_id, part in self._subtarget_patterns.get(owner.owner_id, ()):
+            if match_posix_glob(rel, pat):
+                return node_id(sub_owner_id, part)
+        for dir_prefix, sub_owner_id, part in self._subtarget_dirs.get(
+            owner.owner_id, ()
+        ):
+            if rel == dir_prefix or rel.startswith(dir_prefix + "/"):
+                return node_id(sub_owner_id, part)
         for pat, part in self._owner_patterns[owner.owner_id]:
             if match_posix_glob(rel, pat):
                 return node_id(owner.owner_id, part)
@@ -405,13 +421,20 @@ def build_repository_graph(
     path_table: PathTable | None = None,
 ) -> RepositoryGraph:
     """Build a `RepositoryGraph` from packages, part rules, sub-targets, and edges."""
+    from livery.workshop._queries import (
+        GRAPH_MANIFEST_EDGES,
+        GRAPH_PART_RULES,
+        GRAPH_SUBTARGETS,
+        answer,
+    )
+
     if packages is None:
         from livery.workshop._packages import discover_packages
 
         packages = discover_packages(root)
     custom_rules = part_rules or {}
     subtarget_map = subtargets or {}
-    ext_edges = manifest_edges or {}
+    ext_edges = manifest_edges
     harnesses = harness_map or {}
     iface_set = set(interface_owners)
     by_path = {pkg.path: pkg for pkg in packages}
@@ -426,6 +449,16 @@ def build_repository_graph(
         )
     ]
     graph_edges: list[GraphEdge] = []
+    subtarget_pat_entries: dict[str, list[tuple[int, str, str, str]]] = {}
+    subtarget_dir_entries: dict[str, list[tuple[int, str, str, str]]] = {}
+
+    def _safe_query(pkg: Package, query: Any) -> tuple[Any, ...]:
+        if not pkg.extensions:
+            return ()
+        try:
+            return tuple(answer(pkg, query))
+        except Exception:
+            return ()
 
     def _add_owner_internal_edges(owner_key: str) -> None:
         has_iface = owner_key in iface_set
@@ -492,43 +525,96 @@ def build_repository_graph(
         dst_node = node_id(target_owner, PART_SOURCE)
         graph_edges.append(GraphEdge(src_node, dst_node, kind))
 
-    for pkg in packages:
-        rules = tuple(custom_rules.get(pkg.path, DEFAULT_PART_RULES))
-        owners.append(
-            _OwnerSpec(
-                owner_id=pkg.path,
-                owner_dir=normalize_relpath(pkg.path).strip("/"),
-                rules=rules,
-                has_interface=(pkg.path in iface_set),
-            )
-        )
-        _add_owner_internal_edges(pkg.path)
-        for edge in pkg.depends:
-            _add_edge(pkg.path, _resolve_target_owner(edge.path), edge.kind)
-        for m_edge in ext_edges.get(pkg.path, ()):
-            src_owner = (
-                f"{pkg.path}/{normalize_relpath(m_edge.source_subtarget).strip('/')}"
-                if m_edge.source_subtarget
-                else pkg.path
-            )
-            _add_edge(src_owner, _resolve_target_owner(m_edge.target), m_edge.kind)
-        for sub in subtarget_map.get(pkg.path, ()):
-            sub_dir = normalize_relpath(sub.directory).strip("/")
-            sub_owner_id = f"{pkg.path}/{sub.name}"
-            sub_owner_dir = f"{pkg.path}/{sub_dir}" if sub_dir else pkg.path
+    from livery.workshop._packages import raw_packages_cache
+
+    with raw_packages_cache():
+        for pkg in packages:
+            if pkg.path in custom_rules:
+                rules = tuple(custom_rules[pkg.path])
+            else:
+                extra_rules = _safe_query(pkg, GRAPH_PART_RULES)
+                rules = (*DEFAULT_PART_RULES, *extra_rules)
             owners.append(
                 _OwnerSpec(
-                    owner_id=sub_owner_id,
-                    owner_dir=sub_owner_dir,
-                    rules=tuple(sub.part_rules or rules),
-                    has_interface=(sub_owner_id in iface_set),
+                    owner_id=pkg.path,
+                    owner_dir=normalize_relpath(pkg.path).strip("/"),
+                    rules=rules,
+                    has_interface=(pkg.path in iface_set),
                 )
             )
-            _add_owner_internal_edges(sub_owner_id)
-            for s_edge in sub.edges:
-                _add_edge(
-                    sub_owner_id, _resolve_target_owner(s_edge.target), s_edge.kind
+            _add_owner_internal_edges(pkg.path)
+            for edge in pkg.depends:
+                _add_edge(pkg.path, _resolve_target_owner(edge.path), edge.kind)
+            pkg_manifest_edges = (
+                tuple(ext_edges.get(pkg.path, ()))
+                if ext_edges is not None
+                else _safe_query(pkg, GRAPH_MANIFEST_EDGES)
+            )
+            for m_edge in pkg_manifest_edges:
+                src_owner = (
+                    f"{pkg.path}/{normalize_relpath(m_edge.source_subtarget).strip('/')}"
+                    if m_edge.source_subtarget
+                    else pkg.path
                 )
+                _add_edge(src_owner, _resolve_target_owner(m_edge.target), m_edge.kind)
+            combined_subs: list[SubTarget] = []
+            seen_sub_names: set[str] = set()
+            for sub in (
+                *_safe_query(pkg, GRAPH_SUBTARGETS),
+                *subtarget_map.get(pkg.path, ()),
+            ):
+                if sub.name not in seen_sub_names:
+                    seen_sub_names.add(sub.name)
+                    combined_subs.append(sub)
+            for sub in combined_subs:
+                sub_dir = normalize_relpath(sub.directory).strip("/")
+                sub_owner_id = f"{pkg.path}/{sub.name}"
+                if sub_dir:
+                    sub_owner_dir = f"{pkg.path}/{sub_dir}"
+                    owners.append(
+                        _OwnerSpec(
+                            owner_id=sub_owner_id,
+                            owner_dir=sub_owner_dir,
+                            rules=tuple(sub.part_rules or rules),
+                            has_interface=(sub_owner_id in iface_set),
+                        )
+                    )
+                else:
+                    for rule in sub.part_rules:
+                        for pat in rule.patterns:
+                            subtarget_pat_entries.setdefault(pkg.path, []).append(
+                                (-rule.precedence, pat, sub_owner_id, rule.part)
+                            )
+                        for d in rule.directories:
+                            clean_d = normalize_relpath(d).strip("/")
+                            if clean_d:
+                                subtarget_dir_entries.setdefault(pkg.path, []).append(
+                                    (-len(clean_d), clean_d, sub_owner_id, rule.part)
+                                )
+                _add_owner_internal_edges(sub_owner_id)
+                for s_edge in sub.edges:
+                    _add_edge(
+                        sub_owner_id, _resolve_target_owner(s_edge.target), s_edge.kind
+                    )
+
+    compiled_sub_pats: dict[str, tuple[tuple[str, str, str], ...]] = {
+        owner_key: tuple(
+            (pat, sub_id, part)
+            for _neg_prec, pat, sub_id, part in sorted(
+                entries, key=lambda item: (item[0], item[2], item[3], item[1])
+            )
+        )
+        for owner_key, entries in subtarget_pat_entries.items()
+    }
+    compiled_sub_dirs: dict[str, tuple[tuple[str, str, str], ...]] = {
+        owner_key: tuple(
+            (d, sub_id, part)
+            for _neg_len, d, sub_id, part in sorted(
+                entries, key=lambda item: (item[0], item[1], item[2], item[3])
+            )
+        )
+        for owner_key, entries in subtarget_dir_entries.items()
+    }
 
     effective_outside = (
         tuple(outside_patterns)
@@ -537,11 +623,13 @@ def build_repository_graph(
     )
     return RepositoryGraph(
         owners=owners,
-        edges=graph_edges,
+        edges=tuple(dict.fromkeys(graph_edges)),
         outside_patterns=effective_outside,
         path_table=path_table,
         root=root,
         packages=packages,
+        subtarget_patterns=compiled_sub_pats,
+        subtarget_dirs=compiled_sub_dirs,
     )
 
 
@@ -1065,20 +1153,31 @@ def dependents_closure(
 ) -> tuple[Package, ...]:
     """*seeds* (package paths) plus everything depending on them.
 
-    Follows the reversed ``[[depends]]`` edges to a fixed point, and
-    answers in discovery order so output stays deterministic.
+    Propagates transitively across reversed ``runtime``, ``build``, and
+    ``tool`` edges, then includes direct 1-hop ``test`` and ``extra:*``
+    consumers without propagating transitively through test-only edges.
+    Answers in discovery order so output stays deterministic.
     """
-    dependents: dict[str, set[str]] = {package.path: set() for package in packages}
+    source_dependents: dict[str, set[str]] = {
+        package.path: set() for package in packages
+    }
+    test_dependents: dict[str, set[str]] = {package.path: set() for package in packages}
     for package in packages:
         for edge in package.depends:
-            dependents.setdefault(edge.path, set()).add(package.path)
-    affected = set(seeds)
+            if edge.kind == "test" or edge.kind.startswith("extra:"):
+                test_dependents.setdefault(edge.path, set()).add(package.path)
+            else:
+                source_dependents.setdefault(edge.path, set()).add(package.path)
+    source_affected = set(seeds)
     frontier = list(seeds)
     while frontier:
-        for consumer in dependents.get(frontier.pop(), ()):
-            if consumer not in affected:
-                affected.add(consumer)
+        for consumer in source_dependents.get(frontier.pop(), ()):
+            if consumer not in source_affected:
+                source_affected.add(consumer)
                 frontier.append(consumer)
+    affected = set(source_affected)
+    for path in source_affected:
+        affected |= test_dependents.get(path, set())
     return tuple(package for package in packages if package.path in affected)
 
 
@@ -1087,19 +1186,24 @@ def dependencies_closure(
 ) -> tuple[Package, ...]:
     """*seeds* (package paths) plus everything they depend on, transitively.
 
-    Follows the ``[[depends]]`` edges to a fixed point, and answers in
-    discovery order; [livery.workshop.order_topologically][]
-    puts each dependency before its dependents.
+    Follows all edge kinds on the first hop from *seeds*, and only
+    ``runtime``, ``build``, and ``tool`` edges transitively beyond. Answers
+    in discovery order; [livery.workshop.order_topologically][] puts each
+    dependency before its dependents.
     """
     by_path = {package.path: package for package in packages}
     needed = set(seeds)
-    frontier = list(seeds)
+    frontier: list[tuple[str, bool]] = [(seed, True) for seed in seeds]
     while frontier:
-        package = by_path.get(frontier.pop())
+        path, is_seed = frontier.pop()
+        package = by_path.get(path)
         for edge in package.depends if package is not None else ():
+            is_test = edge.kind == "test" or edge.kind.startswith("extra:")
+            if is_test and not is_seed:
+                continue
             if edge.path not in needed:
                 needed.add(edge.path)
-                frontier.append(edge.path)
+                frontier.append((edge.path, False))
     return tuple(package for package in packages if package.path in needed)
 
 
@@ -1485,7 +1589,9 @@ def order_topologically(packages: tuple[Package, ...]) -> tuple[Package, ...]:
             needs = {
                 edge.path
                 for edge in package.depends
-                if edge.path in chosen and edge.path not in placed
+                if edge.kind in ("runtime", "build")
+                and edge.path in chosen
+                and edge.path not in placed
             }
             if not needs:
                 ordered.append(package)

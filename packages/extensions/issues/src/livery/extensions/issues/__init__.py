@@ -13,6 +13,8 @@ linked issue on merge.
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 # The literal-False spelling the checkers honour without importing
 # `typing`: the names below are what a checker sees, and at runtime
 # `__getattr__` serves each from its module when it is read, so importing
@@ -27,7 +29,7 @@ if TYPE_CHECKING:
     from livery.extensions.issues._core import with_closes as with_closes
     from livery.extensions.issues._core import worktree_path as worktree_path
 
-__version__ = "0.2.0"
+__version__: str = _distribution_version("livery-extensions-issues")
 
 __all__ = [
     "__version__",

@@ -163,12 +163,9 @@ def test_generate_renders_each_member_then_the_project_once(
     assert contract.read_text() == (
         '[workspace]\nextensions = ["cmake", "conan", "python"]\n'
     )
-    # Each edge is in the contract and the manifest, at one floor.
+    # Each runtime edge lands in the native manifest alone; no redundant [[depends]].
     leaf = tmp_path / "packages" / "scale-p002"
-    assert (
-        '[[depends]]\npath = "packages/scale-p000"\nkind = "runtime"\nfloor = "0.0.0"'
-        in ((leaf / "workshop.toml").read_text())
-    )
+    assert "depends" not in (leaf / "workshop.toml").read_text()
     assert "livery-scale-p000>=0.0.0" in (leaf / "pyproject.toml").read_text()
     root = tmp_path / "packages" / "scale-p000"
     assert "depends" not in (root / "workshop.toml").read_text()
