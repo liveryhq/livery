@@ -185,7 +185,8 @@ render = "livery.extensions.rust._workspace:render_workspace_cargo_toml"
 [fragments.".cargo/config.toml"]
 render = "livery.extensions.rust._workspace:render_cargo_config"
 
-# Starter presets for `fm new.package.rust-library` and `fm new.package.rust-binary`.
+# Starter presets for `fm new.package.rust-library`, `fm new.package.rust-binary`,
+# and `fm new.package.rust-c-library`.
 [presets.rust-library]
 doc = "a Rust library crate built with Cargo on the workspace's pinned toolchain"
 extensions = ["rust"]
@@ -193,6 +194,10 @@ extensions = ["rust"]
 [presets.rust-binary]
 doc = "a Rust binary crate built with Cargo and runnable through fm run"
 extensions = ["rust"]
+
+[presets.rust-c-library]
+doc = "a Rust C-ABI library crate exposing an extern \"C\" header and packaged through Conan"
+extensions = ["rust", "conan"]
 
 # While docs is listed, generate themed rustdoc API reference pages into each
 # documented Rust package's generated tree before Zensical builds the site.

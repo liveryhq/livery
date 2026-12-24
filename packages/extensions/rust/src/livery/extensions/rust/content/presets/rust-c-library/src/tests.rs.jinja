@@ -1,0 +1,20 @@
+{%- set crate_ident = package_name | replace('-', '_') -%}
+use super::*;
+
+#[test]
+fn checked_add_returns_sum_and_error_codes() {
+    let mut out = 0;
+    assert_eq!(
+        unsafe { {{ crate_ident }}_checked_add(20, 22, &raw mut out) },
+        0
+    );
+    assert_eq!(out, 42);
+    assert_eq!(
+        unsafe { {{ crate_ident }}_checked_add(i32::MAX, 1, &raw mut out) },
+        -2
+    );
+    assert_eq!(
+        unsafe { {{ crate_ident }}_checked_add(1, 2, std::ptr::null_mut()) },
+        -1
+    );
+}

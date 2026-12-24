@@ -1,0 +1,241 @@
+# Seeded from the rust-c-library preset at
+# birth; this file is the workspace's own. Edit it directly:
+# nothing rewrites it.
+"""The conan recipe for {{ package_name }}."""
+{% set crate_ident = package_name | replace('-', '_') %}
+import json
+import os
+import shlex
+import shutil
+import subprocess
+from pathlib import Path
+from typing import ClassVar
+
+from conan import ConanFile
+from conan.errors import ConanException
+from conan.tools.files import copy
+
+_NATIVE_LIBS_FILE = "native-static-libs.json"
+
+
+def _parse_native_static_libs(output: str) -> dict[str, list[str]]:
+    """Parse ``rustc --print native-static-libs`` into Conan libs & frameworks."""
+    marker = "note: native-static-libs:"
+    line = ""
+    for raw in output.splitlines():
+        if marker in raw:
+            line = raw.split(marker, 1)[1].strip()
+    tokens = shlex.split(line) if line else []
+    system_libs: list[str] = []
+    frameworks: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "-framework" and idx + 1 < len(tokens):
+            frameworks.append(tokens[idx + 1])
+            idx += 2
+        elif tok == "-l" and idx + 1 < len(tokens):
+            system_libs.append(tokens[idx + 1])
+            idx += 2
+        elif tok.startswith("-l"):
+            lib = tok[2:].lstrip(":")
+            if lib:
+                system_libs.append(lib)
+            idx += 1
+        elif tok.lower().endswith(".lib"):
+            system_libs.append(tok[:-4])
+            idx += 1
+        else:
+            idx += 1
+    return {
+        "system_libs": list(dict.fromkeys(system_libs)),
+        "frameworks": list(dict.fromkeys(frameworks)),
+    }
+
+
+class {{ project_slug | capitalize }}Conan(ConanFile):
+    """Build and package the C-ABI Rust library via ``cargo rustc``."""
+
+    name = "{{ package_name }}"
+    version = "0.1.0"
+    package_type = "library"
+    settings = "os", "compiler", "build_type", "arch"
+    options: ClassVar = {"shared": [True, False]}
+    default_options: ClassVar = {"shared": False}
+    exports_sources = (
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+        "cbindgen.toml",
+        "src/*",
+    )
+
+    def configure(self):
+        """C-ABI libraries do not depend on C++ stdlib or language standard."""
+        self.settings.rm_safe("compiler.libcxx")
+        self.settings.rm_safe("compiler.cppstd")
+
+    def export_sources(self):
+        """Include the workspace root ``Cargo.lock`` when absent locally."""
+        recipe_dir = Path(self.recipe_folder)
+        if (recipe_dir / "Cargo.lock").is_file():
+            return
+        for parent in recipe_dir.parents:
+            lock = parent / "Cargo.lock"
+            if lock.is_file():
+                copy(
+                    self,
+                    "Cargo.lock",
+                    src=str(parent),
+                    dst=self.export_sources_folder,
+                )
+                return
+
+    def layout(self):
+        """Keep build outputs under ``build/`` and headers under ``include/``."""
+        build_type = str(self.settings.build_type).lower()
+        self.folders.build = f"build/{build_type}"
+        self.folders.generators = f"{self.folders.build}/conan"
+        self.cpp.source.includedirs = ["include"]
+        self.cpp.build.libdirs = ["lib"]
+        self.cpp.build.bindirs = ["bin"]
+
+    def build(self):
+        """Compile staticlib or cdylib with ``cargo rustc`` (no ``cargo-c``)."""
+        crate_ident = "{{ crate_ident }}"
+        build_dir = Path(self.build_folder)
+        target_dir = build_dir / "target"
+        lib_dir = build_dir / "lib"
+        bin_dir = build_dir / "bin"
+        lib_dir.mkdir(parents=True, exist_ok=True)
+
+        os_name = str(self.settings.os)
+        compiler = str(self.settings.compiler)
+        shared = bool(self.options.shared)
+        crate_type = "cdylib" if shared else "staticlib"
+        cmd = [
+            "cargo",
+            "rustc",
+            "--release",
+            "--locked",
+            "--lib",
+            f"--crate-type={crate_type}",
+            "--target-dir",
+            str(target_dir),
+        ]
+        if not shared:
+            cmd.extend(["--", "--print", "native-static-libs"])
+        elif os_name == "Linux":
+            cmd.extend(["--", "-C", f"link-arg=-Wl,-soname,lib{crate_ident}.so"])
+        elif os_name == "Macos":
+            flag = f"link-arg=-Wl,-install_name,@rpath/lib{crate_ident}.dylib"
+            cmd.extend(["--", "-C", flag])
+
+        res = subprocess.run(
+            cmd,
+            cwd=self.source_folder,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise ConanException(
+                f"cargo rustc failed ({res.returncode}):\n{res.stdout}{res.stderr}"
+            )
+
+        cargo_target = os.environ.get("CARGO_BUILD_TARGET", "").strip()
+        rel_dir = (
+            target_dir / cargo_target / "release"
+            if cargo_target
+            else target_dir / "release"
+        )
+        if not shared:
+            archive = (
+                f"{crate_ident}.lib"
+                if os_name == "Windows" and compiler != "gcc"
+                else f"lib{crate_ident}.a"
+            )
+            shutil.copy2(rel_dir / archive, lib_dir / archive)
+            meta = _parse_native_static_libs(f"{res.stderr}\n{res.stdout}")
+            (lib_dir / _NATIVE_LIBS_FILE).write_text(
+                json.dumps(meta, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+        elif os_name == "Windows":
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(rel_dir / f"{crate_ident}.dll", bin_dir / f"{crate_ident}.dll")
+            imp = (
+                f"{crate_ident}.dll.lib"
+                if compiler != "gcc"
+                else f"lib{crate_ident}.dll.a"
+            )
+            shutil.copy2(rel_dir / imp, lib_dir / imp)
+        elif os_name == "Macos":
+            name = f"lib{crate_ident}.dylib"
+            shutil.copy2(rel_dir / name, lib_dir / name)
+        else:
+            name = f"lib{crate_ident}.so"
+            shutil.copy2(rel_dir / name, lib_dir / name)
+
+    def package(self):
+        """Install the generated C header, compiled libraries, and metadata."""
+        copy(
+            self,
+            "*.h",
+            src=os.path.join(self.source_folder, "include"),
+            dst=os.path.join(self.package_folder, "include"),
+        )
+        copy(
+            self,
+            "*",
+            src=os.path.join(self.build_folder, "lib"),
+            dst=os.path.join(self.package_folder, "lib"),
+        )
+        bin_src = os.path.join(self.build_folder, "bin")
+        if os.path.isdir(bin_src):
+            copy(
+                self,
+                "*",
+                src=bin_src,
+                dst=os.path.join(self.package_folder, "bin"),
+            )
+
+    def _native_static_libs(self) -> dict[str, list[str]]:
+        if self.package_folder:
+            pkg_root = Path(self.package_folder)
+            candidates = [pkg_root / "lib" / _NATIVE_LIBS_FILE]
+            build_rel = getattr(self.folders, "build", "")
+            if build_rel:
+                candidates.append(pkg_root / build_rel / "lib" / _NATIVE_LIBS_FILE)
+            for meta in candidates:
+                if meta.is_file():
+                    return json.loads(meta.read_text("utf-8"))
+        rustc = shutil.which("rustc")
+        if rustc:
+            res = subprocess.run(
+                [rustc, "--crate-type=staticlib", "--print", "native-static-libs", "-"],
+                input="",
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode == 0:
+                return _parse_native_static_libs(f"{res.stderr}\n{res.stdout}")
+        return {"system_libs": [], "frameworks": []}
+
+    def package_info(self):
+        """Expose C header, Rust library, and native-static-libs to consumers."""
+        self.cpp_info.includedirs = ["include"]
+        shared = bool(self.options.shared)
+        is_win_msvc = (
+            self.settings.os == "Windows" and self.settings.compiler == "msvc"
+        )
+        if shared and is_win_msvc:
+            self.cpp_info.libs = ["{{ crate_ident }}.dll"]
+        else:
+            self.cpp_info.libs = ["{{ crate_ident }}"]
+        if not shared:
+            meta = self._native_static_libs()
+            self.cpp_info.system_libs = meta["system_libs"]
+            if self.settings.os == "Macos" and meta["frameworks"]:
+                self.cpp_info.frameworks = meta["frameworks"]

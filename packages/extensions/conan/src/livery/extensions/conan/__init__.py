@@ -38,6 +38,9 @@ if TYPE_CHECKING:
         CONTAINER_WORKSPACE as CONTAINER_WORKSPACE,
     )
     from livery.extensions.conan._consumer import (
+        check_rust_staticlib_closure as check_rust_staticlib_closure,
+    )
+    from livery.extensions.conan._consumer import (
         cmake_conan_environment as cmake_conan_environment,
     )
     from livery.extensions.conan._consumer import conan_home_dir as conan_home_dir
@@ -57,6 +60,7 @@ if TYPE_CHECKING:
         derive_conan_settings as derive_conan_settings,
     )
     from livery.extensions.conan._consumer import install_consumer as install_consumer
+    from livery.extensions.conan._consumer import rust_build_env as rust_build_env
     from livery.extensions.conan._consumer import rust_crt_mode as rust_crt_mode
     from livery.extensions.conan._consumer import (
         validate_rust_profile as validate_rust_profile,
@@ -88,6 +92,7 @@ __all__ = [
     "CONTAINER_WORKSPACE",
     "WORKSPACE_FILE",
     "__version__",
+    "check_rust_staticlib_closure",
     "cmake_conan_environment",
     "conan_home_dir",
     "conan_requirements",
@@ -102,6 +107,7 @@ __all__ = [
     "names_a_reference",
     "raise_floors",
     "restore_from_releases",
+    "rust_build_env",
     "rust_crt_mode",
     "save_cache",
     "validate_rust_profile",
@@ -117,6 +123,7 @@ _EXPORTS: dict[str, str] = {
     "CONTAINER_CONAN_COMMAND": "livery.extensions.conan._consumer",
     "CONTAINER_WORKSPACE": "livery.extensions.conan._consumer",
     "WORKSPACE_FILE": "livery.extensions.conan._package",
+    "check_rust_staticlib_closure": "livery.extensions.conan._consumer",
     "cmake_conan_environment": "livery.extensions.conan._consumer",
     "conan_home_dir": "livery.extensions.conan._consumer",
     "conan_requirements": "livery.extensions.conan._package",
@@ -131,6 +138,7 @@ _EXPORTS: dict[str, str] = {
     "names_a_reference": "livery.extensions.conan._package",
     "raise_floors": "livery.extensions.conan._package",
     "restore_from_releases": "livery.extensions.conan._package",
+    "rust_build_env": "livery.extensions.conan._consumer",
     "rust_crt_mode": "livery.extensions.conan._consumer",
     "save_cache": "livery.extensions.conan._package",
     "validate_rust_profile": "livery.extensions.conan._consumer",

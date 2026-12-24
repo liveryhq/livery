@@ -1086,10 +1086,21 @@ def build(package: Package, root: Path, *, epoch: int = 0) -> Path:
     backend's build takes *epoch*; conan writes its own metadata, so
     this one does not read it.
     """
-    del root, epoch
-    for line in ensure_profile(package.directory):
-        print(line)
-    result = _conan(package.directory, "create", ".")
+    del epoch
+    from livery.extensions.conan import _consumer
+
+    _consumer.check_rust_staticlib_closure(package.directory, root)
+    build_env = (
+        _consumer.rust_build_env(root) if _consumer._workspace_has_rust(root) else None
+    )
+    if build_env is not None:
+        for line in ensure_profile(package.directory, env=build_env):
+            print(line)
+        result = _conan(package.directory, "create", ".", env=build_env)
+    else:
+        for line in ensure_profile(package.directory):
+            print(line)
+        result = _conan(package.directory, "create", ".")
     if result.code != 0:
         fail(
             f"conan create ({package.name}) exited {result.code}:\n"

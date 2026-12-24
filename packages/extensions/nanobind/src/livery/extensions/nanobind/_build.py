@@ -11,11 +11,13 @@ train runs the step on the build phase's isolated side.
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import sysconfig
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+import livery.extensions.conan as conan
 import livery.toolroom.tools as tools
 from livery.extensions import python
 from livery.extensions.nanobind import _container
@@ -158,6 +160,10 @@ def build_wheels(
             or the wheels it wrote carry no platform tag.
     """
     chosen_builder = declared_wheel_builder(package) if builder is None else builder
+    effective_args = conan_install_args or os.environ.get("CONAN_INSTALL_ARGS", "")
+    conan.check_rust_staticlib_closure(
+        package.directory, root, extra_args=shlex.split(effective_args)
+    )
     passes = python.plan_wheel_passes(
         package, root, abi3_min=(3, 12), one_host_wheel=one_host_wheel
     )

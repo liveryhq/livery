@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -14,6 +16,9 @@ from extensions_conan_workspace import Said, skip_unless_installed
 from livery.extensions.conan import _consumer, _package
 from livery.footman import Failed
 from livery.workshop._packages import Package
+
+if TYPE_CHECKING:
+    from livery.workshop import PhaseContext
 
 _FAILURES = (BaseException,)
 
@@ -461,3 +466,335 @@ def test_cmake_conan_environment_and_container_helpers_cover_both_modes(
         )
         == {}
     )
+
+
+def _write_rust_c_pkg(
+    root: Path,
+    folder: str,
+    name: str,
+    *,
+    default_shared: bool = False,
+    package_type: str = "library",
+    extra_recipe: str = "",
+) -> Path:
+    pkg_dir = root / "packages" / folder
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "workshop.toml").write_text(
+        f'name = "{name}"\nextensions = ["rust", "conan"]\n',
+        encoding="utf-8",
+    )
+    (pkg_dir / "conanfile.py").write_text(
+        "from conan import ConanFile\n\n\n"
+        "class Pkg(ConanFile):\n"
+        f'    name = "{name}"\n'
+        '    version = "0.1.0"\n'
+        f'    package_type = "{package_type}"\n'
+        '    options = {"shared": [True, False]}\n'
+        f'    default_options = {{"shared": {default_shared}}}\n'
+        f"{extra_recipe}",
+        encoding="utf-8",
+    )
+    return pkg_dir
+
+
+def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_shared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two Rust ``staticlib`` Conan packages in one closure refuse before compile."""
+    skip_unless_installed("cmake", "nanobind")
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["cmake", "conan", "rust"]\n',
+        encoding="utf-8",
+    )
+    _write_rust_c_pkg(root, "ffi-a", "acme-ffi-a")
+    _write_rust_c_pkg(root, "ffi-b", "acme-ffi-b")
+
+    # Intermediate C++ package pulls in ffi-a; consumer app pulls in mid + ffi-b.
+    mid_dir = root / "packages" / "mid"
+    mid_dir.mkdir(parents=True)
+    (mid_dir / "workshop.toml").write_text(
+        'name = "acme-mid"\nextensions = ["cmake", "conan"]\n'
+        '[[depends]]\npath = "packages/ffi-a"\nkind = "build"\nfloor = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    (mid_dir / "conanfile.py").write_text(
+        'name = "acme-mid"\nversion = "0.1.0"\nrequires = ("acme-ffi-a/[^0.1.0]",)\n',
+        encoding="utf-8",
+    )
+    app_dir = root / "packages" / "app"
+    app_dir.mkdir(parents=True)
+    (app_dir / "workshop.toml").write_text(
+        'name = "acme-app"\nextensions = ["cmake", "conan"]\n'
+        '[[depends]]\npath = "packages/mid"\nkind = "build"\nfloor = "0.1.0"\n'
+        '[[depends]]\npath = "packages/ffi-b"\nkind = "build"\nfloor = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    (app_dir / "conanfile.py").write_text(
+        'requires = ("acme-mid/[^0.1.0]", "acme-ffi-b/[^0.1.0]")\n',
+        encoding="utf-8",
+    )
+
+    conan_calls: list[tuple[str, ...]] = []
+
+    def _fake_conan(cwd: Path, *args: str, env: object = None) -> Said:
+        del cwd, env
+        conan_calls.append(args)
+        return Said()
+
+    monkeypatch.setattr(_package, "_conan", _fake_conan)
+    monkeypatch.setattr(_package, "ensure_profile", lambda cwd, env=None: [])
+    monkeypatch.setattr(_package, "_host_settings", lambda cwd, env=None: {})
+
+    # 1. Refuses BEFORE any conan subprocess runs, naming both packages & remedies.
+    with pytest.raises(Failed) as caught:
+        _consumer.install_consumer(app_dir, root)
+    msg = str(caught.value)
+    assert "acme-ffi-a" in msg and "acme-ffi-b" in msg
+    assert "rust-lang/rust#73632" in msg
+    assert "shared=True" in msg
+    assert "facade crate" in msg
+    assert conan_calls == []
+
+    # Also fires from conan._package.build before conan create runs.
+    app_pkg = Package(
+        app_dir, "packages/app", "acme-app", (), extensions=("cmake", "conan")
+    )
+    with pytest.raises(Failed, match="acme-ffi-a"):
+        _package.build(app_pkg, root)
+    assert conan_calls == []
+
+    # 2. CLI override setting one package shared=True passes!
+    _consumer.install_consumer(
+        app_dir, root, extra_args=("-o", "acme-ffi-a/*:shared=True")
+    )
+    assert len(conan_calls) == 1
+
+    # 3. Consumer default_options or self.options[...].shared = True passes!
+    (app_dir / "conanfile.py").write_text(
+        "from conan import ConanFile\n\n\n"
+        "class App(ConanFile):\n"
+        '    requires = ("acme-mid/[^0.1.0]", "acme-ffi-b/[^0.1.0]", "zlib/1.3.1")\n'
+        "    default_options = {\n"
+        '        "fPIC": True,\n'
+        '        "acme-ffi-b/*:shared": True,\n'
+        '        "unused": "x",\n'
+        "    }\n",
+        encoding="utf-8",
+    )
+    _consumer.install_consumer(app_dir, root)
+
+    # CLI override forcing *:shared=False refuses even when consumer default is True!
+    with pytest.raises(Failed, match="acme-ffi-a"):
+        _consumer.install_consumer(
+            app_dir, root, extra_args=("--options=*:shared=False",)
+        )
+
+    # 4. package_type = "shared-library" or recipe/self shared=True option passes.
+    (app_dir / "conanfile.py").write_text(
+        "from conan import ConanFile\n\n\n"
+        "class App(ConanFile):\n"
+        '    requires = ("acme-mid/[^0.1.0]", "acme-ffi-b/[^0.1.0]")\n'
+        "    def configure(self):\n"
+        '        self.options["acme-ffi-a"].shared = True\n',
+        encoding="utf-8",
+    )
+    _consumer.install_consumer(app_dir, root)
+
+    (app_dir / "conanfile.py").write_text(
+        'requires = ("acme-mid/[^0.1.0]", "acme-ffi-b/[^0.1.0]")\n',
+        encoding="utf-8",
+    )
+    _write_rust_c_pkg(root, "ffi-a", "acme-ffi-a", package_type="shared-library")
+    _consumer.install_consumer(app_dir, root)
+
+    _write_rust_c_pkg(root, "ffi-a", "acme-ffi-a", default_shared=True)
+    _consumer.install_consumer(app_dir, root)
+
+    # Also cover own_opts qualified match (own_opts["acme-ffi-a/*"] = True).
+    _write_rust_c_pkg(
+        root,
+        "ffi-a",
+        "acme-ffi-a",
+        extra_recipe='    default_options = {"acme-ffi-a/*:shared": True}\n',
+    )
+    (root / "packages" / "ffi-a" / "conanfile.py").write_text(
+        "from conan import ConanFile\n\n\n"
+        "class Pkg(ConanFile):\n"
+        '    name = "acme-ffi-a"\n'
+        '    version = "0.1.0"\n'
+        '    package_type = "library"\n'
+        '    options = {"shared": [True, False]}\n'
+        '    default_options = {"acme-ffi-a/*:shared": True}\n',
+        encoding="utf-8",
+    )
+    _consumer.install_consumer(app_dir, root)
+
+    # Cover BFS edges: external dir (target is None), test depends, non-conan sib.
+    plain_util = root / "packages" / "plain-util"
+    plain_util.mkdir()
+    (plain_util / "workshop.toml").write_text(
+        'name = "plain-util"\nextensions = []\n', encoding="utf-8"
+    )
+    (mid_dir / "workshop.toml").write_text(
+        'name = "acme-mid"\nextensions = ["cmake", "conan"]\n'
+        '[[depends]]\npath = "packages/ffi-a"\nkind = "build"\nfloor = "0.1.0"\n'
+        '[[depends]]\npath = "packages/plain-util"\nkind = "runtime"\nfloor = "0.1.0"\n'
+        '[[depends]]\npath = "packages/ffi-b"\nkind = "test"\nfloor = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    _write_rust_c_pkg(root, "ffi-a", "acme-ffi-a", default_shared=False)
+    ext_dir = tmp_path / "external-consumer"
+    ext_dir.mkdir()
+    (ext_dir / "conanfile.py").write_text(
+        'requires = ("acme-mid/[^0.1.0]", "acme-ffi-b/[^0.1.0]", "zlib/1.3.1")\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(Failed, match="acme-ffi-a"):
+        _consumer.check_rust_staticlib_closure(ext_dir, root)
+
+    # 5. Cover edge helpers: bool parsing, malformed recipes, and rust_build_env.
+    assert _consumer._parse_bool_option("1") is True
+    assert _consumer._parse_bool_option("maybe") is None
+    _consumer._record_shared_option({}, "badexpr")
+    _consumer._record_shared_option({}, "pkg:shared=maybe")
+    _consumer._record_shared_option({}, "pkg:fPIC=True")
+    assert _consumer._cli_shared_overrides(
+        ["-o", "a:shared=true", "-s", "build_type=Release", "-o"]
+    ) == {"a": True}
+    assert _consumer._match_shared_override({"a/0.1.0": True}, "a") is True
+    corrupt = tmp_path / "corrupt.py"
+    corrupt.write_text("def broken(:\n", encoding="utf-8")
+    assert _consumer._recipe_shared_options(corrupt) == ("", {})
+    _consumer.check_rust_staticlib_closure(app_dir, tmp_path / "no-ws")
+
+    # rust_build_env merges pinned rust receipt PATH once and handles missing receipt.
+    import livery.extensions.cpp as cpp
+
+    receipts_dir = root / ".toolenv" / "receipts"
+    receipts_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(cpp, "toolchain_env", lambda: {"PATH": "/usr/bin", "CC": "cc"})
+    no_receipt_env = _consumer.rust_build_env(root, {"PATH": "/usr/bin"})
+    assert no_receipt_env["PATH"] == "/usr/bin"
+    assert no_receipt_env["CC"] == "cc"
+
+    rust_bin = tmp_path / "rust-bin"
+    rust_bin.mkdir()
+    (receipts_dir / "rust.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "tool": "rust",
+                "version": "1.100.1",
+                "host": "linux-x64",
+                "kind": "download",
+                "mode": "path",
+                "deployment": "sha256:" + "0" * 64,
+                "tool_dir": str(rust_bin.parent),
+                "paths": [str(rust_bin)],
+                "env": {},
+                "entry_points": ["rustc", "cargo"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    resolved_rust_bin = str(rust_bin.resolve())
+    added = _consumer.rust_build_env(root, {"PATH": "/usr/bin"})
+    assert added["PATH"].split(os.pathsep) == [resolved_rust_bin, "/usr/bin"]
+    deduped = _consumer.rust_build_env(
+        root, {"PATH": f"{resolved_rust_bin}{os.pathsep}/usr/bin"}
+    )
+    assert deduped["PATH"] == f"{resolved_rust_bin}{os.pathsep}/usr/bin"
+
+    # cmake_conan_environment carries rust env when workspace has rust.
+    provider = tmp_path / "provider" / "conan_provider.cmake"
+    provider.parent.mkdir(parents=True, exist_ok=True)
+    provider.write_text("# provider\n", encoding="utf-8")
+    (receipts_dir / "cmake_conan.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "tool": "cmake_conan",
+                "version": "0.19.0",
+                "host": "linux-x64",
+                "kind": "download",
+                "mode": "none",
+                "deployment": "sha256:" + "0" * 64,
+                "tool_dir": str(provider.parent),
+                "paths": [],
+                "env": {"CMAKE_CONAN_PROVIDER": str(provider)},
+                "entry_points": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (receipts_dir / "conan.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "tool": "conan",
+                "version": "2.35.0",
+                "host": "linux-x64",
+                "kind": "download",
+                "mode": "path",
+                "deployment": "sha256:" + "0" * 64,
+                "tool_dir": str(tmp_path),
+                "paths": [str(tmp_path)],
+                "env": {},
+                "entry_points": ["conan"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "platform", "darwin")
+    c_env = _consumer.cmake_conan_environment(root)
+    assert resolved_rust_bin in c_env["PATH"]
+    assert c_env["CC"] == "cc"
+
+    # Also test _package.build with rust workspace present and non-empty profile.
+    _write_rust_c_pkg(root, "ffi-a", "acme-ffi-a", default_shared=True)
+    monkeypatch.setattr(
+        _package, "ensure_profile", lambda cwd, env=None: ["created default profile"]
+    )
+    _package.build(app_pkg, root)
+
+    # Test conan._answers.version_files & conan._steps.stamp for rust+conan consumer.
+    from livery.extensions.conan import _answers, _steps
+
+    consumer_rs = root / "packages" / "consumer-rs"
+    (consumer_rs / "src").mkdir(parents=True)
+    (consumer_rs / "workshop.toml").write_text(
+        'name = "consumer-rs"\nextensions = ["rust", "conan"]\n', encoding="utf-8"
+    )
+    (consumer_rs / "Cargo.toml").write_text(
+        '[package]\nname = "consumer-rs"\nversion = "0.1.0"\nedition = "2024"\n',
+        encoding="utf-8",
+    )
+    (consumer_rs / "conanfile.py").write_text(
+        'requires = ("acme-ffi-b/[^0.1.0]",)\n', encoding="utf-8"
+    )
+    consumer_pkg = Package(
+        consumer_rs,
+        "packages/consumer-rs",
+        "consumer-rs",
+        (),
+        extensions=("rust", "conan"),
+    )
+    assert _answers.version_files(consumer_pkg) == (consumer_rs / "conanfile.py",)
+    provided: dict[str, object] = {}
+    inputs: dict[str, object] = {
+        "version": "0.2.0",
+        "floors": {"packages/ffi-b": "0.2.0"},
+    }
+    _steps.stamp(
+        cast(
+            "PhaseContext",
+            SimpleNamespace(
+                member=consumer_pkg,
+                read=inputs.__getitem__,
+                provide=provided.__setitem__,
+            ),
+        )
+    )
+    assert set(cast("list[str]", provided["changed"])) == {"conanfile.py"}

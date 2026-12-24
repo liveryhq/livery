@@ -30,13 +30,14 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 
 @pytest.fixture
 def registered() -> Iterator[None]:
-    """Mount ``rust`` declared steps and restore the step registry afterward."""
+    """Mount ``rust`` and ``cmake`` declared steps and restore afterward."""
     from livery.workshop._extensions import declaration, register_declared
 
     state = registry.snapshot()
-    found = declaration("rust")
-    assert found is not None
-    register_declared("rust", found.additions)
+    for ext in ("rust", "cmake"):
+        found = declaration(ext)
+        assert found is not None
+        register_declared(ext, found.additions)
     try:
         yield
     finally:
@@ -732,3 +733,547 @@ def test_live_rust_library_calls_cpp_package_stdlib_function_via_conan(
     )
     assert test_res.returncode == 0, test_res.stdout + test_res.stderr
     assert "calls_cpp_library_through_conan ... ok" in test_res.stdout
+
+
+# --- Phase 8: rust-c-library preset, Conan packaging, & dual-staticlib refusal ---
+
+
+def _setup_offline_cbindgen_vendor(cargo_home: Path, tmp_path: Path) -> None:
+    """Provide an offline vendored ``cbindgen`` crate in *cargo_home* for tests."""
+    vendor_dir = tmp_path / "cargo-vendor" / "cbindgen-0.28.0"
+    (vendor_dir / "src").mkdir(parents=True)
+    (vendor_dir / "Cargo.toml").write_text(
+        '[package]\nname = "cbindgen"\nversion = "0.28.0"\nedition = "2021"\n',
+        encoding="utf-8",
+    )
+    (vendor_dir / "src" / "lib.rs").write_text(
+        "use std::fs;\n"
+        "use std::path::{Path, PathBuf};\n\n"
+        "pub struct Config { pub include_guard: String }\n"
+        "impl Config {\n"
+        "    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, String> {\n"
+        "        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;\n"
+        "        let guard = text.lines()\n"
+        '            .find(|l| l.trim_start().starts_with("include_guard"))\n'
+        "            .and_then(|l| l.split('=').nth(1))\n"
+        "            .map(|v| v.trim().trim_matches('\"').to_string())\n"
+        '            .unwrap_or_else(|| "CBINDGEN_H".to_string());\n'
+        "        Ok(Self { include_guard: guard })\n"
+        "    }\n"
+        "}\n\n"
+        "pub struct Bindings { header: String }\n"
+        "impl Bindings {\n"
+        "    pub fn write_to_file(&self, path: impl AsRef<Path>) -> bool {\n"
+        "        fs::write(path, &self.header).is_ok()\n"
+        "    }\n"
+        "}\n\n"
+        "pub struct Builder { crate_dir: Option<PathBuf>, config: Option<Config> }\n"
+        "impl Builder {\n"
+        "    pub fn new() -> Self { Self { crate_dir: None, config: None } }\n"
+        "    pub fn with_crate(mut self, dir: impl AsRef<Path>) -> Self {\n"
+        "        self.crate_dir = Some(dir.as_ref().to_path_buf()); self\n"
+        "    }\n"
+        "    pub fn with_config(mut self, cfg: Config) -> Self {\n"
+        "        self.config = Some(cfg); self\n"
+        "    }\n"
+        "    pub fn generate(self) -> Result<Bindings, String> {\n"
+        '        let dir = self.crate_dir.ok_or("missing crate")?;\n'
+        '        let src = fs::read_to_string(dir.join("src").join("lib.rs"))\n'
+        "            .map_err(|e| e.to_string())?;\n"
+        "        let guard = self.config\n"
+        "            .map(|c| c.include_guard)\n"
+        '            .unwrap_or_else(|| "H".into());\n'
+        "        let mut decls = String::new();\n"
+        "        for line in src.lines() {\n"
+        "            let t = line.trim();\n"
+        '            let is_c_fn = t.starts_with("pub unsafe extern \\"C\\" fn ")\n'
+        '                || t.starts_with("pub extern \\"C\\" fn ");\n'
+        "            if is_c_fn {\n"
+        '                let after_fn = t.split("fn ").nth(1).unwrap_or("");\n'
+        "                let name = after_fn.split('(').next()\n"
+        '                    .unwrap_or("").trim();\n'
+        "                if !name.is_empty() {\n"
+        "                    decls.push_str(&format!(\n"
+        '                        "int32_t {name}(int32_t a, int32_t b, "\n'
+        "                    ));\n"
+        '                    decls.push_str("int32_t *out);\\n");\n'
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "        let header = format!(\n"
+        '            "#ifndef {guard}\\n#define {guard}\\n#include <stdint.h>\\n'
+        '#ifdef __cplusplus\\nextern \\"C\\" {{\\n#endif\\n'
+        '{decls}#ifdef __cplusplus\\n}}\\n#endif\\n#endif\\n"\n'
+        "        );\n"
+        "        Ok(Bindings { header })\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (vendor_dir / ".cargo-checksum.json").write_text('{"files":{}}', encoding="utf-8")
+    cargo_home.mkdir(parents=True, exist_ok=True)
+    (cargo_home / "config.toml").write_text(
+        '[source.crates-io]\nreplace-with = "test-vendor"\n\n'
+        "[source.test-vendor]\n"
+        f'directory = "{(tmp_path / "cargo-vendor").as_posix()}"\n',
+        encoding="utf-8",
+    )
+
+
+def test_rust_c_library_scaffolds_and_stamps_harmoniously(
+    tmp_path: Path,
+) -> None:
+    """``rust-c-library`` scaffolds and harmonizes ``rust`` + ``conan`` stamp."""
+    from livery.workshop import _lifecycle
+    from livery.workshop._queries import (
+        CURRENT_VERSION,
+        DISTRIBUTIONS,
+        VERSION_FILES,
+        answer,
+    )
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[workspace]\nname = "demo"\nnamespace = "demo"\n'
+        'authors = [{ name = "Acme", email = "dev@acme.invalid" }]\n'
+        'extensions = ["cmake", "conan", "rust"]\n',
+        encoding="utf-8",
+    )
+
+    render_member(root, "core-rs", "rust-library")
+    render_member(root, "ffi-rs", "rust-c-library")
+    render_member(root, "bridge-rs", "rust-library")
+
+    ffi_dir = root / "packages" / "ffi-rs"
+    assert (ffi_dir / "Cargo.toml").is_file()
+    assert (ffi_dir / "cbindgen.toml").is_file()
+    assert (ffi_dir / "build.rs").is_file()
+    assert (ffi_dir / "src" / "lib.rs").is_file()
+    assert (ffi_dir / "src" / "tests.rs").is_file()
+    assert (ffi_dir / "conanfile.py").is_file()
+    assert (ffi_dir / ".gitignore").read_text("utf-8") == "build/\ninclude/\n"
+
+    cargo_text = (ffi_dir / "Cargo.toml").read_text("utf-8")
+    assert 'edition = "2024"' in cargo_text
+    assert "publish = false" in cargo_text
+    assert "[lib]" in cargo_text
+    assert "crate-type" not in cargo_text
+    assert "cbindgen" in cargo_text
+
+    cbindgen_text = (ffi_dir / "cbindgen.toml").read_text("utf-8")
+    assert 'language = "C"' in cbindgen_text
+    assert "cpp_compat = true" in cbindgen_text
+    assert 'include_guard = "DEMO_FFI_RS_H"' in cbindgen_text
+
+    lib_text = (ffi_dir / "src" / "lib.rs").read_text("utf-8")
+    assert "#[unsafe(no_mangle)]" in lib_text
+    assert "catch_unwind" in lib_text
+    assert "demo_ffi_rs_checked_add" in lib_text
+    assert "mod tests;" in lib_text
+
+    recipe_text = (ffi_dir / "conanfile.py").read_text("utf-8")
+    assert 'name = "demo-ffi-rs"' in recipe_text
+    assert 'default_options: ClassVar = {"shared": False}' in recipe_text
+    assert (
+        "CMakeToolchain" not in recipe_text
+    )  # Not overwritten by conan's CMake template!
+    over = [line for line in recipe_text.splitlines() if len(line) > 88]
+    assert over == [], over
+
+    # Wire ffi-rs -> core-rs and bridge-rs (rust+conan consumer) -> ffi-rs.
+    (ffi_dir / "workshop.toml").write_text(
+        'extensions = ["rust", "conan"]\nname = "demo-ffi-rs"\n\n'
+        '[[depends]]\npath = "packages/core-rs"\nkind = "runtime"\nfloor = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    bridge_dir = root / "packages" / "bridge-rs"
+    (bridge_dir / "workshop.toml").write_text(
+        'extensions = ["rust", "conan"]\nname = "demo-bridge-rs"\n\n'
+        '[[depends]]\npath = "packages/ffi-rs"\nkind = "build"\nfloor = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    pkgs = {p.path: p for p in discover_packages(root)}
+    ffi_pkg = pkgs["packages/ffi-rs"]
+    core_pkg = pkgs["packages/core-rs"]
+    bridge_pkg = pkgs["packages/bridge-rs"]
+
+    rust.declare_requirement(ffi_pkg, core_pkg, "0.1.0")
+    conan_pkg.declare_requirement(bridge_pkg, ffi_pkg, "0.1.0")
+
+    # current-version, version-files, distributions, and stamp stay in harmony.
+    assert answer(ffi_pkg, CURRENT_VERSION) == "0.1.0"
+    assert set(answer(ffi_pkg, VERSION_FILES)) == {
+        ffi_dir / "Cargo.toml",
+        ffi_dir / "conanfile.py",
+    }
+    assert answer(ffi_pkg, DISTRIBUTIONS) == (("conan", "demo-ffi-rs"),)
+    assert set(answer(bridge_pkg, VERSION_FILES)) == {
+        bridge_dir / "Cargo.toml",
+        bridge_dir / "conanfile.py",
+    }
+
+    changed_ffi = _lifecycle.stamp(
+        ffi_pkg, root, "0.2.0", floors={"packages/core-rs": "0.3.0"}
+    )
+    assert set(changed_ffi) == {"conanfile.py", "Cargo.toml", "workshop.toml"}
+    assert answer(ffi_pkg, CURRENT_VERSION) == "0.2.0"
+    assert 'version = "0.3.0"' in (ffi_dir / "Cargo.toml").read_text("utf-8")
+
+    # Consumer recipe with rust + conan stamps cleanly without version failure.
+    changed_bridge = _lifecycle.stamp(
+        bridge_pkg, root, "0.2.0", floors={"packages/ffi-rs": "0.2.0"}
+    )
+    assert set(changed_bridge) == {"conanfile.py", "Cargo.toml", "workshop.toml"}
+    assert "demo-ffi-rs/[^0.2.0]" in (bridge_dir / "conanfile.py").read_text("utf-8")
+    assert answer(bridge_pkg, CURRENT_VERSION) == "0.2.0"
+
+    # Idempotent stamp changes nothing.
+    from livery.extensions.rust import _manifest
+
+    assert _manifest.stamp(ffi_pkg, "0.2.0", {"packages/core-rs": "0.3.0"}) == []
+
+    # Cover crates/* without top-level Cargo.toml in crate_names_of.
+    multi_dir = root / "packages" / "multi-rs"
+    (multi_dir / "crates" / "sub-a").mkdir(parents=True)
+    (multi_dir / "crates" / "sub-a" / "Cargo.toml").write_text(
+        '[package]\nname = "demo-sub-a"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    multi_pkg = Package(
+        multi_dir, "packages/multi-rs", "multi-rs", (), extensions=("rust",)
+    )
+    assert _manifest.crate_names_of(multi_pkg) == ("demo-sub-a",)
+
+
+def test_rust_c_library_recipe_native_static_libs_and_package_info(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise ``_parse_native_static_libs`` and ``package_info`` without ``rustc``."""
+    import runpy
+    import sys
+    import types
+
+    for mod_name, attrs in (
+        ("conan", {"ConanFile": object}),
+        ("conan.errors", {"ConanException": RuntimeError}),
+        ("conan.tools", {}),
+        ("conan.tools.files", {"copy": lambda *_a, **_k: None}),
+    ):
+        mod = types.ModuleType(mod_name)
+        for k, v in attrs.items():
+            setattr(mod, k, v)
+        monkeypatch.setitem(sys.modules, mod_name, mod)
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nnamespace = "demo"\n'
+        'extensions = ["conan", "rust"]\n',
+        encoding="utf-8",
+    )
+    render_member(root, "ffi-rs", "rust-c-library")
+    recipe_path = root / "packages" / "ffi-rs" / "conanfile.py"
+    ns = runpy.run_path(str(recipe_path))
+    parse_fn = ns["_parse_native_static_libs"]
+
+    # Linux flags
+    assert parse_fn(
+        "note: native-static-libs: -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc\n"
+    ) == {
+        "system_libs": ["gcc_s", "util", "rt", "pthread", "m", "dl", "c"],
+        "frameworks": [],
+    }
+    # macOS frameworks + separate -l arg + ignored -Wl arg
+    mac_line = (
+        "note: native-static-libs: -framework Security -framework CoreFoundation"
+        " -lSystem -l c -Wl,-dead_strip\n"
+    )
+    assert parse_fn(mac_line) == {
+        "system_libs": ["System", "c"],
+        "frameworks": ["Security", "CoreFoundation"],
+    }
+    # Windows MSVC .lib tokens
+    assert parse_fn(
+        "note: native-static-libs: kernel32.lib advapi32.lib bcrypt.lib\n"
+    ) == {
+        "system_libs": ["kernel32", "advapi32", "bcrypt"],
+        "frameworks": [],
+    }
+
+    # Verify persisted native-static-libs.json works with ZERO rustc on PATH.
+    conan_cls = next(v for k, v in ns.items() if k.endswith("Conan"))
+    fake_pkg = conan_cls()
+    fake_pkg.folders = SimpleNamespace(build="build/release")
+    fake_pkg.package_folder = str(tmp_path / "pkg")
+    fake_pkg.options = SimpleNamespace(shared=False)
+    fake_pkg.settings = SimpleNamespace(os="Macos", compiler="apple-clang")
+    fake_pkg.cpp_info = SimpleNamespace(
+        includedirs=[], libs=[], system_libs=[], frameworks=[]
+    )
+    (tmp_path / "pkg" / "lib").mkdir(parents=True)
+    (tmp_path / "pkg" / "lib" / "native-static-libs.json").write_text(
+        json.dumps({"system_libs": ["System", "c"], "frameworks": ["Security"]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("shutil.which", lambda _n: None)
+    fake_pkg.package_info()
+    assert fake_pkg.cpp_info.libs == ["demo_ffi_rs"]
+    assert fake_pkg.cpp_info.includedirs == ["include"]
+    assert fake_pkg.cpp_info.system_libs == ["System", "c"]
+    assert fake_pkg.cpp_info.frameworks == ["Security"]
+
+    # Windows MSVC shared sets cpp_info.libs = ["demo_ffi_rs.dll"].
+    fake_pkg.options.shared = True
+    fake_pkg.settings.os = "Windows"
+    fake_pkg.settings.compiler = "msvc"
+    fake_pkg.cpp_info.system_libs = []
+    fake_pkg.cpp_info.frameworks = []
+    fake_pkg.package_info()
+    assert fake_pkg.cpp_info.libs == ["demo_ffi_rs.dll"]
+    assert fake_pkg.cpp_info.system_libs == []
+
+
+def _run_cmake_gate_and_test(
+    root: Path, packages: tuple[Package, ...], target: Package
+) -> None:
+    """Run ``cmake`` gate configure, compile, and ``ctest`` steps via registry."""
+    from livery.workshop._steps import steps_by_name
+
+    steps = steps_by_name()
+    for step_name in ("build.configure", "build.compile", "test.ctest"):
+        steps[step_name].run(
+            PhaseContext(
+                root=root,
+                packages=packages,
+                package=target,
+                step=step_name,
+            )
+        )
+
+
+def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
+) -> None:
+    """Live proof: ``cpp-package`` calls ``rust-c-library`` static, shared, pkg."""
+    missing = [
+        t for t in ("cmake", "ninja", "ctest", "conan") if shutil.which(t) is None
+    ]
+    if missing:
+        pytest.skip(f"native tools missing on PATH: {', '.join(missing)}")
+
+    from livery.workshop import store_home
+
+    home: Home = store_home()
+    store = Store(home, offline=False)
+
+    root = tmp_path / "demo"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[workspace]\nname = "demo"\nnamespace = "demo"\n'
+        'authors = [{ name = "Acme", email = "dev@acme.invalid" }]\n'
+        'extensions = ["cmake", "conan", "rust"]\n',
+        encoding="utf-8",
+    )
+    if not _try_provision_tool(root, "rust", "1.100.1", store=store):
+        pytest.skip("rust 1.100.1 is not cached in the toolroom store")
+
+    cargo_home = tmp_path / "cargo-home"
+    conan_home = tmp_path / "conan-home"
+    _setup_offline_cbindgen_vendor(cargo_home, tmp_path)
+    monkeypatch.setenv("CARGO_HOME", str(cargo_home))
+    monkeypatch.setenv("CONAN_HOME", str(conan_home))
+
+    render_member(root, "ffi-rs", "rust-c-library")
+    render_member(root, "app-cpp", "cpp-package")
+
+    app_dir = root / "packages" / "app-cpp"
+    (app_dir / "workshop.toml").write_text(
+        'extensions = ["cmake", "conan"]\nname = "demo-app-cpp"\n\n'
+        '[[depends]]\npath = "packages/ffi-rs"\nkind = "build"\nfloor = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    (app_dir / "src" / "app_cpp.cpp").write_text(
+        '#include "demo_ffi_rs.h"\n\n'
+        "int app_add(int a, int b, int* out) {\n"
+        "    return demo_ffi_rs_checked_add(a, b, out);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (app_dir / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.24)\n"
+        "project(app_cpp CXX)\n"
+        "set(CMAKE_CXX_STANDARD 17)\n"
+        "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n"
+        "find_package(demo-ffi-rs REQUIRED)\n"
+        "add_library(app_cpp src/app_cpp.cpp)\n"
+        "target_include_directories(app_cpp PUBLIC src)\n"
+        "target_link_libraries(app_cpp PUBLIC demo-ffi-rs::demo-ffi-rs)\n"
+        "enable_testing()\n"
+        "add_executable(test_app_cpp tests/test_app_cpp.cpp)\n"
+        "target_link_libraries(test_app_cpp PRIVATE app_cpp)\n"
+        "add_test(NAME test_app_cpp COMMAND test_app_cpp)\n",
+        encoding="utf-8",
+    )
+    (app_dir / "tests" / "test_app_cpp.cpp").write_text(
+        '#include "demo_ffi_rs.h"\n'
+        "#include <cassert>\n"
+        "#include <cstdint>\n\n"
+        "int main() {\n"
+        "    int32_t out = 0;\n"
+        "    assert(demo_ffi_rs_checked_add(20, 22, &out) == 0);\n"
+        "    assert(out == 42);\n"
+        "    assert(demo_ffi_rs_checked_add(2147483647, 1, &out) == -2);\n"
+        "    assert(demo_ffi_rs_checked_add(1, 2, nullptr) == -1);\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    pkgs = {p.path: p for p in discover_packages(root)}
+    ffi_pkg = pkgs["packages/ffi-rs"]
+    app_pkg = pkgs["packages/app-cpp"]
+    assert conan_pkg.declare_requirement(app_pkg, ffi_pkg, "0.1.0") == ["conanfile.py"]
+    assert graph_problems(root, discover_packages(root)) == []
+
+    deliver(root)
+    assert "packages/ffi-rs" in (root / conan.WORKSPACE_FILE).read_text("utf-8")
+    rust.ensure_toolchain_receipt(root)
+    rust.write_cargo_lock(root)
+
+    # 1. Static (shared=False, default) via conanws.yml editable build + ctest.
+    _run_cmake_gate_and_test(root, (ffi_pkg, app_pkg), app_pkg)
+    assert (ffi_pkg.directory / "include" / "demo_ffi_rs.h").is_file()
+    assert (
+        ffi_pkg.directory / "build" / "release" / "lib" / "native-static-libs.json"
+    ).is_file()
+
+    # 2. Dynamic (shared=True) via consumer option + ctest.
+    (app_dir / "conanfile.py").write_text(
+        (app_dir / "conanfile.py")
+        .read_text("utf-8")
+        .replace(
+            'default_options: ClassVar = {"shared": False, "fPIC": True}',
+            "default_options: ClassVar = {\n"
+            '        "shared": False,\n'
+            '        "fPIC": True,\n'
+            '        "demo-ffi-rs/*:shared": True,\n'
+            "    }",
+        ),
+        encoding="utf-8",
+    )
+    shutil.rmtree(app_dir / "build" / "gate")
+    _run_cmake_gate_and_test(root, (ffi_pkg, app_pkg), app_pkg)
+
+    # 3. Packaged release parity: conan create + registry + consume without rustc.
+    with conan_pkg.workspace_aside(root):
+        conan_pkg.build(ffi_pkg, root)
+        registry_dir = tmp_path / "local-conan-registry"
+        assert conan_pkg.publish(
+            ffi_pkg, str(registry_dir), version="0.1.0", local=True
+        )
+    saved_tgz = registry_dir / "demo-ffi-rs-0.1.0.tgz"
+    assert saved_tgz.is_file()
+
+    # Restore saved archive in fresh CONAN_HOME and consume with no rustc on PATH.
+    consumer_home = tmp_path / "consumer-conan-home"
+    monkeypatch.setenv("CONAN_HOME", str(consumer_home))
+    conan_pkg.restore_cache(saved_tgz, cwd=tmp_path)
+
+    ext_consumer = tmp_path / "external-cpp"
+    (ext_consumer / "src").mkdir(parents=True)
+    (ext_consumer / "tests").mkdir(parents=True)
+    (ext_consumer / "conanfile.py").write_text(
+        "from conan import ConanFile\n\n\n"
+        "class ExtConsumer(ConanFile):\n"
+        '    settings = "os", "compiler", "build_type", "arch"\n'
+        '    generators = "CMakeDeps", "CMakeToolchain"\n'
+        '    requires = ("demo-ffi-rs/0.1.0",)\n',
+        encoding="utf-8",
+    )
+    (ext_consumer / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.24)\n"
+        "project(ext_cpp CXX)\n"
+        "find_package(demo-ffi-rs REQUIRED)\n"
+        "add_executable(ext_test main.cpp)\n"
+        "target_link_libraries(ext_test PRIVATE demo-ffi-rs::demo-ffi-rs)\n",
+        encoding="utf-8",
+    )
+    (ext_consumer / "main.cpp").write_text(
+        '#include "demo_ffi_rs.h"\n'
+        "#include <cassert>\n"
+        "#include <cstdint>\n\n"
+        "int main() {\n"
+        "    int32_t out = 0;\n"
+        "    assert(demo_ffi_rs_checked_add(10, 32, &out) == 0 && out == 42);\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    # Remove rustc/cargo from PATH to prove C++-only consumer needs no Rust toolchain!
+    clean_path = os.pathsep.join(
+        part
+        for part in os.environ.get("PATH", "").split(os.pathsep)
+        if part and not (Path(part) / "rustc").exists()
+    )
+    ext_env = {**os.environ, "PATH": clean_path, "CONAN_HOME": str(consumer_home)}
+    try:
+        conan.install_consumer(
+            ext_consumer,
+            tmp_path,
+            generators=("CMakeDeps", "CMakeToolchain"),
+            output_dir=ext_consumer / "build",
+            build_modes=(),
+            env=ext_env,
+        )
+    except Failed as exc:
+        listed = conan_pkg._conan(tmp_path, "list", "demo-ffi-rs/0.1.0:*", env=ext_env)
+        src_prof = (conan_home / "profiles" / "default").read_text(
+            "utf-8", errors="replace"
+        )
+        dst_prof = (consumer_home / "profiles" / "default").read_text(
+            "utf-8", errors="replace"
+        )
+        raise AssertionError(
+            f"{exc}\n--- list ---\n{listed.stdout}{listed.stderr}"
+            f"\n--- src profile ---\n{src_prof}\n--- dst profile ---\n{dst_prof}"
+        ) from exc
+    toolchain_file = ext_consumer / "build" / "conan_toolchain.cmake"
+    conf = subprocess.run(
+        [
+            "cmake",
+            "-S",
+            ".",
+            "-B",
+            "build",
+            "-G",
+            "Ninja",
+            f"-DCMAKE_TOOLCHAIN_FILE={toolchain_file}",
+            "-DCMAKE_BUILD_TYPE=Release",
+        ],
+        cwd=ext_consumer,
+        env=ext_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert conf.returncode == 0, conf.stdout + conf.stderr
+    bld = subprocess.run(
+        ["cmake", "--build", "build"],
+        cwd=ext_consumer,
+        env=ext_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bld.returncode == 0, bld.stdout + bld.stderr
+    ran = subprocess.run(
+        [str(ext_consumer / "build" / "ext_test")],
+        cwd=ext_consumer,
+        env=ext_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ran.returncode == 0, ran.stdout + ran.stderr

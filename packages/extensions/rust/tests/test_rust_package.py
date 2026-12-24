@@ -55,6 +55,7 @@ def test_the_public_surface_is_pinned() -> None:
         "snapshot_cargo_inputs",
         "split_rust_pieces",
         "stale_cargo_lock",
+        "stamp",
         "update_cargo_lock",
         "verify_split_object_equivalence",
         "write_cargo_lock",

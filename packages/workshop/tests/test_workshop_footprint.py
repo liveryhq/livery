@@ -658,9 +658,14 @@ def test_affected_recorded_items_and_dependency_surface_interface(
     git.run(store_root, "add", ".")
     git.run(store_root, "commit", "-m", "seed")
     git.run(store_root, "push", "-u", "origin", "main")
-    from livery.workshop._ci_context import state_store
+    from livery.workshop._ci_context import SNAPSHOT_VARIABLE
 
-    store = state_store(store_root)
+    store = git.StateStore(
+        store_root,
+        in_ci=True,
+        identity=git.tool_identity("fm"),
+        snapshot_variable=SNAPSHOT_VARIABLE,
+    )
     plat = _proved.Platform(os="linux", image="", python="3.14")
     obs = _proved.Observation(
         step="test.pytest",

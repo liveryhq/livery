@@ -4,7 +4,7 @@
 """The conan recipe for acme-tool."""
 
 from conan import ConanFile
-from conan.tools.cmake import CMake, CMakeToolchain, cmake_layout
+from conan.tools.cmake import CMake, CMakeDeps, CMakeToolchain, cmake_layout
 
 
 class ToolConan(ConanFile):
@@ -21,8 +21,9 @@ class ToolConan(ConanFile):
         cmake_layout(self)
 
     def generate(self):
-        """Write the CMake toolchain file for the active profile."""
+        """Write the CMake toolchain and dependency files for the active profile."""
         CMakeToolchain(self).generate()
+        CMakeDeps(self).generate()
 
     def build(self):
         """Configure and build with CMake."""

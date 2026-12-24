@@ -7,11 +7,13 @@ validation) consume Conan packages through this module.
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shlex
 import shutil
 import sys
+from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,7 +24,7 @@ from livery.footman import fail
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    from livery.workshop import ToolReceipt
+    from livery.workshop import Package, ToolReceipt
 
 #: Where a Linux build container keeps the conan it installs for itself.
 CONTAINER_CONAN = "/opt/workshop-conan"
@@ -216,6 +218,11 @@ def cmake_conan_environment(
         fail(gap)
     conan_home = conan_home_dir()
     env = {"CMAKE_CONAN_PROVIDER": provider, "CONAN_HOME": str(conan_home)}
+    if _workspace_has_rust(root):
+        rust_env = rust_build_env(root)
+        for key in ("PATH", "CARGO_HOME", "CC", "CXX"):
+            if rust_env.get(key):
+                env[key] = rust_env[key]
     if sys.platform.startswith("linux"):
         mounts = container_mounts((root, home.root, conan_home, Path(provider).parent))
         workspace = container_workspace(root)
@@ -230,6 +237,256 @@ def cmake_conan_environment(
             resolve_version(root, conan)
         )
     return env
+
+
+def _workspace_has_rust(root: Path) -> bool:
+    """Return whether *root* is a workspace holding at least one ``rust`` member."""
+    if not (root / "workshop.toml").is_file():
+        return False
+    from livery.workshop import discover_packages, extension_set
+
+    return any("rust" in extension_set(pkg) for pkg in discover_packages(root))
+
+
+def rust_build_env(root: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Merge pinned Rust ``PATH`` and host C/C++ environment into *base*."""
+    env = dict(os.environ if base is None else base)
+    if not _workspace_has_rust(root):
+        return env
+    import livery.extensions.cpp as cpp
+
+    for key, value in cpp.toolchain_env().items():
+        env.setdefault(key, value)
+    rust_dir = _receipted_path(_tool_receipts(root), "rust")
+    if rust_dir:
+        resolved = str(Path(rust_dir).resolve())
+        existing = [part for part in env.get("PATH", "").split(os.pathsep) if part]
+        if resolved not in existing:
+            env["PATH"] = os.pathsep.join([resolved, *existing])
+    return env
+
+
+def _parse_bool_option(raw: str) -> bool | None:
+    lowered = raw.strip().lower()
+    if lowered in ("true", "1"):
+        return True
+    if lowered in ("false", "0"):
+        return False
+    return None
+
+
+def _record_shared_option(target: dict[str, bool], expr: str) -> None:
+    key, sep, val = expr.partition("=")
+    if not sep:
+        return
+    parsed = _parse_bool_option(val)
+    if parsed is None:
+        return
+    pkg_part, colon, opt = key.strip().rpartition(":")
+    if not colon or opt.strip() != "shared":
+        return
+    target[pkg_part.strip()] = parsed
+
+
+def _cli_shared_overrides(tokens: Sequence[str]) -> dict[str, bool]:
+    overrides: dict[str, bool] = {}
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok in ("-o", "--options", "-o:h", "-o:a", "--options:h", "--options:a"):
+            if idx + 1 < len(tokens):
+                _record_shared_option(overrides, tokens[idx + 1])
+                idx += 2
+                continue
+        elif tok.startswith(("-o=", "--options=", "-o:h=", "-o:a=")):
+            _record_shared_option(overrides, tok.split("=", 1)[1])
+        idx += 1
+    return overrides
+
+
+def _recipe_shared_options(recipe: Path) -> tuple[str, dict[str, bool]]:
+    """Read ``package_type`` and ``shared`` option defaults from *recipe* AST."""
+    package_type = ""
+    defaults: dict[str, bool] = {}
+    try:
+        tree = ast.parse(recipe.read_text("utf-8"))
+    except (OSError, SyntaxError):
+        return package_type, defaults
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if (
+                isinstance(target, ast.Name)
+                and target.id == "package_type"
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+            ):
+                package_type = node.value.value
+            elif (
+                isinstance(target, ast.Name)
+                and target.id == "default_options"
+                and isinstance(node.value, ast.Dict)
+            ):
+                for key_node, val_node in zip(
+                    node.value.keys, node.value.values, strict=False
+                ):
+                    if (
+                        isinstance(key_node, ast.Constant)
+                        and isinstance(key_node.value, str)
+                        and isinstance(val_node, ast.Constant)
+                        and isinstance(val_node.value, bool)
+                    ):
+                        pkg_part, colon, opt = key_node.value.rpartition(":")
+                        if opt.strip() == "shared":
+                            defaults[pkg_part.strip() if colon else "shared"] = (
+                                val_node.value
+                            )
+            elif (
+                isinstance(target, ast.Attribute)
+                and target.attr == "shared"
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, bool)
+                and isinstance(target.value, ast.Subscript)
+                and isinstance(target.value.slice, ast.Constant)
+                and isinstance(target.value.slice.value, str)
+            ):
+                defaults[target.value.slice.value.strip()] = node.value.value
+    return package_type, defaults
+
+
+def _match_shared_override(overrides: Mapping[str, bool], name: str) -> bool | None:
+    for pattern in (name, f"{name}/*"):
+        if pattern in overrides:
+            return overrides[pattern]
+    for pattern, value in overrides.items():
+        if pattern.startswith(f"{name}/"):
+            return value
+    return overrides.get("*")
+
+
+def _is_shared_rust_package(
+    pkg: Package,
+    *,
+    cli_overrides: Mapping[str, bool],
+    other_recipes: Sequence[Path],
+) -> bool:
+    cli_val = _match_shared_override(cli_overrides, pkg.name)
+    if cli_val is not None:
+        return cli_val
+    for recipe in other_recipes:
+        _, opts = _recipe_shared_options(recipe)
+        val = _match_shared_override(opts, pkg.name)
+        if val is not None:
+            return val
+    own_recipe = pkg.directory / _package.RECIPE_FILE
+    pkg_type, own_opts = _recipe_shared_options(own_recipe)
+    if pkg_type == "shared-library":
+        return True
+    own_val = _match_shared_override(own_opts, pkg.name)
+    if own_val is not None:
+        return own_val
+    return own_opts.get("shared", False)
+
+
+def check_rust_staticlib_closure(
+    package_dir: Path,
+    root: Path,
+    *,
+    extra_args: Sequence[str] = (),
+) -> None:
+    """Refuse before compilation when 2+ Rust ``staticlib`` packages enter a closure.
+
+    Two Rust ``staticlib`` archives linked into one C/C++ or ``nanobind``
+    binary collide on unmangled ``libstd`` symbols (``rust-lang/rust#73632``).
+    Inspects the transitive dependency closure from *package_dir* under
+    *root*, naming all colliding Rust ``staticlib`` Conan packages and
+    teaching both ``shared=True`` and a single C-ABI facade crate.
+    """
+    if (
+        not (root / "workshop.toml").is_file()
+        or not (package_dir / _package.RECIPE_FILE).is_file()
+    ):
+        return
+    from livery.workshop import discover_packages, extension_set
+
+    packages = discover_packages(root)
+    by_name = {pkg.name: pkg for pkg in packages}
+    by_path = {pkg.path: pkg for pkg in packages}
+    by_dir = {pkg.directory.resolve(): pkg for pkg in packages}
+
+    resolved_target = package_dir.resolve()
+    target = by_dir.get(resolved_target)
+
+    queue: deque[Path] = deque([resolved_target])
+    visited_dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+    closure: dict[str, Package] = {}
+    if target is not None:
+        closure[target.name] = target
+
+    while queue:
+        cur_dir = queue.popleft().resolve()
+        if cur_dir in seen_dirs:
+            continue
+        seen_dirs.add(cur_dir)
+        visited_dirs.append(cur_dir)
+        cur_pkg = by_dir.get(cur_dir)
+        next_pkgs: list[Package] = []
+        recipe = cur_dir / _package.RECIPE_FILE
+        if recipe.is_file():
+            for req_name in _package.conan_requirements(recipe):
+                if req_name in by_name:
+                    next_pkgs.append(by_name[req_name])
+        if cur_pkg is not None:
+            for edge in cur_pkg.depends:
+                if edge.kind != "test" and edge.path in by_path:
+                    next_pkgs.append(by_path[edge.path])
+        for nxt in next_pkgs:
+            closure[nxt.name] = nxt
+            queue.append(nxt.directory)
+
+    rust_conan = sorted(
+        (
+            pkg
+            for pkg in closure.values()
+            if "rust" in extension_set(pkg) and _package.is_conan_package(pkg)
+        ),
+        key=lambda pkg: pkg.name,
+    )
+    if len(rust_conan) < 2:
+        return
+
+    cli_tokens = [
+        *shlex.split(os.environ.get("CONAN_INSTALL_ARGS", "")),
+        *extra_args,
+    ]
+    cli_overrides = _cli_shared_overrides(cli_tokens)
+    staticlibs: list[str] = []
+    for rpkg in rust_conan:
+        own_dir = rpkg.directory.resolve()
+        other_recipes = [
+            d / _package.RECIPE_FILE
+            for d in visited_dirs
+            if d != own_dir and (d / _package.RECIPE_FILE).is_file()
+        ]
+        if not _is_shared_rust_package(
+            rpkg, cli_overrides=cli_overrides, other_recipes=other_recipes
+        ):
+            staticlibs.append(rpkg.name)
+
+    if len(staticlibs) >= 2:
+        target_name = target.path if target is not None else package_dir.name
+        listed = ", ".join(staticlibs)
+        fail(
+            f"{target_name}: link closure pulls in multiple Rust staticlib Conan"
+            f" packages ({listed}), which collide on unmangled libstd runtime"
+            " symbols (rust-lang/rust#73632). Build all but one with shared=True"
+            f' (cdylib, e.g. default_options = {{"{staticlibs[0]}/*:shared":'
+            " True}) or combine them behind a single C-ABI facade crate"
+            " (rust-c-library)."
+        )
 
 
 def rust_crt_mode(rustflags: str) -> str:
@@ -381,7 +638,8 @@ def install_consumer(
     Returns:
         The host Conan profile settings mapping from ``conan profile show``.
     """
-    child_env = dict(os.environ if env is None else env)
+    check_rust_staticlib_closure(package_dir, root, extra_args=extra_args)
+    child_env = rust_build_env(root, env)
     child_env["CONAN_HOME"] = str(conan_home_dir(child_env))
     _, conan_dir, _ = conan_tools(root, require_provider=False, caller="conan consumer")
     if conan_dir:
