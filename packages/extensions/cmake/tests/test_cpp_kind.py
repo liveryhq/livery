@@ -33,26 +33,33 @@ from livery.workshop._steps import (
 _FAILURES = (BaseException,)
 
 
-#: The armed leg needs the host toolchain; a machine without it skips
-#: naming what is missing instead of failing mid-configure. Windows
-#: builds with MSVC, whose leg is `needs_msvc`.
-_TOOLCHAIN = ("cmake", "ninja", "cc", "c++")
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+#: The armed leg needs the host compilers; cmake and ninja come from the
+#: workspace's toolenv via ``materialise_test_toolenv``. Windows builds with
+#: MSVC, whose leg is `needs_msvc`.
+_TOOLCHAIN = ("cc", "c++")
 _MISSING_TOOLS = tuple(tool for tool in _TOOLCHAIN if shutil.which(tool) is None)
 needs_toolchain = pytest.mark.skipif(
-    bool(_MISSING_TOOLS) or sys.platform == "win32",
+    bool(_MISSING_TOOLS)
+    or not (REPO_ROOT / "toolroom.lock").is_file()
+    or sys.platform == "win32",
     reason=f"host toolchain incomplete: {', '.join(_MISSING_TOOLS)} missing"
     if _MISSING_TOOLS
-    else "the Windows leg builds with MSVC; needs_msvc covers it",
+    else (
+        "toolroom.lock missing at repo root"
+        if not (REPO_ROOT / "toolroom.lock").is_file()
+        else "the Windows leg builds with MSVC; needs_msvc covers it"
+    ),
 )
 
 #: The MSVC leg: Windows with Visual Studio's installer to name an
-#: installation, and the store's cmake and ninja on PATH.
-_MISSING_MSVC = tuple(tool for tool in ("cmake", "ninja") if shutil.which(tool) is None)
+#: installation, and the repository lock for cmake and ninja.
 needs_msvc = pytest.mark.skipif(
     sys.platform != "win32"
     or not _cmake.vswhere_path().is_file()
-    or bool(_MISSING_MSVC),
-    reason="the MSVC leg needs Windows, Visual Studio's installer, cmake and ninja",
+    or not (REPO_ROOT / "toolroom.lock").is_file(),
+    reason="the MSVC leg needs Windows, Visual Studio's installer, and toolroom.lock",
 )
 
 
@@ -171,6 +178,9 @@ def _render_cpp(tmp_path: Path) -> Package:
     # The native configs come from the step records, as they do at a
     # birth: the template ships none.
     settle_package(destination, closure(("cmake", "conan"), installed_declaration))
+    from livery.workshop.testing import materialise_test_toolenv
+
+    materialise_test_toolenv(tmp_path, REPO_ROOT, ("cmake", "ninja"), offline=True)
     return _package(destination, "acme-native", "cmake", "conan")
 
 
@@ -216,10 +226,7 @@ def test_a_workspace_without_cmake_registers_no_build_step(tmp_path: Path) -> No
         ]
 
     # python's, conan's and nanobind's builds serve the isolated side, the
-    # release's, so no build step reaches the gate, and no ctest either.
-    assert registered() == []
-    # A package that lists cmake brings cmake's three, under its name.
-    _contract(root, "lib", '["cmake", "conan"]')
+    # release's; nanobind now requires cmake, which registers its three steps.
     assert registered() == [
         ("build.configure", "cmake"),
         ("build.compile", "cmake"),
@@ -806,7 +813,7 @@ def _msvc_gate(
     exe.write_bytes(b"MZ original")
     monkeypatch.setattr(tools, "ctest", _fake_ctest(exe))
     monkeypatch.setattr(tools, "dotnet_coverage", engine, raising=False)
-    monkeypatch.setattr(_cmake, "_ctest_program", lambda: "C:/store/ctest.exe")
+    monkeypatch.setattr(_cmake, "_ctest_program", lambda _pkg: "C:/store/ctest.exe")
     monkeypatch.setattr(_cmake, "toolchain_env", lambda: dict(os.environ))
     return package, exe
 
@@ -1041,6 +1048,9 @@ def test_cmake_package_preset_builds_and_tests_without_conan(tmp_path: Path) -> 
     assert "CMAKE_CONAN_PROVIDER" not in (destination / "CMakePresets.json").read_text(
         encoding="utf-8"
     )
+    from livery.workshop.testing import materialise_test_toolenv
+
+    materialise_test_toolenv(tmp_path, REPO_ROOT, ("cmake", "ninja"), offline=True)
     package = _package(destination, "acme-pure", "cmake", "cpp")
     _cmake.gate_build(package, tmp_path)
     _cmake.test(package, tmp_path)

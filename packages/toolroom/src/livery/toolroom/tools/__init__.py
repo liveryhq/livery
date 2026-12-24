@@ -743,6 +743,14 @@ class Tool:
     # annotations (`eval_str`), so the subscript must be legal here too.
     __class_getitem__ = classmethod(_types.GenericAlias)
 
+    @staticmethod
+    def is_live(handle: object) -> bool:
+        """Whether *handle* is a `Tool` bound to the live host execution seam."""
+        return (
+            isinstance(handle, Tool)
+            and getattr(_host.run, "__module__", "") == "livery.toolroom.tools._host"
+        )
+
     def __init__(
         self,
         name: str,

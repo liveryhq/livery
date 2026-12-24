@@ -1,0 +1,133 @@
+"""Provision a dummy test workspace's ``.toolenv`` from an existing checkout's lock."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+
+def _link_matching_bins(
+    source_bin: Path, target_bin: Path, entry_points: tuple[str, ...]
+) -> None:
+    if not source_bin.is_dir():
+        return
+    target_bin.mkdir(parents=True, exist_ok=True)
+    names = {Path(ep).name for ep in entry_points}
+    for entry in source_bin.iterdir():
+        if entry.name not in names and entry.stem not in names:
+            continue
+        dest = target_bin / entry.name
+        if dest.exists() or dest.is_symlink():
+            continue
+        try:
+            dest.symlink_to(entry.resolve())
+        except OSError:
+            shutil.copy2(entry, dest)
+
+
+def _real_store_home(src_receipts: dict[str, object]) -> object:
+    from livery.toolroom.env import Home, ToolReceipt
+    from livery.workshop._tools import store_home
+
+    for receipt in src_receipts.values():
+        if not isinstance(receipt, ToolReceipt) or not receipt.tool_dir:
+            continue
+        parents = Path(receipt.tool_dir).parents
+        if len(parents) >= 3 and (parents[2] / "tools").is_dir():
+            return Home(parents[2])
+    return store_home()
+
+
+def materialise_test_toolenv(
+    dummy_root: Path,
+    source_root: Path,
+    names: tuple[str, ...] = (),
+    *,
+    offline: bool = False,
+) -> tuple[str, ...]:
+    """Copy *source_root*'s lock to *dummy_root* and materialise *names* from the store.
+
+    Fast-paths tools already provisioned in *source_root*'s ``.toolenv`` so
+    tests remain self-contained even when ``footman_pytest`` redirects
+    ``FOOTMAN_DATA_DIR`` to an empty session scratch directory.
+
+    Returns:
+        The names of tools whose receipts were written into *dummy_root*.
+    """
+    from livery.footman import fail
+    from livery.toolroom.env import LOCK_FILE, Home
+    from livery.workshop._tools import (
+        bin_dir,
+        catalogue,
+        current_lock,
+        sources,
+        this_host,
+        tool_receipts,
+        toolenv,
+        tools_table,
+        try_deployed_tool,
+    )
+
+    src_lock_file = source_root / LOCK_FILE
+    dst_lock_file = dummy_root / LOCK_FILE
+    if not src_lock_file.is_file():
+        fail(f"{source_root}: missing {LOCK_FILE} for materialise_test_toolenv")
+    src_lock = current_lock(source_root)
+    if src_lock is None:
+        fail(f"{source_root}: could not load {LOCK_FILE}")
+    if not dst_lock_file.is_file():
+        dst_lock_file.write_text(
+            src_lock_file.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+    host = this_host()
+    wanted = names or tuple(
+        name for name in src_lock.tools if name in src_lock.on_host(host)
+    )
+    try:
+        src_receipts = tool_receipts(source_root)
+    except ValueError:
+        src_receipts = {}
+
+    dst_env = toolenv(dummy_root)
+    satisfied: list[str] = []
+    remaining: list[str] = []
+    for name in wanted:
+        receipt = src_receipts.get(name)
+        if receipt is not None and (
+            try_deployed_tool(source_root, name) is not None
+            or (receipt.mode == "none" and bool(receipt.env))
+        ):
+            receipt.save(dst_env.receipts_dir / f"{name}.json")
+            if receipt.mode == "link":
+                _link_matching_bins(
+                    bin_dir(source_root), bin_dir(dummy_root), receipt.entry_points
+                )
+            satisfied.append(name)
+        else:
+            remaining.append(name)
+
+    if not remaining:
+        return tuple(satisfied)
+
+    src_table = tools_table(source_root / "workshop.toml")
+    raw_modes = src_table.get("modes", {})
+    modes = dict(raw_modes) if isinstance(raw_modes, dict) else {}
+    listing = catalogue(source_root, offline=offline)
+    home = _real_store_home(dict(src_receipts))
+    assert isinstance(home, Home)
+    created = dst_env.create(
+        src_lock,
+        listing,
+        home=home,
+        sources=sources(source_root),
+        offline=offline,
+        strict=True,
+        modes=modes,
+        modes_where="workshop.toml: [toolroom] modes",
+        floors={},
+        names=tuple(remaining),
+        lock_path=dst_lock_file,
+        config_path=dummy_root / "workshop.toml",
+    )
+    satisfied.extend(item.receipt.tool for item in created if item.receipt is not None)
+    return tuple(satisfied)

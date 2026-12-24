@@ -32,16 +32,24 @@ from livery.workshop._packages import Package
 _FAILURES = (BaseException,)
 
 
-#: The armed leg needs the host toolchain; a machine without it skips
-#: naming what is missing instead of failing mid-configure. Windows
-#: builds with MSVC, whose leg is the cmake extension's suite.
-_TOOLCHAIN = ("cmake", "ninja", "ctest", "cc", "c++")
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+#: The armed leg needs the host compilers; cmake, ninja and ctest come from
+#: the workspace's toolenv via ``materialise_test_toolenv``. Windows builds
+#: with MSVC, whose leg is the cmake extension's suite.
+_TOOLCHAIN = ("cc", "c++")
 _MISSING_TOOLS = tuple(tool for tool in _TOOLCHAIN if shutil.which(tool) is None)
 needs_toolchain = pytest.mark.skipif(
-    bool(_MISSING_TOOLS) or sys.platform == "win32",
+    bool(_MISSING_TOOLS)
+    or not (REPO_ROOT / "toolroom.lock").is_file()
+    or sys.platform == "win32",
     reason=f"host toolchain incomplete: {', '.join(_MISSING_TOOLS)} missing"
     if _MISSING_TOOLS
-    else "the Windows leg builds with MSVC; the cmake extension's suite covers it",
+    else (
+        "toolroom.lock missing at repo root"
+        if not (REPO_ROOT / "toolroom.lock").is_file()
+        else "the Windows leg builds with MSVC; the cmake extension's suite covers it"
+    ),
 )
 
 
@@ -442,13 +450,31 @@ def test_the_rendered_package_configures_from_its_preset(tmp_path: Path) -> None
     no argument of its own; an editor that reads CMakePresets.json
     gets the same configuration the gate uses.
     """
+    from livery.workshop import deployed_tool
+    from livery.workshop.testing import materialise_test_toolenv
+
+    materialise_test_toolenv(tmp_path, REPO_ROOT, ("cmake", "ninja"), offline=True)
+    cmake_bin = str(deployed_tool(tmp_path, "cmake"))
+    ninja_bin = str(deployed_tool(tmp_path, "ninja"))
+    ctest_bin = str(deployed_tool(tmp_path, "cmake", "ctest"))
+    env = {
+        **os.environ,
+        "PATH": os.pathsep.join(
+            [
+                str(Path(cmake_bin).parent),
+                str(Path(ninja_bin).parent),
+                os.environ.get("PATH", ""),
+            ]
+        ),
+    }
     package = _render_cpp(tmp_path)
     presets = package.directory / "CMakePresets.json"
     assert presets.is_file()
     for name in ("release", "debug"):
         done = subprocess.run(
-            ["cmake", "--preset", name],
+            [cmake_bin, "--preset", name],
             cwd=package.directory,
+            env=env,
             capture_output=True,
             text=True,
             check=False,
@@ -457,16 +483,18 @@ def test_the_rendered_package_configures_from_its_preset(tmp_path: Path) -> None
         build = package.directory / "build" / name
         assert (build / "compile_commands.json").is_file()
     built = subprocess.run(
-        ["cmake", "--build", "--preset", "release"],
+        [cmake_bin, "--build", "--preset", "release"],
         cwd=package.directory,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
     )
     assert built.returncode == 0, built.stdout + built.stderr
     tested = subprocess.run(
-        ["ctest", "--preset", "release"],
+        [ctest_bin, "--preset", "release"],
         cwd=package.directory,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -498,12 +526,28 @@ owner = "acme"
 def test_cpp_package_builds_and_tests_each_package_type(
     tmp_path: Path, package_type: str
 ) -> None:
+    from livery.workshop import deployed_tool
     from livery.workshop._templates import render_member
+    from livery.workshop.testing import materialise_test_toolenv
 
     skip_unless_installed("cmake")
     root = tmp_path / "acme"
     root.mkdir()
     (root / "workshop.toml").write_text(CONTRACT, "utf-8")
+    materialise_test_toolenv(root, REPO_ROOT, ("cmake", "ninja"), offline=True)
+    cmake_bin = str(deployed_tool(root, "cmake"))
+    ninja_bin = str(deployed_tool(root, "ninja"))
+    ctest_bin = str(deployed_tool(root, "cmake", "ctest"))
+    env = {
+        **os.environ,
+        "PATH": os.pathsep.join(
+            [
+                str(Path(cmake_bin).parent),
+                str(Path(ninja_bin).parent),
+                os.environ.get("PATH", ""),
+            ]
+        ),
+    }
     render_member(root, "tool", "cpp-package", {"package_type": package_type})
     tool = root / "packages" / "tool"
     contract = (tool / "workshop.toml").read_text("utf-8")
@@ -511,12 +555,12 @@ def test_cpp_package_builds_and_tests_each_package_type(
     recipe = (tool / "conanfile.py").read_text()
     assert f'package_type = "{package_type}"' in recipe
     for argv in (
-        ["cmake", "--preset", "release"],
-        ["cmake", "--build", "--preset", "release"],
-        ["ctest", "--preset", "release"],
+        [cmake_bin, "--preset", "release"],
+        [cmake_bin, "--build", "--preset", "release"],
+        [ctest_bin, "--preset", "release"],
     ):
         done = subprocess.run(
-            argv, cwd=tool, capture_output=True, text=True, check=False
+            argv, cwd=tool, env=env, capture_output=True, text=True, check=False
         )
         assert done.returncode == 0, done.stdout + done.stderr
     if package_type != "application":

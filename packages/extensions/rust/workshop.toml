@@ -10,3 +10,7 @@ floor = 100
 
 [docs]
 name = "workshop.extensions.rust"
+
+[toolroom]
+# Pre-warm the tools used by rust's tests in the shared store.
+requires = ["rust", "pkgconf", "cmake", "ninja", "conan"]

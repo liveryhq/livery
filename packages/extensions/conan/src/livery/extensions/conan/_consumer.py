@@ -11,7 +11,6 @@ import ast
 import os
 import re
 import shlex
-import shutil
 import sys
 from collections import deque
 from pathlib import Path
@@ -66,12 +65,6 @@ def _receipted_env(held: Mapping[str, ToolReceipt], name: str, variable: str) ->
     return receipt.env.get(variable, "") if receipt is not None else ""
 
 
-def _resolved_dir(name: str) -> str:
-    """The directory *name* runs from in this environment, or empty."""
-    found = shutil.which(name)
-    return str(Path(found).parent) if found else ""
-
-
 def _receipted_path(held: Mapping[str, ToolReceipt], name: str) -> str:
     """The directory *name*'s receipt puts on PATH, or empty."""
     receipt = held.get(name)
@@ -96,11 +89,14 @@ def conan_tools(
 ) -> tuple[str, str, str]:
     """Resolve the cmake-conan provider file, conan's directory, and any gap message.
 
-    Reads receipts from *root* first (pinned by ``toolroom.lock``) and falls
-    back to the ambient environment / ``PATH``. When *require_provider* is
+    Reads receipts strictly from *root*'s ``.toolenv`` (pinned by
+    ``toolroom.lock``) without falling back to ambient ``PATH``. Honours
+    ``CMAKE_CONAN_PROVIDER`` for container builds. When *require_provider* is
     False (as for ``PkgConfigDeps`` consumers such as ``rust``), only
     ``conan`` is required.
     """
+    from livery.workshop import try_deployed_tool
+
     held = _tool_receipts(root)
     provider = (
         os.environ.get("CMAKE_CONAN_PROVIDER")
@@ -108,7 +104,8 @@ def conan_tools(
         if require_provider
         else ""
     )
-    conan = _receipted_path(held, "conan") or _resolved_dir("conan")
+    conan_bin = try_deployed_tool(root, "conan")
+    conan = str(conan_bin.parent) if conan_bin is not None else ""
     checks = (
         (("the cmake-conan provider", provider), ("conan", conan))
         if require_provider
@@ -614,9 +611,10 @@ def verify_pkgconfig_outputs(conanfile: Path, output_dir: Path) -> None:
 
 
 def _ninja_available(root: Path, env: Mapping[str, str]) -> bool:
-    if _tool_receipts(root).get("ninja") is not None:
-        return True
-    return shutil.which("ninja", path=env.get("PATH")) is not None
+    del env
+    from livery.workshop import try_deployed_tool
+
+    return try_deployed_tool(root, "ninja") is not None
 
 
 def install_consumer(

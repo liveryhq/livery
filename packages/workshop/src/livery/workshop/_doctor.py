@@ -174,7 +174,10 @@ def host(**facts: Any) -> list[Finding]:
         dormancy,
         extension_names,
     )
-    from livery.workshop._tools import tool_receipts
+    from livery.workshop._tools import (
+        redundant_extension_tool_warnings,
+        tool_receipts,
+    )
 
     root = workspace_root()
     if root is None:
@@ -200,6 +203,8 @@ def host(**facts: Any) -> list[Finding]:
     ]
     if hosted:
         findings.append(Finding(f"tools: served by the host: {', '.join(hosted)}"))
+    for line in redundant_extension_tool_warnings(root):
+        findings.append(Finding(f"tools: warning: {line}"))
     for name, waits in dormancy(root).items():
         # Information, not a fault: a listing kept for a contributor
         # still to come is a statement of intent.

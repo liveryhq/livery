@@ -614,11 +614,11 @@ def test_the_compositions_and_tools_fragments_render_what_is_present(
         " gate phases build, test" in agent
     )
     assert (
-        "- nanobind (packages/nb): holds cpp, conan, python, nanobind; gate phases"
-        in agent
+        "- nanobind (packages/nb): holds cmake, cpp, conan, python, nanobind;"
+        " gate phases" in agent
     )
     assert (
-        "| nanobind | cpp, conan, python, nanobind | packages/nb |"
+        "| nanobind | cmake, cpp, conan, python, nanobind | packages/nb |"
         in render_compositions(root, HUMAN)
     )
     # A step of a phase the gate never runs is no gate phase of a set,

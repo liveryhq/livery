@@ -312,7 +312,9 @@ def test_audit_stable_wheels_and_abi3audit_resolution(
     abi3 = dist / "acme_ext-0.1.0-cp312-abi3-macosx_14_0_arm64.whl"
     abi3.write_bytes(b"")
 
-    # Receipt variants + PATH fallback + missing error.
+    # Receipt variants + strict refusal (no ambient PATH fallback).
+    from livery.workshop import ToolReceipt
+
     exe = "abi3audit.exe" if sys.platform == "win32" else "abi3audit"
     monkeypatch.setattr(shutil, "which", lambda _name: None)
 
@@ -327,12 +329,15 @@ def test_audit_stable_wheels_and_abi3audit_resolution(
     tool_bin.mkdir()
     (tool_bin / exe).write_text("", encoding="utf-8")
     monkeypatch.setattr(
-        "livery.workshop.tool_receipts",
+        "livery.workshop._tools.tool_receipts",
         lambda _root: {
-            "abi3audit": SimpleNamespace(
-                paths=[str(tmp_path / "absent"), str(tool_bin)],
-                tool_dir="",
+            "abi3audit": ToolReceipt(
+                tool="abi3audit",
+                version="0.0.26",
+                host="linux-x64",
+                kind="pypi",
                 mode="path",
+                paths=(str(tmp_path / "absent"), str(tool_bin)),
             )
         },
     )
@@ -343,9 +348,16 @@ def test_audit_stable_wheels_and_abi3audit_resolution(
     tool_dir.mkdir()
     (tool_dir / exe).write_text("", encoding="utf-8")
     monkeypatch.setattr(
-        "livery.workshop.tool_receipts",
+        "livery.workshop._tools.tool_receipts",
         lambda _root: {
-            "abi3audit": SimpleNamespace(paths=[], tool_dir=str(tool_dir), mode="path")
+            "abi3audit": ToolReceipt(
+                tool="abi3audit",
+                version="0.0.26",
+                host="linux-x64",
+                kind="pypi",
+                mode="path",
+                tool_dir=str(tool_dir),
+            )
         },
     )
     assert _wheels._resolve_abi3audit(root) == str(tool_dir / exe)
@@ -355,35 +367,54 @@ def test_audit_stable_wheels_and_abi3audit_resolution(
     link_dir.mkdir(parents=True)
     (link_dir / exe).write_text("", encoding="utf-8")
     monkeypatch.setattr(
-        "livery.workshop.tool_receipts",
+        "livery.workshop._tools.tool_receipts",
         lambda _root: {
-            "abi3audit": SimpleNamespace(paths=[], tool_dir="", mode="link")
+            "abi3audit": ToolReceipt(
+                tool="abi3audit",
+                version="0.0.26",
+                host="linux-x64",
+                kind="pypi",
+                mode="link",
+            )
         },
     )
     assert _wheels._resolve_abi3audit(root) == str(link_dir / exe)
 
-    # Receipt with missing link file and empty tool_dir -> falls back to PATH.
+    # Receipt with missing link file and empty tool_dir refuses (no PATH fallback).
     (link_dir / exe).unlink()
     empty_tool_dir = tmp_path / "empty_tool_dir"
     empty_tool_dir.mkdir()
     monkeypatch.setattr(
-        "livery.workshop.tool_receipts",
+        "livery.workshop._tools.tool_receipts",
         lambda _root: {
-            "abi3audit": SimpleNamespace(
-                paths=[], tool_dir=str(empty_tool_dir), mode="link"
+            "abi3audit": ToolReceipt(
+                tool="abi3audit",
+                version="0.0.26",
+                host="linux-x64",
+                kind="pypi",
+                mode="link",
+                tool_dir=str(empty_tool_dir),
             )
         },
     )
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/local/bin/abi3audit")
-    assert _wheels._resolve_abi3audit(root) == "/usr/local/bin/abi3audit"
-    # Non-link receipt with no paths/tool_dir skips link check and uses PATH.
+    with pytest.raises(Failed, match="abi3audit is not available"):
+        _wheels._resolve_abi3audit(root)
+    # Non-link receipt with no paths/tool_dir also refuses (no PATH fallback).
     monkeypatch.setattr(
-        "livery.workshop.tool_receipts",
+        "livery.workshop._tools.tool_receipts",
         lambda _root: {
-            "abi3audit": SimpleNamespace(paths=[], tool_dir="", mode="path")
+            "abi3audit": ToolReceipt(
+                tool="abi3audit",
+                version="0.0.26",
+                host="linux-x64",
+                kind="pypi",
+                mode="path",
+            )
         },
     )
-    assert _wheels._resolve_abi3audit(root) == "/usr/local/bin/abi3audit"
+    with pytest.raises(Failed, match="abi3audit is not available"):
+        _wheels._resolve_abi3audit(root)
 
     # audit_stable_wheels invokes footman.run and surfaces non-zero exit / passes on 0.
     monkeypatch.setattr(_wheels, "_resolve_abi3audit", lambda _root: "/bin/abi3audit")

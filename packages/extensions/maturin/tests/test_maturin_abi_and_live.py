@@ -6,7 +6,6 @@ import hashlib
 import http.server
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -71,18 +70,27 @@ def _crates_io_reachable() -> bool:
 
 
 def _provision_live_tools(root: Path, *, need_llvm: bool = False) -> str:
-    if not (
-        provision_tool(root, "rust", "1.100.1", offline=True)
-        or provision_tool(root, "rust", "1.100.1", offline=False)
-    ):
-        return "rust 1.100.1 missing from toolroom store"
-    if shutil.which("abi3audit") is None:
-        return "abi3audit unavailable"
-    if need_llvm and not (
-        provision_tool(root, "llvm_tools", "1.100.1", offline=True)
-        or provision_tool(root, "llvm_tools", "1.100.1", offline=False)
-    ):
-        return "llvm_tools 1.100.1 missing from toolroom store"
+    from livery.workshop.testing import materialise_test_toolenv
+
+    repo_root = Path(__file__).resolve().parents[4]
+    wanted = ("rust", "abi3audit", "llvm_tools") if need_llvm else ("rust", "abi3audit")
+    try:
+        materialise_test_toolenv(root, repo_root, wanted, offline=True)
+    except Failed:
+        if not (
+            provision_tool(root, "rust", "1.100.1", offline=True)
+            or provision_tool(root, "rust", "1.100.1", offline=False)
+        ):
+            return "rust 1.100.1 missing from toolroom store"
+        try:
+            materialise_test_toolenv(root, repo_root, ("abi3audit",), offline=False)
+        except Failed as exc:
+            return f"abi3audit unavailable: {exc}"
+        if need_llvm and not (
+            provision_tool(root, "llvm_tools", "1.100.1", offline=True)
+            or provision_tool(root, "llvm_tools", "1.100.1", offline=False)
+        ):
+            return "llvm_tools 1.100.1 missing from toolroom store"
     if not _has_cached_pyo3() and not _crates_io_reachable():
         return "pyo3 0.27 crate not cached and crates.io unreachable"
     for interp in ("3.11", "3.12", "3.13", "3.14", "3.14t"):
@@ -646,7 +654,14 @@ def test_live_local_release_builds_and_validates_all_abi_modes(
 
     root = live_maturin_rig / f"rel-{abi or 'mixed'}"
     root.mkdir()
-    provision_tool(root, "rust", "1.100.1", offline=True)
+    from livery.workshop.testing import materialise_test_toolenv
+
+    materialise_test_toolenv(
+        root,
+        Path(__file__).resolve().parents[4],
+        ("rust", "abi3audit", "llvm_tools"),
+        offline=True,
+    )
     _core, ext = _write_two_crate_live_workspace(
         root,
         core_publish=False,

@@ -1799,11 +1799,10 @@ def test_build_release_isolated_test_and_publish_steps(
 def test_live_cargo_build_release_combined_floor_and_local_registry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if not _try_provision_rust(tmp_path, monkeypatch):
-        pytest.skip("rust 1.100.1 is not cached in the offline toolroom store")
-
     ws = tmp_path / "ws"
     ws.mkdir()
+    if not _try_provision_rust(ws, monkeypatch):
+        pytest.skip("rust 1.100.1 is not cached in the offline toolroom store")
     (ws / "workshop.toml").write_text(BASE_WS, encoding="utf-8")
     core_dir = ws / "packages" / "core"
     _make_crate(
@@ -2250,7 +2249,9 @@ def test_live_gitea_lodge_cargo_wave_and_consumer_rehearsal(
     creds = lodge_credentials("gitea", name="rust-p11-e2e")
     if not creds:
         pytest.skip("live Gitea lodge 'rust-p11-e2e' is not running")
-    if not _try_provision_rust(tmp_path, monkeypatch):
+    ws = tmp_path / "lodge-ws"
+    ws.mkdir()
+    if not _try_provision_rust(ws, monkeypatch):
         pytest.skip("rust 1.100.1 is not cached in the offline toolroom store")
 
     url = creds["GITEA_URL"].rstrip("/")
@@ -2265,9 +2266,6 @@ def test_live_gitea_lodge_cargo_wave_and_consumer_rehearsal(
     scheme, _, rest = url.partition("://")
     push_url = f"{scheme}://livery-admin:{token}@{rest}/{owner}/{repo_name}.git"
     rel_push_url = f"{scheme}://livery-admin:{token}@{rest}/{owner}/{rel_repo_name}.git"
-
-    ws = tmp_path / "lodge-ws"
-    ws.mkdir()
     (ws / "workshop.toml").write_text(
         BASE_WS
         + f'[forge]\nkind = "gitea"\nowner = "{owner}"\nurl = "{url}"\n\n'

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib
 import os
-import shutil
 import sys
 import tomllib
 from pathlib import Path
@@ -14,11 +13,9 @@ import livery.extensions.cpp as cpp
 import livery.footman as footman
 from livery.footman import fail
 from livery.workshop import (
+    deployed_tool,
     discover_packages,
     extension_set,
-    scripts_dir,
-    tool_receipts,
-    undeployed,
 )
 
 if TYPE_CHECKING:
@@ -37,33 +34,13 @@ def _on_windows() -> bool:
 
 
 def resolve_pkgconf(root: Path) -> str:
-    """Resolve ``pkgconf`` from ``toolroom.lock`` receipts or ``PATH``.
+    """Resolve ``pkgconf`` strictly from ``toolroom.lock`` receipts.
 
     Raises:
         Failed: via [livery.workshop.undeployed][] when ``pkgconf`` is
-            missing from both receipts and ``PATH``.
+            not deployed in *root*'s ``.toolenv``.
     """
-    exe_names = ("pkgconf.exe", "pkgconf") if _on_windows() else ("pkgconf",)
-    try:
-        receipt = tool_receipts(root).get("pkgconf")
-    except ValueError:
-        receipt = None
-    if receipt is not None:
-        search_dirs: list[Path] = [Path(entry) for entry in receipt.paths]
-        if receipt.tool_dir:
-            tool_dir = Path(receipt.tool_dir)
-            search_dirs.extend((scripts_dir(tool_dir), tool_dir, tool_dir / "bin"))
-        if receipt.mode == "link":
-            search_dirs.append(root / ".toolenv" / "bin")
-        for directory in search_dirs:
-            for name in exe_names:
-                candidate = directory / name
-                if candidate.is_file():
-                    return str(candidate.resolve())
-    found = shutil.which("pkgconf")
-    if found is not None:
-        return str(Path(found).resolve())
-    undeployed("pkgconf")
+    return str(deployed_tool(root, "pkgconf").resolve())
 
 
 def _target_triple(root: Path, env: Mapping[str, str]) -> str:

@@ -1097,6 +1097,10 @@ dependencies = [
 [package.optional-dependencies]
 test = [
     { name = "livery-extensions-conan" },
+]
+
+[package.dev-dependencies]
+test = [
     { name = "livery-extensions-nanobind" },
 ]
 
@@ -1104,13 +1108,15 @@ test = [
 requires-dist = [
     { name = "livery-extensions-conan", marker = "extra == 'test'", editable = "packages/extensions/conan" },
     { name = "livery-extensions-coverage", editable = "packages/extensions/coverage" },
-    { name = "livery-extensions-nanobind", marker = "extra == 'test'", editable = "packages/extensions/nanobind" },
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-git", editable = "packages/git" },
     { name = "livery-toolroom", editable = "packages/toolroom" },
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
+
+[package.metadata.requires-dev]
+test = [{ name = "livery-extensions-nanobind", editable = "packages/extensions/nanobind" }]
 
 [[package]]
 name = "livery-extensions-conan"
@@ -1446,6 +1452,7 @@ name = "livery-extensions-nanobind"
 version = "0.5.0"
 source = { editable = "packages/extensions/nanobind" }
 dependencies = [
+    { name = "livery-extensions-cmake" },
     { name = "livery-extensions-conan" },
     { name = "livery-extensions-cpp" },
     { name = "livery-extensions-python" },
@@ -1469,6 +1476,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
+    { name = "livery-extensions-cmake", editable = "packages/extensions/cmake" },
     { name = "livery-extensions-conan", editable = "packages/extensions/conan" },
     { name = "livery-extensions-cpp", editable = "packages/extensions/cpp" },
     { name = "livery-extensions-python", editable = "packages/extensions/python" },
@@ -1796,6 +1804,7 @@ name = "livery-extensions-scikit-build-core"
 version = "0.1.1"
 source = { editable = "packages/extensions/scikit-build-core" }
 dependencies = [
+    { name = "livery-extensions-cmake" },
     { name = "livery-extensions-cpp" },
     { name = "livery-extensions-python" },
     { name = "livery-footman" },
@@ -1806,7 +1815,6 @@ dependencies = [
 
 [package.optional-dependencies]
 test = [
-    { name = "livery-extensions-cmake" },
     { name = "livery-extensions-pytest" },
     { name = "livery-extensions-workflow" },
     { name = "livery-forge" },
@@ -1815,7 +1823,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "livery-extensions-cmake", marker = "extra == 'test'", editable = "packages/extensions/cmake" },
+    { name = "livery-extensions-cmake", editable = "packages/extensions/cmake" },
     { name = "livery-extensions-cpp", editable = "packages/extensions/cpp" },
     { name = "livery-extensions-pytest", marker = "extra == 'test'", editable = "packages/extensions/pytest" },
     { name = "livery-extensions-python", editable = "packages/extensions/python" },

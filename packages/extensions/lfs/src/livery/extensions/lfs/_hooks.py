@@ -63,12 +63,26 @@ def install(ctx: PhaseContext) -> None:
 
     if not (ctx.root / ".git").exists():
         return
-    result = tools.git_lfs.opts(cwd=ctx.root, nofail=True, recorded=False)(
-        "install", "--local"
-    )
+    base_env: dict[str, str] | None = None
+    if tools.Tool.is_live(tools.git_lfs):
+        from livery.workshop import deployed_tool
+
+        lfs_bin = deployed_tool(ctx.root, "git_lfs", "git-lfs")
+        base_env = dict(os.environ)
+        existing = base_env.get("PATH", "")
+        base_env["PATH"] = (
+            f"{lfs_bin.parent}{os.pathsep}{existing}"
+            if existing
+            else str(lfs_bin.parent)
+        )
+    result = tools.git_lfs.opts(
+        cwd=ctx.root, env=base_env, nofail=True, recorded=False
+    )("install", "--local")
     if result.code != 0:
         fail(f"git lfs install --local failed: {result.stderr.strip()}")
-    listed = tools.git_lfs.opts(cwd=ctx.root, nofail=True, recorded=False)("ls-files")
+    listed = tools.git_lfs.opts(
+        cwd=ctx.root, env=base_env, nofail=True, recorded=False
+    )("ls-files")
     if listed.code != 0:
         return
     pending = _unsmudged_count(listed.stdout)
@@ -82,12 +96,18 @@ def install(ctx: PhaseContext) -> None:
         )
         return
     print(f"  sync.lfs: downloading {pending} Git LFS file(s)...", flush=True)
+    pull_env = _pull_env()
+    if base_env is not None:
+        merged = dict(pull_env if pull_env is not None else base_env)
+        if pull_env is not None:
+            merged["PATH"] = base_env["PATH"]
+        pull_env = merged
     pull = tools.git_lfs.opts(
         cwd=ctx.root,
         capture=False,
         nofail=True,
         recorded=False,
-        env=_pull_env(),
+        env=pull_env,
     )("pull")
     if pull.code != 0:
         detail = pull.stderr.strip()

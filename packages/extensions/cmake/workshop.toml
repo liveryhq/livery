@@ -16,4 +16,4 @@ name = "workshop.extensions.cmake"
 [toolroom]
 # The cmake extension's own tests build a native library and measure
 # MSVC coverage on the Windows leg.
-requires = ["cmake", "dotnet_coverage@windows"]
+requires = ["cmake", "ninja", "dotnet_coverage@windows"]

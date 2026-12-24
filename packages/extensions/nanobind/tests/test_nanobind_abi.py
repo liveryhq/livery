@@ -46,15 +46,29 @@ def _git(cwd: Path, *args: str) -> None:
     )
 
 
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
 def _host_rig_gap(tmp_path: Path) -> str:
-    missing = [t for t in ("cmake", "ninja", "cc", "c++") if shutil.which(t) is None]
+    missing = [t for t in ("cc", "c++") if shutil.which(t) is None]
     if missing:
         return f"host toolchain incomplete: {', '.join(missing)} missing"
-    if shutil.which("abi3audit") is None:
-        return "abi3audit unavailable"
+    if not (REPO_ROOT / "toolroom.lock").is_file():
+        return "toolroom.lock missing at repo root"
     for interp in ("3.12", "3.13", "3.14", "3.14t"):
         if not _has_python(interp):
             return f"uv Python {interp} unavailable"
+    from livery.workshop.testing import materialise_test_toolenv
+
+    try:
+        materialise_test_toolenv(
+            tmp_path,
+            REPO_ROOT,
+            ("cmake", "ninja", "conan", "cmake_conan", "abi3audit"),
+            offline=True,
+        )
+    except Exception as error:
+        return f"toolenv unavailable offline: {error}"
     if gap := _container.conan_tools(tmp_path)[2]:
         return gap
     return ""
@@ -201,6 +215,12 @@ def test_non_limited_symbol_in_abi3_wheel_fails_real_abi3audit(
     root = tmp_path / "ws"
     pkg_dir = root / "packages" / "bad"
     pkg_dir.mkdir(parents=True)
+    from livery.workshop.testing import materialise_test_toolenv
+
+    try:
+        materialise_test_toolenv(root, REPO_ROOT, ("abi3audit",), offline=True)
+    except Exception as error:
+        pytest.skip(f"abi3audit unavailable offline: {error}")
     pkg = _make_package(pkg_dir, name="bad-abi3")
     dist = pkg_dir / "dist"
     plat = "macosx_14_0_arm64" if sys.platform == "darwin" else "manylinux_2_28_x86_64"
@@ -407,6 +427,14 @@ def test_local_release_builds_and_validates_all_abi_modes(
 
     root, member = _build_local_release_fixture(
         tmp_path, abi=abi, python_versions=python_versions
+    )
+    from livery.workshop.testing import materialise_test_toolenv
+
+    materialise_test_toolenv(
+        root,
+        REPO_ROOT,
+        ("cmake", "ninja", "conan", "cmake_conan", "abi3audit"),
+        offline=True,
     )
 
     local_release(root, (member,))

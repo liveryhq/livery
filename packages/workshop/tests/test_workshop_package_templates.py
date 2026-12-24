@@ -1157,7 +1157,7 @@ AVAILABLE = {
     "nanobind-module": ("nanobind", ("nanobind",), "python-library"),
     "python-cmake-library": (
         "scikit-build-core",
-        ("cmake", "scikit-build-core"),
+        ("scikit-build-core",),
         "python-library",
     ),
     "python-library": ("python", ("python",), ""),

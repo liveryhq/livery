@@ -37,11 +37,16 @@ def _can_sudo() -> bool:
         return False
 
 
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
 def _toolchain_gap() -> str:
     """Why the armed leg cannot run here; empty when it can."""
-    missing = [t for t in ("cmake", "ninja", "cc", "c++") if shutil.which(t) is None]
+    missing = [t for t in ("cc", "c++") if shutil.which(t) is None]
     if missing:
         return f"host toolchain incomplete: {', '.join(missing)} missing"
+    if not (REPO_ROOT / "toolroom.lock").is_file():
+        return "toolroom.lock missing at repo root"
     if sys.platform == "linux" and shutil.which("docker") is None:
         return "docker unavailable (cibuildwheel needs it for manylinux)"
     if sys.platform == "darwin":
@@ -75,6 +80,17 @@ def build_rig(tmp_path: Path) -> None:
     """
     if gap := _toolchain_gap():
         pytest.skip(gap)
+    from livery.workshop.testing import materialise_test_toolenv
+
+    try:
+        materialise_test_toolenv(
+            tmp_path,
+            REPO_ROOT,
+            ("cmake", "ninja", "conan", "cmake_conan"),
+            offline=True,
+        )
+    except Exception as error:
+        pytest.skip(f"toolenv unavailable offline: {error}")
     if gap := _container.conan_tools(tmp_path)[2]:
         pytest.skip(gap)
 
@@ -201,14 +217,14 @@ def test_a_package_listing_nanobind_holds_python_cpp_and_conan(
     from livery.workshop._steps import judges_extensions, steps_by_name, tools_for
 
     held = closure(["nanobind"], installed_declaration)
-    assert held == ("nanobind", "python", "cpp", "conan")
+    assert held == ("nanobind", "python", "cpp", "cmake", "conan")
     # A step naming python judges the package: its tool joins the profile.
     assert {"fake"} <= {tool for tool, _ in tools_for(held)}
     phases = {r.phase for r in steps_by_name().values() if judges_extensions(r, held)}
     assert {"test", "typecheck"} <= phases
     declared = declaration("nanobind")
     assert declared is not None
-    assert declared.tools == ("cmake", "ninja", "conan", "cmake_conan", "abi3audit")
+    assert declared.tools == ("cmake_conan", "abi3audit")
 
 
 def test_the_one_wheel_skip_follows_the_hosts_libc(
@@ -765,18 +781,20 @@ def test_the_conan_environment_refuses_without_the_store_and_names_the_provider(
     _receipt(tmp_path, "conan", "2.32.0", mode="none", entry_points=["conan"])
     with pytest.raises(_FAILURES, match="conan is not here"):
         _container.conan_environment(tmp_path)
-    # Conan on PATH and nowhere else is an answer: a workspace with no
-    # receipts of its own is what a CI leg's tests build in, and there the
-    # entered environment carries the store's tools.
+    # Conan on PATH and nowhere else refuses strictly (no ambient PATH fallback).
     entered = tmp_path / "entered"
     entered.mkdir()
     (entered / "conan").write_text("#!/bin/sh\nexit 0\n")
     (entered / "conan").chmod(0o755)
     monkeypatch.setenv("PATH", str(entered))
-    if sys.platform != "win32":  # PATHEXT decides on Windows, and .sh is not on it
-        assert _container.conan_tools(tmp_path)[1] == str(entered)
+    assert _container.conan_tools(tmp_path)[1] == ""
+    with pytest.raises(_FAILURES, match="conan is not here"):
+        _container.conan_environment(tmp_path)
     monkeypatch.setenv("PATH", str(empty))
     conan_bin = home.tools / "conan@2.32.0" / "bin"
+    conan_bin.mkdir(parents=True, exist_ok=True)
+    conan_exe = conan_bin / ("conan.exe" if sys.platform == "win32" else "conan")
+    conan_exe.write_text("#!/bin/sh\nexit 0\n")
     _receipt(
         tmp_path,
         "conan",

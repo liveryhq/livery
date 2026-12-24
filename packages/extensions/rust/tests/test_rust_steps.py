@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ import pytest
 
 import livery.extensions.rust as rust
 import livery.footman as footman
-from livery.extensions.rust import _steps, _toolchain
+from livery.extensions.rust import _steps
 from livery.footman import Failed
 from livery.toolroom.env import Home, Record, Store, StoreError, resolve
 from livery.workshop import Package, PhaseContext, tool_receipts
@@ -399,30 +400,37 @@ def test_has_lib_target_and_crate_names_of_variants(
 def test_resolve_rust_tool_uses_receipt_which_and_undeployed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from livery.workshop import ToolReceipt
+
     bin_dir = tmp_path / "rust-bin"
     bin_dir.mkdir()
     cargo = bin_dir / "cargo"
     cargo.write_text("", encoding="utf-8")
     monkeypatch.setattr(
-        _toolchain,
-        "tool_receipts",
-        lambda root: {"rust": SimpleNamespace(paths=(str(bin_dir),))},
+        "livery.workshop._tools.tool_receipts",
+        lambda root: {
+            "rust": ToolReceipt(
+                tool="rust",
+                version="1.100.1",
+                host="linux-x64",
+                kind="download",
+                mode="path",
+                paths=(str(bin_dir),),
+            )
+        },
     )
-    monkeypatch.setattr(_toolchain, "_on_windows", lambda: False)
+    monkeypatch.setattr(sys, "platform", "linux")
     assert rust.resolve_rust_tool(tmp_path, "cargo") == cargo.resolve()
 
     # Windows .exe branch
     cargo_exe = bin_dir / "cargo.exe"
     cargo_exe.write_text("", encoding="utf-8")
-    monkeypatch.setattr(_toolchain, "_on_windows", lambda: True)
+    monkeypatch.setattr(sys, "platform", "win32")
     assert rust.resolve_rust_tool(tmp_path, "cargo") == cargo_exe.resolve()
 
-    # Fallback to PATH, then undeployed
-    monkeypatch.setattr(_toolchain, "tool_receipts", lambda root: {})
+    # Missing receipt refuses strictly (never falls back to PATH).
+    monkeypatch.setattr("livery.workshop._tools.tool_receipts", lambda root: {})
     monkeypatch.setattr(shutil, "which", lambda name: str(cargo))
-    assert rust.resolve_rust_tool(tmp_path, "cargo") == cargo.resolve()
-
-    monkeypatch.setattr(shutil, "which", lambda name: None)
     with pytest.raises(Failed, match="rust is not on PATH"):
         rust.resolve_rust_tool(tmp_path, "cargo")
 

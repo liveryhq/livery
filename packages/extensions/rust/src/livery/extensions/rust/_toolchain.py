@@ -15,10 +15,10 @@ import livery.footman as footman
 from livery.footman import fail
 from livery.workshop import (
     PhaseContext,
+    deployed_tool,
     discover_packages,
     load_contract,
-    tool_receipts,
-    undeployed,
+    try_deployed_tool,
 )
 
 if TYPE_CHECKING:
@@ -260,37 +260,18 @@ def rust_env(root: Path | None = None) -> dict[str, str]:
 
 
 def _receipt_bin_dir(root: Path) -> Path | None:
-    try:
-        receipt = tool_receipts(root).get("rust")
-    except ValueError:
-        return None
-    if receipt is None:
-        return None
-    for entry in receipt.paths:
-        directory = Path(entry)
-        if directory.is_dir():
-            return directory.resolve()
-    return None
+    cargo = try_deployed_tool(root, "rust", "cargo")
+    return cargo.parent.resolve() if cargo is not None else None
 
 
 def resolve_rust_tool(root: Path, binary: str) -> Path:
-    """Resolve *binary* (``cargo``, ``rustc``, ``rustfmt``) from receipt or PATH.
+    """Resolve *binary* (``cargo``, ``rustc``, ``rustfmt``) strictly from receipts.
 
     Raises:
-        Failed: via [livery.workshop.undeployed][] when neither the pinned
-            ``rust`` receipt nor ``PATH`` provides *binary*.
+        Failed: via [livery.workshop.undeployed][] when the pinned ``rust``
+            receipt does not provide *binary*.
     """
-    exe_names = (f"{binary}.exe", binary) if _on_windows() else (binary,)
-    bin_dir = _receipt_bin_dir(root)
-    if bin_dir is not None:
-        for name in exe_names:
-            candidate = bin_dir / name
-            if candidate.is_file():
-                return candidate.resolve()
-    found = shutil.which(binary)
-    if found is None:
-        undeployed("rust")
-    return Path(os.path.abspath(found))
+    return deployed_tool(root, "rust", binary, undeployed_name="rust").resolve()
 
 
 _resolve_rust_tool = resolve_rust_tool

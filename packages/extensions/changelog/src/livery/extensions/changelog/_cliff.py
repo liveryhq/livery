@@ -169,6 +169,21 @@ def _run(
     child_env = {**os.environ}
     if token:
         child_env[variable] = token
+    if tools.Tool.is_live(tools.git_cliff):
+        from livery.workshop import try_deployed_tool
+
+        cliff_bin = try_deployed_tool(root, "git_cliff", "git-cliff")
+        if cliff_bin is None:
+            fail(
+                "git-cliff is not installed: it writes the changelogs, and the"
+                f" lock supplies it. Run `{footman.prog()} sync`."
+            )
+        existing = child_env.get("PATH", "")
+        child_env["PATH"] = (
+            f"{cliff_bin.parent}{os.pathsep}{existing}"
+            if existing
+            else str(cliff_bin.parent)
+        )
     total = max(1, _retries)
     attempt = 1
     while True:

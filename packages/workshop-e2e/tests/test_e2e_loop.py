@@ -707,9 +707,9 @@ def test_the_members_are_the_loop_s_whose_sets_hold_what_the_steps_name(
     # loop-native's set holds conan beside cpp, as a consumer of its
     # packages, and loop-echo's does not, so a step naming conan lands
     # that member too.
-    assert members == ("loop-echo", "loop-native", "loop-cpp")
-    # nanobind requires python and conan, so the list names it and cmake.
-    assert stack == ("both", "cmake", "nanobind")
+    assert members == ("loop-echo", "loop-cpp")
+    # loop-cpp stands for conan, so the list names cmake, conan, and python.
+    assert stack == ("both", "cmake", "conan", "python")
     # The test extension is listed as any other: as the extension under
     # test, and never beside another, whose set takes it in where that
     # one requires it.
@@ -726,7 +726,6 @@ def test_the_members_are_the_loop_s_whose_sets_hold_what_the_steps_name(
     assert _e2e.extension_under_test("typed") == (("python", "typed"), ("loop-echo",))
     assert [member.name for member in _e2e.members_for(members)] == [
         "loop-echo",
-        "loop-native",
         "loop-cpp",
     ]
     assert _e2e.members_for(()) == _e2e.LOOP_MEMBERS
@@ -754,7 +753,7 @@ def test_each_loop_member_holds_the_set_its_born_contract_lists(tmp_path: Path) 
     # Each member's set, as a pass reads it.
     assert {member.name: member.holds() for member in _e2e.LOOP_MEMBERS} == {
         "loop-echo": ("python",),
-        "loop-native": ("nanobind", "python", "cpp", "conan"),
+        "loop-native": ("nanobind", "python", "cpp", "cmake", "conan"),
         "loop-cpp": ("cmake", "conan", "cpp"),
     }
 
@@ -2162,7 +2161,6 @@ def test_the_plain_pass_lists_the_stock_but_the_site_and_what_members_need() -> 
     assert _e2e.loop_stack() == (
         "basedpyright",
         "changelog",
-        "cmake",
         "coverage",
         "pytest",
         "nanobind",
