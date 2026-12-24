@@ -1576,3 +1576,163 @@ def test_final_100_percent_push(
     lb_dup = LocalTierBackend(tmp_path / "lb_dup")
     assert lb_dup.put("k", b"1", if_none_match=True) is True
     assert lb_dup.put("k", b"1", if_none_match=True) is False
+
+
+def test_rungs_cross_platform_seams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ctypes
+    import ctypes.util
+    import types
+
+    from livery.strongroom._formats._prolly import (
+        ProllyChild,
+        ProllyInternal,
+        ProllyLeaf,
+    )
+    from livery.strongroom._prolly_map import diff
+
+    src = tmp_path / "r_src"
+    src.write_bytes(b"data")
+    dst = tmp_path / "r_dst"
+
+    # _rungs._darwin_libc() missing libc and clone_darwin success/error paths.
+    monkeypatch.setattr(_rungs, "_DARWIN_LIBC", None)
+    monkeypatch.setattr(ctypes.util, "find_library", lambda _n: None)
+    with pytest.raises(_rungs.RungUnavailable, match="libc not found"):
+        _rungs._darwin_libc()
+
+    monkeypatch.setattr(
+        _rungs,
+        "_DARWIN_LIBC",
+        types.SimpleNamespace(clonefile=lambda _s, _d, _f: 0),
+    )
+    _rungs.clone_darwin(src, dst)
+
+    monkeypatch.setattr(
+        _rungs,
+        "_DARWIN_LIBC",
+        types.SimpleNamespace(clonefile=lambda _s, _d, _f: -1),
+    )
+    monkeypatch.setattr(ctypes, "get_errno", lambda: 22)
+    with pytest.raises(_rungs.RungUnavailable, match="clonefile"):
+        _rungs.clone_darwin(src, dst)
+
+    # _rungs.clone_linux success and FICLONE OSError fallback (works on all OSes).
+    real_fcntl = sys.modules.get("fcntl")
+    if real_fcntl is None:
+        fake_fcntl = types.ModuleType("fcntl")
+        monkeypatch.setitem(sys.modules, "fcntl", fake_fcntl)
+        target_fcntl: Any = fake_fcntl
+    else:
+        target_fcntl = real_fcntl
+    monkeypatch.setattr(target_fcntl, "ioctl", lambda _dfd, _op, _sfd: 0, raising=False)
+    _rungs.clone_linux(src, dst)
+
+    def _fail_ioctl(_dfd: int, _op: int, _sfd: int) -> int:
+        raise OSError(95, "not supported")
+
+    monkeypatch.setattr(target_fcntl, "ioctl", _fail_ioctl, raising=False)
+    with pytest.raises(_rungs.RungUnavailable, match="FICLONE"):
+        _rungs.clone_linux(src, dst)
+    assert not dst.exists()
+
+    # _rungs.clone_unavailable, hardlink, _symlink, remove, remove_tree seams.
+    with pytest.raises(_rungs.RungUnavailable, match="no clone rung"):
+        _rungs.clone_unavailable(src, dst)
+    with pytest.raises(_rungs.RungUnavailable, match="link:"):
+        _rungs.hardlink(tmp_path / "missing_src", dst)
+
+    orig_symlink = os.symlink
+
+    def _deny_symlink(*_a: object, **_kw: object) -> None:
+        raise OSError(1, "denied")
+
+    monkeypatch.setattr(os, "symlink", _deny_symlink)
+    with pytest.raises(_rungs.RungUnavailable, match="symlink:"):
+        _rungs._symlink("t", tmp_path / "bad_sym")
+    monkeypatch.setattr(os, "symlink", orig_symlink)
+
+    _rungs.remove(tmp_path / "nonexistent_file")
+
+    ro_f = tmp_path / "ro_f"
+    ro_f.write_bytes(b"x")
+    unlink_calls = 0
+
+    def _flaky_unlink(path: Path) -> None:
+        nonlocal unlink_calls
+        unlink_calls += 1
+        if unlink_calls == 1:
+            raise PermissionError("ro")
+        os.unlink(path)
+
+    monkeypatch.setattr(_rungs, "_unlink", _flaky_unlink)
+    _rungs.remove(ro_f)
+    assert not ro_f.exists()
+
+    ro_d = tmp_path / "ro_d"
+    (ro_d / "sub").mkdir(parents=True)
+    (ro_d / "sub" / "f").write_bytes(b"x")
+    rmtree_calls = 0
+
+    def _flaky_rmtree(path: Path) -> None:
+        nonlocal rmtree_calls
+        rmtree_calls += 1
+        if rmtree_calls == 1:
+            raise PermissionError("ro")
+        shutil.rmtree(path)
+
+    monkeypatch.setattr(_rungs, "_rmtree", _flaky_rmtree)
+    _rungs.remove_tree(ro_d)
+    assert not ro_d.exists()
+
+    # _backends/_local.py lines 225-226: os.link FileExistsError race.
+    orig_link = os.link
+    lb_race = LocalTierBackend(tmp_path / "lb_race")
+
+    def _race_link(_src: Path | str, target: Path | str) -> None:
+        Path(target).write_bytes(b"winner")
+        raise FileExistsError
+
+    monkeypatch.setattr(os, "link", _race_link)
+    assert lb_race.put("race.bin", b"loser", if_none_match=True) is False
+    monkeypatch.setattr(os, "link", orig_link)
+
+    # _store.py (716->717, 898->905) and _sweep.py (95->96) with midx=None.
+    st_m = Store.create(tmp_path / "st_midx_none")
+    monkeypatch.setattr(st_m.engine, "seal", lambda: [])
+    monkeypatch.setattr(st_m.engine, "_load_midx_if_present", lambda: None)
+    st_m.engine._midx = None
+    assert st_m.objects() == []
+    st_m.engine._midx = None
+    assert st_m.scrub().checked == 0
+    st_m.engine._midx = None
+    assert sweep(st_m.engine, st_m.ref_engine).reachable_objects == 0
+    st_m.close()
+
+    # _prolly_map.py (658->675, 679->683, 683->687): asymmetric internal nodes.
+    pe = ObjectEngine.create(tmp_path / "pe_asym")
+    pb = _v2_views._EngineBlockAdapter(pe)
+    leaf1 = pe.put(ProllyLeaf(SCHEMA_GENERIC, ((b"a", 1),)).encode())
+    leaf2 = pe.put(ProllyLeaf(SCHEMA_GENERIC, ((b"c", 2),)).encode())
+    leaf_all = pe.put(ProllyLeaf(SCHEMA_GENERIC, ((b"a", 1), (b"c", 3))).encode())
+    int_two = pe.put(
+        ProllyInternal(
+            SCHEMA_GENERIC,
+            1,
+            (
+                ProllyChild(b"a", leaf1, 1, 10),
+                ProllyChild(b"c", leaf2, 1, 10),
+            ),
+        ).encode()
+    )
+    int_one = pe.put(
+        ProllyInternal(
+            SCHEMA_GENERIC,
+            1,
+            (ProllyChild(b"c", leaf_all, 2, 20),),
+        ).encode()
+    )
+    assert len(list(diff(pb, int_two, int_one))) == 1
+    assert len(list(diff(pb, int_one, int_two))) == 1
+    pe.close()

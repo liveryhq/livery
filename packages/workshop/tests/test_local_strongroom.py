@@ -516,3 +516,102 @@ def test_local_strongroom_edge_cases_and_fallbacks(
     # Dummy check so pytest import stays used.
     with pytest.raises(ManifestError):
         Store.open(tmp_path / "no-such-store")
+
+
+def test_proved_local_delegation_and_sweep_integration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.strongroom import RefConflict
+
+    repo = _init_repo(tmp_path / "proved-int")
+    (repo / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\ndescription = "d"\nnamespace = "demo"\n'
+        'authors = [{ name = "A", email = "a@b.c" }]\ncopyright-year = "2026"\n'
+        '\n[tests]\nselection = "off"\n',
+        encoding="utf-8",
+    )
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_live.py").write_text(
+        "def test_ok(): pass\n", encoding="utf-8"
+    )
+
+    # Empty unit/row_key guards on local proved parts helpers.
+    assert (
+        _proved.put_proved_part(
+            repo,
+            extension="coverage",
+            base="main",
+            leg="linux",
+            unit="",
+            row_key="k",
+            payload={},
+            local=True,
+        )
+        != ""
+    )
+    assert (
+        _proved.read_proved_part(
+            repo,
+            extension="coverage",
+            base="main",
+            leg="linux",
+            unit="",
+            row_key="k",
+            local=True,
+        )
+        is None
+    )
+
+    plat = _proved.Platform(os="linux", image="ubuntu:24", python="3.14.6")
+    rs_live = _proved.ItemReadSet(files={"README.md": "1" * 64})
+    rs_missing = _proved.ItemReadSet(files={"README.md": "2" * 64})
+    obs_live = _proved.Observation(
+        step="test.pytest",
+        target="tests/test_live.py",
+        verdict=_proved.GREEN,
+        fingerprint=rs_live.fingerprint(),
+        platform=plat,
+        read_set=rs_live,
+    )
+    obs_missing = _proved.Observation(
+        step="test.pytest",
+        target="packages/gone/tests/test_gone.py",
+        verdict=_proved.GREEN,
+        fingerprint=rs_missing.fingerprint(),
+        platform=plat,
+        read_set=rs_missing,
+    )
+    assert _proved.write_observations(repo, [obs_live, obs_missing], local=True) == ""
+
+    local_rows, why = _proved.read_unit_rows(repo, local=True)
+    assert why == ""
+    assert len(local_rows) == 2
+
+    monkeypatch.setattr(type(_proved.FAMILY), "listed", lambda _self, _s: [])
+    details, d_why = _proved.item_read_details(repo, "tests/test_live.py")
+    assert d_why == ""
+    assert len(details) == 1
+    assert details[0][4] is not None
+
+    dry_lines = _proved.sweep_proved_store(repo, remote=False, dry_run=True)
+    assert any("would drop" in ln for ln in dry_lines)
+    real_lines = _proved.sweep_proved_store(repo, remote=False, dry_run=False)
+    assert any("dropped" in ln for ln in real_lines)
+    after_rows, _ = _proved.read_unit_rows(repo, local=True)
+    assert after_rows == ()
+
+    # Exhausting _MAX_CAS_RETRIES raises RefConflict in ProofStore and CoverageStore.
+    def _always_conflict(*_args: object, **_kwargs: object) -> bytes:
+        raise RefConflict("always")
+
+    ps = ProofStore.for_checkout(repo)
+    monkeypatch.setattr(ps._store.ref_engine, "set_refs", _always_conflict)
+    with pytest.raises(RefConflict):
+        ps._update_maps(unit_updates={"u": {"unit": "u"}})
+    with pytest.raises(RefConflict):
+        ps.write_observations([obs_live])
+
+    cs = CoverageStore.for_checkout(repo)
+    monkeypatch.setattr(cs._store.ref_engine, "set_refs", _always_conflict)
+    with pytest.raises(RefConflict):
+        cs._commit(part_muts={b"p": {"unit": "p"}})
