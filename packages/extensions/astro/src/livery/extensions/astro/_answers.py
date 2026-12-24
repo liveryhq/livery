@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from livery.workshop import ManifestEdge, Package, PieceDigester
+    from collections.abc import Callable
+
+    from livery.workshop import ManifestEdge, ManifestIdentity, Package, PieceDigester
 
 #: Executables an Astro package exposes to ``fm run``.
 EXECUTABLES: tuple[str, ...] = ("dev", "preview")
@@ -58,7 +60,7 @@ def _js_floor(spec: str) -> str:
 
 def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
     """Extract workspace sibling edges from *package*'s ``package.json``."""
-    from livery.workshop import ManifestEdge, raw_packages
+    from livery.workshop import ManifestEdge, is_sparse_checkout, raw_packages
 
     data = _read_package_json(package.root, package.directory)
     if not data:
@@ -68,6 +70,9 @@ def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
     except ValueError:
         return ()
 
+    sparse = (package.root / "workshop.toml").is_file() and is_sparse_checkout(
+        package.root
+    )
     by_name: dict[str, Package] = {}
     by_dir: dict[Path, Package] = {}
     for sib in siblings:
@@ -77,10 +82,11 @@ def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
         by_dir[sib_dir] = sib
         if sib.name:
             by_name[sib.name] = sib
-        sib_data = _read_package_json(package.root, sib.directory)
-        pkg_name = sib_data.get("name")
-        if isinstance(pkg_name, str) and pkg_name.strip():
-            by_name[pkg_name.strip()] = sib
+        if (sib.directory / "package.json").is_file() or sparse:
+            sib_data = _read_package_json(package.root, sib.directory)
+            pkg_name = sib_data.get("name")
+            if isinstance(pkg_name, str) and pkg_name.strip():
+                by_name[pkg_name.strip()] = sib
 
     section_kinds = (
         ("dependencies", "runtime"),
@@ -244,6 +250,67 @@ def digest_package_lock_piece(root: Path, path: str, piece: str, content: bytes)
             {"lockfileVersion": data.get("lockfileVersion"), "dependencies": closure_v1}
         )
     return hashlib.sha256(f"ABSENT:package-lock.json:{piece}".encode()).hexdigest()
+
+
+_ASTRO_CONFIGS: tuple[str, ...] = (
+    "astro.config.mjs",
+    "astro.config.ts",
+    "astro.config.js",
+    "astro.config.cjs",
+    "astro.config.mts",
+    "astro.config.cts",
+)
+
+
+def _is_astro_package(root: Path, directory: Path) -> bool:
+    """Whether *directory* holds an Astro ``package.json`` or ``astro.config.*``."""
+    from livery.workshop import package_file_bytes
+
+    data = _read_package_json(root, directory)
+    if not data:
+        return False
+    for section in ("dependencies", "devDependencies", "peerDependencies"):
+        deps = data.get(section)
+        if isinstance(deps, dict) and "astro" in deps:
+            return True
+    return any(
+        package_file_bytes(root, directory, name) is not None for name in _ASTRO_CONFIGS
+    )
+
+
+def package_detect(root: Path) -> Callable[[Path], bool]:
+    """Answer ``package.detect`` for Astro package directories."""
+    return lambda directory: _is_astro_package(root, directory)
+
+
+def package_identity(package: Package) -> ManifestIdentity | None:
+    """Read ``ManifestIdentity`` from *package*'s ``package.json``."""
+    from livery.workshop import ManifestIdentity
+
+    manifest = package.directory / "package.json"
+    if manifest.is_file():
+        try:
+            parsed = json.loads(manifest.read_text("utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        data = parsed if isinstance(parsed, dict) else {}
+    else:
+        try:
+            ws_root = package.root
+        except ValueError:
+            return None
+        data = _read_package_json(ws_root, package.directory)
+    raw_name = data.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        return None
+    raw_desc = data.get("description")
+    description = raw_desc.strip() if isinstance(raw_desc, str) else ""
+    publish = data.get("private") is not True
+    return ManifestIdentity(
+        name=raw_name.strip(),
+        description=description,
+        publish=publish,
+    )
 
 
 def piece_digesters(root: Path) -> Mapping[str, PieceDigester]:

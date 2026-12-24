@@ -471,19 +471,53 @@ def test_cpp_public_exports_and_windows_msvc_toolchain_env(
         cpp.toolchain_env()
 
     # vswhere + cmd.exe succeed (including blank/hidden cmd lines) -> entered env!
+    # Cache stores only the vcvars delta so later CONAN_HOME/PATH changes stay intact.
     def run_ok(argv: list[str], **_k: object) -> object:
         if Path(argv[0]).name == "vswhere.exe":
             return SimpleNamespace(code=0, stdout=f"{vs_root}\n")
         return SimpleNamespace(
             code=0,
-            stdout="=C:=C:\\\nNOSEP\nVCToolsInstallDir=C:\\VS\\VC\nPATH=C:\\VS\\bin\n",
+            stdout=(
+                "=C:=C:\\\n"
+                "NOSEP\n"
+                "CONAN_HOME=/first\n"
+                "VCToolsInstallDir=C:\\VS\\VC\n"
+                "PATH=/vs/bin\n"
+            ),
         )
 
+    monkeypatch.setenv("CONAN_HOME", "/first")
+    monkeypatch.setenv("PATH", "/existing")
     monkeypatch.setattr(footman, "run", run_ok)
     _toolchain._cached_msvc_env.cache_clear()
     entered_vs = cpp.toolchain_env()
     assert entered_vs["VCTOOLSINSTALLDIR"] == "C:\\VS\\VC"
     assert entered_vs["CC"] == "cl" and entered_vs["CXX"] == "cl"
+    assert entered_vs["PATH"].startswith("/vs/bin")
+    assert "/existing" in entered_vs["PATH"]
+    assert entered_vs["CONAN_HOME"] == "/first"
+
+    monkeypatch.setenv("CONAN_HOME", "/second")
+    monkeypatch.setenv("PATH", "/vs/bin")
+    entered_again = cpp.toolchain_env()
+    assert entered_again["CONAN_HOME"] == "/second"
+    assert entered_again["PATH"] == "/vs/bin"
+
+    # Empty msvc_paths delta leaves current PATH untouched.
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda argv, **_k: (
+            SimpleNamespace(code=0, stdout=f"{vs_root}\n")
+            if Path(argv[0]).name == "vswhere.exe"
+            else SimpleNamespace(
+                code=0, stdout="VCToolsInstallDir=C:\\VS\\VC\nPATH=/same\n"
+            )
+        ),
+    )
+    monkeypatch.setenv("PATH", "/same")
+    _toolchain._cached_msvc_env.cache_clear()
+    assert cpp.toolchain_env()["PATH"] == "/same"
     _toolchain._cached_msvc_env.cache_clear()
 
 

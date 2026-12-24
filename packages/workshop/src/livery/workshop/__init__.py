@@ -442,7 +442,10 @@ if TYPE_CHECKING:
     from livery.workshop._packages import is_platform_neutral as is_platform_neutral
     from livery.workshop._packages import is_sparse_checkout as is_sparse_checkout
     from livery.workshop._packages import neighbours as neighbours
-    from livery.workshop._packages import package_directories as package_directories
+    from livery.workshop._packages import package_file_bytes as package_file_bytes
+    from livery.workshop._packages import (
+        package_identity_problems as package_identity_problems,
+    )
     from livery.workshop._packages import package_roots as package_roots
     from livery.workshop._packages import raw_packages as raw_packages
     from livery.workshop._packages import receipt_member as receipt_member
@@ -591,6 +594,8 @@ if TYPE_CHECKING:
     from livery.workshop._queries import ISOLATED_PUBLISH as ISOLATED_PUBLISH
     from livery.workshop._queries import JOB_BUILT_MEMBERS as JOB_BUILT_MEMBERS
     from livery.workshop._queries import MODULE_ROOTS as MODULE_ROOTS
+    from livery.workshop._queries import PACKAGE_DETECT as PACKAGE_DETECT
+    from livery.workshop._queries import PACKAGE_IDENTITY as PACKAGE_IDENTITY
     from livery.workshop._queries import PUBLIC_MODULES as PUBLIC_MODULES
     from livery.workshop._queries import REQUIREMENTS as REQUIREMENTS
     from livery.workshop._queries import STATUS_VERDICT as STATUS_VERDICT
@@ -605,6 +610,7 @@ if TYPE_CHECKING:
     from livery.workshop._queries import ChangeResult as ChangeResult
     from livery.workshop._queries import ChangeSender as ChangeSender
     from livery.workshop._queries import IsolatedPublisher as IsolatedPublisher
+    from livery.workshop._queries import ManifestIdentity as ManifestIdentity
     from livery.workshop._queries import Query as Query
     from livery.workshop._queries import RequirementWriter as RequirementWriter
     from livery.workshop._queries import SyncBranchHook as SyncBranchHook
@@ -672,6 +678,7 @@ if TYPE_CHECKING:
     from livery.workshop._release_store import (
         verify_manifest_ssh as verify_manifest_ssh,
     )
+    from livery.workshop._roots import package_directories as package_directories
     from livery.workshop._runners import (
         DEFAULT_PLATFORM_RUNNERS as DEFAULT_PLATFORM_RUNNERS,
     )
@@ -747,6 +754,9 @@ if TYPE_CHECKING:
     from livery.workshop._shard import write_plan_meta as write_plan_meta
     from livery.workshop._shell import coding_agent as coding_agent
     from livery.workshop._shell import launch_shell as launch_shell
+    from livery.workshop._sparse import (
+        is_package_materialized as is_package_materialized,
+    )
     from livery.workshop._speed import forge_shard_row as forge_shard_row
     from livery.workshop._speed import package_of as package_of
     from livery.workshop._stack import record_stack as record_stack
@@ -880,6 +890,8 @@ __all__ = [
     "ONE",
     "PACKAGE",
     "PACKAGES",
+    "PACKAGE_DETECT",
+    "PACKAGE_IDENTITY",
     "PART_BENCHES",
     "PART_CONFIG",
     "PART_INTERFACE",
@@ -958,6 +970,7 @@ __all__ = [
     "LegPlan",
     "LegScope",
     "ManifestEdge",
+    "ManifestIdentity",
     "NarrowedPlan",
     "Neighbours",
     "Pace",
@@ -1104,6 +1117,7 @@ __all__ = [
     "is_degradable_run",
     "is_example",
     "is_main_push",
+    "is_package_materialized",
     "is_platform_neutral",
     "is_queue_branch",
     "is_sparse_checkout",
@@ -1147,6 +1161,8 @@ __all__ = [
     "paced",
     "package_all_runners",
     "package_directories",
+    "package_file_bytes",
+    "package_identity_problems",
     "package_of",
     "package_registry",
     "package_roots",
@@ -1372,6 +1388,7 @@ _EXPORTS: dict[str, str] = {
     "IsolatedPublisher": "livery.workshop._queries",
     "ItemReadSet": "livery.workshop._footprint",
     "ManifestEdge": "livery.workshop._graph",
+    "ManifestIdentity": "livery.workshop._queries",
     "PartRule": "livery.workshop._graph",
     "PathTable": "livery.workshop._footprint",
     "PieceDigester": "livery.workshop._footprint",
@@ -1391,6 +1408,8 @@ _EXPORTS: dict[str, str] = {
     "LegScope": "livery.workshop._scope",
     "METRICS_SERIES": "livery.workshop._metrics",
     "MODULE_ROOTS": "livery.workshop._queries",
+    "PACKAGE_DETECT": "livery.workshop._queries",
+    "PACKAGE_IDENTITY": "livery.workshop._queries",
     "NONE": "livery.workshop._steps",
     "NO_RELEASE_NOTES_PROVIDER": "livery.workshop._release_notes",
     "NO_SELECT_VARIABLE": "livery.workshop._proved",
@@ -1585,6 +1604,7 @@ _EXPORTS: dict[str, str] = {
     "installed_extensions": "livery.workshop._extensions",
     "is_example": "livery.workshop._examples",
     "is_main_push": "livery.workshop._ci_context",
+    "is_package_materialized": "livery.workshop._sparse",
     "is_platform_neutral": "livery.workshop._packages",
     "is_queue_branch": "livery.workshop._proved",
     "is_sparse_checkout": "livery.workshop._packages",
@@ -1625,6 +1645,8 @@ _EXPORTS: dict[str, str] = {
     "paced": "livery.workshop._verdict",
     "package_all_runners": "livery.workshop._runners",
     "package_directories": "livery.workshop._roots",
+    "package_file_bytes": "livery.workshop._packages",
+    "package_identity_problems": "livery.workshop._packages",
     "package_of": "livery.workshop._roots",
     "package_registry": "livery.workshop._lifecycle",
     "package_roots": "livery.workshop._packages",

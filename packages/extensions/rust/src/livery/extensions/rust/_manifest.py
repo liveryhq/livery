@@ -71,6 +71,14 @@ def primary_cargo_dir(package: Package) -> Path | None:
         )
         if f"{package.path}/Cargo.toml" in blobs:
             return package.directory
+        prefix = f"{package.path}/crates/"
+        sub_crates = sorted(
+            path.removesuffix("/Cargo.toml")
+            for path in blobs
+            if path.startswith(prefix) and path.endswith("/Cargo.toml")
+        )
+        if sub_crates:
+            return package.root / sub_crates[0]
     return None
 
 

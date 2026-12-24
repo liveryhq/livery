@@ -148,6 +148,28 @@ def _parse_tags(raw: Any, path: Path) -> tuple[str, ...]:
     return tuple(seen)
 
 
+def _parse_manifests(raw: Any, path: Path) -> tuple[str, ...]:
+    """Validate and deduplicate ``[extension] manifests`` filename entries."""
+    if not raw:
+        return ()
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    for item in raw:
+        name = str(item)
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            raise DeclarationError(
+                f"{path}: [extension] manifests entry {name!r} must be a single"
+                " relative filename with no path separators"
+            )
+        if name in seen_set:
+            raise DeclarationError(
+                f"{path}: [extension] manifests lists {name!r} more than once"
+            )
+        seen.append(name)
+        seen_set.add(name)
+    return tuple(seen)
+
+
 #: The workshop API version a declaration takes when it names none.
 API_VERSION = 1
 
@@ -427,6 +449,7 @@ class Declaration:
     path: Path
     description: str = ""
     tags: tuple[str, ...] = ()
+    manifests: tuple[str, ...] = ()
     ci_cache: DeclaredCache | None = None
     api_version: int = API_VERSION
     plugin: str = ""
@@ -674,6 +697,7 @@ class DeclMeta:
     target_fragments: Mapping[str, tuple[DeclaredOutput, ...]]
     description: str = ""
     tags: tuple[str, ...] = ()
+    manifests: tuple[str, ...] = ()
     ci_cache: DeclaredCache | None = None
 
 
@@ -732,6 +756,7 @@ def declaration_meta(extension: str, package: str) -> DeclMeta | None:
         },
         description=str(identity.get("description", "")).strip(),
         tags=_parse_tags(identity.get("tags", ()), path),
+        manifests=_parse_manifests(identity.get("manifests", ()), path),
         ci_cache=_parse_ci_cache(data, extension=extension, path=path),
     )
     _META_CACHE[key] = found
@@ -1131,6 +1156,7 @@ def _read(
         path,
         description=str(identity.get("description", "")).strip(),
         tags=_parse_tags(identity.get("tags", ()), path),
+        manifests=_parse_manifests(identity.get("manifests", ()), path),
         api_version=int(identity.get("api-version", API_VERSION)),
         plugin=str(identity.get("plugin", "")),
         requires=tuple(str(name) for name in identity.get("requires", ())),

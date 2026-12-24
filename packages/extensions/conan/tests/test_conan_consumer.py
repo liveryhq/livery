@@ -543,9 +543,12 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
         conan_calls.append(args)
         return Said()
 
+    import livery.extensions.cpp as cpp
+
     monkeypatch.setattr(_package, "_conan", _fake_conan)
     monkeypatch.setattr(_package, "ensure_profile", lambda cwd, env=None: [])
     monkeypatch.setattr(_package, "_host_settings", lambda cwd, env=None: {})
+    monkeypatch.setattr(cpp, "toolchain_env", lambda: {"PATH": "/usr/bin", "CC": "cc"})
 
     # 1. Refuses BEFORE any conan subprocess runs, naming both packages & remedies.
     with pytest.raises(Failed) as caught:
@@ -670,11 +673,8 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
     _consumer.check_rust_staticlib_closure(app_dir, tmp_path / "no-ws")
 
     # rust_build_env merges pinned rust receipt PATH once and handles missing receipt.
-    import livery.extensions.cpp as cpp
-
     receipts_dir = root / ".toolenv" / "receipts"
     receipts_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(cpp, "toolchain_env", lambda: {"PATH": "/usr/bin", "CC": "cc"})
     no_receipt_env = _consumer.rust_build_env(root, {"PATH": "/usr/bin"})
     assert no_receipt_env["PATH"] == "/usr/bin"
     assert no_receipt_env["CC"] == "cc"

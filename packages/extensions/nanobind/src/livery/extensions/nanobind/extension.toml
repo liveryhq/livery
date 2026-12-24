@@ -14,6 +14,7 @@
 description = "A python package whose extension module is C++, bound through nanobind: its platform wheels and sdist built for a release, on the runners the package names in [nanobind] wheel-platforms."
 tags = ["python", "cpp", "bindings", "packaging"]
 api-version = 1
+manifests = ["pyproject.toml"]
 # The footman plugin that carries the verb the wheels job runs.
 plugin = "livery.extensions.nanobind"
 # The distribution, the extension module's language, and the provider
@@ -38,6 +39,8 @@ job-built-members = "livery.extensions.nanobind._ci:job_built_members"
 # with the pyproject and the modules, and conan answers no file for a
 # recipe that names no version.
 version-files = "livery.extensions.nanobind._stamp:version_files"
+"package.detect" = "livery.extensions.nanobind._ci:package_detect"
+"package.identity" = "livery.extensions.nanobind._ci:package_identity"
 
 # An editor's configure of the extension module asks the venv's
 # interpreter where nanobind's cmake directory is, so the venv carries

@@ -1418,6 +1418,10 @@ doc = "the extensions this one cannot work without, which join every set that ho
 types = ["str"]
 doc = "what another extension does for this one by declaring a [for.<this>] table, as a verb such as measures: until a listed extension contributes such a table, this one is dormant, registers no step and no job, and fm extensions and fm doctor name the installed extensions that would wake it; never dormant when absent"
 
+[contract.extension.extension.manifests]
+types = ["strs"]
+doc = "package-root manifest filenames owned by this extension, used for contractless package discovery and sparse-checkout materialization; none when absent"
+
 [contract.extension.for]
 types = ["table"]
 doc = "what the extension adds to other listed extensions, by target"
@@ -2467,6 +2471,20 @@ combine = "union"
 [queries."graph.piece-digesters"]
 level = "workspace"
 combine = "livery.workshop._queries:merged"
+
+# Per-extension package detector predicates mapping extension name to a
+# callable ``(directory: Path) -> bool`` deciding whether a candidate directory
+# under ``[workspace] package-roots`` holds a non-virtual package of that
+# extension.
+[queries."package.detect"]
+level = "workspace"
+combine = "livery.workshop._queries:by_extension"
+
+# Native manifest identity facts (``ManifestIdentity(name, description, publish)``)
+# read from a package's native manifest by its active extensions.
+[queries."package.identity"]
+level = "package"
+combine = "livery.workshop._queries:combine_identity"
 
 # The base's presets, in the grammar an extension declares one in
 # under the same table of its extension.toml; files belonging to no

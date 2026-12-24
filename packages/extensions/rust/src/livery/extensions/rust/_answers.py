@@ -8,11 +8,11 @@ from livery.extensions.rust import _manifest
 from livery.extensions.rust._cargo_registry import CargoSparseRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
     from livery.forge import Registry
-    from livery.workshop import Package, PieceDigester
+    from livery.workshop import ManifestIdentity, Package, PieceDigester
 
 #: The ecosystem a Rust crate is released to, matching ``[registries.cargo]``.
 ECOSYSTEM = "cargo"
@@ -69,6 +69,92 @@ def registry(package: Package) -> Registry | None:
         for target in chosen
     ]
     return probes[0] if len(probes) == 1 else CompositeRegistry(probes)
+
+
+def _has_cargo_package_table(raw: bytes) -> bool:
+    """Whether TOML *raw* declares a ``[package]`` table (not virtual workspace)."""
+    import tomllib
+
+    try:
+        data = tomllib.loads(raw.decode("utf-8", errors="replace"))
+    except tomllib.TOMLDecodeError:
+        return False
+    return isinstance(data.get("package"), dict)
+
+
+def _is_rust_package_dir(root: Path, directory: Path) -> bool:
+    """Whether *directory* holds a non-virtual ``Cargo.toml`` or ``crates/*`` crate."""
+    from livery.workshop import (
+        is_sparse_checkout,
+        package_file_bytes,
+        sparse_head_blobs,
+    )
+
+    raw = package_file_bytes(root, directory, "Cargo.toml")
+    if raw is not None:
+        return _has_cargo_package_table(raw)
+    crates_dir = directory / "crates"
+    if crates_dir.is_dir():
+        for child in sorted(crates_dir.iterdir(), key=lambda p: p.as_posix()):
+            if child.is_dir():
+                sub_raw = package_file_bytes(root, child, "Cargo.toml")
+                if sub_raw is not None and _has_cargo_package_table(sub_raw):
+                    return True
+    if (root / "workshop.toml").is_file() and is_sparse_checkout(root):
+        try:
+            rel = directory.relative_to(root).as_posix()
+        except ValueError:
+            return False
+        blobs = sparse_head_blobs(
+            root, roots=(f"{rel}/crates",), filenames=("Cargo.toml",)
+        )
+        return any(_has_cargo_package_table(blob) for blob in blobs.values())
+    return False
+
+
+def package_detect(root: Path) -> Callable[[Path], bool]:
+    """Answer ``package.detect`` for non-virtual Rust crate directories."""
+    return lambda directory: _is_rust_package_dir(root, directory)
+
+
+def package_identity(package: Package) -> ManifestIdentity | None:
+    """Read ``ManifestIdentity`` from *package*'s primary ``Cargo.toml``."""
+    from livery.workshop import ManifestIdentity
+
+    try:
+        ws_root = package.root
+    except ValueError:
+        return None
+    crate_dir = _manifest.primary_cargo_dir(package)
+    if crate_dir is None:
+        return None
+    data = _manifest._read_cargo_toml(ws_root, crate_dir)
+    pkg_tbl = data.get("package")
+    if not isinstance(pkg_tbl, dict):
+        return None
+    raw_name = pkg_tbl.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        return None
+    raw_desc = pkg_tbl.get("description", "")
+    description = ""
+    if isinstance(raw_desc, str):
+        description = raw_desc.strip()
+    elif isinstance(raw_desc, dict) and raw_desc.get("workspace") is True:
+        root_cargo = _manifest._read_cargo_toml(ws_root, ws_root)
+        ws_tbl = root_cargo.get("workspace")
+        ws_pkg = ws_tbl.get("package") if isinstance(ws_tbl, dict) else None
+        ws_desc = ws_pkg.get("description") if isinstance(ws_pkg, dict) else None
+        if isinstance(ws_desc, str):
+            description = ws_desc.strip()
+    raw_publish = pkg_tbl.get("publish", True)
+    publish = not (
+        raw_publish is False or (isinstance(raw_publish, list) and not raw_publish)
+    )
+    return ManifestIdentity(
+        name=raw_name.strip(),
+        description=description,
+        publish=publish,
+    )
 
 
 def piece_digesters(root: Path) -> Mapping[str, PieceDigester]:

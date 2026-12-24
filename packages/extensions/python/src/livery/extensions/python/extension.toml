@@ -5,6 +5,7 @@
 description = "Python distributions: each package's version stamped, its wheel and sdist built, published and verified, its suite run against the installed wheel, and the layering rules over the python sources. Its run phase starts the scripts a pyproject.toml names."
 tags = ["python", "packaging", "build", "linter"]
 api-version = 1
+manifests = ["pyproject.toml"]
 
 # Python package registry metadata ([registries.python]) lives in base
 # workshop's contract.toml so `fm sync` and Tier-1 isolated publishing can
@@ -37,6 +38,8 @@ executables = "livery.extensions.python._answers:executables"
 "graph.part-rules" = "livery.extensions.python._answers:part_rules"
 "graph.subtargets" = "livery.extensions.python._answers:subtargets"
 "graph.piece-digesters" = "livery.extensions.python._answers:piece_digesters"
+"package.detect" = "livery.extensions.python._answers:package_detect"
+"package.identity" = "livery.extensions.python._answers:package_identity"
 
 # Who prints a machine's coverage preview after its suites ran, a query
 # a listed extension answers with the function that prints it, given

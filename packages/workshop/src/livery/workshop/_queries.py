@@ -216,6 +216,107 @@ def owned(answers: Mapping[str, Any], lookup: Lookup) -> tuple[str, ...]:
     return tuple(owners)
 
 
+@dataclass(frozen=True)
+class ManifestIdentity:
+    """Package identity facts read from a package's native manifest.
+
+    Attributes:
+        name: The distribution or crate name declared natively.
+        description: The package's one-line description, or empty.
+        publish: Whether the native manifest allows registry publishing
+            (``False`` for private/unpublishable native flags).
+    """
+
+    name: str
+    description: str = ""
+    publish: bool = True
+
+
+#: Predicate deciding whether a directory under ``[workspace] package-roots``
+#: holds a non-virtual package of an extension.
+PackageDetector = Callable[[Path], bool]
+
+
+def by_extension(answers: Mapping[str, Any], lookup: Lookup) -> Mapping[str, Any]:
+    """Retain every non-``None`` answer keyed by answering extension name."""
+    del lookup
+    return {name: value for name, value in answers.items() if value is not None}
+
+
+def _decl_for_targets(decl: object) -> frozenset[str]:
+    """Return target extension names declared via ``[for.<target>]`` on *decl*."""
+    if decl is None:
+        return frozenset()
+    targets = getattr(decl, "for_targets", None)
+    if targets is not None:
+        return frozenset(cast("Iterable[str]", targets))
+    tables = getattr(decl, "target_tables", None)
+    if isinstance(tables, Mapping):
+        return frozenset(str(k) for k in tables)
+    return frozenset()
+
+
+def combine_identity(
+    answers: Mapping[str, Any], lookup: Lookup
+) -> ManifestIdentity | None:
+    """Combine native manifest identities across a package's active extensions.
+
+    When one extension is nearest by ``requires``, its answer wins. When
+    multiple peers are nearest, they are reconciled only when every pair
+    declares a ``[for.<other>]`` compatibility table, all non-empty names
+    agree, and at most one peer declares ``publish = True``.
+    """
+    from livery.workshop._composition import nearest_extensions
+
+    named = {
+        name: cast("ManifestIdentity", value)
+        for name, value in answers.items()
+        if value is not None
+    }
+    if not named:
+        return None
+    nearest = nearest_extensions(named, lookup)
+    if not nearest:
+        return None
+    if len(nearest) == 1:
+        return named[nearest[0]]
+
+    def _declares_for(left: str, right: str) -> bool:
+        return right in _decl_for_targets(lookup(left)) or left in _decl_for_targets(
+            lookup(right)
+        )
+
+    for idx, left in enumerate(nearest):
+        for right in nearest[idx + 1 :]:
+            if not _declares_for(left, right):
+                raise QueryError(
+                    f"{' and '.join(nearest)} both answer, and neither requires"
+                    " the other; one of them answers, or one requires the other"
+                )
+    names = {named[name].name for name in nearest if named[name].name}
+    if len(names) > 1:
+        listed = ", ".join(f"{name} {named[name].name!r}" for name in nearest)
+        raise QueryError(f"native manifests disagree on package name: {listed}")
+    publishers = [name for name in nearest if named[name].publish]
+    if len(publishers) > 1:
+        raise QueryError(
+            f"{' and '.join(publishers)} both publish distributions; set native"
+            " publish = false on all but one"
+        )
+    chosen_name = next((named[name].name for name in nearest if named[name].name), "")
+    pub_desc = next(
+        (named[name].description for name in publishers if named[name].description), ""
+    )
+    chosen_desc = pub_desc or next(
+        (named[name].description for name in nearest if named[name].description), ""
+    )
+    return ManifestIdentity(
+        name=chosen_name,
+        description=chosen_desc,
+        publish=bool(publishers),
+    )
+
+
 #: Each rule by its name in a declaration.
 RULES: Mapping[str, Callable[[Mapping[str, Any], RequiresLookup], Any]] = {
     UNION: _union,
@@ -756,6 +857,12 @@ GRAPH_PIECE_DIGESTERS: Query[Mapping[str, PieceDigester]] = Query(
     "graph.piece-digesters"
 )
 
+#: Per-extension package detector predicates ``(directory: Path) -> bool``.
+PACKAGE_DETECT: Query[Mapping[str, PackageDetector]] = Query("package.detect")
+
+#: Native manifest identity facts read from a package's active extensions.
+PACKAGE_IDENTITY: Query[ManifestIdentity | None] = Query("package.identity")
+
 
 def send_change(root: Path, request: ChangeRequest) -> ChangeResult:
     """Send *request* through the active workflow's ``change.send`` seam.
@@ -923,12 +1030,21 @@ def _walk(subject: Package | Path, spec: QuerySpec, lookup: Lookup) -> tuple[str
             f"{spec.name} is a question about the workspace, which {spec.extension}"
             " declares at the workspace level; ask it with the workspace root"
         )
-    from livery.workshop._composition import OrderCycle, closure, order
+    from livery.workshop._composition import OrderCycle, closure, extension_set, order
     from livery.workshop._extensions import (
+        _DECLARATION,  # pyright: ignore[reportPrivateUsage]
+        _INSTALLED_DECLARATION,  # pyright: ignore[reportPrivateUsage]
         _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        declaration,
         installed_declaration,
     )
 
+    if (
+        lookup is _INSTALLED_DECLARATION
+        and installed_declaration is _INSTALLED_DECLARATION
+        and declaration is _DECLARATION
+    ):
+        return extension_set(subject) if subject.extensions else ()
     req_lookup = _requires_lookup() if lookup is installed_declaration else lookup
     members = closure(subject.extensions, req_lookup)
     try:
@@ -1041,12 +1157,23 @@ def _subject_scope(subject: Package | Path, lookup: Lookup) -> frozenset[str]:
         from livery.workshop._extensions import extension_names
 
         return frozenset(extension_names(subject))
-    from livery.workshop._composition import closure
+    if not subject.extensions:
+        return frozenset()
+    from livery.workshop._composition import closure, extension_set
     from livery.workshop._extensions import (
+        _DECLARATION,  # pyright: ignore[reportPrivateUsage]
+        _INSTALLED_DECLARATION,  # pyright: ignore[reportPrivateUsage]
         _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        declaration,
         installed_declaration,
     )
 
+    if (
+        lookup is _INSTALLED_DECLARATION
+        and installed_declaration is _INSTALLED_DECLARATION
+        and declaration is _DECLARATION
+    ):
+        return frozenset(extension_set(subject))
     req_lookup = _requires_lookup() if lookup is installed_declaration else lookup
     return frozenset(closure(subject.extensions, req_lookup))
 
@@ -1079,16 +1206,18 @@ def answers(
     if lookup is None:
         lookup = installed_declaration
     use_lightweight = lookup is installed_declaration
-    scope = _subject_scope(subject, lookup)
-    if query.owner:
-        scope = (
-            (scope | {query.owner}) if scope is not None else frozenset({query.owner})
-        )
-    spec = (
-        base_queries()[query.name]
-        if query.name in base_queries()
-        else query_spec(query.name, within=scope)
-    )
+    base = base_queries()
+    if query.name in base:
+        spec = base[query.name]
+    else:
+        scope = _subject_scope(subject, lookup)
+        if query.owner:
+            scope = (
+                (scope | {query.owner})
+                if scope is not None
+                else frozenset({query.owner})
+            )
+        spec = query_spec(query.name, within=scope)
     found: dict[str, T] = {}
     for name in _walk(subject, spec, lookup):
         declared = (
@@ -1129,16 +1258,18 @@ def answer(
 
     if lookup is None:
         lookup = installed_declaration
-    scope = _subject_scope(subject, lookup)
-    if query.owner:
-        scope = (
-            (scope | {query.owner}) if scope is not None else frozenset({query.owner})
-        )
-    spec = (
-        base_queries()[query.name]
-        if query.name in base_queries()
-        else query_spec(query.name, within=scope)
-    )
+    base = base_queries()
+    if query.name in base:
+        spec = base[query.name]
+    else:
+        scope = _subject_scope(subject, lookup)
+        if query.owner:
+            scope = (
+                (scope | {query.owner})
+                if scope is not None
+                else frozenset({query.owner})
+            )
+        spec = query_spec(query.name, within=scope)
     found = answers(subject, query, lookup=lookup)
     if not found and spec.default is not None:
         return cast("T", spec.default)

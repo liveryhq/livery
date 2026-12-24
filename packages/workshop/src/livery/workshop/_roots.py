@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 #: The default directory workspace packages live under, relative to the root.
@@ -25,7 +25,10 @@ TRIGGER_VARIABLE = "WORKSHOP_TRIGGER"
 
 #: The directories a package's tests or sources live under: the path before
 #: the first of them names the package at any folder depth.
-PACKAGE_TREES = frozenset({"tests", "src", "docs"})
+PACKAGE_TREES = frozenset({"tests", "src", "docs", "crates", "benches", "examples"})
+
+#: The source/test/docs trees recognized by `package_of` consecutive-tree logic.
+_NODE_TREES = frozenset({"tests", "src", "docs"})
 
 #: Directory names skipped during package tree descent.
 SKIP_DIRS = frozenset({"__pycache__", "node_modules", "build", "dist"})
@@ -113,8 +116,19 @@ def _is_skipped_dir(name: str) -> bool:
     return name.startswith(".") or name in SKIP_DIRS
 
 
-def _has_descendant_contract(directory: Path) -> bool:
-    """Whether any non-skipped descendant of *directory* holds ``workshop.toml``."""
+def _is_package_root(
+    directory: Path, is_package: Callable[[Path], bool] | None = None
+) -> bool:
+    """Whether *directory* holds a contract or is claimed by *is_package*."""
+    if os.path.isfile(os.path.join(str(directory), "workshop.toml")):
+        return True
+    return is_package is not None and is_package(directory)
+
+
+def _has_descendant_contract(
+    directory: Path, *, is_package: Callable[[Path], bool] | None = None
+) -> bool:
+    """Whether any non-skipped descendant of *directory* is a package root."""
     stack = [str(directory)]
     while stack:
         current = stack.pop()
@@ -128,46 +142,63 @@ def _has_descendant_contract(directory: Path) -> bool:
         except OSError:
             continue
         for name, child in children:
-            if os.path.isfile(os.path.join(child, "workshop.toml")):
+            if _is_package_root(Path(child), is_package):
                 return True
             if name not in PACKAGE_TREES:
                 stack.append(child)
     return False
 
 
-def is_group(directory: Path) -> bool:
+def is_group(
+    directory: Path, *, is_package: Callable[[Path], bool] | None = None
+) -> bool:
     """Whether *directory* under a package root groups packages rather than being one.
 
-    A group has no ``workshop.toml`` of its own and at least one
-    descendant directory that has one. Groups may nest to any depth.
+    A group is not itself a package root and has at least one descendant
+    directory that is one. Groups may nest to any depth.
     """
-    if (directory / "workshop.toml").is_file():
+    if _is_package_root(directory, is_package):
         return False
-    return _has_descendant_contract(directory)
+    return _has_descendant_contract(directory, is_package=is_package)
 
 
 def package_directories(
-    root: Path, *, roots: Sequence[str] | None = None
+    root: Path,
+    *,
+    roots: Sequence[str] | None = None,
+    is_package: Callable[[Path], bool] | None = None,
 ) -> tuple[Path, ...]:
     """List every directory under the configured roots that should hold a package.
 
     Walks each configured package root to arbitrary folder depth,
-    stopping descent the moment a directory holds ``workshop.toml``. A
-    directory without ``workshop.toml`` that has a descendant carrying
-    one is a group directory and is descended into; one with no
-    descendant contract is yielded as-is so contractless directories are
-    surfaced by [livery.workshop.discover_packages][].
+    stopping descent the moment a directory holds ``workshop.toml`` or is
+    claimed by *is_package*. A directory that is not itself a package
+    root and has a descendant that is one is a group directory and is
+    descended into; one with no descendant package root is yielded as-is
+    so unclaimed directories are surfaced by
+    [livery.workshop.discover_packages][].
 
     Args:
         root: The workspace root.
         roots: Optional explicit root-relative package root directories;
             reads ``[workspace] package-roots`` from *root* when omitted.
+        is_package: Optional predicate deciding whether a directory
+            without ``workshop.toml`` is claimed as a package root.
 
     Returns:
         The directories, sorted by path; empty when none of the
         configured package roots exist under *root*.
     """
     pkg_roots = tuple(roots) if roots is not None else raw_package_roots(root)
+    bases = [root / pkg_root for pkg_root in pkg_roots if (root / pkg_root).is_dir()]
+    if not bases:
+        return ()
+    if is_package is None and (root / "workshop.toml").is_file():
+        from livery.workshop._packages import (
+            _root_is_package_predicate,  # pyright: ignore[reportPrivateUsage]
+        )
+
+        is_package = _root_is_package_predicate(root)
     found: list[Path] = []
 
     def _walk(directory: Path) -> None:
@@ -184,18 +215,16 @@ def package_directories(
         except OSError:
             return
         for child in children:
-            if (child / "workshop.toml").is_file():
+            if _is_package_root(child, is_package):
                 found.append(child)
                 continue
-            if _has_descendant_contract(child):
+            if _has_descendant_contract(child, is_package=is_package):
                 _walk(child)
             else:
                 found.append(child)
 
-    for pkg_root in pkg_roots:
-        base = root / pkg_root
-        if base.is_dir():
-            _walk(base)
+    for base in bases:
+        _walk(base)
     return tuple(sorted(found, key=lambda path: path.as_posix()))
 
 
@@ -237,9 +266,9 @@ def package_of(nodeid: str, roots: Sequence[str] | None = None) -> str:
     if not matched_len or len(parts) < matched_len + 2:
         return ""
     for index in range(matched_len + 1, len(parts) - 1):
-        if parts[index] not in PACKAGE_TREES:
+        if parts[index] not in _NODE_TREES:
             continue
-        if index + 1 < len(parts) - 1 and parts[index + 1] in PACKAGE_TREES:
+        if index + 1 < len(parts) - 1 and parts[index + 1] in _NODE_TREES:
             continue
         return "/".join(parts[:index])
     return "/".join(parts[: matched_len + 1])

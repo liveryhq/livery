@@ -937,6 +937,8 @@ def test_the_base_s_queries_are_read_from_its_contract_file() -> None:
         "graph.part-rules",
         "graph.subtargets",
         "graph.piece-digesters",
+        "package.detect",
+        "package.identity",
     ]
     assert all(spec.extension == "livery.workshop" for spec in found.values())
     assert [name for name, spec in found.items() if spec.level == "workspace"] == [
@@ -963,6 +965,7 @@ def test_the_base_s_queries_are_read_from_its_contract_file() -> None:
         "sync.branch",
         "workspace.locks",
         "graph.piece-digesters",
+        "package.detect",
     ]
     assert found["reaches"].combine == "union"
     assert found["workspace.locks"].combine == "union"

@@ -2476,9 +2476,11 @@ def _package_lists(root: Path) -> list[tuple[Path, tuple[str, ...]]]:
     """
     from livery.workshop._packages import (
         is_sparse_checkout,
-        package_directories,
         raw_package_roots,
         sparse_head_snapshot,
+    )
+    from livery.workshop._roots import (
+        package_directories as _contract_package_directories,
     )
 
     def _parse_listed(contract: Path, text: str) -> tuple[str, ...]:
@@ -2498,7 +2500,7 @@ def _package_lists(root: Path) -> list[tuple[Path, tuple[str, ...]]]:
         return listed
 
     found: dict[Path, tuple[str, ...]] = {}
-    for directory in package_directories(root):
+    for directory in _contract_package_directories(root, is_package=lambda _p: False):
         contract = directory / "workshop.toml"
         if not contract.is_file():
             continue

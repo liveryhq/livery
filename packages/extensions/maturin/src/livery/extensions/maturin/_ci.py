@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import livery.extensions.rust as rust
 import livery.footman as footman
@@ -17,6 +18,9 @@ from livery.workshop import (
     extension_set,
     read_contract,
 )
+
+if TYPE_CHECKING:
+    from livery.workshop import ManifestIdentity
 
 #: Extension name as listed in ``workshop.toml``.
 EXTENSION = "maturin"
@@ -31,6 +35,49 @@ WHEEL_BUILDERS: tuple[WheelBuilder, ...] = ("cibuildwheel", "host")
 
 #: Release job name declared under ``[ci.jobs.release]``.
 JOB = "maturin-wheels"
+
+
+def _is_maturin_project(root: Path, directory: Path) -> bool:
+    """Whether ``pyproject.toml`` declares ``maturin`` in ``[build-system]``."""
+    import re
+    import tomllib
+
+    from livery.workshop import package_file_bytes
+
+    raw = package_file_bytes(root, directory, "pyproject.toml")
+    if raw is None:
+        return False
+    try:
+        data = tomllib.loads(raw.decode("utf-8", errors="replace"))
+    except tomllib.TOMLDecodeError:
+        return False
+    build_sys = data.get("build-system")
+    if not isinstance(build_sys, dict):
+        return False
+    reqs = build_sys.get("requires")
+    if isinstance(reqs, list):
+        for req in reqs:
+            if not isinstance(req, str):
+                continue
+            head = re.split(r"[<>=!~;\[@\s]", req.strip(), maxsplit=1)[0]
+            if head and re.sub(r"[-_.]+", "-", head).lower() == EXTENSION:
+                return True
+    backend = build_sys.get("build-backend")
+    return isinstance(backend, str) and (
+        backend == EXTENSION or backend.startswith(f"{EXTENSION}.")
+    )
+
+
+def package_detect(root: Path) -> Callable[[Path], bool]:
+    """Answer ``package.detect`` for ``maturin`` ``pyproject.toml`` files."""
+    return lambda directory: _is_maturin_project(root, directory)
+
+
+def package_identity(package: Package) -> ManifestIdentity | None:
+    """Delegate ``package.identity`` to ``livery.extensions.python``."""
+    import livery.extensions.python as python
+
+    return python.pyproject_identity(package)
 
 
 def holds_maturin(package: Package) -> bool:

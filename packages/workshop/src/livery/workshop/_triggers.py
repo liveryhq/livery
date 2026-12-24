@@ -1769,9 +1769,12 @@ def triggers(root: Path | None) -> tuple[Trigger, ...]:
     if root is None:
         verify_triggers(builtin)
         return builtin
-    configured = _apply_periodic_policy(root, builtin)
-    standalone, _ = _standalone_task_triggers(root, configured)
-    pkg_triggers = tuple(item.trigger for item in contributed(root))
+    from livery.workshop._packages import discover_packages_cache
+
+    with discover_packages_cache():
+        configured = _apply_periodic_policy(root, builtin)
+        standalone, _ = _standalone_task_triggers(root, configured)
+        pkg_triggers = tuple(item.trigger for item in contributed(root))
     everything = configured + standalone + pkg_triggers
     verify_triggers(everything)
     return everything
@@ -1811,8 +1814,8 @@ def _destination_build_slug(path_key: str, used: set[str]) -> str:
     return candidate
 
 
-def _owner_buildable_package(root: Path, norm_path: str) -> str:
-    """Return the package path owning *norm_path* if that package has a tree build."""
+def _buildable_package_paths(root: Path) -> tuple[str, ...]:
+    """Sorted longest-path-first package paths that declare a tree build."""
     from livery.workshop._packages import (
         discover_packages,
         is_sparse_checkout,
@@ -1823,20 +1826,33 @@ def _owner_buildable_package(root: Path, norm_path: str) -> str:
         any((root / pkg_root).is_dir() for pkg_root in package_roots(root))
         or is_sparse_checkout(root)
     ):
-        return ""
+        return ()
     try:
         packages = discover_packages(root)
     except ValueError:
-        return ""
-    buildable = sorted(
-        (pkg for pkg in packages if _package_has_tree_build(pkg)),
-        key=lambda pkg: (-len(pkg.path), pkg.path),
+        return ()
+    return tuple(
+        sorted(
+            (pkg.path for pkg in packages if _package_has_tree_build(pkg)),
+            key=lambda path: (-len(path), path),
+        )
     )
-    owner = next(
-        (pkg for pkg in buildable if norm_path.startswith(f"{pkg.path}/")),
-        None,
+
+
+def _owner_buildable_package(
+    root: Path,
+    norm_path: str,
+    *,
+    buildable_paths: tuple[str, ...] | None = None,
+) -> str:
+    """Return the package path owning *norm_path* if that package has a tree build."""
+    paths = (
+        _buildable_package_paths(root) if buildable_paths is None else buildable_paths
     )
-    return owner.path if owner is not None else ""
+    return next(
+        (pkg_path for pkg_path in paths if norm_path.startswith(f"{pkg_path}/")),
+        "",
+    )
 
 
 def _resolve_provider_credentials(
@@ -1876,14 +1892,24 @@ def _destination_triggers_and_entries(
     root: Path,
 ) -> tuple[tuple[Trigger, ...], tuple[Entry, ...]]:
     """Synthesize per-target ``Build -> Publish`` workflows from destinations."""
-    from livery.workshop._contract import is_unjudged, load_contract
-    from livery.workshop._destinations import resolve_destinations
+    from livery.workshop._contract import is_unjudged
+    from livery.workshop._packages import discover_packages_cache
 
     if is_unjudged():
         return (), ()
     contract_path = root / "workshop.toml"
     if not contract_path.is_file():
         return (), ()
+    with discover_packages_cache():
+        return _destination_triggers_and_entries_inner(root, contract_path)
+
+
+def _destination_triggers_and_entries_inner(
+    root: Path, contract_path: Path
+) -> tuple[tuple[Trigger, ...], tuple[Entry, ...]]:
+    from livery.workshop._contract import load_contract
+    from livery.workshop._destinations import resolve_destinations
+
     contract = load_contract(contract_path)
     resolved = resolve_destinations(root)
     active = [item for item in resolved if item.mode != "skipped"]
@@ -1935,6 +1961,7 @@ def _destination_triggers_and_entries(
     dest_triggers: list[Trigger] = []
     dest_entries: list[Entry] = []
     used_slugs: set[str] = set()
+    buildable_paths: tuple[str, ...] | None = None
 
     for item in active:
         spec = item.provider_spec
@@ -2003,7 +2030,11 @@ def _destination_triggers_and_entries(
                 )
             )
         elif norm_path:
-            owner_pkg = _owner_buildable_package(root, norm_path)
+            if buildable_paths is None:
+                buildable_paths = _buildable_package_paths(root)
+            owner_pkg = _owner_buildable_package(
+                root, norm_path, buildable_paths=buildable_paths
+            )
             if owner_pkg:
                 artifact_name = f"dest-{trig_name}"
                 build_needs = ("build",)
@@ -2150,9 +2181,12 @@ def _destination_triggers_and_entries(
 
 def emitted_triggers(root: Path) -> tuple[Trigger, ...]:
     """`triggers`, plus derived jobs from ``[[ci.tasks]]`` and destination workflows."""
-    everything = triggers(root)
-    entries, derived_jobs = _resolve_declared_tasks(root, everything)
-    dest_triggers, _ = _destination_triggers_and_entries(root)
+    from livery.workshop._packages import discover_packages_cache
+
+    with discover_packages_cache():
+        everything = triggers(root)
+        entries, derived_jobs = _resolve_declared_tasks(root, everything)
+        dest_triggers, _ = _destination_triggers_and_entries(root)
     out: list[Trigger] = []
     for trigger in everything:
         names = {job.name for job in trigger.jobs} | {trigger.name}
@@ -3440,14 +3474,17 @@ def _join_entries(composed: list[Entry], item: JobContribution) -> None:
 
 def schedule(root: Path) -> tuple[Entry, ...]:
     """Every entry: builtin, packages' contributed, contract's, and destinations'."""
-    _, dest_entries = _destination_triggers_and_entries(root)
-    scheduled = (
-        builtin_schedule()
-        + tuple(item.entry for item in contributed(root))
-        + declared(root)
-        + dest_entries
-    )
-    return scheduled + recording(root, scheduled)
+    from livery.workshop._packages import discover_packages_cache
+
+    with discover_packages_cache():
+        _, dest_entries = _destination_triggers_and_entries(root)
+        scheduled = (
+            builtin_schedule()
+            + tuple(item.entry for item in contributed(root))
+            + declared(root)
+            + dest_entries
+        )
+        return scheduled + recording(root, scheduled)
 
 
 def _has_verdict_job(trigger: Trigger) -> bool:

@@ -77,12 +77,53 @@ def state_path(root: Path) -> Path:
     return sparse_dir(root) / STATE_FILE
 
 
+def is_package_materialized(package: Package) -> bool:
+    """Whether *package* is materialized on disk (contract or declared manifest)."""
+    if (package.directory / CONTRACT).is_file():
+        return True
+    if not package.directory.is_dir():
+        return False
+    from livery.workshop._composition import extension_set
+    from livery.workshop._extensions import (
+        _installed_meta,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    manifests: list[str] = []
+    seen: set[str] = set()
+    for ext in extension_set(package):
+        meta = _installed_meta(ext)
+        if meta is None:
+            continue
+        for name in getattr(meta, "manifests", ()):
+            if name not in seen:
+                seen.add(name)
+                manifests.append(name)
+    if not manifests:
+        return False
+    for name in manifests:
+        if (package.directory / name).is_file():
+            return True
+    crates_dir = package.directory / "crates"
+    if crates_dir.is_dir():
+        try:
+            with os.scandir(crates_dir) as entries:
+                for entry in entries:
+                    if not entry.is_dir():
+                        continue
+                    for name in manifests:
+                        if os.path.isfile(os.path.join(entry.path, name)):
+                            return True
+        except OSError:
+            return False
+    return False
+
+
 def materialized_packages(
     root: Path, packages: tuple[Package, ...] | None = None
 ) -> tuple[Package, ...]:
     """Discovered workspace packages currently materialized on disk."""
     all_pkgs = discover_packages(root) if packages is None else packages
-    return tuple(p for p in all_pkgs if (p.directory / CONTRACT).is_file())
+    return tuple(p for p in all_pkgs if is_package_materialized(p))
 
 
 def cleanup_uv_projection(root: Path) -> None:
