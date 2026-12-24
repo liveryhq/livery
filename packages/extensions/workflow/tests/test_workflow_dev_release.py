@@ -589,19 +589,23 @@ def test_a_roots_init_is_stamped_and_restored(
     skip_unless_installed("python")
     root = _workspace(tmp_path)
     _grow_on_branch(root)
-    # A root keeps its version in its __init__.py.
+    # Manifest-only stamping: pyproject.toml is stamped and restored;
+    # __init__.py stays untouched.
+    pyproject = root / "packages" / "core" / "pyproject.toml"
+    before_pyproject = pyproject.read_text()
     init = root / "packages" / "core" / "src" / "livery" / "core" / "__init__.py"
     version = dev_version(root, discover_packages(root)[0], stamp="20260901")
     seen: list[str] = []
 
     def _boom(*_args: object, **_kwargs: object) -> Path:
-        seen.append(init.read_text())
+        seen.append(pyproject.read_text())
         raise Failed("uv build exploded")
 
     monkeypatch.setattr("livery.workshop._lifecycle.build_release", _boom)
     with pytest.raises(_FAILURES):
         build_dev(root, DevPlan(discover_packages(root)[0], version))
-    assert seen and seen[0] != '__version__ = "0.2.0"\n'
+    assert seen and seen[0] != before_pyproject
+    assert pyproject.read_text() == before_pyproject
     assert init.read_text() == '__version__ = "0.2.0"\n'
 
 

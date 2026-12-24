@@ -16,6 +16,8 @@ against the installed copy.
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 # The literal-False spelling the checkers honour without importing
 # `typing`: the names below are what a checker sees, and at runtime
 # `__getattr__` serves each from its module when it is read, so importing
@@ -52,7 +54,7 @@ if TYPE_CHECKING:
         verify_native_stubs as verify_native_stubs,
     )
 
-__version__ = "0.7.0"
+__version__: str = _distribution_version("livery-extensions-python")
 
 __all__ = [
     "WheelPass",

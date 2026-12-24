@@ -182,3 +182,63 @@ def test_a_plugin_table_that_moved_reaches_every_member_from_both_manifests(
     assert _reaches(work, "packages/plain/pyproject.toml") == {
         "packages/plain/pyproject.toml": (why, SUITES)
     }
+
+
+def test_manifest_edges_subtargets_and_part_rules_isolate_plugins(
+    work: Path,
+) -> None:
+    """Entry-point autodetection isolates footman plugins and pytest11 harnesses."""
+    from livery.extensions.python._backend import manifest_edges, part_rules, subtargets
+    from livery.workshop import (
+        build_repository_graph,
+        discover_packages,
+    )
+
+    footman = _member(
+        work,
+        "footman",
+        extensions='["python"]',
+        project="",
+    )
+    _write(footman, "src/livery/footman/__init__.py")
+    tasks_pyproject = work / "packages" / "tasks" / "pyproject.toml"
+    tasks_pyproject.write_text(
+        tasks_pyproject.read_text(encoding="utf-8").replace(
+            "dependencies = []",
+            "dependencies = []\n\n[project.optional-dependencies]\n"
+            'test = ["acme-footman>=0.1.0,<0.2.0a0"]\n',
+        ),
+        encoding="utf-8",
+    )
+
+    pkgs = {p.path: p for p in discover_packages(work)}
+    task_pkg = pkgs["packages/tasks"]
+    host_pkg = pkgs["packages/host"]
+
+    rules = part_rules(host_pkg)
+    assert any(rule.part == "test-harness" for rule in rules)
+    assert any("src/acme/host/_plugin.py" in rule.patterns for rule in rules)
+
+    subs = subtargets(task_pkg)
+    assert [s.name for s in subs] == ["plugin:footman.tasks"]
+    assert subs[0].directory == ""
+    assert any("src/acme/tasks/_tasks.py" in r.patterns for r in subs[0].part_rules)
+
+    m_edges = manifest_edges(task_pkg)
+    assert any(
+        e.target == "packages/footman" and e.kind == "test" and not e.source_subtarget
+        for e in m_edges
+    )
+
+    graph = build_repository_graph(work, tuple(pkgs.values()))
+    assert (
+        graph.locate("packages/tasks/src/acme/tasks/_tasks.py")
+        == "packages/tasks/plugin:footman.tasks:source"
+    )
+    assert (
+        graph.locate("packages/host/src/acme/host/_plugin.py")
+        == "packages/host:test-harness"
+    )
+    assert "packages/tasks:source" not in graph.readers(
+        {"packages/footman:source"}, purpose="build"
+    )

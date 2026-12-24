@@ -6,21 +6,6 @@ extensions = ["python"]
 name = "livery-extensions-lfs"
 description = "Git LFS for the livery workshop: the git-lfs tool locked, its hooks installed by every sync, and the LFS objects fetched by the rendered CI checkout."
 
-[[depends]]
-path = "packages/workshop"
-kind = "runtime"
-floor = "0.22.0"
-
-[[depends]]
-path = "packages/toolroom"
-kind = "runtime"
-floor = "0.16.0"
-
-[[depends]]
-path = "packages/footman"
-kind = "runtime"
-floor = "0.67.0"
-
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.lfs"

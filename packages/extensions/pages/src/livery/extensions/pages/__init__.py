@@ -9,6 +9,8 @@ hosting is requested on Gitea.
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.extensions.pages._contract import (
@@ -24,7 +26,7 @@ if TYPE_CHECKING:
         read_pages_config as read_pages_config,
     )
 
-__version__ = "0.2.0"
+__version__: str = _distribution_version("livery-extensions-pages")
 
 __all__ = [
     "DEFAULT_CONCURRENCY_GROUP",

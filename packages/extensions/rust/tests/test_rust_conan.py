@@ -653,15 +653,10 @@ def test_live_rust_library_calls_cpp_package_stdlib_function_via_conan(
         encoding="utf-8",
     )
 
-    # Wire packages/bridge-rs with ["conan", "rust"] and [[depends]] on geometry.
+    # Wire packages/bridge-rs with ["conan", "rust"]; conanfile.py owns the edge.
     bridge_dir = root / "packages" / "bridge-rs"
     (bridge_dir / "workshop.toml").write_text(
-        'extensions = ["conan", "rust"]\n'
-        'name = "demo-bridge-rs"\n\n'
-        "[[depends]]\n"
-        'path = "packages/geometry"\n'
-        'kind = "build"\n'
-        'floor = "0.1.0"\n',
+        'extensions = ["conan", "rust"]\nname = "demo-bridge-rs"\n',
         encoding="utf-8",
     )
     pkgs = {p.path: p for p in discover_packages(root)}

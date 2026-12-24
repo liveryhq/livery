@@ -11,6 +11,8 @@ incremental publishing over one scoped ``CLOUDFLARE_API_TOKEN``.
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.extensions.cloudflare._api import (
@@ -119,7 +121,7 @@ if TYPE_CHECKING:
     )
     from livery.extensions.cloudflare._workers import hash_asset as hash_asset
 
-__version__ = "0.4.0"
+__version__: str = _distribution_version("livery-extensions-cloudflare")
 
 __all__ = [
     "ACCOUNT_ENV",

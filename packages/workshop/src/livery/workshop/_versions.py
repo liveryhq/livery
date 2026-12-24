@@ -84,7 +84,11 @@ def _workspace_floor_candidates(
     found: list[tuple[int, int, int]] = []
     for member in members:
         for dep in member.depends:
-            if dep.path == package.path and dep.floor:
+            if (
+                dep.kind in ("runtime", "build")
+                and dep.path == package.path
+                and dep.floor
+            ):
                 parsed = _parse_semver(dep.floor)
                 if parsed is not None:
                     found.append(parsed)

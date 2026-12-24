@@ -155,7 +155,7 @@ if TYPE_CHECKING:
     from livery.footman.testing import Runner as Runner
     from livery.footman.testing import recording as recording
 
-__version__ = "0.67.0"
+__version__: str
 
 BUILTIN = ("footman.self", "footman.janitor", "footman.doctor")
 """Stock footman's built-in task providers — what a project-less `fm` offers.
@@ -331,11 +331,10 @@ def main(tasks_file: str | None = None) -> None:
         from livery.footman import _paths
         from livery.footman._complete import complete_cli
 
-        # `brand_version` too, not just the built-ins: the global-mode
-        # manifest is keyed by (prog, version, builtins), and the execution
-        # path configures the real version — leaving the default "" here
-        # would give completion and execution two different global caches.
-        _paths.configure(builtin=BUILTIN, brand_version=__version__)
+        # `brand_version` uses `_paths._self_version()` on the warm path so
+        # completion never pays to import `importlib.metadata` while still
+        # sharing the same global cache key as the execution path.
+        _paths.configure(builtin=BUILTIN, brand_version=_paths._self_version())
         raise SystemExit(complete_cli(argv[1:]))
     # Past the hot path, so the TAB press above pays nothing for it (and
     # `_complete` writes bytes anyway): everything from here on prints text,
@@ -381,6 +380,12 @@ def main(tasks_file: str | None = None) -> None:
 
 
 def __getattr__(name: str) -> object:
+    if name == "__version__":
+        import importlib.metadata
+
+        val = importlib.metadata.version("livery-footman")
+        globals()["__version__"] = val
+        return val
     # Lazy re-export: `from livery.footman import task, group` works without
     # paying the registry import on a bare import (the completion hot path).
     if name in (

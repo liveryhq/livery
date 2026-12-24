@@ -48,6 +48,7 @@ import sys as _sys
 import threading as _threading
 import types as _types
 from collections.abc import Iterator, Sequence
+from importlib.metadata import version as _distribution_version
 from pathlib import Path as _Path
 from typing import Any, NamedTuple, TypeAlias
 from typing import cast as _cast
@@ -61,7 +62,7 @@ from livery.toolroom.tools._host import Argv as Argv
 from livery.toolroom.tools._host import Result as Result
 from livery.toolroom.tools._host import ToolError as ToolError
 
-__version__ = "0.16.0"
+__version__: str = _distribution_version("livery-toolroom")
 
 _version_cache: dict[str, tuple[int, ...]] = {}
 

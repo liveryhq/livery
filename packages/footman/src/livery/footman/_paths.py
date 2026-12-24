@@ -655,10 +655,63 @@ def cwd_manifest_path() -> Path:
     return Path(_cwd_manifest_file())
 
 
+_self_version_cache: str | None = None
+
+
+def _self_version() -> str:
+    """Resolve ``livery-footman`` version without ``pathlib`` or ``importlib``."""
+    global _self_version_cache
+    if _self_version_cache is not None:
+        return _self_version_cache
+    import sys
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    pyproject = os.path.normpath(os.path.join(here, "..", "..", "..", "pyproject.toml"))
+    if os.path.isfile(pyproject):
+        try:
+            in_project = False
+            with open(pyproject, encoding="utf-8") as fh:
+                for raw in fh:
+                    line = raw.strip()
+                    if line.startswith("[") and line.endswith("]"):
+                        in_project = line == "[project]"
+                        continue
+                    if in_project and line.startswith("version") and "=" in line:
+                        val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                        if val:
+                            _self_version_cache = val
+                            return val
+        except OSError:
+            pass
+    for entry in sys.path:
+        if not entry or not os.path.isdir(entry):
+            continue
+        try:
+            names = os.listdir(entry)
+        except OSError:
+            continue
+        for name in names:
+            if name.startswith("livery_footman-") and name.endswith(".dist-info"):
+                meta = os.path.join(entry, name, "METADATA")
+                try:
+                    with open(meta, encoding="utf-8") as fh:
+                        for raw in fh:
+                            if raw.startswith("Version:"):
+                                val = raw.split(":", 1)[1].strip()
+                                if val:
+                                    _self_version_cache = val
+                                    return val
+                except OSError:
+                    continue
+    _self_version_cache = ""
+    return ""
+
+
 def _global_file() -> str:
     """`global_manifest_path`, as a string — the warm path's spelling."""
+    version = _brand_version or _self_version()
     key = hashlib.sha256(
-        "\0".join([_prog, _brand_version, *sorted(_builtin)]).encode("utf-8")
+        "\0".join([_prog, version, *sorted(_builtin)]).encode("utf-8")
     ).hexdigest()[:16]
     return os.path.join(_footman_cache_dir_str(), f"global-{key}.json")
 

@@ -30,21 +30,26 @@ def bump_floors(root: Path, *, only: tuple[str, ...] = ()) -> list[str]:
     released = latest_released(git.tags(root))
     changed = []
     for package in packages:
+        contract_paths = {ce.path for ce in package.contract_depends}
         for edge in package.depends:
+            if edge.kind not in ("runtime", "build"):
+                continue
             if only and dist_names.get(edge.path, "") not in only:
                 continue
             newest = released.get(edge.path, "")
             if not edge.floor or not newest or newest == edge.floor:
                 continue
-            contract = package.directory / "workshop.toml"
-            text = contract.read_text("utf-8")
-            scoped = _bump_edge_floor(text, edge.path, edge.floor, newest)
-            contract.write_text(scoped, encoding="utf-8")
+            if edge.path in contract_paths:
+                contract = package.directory / "workshop.toml"
+                text = contract.read_text("utf-8")
+                scoped = _bump_edge_floor(text, edge.path, edge.floor, newest)
+                contract.write_text(scoped, encoding="utf-8")
             pyproject = package.directory / "pyproject.toml"
-            text = pyproject.read_text("utf-8")
-            pyproject.write_text(
-                text.replace(f">={edge.floor}", f">={newest}"), encoding="utf-8"
-            )
+            if pyproject.is_file():
+                text = pyproject.read_text("utf-8")
+                pyproject.write_text(
+                    text.replace(f">={edge.floor}", f">={newest}"), encoding="utf-8"
+                )
             changed.append(
                 f"{package.path}: floor on {edge.path} {edge.floor} -> {newest}"
             )

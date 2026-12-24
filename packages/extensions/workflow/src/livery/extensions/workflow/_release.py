@@ -1,9 +1,9 @@
 """The release train's verbs: prepare helper, the driver, and verify.
 
-``prepare_release`` stamps a version into ``pyproject``,
-``__version__``, and changelog files idempotently for the release
-train. ``fm release.verify`` runs a member's verify phase: its latest
-released version installed alone and tested at the release tag.
+``prepare_release`` stamps a version into native manifests and
+changelog files idempotently for the release train. ``fm release.verify``
+runs a member's verify phase: its latest released version installed
+alone and tested at the release tag.
 ``fm release.driver`` installs a released workshop driver for recovery
 re-dispatches.
 """

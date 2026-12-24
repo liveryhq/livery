@@ -435,22 +435,18 @@ def test_the_stamp_refuses_a_manifest_without_a_version_and_rewrites_no_current_
     # At the version already, no file is rewritten.
     pyproject.write_text('[project]\nname = "acme-core"\nversion = "1.0.0"\n')
     assert _lifecycle.stamp(package, tmp_path, "1.0.0") == []
-    # A new version rewrites the manifest and each __version__, and a
-    # module that carries none is left as it is.
+    # A new version rewrites the manifest alone; __init__.py files are never touched.
     changed = _lifecycle.stamp(package, tmp_path, "2.0.0")
-    assert changed == ["pyproject.toml", "src/acme/core/__init__.py"]
-    assert (module / "__init__.py").read_text() == '__version__ = "2.0.0"\n'
+    assert changed == ["pyproject.toml"]
+    assert (module / "__init__.py").read_text() == '__version__ = "1.0.0"\n'
     assert (module / "shapes" / "__init__.py").read_text() == "SIDES = 4\n"
 
 
 def test_the_stamp_names_a_module_with_forward_slashes_from_a_windows_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    # The names are the release commit's paths, written with forward
-    # slashes on every platform. Windows spells a module's path with
-    # backslashes; each module here reads its path back as Windows does.
-    from pathlib import PureWindowsPath
-
+    # Manifest-only stamping writes pyproject.toml alone and never rewrites
+    # any __init__.py module.
     from livery.extensions.python import _backend
     from livery.workshop._packages import Package
 
@@ -469,30 +465,10 @@ def test_the_stamp_names_a_module_with_forward_slashes_from_a_windows_path(
         extensions=("python",),
     )
 
-    class _WindowsModule:
-        """A module's file whose path from the package reads as Windows spells it."""
-
-        def __init__(self, path: Path) -> None:
-            self.path = path
-
-        def read_text(self, encoding: str) -> str:
-            return self.path.read_text(encoding)
-
-        def write_text(self, text: str, *, encoding: str) -> int:
-            return self.path.write_text(text, encoding=encoding)
-
-        def relative_to(self, other: Path) -> PureWindowsPath:
-            return PureWindowsPath(*self.path.relative_to(other).parts)
-
     stamper = _backend.stamp_version(package)
-    manifest, *modules = stamper.homes()
-    spelled = [_WindowsModule(path) for path in modules]
-    monkeypatch.setattr(stamper, "homes", lambda: [manifest, *spelled])
-    assert [str(path.relative_to(directory)) for path in spelled] == [
-        "src\\acme\\core\\__init__.py"
-    ]
-    assert stamper.stamp("2.0.0") == ["pyproject.toml", "src/acme/core/__init__.py"]
-    assert (module / "__init__.py").read_text() == '__version__ = "2.0.0"\n'
+    assert stamper.homes() == [directory / "pyproject.toml"]
+    assert stamper.stamp("2.0.0") == ["pyproject.toml"]
+    assert (module / "__init__.py").read_text() == '__version__ = "1.0.0"\n'
 
 
 def test_publish_refuses_without_an_upload_address(tmp_path: Path) -> None:

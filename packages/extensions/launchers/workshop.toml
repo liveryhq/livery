@@ -9,16 +9,6 @@ extensions = ["python"]
 name = "livery-extensions-launchers"
 description = "Double-clickable shell and VS Code launchers at the repository root for Windows, macOS, and Linux, plus setup.ps1 for Windows PowerShell."
 
-[[depends]]
-path = "packages/workshop"
-kind = "runtime"
-floor = "0.22.0"
-
-[[depends]]
-path = "packages/footman"
-kind = "runtime"
-floor = "0.67.0"
-
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.launchers"

@@ -2445,6 +2445,18 @@ combine = "nearest"
 level = "package"
 combine = "union"
 
+# Additional precedence-ordered file-ownership part rules contributed by
+# language extensions (for example pytest11 test-harness modules).
+[queries."graph.part-rules"]
+level = "package"
+combine = "union"
+
+# Extension-projected build or plugin sub-targets inside a package (for
+# example footman plugin modules isolated from the distribution's source node).
+[queries."graph.subtargets"]
+level = "package"
+combine = "union"
+
 # Sub-file piece digesters contributed by extensions, mapping basename or suffix
 # (e.g. `workshop.toml`, `.toml`, `.lock`) to a `livery.workshop.PieceDigester`.
 [queries."graph.piece-digesters"]

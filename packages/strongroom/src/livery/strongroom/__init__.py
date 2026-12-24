@@ -42,6 +42,8 @@ imported by its own path; importing this module does not load it either.
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 # The literal-False spelling the checkers honour without importing
 # `typing`: the names below are what a checker sees, and at runtime
 # `__getattr__` serves each from its module on first use, so a program
@@ -215,7 +217,7 @@ __all__ = [
     "testing",
 ]
 
-__version__ = "0.6.1"
+__version__: str = _distribution_version("livery-strongroom")
 
 
 # The module and attribute each lazily served name comes from.

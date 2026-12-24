@@ -56,7 +56,7 @@ dev = ["pyyaml>=6.0.3", "types-pyyaml"]
 sigstore = ["sigstore>=3.0"]
 # Opt-in PyCA cryptography-backed RS256 signing for GitHub App identities
 # (attached automatically when [forge.identity.*] declares source = "app").
-github-app = ["livery-forge[github-app]>=0.15.2,<0.16.0a0"]
+github-app = ["livery-forge[github-app]>=0.16.0,<0.17.0a0"]
 
 [project.entry-points."footman.tasks"]
 "livery.workshop" = "livery.workshop._mount"

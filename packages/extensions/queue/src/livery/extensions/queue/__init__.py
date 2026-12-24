@@ -12,6 +12,8 @@ workspace's ``[queue]`` settings ([livery.extensions.queue.QueueConfig][]) from
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 # The literal-False spelling the checkers honour without importing
 # `typing`: the names below are what a checker sees, and at runtime
 # `__getattr__` serves each from its module when it is read, so importing
@@ -68,7 +70,7 @@ if TYPE_CHECKING:
     from livery.extensions.queue._engine import queue_tick as queue_tick
     from livery.extensions.queue._engine import read_queue_config as read_queue_config
 
-__version__ = "0.4.0"
+__version__: str = _distribution_version("livery-extensions-queue")
 
 __all__ = [
     "DEFAULT_BATCH_WINDOW_SECONDS",

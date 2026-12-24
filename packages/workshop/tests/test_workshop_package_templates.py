@@ -1425,12 +1425,22 @@ def test_python_library_with_a_command_births_a_script_fm_run_starts(
     assert answer(tool, EXECUTABLES) == ("tool",)
     assert (tool.directory / "tests" / "test_tool_cli.py").is_file()
     # The born command line runs, as the script and `python -m` run it.
+    meta_dir = tmp_path / "dist-meta"
+    dist_info = meta_dir / "acme_tool-0.1.0.dist-info"
+    dist_info.mkdir(parents=True)
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: acme-tool\nVersion: 0.1.0\n",
+        encoding="utf-8",
+    )
     done = subprocess.run(
         [sys.executable, "-m", "acme.tool", "one", "two"],
         capture_output=True,
         text=True,
         check=False,
-        env={**os.environ, "PYTHONPATH": str(tool.directory / "src")},
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join([str(tool.directory / "src"), str(meta_dir)]),
+        },
     )
     assert (done.returncode, done.stdout) == (0, "hello from acme-tool one two\n")
     # fm run starts the script the environment holds with the words after

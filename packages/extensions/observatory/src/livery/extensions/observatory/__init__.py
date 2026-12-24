@@ -12,6 +12,8 @@ static Observatory web app; and
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.extensions.observatory._contract import (
@@ -48,7 +50,7 @@ if TYPE_CHECKING:
         update_observatory_index as update_observatory_index,
     )
 
-__version__ = "0.1.0"
+__version__: str = _distribution_version("livery-extensions-observatory")
 
 __all__ = [
     "DEFAULT_OUTPUT",

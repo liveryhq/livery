@@ -20,7 +20,15 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from livery.forge import Registry
-    from livery.workshop import Changes, Package, RequirementWriter, SourceReferences
+    from livery.workshop import (
+        Changes,
+        ManifestEdge,
+        Package,
+        PartRule,
+        RequirementWriter,
+        SourceReferences,
+        SubTarget,
+    )
 
 
 def current_version(package: Package) -> str:
@@ -29,7 +37,7 @@ def current_version(package: Package) -> str:
 
 
 def version_files(package: Package) -> tuple[Path, ...]:
-    """``pyproject.toml``, and every ``__init__.py`` that may carry ``__version__``."""
+    """``pyproject.toml``, the native manifest carrying the package's version."""
     return tuple(_backend.stamp_version(package).homes())
 
 
@@ -250,6 +258,21 @@ def examples_runner(
     """
     del root
     return _backend.run_examples
+
+
+def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
+    """Sibling edges extracted from *package*'s ``pyproject.toml``."""
+    return _backend.manifest_edges(package)
+
+
+def part_rules(package: Package) -> tuple[PartRule, ...]:
+    """Precedence-ordered ``test-harness`` ownership rules from ``pytest11``."""
+    return _backend.part_rules(package)
+
+
+def subtargets(package: Package) -> tuple[SubTarget, ...]:
+    """Plugin sub-targets autodetected from ``[project.entry-points]``."""
+    return _backend.subtargets(package)
 
 
 def plugin_reaches(

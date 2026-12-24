@@ -10,11 +10,6 @@ name = "livery-git"
 dev-extras = ["test"]
 description = "Git access for the livery ecosystem: every call a function of the repository's root, through the tool store's pinned git."
 
-[[depends]]
-path = "packages/toolroom"
-kind = "runtime"
-floor = "0.16.0"
-
 [release]
 # The first release lands at the baseline, so a dev build before it
 # sorts above the floor the workshop names (0.0.0).

@@ -510,3 +510,47 @@ def test_astro_steps_declare_platform_independence_and_node_tool(
     assert by_name["sync.astro"].platform_independent is False
     for step_name in ("typecheck.astro", "build.astro", "lint.astro-links"):
         assert by_name[step_name].platform_independent is True
+
+
+def test_manifest_edges_extracts_file_workspace_and_semver_deps(
+    tmp_path: Path,
+) -> None:
+    """Astro manifest_edges extracts runtime/peer/dev sibling edges."""
+    import json
+
+    from livery.extensions.astro._answers import manifest_edges
+    from livery.workshop import ManifestEdge, discover_packages
+
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "astro-ws"\nextensions = ["astro"]\n',
+        encoding="utf-8",
+    )
+    for name, pkg_json in (
+        ("ui", {"name": "@acme/ui", "version": "1.2.0"}),
+        ("tokens", {"name": "@acme/tokens", "version": "0.5.0"}),
+        ("fixtures", {"name": "@acme/fixtures", "version": "0.1.0"}),
+        (
+            "site",
+            {
+                "name": "@acme/site",
+                "version": "1.0.0",
+                "dependencies": {"@acme/ui": "^1.2.0"},
+                "peerDependencies": {"@acme/tokens": "workspace:*"},
+                "devDependencies": {"local-fix": "file:../fixtures"},
+            },
+        ),
+    ):
+        d = tmp_path / "packages" / name
+        d.mkdir(parents=True)
+        (d / "workshop.toml").write_text(
+            f'name = "acme-{name}"\nextensions = ["astro"]\n',
+            encoding="utf-8",
+        )
+        (d / "package.json").write_text(json.dumps(pkg_json), encoding="utf-8")
+
+    by_name = {pkg.name: pkg for pkg in discover_packages(tmp_path)}
+    assert manifest_edges(by_name["acme-site"]) == (
+        ManifestEdge(target="packages/ui", kind="runtime", floor="1.2.0"),
+        ManifestEdge(target="packages/tokens", kind="runtime", floor=""),
+        ManifestEdge(target="packages/fixtures", kind="test", floor=""),
+    )

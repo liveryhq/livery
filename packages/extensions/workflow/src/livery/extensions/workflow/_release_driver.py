@@ -232,7 +232,7 @@ def widen_breaking_members(
             if not released:
                 continue
             crossed = any(
-                edge.kind != "tool"
+                edge.kind in ("runtime", "build")
                 and bool(edge.floor)
                 and edge.path in planned
                 and not _within_semver_caret(planned[edge.path], edge.floor)
@@ -303,7 +303,7 @@ def derive_plans(root: Path, members: tuple[Package, ...]) -> tuple[MemberPlan, 
             plans.append(MemberPlan(package=package, version=derived))
             continue
         crossed = bool(released) and any(
-            edge.kind != "tool"
+            edge.kind in ("runtime", "build")
             and bool(edge.floor)
             and edge.path in planned
             and not _within_semver_caret(planned[edge.path], edge.floor)
@@ -489,7 +489,7 @@ def bump_set_floors(root: Path, plans: tuple[MemberPlan, ...]) -> list[str]:
             crossed_floors = {
                 edge.path: plan_versions[edge.path]
                 for edge in pkg.depends
-                if edge.kind != "tool"
+                if edge.kind in ("runtime", "build")
                 and edge.floor
                 and edge.path in plan_versions
                 and not _within_semver_caret(plan_versions[edge.path], edge.floor)

@@ -114,7 +114,7 @@ if TYPE_CHECKING:
     from livery.forge._types import StateFilter as StateFilter
     from livery.forge._types import Step as Step
 
-__version__ = "0.16.0"
+__version__: str
 
 __all__ = [
     "MANIFEST_PERMISSIONS",
@@ -284,8 +284,12 @@ def __getattr__(name: str) -> object:
     """Serve a public name from its module on first use, then keep it."""
     import importlib
 
-    if name in _PACKAGES:
-        value: object = importlib.import_module(f"livery.forge.{name}")
+    if name == "__version__":
+        import importlib.metadata
+
+        value: object = importlib.metadata.version("livery-forge")
+    elif name in _PACKAGES:
+        value = importlib.import_module(f"livery.forge.{name}")
     else:
         module = _EXPORTS.get(name)
         if module is None:

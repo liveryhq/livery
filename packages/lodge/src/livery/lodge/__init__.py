@@ -8,6 +8,8 @@ any livery workspace transfers into a lodge without editing ``workshop.toml``.
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.lodge._config import render_workshop_config as render_workshop_config
@@ -54,7 +56,7 @@ if TYPE_CHECKING:
     from livery.lodge._runners import parse_runners as parse_runners
     from livery.lodge._sweep import report_lodges as report_lodges
 
-__version__ = "0.2.0"
+__version__: str = _distribution_version("livery-lodge")
 
 __all__ = [
     "ADMIN_USER",

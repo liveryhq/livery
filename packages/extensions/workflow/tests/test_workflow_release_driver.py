@@ -278,10 +278,8 @@ def test_the_local_act_refuses_a_root_module_without_its_version_before_any_leg(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     skip_unless_installed("python")
-    # The fallback first: core's __init__.py keeps no __version__, so the
-    # stamp writes none and the publish job would refuse the member after
-    # its release merged. The local act runs that check on the stamped
-    # tree, before any leg, and leaves the tree as it found it.
+    # Manifest-only stamping: a root __init__.py without literal __version__
+    # no longer blocks local_release; legs run and the tree stays clean on return.
     _fake, root = workspace
     init = root / "packages" / "core" / "src" / "livery" / "core" / "__init__.py"
     kept = [
@@ -301,11 +299,8 @@ def test_the_local_act_refuses_a_root_module_without_its_version_before_any_leg(
     monkeypatch.setattr(
         "livery.workshop._lifecycle.build_release", lambda package, root, **kw: None
     )
-    with pytest.raises(
-        _FAILURES, match=re.escape("no __init__.py under src/ declares")
-    ):
-        local_release(root, resolve_set(root, ("core",)))
-    assert legs == []
+    local_release(root, resolve_set(root, ("core",)))
+    assert legs == ["livery-core"]
     assert _files(root) == before
     assert git.is_clean(root)
 
@@ -434,16 +429,19 @@ def test_rollback_restores_the_version_in_a_roots_init(
     workspace: tuple[FakeForge, Path],
 ) -> None:
     skip_unless_installed("python")
-    # A root keeps __version__ in its __init__.py; the rollback restores
-    # what the stamper wrote there.
+    # Manifest-only stamping: pyproject.toml is stamped and rolled back;
+    # __init__.py is never mutated.
     _fake, root = workspace
+    pyproject = root / "packages" / "core" / "pyproject.toml"
     init = root / "packages" / "core" / "src" / "livery" / "core" / "__init__.py"
     members = resolve_set(root, ("core",))
     from livery.extensions.workflow._release import prepare_release
 
     prepare_release(root, "packages/core", "9.9.9")
-    assert '__version__ = "9.9.9"' in init.read_text()
+    assert 'version = "9.9.9"' in pyproject.read_text()
+    assert '__version__ = "0.2.0"' in init.read_text()
     rollback_prepare(root, members)
+    assert 'version = "0.2.0"' in pyproject.read_text()
     assert '__version__ = "0.2.0"' in init.read_text()
     assert git.is_clean(root)
 

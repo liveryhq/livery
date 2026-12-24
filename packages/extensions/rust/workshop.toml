@@ -5,46 +5,6 @@ extensions = ["python"]
 name = "livery-extensions-rust"
 description = "Rust as a language and Cargo toolchain, as an extension of the livery workshop."
 
-[[depends]]
-path = "packages/workshop"
-kind = "runtime"
-floor = "0.22.0"
-
-[[depends]]
-path = "packages/extensions/conan"
-kind = "runtime"
-floor = "0.3.0"
-
-[[depends]]
-path = "packages/extensions/cpp"
-kind = "runtime"
-floor = "0.2.0"
-
-[[depends]]
-path = "packages/footman"
-kind = "runtime"
-floor = "0.67.0"
-
-[[depends]]
-path = "packages/toolroom-env"
-kind = "runtime"
-floor = "0.5.3"
-
-[[depends]]
-path = "packages/extensions/workflow"
-kind = "test"
-floor = "0.7.0"
-
-[[depends]]
-path = "packages/forge"
-kind = "test"
-floor = "0.16.0"
-
-[[depends]]
-path = "packages/git"
-kind = "test"
-floor = "0.7.1"
-
 [coverage]
 floor = 100
 

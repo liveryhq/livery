@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
-    from livery.workshop import Package, RequirementWriter
+    from livery.workshop import ManifestEdge, Package, RequirementWriter
 
 
 def current_version(package: Package) -> str:
@@ -39,6 +39,11 @@ def version_files(package: Package) -> tuple[Path, ...]:
 def requirements(package: Package) -> Mapping[str, str]:
     """The conan references the recipe requires, each name to its version range."""
     return _package.declared_requirements(package)
+
+
+def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
+    """Sibling edges extracted from *package*'s ``conanfile.py``."""
+    return _package.manifest_edges(package)
 
 
 def requirement_writers(package: Package) -> tuple[RequirementWriter, ...]:

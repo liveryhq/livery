@@ -394,6 +394,8 @@ def floor_probe(
     impossible.
     """
     for edge in package.depends:
+        if edge.kind not in ("runtime", "build"):
+            continue
         dependency = by_path.get(edge.path)
         floor = getattr(edge, "floor", "")
         if dependency is None or not floor:
@@ -521,7 +523,11 @@ def _prioritize_wave(ordered: tuple[Package, ...]) -> tuple[Package, ...]:
     depths: dict[str, int] = {}
     for package in ordered:
         depths[package.path] = max(
-            (depths[edge.path] + 1 for edge in package.depends if edge.path in depths),
+            (
+                depths[edge.path] + 1
+                for edge in package.depends
+                if edge.kind in ("runtime", "build") and edge.path in depths
+            ),
             default=0,
         )
     return tuple(
@@ -770,7 +776,7 @@ def publish_release(
         tag = f"{package.path}/v{version}"
         try:
             for edge in package.depends:
-                if edge.path in chosen:
+                if edge.kind in ("runtime", "build") and edge.path in chosen:
                     done[edge.path].wait()
                     if edge.path in failures:
                         raise SystemExit(
@@ -1421,7 +1427,7 @@ def isolated_publish_wave(
         try:
             with unjudged(live=True):
                 for edge in package.depends:
-                    if edge.path in chosen:
+                    if edge.kind in ("runtime", "build") and edge.path in chosen:
                         done[edge.path].wait()
                         if edge.path in failures:
                             raise SystemExit(
@@ -1595,9 +1601,8 @@ def verify_release(
     isolated: bool = False,
 ) -> ReleasePlan:
     """Check *tag* against the tree; every finding fails verbatim."""
-    from livery.workshop._lifecycle import current_version, version_files
+    from livery.workshop._lifecycle import current_version
     from livery.workshop._packages import (
-        holds_runtime_language,
         release_tag,
         runtime_manifest_version,
     )
@@ -1624,20 +1629,9 @@ def verify_release(
     notes = release_notes(root)
     if notes is not None:
         problems += notes.verify(package, version)
-    if holds_runtime_language(package):
-        modules = [
-            home
-            for home in version_files(package)
-            if home.name == "__init__.py" and home.is_file()
-        ]
-        stamp = f'__version__ = "{version}"'
-        if modules and not any(
-            stamp in module.read_text("utf-8") for module in modules
-        ):
-            problems.append(f"no __init__.py under src/ declares {stamp}")
     released = set(git.tags(root))
     for edge in package.depends:
-        if not edge.floor:
+        if edge.kind not in ("runtime", "build") or not edge.floor:
             continue
         wanted = f"{edge.path}/v{edge.floor}"
         if wanted in coreleased:

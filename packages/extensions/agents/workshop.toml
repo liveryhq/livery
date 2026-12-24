@@ -9,22 +9,6 @@ extensions = ["python"]
 name = "livery-extensions-agents"
 description = "Coding agents for the livery workshop: AGENTS.md, the delivered guidance rules, skills, hooks and hook verbs for the agents a workspace enables."
 
-[[depends]]
-path = "packages/workshop"
-kind = "runtime"
-floor = "0.22.0"
-
-[[depends]]
-path = "packages/footman"
-kind = "runtime"
-floor = "0.67.0"
-
-# The suite lists python, whose block the next sync delivers.
-[[depends]]
-path = "packages/extensions/python"
-kind = "test"
-floor = "0.7.0"
-
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.agents"

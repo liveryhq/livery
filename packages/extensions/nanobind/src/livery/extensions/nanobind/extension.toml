@@ -45,8 +45,8 @@ version-files = "livery.extensions.nanobind._stamp:version_files"
 [queries."python.dev-group"]
 value = ["nanobind>=2.7", "mypy>=1.14"]
 
-# The release's stamp: the version into pyproject.toml and every
-# __version__, and each floor on a member released with the package, in
+# The release's stamp: the version into pyproject.toml, and each floor on
+# a member released with the package, in the pyproject and in the recipe,
 # the pyproject and in the recipe, through python's and conan's entry
 # modules. Because nanobind requires python and conan, its step wins the
 # ``changed`` output over both.

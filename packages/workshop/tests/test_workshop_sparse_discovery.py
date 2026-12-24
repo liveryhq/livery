@@ -67,16 +67,10 @@ def _build_workspace(
             contract_text = 'name = "broken\nextensions = ["python"]\n'
         else:
             extra_owner = '\n[owners]\nusers = ["bob"]\n' if idx % 10 == 0 else ""
-            extra_dep = (
-                '\n[[depends]]\npath = "packages/pkg-00"\nkind = "runtime"\n'
-                'floor = "0.1.0"\n'
-                if idx == 1
-                else ""
-            )
             contract_text = (
                 f'name = "sparse-demo-{idx:02d}"\n'
                 'extensions = ["python"]\n'
-                f"{extra_owner}{extra_dep}"
+                f"{extra_owner}"
             )
         (pkg_dir / "workshop.toml").write_text(contract_text, encoding="utf-8")
         dep_line = '"sparse-demo-00>=0.1.0,<0.2.0a0"' if idx == 1 else ""

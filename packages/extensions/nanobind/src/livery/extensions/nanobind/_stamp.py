@@ -44,11 +44,10 @@ def version_files(package: Package) -> tuple[Path, ...]:
 def stamp(ctx: PhaseContext) -> None:
     """Write the engine's version and raise its floors, in the pyproject and the recipe.
 
-    python writes the version into ``pyproject.toml`` and every
-    ``__version__`` and raises the pyproject's floors
-    ([livery.extensions.python.stamp][]); conan raises the recipe's
-    ([livery.extensions.conan.raise_floors][]). Each floor is one of the
-    engine's, a member released with this one.
+    python writes the version into ``pyproject.toml`` and raises the
+    pyproject's floors ([livery.extensions.python.stamp][]); conan raises
+    the recipe's ([livery.extensions.conan.raise_floors][]). Each floor is
+    one of the engine's, a member released with this one.
     """
     # Two distributions ship these entry modules under the one namespace,
     # and basedpyright resolves a from-import that names both in one of

@@ -27,6 +27,8 @@ listing and one fetch.
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 # The literal-False spelling the checkers honour without importing
 # `typing`: the names below are what a checker sees, and at runtime
 # `__getattr__` serves each from its module when it is read, so importing
@@ -168,7 +170,7 @@ if TYPE_CHECKING:
     from livery.git._store import slug as slug
     from livery.git._store import sweep as sweep
 
-__version__ = "0.7.1"
+__version__: str = _distribution_version("livery-git")
 
 __all__ = [
     "FETCHED",

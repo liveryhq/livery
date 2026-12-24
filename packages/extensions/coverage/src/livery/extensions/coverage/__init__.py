@@ -7,6 +7,8 @@ primitives through this module's lazy public exports.
 
 from __future__ import annotations
 
+from importlib.metadata import version as _distribution_version
+
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.extensions.coverage._readings import CODE_REGION as CODE_REGION
@@ -32,7 +34,7 @@ if TYPE_CHECKING:
     from livery.extensions.coverage._readings import within as within
     from livery.extensions.coverage._readings import write_part as write_part
 
-__version__ = "0.7.0"
+__version__: str = _distribution_version("livery-extensions-coverage")
 
 __all__ = [
     "CODE_REGION",

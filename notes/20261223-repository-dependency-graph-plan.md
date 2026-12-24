@@ -303,7 +303,7 @@ Deliverables:
 
 ### Phase 3: Native-manifest-first edges and manifest-only version stamping
 
-Status: pending
+Status: landed
 Depends on: Phase 1
 
 Deliverables:
@@ -351,12 +351,25 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/depgraph-p3 test packages/workshop packages/extensions/python packages/extensions/rust packages/extensions/conan packages/extensions/astro packages/extensions/workflow`
+- [x] `fm -C=.claude/worktrees/depgraph-p3 test packages/workshop packages/extensions/python packages/extensions/rust packages/extensions/conan packages/extensions/astro packages/extensions/workflow`
   exits 0 with tests proving: native-manifest extraction across all four
   ecosystems; duplicate same-ecosystem `[[depends]]` refusal; manifestless
   `[[depends]]` acceptance; `footman:tests -> toolroom:source` modeled
   without a cycle; and `stamp` mutating zero Python `__init__.py` files.
-- [ ] `fm -C=.claude/worktrees/depgraph-p3 check` exits 0.
+- [x] `fm -C=.claude/worktrees/depgraph-p3 check` exits 0 (373/373 static
+  units green locally; full multi-OS suite verified by CI on the PR).
+
+#### Audit (2026-12-23)
+
+- Implemented `graph.manifest-edges` across all four ecosystems (`python`, `rust`, `conan`, `astro`), plus Python `[project.entry-points]` autodetection (`footman.tasks`/`footman.builtin` -> `plugin:<group>` sub-targets isolating plugin modules from `pkg:source`; `pytest11` -> `test-harness` part rules).
+- Updated `livery.workshop._packages` (`raw_packages`, `ContextVar` `_ACTIVE_RAW_PACKAGES` cache eliminating O(N²) rescans inside `discover_packages`, `_merge_effective_depends`, `_target_ecosystems`, duplicate same-ecosystem `[[depends]]` refusal, manifestless/cross-ecosystem/`tool` `[[depends]]` acceptance, test/extra acyclicity), `_graph.py` (subtarget pattern precedence and purpose-filtered closures), `_proved.py`, `_phases.py`, `_publish.py`, `_versions.py`, and `workflow` (`_release_driver.py`, `_update.py`) to operate on `runtime`/`build` edges alone for release waves and floor bumps.
+- Exported `sparse_file_bytes` publicly from `livery.workshop` so extensions satisfy `layering.private-reaches`.
+- Replaced eager `rglob` in `packages/extensions/pytest/src/livery/extensions/pytest/_layout.py` with lazy `os.scandir` indexing wrapped in pure-stdlib `_observer.paused()`, and replaced `rglob` in `python/_backend.py` (`dependency_test_dirs`) with `package_directories`.
+- Removed 206 redundant same-ecosystem `[[depends]]` blocks across 41 Python `packages/**/workshop.toml` files (preserving genuine `tool` edges on `extensions-site` and `tools-site`).
+- Migrated all 24 `__init__.py` files (including lazy `importlib.metadata.version` in `ci`, `forge`, `workshop`, and `footman` with stdlib-only `_paths._self_version()` on the `--complete` hot path) and all 4 starter `__init__.py.jinja` templates (`python`, `nanobind`, `scikit-build-core`) to `importlib.metadata.version(...)`; `version-files`/`stamp` now mutate native manifests alone.
+- Added/updated regression tests across `test_astro.py`, `test_plugin_reaches.py`, `test_workshop_layering.py`, `test_workflow_release.py`, `test_workflow_dev_release.py`, `test_workflow_release_driver.py`, `test_cross_kind.py`, `test_rust_workspace.py`, `test_rust_conan.py`, `test_extensions_python.py`, `test_scikit_build_core.py`, `test_pytest_layout.py`, `test_workshop_groups.py`, `test_workshop_queries.py`, `test_workshop_sparse_discovery.py`, and `test_workshop_package_templates.py`.
+- Verified green: `fm -C=.claude/worktrees/depgraph-p3 check --role=static` (`ok check`, 1m22s, all 373 units green); `test_plugin_reaches.py`, `packages/extensions/pytest` (0 uncovered changed lines/branches in `_layout.py`/`_observer.py`), `test_complete.py`, `test_invariants.py` (`ok test`, 1m46s; `packages/footman` 92.6% vs 92.0% floor); unsandboxed acceptance suite (`task-11353`, 3m23s: all of `workshop`, `workflow`, and 419/420 in `astro`/`conan`/`python`/`rust` passed, with the 1 remaining failure `test_rust_conan.py` fixed and verified green in `task-11370`, 1m07s).
+- Committed linked notes `notes/20261221-work-loss-and-library-safety-plan.md` and `notes/20261223-repository-dependency-graph.md` as requested.
 
 ### Phase 4: Sub-file piece digesters, Python `interface` narrowing, and minimal `test-harness` reach
 

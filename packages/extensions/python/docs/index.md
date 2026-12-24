@@ -52,8 +52,7 @@ the tests.
 
 python adds a step to each phase of a python package's release:
 
-- `stamp.python` writes the version into `pyproject.toml` and into
-  each `__init__.py` under `src/` that carries `__version__`, and
+- `stamp.python` writes the version into `pyproject.toml` alone and
   raises each requirement on a member released with the package,
   `"<name>>=<floor>"` wherever the pyproject declares it, to that
   member's version; a member released alone moves no floor. The entry

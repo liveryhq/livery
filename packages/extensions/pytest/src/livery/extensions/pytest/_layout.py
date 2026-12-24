@@ -17,6 +17,7 @@ refused before any test runs, naming each module and the name it wants.
 
 from __future__ import annotations
 
+import os
 import sys
 import tomllib
 from collections.abc import Iterable, Sequence
@@ -236,35 +237,161 @@ def _targets_outside_packages(
     return False
 
 
+_SKIP_WALK_DIRS = frozenset(
+    {"node_modules", "__pycache__", "target", "build", "dist", "src", "tests"}
+)
+
+
+def _norm_dist_name(name: str) -> str:
+    import re
+
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _workspace_package_dirs(
+    resolved_root: Path, pkg_roots: Sequence[str]
+) -> list[Path]:
+    """Walk *pkg_roots* with ``os.scandir``, stopping at each ``workshop.toml``."""
+    found: list[Path] = []
+
+    def _walk(directory: Path) -> None:
+        if (directory / "workshop.toml").is_file():
+            found.append(directory.resolve())
+            return
+        try:
+            with os.scandir(directory) as entries:
+                children = sorted(
+                    (
+                        Path(entry.path)
+                        for entry in entries
+                        if entry.is_dir(follow_symlinks=False)
+                        and not entry.name.startswith(".")
+                        and entry.name not in _SKIP_WALK_DIRS
+                    ),
+                    key=lambda p: p.name,
+                )
+        except OSError:
+            return
+        for child in children:
+            _walk(child)
+
+    for rel_root in pkg_roots:
+        base = resolved_root / rel_root
+        if base.is_dir():
+            _walk(base)
+    return found
+
+
+def _index_workspace_packages(
+    resolved_root: Path, pkg_roots: Sequence[str]
+) -> dict[str, Path]:
+    """Map normalized package names to directories with observer recording paused."""
+    from livery.extensions.pytest import _observer
+
+    by_norm: dict[str, Path] = {}
+    with _observer.paused():
+        for pkg_dir in _workspace_package_dirs(resolved_root, pkg_roots):
+            name = ""
+            wt = pkg_dir / "workshop.toml"
+            try:
+                data = tomllib.loads(wt.read_text("utf-8"))
+            except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+                data = {}
+            raw_name = data.get("name")
+            if isinstance(raw_name, str) and raw_name:
+                name = raw_name
+            else:
+                py = pkg_dir / "pyproject.toml"
+                if py.is_file():
+                    try:
+                        py_data = tomllib.loads(py.read_text("utf-8"))
+                    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+                        py_data = {}
+                    proj = py_data.get("project")
+                    if isinstance(proj, dict):
+                        py_name = proj.get("name")
+                        if isinstance(py_name, str) and py_name:
+                            name = py_name
+            if name:
+                by_norm[_norm_dist_name(name)] = pkg_dir
+    return by_norm
+
+
+def _pyproject_req_names(package_dir: Path, *, include_test: bool) -> list[str]:
+    """Extract normalized requirement names from *package_dir*'s ``pyproject.toml``."""
+    pyproject = package_dir / "pyproject.toml"
+    if not pyproject.is_file():
+        return []
+    try:
+        data = tomllib.loads(pyproject.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return []
+    reqs: list[object] = []
+    build_sys = data.get("build-system")
+    if isinstance(build_sys, dict):
+        reqs.extend(build_sys.get("requires") or [])
+    project = data.get("project")
+    if isinstance(project, dict):
+        reqs.extend(project.get("dependencies") or [])
+        if include_test:
+            extras = project.get("optional-dependencies")
+            if isinstance(extras, dict):
+                reqs.extend(extras.get("test") or [])
+    names: list[str] = []
+    for req in reqs:
+        if not isinstance(req, str):
+            continue
+        raw = req.split(";", 1)[0].strip()
+        name = raw
+        for cut in "[>=<!~; ":
+            name = name.partition(cut)[0]
+        if name:
+            names.append(_norm_dist_name(name))
+    return names
+
+
 def _dependency_closure(root: Path, targets: Sequence[Path]) -> tuple[Path, ...]:
-    """*targets* plus transitive ``[[depends]]`` package directories under *root*."""
+    """*targets* plus transitive dependency package directories under *root*."""
     resolved_root = root.resolve()
+    pkg_roots = _raw_package_roots(resolved_root)
+    by_norm: dict[str, Path] | None = None
     seen: set[Path] = set()
-    queue = [target.resolve() for target in targets]
+    queue: list[tuple[Path, bool]] = [(target.resolve(), True) for target in targets]
     while queue:
-        current = queue.pop()
+        current, is_seed = queue.pop()
         if current in seen:
             continue
         seen.add(current)
         contract_file = current / "workshop.toml"
-        if not contract_file.is_file():
-            continue
-        try:
-            data = tomllib.loads(contract_file.read_text("utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
-            continue
-        depends = data.get("depends")
-        if not isinstance(depends, list):
-            continue
-        for edge in depends:
-            if not isinstance(edge, dict):
-                continue
-            dep_rel = edge.get("path")
-            if not isinstance(dep_rel, str) or not dep_rel:
-                continue
-            dep_dir = (resolved_root / dep_rel).resolve()
-            if dep_dir.is_dir() and dep_dir not in seen:
-                queue.append(dep_dir)
+        if contract_file.is_file():
+            try:
+                data = tomllib.loads(contract_file.read_text("utf-8"))
+            except (OSError, tomllib.TOMLDecodeError):
+                data = {}
+            depends = data.get("depends")
+            if isinstance(depends, list):
+                for edge in depends:
+                    if not isinstance(edge, dict):
+                        continue
+                    dep_rel = edge.get("path")
+                    if not isinstance(dep_rel, str) or not dep_rel:
+                        continue
+                    dep_dir = (resolved_root / dep_rel).resolve()
+                    if dep_dir.is_dir() and dep_dir not in seen:
+                        queue.append((dep_dir, False))
+        req_names = _pyproject_req_names(current, include_test=is_seed)
+        if req_names:
+            if by_norm is None:
+                by_norm = _index_workspace_packages(resolved_root, pkg_roots)
+            for norm in req_names:
+                matched_dir = by_norm.get(norm)
+                if (
+                    matched_dir is not None
+                    and matched_dir != current
+                    and matched_dir.is_dir()
+                    and matched_dir not in seen
+                ):
+                    queue.append((matched_dir, False))
     return tuple(sorted(seen, key=lambda path: path.as_posix()))
 
 

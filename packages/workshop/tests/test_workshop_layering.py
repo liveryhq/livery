@@ -55,12 +55,17 @@ def test_a_contractless_package_is_refused(tmp_path: Path) -> None:
 def test_an_undeclared_native_dependency_is_refused(tmp_path: Path) -> None:
     skip_unless_installed("python")
     _forge_stub(tmp_path)
-    _package(tmp_path, "tool", dependencies=("livery-forge>=0.1.0",))
-    with pytest.raises(ValueError, match="no \\[\\[depends\\]\\] edge"):
-        verify_workspace(tmp_path)
+    # Native-manifest-first: pyproject.toml alone supplies the sibling edge;
+    # unbounded >=0.1.0 without SemVer caret ceiling is still refused.
+    _package(tmp_path, "tool", dependencies=("livery-forge>=0.1.0,<0.2.0a0",))
+    packages = {p.name: p for p in verify_workspace(tmp_path)}
+    assert [(e.path, e.kind, e.floor) for e in packages["livery-tool"].depends] == [
+        ("packages/forge", "runtime", "0.1.0")
+    ]
 
 
 def test_a_declared_edge_missing_natively_is_refused(tmp_path: Path) -> None:
+    skip_unless_installed("python")
     _forge_stub(tmp_path)
     _package(
         tmp_path,
@@ -69,7 +74,7 @@ def test_a_declared_edge_missing_natively_is_refused(tmp_path: Path) -> None:
             '[[depends]]\npath = "packages/forge"\nkind = "build"\nfloor = "0.1.0"\n'
         ),
     )
-    with pytest.raises(ValueError, match="is not declared in"):
+    with pytest.raises(ValueError, match=r"redundant \[\[depends\]\] build edge"):
         verify_workspace(tmp_path)
 
 
@@ -84,7 +89,7 @@ def test_a_floor_disagreement_is_refused(tmp_path: Path) -> None:
         ),
         dependencies=("livery-forge>=0.1.0,<0.2.0a0",),
     )
-    with pytest.raises(ValueError, match=re.escape("floors at 0.2.0")):
+    with pytest.raises(ValueError, match=r"redundant \[\[depends\]\] build edge"):
         verify_workspace(tmp_path)
 
 
@@ -97,9 +102,6 @@ def test_unbounded_or_stale_ceiling_sibling_requirement_is_refused(
     _package(
         tmp_path,
         "unbounded",
-        contract_extra=(
-            '[[depends]]\npath = "packages/forge"\nkind = "runtime"\nfloor = "0.2.0"\n'
-        ),
         dependencies=("livery-forge>=0.2.0",),
     )
     with pytest.raises(ValueError, match=re.escape("floors at 0.2.0")):
@@ -155,9 +157,6 @@ def test_a_clean_tree_passes(tmp_path: Path) -> None:
     _package(
         tmp_path,
         "tool",
-        contract_extra=(
-            '[[depends]]\npath = "packages/forge"\nkind = "build"\nfloor = "0.1.0"\n'
-        ),
         dependencies=("livery-forge>=0.1.0,<0.2.0a0",),
     )
     packages = verify_workspace(tmp_path)
@@ -536,10 +535,9 @@ def test_a_runtime_edges_floor_must_match_its_requirement(tmp_path: Path) -> Non
     _package(
         tmp_path,
         "high",
-        contract_extra=_edge("packages/low", "runtime", "1.0.0"),
         dependencies=("livery-low>=2.0.0",),
     )
-    with pytest.raises(ValueError, match=re.escape("floors at 1.0.0")):
+    with pytest.raises(ValueError, match=re.escape("floors at 2.0.0")):
         verify_workspace(tmp_path)
 
 
@@ -701,14 +699,12 @@ def test_a_reference_the_graph_reaches_is_written_at_the_inherited_floor(
     _package(
         tmp_path,
         "mid",
-        contract_extra=_edge("packages/low", "runtime", "1.2.0"),
         dependencies=("livery-low>=1.2.0,<2.0.0a0",),
     )
     _sourced(tmp_path, "mid", "livery/mid/__init__.py", "")
     _package(
         tmp_path,
         "high",
-        contract_extra=_edge("packages/mid", "runtime", "0.1.0"),
         dependencies=("livery-mid>=0.1.0,<0.2.0a0",),
     )
     _sourced(tmp_path, "high", "livery/high/__init__.py", "import livery.low\n")
@@ -717,10 +713,10 @@ def test_a_reference_the_graph_reaches_is_written_at_the_inherited_floor(
     written = write_edges(tmp_path)
     assert written == [
         "  layering: packages/high declares the runtime edge on packages/low at"
-        " floor 1.2.0 (workshop.toml, pyproject.toml)"
+        " floor 1.2.0 (pyproject.toml)"
     ]
     contract = (tmp_path / "packages" / "high" / "workshop.toml").read_text()
-    assert _edge("packages/low", "runtime", "1.2.0") in contract
+    assert "[[depends]]" not in contract
     pyproject = (tmp_path / "packages" / "high" / "pyproject.toml").read_text()
     assert '"livery-low>=1.2.0,<2.0.0a0"' in pyproject
     # The lint is satisfied, and a second fix writes nothing.
@@ -738,14 +734,12 @@ def test_a_test_reference_writes_the_test_edge_and_its_test_requirement(
     _package(
         tmp_path,
         "mid",
-        contract_extra=_edge("packages/low", "runtime", "1.2.0"),
         dependencies=("livery-low>=1.2.0,<2.0.0a0",),
     )
     _sourced(tmp_path, "mid", "livery/mid/__init__.py", "")
     _package(
         tmp_path,
         "high",
-        contract_extra=_edge("packages/mid", "runtime", "0.1.0"),
         dependencies=("livery-mid>=0.1.0,<0.2.0a0",),
     )
     _sourced(tmp_path, "high", "livery/high/__init__.py", "")
@@ -753,7 +747,7 @@ def test_a_test_reference_writes_the_test_edge_and_its_test_requirement(
     written = write_edges(tmp_path)
     assert written == [
         "  layering: packages/high declares the test edge on packages/low at"
-        " floor 1.2.0 (workshop.toml, pyproject.toml)"
+        " floor 1.2.0 (pyproject.toml)"
     ]
     # The requirement lands in the test extra, not the dependencies.
     pyproject = (tmp_path / "packages" / "high" / "pyproject.toml").read_text()
@@ -772,38 +766,23 @@ def test_a_test_reference_writes_the_test_edge_and_its_test_requirement(
 def test_a_test_edge_whose_requirement_is_missing_is_named_and_the_fix_writes_it(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop._packages import write_test_requirements
-
     skip_unless_installed("python")
     _forge_stub(tmp_path)
     _package(tmp_path, "tool", contract_extra=_edge("packages/forge", "test", "0.1.0"))
     with pytest.raises(ValueError) as refused:
         verify_workspace(tmp_path)
     assert (
-        "packages/tool: the test edge on packages/forge is not declared in the"
-        " package's test requirements (livery-forge missing; packages/forge holds"
-        " python); the gate's --fix writes it"
+        "packages/tool: redundant [[depends]] test edge on packages/forge;"
+        " declare it in the native python manifest alone"
     ) in str(refused.value)
-    assert write_test_requirements(tmp_path) == [
-        "  layering: packages/tool requires livery-forge at floor 0.1.0 for its"
-        " tests (pyproject.toml)"
-    ]
-    pyproject = (tmp_path / "packages" / "tool" / "pyproject.toml").read_text()
-    assert tomllib.loads(pyproject)["project"]["optional-dependencies"] == {
-        "test": ["livery-forge>=0.1.0,<0.2.0a0"]
-    }
-    verify_workspace(tmp_path)
-    assert write_test_requirements(tmp_path) == []
 
 
 def test_a_test_requirement_at_another_floor_is_named_and_the_fix_writes_the_floor(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop._packages import write_test_requirements
-
     skip_unless_installed("python")
     _forge_stub(tmp_path)
-    _package(tmp_path, "tool", contract_extra=_edge("packages/forge", "test", "0.2.0"))
+    _package(tmp_path, "tool")
     pyproject = tmp_path / "packages" / "tool" / "pyproject.toml"
     pyproject.write_text(
         pyproject.read_text() + "\n[project.optional-dependencies]\n"
@@ -812,15 +791,15 @@ def test_a_test_requirement_at_another_floor_is_named_and_the_fix_writes_the_flo
     with pytest.raises(
         ValueError,
         match=re.escape(
-            "packages/tool: the test edge on packages/forge floors at 0.2.0, and the"
-            " declared test requirement says livery-forge>=0.1.0; the gate's --fix"
-            " writes the floor"
+            "packages/tool: the test edge on packages/forge floors at 0.1.0, and the"
+            " declared test requirement says livery-forge>=0.1.0"
         ),
     ):
         verify_workspace(tmp_path)
-    assert len(write_test_requirements(tmp_path)) == 1
-    assert (
-        '\ntest = ["livery-forge>=0.2.0,<0.3.0a0", "pyyaml"]\n' in pyproject.read_text()
+    pyproject.write_text(
+        '[project]\nname = "livery-tool"\ndependencies = []\n'
+        "\n[project.optional-dependencies]\n"
+        'test = ["livery-forge>=0.1.0,<0.2.0a0", "pyyaml"]\n'
     )
     verify_workspace(tmp_path)
 
@@ -1006,15 +985,13 @@ def test_the_sibling_fix_judges_the_contracts_it_wrote(
     _package(
         tmp_path,
         "mid",
-        contract_extra=_edge("packages/low", "runtime", "1.2.0"),
-        dependencies=("livery-low>=1.2.0",),
+        dependencies=("livery-low>=1.2.0,<2.0.0a0",),
     )
     _sourced(tmp_path, "mid", "livery/mid/__init__.py", "")
     _package(
         tmp_path,
         "high",
-        contract_extra=_edge("packages/mid", "runtime", "0.1.0"),
-        dependencies=("livery-mid>=0.1.0",),
+        dependencies=("livery-mid>=0.1.0,<0.2.0a0",),
     )
     _sourced(tmp_path, "high", "livery/high/__init__.py", "import livery.low\n")
     locked: list[str] = []
@@ -1030,8 +1007,10 @@ def test_the_sibling_fix_judges_the_contracts_it_wrote(
     record.fix(
         PhaseContext(root=tmp_path, packages=discover_packages(tmp_path), fix=True)
     )
+    pyproject = (tmp_path / "packages" / "high" / "pyproject.toml").read_text()
+    assert '"livery-low>=1.2.0,<2.0.0a0"' in pyproject
     contract = (tmp_path / "packages" / "high" / "workshop.toml").read_text()
-    assert _edge("packages/low", "runtime", "1.2.0") in contract
+    assert "[[depends]]" not in contract
     assert locked == [f"uv lock at {tmp_path.name}"]
 
 
@@ -1041,3 +1020,53 @@ def test_a_src_at_the_workspace_root_refuses_naming_the_move(tmp_path: Path) -> 
     (tmp_path / "src").mkdir()
     with pytest.raises(ValueError, match="src/ at the workspace root is not a member"):
         verify_workspace(tmp_path)
+
+
+def test_live_monorepo_models_test_edges_without_cycles_and_accepts_manifestless(
+    tmp_path: Path,
+) -> None:
+    """Live graph carries footman/git test edges acyclically; manifestless passes."""
+    from livery.workshop._graph import build_repository_graph, order_topologically
+    from livery.workshop._packages import Edge
+
+    repo_root = Path(__file__).resolve().parents[3]
+    live_tuple = discover_packages(repo_root)
+    live_pkgs = {p.path: p for p in live_tuple}
+    footman_edges = {(e.path, e.kind) for e in live_pkgs["packages/footman"].depends}
+    git_edges = {(e.path, e.kind) for e in live_pkgs["packages/git"].depends}
+    assert ("packages/toolroom", "test") in footman_edges
+    assert ("packages/footman", "test") in git_edges
+    assert build_repository_graph(repo_root, live_tuple).cycles() == ()
+
+    # Manifestless package with [[depends]] test/tool edges is accepted cleanly.
+    for name, body in (
+        ("base", 'extensions = []\nname = "acme-base"\n'),
+        (
+            "leaf",
+            'extensions = []\nname = "acme-leaf"\n'
+            '[[depends]]\npath = "packages/base"\nkind = "tool"\nfloor = "0.1.0"\n'
+            '[[depends]]\npath = "packages/base"\nkind = "test"\nfloor = "0.1.0"\n',
+        ),
+    ):
+        d = tmp_path / "packages" / name
+        d.mkdir(parents=True)
+        (d / "workshop.toml").write_text(body, encoding="utf-8")
+    verify_workspace(tmp_path)
+
+    # Topological order uses runtime/build edges alone (ignoring mutual test edge).
+    a = Package(
+        directory=tmp_path / "packages" / "a",
+        path="packages/a",
+        name="acme-a",
+        depends=(Edge("packages/b", "test", "0.1.0"),),
+    )
+    b = Package(
+        directory=tmp_path / "packages" / "b",
+        path="packages/b",
+        name="acme-b",
+        depends=(Edge("packages/a", "runtime", "0.1.0"),),
+    )
+    assert [p.path for p in order_topologically((b, a))] == [
+        "packages/a",
+        "packages/b",
+    ]

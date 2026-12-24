@@ -478,3 +478,70 @@ def test_layout_scoping_and_dependency_closure_edge_cases(tmp_path: Path) -> Non
     assert cleanups == []
     # Direct sessionstart without a stashed configure result falls back to reading.
     _layout.pytest_sessionstart(SimpleNamespace(config=empty_cfg))  # type: ignore[arg-type]
+
+
+def test_layout_pyproject_indexing_and_edge_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover _workspace_package_dirs, _index_workspace_packages, and req parsing."""
+    import os
+
+    # Missing root dir is skipped cleanly.
+    assert _layout._workspace_package_dirs(tmp_path, ("missing",)) == []
+
+    # OSError during scandir returns empty without crashing.
+    group = tmp_path / "packages" / "group"
+    group.mkdir(parents=True)
+    real_scandir = os.scandir
+
+    def _boom(path: str | Path) -> object:
+        if Path(path) == group:
+            raise OSError("denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", _boom)
+    assert _layout._workspace_package_dirs(tmp_path, ("packages",)) == []
+    monkeypatch.setattr(os, "scandir", real_scandir)
+
+    # Package with invalid workshop.toml falls back to pyproject.toml [project].name.
+    p_py = tmp_path / "packages" / "only_py"
+    p_py.mkdir(parents=True)
+    (p_py / "workshop.toml").write_text("bad = [toml", encoding="utf-8")
+    (p_py / "pyproject.toml").write_text(
+        '[project]\nname = "acme-only-py"\n', encoding="utf-8"
+    )
+    # Package with invalid pyproject.toml and empty name is skipped.
+    p_bad_py = tmp_path / "packages" / "bad_py"
+    p_bad_py.mkdir(parents=True)
+    (p_bad_py / "workshop.toml").write_text("", encoding="utf-8")
+    (p_bad_py / "pyproject.toml").write_text("bad = [toml", encoding="utf-8")
+    # Package with non-dict project table.
+    p_nondict = tmp_path / "packages" / "nondict"
+    p_nondict.mkdir(parents=True)
+    (p_nondict / "workshop.toml").write_text("", encoding="utf-8")
+    (p_nondict / "pyproject.toml").write_text('project = "nope"\n', encoding="utf-8")
+    # Package with empty project.name.
+    p_emptyname = tmp_path / "packages" / "emptyname"
+    p_emptyname.mkdir(parents=True)
+    (p_emptyname / "workshop.toml").write_text("", encoding="utf-8")
+    (p_emptyname / "pyproject.toml").write_text(
+        '[project]\nname = ""\n', encoding="utf-8"
+    )
+    # Package with no pyproject.toml and no name.
+    p_bare = tmp_path / "packages" / "bare"
+    p_bare.mkdir(parents=True)
+    (p_bare / "workshop.toml").write_text("", encoding="utf-8")
+
+    indexed = _layout._index_workspace_packages(tmp_path, ("packages",))
+    assert indexed == {"acme-only-py": p_py.resolve()}
+
+    # _pyproject_req_names handles malformed TOML, missing sections, non-str/blank reqs.
+    assert _layout._pyproject_req_names(p_bad_py, include_test=True) == []
+    assert _layout._pyproject_req_names(p_nondict, include_test=True) == []
+    p_reqs = tmp_path / "packages" / "reqs"
+    p_reqs.mkdir(parents=True)
+    (p_reqs / "pyproject.toml").write_text(
+        '[project]\nname = "reqs"\ndependencies = [123, "  ", "acme-only-py>=1.0"]\n',
+        encoding="utf-8",
+    )
+    assert _layout._pyproject_req_names(p_reqs, include_test=True) == ["acme-only-py"]

@@ -31,6 +31,7 @@ source = [
 # Each Astro package offers dev and preview executables for `fm run`.
 [queries]
 executables = "livery.extensions.astro._answers:executables"
+"graph.manifest-edges" = "livery.extensions.astro._answers:manifest_edges"
 
 [queries.editor-extensions]
 value = ["astro-build.astro-vscode"]

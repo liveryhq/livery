@@ -56,6 +56,7 @@ distributions = "livery.extensions.rust._answers:distributions"
 registry = "livery.extensions.rust._answers:registry"
 "publish.isolated" = "livery.extensions.rust._publish:isolated_publisher"
 "workspace.locks" = "livery.extensions.rust._lock:cargo_workspace_locks"
+"graph.manifest-edges" = "livery.extensions.rust._manifest:manifest_edges"
 
 # Cargo registry metadata: resolves [[registries.cargo]] to crates.io (OIDC
 # or CARGO_REGISTRY_TOKEN bootstrap), store = "forge", custom sparse endpoints,

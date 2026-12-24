@@ -28,7 +28,7 @@ from livery.footman import fail
 
 if TYPE_CHECKING:
     from livery.toolroom.tools import Result
-    from livery.workshop import Package, RegistryTarget
+    from livery.workshop import ManifestEdge, Package, RegistryTarget
 
 
 def conan_requirements(conanfile: Path) -> dict[str, str]:
@@ -194,6 +194,83 @@ def _opened_requires(conanfile: Path, text: str, reference: str) -> str:
         top = min(node.lineno for node in (method, *method.decorator_list))
         lines.insert(top - 1, opened + "\n")
     return "".join(lines)
+
+
+def _conan_edge_refs(conanfile: Path) -> list[tuple[str, str, str]]:
+    """Return ``(name, version_range, kind)`` tuples from a Conan recipe."""
+    import ast
+
+    attr_kinds = {
+        "requires": "runtime",
+        "test_requires": "test",
+        "tool_requires": "build",
+    }
+    raw_refs: list[tuple[str, str]] = []
+    tree = ast.parse(conanfile.read_text("utf-8"))
+
+    def _constants(node: ast.AST) -> list[str]:
+        return [
+            inner.value
+            for inner in ast.walk(node)
+            if isinstance(inner, ast.Constant) and isinstance(inner.value, str)
+        ]
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in attr_kinds:
+                    kind = attr_kinds[target.id]
+                    raw_refs.extend((ref, kind) for ref in _constants(node.value))
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in attr_kinds
+            and node.args
+        ):
+            kind = attr_kinds[node.func.attr]
+            raw_refs.extend((ref, kind) for ref in _constants(node.args[0]))
+    entries: list[tuple[str, str, str]] = []
+    for ref, kind in raw_refs:
+        name, _, version = ref.partition("/")
+        if name and version:
+            entries.append((name.strip(), version.strip(), kind))
+    return entries
+
+
+def _conan_floor(version_range: str) -> str:
+    """Extract a clean SemVer floor from a Conan version expression."""
+    match = re.search(r"(\d+(?:\.\d+)*)", version_range)
+    return match.group(1) if match else ""
+
+
+def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
+    """Extract sibling Conan edges from *package*'s ``conanfile.py``."""
+    from livery.workshop import ManifestEdge, extension_set, raw_packages
+
+    conanfile = package.directory / RECIPE_FILE
+    if not conanfile.is_file():
+        return ()
+    try:
+        siblings = raw_packages(package.root)
+    except ValueError:
+        return ()
+    by_name = {
+        sib.name: sib
+        for sib in siblings
+        if sib.path != package.path and EXTENSION in extension_set(sib)
+    }
+    edges: list[ManifestEdge] = []
+    seen: set[tuple[str, str, str]] = set()
+    for name, version_range, kind in _conan_edge_refs(conanfile):
+        sib = by_name.get(name)
+        if sib is None:
+            continue
+        floor = _conan_floor(version_range)
+        key = (sib.path, kind, floor)
+        if key not in seen:
+            seen.add(key)
+            edges.append(ManifestEdge(target=sib.path, kind=kind, floor=floor))
+    return tuple(edges)
 
 
 def declared_requirements(package: Package) -> dict[str, str]:
