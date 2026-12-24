@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tomllib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,6 +107,140 @@ def digest_piece(
     if digester is None:
         return hashlib.sha256(content).hexdigest()
     return digester(root, norm, piece, content)
+
+
+def _extract_dotted_value(data: Mapping[str, Any], piece: str) -> tuple[bool, Any]:
+    """Walk *piece* through nested mappings, preferring exact keys over dot-splits."""
+    cur: Any = data
+    rem = piece
+    while rem:
+        if not isinstance(cur, Mapping):
+            return False, None
+        if rem in cur:
+            return True, cur[rem]
+        head, sep, tail = rem.partition(".")
+        if not sep or head not in cur:
+            return False, None
+        cur = cur[head]
+        rem = tail
+    return True, cur
+
+
+def _canonical_piece_digest(piece: str, value: Any) -> str:
+    """Return the deterministic SHA-256 hex digest of ``(piece, value)``."""
+    canonical = json.dumps(
+        {"piece": piece, "value": value},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _absent_piece_digest(label: str) -> str:
+    """Return the deterministic SHA-256 hex digest for an absent named piece."""
+    return hashlib.sha256(f"ABSENT:{label}".encode()).hexdigest()
+
+
+def toml_section_digest(content: bytes, piece: str) -> str:
+    """Digest a dotted key/section *piece* inside TOML *content* bytes."""
+    try:
+        data = tomllib.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return hashlib.sha256(content).hexdigest()
+    found, value = _extract_dotted_value(data, piece)
+    if not found:
+        return _absent_piece_digest(piece)
+    return _canonical_piece_digest(piece, value)
+
+
+def json_section_digest(content: bytes, piece: str) -> str:
+    """Digest a dotted key/section *piece* inside JSON *content* bytes."""
+    try:
+        data = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return hashlib.sha256(content).hexdigest()
+    if not isinstance(data, Mapping):
+        return hashlib.sha256(content).hexdigest()
+    found, value = _extract_dotted_value(data, piece)
+    if not found:
+        return _absent_piece_digest(piece)
+    return _canonical_piece_digest(piece, value)
+
+
+def digest_workshop_toml_piece(
+    root: Path, path: str, piece: str, content: bytes
+) -> str:
+    """Digest one named *piece* of a ``workshop.toml`` contract.
+
+    ``piece == "depends"`` normalizes each table entry by dropping ``"floor"``
+    so release floor bumps do not invalidate test footprints while adding,
+    removing, or changing an edge's ``path`` or ``kind`` does.
+    """
+    del root, path
+    if piece == "depends":
+        try:
+            data = tomllib.loads(content.decode("utf-8"))
+        except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+            return hashlib.sha256(content).hexdigest()
+        raw_depends = data.get("depends")
+        if raw_depends is None:
+            return _absent_piece_digest("depends")
+        if isinstance(raw_depends, list):
+            normalized = [
+                {str(k): v for k, v in item.items() if k != "floor"}
+                if isinstance(item, Mapping)
+                else item
+                for item in raw_depends
+            ]
+            return _canonical_piece_digest("depends", normalized)
+        return _canonical_piece_digest("depends", raw_depends)
+    return toml_section_digest(content, piece)
+
+
+def digest_toolroom_lock_piece(
+    root: Path, path: str, piece: str, content: bytes
+) -> str:
+    """Digest one named tool entry (or dotted section) inside ``toolroom.lock``."""
+    del root, path
+    try:
+        data = tomllib.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return hashlib.sha256(content).hexdigest()
+    tools = data.get("tools")
+    if isinstance(tools, Mapping) and piece in tools:
+        canonical = json.dumps(
+            {"schema": data.get("schema"), "tool": piece, "entry": tools[piece]},
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    if piece not in data and "." not in piece:
+        return _absent_piece_digest(f"tool:{piece}")
+    return toml_section_digest(content, piece)
+
+
+#: Built-in language-neutral piece digesters shipped by `livery.workshop`.
+BUILTIN_PIECE_DIGESTERS: Mapping[str, PieceDigester] = {
+    "workshop.toml": digest_workshop_toml_piece,
+    "toolroom.lock": digest_toolroom_lock_piece,
+}
+
+
+def workspace_piece_digesters(root: Path) -> dict[str, PieceDigester]:
+    """Return built-in plus extension-contributed `graph.piece-digesters` for *root*."""
+    out: dict[str, PieceDigester] = dict(BUILTIN_PIECE_DIGESTERS)
+    if (root / "workshop.toml").is_file():
+        from livery.workshop._queries import GRAPH_PIECE_DIGESTERS, answer
+
+        try:
+            extra = answer(root, GRAPH_PIECE_DIGESTERS)
+        except Exception:
+            extra = {}
+        if isinstance(extra, Mapping):
+            out.update(extra)
+    return out
 
 
 class PathTable:

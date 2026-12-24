@@ -544,7 +544,13 @@ def run_test(
         tests = package.directory if unit else package.directory / "tests"
         if tests.is_dir():
             own = package.path if unit else f"{package.path}/tests"
-            targets = chosen.get(package.path) or (own,)
+            if package.path in chosen:
+                targets = chosen[package.path]
+                if not targets:
+                    record_target_verdicts({package.path: "skipped"})
+                    continue
+            else:
+                targets = (own,)
             picked.extend(targets)
             if package.test_selection == "off":
                 session_picked.extend(targets)
@@ -1974,7 +1980,7 @@ def part_rules(package: Package) -> tuple[PartRule, ...]:
 
     ep_groups = _python_entry_point_groups(package)
     patterns: list[str] = []
-    for group_name in ("pytest11", "footman.test_guards"):
+    for group_name in ("pytest11", "footman.test_guards", "livery.test_harness"):
         for mod in ep_groups.get(group_name, ()):
             rel_base = "/".join(mod.split("."))
             patterns.append(f"src/{rel_base}.py")

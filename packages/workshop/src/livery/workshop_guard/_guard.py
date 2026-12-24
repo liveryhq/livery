@@ -149,20 +149,11 @@ def _clear_walk_caches() -> None:
 
 
 def _mount_reset() -> None:
-    """Put the mount's registries back as a process starts with them."""
-    from livery.workshop import (
-        _destinations,
-        _extensions,
-        _registries,
-        _steps,
-        _triggers,
-    )
-
-    _steps.restore(_steps.snapshot(initial=True))
-    _triggers.restore(_triggers.snapshot(initial=True))
-    _extensions.restore(_extensions.snapshot(initial=True))
-    _registries.restore(_registries.snapshot(initial=True))
-    _destinations.restore(_destinations.snapshot(initial=True))
+    """Put already-loaded mount registries back as a process starts with them."""
+    for name in MOUNT_MODULES:
+        mod = sys.modules.get(name)
+        if mod is not None:
+            mod.restore(mod.snapshot(initial=True))
     _clear_walk_caches()
 
 
@@ -196,29 +187,24 @@ def mount_state_stays() -> Generator[None, None, None]:
                 if _mount_loaded():
                     _mount_reset()
             return
-        from livery.workshop import (
-            _destinations,
-            _extensions,
-            _registries,
-            _steps,
-            _triggers,
-        )
-
-        steps, jobs, record, regs, dests = (
-            _steps.snapshot(),
-            _triggers.snapshot(),
-            _extensions.snapshot(),
-            _registries.snapshot(),
-            _destinations.snapshot(),
-        )
+        saved_mounts = [
+            (name, mod.snapshot())
+            for name in MOUNT_MODULES
+            if (mod := sys.modules.get(name)) is not None
+        ]
+        saved_names = {name for name, _ in saved_mounts}
         try:
             yield
         finally:
-            _steps.restore(steps)
-            _triggers.restore(jobs)
-            _extensions.restore(record)
-            _registries.restore(regs)
-            _destinations.restore(dests)
+            for name, snap in saved_mounts:
+                mod = sys.modules.get(name)
+                if mod is not None:
+                    mod.restore(snap)
+            for name in MOUNT_MODULES:
+                if name not in saved_names:
+                    mod = sys.modules.get(name)
+                    if mod is not None:
+                        mod.restore(mod.snapshot(initial=True))
     finally:
         _clear_walk_caches()
         for name in scrubbed:

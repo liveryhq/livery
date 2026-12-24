@@ -56,6 +56,7 @@ requirement-writers = "livery.extensions.conan._answers:requirement_writers"
 distributions = "livery.extensions.conan._answers:distributions"
 registry = "livery.extensions.conan._answers:registry"
 "graph.manifest-edges" = "livery.extensions.conan._answers:manifest_edges"
+"graph.piece-digesters" = "livery.extensions.conan._answers:piece_digesters"
 
 # The steps this extension adds to the phases, one per phase, each
 # named for the extension. The sync step runs before `uv sync` installs

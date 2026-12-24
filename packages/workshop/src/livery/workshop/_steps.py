@@ -244,6 +244,7 @@ class StepRecord:
     enabled: bool = True
     outputs: tuple[str, ...] = ()
     reads_dependencies: bool = True
+    dependency_surface: str = "source"
     platform_independent: bool = False
     before_venv: bool = False
 
@@ -1096,8 +1097,18 @@ def members(ctx: PhaseContext) -> tuple[Package, ...]:
 
 
 def members_for_step(ctx: PhaseContext, record: StepRecord) -> tuple[Package, ...]:
-    """Judged members eligible for *record* (excluding test-route-only for non-test)."""
-    all_members = members(ctx)
+    """Judged members eligible for *record* (surface and test-route scoped)."""
+    from livery.workshop._packages import WORKSPACE_TESTS
+
+    base_subset = (
+        ctx.interface_subset
+        if record.dependency_surface == "interface" and ctx.interface_subset is not None
+        else ctx.subset
+    )
+    judged = ctx.packages if base_subset is None else base_subset
+    all_members = tuple(
+        package for package in judged if package.path != WORKSPACE_TESTS
+    )
     if record.phase == "test" or not ctx.test_only_packages:
         return all_members
     return tuple(p for p in all_members if p.path not in ctx.test_only_packages)

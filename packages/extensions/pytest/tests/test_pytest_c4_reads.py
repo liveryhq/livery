@@ -165,7 +165,9 @@ def test_collect_raw_reads_skips_closure_when_no_dists_resolved(
 def test_runner_config_reads_tracks_configs_and_ancestor_conftest(
     tmp_path: Path,
 ) -> None:
-    """Runner config reads hash existing configs and mark absent conftest.py."""
+    """Runner config reads track pytest configs/conftests and piece-scope manifests."""
+    from livery.workshop import workspace_piece_digesters
+
     (tmp_path / "pytest.toml").write_text("[pytest]\n")
     pkg_dir = tmp_path / "packages" / "demo"
     (pkg_dir / "tests" / "sub").mkdir(parents=True)
@@ -183,15 +185,24 @@ def test_runner_config_reads_tracks_configs_and_ancestor_conftest(
         tmp_path, "packages/demo/tests/sub/test_a.py", package=pkg
     )
     assert "pytest.toml" in present
-    assert "packages/demo/workshop.toml" in present
-    assert "packages/demo/pyproject.toml" in present
+    assert "packages/demo/workshop.toml" not in present
+    assert "packages/demo/pyproject.toml" not in present
     assert "packages/demo/tests/conftest.py" in present
     assert ".coveragerc" in absent
     assert "conftest.py" in absent
     assert "packages/demo/tests/sub/conftest.py" in absent
 
+    pieces, piece_absent = _runner.runner_config_pieces(
+        tmp_path,
+        package=pkg,
+        digesters=workspace_piece_digesters(tmp_path),
+    )
+    assert ("packages/demo/workshop.toml", "depends") in pieces
+    assert ("packages/demo/pyproject.toml", "dependency-names") in pieces
+    assert "workshop.toml" in piece_absent
+
     # Creating a new ancestor conftest.py immediately invalidates the read-set.
-    rs = ItemReadSet(files=present, absent=absent)
+    rs = ItemReadSet(files=present, absent=absent, pieces=pieces)
     assert item_read_set_matches(rs, tmp_path) == (True, "")
     (pkg_dir / "tests" / "sub" / "conftest.py").write_text("# new\n")
     assert item_read_set_matches(rs, tmp_path) == (

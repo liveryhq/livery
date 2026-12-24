@@ -730,3 +730,194 @@ def test_repository_graph_locate_partition_cycles_and_reach(tmp_path: Path) -> N
     dup = node_id("packages/base", PART_SOURCE)
     assert dup in graph.reach([dup, dup], purpose="build")
     assert graph.readers(()) == frozenset()
+
+
+def test_test_harness_node_isolates_from_source_and_downstream(tmp_path: Path) -> None:
+    """test-harness files reach :tests without tainting :source or downstream builds."""
+    harness_pkg = Package(
+        tmp_path / "packages" / "guard",
+        "packages/guard",
+        "pkg-guard",
+        (),
+    )
+    app_pkg = Package(
+        tmp_path / "packages" / "app",
+        "packages/app",
+        "pkg-app",
+        (Edge("packages/guard", "runtime", ""),),
+    )
+    graph = build_repository_graph(
+        tmp_path,
+        (harness_pkg, app_pkg),
+        part_rules={
+            "packages/guard": (
+                PartRule(
+                    part=PART_TEST_HARNESS,
+                    patterns=("src/guard/_hook.py",),
+                    precedence=25,
+                ),
+            )
+        },
+        harness_map=None,
+    )
+    assert graph.locate("packages/guard/src/guard/_hook.py") == node_id(
+        "packages/guard", PART_TEST_HARNESS
+    )
+    harness_nid = node_id("packages/guard", PART_TEST_HARNESS)
+    assert node_id("packages/guard", PART_TESTS) in graph.readers(
+        [harness_nid], purpose="test"
+    )
+    assert node_id("packages/app", PART_TESTS) in graph.readers(
+        [harness_nid], purpose="test"
+    )
+    assert node_id("packages/guard", PART_SOURCE) not in graph.readers(
+        [harness_nid], purpose="build"
+    )
+    assert node_id("packages/app", PART_SOURCE) not in graph.readers(
+        [harness_nid], purpose="build"
+    )
+
+
+def test_cold_narrow_package_tests_narrows_and_fails_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """cold_narrow_package_tests selects only tests importing tainted module roots."""
+    from types import SimpleNamespace
+
+    from livery.workshop import _queries
+    from livery.workshop._graph import cold_narrow_package_tests
+
+    root = tmp_path / "ws"
+    dep_dir = root / "packages" / "dep"
+    app_dir = root / "packages" / "app"
+    tests_dir = app_dir / "tests"
+    tests_dir.mkdir(parents=True)
+    dep_dir.mkdir(parents=True)
+    (tests_dir / "test_uses.py").write_text("import acme.dep\n", encoding="utf-8")
+    (tests_dir / "test_via_helper.py").write_text(
+        "import app_helper\n", encoding="utf-8"
+    )
+    (tests_dir / "app_helper.py").write_text(
+        "from acme.dep import x\n", encoding="utf-8"
+    )
+    (tests_dir / "test_clean.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+
+    pkg_dep = Package(dep_dir, "packages/dep", "acme-dep", ())
+    pkg_app = Package(
+        app_dir,
+        "packages/app",
+        "acme-app",
+        (Edge("packages/dep", "test", ""),),
+    )
+    refs = (
+        SimpleNamespace(
+            path="packages/app/tests/test_uses.py",
+            module="",
+            references=(SimpleNamespace(name="acme.dep"),),
+        ),
+        SimpleNamespace(
+            path="packages/app/tests/test_via_helper.py",
+            module="",
+            references=(SimpleNamespace(name="app_helper"),),
+        ),
+        SimpleNamespace(
+            path="packages/app/tests/app_helper.py",
+            module="",
+            references=(SimpleNamespace(name="acme.dep.x"),),
+        ),
+        SimpleNamespace(
+            path="packages/app/tests/test_clean.py",
+            module="",
+            references=(),
+        ),
+    )
+
+    def _fake_answer(target: object, query: object) -> object:
+        if query is _queries.MODULE_ROOTS:
+            return ("acme.dep",)
+        if query is _queries.REFERENCES:
+            return refs
+        return ()
+
+    monkeypatch.setattr(_queries, "answer", _fake_answer)
+    assert cold_narrow_package_tests(
+        root, pkg_app, (pkg_dep, pkg_app), {"packages/dep"}
+    ) == (
+        "packages/app/tests/test_uses.py",
+        "packages/app/tests/test_via_helper.py",
+    )
+    assert cold_narrow_package_tests(root, pkg_app, (pkg_dep, pkg_app), set()) == ()
+
+    # Missing reference fails open to None.
+    monkeypatch.setattr(
+        _queries,
+        "answer",
+        lambda _t, q: ("acme.dep",) if q is _queries.MODULE_ROOTS else refs[:1],
+    )
+    assert (
+        cold_narrow_package_tests(root, pkg_app, (pkg_dep, pkg_app), {"packages/dep"})
+        is None
+    )
+
+
+def test_affected_from_paths_interface_packages_narrowing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Private source edits omit downstream consumers from Scope.interface_packages."""
+    from livery.workshop import _footprint, _steps
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    _packages(root)
+    (root / "packages" / "core" / "mod.iface").write_text(
+        "API=1\nIMPL=1\n", encoding="utf-8"
+    )
+    _git(root, "init", "-b", "main")
+    _git(root, "config", "user.name", "Test")
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "init")
+
+    def _iface_digester(_r: Path, _p: str, _k: str, content: bytes) -> str:
+        api = [ln for ln in content.splitlines() if ln.startswith(b"API=")]
+        return b"\n".join(api).hex()
+
+    monkeypatch.setattr(
+        _footprint,
+        "workspace_piece_digesters",
+        lambda _r: {".iface": _iface_digester},
+    )
+    fake_rec = _steps.StepRecord(
+        step="tc",
+        phase="typecheck",
+        run=lambda _c: None,
+        extension="fake",
+        dependency_surface="interface",
+    )
+    monkeypatch.setattr(_steps, "steps_by_name", lambda: {"typecheck.tc": fake_rec})
+
+    # Private implementation change keeps interface digest identical -> narrowed.
+    (root / "packages" / "core" / "mod.iface").write_text(
+        "API=1\nIMPL=2\n", encoding="utf-8"
+    )
+    scope = affected_from_paths(
+        root, discover_packages(root), ["packages/core/mod.iface"], before="HEAD"
+    )
+    assert scope is not None
+    assert [p.path for p in scope.packages] == [
+        "packages/core",
+        "packages/mid",
+        "packages/top",
+    ]
+    assert scope.interface_packages is not None
+    assert [p.path for p in scope.interface_packages] == ["packages/core"]
+
+    # Public API change moves interface digest -> full closure.
+    (root / "packages" / "core" / "mod.iface").write_text(
+        "API=2\nIMPL=2\n", encoding="utf-8"
+    )
+    scope_pub = affected_from_paths(
+        root, discover_packages(root), ["packages/core/mod.iface"], before="HEAD"
+    )
+    assert scope_pub is not None
+    assert scope_pub.interface_packages is None

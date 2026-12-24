@@ -1172,7 +1172,70 @@ def _selected_items_for_leg(
             if why:
                 selected.update(selectable)
             else:
-                selected.update(sel.selected)
+                sel_items = list(sel.selected)
+                if changed_paths and sel_items:
+                    cold_by_suite: dict[str, list[str]] = {}
+                    for item in sel_items:
+                        if sel.reasons.get(item) == "no row":
+                            owner = ""
+                            for s in suites:
+                                if item.startswith(s.path + "/") and len(s.path) > len(
+                                    owner
+                                ):
+                                    owner = s.path
+                            if owner and owner != "tests":
+                                cold_by_suite.setdefault(owner, []).append(item)
+                    if cold_by_suite:
+                        from livery.workshop._graph import cold_narrow_package_tests
+
+                        member_pkgs = tuple(s for s in suites if s.path != "tests")
+                        direct_changed: set[str] = set()
+                        for cp in changed_paths:
+                            for s in member_pkgs:
+                                if cp.startswith(s.path + "/"):
+                                    direct_changed.add(s.path)
+                                    break
+                        source_deps: dict[str, set[str]] = {
+                            s.path: set() for s in member_pkgs
+                        }
+                        for s in member_pkgs:
+                            for e in s.depends:
+                                if e.kind != "test" and not e.kind.startswith("extra:"):
+                                    source_deps.setdefault(e.path, set()).add(s.path)
+                        source_tainted = set(direct_changed)
+                        frontier = list(direct_changed)
+                        while frontier:
+                            for consumer in source_deps.get(frontier.pop(), ()):
+                                if consumer not in source_tainted:
+                                    source_tainted.add(consumer)
+                                    frontier.append(consumer)
+                        if source_tainted:
+                            drop_cold: set[str] = set()
+                            for owner, cold_items in cold_by_suite.items():
+                                if owner in direct_changed or owner in source_tainted:
+                                    continue
+                                owner_pkg = suite_by_path.get(owner)
+                                if owner_pkg is None:
+                                    continue
+                                direct_tainted = {
+                                    e.path
+                                    for e in owner_pkg.depends
+                                    if (e.kind == "test" or e.kind.startswith("extra:"))
+                                    and e.path in source_tainted
+                                }
+                                if not direct_tainted:
+                                    continue
+                                narrowed = cold_narrow_package_tests(
+                                    root, owner_pkg, member_pkgs, direct_tainted
+                                )
+                                if narrowed is not None:
+                                    kept_set = set(narrowed)
+                                    for item in cold_items:
+                                        if item not in kept_set:
+                                            drop_cold.add(item)
+                            if drop_cold:
+                                sel_items = [i for i in sel_items if i not in drop_cold]
+                selected.update(sel_items)
                 for item in sel.skipped:
                     if item in sel.fingerprints:
                         skipped_fps[item] = sel.fingerprints[item]

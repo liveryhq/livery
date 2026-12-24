@@ -32,6 +32,7 @@ source = [
 [queries]
 executables = "livery.extensions.astro._answers:executables"
 "graph.manifest-edges" = "livery.extensions.astro._answers:manifest_edges"
+"graph.piece-digesters" = "livery.extensions.astro._answers:piece_digesters"
 
 [queries.editor-extensions]
 value = ["astro-build.astro-vscode"]

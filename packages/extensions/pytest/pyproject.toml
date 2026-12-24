@@ -65,6 +65,9 @@ livery-extensions-pytest-contexts = "livery.extensions.pytest._contexts"
 livery-extensions-pytest-guard = "livery.extensions.pytest._guard"
 livery-extensions-pytest-layout = "livery.extensions.pytest._layout"
 
+[project.entry-points."livery.test_harness"]
+observer = "livery.extensions.pytest._observer"
+
 [tool.uv.build-backend]
 # PEP 420 namespace: the importable package is livery.extensions.pytest and
 # there is no livery/__init__.py anywhere in this repository.

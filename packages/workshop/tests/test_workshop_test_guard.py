@@ -342,3 +342,36 @@ def test_registries_a_test_loaded_itself_go_back_as_a_process_starts(
         "-p", "no:cacheprovider", f"--basetemp={base}"
     )
     result.assert_outcomes(passed=2)
+
+
+def test_mount_reset_only_touches_imported_mount_modules(
+    pytester: pytest.Pytester,
+) -> None:
+    """Importing one MOUNT_MODULES entry never eagerly imports the other four."""
+    pytester.makepyfile(
+        """
+        import sys
+
+        def test_import_only_steps():
+            import livery.workshop._steps as _steps
+            assert _steps is not None
+
+        def test_other_mount_modules_stay_unimported():
+            unimported = [
+                name
+                for name in (
+                    "livery.workshop._destinations",
+                    "livery.workshop._extensions",
+                    "livery.workshop._registries",
+                    "livery.workshop._triggers",
+                )
+                if name in sys.modules
+            ]
+            assert unimported == []
+        """
+    )
+    base = pytester.path / "basetemp"
+    result = pytester.runpytest_subprocess(
+        "-p", "no:cacheprovider", f"--basetemp={base}"
+    )
+    result.assert_outcomes(passed=2)

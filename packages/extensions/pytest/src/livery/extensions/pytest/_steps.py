@@ -137,6 +137,9 @@ def judge_test(ctx: PhaseContext) -> None:
             if not suite.test_routes:
                 continue
             named = ctx.tests.get(suite.path)
+            if suite.path in ctx.tests and not named:
+                omitted.add(suite.path)
+                continue
             base = tuple(sorted(named)) if named else _collected(suite)
             kept, skipped = filter_routed_files(ctx, suite, base, announce=True)
             if skipped and not kept:
@@ -157,6 +160,14 @@ def judge_test(ctx: PhaseContext) -> None:
                 **{k: v for k, v in ctx.tests.items() if k not in omitted},
                 **{p.path: routed[p.path] for p in packages if p.path in routed},
             }
+        else:
+            empty_sel = [
+                p.path for p in group if p.path in ctx.tests and not ctx.tests[p.path]
+            ]
+            if empty_sel:
+                record_target_verdicts(dict.fromkeys(empty_sel, "skipped"))
+                packages = tuple(p for p in group if p.path not in empty_sel)
+                selection = {k: v for k, v in ctx.tests.items() if k not in empty_sel}
         if packages:
             ran_any = True
             run(

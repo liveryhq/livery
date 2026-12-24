@@ -290,12 +290,30 @@ if TYPE_CHECKING:
     from livery.workshop._extensions import root_set as root_set
     from livery.workshop._extensions import shipped_content as shipped_content
     from livery.workshop._extensions import workspace_root as workspace_root
+    from livery.workshop._footprint import (
+        BUILTIN_PIECE_DIGESTERS as BUILTIN_PIECE_DIGESTERS,
+    )
     from livery.workshop._footprint import Footprint as Footprint
     from livery.workshop._footprint import ItemReadSet as ItemReadSet
     from livery.workshop._footprint import PathTable as PathTable
     from livery.workshop._footprint import PieceDigester as PieceDigester
+    from livery.workshop._footprint import (
+        decode_footprint_blob as decode_footprint_blob,
+    )
+    from livery.workshop._footprint import digest_piece as digest_piece
     from livery.workshop._footprint import dir_listing_digest as dir_listing_digest
+    from livery.workshop._footprint import footprint_matches as footprint_matches
+    from livery.workshop._footprint import (
+        footprint_matches_cached as footprint_matches_cached,
+    )
+    from livery.workshop._footprint import inside as inside
+    from livery.workshop._footprint import json_section_digest as json_section_digest
+    from livery.workshop._footprint import normalize_relpath as normalize_relpath
+    from livery.workshop._footprint import toml_section_digest as toml_section_digest
     from livery.workshop._footprint import tracked_repo_paths as tracked_repo_paths
+    from livery.workshop._footprint import (
+        workspace_piece_digesters as workspace_piece_digesters,
+    )
     from livery.workshop._forge_config import ActiveForgeConfig as ActiveForgeConfig
     from livery.workshop._forge_config import ForgeConfigEntry as ForgeConfigEntry
     from livery.workshop._forge_config import (
@@ -356,6 +374,11 @@ if TYPE_CHECKING:
     from livery.workshop._governance import (
         strip_security_warning_banner as strip_security_warning_banner,
     )
+    from livery.workshop._graph import PART_CONFIG as PART_CONFIG
+    from livery.workshop._graph import PART_INTERFACE as PART_INTERFACE
+    from livery.workshop._graph import PART_SOURCE as PART_SOURCE
+    from livery.workshop._graph import PART_TEST_HARNESS as PART_TEST_HARNESS
+    from livery.workshop._graph import PART_TESTS as PART_TESTS
     from livery.workshop._graph import Delta as Delta
     from livery.workshop._graph import ManifestEdge as ManifestEdge
     from livery.workshop._graph import PartRule as PartRule
@@ -364,7 +387,13 @@ if TYPE_CHECKING:
     from livery.workshop._graph import (
         build_repository_graph as build_repository_graph,
     )
+    from livery.workshop._graph import (
+        cold_narrow_package_tests as cold_narrow_package_tests,
+    )
+    from livery.workshop._graph import dependencies_closure as dependencies_closure
+    from livery.workshop._graph import node_id as node_id
     from livery.workshop._graph import order_topologically as order_topologically
+    from livery.workshop._graph import parse_lock_closures as parse_lock_closures
     from livery.workshop._influence import Changes as Changes
     from livery.workshop._invoke import run_batched as run_batched
     from livery.workshop._isolated import (
@@ -801,6 +830,7 @@ __all__ = [
     "AGENT",
     "AUDIT_VERDICT_REF",
     "BALANCE_PROPOSALS",
+    "BUILTIN_PIECE_DIGESTERS",
     "CHANGE_SEND",
     "COMPILE_COMMANDS",
     "CONTRACT",
@@ -844,6 +874,11 @@ __all__ = [
     "ONE",
     "PACKAGE",
     "PACKAGES",
+    "PART_CONFIG",
+    "PART_INTERFACE",
+    "PART_SOURCE",
+    "PART_TESTS",
+    "PART_TEST_HARNESS",
     "PATHS",
     "PROVED_FAMILY",
     "PROVED_PARTS",
@@ -992,6 +1027,7 @@ __all__ = [
     "clear_ratchet_series",
     "closure",
     "coding_agent",
+    "cold_narrow_package_tests",
     "collected",
     "compiled_watch_paths",
     "configure_ci_git_push_token",
@@ -1006,11 +1042,14 @@ __all__ = [
     "declaration",
     "declare_edge",
     "declared_variables",
+    "decode_footprint_blob",
+    "dependencies_closure",
     "dependencies_cooldown",
     "dependencies_exclude_newer_allow",
     "deploy_destinations",
     "derive_version",
     "detect_item_escapes",
+    "digest_piece",
     "dir_listing_digest",
     "discover_packages",
     "discover_release",
@@ -1032,6 +1071,8 @@ __all__ = [
     "flaky_failing_units",
     "follow",
     "follow_run",
+    "footprint_matches",
+    "footprint_matches_cached",
     "forge_kind",
     "forge_repository",
     "forge_shard_row",
@@ -1050,6 +1091,7 @@ __all__ = [
     "head_tree_id",
     "holds_runtime_language",
     "index_target",
+    "inside",
     "installed_declaration",
     "installed_extensions",
     "is_degradable_run",
@@ -1064,6 +1106,7 @@ __all__ = [
     "isolated_test",
     "item_read_set_matches",
     "item_selection_disabled",
+    "json_section_digest",
     "latest_released",
     "launch_shell",
     "leave_leg_file",
@@ -1089,6 +1132,8 @@ __all__ = [
     "native_tool_versions_for",
     "nearest_extensions",
     "neighbours",
+    "node_id",
+    "normalize_relpath",
     "optional_check_legs",
     "optional_runners",
     "order_topologically",
@@ -1103,6 +1148,7 @@ __all__ = [
     "package_test_route_runners",
     "parse_degraded_runners",
     "parse_duration",
+    "parse_lock_closures",
     "parse_release_manifest",
     "partition",
     "place_secret",
@@ -1223,6 +1269,7 @@ __all__ = [
     "this_forge",
     "this_host",
     "this_repository",
+    "toml_section_digest",
     "tool_receipts",
     "tracked_repo_paths",
     "trigger_runs",
@@ -1244,6 +1291,7 @@ __all__ = [
     "version_files",
     "wait_for_reset",
     "within_semver_caret",
+    "workspace_piece_digesters",
     "workspace_root",
     "workspace_suite",
     "workspace_variables",
@@ -1464,6 +1512,25 @@ _EXPORTS: dict[str, str] = {
     "deploy_destinations": "livery.workshop._destinations",
     "derive_version": "livery.workshop._versions",
     "detect_item_escapes": "livery.workshop._proved",
+    "BUILTIN_PIECE_DIGESTERS": "livery.workshop._footprint",
+    "decode_footprint_blob": "livery.workshop._footprint",
+    "digest_piece": "livery.workshop._footprint",
+    "footprint_matches": "livery.workshop._footprint",
+    "footprint_matches_cached": "livery.workshop._footprint",
+    "inside": "livery.workshop._footprint",
+    "json_section_digest": "livery.workshop._footprint",
+    "normalize_relpath": "livery.workshop._footprint",
+    "toml_section_digest": "livery.workshop._footprint",
+    "workspace_piece_digesters": "livery.workshop._footprint",
+    "PART_CONFIG": "livery.workshop._graph",
+    "PART_INTERFACE": "livery.workshop._graph",
+    "PART_SOURCE": "livery.workshop._graph",
+    "PART_TEST_HARNESS": "livery.workshop._graph",
+    "PART_TESTS": "livery.workshop._graph",
+    "cold_narrow_package_tests": "livery.workshop._graph",
+    "dependencies_closure": "livery.workshop._graph",
+    "node_id": "livery.workshop._graph",
+    "parse_lock_closures": "livery.workshop._graph",
     "dir_listing_digest": "livery.workshop._footprint",
     "tracked_repo_paths": "livery.workshop._footprint",
     "discover_packages": "livery.workshop._packages",

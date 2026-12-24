@@ -8,8 +8,11 @@ from livery.extensions.rust import _manifest
 from livery.extensions.rust._cargo_registry import CargoSparseRegistry
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from pathlib import Path
+
     from livery.forge import Registry
-    from livery.workshop import Package
+    from livery.workshop import Package, PieceDigester
 
 #: The ecosystem a Rust crate is released to, matching ``[registries.cargo]``.
 ECOSYSTEM = "cargo"
@@ -66,3 +69,14 @@ def registry(package: Package) -> Registry | None:
         for target in chosen
     ]
     return probes[0] if len(probes) == 1 else CompositeRegistry(probes)
+
+
+def piece_digesters(root: Path) -> Mapping[str, PieceDigester]:
+    """Answer ``graph.piece-digesters`` for ``Cargo.toml`` and ``Cargo.lock``."""
+    from livery.extensions.rust import _lock
+
+    del root
+    return {
+        "Cargo.toml": _lock.digest_cargo_toml_piece,
+        "Cargo.lock": _lock.digest_cargo_lock_piece,
+    }

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         ManifestEdge,
         Package,
         PartRule,
+        PieceDigester,
         RequirementWriter,
         SourceReferences,
         SubTarget,
@@ -273,6 +274,13 @@ def part_rules(package: Package) -> tuple[PartRule, ...]:
 def subtargets(package: Package) -> tuple[SubTarget, ...]:
     """Plugin sub-targets autodetected from ``[project.entry-points]``."""
     return _backend.subtargets(package)
+
+
+def piece_digesters(root: Path) -> Mapping[str, PieceDigester]:
+    """Answer ``graph.piece-digesters`` for Python manifests, locks, and sources."""
+    from livery.extensions.python import _pieces
+
+    return _pieces.piece_digesters(root)
 
 
 def plugin_reaches(

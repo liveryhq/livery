@@ -471,3 +471,306 @@ def test_inside_and_footprint_matches(tmp_path: Path) -> None:
     ) == (True, "")
     blob = encode_footprints_v2({"t::unrec": Footprint(unrecorded=True)})
     assert decode_footprints_v2(blob)["t::unrec"].unrecorded is True
+
+
+def test_builtin_piece_digesters_and_section_helpers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.workshop._footprint import (
+        BUILTIN_PIECE_DIGESTERS,
+        digest_toolroom_lock_piece,
+        digest_workshop_toml_piece,
+        json_section_digest,
+        toml_section_digest,
+        workspace_piece_digesters,
+    )
+
+    assert "workshop.toml" in BUILTIN_PIECE_DIGESTERS
+    assert "toolroom.lock" in BUILTIN_PIECE_DIGESTERS
+
+    # TOML section digest: present, absent, nested dotted key, and invalid TOML.
+    t1 = b'[workspace]\npackage-roots = ["packages"]\n[destinations]\nfoo = "bar"\n'
+    t2 = b'[workspace]\npackage-roots = ["packages"]\n[destinations]\nfoo = "baz"\n'
+    t3 = b'[workspace]\npackage-roots = ["apps"]\n[destinations]\nfoo = "bar"\n'
+    assert toml_section_digest(t1, "workspace.package-roots") == toml_section_digest(
+        t2, "workspace.package-roots"
+    )
+    assert toml_section_digest(t1, "workspace.package-roots") != toml_section_digest(
+        t3, "workspace.package-roots"
+    )
+    assert toml_section_digest(t1, "missing.key") == toml_section_digest(
+        t2, "missing.key"
+    )
+    assert toml_section_digest(b"bad = [toml", "workspace") == _sha(b"bad = [toml")
+    # Non-mapping intermediate stops cleanly as absent.
+    assert toml_section_digest(b"a = 1\n", "a.b") == toml_section_digest(b"", "a.b")
+
+    # JSON section digest: present, absent, invalid JSON, non-mapping JSON.
+    j1 = b'{"scripts": {"build": "vite"}, "version": "1.0.0"}'
+    j2 = b'{"scripts": {"build": "vite"}, "version": "2.0.0"}'
+    j3 = b'{"scripts": {"build": "astro"}, "version": "1.0.0"}'
+    assert json_section_digest(j1, "scripts") == json_section_digest(j2, "scripts")
+    assert json_section_digest(j1, "scripts") != json_section_digest(j3, "scripts")
+    assert json_section_digest(j1, "missing") == json_section_digest(j2, "missing")
+    assert json_section_digest(b"{bad", "scripts") == _sha(b"{bad")
+    assert json_section_digest(b"[1, 2]", "scripts") == _sha(b"[1, 2]")
+
+    # workshop.toml#depends strips release floor bumps while catching kind/path edits.
+    w1 = (
+        b'name = "a"\n[[depends]]\npath = "packages/b"\n'
+        b'kind = "runtime"\nfloor = "0.1.0"\n'
+    )
+    w2 = (
+        b'name = "a"\n[[depends]]\npath = "packages/b"\n'
+        b'kind = "runtime"\nfloor = "0.2.0"\n'
+    )
+    w3 = (
+        b'name = "a"\n[[depends]]\npath = "packages/b"\n'
+        b'kind = "test"\nfloor = "0.2.0"\n'
+    )
+    w_no_dep = b'name = "a"\n'
+    w_scalar = b'depends = "raw"\n'
+    assert digest_workshop_toml_piece(
+        tmp_path, "packages/a/workshop.toml", "depends", w1
+    ) == digest_workshop_toml_piece(tmp_path, "packages/a/workshop.toml", "depends", w2)
+    assert digest_workshop_toml_piece(
+        tmp_path, "packages/a/workshop.toml", "depends", w2
+    ) != digest_workshop_toml_piece(tmp_path, "packages/a/workshop.toml", "depends", w3)
+    assert digest_workshop_toml_piece(
+        tmp_path, "packages/a/workshop.toml", "depends", w_no_dep
+    ) != digest_workshop_toml_piece(tmp_path, "packages/a/workshop.toml", "depends", w1)
+    assert digest_workshop_toml_piece(
+        tmp_path, "packages/a/workshop.toml", "depends", w_scalar
+    ) != digest_workshop_toml_piece(
+        tmp_path, "packages/a/workshop.toml", "depends", w_no_dep
+    )
+    assert digest_workshop_toml_piece(
+        tmp_path, "packages/a/workshop.toml", "depends", b"bad = [toml"
+    ) == _sha(b"bad = [toml")
+    assert digest_workshop_toml_piece(
+        tmp_path, "workshop.toml", "workspace.package-roots", t1
+    ) == digest_workshop_toml_piece(
+        tmp_path, "workshop.toml", "workspace.package-roots", t2
+    )
+
+    # toolroom.lock#<tool> isolates per-tool entries.
+    l1 = (
+        b'schema = 1\n[tools.ruff]\nversion = "0.9.0"\n[tools.mypy]\nversion = "1.14"\n'
+    )
+    l2 = (
+        b'schema = 1\n[tools.ruff]\nversion = "0.9.0"\n[tools.mypy]\nversion = "1.15"\n'
+    )
+    l3 = (
+        b"schema = 1\n"
+        b'[tools.ruff]\nversion = "0.10.0"\n'
+        b'[tools.mypy]\nversion = "1.15"\n'
+    )
+    assert digest_toolroom_lock_piece(
+        tmp_path, "toolroom.lock", "ruff", l1
+    ) == digest_toolroom_lock_piece(tmp_path, "toolroom.lock", "ruff", l2)
+    assert digest_toolroom_lock_piece(
+        tmp_path, "toolroom.lock", "ruff", l2
+    ) != digest_toolroom_lock_piece(tmp_path, "toolroom.lock", "ruff", l3)
+    assert digest_toolroom_lock_piece(
+        tmp_path, "toolroom.lock", "absent_tool", l1
+    ) == digest_toolroom_lock_piece(tmp_path, "toolroom.lock", "absent_tool", l2)
+    assert digest_toolroom_lock_piece(
+        tmp_path, "toolroom.lock", "tools.ruff", l1
+    ) == digest_toolroom_lock_piece(tmp_path, "toolroom.lock", "tools.ruff", l2)
+    assert digest_toolroom_lock_piece(
+        tmp_path, "toolroom.lock", "ruff", b"bad = [toml"
+    ) == _sha(b"bad = [toml")
+
+    # workspace_piece_digesters includes built-ins and merges query answers safely.
+    ws_map = workspace_piece_digesters(tmp_path)
+    assert "workshop.toml" in ws_map
+    (tmp_path / "workshop.toml").write_text("[workspace]\n", encoding="utf-8")
+    from livery.workshop import _queries
+
+    monkeypatch.setattr(
+        _queries, "answer", lambda _r, _q: {".custom": lambda _r, _p, _k, _c: "ok"}
+    )
+    assert ".custom" in workspace_piece_digesters(tmp_path)
+
+    def _boom(_r: Path, _q: object) -> object:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(_queries, "answer", _boom)
+    assert "workshop.toml" in workspace_piece_digesters(tmp_path)
+
+
+def test_affected_recorded_items_and_dependency_surface_interface(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Piece-scoped footprints ignore unrelated root edits and floor bumps."""
+    from livery.workshop import _proved
+    from livery.workshop._footprint import (
+        digest_workshop_toml_piece,
+        encode_footprints_v2,
+    )
+    from livery.workshop._packages import Edge, Package
+    from livery.workshop._phases import PhaseContext
+    from livery.workshop._steps import StepRecord, members_for_step
+
+    root = tmp_path / "repo"
+    (root / "packages" / "base").mkdir(parents=True)
+    (root / "packages" / "app").mkdir(parents=True)
+    root_wt = root / "workshop.toml"
+    root_wt.write_text(
+        '[workspace]\npackage-roots = ["packages"]\n[destinations]\nalpha = "v1"\n',
+        encoding="utf-8",
+    )
+    app_wt = root / "packages" / "app" / "workshop.toml"
+    app_wt.write_text(
+        'name = "app"\n[[depends]]\npath = "packages/base"\n'
+        'kind = "runtime"\nfloor = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    base_src = root / "packages" / "base" / "mod.iface"
+    base_src.write_text("API=v1\nIMPL=v1\n", encoding="utf-8")
+
+    # Build a Footprint with piece-scoped root workshop.toml and app/workshop.toml.
+    fp = Footprint(
+        pieces={
+            ("workshop.toml", "workspace.package-roots"): digest_workshop_toml_piece(
+                root, "workshop.toml", "workspace.package-roots", root_wt.read_bytes()
+            ),
+            ("packages/app/workshop.toml", "depends"): digest_workshop_toml_piece(
+                root, "packages/app/workshop.toml", "depends", app_wt.read_bytes()
+            ),
+        }
+    )
+    # Verify both v1 and compact v2 decode identically via decode_footprint_blob.
+    assert decode_footprint_blob(fp.to_compact_dict()) == fp
+    assert decode_footprints_v2(encode_footprints_v2({"t": fp})) == {"t": fp}
+
+    # Edit unrelated [destinations] in root workshop.toml and bump floor in app.
+    bare_origin = tmp_path / "origin.git"
+    bare_origin.mkdir()
+    git.run(bare_origin, "init", "--bare", "-b", "main")
+    store_root = tmp_path / "store"
+    store_root.mkdir()
+    git.run(store_root, "init", "-b", "main")
+    git.run(store_root, "config", "user.name", "Test")
+    git.run(store_root, "config", "user.email", "test@example.com")
+    git.run(store_root, "remote", "add", "origin", str(bare_origin))
+    (store_root / "README").write_text("seed\n", encoding="utf-8")
+    git.run(store_root, "add", ".")
+    git.run(store_root, "commit", "-m", "seed")
+    git.run(store_root, "push", "-u", "origin", "main")
+    from livery.workshop._ci_context import state_store
+
+    store = state_store(store_root)
+    plat = _proved.Platform(os="linux", image="", python="3.14")
+    obs = _proved.Observation(
+        step="test.pytest",
+        target="packages/app/tests/test_app.py",
+        verdict="green",
+        fingerprint="f1",
+        platform=plat,
+        run="1",
+        sha=git.head_sha(store_root),
+        branch="main",
+        read_set=fp,
+    )
+    assert (
+        _proved.write_observations(
+            store_root, [obs], base=_proved.MAIN, leg="linux", store=store
+        )
+        == ""
+    )
+
+    root_wt.write_text(
+        '[workspace]\npackage-roots = ["packages"]\n[destinations]\nalpha = "v2"\n',
+        encoding="utf-8",
+    )
+    app_wt.write_text(
+        'name = "app"\n[[depends]]\npath = "packages/base"\n'
+        'kind = "runtime"\nfloor = "0.2.0"\n',
+        encoding="utf-8",
+    )
+    assert footprint_matches(
+        fp,
+        root,
+        digesters={"workshop.toml": digest_workshop_toml_piece},
+    ) == (True, "")
+
+    # Verify affected_recorded_items skips the item when only unrelated sections move.
+    hit_none, why_none = _proved.affected_recorded_items(
+        root,
+        ["workshop.toml", "packages/app/workshop.toml"],
+        store=store,
+        bases=(_proved.MAIN,),
+        legs=("linux",),
+    )
+    assert why_none == ""
+    assert hit_none == {}
+
+    # Adding a new dependency edge wakes the recorded item immediately.
+    app_wt.write_text(
+        'name = "app"\n'
+        '[[depends]]\npath = "packages/base"\nkind = "runtime"\nfloor = "0.2.0"\n'
+        '[[depends]]\npath = "packages/other"\nkind = "runtime"\nfloor = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    hit_edge, why_edge = _proved.affected_recorded_items(
+        root,
+        ["packages/app/workshop.toml"],
+        store=store,
+        bases=(_proved.MAIN,),
+        legs=("linux",),
+    )
+    assert why_edge == ""
+    assert hit_edge == {"test.pytest": ("packages/app/tests/test_app.py",)}
+
+    # dependency-surface = "interface": private impl change keeps step_fingerprint
+    # identical, while API surface change moves it.
+    def _iface_digester(_r: Path, _p: str, _k: str, content: bytes) -> str:
+        api_lines = [line for line in content.splitlines() if line.startswith(b"API=")]
+        return _sha(b"\n".join(api_lines))
+
+    monkeypatch.setattr(
+        _proved,
+        "workspace_piece_digesters",
+        lambda _r: {".iface": _iface_digester},
+    )
+    pkg_base = Package(root / "packages" / "base", "packages/base", "base", ())
+    pkg_app = Package(
+        root / "packages" / "app",
+        "packages/app",
+        "app",
+        (Edge("packages/base", "runtime", "0.1.0"),),
+    )
+    rec_iface = StepRecord(
+        step="tc",
+        phase="typecheck",
+        run=lambda _c: None,
+        extension="fake",
+        dependency_surface="interface",
+    )
+    rec_src = StepRecord(
+        step="tc",
+        phase="typecheck",
+        run=lambda _c: None,
+        extension="fake",
+        dependency_surface="source",
+    )
+    ctx = PhaseContext(
+        phase="typecheck",
+        root=root,
+        packages=(pkg_base, pkg_app),
+        subset=(pkg_base, pkg_app),
+        interface_subset=(pkg_base,),
+    )
+    assert members_for_step(ctx, rec_iface) == (pkg_base,)
+    assert members_for_step(ctx, rec_src) == (pkg_base, pkg_app)
+
+    fp_before_iface = _proved.step_fingerprint(rec_iface, ctx, "packages/app")
+    fp_before_src = _proved.step_fingerprint(rec_src, ctx, "packages/app")
+    base_src.write_text("API=v1\nIMPL=v2\n", encoding="utf-8")
+    fp_priv_iface = _proved.step_fingerprint(rec_iface, ctx, "packages/app")
+    fp_priv_src = _proved.step_fingerprint(rec_src, ctx, "packages/app")
+    assert fp_priv_iface == fp_before_iface
+    assert fp_priv_src != fp_before_src
+    base_src.write_text("API=v2\nIMPL=v2\n", encoding="utf-8")
+    assert _proved.step_fingerprint(rec_iface, ctx, "packages/app") != fp_before_iface
