@@ -817,3 +817,95 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
         )
     )
     assert set(cast("list[str]", provided["changed"])) == {"conanfile.py"}
+
+
+def test_cmake_conan_environment_linux_sets_and_mounts_pip_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux container env creates PIP_CACHE_DIR, passes it, and mounts externals."""
+    from livery.toolroom.env import Home
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["nanobind"]\n',
+        encoding="utf-8",
+    )
+    home = Home(tmp_path / "toolroom")
+    provider = tmp_path / "provider" / "conan_provider.cmake"
+    provider.parent.mkdir(parents=True)
+    provider.write_text("# provider\n", encoding="utf-8")
+    conan_home = tmp_path / "conan-home"
+    monkeypatch.setattr("livery.workshop.store_home", lambda: home)
+    monkeypatch.setenv("CONAN_HOME", str(conan_home))
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    # Default PIP_CACHE_DIR under home.root/pip is deduplicated under home.root mount.
+    monkeypatch.delenv("PIP_CACHE_DIR", raising=False)
+    env_default = _consumer.cmake_conan_environment(
+        root,
+        tools_fn=lambda _r: (str(provider), str(tmp_path / "bin"), ""),
+        version_fn=lambda _r, _c: "2.35.0",
+    )
+    default_pip = home.root / "pip"
+    assert default_pip.is_dir()
+    assert env_default["PIP_CACHE_DIR"] == str(default_pip)
+    assert "PIP_CACHE_DIR" in env_default["CIBW_ENVIRONMENT_PASS_LINUX"].split()
+    assert f"-v {home.root}:{home.root}" in env_default["CIBW_CONTAINER_ENGINE"]
+    assert f"-v {default_pip}:" not in env_default["CIBW_CONTAINER_ENGINE"]
+
+    # Explicit external PIP_CACHE_DIR is created and mounted into Docker.
+    ext_pip = tmp_path / "external-pip-cache"
+    monkeypatch.setenv("PIP_CACHE_DIR", str(ext_pip))
+    env_ext = _consumer.cmake_conan_environment(
+        root,
+        tools_fn=lambda _r: (str(provider), str(tmp_path / "bin"), ""),
+        version_fn=lambda _r, _c: "2.35.0",
+    )
+    assert ext_pip.is_dir()
+    assert env_ext["PIP_CACHE_DIR"] == str(ext_pip)
+    assert f"-v {ext_pip}:{ext_pip}" in env_ext["CIBW_CONTAINER_ENGINE"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="container_conan_install runs in a Linux container"
+)
+def test_container_conan_install_chowns_pip_cache_when_set(tmp_path: Path) -> None:
+    """The Linux install command returns PIP_CACHE_DIR ownership when set."""
+    import subprocess
+
+    line = _consumer.container_conan_install("2.35.0")
+    assert "PIP_CACHE_DIR" in line
+    # Execute just the chown guard fragment with stand-in stat/chown tools.
+    prefix = "ninja && "
+    suffix = " && ln -sf"
+    guard = line[line.index(prefix) + len(prefix) : line.index(suffix)]
+    assert 'chown -R "$(stat -c %u:%g "$PIP_CACHE_DIR")" "$PIP_CACHE_DIR"' in guard
+
+    stand_ins = tmp_path / "bin"
+    stand_ins.mkdir()
+    said = tmp_path / "said"
+    for name, body in (
+        ("stat", "echo 1001:118"),
+        ("chown", f'echo "chown $*" >> "{said}"'),
+    ):
+        script = stand_ins / name
+        script.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        script.chmod(0o755)
+    path = os.pathsep.join((str(stand_ins), "/usr/bin", "/bin"))
+
+    # Unset PIP_CACHE_DIR does nothing.
+    subprocess.run(["sh", "-c", guard], env={"PATH": path}, check=True)
+    assert not said.exists()
+
+    # Set PIP_CACHE_DIR pointing to an existing directory chowns it.
+    pip_cache = tmp_path / "pip-cache"
+    pip_cache.mkdir()
+    subprocess.run(
+        ["sh", "-c", guard],
+        env={"PATH": path, "PIP_CACHE_DIR": str(pip_cache)},
+        check=True,
+    )
+    assert said.read_text(encoding="utf-8").splitlines() == [
+        f"chown -R 1001:118 {pip_cache}"
+    ]

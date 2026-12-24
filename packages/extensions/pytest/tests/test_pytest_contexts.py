@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from importlib.metadata import entry_points
+from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import coverage
 import pytest
@@ -150,3 +154,117 @@ def test_pooled_mode_switches_context_once_per_test_file(
 def test_the_plugin_rides_the_pytest11_entry_point() -> None:
     names = {ep.value for ep in entry_points(group="pytest11")}
     assert "livery.extensions.pytest._contexts" in names
+
+
+def test_session_failures_recorded_only_on_controller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pooled session controller writes failing node ids; workers and item mode skip."""
+    _reset_context_state(monkeypatch)
+    monkeypatch.delenv(_contexts.ARMED, raising=False)
+    monkeypatch.delenv(_contexts.DISABLED_IN_ITEM_MODE, raising=False)
+    out = tmp_path / "failures.json"
+
+    # Unarmed: hooks are quiet and write nothing.
+    monkeypatch.delenv(_contexts.SESSION_FAILURES_VARIABLE, raising=False)
+    _contexts.pytest_configure(cast("pytest.Config", SimpleNamespace()))
+    _contexts.pytest_runtest_logreport(
+        cast(
+            "pytest.TestReport",
+            SimpleNamespace(failed=True, nodeid="packages/a/tests/test_a.py::test_1"),
+        )
+    )
+    _contexts.pytest_collectreport(
+        cast(
+            "pytest.CollectReport",
+            SimpleNamespace(failed=True, nodeid="packages/b/tests/test_b.py"),
+        )
+    )
+    _contexts.pytest_sessionfinish(
+        cast("pytest.Session", SimpleNamespace(config=SimpleNamespace())), 1
+    )
+    assert not out.exists()
+
+    # Item mode disables recording even when env var is set.
+    monkeypatch.setenv(_contexts.SESSION_FAILURES_VARIABLE, str(out))
+    monkeypatch.setenv(_contexts.DISABLED_IN_ITEM_MODE, "/tmp/obs.json")
+    _contexts.pytest_runtest_logreport(
+        cast(
+            "pytest.TestReport",
+            SimpleNamespace(failed=True, nodeid="packages/a/tests/test_a.py::test_1"),
+        )
+    )
+    _contexts.pytest_sessionfinish(
+        cast("pytest.Session", SimpleNamespace(config=SimpleNamespace())), 1
+    )
+    assert not out.exists()
+
+    # Armed controller: records failed runtest & collect reports, ignores passed/empty.
+    monkeypatch.delenv(_contexts.DISABLED_IN_ITEM_MODE, raising=False)
+    _contexts._failed_nodeids.add("stale::node")
+    _contexts.pytest_configure(cast("pytest.Config", SimpleNamespace()))
+    assert _contexts._failed_nodeids == set()
+
+    # Worker configure does not clear controller state; worker finish does not write.
+    _contexts.pytest_runtest_logreport(
+        cast(
+            "pytest.TestReport",
+            SimpleNamespace(
+                failed=False, nodeid="packages/a/tests/test_ok.py::test_ok"
+            ),
+        )
+    )
+    _contexts.pytest_runtest_logreport(
+        cast("pytest.TestReport", SimpleNamespace(failed=True, nodeid=""))
+    )
+    _contexts.pytest_runtest_logreport(
+        cast(
+            "pytest.TestReport",
+            SimpleNamespace(
+                failed=True, nodeid="packages/a/tests/test_a.py::test_fail"
+            ),
+        )
+    )
+    _contexts.pytest_collectreport(
+        cast(
+            "pytest.CollectReport",
+            SimpleNamespace(failed=False, nodeid="packages/b/tests/test_ok.py"),
+        )
+    )
+    _contexts.pytest_collectreport(
+        cast(
+            "pytest.CollectReport",
+            SimpleNamespace(failed=True, nodeid="packages/b/tests/test_collect.py"),
+        )
+    )
+    worker_cfg = SimpleNamespace(workerinput={"workerid": "gw0"})
+    _contexts.pytest_configure(cast("pytest.Config", worker_cfg))
+    _contexts.pytest_sessionfinish(
+        cast("pytest.Session", SimpleNamespace(config=worker_cfg)), 1
+    )
+    assert not out.exists()
+
+    _contexts.pytest_sessionfinish(
+        cast("pytest.Session", SimpleNamespace(config=SimpleNamespace())), 1
+    )
+    assert json.loads(out.read_text(encoding="utf-8")) == {
+        "exitstatus": 1,
+        "failed": [
+            "packages/a/tests/test_a.py::test_fail",
+            "packages/b/tests/test_collect.py",
+        ],
+    }
+    assert _contexts._failed_nodeids == set()
+
+    # OSError while writing failures file is silently ignored and state cleared.
+    monkeypatch.setenv(_contexts.SESSION_FAILURES_VARIABLE, str(tmp_path))
+    _contexts.pytest_runtest_logreport(
+        cast(
+            "pytest.TestReport",
+            SimpleNamespace(failed=True, nodeid="packages/c/tests/test_c.py::test_c"),
+        )
+    )
+    _contexts.pytest_sessionfinish(
+        cast("pytest.Session", SimpleNamespace(config=SimpleNamespace())), 1
+    )
+    assert _contexts._failed_nodeids == set()
