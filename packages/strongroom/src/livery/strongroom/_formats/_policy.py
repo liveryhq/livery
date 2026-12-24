@@ -10,9 +10,13 @@ from livery.strongroom._errors import FormatError
 from livery.strongroom._formats._manifest import PROFILES, ProfileName
 
 MutationMode = Literal["write-once", "monotone", "volatile"]
+"""Mutation rule governing updates to refs inside a namespace."""
 MergeMode = Literal["lww", "conflict", "map-union"]
+"""Merge strategy applied when concurrent ref writes race on a namespace."""
 HistoryMode = Literal["full", "window", "none"]
+"""Version-history retention policy for a namespace."""
 DurabilityMode = Literal["full", "os", "none"]
+"""Flush and fsync durability policy applied on store writes."""
 
 MUTATION_MODES: Final[tuple[MutationMode, ...]] = (
     "write-once",

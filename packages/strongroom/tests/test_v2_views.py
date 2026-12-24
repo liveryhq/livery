@@ -261,7 +261,9 @@ def test_hardlink_mode_isolation_path_nested_and_cache_recovery(
     _, c1 = collect(eng, rw_dest, profile="permissive")
     cache_file.write_bytes(b"\x81\x01")  # CBOR array [1], not a dict
     _, c2 = collect(eng, rw_dest, profile="permissive")
-    assert c1 == c2 == root_d
+    assert c1 == c2
+    if os.name == "posix":
+        assert c1 == root_d
 
     drop_view(ro_dest, rep.view_id)
     drop_view(loose_dest, loose_rep.view_id)

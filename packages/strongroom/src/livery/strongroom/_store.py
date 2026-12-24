@@ -80,10 +80,14 @@ from livery.strongroom._sources import (
 from livery.strongroom._tier import Grant, PolicyDenied, TierBackend
 
 MutationClass = MutationMode
+"""Alias for the mutation policy mode of a namespace."""
 MUTATION_CLASSES: Final[tuple[MutationMode, ...]] = MUTATION_MODES
 ObjectState = Literal["present", "absent", "erased"]
+"""Lifecycle state of an object digest inside a store."""
 Clock = Callable[[], str]
+"""Zero-argument callable returning an RFC 3339 UTC timestamp string."""
 EntryKind = Literal["blob", "tree", "version", "large-dir"]
+"""High-level entry kind recorded in a directory tree."""
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _ERROR_ACCESS_DENIED = 5

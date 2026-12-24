@@ -774,7 +774,7 @@ class ObjectEngine:
                 self._midx = None
             alg_dir = self.root / "objects" / self.manifest.algorithm
             if alg_dir.exists():
-                for path in sorted(alg_dir.rglob("*")):
+                for path in sorted(alg_dir.rglob("*"), key=lambda p: p.as_posix()):
                     if not path.is_file() or path.name.endswith(".tombstone"):
                         continue
                     data = read_bytes_retry(path)

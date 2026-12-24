@@ -13,6 +13,7 @@ from livery.strongroom._errors import FormatError
 from livery.strongroom._formats._blake3 import DIGEST_SIZE
 
 SubjectKind = Literal["person", "call", "receipt", "code"]
+"""Identity slot kind carried by a `Subject` record."""
 SUBJECT_KINDS: Final[tuple[SubjectKind, ...]] = ("person", "call", "receipt", "code")
 _TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$")
 

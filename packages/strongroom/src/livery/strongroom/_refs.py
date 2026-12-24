@@ -121,10 +121,12 @@ class RefEngine:
         self._blocks = _EngineBlockStore(engine)
         self.namespaces: dict[str, NamespaceConfig] = {}
         self._batchers: dict[str, _GroupBatcher] = {}
+        self._head_io_locks: dict[str, threading.Lock] = {}
         for name, cfg in namespaces.items():
             validate_name(name, profile="portable")
             self.namespaces[name] = cfg
             self._batchers[name] = _GroupBatcher()
+            self._head_io_locks[name] = threading.Lock()
 
     def _config(self, namespace: str) -> NamespaceConfig:
         cfg = self.namespaces.get(namespace)
@@ -143,9 +145,11 @@ class RefEngine:
         self._config(namespace)
         path = self._head_path(namespace)
         try:
-            text = read_bytes_retry(path).decode("utf-8").strip()
+            with self._head_io_locks[namespace]:
+                raw = read_bytes_retry(path)
         except FileNotFoundError:
             return None
+        text = raw.decode("utf-8").strip()
         if len(text) != DIGEST_SIZE * 2:
             raise FormatError(f"refs/{namespace} does not hold a 32-byte hex digest")
         return bytes.fromhex(text)
@@ -279,7 +283,8 @@ class RefEngine:
             durable_sync_fd(fd, durability)
         finally:
             os.close(fd)
-        replace_atomic(tmp, head)
+        with self._head_io_locks[namespace]:
+            replace_atomic(tmp, head)
 
     def _is_ancestor(self, ancestor: bytes, candidate: bytes) -> bool:
         if ancestor == candidate:

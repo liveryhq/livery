@@ -22,7 +22,7 @@ from livery.strongroom._tier import (
 )
 
 _O_BINARY: Final[int] = getattr(os, "O_BINARY", 0)
-_WIN_RETRY_ATTEMPTS: Final[int] = 25
+_WIN_RETRY_ATTEMPTS: Final[int] = 60
 _sleep_fn: Callable[[float], None] = time.sleep
 
 
@@ -187,7 +187,7 @@ class LocalTierBackend:
         if not self.root.exists():
             return []
         found: list[ObjectMeta] = []
-        for entry in sorted(self.root.rglob("*")):
+        for entry in sorted(self.root.rglob("*"), key=lambda p: p.as_posix()):
             if not entry.is_file():
                 continue
             rel = entry.relative_to(self.root).as_posix()

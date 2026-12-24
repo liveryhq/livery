@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from livery.strongroom._backends._local import unlink_atomic
+from livery.strongroom._backends._local import read_bytes_retry, unlink_atomic
 from livery.strongroom._errors import MissingObject
 from livery.strongroom._formats._annotation import Annotation
 from livery.strongroom._formats._midx import LOOSE_PACK_ID
@@ -57,7 +57,7 @@ def _active_epoch_cutoff(engine: ObjectEngine, *, grace_ns: int) -> int:
     if writers_dir.exists():
         for path in sorted(writers_dir.glob("*.cbor")):
             try:
-                lease = WriterLease.decode(path.read_bytes())
+                lease = WriterLease.decode(read_bytes_retry(path))
             except Exception:
                 continue
             if not _PID_ALIVE(lease.pid):
@@ -72,7 +72,7 @@ def _load_pruned_cuts(engine: ObjectEngine) -> set[bytes]:
     cuts: set[bytes] = set()
     if pruned_dir.exists():
         for path in sorted(pruned_dir.glob("*.cbor")):
-            cut = PrunedCut.decode(path.read_bytes())
+            cut = PrunedCut.decode(read_bytes_retry(path))
             cuts.add(cut.version_digest)
     return cuts
 
@@ -144,7 +144,7 @@ def sweep(
             ):
                 continue
             try:
-                text = head_file.read_text("ascii").strip()
+                text = read_bytes_retry(head_file).decode("ascii").strip()
                 head = bytes.fromhex(text)
             except (OSError, UnicodeDecodeError, ValueError):
                 continue
