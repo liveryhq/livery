@@ -271,6 +271,18 @@ def owners_of(contract: dict[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...
     return users, teams, approvals
 
 
+class _OfflineOpener:
+    """Network-refusing opener so `offline_forge` never builds an SSL context."""
+
+    def open(self, request: Any, /, *, timeout: float = 30.0) -> Any:
+        """Refuse any unexpected network request from an offline forge."""
+        del timeout
+        fail(f"offline_forge attempted a network call: {request.full_url}")
+
+
+_OFFLINE_OPENER = _OfflineOpener()
+
+
 def offline_forge(root: Path) -> Forge:
     """The contract's forge backend with no credential attached.
 
@@ -285,11 +297,15 @@ def offline_forge(root: Path) -> Forge:
     kind = str(table.get("kind", ""))
     url = str(table.get("url", ""))
     if kind == "github":
-        return GithubForge.connect(url=url, token="")
+        return GithubForge.connect(url=url, token="", opener=_OFFLINE_OPENER)
     if kind == "gitea":
-        return GiteaForge.connect(url=url or "http://offline.invalid", token="")
+        return GiteaForge.connect(
+            url=url or "http://offline.invalid", token="", opener=_OFFLINE_OPENER
+        )
     if kind == "gitlab":
-        return GitlabForge.connect(url=url or "http://offline.invalid", token="")
+        return GitlabForge.connect(
+            url=url or "http://offline.invalid", token="", opener=_OFFLINE_OPENER
+        )
     fail(f"unknown forge kind {kind!r}: use github, gitea, or gitlab")
 
 

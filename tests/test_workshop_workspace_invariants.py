@@ -262,23 +262,26 @@ def test_set_based_inputs_select_expected_files_on_this_workspace() -> None:
                 assert all(isinstance(e, InputEntry) for e in job.inputs.reads), (
                     f"{point.name}/{job.name}"
                 )
-    if "lint.doclinks" in _steps.steps_by_name():
-        doclinks = _steps.step_for("lint.doclinks")
-        assert doclinks.inputs is not None
+    with _provenance._workspace_scan_cache(ROOT):
+        if "lint.doclinks" in _steps.steps_by_name():
+            doclinks = _steps.step_for("lint.doclinks")
+            assert doclinks.inputs is not None
+            assert not select(
+                doclinks.inputs, Changes(ROOT, ("packages/extensions/docs/README.md",))
+            ).runs
+        base_rule = _steps.step_for("layering.base-imports-no-extension")
+        assert base_rule.inputs is not None
+        assert select(base_rule.inputs, Changes(ROOT, ("tasks.py",))).files == (
+            "tasks.py",
+        )
         assert not select(
-            doclinks.inputs, Changes(ROOT, ("packages/extensions/docs/README.md",))
+            base_rule.inputs, Changes(ROOT, ("packages/footman/docs/examples/ci.py",))
         ).runs
-    base_rule = _steps.step_for("layering.base-imports-no-extension")
-    assert base_rule.inputs is not None
-    assert select(base_rule.inputs, Changes(ROOT, ("tasks.py",))).files == ("tasks.py",)
-    assert not select(
-        base_rule.inputs, Changes(ROOT, ("packages/footman/docs/examples/ci.py",))
-    ).runs
-    prov = _steps.step_for("provenance.check")
-    assert prov.inputs is not None
-    sample = "packages/workshop/src/livery/workshop/content/root/.taplo.toml"
-    assert _provenance.classify(ROOT, Path(sample)).channel == "extension-content"
-    assert select(prov.inputs, Changes(ROOT, (sample,))).files == (sample,)
+        prov = _steps.step_for("provenance.check")
+        assert prov.inputs is not None
+        sample = "packages/workshop/src/livery/workshop/content/root/.taplo.toml"
+        assert _provenance.classify(ROOT, Path(sample)).channel == "extension-content"
+        assert select(prov.inputs, Changes(ROOT, (sample,))).files == (sample,)
     assert isinstance(Inputs(reads=(InputEntry(set="graph"),)), Inputs)
     assert "graph" in _influence.NAMED_SETS
 
