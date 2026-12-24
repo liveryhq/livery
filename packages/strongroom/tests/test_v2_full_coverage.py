@@ -1736,3 +1736,160 @@ def test_rungs_cross_platform_seams(
     assert len(list(diff(pb, int_two, int_one))) == 1
     assert len(list(diff(pb, int_one, int_two))) == 1
     pe.close()
+
+
+def test_ci_linux_windows_union_polish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ctypes
+    import ctypes.util
+    import stat
+    import types
+
+    from livery.strongroom import _objects as objects_mod
+    from livery.strongroom._formats._prolly import (
+        ProllyChild,
+        ProllyInternal,
+        ProllyLeaf,
+    )
+    from livery.strongroom._prolly_map import diff
+
+    # 1. Darwin _default_fullfsync on Linux/Windows (_backends/_local.py:72-78).
+    fcntl_calls: list[tuple[int, int, int]] = []
+
+    def _fake_fcntl(fd: int, cmd: int, arg: int = 0) -> int:
+        fcntl_calls.append((fd, cmd, arg))
+        return 0
+
+    with monkeypatch.context() as m:
+        existing_fcntl = sys.modules.get("fcntl")
+        if existing_fcntl is not None:
+            m.setattr(existing_fcntl, "fcntl", _fake_fcntl, raising=False)
+            m.setattr(existing_fcntl, "F_FULLFSYNC", 51, raising=False)
+        else:
+            fake_mod: Any = types.ModuleType("fcntl")
+            fake_mod.fcntl = _fake_fcntl
+            fake_mod.F_FULLFSYNC = 51
+            m.setitem(sys.modules, "fcntl", fake_mod)
+        m.setattr(sys, "platform", "darwin")
+        _local._default_fullfsync(11)
+        assert fcntl_calls == [(11, 51, 0)]
+
+    # 2. Darwin _darwin_libc() CDLL initialization on Linux/Windows (_rungs.py:52-56).
+    with monkeypatch.context() as m:
+        m.setattr(_rungs, "_DARWIN_LIBC", None)
+        m.setattr(ctypes.util, "find_library", lambda _name: "libc.dylib")
+
+        def _fake_cdll(name: str, **_kw: Any) -> Any:
+            return types.SimpleNamespace(name=name)
+
+        m.setattr(ctypes, "CDLL", _fake_cdll)
+        libc_obj: Any = _rungs._darwin_libc()
+        assert libc_obj.name == "libc.dylib"
+
+    # 3. _rungs._writable early return on symlink (_rungs.py:148-149).
+    with monkeypatch.context() as m:
+
+        def _fake_lstat(_p: Any) -> Any:
+            return types.SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)
+
+        m.setattr(os, "lstat", _fake_lstat)
+        _rungs._writable(tmp_path / "dangling_sym")
+
+    # 4. Zero-attempt loop exits (_local.py:35,47; _objects.py:536).
+    z_eng = ObjectEngine.create(tmp_path / "z_eng")
+    with monkeypatch.context() as m:
+        m.setattr(_local, "_WIN_RETRY_ATTEMPTS", 0)
+        m.setattr(objects_mod, "_WIN_RETRY_ATTEMPTS", 0)
+        _local.unlink_atomic(tmp_path / "nope")
+        _local.replace_atomic(tmp_path / "a", tmp_path / "b")
+        with pytest.raises(OSError):
+            z_eng._append_verified_log_locked(bytes(32), 1, 0)
+    z_eng.close()
+
+    # 5. Asymmetric trailing-child ProllyInternal diff (_prolly_map.py:658-687).
+    pe = ObjectEngine.create(tmp_path / "pe_trail")
+    pb = _v2_views._EngineBlockAdapter(pe)
+    leaf1 = pe.put(ProllyLeaf(SCHEMA_GENERIC, ((b"a", 1),)).encode())
+    leaf2 = pe.put(ProllyLeaf(SCHEMA_GENERIC, ((b"c", 2),)).encode())
+    int_short = pe.put(
+        ProllyInternal(
+            SCHEMA_GENERIC,
+            1,
+            (ProllyChild(b"a", leaf1, 1, 10),),
+        ).encode()
+    )
+    int_long = pe.put(
+        ProllyInternal(
+            SCHEMA_GENERIC,
+            1,
+            (
+                ProllyChild(b"a", leaf1, 1, 10),
+                ProllyChild(b"c", leaf2, 1, 10),
+            ),
+        ).encode()
+    )
+    assert len(list(diff(pb, int_short, int_long))) == 1
+    assert len(list(diff(pb, int_long, int_short))) == 1
+    pe.close()
+
+    # 6. RefEngine.list_refs non-bytes/non-list fallthrough & _head_lock LockTimeout.
+    r_eng = ObjectEngine.create(tmp_path / "r_eng")
+    rf = RefEngine(r_eng, namespaces={"ns": NamespaceConfig()})
+    d = r_eng.put(b"val")
+    rf.set_ref("ns", "k", d)
+    with monkeypatch.context() as m:
+        m.setattr(
+            "livery.strongroom._refs.prolly_range_iter",
+            lambda *_a, **_kw: iter([(b"k", 123)]),
+        )
+        assert rf.list_refs("ns") == {}
+    rf._lock_path("ns").write_bytes(
+        cbor.encode({"pid": os.getpid(), "token": "held", "at_ns": time.time_ns()})
+    )
+    with monkeypatch.context() as m:
+        m.setattr(rf, "_lock_timeout", 0.0)
+        with pytest.raises(LockTimeout), rf._head_lock("ns"):
+            pass
+    rf._lock_path("ns").unlink()
+    r_eng.close()
+
+    # 7a. _v2_views.path loose-stat missing-file fallthrough (_v2_views.py:86->88).
+    v_eng = ObjectEngine.create(tmp_path / "v_eng")
+    bd = v_eng.put(b"abc")
+    v_eng.seal()
+    with monkeypatch.context() as m:
+        m.setattr(
+            v_eng,
+            "stat",
+            lambda _d: objects_mod.ObjectStat(
+                digest=bd, size=3, location="loose", pack_name=None
+            ),
+        )
+        extracted = _v2_views.path(v_eng, bd)
+        assert extracted.read_bytes() == b"abc"
+    v_eng.close()
+
+    # 7b. Store.view parked-file skip (_store.py:1067->1062).
+    st = Store.create(tmp_path / "st_park")
+    td = st.put(Tree.of([]).encode())
+    view_at = tmp_path / "park_at"
+
+    def _fake_view(*_a: Any, **_kw: Any) -> _v2_views.ViewReport:
+        view_at.mkdir(parents=True, exist_ok=True)
+        (view_at / _v2_views.VIEW_MARKER_NAME).write_bytes(b"m")
+        (view_at / "p.txt").write_bytes(b"x")
+        return _v2_views.ViewReport(
+            view_id="vp1",
+            at=view_at,
+            entries=1,
+            escaped={},
+            parked=("p.txt",),
+            over_limit=(),
+        )
+
+    with monkeypatch.context() as m:
+        m.setattr(_v2_views, "view", _fake_view)
+        rec = st.view(td, view_at, writable=True)
+        assert [e.rung for e in rec.entries] == ["parked"]
+    st.close()
