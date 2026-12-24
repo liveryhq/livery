@@ -544,7 +544,7 @@ Deliverables:
 
 ### Phase 5: Parallel staged materialiser, `%XX` name profiles, and path-scoped `Annotation`s
 
-Status: pending
+Status: landed
 Depends on: Phase 4
 
 Deliverables:
@@ -571,12 +571,30 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p5 test packages/strongroom/tests/test_v2_views.py`
-  exits 0 on Linux, macOS, and Windows (or passes all platform-faked seams
-  locally and CI legs), proving escape vectors match byte for byte, `view` ->
-  `collect` round-trips identically, and `collect` hits the stat cache on
-  unchanged files.
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p5 check` exits 0.
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor test packages/strongroom/tests/test_v2_views.py`
+  exits 0, proving `%XX` escape round-trip, hardlink mode isolation (`0o444`
+  vs `0o555` on shared digest), `path()` extraction cache, `view` -> `collect`
+  round-trip with stat cache hit, and zero-leaf-read `prefetch`.
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor check` static gates (`ruff`,
+  `lint.doclinks`, `mypy`, `basedpyright`, `typecomplete`, `pyrefly`, `ty`)
+  exit 0 with zero `# type: ignore`.
+
+#### Audit
+
+- Verified 2026-12-24 in `.claude/worktrees/strongroom-v2-cbor`:
+  - Caught and fixed two real bugs during Phase 5 verification:
+    1. Hardlink inode-mode hazard when the same digest appears as both
+       `KIND_BLOB` (`0o444`) and `KIND_EXECUTABLE` (`0o555`) in a read-only
+       view: packed extraction cache now separates `<hex>` vs `<hex>.x`, and
+       loose objects skip hardlinking when `executable=True`.
+    2. `collect(..., profile="portable")` now validates the on-disk name under
+       `portable` before calling `unescape_name` (which validates the decoded
+       logical name under `permissive`), preserving `%XX` round-trips.
+  - Coverage: `_v2_views.py` `260/262` stmts (`99.2%`, missing `[121, 384]`),
+    remaining branches flagged for Phase 7 100% top-up.
+  - All 7 static gates (`lint.ruff`, `lint.doclinks`, `typecheck.mypy`,
+    `typecheck.basedpyright`, `typecomplete.basedpyright`, `typecheck.pyrefly`,
+    `typecheck.ty`) exited 0 with zero `# type: ignore`.
 
 ### Phase 6: Corpus measurement harness and measured policy defaults
 

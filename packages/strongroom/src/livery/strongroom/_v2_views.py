@@ -1,0 +1,436 @@
+"""Parallel staged materialiser, `%XX` escaping, flat stat cache, and annotations."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import hashlib
+import os
+import stat
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from livery.strongroom import _rungs, cbor
+from livery.strongroom._canonical import FormatError
+from livery.strongroom._errors import MissingObject
+from livery.strongroom._formats._annotation import (
+    Annotation,
+    resolve_annotation_claims,
+)
+from livery.strongroom._formats._escape import (
+    Profile,
+    escape_siblings,
+    unescape_name,
+    validate_name,
+)
+from livery.strongroom._formats._records import ViewMarker
+from livery.strongroom._formats._tree import (
+    KIND_BLOB,
+    KIND_EXECUTABLE,
+    KIND_LARGE_DIR,
+    KIND_SYMLINK,
+    KIND_TREE,
+    TreeEntry,
+)
+from livery.strongroom._objects import ObjectEngine
+from livery.strongroom._prolly_map import iter_directory, write_directory
+
+VIEW_MARKER_NAME: Final = ".strongroom-view"
+WINDOWS_MAX_PATH: Final = 260
+
+
+class _EngineBlockAdapter:
+    def __init__(self, engine: ObjectEngine) -> None:
+        self._engine = engine
+
+    def put_node(self, data: bytes) -> bytes:
+        return self._engine.put(data)
+
+    def get_node(self, digest: bytes) -> bytes:
+        return self._engine.get(digest)
+
+
+@dataclass(frozen=True)
+class ViewReport:
+    """Result summary returned by `view`."""
+
+    view_id: str
+    at: Path
+    entries: int
+    escaped: dict[str, str]
+    parked: tuple[str, ...]
+    over_limit: tuple[str, ...]
+
+
+def _check_symlink_contained(view_root: Path, link_path: Path, target: str) -> None:
+    """Refuse symlink targets whose resolved real path escapes *view_root*."""
+    root_real = view_root.resolve()
+    # Check both direct lexical resolution and real-path resolution through parents.
+    candidate = link_path.parent.resolve() / target
+    resolved = candidate.resolve()
+    if resolved != root_real and root_real not in resolved.parents:
+        raise FormatError(f"symlink {link_path.name!r} -> {target!r} escapes view root")
+
+
+def path(engine: ObjectEngine, digest: bytes, *, executable: bool = False) -> Path:
+    """Return a local read-only path for *digest*, extracting packed blobs on demand."""
+    info = engine.stat(digest)
+    if info.location == "loose":
+        candidate = engine._loose_path(digest)
+        if candidate.is_file():
+            return candidate
+    extracted_dir = engine._extracted_dir
+    extracted_dir.mkdir(parents=True, exist_ok=True)
+    name = f"{digest.hex()}.x" if executable else digest.hex()
+    cache_path = extracted_dir / name
+    if not cache_path.is_file():
+        data = engine.get(digest)
+        tmp = extracted_dir / f".{name}.{uuid.uuid4().hex}.part"
+        tmp.write_bytes(data)
+        if os.name == "posix":
+            os.chmod(tmp, 0o555 if executable else 0o444)
+        os.replace(tmp, cache_path)
+    return cache_path
+
+
+def _materialize_blob(
+    engine: ObjectEngine,
+    digest: bytes,
+    dest: Path,
+    *,
+    executable: bool,
+    writable: bool,
+) -> None:
+    info = engine.stat(digest)
+    src_path = path(engine, digest, executable=executable)
+    is_loose = info.location == "loose"
+
+    placed = False
+    for rung_fn in (_rungs.CLONE, _rungs.hardlink, _rungs.copy):
+        if rung_fn is _rungs.hardlink and (writable or (is_loose and executable)):
+            continue
+        try:
+            rung_fn(src_path, dest)
+            placed = True
+            break
+        except _rungs.RungUnavailable:
+            continue
+    if not placed:
+        _rungs.copy(src_path, dest)
+    if os.name == "posix":
+        if executable:
+            os.chmod(dest, 0o755 if writable else 0o555)
+        else:
+            os.chmod(dest, 0o644 if writable else 0o444)
+
+
+def _seal_dirs_readonly(root: Path) -> None:
+    if os.name != "posix":
+        return
+    dirs: list[Path] = []
+    for parent, _sub, _files in os.walk(root):
+        dirs.append(Path(parent))
+    for d in reversed(dirs):
+        os.chmod(d, 0o555)
+
+
+def view(
+    engine: ObjectEngine,
+    root_digest: bytes,
+    at: Path,
+    *,
+    writable: bool = False,
+    profile: Profile = "portable",
+    max_workers: int = 4,
+    view_id: str | None = None,
+) -> ViewReport:
+    """Materialise *root_digest* into a sibling staging dir and rename into *at*."""
+    if at.exists() or at.is_symlink():
+        raise FormatError(f"view destination {at} already exists")
+    vid = view_id if view_id is not None else uuid.uuid4().hex
+    stage = at.with_name(f".{at.name}.{vid}.part")
+    stage.mkdir(parents=True, exist_ok=False)
+    adapter = _EngineBlockAdapter(engine)
+    escaped_map: dict[str, str] = {}
+    parked: list[str] = []
+    over_limit: list[str] = []
+    blob_tasks: list[tuple[bytes, Path, bool]] = []
+    link_tasks: list[tuple[Path, str]] = []
+
+    def _walk(dir_digest: bytes, dest_dir: Path, rel_prefix: str) -> int:
+        entries = list(iter_directory(adapter, dir_digest))
+        names = [e.name for e in entries]
+        mapping = (
+            escape_siblings(names) if profile == "portable" else {n: n for n in names}
+        )
+        count = 0
+        for entry in entries:
+            disk_name = mapping[entry.name]
+            rel_raw = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
+            rel_disk = f"{rel_prefix}/{disk_name}" if rel_prefix else disk_name
+            if disk_name != entry.name:
+                escaped_map[rel_raw] = rel_disk
+            dest = dest_dir / disk_name
+            full_str = str(at / Path(*rel_disk.split("/")))
+            if len(full_str) > WINDOWS_MAX_PATH:
+                over_limit.append(rel_disk)
+            if entry.kind in (KIND_BLOB, KIND_EXECUTABLE):
+                assert entry.digest is not None
+                blob_tasks.append((entry.digest, dest, entry.kind == KIND_EXECUTABLE))
+                count += 1
+            elif entry.kind in (KIND_TREE, KIND_LARGE_DIR):
+                assert entry.digest is not None
+                dest.mkdir(parents=True, exist_ok=True)
+                count += _walk(entry.digest, dest, rel_disk)
+            elif entry.kind == KIND_SYMLINK:
+                assert entry.target is not None
+                link_tasks.append((dest, entry.target))
+                count += 1
+            else:
+                parked.append(rel_raw)
+        return count
+
+    try:
+        total_entries = _walk(root_digest, stage, "")
+        # Validate symlink containment before creating links (blocking chained escapes).
+        for link_dest, target in link_tasks:
+            _check_symlink_contained(stage, link_dest, target)
+            _rungs.symlink(target, link_dest)
+        # Re-verify every created symlink against resolved real paths.
+        for link_dest, target in link_tasks:
+            _check_symlink_contained(stage, link_dest, target)
+        # Hydrate and place blobs in parallel.
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(1, max_workers)
+        ) as pool:
+            futs = [
+                pool.submit(
+                    _materialize_blob,
+                    engine,
+                    d,
+                    dest,
+                    executable=is_exec,
+                    writable=writable,
+                )
+                for d, dest, is_exec in blob_tasks
+            ]
+            for fut in futs:
+                fut.result()
+        marker = ViewMarker(
+            view_id=vid,
+            root=root_digest,
+            store_id=engine.manifest.store_id,
+            writable=writable,
+        )
+        (stage / VIEW_MARKER_NAME).write_bytes(marker.encode())
+        if not writable:
+            _seal_dirs_readonly(stage)
+        os.rename(stage, at)
+    except BaseException:
+        if stage.exists():
+            _rungs.remove_tree(stage)
+        raise
+
+    return ViewReport(
+        view_id=vid,
+        at=at,
+        entries=total_entries,
+        escaped=escaped_map,
+        parked=tuple(parked),
+        over_limit=tuple(over_limit),
+    )
+
+
+def drop_view(at: Path, expected_view_id: str) -> None:
+    """Remove *at* only if its `.strongroom-view` marker matches *expected_view_id*."""
+    marker_path = at / VIEW_MARKER_NAME
+    if not marker_path.is_file():
+        raise FormatError(f"view {at} is missing {VIEW_MARKER_NAME}")
+    marker = ViewMarker.decode(marker_path.read_bytes())
+    if marker.view_id != expected_view_id:
+        raise FormatError(
+            f"view {at} identity mismatch: found {marker.view_id!r},"
+            f" expected {expected_view_id!r}"
+        )
+    _rungs.remove_tree(at)
+
+
+def _stat_cache_path(engine: ObjectEngine, at: Path) -> Path:
+    key = hashlib.sha256(str(at.resolve()).encode("utf-8")).hexdigest()
+    return engine._index_dir / "stat" / f"{key}.cbor"
+
+
+def _load_stat_cache(
+    engine: ObjectEngine, at: Path
+) -> dict[str, tuple[int, int, bytes, bool]]:
+    path = _stat_cache_path(engine, at)
+    if not path.is_file():
+        return {}
+    try:
+        raw = cbor.decode(path.read_bytes())
+    except cbor.CodecError:
+        return {}
+    if type(raw) is not dict:
+        return {}
+    out: dict[str, tuple[int, int, bytes, bool]] = {}
+    for rel, row in raw.items():
+        if (
+            type(row) is list
+            and len(row) == 4
+            and type(row[0]) is int
+            and type(row[1]) is int
+            and type(row[2]) is bytes
+            and type(row[3]) is bool
+        ):
+            out[rel] = (row[0], row[1], row[2], row[3])
+    return out
+
+
+def _save_stat_cache(
+    engine: ObjectEngine,
+    at: Path,
+    cache: Mapping[str, tuple[int, int, bytes, bool]],
+) -> None:
+    path = _stat_cache_path(engine, at)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, cbor.Value] = {
+        rel: [size, mtime_ns, digest, is_exec]
+        for rel, (size, mtime_ns, digest, is_exec) in sorted(cache.items())
+    }
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    tmp.write_bytes(cbor.encode(payload))
+    os.replace(tmp, path)
+
+
+def collect(
+    engine: ObjectEngine,
+    at: Path,
+    *,
+    profile: Profile = "portable",
+    stat_cache: bool = True,
+) -> tuple[int, bytes]:
+    """Snapshot directory *at* into the store, restoring `%XX` escaped names."""
+    if not at.is_dir():
+        raise FormatError(f"collect path {at} is not a directory")
+    adapter = _EngineBlockAdapter(engine)
+    cached = _load_stat_cache(engine, at) if stat_cache else {}
+    next_cache: dict[str, tuple[int, int, bytes, bool]] = {}
+
+    def _walk_dir(cur: Path, rel_prefix: str) -> tuple[int, bytes]:
+        entries: list[TreeEntry] = []
+        for child in sorted(cur.iterdir(), key=lambda p: p.name):
+            if child.name == VIEW_MARKER_NAME and cur == at:
+                continue
+            if profile == "portable":
+                validate_name(child.name, profile="portable")
+                logical_name = unescape_name(child.name)
+            else:
+                logical_name = validate_name(child.name, profile=profile)
+            rel = f"{rel_prefix}/{logical_name}" if rel_prefix else logical_name
+            info = child.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                target = os.readlink(child)
+                entries.append(TreeEntry(KIND_SYMLINK, logical_name, target=target))
+            elif stat.S_ISDIR(info.st_mode):
+                kind, sub_d = _walk_dir(child, rel)
+                entries.append(TreeEntry(kind, logical_name, 0, sub_d))
+            elif stat.S_ISREG(info.st_mode):
+                is_exec = bool(info.st_mode & stat.S_IXUSR)
+                prev = cached.get(rel)
+                if (
+                    stat_cache
+                    and prev is not None
+                    and prev[0] == info.st_size
+                    and prev[1] == info.st_mtime_ns
+                    and prev[3] == is_exec
+                    and engine.stat(prev[2]).location != "absent"
+                ):
+                    digest = prev[2]
+                else:
+                    digest = engine.put(child.read_bytes())
+                next_cache[rel] = (info.st_size, info.st_mtime_ns, digest, is_exec)
+                kind = KIND_EXECUTABLE if is_exec else KIND_BLOB
+                entries.append(TreeEntry(kind, logical_name, info.st_size, digest))
+        return write_directory(adapter, entries)
+
+    result = _walk_dir(at, "")
+    engine.seal()
+    if stat_cache:
+        _save_stat_cache(engine, at, next_cache)
+    return result
+
+
+def shed(engine: ObjectEngine, digest: bytes) -> bool:
+    """Evict a loose local copy of *digest*; return `True` if removed."""
+    path = engine._loose_path(digest)
+    if not path.is_file():
+        return False
+    path.unlink()
+    (engine._outboards_dir / f"{digest.hex()}.bao").unlink(missing_ok=True)
+    return True
+
+
+def prefetch(engine: ObjectEngine, root_digest: bytes) -> int:
+    """Fetch only structured directory nodes under *root_digest*, never leaf blobs."""
+    adapter = _EngineBlockAdapter(engine)
+    visited = 0
+    stack = [root_digest]
+    seen: set[bytes] = set()
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        visited += 1
+        for entry in iter_directory(adapter, cur):
+            if entry.kind in (KIND_TREE, KIND_LARGE_DIR) and entry.digest is not None:
+                stack.append(entry.digest)
+    return visited
+
+
+def check_required_annotations(
+    engine: ObjectEngine,
+    root_digest: bytes,
+    annotation: Annotation,
+    required_keys: Sequence[str],
+) -> None:
+    """Verify every file entry under *root_digest* carries all *required_keys*."""
+    if annotation.target != root_digest:
+        raise FormatError("annotation target digest does not match tree root")
+    if not required_keys:
+        return
+    adapter = _EngineBlockAdapter(engine)
+
+    def _walk(dir_digest: bytes, rel_prefix: str) -> None:
+        for entry in iter_directory(adapter, dir_digest):
+            rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
+            if entry.kind in (KIND_TREE, KIND_LARGE_DIR):
+                assert entry.digest is not None
+                _walk(entry.digest, rel)
+            elif entry.kind in (KIND_BLOB, KIND_EXECUTABLE):
+                claims = resolve_annotation_claims(annotation, rel)
+                missing = [k for k in required_keys if k not in claims]
+                if missing:
+                    raise FormatError(
+                        f"entry {rel!r} missing required annotation keys:"
+                        f" {', '.join(missing)}"
+                    )
+
+    _walk(root_digest, "")
+
+
+__all__ = [
+    "VIEW_MARKER_NAME",
+    "WINDOWS_MAX_PATH",
+    "MissingObject",
+    "ViewReport",
+    "check_required_annotations",
+    "collect",
+    "drop_view",
+    "path",
+    "prefetch",
+    "shed",
+    "view",
+]
