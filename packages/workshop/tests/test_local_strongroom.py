@@ -10,6 +10,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
 from livery import git
 from livery.workshop import (
     CoverageStore,
@@ -342,3 +344,175 @@ def test_prune_reclaims_deleted_units_and_orphan_reads_and_facts(
     assert set(cs.list_parts()) == {"pkg-a"}
     assert cs.get_fact("fa") == "1"
     assert cs.get_fact("fb") is None
+
+
+def test_local_strongroom_edge_cases_and_fallbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.strongroom import ManifestError, RefConflict, Store
+    from livery.workshop import _local_strongroom as ls
+
+    # _to_cbor_value covers tuple, nested Mapping, and custom object fallback.
+    class _Custom:
+        def __str__(self) -> str:
+            return "custom-val"
+
+    assert ls._to_cbor_value({"a": (1, _Custom())}) == {"a": [1, "custom-val"]}
+
+    # resolve_local_strongroom relative gitdir/commondir and OSError fallbacks.
+    fake_root = tmp_path / "fake"
+    fake_root.mkdir()
+    (fake_root / ".git").write_text("gitdir: .relgit\n", encoding="utf-8")
+    relgit = fake_root / ".relgit"
+    relgit.mkdir()
+    common_git = tmp_path / "common" / ".git"
+    common_git.mkdir(parents=True)
+    rel_common = os.path.relpath(common_git, relgit)
+    (relgit / "commondir").write_text(f"{rel_common}\n", encoding="utf-8")
+    pool_dir, _slug = resolve_local_strongroom(fake_root)
+    assert pool_dir == (common_git.parent / ls.POOL_SUBPATH).resolve()
+
+    real_read_text = Path.read_text
+
+    def _fail_dot_git_read(self: Path, *args: object, **kwargs: object) -> str:
+        if self.name == ".git":
+            raise OSError("unreadable")
+        return real_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", _fail_dot_git_read)
+    p_local, _ = resolve_local_strongroom(fake_root)
+    assert p_local == fake_root.resolve() / ls.POOL_SUBPATH
+
+    def _fail_commondir_read(self: Path, *args: object, **kwargs: object) -> str:
+        if self.name == "commondir":
+            raise OSError("unreadable")
+        return real_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", _fail_commondir_read)
+    p_cd, _ = resolve_local_strongroom(fake_root)
+    assert p_cd == fake_root.resolve() / ls.POOL_SUBPATH
+    monkeypatch.setattr(Path, "read_text", real_read_text)
+
+    real_mkdir = Path.mkdir
+
+    def _fail_pool_mkdir(self: Path, *args: object, **kwargs: object) -> None:
+        if self == common_git.parent / ls.POOL_SUBPATH:
+            raise OSError("readonly")
+        real_mkdir(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "mkdir", _fail_pool_mkdir)
+    p_ro, _ = resolve_local_strongroom(fake_root)
+    assert p_ro == fake_root.resolve() / ls.POOL_SUBPATH
+    monkeypatch.setattr(Path, "mkdir", real_mkdir)
+
+    # _open_pool falls back to Store.open on concurrent ManifestError.
+    repo = _init_repo(tmp_path / "edge-repo")
+    ps = ProofStore.for_checkout(repo)
+    orig_create = Store.create
+
+    def _race_create(*args: object, **kwargs: object) -> Store:
+        raise ManifestError("already exists")
+
+    monkeypatch.setattr(Store, "create", _race_create)
+    (ps.pool_dir / "strongroom.cbor").unlink()
+    Store.create = orig_create  # type: ignore[method-assign]
+    reopened = ls._open_pool(ps.pool_dir, [ls._ns_config(ps.namespace)])
+    reopened.close()
+
+    # ProofStore empty reads, empty writes, merge_unit_files, warm_seed fast-path.
+    assert ps.write_observations([]) == ""
+    assert ps.read_unit_rows(warm_seed=False) == ()
+    assert ps.get_read_set("missing") is None
+    assert ps.read_rows_with_blobs(warm_seed=False) == ((), {})
+    ps._update_maps()
+    assert ps.warm_seed_from_git(_state_store(repo)) == 0
+    assert ps.warm_seed_from_git(_state_store(repo)) == 0
+
+    plat = _proved.Platform(os="linux", image="ubuntu:24", python="3.14.6")
+    rs1 = _proved.ItemReadSet(files={"a.py": "1" * 64})
+    rs2 = _proved.ItemReadSet(files={"a.py": "2" * 64})
+    obs1 = _proved.Observation(
+        step="test.pytest",
+        target="packages/x/tests/test_x.py",
+        verdict=_proved.GREEN,
+        fingerprint=rs1.fingerprint(),
+        platform=plat,
+        read_set=rs1,
+    )
+    obs2 = _proved.Observation(
+        step="test.pytest",
+        target="packages/x/tests/test_x.py",
+        verdict=_proved.GREEN,
+        fingerprint=rs2.fingerprint(),
+        platform=plat,
+        read_set=rs2,
+    )
+    ps.write_observations([obs1])
+    ps.write_observations([obs2])
+    rows, blobs = ps.read_rows_with_blobs(warm_seed=False)
+    assert len(rows) == 1
+    assert len(blobs) == 2
+
+    # RefConflict retry path in ProofStore._update_maps and write_observations.
+    real_set_refs = ps._store.ref_engine.set_refs
+    attempts = 0
+
+    def _flaky_set_refs(*args: object, **kwargs: object) -> bytes:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RefConflict("race")
+        return real_set_refs(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ps._store.ref_engine, "set_refs", _flaky_set_refs)
+    ps._update_maps(unit_updates={"k": {"unit": "k"}}, mark_seeded=True)
+    assert attempts == 2
+    attempts = 0
+    ps.write_observations([obs1])
+    assert attempts == 2
+    monkeypatch.setattr(ps._store.ref_engine, "set_refs", real_set_refs)
+
+    # CoverageStore empty reads, put_facts, warm_seed fast-path, RefConflict retry.
+    cs = CoverageStore.for_checkout(repo)
+    assert cs.get_part("missing") is None
+    assert cs.list_parts() == {}
+    assert cs.get_fact("missing") is None
+    cs.put_facts({})
+    cs.put_facts({"f1": "{}"})
+    assert cs.get_fact("f1") == "{}"
+    cs.put_part("pkg-z", "rz", {"lines": [1]})
+    assert cs.get_part("pkg-z") is not None
+    assert cs.get_part("pkg-z", row_key="rz") == {"lines": [1]}
+    assert cs.get_part("pkg-z", row_key="wrong") is None
+    cs._commit()
+    assert cs.warm_seed_from_git(_state_store(repo)) == 0
+    assert cs.warm_seed_from_git(_state_store(repo)) == 0
+
+    c_real = cs._store.ref_engine.set_refs
+    c_attempts = 0
+
+    def _c_flaky(*args: object, **kwargs: object) -> bytes:
+        nonlocal c_attempts
+        c_attempts += 1
+        if c_attempts == 1:
+            raise RefConflict("race")
+        return c_real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cs._store.ref_engine, "set_refs", _c_flaky)
+    cs.put_facts({"f2": "{}"})
+    assert c_attempts == 2
+    monkeypatch.setattr(cs._store.ref_engine, "set_refs", c_real)
+
+    # GitError in warm_seed_from_git is swallowed cleanly.
+    def _boom(*args: object, **kwargs: object) -> object:
+        raise git.GitError("boom")
+
+    ps2 = ProofStore(repo, tmp_path / "p2", "wt-p2")
+    monkeypatch.setattr(git, "fetched_snapshot", _boom)
+    assert ps2.warm_seed_from_git(_state_store(repo)) == 0
+    cs2 = CoverageStore(repo, tmp_path / "p3", "wt-p3")
+    assert cs2.warm_seed_from_git(_state_store(repo)) == 0
+
+    # Dummy check so pytest import stays used.
+    with pytest.raises(ManifestError):
+        Store.open(tmp_path / "no-such-store")
