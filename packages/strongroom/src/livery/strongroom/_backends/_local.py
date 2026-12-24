@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import builtins
+import contextlib
 import os
 import sys
+import time
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -19,8 +21,51 @@ from livery.strongroom._tier import (
     validate_tier_key,
 )
 
-
 _O_BINARY: Final[int] = getattr(os, "O_BINARY", 0)
+_WIN_RETRY_ATTEMPTS: Final[int] = 25
+_sleep_fn: Callable[[float], None] = time.sleep
+
+
+def _retry_delay(attempt: int) -> float:
+    return min(0.05, 0.002 * (1.5**attempt))
+
+
+def unlink_atomic(path: Path, *, missing_ok: bool = True) -> None:
+    """Unlink *path*, retrying transient Windows sharing `PermissionError`s."""
+    for attempt in range(_WIN_RETRY_ATTEMPTS):
+        try:
+            path.unlink(missing_ok=missing_ok)
+            return
+        except PermissionError:
+            if attempt + 1 >= _WIN_RETRY_ATTEMPTS:
+                raise
+            _sleep_fn(_retry_delay(attempt))
+
+
+def replace_atomic(src: Path, dst: Path) -> None:
+    """Replace *dst* with *src*, retrying transient Windows `PermissionError`s."""
+    for attempt in range(_WIN_RETRY_ATTEMPTS):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt + 1 >= _WIN_RETRY_ATTEMPTS:
+                with contextlib.suppress(OSError):
+                    unlink_atomic(src, missing_ok=True)
+                raise
+            _sleep_fn(_retry_delay(attempt))
+
+
+def read_bytes_retry(path: Path) -> bytes:
+    """Read *path* bytes, retrying transient Windows sharing `PermissionError`s."""
+    for attempt in range(_WIN_RETRY_ATTEMPTS):
+        try:
+            return path.read_bytes()
+        except PermissionError:
+            if attempt + 1 >= _WIN_RETRY_ATTEMPTS:
+                raise
+            _sleep_fn(_retry_delay(attempt))
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _default_fullfsync(fd: int) -> None:
@@ -76,7 +121,7 @@ class LocalTierBackend:
         del grant
         target = self._target(key)
         try:
-            return target.read_bytes()
+            return read_bytes_retry(target)
         except FileNotFoundError:
             raise MissingObject(f"object {key!r} is absent") from None
 
@@ -160,6 +205,8 @@ class LocalTierBackend:
     ) -> bool:
         del grant
         target = self._target(key)
+        if if_none_match and target.is_file():
+            return False
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.part")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o644)
@@ -175,16 +222,23 @@ class LocalTierBackend:
             try:
                 os.link(tmp, target)
             except FileExistsError:
-                tmp.unlink(missing_ok=True)
+                unlink_atomic(tmp, missing_ok=True)
                 return False
-            tmp.unlink(missing_ok=True)
+            except PermissionError:
+                if target.is_file():
+                    unlink_atomic(tmp, missing_ok=True)
+                    return False
+                with contextlib.suppress(OSError):
+                    unlink_atomic(tmp, missing_ok=True)
+                raise
+            unlink_atomic(tmp, missing_ok=True)
             return True
-        os.replace(tmp, target)
+        replace_atomic(tmp, target)
         return True
 
     def delete(self, key: str, *, grant: Grant | None = None) -> None:
         del grant
-        self._target(key).unlink(missing_ok=True)
+        unlink_atomic(self._target(key), missing_ok=True)
 
     def path(self, key: str) -> Path | None:
         target = self._target(key)

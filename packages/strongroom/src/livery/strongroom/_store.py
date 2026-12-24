@@ -21,7 +21,12 @@ from typing import IO, Any, Final, Literal, cast
 
 from livery.strongroom import cbor
 from livery.strongroom._backends._http import HttpTierBackend
-from livery.strongroom._backends._local import LocalTierBackend
+from livery.strongroom._backends._local import (
+    LocalTierBackend,
+    read_bytes_retry,
+    replace_atomic,
+    unlink_atomic,
+)
 from livery.strongroom._digest import ALGORITHMS, Algorithm, Digest
 from livery.strongroom._errors import (
     ErasedObject,
@@ -1067,7 +1072,7 @@ class Store:
         self._views_dir.mkdir(parents=True, exist_ok=True)
         tmp = self._views_dir / f".{rec.id}.{uuid.uuid4().hex}.tmp"
         tmp.write_bytes(rec.encode())
-        os.replace(tmp, self._view_record_path(rec.id))
+        replace_atomic(tmp, self._view_record_path(rec.id))
         return rec
 
     def views(self) -> tuple[ViewRecord, ...]:
@@ -1076,7 +1081,7 @@ class Store:
         out: list[ViewRecord] = []
         for p in sorted(self._views_dir.glob("*.cbor")):
             try:
-                out.append(ViewRecord.decode(p.read_bytes()))
+                out.append(ViewRecord.decode(read_bytes_retry(p)))
             except (OSError, FormatError):
                 continue
         return tuple(out)
@@ -1097,7 +1102,7 @@ class Store:
         at_path = Path(rec.at)
         if at_path.exists() or at_path.is_symlink():
             _v2_views.drop_view(at_path, rec.id)
-        self._view_record_path(rec.id).unlink(missing_ok=True)
+        unlink_atomic(self._view_record_path(rec.id), missing_ok=True)
         return DropReport(removed=len(rec.entries), view_id=rec.id)
 
     def collect(

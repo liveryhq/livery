@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
+from livery.strongroom._backends._local import unlink_atomic
 from livery.strongroom._errors import MissingObject
 from livery.strongroom._formats._annotation import Annotation
 from livery.strongroom._formats._midx import LOOSE_PACK_ID
@@ -60,7 +61,7 @@ def _active_epoch_cutoff(engine: ObjectEngine, *, grace_ns: int) -> int:
             except Exception:
                 continue
             if not _PID_ALIVE(lease.pid):
-                path.unlink(missing_ok=True)
+                unlink_atomic(path, missing_ok=True)
                 continue
             oldest = min(oldest, lease.epoch_ns)
     return oldest - grace_ns
@@ -234,9 +235,10 @@ def sweep(
             except FileNotFoundError:
                 continue
             if info.st_mtime_ns < cutoff_ns:
-                path.unlink(missing_ok=True)
-                (engine._outboards_dir / f"{rec.digest.hex()}.bao").unlink(
-                    missing_ok=True
+                unlink_atomic(path, missing_ok=True)
+                unlink_atomic(
+                    engine._outboards_dir / f"{rec.digest.hex()}.bao",
+                    missing_ok=True,
                 )
                 deleted_loose += 1
                 bytes_reclaimed += info.st_size
@@ -260,8 +262,8 @@ def sweep(
             idx_path = pack_path.with_suffix(".idx")
             idx_size = idx_path.stat().st_size if idx_path.is_file() else 0
             engine._close_pack_cache(pack_name)
-            pack_path.unlink(missing_ok=True)
-            idx_path.unlink(missing_ok=True)
+            unlink_atomic(pack_path, missing_ok=True)
+            unlink_atomic(idx_path, missing_ok=True)
             deleted_packs += 1
             bytes_reclaimed += info.st_size + idx_size
 

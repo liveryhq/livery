@@ -17,7 +17,15 @@ from pathlib import Path
 from typing import Final, Literal
 
 from livery.strongroom import cbor
-from livery.strongroom._backends._local import LocalTierBackend, durable_sync_fd
+from livery.strongroom._backends._local import (
+    _WIN_RETRY_ATTEMPTS,
+    LocalTierBackend,
+    _retry_delay,
+    _sleep_fn,
+    durable_sync_fd,
+    read_bytes_retry,
+    unlink_atomic,
+)
 from livery.strongroom._errors import (
     ErasedObject,
     FormatError,
@@ -120,13 +128,13 @@ class _SealLock:
                     os.close(fd)
                 try:
                     os.link(tmp, self._lock_path)
-                    tmp.unlink(missing_ok=True)
+                    unlink_atomic(tmp, missing_ok=True)
                     self._token = token
                     return
                 except FileExistsError:
-                    tmp.unlink(missing_ok=True)
+                    unlink_atomic(tmp, missing_ok=True)
                 try:
-                    raw = self._lock_path.read_bytes()
+                    raw = read_bytes_retry(self._lock_path)
                     info = cbor.decode(raw)
                     holder_pid = info.get("pid") if type(info) is dict else None
                     at_ns = info.get("at_ns") if type(info) is dict else None
@@ -134,8 +142,8 @@ class _SealLock:
                     stale = (
                         type(at_ns) is int and (time.time_ns() - at_ns) > self._stale_ns
                     )
-                    if (dead or stale) and self._lock_path.read_bytes() == raw:
-                        self._lock_path.unlink(missing_ok=True)
+                    if (dead or stale) and read_bytes_retry(self._lock_path) == raw:
+                        unlink_atomic(self._lock_path, missing_ok=True)
                         continue
                 except (FileNotFoundError, cbor.CodecError):
                     continue
@@ -150,10 +158,10 @@ class _SealLock:
         try:
             if self._token is not None:
                 try:
-                    raw = self._lock_path.read_bytes()
+                    raw = read_bytes_retry(self._lock_path)
                     info = cbor.decode(raw)
                     if type(info) is dict and info.get("token") == self._token:
-                        self._lock_path.unlink(missing_ok=True)
+                        unlink_atomic(self._lock_path, missing_ok=True)
                 except (FileNotFoundError, cbor.CodecError):
                     pass
         finally:
@@ -453,31 +461,24 @@ class ObjectEngine:
 
     def _load_midx_if_present(self) -> None:
         try:
-            fd = os.open(self._midx_path, os.O_RDONLY | _O_BINARY)
+            info = self._midx_path.stat()
         except FileNotFoundError:
             return
-        try:
-            info = os.fstat(fd)
-            stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
-            with self._midx_lock:
-                if stamp == self._midx_stamp and self._midx is not None:
-                    return
-            chunks: list[bytes] = []
-            while True:
-                chunk = os.read(fd, 65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-            raw = b"".join(chunks)
-        finally:
-            os.close(fd)
-        try:
-            decoded = decode_midx(raw, algorithm=self.manifest.algorithm)
-        except FormatError:
-            return
+        stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
         with self._midx_lock:
+            if stamp == self._midx_stamp and self._midx is not None:
+                return
+            try:
+                raw = read_bytes_retry(self._midx_path)
+                info = self._midx_path.stat()
+            except FileNotFoundError:
+                return
+            try:
+                decoded = decode_midx(raw, algorithm=self.manifest.algorithm)
+            except FormatError:
+                return
             self._midx = decoded
-            self._midx_stamp = stamp
+            self._midx_stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
 
     def _loose_key(self, digest: bytes) -> str:
         hex_d = digest.hex()
@@ -525,28 +526,46 @@ class ObjectEngine:
         finally:
             self._local.delete(rel)
 
-    def _append_verified_log(
+    def _append_verified_log_locked(
         self, digest: bytes, size: int, kind_hint: int = 0
     ) -> None:
         self._index_dir.mkdir(parents=True, exist_ok=True)
         record = encode_verified_log_entry(digest, size, kind_hint)
         with self._vlog_lock:
-            fd = os.open(
-                self._vlog_path,
-                os.O_WRONLY | os.O_CREAT | os.O_APPEND | _O_BINARY,
-                0o644,
-            )
+            fd = -1
+            for attempt in range(_WIN_RETRY_ATTEMPTS):
+                try:
+                    fd = os.open(
+                        self._vlog_path,
+                        os.O_WRONLY | os.O_CREAT | os.O_APPEND | _O_BINARY,
+                        0o644,
+                    )
+                    break
+                except PermissionError:
+                    if attempt + 1 >= _WIN_RETRY_ATTEMPTS:
+                        raise
+                    _sleep_fn(_retry_delay(attempt))
             try:
                 os.write(fd, record)
                 durable_sync_fd(fd, self.durability)
             finally:
                 os.close(fd)
 
+    def _append_verified_log(
+        self, digest: bytes, size: int, kind_hint: int = 0
+    ) -> None:
+        with self._seal_lock:
+            self._append_verified_log_locked(digest, size, kind_hint)
+
     def _write_loose(self, digest: bytes, data: bytes, kind_hint: int = 0) -> None:
-        self._local.put(self._loose_key(digest), data)
+        self._local.put(self._loose_key(digest), data, if_none_match=True)
         if self.manifest.algorithm == "blake3":
             _root, outboard = build_bao_outboard(data)
-            self._local.put(f"index/outboards/{digest.hex()}.bao", outboard)
+            self._local.put(
+                f"index/outboards/{digest.hex()}.bao",
+                outboard,
+                if_none_match=True,
+            )
         self._append_verified_log(digest, len(data), kind_hint)
 
     def put(
@@ -656,8 +675,12 @@ class ObjectEngine:
                     pack_name = f"{pack_digest.hex()}.pack"
                     idx_name = f"{pack_digest.hex()}.idx"
                     self._pack_dir.mkdir(parents=True, exist_ok=True)
-                    self._local.put(f"objects/pack/{pack_name}", pack_bytes)
-                    self._local.put(f"objects/pack/{idx_name}", idx_bytes)
+                    self._local.put(
+                        f"objects/pack/{pack_name}", pack_bytes, if_none_match=True
+                    )
+                    self._local.put(
+                        f"objects/pack/{idx_name}", idx_bytes, if_none_match=True
+                    )
                     written_packs.append(pack_name)
                     self._rebuild_midx_locked()
                     self._unsealed.remove_many([e.digest for e in entries])
@@ -684,7 +707,11 @@ class ObjectEngine:
                     idx_bytes = rebuild_idx_from_pack(
                         pack_raw, algorithm=self.manifest.algorithm
                     )
-                    self._local.put(f"objects/pack/{idx_path.name}", idx_bytes)
+                    self._local.put(
+                        f"objects/pack/{idx_path.name}",
+                        idx_bytes,
+                        if_none_match=True,
+                    )
                     idx = decode_idx(idx_bytes, algorithm=self.manifest.algorithm)
                 pack_names.append(pack_path.name)
                 for digest, row in zip(idx.digests, idx.rows, strict=True):
@@ -706,9 +733,11 @@ class ObjectEngine:
                 ):
                     records_by_digest[rec.digest] = rec
         if self._vlog_path.is_file():
-            for digest, size, kind_hint in decode_verified_log(
-                self._vlog_path.read_bytes()
-            ):
+            try:
+                vlog_raw = read_bytes_retry(self._vlog_path)
+            except FileNotFoundError:
+                vlog_raw = b""
+            for digest, size, kind_hint in decode_verified_log(vlog_raw):
                 if (
                     digest not in records_by_digest
                     and self._loose_path(digest).is_file()
@@ -726,16 +755,16 @@ class ObjectEngine:
             algorithm=self.manifest.algorithm,
         )
         self._index_dir.mkdir(parents=True, exist_ok=True)
-        self._local.put("index/midx", midx_bytes)
-        self._vlog_path.unlink(missing_ok=True)
         decoded = decode_midx(midx_bytes, algorithm=self.manifest.algorithm)
         with self._midx_lock:
+            self._local.put("index/midx", midx_bytes)
             self._midx = decoded
             try:
                 info = self._midx_path.stat()
                 self._midx_stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
             except FileNotFoundError:
                 self._midx_stamp = None
+        unlink_atomic(self._vlog_path, missing_ok=True)
         return decoded
 
     def rebuild_index(self) -> MultiPackIndex:
@@ -748,11 +777,13 @@ class ObjectEngine:
                 for path in sorted(alg_dir.rglob("*")):
                     if not path.is_file() or path.name.endswith(".tombstone"):
                         continue
-                    data = path.read_bytes()
+                    data = read_bytes_retry(path)
                     digest = self._digest_of(data)
                     if digest.hex() != path.parent.name + path.name:
                         raise IntegrityError(f"loose object {path} digest mismatch")
-                    self._append_verified_log(digest, len(data), detect_kind_hint(data))
+                    self._append_verified_log_locked(
+                        digest, len(data), detect_kind_hint(data)
+                    )
             return self._rebuild_midx_locked()
 
     def _read_from_pack(self, pack_name: str, offset: int, digest: bytes) -> bytes:
@@ -1111,8 +1142,8 @@ class ObjectEngine:
         )
         self._local.put(self._tombstone_key(digest), stone.encode())
         self._local.delete(self._loose_key(digest))
-        (self._outboards_dir / f"{digest.hex()}.bao").unlink(missing_ok=True)
-        (self._extracted_dir / digest.hex()).unlink(missing_ok=True)
+        unlink_atomic(self._outboards_dir / f"{digest.hex()}.bao", missing_ok=True)
+        unlink_atomic(self._extracted_dir / digest.hex(), missing_ok=True)
 
         with self._seal_lock:
             if self._pack_dir.exists():
@@ -1159,16 +1190,22 @@ class ObjectEngine:
                             )
                         )
                     self._close_pack_cache(pack_path.name)
-                    pack_path.unlink(missing_ok=True)
-                    idx_path.unlink(missing_ok=True)
+                    unlink_atomic(pack_path, missing_ok=True)
+                    unlink_atomic(idx_path, missing_ok=True)
                     if survivors:
                         new_pack, new_idx, new_digest = build_pack_and_idx(
                             survivors, algorithm=self.manifest.algorithm
                         )
                         self._local.put(
-                            f"objects/pack/{new_digest.hex()}.pack", new_pack
+                            f"objects/pack/{new_digest.hex()}.pack",
+                            new_pack,
+                            if_none_match=True,
                         )
-                        self._local.put(f"objects/pack/{new_digest.hex()}.idx", new_idx)
+                        self._local.put(
+                            f"objects/pack/{new_digest.hex()}.idx",
+                            new_idx,
+                            if_none_match=True,
+                        )
             self._rebuild_midx_locked()
         return stone
 

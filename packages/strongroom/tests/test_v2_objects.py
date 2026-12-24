@@ -289,3 +289,55 @@ def test_multi_instance_concurrent_open_put_seal_and_get(tmp_path: Path) -> None
             assert verifier.get(d).startswith(b"inst-")
     finally:
         verifier.close()
+
+
+def test_concurrent_loose_and_packed_puts_with_seals_and_reads(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "mixed"
+    policy = StoragePolicy(pack_threshold=64)
+    ObjectEngine.create(root, policy=policy).close()
+
+    expected_loose: dict[bytes, bytes] = {}
+    expected_packed: dict[bytes, bytes] = {}
+    lock = threading.Lock()
+
+    def worker(tid: int) -> None:
+        eng = ObjectEngine.open(root, policy=policy)
+        try:
+            for i in range(15):
+                loose_data = f"loose-{tid}-{i}-".encode() + b"L" * 80
+                packed_data = f"p-{tid}-{i}-".encode() + b"P" * 16
+                ld = eng.put(loose_data)
+                pd = eng.put(packed_data)
+                if i % 3 == 0:
+                    eng.seal()
+                assert eng.get(ld) == loose_data
+                assert eng.get(pd) == packed_data
+                assert eng.stat(ld).location in ("loose", "packed")
+                assert eng.stat(pd).location in ("unsealed", "packed")
+                with lock:
+                    expected_loose[ld] = loose_data
+                    expected_packed[pd] = packed_data
+            eng.seal()
+        finally:
+            eng.close()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        futs = [pool.submit(worker, tid) for tid in range(8)]
+        for fut in futs:
+            fut.result()
+
+    verifier = ObjectEngine.open(root, policy=policy)
+    try:
+        verifier.seal()
+        assert len(expected_loose) == 120
+        assert len(expected_packed) == 120
+        for d, data in expected_loose.items():
+            assert verifier.stat(d).location == "loose"
+            assert verifier.get(d) == data
+        for d, data in expected_packed.items():
+            assert verifier.stat(d).location == "packed"
+            assert verifier.get(d) == data
+    finally:
+        verifier.close()

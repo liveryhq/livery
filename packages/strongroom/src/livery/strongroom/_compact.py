@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from livery.strongroom._backends._local import unlink_atomic
 from livery.strongroom._formats._blake3 import compute_digest_bytes
 from livery.strongroom._formats._compression import (
     ENCODING_ZSTD_DELTA,
@@ -213,16 +214,24 @@ def compact(
     with engine._seal_lock:
         for pack_path in pack_files:
             engine._close_pack_cache(pack_path.name)
-            pack_path.unlink(missing_ok=True)
-            pack_path.with_suffix(".idx").unlink(missing_ok=True)
+            unlink_atomic(pack_path, missing_ok=True)
+            unlink_atomic(pack_path.with_suffix(".idx"), missing_ok=True)
         packs_after = 0
         bytes_after = 0
         if entries:
             new_pack, new_idx, new_digest = build_pack_and_idx(
                 entries, algorithm=engine.manifest.algorithm
             )
-            engine._local.put(f"objects/pack/{new_digest.hex()}.pack", new_pack)
-            engine._local.put(f"objects/pack/{new_digest.hex()}.idx", new_idx)
+            engine._local.put(
+                f"objects/pack/{new_digest.hex()}.pack",
+                new_pack,
+                if_none_match=True,
+            )
+            engine._local.put(
+                f"objects/pack/{new_digest.hex()}.idx",
+                new_idx,
+                if_none_match=True,
+            )
             packs_after = 1
             bytes_after = len(new_pack) + len(new_idx)
         engine._rebuild_midx_locked()

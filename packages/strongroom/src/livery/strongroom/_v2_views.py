@@ -13,6 +13,11 @@ from pathlib import Path
 from typing import Final
 
 from livery.strongroom import _rungs, cbor
+from livery.strongroom._backends._local import (
+    read_bytes_retry,
+    replace_atomic,
+    unlink_atomic,
+)
 from livery.strongroom._errors import FormatError, MissingObject
 from livery.strongroom._formats._annotation import (
     Annotation,
@@ -90,7 +95,16 @@ def path(engine: ObjectEngine, digest: bytes, *, executable: bool = False) -> Pa
         tmp.write_bytes(data)
         if os.name == "posix":
             os.chmod(tmp, 0o555 if executable else 0o444)
-        os.replace(tmp, cache_path)
+        try:
+            os.link(tmp, cache_path)
+            unlink_atomic(tmp, missing_ok=True)
+        except FileExistsError:
+            unlink_atomic(tmp, missing_ok=True)
+        except OSError:
+            if cache_path.is_file():
+                unlink_atomic(tmp, missing_ok=True)
+            else:
+                replace_atomic(tmp, cache_path)
     return cache_path
 
 
@@ -268,8 +282,8 @@ def _load_stat_cache(
     if not path.is_file():
         return {}
     try:
-        raw = cbor.decode(path.read_bytes())
-    except cbor.CodecError:
+        raw = cbor.decode(read_bytes_retry(path))
+    except (FileNotFoundError, cbor.CodecError):
         return {}
     if type(raw) is not dict:
         return {}
@@ -300,7 +314,7 @@ def _save_stat_cache(
     }
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     tmp.write_bytes(cbor.encode(payload))
-    os.replace(tmp, path)
+    replace_atomic(tmp, path)
 
 
 def collect(
@@ -366,8 +380,8 @@ def shed(engine: ObjectEngine, digest: bytes) -> bool:
     path = engine._loose_path(digest)
     if not path.is_file():
         return False
-    path.unlink()
-    (engine._outboards_dir / f"{digest.hex()}.bao").unlink(missing_ok=True)
+    unlink_atomic(path, missing_ok=False)
+    unlink_atomic(engine._outboards_dir / f"{digest.hex()}.bao", missing_ok=True)
     return True
 
 

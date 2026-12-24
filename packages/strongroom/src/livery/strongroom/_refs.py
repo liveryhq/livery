@@ -12,7 +12,12 @@ from pathlib import Path
 from typing import Final
 
 from livery.strongroom import cbor
-from livery.strongroom._backends._local import durable_sync_fd
+from livery.strongroom._backends._local import (
+    durable_sync_fd,
+    read_bytes_retry,
+    replace_atomic,
+    unlink_atomic,
+)
 from livery.strongroom._errors import (
     FormatError,
     LockTimeout,
@@ -138,7 +143,7 @@ class RefEngine:
         self._config(namespace)
         path = self._head_path(namespace)
         try:
-            text = path.read_text("utf-8").strip()
+            text = read_bytes_retry(path).decode("utf-8").strip()
         except FileNotFoundError:
             return None
         if len(text) != DIGEST_SIZE * 2:
@@ -225,14 +230,14 @@ class RefEngine:
                 os.close(fd)
             try:
                 os.link(tmp, lock_path)
-                tmp.unlink(missing_ok=True)
+                unlink_atomic(tmp, missing_ok=True)
                 acquired = True
                 break
             except FileExistsError:
-                tmp.unlink(missing_ok=True)
+                unlink_atomic(tmp, missing_ok=True)
             # Check holder liveness and staleness before breaking.
             try:
-                raw = lock_path.read_bytes()
+                raw = read_bytes_retry(lock_path)
                 info = cbor.decode(raw)
                 holder_pid = info.get("pid") if type(info) is dict else None
                 at_ns = info.get("at_ns") if type(info) is dict else None
@@ -241,8 +246,8 @@ class RefEngine:
                     type(at_ns) is int
                     and (time.time_ns() - at_ns) > self._stale_lock_ns
                 )
-                if (dead or stale) and lock_path.read_bytes() == raw:
-                    lock_path.unlink(missing_ok=True)
+                if (dead or stale) and read_bytes_retry(lock_path) == raw:
+                    unlink_atomic(lock_path, missing_ok=True)
                     continue
             except (FileNotFoundError, cbor.CodecError):
                 continue
@@ -254,10 +259,10 @@ class RefEngine:
         finally:
             if acquired:
                 try:
-                    raw = lock_path.read_bytes()
+                    raw = read_bytes_retry(lock_path)
                     info = cbor.decode(raw)
                     if type(info) is dict and info.get("token") == token:
-                        lock_path.unlink(missing_ok=True)
+                        unlink_atomic(lock_path, missing_ok=True)
                 except (FileNotFoundError, cbor.CodecError):
                     pass
 
@@ -274,7 +279,7 @@ class RefEngine:
             durable_sync_fd(fd, durability)
         finally:
             os.close(fd)
-        os.replace(tmp, head)
+        replace_atomic(tmp, head)
 
     def _is_ancestor(self, ancestor: bytes, candidate: bytes) -> bool:
         if ancestor == candidate:
@@ -351,7 +356,7 @@ class RefEngine:
         cut_path = self._pruned_dir / f"{cur.hex()}.cbor"
         tmp = self._pruned_dir / f".{cur.hex()}.{secrets.token_hex(4)}.tmp"
         tmp.write_bytes(cut.encode())
-        os.replace(tmp, cut_path)
+        replace_atomic(tmp, cut_path)
 
     def _apply_under_lock(
         self,

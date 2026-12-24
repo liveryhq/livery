@@ -18,6 +18,9 @@ from livery.strongroom._backends._http import HttpTierBackend, coalesce_ranges
 from livery.strongroom._backends._local import (
     LocalTierBackend,
     durable_sync_fd,
+    read_bytes_retry,
+    replace_atomic,
+    unlink_atomic,
 )
 from livery.strongroom._errors import IntegrityError, MissingObject, Unreachable
 from livery.strongroom._formats._manifest import MANIFEST_NAME, Manifest
@@ -348,3 +351,89 @@ def test_http_backend_get_range_slices_200_full_body() -> None:
             client.get_range("pack", 12, 8)
     finally:
         srv.shutdown()
+
+
+def test_windows_permission_error_retries_and_exhaustion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.strongroom._backends import _local
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(_local, "_sleep_fn", sleeps.append)
+
+    src = tmp_path / "src.bin"
+    dst = tmp_path / "dst.bin"
+    src.write_bytes(b"hello")
+
+    real_replace = os.replace
+    replace_attempts = 0
+
+    def flaky_replace(a: os.PathLike[str], b: os.PathLike[str]) -> None:
+        nonlocal replace_attempts
+        replace_attempts += 1
+        if replace_attempts < 3:
+            raise PermissionError("sharing violation")
+        real_replace(a, b)
+
+    monkeypatch.setattr(os, "replace", flaky_replace)
+    replace_atomic(src, dst)
+    assert dst.read_bytes() == b"hello"
+    assert replace_attempts == 3
+    assert len(sleeps) == 2
+
+    real_read_bytes = Path.read_bytes
+    read_attempts = 0
+
+    def flaky_read(self: Path) -> bytes:
+        nonlocal read_attempts
+        read_attempts += 1
+        if read_attempts < 3:
+            raise PermissionError("locked")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", flaky_read)
+    assert read_bytes_retry(dst) == b"hello"
+    assert read_attempts == 3
+
+    real_unlink = Path.unlink
+    unlink_attempts = 0
+
+    def flaky_unlink(self: Path, missing_ok: bool = False) -> None:
+        nonlocal unlink_attempts
+        unlink_attempts += 1
+        if unlink_attempts < 3:
+            raise PermissionError("delete pending")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    unlink_atomic(dst)
+    assert not dst.exists()
+    assert unlink_attempts == 3
+
+    # Permanent exhaustion re-raises and cleans up replace source temp file.
+    def always_denied(*args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        raise PermissionError("permanent")
+
+    src2 = tmp_path / "src2.bin"
+    src2.write_bytes(b"tmp")
+    monkeypatch.setattr(os, "replace", always_denied)
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    with pytest.raises(PermissionError, match="permanent"):
+        replace_atomic(src2, dst)
+    assert not src2.exists()
+
+    monkeypatch.setattr(Path, "read_bytes", always_denied)
+    with pytest.raises(PermissionError, match="permanent"):
+        read_bytes_retry(tmp_path / "any.bin")
+
+    monkeypatch.setattr(Path, "unlink", always_denied)
+    with pytest.raises(PermissionError, match="permanent"):
+        unlink_atomic(tmp_path / "any.bin")
+
+    # Missing file propagates immediately without retrying.
+    sleeps.clear()
+    monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
+    with pytest.raises(FileNotFoundError):
+        read_bytes_retry(tmp_path / "absent.bin")
+    assert sleeps == []
