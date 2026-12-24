@@ -1206,6 +1206,28 @@ def collect_observatory_snapshot(
     }
 
 
+def build_observatory_shell(
+    root: Path,
+    *,
+    config: ObservatoryConfig | None = None,
+) -> dict[str, Any]:
+    """Build a zero-telemetry bootstrap shell for stateless Observatory hosting."""
+    cfg = config if config is not None else read_observatory_config(root)
+    contract = read_contract(root)
+    slug = _resolve_repo_slug(root, "")
+    forge_kind, forge_url, self_hosted = _resolve_forge_info(root, contract)
+    return {
+        "schema": 1,
+        "shell_only": True,
+        "repo": slug,
+        "forge_kind": forge_kind,
+        "forge_url": forge_url,
+        "self_hosted": self_hosted,
+        "title": cfg.title or slug,
+        "oauth_client_id": cfg.oauth_client_id,
+    }
+
+
 def update_observatory_index(
     root: Path, *, offline: bool = False
 ) -> dict[str, Any] | None:

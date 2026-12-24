@@ -1003,10 +1003,32 @@ def test_render_html_and_build_site(tmp_path: Path) -> None:
         "repo"
     ]
 
-    # Explicit output without pre-built snapshot
+    # Explicit output without pre-built snapshot emits a zero-telemetry shell
+    # and removes any stale observatory-data.json left behind by older builds.
     ext_out = tmp_path / "custom-site"
+    ext_out.mkdir(parents=True, exist_ok=True)
+    stale_data = ext_out / "observatory-data.json"
+    stale_data.write_text('{"stale": true}\n', encoding="utf-8")
     dest2 = build_observatory_site(root, output=ext_out, offline=True)
-    assert (dest2 / "index.html").is_file()
+    shell_html = (dest2 / "index.html").read_text(encoding="utf-8")
+    assert '"shell_only":true' in shell_html
+    assert not stale_data.exists()
+    assert (dest2 / "_worker.js").is_file()
+
+    # Re-building cleanly when no stale observatory-data.json exists works too.
+    dest2_clean = build_observatory_site(root, output=ext_out, offline=True)
+    assert not (dest2_clean / "observatory-data.json").exists()
+
+    # Local preview mode (embed_snapshot=True) embeds full telemetry + JSON.
+    preview_out = tmp_path / "local-preview"
+    dest3 = build_observatory_site(
+        root, output=preview_out, offline=True, embed_snapshot=True
+    )
+    assert (dest3 / "index.html").is_file()
+    assert (dest3 / "observatory-data.json").is_file()
+    preview_data = json.loads((dest3 / "observatory-data.json").read_text("utf-8"))
+    assert "runs" in preview_data
+    assert "shell_only" not in preview_data
 
 
 def test_tasks_status_build_index_and_serve(
@@ -1220,3 +1242,31 @@ def test_rendered_html_supports_multiforge_oauth_pkce(tmp_path: Path) -> None:
     ):
         assert needle in html
     assert "https://github.com/login/oauth/authorize" not in html
+
+
+def test_stateless_shell_and_private_or_unreachable_ui_hooks(tmp_path: Path) -> None:
+    """Stateless shell omits telemetry and UI handles private/unreachable states."""
+    from livery.extensions.observatory._snapshot import build_observatory_shell
+
+    root = _make_workspace(tmp_path, with_packages=False)
+    shell = build_observatory_shell(root)
+    assert shell["shell_only"] is True
+    assert "runs" not in shell
+    assert "health" not in shell
+    assert "queue_overview" not in shell
+
+    html = render_observatory_html(shell)
+    for needle in (
+        'id="statePanel"',
+        'id="statusBanner"',
+        'id="repoStatusDot"',
+        "function applyUrlOverrides(",
+        "function forgeIndexRequest(",
+        "function classifyIndexFailure(",
+        "async function fetchWithTimeout(",
+        "application/vnd.github.raw+json",
+        "Sign in to view",
+        "is not responding",
+        "livery_obs_oauth_return_search",
+    ):
+        assert needle in html

@@ -56,7 +56,7 @@ def observatory_build(
         doc("read only locally cached state-store refs without fetching origin"),
     ] = False,
 ) -> None:
-    """Compile the self-contained Observatory static web application."""
+    """Compile the stateless Observatory static web application."""
     root = _require_root()
     cfg = read_observatory_config(root)
     if not cfg.enabled:
@@ -117,5 +117,5 @@ def observatory_serve(
     if not footman.attended():
         fail("observatory.serve requires an interactive terminal")
     root = _require_root()
-    dest = build_observatory_site(root, offline=offline)
+    dest = build_observatory_site(root, offline=offline, embed_snapshot=True)
     _serve_directory(dest, port=port, open_browser=not no_open)
