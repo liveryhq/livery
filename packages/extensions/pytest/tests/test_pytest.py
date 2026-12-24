@@ -376,8 +376,10 @@ def test_a_coverage_listing_with_no_measurer_is_dormant_and_named(
     # both the extensions' list and the doctor say what would wake it.
     (root / "workshop.toml").write_text(CONTRACT + 'extensions = ["coverage"]\n')
     wakers = ["cmake", "pytest"]
-    if _extensions.declaration("nextest") is not None:
-        wakers = ["cmake", "nextest", "pytest"]
+    for extra in ("maturin", "nextest"):
+        if _extensions.declaration(extra) is not None:
+            wakers.append(extra)
+    wakers = sorted(wakers)
     waits = f"nothing listed measures; {', '.join(wakers[:-1])} and {wakers[-1]} would"
     assert _extensions.dormancy(root) == {"coverage": waits}
     with footman_registry.capture():

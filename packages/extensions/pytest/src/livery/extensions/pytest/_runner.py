@@ -977,6 +977,8 @@ def _run_one_item(
     if coverage_file is not None:
         env["COVERAGE_FILE"] = str(coverage_file)
         env[COVERAGE_CORE_VARIABLE] = _item_coverage_core()
+        if "LLVM_PROFILE_FILE" in env:
+            env["LLVM_PROFILE_FILE"] = str(coverage_file.parent / "rust-%p-%m.profraw")
 
     basetemp = item_scratch / "basetemp"
     cmd = [
@@ -1280,7 +1282,7 @@ def run_items(
         raw_env = {
             k: v
             for k, v in raw_env.items()
-            if k not in (METER, PROFILE_DIR_VARIABLE)
+            if k not in (METER, PROFILE_DIR_VARIABLE, "LLVM_PROFILE_FILE")
             and not k.startswith(("COVERAGE_", "COV_CORE_"))
         }
     base_env = pin_blas_threads(raw_env)

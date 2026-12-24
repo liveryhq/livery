@@ -877,7 +877,7 @@ Depends on: Phase 2 (`abi3audit` record)
 
 ### Phase 10: Python extensions in Rust (`livery-extensions-maturin`)
 
-Status: pending
+Status: landed
 Depends on: Phase 5, Phase 9
 
 **Deliverables:**
@@ -899,8 +899,18 @@ Depends on: Phase 5, Phase 9
     under `pytest`.
 
 **Acceptance:**
-- [ ] `fm test packages/extensions/maturin` exits 0, testing first: wheel containing `livery/__init__.py` refuses; editing the core `.rs` crate triggers `build.maturin-editable` rebuild on `fm test` and invalidates proved `pytest` `ItemReadSet` items; `_native.pyi` drift fails `stubtest`; free-threaded import enabling the GIL fails; `publish = true` core crate resolves from registry/wave `.crate` rather than untagged `HEAD`.
-- [ ] Local lodge release run builds and verifies `maturin-module` wheels in all three ABI modes and renders combined Python + Rust coverage on one package page; `fm check` exits 0.
+- [x] `fm test packages/extensions/maturin` exits 0, testing first: wheel containing `livery/__init__.py` refuses; editing the core `.rs` crate triggers `build.maturin-editable` rebuild on `fm test` and invalidates proved `pytest` `ItemReadSet` items; `_native.pyi` drift fails `stubtest`; free-threaded import enabling the GIL fails; `publish = true` core crate resolves from registry/wave `.crate` rather than untagged `HEAD`.
+- [x] Local lodge release run builds and verifies `maturin-module` wheels in all three ABI modes and renders combined Python + Rust coverage on one package page; `fm check` exits 0.
+
+**Audit (2026-12-21):**
+- Implemented `packages/extensions/maturin/` (`livery-extensions-maturin` `0.1.0`, `[coverage] floor = 100`) with `[extension] requires = ["python", "rust"]`, `[toolroom] requires = ["abi3audit"]`, `[for.coverage]` (`llvm_tools`, `coverage.measurers`, `python.test.env`), `[for.pytest.queries] "python.test.extra-reads"`, `[queries] job-built-members` & `version-files`, `[phases.sync.maturin]`, `[phases.stamp.maturin]`, `[phases.build.maturin-editable]` (`auto-rebuild = true`), `[phases.build.maturin]`, `[phases.typecheck.maturin-stubtest]`, `[ci.jobs.release.maturin-wheels]` / `maturin-floor`, and the `maturin-module` two-crate preset (`extension-module = ["pyo3/extension-module"]` feature split so `cargo`/`nextest`/`clippy` link `libpython` cleanly on macOS while `[tool.maturin]` passes `features = ["extension-module"]`, zero `livery/__init__.py`, and author-owned `_native.pyi` exporting `__all__`).
+- Wired cross-extension seams across `packages/workshop` (`resolve_cargo_siblings`), `packages/extensions/python` (`abi3` >= `3.8`, `abi3t` >= `3.15`, `3.14t` per-interpreter, `abi3audit`, multi-interpreter verification, `stubtest`, `gil_used = false`), `packages/extensions/coverage` (`from_llvm_json` and combined Python + Rust rendering), `packages/extensions/rust` (`rust_toolchain_env` & manifest helpers), and `packages/extensions/workflow` (`stamp_if_served` / `build_if_served` skipping unserved `publish = false` co-tagged siblings cleanly).
+- Verified with `fm test.pytest packages/extensions/maturin -- -rs` (100.0% coverage including live PyO3/Cargo/LLVM/sparse-registry integration proofs), a disposable local lodge release rehearsal (`workflow.release demo-ext --local` building `cp311-abi3` + `cp314-cp314t` across `floor`/`latest` legs and rendering combined Python + Rust HTML coverage on one page, removed via `fm lodge.rm --force`), `fm lock` / `fm sync --offline`, and full workspace `fm check`.
+
+**Audit (2026-12-24, post-Depgraph adaptation):**
+- Rebased onto post-Phase-11 + post-Depgraph `main` (`fd4244c3a`), keeping both Phase 11 (`stamp`, `_splitter`, `_targets`) and Phase 10 (`primary_cargo_dir`, `raise_floors`) exports in `livery.extensions.rust`.
+- Added `[phases.test.maturin]` (`isolated = true`, `provides = { resolved = "table" }`) delegating to `python.run_isolated_test` to supersede both `test.python` and `test.rust`, and added `when = "livery.extensions.maturin._ci:has_wheel_runners"` on `[ci.jobs.release.publish]`.
+- Removed 15 duplicate Python `[[depends]]` blocks from `packages/extensions/maturin/workshop.toml`, switched `__version__` to `importlib.metadata.version(...)` in `maturin/__init__.py` and `maturin-module/__init__.py.jinja` (manifest-only stamping), switched `maturin/_editable.py:dependency_closure` to `livery.workshop.dependencies_closure`, moved `livery-extensions-docs` to PEP 735 `[dependency-groups] test`, and added `livery-toolroom-registry>=0.7.0,<0.8.0a0` to `[project.optional-dependencies] test` for hermetic test reach.
 
 ---
 

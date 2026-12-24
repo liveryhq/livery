@@ -398,7 +398,7 @@ def floor_probe(
             continue
         dependency = by_path.get(edge.path)
         floor = getattr(edge, "floor", "")
-        if dependency is None or not floor:
+        if dependency is None or not floor or not dependency.publish:
             continue
         if f"{edge.path}/v{floor}" in coreleased:
             continue  # the wave itself serves this floor, receipts first

@@ -13,7 +13,7 @@ import shutil
 import sys
 import sysconfig
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -299,6 +299,18 @@ def _with_cmake_flag(env: dict[str, str], flag: str) -> None:
     env["CMAKE_ARGS"] = f"{existing} {flag}".strip() if existing else flag
 
 
+def _cmake_pass_env(wheel_pass: WheelPass, env: Mapping[str, str]) -> dict[str, str]:
+    """Default ``SKBUILD_WHEEL_PY_API`` / ``CMAKE_ARGS`` pass environment."""
+    pass_env = dict(env)
+    if wheel_pass.kind in ("abi3", "abi3t"):
+        pass_env["SKBUILD_WHEEL_PY_API"] = wheel_pass.py_api
+        _with_cmake_flag(pass_env, "-DLIVERY_STABLE_ABI=ON")
+    else:
+        pass_env.pop("SKBUILD_WHEEL_PY_API", None)
+        _with_cmake_flag(pass_env, "-DLIVERY_STABLE_ABI=OFF")
+    return pass_env
+
+
 def run_wheel_passes(
     package: Package,
     passes: Sequence[WheelPass],
@@ -309,6 +321,7 @@ def run_wheel_passes(
     cibuildwheel: str = "cibuildwheel>=3.0,<4",
     cibw_skip: str = "",
     one_host_wheel: bool = False,
+    pass_env_fn: Callable[[WheelPass, Mapping[str, str]], dict[str, str]] | None = None,
 ) -> dict[str, str]:
     """Execute planned *passes* via ``host`` or ``cibuildwheel`` into *dist*.
 
@@ -334,16 +347,11 @@ def run_wheel_passes(
         and not one_host_wheel
     )
 
+    configure_pass = _cmake_pass_env if pass_env_fn is None else pass_env_fn
     last_env = dict(env)
     with module_docs(package):
         for wheel_pass in passes:
-            pass_env = dict(env)
-            if wheel_pass.kind in ("abi3", "abi3t"):
-                pass_env["SKBUILD_WHEEL_PY_API"] = wheel_pass.py_api
-                _with_cmake_flag(pass_env, "-DLIVERY_STABLE_ABI=ON")
-            else:
-                pass_env.pop("SKBUILD_WHEEL_PY_API", None)
-                _with_cmake_flag(pass_env, "-DLIVERY_STABLE_ABI=OFF")
+            pass_env = configure_pass(wheel_pass, env)
 
             if builder == "host":
                 py_targets = (

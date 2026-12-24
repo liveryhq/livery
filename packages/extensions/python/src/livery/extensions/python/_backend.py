@@ -319,6 +319,10 @@ SESSION_CONFIG: Query[
     | None
 ] = Query("python.test.session-config")
 
+TEST_ENV_HOOKS: Query[
+    tuple[Callable[[Path, tuple[Package, ...], bool], Mapping[str, str]], ...]
+] = Query("python.test.env", owner="python")
+
 #: Pytest exit code when no tests were collected.
 EXIT_NO_TESTS = 5
 
@@ -487,6 +491,20 @@ def _apply_session_config(
     return hook(env, pytest_args)
 
 
+def _extra_test_env(
+    root: Path, packages: tuple[Package, ...], *, measured: bool
+) -> dict[str, str]:
+    """Collect extra environment variables from ``python.test.env`` providers."""
+    if not (root / "workshop.toml").is_file():
+        return {}
+    from livery.workshop import answer as _answer
+
+    extra: dict[str, str] = {}
+    for hook in _answer(root, TEST_ENV_HOOKS):
+        extra.update(hook(root, packages, measured))
+    return extra
+
+
 def run_test(
     *pytest_args: str,
     packages: tuple[Package, ...],
@@ -568,6 +586,10 @@ def run_test(
         return
     pytest_args = _apply_trigger_marker(pytest_args, effective_trigger)
     from livery.workshop import ci_run
+
+    extra_env = _extra_test_env(root, packages, measured=measured)
+    if extra_env:
+        env = {**env, **extra_env}
 
     run = ci_run()
     if run is not None:

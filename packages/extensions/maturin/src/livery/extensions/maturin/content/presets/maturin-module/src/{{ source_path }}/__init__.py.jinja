@@ -1,0 +1,19 @@
+# Seeded from the maturin-module preset at
+# birth; this file is the workspace's own. Edit it directly:
+# nothing rewrites it.
+"""{{ package_description }}"""
+
+from __future__ import annotations
+
+from importlib.metadata import version as _distribution_version
+
+from {{ import_path }}._native import native_hello
+
+__all__ = ["__version__", "hello", "native_hello"]
+
+__version__: str = _distribution_version("{{ package_name }}")
+
+
+def hello() -> str:
+    """Return the placeholder greeting; replace with the real API."""
+    return "hello from {{ package_name }}"

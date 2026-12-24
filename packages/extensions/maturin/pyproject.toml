@@ -1,0 +1,61 @@
+# The package's own: edit it directly, nothing rewrites it.
+[build-system]
+requires = ["uv_build>=0.11,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "livery-extensions-maturin"
+version = "0.1.0"
+description = "Python extension modules written in Rust with PyO3 and maturin, as an extension of the livery workshop: dependency-aware editable rebuilds, pytest read-sets, stubtest verification, abi3/mixed/per-interpreter platform wheels, and combined LLVM coverage."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+dependencies = [
+    "livery-extensions-coverage>=0.7.0,<0.8.0a0",
+    "livery-extensions-python>=0.7.0,<0.8.0a0",
+    "livery-extensions-rust>=0.1.0,<0.2.0a0",
+    "livery-footman>=0.67.0,<0.68.0a0",
+    "livery-git>=0.7.1,<0.8.0a0",
+    "livery-toolroom>=0.16.0,<0.17.0a0",
+    "livery-workshop>=0.22.0,<0.23.0a0",
+]
+
+[project.optional-dependencies]
+test = [
+    "livery-extensions-clippy>=0.1.0,<0.2.0a0",
+    "livery-extensions-nextest>=0.1.0,<0.2.0a0",
+    "livery-extensions-pytest>=0.8.0,<0.9.0a0",
+    "livery-extensions-rustfmt>=0.1.0,<0.2.0a0",
+    "livery-extensions-workflow>=0.7.0,<0.8.0a0",
+    "livery-forge>=0.16.0,<0.17.0a0",
+    "livery-toolroom-env>=0.5.3,<0.6.0a0",
+    "livery-toolroom-registry>=0.7.0,<0.8.0a0",
+]
+
+[dependency-groups]
+test = [
+    "livery-extensions-docs",
+]
+
+[project.urls]
+Repository = "https://github.com/liveryhq/livery"
+
+[project.entry-points."footman.tasks"]
+"livery.extensions.maturin" = "livery.extensions.maturin._tasks"
+
+[project.entry-points."workshop.extensions"]
+maturin = "livery.extensions.maturin"
+
+[tool.uv.build-backend]
+# PEP 420 namespace: the importable package is livery.extensions.maturin,
+# and there is no livery/__init__.py anywhere in this repository.
+module-name = "livery.extensions.maturin"
+namespace = true

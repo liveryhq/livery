@@ -11,13 +11,14 @@ re-dispatches.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated
 
 import livery.toolroom.tools as tools
 import livery.workshop as workshop
 from livery import git
-from livery.footman import doc, fail, group
+from livery.footman import Failed, doc, fail, group
 from livery.workshop import (
     NO_RELEASE_NOTES_PROVIDER,
     Package,
@@ -29,6 +30,35 @@ from livery.workshop import (
 release = group("release", help="The release train's CI entries")
 
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def stamp_if_served(
+    package: Package,
+    root: Path,
+    version: str,
+    *,
+    floors: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Stamp *package*, skipping ``publish = false`` members without a stamp step."""
+    try:
+        return workshop.stamp_package(package, root, version, floors=floors)
+    except Failed as error:
+        if not package.publish and "add no step to the stamp phase" in str(error):
+            return []
+        raise
+
+
+def build_if_served(package: Package, root: Path) -> None:
+    """Build release artifacts for *package*, skipping unserved ``publish = false``."""
+    try:
+        workshop.build_release(package, root)
+    except Failed as error:
+        msg = str(error)
+        if not package.publish and (
+            "add no step to the build phase" in msg or "provide no build output" in msg
+        ):
+            return
+        raise
 
 
 def _root() -> Path:
@@ -99,7 +129,7 @@ def prepare_release(root: Path, path: str, version: str = "") -> list[str]:
                 f"## [{version}]\n\n### Changed\n\n"
                 "- Raise workspace sibling dependency bounds."
             )
-    changed = workshop.stamp_package(package, root, version)
+    changed = stamp_if_served(package, root, version)
     if notes is not None:
         changed += notes.record(package, version, entry_body)
     else:

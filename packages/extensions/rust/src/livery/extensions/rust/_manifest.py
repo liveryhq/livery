@@ -150,7 +150,14 @@ def crate_names_of(package: Package) -> tuple[str, ...]:
 
 
 def current_version(package: Package) -> str:
-    """Return the version declared in *package*'s ``Cargo.toml`` (or ``""``)."""
+    """The version declared in *package*'s ``Cargo.toml`` (or ``""``).
+
+    Yields to ``python`` (returning ``""``) when *package* holds the
+    Python distribution extension (for example ``maturin`` packages whose
+    single package version lives in ``pyproject.toml``).
+    """
+    if "python" in extension_set(package):
+        return ""
     crate_dir = primary_cargo_dir(package)
     if crate_dir is None:
         return ""
@@ -516,6 +523,54 @@ def declare_test_requirement(
     return _write_cargo_dependency(
         package, dependency, floor, section="dev-dependencies"
     )
+
+
+def raise_floors(package: Package, floors: Mapping[str, str]) -> list[str]:
+    """Raise existing Cargo dependency floors on co-released Rust siblings.
+
+    Updates matching entries under ``[dependencies]`` and
+    ``[build-dependencies]`` when a floor version is already present (or
+    when the dependency is publishable), leaving unversioned local ``path``
+    declarations untouched. Returns changed manifest paths relative to
+    *package*'s directory.
+    """
+    if not floors:
+        return []
+    own_dir = primary_cargo_dir(package)
+    if own_dir is None:
+        return []
+    manifest = own_dir / "Cargo.toml"
+    if not manifest.is_file():
+        return []
+    by_path = {member.path: member for member in raw_packages(package.root)}
+    text = original = manifest.read_text("utf-8")
+    for dep_path, version in floors.items():
+        if dep_path == package.path or not version:
+            continue
+        dep = by_path.get(dep_path)
+        if dep is None or EXTENSION not in extension_set(dep):
+            continue
+        dep_crate = crate_name_of(dep)
+        pattern = (
+            rf"(^[ \t]*{re.escape(dep_crate)}[ \t]*=[ \t]*\{{[^\n}}]*?"
+            r'\bversion[ \t]*=[ \t]*")[^"]*(")'
+        )
+        text = re.sub(
+            pattern,
+            rf"\g<1>{version}\g<2>",
+            text,
+            flags=re.M,
+        )
+        text = re.sub(
+            rf'(^[ \t]*{re.escape(dep_crate)}[ \t]*=[ \t]*")[^"]*(")',
+            rf"\g<1>{version}\g<2>",
+            text,
+            flags=re.M,
+        )
+    if text == original:
+        return []
+    manifest.write_text(text, encoding="utf-8")
+    return [manifest.relative_to(package.directory).as_posix()]
 
 
 def requirement_writers(package: Package) -> tuple[RequirementWriter, ...]:

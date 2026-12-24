@@ -148,6 +148,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "extensions/issues": "workshop.extensions.issues",
         "extensions/launchers": "workshop.extensions.launchers",
         "extensions/lfs": "workshop.extensions.lfs",
+        "extensions/maturin": "workshop.extensions.maturin",
         "extensions/mkdocstrings": "workshop.extensions.mkdocstrings",
         "extensions/mypy": "workshop.extensions.mypy",
         "extensions/nanobind": "workshop.extensions.nanobind",

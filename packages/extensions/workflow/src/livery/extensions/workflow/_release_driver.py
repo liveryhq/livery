@@ -193,16 +193,48 @@ def _patch_bump(version: str) -> str:
     return f"{major}.{minor}.{patch + 1}"
 
 
+def _unreleased_publish_false_siblings(
+    root: Path, members: tuple[Package, ...]
+) -> tuple[Package, ...]:
+    """Return transitive ``publish = false`` deps of *members* with unreleased work."""
+    from livery.extensions.workflow._release import _last_released
+
+    if not members or not hasattr(members[0], "path"):
+        return ()
+    by_path = {pkg.path: pkg for pkg in discover_packages(root)}
+    seen: set[str] = {pkg.path for pkg in members}
+    added: list[Package] = []
+    queue = list(members)
+    while queue:
+        current = queue.pop()
+        for edge in current.depends:
+            if edge.kind == "tool" or edge.path in seen:
+                continue
+            dep = by_path.get(edge.path)
+            if dep is None:
+                continue
+            seen.add(dep.path)
+            if not dep.publish and workshop.answer(dep, workshop.CURRENT_VERSION):
+                released = _last_released(root, dep)
+                derived = derive_version(root, dep, released=released)
+                if not released or (derived and derived != released):
+                    added.append(dep)
+            queue.append(dep)
+    return tuple(added)
+
+
 def widen_breaking_members(
     root: Path, members: tuple[Package, ...]
 ) -> tuple[Package, ...]:
-    """Widen *members* with releasable workspace dependents broken by a ceiling bump.
+    """Widen *members* for caret crossings and unreleased ``publish = false`` deps.
 
     Whenever a member in *members* earns a breaking version bump that crosses
     the SemVer caret ceiling of a published workspace dependent's ``[[depends]]``
     floor, that dependent joins the wave automatically (transitively, in
     topological order) so co-released siblings raise their caret bounds and
-    latest-to-latest across all published packages remains solvable.
+    latest-to-latest across all published packages remains solvable. Any
+    bundled ``publish = false`` sibling dependency with unreleased commits also
+    joins so it is co-tagged and covered by receipt tags and ``movement_check``.
     """
     from livery.extensions.workflow._release import _last_released
 
@@ -252,6 +284,10 @@ def widen_breaking_members(
         if candidate.path in planned and candidate.path not in seen:
             chosen.append(candidate)
             seen.add(candidate.path)
+    for dep in _unreleased_publish_false_siblings(root, tuple(chosen)):
+        if dep.path not in seen:
+            chosen.append(dep)
+            seen.add(dep.path)
     return order_topologically(tuple(chosen))
 
 
@@ -260,17 +296,31 @@ def unreleased_members(root: Path) -> tuple[Package, ...]:
 
     Fetches origin's tags first so every receipt a wave cut is visible,
     then inspects every publishable, versioned member and keeps those
-    whose derived version differs from their newest receipt tag (widened
-    with any published dependents whose SemVer caret ceiling is crossed).
+    whose derived version differs from their newest receipt tag (or whose
+    bundled ``publish = false`` sibling dependency has unreleased commits,
+    widened with any published dependents whose SemVer caret ceiling is crossed).
     """
     from livery.extensions.workflow._release import _last_released
 
     fresh_receipts(root)
+    all_pkgs = discover_packages(root)
+    unreleased_bundled: set[str] = set()
+    for pkg in all_pkgs:
+        if not pkg.publish and workshop.answer(pkg, workshop.CURRENT_VERSION):
+            rel_ver = _last_released(root, pkg)
+            drv_ver = derive_version(root, pkg, released=rel_ver)
+            if not rel_ver or (drv_ver and drv_ver != rel_ver):
+                unreleased_bundled.add(pkg.path)
+
     unreleased: list[Package] = []
     for package in releasable_members(root):
         released = _last_released(root, package)
         derived = derive_version(root, package, released=released)
-        if derived and derived != released:
+        bundled_moved = any(
+            edge.kind != "tool" and edge.path in unreleased_bundled
+            for edge in package.depends
+        )
+        if (derived and derived != released) or bundled_moved:
             unreleased.append(package)
     return widen_breaking_members(root, tuple(unreleased))
 
@@ -281,17 +331,18 @@ def derive_plans(root: Path, members: tuple[Package, ...]) -> tuple[MemberPlan, 
     Runs before the branch is cut, from read-only state: a refusal
     here has nothing to undo. A member whose bump equals its newest
     released tag has nothing unreleased (unless widened into the wave
-    because an upstream member crossed its SemVer caret ceiling, in
-    which case it earns a patch bump for its raised dependency bound),
-    and minting a number the index already has is refused with the
-    options. The tag is the judge, never the stamped version: a stamp
-    can land without its release cutting, and judging by it would
-    strand that release (the same rule
-    livery.extensions.workflow._release.prepare_release keeps).
+    because an upstream member crossed its SemVer caret ceiling, or a
+    co-tagged ``publish = false`` sibling moved, in which case it earns
+    a patch bump for its raised dependency bound), and minting a number
+    the index already has is refused with the options. The tag is the
+    judge, never the stamped version: a stamp can land without its
+    release cutting, and judging by it would strand that release (the
+    same rule livery.extensions.workflow._release.prepare_release keeps).
     """
     from livery.extensions.workflow._release import _last_released
 
     widened = widen_breaking_members(root, members)
+    by_path = {pkg.path: pkg for pkg in widened}
     plans: list[MemberPlan] = []
     planned: dict[str, str] = {}
     unchanged: list[str] = []
@@ -309,7 +360,13 @@ def derive_plans(root: Path, members: tuple[Package, ...]) -> tuple[MemberPlan, 
             and not _within_semver_caret(planned[edge.path], edge.floor)
             for edge in package.depends
         )
-        if crossed:
+        bundled_moved = bool(released) and any(
+            edge.kind != "tool"
+            and edge.path in planned
+            and (edge.path in by_path and not by_path[edge.path].publish)
+            for edge in package.depends
+        )
+        if crossed or bundled_moved:
             bumped = _patch_bump(released)
             planned[package.path] = bumped
             plans.append(MemberPlan(package=package, version=bumped))
@@ -466,6 +523,8 @@ def bump_set_floors(root: Path, plans: tuple[MemberPlan, ...]) -> list[str]:
     ``[[depends]]`` edges, as `livery.workshop._lifecycle.stamp` says.
     The files are the ones the phase reported, relative to *root*.
     """
+    from livery.extensions.workflow._release import stamp_if_served
+
     changed: list[str] = []
     plan_versions = {plan.package.path: plan.version for plan in plans}
     if len(plans) >= 2:
@@ -477,7 +536,7 @@ def bump_set_floors(root: Path, plans: tuple[MemberPlan, ...]) -> list[str]:
                 if other.package.path != package.path
             }
             current = current_version(package)
-            stamped = workshop.stamp_package(package, root, current, floors=floors)
+            stamped = stamp_if_served(package, root, current, floors=floors)
             changed += [
                 (package.directory / name).relative_to(root).as_posix()
                 for name in stamped
@@ -1030,6 +1089,8 @@ class ReleaseDriver:
             self._require_fresh_base()
             return self._submission_from_ref()
 
+        from livery.extensions.workflow._release import build_if_served
+
         require_verified_base(self._repo, root, self.base, force=self._force)
         plans = derive_plans(self._root, self._members)
         mined_at = git.head_sha(root)
@@ -1044,7 +1105,7 @@ class ReleaseDriver:
             manifest_payload = _write_manifest(self._root, plans, mined_at=mined_at)
             for plan in plans:
                 prepare_release(self._root, plan.package.path, plan.version)
-                workshop.build_release(plan.package, self._root)
+                build_if_served(plan.package, self._root)
                 if git.is_clean(root):
                     # Already stamped: a release squash-merged but never
                     # published leaves main carrying exactly these
@@ -1344,6 +1405,8 @@ def local_release(
     changes of its own, since the restore would discard them; a change
     anywhere else in the tree is left alone.
     """
+    from livery.extensions.workflow._release import build_if_served
+
     fresh_receipts(root)
     widened = widen_breaking_members(root, members)
     if len(widened) > len(members):
@@ -1358,7 +1421,7 @@ def local_release(
         floor_changes = bump_set_floors(root, plans)
         for plan in plans:
             prepare_release(root, plan.package.path, plan.version)
-            workshop.build_release(plan.package, root)
+            build_if_served(plan.package, root)
         verify_set(root, plans)
         release_dirs = _wheel_dists(plans)
         _validate_plans(root, plans, release_dirs, keep_going=keep_going)
@@ -1379,7 +1442,11 @@ def rehearse_flow(root: Path, members: tuple[Package, ...]) -> None:
     working tree is always restored in ``finally``.
     """
     import livery.toolroom.tools as tools
-    from livery.extensions.workflow._release import _last_released
+    from livery.extensions.workflow._release import (
+        _last_released,
+        build_if_served,
+        stamp_if_served,
+    )
 
     if not members:
         print("  nothing to rehearse: no matching packages")
@@ -1402,7 +1469,7 @@ def rehearse_flow(root: Path, members: tuple[Package, ...]) -> None:
         stamped_any = bool(floor_changes)
         for plan in plans:
             if current_version(plan.package) != plan.version:
-                workshop.stamp_package(plan.package, root, plan.version)
+                stamp_if_served(plan.package, root, plan.version)
                 stamped_any = True
         lock = root / "uv.lock"
         if stamped_any and lock.is_file():
@@ -1413,7 +1480,7 @@ def rehearse_flow(root: Path, members: tuple[Package, ...]) -> None:
                     f"{result.stdout}{result.stderr}"
                 )
         for plan in plans:
-            workshop.build_release(plan.package, root)
+            build_if_served(plan.package, root)
         release_dirs = _wheel_dists(plans)
         _validate_plans(root, plans, release_dirs, keep_going=True)
         print("  rehearsal passed; the tree is restored")

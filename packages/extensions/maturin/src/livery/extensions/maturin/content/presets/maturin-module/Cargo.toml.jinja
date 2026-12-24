@@ -1,0 +1,21 @@
+# Seeded from the maturin-module preset at
+# birth; this file is the workspace's own. Edit it directly:
+# nothing rewrites it.
+[package]
+name = "{{ package_name }}"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "{{ package_description }}"
+readme = "README.md"
+license = "MIT"
+
+[lib]
+name = "{{ package_name | replace('-', '_') }}_native"
+crate-type = ["cdylib"]
+
+[features]
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+pyo3 = "0.27"

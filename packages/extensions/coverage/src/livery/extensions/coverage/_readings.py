@@ -917,24 +917,15 @@ def within(readings: Mapping[str, Reading], package: Package) -> dict[str, Readi
     return {name: found for name, found in readings.items() if name.startswith(prefix)}
 
 
-def write_part(
-    root: Path, package_path: str, readings: Mapping[str, Reading], family: str
-) -> Path:
-    """Write *readings* as *package_path*'s part under *root*; the part's path.
-
-    The part names its measurer by the compiler *family* that read it,
-    counts how many times each line ran, and judges lines alone. Per
-    file: the instrumented lines as its statements and the ones that
-    ran with their counts, the lines the preprocessor removed that are
-    no statement as excluded, the branches by index, the counts of a
-    line's branches, the functions, the ranges for a measurer that
-    reads columns, the contexts that reached each line when recorded,
-    and the git blob id of the file's text with each CRLF read as LF,
-    so a Windows checkout and a Linux one give one digest. A line number
-    below 1 is no line and is left out.
-    """
-    from livery import git
-
+def build_part(
+    root: Path,
+    package_path: str,
+    readings: Mapping[str, Reading],
+    family: str,
+    *,
+    unit: str | None = None,
+) -> dict[str, Any]:
+    """Build a line-format v3 part dictionary for *readings* under *root*."""
     measurer = MEASURERS.get(family, {"name": family, "branches": "none"})
     contexts = sorted(
         {
@@ -955,9 +946,9 @@ def write_part(
         )
         for name, reading in sorted(readings.items())
     }
-    part = {
+    return {
         "format": FORMAT,
-        "unit": package_path,
+        "unit": package_path if unit is None else unit,
         "measurer": {
             "name": measurer["name"],
             "version": "",
@@ -971,7 +962,29 @@ def write_part(
         "contexts": contexts,
         "files": files,
     }
-    path = root / PARTS / str(measurer["name"]) / f"{git.slug(package_path)}.json"
+
+
+def write_part(
+    root: Path, package_path: str, readings: Mapping[str, Reading], family: str
+) -> Path:
+    """Write *readings* as *package_path*'s part under *root*; the part's path.
+
+    The part names its measurer by the compiler *family* that read it,
+    counts how many times each line ran, and judges lines alone. Per
+    file: the instrumented lines as its statements and the ones that
+    ran with their counts, the lines the preprocessor removed that are
+    no statement as excluded, the branches by index, the counts of a
+    line's branches, the functions, the ranges for a measurer that
+    reads columns, the contexts that reached each line when recorded,
+    and the git blob id of the file's text with each CRLF read as LF,
+    so a Windows checkout and a Linux one give one digest. A line number
+    below 1 is no line and is left out.
+    """
+    from livery import git
+
+    part = build_part(root, package_path, readings, family)
+    measurer_name = str(part["measurer"]["name"])
+    path = root / PARTS / measurer_name / f"{git.slug(package_path)}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(part, sort_keys=True) + "\n", encoding="utf-8")
     return path
