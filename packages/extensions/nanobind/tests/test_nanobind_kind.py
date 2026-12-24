@@ -1106,9 +1106,16 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
         extensions=("nanobind",),
     )
 
+    from livery.forge import RegistryKind, Unsupported
     from livery.workshop import upload_release_assets
 
-    fake = FakeForge()
+    class _NoConanRegistry(FakeForge):
+        def registry_url(self, kind: RegistryKind, owner: str) -> str:
+            if kind == "conan":
+                raise Unsupported("this forge hosts no conan registry")
+            return super().registry_url(kind, owner)
+
+    fake: FakeForge = _NoConanRegistry()
     fake.create_repo("acme", "ws")
     repository = fake.repository("acme", "ws")
     tag = "packages/geometry/v0.1.0"
@@ -1121,6 +1128,10 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
         repository=repository,
     )
     monkeypatch.setattr("livery.workshop.this_repository", lambda _root: repository)
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.this_repository", lambda _root: repository
+    )
+    monkeypatch.setattr("livery.workshop._forge_lane.this_forge", lambda _root: fake)
 
     with pytest.raises(_FAILURES) as caught:
         _ci.floor_legs(package, tmp_path, {"packages/geometry": "0.2.0"})
