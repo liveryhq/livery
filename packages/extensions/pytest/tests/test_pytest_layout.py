@@ -417,7 +417,7 @@ def test_layout_scoping_and_dependency_closure_edge_cases(tmp_path: Path) -> Non
     )
     assert _layout._targets_outside_packages(tmp_path, [abs_test]) is False
 
-    # _dependency_closure edge cases: duplicate target, missing contract,
+    # test_reach_packages edge cases: duplicate target, missing contract,
     # malformed TOML, non-list depends, non-dict edge, invalid path, valid edge,
     # and missing dep directory.
     (pkg_a / "workshop.toml").write_text(
@@ -432,7 +432,7 @@ def test_layout_scoping_and_dependency_closure_edge_cases(tmp_path: Path) -> Non
     bad_depends = (tmp_path / "packages" / "bad_dep").resolve()
     bad_depends.mkdir()
     (bad_depends / "workshop.toml").write_text('depends = "nope"\n', encoding="utf-8")
-    closure = _layout._dependency_closure(
+    closure = _layout.test_reach_packages(
         tmp_path, [pkg_a, pkg_a, no_contract, bad_depends]
     )
     assert closure == tuple(
@@ -480,68 +480,202 @@ def test_layout_scoping_and_dependency_closure_edge_cases(tmp_path: Path) -> Non
     _layout.pytest_sessionstart(SimpleNamespace(config=empty_cfg))  # type: ignore[arg-type]
 
 
-def test_layout_pyproject_indexing_and_edge_cases(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_layout_test_reach_pyproject_and_non_transitive_test_edges(
+    tmp_path: Path,
 ) -> None:
-    """Cover _workspace_package_dirs, _index_workspace_packages, and req parsing."""
-    import os
+    """test_reach_packages follows pyproject deps and stops after 1 test hop."""
+    _workspace(tmp_path, "a", "b", "c", "d", "builddep")
+    pkg_a = (tmp_path / "packages" / "a").resolve()
+    pkg_b = (tmp_path / "packages" / "b").resolve()
+    pkg_c = (tmp_path / "packages" / "c").resolve()
+    pkg_d = (tmp_path / "packages" / "d").resolve()
+    pkg_build = (tmp_path / "packages" / "builddep").resolve()
 
-    # Missing root dir is skipped cleanly.
-    assert _layout._workspace_package_dirs(tmp_path, ("missing",)) == []
-
-    # OSError during scandir returns empty without crashing.
-    group = tmp_path / "packages" / "group"
-    group.mkdir(parents=True)
-    real_scandir = os.scandir
-
-    def _boom(path: str | Path) -> object:
-        if Path(path) == group:
-            raise OSError("denied")
-        return real_scandir(path)
-
-    monkeypatch.setattr(os, "scandir", _boom)
-    assert _layout._workspace_package_dirs(tmp_path, ("packages",)) == []
-    monkeypatch.setattr(os, "scandir", real_scandir)
-
-    # Package with invalid workshop.toml falls back to pyproject.toml [project].name.
-    p_py = tmp_path / "packages" / "only_py"
-    p_py.mkdir(parents=True)
-    (p_py / "workshop.toml").write_text("bad = [toml", encoding="utf-8")
-    (p_py / "pyproject.toml").write_text(
-        '[project]\nname = "acme-only-py"\n', encoding="utf-8"
-    )
-    # Package with invalid pyproject.toml and empty name is skipped.
-    p_bad_py = tmp_path / "packages" / "bad_py"
-    p_bad_py.mkdir(parents=True)
-    (p_bad_py / "workshop.toml").write_text("", encoding="utf-8")
-    (p_bad_py / "pyproject.toml").write_text("bad = [toml", encoding="utf-8")
-    # Package with non-dict project table.
-    p_nondict = tmp_path / "packages" / "nondict"
-    p_nondict.mkdir(parents=True)
-    (p_nondict / "workshop.toml").write_text("", encoding="utf-8")
-    (p_nondict / "pyproject.toml").write_text('project = "nope"\n', encoding="utf-8")
-    # Package with empty project.name.
-    p_emptyname = tmp_path / "packages" / "emptyname"
-    p_emptyname.mkdir(parents=True)
-    (p_emptyname / "workshop.toml").write_text("", encoding="utf-8")
-    (p_emptyname / "pyproject.toml").write_text(
-        '[project]\nname = ""\n', encoding="utf-8"
-    )
-    # Package with no pyproject.toml and no name.
-    p_bare = tmp_path / "packages" / "bare"
-    p_bare.mkdir(parents=True)
-    (p_bare / "workshop.toml").write_text("", encoding="utf-8")
-
-    indexed = _layout._index_workspace_packages(tmp_path, ("packages",))
-    assert indexed == {"acme-only-py": p_py.resolve()}
-
-    # _pyproject_req_names handles malformed TOML, missing sections, non-str/blank reqs.
-    assert _layout._pyproject_req_names(p_bad_py, include_test=True) == []
-    assert _layout._pyproject_req_names(p_nondict, include_test=True) == []
-    p_reqs = tmp_path / "packages" / "reqs"
-    p_reqs.mkdir(parents=True)
-    (p_reqs / "pyproject.toml").write_text(
-        '[project]\nname = "reqs"\ndependencies = [123, "  ", "acme-only-py>=1.0"]\n',
+    # A --test--> B --test--> C and B --runtime--> D, plus A --build--> builddep.
+    (pkg_a / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["builddep>=0.1"]\n'
+        '[project]\nname = "a"\n'
+        '[project.optional-dependencies]\ntest = ["b>=0.1", " "]\n',
         encoding="utf-8",
     )
-    assert _layout._pyproject_req_names(p_reqs, include_test=True) == ["acme-only-py"]
+    (pkg_b / "pyproject.toml").write_text(
+        '[project]\nname = "b"\ndependencies = [123, "d>=0.1"]\n'
+        '[project.optional-dependencies]\ntest = ["c>=0.1"]\n',
+        encoding="utf-8",
+    )
+    (pkg_c / "pyproject.toml").write_text('[project]\nname = "c"\n', encoding="utf-8")
+    (pkg_d / "pyproject.toml").write_text('[project]\nname = "d"\n', encoding="utf-8")
+    (pkg_build / "pyproject.toml").write_text(
+        '[project]\nname = "builddep"\n', encoding="utf-8"
+    )
+    # Malformed sibling must not break tolerant graph fallback.
+    bad_py = (tmp_path / "packages" / "bad_py").resolve()
+    bad_py.mkdir()
+    (bad_py / "workshop.toml").write_text("bad = [toml", encoding="utf-8")
+    (bad_py / "pyproject.toml").write_text("bad = [toml", encoding="utf-8")
+
+    reached = _layout.test_reach_packages(tmp_path, [pkg_a])
+    assert pkg_a in reached
+    assert pkg_b in reached
+    assert pkg_d in reached
+    assert pkg_build in reached
+    # 2-hop test edge (A --test--> B --test--> C) is NOT transitive.
+    assert pkg_c not in reached
+
+    # Direct outside-root target is preserved without crashing.
+    outside = (tmp_path.parent / f"{tmp_path.name}_outside").resolve()
+    outside.mkdir()
+    (outside / "workshop.toml").write_text(
+        '[[depends]]\npath = "packages/d"\nkind = "runtime"\n', encoding="utf-8"
+    )
+    outside_reached = _layout.test_reach_packages(tmp_path, [outside])
+    assert outside in outside_reached
+
+    # Malformed pyproject / non-dict project table in leaf packages return cleanly.
+    assert _layout._extract_req_name(123) == ""
+    assert _layout._extract_req_name("   ") == ""
+    assert _layout._extract_req_name("My_Pkg.Name[extra]>=1.0") == "my-pkg-name"
+    assert _layout._manifest_has_dependencies(bad_py) is False
+    nondict = tmp_path / "packages" / "nondict"
+    nondict.mkdir()
+    (nondict / "pyproject.toml").write_text('project = "nope"\n', encoding="utf-8")
+    assert _layout._manifest_has_dependencies(nondict) is False
+    assert _layout._manifest_has_dependencies(pkg_a) is True
+    assert _layout._manifest_has_dependencies(pkg_c) is False
+    with_dep = tmp_path / "packages" / "with_dep"
+    with_dep.mkdir()
+    (with_dep / "pyproject.toml").write_text(
+        '[project]\nname = "with-dep"\ndependencies = ["d>=0.1"]\n', encoding="utf-8"
+    )
+    assert _layout._manifest_has_dependencies(with_dep) is True
+    with_build = tmp_path / "packages" / "with_build"
+    with_build.mkdir()
+    (with_build / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["builddep>=0.1"]\n', encoding="utf-8"
+    )
+    assert _layout._manifest_has_dependencies(with_build) is True
+
+
+def test_layout_observer_precomputed_and_fallback_edge_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover _observer_precomputed, _raw_discovered_package_dirs, and fallbacks."""
+    import json
+
+    from livery.extensions.pytest import _observer
+
+    # 1. Observer config missing, corrupt, non-dict, mismatched, or without root.
+    monkeypatch.delenv(_observer.OBSERVER_VARIABLE, raising=False)
+    assert _layout._observer_precomputed(tmp_path) == (None, None)
+
+    cfg = tmp_path / "obs.json"
+    monkeypatch.setenv(_observer.OBSERVER_VARIABLE, str(cfg))
+    cfg.write_text("{bad", encoding="utf-8")
+    assert _layout._observer_precomputed(tmp_path) == (None, None)
+    cfg.write_text("[]", encoding="utf-8")
+    assert _layout._observer_precomputed(tmp_path) == (None, None)
+    cfg.write_text(
+        json.dumps({"root": str(tmp_path / "other"), "package_roots": ["apps"]}),
+        encoding="utf-8",
+    )
+    assert _layout._observer_precomputed(tmp_path) == (None, None)
+    real_resolve = Path.resolve
+
+    def _oserror_resolve(self: Path, strict: bool = False) -> Path:
+        if self.name == "bad_obs_root":
+            raise OSError("unresolvable")
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", _oserror_resolve)
+    cfg.write_text(
+        json.dumps({"root": str(tmp_path / "bad_obs_root")}), encoding="utf-8"
+    )
+    assert _layout._observer_precomputed(tmp_path) == (None, None)
+    monkeypatch.setattr(Path, "resolve", real_resolve)
+    cfg.write_text(
+        json.dumps({"package_roots": ["apps"], "test_sys_paths": [str(tmp_path)]}),
+        encoding="utf-8",
+    )
+    assert _layout._observer_precomputed(tmp_path) == (("apps",), (tmp_path,))
+    monkeypatch.delenv(_observer.OBSERVER_VARIABLE, raising=False)
+
+    # 2. _manifest_has_dependencies with optional-dependencies.test.
+    with_test_extra = tmp_path / "packages" / "with_test"
+    with_test_extra.mkdir(parents=True)
+    (with_test_extra / "pyproject.toml").write_text(
+        '[project]\nname = "wt"\n[project.optional-dependencies]\ntest = ["x"]\n',
+        encoding="utf-8",
+    )
+    assert _layout._manifest_has_dependencies(with_test_extra) is True
+
+    # 3. _raw_discovered_package_dirs falls back to () on ValueError/OSError.
+    from livery import workshop
+
+    def _boom(_root: Path) -> tuple[Path, ...]:
+        raise ValueError("bad root")
+
+    monkeypatch.setattr(workshop, "package_directories", _boom)
+    assert _layout._raw_discovered_package_dirs(tmp_path) == ()
+
+    # 4. _synthetic_packages_and_edges skips outside-root dirs, unnamed build reqs,
+    #    and duplicates.
+    _workspace(tmp_path, "syn_a", "syn_b")
+    syn_a = (tmp_path / "packages" / "syn_a").resolve()
+    syn_b = (tmp_path / "packages" / "syn_b").resolve()
+    outside = (tmp_path.parent / f"{tmp_path.name}_ext_out").resolve()
+    outside.mkdir(exist_ok=True)
+    (syn_a / "workshop.toml").write_text('extensions = ["python"]\n', encoding="utf-8")
+    (syn_a / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["unknown>=1.0"]\n[project]\nname = "syn-a"\n',
+        encoding="utf-8",
+    )
+    (syn_b / "workshop.toml").write_text('extensions = ["python"]\n', encoding="utf-8")
+    (syn_b / "pyproject.toml").write_text('[project]\nname = ""\n', encoding="utf-8")
+    monkeypatch.setattr(
+        _layout, "_raw_discovered_package_dirs", lambda _r: (outside, syn_a, syn_b)
+    )
+    syn_pkgs, syn_edges = _layout._synthetic_packages_and_edges(
+        tmp_path, [syn_a, syn_a, outside, with_test_extra.resolve()]
+    )
+    assert {p.path for p in syn_pkgs} == {
+        "packages/syn_a",
+        "packages/syn_b",
+        "packages/with_test",
+    }
+    assert "packages/syn_a" not in syn_edges
+
+    # 5. test_reach_packages re-raises unexpected errors and handles subtarget owners.
+    def _unexpected(*_a: object, **_kw: object) -> object:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(workshop, "discover_packages", lambda _r: ())
+    monkeypatch.setattr(workshop, "build_repository_graph", _unexpected)
+    with pytest.raises(RuntimeError, match="boom"):
+        _layout.test_reach_packages(tmp_path, [with_test_extra])
+
+    class _FakeGraph:
+        packages = (
+            workshop.Package(
+                directory=syn_a, path="packages/syn_a", name="syn-a", depends=()
+            ),
+        )
+
+        def reach(self, _seeds: object, *, purpose: str = "test") -> frozenset[str]:
+            del purpose
+            return frozenset(
+                {
+                    "packages/syn_a/plugin:footman.tasks:source",
+                    "nonexistent/ghost/sub:source",
+                }
+            )
+
+    monkeypatch.setattr(workshop, "discover_packages", lambda _r: _FakeGraph.packages)
+    monkeypatch.setattr(
+        workshop, "build_repository_graph", lambda *_a, **_kw: _FakeGraph()
+    )
+    (syn_a / "workshop.toml").write_text(
+        'name = "syn-a"\n[[depends]]\npath = "packages/syn_b"\nkind = "runtime"\n',
+        encoding="utf-8",
+    )
+    reached = _layout.test_reach_packages(tmp_path, [syn_a])
+    assert syn_a in reached

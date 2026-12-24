@@ -17,13 +17,18 @@ refused before any test runs, naming each module and the name it wants.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tomllib
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from livery.workshop import ManifestEdge, Package
 
 #: Default directory workspace packages live under, relative to the root.
 _PACKAGES_DIR = "packages"
@@ -32,15 +37,59 @@ _PACKAGES_DIR = "packages"
 UNNAMED = ("conftest.py", "__init__.py")
 
 
+def _observer_precomputed(
+    root: Path,
+) -> tuple[tuple[str, ...] | None, tuple[Path, ...] | None]:
+    """Read precomputed ``package_roots`` / ``test_sys_paths`` from observer config."""
+    from livery.extensions.pytest import _observer
+
+    cfg_path = os.environ.get(_observer.OBSERVER_VARIABLE, "").strip()
+    if not cfg_path:
+        return None, None
+    with _observer.paused():
+        try:
+            payload = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None, None
+    if not isinstance(payload, dict):
+        return None, None
+    obs_root = payload.get("root")
+    if isinstance(obs_root, str) and obs_root:
+        try:
+            if Path(obs_root).resolve() != root.resolve():
+                return None, None
+        except OSError:
+            return None, None
+    raw_roots = payload.get("package_roots")
+    roots = (
+        tuple(str(entry) for entry in raw_roots)
+        if isinstance(raw_roots, list) and raw_roots
+        else None
+    )
+    raw_paths = payload.get("test_sys_paths")
+    sys_paths = (
+        tuple(Path(str(entry)) for entry in raw_paths)
+        if isinstance(raw_paths, list)
+        else None
+    )
+    return roots, sys_paths
+
+
 def _raw_package_roots(root: Path) -> tuple[str, ...]:
     """Read ``[workspace] package-roots`` from *root* without importing the workshop."""
+    from livery.extensions.pytest import _observer
+
+    pre_roots, _pre_paths = _observer_precomputed(root)
+    if pre_roots is not None:
+        return pre_roots
     contract = root / "workshop.toml"
-    if not contract.is_file():
-        return (_PACKAGES_DIR,)
-    try:
-        data = tomllib.loads(contract.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-        return (_PACKAGES_DIR,)
+    with _observer.paused():
+        if not contract.is_file():
+            return (_PACKAGES_DIR,)
+        try:
+            data = tomllib.loads(contract.read_text("utf-8"))
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            return (_PACKAGES_DIR,)
     workspace = data.get("workspace")
     if not isinstance(workspace, dict):
         return (_PACKAGES_DIR,)
@@ -237,162 +286,228 @@ def _targets_outside_packages(
     return False
 
 
-_SKIP_WALK_DIRS = frozenset(
-    {"node_modules", "__pycache__", "target", "build", "dist", "src", "tests"}
-)
+def _read_toml_quiet(path: Path) -> dict[str, object]:
+    """Read *path* as TOML, returning empty dict on missing/unreadable/invalid."""
+    if not path.is_file():
+        return {}
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return {}
 
 
-def _norm_dist_name(name: str) -> str:
-    import re
-
-    return re.sub(r"[-_.]+", "-", name).lower()
-
-
-def _workspace_package_dirs(
-    resolved_root: Path, pkg_roots: Sequence[str]
-) -> list[Path]:
-    """Walk *pkg_roots* with ``os.scandir``, stopping at each ``workshop.toml``."""
-    found: list[Path] = []
-
-    def _walk(directory: Path) -> None:
-        if (directory / "workshop.toml").is_file():
-            found.append(directory.resolve())
-            return
-        try:
-            with os.scandir(directory) as entries:
-                children = sorted(
-                    (
-                        Path(entry.path)
-                        for entry in entries
-                        if entry.is_dir(follow_symlinks=False)
-                        and not entry.name.startswith(".")
-                        and entry.name not in _SKIP_WALK_DIRS
-                    ),
-                    key=lambda p: p.name,
-                )
-        except OSError:
-            return
-        for child in children:
-            _walk(child)
-
-    for rel_root in pkg_roots:
-        base = resolved_root / rel_root
-        if base.is_dir():
-            _walk(base)
-    return found
-
-
-def _index_workspace_packages(
-    resolved_root: Path, pkg_roots: Sequence[str]
-) -> dict[str, Path]:
-    """Map normalized package names to directories with observer recording paused."""
+def _manifest_has_dependencies(package_dir: Path) -> bool:
+    """Whether *package_dir* declares any workshop or pyproject dependencies."""
     from livery.extensions.pytest import _observer
 
-    by_norm: dict[str, Path] = {}
     with _observer.paused():
-        for pkg_dir in _workspace_package_dirs(resolved_root, pkg_roots):
-            name = ""
-            wt = pkg_dir / "workshop.toml"
-            try:
-                data = tomllib.loads(wt.read_text("utf-8"))
-            except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-                data = {}
-            raw_name = data.get("name")
-            if isinstance(raw_name, str) and raw_name:
-                name = raw_name
-            else:
-                py = pkg_dir / "pyproject.toml"
-                if py.is_file():
-                    try:
-                        py_data = tomllib.loads(py.read_text("utf-8"))
-                    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-                        py_data = {}
-                    proj = py_data.get("project")
-                    if isinstance(proj, dict):
-                        py_name = proj.get("name")
-                        if isinstance(py_name, str) and py_name:
-                            name = py_name
-            if name:
-                by_norm[_norm_dist_name(name)] = pkg_dir
-    return by_norm
+        wt = _read_toml_quiet(package_dir / "workshop.toml")
+        depends = wt.get("depends")
+        if isinstance(depends, list) and depends:
+            return True
+        py = _read_toml_quiet(package_dir / "pyproject.toml")
+        build_sys = py.get("build-system")
+        if isinstance(build_sys, dict) and build_sys.get("requires"):
+            return True
+        project = py.get("project")
+        if isinstance(project, dict):
+            if project.get("dependencies"):
+                return True
+            extras = project.get("optional-dependencies")
+            if isinstance(extras, dict) and extras.get("test"):
+                return True
+    return False
 
 
-def _pyproject_req_names(package_dir: Path, *, include_test: bool) -> list[str]:
-    """Extract normalized requirement names from *package_dir*'s ``pyproject.toml``."""
-    pyproject = package_dir / "pyproject.toml"
-    if not pyproject.is_file():
-        return []
-    try:
-        data = tomllib.loads(pyproject.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-        return []
-    reqs: list[object] = []
-    build_sys = data.get("build-system")
-    if isinstance(build_sys, dict):
-        reqs.extend(build_sys.get("requires") or [])
-    project = data.get("project")
-    if isinstance(project, dict):
-        reqs.extend(project.get("dependencies") or [])
-        if include_test:
+def _norm_dist_name(raw: str) -> str:
+    """Normalise a distribution name (PEP 503)."""
+    return raw.strip().lower().replace("_", "-").replace(".", "-")
+
+
+def _extract_req_name(raw: object) -> str:
+    """Extract the normalised distribution name from a PEP 508 requirement."""
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip()
+    if not text:
+        return ""
+    for sep in ("[", ";", " ", "\t", "=", "<", ">", "!", "~", "@"):
+        if sep in text:
+            text = text.split(sep, 1)[0]
+    return _norm_dist_name(text)
+
+
+def _synthetic_packages_and_edges(
+    root: Path, targets: Sequence[Path]
+) -> tuple[tuple[Package, ...], dict[str, tuple[ManifestEdge, ...]]]:
+    """Build tolerant `Package` records and `ManifestEdge`s for unjudged repos."""
+    from livery.workshop import Edge, ManifestEdge, Package
+
+    resolved_root = root.resolve()
+    pkg_dirs: dict[Path, str] = {}
+    for pkg_dir in _raw_discovered_package_dirs(resolved_root):
+        resolved = pkg_dir.resolve()
+        try:
+            rel = resolved.relative_to(resolved_root).as_posix()
+        except ValueError:
+            continue
+        pkg_dirs[resolved] = rel
+    for target in targets:
+        try:
+            rel = target.relative_to(resolved_root).as_posix()
+        except ValueError:
+            continue
+        if target not in pkg_dirs:
+            pkg_dirs[target] = rel
+
+    by_norm: dict[str, str] = {}
+    names: dict[Path, str] = {}
+    wt_data: dict[Path, dict[str, object]] = {}
+    py_data: dict[Path, dict[str, object]] = {}
+    for pkg_dir, rel in pkg_dirs.items():
+        wt = _read_toml_quiet(pkg_dir / "workshop.toml")
+        py = _read_toml_quiet(pkg_dir / "pyproject.toml")
+        wt_data[pkg_dir] = wt
+        py_data[pkg_dir] = py
+        raw_name = wt.get("name")
+        pkg_name = raw_name if isinstance(raw_name, str) and raw_name else ""
+        if not pkg_name:
+            project = py.get("project")
+            if isinstance(project, dict):
+                raw_py_name = project.get("name")
+                if isinstance(raw_py_name, str) and raw_py_name:
+                    pkg_name = raw_py_name
+        names[pkg_dir] = pkg_name or rel.rsplit("/", 1)[-1]
+        if pkg_name:
+            by_norm[_norm_dist_name(pkg_name)] = rel
+
+    rel_set = set(pkg_dirs.values())
+    packages: list[Package] = []
+    manifest_edges: dict[str, tuple[ManifestEdge, ...]] = {}
+    for pkg_dir, rel in sorted(pkg_dirs.items(), key=lambda kv: kv[1]):
+        wt = wt_data[pkg_dir]
+        raw_depends = wt.get("depends")
+        edges: list[Edge] = []
+        if isinstance(raw_depends, list):
+            for entry in raw_depends:
+                if not isinstance(entry, dict):
+                    continue
+                dep_rel = entry.get("path")
+                if not isinstance(dep_rel, str) or not dep_rel:
+                    continue
+                norm_rel = dep_rel.strip().replace("\\", "/").strip("/")
+                if norm_rel in rel_set and norm_rel != rel:
+                    kind = entry.get("kind")
+                    edge_kind = kind if isinstance(kind, str) and kind else "runtime"
+                    edges.append(Edge(path=norm_rel, kind=edge_kind, floor=""))
+        packages.append(
+            Package(
+                directory=pkg_dir,
+                path=rel,
+                name=names[pkg_dir],
+                depends=tuple(edges),
+                contract_depends=tuple(edges),
+            )
+        )
+        m_edges: list[ManifestEdge] = []
+        py = py_data[pkg_dir]
+        build_sys = py.get("build-system")
+        if isinstance(build_sys, dict):
+            for req in build_sys.get("requires") or ():
+                target_rel = by_norm.get(_extract_req_name(req))
+                if target_rel and target_rel != rel:
+                    m_edges.append(ManifestEdge(target=target_rel, kind="build"))
+        project = py.get("project")
+        if isinstance(project, dict):
+            for req in project.get("dependencies") or ():
+                target_rel = by_norm.get(_extract_req_name(req))
+                if target_rel and target_rel != rel:
+                    m_edges.append(ManifestEdge(target=target_rel, kind="runtime"))
             extras = project.get("optional-dependencies")
             if isinstance(extras, dict):
-                reqs.extend(extras.get("test") or [])
-    names: list[str] = []
-    for req in reqs:
-        if not isinstance(req, str):
-            continue
-        raw = req.split(";", 1)[0].strip()
-        name = raw
-        for cut in "[>=<!~; ":
-            name = name.partition(cut)[0]
-        if name:
-            names.append(_norm_dist_name(name))
-    return names
+                for req in extras.get("test") or ():
+                    target_rel = by_norm.get(_extract_req_name(req))
+                    if target_rel and target_rel != rel:
+                        m_edges.append(ManifestEdge(target=target_rel, kind="test"))
+        if m_edges:
+            manifest_edges[rel] = tuple(m_edges)
+    return tuple(packages), manifest_edges
 
 
-def _dependency_closure(root: Path, targets: Sequence[Path]) -> tuple[Path, ...]:
-    """*targets* plus transitive dependency package directories under *root*."""
+def _raw_discovered_package_dirs(root: Path) -> tuple[Path, ...]:
+    """Package directories under configured roots without requiring valid manifests."""
+    from livery.workshop import package_directories
+
+    try:
+        return package_directories(root)
+    except (ValueError, OSError):
+        return ()
+
+
+def test_reach_packages(root: Path, targets: Sequence[Path]) -> tuple[Path, ...]:
+    """*targets* plus transitive ``test`` + ``runtime`` reach via workshop's graph."""
+    from livery.extensions.pytest import _observer
+
     resolved_root = root.resolve()
-    pkg_roots = _raw_package_roots(resolved_root)
-    by_norm: dict[str, Path] | None = None
-    seen: set[Path] = set()
-    queue: list[tuple[Path, bool]] = [(target.resolve(), True) for target in targets]
-    while queue:
-        current, is_seed = queue.pop()
-        if current in seen:
+    resolved_targets = [target.resolve() for target in targets]
+    if not any(_manifest_has_dependencies(target) for target in resolved_targets):
+        return tuple(sorted(set(resolved_targets), key=lambda path: path.as_posix()))
+
+    from livery.workshop import (
+        PART_CONFIG,
+        PART_SOURCE,
+        PART_TESTS,
+        build_repository_graph,
+        discover_packages,
+        node_id,
+    )
+
+    with _observer.paused():
+        try:
+            packages = discover_packages(resolved_root)
+            graph = build_repository_graph(resolved_root, packages, harness_map={})
+        except Exception as exc:
+            if (
+                not isinstance(exc, (ValueError, OSError))
+                and type(exc).__name__ != "Failed"
+            ):
+                raise
+            syn_pkgs, syn_edges = _synthetic_packages_and_edges(
+                resolved_root, resolved_targets
+            )
+            graph = build_repository_graph(
+                resolved_root,
+                syn_pkgs,
+                manifest_edges=syn_edges,
+                harness_map={},
+            )
+    known_pkgs = {pkg.path for pkg in graph.packages}
+    target_rels: dict[str, Path] = {}
+    seeds: list[str] = []
+    for resolved_target in resolved_targets:
+        try:
+            rel = resolved_target.relative_to(resolved_root).as_posix()
+        except ValueError:
             continue
-        seen.add(current)
-        contract_file = current / "workshop.toml"
-        if contract_file.is_file():
-            try:
-                data = tomllib.loads(contract_file.read_text("utf-8"))
-            except (OSError, tomllib.TOMLDecodeError):
-                data = {}
-            depends = data.get("depends")
-            if isinstance(depends, list):
-                for edge in depends:
-                    if not isinstance(edge, dict):
-                        continue
-                    dep_rel = edge.get("path")
-                    if not isinstance(dep_rel, str) or not dep_rel:
-                        continue
-                    dep_dir = (resolved_root / dep_rel).resolve()
-                    if dep_dir.is_dir() and dep_dir not in seen:
-                        queue.append((dep_dir, False))
-        req_names = _pyproject_req_names(current, include_test=is_seed)
-        if req_names:
-            if by_norm is None:
-                by_norm = _index_workspace_packages(resolved_root, pkg_roots)
-            for norm in req_names:
-                matched_dir = by_norm.get(norm)
-                if (
-                    matched_dir is not None
-                    and matched_dir != current
-                    and matched_dir.is_dir()
-                    and matched_dir not in seen
-                ):
-                    queue.append((matched_dir, False))
-    return tuple(sorted(seen, key=lambda path: path.as_posix()))
+        target_rels[rel] = resolved_target
+        seeds.append(node_id(rel, PART_TESTS))
+    reached = graph.reach(seeds, purpose="test") if seeds else frozenset()
+    found: set[Path] = set(resolved_targets)
+    allowed_parts = (PART_TESTS, PART_SOURCE, PART_CONFIG)
+    for nid in reached:
+        owner, sep, part = nid.rpartition(":")
+        if not sep or owner == "." or part not in allowed_parts:
+            continue
+        pkg_owner = owner
+        if pkg_owner not in known_pkgs:
+            while "/" in pkg_owner:
+                pkg_owner = pkg_owner.rsplit("/", 1)[0]
+                if pkg_owner in known_pkgs:
+                    break
+        candidate = (resolved_root / pkg_owner).resolve()
+        if candidate.is_dir():
+            found.add(candidate)
+    return tuple(sorted(found, key=lambda path: path.as_posix()))
 
 
 def _test_sys_paths(
@@ -404,6 +519,9 @@ def _test_sys_paths(
     scoped_known: bool = False,
 ) -> tuple[Path, ...]:
     """The existing package ``tests/`` directories to insert on ``sys.path``."""
+    _pre_roots, pre_paths = _observer_precomputed(root)
+    if pre_paths is not None:
+        return pre_paths
     resolved_scoped = (
         scoped if scoped_known else _scoped_packages(root, args, roots=roots)
     )
@@ -416,7 +534,7 @@ def _test_sys_paths(
 
         packages: tuple[Path, ...] = package_directories(root)
     else:
-        packages = _dependency_closure(root, resolved_scoped)
+        packages = test_reach_packages(root, resolved_scoped)
     return tuple(
         package / "tests"
         for package in packages
@@ -427,9 +545,12 @@ def _test_sys_paths(
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
     """Insert discovered packages' ``tests/`` directories onto ``sys.path``."""
+    from livery.extensions.pytest import _observer
+
     root = Path(config.rootpath).resolve()
     roots = _raw_package_roots(root)
-    scoped = _scoped_packages(root, config.args, roots=roots)
+    with _observer.paused():
+        scoped = _scoped_packages(root, config.args, roots=roots)
     stash = getattr(config, "stash", None)
     if stash is not None:
         stash[_LAYOUT_STATE_KEY] = (roots, scoped)

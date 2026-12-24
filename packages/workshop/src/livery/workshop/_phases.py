@@ -380,6 +380,7 @@ class PhaseContext:
     root: Path
     packages: tuple[Package, ...] = ()
     subset: tuple[Package, ...] | None = None
+    interface_subset: tuple[Package, ...] | None = None
     tests: Mapping[str, tuple[str, ...]] = field(
         default_factory=dict[str, tuple[str, ...]]
     )

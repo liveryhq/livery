@@ -47,22 +47,32 @@ from livery.extensions.pytest._observer import (
 )
 from livery.footman import fail
 from livery.workshop import (
+    PART_CONFIG,
+    PART_SOURCE,
+    PART_TESTS,
     TRIGGER_VARIABLE,
+    WORKSPACE_TESTS,
     ItemReadSet,
     ItemSelection,
     Package,
+    PieceDigester,
     Query,
     RunContext,
     active_escaped_packages,
     answer,
+    build_repository_graph,
     checkout_time,
     ci_run,
     detect_item_escapes,
+    digest_piece,
     dir_listing_digest,
     discover_packages,
     head_tree_id,
     item_selection_disabled,
     native_tool_versions_for,
+    node_id,
+    package_directories,
+    package_roots,
     platform_leg,
     read_durations,
     read_run_plan,
@@ -75,6 +85,7 @@ from livery.workshop import (
     tracked_repo_paths,
     unrecorded_fallback_fingerprint,
     unrecorded_fallback_mode,
+    workspace_piece_digesters,
     workspace_suite,
 )
 
@@ -374,6 +385,8 @@ def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
     dists: dict[str, str] = {}
     tools: set[str] = set()
     tool_versions: dict[str, str] = {}
+    pieces: dict[tuple[str, str], str] = {}
+    writes: set[str] = set()
     unrecorded = False
     fallback_fp = ""
     for rs in read_sets:
@@ -383,6 +396,8 @@ def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
         dists.update(rs.dists)
         tools.update(rs.native_tools)
         tool_versions.update(rs.native_tool_versions)
+        pieces.update(rs.pieces)
+        writes.update(rs.writes)
         unrecorded = unrecorded or rs.unrecorded
         if rs.fallback_fingerprint and not fallback_fp:
             fallback_fp = rs.fallback_fingerprint
@@ -395,6 +410,8 @@ def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
         native_tool_versions=tool_versions,
         unrecorded=unrecorded,
         fallback_fingerprint=fallback_fp if unrecorded else "",
+        pieces=pieces,
+        writes=tuple(sorted(writes)),
     )
 
 
@@ -612,10 +629,11 @@ def runner_config_reads(
 ) -> tuple[dict[str, str], tuple[str, ...]]:
     """Runner configuration files that govern *item*: existing hashes and absent paths.
 
-    Includes root ``pytest.toml`` and ``.coveragerc``, every ancestor
-    ``conftest.py`` from *item*'s directory up to *root*, and the owning
-    package's ``workshop.toml`` and ``pyproject.toml``. Missing paths land
-    in ``absent`` so creating one invalidates the item.
+    Includes root ``pytest.toml`` and ``.coveragerc`` and every ancestor
+    ``conftest.py`` from *item*'s directory up to *root*. Manifests
+    (``workshop.toml`` and ``pyproject.toml``) are recorded at piece
+    granularity by `runner_config_pieces`, so only absent manifest paths are
+    emitted here.
     """
     norm_item = _normalize_relpath(item)
     candidates: list[str] = list(RUNNER_CONFIG_FILES)
@@ -628,9 +646,6 @@ def runner_config_reads(
         if str(parent) in ("", "."):
             break
         parent = parent.parent
-    if package is not None:
-        candidates.append(f"{package.path}/workshop.toml")
-        candidates.append(f"{package.path}/pyproject.toml")
 
     present: dict[str, str] = {}
     absent: list[str] = []
@@ -640,7 +655,88 @@ def runner_config_reads(
             present[rel] = _file_sha256(target)
         else:
             absent.append(rel)
-    return present, tuple(sorted(absent))
+    if package is not None and package.path != WORKSPACE_TESTS:
+        for manifest_rel in (
+            f"{package.path}/workshop.toml",
+            f"{package.path}/pyproject.toml",
+        ):
+            if not (root / manifest_rel).is_file():
+                absent.append(manifest_rel)
+    return present, tuple(sorted(set(absent)))
+
+
+#: Pieces tracked on the owning package's ``workshop.toml`` and ``pyproject.toml``.
+_OWNER_WORKSHOP_PIECES: tuple[str, ...] = (
+    "depends",
+    "tests",
+    "phases.test",
+    "ci.test-routes",
+)
+_OWNER_PYPROJECT_PIECES: tuple[str, ...] = (
+    "tool.pytest",
+    "project.entry-points.pytest11",
+    "project.entry-points.footman.test_guards",
+    "dependency-names",
+)
+_DEP_PYPROJECT_PIECES: tuple[str, ...] = (
+    "dependency-names",
+    "project.entry-points.pytest11",
+    "project.entry-points.footman.test_guards",
+)
+
+
+def runner_config_pieces(
+    root: Path,
+    *,
+    package: Package | None = None,
+    reached_packages: Sequence[Package] = (),
+    digesters: Mapping[str, PieceDigester] = {},
+) -> tuple[dict[tuple[str, str], str], tuple[str, ...]]:
+    """Piece-scoped manifest digests governing a test item and its graph reach."""
+    pieces: dict[tuple[str, str], str] = {}
+    absent: list[str] = []
+    root_wt = root / "workshop.toml"
+    if root_wt.is_file():
+        pieces[("workshop.toml", "workspace.package-roots")] = digest_piece(
+            root, "workshop.toml", "workspace.package-roots", digesters=digesters
+        )
+    else:
+        absent.append("workshop.toml")
+
+    owner_path = package.path if package is not None else ""
+    if package is not None and owner_path != WORKSPACE_TESTS:
+        wt_rel = f"{owner_path}/workshop.toml"
+        if (root / wt_rel).is_file():
+            for piece_name in _OWNER_WORKSHOP_PIECES:
+                pieces[(wt_rel, piece_name)] = digest_piece(
+                    root, wt_rel, piece_name, digesters=digesters
+                )
+        else:
+            absent.append(wt_rel)
+        py_rel = f"{owner_path}/pyproject.toml"
+        if (root / py_rel).is_file():
+            for piece_name in _OWNER_PYPROJECT_PIECES:
+                pieces[(py_rel, piece_name)] = digest_piece(
+                    root, py_rel, piece_name, digesters=digesters
+                )
+        else:
+            absent.append(py_rel)
+
+    for dep in reached_packages:
+        if dep.path in (owner_path, WORKSPACE_TESTS):
+            continue
+        dep_wt = f"{dep.path}/workshop.toml"
+        if (root / dep_wt).is_file():
+            pieces[(dep_wt, "depends")] = digest_piece(
+                root, dep_wt, "depends", digesters=digesters
+            )
+        dep_py = f"{dep.path}/pyproject.toml"
+        if (root / dep_py).is_file():
+            for piece_name in _DEP_PYPROJECT_PIECES:
+                pieces[(dep_py, piece_name)] = digest_piece(
+                    root, dep_py, piece_name, digesters=digesters
+                )
+    return pieces, tuple(sorted(set(absent)))
 
 
 def declared_test_reads(
@@ -741,11 +837,22 @@ def _merge_extra_reads(
     *,
     package: Package | None = None,
     packages: Sequence[Package] | None = None,
+    reached_packages: Sequence[Package] = (),
+    digesters: Mapping[str, PieceDigester] | None = None,
     fallback_mode: str = "closure",
     fallback_cache: dict[str, str] | None = None,
 ) -> ItemReadSet:
     """Combine hook-observed *raw* reads with runner configs and ``[tests] reads``."""
     cfg_files, cfg_absent = runner_config_reads(root, item, package=package)
+    resolved_digesters = (
+        digesters if digesters is not None else workspace_piece_digesters(root)
+    )
+    cfg_pieces, cfg_piece_absent = runner_config_pieces(
+        root,
+        package=package,
+        reached_packages=reached_packages,
+        digesters=resolved_digesters,
+    )
     patterns: tuple[str, ...] = ()
     if package is not None:
         patterns = (*package.test_reads, *_extension_test_reads(root, package))
@@ -757,7 +864,15 @@ def _merge_extra_reads(
         decl_files, decl_absent, decl_dirs = {}, (), {}
     files = {**raw.files, **cfg_files, **decl_files}
     absent = tuple(
-        sorted((set(raw.absent) | set(cfg_absent) | set(decl_absent)) - set(files))
+        sorted(
+            (
+                set(raw.absent)
+                | set(cfg_absent)
+                | set(cfg_piece_absent)
+                | set(decl_absent)
+            )
+            - set(files)
+        )
     )
     dirs = {**raw.dirs, **decl_dirs}
     fallback_fp = (
@@ -780,6 +895,7 @@ def _merge_extra_reads(
         native_tool_versions=native_tool_versions_for(root, raw.native_tools),
         unrecorded=raw.unrecorded,
         fallback_fingerprint=fallback_fp,
+        pieces=cfg_pieces,
     )
 
 
@@ -807,6 +923,10 @@ def _run_one_item(
     profile_dir: Path | None = None,
     package: Package | None = None,
     packages: Sequence[Package] | None = None,
+    reached_packages: Sequence[Package] = (),
+    digesters: Mapping[str, PieceDigester] | None = None,
+    precomputed_roots: tuple[str, ...] | None = None,
+    precomputed_sys_paths: tuple[str, ...] | None = None,
     fallback_mode: str = "closure",
     fallback_cache: dict[str, str] | None = None,
     hash_seed: str | None = None,
@@ -818,14 +938,17 @@ def _run_one_item(
     obs_out = item_scratch / "obs"
     obs_out.mkdir(parents=True, exist_ok=True)
     config_file = item_scratch / "observer.json"
+    obs_payload: dict[str, Any] = {
+        "item": item,
+        "out": str(obs_out),
+        "root": resolved_root or str(root.resolve()),
+    }
+    if precomputed_roots is not None:
+        obs_payload["package_roots"] = list(precomputed_roots)
+    if precomputed_sys_paths is not None:
+        obs_payload["test_sys_paths"] = list(precomputed_sys_paths)
     config_file.write_text(
-        json.dumps(
-            {
-                "item": item,
-                "out": str(obs_out),
-                "root": resolved_root or str(root.resolve()),
-            }
-        ),
+        json.dumps(obs_payload),
         encoding="utf-8",
     )
 
@@ -882,6 +1005,8 @@ def _run_one_item(
         item,
         package=package,
         packages=packages,
+        reached_packages=reached_packages,
+        digesters=digesters,
         fallback_mode=fallback_mode,
         fallback_cache=fallback_cache,
     )
@@ -1133,6 +1258,52 @@ def run_items(
     )
 
     fallback_cache: dict[str, str] = {}
+    digesters = workspace_piece_digesters(root)
+    member_pkgs = tuple(pkg for pkg in packages if pkg.path != WORKSPACE_TESTS)
+    pkg_roots: tuple[str, ...] | None = None
+    all_sys_paths: tuple[str, ...] | None = None
+    reached_by_owner: dict[str, tuple[Package, ...]] = {}
+    sys_paths_by_owner: dict[str, tuple[str, ...]] = {}
+    if (root / "workshop.toml").is_file():
+        try:
+            pkg_roots = package_roots(root)
+        except (ValueError, OSError):
+            pkg_roots = None
+    try:
+        all_sys_paths = tuple(
+            str((pkg_dir / "tests").resolve())
+            for pkg_dir in package_directories(root)
+            if (pkg_dir / "workshop.toml").is_file() and (pkg_dir / "tests").is_dir()
+        )
+    except (ValueError, OSError):
+        all_sys_paths = None
+    if (root / "workshop.toml").is_file() and member_pkgs:
+        by_path = {pkg.path: pkg for pkg in member_pkgs}
+        graph = build_repository_graph(root, member_pkgs, harness_map={})
+        allowed_parts = (PART_TESTS, PART_SOURCE, PART_CONFIG)
+        for pkg in member_pkgs:
+            reached_nodes = graph.reach(node_id(pkg.path, PART_TESTS), purpose="test")
+            reached_owners = {pkg.path}
+            for nid in reached_nodes:
+                owner, sep, part = nid.rpartition(":")
+                if not sep or owner == "." or part not in allowed_parts:
+                    continue
+                pkg_owner = owner
+                if pkg_owner not in by_path:
+                    while "/" in pkg_owner:
+                        pkg_owner = pkg_owner.rsplit("/", 1)[0]
+                        if pkg_owner in by_path:
+                            break
+                if pkg_owner in by_path:
+                    reached_owners.add(pkg_owner)
+            ordered_reached = tuple(p for p in member_pkgs if p.path in reached_owners)
+            reached_by_owner[pkg.path] = ordered_reached
+            sys_paths_by_owner[pkg.path] = tuple(
+                str((p.directory / "tests").resolve())
+                for p in ordered_reached
+                if (p.directory / "workshop.toml").is_file()
+                and (p.directory / "tests").is_dir()
+            )
     runs_by_index: dict[int, list[tuple[int, ItemOutcome]]] = {}
     outer_profile = base_env.get(PROFILE_DIR_VARIABLE, "").strip()
     profile_fragments: list[tuple[int, Path]] = []
@@ -1142,6 +1313,8 @@ def run_items(
             for idx, item, rep, seed in jobs:
                 item_scratch = tmp_root / f"item-{idx}-r{rep}"
                 item_profile = (item_scratch / "profile") if outer_profile else None
+                owner_pkg = _package_for_item(item, packages)
+                owner_path = owner_pkg.path if owner_pkg is not None else ""
                 outcome = _run_one_item(
                     root,
                     item,
@@ -1151,8 +1324,14 @@ def run_items(
                     python_exe=exe,
                     on_start=on_start,
                     profile_dir=item_profile,
-                    package=_package_for_item(item, packages),
+                    package=owner_pkg,
                     packages=packages,
+                    reached_packages=reached_by_owner.get(owner_path, ()),
+                    digesters=digesters,
+                    precomputed_roots=pkg_roots,
+                    precomputed_sys_paths=sys_paths_by_owner.get(
+                        owner_path, all_sys_paths
+                    ),
                     fallback_mode=fallback_mode,
                     fallback_cache=fallback_cache,
                     hash_seed=seed,
@@ -1174,6 +1353,8 @@ def run_items(
                 try:
                     item_scratch = tmp_root / f"item-{idx}-r{rep}"
                     item_profile = (item_scratch / "profile") if outer_profile else None
+                    owner_pkg = _package_for_item(item, packages)
+                    owner_path = owner_pkg.path if owner_pkg is not None else ""
                     outcome = _run_one_item(
                         root,
                         item,
@@ -1183,8 +1364,14 @@ def run_items(
                         python_exe=exe,
                         on_start=on_start,
                         profile_dir=item_profile,
-                        package=_package_for_item(item, packages),
+                        package=owner_pkg,
                         packages=packages,
+                        reached_packages=reached_by_owner.get(owner_path, ()),
+                        digesters=digesters,
+                        precomputed_roots=pkg_roots,
+                        precomputed_sys_paths=sys_paths_by_owner.get(
+                            owner_path, all_sys_paths
+                        ),
                         fallback_mode=fallback_mode,
                         fallback_cache=fallback_cache,
                         hash_seed=seed,

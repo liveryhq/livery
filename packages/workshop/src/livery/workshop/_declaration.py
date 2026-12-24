@@ -1939,6 +1939,7 @@ class _Reader:
             extensions=tuple(str(name) for name in entry.get("extensions", ())),
             tests_only=bool(entry.get("tests-only", False)),
             reads_dependencies=bool(entry.get("reads-dependencies", True)),
+            dependency_surface=str(entry.get("dependency-surface", "source")),
             platform_independent=bool(entry.get("platform-independent", False)),
             before_venv=bool(entry.get("before-venv", False)),
             after=tuple(entry.get("after", ())),

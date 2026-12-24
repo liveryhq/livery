@@ -476,3 +476,103 @@ def cargo_workspace_locks(root: Path) -> tuple[WorkspaceLock, ...]:
             project_sparse=project_sparse_cargo,
         ),
     )
+
+
+def digest_cargo_toml_piece(root: Path, path: str, piece: str, content: bytes) -> str:
+    """Digest one named *piece* of ``Cargo.toml``."""
+    import hashlib
+
+    from livery.workshop import toml_section_digest
+
+    del root, path
+    if piece not in ("interface", "dependency-names"):
+        return toml_section_digest(content, piece)
+    try:
+        data = tomllib.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return hashlib.sha256(content).hexdigest()
+    if piece == "interface":
+        pkg = data.get("package")
+        pkg_name = pkg.get("name") if isinstance(pkg, dict) else None
+        payload = {"name": pkg_name, "lib": data.get("lib")}
+        return hashlib.sha256(
+            json.dumps(
+                payload, sort_keys=True, separators=(",", ":"), default=str
+            ).encode("utf-8")
+        ).hexdigest()
+    sections: dict[str, object] = {}
+    for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+        tbl = data.get(key)
+        if isinstance(tbl, dict):
+            sections[key] = sorted(str(k) for k in tbl)
+    targets = data.get("target")
+    if isinstance(targets, dict):
+        target_deps: dict[str, dict[str, list[str]]] = {}
+        for triple, t_tbl in sorted(targets.items()):
+            if not isinstance(t_tbl, dict):
+                continue
+            entry: dict[str, list[str]] = {}
+            for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                tbl = t_tbl.get(key)
+                if isinstance(tbl, dict):
+                    entry[key] = sorted(str(k) for k in tbl)
+            if entry:
+                target_deps[str(triple)] = entry
+        if target_deps:
+            sections["target"] = target_deps
+    return hashlib.sha256(
+        json.dumps(sections, sort_keys=True, separators=(",", ":"), default=str).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+
+
+def digest_cargo_lock_piece(root: Path, path: str, piece: str, content: bytes) -> str:
+    """Digest one crate's resolved dependency closure inside ``Cargo.lock``."""
+    import hashlib
+
+    from livery.workshop import normalize_relpath
+
+    del path
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        return hashlib.sha256(content).hexdigest()
+    parsed = _parse_lock(text)
+    if parsed is None:
+        return hashlib.sha256(content).hexdigest()
+    entries = cast("list[dict[str, Any]]", parsed.get("package") or [])
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        by_name.setdefault(str(entry.get("name", "")), []).append(entry)
+    norm_piece = normalize_relpath(piece)
+    starts = list(by_name.get(piece, ()))
+    if not starts:
+        target_norm = _norm_crate(piece)
+        starts = [
+            entry
+            for entry in entries
+            if _norm_crate(str(entry.get("name", ""))) == target_norm
+        ]
+    if not starts and "/" in norm_piece:
+        owners = _workspace_crate_owners(root, Delta((), ()))
+        starts = [
+            entry
+            for entry in entries
+            if not entry.get("source")
+            and owners.get(str(entry.get("name", ""))) == norm_piece
+        ]
+    if not starts:
+        return hashlib.sha256(f"ABSENT:Cargo.lock:{piece}".encode()).hexdigest()
+    closure = _traverse_cargo_closure(starts, by_name)
+    normalized = sorted(
+        (name, version if source else "", source, checksum)
+        for name, version, source, checksum in closure
+    )
+    settings = {key: parsed[key] for key in sorted(parsed) if key != "package"}
+    payload = {"settings": settings, "nodes": normalized}
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode(
+            "utf-8"
+        )
+    ).hexdigest()

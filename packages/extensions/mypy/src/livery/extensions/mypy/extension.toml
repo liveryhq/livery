@@ -15,6 +15,7 @@ main = ["mypy", "--python-executable={python}", "--platform={platform}", "--cach
 matrix = { platform = ["linux", "darwin", "win32"] }
 extensions = ["python"]
 tools = ["mypy"]
+dependency-surface = "interface"
 platform-independent = true
 
 [phases.typecheck.mypy.options.check-tests]

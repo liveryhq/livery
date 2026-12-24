@@ -24,32 +24,19 @@ from pathlib import Path
 from typing import cast
 
 from livery.extensions.mkdocstrings._pages import declared_paths
-from livery.workshop import Package
+from livery.workshop import (
+    PART_SOURCE,
+    Package,
+    build_repository_graph,
+    digest_piece,
+    node_id,
+    workspace_piece_digesters,
+)
 
 _DIRECTIVE = re.compile(r"(?m)^\s*:::\s+(\S+)")
 
 _ModuleEntry = tuple[Path, bool]
 _ModuleIndex = dict[str, tuple[_ModuleEntry, ...]]
-
-
-def _dependencies_closure(
-    packages: Sequence[Package], seed: str
-) -> tuple[Package, ...]:
-    """Transitive workspace dependencies of *seed* via ``package.depends``."""
-    by_path = {package.path: package for package in packages}
-    seen: set[str] = {seed}
-    stack: list[str] = [seed]
-    while stack:
-        current = by_path.get(stack.pop())
-        if current is None:
-            continue
-        for edge in current.depends:
-            if edge.path not in seen and edge.path in by_path:
-                seen.add(edge.path)
-                stack.append(edge.path)
-    return tuple(
-        package for package in packages if package.path in seen and package.path != seed
-    )
 
 
 def _extra_paths(package: Package) -> tuple[Path, ...]:
@@ -540,14 +527,44 @@ def _aliased_private_exports(files: Sequence[tuple[Path, Path]]) -> frozenset[st
     return frozenset(aliased)
 
 
-def _package_surface_digest(package: Package) -> str:
+def _package_surface_digest(
+    package: Package,
+    *,
+    root: Path | None = None,
+    digesters: object = None,
+    read_bytes: Callable[[Path], bytes] | None = None,
+) -> str:
     """Deterministic SHA-256 of the AST public-API surface of *package*."""
+    from collections.abc import Mapping
+
     files = _iter_python_files(_package_roots(package))
     extra_public = _aliased_private_exports(files)
+    use_piece = (
+        not extra_public
+        and root is not None
+        and isinstance(digesters, Mapping)
+        and ".py" in digesters
+    )
     digest = hashlib.sha256()
     for base, path in files:
-        digest.update(path.relative_to(base).as_posix().encode("utf-8") + b"\0")
-        digest.update(ast_public_surface(path.read_bytes(), extra_public=extra_public))
+        content = read_bytes(path) if read_bytes is not None else path.read_bytes()
+        rel = path.relative_to(base).as_posix()
+        digest.update(rel.encode("utf-8") + b"\0")
+        if use_piece and root is not None and isinstance(digesters, Mapping):
+            repo_rel = (
+                path.relative_to(root).as_posix() if path.is_relative_to(root) else rel
+            )
+            digest.update(
+                digest_piece(
+                    root,
+                    repo_rel,
+                    "interface:docs",
+                    content=content,
+                    digesters=digesters,
+                ).encode("ascii")
+            )
+        else:
+            digest.update(ast_public_surface(content, extra_public=extra_public))
         digest.update(b"\n")
     return digest.hexdigest()
 
@@ -590,14 +607,29 @@ def build_digester(
     def _surface_for(package: Package) -> str:
         cached = surface_cache.get(package.path)
         if cached is None:
-            cached = _package_surface_digest(package)
+            cached = _package_surface_digest(
+                package, root=root, digesters=digesters, read_bytes=_read_bytes
+            )
             surface_cache[package.path] = cached
         return cached
+
+    digesters = workspace_piece_digesters(root)
+    graph = build_repository_graph(
+        root, tuple(packages), manifest_edges={}, harness_map={}
+    )
+    by_path = {pkg.path: pkg for pkg in packages}
 
     def _deps_for(package: Package) -> tuple[Package, ...]:
         cached = deps_cache.get(package.path)
         if cached is None:
-            cached = _dependencies_closure(packages, package.path)
+            reached = graph.reach(node_id(package.path, PART_SOURCE), purpose="build")
+            dep_owners = {
+                owner
+                for nid in reached
+                for owner, _sep, part in (nid.rpartition(":"),)
+                if part == PART_SOURCE and owner != package.path and owner in by_path
+            }
+            cached = tuple(pkg for pkg in packages if pkg.path in dep_owners)
             deps_cache[package.path] = cached
         return cached
 

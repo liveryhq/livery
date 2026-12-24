@@ -46,6 +46,12 @@ from livery.workshop._footprint import (
     ItemReadSet as ItemReadSet,
 )
 from livery.workshop._footprint import (
+    PieceDigester,
+    decode_footprint_blob,
+    digest_piece,
+    workspace_piece_digesters,
+)
+from livery.workshop._footprint import (
     _gitignore_dir_names as _gitignore_dir_names,  # pyright: ignore[reportPrivateUsage]
 )
 from livery.workshop._footprint import (
@@ -640,15 +646,17 @@ def item_read_set_matches(
     packages: Sequence[Package] | None = None,
     installed_dists: Mapping[str, str] | None = None,
     tool_versions: Mapping[str, str] | None = None,
+    digesters: Mapping[str, PieceDigester] | None = None,
 ) -> tuple[bool, str]:
     """Whether *read_set* still matches *root* on disk, and the first mismatch.
 
     For an ``unrecorded`` read-set, checks the recorded coarse fallback
     fingerprint when *item* is given, ``fallback_fingerprint`` is non-empty,
     and ``unrecorded_fallback != "never"``; fails closed otherwise. For
-    recorded read-sets, checks opened files, absent paths (a created file
-    invalidates the item), listed directories, imported third-party
-    distributions, and pinned native tool versions from ``toolroom.lock``.
+    recorded read-sets, checks opened files, piece digests, absent paths (a
+    created file invalidates the item), listed directories, imported
+    third-party distributions, and pinned native tool versions from
+    ``toolroom.lock``.
     """
     return _item_read_set_matches_cached(
         read_set,
@@ -660,6 +668,7 @@ def item_read_set_matches(
         item=item,
         unrecorded_fallback=unrecorded_fallback,
         packages=packages,
+        digesters=digesters,
     )
 
 
@@ -669,6 +678,8 @@ def _item_read_set_matches_cached(
     *,
     file_cache: dict[str, str],
     dir_cache: dict[str, str],
+    piece_cache: dict[tuple[str, str], str] | None = None,
+    digesters: Mapping[str, PieceDigester] | None = None,
     installed_dists: Mapping[str, str] | None = None,
     tool_versions: Mapping[str, str] | None = None,
     check_missing_dists: bool = True,
@@ -680,6 +691,11 @@ def _item_read_set_matches_cached(
 ) -> tuple[bool, str]:
     """Cached implementation of `item_read_set_matches` delegating to `_footprint`."""
     aliases: dict[str, str] | None = None
+    resolved_digesters: Mapping[str, PieceDigester] = (
+        digesters
+        if digesters is not None
+        else (workspace_piece_digesters(root) if read_set.pieces else {})
+    )
 
     def _unrecorded(fp: Footprint) -> tuple[bool, str]:
         mode = (
@@ -714,6 +730,8 @@ def _item_read_set_matches_cached(
         root,
         file_cache=file_cache,
         dir_cache=dir_cache,
+        piece_cache=piece_cache,
+        digesters=resolved_digesters,
         installed_dists=installed_dists,
         installed_dists_loader=_installed_distributions,
         tool_versions=tool_versions,
@@ -3521,6 +3539,8 @@ def _check_item_proved(
     exact_image: bool,
     file_cache: dict[str, str] | None = None,
     dir_cache: dict[str, str] | None = None,
+    piece_cache: dict[tuple[str, str], str] | None = None,
+    digesters: Mapping[str, PieceDigester] | None = None,
     installed_dists: Mapping[str, str] | None = None,
     tool_versions: Mapping[str, str] | None = None,
     check_missing_dists: bool = True,
@@ -3625,6 +3645,8 @@ def _check_item_proved(
             root,
             file_cache=f_cache,
             dir_cache=d_cache,
+            piece_cache=piece_cache,
+            digesters=digesters,
             installed_dists=installed_dists,
             tool_versions=tool_versions,
             check_missing_dists=check_missing_dists,
@@ -3805,6 +3827,16 @@ def shadow_select_items(
         )
     files_memo = {} if file_cache is None else file_cache
     dirs_memo = {} if dir_cache is None else dir_cache
+    pieces_memo: dict[tuple[str, str], str] = {}
+    has_pieces = any(
+        bool(rs.pieces)
+        for cands in rows_by_unit.values()
+        for _row, rs_map in cands
+        for rs in rs_map.values()
+    )
+    digesters_memo: Mapping[str, PieceDigester] = (
+        workspace_piece_digesters(root) if has_pieces else {}
+    )
     dists_memo = (
         _installed_distributions() if installed_dists is None else installed_dists
     )
@@ -3855,6 +3887,8 @@ def shadow_select_items(
             exact_image=strict,
             file_cache=files_memo,
             dir_cache=dirs_memo,
+            piece_cache=pieces_memo,
+            digesters=digesters_memo,
             installed_dists=dists_memo,
             tool_versions=tools_memo,
             check_missing_dists=check_missing_dists,
@@ -4921,6 +4955,11 @@ class FingerprintContext:
         default_factory=dict, repr=False
     )
     _drift_shape_digest: str | None = field(default=None, repr=False)
+    _piece_digesters: dict[str, PieceDigester] | None = field(default=None, repr=False)
+    _piece_digests: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
+    _dep_interface_feed_bytes: dict[str, bytes] = field(
+        default_factory=dict, repr=False
+    )
 
     @classmethod
     def for_root(cls, root: Path, packages: tuple[Package, ...]) -> FingerprintContext:
@@ -5433,6 +5472,34 @@ class FingerprintContext:
             self._dep_feed_bytes[dep_path] = cached
         return cached
 
+    def piece_digesters(self) -> Mapping[str, PieceDigester]:
+        """Cached `graph.piece-digesters` mapping for ``self.root``."""
+        if self._piece_digesters is None:
+            self._piece_digesters = workspace_piece_digesters(self.root)
+        return self._piece_digesters
+
+    def piece_digest(self, relative: str, piece: str) -> str:
+        """Cached digest for ``(relative, piece)`` under ``self.root``."""
+        key = (relative, piece)
+        found = self._piece_digests.get(key)
+        if found is None:
+            found = digest_piece(
+                self.root, relative, piece, digesters=self.piece_digesters()
+            )
+            self._piece_digests[key] = found
+        return found
+
+    def dependency_interface_feed_bytes(self, dep_path: str) -> bytes:
+        """Cached encoded ``dep-iface:<path>:<digest>`` stream for *dep_path*."""
+        cached = self._dep_interface_feed_bytes.get(dep_path)
+        if cached is None:
+            cached = b"".join(
+                f"dep-iface:{path}:{self.piece_digest(path, 'interface')}\n".encode()
+                for path in self.dependency_files(dep_path)
+            )
+            self._dep_interface_feed_bytes[dep_path] = cached
+        return cached
+
     def root_config_files(self) -> tuple[str, ...]:
         """Sorted root workspace configuration files that can affect package steps."""
         if self._root_configs is None:
@@ -5778,7 +5845,10 @@ def step_fingerprint(
                 else:
                     feed(f"root:{path}", fp_cache.digest(path))
         for dep in dep_targets:
-            hasher.update(fp_cache.dependency_feed_bytes(dep))
+            if record.dependency_surface == "interface":
+                hasher.update(fp_cache.dependency_interface_feed_bytes(dep))
+            else:
+                hasher.update(fp_cache.dependency_feed_bytes(dep))
 
     return hasher.hexdigest()
 
@@ -6094,6 +6164,21 @@ def affected_recorded_items(
     changed_ancestors = _changed_listing_dirs(root, changed_set, before=before)
     target_store = state_store(root) if store is None else store
     dir_cache: dict[str, str] = {}
+    piece_cache: dict[tuple[str, str], str] = {}
+    digesters_loaded = False
+    digesters_map: Mapping[str, PieceDigester] = {}
+
+    def _piece_digest(rel_path: str, piece_name: str) -> str:
+        nonlocal digesters_loaded, digesters_map
+        key = (rel_path, piece_name)
+        cached = piece_cache.get(key)
+        if cached is None:
+            if not digesters_loaded:
+                digesters_map = workspace_piece_digesters(root)
+                digesters_loaded = True
+            cached = digest_piece(root, rel_path, piece_name, digesters=digesters_map)
+            piece_cache[key] = cached
+        return cached
 
     def _dir_digest(directory: str) -> str:
         cached = dir_cache.get(directory)
@@ -6124,10 +6209,16 @@ def affected_recorded_items(
                     except ValueError:
                         blob_data = None
                     if isinstance(blob_data, Mapping):
-                        rs = ItemReadSet.from_dict(blob_data)
+                        rs = decode_footprint_blob(blob_data)
                         matched = bool(changed_set & set(rs.files)) or bool(
                             changed_set & set(rs.absent)
                         )
+                        if not matched and rs.pieces:
+                            matched = any(
+                                p_path in changed_set
+                                and _piece_digest(p_path, p_name) != expected
+                                for (p_path, p_name), expected in rs.pieces.items()
+                            )
                         if not matched and rs.dirs:
                             overlap = changed_ancestors & set(rs.dirs)
                             if overlap:

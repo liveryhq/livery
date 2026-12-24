@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from livery.workshop import ManifestEdge, Package
+    from livery.workshop import ManifestEdge, Package, PieceDigester
 
 #: Executables an Astro package exposes to ``fm run``.
 EXECUTABLES: tuple[str, ...] = ("dev", "preview")
@@ -111,3 +113,143 @@ def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
                     ManifestEdge(target=matched_sib.path, kind=kind, floor=floor)
                 )
     return tuple(edges)
+
+
+def _canonical_json_digest(payload: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+
+
+def digest_package_json_piece(root: Path, path: str, piece: str, content: bytes) -> str:
+    """Digest one named *piece* of ``package.json``."""
+    from livery.workshop import json_section_digest
+
+    del root, path
+    if piece != "dependency-names":
+        return json_section_digest(content, piece)
+    try:
+        data = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return hashlib.sha256(content).hexdigest()
+    if not isinstance(data, Mapping):
+        return hashlib.sha256(content).hexdigest()
+    sections: dict[str, list[str]] = {}
+    for key in (
+        "dependencies",
+        "devDependencies",
+        "peerDependencies",
+        "optionalDependencies",
+    ):
+        tbl = data.get(key)
+        if isinstance(tbl, Mapping):
+            sections[key] = sorted(str(name) for name in tbl)
+    return _canonical_json_digest(sections)
+
+
+def digest_package_lock_piece(root: Path, path: str, piece: str, content: bytes) -> str:
+    """Digest one package's resolved closure inside ``package-lock.json``."""
+    from livery.workshop import normalize_relpath
+
+    del root, path
+    try:
+        data = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return hashlib.sha256(content).hexdigest()
+    if not isinstance(data, Mapping):
+        return hashlib.sha256(content).hexdigest()
+
+    packages = data.get("packages")
+    if isinstance(packages, Mapping):
+        norm_piece = normalize_relpath(piece)
+        seeds: list[str] = []
+        if norm_piece in packages:
+            seeds.append(norm_piece)
+        elif f"node_modules/{norm_piece}" in packages:
+            seeds.append(f"node_modules/{norm_piece}")
+        elif f"packages/{norm_piece}" in packages:
+            seeds.append(f"packages/{norm_piece}")
+        else:
+            for key, entry in packages.items():
+                if isinstance(entry, Mapping) and entry.get("name") == piece:
+                    seeds.append(str(key))
+        if not seeds:
+            return hashlib.sha256(
+                f"ABSENT:package-lock.json:{piece}".encode()
+            ).hexdigest()
+        visited: set[str] = set()
+        stack = list(seeds)
+        closure: dict[str, Any] = {}
+        while stack:
+            key = stack.pop()
+            if key in visited or key not in packages:
+                continue
+            visited.add(key)
+            raw_entry = packages[key]
+            if not isinstance(raw_entry, Mapping):
+                continue
+            entry = dict(raw_entry)
+            is_local = (
+                key == ""
+                or bool(entry.get("link"))
+                or not key.startswith("node_modules/")
+            )
+            if is_local and "version" in entry:
+                entry["version"] = ""
+            closure[key] = entry
+            if entry.get("link") and isinstance(entry.get("resolved"), str):
+                stack.append(normalize_relpath(entry["resolved"]))
+            for dep_key in (
+                "dependencies",
+                "optionalDependencies",
+                "peerDependencies",
+                "devDependencies",
+            ):
+                deps = raw_entry.get(dep_key)
+                if isinstance(deps, Mapping):
+                    for dep_name in deps:
+                        nested = (
+                            f"{key}/node_modules/{dep_name}"
+                            if key
+                            else f"node_modules/{dep_name}"
+                        )
+                        if nested in packages:
+                            stack.append(nested)
+                        elif f"node_modules/{dep_name}" in packages:
+                            stack.append(f"node_modules/{dep_name}")
+        return _canonical_json_digest(
+            {"lockfileVersion": data.get("lockfileVersion"), "packages": closure}
+        )
+
+    deps_v1 = data.get("dependencies")
+    if isinstance(deps_v1, Mapping) and piece in deps_v1:
+        visited_v1: set[str] = set()
+        stack_v1 = [piece]
+        closure_v1: dict[str, Any] = {}
+        while stack_v1:
+            name = stack_v1.pop()
+            if name in visited_v1 or name not in deps_v1:
+                continue
+            visited_v1.add(name)
+            entry = deps_v1[name]
+            closure_v1[name] = entry
+            if isinstance(entry, Mapping):
+                reqs = entry.get("requires")
+                if isinstance(reqs, Mapping):
+                    for req_name in reqs:
+                        stack_v1.append(str(req_name))
+        return _canonical_json_digest(
+            {"lockfileVersion": data.get("lockfileVersion"), "dependencies": closure_v1}
+        )
+    return hashlib.sha256(f"ABSENT:package-lock.json:{piece}".encode()).hexdigest()
+
+
+def piece_digesters(root: Path) -> Mapping[str, PieceDigester]:
+    """Answer ``graph.piece-digesters`` for ``package.json`` and its lockfile."""
+    del root
+    return {
+        "package.json": digest_package_json_piece,
+        "package-lock.json": digest_package_lock_piece,
+    }

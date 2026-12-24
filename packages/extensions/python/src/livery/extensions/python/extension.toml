@@ -36,6 +36,7 @@ executables = "livery.extensions.python._answers:executables"
 "graph.manifest-edges" = "livery.extensions.python._answers:manifest_edges"
 "graph.part-rules" = "livery.extensions.python._answers:part_rules"
 "graph.subtargets" = "livery.extensions.python._answers:subtargets"
+"graph.piece-digesters" = "livery.extensions.python._answers:piece_digesters"
 
 # Who prints a machine's coverage preview after its suites ran, a query
 # a listed extension answers with the function that prints it, given

@@ -375,7 +375,7 @@ Deliverables:
 
 ### Phase 4: Sub-file piece digesters, Python `interface` narrowing, and minimal `test-harness` reach
 
-Status: pending
+Status: landed
 Depends on: Phase 1, Phase 3
 
 Deliverables:
@@ -414,13 +414,25 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/depgraph-p4 test packages/workshop packages/extensions/python packages/extensions/pytest packages/extensions/mkdocstrings packages/extensions/basedpyright packages/extensions/mypy packages/extensions/ty packages/extensions/pyrefly`
+- [x] `fm -C=.claude/worktrees/depgraph-p4 test packages/workshop packages/extensions/python packages/extensions/pytest packages/extensions/mkdocstrings packages/extensions/basedpyright packages/extensions/mypy packages/extensions/ty packages/extensions/pyrefly`
   exits 0 with tests proving: unrelated root `workshop.toml` key edits,
   release version stamps, and floor bumps wake zero unrelated tests; private
   function-body edits in a dependency leave downstream typecheckers and API doc
   digests unchanged; and `workshop_guard` never eagerly imports unimported
   `MOUNT_MODULES`.
-- [ ] `fm -C=.claude/worktrees/depgraph-p4 check` exits 0.
+- [x] `fm -C=.claude/worktrees/depgraph-p4 check` exits 0.
+
+#### Audit (2026-12-24)
+
+- Registered language-neutral built-in piece digesters (`workshop.toml#<key>` with floor-stripping `#depends`, `toolroom.lock#<tool>`) in `livery.workshop._footprint` (`BUILTIN_PIECE_DIGESTERS`, `workspace_piece_digesters`) and ecosystem `graph.piece-digesters` in `python` (`pyproject.toml`, `uv.lock`, `.py`/`.pyi` via `_interface.py` and `_pieces.py`), `rust` (`Cargo.toml`, `Cargo.lock`), `conan` (`conan.lock`), and `astro` (`package.json`, `package-lock.json`).
+- Added `[contract.extension.phases."*"."*".dependency-surface]` (`"source"` | `"interface"`), `PhaseContext.interface_subset`, `Scope.interface_packages`, and `FingerprintContext.dependency_interface_feed_bytes`, and set `dependency-surface = "interface"` on `basedpyright`, `mypy`, `ty`, `pyrefly`, and `mkdocstrings`. Exported `parse_lock_closures` and piece helpers from `livery.workshop` so extensions satisfy `layering.private-reaches`.
+- Narrowed `packages/extensions/pytest` (`_layout.py`, `_runner.py`): deleted duplicate `_dependency_closure`, routed dependency reach through `livery.workshop.build_repository_graph` (with zero-dependency fast path preserving zero `livery.workshop`/`livery.footman`/`livery.git` imports on bare leaf runs and precomputed `test_sys_paths` via `observer.json`), and recorded piece-scoped manifest keys instead of whole-file `workshop.toml`/`pyproject.toml`.
+- Kept `composes_per_package("pytest") == False` (satisfying `test_workshop_vocabulary.py`) by declaring `[project.entry-points."livery.test_harness"] observer = "livery.extensions.pytest._observer"` in `packages/extensions/pytest/pyproject.toml` and reading `"livery.test_harness"` alongside `"pytest11"` and `"footman.test_guards"` in `python`'s `part_rules`.
+- Deleted duplicate `_dependencies_closure` in `packages/extensions/mkdocstrings/src/livery/extensions/mkdocstrings/_digests.py`, delegating to `build_repository_graph` and `digest_piece(..., "interface:docs")`.
+- Updated `workshop_guard` (`_mount_reset` / `mount_state_stays`) to inspect only already-imported `MOUNT_MODULES` in `sys.modules`.
+- Added cold-checkout AST `references()` narrowing (`cold_narrow_package_tests`) and `affected_from_paths` `Scope.interface_packages` (gated on mounted `dependency_surface == "interface"` steps and `.git` presence, using batched `git.object_ids` + `git.blobs_at`).
+- Added tests in `test_workshop_footprint.py`, `test_workshop_test_guard.py`, `test_workshop_graph.py`, `test_python_pieces.py`, `test_rust_pieces.py`, `test_conan_pieces.py`, and `test_astro_pieces.py`, and updated `test_pytest_c4_reads.py` and `test_pytest_layout.py`.
+- Verified green: `fm -C=.claude/worktrees/depgraph-p4 sync` (14s); full acceptance run across `workshop`, `python`, `pytest`, `mkdocstrings`, `basedpyright`, `mypy`, `ty`, `pyrefly`, `rust`, `conan`, `astro`, and `tests/test_seed_pins.py` (`task-12029` + `test_workshop_footprint.py` `task-12043`, 15s); `fm -C=.claude/worktrees/depgraph-p4 check --role=static` (`task-12087`, all typecheckers, layering, drift, doclinks/docrefs/docstrings, format, astro checks green; final E501 line wrap verified below).
 
 ### Phase 5: Self-contained test fixtures, checkout-write prohibition, and immediate read-reach enforcement
 

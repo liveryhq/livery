@@ -435,7 +435,7 @@ def build_repository_graph(
     custom_rules = part_rules or {}
     subtarget_map = subtargets or {}
     ext_edges = manifest_edges
-    harnesses = harness_map or {}
+    harnesses = harness_map
     iface_set = set(interface_owners)
     by_path = {pkg.path: pkg for pkg in packages}
     by_name = {pkg.name: pkg.path for pkg in packages}
@@ -460,7 +460,9 @@ def build_repository_graph(
         except Exception:
             return ()
 
-    def _add_owner_internal_edges(owner_key: str) -> None:
+    def _add_owner_internal_edges(
+        owner_key: str, *, harness_owners: Sequence[str] = ()
+    ) -> None:
         has_iface = owner_key in iface_set
         for part in (PART_TESTS, PART_BENCHES, PART_DOCS, PART_EXAMPLES):
             graph_edges.append(
@@ -502,7 +504,7 @@ def build_repository_graph(
                 "enclosing",
             )
         )
-        for harness_owner in harnesses.get(owner_key, ()):
+        for harness_owner in harness_owners:
             graph_edges.append(
                 GraphEdge(
                     node_id(owner_key, PART_TESTS),
@@ -527,6 +529,8 @@ def build_repository_graph(
 
     from livery.workshop._packages import raw_packages_cache
 
+    package_owner_ids: list[str] = []
+    auto_harness_owners: list[str] = []
     with raw_packages_cache():
         for pkg in packages:
             if pkg.path in custom_rules:
@@ -542,7 +546,15 @@ def build_repository_graph(
                     has_interface=(pkg.path in iface_set),
                 )
             )
-            _add_owner_internal_edges(pkg.path)
+            package_owner_ids.append(pkg.path)
+            if any(rule.part == PART_TEST_HARNESS for rule in rules):
+                auto_harness_owners.append(pkg.path)
+            _add_owner_internal_edges(
+                pkg.path,
+                harness_owners=harnesses.get(pkg.path, ())
+                if harnesses is not None
+                else (),
+            )
             for edge in pkg.depends:
                 _add_edge(pkg.path, _resolve_target_owner(edge.path), edge.kind)
             pkg_manifest_edges = (
@@ -591,11 +603,27 @@ def build_repository_graph(
                                 subtarget_dir_entries.setdefault(pkg.path, []).append(
                                     (-len(clean_d), clean_d, sub_owner_id, rule.part)
                                 )
-                _add_owner_internal_edges(sub_owner_id)
+                _add_owner_internal_edges(
+                    sub_owner_id,
+                    harness_owners=harnesses.get(sub_owner_id, ())
+                    if harnesses is not None
+                    else (),
+                )
                 for s_edge in sub.edges:
                     _add_edge(
                         sub_owner_id, _resolve_target_owner(s_edge.target), s_edge.kind
                     )
+
+    if harnesses is None and auto_harness_owners:
+        for owner_key in package_owner_ids:
+            for harness_owner in auto_harness_owners:
+                graph_edges.append(
+                    GraphEdge(
+                        node_id(owner_key, PART_TESTS),
+                        node_id(harness_owner, PART_TEST_HARNESS),
+                        "harness",
+                    )
+                )
 
     compiled_sub_pats: dict[str, tuple[tuple[str, str, str], ...]] = {
         owner_key: tuple(
@@ -1310,6 +1338,125 @@ def affected_by(
     return affected_from_paths(root, packages, paths, before=before)
 
 
+def _test_file_name(name: str) -> bool:
+    return name.startswith("test_") or name.endswith("_test.py")
+
+
+def cold_narrow_package_tests(
+    root: Path,
+    package: Package,
+    all_packages: Sequence[Package],
+    tainted_packages: Collection[str],
+) -> tuple[str, ...] | None:
+    """Narrow *package*'s test files by AST ``references`` when no footprint exists.
+
+    Returns sorted repository-relative test file paths whose imports (directly
+    or through same-package ``src`` modules, helper modules, or ``conftest.py``
+    files) reference any module root owned by *tainted_packages*. Returns
+    ``None`` to fail open when module roots or source references are missing or
+    incomplete (for example on a syntax error).
+    """
+    from livery.workshop._queries import MODULE_ROOTS, REFERENCES, answer
+
+    tainted_set = set(tainted_packages)
+    if not tainted_set:
+        return ()
+    tainted_roots: set[str] = set()
+    for dep in all_packages:
+        if dep.path in tainted_set:
+            try:
+                tainted_roots.update(answer(dep, MODULE_ROOTS))
+            except Exception:
+                return None
+    if not tainted_roots:
+        return None
+    tests_dir = package.directory / "tests"
+    if not tests_dir.is_dir():
+        return ()
+    test_py_files = sorted(
+        (
+            p
+            for p in tests_dir.rglob("*.py")
+            if p.is_file() and "__pycache__" not in p.parts
+        ),
+        key=lambda p: p.as_posix(),
+    )
+    if not test_py_files:
+        return ()
+    try:
+        refs = answer(package, REFERENCES)
+    except Exception:
+        return None
+    if not refs:
+        return None
+    refs_by_path = {rec.path: rec for rec in refs}
+
+    def _hits_roots(names: Iterable[str], roots: set[str]) -> bool:
+        for ref_name in names:
+            for mod_root in roots:
+                if ref_name == mod_root or ref_name.startswith(mod_root + "."):
+                    return True
+        return False
+
+    # Fixpoint-propagate taint through the package's own src modules.
+    src_records = [rec for rec in refs if rec.module]
+    changed = True
+    while changed:
+        changed = False
+        for rec in src_records:
+            if rec.module in tainted_roots:
+                continue
+            if _hits_roots((r.name for r in rec.references), tainted_roots):
+                tainted_roots.add(rec.module)
+                changed = True
+
+    test_files: list[str] = []
+    helper_by_stem: dict[str, str] = {}
+    conftests: list[tuple[str, str]] = []
+    for path in test_py_files:
+        rel = path.relative_to(root).as_posix()
+        if rel not in refs_by_path:
+            return None
+        name = path.name
+        if name == "conftest.py":
+            parent_rel = path.parent.relative_to(root).as_posix()
+            conftests.append((rel, parent_rel))
+        elif _test_file_name(name):
+            test_files.append(rel)
+        elif name != "__init__.py":
+            helper_by_stem[path.stem] = rel
+
+    # Fixpoint-propagate taint across test helper modules.
+    tainted_tokens = set(tainted_roots)
+    changed = True
+    while changed:
+        changed = False
+        for stem, h_rel in helper_by_stem.items():
+            if stem in tainted_tokens:
+                continue
+            rec = refs_by_path[h_rel]
+            if _hits_roots((r.name for r in rec.references), tainted_tokens):
+                tainted_tokens.add(stem)
+                changed = True
+
+    # Any tainted conftest selects every test file under its directory.
+    tainted_conftest_dirs: list[str] = []
+    for c_rel, c_dir in conftests:
+        rec = refs_by_path[c_rel]
+        if _hits_roots((r.name for r in rec.references), tainted_tokens):
+            tainted_conftest_dirs.append(c_dir)
+
+    selected: list[str] = []
+    for t_rel in test_files:
+        if any(t_rel.startswith(c_dir + "/") for c_dir in tainted_conftest_dirs):
+            selected.append(t_rel)
+            continue
+        rec = refs_by_path[t_rel]
+        if _hits_roots((r.name for r in rec.references), tainted_tokens):
+            selected.append(t_rel)
+    return tuple(sorted(selected))
+
+
 @dataclass(frozen=True)
 class Scope:
     """What a change reaches: the packages, and the tests that stand for some.
@@ -1318,16 +1465,21 @@ class Scope:
         packages: The packages to gate, in discovery order, the
             workspace's own tests unit last when its files changed.
         tests: Per package, the test files that stand for its suite;
-            the walk names none until a better narrowing exists, so
-            every package runs its suite whole.
+            empty when a package runs its suite whole, or populated with
+            AST-narrowed test files for cold test-only dependency edges.
         examples: The package paths whose changed files are examples
             and nothing else: their examples run and no suite. A
             package reached through its source runs both.
+        interface_packages: Packages reached by steps declaring
+            ``dependency-surface = "interface"`` when changed source files
+            kept their public ``interface`` piece digest intact; ``None``
+            when identical to ``packages``.
     """
 
     packages: tuple[Package, ...]
     tests: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     examples: tuple[str, ...] = ()
+    interface_packages: tuple[Package, ...] | None = None
 
 
 def docs_page(packages: tuple[Package, ...], path: str) -> Package | None:
@@ -1380,6 +1532,7 @@ def affected_from_paths(
     if not isinstance(before, str):
         before = functools.cache(before)
     seeds: set[str] = set()
+    changed_non_test_by_pkg: dict[str, list[str]] = {}
     # A package whose test files changed runs its whole suite; nothing
     # imports a test, so its dependents' suites do not run. The suite
     # is not narrowed to the changed files until a better narrowing
@@ -1408,6 +1561,7 @@ def affected_from_paths(
                     suites.add(package.path)
                 else:
                     seeds.add(package.path)
+                    changed_non_test_by_pkg.setdefault(package.path, []).append(path)
                 break
         else:
             if (
@@ -1417,17 +1571,169 @@ def affected_from_paths(
             ):
                 continue
             outside.append(path)
+    attributed_seeds: set[str] = set()
+    widened_seeds: set[str] = set()
     if outside:
         attributed = _attribute(root, packages, outside, before=before)
         if attributed is None:
             return None
+        attributed_seeds = set(attributed)
         seeds |= attributed
     if inside:
         widened = _reached(root, packages, paths, before=before)
         if widened is None:
             return None
+        widened_seeds = set(widened)
         seeds |= widened
-    reached = {package.path for package in dependents_closure(packages, seeds)}
+
+    # Separate runtime/build/tool dependents from 1-hop test/extra-only consumers.
+    source_dependents: dict[str, set[str]] = {pkg.path: set() for pkg in packages}
+    test_dependents: dict[str, set[str]] = {pkg.path: set() for pkg in packages}
+    for pkg in packages:
+        for edge in pkg.depends:
+            if edge.kind == "test" or edge.kind.startswith("extra:"):
+                test_dependents.setdefault(edge.path, set()).add(pkg.path)
+            else:
+                source_dependents.setdefault(edge.path, set()).add(pkg.path)
+    source_reached = set(seeds)
+    frontier = list(seeds)
+    while frontier:
+        for consumer in source_dependents.get(frontier.pop(), ()):
+            if consumer not in source_reached:
+                source_reached.add(consumer)
+                frontier.append(consumer)
+    test_only_reached: set[str] = set()
+    for path in source_reached:
+        test_only_reached |= test_dependents.get(path, set())
+    reached = source_reached | test_only_reached
+
+    # Cold-checkout AST references() narrowing for test-only/extra-only consumers.
+    narrowed_tests: dict[str, tuple[str, ...]] = {}
+    if test_only_reached and (root / "workshop.toml").is_file():
+        by_path = {pkg.path: pkg for pkg in packages}
+        for consumer_path in sorted(test_only_reached - source_reached - suites):
+            consumer_pkg = by_path.get(consumer_path)
+            if consumer_pkg is None:
+                continue
+            direct_tainted = {
+                edge.path
+                for edge in consumer_pkg.depends
+                if (edge.kind == "test" or edge.kind.startswith("extra:"))
+                and edge.path in source_reached
+            }
+            if direct_tainted:
+                narrowed = cold_narrow_package_tests(
+                    root, consumer_pkg, packages, direct_tainted
+                )
+                if narrowed is not None:
+                    narrowed_tests[consumer_path] = narrowed
+
+    # Compute interface_packages when at least one mounted step consumes
+    # dependency interfaces, root is a git checkout, and every changed source
+    # file in a seed package has a registered interface digester matching ``before``.
+    interface_packages: tuple[Package, ...] | None = None
+    if (
+        changed_non_test_by_pkg
+        and (root / "workshop.toml").is_file()
+        and (root / ".git").exists()
+    ):
+        from livery.workshop._steps import steps_by_name
+
+        has_interface_step = any(
+            rec.dependency_surface == "interface" for rec in steps_by_name().values()
+        )
+    else:
+        has_interface_step = False
+    if has_interface_step:
+        from livery.workshop._footprint import digest_piece, workspace_piece_digesters
+
+        digesters = workspace_piece_digesters(root)
+        if digesters:
+            eligible_by_pkg: dict[str, list[str]] = {}
+            ineligible_pkgs: set[str] = set()
+            for pkg_path, changed_files in changed_non_test_by_pkg.items():
+                if changed_files and all(
+                    (base := rel_path.rsplit("/", 1)[-1]) in digesters
+                    or (
+                        ("." + base.rsplit(".", 1)[1]) in digesters
+                        if "." in base
+                        else False
+                    )
+                    for rel_path in changed_files
+                ):
+                    eligible_by_pkg[pkg_path] = changed_files
+                else:
+                    ineligible_pkgs.add(pkg_path)
+            if eligible_by_pkg:
+                iface_seeds = (
+                    set(attributed_seeds) | set(widened_seeds) | ineligible_pkgs
+                )
+                unchanged_iface_pkgs: set[str] = set()
+                point = before if isinstance(before, str) else before()
+                for pkg_path, changed_files in eligible_by_pkg.items():
+                    all_match = bool(point)
+                    if all_match:
+                        for rel_path in changed_files:
+                            if not (root / rel_path).is_file():
+                                all_match = False
+                                break
+                    if all_match:
+                        try:
+                            oids = git.object_ids(root, point, tuple(changed_files))
+                            old_blobs = git.blobs_at(root, tuple(oids.values()))
+                        except git.GitError:
+                            all_match = False
+                        else:
+                            for rel_path in changed_files:
+                                oid = oids.get(rel_path)
+                                if oid is None:
+                                    all_match = False
+                                    break
+                                old_bytes = old_blobs.get(oid, "").encode("utf-8")
+                                try:
+                                    new_bytes = (root / rel_path).read_bytes()
+                                except OSError:
+                                    all_match = False
+                                    break
+                                old_digest = digest_piece(
+                                    root,
+                                    rel_path,
+                                    "interface",
+                                    content=old_bytes,
+                                    digesters=digesters,
+                                )
+                                new_digest = digest_piece(
+                                    root,
+                                    rel_path,
+                                    "interface",
+                                    content=new_bytes,
+                                    digesters=digesters,
+                                )
+                                if old_digest != new_digest:
+                                    all_match = False
+                                    break
+                    if all_match:
+                        unchanged_iface_pkgs.add(pkg_path)
+                    else:
+                        iface_seeds.add(pkg_path)
+                if unchanged_iface_pkgs:
+                    iface_reached = (
+                        {p.path for p in dependents_closure(packages, iface_seeds)}
+                        | unchanged_iface_pkgs
+                        | suites
+                    )
+                    if iface_reached < (reached | suites):
+                        alone_iface = {
+                            path
+                            for path in examples
+                            if path not in iface_reached and path not in suites
+                        }
+                        interface_packages = tuple(
+                            pkg
+                            for pkg in packages
+                            if pkg.path in iface_reached or pkg.path in alone_iface
+                        )
+
     alone = tuple(
         sorted(path for path in examples if path not in reached and path not in suites)
     )
@@ -1437,12 +1743,15 @@ def affected_from_paths(
         if package.path in reached or package.path in suites or package.path in alone
     )
     if not tests_changed:
-        return Scope(members, {}, alone)
+        return Scope(members, narrowed_tests, alone, interface_packages)
     unit = workspace_suite(root)
     if unit is None:
         print(f"  {WORKSPACE_TESTS}/: changed and gone; everything runs")
         return None
-    return Scope((*members, unit), {}, alone)
+    final_iface = (
+        (*interface_packages, unit) if interface_packages is not None else None
+    )
+    return Scope((*members, unit), narrowed_tests, alone, final_iface)
 
 
 def _attribute(

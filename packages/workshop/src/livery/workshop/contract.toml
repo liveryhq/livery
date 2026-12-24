@@ -1801,6 +1801,11 @@ doc = "the context keys the step reads inside its phase; the step runs only when
 types = ["bool"]
 doc = "whether a package unit of the step depends on its package's upstream workspace dependencies; true when absent, set false for single-package formatters and AST linters that never inspect upstream packages"
 
+[contract.extension.phases."*"."*".dependency-surface]
+types = ["str"]
+doc = "which part of an upstream workspace dependency a package unit of the step reads: source (default) or interface (for static typecheckers and API doc builders whose verdicts depend only on upstream public interfaces)"
+values = ["source", "interface"]
+
 [contract.extension.phases."*"."*".safe-fix]
 types = ["str", "strs"]
 doc = "what rewrites under --safe-fix, removing no code, in main's shape; fix when absent"

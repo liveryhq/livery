@@ -165,7 +165,9 @@ def test_collect_raw_reads_skips_closure_when_no_dists_resolved(
 def test_runner_config_reads_tracks_configs_and_ancestor_conftest(
     tmp_path: Path,
 ) -> None:
-    """Runner config reads hash existing configs and mark absent conftest.py."""
+    """Runner config reads track pytest configs/conftests and piece-scope manifests."""
+    from livery.workshop import workspace_piece_digesters
+
     (tmp_path / "pytest.toml").write_text("[pytest]\n")
     pkg_dir = tmp_path / "packages" / "demo"
     (pkg_dir / "tests" / "sub").mkdir(parents=True)
@@ -183,15 +185,24 @@ def test_runner_config_reads_tracks_configs_and_ancestor_conftest(
         tmp_path, "packages/demo/tests/sub/test_a.py", package=pkg
     )
     assert "pytest.toml" in present
-    assert "packages/demo/workshop.toml" in present
-    assert "packages/demo/pyproject.toml" in present
+    assert "packages/demo/workshop.toml" not in present
+    assert "packages/demo/pyproject.toml" not in present
     assert "packages/demo/tests/conftest.py" in present
     assert ".coveragerc" in absent
     assert "conftest.py" in absent
     assert "packages/demo/tests/sub/conftest.py" in absent
 
+    pieces, piece_absent = _runner.runner_config_pieces(
+        tmp_path,
+        package=pkg,
+        digesters=workspace_piece_digesters(tmp_path),
+    )
+    assert ("packages/demo/workshop.toml", "depends") in pieces
+    assert ("packages/demo/pyproject.toml", "dependency-names") in pieces
+    assert "workshop.toml" in piece_absent
+
     # Creating a new ancestor conftest.py immediately invalidates the read-set.
-    rs = ItemReadSet(files=present, absent=absent)
+    rs = ItemReadSet(files=present, absent=absent, pieces=pieces)
     assert item_read_set_matches(rs, tmp_path) == (True, "")
     (pkg_dir / "tests" / "sub" / "conftest.py").write_text("# new\n")
     assert item_read_set_matches(rs, tmp_path) == (
@@ -483,3 +494,108 @@ def test_native_tool_versions_recorded_merged_and_invalidated_on_lock_bump(
     )
     assert item_read_set_matches(rs_node, tmp_path) == (False, "tool:node")
     assert item_read_set_matches(rs_git, tmp_path) == (True, "")
+
+
+def test_runner_config_pieces_and_run_items_edge_branches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover missing manifests, subtarget stripping, and package_roots fallbacks."""
+    from livery.workshop import workspace_piece_digesters
+
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "ws"\nextensions = []\n', encoding="utf-8"
+    )
+    pkg_dir = tmp_path / "packages" / "a"
+    (pkg_dir / "tests").mkdir(parents=True)
+    (pkg_dir / "workshop.toml").write_text('name = "a"\nextensions = []\n')
+    (pkg_dir / "tests" / "test_ok.py").write_text("def test_ok(): pass\n")
+    bare_dir = tmp_path / "packages" / "bare"
+    bare_dir.mkdir(parents=True)
+    dep_dir = tmp_path / "packages" / "dep"
+    dep_dir.mkdir(parents=True)
+    (dep_dir / "pyproject.toml").write_text('[project]\nname = "dep"\n')
+    dep_no_py_dir = tmp_path / "packages" / "dep_no_py"
+    dep_no_py_dir.mkdir(parents=True)
+    (dep_no_py_dir / "workshop.toml").write_text('name = "dep-no-py"\n')
+
+    bare_pkg = Package(bare_dir, "packages/bare", "bare", ())
+    dep_pkg = Package(dep_dir, "packages/dep", "dep", ())
+    dep_no_py_pkg = Package(dep_no_py_dir, "packages/dep_no_py", "dep-no-py", ())
+    pieces, absent = _runner.runner_config_pieces(
+        tmp_path,
+        package=bare_pkg,
+        reached_packages=(dep_pkg, dep_no_py_pkg),
+        digesters=workspace_piece_digesters(tmp_path),
+    )
+    assert "packages/bare/workshop.toml" in absent
+    assert "packages/bare/pyproject.toml" in absent
+    assert ("packages/dep/pyproject.toml", "dependency-names") in pieces
+    assert ("packages/dep_no_py/workshop.toml", "depends") in pieces
+    assert all(path != "packages/dep/workshop.toml" for path, _ in pieces)
+
+    # _run_one_item without precomputed_sys_paths leaves observer.json without the key.
+    import subprocess
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: type(
+            "R", (), {"returncode": 5, "stdout": "", "stderr": ""}
+        )(),
+    )
+    res = _runner._run_one_item(  # pyright: ignore[reportPrivateUsage]
+        tmp_path,
+        "packages/a/tests/test_ok.py",
+        tmp_path / "scratch",
+        base_args=(),
+        base_env={},
+        python_exe="python",
+        on_start=None,
+        precomputed_sys_paths=None,
+    )
+    assert res.collected is False
+
+    # run_items handles package_roots/package_directories errors and subtarget nodes.
+    pkg_a = Package(pkg_dir, "packages/a", "a", ())
+    monkeypatch.setattr(_runner, "_discover_suites", lambda _r: (pkg_a,))
+    monkeypatch.setattr(
+        _runner, "package_roots", lambda _r: (_ for _ in ()).throw(ValueError("bad"))
+    )
+    monkeypatch.setattr(
+        _runner,
+        "package_directories",
+        lambda _r: (_ for _ in ()).throw(OSError("bad")),
+    )
+
+    class _GraphWithSub:
+        def reach(self, _seed: str, *, purpose: str = "test") -> frozenset[str]:
+            del purpose
+            return frozenset(
+                {
+                    "packages/a/plugin:footman.tasks:source",
+                    "packages/other/sub:source",
+                }
+            )
+
+    monkeypatch.setattr(
+        _runner, "build_repository_graph", lambda *_a, **_kw: _GraphWithSub()
+    )
+    monkeypatch.setattr(_runner, "ensure_pth", lambda: None)
+    monkeypatch.setattr(
+        _runner,
+        "_run_one_item",
+        lambda _r, item, *_a, **_kw: _runner.ItemOutcome(
+            item=item,
+            code=0,
+            collected=True,
+            verdict="green",
+            stdout="",
+            stderr="",
+            read_set=ItemReadSet(),
+            duration=0.0,
+        ),
+    )
+    outcomes = _runner.run_items(
+        tmp_path, ["packages/a/tests/test_ok.py"], max_workers=1, record=False
+    )
+    assert [o.verdict for o in outcomes] == ["green"]

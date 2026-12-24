@@ -21,6 +21,7 @@ requires = ["docs"]
 main = "livery.extensions.mkdocstrings._pages:pages_run"
 scope = "package"
 extensions = ["python"]
+dependency-surface = "interface"
 
 # The directories, beside the package's sources, the python handler
 # reads modules from, such as stubs a generator renders.
@@ -54,6 +55,7 @@ per-file = false
 [phases.lint.docstrings]
 main = "livery.extensions.mkdocstrings._docstrings:docstrings_run"
 extensions = ["python"]
+dependency-surface = "interface"
 platform-independent = true
 
 [phases.lint.docstrings.inputs]
