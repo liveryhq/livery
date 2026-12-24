@@ -161,7 +161,7 @@ def test_refuses_malformed_subtree_prefixes(tmp_path: Path, bad_prefix: str) -> 
             tmp_path,
             contract={
                 "workspace": {"package-roots": ["apps", "libs"]},
-                "subtrees": {bad_prefix: {"runners": ["linux"]}},
+                "subtrees": {bad_prefix: {"ci": {"runners": ["linux"]}}},
             },
         )
 
@@ -174,8 +174,8 @@ def test_refuses_duplicate_normalized_subtree_prefixes(tmp_path: Path) -> None:
             contract={
                 "workspace": {"package-roots": ["apps"]},
                 "subtrees": {
-                    "apps/billing": {"runners": ["linux"]},
-                    "apps/billing/": {"runners": ["linux"]},
+                    "apps/billing": {"ci": {"runners": ["linux"]}},
+                    "apps/billing/": {"ci": {"runners": ["linux"]}},
                 },
             },
         )
@@ -199,6 +199,8 @@ def test_refuses_invalid_subtree_field_values(tmp_path: Path) -> None:
         {"apps": {"forbid-imports-from": [""]}},
         {"apps": {"forbid-imports-from": ["/abs/**"]}},
         {"apps": {"forbid-imports-from": ["../escape/**"]}},
+        {"apps": {"ci": "not-a-table"}},
+        {"apps": {"ci": {"platform-neutral": "yes"}}},
     ]
     for subtrees in bad_subtrees:
         with pytest.raises(ValueError):
@@ -231,7 +233,7 @@ def test_refuses_undeclared_subtree_runner(tmp_path: Path) -> None:
         package_roots_toml='["domains"]',
         extra=(
             '[ci]\nrunners = ["linux"]\n\n'
-            '[subtrees."domains/gpu"]\nrunners = ["linux-gpu"]\n'
+            '[subtrees."domains/gpu".ci]\nrunners = ["linux-gpu"]\n'
         ),
     )
     _write_package(tmp_path, "domains/gpu/trainer")
@@ -497,11 +499,11 @@ def test_subtree_runners_and_platform_runners_inheritance_and_override(
         package_roots_toml='["domains", "libs"]',
         extra=(
             '[ci]\nrunners = ["linux"]\noptional-runners = ["linux-gpu", "macos"]\n\n'
-            '[subtrees."domains/gpu"]\n'
+            '[subtrees."domains/gpu".ci]\n'
             'runners = ["linux-gpu"]\n'
             '[subtrees."domains/gpu".platform-runners]\n'
             'linux-gpu = ["self-hosted", "linux", "gpu"]\n\n'
-            '[subtrees."domains/gpu/mac"]\n'
+            '[subtrees."domains/gpu/mac".ci]\n'
             'runners = ["macos"]\n'
         ),
     )

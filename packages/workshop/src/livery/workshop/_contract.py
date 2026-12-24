@@ -15,7 +15,7 @@ import json
 import os
 import sys
 import tomllib
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -626,6 +626,164 @@ def read_package_contract(package: Package) -> dict[str, Any]:
     if path.is_file() or _package_workspace(path) is not None:
         return load_contract(path)
     return {}
+
+
+#: Subtree-only keys stripped before merging a ``[subtrees."<prefix>"]`` table.
+_SUBTREE_ONLY_KEYS: frozenset[str] = frozenset(
+    {"forbid-imports-from", "platform-runners"}
+)
+
+
+def _merge_package_layer(base: dict[str, Any], incoming: Mapping[str, Any]) -> None:
+    """Merge one policy layer *incoming* onto *base* in place (deep-copying values)."""
+    for key, value in incoming.items():
+        if key == "owners" and isinstance(value, Mapping):
+            inc_owners = dict(value)
+            if "users" in inc_owners or "teams" in inc_owners:
+                base["owners"] = _clone_toml(inc_owners)
+            else:
+                merged_owners = (
+                    dict(base["owners"]) if isinstance(base.get("owners"), dict) else {}
+                )
+                merged_owners.update(_clone_toml(inc_owners))
+                base["owners"] = merged_owners
+            continue
+        if key == "coverage" and isinstance(value, Mapping):
+            merged_cov = (
+                dict(base["coverage"]) if isinstance(base.get("coverage"), dict) else {}
+            )
+            inc_cov = dict(value)
+            if inc_cov.get("required") is False and "floor" not in inc_cov:
+                merged_cov.pop("floor", None)
+            elif (
+                merged_cov.get("required") is False
+                and "floor" in inc_cov
+                and "required" not in inc_cov
+            ):
+                merged_cov.pop("required", None)
+            _merge_package_layer(merged_cov, inc_cov)
+            base["coverage"] = merged_cov
+            continue
+        if key == "phases" and isinstance(value, Mapping):
+            merged_phases = (
+                dict(base["phases"]) if isinstance(base.get("phases"), dict) else {}
+            )
+            for phase, inc_phase in value.items():
+                if not isinstance(inc_phase, Mapping):
+                    continue
+                cur_phase = (
+                    dict(merged_phases[phase])
+                    if isinstance(merged_phases.get(phase), dict)
+                    else {}
+                )
+                phase_scalars = {
+                    opt
+                    for opt, val in inc_phase.items()
+                    if not isinstance(val, Mapping)
+                }
+                if phase_scalars:
+                    for step_name, step_tbl in list(cur_phase.items()):
+                        if isinstance(step_tbl, dict):
+                            cleaned = {
+                                sk: sv
+                                for sk, sv in step_tbl.items()
+                                if sk not in phase_scalars
+                            }
+                            if cleaned:
+                                cur_phase[step_name] = cleaned
+                            else:
+                                cur_phase.pop(step_name, None)
+                _merge_package_layer(cur_phase, inc_phase)
+                merged_phases[phase] = cur_phase
+            base["phases"] = merged_phases
+            continue
+        if isinstance(value, Mapping) and isinstance(base.get(key), dict):
+            _merge_package_layer(base[key], value)
+        else:
+            base[key] = _clone_toml(
+                dict(value) if isinstance(value, Mapping) else value
+            )
+
+
+def _root_package_defaults(root_data: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract package-inheritable defaults from a root contract mapping."""
+    defaults: dict[str, Any] = {}
+    cov = root_data.get("coverage")
+    if isinstance(cov, Mapping):
+        cov_defaults = {
+            k: _clone_toml(cov[k]) for k in ("floor", "epsilon") if k in cov
+        }
+        if cov_defaults:
+            defaults["coverage"] = cov_defaults
+    release = root_data.get("release")
+    if isinstance(release, Mapping) and "prove" in release:
+        defaults["release"] = {"prove": _clone_toml(release["prove"])}
+    tests = root_data.get("tests")
+    if isinstance(tests, Mapping) and "selection" in tests:
+        defaults["tests"] = {"selection": _clone_toml(tests["selection"])}
+    return defaults
+
+
+def effective_package_contract(
+    root: Path | None,
+    package: Package,
+    *,
+    include_package: bool = True,
+    root_contract: Mapping[str, Any] | None = None,
+    package_contract: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return *package*'s effective policy contract after inheritance.
+
+    Merges layers in precedence order:
+    ``root defaults -> shallowest-to-deepest enclosing [subtrees."<prefix>"]``
+    ``-> <package>/workshop.toml``.
+
+    Subtree-only keys (``forbid-imports-from``, ``platform-runners``) are
+    stripped before merging. ``owners`` replaces whole when ``users`` or
+    ``teams`` is set; ``coverage.required = false`` clears an inherited
+    ``floor`` (and vice versa); and phase-level scalar options clear matching
+    keys from inherited step sub-tables.
+    """
+    ws_root: Path | None = root
+    if ws_root is None:
+        try:
+            ws_root = package.root
+        except ValueError:
+            ws_root = None
+    if root_contract is not None:
+        root_data: Mapping[str, Any] | None = root_contract
+    elif ws_root is not None and (ws_root / CONTRACT).is_file():
+        root_data = load_contract(ws_root / CONTRACT)
+    else:
+        root_data = None
+
+    merged: dict[str, Any] = (
+        _root_package_defaults(root_data) if root_data is not None else {}
+    )
+    raw_subtrees = root_data.get("subtrees") if root_data is not None else None
+    if isinstance(raw_subtrees, Mapping):
+        matched: list[tuple[tuple[int, int, str], Mapping[str, Any]]] = []
+        for raw_prefix, raw_table in raw_subtrees.items():
+            if not isinstance(raw_prefix, str) or not isinstance(raw_table, Mapping):
+                continue
+            norm = raw_prefix.strip().replace("\\", "/").strip("/")
+            if not norm:
+                continue
+            if package.path == norm or package.path.startswith(f"{norm}/"):
+                matched.append(((norm.count("/"), len(norm), norm), raw_table))
+        matched.sort(key=lambda item: item[0])
+        for _sort_key, raw_table in matched:
+            layer = {k: v for k, v in raw_table.items() if k not in _SUBTREE_ONLY_KEYS}
+            _merge_package_layer(merged, layer)
+
+    if include_package:
+        own = (
+            package_contract
+            if package_contract is not None
+            else read_package_contract(package)
+        )
+        _merge_package_layer(merged, own)
+    return merged
 
 
 def _has_toml_entries(value: object) -> bool:

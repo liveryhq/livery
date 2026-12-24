@@ -707,6 +707,7 @@ class SubtreeConfig:
     owners: tuple[tuple[str, ...], tuple[str, ...], int] = ((), (), 0)
     has_owners: bool = False
     runners: tuple[str, ...] = ()
+    platform_neutral: bool | None = None
     platform_runners: dict[str, tuple[str, ...]] = field(
         default_factory=dict, hash=False
     )
@@ -929,12 +930,19 @@ def load_subtrees(
             raise ValueError(f"{where} must be a table")
         table = cast("Mapping[str, Any]", raw_table)
         owners, has_owners = _validate_subtree_owners(where, table.get("owners"))
-        raw_runners = table.get("runners")
+        raw_ci = table.get("ci")
+        if raw_ci is not None and not isinstance(raw_ci, Mapping):
+            raise ValueError(f"{where}.ci must be a table")
+        ci_table = cast("Mapping[str, Any]", raw_ci) if raw_ci is not None else {}
+        raw_runners = ci_table.get("runners")
         runners = (
-            _validate_runner_names(f"{where} runners", raw_runners)
+            _validate_runner_names(f"{where}.ci runners", raw_runners)
             if raw_runners is not None
             else ()
         )
+        raw_neutral = ci_table.get("platform-neutral")
+        if raw_neutral is not None and not isinstance(raw_neutral, bool):
+            raise ValueError(f"{where}.ci.platform-neutral must be a boolean")
         pr_map = _validate_subtree_platform_runners(
             where, table.get("platform-runners")
         )
@@ -946,6 +954,7 @@ def load_subtrees(
             owners=owners,
             has_owners=has_owners,
             runners=runners,
+            platform_neutral=raw_neutral,
             platform_runners=pr_map,
             forbid_imports_from=forbidden,
         )
@@ -1674,8 +1683,10 @@ def _package_from_contract(
     contract: Mapping[str, Any],
     *,
     root_selection: str,
+    effective: Mapping[str, Any] | None = None,
 ) -> Package:
     """Construct a `Package` from its parsed contract mapping."""
+    policy = effective if effective is not None else contract
     member = (
         pkg_path.removeprefix(f"{PACKAGES_DIR}/")
         if pkg_path.startswith(f"{PACKAGES_DIR}/")
@@ -1689,13 +1700,13 @@ def _package_from_contract(
         )
         for edge in contract.get("depends", [])
     )
-    release = contract.get("release") or {}
+    release = policy.get("release") or {}
     reassigned = [
         (str(category), tuple(patterns))
-        for category, patterns in contract.get("categories", {}).items()
+        for category, patterns in policy.get("categories", {}).items()
     ]
     options: list[tuple[str, tuple[tuple[str, object], ...]]] = []
-    for phase, table in contract.get("phases", {}).items():
+    for phase, table in policy.get("phases", {}).items():
         own = tuple(
             (str(key), value)
             for key, value in table.items()
@@ -1712,16 +1723,18 @@ def _package_from_contract(
             if isinstance(nested, dict)
         )
     publish = bool(release.get("publish", True))
-    tests_table = contract.get("tests") or {}
-    test_reads = _validate_test_reads(member, tests_table.get("reads"))
+    own_tests_table = contract.get("tests") or {}
+    eff_tests_table = policy.get("tests") or {}
+    test_reads = _validate_test_reads(member, own_tests_table.get("reads"))
     test_selection = _validate_test_selection(
-        member, tests_table.get("selection"), default=root_selection
+        member, eff_tests_table.get("selection"), default=root_selection
     )
-    ci_table = contract.get("ci") or {}
-    raw_neutral = ci_table.get("platform-neutral")
+    own_ci_table = contract.get("ci") or {}
+    eff_ci_table = policy.get("ci") or {}
+    raw_neutral = eff_ci_table.get("platform-neutral")
     platform_neutral = raw_neutral if isinstance(raw_neutral, bool) else None
-    pkg_runners = _validate_package_runners(member, ci_table.get("runners"))
-    pkg_test_routes = _validate_test_routes(member, ci_table.get("test-routes"))
+    pkg_runners = _validate_package_runners(member, own_ci_table.get("runners"))
+    pkg_test_routes = _validate_test_routes(member, own_ci_table.get("test-routes"))
     return Package(
         directory=directory,
         path=pkg_path,
@@ -2034,7 +2047,11 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
     """
     from dataclasses import replace
 
-    from livery.workshop._contract import load_contract_text
+    from livery.workshop._contract import (
+        _root_tables,  # pyright: ignore[reportPrivateUsage]
+        effective_package_contract,
+        load_contract_text,
+    )
 
     cache_key = _package_cache_key(root)
     active = _ACTIVE_RAW_PACKAGES.get()
@@ -2042,8 +2059,14 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
         return active[cache_key]
 
     roots = package_roots(root)
-    root_tests = _root_tests_table(root)
-    root_selection = _validate_test_selection(".", root_tests.get("selection"))
+    root_contract: Mapping[str, Any] = (
+        _root_tables(root / CONTRACT) if (root / CONTRACT).is_file() else {}
+    )
+    root_tests = root_contract.get("tests")
+    root_tests_table = root_tests if isinstance(root_tests, dict) else {}
+    root_selection = _validate_test_selection(".", root_tests_table.get("selection"))
+    root_subtrees = root_contract.get("subtrees")
+    has_subtrees = isinstance(root_subtrees, Mapping) and bool(root_subtrees)
     sparse = (root / CONTRACT).is_file() and is_sparse_checkout(root)
     detector_entries = _root_detector_entries(root)
     detectors = {ext: pred for ext, _manifests, pred in detector_entries}
@@ -2082,8 +2105,22 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
                 problems.append(_no_contract(root, directory))
                 continue
         disk_paths.add(pkg_path)
+        effective = (
+            effective_package_contract(
+                root,
+                Package(directory=directory, path=pkg_path, name="", depends=()),
+                root_contract=root_contract,
+                package_contract=contract,
+            )
+            if has_subtrees
+            else None
+        )
         package = _package_from_contract(
-            directory, pkg_path, contract, root_selection=root_selection
+            directory,
+            pkg_path,
+            contract,
+            root_selection=root_selection,
+            effective=effective,
         )
         if derived_exts is not None:
             package = replace(package, extensions=derived_exts)
@@ -2147,8 +2184,24 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
                     if err:
                         problems.append(err)
                         continue
+                effective = (
+                    effective_package_contract(
+                        root,
+                        Package(
+                            directory=directory, path=pkg_path, name="", depends=()
+                        ),
+                        root_contract=root_contract,
+                        package_contract=contract,
+                    )
+                    if has_subtrees
+                    else None
+                )
                 package = _package_from_contract(
-                    directory, pkg_path, contract, root_selection=root_selection
+                    directory,
+                    pkg_path,
+                    contract,
+                    root_selection=root_selection,
+                    effective=effective,
                 )
                 if derived_exts is not None:
                     package = replace(package, extensions=derived_exts)
@@ -2745,7 +2798,7 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
                         unknown = [r for r in cfg.runners if r not in allowed]
                         if unknown:
                             problems.append(
-                                f'[subtrees."{cfg.prefix}"] runners names'
+                                f'[subtrees."{cfg.prefix}".ci] runners names'
                                 f" {', '.join(unknown)}, which is not declared in"
                                 " root [ci] runners or [ci] optional-runners"
                             )

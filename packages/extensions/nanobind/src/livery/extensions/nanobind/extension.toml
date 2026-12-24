@@ -83,15 +83,18 @@ per-file = false
 # Where a package's platform wheels build.
 [contract.package.nanobind]
 types = ["table"]
+inheritable = true
 doc = "how the package's platform wheels build"
 
 [contract.package.nanobind.wheel-platforms]
 types = ["strs"]
+inheritable = true
 doc = "the runner labels that build the package's platform wheels, one leg of the release's wheels job each; required in a package that holds nanobind"
 
 [contract.package.nanobind.wheel-builder]
 types = ["str"]
 values = ["cibuildwheel", "host"]
+inheritable = true
 doc = "how platform wheels are built: cibuildwheel (default) or host (uv build --wheel)"
 
 # Every platform's wheels, built before the wave on each runner label

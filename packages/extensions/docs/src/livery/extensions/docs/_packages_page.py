@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from livery.extensions.docs._contract import effective_docs_table
 from livery.footman import fail
 from livery.workshop import (
     MODULE_ROOTS,
@@ -64,21 +65,30 @@ class Node:
 
 
 def declared_place(package: Package) -> tuple[str, ...] | None:
-    """The place *package*'s ``[docs] name`` gives it, or None without one.
+    """The place *package*'s ``[docs] name`` or inherited ``[docs] prefix`` gives it.
 
     Raises:
-        Failed: when the name is not a dotted path, naming the file.
+        Failed: when ``name`` or ``prefix`` is not a dotted path.
     """
-    table = read_package_contract(package).get("docs") or {}
-    name = table.get("name") if isinstance(table, dict) else None
-    if name is None:
+    own_table = read_package_contract(package).get("docs") or {}
+    name = own_table.get("name") if isinstance(own_table, dict) else None
+    if name is not None:
+        if not isinstance(name, str) or not _NAME.fullmatch(name):
+            fail(
+                f"{package.directory / 'workshop.toml'}: [docs] name {name!r} is not a"
+                " dotted path, such as 'workshop.extensions.ruff'"
+            )
+        return tuple(name.split("."))
+    eff_table = effective_docs_table(package)
+    prefix = eff_table.get("prefix")
+    if prefix is None:
         return None
-    if not isinstance(name, str) or not _NAME.fullmatch(name):
+    if not isinstance(prefix, str) or not _NAME.fullmatch(prefix):
         fail(
-            f"{package.directory / 'workshop.toml'}: [docs] name {name!r} is not a"
-            " dotted path, such as 'workshop.extensions.ruff'"
+            f"workshop.toml: [docs] prefix {prefix!r} is not a dotted path,"
+            " such as 'workshop.extensions'"
         )
-    return tuple(name.split("."))
+    return (*prefix.split("."), package.directory.name)
 
 
 def imported_place(package: Package) -> tuple[str, ...] | None:

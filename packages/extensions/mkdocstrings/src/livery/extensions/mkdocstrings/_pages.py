@@ -29,8 +29,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from livery.workshop import (
+    effective_package_contract,
     extension_set,
-    read_package_contract,
     step_extensions,
     step_option,
 )
@@ -91,9 +91,13 @@ def declines_api(package: Package) -> bool:
     """Whether *package* turns its reference off with ``[docs] api = false``.
 
     The key is the docs extension's, read here from the package's
-    contract as data.
+    effective contract as data.
     """
-    table = read_package_contract(package).get("docs") or {}
+    try:
+        ws_root: Path | None = package.root
+    except ValueError:
+        ws_root = None
+    table = effective_package_contract(ws_root, package).get("docs") or {}
     return isinstance(table, dict) and table.get("api") is False
 
 

@@ -15,6 +15,7 @@ from livery.workshop import (
     Package,
     answer,
     discover_packages,
+    effective_package_contract,
     extension_set,
     read_package_contract,
 )
@@ -91,6 +92,16 @@ def _contract_table(package: Package) -> dict[str, Any]:
     return dict(table) if isinstance(table, dict) else {}
 
 
+def _effective_table(package: Package) -> dict[str, Any]:
+    try:
+        ws_root: Path | None = package.root
+    except ValueError:
+        ws_root = None
+    contract = effective_package_contract(ws_root, package)
+    table = contract.get(EXTENSION)
+    return dict(table) if isinstance(table, dict) else {}
+
+
 def declared_wheel_platforms(package: Package) -> list[str]:
     """Runner labels declared under ``[maturin] wheel-platforms``.
 
@@ -99,16 +110,17 @@ def declared_wheel_platforms(package: Package) -> list[str]:
             empty list or blank label, or when a non-``maturin`` package
             declares ``wheel-platforms``.
     """
-    table = _contract_table(package)
-    declared: Any = table.get(WHEEL_PLATFORMS_KEY)
     where = f"{package.path}: [{EXTENSION}] {WHEEL_PLATFORMS_KEY}"
     if not holds_maturin(package):
-        if declared is not None:
+        own_declared: Any = _contract_table(package).get(WHEEL_PLATFORMS_KEY)
+        if own_declared is not None:
             fail(
                 f"{where} is declared on a package that holds no {EXTENSION},"
                 " and no wheels job builds its wheel; remove the key"
             )
         return []
+    table = _effective_table(package)
+    declared: Any = table.get(WHEEL_PLATFORMS_KEY)
     if declared is None:
         fail(
             f"{where} is missing: a package that holds {EXTENSION} names the"
@@ -129,7 +141,7 @@ def declared_wheel_platforms(package: Package) -> list[str]:
 
 def declared_wheel_builder(package: Package) -> WheelBuilder:
     """Wheel builder from ``[maturin] wheel-builder`` (default ``"cibuildwheel"``)."""
-    raw = _contract_table(package).get(WHEEL_BUILDER_KEY, "cibuildwheel")
+    raw = _effective_table(package).get(WHEEL_BUILDER_KEY, "cibuildwheel")
     return "host" if raw == "host" else "cibuildwheel"
 
 

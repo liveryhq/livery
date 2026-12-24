@@ -18,10 +18,21 @@ from livery.footman import fail
 from livery.workshop import (
     Package,
     discover_packages,
+    effective_package_contract,
     load_contract_unjudged,
     read_contract,
     read_package_contract,
 )
+
+
+def effective_docs_table(package: Package) -> dict[str, object]:
+    """*package*'s effective ``[docs]`` table after subtree inheritance."""
+    try:
+        ws_root: Path | None = package.root
+    except ValueError:
+        ws_root = None
+    table = effective_package_contract(ws_root, package).get("docs") or {}
+    return dict(table) if isinstance(table, dict) else {}
 
 
 def docs_table(root: Path) -> dict[str, object]:

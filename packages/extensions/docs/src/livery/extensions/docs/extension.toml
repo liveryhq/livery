@@ -50,17 +50,23 @@ doc = "the site's title; the project's name when absent"
 types = ["str"]
 doc = "the site's one-line description"
 
+[contract.root.subtrees."*".docs.prefix]
+types = ["str"]
+doc = "dotted prefix prepended as <prefix>.<directory_name> in the site's Packages tree for packages under this subtree that set no [docs] name"
+
 # How the site documents a package. The table is the extension's whole,
 # so a package's [docs] refuses, naming docs, while the workspace does
 # not list it.
 [contract.package.docs]
 types = ["table"]
+inheritable = true
 doc = "how the site documents the package"
 
 # Whether the package gets an API reference. The extension that writes
 # the reference reads it.
 [contract.package.docs.api]
 types = ["bool"]
+inheritable = true
 doc = "whether the package's modules get API reference pages; true when absent"
 
 # The verbs that write a package's pages before the site builds.

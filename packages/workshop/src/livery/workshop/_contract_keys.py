@@ -75,6 +75,7 @@ class Declared:
     types: tuple[Type, ...]
     values: tuple[str, ...] = ()
     doc: str = ""
+    inheritable: bool = False
 
 
 #: The base's declaration of every key it reads, beside this module.
@@ -139,7 +140,7 @@ def base_keys() -> tuple[Declared, ...]:
     found = contract_keys_of(
         base_contract(), BASE_FILE, contracts=("root", "package", "extension")
     )
-    return found + _mirrored(found)
+    return found + _mirrored(found) + _subtree_mirrored(found)
 
 
 @functools.cache
@@ -164,7 +165,21 @@ def toolroom_keys() -> tuple[Declared, ...]:
         SCHEMA_FRAGMENT,
         contracts=("root", "package", "extension"),
     )
-    return found + _mirrored(found)
+    return found + _mirrored(found) + _subtree_mirrored(found)
+
+
+def _subtree_mirrored(found: tuple[Declared, ...]) -> tuple[Declared, ...]:
+    """Mirror inheritable ``package`` keys under ``root`` ``subtrees.*``."""
+    return tuple(
+        replace(
+            item,
+            contract="root",
+            path=f"subtrees.*.{item.path}",
+            inheritable=False,
+        )
+        for item in found
+        if item.contract == "package" and item.inheritable
+    )
 
 
 def _mirrored(found: tuple[Declared, ...]) -> tuple[Declared, ...]:
@@ -256,7 +271,8 @@ def declarations(
     for entry in installed_entry_points("workshop.extensions"):
         if within is not None and entry.name not in within:
             continue
-        take(entry.name, contract_keys(entry.value))
+        ext_keys = contract_keys(entry.value)
+        take(entry.name, ext_keys + _subtree_mirrored(ext_keys))
         take(BASE, registry_contract_keys(entry.value))
         take_shared(entry.name, destination_contract_keys(entry.value))
     take(BASE, registry_contract_keys_for_specs(runtime_registry_specs()))

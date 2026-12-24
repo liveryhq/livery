@@ -29,6 +29,7 @@ from livery.workshop import (
     Package,
     answer,
     discover_packages,
+    effective_package_contract,
     extension_set,
     read_package_contract,
 )
@@ -145,17 +146,25 @@ def declared_wheel_platforms(package: Package) -> list[str]:
             the key, since no leg builds its wheel. The labels are the
             package's own fact, never guessed from the check runners.
     """
-    contract = read_package_contract(package)
-    table = contract.get(EXTENSION) or {}
-    declared: Any = table.get(WHEEL_PLATFORMS_KEY) if isinstance(table, dict) else None
     where = f"{package.path}: [{EXTENSION}] {WHEEL_PLATFORMS_KEY}"
     if not holds_nanobind(package):
-        if declared is not None:
+        own_table = read_package_contract(package).get(EXTENSION) or {}
+        own_declared: Any = (
+            own_table.get(WHEEL_PLATFORMS_KEY) if isinstance(own_table, dict) else None
+        )
+        if own_declared is not None:
             fail(
                 f"{where} is declared on a package that holds no {EXTENSION},"
                 " and no wheels job builds its wheel; remove the key"
             )
         return []
+    try:
+        ws_root: Path | None = package.root
+    except ValueError:
+        ws_root = None
+    contract = effective_package_contract(ws_root, package)
+    table = contract.get(EXTENSION) or {}
+    declared: Any = table.get(WHEEL_PLATFORMS_KEY) if isinstance(table, dict) else None
     if declared is None:
         fail(
             f"{where} is missing: a package that holds {EXTENSION} names the"
@@ -175,7 +184,11 @@ def declared_wheel_platforms(package: Package) -> list[str]:
 
 def declared_wheel_builder(package: Package) -> WheelBuilder:
     """Wheel builder from ``[nanobind] wheel-builder`` (default ``"cibuildwheel"``)."""
-    contract = read_package_contract(package)
+    try:
+        ws_root: Path | None = package.root
+    except ValueError:
+        ws_root = None
+    contract = effective_package_contract(ws_root, package)
     table = contract.get(EXTENSION) or {}
     raw = (
         table.get(WHEEL_BUILDER_KEY, "cibuildwheel")

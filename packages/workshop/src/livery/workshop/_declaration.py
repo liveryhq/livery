@@ -4150,7 +4150,7 @@ def contract_keys_of(
 #: names a table is a key of its own, declared beneath: a query's
 #: ``values`` is a key of ``extension.toml``, and its declaration is a
 #: table.
-_OWN = ("types", "values", "doc")
+_OWN = ("types", "values", "doc", "inheritable")
 
 
 def _keys(
@@ -4178,6 +4178,13 @@ def _keys(
             raise DeclarationError(
                 f"{path}: {where}: values is a list of strings, doc a string"
             )
+        inheritable = table.get("inheritable", False) if "inheritable" in own else False
+        if not isinstance(inheritable, bool):
+            raise DeclarationError(f"{path}: {where}: inheritable is a bool")
+        if inheritable and contract != "package":
+            raise DeclarationError(
+                f"{path}: {where}: inheritable applies only to [contract.package]"
+            )
         found.append(
             Declared(
                 contract,
@@ -4188,6 +4195,7 @@ def _keys(
                 ),
                 tuple(str(value) for value in cast("list[object]", values)),
                 doc,
+                inheritable=inheritable,
             )
         )
     for key, value in table.items():

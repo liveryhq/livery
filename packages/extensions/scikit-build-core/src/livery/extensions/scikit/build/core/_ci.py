@@ -18,6 +18,7 @@ from livery.workshop import (
     Package,
     answer,
     discover_packages,
+    effective_package_contract,
     extension_set,
     read_package_contract,
 )
@@ -107,8 +108,19 @@ def holds_scikit_build_core(package: Package) -> bool:
 
 
 def _contract_table(package: Package) -> dict[str, Any]:
-    """The ``[scikit-build-core]`` table of *package*'s contract, or empty."""
+    """The ``[scikit-build-core]`` table of *package*'s own contract, or empty."""
     contract = read_package_contract(package)
+    table = contract.get(EXTENSION)
+    return dict(table) if isinstance(table, dict) else {}
+
+
+def _effective_table(package: Package) -> dict[str, Any]:
+    """The effective ``[scikit-build-core]`` table after subtree inheritance."""
+    try:
+        ws_root: Path | None = package.root
+    except ValueError:
+        ws_root = None
+    contract = effective_package_contract(ws_root, package)
     table = contract.get(EXTENSION)
     return dict(table) if isinstance(table, dict) else {}
 
@@ -136,16 +148,17 @@ def declared_wheel_platforms(package: Package) -> list[str]:
             ``wheel-platforms``, declares an empty list or blank label, or when
             a non-module declares ``wheel-platforms``.
     """
-    table = _contract_table(package)
-    declared: Any = table.get(WHEEL_PLATFORMS_KEY)
     where = f"{package.path}: [{EXTENSION}] {WHEEL_PLATFORMS_KEY}"
     if not is_native_module(package):
-        if declared is not None:
+        own_declared: Any = _contract_table(package).get(WHEEL_PLATFORMS_KEY)
+        if own_declared is not None:
             fail(
                 f"{where} is declared on a package that builds no {EXTENSION}"
                 " module, and no wheels job builds its wheel; remove the key"
             )
         return []
+    table = _effective_table(package)
+    declared: Any = table.get(WHEEL_PLATFORMS_KEY)
     if declared is None:
         fail(
             f"{where} is missing: a package that holds {EXTENSION} names the"
@@ -166,13 +179,13 @@ def declared_wheel_platforms(package: Package) -> list[str]:
 
 def declared_wheel_builder(package: Package) -> WheelBuilder:
     """The wheel builder declared for *package* (default ``"cibuildwheel"``)."""
-    raw = _contract_table(package).get(WHEEL_BUILDER_KEY, "cibuildwheel")
+    raw = _effective_table(package).get(WHEEL_BUILDER_KEY, "cibuildwheel")
     return "host" if raw == "host" else "cibuildwheel"
 
 
 def declared_allow_pure_fallback(package: Package) -> bool:
     """Whether *package* accepts a ``none-any`` pure fallback wheel."""
-    table = _contract_table(package)
+    table = _effective_table(package)
     return bool(table.get(ALLOW_PURE_FALLBACK_KEY, False))
 
 

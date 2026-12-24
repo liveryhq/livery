@@ -34,3 +34,17 @@ def test_observatory_snapshot_handles_contractless_packages(tmp_path: Path) -> N
     assert at_100 == 0
     assert neutral == 0
     assert isinstance(_discover_schedules(root), list)
+
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\n'
+        'extensions = ["python", "coverage", "observatory"]\n\n'
+        '[subtrees."packages".coverage]\nfloor = 100\n\n'
+        '[subtrees."packages".ci]\nplatform-neutral = true\n',
+        encoding="utf-8",
+    )
+    st_rows, st_at_100, st_neutral = _package_health(root, {})
+    assert st_rows == [
+        {"path": "alpha", "floor": 100, "measured": None, "neutral": True}
+    ]
+    assert st_at_100 == 1
+    assert st_neutral == 1

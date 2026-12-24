@@ -340,7 +340,7 @@ def _inherited_subtree_runners(
     *,
     subtrees: Mapping[str, SubtreeConfig] | None = None,
 ) -> tuple[str, tuple[str, ...]]:
-    """Nearest enclosing ``[subtrees."<prefix>"] runners`` for *pkg*, or empty."""
+    """Nearest enclosing ``[subtrees."<prefix>".ci] runners`` for *pkg*, or empty."""
     from livery.workshop._packages import enclosing_subtrees, load_subtrees
 
     active_subtrees = subtrees
@@ -384,7 +384,7 @@ def _resolve_package_runners(
         if not inherited:
             return base, False
         chosen = inherited
-        where = f'{pkg.path}: [subtrees."{st_prefix}"] runners'
+        where = f'{pkg.path}: [subtrees."{st_prefix}".ci] runners'
     extras = (
         enforced_extras
         if enforced_extras is not None
@@ -412,7 +412,7 @@ def effective_package_runners(
     """The logical runners *pkg* runs on, validated against root ``[ci]``.
 
     Returns *pkg*'s declared ``[ci] runners`` when set, else the nearest
-    enclosing ``[subtrees."<prefix>"] runners`` when set, otherwise root
+    enclosing ``[subtrees."<prefix>".ci] runners`` when set, otherwise root
     ``[ci] runners``. Refuses any runner not declared in root ``[ci] runners``
     or ``[ci] optional-runners``.
     """

@@ -20,8 +20,8 @@ from livery.extensions.rust._workspace import package_cargo_manifests
 from livery.footman import fail
 from livery.workshop import (
     discover_packages,
+    effective_package_contract,
     extension_set,
-    read_package_contract,
 )
 
 if TYPE_CHECKING:
@@ -254,7 +254,11 @@ _BRIDGE_HEADER = """\
 
 def declines_api(package: Package) -> bool:
     """Whether *package* opts out of API docs via ``[docs] api = false``."""
-    table = read_package_contract(package).get("docs") or {}
+    try:
+        ws_root: Path | None = package.root
+    except ValueError:
+        ws_root = None
+    table = effective_package_contract(ws_root, package).get("docs") or {}
     return isinstance(table, dict) and table.get("api") is False
 
 

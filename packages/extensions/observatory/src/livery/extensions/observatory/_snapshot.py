@@ -25,6 +25,7 @@ from livery.workshop import (
     METRICS_SERIES,
     QUEUE_BATCHES,
     discover_packages,
+    effective_package_contract,
     forge_repository,
     main_check_policy,
     package_file_bytes,
@@ -246,13 +247,16 @@ def _package_health(
         if not (pkg.directory / "tests").is_dir():
             continue
         p_raw = _raw_package_contract(root, pkg)
-        cov_tbl = p_raw.get("coverage")
+        p_eff = effective_package_contract(
+            root, pkg, root_contract=root_contract, package_contract=p_raw
+        )
+        cov_tbl = p_eff.get("coverage")
         floor = (
             cov_tbl.get("floor", default_floor)
             if isinstance(cov_tbl, Mapping)
             else default_floor
         )
-        ci_tbl = p_raw.get("ci")
+        ci_tbl = p_eff.get("ci")
         neutral = (
             bool(ci_tbl.get("platform-neutral", False))
             if isinstance(ci_tbl, Mapping)

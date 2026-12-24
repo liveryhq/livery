@@ -38,18 +38,22 @@ doc = "default tolerance in percentage points below the floor; 0.5 when absent"
 # tests that names no floor inherits root [coverage] floor (100 when absent).
 [contract.package.coverage]
 types = ["table"]
+inheritable = true
 doc = "the package's coverage policy"
 
 [contract.package.coverage.floor]
 types = ["number", "str"]
+inheritable = true
 doc = "the coverage the package keeps: a percentage, or auto-ratchet for the mark its CI runs record; inherits root [coverage] floor (100 when absent) when absent and the package has tests"
 
 [contract.package.coverage.epsilon]
 types = ["number"]
+inheritable = true
 doc = "how far, in percentage points, coverage may fall below the floor; inherits root [coverage] epsilon (0.5 when absent) when absent"
 
 [contract.package.coverage.required]
 types = ["bool"]
+inheritable = true
 doc = "whether anything judges the package's coverage; true when absent, and false gives no verdict, records no mark and takes no floor"
 
 # While docs is listed, the coverage pages of each package whose [docs]

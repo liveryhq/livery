@@ -22,7 +22,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import livery.footman as footman
 from livery.extensions.coverage import _marks
@@ -60,6 +60,7 @@ from livery.extensions.coverage._parts import (
 from livery.footman import fail
 from livery.workshop import (
     WORKSPACE_TESTS,
+    effective_package_contract,
     read_contract,
     read_package_contract,
     rewrite_package_scalar,
@@ -107,15 +108,6 @@ def _package_root(package: Package) -> Path | None:
     return None if root == package.directory else root
 
 
-def _root_coverage(package: Package) -> dict[str, Any]:
-    """Return root ``workshop.toml`` ``[coverage]`` table for *package*, or empty."""
-    root = _package_root(package)
-    if root is None or not (root / "workshop.toml").is_file():
-        return {}
-    raw = read_contract(root).get("coverage")
-    return raw if isinstance(raw, dict) else {}
-
-
 def _has_coverable_sources(package: Package) -> bool:
     """Whether *package* holds at least one non-omitted coverable source file."""
     if not is_measurable_package(package):
@@ -133,35 +125,53 @@ def _has_coverable_sources(package: Package) -> bool:
     )
 
 
+def _subtree_sets_key(root: Path | None, package: Package, key: str) -> bool:
+    """Whether any enclosing ``[subtrees."<prefix>".coverage]`` sets *key*."""
+    if root is None or not (root / "workshop.toml").is_file():
+        return False
+    raw_subtrees = read_contract(root).get("subtrees")
+    if not isinstance(raw_subtrees, dict):
+        return False
+    for raw_prefix, raw_table in raw_subtrees.items():
+        if not isinstance(raw_prefix, str) or not isinstance(raw_table, dict):
+            continue
+        norm = raw_prefix.strip().replace("\\", "/").strip("/")
+        if not norm:
+            continue
+        if package.path == norm or package.path.startswith(f"{norm}/"):
+            cov = raw_table.get("coverage")
+            if isinstance(cov, dict) and key in cov:
+                return True
+    return False
+
+
 def coverage_policy(package: Package) -> FloorPolicy | None:
     """The package's ``[coverage]`` policy, or ``None`` when it has none.
 
     The floor is a percentage, or the mode ``"auto-ratchet"``; anything
-    else refuses by name. A measurable (Python or C++) package that has
-    tests or coverable source files and names no floor inherits root
-    ``[coverage] floor`` (default 100); a non-measurable package or one
-    with neither tests nor coverable source files has no policy.
-    ``required = false`` leaves the package unjudged on purpose, and a
-    floor beside it refuses. ``epsilon`` is a number of percentage points,
-    inheriting root ``[coverage] epsilon`` (0.5 when absent); a negative
-    one refuses.
+    else refuses by name. A measurable (Python, C++, or Rust) package that has
+    tests or coverable source files and names no floor inherits enclosing
+    ``[subtrees."<prefix>".coverage]`` then root ``[coverage] floor``
+    (default 100); a non-measurable package or one with neither tests nor
+    coverable source files has no policy. ``required = false`` leaves the
+    package unjudged on purpose, and a floor beside it refuses. ``epsilon``
+    is a number of percentage points, inheriting enclosing subtree then root
+    ``[coverage] epsilon`` (0.5 when absent); a negative one refuses.
     """
-    table = read_package_contract(package).get("coverage") or {}
-    root_table = _root_coverage(package)
-    raw = table.get("floor")
-    raw_epsilon = table.get("epsilon")
-    root_epsilon = root_table.get("epsilon")
+    ws_root = _package_root(package)
+    own_table = read_package_contract(package).get("coverage") or {}
+    table = effective_package_contract(ws_root, package).get("coverage") or {}
+    raw_own_floor = own_table.get("floor") if isinstance(own_table, dict) else None
+    raw_own_epsilon = own_table.get("epsilon") if isinstance(own_table, dict) else None
+    raw = table.get("floor") if isinstance(table, dict) else None
+    raw_epsilon = table.get("epsilon") if isinstance(table, dict) else None
     # The contract's judge holds the epsilon to a number and required
     # to a boolean.
-    epsilon = float(
-        raw_epsilon
-        if raw_epsilon is not None
-        else (root_epsilon if root_epsilon is not None else DEFAULT_EPSILON)
-    )
+    epsilon = float(raw_epsilon if raw_epsilon is not None else DEFAULT_EPSILON)
     if epsilon < 0:
-        where = package.path if raw_epsilon is not None else "workshop.toml"
+        where = package.path if raw_own_epsilon is not None else "workshop.toml"
         fail(f"{where}: [coverage] epsilon must not be negative")
-    if not table.get("required", True):
+    if isinstance(table, dict) and not table.get("required", True):
         if raw is not None:
             fail(
                 f"{package.path}: [coverage] floor is {raw!r} beside required ="
@@ -169,22 +179,25 @@ def coverage_policy(package: Package) -> FloorPolicy | None:
                 " of the two"
             )
         return FloorPolicy(None, False, epsilon, required=False)
-    if raw is None:
+    subtree_floor = raw_own_floor is None and _subtree_sets_key(
+        ws_root, package, "floor"
+    )
+    is_default = raw_own_floor is None and not subtree_floor
+    if raw_own_floor is None:
         if not is_measurable_package(package):
             return None
         if not suites_of((package,)) and not _has_coverable_sources(package):
             return None
-        root_floor = root_table.get("floor")
-        if root_floor is None:
+        if raw is None:
             return FloorPolicy(DEFAULT_FLOOR, False, epsilon, default=True)
-        if root_floor == AUTO_RATCHET:
-            return FloorPolicy(None, True, epsilon, default=True)
-        if isinstance(root_floor, str):
+        if raw == AUTO_RATCHET:
+            return FloorPolicy(None, True, epsilon, default=is_default)
+        if isinstance(raw, str):
             fail(
                 "workshop.toml: [coverage] floor is a percentage or"
-                f' "{AUTO_RATCHET}"; found {root_floor!r}'
+                f' "{AUTO_RATCHET}"; found {raw!r}'
             )
-        return FloorPolicy(float(root_floor), False, epsilon, default=True)
+        return FloorPolicy(float(raw), False, epsilon, default=is_default)
     if raw == AUTO_RATCHET:
         return FloorPolicy(None, True, epsilon)
     if isinstance(raw, str):
@@ -192,6 +205,7 @@ def coverage_policy(package: Package) -> FloorPolicy | None:
             f"{package.path}: [coverage] floor is a percentage or"
             f' "{AUTO_RATCHET}"; found {raw!r}'
         )
+    assert raw is not None
     return FloorPolicy(float(raw), False, epsilon)
 
 
@@ -1008,21 +1022,6 @@ def ratchet_floors(
         targets = packages
 
     measured = measured_coverage(root, packages, none_ok=True)
-    root_table: dict[str, Any] = {}
-    if (root / "workshop.toml").is_file():
-        raw_root = read_contract(root).get("coverage")
-        if isinstance(raw_root, dict):
-            root_table = raw_root
-    raw_root_floor = root_table.get("floor")
-    if raw_root_floor == AUTO_RATCHET:
-        inherited_floor: float | None = None
-    elif isinstance(raw_root_floor, int | float) and not isinstance(
-        raw_root_floor, bool
-    ):
-        inherited_floor = float(raw_root_floor)
-    else:
-        inherited_floor = DEFAULT_FLOOR
-
     lines: list[str] = []
     for package in targets:
         policy = coverage_policy(package)
@@ -1033,6 +1032,21 @@ def ratchet_floors(
             or package.path not in measured
         ):
             continue
+        pre_cov = (
+            effective_package_contract(root, package, include_package=False).get(
+                "coverage"
+            )
+            or {}
+        )
+        raw_inherited = pre_cov.get("floor") if isinstance(pre_cov, dict) else None
+        if raw_inherited == AUTO_RATCHET:
+            inherited_floor: float | None = None
+        elif isinstance(raw_inherited, int | float) and not isinstance(
+            raw_inherited, bool
+        ):
+            inherited_floor = float(raw_inherited)
+        else:
+            inherited_floor = DEFAULT_FLOOR
         pkg_cov = read_package_contract(package).get("coverage") or {}
         has_override = isinstance(pkg_cov, dict) and "floor" in pkg_cov
         candidate = math.floor(round(measured[package.path], 6) * 10.0) / 10.0
