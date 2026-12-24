@@ -15,7 +15,7 @@ import pytest
 
 import livery.toolroom.tools as tools
 from livery.extensions.clang.tidy import _steps as clang_tidy
-from livery.workshop import Package, PhaseContext
+from livery.workshop import Package, PhaseContext, try_deployed_tool
 from livery.workshop import _steps as registry
 
 # The workshop's test helper: pytest's pythonpath carries every tests
@@ -49,6 +49,12 @@ def _supplied() -> bool:
 
 
 def _tidy_supplied() -> bool:
+    repo_root = Path(__file__).resolve().parents[1]
+    if any(
+        try_deployed_tool(repo_root, name) is None
+        for name in ("clang_tidy", "cmake", "ninja")
+    ):
+        return False
     try:
         return all(
             runner.opts(nofail=True, recorded=False)("--version").code == 0

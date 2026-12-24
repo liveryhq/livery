@@ -16,10 +16,37 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+import livery.strongroom as strongroom_pkg
+from livery.strongroom import (
+    Digest,
+    Entry,
+    ErasedObject,
+    FormatError,
+    IntegrityError,
+    Link,
+    LockTimeout,
+    ManifestError,
+    MissingObject,
+    Namespace,
+    NotFastForward,
+    OriginHint,
+    RefConflict,
+    RefProtected,
+    Store,
+    Tree,
+    ViewRecord,
+    WriteOnceRefused,
+    _rungs,
+    _store,
+    _v2_views,
+    cbor,
+)
 from livery.strongroom._backends import _local
 from livery.strongroom._backends._fake import FakeTierBackend
 from livery.strongroom._backends._local import LocalTierBackend
 from livery.strongroom._compact import compact
+from livery.strongroom._errors import Unreachable
 from livery.strongroom._formats._annotation import Annotation, AnnotationRule
 from livery.strongroom._formats._compression import (
     ENCODING_PLAIN,
@@ -61,33 +88,6 @@ from livery.strongroom._prolly_map import build_from_sorted
 from livery.strongroom._refs import RefEngine
 from livery.strongroom._sweep import sweep
 from livery.strongroom._tier import PolicyDenied, TierCapabilities
-
-import livery.strongroom as strongroom_pkg
-from livery.strongroom import (
-    Digest,
-    Entry,
-    ErasedObject,
-    FormatError,
-    IntegrityError,
-    Link,
-    LockTimeout,
-    ManifestError,
-    MissingObject,
-    Namespace,
-    NotFastForward,
-    OriginHint,
-    RefConflict,
-    RefProtected,
-    Store,
-    Tree,
-    ViewRecord,
-    WriteOnceRefused,
-    _rungs,
-    _store,
-    _v2_views,
-    cbor,
-)
-from livery.strongroom._errors import Unreachable
 
 
 def test_package_dir_and_local_backend_edges(
