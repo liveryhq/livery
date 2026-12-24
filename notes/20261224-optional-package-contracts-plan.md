@@ -1,0 +1,268 @@
+# Optional package contracts, root-only extensions, and subtree inheritance plan
+
+Status: active
+
+Executes after `notes/20261223-repository-dependency-graph-plan.md` completes (requires
+its Phase 3 native-manifest edges and Phase 5 self-contained test fixtures).
+
+## Ground-truth contracts (do not violate)
+
+1. **Optional `<package>/workshop.toml` across all ecosystems.**
+   A package under `[workspace] package-roots` needs no `workshop.toml` when its native
+   manifest and inherited workspace or subtree defaults describe it completely. A
+   `<package>/workshop.toml` file exists only when a package sets a workshop policy
+   override or has no declarative native manifest (such as a Conan-free CMake package
+   or a procedural metaprogram build like Jai). Mutating verbs create
+   `<package>/workshop.toml` when writing a non-default override and delete the file
+   when its last key is removed.
+2. **Extensions are declared only in root `workshop.toml`.**
+   `[contract.package.extensions]` is retired. `[workspace] extensions` in the root
+   `workshop.toml` (plus its transitive `requires` closure) is the single list of
+   extensions mounted by the workspace (`installed_set` equals `root_set`). Each
+   package's active extension subset is derived from the root set via extension
+   `package.detect` hooks and reduced to its minimal canonical list through `requires`.
+   `fm new.package.<preset>` ensures the preset's required extensions are present in
+   root `[workspace] extensions` and writes no per-package `extensions` key.
+3. **100% language-neutral `livery.workshop` core.**
+   `livery.workshop` continues to pass `test_workshop_vocabulary.py` without naming
+   ecosystem manifests (`Cargo.toml`, `conanfile.py`, `package.json`) or extension
+   names (`rust`, `cmake`, `conan`, `nanobind`, `scikit-build-core`, `astro`).
+   Package-composing extensions declare `[extension] manifests = [...]` plus
+   `package.detect` and `package.identity` queries in their `extension.toml` files.
+   Never create `livery/__init__.py`; `livery.forge` stays stdlib-only at import time.
+4. **One place for every package identity fact.**
+   When an active extension answers `package.identity` from a native manifest
+   (`pyproject.toml`, `Cargo.toml`, `package.json`, or a publishing `conanfile.py`),
+   `name` and `description` come exclusively from that manifest, and
+   `verify_workspace` refuses `name` or `description` in `<package>/workshop.toml`.
+   Only manifestless packages may set `name` and `description` in
+   `<package>/workshop.toml`. Native private flags (`publish = false` in `Cargo.toml`,
+   `"private": true` in `package.json`, and `Private :: Do Not Upload` in
+   `pyproject.toml`) imply `[release] publish = false`, and standard `test` or `dev`
+   optional-dependency extras populate root dev-group entries when `dev-extras` is
+   unset.
+5. **Stop-at-outermost package discovery and contractless sparse checkouts.**
+   Package discovery under `[workspace] package-roots` never descends into
+   `PACKAGE_TREES` (`src`, `tests`, `docs`, `crates`, `benches`, `examples`) and stops
+   descent at the outermost directory holding either `workshop.toml` or a non-virtual
+   declared native manifest (a virtual `[workspace]`-only `Cargo.toml` without
+   `[package]` is a group directory, not a package). Sparse-checkout materialization
+   (`materialized_packages` and `sparse_head_snapshot`) checks for `workshop.toml` or
+   any declared native manifest rather than assuming `<package>/workshop.toml` exists
+   on disk.
+6. **Principled `[subtrees."<prefix>"]` inheritance cascade.**
+   Inheritable package policy tables mirror automatically into `[contract.root.subtrees."*"]`
+   in `_contract_keys.py` (with `x-owner` schema gating) and resolve in order:
+   `root defaults -> shallowest-to-deepest enclosing [subtrees."<prefix>"] -> <package>/workshop.toml`.
+   - **Inherited via `[subtrees."<prefix>"]`:** `[owners]` (`users`, `teams`,
+     `approvals`), `[ci]` (`runners`, `platform-neutral`), `[tests] selection`,
+     `[coverage]` (`floor`, `epsilon`, `required`), `[release]` (`publish`, `prove`),
+     `[docs]` (`prefix`, `api`), `[phases.<phase>.<step>]`, `[categories]`, `[wheels] abi`,
+     `[nanobind]` (`wheel-platforms`, `wheel-builder`), and `[scikit-build-core]`
+     (`wheel-platforms`, `wheel-builder`, `allow-pure-fallback`), alongside the
+     subtree-only keys `forbid-imports-from` and `platform-runners`.
+   - **Never inherited via `[subtrees."<prefix>"]` (per-package only):** `name`,
+     `description`, `[[depends]]`, `[toolroom] requires`, `[release] baseline`,
+     `[release] exclude`, `[[ci.trigger]]`, `[[ci.test-routes]]`, `[tests] reads`,
+     `dev-extras`, `[scikit-build-core] kind`, and `[docs]` (`name`, `generators`,
+     `coverage`, `extra-css`, `extra-javascript`).
+
+## Phases
+
+### Phase 1: Extension-declared manifest markers, root-only extension detection, and native identity
+
+Status: pending
+Depends on: `notes/20261223-repository-dependency-graph-plan.md` (Phase 7)
+
+Deliverables:
+
+- Declare `[contract.extension.extension.manifests]` (`strs`), plus workspace/package
+  queries `package.detect` and `package.identity` (`ManifestIdentity(name, description,
+  publish)`), in `packages/workshop/src/livery/workshop/contract.toml` and
+  `packages/workshop/src/livery/workshop/_queries.py`.
+- Implement `[extension] manifests`, `package.detect`, and `package.identity` in:
+  - `packages/extensions/python`: `pyproject.toml` (`[project] name`, `description`,
+    `Private :: Do Not Upload` classifier).
+  - `packages/extensions/nanobind`: `pyproject.toml` whose `[build-system] requires`
+    names `nanobind` (winning over `scikit-build-core` and standalone `cmake` via
+    `requires = ["python", "cpp", "conan"]`).
+  - `packages/extensions/scikit-build-core`: `pyproject.toml` whose
+    `[build-system] requires` names `scikit-build-core` without `nanobind`.
+  - `packages/extensions/rust`: non-virtual `Cargo.toml` carrying `[package]`
+    (`name`, `description`, `publish = false`).
+  - `packages/extensions/conan`: `conanfile.py` (`name`, `description` when the recipe
+    publishes a Conan reference).
+  - `packages/extensions/cmake`: `CMakeLists.txt` when no `pyproject.toml` is present,
+    or when `[scikit-build-core] kind = "library"` is declared.
+  - `packages/extensions/astro`: `package.json` naming `astro` in dependencies or
+    paired with `astro.config.*` (`name`, `description`, `"private": true`).
+- Update `packages/workshop/src/livery/workshop/_roots.py`, `_packages.py`,
+  `_sparse.py`, and `_extensions.py`:
+  - Retire `[contract.package.extensions]` from `contract.toml` and collapse
+    `installed_set()` to `root_set()`.
+  - Update `package_directories()`, `is_group()`, `materialized_packages()`, and
+    `sparse_head_snapshot()` to recognize both `workshop.toml` and the active root
+    extensions' declared `manifests`, stopping descent at the outermost package root
+    and skipping `PACKAGE_TREES` (`src`, `tests`, `docs`, `crates`, `benches`,
+    `examples`) and virtual `[workspace]`-only manifests.
+  - Derive each package's canonical `extensions` tuple from `package.detect` claims
+    reduced by `requires`; refuse ambiguous unreduced claims with an actionable error.
+  - Populate `Package.name`, `description`, and `publish` from `package.identity` when
+    answered, and refuse duplicate `name` or `description` in `<package>/workshop.toml`
+    inside `verify_workspace`.
+
+#### Acceptance
+
+- [ ] `fm -C=.claude/worktrees/opt-contracts-p1 test packages/workshop packages/extensions/python packages/extensions/rust packages/extensions/conan packages/extensions/cmake packages/extensions/nanobind packages/extensions/scikit-build-core packages/extensions/astro`
+  exits 0 with tests proving: contractless discovery across all seven package shapes
+  (including `nanobind-module`, `scikit-build-module`, `python-cmake-library`, nested
+  `crates/*` sub-crates, and virtual Cargo workspaces); sparse-checkout discovery and
+  materialization without `<package>/workshop.toml`; refusal of `extensions` in
+  package `workshop.toml`; refusal of `name` or `description` in package
+  `workshop.toml` when a native manifest exists; and acceptance of `name` and
+  `description` in `workshop.toml` for a Conan-free `cmake` package.
+- [ ] `fm -C=.claude/worktrees/opt-contracts-p1 test packages/workshop/tests/test_workshop_vocabulary.py`
+  and `fm -C=.claude/worktrees/opt-contracts-p1 check --role=static` exit 0.
+
+### Phase 2: Contract-optional readers, mutating verbs, and `fm new.package.*` scaffolding
+
+Status: pending
+Depends on: Phase 1
+
+Deliverables:
+
+- Audit and update all direct `<package>/workshop.toml` readers and existence checks so
+  an absent package `workshop.toml` reads cleanly as `{}` and materialization checks
+  call `is_package_materialized(package)`:
+  - `packages/workshop/src/livery/workshop/`: `_contract.py` (`read_contract`,
+    `load_contract`), `_identity.py` (`roster`, `package_facts`), `_governance.py`
+    (CODEOWNERS, `.workshop-governance.toml`), `_ci_generate.py`, `_footprint.py` /
+    `_proved.py`, `_quality.py`, `_sync.py`, `_shipped_files.py`, `_templates.py`,
+    `_tools.py`, `_triggers.py`, `_versions.py`, `_rebase.py`, and
+    `testing/_conformance.py`.
+  - `packages/extensions/`: `pytest` (`_layout.py`, `_runner.py`), `coverage`
+    (`_parts.py`, `_floors.py`, `_tasks.py`), `docs` (`_contract.py`,
+    `_packages_page.py`, `_site.py`), `nanobind` (`_ci.py`), `scikit-build-core`
+    (`_ci.py`), `python` (`_backend.py`, `_wheels.py`), `observatory`
+    (`_snapshot.py`), and `workflow` (`_release_driver.py`, `_dev_release.py`,
+    `_update.py`).
+- Default `dev-extras` in `livery.workshop._identity.roster()` from `test` / `dev`
+  entries in `[project.optional-dependencies]` when `dev-extras` is unset in
+  `<package>/workshop.toml`.
+- Update mutating verbs (`fm ci.balance` in `_balance.py`, `fm coverage.ratchet` in
+  `coverage/_tasks.py`, and `declare_edge` in `_packages.py`) to create
+  `<package>/workshop.toml` on demand when writing an override and unlink the file when
+  its last key is cleared.
+- Update `fm new.package.*` (`_scaffolding.py`, `_new_project.py`) to ensure the
+  chosen preset's required extensions are added to root `[workspace] extensions` and
+  omit `<package>/workshop.toml` unless the preset renders non-empty `contract` keys
+  (such as `[nanobind] wheel-platforms` or `[scikit-build-core]`).
+
+#### Acceptance
+
+- [ ] `fm -C=.claude/worktrees/opt-contracts-p2 test packages/workshop packages/extensions/pytest packages/extensions/coverage packages/extensions/docs packages/extensions/observatory packages/extensions/workflow`
+  exits 0 with tests proving: `fm sync`, `fm check`, `fm docs.build`,
+  `fm ci.balance`, `fm coverage.ratchet`, and `fm workflow.release` succeed in a
+  workspace whose member packages have no `workshop.toml`; `fm new.package.python-library`
+  and `fm new.package.rust-library` write no member `workshop.toml` while updating root
+  `[workspace] extensions`; and clearing an override deletes an empty member
+  `workshop.toml`.
+- [ ] `fm -C=.claude/worktrees/opt-contracts-p2 check` exits 0.
+
+### Phase 3: Schema-mirrored `[subtrees."<prefix>"]` policy inheritance
+
+Status: pending
+Depends on: Phase 1, Phase 2
+
+Deliverables:
+
+- Add `inheritable = true` mirroring in
+  `packages/workshop/src/livery/workshop/_contract_keys.py` and `_schema.py` so every
+  inheritable `[contract.package.*]` key (base and extension-owned, preserving
+  `x-owner` validation) is automatically valid under `[contract.root.subtrees."*"]`:
+  - Base keys: `owners.*`, `ci.runners`, `ci.platform-neutral`, `tests.selection`,
+    `release.publish`, `release.prove`, `phases.*`, `categories.*` (migrating flat
+    `subtrees.*.runners` to `subtrees.*.ci.runners` so subtree and package tables share
+    one shape, while retaining subtree-only `forbid-imports-from` and
+    `platform-runners`).
+  - Extension keys: `coverage.{floor,epsilon,required}`, `docs.api` plus subtree-only
+    `docs.prefix` (prepending `<prefix>.<directory_name>` when per-package `docs.name`
+    is unset), `wheels.abi`, `nanobind.{wheel-platforms,wheel-builder}`, and
+    `scikit-build-core.{wheel-platforms,wheel-builder,allow-pure-fallback}`.
+- Implement one canonical `effective_package_contract(root, package)` merge in
+  `livery.workshop._contract` (`root defaults -> shallowest-to-deepest enclosing
+  subtrees -> <package>/workshop.toml`) and route package policy readers (`_runners.py`,
+  `_packages.py`, `coverage/_floors.py`, `docs/_packages_page.py`, `docs/_contract.py`,
+  `python/_wheels.py`, `nanobind/_ci.py`, `scikit-build-core/_ci.py`) through it.
+- Verify non-inheritable per-package keys (`name`, `description`, `depends`,
+  `toolroom.requires`, `release.baseline`, `release.exclude`, `ci.trigger`,
+  `ci.test-routes`, `tests.reads`, `dev-extras`, `scikit-build-core.kind`, `docs.name`,
+  `docs.generators`, `docs.coverage`, `docs.extra-css`, `docs.extra-javascript`) are
+  rejected by the contract schema under `[subtrees."<prefix>"]`.
+
+#### Acceptance
+
+- [ ] `fm -C=.claude/worktrees/opt-contracts-p3 test packages/workshop/tests/test_workshop_subtrees.py packages/workshop/tests/test_workshop_contract.py packages/extensions/coverage packages/extensions/docs packages/extensions/nanobind packages/extensions/scikit-build-core`
+  exits 0 with tests proving: shallowest-to-deepest subtree cascade and per-package
+  override precedence across base and extension keys; `docs.prefix` placement without
+  per-package `docs.name`; `x-owner` refusal when an unlisted extension's key appears
+  in `[subtrees]`; and schema refusal for every non-inheritable key under `[subtrees]`.
+- [ ] `fm -C=.claude/worktrees/opt-contracts-p3 check` exits 0.
+
+### Phase 4: Monorepo contract pruning, documentation update, release, and `livery-examples` cleanup
+
+Status: pending
+Depends on: Phase 1, Phase 2, Phase 3
+
+Deliverables:
+
+- Reconcile the two drifted package descriptions into their native `pyproject.toml`
+  files before removing `description` from `workshop.toml`:
+  - `packages/workshop/pyproject.toml` vs `packages/workshop/workshop.toml`
+  - `packages/extensions/lfs/pyproject.toml` vs `packages/extensions/lfs/workshop.toml`
+- Add `[subtrees."packages/extensions".docs] prefix = "workshop.extensions"` to root
+  `workshop.toml` (leaving `ci.platform-neutral` per-extension so the 20 multi-OS
+  extensions under `packages/extensions/` continue running on all default platforms).
+- Remove `name`, `description`, `extensions`, redundant `[coverage] floor = 100`
+  entries (already set at root `[coverage] floor = 100`), standard `test`/`dev`
+  `dev-extras`, and `[docs] name = "workshop.extensions.<slug>"` across all 49
+  `packages/**/workshop.toml` files, deleting the 14+ member `workshop.toml` files that
+  become empty.
+- Run `fm sync` to update `.taplo.toml`, `.workshop-governance.toml`, `CODEOWNERS`,
+  and delivered agent rules/docs (`packages/workshop/content/`,
+  `packages/workshop/docs/`, `.claude/rules/04-rules.workshop.md`).
+- Release the updated `livery-*` packages and prune empty member `workshop.toml` files
+  across `example-python`, `example-native`, `example-web`, and `example-extension`.
+
+#### Acceptance
+
+- [ ] `git status --short` shows at least 14 `packages/**/workshop.toml` files deleted
+  in this repository, and zero remaining `packages/**/workshop.toml` files contain
+  `extensions`, `name`, or `description`.
+- [ ] `fm -C=.claude/worktrees/opt-contracts-p4 drift.check` and
+  `fm -C=.claude/worktrees/opt-contracts-p4 check --full` exit 0.
+- [ ] All four `livery-examples` repositories pass CI green after removing their
+  redundant member `workshop.toml` files and moving member extensions into root
+  `[workspace] extensions`.
+
+## Temporary, replaced by
+
+None.
+
+## Decision record
+
+- **2026-12-24, Willem:** Make `<package>/workshop.toml` optional (approach 2: never
+  scatter workshop overrides into `[tool.workshop]` or `[package.metadata.workshop]`).
+  Native manifests own `name` and `description`; repeating them in
+  `<package>/workshop.toml` when a native manifest exists is refused rather than
+  allowed to override.
+- **2026-12-24, Willem:** Declare extensions only in root `workshop.toml`
+  (`[workspace] extensions`) and retire per-package `extensions` completely, deriving
+  each package's extension subset from the active root set and the package's files.
+- **2026-12-24, Willem:** Execute this plan as a separate note after
+  `notes/20261223-repository-dependency-graph-plan.md` lands, and inherit package
+  settings from `[subtrees."<prefix>"]` wherever inheritance makes sense.
+
+## Open
+
+None.
