@@ -602,3 +602,31 @@ def test_live_rustdoc_and_zensical_docs_build_end_to_end(
         restore_steps(step_snap)
         restore_triggers(trig_snap)
         restore_extensions(ext_snap)
+
+
+def test_rust_declines_api_inherits_subtree(tmp_path: Path) -> None:
+    from livery.workshop import discover_packages
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        WS_RUST_DOCS + '\n[subtrees."packages/noapi".docs]\napi = false\n',
+        encoding="utf-8",
+    )
+    rs_dir = root / "packages" / "noapi" / "rs"
+    _make_crate(rs_dir, crate_name="demo-rs", lib_rs="pub fn f() {}\n")
+    (rs_on := root / "packages" / "noapi" / "rs-on").mkdir(parents=True)
+    _make_crate(rs_on, crate_name="demo-rs-on", lib_rs="pub fn g() {}\n")
+    (rs_on / "workshop.toml").write_text("[docs]\napi = true\n", encoding="utf-8")
+
+    pkgs = {p.path: p for p in discover_packages(root)}
+    assert _docs.declines_api(pkgs["packages/noapi/rs"]) is True
+    assert _docs.declines_api(pkgs["packages/noapi/rs-on"]) is False
+
+    detached = Package(
+        directory=tmp_path / "nowhere",
+        path="packages/nowhere",
+        name="nowhere",
+        depends=(),
+    )
+    assert _docs.declines_api(detached) is False

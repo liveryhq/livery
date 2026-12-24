@@ -78,7 +78,7 @@ def test_filter_packages_for_leg_caches_and_invalidates_on_contract_change(
         "[ci]\n"
         'runners = ["linux", "macos"]\n'
         'optional-runners = ["linux-gpu"]\n\n'
-        '[subtrees."domains/gpu"]\n'
+        '[subtrees."domains/gpu".ci]\n'
         'runners = ["linux-gpu"]\n',
         encoding="utf-8",
     )
@@ -161,7 +161,7 @@ def test_filter_packages_for_leg_caches_and_invalidates_on_contract_change(
         "[ci]\n"
         'runners = ["linux", "macos"]\n'
         'optional-runners = ["linux-gpu"]\n\n'
-        '[subtrees."domains/gpu"]\n'
+        '[subtrees."domains/gpu".ci]\n'
         'runners = ["linux"]\n',
         encoding="utf-8",
     )

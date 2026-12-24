@@ -788,21 +788,20 @@ def proved_resolutions(root: Path, package: Package) -> tuple[tuple[str, ...], s
     three and a word listed twice, so the list holds each at most
     once, in the order the legs run.
     """
-    from livery.workshop import load_contract, read_package_contract
+    from livery.workshop import effective_package_contract, read_package_contract
 
     pkg_release = read_package_contract(package).get("release") or {}
     if PROVE in pkg_release:
         listed = {str(word) for word in pkg_release[PROVE]}
         where = (package.directory / "workshop.toml").relative_to(root).as_posix()
         return tuple(word for word in RESOLUTIONS if word in listed), where
-    root_contract = root / "workshop.toml"
-    if root_contract.is_file():
-        release = load_contract(root_contract).get("release") or {}
-        if PROVE in release:
-            listed = {str(word) for word in release[PROVE]}
-            return tuple(
-                word for word in RESOLUTIONS if word in listed
-            ), "workshop.toml"
+    eff_release = (
+        effective_package_contract(root, package, include_package=False).get("release")
+        or {}
+    )
+    if PROVE in eff_release:
+        listed = {str(word) for word in eff_release[PROVE]}
+        return tuple(word for word in RESOLUTIONS if word in listed), "workshop.toml"
     return DEFAULT_RESOLUTIONS, ""
 
 

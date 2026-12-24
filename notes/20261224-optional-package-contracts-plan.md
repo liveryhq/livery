@@ -215,7 +215,7 @@ Deliverables:
 
 ### Phase 3: Schema-mirrored `[subtrees."<prefix>"]` policy inheritance
 
-Status: pending
+Status: landed
 Depends on: Phase 1, Phase 2
 
 Deliverables:
@@ -248,12 +248,43 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/opt-contracts-p3 test packages/workshop/tests/test_workshop_subtrees.py packages/workshop/tests/test_workshop_contract.py packages/extensions/coverage packages/extensions/docs packages/extensions/nanobind packages/extensions/scikit-build-core`
+- [x] `fm -C=.claude/worktrees/opt-contracts-p3 test packages/workshop/tests/test_workshop_subtrees.py packages/workshop/tests/test_workshop_contract.py packages/extensions/coverage packages/extensions/docs packages/extensions/nanobind packages/extensions/scikit-build-core`
   exits 0 with tests proving: shallowest-to-deepest subtree cascade and per-package
   override precedence across base and extension keys; `docs.prefix` placement without
   per-package `docs.name`; `x-owner` refusal when an unlisted extension's key appears
   in `[subtrees]`; and schema refusal for every non-inheritable key under `[subtrees]`.
-- [ ] `fm -C=.claude/worktrees/opt-contracts-p3 check` exits 0.
+- [x] `fm -C=.claude/worktrees/opt-contracts-p3 check` exits 0.
+
+**Audit (2026-12-24):**
+
+- Added `inheritable = true` key metadata in `_declaration.py` (rejecting non-bool or
+  non-`[contract.package]` declarations) and `_subtree_mirrored()` in
+  `_contract_keys.py` mirroring base and extension inheritable keys under
+  `[contract.root.subtrees."*"]` while preserving `x-owner` gating.
+- Removed duplicate `subtrees.*.owners` and flat `subtrees.*.runners` from
+  `contract.toml` (migrated to `subtrees.*.ci.runners`), added `docs.prefix` under
+  `[contract.root.subtrees."*".docs.prefix]` in `docs/extension.toml`, and marked
+  inheritable keys across `contract.toml`, `coverage`, `docs`, `python`, `nanobind`,
+  `scikit-build-core` (leaving `kind` per-package only), and `maturin`.
+- Implemented `effective_package_contract(root, package)` in
+  `livery.workshop._contract` (exported in `livery.workshop`) and routed `_packages.py`,
+  `_runners.py`, `_steps.py`, `coverage/_floors.py`, `docs/_contract.py`,
+  `docs/_packages_page.py`, `docs/_digest.py`, `mkdocstrings/_pages.py`,
+  `rust/_docs.py`, `python/_wheels.py`, `nanobind/_ci.py`, `scikit-build-core/_ci.py`,
+  `maturin/_ci.py`, `workflow/_release_driver.py`, and `observatory/_snapshot.py`
+  through it.
+- `fm -C=.claude/worktrees/opt-contracts-p3 sync` exited 0 (`6.5s`), updating
+  `.workshop/schema/workshop.json` with zero owner collisions.
+- `fm -C=.claude/worktrees/opt-contracts-p3 check` exited 0 (`6m43s`, `503` proved
+  units green), followed by a follow-up `fm -C=.claude/worktrees/opt-contracts-p3 check`
+  exiting 0 (`1m19s`) with zero changed-line coverage hints and `100.0%` coverage on
+  `docs`, `maturin`, `mkdocstrings`, `nanobind`, `observatory`, and
+  `scikit-build-core` (`99.6%` on `coverage`, `99.9%` on `python`, `99.7%` on `rust`).
+- Added Phase 3 tests in `test_workshop_subtree_inheritance.py`,
+  `test_coverage_subtrees.py`, `test_docs_subtrees.py`, `test_nanobind_subtrees.py`,
+  `test_scikit_build_core_subtrees.py`, `test_maturin_subtrees.py`,
+  `test_mkdocstrings_subtrees.py`, `test_rust_docs.py`, `test_workflow_contractless.py`,
+  and `test_observatory_contractless.py`.
 
 ### Phase 4: Monorepo contract pruning, documentation update, release, and `livery-examples` cleanup
 

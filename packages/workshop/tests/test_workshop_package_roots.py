@@ -188,6 +188,7 @@ def test_contract_schema_accepts_package_roots_and_subtrees(tmp_path: Path) -> N
         extra=(
             '[subtrees."libs"]\n'
             'forbid-imports-from = ["apps/**"]\n'
+            '[subtrees."libs".ci]\n'
             'runners = ["ubuntu-latest"]\n'
             '[subtrees."libs".platform-runners]\n'
             'linux = "ubuntu-latest"\n'

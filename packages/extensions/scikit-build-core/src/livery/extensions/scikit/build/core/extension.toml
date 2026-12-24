@@ -61,6 +61,7 @@ provides = { "python-distributions" = "path" }
 
 [contract.package.scikit-build-core]
 types = ["table"]
+inheritable = true
 doc = "how a scikit-build-core package builds its platform wheels"
 
 [contract.package.scikit-build-core.kind]
@@ -70,15 +71,18 @@ doc = "module (default): compiled C/C++ extension module built into platform whe
 
 [contract.package.scikit-build-core.wheel-platforms]
 types = ["strs"]
+inheritable = true
 doc = "the runner labels that build the package's platform wheels, one leg of the release's scikit-build-wheels job each; required in a package that holds scikit-build-core"
 
 [contract.package.scikit-build-core.wheel-builder]
 types = ["str"]
 values = ["cibuildwheel", "host"]
+inheritable = true
 doc = "how platform wheels are built: cibuildwheel (default) or host (uv build --wheel)"
 
 [contract.package.scikit-build-core.allow-pure-fallback]
 types = ["bool"]
+inheritable = true
 doc = "whether a pure none-any fallback wheel is accepted when an optional native toolchain (such as CUDA) is unavailable; default false"
 
 [ci.jobs.release.scikit-build-wheels]

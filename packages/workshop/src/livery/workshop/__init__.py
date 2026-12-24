@@ -205,6 +205,9 @@ if TYPE_CHECKING:
     from livery.workshop._composition import nearest_extensions as nearest_extensions
     from livery.workshop._contract import CONTRACT as CONTRACT
     from livery.workshop._contract import (
+        effective_package_contract as effective_package_contract,
+    )
+    from livery.workshop._contract import (
         is_empty_contract_toml as is_empty_contract_toml,
     )
     from livery.workshop._contract import load_contract as load_contract
@@ -1096,6 +1099,7 @@ __all__ = [
     "distributions",
     "drop_chain",
     "drop_run",
+    "effective_package_contract",
     "effective_package_runners",
     "elapsed_label",
     "event_payload",
@@ -1710,6 +1714,7 @@ _EXPORTS: dict[str, str] = {
     "is_empty_contract_toml": "livery.workshop._contract",
     "read_batch_provenance": "livery.workshop._proved",
     "read_contract": "livery.workshop._contract",
+    "effective_package_contract": "livery.workshop._contract",
     "read_package_contract": "livery.workshop._contract",
     "rewrite_package_scalar": "livery.workshop._contract",
     "write_or_unlink_package_contract": "livery.workshop._contract",

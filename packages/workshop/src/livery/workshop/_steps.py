@@ -46,7 +46,7 @@ import weakref
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Annotated, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from livery import git
 from livery.footman import Group, doc, fail, prog, root_group
@@ -725,6 +725,35 @@ def _validate_option_tables(
     return problems
 
 
+def _contract_phase_options(
+    contract: Mapping[str, Any],
+) -> tuple[tuple[str, tuple[tuple[str, object], ...]], ...]:
+    """Extract ``phases.*`` option tables from a parsed contract mapping."""
+    phases_tbl = contract.get("phases")
+    if not isinstance(phases_tbl, Mapping):
+        return ()
+    options: list[tuple[str, tuple[tuple[str, object], ...]]] = []
+    for phase, table in phases_tbl.items():
+        if not isinstance(table, Mapping):
+            continue
+        own = tuple(
+            (str(key), value)
+            for key, value in table.items()
+            if not isinstance(value, dict)
+        )
+        if own or not table:
+            options.append((f"phases.{phase}", own))
+        options.extend(
+            (
+                f"phases.{phase}.{step}",
+                tuple((str(key), value) for key, value in nested.items()),
+            )
+            for step, nested in table.items()
+            if isinstance(nested, dict)
+        )
+    return tuple(options)
+
+
 def option_problems(
     packages: tuple[Package, ...], *, root: Path | None = None
 ) -> list[str]:
@@ -734,6 +763,8 @@ def option_problems(
     a phase or a step that does not exist, or sets an option none of the
     steps it reaches declares, is refused with the vocabulary named.
     """
+    from livery.workshop._contract import CONTRACT, load_contract, read_package_contract
+
     problems: list[str] = []
     known = phases()
     if root is None and packages:
@@ -741,7 +772,10 @@ def option_problems(
             root = packages[0].root
         except ValueError:
             root = None
+    declared_off: dict[str, StepRecord] | None = None
+    has_subtrees = False
     if root is not None:
+        declared_off = _declared_off_records(root)
         root_options = root_step_options(root)
         if root_options:
             problems.extend(
@@ -749,14 +783,37 @@ def option_problems(
                     "workshop.toml",
                     root_options,
                     known,
-                    declared_off=_declared_off_records(root),
+                    declared_off=declared_off,
                 )
             )
+        root_file = root / CONTRACT
+        if root_file.is_file():
+            raw_subtrees = load_contract(root_file).get("subtrees")
+            if isinstance(raw_subtrees, Mapping) and raw_subtrees:
+                has_subtrees = True
+                for prefix, sub_tbl in raw_subtrees.items():
+                    if not isinstance(sub_tbl, Mapping):
+                        continue
+                    sub_opts = _contract_phase_options(sub_tbl)
+                    if sub_opts:
+                        problems.extend(
+                            _validate_option_tables(
+                                f'workshop.toml [subtrees."{prefix}"]',
+                                sub_opts,
+                                known,
+                                declared_off=declared_off,
+                            )
+                        )
     for package in packages:
+        pkg_opts = (
+            _contract_phase_options(read_package_contract(package))
+            if has_subtrees
+            else package.step_options
+        )
         problems.extend(
             _validate_option_tables(
                 f"{package.path}/workshop.toml",
-                package.step_options,
+                pkg_opts,
                 known,
             )
         )
@@ -765,19 +822,42 @@ def option_problems(
 
 def disabled_in(record: StepRecord, package: Package) -> str:
     """Which contract file disabled *record* for *package*."""
+    from livery.workshop._contract import (
+        CONTRACT,
+        effective_package_contract,
+        read_package_contract,
+    )
+
     source = f"{package.path}/workshop.toml"
     try:
         root: Path | None = package.root
     except ValueError:
         root = None
+    addresses = option_addresses(record)
     if root is not None:
         root_tables = dict(root_step_options(root))
-        for address in option_addresses(record):
+        for address in addresses:
             for key, value in root_tables.get(address, ()):
                 if key == "enabled" and isinstance(value, bool):
                     source = "workshop.toml"
+        if (root / CONTRACT).is_file():
+            pre_pkg_tables = dict(
+                _contract_phase_options(
+                    effective_package_contract(root, package, include_package=False)
+                )
+            )
+            for address in addresses:
+                for key, value in pre_pkg_tables.get(address, ()):
+                    if key == "enabled" and isinstance(value, bool):
+                        source = "workshop.toml"
+            own_tables = dict(_contract_phase_options(read_package_contract(package)))
+            for address in addresses:
+                for key, value in own_tables.get(address, ()):
+                    if key == "enabled" and isinstance(value, bool):
+                        source = f"{package.path}/workshop.toml"
+            return source
     pkg_tables = dict(package.step_options)
-    for address in option_addresses(record):
+    for address in addresses:
         for key, value in pkg_tables.get(address, ()):
             if key == "enabled" and isinstance(value, bool):
                 source = f"{package.path}/workshop.toml"

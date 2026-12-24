@@ -54,3 +54,11 @@ def test_release_driver_reads_contractless_member_identity_and_prove(
         encoding="utf-8",
     )
     assert proved_resolutions(root, pkg) == (("head",), "workshop.toml")
+    # Enclosing subtree [release] prove overrides root for contractless members.
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["python", "workflow"]\n\n'
+        '[release]\nprove = ["head"]\n\n'
+        '[subtrees."packages".release]\nprove = ["latest"]\n',
+        encoding="utf-8",
+    )
+    assert proved_resolutions(root, pkg) == (("latest",), "workshop.toml")

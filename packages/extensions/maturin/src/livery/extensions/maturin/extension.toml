@@ -112,15 +112,18 @@ per-file = false
 
 [contract.package.maturin]
 types = ["table"]
+inheritable = true
 doc = "how a maturin package builds its platform wheels"
 
 [contract.package.maturin.wheel-platforms]
 types = ["strs"]
+inheritable = true
 doc = "the runner labels that build the package's platform wheels, one leg of the release's maturin-wheels job each; required in a package that holds maturin"
 
 [contract.package.maturin.wheel-builder]
 types = ["str"]
 values = ["cibuildwheel", "host"]
+inheritable = true
 doc = "how platform wheels are built: cibuildwheel (default) or host (uv build --wheel)"
 
 [ci.jobs.release.maturin-wheels]

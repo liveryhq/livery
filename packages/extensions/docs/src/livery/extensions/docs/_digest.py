@@ -34,6 +34,7 @@ from livery.workshop import (
     Package,
     answer,
     discover_packages,
+    effective_package_contract,
     read_contract,
     read_package_contract,
 )
@@ -406,10 +407,13 @@ def docs_input_digest(root: Path) -> str:
     active_digesters = page_digesters(root, packages)
     active_pkg_digesters = package_digesters(root, packages)
     for package in packages:
-        pkg_contract = read_package_contract(package)
-        raw_pkg_docs = pkg_contract.get("docs")
+        own_contract = read_package_contract(package)
+        eff_contract = effective_package_contract(
+            root, package, package_contract=own_contract
+        )
+        raw_pkg_docs = eff_contract.get("docs")
         pkg_docs = raw_pkg_docs if isinstance(raw_pkg_docs, Mapping) else {}
-        raw_pkg_phases = pkg_contract.get("phases")
+        raw_pkg_phases = eff_contract.get("phases")
         pkg_phases_docs = (
             raw_pkg_phases.get("docs")
             if isinstance(raw_pkg_phases, Mapping)
