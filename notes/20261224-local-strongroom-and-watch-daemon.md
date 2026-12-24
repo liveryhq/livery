@@ -99,6 +99,38 @@ A native background watcher daemon (`notify` over FSEvents, inotify, or
   against already-landed proofs in local `strongroom` and returns in tens of
   milliseconds when warm, executing only any unproved or still-in-flight delta.
 
+#### Staged scheduling and polite background execution
+
+Rather than a single fixed debounce timer or hardcoded per-language delays,
+`fm watch` gates heavy work behind cheap syntax/type checks and scales quiet
+windows from measured step cost:
+
+1. **Stage 0 — In-process parse and piece-digest gate (~single-digit ms):**
+   piece digesters (`ast.parse`, TOML/JSON parse, Rust token scan) run first
+   on save; syntax or parse errors halt the cascade immediately before
+   spawning any external tool.
+2. **Stage 1 — Fast lint and typecheck gate (~150–250 ms debounce):**
+   follows `workshop`'s phase DAG (`lint` -> `typecheck` ahead of `build` ->
+   `test`), running cheap checks (`ruff`, `ty` / `pyrefly`, or `cargo check`
+   pointed at an isolated `.workshop/watch/target` so it never contends with
+   interactive `cargo` or `rust-analyzer` locks). If this tier is red, builds
+   and tests are not scheduled so half-finished multi-file edits never trigger
+   wasted native compilation.
+3. **Stage 2 — Duration-scaled quiet window for builds and tests:** scales the
+   settle delay automatically from measured unit and item durations stored in
+   local `strongroom` or `proved/main/*` (for example
+   `clamp(200 ms, 0.25 * expected_affected_duration, 4 s)`, falling back to
+   extension cost-class defaults on a cold workspace). Fast leaf Python tests
+   start almost immediately, while heavy C++/CMake/nanobind or Rust builds
+   wait for multi-file edits to settle.
+4. **Polite background execution and attach-on-demand:** watcher subprocesses
+   run at background OS priority (macOS `QOS_CLASS_UTILITY`, Linux `nice` /
+   `ionice`, Windows `BELOW_NORMAL_PRIORITY_CLASS`, with optional battery
+   throttling). When an explicit `fm check` or `fm test` is invoked in the
+   terminal, it attaches to an already-running matching build/test run (or
+   causes the watcher to yield immediately) instead of duplicating or blocking
+   it.
+
 ## Staged path
 
 1. **Issue `#2381` (immediate seam):** introduce the narrow local-desk
