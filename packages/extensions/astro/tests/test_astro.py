@@ -554,3 +554,77 @@ def test_manifest_edges_extracts_file_workspace_and_semver_deps(
         ManifestEdge(target="packages/tokens", kind="runtime", floor=""),
         ManifestEdge(target="packages/fixtures", kind="test", floor=""),
     )
+
+
+def test_astro_manifest_edges_edge_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover sparse reads, OSError/JSON errors, empty names, and dedupe."""
+    import json
+
+    from livery.extensions.astro._answers import _read_package_json, manifest_edges
+    from livery.workshop import ManifestEdge, Package
+
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "astro-ws"\nextensions = ["astro"]\n',
+        encoding="utf-8",
+    )
+    ui = tmp_path / "packages" / "ui"
+    ui.mkdir(parents=True)
+    (ui / "workshop.toml").write_text('extensions = ["astro"]\n', encoding="utf-8")
+    (ui / "package.json").write_text(
+        json.dumps({"name": "@acme/ui", "version": "1.0.0"}), encoding="utf-8"
+    )
+    site = tmp_path / "packages" / "site"
+    site.mkdir(parents=True)
+    (site / "workshop.toml").write_text(
+        'name = "acme-site"\nextensions = ["astro"]\n', encoding="utf-8"
+    )
+    # Duplicate runtime edge via both dependencies and peerDependencies, plus non-str.
+    (site / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "@acme/site",
+                "dependencies": {"@acme/ui": "^1.0.0", "bad": 123},
+                "peerDependencies": {"@acme/ui": "^1.0.0"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    site_pkg = Package(site, "packages/site", "acme-site", (), extensions=("astro",))
+    assert manifest_edges(site_pkg) == (
+        ManifestEdge(target="packages/ui", kind="runtime", floor="1.0.0"),
+    )
+
+    # Sparse checkout path returns decoded package.json bytes.
+    missing = tmp_path / "packages" / "ghost"
+    missing.mkdir()
+    monkeypatch.setattr("livery.workshop.is_sparse_checkout", lambda _r: True)
+    monkeypatch.setattr("livery.workshop.sparse_file_bytes", lambda _r, _p: None)
+    assert _read_package_json(tmp_path, missing) == {}
+    monkeypatch.setattr(
+        "livery.workshop.sparse_file_bytes",
+        lambda _r, _p: b'{"name": "ghost"}',
+    )
+    assert _read_package_json(tmp_path, missing) == {"name": "ghost"}
+
+    # Invalid JSON and OSError return empty dict.
+    (missing / "package.json").write_text("{bad json", encoding="utf-8")
+    assert _read_package_json(tmp_path, missing) == {}
+    real_read = Path.read_text
+
+    def _boom(self: Path, *args: object, **kwargs: object) -> str:
+        if self == missing / "package.json":
+            raise OSError("unreadable")
+        return real_read(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", _boom)
+    assert _read_package_json(tmp_path, missing) == {}
+    monkeypatch.setattr(Path, "read_text", real_read)
+
+    # raw_packages ValueError returns empty tuple.
+    monkeypatch.setattr(
+        "livery.workshop.raw_packages",
+        lambda _r: (_ for _ in ()).throw(ValueError("bad ws")),
+    )
+    assert manifest_edges(site_pkg) == ()

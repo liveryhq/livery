@@ -242,3 +242,195 @@ def test_manifest_edges_subtargets_and_part_rules_isolate_plugins(
     assert "packages/tasks:source" not in graph.readers(
         {"packages/footman:source"}, purpose="build"
     )
+
+
+def test_python_manifest_edges_entry_points_and_test_dirs_branches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover edge-case branches in manifest_edges, subtargets, and test dirs."""
+    from livery.extensions.python import _backend
+    from livery.workshop import Package
+
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "ws"\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    bare = tmp_path / "packages" / "bare"
+    bare.mkdir(parents=True)
+    (bare / "workshop.toml").write_text(
+        'name = "acme-bare"\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    bare_pkg = Package(bare, "packages/bare", "acme-bare", (), extensions=("python",))
+    assert _backend._python_entry_point_groups(bare_pkg) == {}
+    assert _backend.manifest_edges(bare_pkg) == ()
+
+    # Malformed pyproject, non-dict entry-points, and non-dict group entries.
+    (bare / "pyproject.toml").write_text("[bad toml", encoding="utf-8")
+    assert _backend._python_entry_point_groups(bare_pkg) == {}
+    assert _backend._pyproject_sibling_deps(tmp_path, bare, {}, include_test=True) == []
+    (bare / "pyproject.toml").write_text(
+        '[project]\nname = "acme-bare"\nentry-points = "nope"\n', encoding="utf-8"
+    )
+    assert _backend._python_entry_point_groups(bare_pkg) == {}
+    (bare / "pyproject.toml").write_text(
+        '[project]\nname = "acme-bare"\n'
+        '[project.entry-points]\n"footman.tasks" = "not-a-dict"\n',
+        encoding="utf-8",
+    )
+    assert _backend._python_entry_point_groups(bare_pkg) == {}
+
+    # Runner package itself returns () from subtargets.
+    runner = tmp_path / "packages" / "footman"
+    runner.mkdir(parents=True)
+    (runner / "workshop.toml").write_text(
+        'name = "livery-footman"\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    (runner / "pyproject.toml").write_text(
+        '[project]\nname = "livery-footman"\n'
+        '[project.optional-dependencies]\ntest = ["acme-lib>=0.1.0"]\n',
+        encoding="utf-8",
+    )
+    (runner / "tests").mkdir()
+    runner_pkg = Package(
+        runner, "packages/footman", "livery-footman", (), extensions=("python",)
+    )
+    assert _backend.subtargets(runner_pkg) == ()
+
+    # Sibling with empty workshop name falls back to pyproject [project].name;
+    # consumer exercises dependency-groups, non-list extras, non-str req, dedupe,
+    # and plugin subtarget edge when runner sibling exists.
+    lib = tmp_path / "packages" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "workshop.toml").write_text(
+        'name = "acme-lib"\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    (lib / "pyproject.toml").write_text(
+        '[project]\nname = "acme-lib"\n', encoding="utf-8"
+    )
+    (lib / "tests").mkdir()
+    # Also add a sibling without workshop name so dependency_test_dirs falls back
+    # to pyproject.toml [project].name.
+    fb = tmp_path / "packages" / "fb"
+    fb.mkdir(parents=True)
+    (fb / "workshop.toml").write_text('extensions = ["python"]\n', encoding="utf-8")
+    (fb / "pyproject.toml").write_text(
+        '[project]\nname = "acme-fb"\n', encoding="utf-8"
+    )
+    (fb / "tests").mkdir()
+    (bare / "pyproject.toml").write_text(
+        '[project]\nname = "acme-bare"\n'
+        'dependencies = [123, "acme-lib>=0.1.0", "acme-lib>=0.1.0"]\n'
+        "[project.optional-dependencies]\n"
+        'bad = "not-a-list"\n'
+        "[dependency-groups]\n"
+        'bad = "not-a-list"\n'
+        'dev = ["acme-lib>=0.1.0"]\n'
+        '[project.entry-points."footman.tasks"]\n'
+        'a = "acme.bare._t"\n'
+        'b = "acme.bare._t"\n',
+        encoding="utf-8",
+    )
+    edges = _backend.manifest_edges(bare_pkg)
+    assert any(e.target == "packages/lib" and e.kind == "runtime" for e in edges)
+    assert any(e.target == "packages/lib" and e.kind == "test" for e in edges)
+    assert any(
+        e.target == "packages/footman" and e.source_subtarget == "plugin:footman.tasks"
+        for e in edges
+    )
+    subs = _backend.subtargets(bare_pkg)
+    assert len(subs) == 1
+    assert any(e.target == "packages/footman" for e in subs[0].edges)
+
+    # dependency_test_dirs covers pyproject fallback name, corrupt fallback,
+    # non-dict project, empty name, and non-str requirement in test extra.
+    bad_fb = tmp_path / "packages" / "badfb"
+    bad_fb.mkdir(parents=True)
+    (bad_fb / "workshop.toml").write_text('extensions = ["python"]\n', encoding="utf-8")
+    (bad_fb / "pyproject.toml").write_text("[bad toml", encoding="utf-8")
+    nondict_fb = tmp_path / "packages" / "nondictfb"
+    nondict_fb.mkdir(parents=True)
+    (nondict_fb / "workshop.toml").write_text(
+        'extensions = ["python"]\n', encoding="utf-8"
+    )
+    (nondict_fb / "pyproject.toml").write_text('project = "nope"\n', encoding="utf-8")
+    empty_fb = tmp_path / "packages" / "emptyfb"
+    empty_fb.mkdir(parents=True)
+    (empty_fb / "workshop.toml").write_text(
+        'extensions = ["python"]\n', encoding="utf-8"
+    )
+    (empty_fb / "pyproject.toml").write_text('[project]\nname = ""\n', encoding="utf-8")
+    (runner / "pyproject.toml").write_text(
+        '[project]\nname = "livery-footman"\n'
+        "[project.optional-dependencies]\n"
+        'test = [123, "acme-lib>=0.1.0", "acme-fb>=0.1.0"]\n',
+        encoding="utf-8",
+    )
+    found_dirs = _backend.dependency_test_dirs(tmp_path, runner)
+    assert lib / "tests" in found_dirs
+    assert fb / "tests" in found_dirs
+
+    # manifest_edges without a [project] table and without root workshop.toml.
+    no_proj = tmp_path / "packages" / "noproj"
+    no_proj.mkdir(parents=True)
+    (no_proj / "workshop.toml").write_text(
+        'name = "acme-noproj"\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    (no_proj / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["acme-lib>=0.1.0"]\n', encoding="utf-8"
+    )
+    no_proj_pkg = Package(
+        no_proj, "packages/noproj", "acme-noproj", (), extensions=("python",)
+    )
+    assert _backend.manifest_edges(no_proj_pkg)
+    assert _backend.subtargets(no_proj_pkg) == ()
+
+    # Duplicate plugin subtarget edge when test/extra already emitted it, and
+    # subtargets when root has no workshop.toml.
+    ws_no_root = tmp_path / "noroot"
+    nr_pkg_dir = ws_no_root / "packages" / "nr"
+    nr_pkg_dir.mkdir(parents=True)
+    (nr_pkg_dir / "workshop.toml").write_text(
+        'name = "acme-nr"\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    (nr_pkg_dir / "pyproject.toml").write_text(
+        '[project]\nname = "acme-nr"\n'
+        '[project.entry-points."footman.tasks"]\nt = "acme.nr._t"\n',
+        encoding="utf-8",
+    )
+    nr_pkg = Package(nr_pkg_dir, "packages/nr", "acme-nr", (), extensions=("python",))
+    assert len(_backend.subtargets(nr_pkg)) == 1
+    assert (
+        _backend._pyproject_sibling_deps(tmp_path, no_proj, {}, include_test=True) == []
+    )
+
+    # Sparse checkout read and OSError branches in manifest_edges.
+    ghost = tmp_path / "packages" / "ghost"
+    ghost.mkdir()
+    ghost_pkg = Package(
+        ghost, "packages/ghost", "acme-ghost", (), extensions=("python",)
+    )
+    monkeypatch.setattr("livery.workshop.is_sparse_checkout", lambda _r: True)
+    monkeypatch.setattr("livery.workshop.sparse_file_bytes", lambda _r, _p: None)
+    assert _backend.manifest_edges(ghost_pkg) == ()
+    monkeypatch.setattr(
+        "livery.workshop.sparse_file_bytes",
+        lambda _r, _p: b'[project]\nname = "acme-ghost"\n',
+    )
+    assert _backend.manifest_edges(ghost_pkg) == ()
+
+    real_read = Path.read_text
+
+    def _boom(self: Path, *args: object, **kwargs: object) -> str:
+        if self == bare / "pyproject.toml":
+            raise OSError("denied")
+        return real_read(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", _boom)
+    assert _backend._python_entry_point_groups(bare_pkg) == {}
+    assert _backend.manifest_edges(bare_pkg) == ()
+    monkeypatch.setattr(Path, "read_text", real_read)
+
+    monkeypatch.setattr(
+        "livery.workshop.raw_packages",
+        lambda _r: (_ for _ in ()).throw(ValueError("bad ws")),
+    )
+    assert _backend.manifest_edges(bare_pkg) == ()

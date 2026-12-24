@@ -300,3 +300,37 @@ def test_conan_s_stamp_raises_a_floor_in_a_recipe_that_names_a_reference(
         )
         == []
     )
+
+
+def test_conan_manifest_edges_covers_method_calls_dedupe_and_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover self.requires calls, duplicate edges, slashless refs, and ValueError."""
+    from livery.workshop import ManifestEdge
+
+    skip_unless_installed("cmake", "conan")
+    _library(tmp_path)
+    app = _member(
+        tmp_path,
+        "app",
+        contract_tail=LIBRARY,
+        files={
+            "conanfile.py": (
+                "class App:\n"
+                '    requires = ("noversion", "acme-geometry/[^0.1.0]")\n'
+                "    def requirements(self):\n"
+                '        self.requires("acme-geometry/[^0.1.0]")\n'
+                '        self.tool_requires("acme-geometry/[^0.1.0]")\n'
+            )
+        },
+    )
+    app_pkg = Package(app, "packages/app", "acme-app", (), extensions=("conan",))
+    assert _conan.manifest_edges(app_pkg) == (
+        ManifestEdge(target="packages/geometry", kind="runtime", floor="0.1.0"),
+        ManifestEdge(target="packages/geometry", kind="build", floor="0.1.0"),
+    )
+    monkeypatch.setattr(
+        "livery.workshop.raw_packages",
+        lambda _r: (_ for _ in ()).throw(ValueError("broken ws")),
+    )
+    assert _conan.manifest_edges(app_pkg) == ()

@@ -1900,18 +1900,14 @@ def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
             ep_groups = _python_entry_point_groups(package)
             for group_name in ("footman.tasks", "footman.builtin"):
                 if group_name in ep_groups:
-                    sub_name = f"plugin:{group_name}"
-                    key = (runner_sib.path, "runtime", "", sub_name)
-                    if key not in seen:
-                        seen.add(key)
-                        edges.append(
-                            ManifestEdge(
-                                target=runner_sib.path,
-                                kind="runtime",
-                                floor="",
-                                source_subtarget=sub_name,
-                            )
+                    edges.append(
+                        ManifestEdge(
+                            target=runner_sib.path,
+                            kind="runtime",
+                            floor="",
+                            source_subtarget=f"plugin:{group_name}",
                         )
+                    )
     return tuple(edges)
 
 
