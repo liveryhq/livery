@@ -736,7 +736,7 @@ def test_splitter_lexing_error_and_object_eq_branches(
         )
         == ()
     )
-    cur_lib = (pkg_core.directory / "src" / "lib.rs").read_text("utf-8")
+    cur_lib = (pkg_core.directory / "src" / "lib.rs").read_bytes().decode("utf-8")
     monkeypatch.setattr(
         git, "object_ids", lambda *_a, **_k: {"packages/core/src/lib.rs": "oid1"}
     )

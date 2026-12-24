@@ -726,7 +726,7 @@ def verify_split_object_equivalence(
         except git.GitError:
             continue
         new_raw = (root / rel).read_bytes()
-        if old_raw == new_raw:
+        if old_raw.replace(b"\r\n", b"\n") == new_raw.replace(b"\r\n", b"\n"):
             continue
         if digest_rust_source_piece(
             root, rel, "source", old_raw
