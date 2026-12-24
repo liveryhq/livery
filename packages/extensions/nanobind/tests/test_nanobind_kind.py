@@ -1045,7 +1045,6 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
     from livery.workshop._packages import Edge
 
     monkeypatch.setenv("CONAN_HOME", str(tmp_path / "conan-home"))
-    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     library = _render_library(tmp_path)
     _conan.stamp_version(library).stamp("0.1.0")
     _conan.build(library, tmp_path)

@@ -490,11 +490,14 @@ def _conan(package_dir: Path, *args: str, env: dict[str, str] | None = None) -> 
     if tools.Tool.is_live(tools.conan):
         from livery.workshop import deployed_tool, undeployed, workspace_root
 
-        ws_root = (
-            package_dir
-            if (package_dir / ".toolenv").is_dir()
-            else workspace_root(package_dir)
-        )
+        ws_root = next(
+            (
+                p
+                for p in (package_dir, *package_dir.parents)
+                if (p / ".toolenv").is_dir()
+            ),
+            None,
+        ) or workspace_root(package_dir)
         if ws_root is None:
             undeployed("conan")
         conan_bin = deployed_tool(ws_root, "conan")
