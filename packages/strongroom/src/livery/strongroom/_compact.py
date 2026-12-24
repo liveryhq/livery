@@ -1,0 +1,236 @@
+"""Pack compaction: dead-space reclamation, zstd dictionaries, and prefix deltas."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from livery.strongroom._formats._blake3 import compute_digest_bytes
+from livery.strongroom._formats._compression import (
+    ENCODING_ZSTD_DELTA,
+    ENCODING_ZSTD_DICT,
+    compress_with_bypass,
+    compress_zstd_delta,
+    compress_zstd_dict,
+    train_dictionary,
+)
+from livery.strongroom._formats._pack import (
+    PackInputEntry,
+    build_pack_and_idx,
+    decode_idx,
+    pack_read_entry,
+)
+from livery.strongroom._objects import ObjectEngine, detect_kind_hint
+
+
+@dataclass(frozen=True)
+class CompactResult:
+    """Summary counters returned by `compact`."""
+
+    packs_before: int
+    packs_after: int
+    bytes_before: int
+    bytes_after: int
+    dict_digest: bytes | None = None
+
+
+def compact(
+    engine: ObjectEngine,
+    *,
+    live_digests: set[bytes] | None = None,
+    train_dict: bool = False,
+    delta_pairs: Mapping[bytes, bytes] | None = None,
+    dict_size: int = 8192,
+) -> CompactResult:
+    """Compact sealed packs, optionally training a zstd dictionary or prefix deltas."""
+    engine.seal()
+    pack_dir = engine._pack_dir
+    if not pack_dir.exists():
+        return CompactResult(0, 0, 0, 0)
+    pack_files = sorted(pack_dir.glob("*.pack"))
+    if not pack_files:
+        return CompactResult(0, 0, 0, 0)
+
+    bytes_before = sum(
+        p.stat().st_size
+        + (
+            p.with_suffix(".idx").stat().st_size
+            if p.with_suffix(".idx").is_file()
+            else 0
+        )
+        for p in pack_files
+    )
+
+    plains: dict[bytes, bytes] = {}
+    hints: dict[bytes, int] = {}
+    for pack_path in pack_files:
+        idx_path = pack_path.with_suffix(".idx")
+        pack_data = pack_path.read_bytes()
+        idx = decode_idx(idx_path.read_bytes(), algorithm=engine.manifest.algorithm)
+        for digest, row in zip(idx.digests, idx.rows, strict=True):
+            if live_digests is not None and digest not in live_digests:
+                continue
+            if digest in plains:
+                continue
+            offset, _plain_size, _crc, _enc, _flags = row
+            plain = pack_read_entry(
+                pack_data,
+                offset,
+                expected_digest=digest,
+                idx=idx,
+                algorithm=engine.manifest.algorithm,
+            )
+            plains[digest] = plain
+            hints[digest] = pack_data[offset]
+
+    entries: list[PackInputEntry] = []
+    used_digests: set[bytes] = set()
+    delta_map = dict(delta_pairs) if delta_pairs is not None else {}
+
+    # 1. Encode requested raw-prefix deltas when smaller than standalone.
+    for target_d, base_d in sorted(delta_map.items()):
+        if target_d not in plains or base_d not in plains or target_d == base_d:
+            continue
+        target_plain = plains[target_d]
+        base_plain = plains[base_d]
+        if len(base_plain) < 8:
+            continue
+        _std_enc, std_payload = compress_with_bypass(
+            target_plain,
+            level=engine.policy.zstd_level,
+            min_savings_pct=engine.policy.min_savings_pct,
+        )
+        delta_payload = compress_zstd_delta(
+            target_plain, base_plain, level=engine.policy.zstd_level
+        )
+        if len(delta_payload) + 32 < len(std_payload):
+            entries.append(
+                PackInputEntry(
+                    digest=target_d,
+                    payload=delta_payload,
+                    plain_size=len(target_plain),
+                    kind_hint=hints[target_d],
+                    encoding=ENCODING_ZSTD_DELTA,
+                    ref_digest=base_d,
+                )
+            )
+            used_digests.add(target_d)
+
+    # 2. Optionally train a shared zstd dictionary over remaining entries.
+    dict_digest: bytes | None = None
+    remaining_digests = [d for d in sorted(plains) if d not in used_digests]
+    if train_dict and len(remaining_digests) >= 8:
+        samples = [
+            plains[d]
+            for d in remaining_digests
+            if d not in delta_map.values() and len(plains[d]) >= 16
+        ]
+        if len(samples) >= 8:
+            dict_bytes = train_dictionary(samples, dict_size=dict_size)
+            candidate_dict_d = compute_digest_bytes(
+                dict_bytes, engine.manifest.algorithm
+            )
+            std_entries: list[PackInputEntry] = []
+            dict_entries: list[PackInputEntry] = []
+            std_total = 0
+            dict_total = len(dict_bytes)
+            for d in remaining_digests:
+                raw = plains[d]
+                s_enc, s_pay = compress_with_bypass(
+                    raw,
+                    level=engine.policy.zstd_level,
+                    min_savings_pct=engine.policy.min_savings_pct,
+                )
+                std_entries.append(
+                    PackInputEntry(
+                        digest=d,
+                        payload=s_pay,
+                        plain_size=len(raw),
+                        kind_hint=hints[d],
+                        encoding=s_enc,
+                    )
+                )
+                std_total += len(s_pay)
+                if d not in delta_map.values() and d != candidate_dict_d:
+                    d_pay = compress_zstd_dict(
+                        raw, dict_bytes, level=engine.policy.zstd_level
+                    )
+                    if len(d_pay) + 32 < len(s_pay):
+                        dict_entries.append(
+                            PackInputEntry(
+                                digest=d,
+                                payload=d_pay,
+                                plain_size=len(raw),
+                                kind_hint=hints[d],
+                                encoding=ENCODING_ZSTD_DICT,
+                                ref_digest=candidate_dict_d,
+                            )
+                        )
+                        dict_total += len(d_pay)
+                        continue
+                dict_entries.append(std_entries[-1])
+                dict_total += len(s_pay)
+            if dict_total < std_total:
+                dict_digest = candidate_dict_d
+                if candidate_dict_d not in plains:
+                    d_enc, d_pay_self = compress_with_bypass(
+                        dict_bytes,
+                        level=engine.policy.zstd_level,
+                        min_savings_pct=engine.policy.min_savings_pct,
+                    )
+                    entries.append(
+                        PackInputEntry(
+                            digest=candidate_dict_d,
+                            payload=d_pay_self,
+                            plain_size=len(dict_bytes),
+                            kind_hint=detect_kind_hint(dict_bytes),
+                            encoding=d_enc,
+                        )
+                    )
+                entries.extend(dict_entries)
+                used_digests.update(remaining_digests)
+
+    # 3. Encode any remaining entries standalone.
+    for d in remaining_digests:
+        if d in used_digests:
+            continue
+        raw = plains[d]
+        enc, payload = compress_with_bypass(
+            raw,
+            level=engine.policy.zstd_level,
+            min_savings_pct=engine.policy.min_savings_pct,
+        )
+        entries.append(
+            PackInputEntry(
+                digest=d,
+                payload=payload,
+                plain_size=len(raw),
+                kind_hint=hints[d],
+                encoding=enc,
+            )
+        )
+
+    with engine._seal_lock:
+        for pack_path in pack_files:
+            engine._close_pack_cache(pack_path.name)
+            pack_path.unlink(missing_ok=True)
+            pack_path.with_suffix(".idx").unlink(missing_ok=True)
+        packs_after = 0
+        bytes_after = 0
+        if entries:
+            new_pack, new_idx, new_digest = build_pack_and_idx(
+                entries, algorithm=engine.manifest.algorithm
+            )
+            engine._local.put(f"objects/pack/{new_digest.hex()}.pack", new_pack)
+            engine._local.put(f"objects/pack/{new_digest.hex()}.idx", new_idx)
+            packs_after = 1
+            bytes_after = len(new_pack) + len(new_idx)
+        engine._rebuild_midx_locked()
+
+    return CompactResult(
+        packs_before=len(pack_files),
+        packs_after=packs_after,
+        bytes_before=bytes_before,
+        bytes_after=bytes_after,
+        dict_digest=dict_digest,
+    )

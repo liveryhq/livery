@@ -1,0 +1,14 @@
+{
+  "scenarios": [
+    {
+      "name": "history-none-reclaims-overwritten-loose-blob",
+      "policy": {"mutation": "volatile", "merge": "lww", "history": "none", "durability": "os"},
+      "pack_threshold": 4,
+      "steps": [
+        {"op": "set", "key": "k", "blob": "payload-one-loose"},
+        {"op": "set", "key": "k", "blob": "payload-two-loose"},
+        {"op": "sweep", "expect_deleted_loose_min": 1}
+      ]
+    }
+  ]
+}

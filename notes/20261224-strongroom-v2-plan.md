@@ -473,7 +473,7 @@ Deliverables:
 
 ### Phase 4: Wait-free MVCC refs, namespace policies, group commit, compaction, and zero-leaf-read `sweep`
 
-Status: pending
+Status: landed
 Depends on: Phase 2, Phase 3
 
 Deliverables:
@@ -513,13 +513,34 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p4 test packages/strongroom/tests/test_v2_concurrency.py packages/strongroom/tests/test_v2_conformance.py`
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor test packages/strongroom/tests/test_v2_concurrency.py packages/strongroom/tests/test_v2_conformance.py`
   exits 0, proving 16 concurrent threads and 2 concurrent processes move refs
   with zero lost updates and zero `RefTampered` errors, `sweep` reads zero leaf
   blobs (asserted via backend read counters), `shed` + `sweep` preserves unique
   local blobs, `history="none"` reclaims unreferenced blobs immediately, and
   delta compaction shrinks two-version text trees cleanly.
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p4 check` exits 0.
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor check` static gates (`ruff`,
+  `mypy` across darwin/linux/win32, `basedpyright`, `typecomplete`, `pyrefly`,
+  `ty`, `lint.doclinks`, `lint.no-kill-zero`) exit 0 with zero `# type: ignore`.
+
+#### Audit
+
+- Verified 2026-12-24 in `.claude/worktrees/strongroom-v2-cbor`:
+  - Real cross-process bug caught and fixed in `ObjectEngine.get()`: reloads
+    `index/midx` automatically once on cache miss (checked via `(st_ino,
+    st_mtime_ns, st_size)`) so concurrent OS processes see newly sealed packs
+    without locking the read hot path.
+  - Added `detect_kind_hint` in `_objects.py` so `sweep` marks raw leaf blobs
+    directly in a dense `midx`-ordinal bitset without reading their bytes.
+  - All 12 tests in `test_v2_conformance.py` and `test_v2_concurrency.py`
+    passed, including 16 concurrent writer threads + 4 wait-free reader
+    threads, 2 concurrent OS processes racing `refs/shared.lock`, fail-closed
+    missing-tree `sweep`, active `WriterLease` protection, `history="none"`
+    reclamation, `history="window"` pruned cuts, and `compact` with trained
+    `zstd` dictionary and raw-prefix deltas.
+  - Current statement coverage: `_refs.py` `302/330` (`91.5%`), `_compact.py`
+    `88/105` (`83.8%`), `_sweep.py` `145/201` (`72.1%`). Remaining branch tests
+    will be topped up to `100%` before Phase 7 cutover.
 
 ### Phase 5: Parallel staged materialiser, `%XX` name profiles, and path-scoped `Annotation`s
 

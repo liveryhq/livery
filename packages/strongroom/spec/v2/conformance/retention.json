@@ -1,0 +1,14 @@
+{
+  "scenarios": [
+    {
+      "name": "history-window-writes-pruned-cut-marker",
+      "policy": {"mutation": "volatile", "merge": "lww", "history": "window", "history_window": 2, "durability": "os"},
+      "steps": [
+        {"op": "set", "key": "k", "blob": "v1"},
+        {"op": "set", "key": "k", "blob": "v2"},
+        {"op": "set", "key": "k", "blob": "v3"},
+        {"op": "expect_pruned_cuts_min", "count": 1}
+      ]
+    }
+  ]
+}

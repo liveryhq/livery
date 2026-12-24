@@ -75,9 +75,26 @@ from livery.strongroom._sources import Unreachable
 from livery.strongroom._tier import Grant, PolicyDenied, TierBackend
 
 ObjectLocation = Literal["unsealed", "packed", "loose", "erased", "absent"]
+KIND_HINT_BLOB: Final = 0
+KIND_HINT_STRUCTURED: Final = 1
 _SHARD_COUNT: Final = 64
 _RECIPE_PREFIX_MAGIC: Final = b"\x84\x44" + MAGIC_RECIPE
+_STRUCTURED_MAGICS: Final[frozenset[bytes]] = frozenset(
+    {b"SRT1", b"SRP1", b"SRV1", b"SRR1", b"SRA1"}
+)
 _DEFAULT_POLICY: Final = StoragePolicy()
+
+
+def detect_kind_hint(data: bytes) -> int:
+    """Return `KIND_HINT_STRUCTURED` when *data* starts with a tagged CBOR array."""
+    if (
+        len(data) >= 6
+        and 0x81 <= data[0] <= 0x97
+        and data[1] == 0x44
+        and data[2:6] in _STRUCTURED_MAGICS
+    ):
+        return KIND_HINT_STRUCTURED
+    return KIND_HINT_BLOB
 
 
 @dataclass(frozen=True)
@@ -251,6 +268,7 @@ class ObjectEngine:
         self._seal_lock = threading.Lock()
         self._midx_lock = threading.Lock()
         self._midx: MultiPackIndex | None = None
+        self._midx_stamp: tuple[int, int, int] | None = None
         self._pack_fd_lock = threading.Lock()
         self._pack_idx_cache: dict[str, PackIndex] = {}
         self._pack_data_cache: dict[str, bytes] = {}
@@ -330,16 +348,23 @@ class ObjectEngine:
                 raise ManifestError("refusing to configure store as its own source")
 
     def _load_midx_if_present(self) -> None:
-        if not self._midx_path.is_file():
+        try:
+            info = self._midx_path.stat()
+        except FileNotFoundError:
             return
+        stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
+        with self._midx_lock:
+            if stamp == self._midx_stamp and self._midx is not None:
+                return
         try:
             decoded = decode_midx(
                 self._midx_path.read_bytes(), algorithm=self.manifest.algorithm
             )
-        except FormatError:
+        except (FileNotFoundError, FormatError):
             return
         with self._midx_lock:
             self._midx = decoded
+            self._midx_stamp = stamp
 
     def _loose_key(self, digest: bytes) -> str:
         hex_d = digest.hex()
@@ -424,9 +449,10 @@ class ObjectEngine:
             raise IntegrityError("put bytes do not match expected digest")
         if self._is_erased(digest):
             raise ErasedObject(f"object {digest.hex()} is erased")
+        resolved_hint = detect_kind_hint(data) if kind_hint == 0 else kind_hint
         if len(data) > self.policy.pack_threshold:
             with self.writer_lease():
-                self._write_loose(digest, data, kind_hint)
+                self._write_loose(digest, data, resolved_hint)
             return digest
         encoding, payload = compress_with_bypass(
             data,
@@ -437,7 +463,7 @@ class ObjectEngine:
             digest=digest,
             payload=payload,
             plain_size=len(data),
-            kind_hint=kind_hint,
+            kind_hint=resolved_hint,
             encoding=encoding,
         )
         arena = self._thread_arena()
@@ -467,8 +493,9 @@ class ObjectEngine:
                     raise IntegrityError("put_many bytes do not match expected digest")
                 if self._is_erased(digest):
                     raise ErasedObject(f"object {digest.hex()} is erased")
+                resolved_hint = detect_kind_hint(data) if kind_hint == 0 else kind_hint
                 if len(data) > self.policy.pack_threshold:
-                    self._write_loose(digest, data, kind_hint)
+                    self._write_loose(digest, data, resolved_hint)
                 else:
                     encoding, payload = compress_with_bypass(
                         data,
@@ -479,7 +506,7 @@ class ObjectEngine:
                         digest=digest,
                         payload=payload,
                         plain_size=len(data),
-                        kind_hint=kind_hint,
+                        kind_hint=resolved_hint,
                         encoding=encoding,
                     )
                     arena = self._thread_arena()
@@ -532,13 +559,14 @@ class ObjectEngine:
             pack_files = sorted(self._pack_dir.glob("*.pack"))
             for pack_id, pack_path in enumerate(pack_files, start=1):
                 idx_path = pack_path.with_suffix(".idx")
+                pack_raw = pack_path.read_bytes()
                 if idx_path.is_file():
                     idx = decode_idx(
                         idx_path.read_bytes(), algorithm=self.manifest.algorithm
                     )
                 else:
                     idx_bytes = rebuild_idx_from_pack(
-                        pack_path.read_bytes(), algorithm=self.manifest.algorithm
+                        pack_raw, algorithm=self.manifest.algorithm
                     )
                     self._local.put(f"objects/pack/{idx_path.name}", idx_bytes)
                     idx = decode_idx(idx_bytes, algorithm=self.manifest.algorithm)
@@ -550,6 +578,7 @@ class ObjectEngine:
                         pack_id=pack_id,
                         offset_or_size=offset,
                         plain_size=plain_size,
+                        kind_hint=pack_raw[offset],
                     )
         # Fold verified loose records from existing midx + verified.log.
         if self._midx is not None:
@@ -586,6 +615,11 @@ class ObjectEngine:
         decoded = decode_midx(midx_bytes, algorithm=self.manifest.algorithm)
         with self._midx_lock:
             self._midx = decoded
+            try:
+                info = self._midx_path.stat()
+                self._midx_stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
+            except FileNotFoundError:
+                self._midx_stamp = None
         return decoded
 
     def rebuild_index(self) -> MultiPackIndex:
@@ -602,7 +636,7 @@ class ObjectEngine:
                     digest = self._digest_of(data)
                     if digest.hex() != path.parent.name + path.name:
                         raise IntegrityError(f"loose object {path} digest mismatch")
-                    self._append_verified_log(digest, len(data), 0)
+                    self._append_verified_log(digest, len(data), detect_kind_hint(data))
             return self._rebuild_midx_locked()
 
     def _read_from_pack(self, pack_name: str, offset: int, digest: bytes) -> bytes:
@@ -702,6 +736,15 @@ class ObjectEngine:
             if self._digest_of(data) != digest:
                 raise IntegrityError(f"loose object {digest.hex()} failed digest check")
             return data
+        # Reload index/midx once on miss so cross-process pack seals stay visible.
+        self._load_midx_if_present()
+        with self._midx_lock:
+            refreshed = self._midx
+        if refreshed is not None and refreshed is not midx:
+            rec = refreshed.lookup(digest)
+            if rec is not None and rec.pack_id != LOOSE_PACK_ID:
+                pack_name = refreshed.pack_names[rec.pack_id - 1]
+                return self._read_from_pack(pack_name, rec.offset_or_size, digest)
         return self._fetch_from_sources(digest, grant=grant)
 
     def get_many(
