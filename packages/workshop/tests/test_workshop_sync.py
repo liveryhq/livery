@@ -71,6 +71,7 @@ def _recorded_steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         "livery.workshop._forge_config.refresh_forge_config",
         lambda *_a, **_kw: None,
     )
+    monkeypatch.setattr(_sync, "_refresh_env_tools", lambda *_a, **_kw: None)
     monkeypatch.setattr(
         "livery.workshop._templates.apply_generated", _step("generated", [])
     )

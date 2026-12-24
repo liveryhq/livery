@@ -426,6 +426,11 @@ if TYPE_CHECKING:
     from livery.workshop._lifecycle import stamp_package as stamp_package
     from livery.workshop._lifecycle import verify_package as verify_package
     from livery.workshop._lifecycle import version_files as version_files
+    from livery.workshop._local_strongroom import CoverageStore as CoverageStore
+    from livery.workshop._local_strongroom import ProofStore as ProofStore
+    from livery.workshop._local_strongroom import (
+        resolve_local_strongroom as resolve_local_strongroom,
+    )
     from livery.workshop._metrics import METRICS_SERIES as METRICS_SERIES
     from livery.workshop._metrics import RUN_LEGS as RUN_LEGS
     from livery.workshop._metrics import RUNS as RUNS
@@ -1512,6 +1517,9 @@ _EXPORTS: dict[str, str] = {
     "VerifiedBranch": "livery.workshop._scope",
     "VerifiedPlan": "livery.workshop._shard",
     "WHOLE": "livery.workshop._steps",
+    "CoverageStore": "livery.workshop._local_strongroom",
+    "ProofStore": "livery.workshop._local_strongroom",
+    "resolve_local_strongroom": "livery.workshop._local_strongroom",
     "WORKSPACE_LOCKS": "livery.workshop._queries",
     "WORKSPACE_TESTS": "livery.workshop._packages",
     "WorkspaceLock": "livery.workshop._queries",

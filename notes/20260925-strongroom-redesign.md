@@ -1,12 +1,11 @@
 # The strongroom redesign: rulings, reservations and the shape of the spec
 
-Status: a design record, written 2026-09-25 from the discussion of
-2026-09-24 and 2026-09-25. It follows
-[the on-disk review](20260924-strongroom-on-disk-review.md), which
-measured the costs that started it. Rulings 1 to 3 are closed and
-recorded below. Rulings 4 to 12 are open, each with its current lean.
-The plan note, with phases and acceptance, is written after they close.
-Nothing here is implemented.
+Status: frozen at `layout = 1` on 2026-12-24 via
+[20261224-strongroom-v2-plan.md](20261224-strongroom-v2-plan.md). Originally
+written 2026-09-25 from the discussion of 2026-09-24 and 2026-09-25, following
+[the on-disk review](20260924-strongroom-on-disk-review.md). All rulings are
+closed and implemented in Python strongroom v2, with hashed formats and golden
+vectors frozen as the contract for Stage 5's Rust port.
 
 ## The stance
 

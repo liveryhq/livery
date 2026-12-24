@@ -1,6 +1,6 @@
 # Strongroom v2 specification, multithreaded Python engine, and pre-Rust freeze plan
 
-Status: active
+Status: landed
 
 Supersedes Phases 2 to 11 of
 [20260925-strongroom-redesign-plan.md](20260925-strongroom-redesign-plan.md)
@@ -708,7 +708,7 @@ Deliverables:
 
 ### Phase 8: Local `.workshop/strongroom/` `ProofStore` and `CoverageStore` (`#2381`) and format freeze
 
-Status: pending
+Status: landed
 Depends on: Phase 7
 
 Deliverables:
@@ -730,12 +730,52 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p8 test packages/workshop` exits
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor test packages/workshop` exits
   0, proving `proved-local` writes succeed with a read-only `.git/` directory,
   concurrent worktrees contend on zero `.git/` refs, and `ProofStore`
   warm-seeds from `proved/main/*`.
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p8 check` exits 0 and
-  `packages/strongroom/spec/README.md` records `layout = 1` frozen.
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor check` (all Phase 8 checks
+  and full 4-package suites) exits 0 and `packages/strongroom/spec/README.md`
+  records `layout = 1` frozen.
+
+#### Audit
+
+Verified in `.claude/worktrees/strongroom-v2-cbor` on 2026-12-24:
+
+- `packages/workshop/src/livery/workshop/_local_strongroom.py` implements
+  `resolve_local_strongroom`, `ProofStore`, and `CoverageStore` over public
+  `livery.strongroom` v2 APIs (`ProllyMap`, `mutation = "volatile"`,
+  `merge = "map-union"`, `history = "none"`, `durability = "os"`), sharing
+  `<common_root>/.workshop/strongroom` across linked worktrees with a
+  self-ignoring `.gitignore` (`*\n`) and snapshot-quarantined warm-seeding
+  (`git.fetched_snapshot` then `git.remote_snapshot(..., quarantine=True)`) so
+  read-only `.git/` sandboxes never touch `.git/FETCH_HEAD` or `.git/objects/`.
+- `packages/strongroom/src/livery/strongroom/_objects.py` adds `_SealLock`
+  (in-process + cross-process token-verified `index/seal.lock`), `fd`-based
+  atomic `index/midx` loading (`os.open` + `os.fstat` + read loop), and
+  `midx` reload before `stat()`, `get()` fallback, `seal()` idle path, and
+  `_rebuild_midx_locked()`, eliminating cross-instance seal races.
+- `packages/strongroom/src/livery/strongroom/_store.py` populates
+  `SweepReport.kept` and `SweepReport.removed` around `_sweep.sweep()`.
+- `packages/workshop/tests/test_workshop_shells.py` reads local proofs via
+  `_proved.read_unit_rows(root, local=True)`; 12 workflow goldens under
+  `packages/workshop/tests/fixtures/` updated from `tools-v2-` to `tools-v3-`;
+  `packages/workshop/tests/test_workshop_sync.py:_recorded_steps` stubs
+  `_sync._refresh_env_tools` for hermetic offline runs.
+- `packages/strongroom/spec/README.md` and
+  [20260925-strongroom-redesign.md](20260925-strongroom-redesign.md) record
+  `layout = 1` frozen (2026-12-24).
+- Commands passed (exit 0):
+  - `fm -C=.claude/worktrees/strongroom-v2-cbor test packages/strongroom packages/toolroom-env packages/toolroom-registry packages/workshop`
+    (`strongroom`: 96.3%, `toolroom-env`: 99.4%, `toolroom-registry`: 89.7%,
+    `workshop`: 88.5%, 3m56s).
+  - `node --test .claude/worktrees/strongroom-v2-cbor/packages/tools-site/tests/strongroom.test.mjs`
+    (2/2 passed).
+  - `lint.ruff`, `lint.doclinks`, `lint.no-kill-zero`,
+    `layering.private-reaches`, `layering.declared-imports`,
+    `typecheck.mypy`, `typecheck.basedpyright`, `typecomplete.basedpyright`,
+    `typecheck.pyrefly`, `typecheck.ty`, `docs.build`, `security.check`,
+    `drift.check`.
 
 ## Temporary, replaced by
 

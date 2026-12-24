@@ -6,6 +6,7 @@ import concurrent.futures
 import hashlib
 import io
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
@@ -249,3 +250,42 @@ def test_16_thread_concurrent_put_get_and_seal(tmp_path: Path) -> None:
             fut.result()
     eng.seal()
     eng.close()
+
+
+def test_multi_instance_concurrent_open_put_seal_and_get(tmp_path: Path) -> None:
+    root = tmp_path / "shared"
+    ObjectEngine.create(root).close()
+
+    collected: list[bytes] = []
+    lock = threading.Lock()
+
+    def worker(tid: int) -> None:
+        eng = ObjectEngine.open(root)
+        try:
+            items = [f"inst-{tid}-item-{i}-".encode() + b"z" * 40 for i in range(12)]
+            digests = [eng.put(b) for b in items]
+            eng.seal()
+            reader = ObjectEngine.open(root)
+            try:
+                assert [reader.get(d) for d in digests] == items
+                assert all(reader.stat(d).location == "packed" for d in digests)
+            finally:
+                reader.close()
+            with lock:
+                collected.extend(digests)
+        finally:
+            eng.close()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        futs = [pool.submit(worker, tid) for tid in range(8)]
+        for fut in futs:
+            fut.result()
+
+    verifier = ObjectEngine.open(root)
+    try:
+        assert len(collected) == 96
+        for d in collected:
+            assert verifier.stat(d).location == "packed"
+            assert verifier.get(d).startswith(b"inst-")
+    finally:
+        verifier.close()

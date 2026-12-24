@@ -16,11 +16,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
 
+from livery.strongroom import cbor
 from livery.strongroom._backends._local import LocalTierBackend, durable_sync_fd
 from livery.strongroom._errors import (
     ErasedObject,
     FormatError,
     IntegrityError,
+    LockTimeout,
     ManifestError,
     MissingObject,
     Unreachable,
@@ -77,7 +79,85 @@ from livery.strongroom._formats._recipe import (
     SpanSeg,
 )
 from livery.strongroom._formats._records import TierListing, Tombstone, WriterLease
+from livery.strongroom._store import _PID_ALIVE
 from livery.strongroom._tier import Grant, PolicyDenied, TierBackend
+
+
+class _SealLock:
+    """In-process and cross-process token-verified lock for sealing `index/midx`."""
+
+    def __init__(
+        self,
+        index_dir: Path,
+        *,
+        timeout: float = 10.0,
+        stale_ns: int = 300_000_000_000,
+    ) -> None:
+        self._index_dir = index_dir
+        self._lock_path = index_dir / "seal.lock"
+        self._thread_lock = threading.Lock()
+        self._token: str | None = None
+        self._timeout = timeout
+        self._stale_ns = stale_ns
+
+    def __enter__(self) -> None:
+        self._thread_lock.acquire()
+        try:
+            self._index_dir.mkdir(parents=True, exist_ok=True)
+            token = secrets.token_hex(16)
+            payload = cbor.encode(
+                {"pid": os.getpid(), "token": token, "at_ns": time.time_ns()}
+            )
+            deadline = time.monotonic() + self._timeout
+            while True:
+                tmp = self._index_dir / f".seal.{token}.lock.tmp"
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                try:
+                    os.write(fd, payload)
+                finally:
+                    os.close(fd)
+                try:
+                    os.link(tmp, self._lock_path)
+                    tmp.unlink(missing_ok=True)
+                    self._token = token
+                    return
+                except FileExistsError:
+                    tmp.unlink(missing_ok=True)
+                try:
+                    raw = self._lock_path.read_bytes()
+                    info = cbor.decode(raw)
+                    holder_pid = info.get("pid") if type(info) is dict else None
+                    at_ns = info.get("at_ns") if type(info) is dict else None
+                    dead = type(holder_pid) is int and not _PID_ALIVE(holder_pid)
+                    stale = (
+                        type(at_ns) is int and (time.time_ns() - at_ns) > self._stale_ns
+                    )
+                    if (dead or stale) and self._lock_path.read_bytes() == raw:
+                        self._lock_path.unlink(missing_ok=True)
+                        continue
+                except (FileNotFoundError, cbor.CodecError):
+                    continue
+                if time.monotonic() >= deadline:
+                    raise LockTimeout("timed out acquiring seal lock")
+                time.sleep(0.005)
+        except BaseException:
+            self._thread_lock.release()
+            raise
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        try:
+            if self._token is not None:
+                try:
+                    raw = self._lock_path.read_bytes()
+                    info = cbor.decode(raw)
+                    if type(info) is dict and info.get("token") == self._token:
+                        self._lock_path.unlink(missing_ok=True)
+                except (FileNotFoundError, cbor.CodecError):
+                    pass
+        finally:
+            self._token = None
+            self._thread_lock.release()
+
 
 ObjectLocation = Literal["unsealed", "packed", "loose", "erased", "absent"]
 KIND_HINT_BLOB: Final = 0
@@ -279,7 +359,7 @@ class ObjectEngine:
         self._arenas: list[_ThreadArena] = []
         self._tls = threading.local()
         self._vlog_lock = threading.Lock()
-        self._seal_lock = threading.Lock()
+        self._seal_lock = _SealLock(self._index_dir)
         self._midx_lock = threading.Lock()
         self._midx: MultiPackIndex | None = None
         self._midx_stamp: tuple[int, int, int] | None = None
@@ -370,18 +450,27 @@ class ObjectEngine:
 
     def _load_midx_if_present(self) -> None:
         try:
-            info = self._midx_path.stat()
+            fd = os.open(self._midx_path, os.O_RDONLY)
         except FileNotFoundError:
             return
-        stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
-        with self._midx_lock:
-            if stamp == self._midx_stamp and self._midx is not None:
-                return
         try:
-            decoded = decode_midx(
-                self._midx_path.read_bytes(), algorithm=self.manifest.algorithm
-            )
-        except (FileNotFoundError, FormatError):
+            info = os.fstat(fd)
+            stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
+            with self._midx_lock:
+                if stamp == self._midx_stamp and self._midx is not None:
+                    return
+            chunks: list[bytes] = []
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            raw = b"".join(chunks)
+        finally:
+            os.close(fd)
+        try:
+            decoded = decode_midx(raw, algorithm=self.manifest.algorithm)
+        except FormatError:
             return
         with self._midx_lock:
             self._midx = decoded
@@ -571,9 +660,12 @@ class ObjectEngine:
                     self._unsealed.remove_many([e.digest for e in entries])
             elif self._vlog_path.is_file() or not self._midx_path.is_file():
                 self._rebuild_midx_locked()
+            else:
+                self._load_midx_if_present()
             return written_packs
 
     def _rebuild_midx_locked(self) -> MultiPackIndex:
+        self._load_midx_if_present()
         pack_names: list[str] = []
         records_by_digest: dict[bytes, MidxRecord] = {}
         if self._pack_dir.exists():
@@ -693,6 +785,7 @@ class ObjectEngine:
         unsealed = self._unsealed.get(digest)
         if unsealed is not None:
             return ObjectStat(digest=digest, size=len(unsealed), location="unsealed")
+        self._load_midx_if_present()
         with self._midx_lock:
             midx = self._midx
         if midx is not None:
@@ -938,7 +1031,7 @@ class ObjectEngine:
         self._load_midx_if_present()
         with self._midx_lock:
             refreshed = self._midx
-        if refreshed is not None and refreshed is not midx:
+        if refreshed is not None:
             rec = refreshed.lookup(digest)
             if rec is not None and rec.pack_id != LOOSE_PACK_ID:
                 pack_name = refreshed.pack_names[rec.pack_id - 1]

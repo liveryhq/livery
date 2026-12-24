@@ -1008,10 +1008,12 @@ class Store:
     def sweep(self, *, grace_ns: int = 0) -> SweepReport:
         from livery.strongroom._sweep import sweep as _run_sweep
 
+        before = set(self.objects())
         res = _run_sweep(self.engine, self.ref_engine, grace_ns=grace_ns)
+        after = set(self.objects())
         return SweepReport(
-            kept=(),
-            removed=(),
+            kept=tuple(sorted(after, key=str)),
+            removed=tuple(sorted(before - after, key=str)),
             reachable_objects=res.reachable_objects,
             deleted_loose=res.deleted_loose,
             deleted_packs=res.deleted_packs,

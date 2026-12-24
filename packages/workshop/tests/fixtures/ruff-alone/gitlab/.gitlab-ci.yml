@@ -140,14 +140,14 @@ warm-cache:
       fallback_keys:
         - "uv-linux-$CI_RUNNER_EXECUTABLE_ARCH-"
     - key:
-        prefix: "tools-v2-linux-$CI_RUNNER_EXECUTABLE_ARCH-toolroom.lock"
+        prefix: "tools-v3-linux-$CI_RUNNER_EXECUTABLE_ARCH-toolroom.lock"
         files:
           - "toolroom.lock"
       paths:
         - ".workshop/cache/toolroom"
       policy: pull-push
       fallback_keys:
-        - "tools-v2-linux-$CI_RUNNER_EXECUTABLE_ARCH-"
+        - "tools-v3-linux-$CI_RUNNER_EXECUTABLE_ARCH-"
   rules:
     - if: $CI_COMMIT_TAG
       when: never
@@ -191,14 +191,14 @@ suite:
       fallback_keys:
         - "uv-linux-$CI_RUNNER_EXECUTABLE_ARCH-"
     - key:
-        prefix: "tools-v2-linux-$CI_RUNNER_EXECUTABLE_ARCH-toolroom.lock"
+        prefix: "tools-v3-linux-$CI_RUNNER_EXECUTABLE_ARCH-toolroom.lock"
         files:
           - "toolroom.lock"
       paths:
         - ".workshop/cache/toolroom"
       policy: pull
       fallback_keys:
-        - "tools-v2-linux-$CI_RUNNER_EXECUTABLE_ARCH-"
+        - "tools-v3-linux-$CI_RUNNER_EXECUTABLE_ARCH-"
   rules:
     - if: $CI_COMMIT_TAG
       when: never
@@ -291,14 +291,14 @@ build:
       fallback_keys:
         - "uv-linux-$CI_RUNNER_EXECUTABLE_ARCH-"
     - key:
-        prefix: "tools-v2-linux-$CI_RUNNER_EXECUTABLE_ARCH-toolroom.lock"
+        prefix: "tools-v3-linux-$CI_RUNNER_EXECUTABLE_ARCH-toolroom.lock"
         files:
           - "toolroom.lock"
       paths:
         - ".workshop/cache/toolroom"
       policy: pull
       fallback_keys:
-        - "tools-v2-linux-$CI_RUNNER_EXECUTABLE_ARCH-"
+        - "tools-v3-linux-$CI_RUNNER_EXECUTABLE_ARCH-"
   rules:
     - if: $CI_COMMIT_TAG
       when: never

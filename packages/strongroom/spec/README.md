@@ -1,5 +1,11 @@
 # Strongroom v2 Specification
 
+Status: frozen at `layout = 1` (2026-12-24). All hashed CBOR magic tags
+(`SRT1`, `SRP1`, `SRV1`, `SRR1`, `SRA1`), `.pack` / `.idx` / `midx` binary
+headers, golden vectors (`vectors/*.json`), and conformance suites
+(`conformance/*.json`) are frozen as the byte-exact contract for Stage 5's
+native Rust `strongroom` crate and `fm watch` daemon.
+
 This directory defines the byte-level formats, algorithms, policies, and
 runtime contracts for strongroom v2 (`layout = 1`). All structured objects
 encode with deterministic CBOR ([cbor.md](cbor.md)) using integer-only schemas
