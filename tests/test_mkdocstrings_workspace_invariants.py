@@ -1,10 +1,4 @@
-"""Checkout-wide workspace invariants for the mkdocstrings extension.
-
-Kept separate from the isolated ``tmp_path`` unit suite in
-``test_mkdocstrings.py`` because reading this repository's own site
-config scans every package contract in the monorepo, which widens
-test-narrowing dependencies across the whole workspace.
-"""
+"""Checkout-wide workspace invariants for the mkdocstrings extension."""
 
 from __future__ import annotations
 
@@ -14,15 +8,28 @@ from typing import Any
 
 import pytest
 
-from extensions_mkdocstrings_workspace import skip_unless_installed
 from livery.extensions.docs._site import (
     named_package,
     scoped_config,
     zensical_config,
 )
+from livery.workshop import _extensions
 
 #: This repository's root, which the tests named for this workspace read.
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _skip_unless_installed(*extensions: str) -> None:
+    missing = [
+        name
+        for name in dict.fromkeys(extensions)
+        if not _extensions.ships_declaration(name)
+    ]
+    if missing:
+        named = ", ".join(
+            f"{name} ({_extensions.distribution_of(name)})" for name in missing
+        )
+        pytest.skip(f"not installed here: {named}")
 
 
 def _handlers(config: str) -> dict[str, Any]:
@@ -82,7 +89,7 @@ def test_this_workspaces_handler_reads_the_documented_members_and_toolrooms_stub
 
     # The site is read from this checkout's packages, whose contracts
     # read right only beside every extension the workspace mounts.
-    skip_unless_installed(*installed_set(ROOT))
+    _skip_unless_installed(*installed_set(ROOT))
     assert _handlers(zensical_config(ROOT)) == {
         "python": {
             "paths": [

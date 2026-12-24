@@ -418,6 +418,73 @@ def _is_framework_stat_probe(*, max_depth: int = 12) -> bool:
     return False
 
 
+def _is_importlib_bytecode_write() -> bool:
+    """Whether the current write originates from Python or pytest's ``.pyc`` writer."""
+    frame: FrameType | None = sys._getframe(2)
+    depth = 0
+    while frame is not None and depth < 14:
+        filename = frame.f_code.co_filename.replace("\\", "/").lower()
+        if (
+            "importlib._bootstrap_external" in filename
+            or "/_pytest/assertion/rewrite.py" in filename
+        ):
+            return True
+        frame = frame.f_back
+        depth += 1
+    return False
+
+
+def _is_allowed_write_relative(relative: str) -> bool:
+    """Whether a write under *relative* targets a runner cache or virtualenv."""
+    parts = relative.split("/")
+    first = parts[0]
+    if first in (".workshop", ".venv", ".toolenv"):
+        return True
+    if ".pytest_cache" in parts:
+        return True
+    return "__pycache__" in parts and _is_importlib_bytecode_write()
+
+
+def _prune_sys_path(
+    root_cmp: str,
+    root_prefix_cmp: str,
+    allowed_prefixes: list[str],
+) -> None:
+    """Drop ``sys.path`` entries inside *root_cmp* outside *allowed_prefixes*."""
+    sep = os.sep
+    norm_allowed: list[tuple[str, str]] = []
+    for raw in allowed_prefixes:
+        if not raw:
+            continue
+        real = os.path.realpath(_strip_windows_prefix(raw))
+        cmp = real.lower() if _HOST_IS_NT else real
+        prefix = cmp if cmp.endswith(sep) else cmp + sep
+        norm_allowed.append((cmp, prefix))
+    if not norm_allowed:
+        return
+    kept: list[str] = []
+    for entry in sys.path:
+        if not entry:
+            kept.append(entry)
+            continue
+        real = os.path.realpath(_strip_windows_prefix(entry))
+        cmp = real.lower() if _HOST_IS_NT else real
+        if cmp == root_cmp or cmp.startswith(root_prefix_cmp):
+            rel = (
+                ""
+                if cmp == root_cmp
+                else real[len(root_prefix_cmp) :].replace("\\", "/")
+            )
+            first = rel.split("/", 1)[0]
+            if first in (".venv", ".toolenv", ".workshop"):
+                kept.append(entry)
+                continue
+            if not any(cmp == a or cmp.startswith(ap) for a, ap in norm_allowed):
+                continue
+        kept.append(entry)
+    sys.path[:] = kept
+
+
 class _ProcessObserver:
     """In-process audit collector for one observed Python process."""
 
@@ -449,6 +516,7 @@ class _ProcessObserver:
         self.lost_child_hook = False
         self.forked = False
         self.mutated_files: set[str] = set()
+        self.writes: set[str] = set()
         self._seen_open: set[str] = set()
         self._seen_absent: set[str] = set()
         self._seen_dir: set[str] = set()
@@ -491,6 +559,53 @@ class _ProcessObserver:
         rel, _resolved = self._normalize_with_resolved(text, allow_root=allow_root)
         return rel
 
+    def _normalize_write_target(self, raw_path: Any) -> str | None:
+        """Repo-relative path for a write/mutation under ``self.root``, or ``None``.
+
+        Excludes only the runner's own caches and virtualenvs (``.workshop``,
+        ``.pytest_cache``, ``.venv``, ``.toolenv``, and Python's own ``.pyc``
+        writes under ``__pycache__``) plus ``self.out_dir``.
+        """
+        if not isinstance(raw_path, (str, bytes, os.PathLike)):
+            return None
+        text = os.fsdecode(raw_path)
+        if not text or (text[0] == "<" and text[-1] == ">"):
+            return None
+        cleaned = _strip_windows_prefix(text)
+        if not os.path.isabs(cleaned):
+            cleaned = os.path.join(os.getcwd(), cleaned)
+        parent_str, name = os.path.split(cleaned)
+        if (
+            ".." not in cleaned
+            and name not in ("", ".", "..")
+            and not os.path.islink(cleaned)
+        ):
+            parent_resolved = self._dir_cache.get(parent_str)
+            if parent_resolved is None:
+                parent_resolved = os.path.realpath(parent_str)
+                with self._lock:
+                    self._dir_cache[parent_str] = parent_resolved
+            resolved = os.path.join(parent_resolved, name)
+        else:
+            resolved = os.path.realpath(cleaned)
+        cmp = resolved.lower() if _HOST_IS_NT else resolved
+        if cmp.startswith(self._out_prefix_cmp):
+            return None
+        if cmp == self._root_cmp:
+            return "."
+        if not cmp.startswith(self._root_prefix_cmp):
+            return None
+        rel = resolved[len(self._root_prefix) :].replace("\\", "/")
+        if _is_allowed_write_relative(rel):
+            return None
+        return rel
+
+    def _record_write(self, raw_path: Any) -> None:
+        rel = self._normalize_write_target(raw_path)
+        if rel is not None:
+            with self._lock:
+                self.writes.add(rel)
+
     def write_alive(self) -> None:
         """Record that this process loaded the observer hook at startup."""
         flag = os.path.join(self.out_dir, f"alive-{self.pid}-{self.ppid}.flag")
@@ -526,6 +641,24 @@ class _ProcessObserver:
                 self._on_open(args)
             elif event in ("os.listdir", "os.scandir"):
                 self._on_listdir(args)
+            elif event in (
+                "os.mkdir",
+                "os.rmdir",
+                "os.remove",
+                "os.truncate",
+                "os.utime",
+                "shutil.rmtree",
+            ):
+                if args:
+                    self._record_write(args[0])
+            elif event in ("os.rename", "os.replace"):
+                if len(args) >= 1:
+                    self._record_write(args[0])
+                if len(args) >= 2:
+                    self._record_write(args[1])
+            elif event in ("os.symlink", "os.link"):
+                if len(args) >= 2:
+                    self._record_write(args[1])
             elif event == "subprocess.Popen":
                 self._on_popen(args)
             elif event in ("os.fork", "os.forkpty"):
@@ -585,11 +718,14 @@ class _ProcessObserver:
             elif flags & os.O_RDWR:
                 may_write = True
         if write_only:
+            self._record_write(text)
             rel_w = self._normalize(text, allow_root=False)
             if rel_w is not None and rel_w in self.file_stats:
                 with self._lock:
                     self.mutated_files.add(rel_w)
             return
+        if may_write:
+            self._record_write(text)
         key = text if is_abs else f"{os.getcwd()}\0{text}"
         if key in self._seen_open:
             if may_write:
@@ -709,6 +845,7 @@ class _ProcessObserver:
                 "pid": self.pid,
                 "ppid": self.ppid,
                 "spawned-python-children": self.spawned_python_children,
+                "writes": sorted(self.writes),
             }
             target = os.path.join(self.out_dir, f"proc-{self.pid}-{self.ppid}.json")
             tmp = os.path.join(self.out_dir, f".proc-{self.pid}-{self.ppid}.tmp")
@@ -800,6 +937,13 @@ def start() -> bool:
     if not os.path.isdir(out_raw):
         return False
     observer = _ProcessObserver(root_raw, out_raw)
+    raw_allowed = config.get("allowed_repo_prefixes")
+    if isinstance(raw_allowed, list) and raw_allowed:
+        _prune_sys_path(
+            observer._root_cmp,
+            observer._root_prefix_cmp,
+            [entry for entry in raw_allowed if isinstance(entry, str)],
+        )
     _ACTIVE = True
     observer.write_alive()
     if hasattr(os, "register_at_fork"):
@@ -813,7 +957,15 @@ def start() -> bool:
 class RawReads:
     """Collected reads across a test item's process tree, ready for `ItemReadSet`."""
 
-    __slots__ = ("absent", "dirs", "dists", "files", "native_tools", "unrecorded")
+    __slots__ = (
+        "absent",
+        "dirs",
+        "dists",
+        "files",
+        "native_tools",
+        "unrecorded",
+        "writes",
+    )
 
     def __init__(
         self,
@@ -824,6 +976,7 @@ class RawReads:
         dists: dict[str, str],
         native_tools: tuple[str, ...],
         unrecorded: bool,
+        writes: tuple[str, ...] = (),
     ) -> None:
         self.files = files
         self.absent = absent
@@ -831,6 +984,7 @@ class RawReads:
         self.dists = dists
         self.native_tools = native_tools
         self.unrecorded = unrecorded
+        self.writes = writes
 
 
 def _dist_versions_by_top() -> dict[str, tuple[tuple[str, str], ...]]:
@@ -1028,6 +1182,7 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
     all_external_files: set[str] = set()
     all_tools: set[str] = set()
     all_mutated: set[str] = set()
+    all_writes: set[str] = set()
     recorded_stats: dict[str, tuple[int, int]] = {}
     unrecorded = (not procs) or corrupt_trace or any(out_dir.glob("forked*.flag"))
     total_spawned = 0
@@ -1044,6 +1199,9 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
         raw_mut = proc.get("mutated-files")
         if isinstance(raw_mut, list):
             all_mutated.update(str(p) for p in raw_mut)
+        raw_writes = proc.get("writes")
+        if isinstance(raw_writes, list):
+            all_writes.update(str(p) for p in raw_writes)
         raw_stats = proc.get("file-stats")
         if isinstance(raw_stats, dict):
             for rel_key, raw_pair in raw_stats.items():
@@ -1142,4 +1300,5 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
         dists=dict(sorted(all_dists.items())),
         native_tools=tuple(sorted(all_tools)),
         unrecorded=unrecorded,
+        writes=tuple(sorted(all_writes)),
     )

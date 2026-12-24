@@ -123,7 +123,7 @@ jobs:
         if: steps.precheck.outputs.active == 'true'
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-7703042bf5b6e04c
+          key: uv-${{ runner.os }}-${{ runner.arch }}-f532cb331a365926
           restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-
       - name: Queue
         if: steps.precheck.outputs.active == 'true'

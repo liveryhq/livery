@@ -36,6 +36,15 @@ test = [
     "livery-toolroom-env>=0.5.3,<0.6.0a0",
 ]
 
+[dependency-groups]
+test = [
+    "livery-extensions-issues",
+    "livery-extensions-nanobind",
+    "livery-extensions-python",
+    "livery-extensions-queue",
+    "livery-extensions-ruff",
+]
+
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 

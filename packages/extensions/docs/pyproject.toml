@@ -38,6 +38,12 @@ test = [
     "livery-extensions-nanobind>=0.5.0,<0.6.0a0",
 ]
 
+[dependency-groups]
+test = [
+    "livery-extensions-mkdocstrings",
+    "livery-extensions-pages",
+]
+
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 

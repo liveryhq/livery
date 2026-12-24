@@ -12,8 +12,6 @@ import livery.toolroom.tools as tools
 from livery.workshop import Package, PhaseContext
 from livery.workshop import _steps as registry
 
-ROOT = Path(__file__).resolve().parents[4]
-
 CONTRACT = (
     "[workspace]\n"
     'name = "acme"\n'
@@ -160,12 +158,3 @@ def test_a_workspace_without_python_members_checks_its_tasks_file(
     deliver(bare)
     written = tomllib.loads((bare / "pyrefly.toml").read_text())
     assert written["project-includes"] == ["tasks.py"]
-
-
-def test_this_repository_s_configuration_is_what_a_bare_pyrefly_reads() -> None:
-    written = tomllib.loads((ROOT / "pyrefly.toml").read_text())
-    assert written["project-includes"] == ["packages/**/src"]
-    assert "packages/tools-site" in written["project-excludes"]
-    assert "packages/website" in written["project-excludes"]
-    assert written["search-path"] == ["typings"]
-    assert "[tool.pyrefly]" not in (ROOT / "pyproject.toml").read_text()

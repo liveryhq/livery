@@ -40,6 +40,9 @@ def test_pyproject_piece_ignores_version_and_floor_bumps(tmp_path: Path) -> None
     v3_added_dep = v2_stamped.replace(
         b'test = ["pytest>=9.0"]', b'test = ["pytest>=9.0", "httpx>=0.27"]'
     )
+    v4_dep_group = (
+        v2_stamped + b'\n[dependency-groups]\ntest = ["livery-extensions-python"]\n'
+    )
     dig = _pieces.piece_digesters(tmp_path)
     assert set(dig) == {"pyproject.toml", "uv.lock", ".py", ".pyi"}
     assert _answers.piece_digesters(tmp_path).keys() == dig.keys()
@@ -71,6 +74,19 @@ def test_pyproject_piece_ignores_version_and_floor_bumps(tmp_path: Path) -> None
         "packages/demo/pyproject.toml",
         "dependency-names",
         content=v3_added_dep,
+        digesters=dig,
+    )
+    assert digest_piece(
+        tmp_path,
+        "packages/demo/pyproject.toml",
+        "dependency-names",
+        content=v2_stamped,
+        digesters=dig,
+    ) != digest_piece(
+        tmp_path,
+        "packages/demo/pyproject.toml",
+        "dependency-names",
+        content=v4_dep_group,
         digesters=dig,
     )
 
@@ -390,10 +406,13 @@ def test_python_interface_and_pieces_compound_and_error_branches(
     assert len(_interface._ALIASED_CACHE) == 1
     monkeypatch.setattr(Path, "stat", orig_stat)
 
-    # _pieces: non-list extra value and non-dict optional-dependencies.
+    # _pieces: non-list extra/group values and non-dict optional-dependencies.
     dig = _pieces.piece_digesters(tmp_path)
     py_nondict = b'[project]\nname = "a"\noptional-dependencies = "nope"\n'
-    py_nonlist = b'[project.optional-dependencies]\nextra = "nope"\n'
+    py_nonlist = (
+        b'[project.optional-dependencies]\nextra = "nope"\n'
+        b'[dependency-groups]\ntest = "nope"\n'
+    )
     assert digest_piece(
         tmp_path,
         "pyproject.toml",

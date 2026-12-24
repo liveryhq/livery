@@ -10,12 +10,10 @@ import pytest
 
 from livery.forge import Repository
 from livery.forge.testing import FakeForge
-from livery.workshop import _extensions
 from livery.workshop_e2e import _e2e, _scale, _sweep
 
 OWNER, NAME = "acme", "thing"
 A, B = "a" * 40, "b" * 40
-ROOT = Path(__file__).resolve().parents[3]
 
 
 def _refusal(action: Callable[[], object]) -> str:
@@ -38,28 +36,6 @@ def test_the_loop_sweeper_reports_loop_workspace_size(tmp_path: Path) -> None:
     assert len(lines) == 1
     assert "loop workspace:" in lines[0]
     assert "ci.e2e" in lines[0]
-
-
-def test_a_workspace_listing_coverage_without_docs_mounts(tmp_path: Path) -> None:
-    import livery.workshop
-    from livery.footman import _registry as registry
-
-    if not Path(livery.workshop.__file__).resolve().is_relative_to(ROOT):
-        pytest.skip("the plain pass's stack names extensions this checkout installs")
-    stack = _e2e.loop_stack()
-    assert "coverage" in stack and "docs" not in stack
-    listed = "[" + ", ".join(f'"{name}"' for name in stack) + "]"
-    (tmp_path / "workshop.toml").write_text(
-        f'[workspace]\nname = "demo"\nextensions = {listed}\n',
-        encoding="utf-8",
-    )
-    assert _extensions.dormancy(tmp_path) == {}
-    assert _extensions.resolved_targets(tmp_path)["coverage"] == ("python",)
-    with registry.capture():
-        assert _extensions.mount_extensions(tmp_path) == _extensions.installed_set(
-            tmp_path
-        )
-    assert set(stack) < set(_extensions.installed_set(tmp_path))
 
 
 def test_the_watcher_fails_a_cancellation_nobody_took_over() -> None:
@@ -142,33 +118,6 @@ def test_e2e_and_scale_place_declared_variables(
     env = _scale._environment(root)  # pyright: ignore[reportPrivateUsage]
     assert env["ACME_HOME"] == f"{root.parent}/acme"
     assert "VIRTUAL_ENV" not in env
-
-
-def test_the_loop_s_dev_wheels_hold_conan_cpp_nanobind_and_python() -> None:
-    from livery.workshop._composition import closure
-    from livery.workshop._extensions import installed_declaration, installed_set
-    from workshop_installed import skip_unless_installed
-
-    skip_unless_installed("cmake", "conan", "nanobind", *installed_set(ROOT))
-    templates = {member.name: member.template for member in _e2e.LOOP_MEMBERS}
-    assert templates["loop-echo"] == "python-library"
-    assert templates["loop-cpp"] == "cpp-package"
-    assert templates["loop-native"] == "nanobind-module"
-
-    stack = _e2e.loop_stack()
-    closed = closure(stack, installed_declaration)
-    assert "nanobind" in stack
-    assert "cpp" not in stack
-    assert {"conan", "cpp", "python", "nanobind"} <= set(closed)
-
-    devs = _e2e.dev_members(ROOT, stack)
-    for member_path in (
-        "extensions/conan",
-        "extensions/cpp",
-        "extensions/nanobind",
-        "extensions/python",
-    ):
-        assert member_path in devs
 
 
 def test_the_loop_probes_its_conan_member_through_conan_s_registry(

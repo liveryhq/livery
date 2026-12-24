@@ -609,6 +609,21 @@ def build_repository_graph(
                     if harnesses is not None
                     else (),
                 )
+                graph_edges.append(
+                    GraphEdge(
+                        node_id(pkg.path, PART_TESTS),
+                        node_id(sub_owner_id, PART_SOURCE),
+                        "inner",
+                    )
+                )
+                if sub_owner_id in iface_set:
+                    graph_edges.append(
+                        GraphEdge(
+                            node_id(pkg.path, PART_TESTS),
+                            node_id(sub_owner_id, PART_INTERFACE),
+                            "inner",
+                        )
+                    )
                 for s_edge in sub.edges:
                     _add_edge(
                         sub_owner_id, _resolve_target_owner(s_edge.target), s_edge.kind
@@ -659,6 +674,84 @@ def build_repository_graph(
         subtarget_patterns=compiled_sub_pats,
         subtarget_dirs=compiled_sub_dirs,
     )
+
+
+def unit_test_reach(graph: RepositoryGraph, package: Package | None) -> frozenset[str]:
+    """Graph nodes readable by *package*'s unit tests (or all nodes for root suite).
+
+    For the workspace root suite (``package is None`` or ``package.path == "tests"``),
+    returns ``graph.nodes`` (callers still forbid ``.vscode/**`` and checkout writes).
+    For a member package, includes the package's own parts and sub-targets, the root
+    ``.:config`` node, and the ``source``/``interface``/``config``/``tests``/
+    ``test-harness`` parts (plus self-contained sub-targets) of reached dependencies.
+    """
+    from livery.workshop._packages import WORKSPACE_TESTS
+
+    if package is None or package.path == WORKSPACE_TESTS:
+        return graph.nodes
+    member_paths = {pkg.path for pkg in graph.packages}
+    raw_reach = graph.reach(node_id(package.path, PART_TESTS), purpose="test")
+    allowed: set[str] = set(raw_reach)
+    allowed.add(node_id(".", PART_CONFIG))
+    allowed_parts = (
+        PART_SOURCE,
+        PART_INTERFACE,
+        PART_CONFIG,
+        PART_TESTS,
+        PART_TEST_HARNESS,
+    )
+
+    def _pkg_owner(owner: str) -> str:
+        cur = owner
+        if cur in member_paths:
+            return cur
+        while "/" in cur:
+            cur = cur.rsplit("/", 1)[0]
+            if cur in member_paths:
+                return cur
+        return ""
+
+    reached_pkgs: set[str] = {package.path}
+    for nid in raw_reach:
+        owner, sep, part = nid.rpartition(":")
+        if not sep or owner == "." or part not in allowed_parts:
+            continue
+        resolved = _pkg_owner(owner)
+        if resolved:
+            reached_pkgs.add(resolved)
+
+    sub_edges: dict[str, set[str]] = {}
+    for edge in graph.edges:
+        if edge.kind in ("inner", "enclosing", "harness"):
+            continue
+        src_owner = edge.source.rpartition(":")[0]
+        dst_owner = edge.target.rpartition(":")[0]
+        if dst_owner == "." or dst_owner == src_owner:
+            continue
+        dst_pkg = _pkg_owner(dst_owner)
+        if dst_pkg:
+            sub_edges.setdefault(src_owner, set()).add(dst_pkg)
+
+    own_prefix = f"{package.path}/"
+    dep_prefixes = tuple(f"{p}/" for p in reached_pkgs if p != package.path)
+    for nid in graph.nodes:
+        owner, sep, part = nid.rpartition(":")
+        if not sep or owner == ".":
+            continue
+        if owner == package.path or owner.startswith(own_prefix):
+            allowed.add(nid)
+            continue
+        if owner in reached_pkgs and part in allowed_parts:
+            allowed.add(nid)
+            continue
+        if (
+            dep_prefixes
+            and part in allowed_parts
+            and owner.startswith(dep_prefixes)
+            and sub_edges.get(owner, set()) <= reached_pkgs
+        ):
+            allowed.add(nid)
+    return frozenset(allowed)
 
 
 # --- Root attribution (lock closures, package deltas, and destination owners) ---

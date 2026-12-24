@@ -1004,7 +1004,7 @@ def test_phase_s6_scale_benchmarks_and_storage_audit(
     # ------------------------------------------------------------------
     # Row 1: refs/workshop-local/proved-local size + orphan sweep
     # ------------------------------------------------------------------
-    _proved.sweep_proved_store(LIVE_ROOT, remote=False, dry_run=False)
+    _proved.sweep_proved_store(LIVE_ROOT, remote=False, dry_run=True)
     live_proved_files, live_proved_bytes = _ref_tree_stats(LIVE_ROOT, _proved.LOCAL.ref)
     if live_proved_files > 0 and live_proved_bytes >= 30 * _MB:
         # In read-only .git sandboxes where sweep_proved_store cannot update the

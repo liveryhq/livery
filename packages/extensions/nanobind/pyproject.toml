@@ -52,6 +52,11 @@ test = [
     "livery-extensions-workflow>=0.7.0,<0.8.0a0",
 ]
 
+[dependency-groups]
+test = [
+    "livery-extensions-docs",
+]
+
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 

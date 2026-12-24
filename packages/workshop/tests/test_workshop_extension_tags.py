@@ -15,7 +15,6 @@ import pytest
 from livery.footman import Failed
 from livery.workshop import _extensions, _tasks
 from livery.workshop._declaration import (
-    TAG_PATTERN,
     DeclarationError,
     declaration_meta,
     read,
@@ -99,24 +98,6 @@ def test_duplicate_tags_refused(package: Path) -> None:
         read("dup", "tag_test_ext")
     with pytest.raises(DeclarationError, match="more than once"):
         declaration_meta("dup", "tag_test_ext")
-
-
-def test_all_official_extensions_have_valid_core_tags() -> None:
-    import tomllib
-
-    repo_root = Path(__file__).resolve().parents[3]
-    files = sorted((repo_root / "packages/extensions").glob("*/src/**/extension.toml"))
-    assert len(files) >= 30
-    for path in files:
-        data = tomllib.loads(path.read_text("utf-8"))
-        tags = data.get("extension", {}).get("tags", [])
-        assert tags, f"{path} must declare non-empty [extension] tags"
-        assert len(tags) == len(set(tags)), f"{path} has duplicate tags"
-        for tag in tags:
-            assert TAG_PATTERN.match(tag), f"{path} has invalid tag {tag!r}"
-            assert tag in CORE_TAGS, (
-                f"official extension {path} uses non-core tag {tag!r}"
-            )
 
 
 def _fake_entry(name: str, module: str, dist_name: str) -> Any:

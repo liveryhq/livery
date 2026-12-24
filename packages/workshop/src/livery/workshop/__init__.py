@@ -276,6 +276,9 @@ if TYPE_CHECKING:
     from livery.workshop._diagnostics import record_diagnostic as record_diagnostic
     from livery.workshop._env_tasks import START_PATH_VARIABLE as START_PATH_VARIABLE
     from livery.workshop._examples import is_example as is_example
+    from livery.workshop._extensions import (
+        HIDDEN_DISTS_VARIABLE as HIDDEN_DISTS_VARIABLE,
+    )
     from livery.workshop._extensions import SELF as SELF
     from livery.workshop._extensions import contributions_for as contributions_for
     from livery.workshop._extensions import declaration as declaration
@@ -394,6 +397,7 @@ if TYPE_CHECKING:
     from livery.workshop._graph import node_id as node_id
     from livery.workshop._graph import order_topologically as order_topologically
     from livery.workshop._graph import parse_lock_closures as parse_lock_closures
+    from livery.workshop._graph import unit_test_reach as unit_test_reach
     from livery.workshop._influence import Changes as Changes
     from livery.workshop._invoke import run_batched as run_batched
     from livery.workshop._isolated import (
@@ -857,6 +861,7 @@ __all__ = [
     "GRAPH_PART_RULES",
     "GRAPH_PIECE_DIGESTERS",
     "GRAPH_SUBTARGETS",
+    "HIDDEN_DISTS_VARIABLE",
     "HUMAN",
     "ISOLATED_PUBLISH",
     "JOB_BUILT_MEMBERS",
@@ -1274,6 +1279,7 @@ __all__ = [
     "tracked_repo_paths",
     "trigger_runs",
     "undeployed",
+    "unit_test_reach",
     "unjudged",
     "unrecorded_fallback_fingerprint",
     "unrecorded_fallback_mode",
@@ -1359,6 +1365,7 @@ _EXPORTS: dict[str, str] = {
     "GRAPH_PART_RULES": "livery.workshop._queries",
     "GRAPH_PIECE_DIGESTERS": "livery.workshop._queries",
     "GRAPH_SUBTARGETS": "livery.workshop._queries",
+    "HIDDEN_DISTS_VARIABLE": "livery.workshop._extensions",
     "ISOLATED_PUBLISH": "livery.workshop._queries",
     "IsolatedPublisher": "livery.workshop._queries",
     "ItemReadSet": "livery.workshop._footprint",
@@ -1748,6 +1755,7 @@ _EXPORTS: dict[str, str] = {
     "tool_receipts": "livery.workshop._tools",
     "trigger_runs": "livery.workshop._ci_tasks",
     "undeployed": "livery.workshop._tools",
+    "unit_test_reach": "livery.workshop._graph",
     "unjudged": "livery.workshop._contract",
     "unrecorded_fallback_fingerprint": "livery.workshop._proved",
     "unrecorded_fallback_mode": "livery.workshop._proved",

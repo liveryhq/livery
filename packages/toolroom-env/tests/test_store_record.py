@@ -23,8 +23,6 @@ from livery.toolroom.env import (
     schema,
 )
 
-ROOT = Path(__file__).resolve().parents[3]
-RECORDS = ROOT / "packages" / "toolroom-registry" / "records"
 SHA = "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
 
 
@@ -583,7 +581,6 @@ def test_the_schema_names_the_three_lines_and_exports(tmp_path: Path) -> None:
     assert "provenance" in shape["$defs"]["Version"]["properties"]
     export_schema(tmp_path / "record.schema.json")
     assert json.loads((tmp_path / "record.schema.json").read_text("utf-8")) == shape
-    assert json.loads((RECORDS / "record.schema.json").read_text("utf-8")) == shape
 
 
 def test_rename_verify_origins_and_release_metadata_round_trip_and_validate(
@@ -994,34 +991,3 @@ def test_multi_component_artifacts_and_internal_executables_round_trip() -> None
             layout=Layout(entry_points=("bin/rustc",), paths=("bin",)),
             deltas=(RecordDelta(1, "1.0.0", artifacts={"linux-x64": bin_art}),),
         )
-
-
-# --- this repository's records ------------------------------------------------
-
-
-def test_every_host_of_every_version_of_every_record_resolves_whole() -> None:
-    if not RECORDS.is_dir():
-        pytest.skip("the checked-in records are a checkout fact")
-    from livery.toolroom.env import records_in
-
-    paths = records_in(RECORDS)
-    names = [path.stem for path in paths]
-    assert {"bun", "eclint", "git", "prek", "tea", "ty", "uv"} <= set(names)
-    for name, path in zip(names, paths, strict=True):
-        record = Record.load(path)
-        assert record.versions, name
-        for version in record.versions:
-            for host in record.hosts_of(version):
-                deployment = resolve(record, version, host)
-                assert deployment.url and deployment.sha256, (name, version, host)
-                if record.kind == "download" and not deployment.entry_points:
-                    # Reached through env alone: nothing on PATH, nothing run.
-                    assert deployment.env and not deployment.paths, (name, version)
-                    continue
-                assert deployment.paths, (name, version, host)
-                if deployment.file:
-                    assert deployment.file in deployment.entry_points, (
-                        name,
-                        version,
-                        host,
-                    )

@@ -1022,21 +1022,12 @@ def test_a_src_at_the_workspace_root_refuses_naming_the_move(tmp_path: Path) -> 
         verify_workspace(tmp_path)
 
 
-def test_live_monorepo_models_test_edges_without_cycles_and_accepts_manifestless(
+def test_models_test_edges_without_cycles_and_accepts_manifestless(
     tmp_path: Path,
 ) -> None:
-    """Live graph carries footman/git test edges acyclically; manifestless passes."""
+    """Test/tool edges stay acyclic in the graph and manifestless packages pass."""
     from livery.workshop._graph import build_repository_graph, order_topologically
     from livery.workshop._packages import Edge
-
-    repo_root = Path(__file__).resolve().parents[3]
-    live_tuple = discover_packages(repo_root)
-    live_pkgs = {p.path: p for p in live_tuple}
-    footman_edges = {(e.path, e.kind) for e in live_pkgs["packages/footman"].depends}
-    git_edges = {(e.path, e.kind) for e in live_pkgs["packages/git"].depends}
-    assert ("packages/toolroom", "test") in footman_edges
-    assert ("packages/footman", "test") in git_edges
-    assert build_repository_graph(repo_root, live_tuple).cycles() == ()
 
     # Manifestless package with [[depends]] test/tool edges is accepted cleanly.
     for name, body in (
@@ -1052,6 +1043,8 @@ def test_live_monorepo_models_test_edges_without_cycles_and_accepts_manifestless
         d.mkdir(parents=True)
         (d / "workshop.toml").write_text(body, encoding="utf-8")
     verify_workspace(tmp_path)
+    syn_pkgs = discover_packages(tmp_path)
+    assert build_repository_graph(tmp_path, syn_pkgs).cycles() == ()
 
     # Topological order uses runtime/build edges alone (ignoring mutual test edge).
     a = Package(

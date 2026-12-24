@@ -35,14 +35,6 @@ def _git(cwd: Path, *args: str) -> str:
 
 def test_observer_and_proved_produce_identical_dir_digests(tmp_path: Path) -> None:
     """_observer._dir_digest delegates to dir_listing_digest with identical digests."""
-    repo_root = Path(__file__).resolve().parents[4]
-    scikit_rel = "packages/extensions/scikit-build-core/src/livery/extensions/scikit"
-    for rel in (".", "packages/tools-site", scikit_rel):
-        if (repo_root / rel).is_dir():
-            assert _observer._dir_digest(repo_root, rel) == dir_listing_digest(
-                repo_root, rel
-            )
-
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -220,9 +212,11 @@ def test_mid_test_file_mutation_marks_unrecorded(tmp_path: Path) -> None:
         pytest_args=("-o", "addopts="),
         max_workers=1,
     )
-    assert outcome.verdict == "green", outcome.stdout + outcome.stderr
+    assert outcome.verdict == "red", outcome.stdout + outcome.stderr
+    assert "data.txt" in outcome.stderr
     assert outcome.read_set is not None
     assert outcome.read_set.unrecorded is True
+    assert "data.txt" in outcome.read_set.writes
 
     # Also test stat mismatch in collect_raw_reads (e.g., external modification
     # or deletion before hashing) and differing stats across two processes.

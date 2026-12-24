@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 
 from livery.footman import Failed
-from workshop_installed import skip_unless_installed
 
 
 def _plugin(monkeypatch: pytest.MonkeyPatch, declared: object) -> None:
@@ -45,17 +44,6 @@ def test_a_plugins_tools_come_from_its_data_module(
 
     _plugin(monkeypatch, ("docker?", "tea@!windows"))
     assert plugin_tools(tmp_path) == {"acme": ("docker?", "tea@!windows")}
-
-
-def test_this_repository_takes_docker_from_the_forge_plugin() -> None:
-    from livery.workshop._tools import plugin_tools, requirements
-
-    skip_unless_installed("docs")
-
-    root = Path(__file__).resolve().parents[3]
-    assert plugin_tools(root)["livery.forge"] == ("docker?",)
-    docker = [r for r in requirements(root) if r.name == "docker"]
-    assert [(r.site, r.optional) for r in docker] == [("plugin livery.forge", True)]
 
 
 def test_footman_and_the_workshop_share_one_scan(

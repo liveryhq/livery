@@ -1,10 +1,4 @@
-"""Workspace-wide conformance invariants over installed extensions and builtins.
-
-Kept separate from the synthetic unit suite in ``test_workshop_conformance.py``
-so probing every installed extension's declarations, templates, and import
-hooks does not widen the unit suite's narrowing read-set across all extension
-packages.
-"""
+"""Workspace-wide conformance invariants over installed extensions and builtins."""
 
 from __future__ import annotations
 
@@ -14,7 +8,6 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from livery.workshop.testing import CLAUSES, Subject, builtin_subject, judge
-from workshop_installed import skip_unless_installed
 
 
 def test_every_installed_extension_passes_the_declaration_clauses() -> None:
@@ -26,8 +19,6 @@ def test_every_installed_extension_passes_the_declaration_clauses() -> None:
             for entry in installed_entry_points("workshop.extensions")
         }
     )
-    # Every extension ships in a distribution of its own, and a run of
-    # the workshop's wheel alone installs none.
     if not packages:
         pytest.skip("no extension is installed here")
     clauses = {
@@ -49,8 +40,6 @@ def test_every_installed_extension_passes_the_declaration_clauses() -> None:
         clause for clause in CLAUSES if clause.name == "references-register-nothing"
     ]
     subjects = [Subject(package) for package in packages]
-    # Run the in-process clauses first so declaration/phase caches warm on the
-    # main thread, then run each extension's subprocess import probe in parallel.
     found = [
         str(violation)
         for subject in subjects
@@ -65,8 +54,6 @@ def test_every_installed_extension_passes_the_declaration_clauses() -> None:
 
 
 def test_every_template_here_composes() -> None:
-    # conan's C++ templates list cmake.
-    skip_unless_installed("cmake", "conan", "nanobind")
     from livery.footman import installed_entry_points
     from livery.workshop._extensions import extension_package
     from livery.workshop._scaffolding import available_templates
@@ -88,7 +75,6 @@ def test_every_template_here_composes() -> None:
         "python-library",
         "workshop-extension",
     }
-    # Each template's declarer is a subject, so the clause judges every one.
     assert {extension_package(t.extension) for t in templates.values()} <= set(subjects)
     (clause,) = [item for item in CLAUSES if item.name == "template-composes"]
     found = [
@@ -101,10 +87,6 @@ def test_the_builtin_steps_pass_every_clause() -> None:
     from livery.workshop._extensions import composes_per_package, installed_extensions
 
     subject = builtin_subject()
-    # A package that lists nothing, and one listing each installed
-    # extension that composes something in a package: each ships in a
-    # distribution of its own, such as cmake, conan, cpp, nanobind and
-    # python, and a run of the workshop's wheel alone installs none.
     composing = {
         (name,) for name in installed_extensions() if composes_per_package(name)
     }
@@ -117,7 +99,4 @@ def test_the_builtin_steps_pass_every_clause() -> None:
         "layering.base-imports-no-extension",
         "layering.sibling-references",
     }
-    # The base's workshop-extension template lists python, which the
-    # template-composes clause reads to show the template composes.
-    skip_unless_installed("python")
     assert judge(subject) == []

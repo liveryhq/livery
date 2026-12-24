@@ -13,8 +13,6 @@ import livery.toolroom.tools as tools
 from livery.workshop import Package, PhaseContext, Query, answer
 from livery.workshop import _steps as registry
 
-ROOT = Path(__file__).resolve().parents[4]
-
 CONTRACT = (
     "[workspace]\n"
     'name = "acme"\n'
@@ -281,13 +279,6 @@ def test_the_file_names_a_member_s_directory_only_while_it_holds_python(
         "tasks.py",
     ]
     assert "packages/thing/tests," not in no_tests["mypy"]["mypy_path"].split()
-
-
-def test_this_repository_s_configuration_is_what_a_bare_mypy_reads() -> None:
-    written = _read(ROOT / "mypy.ini")
-    assert "packages/extensions/mypy/src," in written["mypy"]["mypy_path"].split()
-    assert "[tool.mypy]" not in (ROOT / "pyproject.toml").read_text()
-    assert ".mypy_cache" not in (ROOT / ".gitignore").read_text()
 
 
 def test_sparse_checkout_narrows_to_materialized_paths(

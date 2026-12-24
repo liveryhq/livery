@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -94,7 +94,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
+    { name = "pycparser", marker = "(python_full_version < '3.15' and implementation_name != 'PyPy') or (implementation_name != 'PyPy' and platform_python_implementation != 'PyPy')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -760,7 +760,6 @@ wheels = [
 name = "livery"
 version = "0.0.1"
 source = { virtual = "." }
-default-groups = ["dev", "docs"]
 
 [package.dev-dependencies]
 dev = [
@@ -1051,6 +1050,7 @@ dependencies = [
 [package.optional-dependencies]
 test = [
     { name = "livery-toolroom-env" },
+    { name = "livery-toolroom-registry" },
 ]
 
 [package.metadata]
@@ -1058,6 +1058,7 @@ requires-dist = [
     { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-toolroom-env", marker = "extra == 'test'", editable = "packages/toolroom-env" },
+    { name = "livery-toolroom-registry", marker = "extra == 'test'", editable = "packages/toolroom-registry" },
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
@@ -1126,6 +1127,13 @@ test = [
     { name = "livery-git" },
 ]
 
+[package.dev-dependencies]
+test = [
+    { name = "livery-extensions-cmake" },
+    { name = "livery-extensions-nanobind" },
+    { name = "livery-extensions-rust" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-cpp", editable = "packages/extensions/cpp" },
@@ -1138,6 +1146,13 @@ requires-dist = [
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
+
+[package.metadata.requires-dev]
+test = [
+    { name = "livery-extensions-cmake", editable = "packages/extensions/cmake" },
+    { name = "livery-extensions-nanobind", editable = "packages/extensions/nanobind" },
+    { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
+]
 
 [[package]]
 name = "livery-extensions-coverage"
@@ -1156,13 +1171,23 @@ dev = [
 ]
 test = [
     { name = "livery-extensions-conan" },
+    { name = "livery-extensions-pytest" },
     { name = "livery-extensions-python" },
     { name = "livery-forge" },
+]
+
+[package.dev-dependencies]
+test = [
+    { name = "livery-extensions-astro" },
+    { name = "livery-extensions-cmake" },
+    { name = "livery-extensions-docs" },
+    { name = "livery-extensions-nanobind" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-conan", marker = "extra == 'test'", editable = "packages/extensions/conan" },
+    { name = "livery-extensions-pytest", marker = "extra == 'test'", editable = "packages/extensions/pytest" },
     { name = "livery-extensions-python", marker = "extra == 'test'", editable = "packages/extensions/python" },
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-forge", marker = "extra == 'test'", editable = "packages/forge" },
@@ -1172,6 +1197,14 @@ requires-dist = [
     { name = "types-pygments", marker = "extra == 'dev'" },
 ]
 provides-extras = ["dev", "test"]
+
+[package.metadata.requires-dev]
+test = [
+    { name = "livery-extensions-astro", editable = "packages/extensions/astro" },
+    { name = "livery-extensions-cmake", editable = "packages/extensions/cmake" },
+    { name = "livery-extensions-docs", editable = "packages/extensions/docs" },
+    { name = "livery-extensions-nanobind", editable = "packages/extensions/nanobind" },
+]
 
 [[package]]
 name = "livery-extensions-cpp"
@@ -1186,12 +1219,24 @@ test = [
     { name = "livery-footman" },
 ]
 
+[package.dev-dependencies]
+test = [
+    { name = "livery-extensions-conan" },
+    { name = "livery-extensions-python" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "livery-footman", marker = "extra == 'test'", editable = "packages/footman" },
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
+
+[package.metadata.requires-dev]
+test = [
+    { name = "livery-extensions-conan", editable = "packages/extensions/conan" },
+    { name = "livery-extensions-python", editable = "packages/extensions/python" },
+]
 
 [[package]]
 name = "livery-extensions-docs"
@@ -1211,6 +1256,12 @@ test = [
     { name = "livery-forge" },
 ]
 
+[package.dev-dependencies]
+test = [
+    { name = "livery-extensions-mkdocstrings" },
+    { name = "livery-extensions-pages" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-coverage", marker = "extra == 'test'", editable = "packages/extensions/coverage" },
@@ -1222,6 +1273,12 @@ requires-dist = [
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
+
+[package.metadata.requires-dev]
+test = [
+    { name = "livery-extensions-mkdocstrings", editable = "packages/extensions/mkdocstrings" },
+    { name = "livery-extensions-pages", editable = "packages/extensions/pages" },
+]
 
 [[package]]
 name = "livery-extensions-issues"
@@ -1347,6 +1404,11 @@ test = [
     { name = "livery-toolroom-env" },
 ]
 
+[package.dev-dependencies]
+test = [
+    { name = "livery-extensions-docs" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-conan", editable = "packages/extensions/conan" },
@@ -1361,6 +1423,9 @@ requires-dist = [
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
+
+[package.metadata.requires-dev]
+test = [{ name = "livery-extensions-docs", editable = "packages/extensions/docs" }]
 
 [[package]]
 name = "livery-extensions-nextest"
@@ -1380,6 +1445,7 @@ test = [
     { name = "livery-extensions-python" },
     { name = "livery-extensions-rustfmt" },
     { name = "livery-toolroom-env" },
+    { name = "livery-toolroom-registry" },
 ]
 
 [package.metadata]
@@ -1392,6 +1458,7 @@ requires-dist = [
     { name = "livery-extensions-rustfmt", marker = "extra == 'test'", editable = "packages/extensions/rustfmt" },
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-toolroom-env", marker = "extra == 'test'", editable = "packages/toolroom-env" },
+    { name = "livery-toolroom-registry", marker = "extra == 'test'", editable = "packages/toolroom-registry" },
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
@@ -1510,6 +1577,13 @@ test = [
     { name = "livery-strongroom" },
 ]
 
+[package.dev-dependencies]
+test = [
+    { name = "livery-extensions-conan" },
+    { name = "livery-extensions-nanobind" },
+    { name = "livery-extensions-pytest" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-workflow", marker = "extra == 'test'", editable = "packages/extensions/workflow" },
@@ -1521,6 +1595,13 @@ requires-dist = [
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
+
+[package.metadata.requires-dev]
+test = [
+    { name = "livery-extensions-conan", editable = "packages/extensions/conan" },
+    { name = "livery-extensions-nanobind", editable = "packages/extensions/nanobind" },
+    { name = "livery-extensions-pytest", editable = "packages/extensions/pytest" },
+]
 
 [[package]]
 name = "livery-extensions-queue"
@@ -1609,6 +1690,7 @@ test = [
     { name = "livery-extensions-workflow" },
     { name = "livery-forge" },
     { name = "livery-git" },
+    { name = "livery-toolroom-registry" },
 ]
 
 [package.metadata]
@@ -1620,6 +1702,7 @@ requires-dist = [
     { name = "livery-forge", marker = "extra == 'test'", editable = "packages/forge" },
     { name = "livery-git", marker = "extra == 'test'", editable = "packages/git" },
     { name = "livery-toolroom-env", editable = "packages/toolroom-env" },
+    { name = "livery-toolroom-registry", marker = "extra == 'test'", editable = "packages/toolroom-registry" },
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
@@ -1637,6 +1720,7 @@ dependencies = [
 [package.optional-dependencies]
 test = [
     { name = "livery-toolroom-env" },
+    { name = "livery-toolroom-registry" },
 ]
 
 [package.metadata]
@@ -1644,6 +1728,7 @@ requires-dist = [
     { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-toolroom-env", marker = "extra == 'test'", editable = "packages/toolroom-env" },
+    { name = "livery-toolroom-registry", marker = "extra == 'test'", editable = "packages/toolroom-registry" },
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
@@ -1765,6 +1850,15 @@ test = [
     { name = "types-pyyaml" },
 ]
 
+[package.dev-dependencies]
+test = [
+    { name = "livery-extensions-issues" },
+    { name = "livery-extensions-nanobind" },
+    { name = "livery-extensions-python" },
+    { name = "livery-extensions-queue" },
+    { name = "livery-extensions-ruff" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "livery-footman", editable = "packages/footman" },
@@ -1778,6 +1872,15 @@ requires-dist = [
     { name = "types-pyyaml", marker = "extra == 'test'" },
 ]
 provides-extras = ["test"]
+
+[package.metadata.requires-dev]
+test = [
+    { name = "livery-extensions-issues", editable = "packages/extensions/issues" },
+    { name = "livery-extensions-nanobind", editable = "packages/extensions/nanobind" },
+    { name = "livery-extensions-python", editable = "packages/extensions/python" },
+    { name = "livery-extensions-queue", editable = "packages/extensions/queue" },
+    { name = "livery-extensions-ruff", editable = "packages/extensions/ruff" },
+]
 
 [[package]]
 name = "livery-footman"
@@ -1987,6 +2090,41 @@ sigstore = [
     { name = "sigstore" },
 ]
 
+[package.dev-dependencies]
+test = [
+    { name = "livery-extensions-astro" },
+    { name = "livery-extensions-basedpyright" },
+    { name = "livery-extensions-changelog" },
+    { name = "livery-extensions-clang-format" },
+    { name = "livery-extensions-clang-tidy" },
+    { name = "livery-extensions-clippy" },
+    { name = "livery-extensions-cloudflare" },
+    { name = "livery-extensions-cmake" },
+    { name = "livery-extensions-conan" },
+    { name = "livery-extensions-coverage" },
+    { name = "livery-extensions-cpp" },
+    { name = "livery-extensions-docs" },
+    { name = "livery-extensions-issues" },
+    { name = "livery-extensions-mkdocstrings" },
+    { name = "livery-extensions-mypy" },
+    { name = "livery-extensions-nanobind" },
+    { name = "livery-extensions-nextest" },
+    { name = "livery-extensions-pages" },
+    { name = "livery-extensions-pyrefly" },
+    { name = "livery-extensions-pytest" },
+    { name = "livery-extensions-python" },
+    { name = "livery-extensions-queue" },
+    { name = "livery-extensions-ruff" },
+    { name = "livery-extensions-rumdl" },
+    { name = "livery-extensions-rust" },
+    { name = "livery-extensions-rustfmt" },
+    { name = "livery-extensions-scikit-build-core" },
+    { name = "livery-extensions-ssh" },
+    { name = "livery-extensions-ty" },
+    { name = "livery-extensions-workflow" },
+    { name = "livery-toolroom-registry" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "livery-ci", editable = "packages/ci" },
@@ -2003,6 +2141,41 @@ requires-dist = [
     { name = "types-pyyaml", marker = "extra == 'dev'" },
 ]
 provides-extras = ["dev", "sigstore", "github-app"]
+
+[package.metadata.requires-dev]
+test = [
+    { name = "livery-extensions-astro", editable = "packages/extensions/astro" },
+    { name = "livery-extensions-basedpyright", editable = "packages/extensions/basedpyright" },
+    { name = "livery-extensions-changelog", editable = "packages/extensions/changelog" },
+    { name = "livery-extensions-clang-format", editable = "packages/extensions/clang-format" },
+    { name = "livery-extensions-clang-tidy", editable = "packages/extensions/clang-tidy" },
+    { name = "livery-extensions-clippy", editable = "packages/extensions/clippy" },
+    { name = "livery-extensions-cloudflare", editable = "packages/extensions/cloudflare" },
+    { name = "livery-extensions-cmake", editable = "packages/extensions/cmake" },
+    { name = "livery-extensions-conan", editable = "packages/extensions/conan" },
+    { name = "livery-extensions-coverage", editable = "packages/extensions/coverage" },
+    { name = "livery-extensions-cpp", editable = "packages/extensions/cpp" },
+    { name = "livery-extensions-docs", editable = "packages/extensions/docs" },
+    { name = "livery-extensions-issues", editable = "packages/extensions/issues" },
+    { name = "livery-extensions-mkdocstrings", editable = "packages/extensions/mkdocstrings" },
+    { name = "livery-extensions-mypy", editable = "packages/extensions/mypy" },
+    { name = "livery-extensions-nanobind", editable = "packages/extensions/nanobind" },
+    { name = "livery-extensions-nextest", editable = "packages/extensions/nextest" },
+    { name = "livery-extensions-pages", editable = "packages/extensions/pages" },
+    { name = "livery-extensions-pyrefly", editable = "packages/extensions/pyrefly" },
+    { name = "livery-extensions-pytest", editable = "packages/extensions/pytest" },
+    { name = "livery-extensions-python", editable = "packages/extensions/python" },
+    { name = "livery-extensions-queue", editable = "packages/extensions/queue" },
+    { name = "livery-extensions-ruff", editable = "packages/extensions/ruff" },
+    { name = "livery-extensions-rumdl", editable = "packages/extensions/rumdl" },
+    { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
+    { name = "livery-extensions-rustfmt", editable = "packages/extensions/rustfmt" },
+    { name = "livery-extensions-scikit-build-core", editable = "packages/extensions/scikit-build-core" },
+    { name = "livery-extensions-ssh", editable = "packages/extensions/ssh" },
+    { name = "livery-extensions-ty", editable = "packages/extensions/ty" },
+    { name = "livery-extensions-workflow", editable = "packages/extensions/workflow" },
+    { name = "livery-toolroom-registry", editable = "packages/toolroom-registry" },
+]
 
 [[package]]
 name = "livery-workshop-e2e"
@@ -2021,15 +2194,33 @@ dependencies = [
 [package.optional-dependencies]
 test = [
     { name = "livery-extensions-conan" },
+    { name = "livery-extensions-nanobind" },
+    { name = "livery-extensions-python" },
     { name = "livery-extensions-queue" },
     { name = "livery-strongroom" },
+    { name = "livery-toolroom-registry" },
     { name = "pyyaml" },
     { name = "types-pyyaml" },
+]
+
+[package.dev-dependencies]
+test = [
+    { name = "livery-extensions-basedpyright" },
+    { name = "livery-extensions-changelog" },
+    { name = "livery-extensions-cmake" },
+    { name = "livery-extensions-coverage" },
+    { name = "livery-extensions-issues" },
+    { name = "livery-extensions-mkdocstrings" },
+    { name = "livery-extensions-pytest" },
+    { name = "livery-extensions-ruff" },
+    { name = "livery-extensions-workflow" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-conan", marker = "extra == 'test'", editable = "packages/extensions/conan" },
+    { name = "livery-extensions-nanobind", marker = "extra == 'test'", editable = "packages/extensions/nanobind" },
+    { name = "livery-extensions-python", marker = "extra == 'test'", editable = "packages/extensions/python" },
     { name = "livery-extensions-queue", marker = "extra == 'test'", editable = "packages/extensions/queue" },
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-forge", editable = "packages/forge" },
@@ -2038,11 +2229,25 @@ requires-dist = [
     { name = "livery-strongroom", marker = "extra == 'test'", editable = "packages/strongroom" },
     { name = "livery-toolroom", editable = "packages/toolroom" },
     { name = "livery-toolroom-env", editable = "packages/toolroom-env" },
+    { name = "livery-toolroom-registry", marker = "extra == 'test'", editable = "packages/toolroom-registry" },
     { name = "livery-workshop", editable = "packages/workshop" },
     { name = "pyyaml", marker = "extra == 'test'", specifier = ">=6.0.3" },
     { name = "types-pyyaml", marker = "extra == 'test'" },
 ]
 provides-extras = ["test"]
+
+[package.metadata.requires-dev]
+test = [
+    { name = "livery-extensions-basedpyright", editable = "packages/extensions/basedpyright" },
+    { name = "livery-extensions-changelog", editable = "packages/extensions/changelog" },
+    { name = "livery-extensions-cmake", editable = "packages/extensions/cmake" },
+    { name = "livery-extensions-coverage", editable = "packages/extensions/coverage" },
+    { name = "livery-extensions-issues", editable = "packages/extensions/issues" },
+    { name = "livery-extensions-mkdocstrings", editable = "packages/extensions/mkdocstrings" },
+    { name = "livery-extensions-pytest", editable = "packages/extensions/pytest" },
+    { name = "livery-extensions-ruff", editable = "packages/extensions/ruff" },
+    { name = "livery-extensions-workflow", editable = "packages/extensions/workflow" },
+]
 
 [[package]]
 name = "markdown"

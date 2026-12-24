@@ -568,6 +568,10 @@ def test_runner_config_pieces_and_run_items_edge_branches(
     )
 
     class _GraphWithSub:
+        nodes: frozenset[str] = frozenset()
+        edges: tuple[object, ...] = ()
+        packages: tuple[Package, ...] = ()
+
         def reach(self, _seed: str, *, purpose: str = "test") -> frozenset[str]:
             del purpose
             return frozenset(

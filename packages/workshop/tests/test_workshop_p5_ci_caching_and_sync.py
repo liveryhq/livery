@@ -9,11 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from workshop_installed import skip_unless_installed
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _write_pkg_extension(
@@ -377,121 +374,6 @@ def test_prune_uv_cache_editables_keeps_pypi_wheels_and_avoids_ci_flag(
     ci_cache_prepare(sweep_tools=False)
     assert uv_calls == [("cache", "prune")]
     assert "--ci" not in uv_calls[0]
-
-
-def test_repo_ci_yml_satisfies_phase_p5_contracts_and_subset_hash_invariance(
-    tmp_path: Path,
-) -> None:
-    """Generated repository ci.yml meets every Phase P5 caching contract."""
-    skip_unless_installed("docs", "astro", "workflow", "coverage")
-    from livery.toolroom.env import CACHE_DIRS, Lock
-    from livery.workshop._ci_generate import _subset_lock_hash, generate
-    from livery.workshop._extensions import declaration, register_jobs
-    from workshop_docs_declared import jobs_restored
-
-    with jobs_restored():
-        for ext_name in ("docs", "workflow", "coverage"):
-            decl = declaration(ext_name)
-            if decl is not None and decl.additions.jobs:
-                register_jobs(ext_name, decl.additions.jobs)
-        rendered = generate(REPO_ROOT)
-    ci_text = rendered[".github/workflows/ci.yml"]
-    doc = yaml.safe_load(ci_text)
-
-    # 1. PR concurrency cancellation groups by PR number or ref.
-    assert doc["concurrency"] == {
-        "group": "ci-${{ (github.event.pull_request.number || github.ref) }}",
-        "cancel-in-progress": True,
-    }
-
-    # 2. Zero raw actions/cache@; PR/queue jobs never run actions/cache/save.
-    assert "uses: actions/cache@" not in ci_text
-    assert "${{ runner.temp }}/footman/toolroom/tools" not in ci_text
-    for job_name, job in doc["jobs"].items():
-        for step in job["steps"]:
-            uses = str(step.get("uses", ""))
-            assert not uses.startswith("actions/cache/save@"), (
-                f"PR/queue job {job_name} must not save caches"
-            )
-
-    # 3. Standalone warm-cache.yml warms all [ci] runners on lockfile changes.
-    warm_doc = yaml.safe_load(rendered[".github/workflows/warm-cache.yml"])
-    warm = warm_doc["jobs"]["warm-cache"]
-    assert [entry["os"] for entry in warm["strategy"]["matrix"]["include"]] == [
-        "ubuntu-latest",
-        "macos-latest",
-        "windows-latest",
-    ]
-    assert any(s.get("run") == "fm ci.cache.prepare" for s in warm["steps"])
-
-    # 4. Folded PR docs cache restore inside static has rolling docs-* restore-keys.
-    static_steps = doc["jobs"]["static"]["steps"]
-    zensical_restore = next(
-        s
-        for s in static_steps
-        if str(s.get("uses", "")).startswith("actions/cache/restore@")
-        and s.get("with", {}).get("path") == ".workshop/.cache/zensical"
-    )
-    assert zensical_restore["with"]["key"] == (
-        "docs-${{ runner.os }}-${{ runner.arch }}"
-        "-${{ hashFiles('uv.lock') }}-${{ github.sha }}"
-    )
-    assert zensical_restore["with"]["restore-keys"] == (
-        "docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}-"
-    )
-
-    # 5. Control-plane jobs omit toolroom cache and set WORKSHOP_SKIP_TOOLS=1.
-    for cp in ("plan", "gate"):
-        cp_steps = doc["jobs"][cp]["steps"]
-        assert not any(
-            "footman/toolroom" in str(s.get("with", {}).get("path", ""))
-            for s in cp_steps
-        )
-        enter = next(s for s in cp_steps if s.get("name") == "Enter the workspace")
-        assert str(enter["env"]["WORKSHOP_SKIP_TOOLS"]) == "1"
-    govern_doc = yaml.safe_load(rendered[".github/workflows/govern.yml"])
-    assert not any(
-        "actions/cache" in str(s.get("uses", ""))
-        for s in govern_doc["jobs"]["govern"]["steps"]
-    )
-
-    # 6. Per-target Build -> Publish site workflows use subset tool cache for node.
-    expected_store_paths = [
-        f"${{{{ runner.temp }}}}/footman/toolroom/{name}" for name in CACHE_DIRS
-    ]
-    for wf_name in (
-        ".github/workflows/deploy-extensions-site.yml",
-        ".github/workflows/deploy-tools-site.yml",
-        ".github/workflows/deploy-website.yml",
-    ):
-        wf_doc = yaml.safe_load(rendered[wf_name])
-        steps = wf_doc["jobs"]["build"]["steps"]
-        enter = next(s for s in steps if s.get("name") == "Enter the workspace")
-        assert enter["env"]["WORKSHOP_SYNC_TOOLS"] == "node"
-        assert str(enter["env"]["WORKSHOP_SKIP_NATIVE_SYNC"]) == "1"
-        tool_step = next(
-            s
-            for s in steps
-            if str(s.get("uses", "")).startswith("actions/cache/restore@")
-            and "footman/toolroom" in str(s.get("with", {}).get("path", ""))
-        )
-        assert tool_step["with"]["path"].strip().splitlines() == expected_store_paths
-        assert tool_step["with"]["key"].startswith(
-            "tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-"
-        )
-
-    # 7. Subset hash is invariant to unrelated toolroom.lock entries.
-    lock = Lock.load(REPO_ROOT / "toolroom.lock")
-    base_node_hash = _subset_lock_hash(lock, ("node",))
-    mutated_tools = dict(lock.tools)
-    from dataclasses import replace
-
-    mutated_tools["ruff"] = replace(mutated_tools["ruff"], version="99.99.99")
-    mutated_lock = Lock(hosts=lock.hosts, tools=mutated_tools)
-    assert _subset_lock_hash(mutated_lock, ("node",)) == base_node_hash
-    mutated_tools["node"] = replace(mutated_tools["node"], version="99.99.99")
-    changed_lock = Lock(hosts=lock.hosts, tools=mutated_tools)
-    assert _subset_lock_hash(changed_lock, ("node",)) != base_node_hash
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX setup.sh smoke test")

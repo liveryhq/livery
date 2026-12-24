@@ -205,6 +205,14 @@ def test_governance_manifest_contract_workflow_and_diff_explanations(
         _governance.offline_forge(tmp_path)
     monkeypatch.undo()
 
+    monkeypatch.setattr(
+        _governance, "load_contract", lambda _p: {"forge": {"kind": "github"}}
+    )
+    offline = _governance.offline_forge(tmp_path)
+    with pytest.raises(Failed, match="offline_forge attempted a network call"):
+        offline.whoami()
+    monkeypatch.undo()
+
     assert _governance._repo_dir_pattern("https://example.com/x") == ""
     assert _governance._repo_dir_pattern("../outside") == ""
     assert _governance._repo_dir_pattern("tools/records") == "/tools/records/"

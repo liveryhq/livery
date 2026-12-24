@@ -387,13 +387,6 @@ def test_two_owners_declaring_one_key_refuse_naming_both(
         _contract_keys.declarations.cache_clear()
 
 
-def test_every_contract_of_this_repository_loads() -> None:
-    skip_unless_installed("docs")
-    root = Path(__file__).resolve().parents[3]
-    for path in _contract.contract_paths(root):
-        _contract.load_contract(path)
-
-
 def test_an_underscore_key_refuses_naming_the_kebab_spelling_and_the_fix() -> None:
     message = _refusal(
         lambda: _contract.parse_contract(

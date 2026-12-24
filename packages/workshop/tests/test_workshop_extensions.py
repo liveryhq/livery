@@ -10,9 +10,6 @@ from livery.workshop import extension_names, workspace_root
 from livery.workshop._extensions import mount_extensions
 from workshop_installed import skip_unless_installed
 
-ROOT = Path(__file__).resolve().parents[3]
-
-
 # The refusals first.
 
 
@@ -138,41 +135,6 @@ def test_a_branded_builtin_extension_is_the_apps_to_mount(
 
 
 # Then the walk.
-
-
-def test_this_workspace_lists_its_extensions_and_never_the_base() -> None:
-    from workshop_installed import skip_unless_installed
-
-    assert workspace_root(ROOT / "packages") == ROOT
-    # docs is in the set through mkdocstrings' declaration.
-    skip_unless_installed("mkdocstrings")
-    # The installed set, in composition order: the root's set, docs
-    # through mkdocstrings among it, and python, which the packages' sets
-    # hold.
-    assert extension_names(ROOT) == (
-        "agents",
-        "astro",
-        "basedpyright",
-        "changelog",
-        "clang-format",
-        "clang-tidy",
-        "cloudflare",
-        "coverage",
-        "docs",
-        "mkdocstrings",
-        "mypy",
-        "observatory",
-        "pages",
-        "pyrefly",
-        "pytest",
-        "python",
-        "queue",
-        "ruff",
-        "toolroom-registry",
-        "ty",
-        "workflow",
-        "issues",
-    )
 
 
 def test_outside_a_workspace_there_are_no_extensions(tmp_path: Path) -> None:

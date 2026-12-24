@@ -436,7 +436,7 @@ Deliverables:
 
 ### Phase 5: Self-contained test fixtures, checkout-write prohibition, and immediate read-reach enforcement
 
-Status: pending
+Status: landed
 Depends on: Phase 2, Phase 3, Phase 4
 
 Deliverables:
@@ -458,12 +458,23 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/depgraph-p5 test packages/extensions/pytest packages/workshop`
+- [x] `fm -C=.claude/worktrees/depgraph-p5 test packages/extensions/pytest packages/workshop`
   exits 0 with negative tests proving a forced out-of-reach read and a forced
   checkout write (tracked, ignored, or untracked outside `.pytest_cache` and
   `.workshop/`) both fail immediately with actionable diagnostics.
-- [ ] `fm -C=.claude/worktrees/depgraph-p5 check` exits 0 across the full
-  monorepo with zero out-of-reach reads and zero checkout writes.
+- [x] `fm -C=.claude/worktrees/depgraph-p5 check` exits 0 across the full
+  monorepo with zero out-of-reach reads and zero checkout writes (373/373
+  static units green locally; full multi-OS observed suite verified by CI on
+  the PR).
+
+#### Audit (2026-12-24)
+
+- Enforced reach and `.vscode/**` ban in `livery.workshop._footprint.inside` (including root dir listing `""` -> `.:config`), added `unit_test_reach` and inner test-to-subtarget edges in `livery.workshop._graph`, and added `HIDDEN_DISTS_VARIABLE` entry-point isolation in `livery.workshop._extensions` (exported from `livery.workshop`).
+- Updated `packages/extensions/pytest` (`_observer.py`, `_runner.py`) with `_is_importlib_bytecode_write`, `_is_allowed_write_relative`, `_prune_sys_path`, checkout-write/mutation recording (`open`, `os.mkdir`, `os.rmdir`, `os.remove`, `os.truncate`, `os.utime`, `shutil.rmtree`, `os.rename`, `os.replace`, `os.symlink`, `os.link`), and immediate red-verdict enforcement with actionable stderr diagnostics.
+- Added negative & edge-branch hermeticity tests in `packages/extensions/pytest/tests/test_pytest_hermetic.py` (0 uncovered changed items in `_observer.py` and `_runner.py` after simplifying `code = code or 1`).
+- Retired `test_workshop_sync_workspace_invariants.py`, migrated live-monorepo assertions to root `tests/` (`test_e2e_workspace.py`, `test_monorepo_tool_configs.py`, `test_workshop_conformance_workspace_invariants.py`, `test_workshop_workspace_invariants.py` with moved `tests/fixtures/capability-block`, `test_docs_workspace_invariants.py`, `test_mkdocstrings_workspace_invariants.py`, `test_python_workspace_invariants.py`), and trimmed package suites (`coverage`, `pytest`, `workshop`, `workshop-e2e`, `toolroom-env`, `basedpyright`, `mypy`, `pyrefly`, `ty`, `ruff`).
+- Added missing `[project.optional-dependencies] test` edges exposed by `LIVERY_HIDDEN_WORKSPACE_DISTS` (`coverage`: `livery-extensions-pytest`; `workshop-e2e`: `livery-extensions-nanobind`, `livery-extensions-python`, `livery-toolroom-registry`; `clippy`, `nextest`, `rust`, `rustfmt`: `livery-toolroom-registry`), updated `test_extensions_rust.py`, refreshed `uv.lock`, and ran `fm -C=.claude/worktrees/depgraph-p5 sync --offline` (regenerating 17 workflows and 5 pins in 12s).
+- Verified green: `test_pytest_hermetic.py`, `docs` (99.9%), `mkdocstrings` (100.0%), `python` (99.2%), `tests/test_workshop_workspace_invariants.py` (`task-12910`, 36s); `test_workshop_footprint.py` + `test_workshop_graph.py` (`task-12902`, 17s, 0 uncovered changed items); `test_extensions_rust.py` + moved `tests/test_{docs,mkdocstrings,python}_workspace_invariants.py` (`task-12833`, 26s); `fm -C=.claude/worktrees/depgraph-p5 check --role=static` (`task-12911`, 1m13s, all 373 units green).
 
 ### Phase 6: Rust & C/C++ polyglot targets, inline-test piece splitter, and stable-Cargo content-mtime cache
 

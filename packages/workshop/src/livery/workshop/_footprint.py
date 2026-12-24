@@ -723,6 +723,13 @@ def inside(
     violations: list[str] = []
     for raw_path in sorted(checked):
         norm = normalize_relpath(raw_path)
+        if norm == ".vscode" or norm.startswith(".vscode/"):
+            violations.append(norm)
+            continue
+        if not norm:
+            if ".:config" not in reach_nodes:
+                violations.append(".")
+            continue
         owner = locate(norm)
         if owner is None or owner not in reach_nodes:
             violations.append(norm)

@@ -58,6 +58,45 @@ sigstore = ["sigstore>=3.0"]
 # (attached automatically when [forge.identity.*] declares source = "app").
 github-app = ["livery-forge[github-app]>=0.16.0,<0.17.0a0"]
 
+[dependency-groups]
+# Optional workspace extensions exercised by integration tests in tests/ via
+# skip_unless_installed(...). Declared as PEP 735 dependency-groups so the
+# workspace test graph grants test-reach without embedding Wave-2 extensions
+# in livery-workshop's Wave-1 wheel metadata.
+test = [
+    "livery-extensions-astro",
+    "livery-extensions-basedpyright",
+    "livery-extensions-changelog",
+    "livery-extensions-clang-format",
+    "livery-extensions-clang-tidy",
+    "livery-extensions-clippy",
+    "livery-extensions-cloudflare",
+    "livery-extensions-cmake",
+    "livery-extensions-conan",
+    "livery-extensions-coverage",
+    "livery-extensions-cpp",
+    "livery-extensions-docs",
+    "livery-extensions-issues",
+    "livery-extensions-mkdocstrings",
+    "livery-extensions-mypy",
+    "livery-extensions-nanobind",
+    "livery-extensions-nextest",
+    "livery-extensions-pages",
+    "livery-extensions-pyrefly",
+    "livery-extensions-pytest",
+    "livery-extensions-python",
+    "livery-extensions-queue",
+    "livery-extensions-ruff",
+    "livery-extensions-rumdl",
+    "livery-extensions-rust",
+    "livery-extensions-rustfmt",
+    "livery-extensions-scikit-build-core",
+    "livery-extensions-ssh",
+    "livery-extensions-ty",
+    "livery-extensions-workflow",
+    "livery-toolroom-registry",
+]
+
 [project.entry-points."footman.tasks"]
 "livery.workshop" = "livery.workshop._mount"
 

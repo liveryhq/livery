@@ -39,7 +39,16 @@ dev = ["types-pygments"]
 test = [
     "livery-forge>=0.16.0,<0.17.0a0",
     "livery-extensions-conan>=0.3.0,<0.4.0a0",
+    "livery-extensions-pytest>=0.8.0,<0.9.0a0",
     "livery-extensions-python>=0.7.0,<0.8.0a0",
+]
+
+[dependency-groups]
+test = [
+    "livery-extensions-astro",
+    "livery-extensions-cmake",
+    "livery-extensions-docs",
+    "livery-extensions-nanobind",
 ]
 
 [project.urls]
