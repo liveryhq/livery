@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated
 
-from livery.footman import doc, fail, group, prog
+from livery.footman import doc, dry_run, fail, group, prog
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -291,3 +291,36 @@ def tools_restub(
         return
     for line in lines:
         print(line)
+
+
+@tools.task(name="drop", expose="always", rehearse=True)
+def tools_drop(
+    all_: Annotated[
+        bool,
+        doc("also drop delegated graphs, uv, npm, and dotnet caches"),
+    ] = False,
+) -> tuple[str, ...]:
+    """Unseal and remove the machine's cached tool store, views, indexes, and locks.
+
+    Tears down the shared strongroom store and its sealed read-only tool
+    views under the runner's data directory, plus this workspace's tool
+    receipts when invoked inside a checkout, so the next `sync` rebuilds
+    cleanly. Pass `--all` to also remove delegated `graphs`, `uv`, `npm`,
+    and `dotnet` caches; named toolenvs under `envs/` stay intact. Pass
+    global `--dry-run` to report what would be dropped without removing
+    anything.
+    """
+    from livery.workshop._extensions import workspace_root
+    from livery.workshop._tools import clear_tool_caches, store_home
+
+    is_dry = dry_run()
+    home = store_home()
+    removed = home.drop(all=all_, dry_run=is_dry)
+    if not is_dry:
+        clear_tool_caches(workspace_root())
+    if removed:
+        verb = "would drop" if is_dry else "dropped"
+        print(f"  toolroom: {verb} {', '.join(removed)} under {home.root}")
+    else:
+        print(f"  toolroom: nothing to drop under {home.root}")
+    return removed

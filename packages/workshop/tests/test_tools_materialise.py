@@ -1315,3 +1315,48 @@ def test_tools_current_catches_deployment_drift_and_write_lock_propagates_exclud
     graph_drifted.save(_tools.lock_path(root))
     why_graph = _reconcile.tools_current(root)
     assert why_graph.startswith("ruff: DRIFT: the graph of 0.16.0")
+
+
+def test_toolroom_drop_skips_reconcile_and_clears_home_and_receipts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from livery.toolroom.env import Home
+    from livery.workshop import _reconcile
+
+    assert _reconcile.apply(tmp_path, "toolroom.drop", {}) is False
+
+    home = Home(tmp_path / "home")
+    ws = tmp_path / "ws"
+    receipts = _tools.receipts_dir(ws)
+    receipts.mkdir(parents=True)
+    (receipts / "ruff.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(_tools, "store_home", lambda: home)
+    monkeypatch.setattr(
+        "livery.workshop._extensions.workspace_root", lambda start=None: ws
+    )
+    dry_flag = {"on": True}
+    monkeypatch.setattr(_tool_tasks, "dry_run", lambda: dry_flag["on"])
+
+    assert _tool_tasks.tools_drop() == ()
+    assert "nothing to drop" in capsys.readouterr().out
+    assert receipts.is_dir()
+
+    home.open_store().close()
+    home.uv.mkdir(parents=True, exist_ok=True)
+    (home.uv / "m").write_bytes(b"1")
+
+    assert _tool_tasks.tools_drop() == ("store",)
+    assert "would drop store" in capsys.readouterr().out
+    assert home.store.is_dir() and receipts.is_dir()
+
+    dry_flag["on"] = False
+    assert _tool_tasks.tools_drop() == ("store",)
+    assert "dropped store" in capsys.readouterr().out
+    assert not home.store.exists() and not receipts.exists() and home.uv.is_dir()
+
+    assert _tool_tasks.tools_drop(all_=True) == ("uv",)
+    assert "dropped uv" in capsys.readouterr().out
+    assert not home.uv.exists()

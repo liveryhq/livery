@@ -252,3 +252,64 @@ def test_remote_packed_source_fetch_local_and_http(tmp_path: Path) -> None:
     assert LocalTierBackend(origin_dir).capabilities.list_prefix is True
     origin.close()
     origin_dict.close()
+
+
+def test_store_drop_unseals_views_and_store_and_handles_edges(tmp_path: Path) -> None:
+    from livery.strongroom import ViewRecord, _rungs
+
+    assert Store.drop(tmp_path / "absent") is False
+
+    # Prepare a small directory with a subdir blob and an executable.
+    src_dir = tmp_path / "src"
+    (src_dir / "bin").mkdir(parents=True)
+    exe = src_dir / "bin" / "tool"
+    exe.write_bytes(b"#!/bin/sh\necho hi\n")
+    exe.chmod(0o755)
+    (src_dir / "README").write_bytes(b"hello")
+
+    st1 = Store.create(tmp_path / "st1")
+    tree = st1.collect(src_dir)
+    tree_d = tree.digest()
+    v1 = tmp_path / "v1"
+    v_gone = tmp_path / "v_gone"
+    st1.view(tree_d, v1, writable=False)
+    st1.view(tree_d, v_gone, writable=False)
+    _rungs.remove_tree(v_gone)
+    assert not v_gone.exists()
+
+    # Corrupt view record is skipped; unowned directory is left untouched.
+    unowned = tmp_path / "unowned"
+    unowned.mkdir()
+    (st1._views_dir / "corrupt.cbor").write_bytes(b"\xff")
+    fake_rec = ViewRecord(
+        id="fake-id",
+        at=str(unowned),
+        tree=tree_d,
+        writable=False,
+        entries=(),
+    )
+    (st1._views_dir / "fake-id.cbor").write_bytes(fake_rec.encode())
+    st1.close()
+
+    assert Store.drop(tmp_path / "st1") is True
+    assert not (tmp_path / "st1").exists()
+    assert not v1.exists()
+    assert unowned.is_dir()
+
+    # views=False leaves tracked view intact; dropping the view directly unseals it.
+    st2 = Store.create(tmp_path / "st2")
+    tree2 = st2.collect(src_dir)
+    v2 = tmp_path / "v2"
+    st2.view(tree2.digest(), v2, writable=False)
+    st2.close()
+    assert Store.drop(tmp_path / "st2", views=False) is True
+    assert not (tmp_path / "st2").exists()
+    assert v2.is_dir()
+    assert Store.drop(v2) is True
+    assert not v2.exists()
+
+    # Dropping a plain file removes it cleanly.
+    plain = tmp_path / "plain.bin"
+    plain.write_bytes(b"x")
+    assert Store.drop(plain) is True
+    assert not plain.exists()

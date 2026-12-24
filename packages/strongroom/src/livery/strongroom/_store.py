@@ -8,6 +8,7 @@ single `_PID_ALIVE` probe permitted by `lint.no-kill-zero`.
 from __future__ import annotations
 
 import builtins
+import contextlib
 import ctypes
 import io
 import os
@@ -658,6 +659,38 @@ class Store:
             clock=clock,
             auto_seal=auto_seal,
         )
+
+    @classmethod
+    def drop(cls, root: Path, *, views: bool = True) -> bool:
+        """Unseal and remove a store or view tree at *root* and its tracked views.
+
+        Returns `True` when *root* existed and was removed, or `False` when *root*
+        was already absent. When *views* is `True`, external views recorded under
+        `root / "index" / "views"` whose `.strongroom-view` marker matches the
+        recorded view id are unsealed and removed first. Read-only `0o444` files and
+        `0o555` directories are made writable on demand.
+        """
+        from livery.strongroom import _rungs, _v2_views
+
+        if not root.exists() and not root.is_symlink():
+            return False
+        if views and root.is_dir() and not root.is_symlink():
+            views_dir = root / "index" / _VIEWS_INDEX_DIR
+            if views_dir.is_dir():
+                for record_path in sorted(views_dir.glob("*.cbor")):
+                    try:
+                        rec = ViewRecord.decode(read_bytes_retry(record_path))
+                    except (OSError, FormatError, cbor.CodecError):
+                        continue
+                    at_path = Path(rec.at)
+                    if at_path.exists() or at_path.is_symlink():
+                        with contextlib.suppress(OSError, FormatError):
+                            _v2_views.drop_view(at_path, rec.id)
+        if root.is_symlink() or root.is_file():
+            _rungs.remove(root)
+        else:
+            _rungs.remove_tree(root)
+        return True
 
     # ---- Object operations ----
 

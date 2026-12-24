@@ -53,3 +53,8 @@ module-name = "livery.toolroom.env"
 # loads; nothing here imports footman.
 [project.entry-points."footman.doctors"]
 "livery.toolroom.env" = "livery.toolroom.env._doctor:doctor"
+
+# The store's sweeper: reclaim unreachable objects from the machine's
+# tool store under `fm janitor` and the daily collector child.
+[project.entry-points."footman.sweepers"]
+"livery.toolroom.env" = "livery.toolroom.env._sweep:sweep"

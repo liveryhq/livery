@@ -804,3 +804,28 @@ def test_cli_lock_honours_exclude_newer_flag_and_config(
         == 0
     )
     assert Lock.load(proj / LOCK_FILE).tools["demo"].version == "2.0.0"
+
+
+def test_cli_drop_dry_run_default_all_and_empty(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home_dir = tmp_path / "home"
+    home = Home(home_dir)
+    assert _cli.main(["--home", str(home_dir), "drop"]) == 0
+    assert "nothing to drop" in capsys.readouterr().out
+
+    home.open_store().close()
+    home.uv.mkdir(parents=True, exist_ok=True)
+    (home.uv / "m").write_bytes(b"1")
+
+    assert _cli.main(["--home", str(home_dir), "drop", "--dry-run"]) == 0
+    assert "would drop store" in capsys.readouterr().out
+    assert home.store.is_dir()
+
+    assert _cli.main(["--home", str(home_dir), "drop"]) == 0
+    assert "dropped store" in capsys.readouterr().out
+    assert not home.store.exists() and home.uv.is_dir()
+
+    assert _cli.main(["--home", str(home_dir), "drop", "--all"]) == 0
+    assert "dropped uv" in capsys.readouterr().out
+    assert not home.uv.exists()

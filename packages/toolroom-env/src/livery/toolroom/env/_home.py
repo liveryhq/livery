@@ -13,10 +13,8 @@ Reach for [livery.toolroom.env.Home][] and its `open_store`.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
-import shutil
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -58,6 +56,9 @@ Excludes ``tools/`` (materialised views re-created offline from
 archive), ``locks/``, and ``envs/``.
 """
 
+_DROP_DIRS: tuple[str, ...] = ("store", "tools", "indexes", "locks")
+_DROP_ALL_DIRS: tuple[str, ...] = (*_DROP_DIRS, "graphs", "uv", "npm", "dotnet")
+
 TOOLS = "tools"
 """The namespace of installed tools: `tools/<name>@<version>` names the
 extracted archive's tree; write-once, so a version never changes under
@@ -87,19 +88,6 @@ def short_digest(value: Digest | str) -> str:
     if ":" in raw:
         _, _, raw = raw.partition(":")
     return raw[:12]
-
-
-def _rmtree_writable(path: Path) -> None:
-    """Remove *path*, relaxing read-only directory modes (such as ``0o555`` views)."""
-    if not path.exists():
-        return
-    with contextlib.suppress(OSError):
-        os.chmod(path, 0o700)
-    for dirpath, dirnames, _filenames in os.walk(path, topdown=True):
-        for name in dirnames:
-            with contextlib.suppress(OSError):
-                os.chmod(os.path.join(dirpath, name), 0o700)
-    shutil.rmtree(path, ignore_errors=True)
 
 
 @dataclass(frozen=True)
@@ -239,6 +227,29 @@ class Home:
             return self.locks / f"{name}@{version}-{short_digest(deployment)}.lock"
         return self.locks / f"{name}@{version}.lock"
 
+    def drop(self, *, all: bool = False, dry_run: bool = False) -> tuple[str, ...]:
+        """Unseal and remove cached store, tool view, index, and lock directories.
+
+        Pass `all=True` to also remove delegated `graphs`, `uv`, `npm`, and
+        `dotnet` caches. Pass `dry_run=True` to report which directories would
+        be removed without modifying disk. Named toolenvs under `self.envs` are
+        preserved.
+
+        Returns:
+            Names of subdirectories under `self.root` that existed (and were
+            removed unless `dry_run=True`).
+        """
+        names = _DROP_ALL_DIRS if all else _DROP_DIRS
+        removed: list[str] = []
+        for name in names:
+            target = self.root / name
+            if dry_run:
+                if target.exists() or target.is_symlink():
+                    removed.append(name)
+            elif Store.drop(target, views=False):
+                removed.append(name)
+        return tuple(removed)
+
     def open_store(
         self,
         *,
@@ -259,8 +270,8 @@ class Home:
         if (self.store / "strongroom.json").exists() or any(
             (self.store / "refs" / ns.name).is_dir() for ns in NAMESPACES
         ):
-            _rmtree_writable(self.store)
-            _rmtree_writable(self.tools)
+            Store.drop(self.store, views=False)
+            Store.drop(self.tools, views=False)
         if not (self.store / "strongroom.cbor").is_file():
             self.root.mkdir(parents=True, exist_ok=True)
             try:

@@ -724,6 +724,16 @@ def store_home() -> Home:
     return Home.under(data_dir())
 
 
+def clear_tool_caches(root: Path | None) -> None:
+    """Clear in-process catalogue caches and *root*'s tool receipts directory."""
+    from livery.strongroom import Store
+
+    _CATALOGUES.clear()
+    _LAYERED_CATALOGUES.clear()
+    if root is not None:
+        Store.drop(receipts_dir(root), views=False)
+
+
 def lock_path(root: Path) -> Path:
     """The lock's file, `toolroom.lock` at the root."""
     from livery.toolroom.env import LOCK_FILE
