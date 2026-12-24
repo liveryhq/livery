@@ -1030,12 +1030,21 @@ def _walk(subject: Package | Path, spec: QuerySpec, lookup: Lookup) -> tuple[str
             f"{spec.name} is a question about the workspace, which {spec.extension}"
             " declares at the workspace level; ask it with the workspace root"
         )
-    from livery.workshop._composition import OrderCycle, closure, order
+    from livery.workshop._composition import OrderCycle, closure, extension_set, order
     from livery.workshop._extensions import (
+        _DECLARATION,  # pyright: ignore[reportPrivateUsage]
+        _INSTALLED_DECLARATION,  # pyright: ignore[reportPrivateUsage]
         _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        declaration,
         installed_declaration,
     )
 
+    if (
+        lookup is _INSTALLED_DECLARATION
+        and installed_declaration is _INSTALLED_DECLARATION
+        and declaration is _DECLARATION
+    ):
+        return extension_set(subject) if subject.extensions else ()
     req_lookup = _requires_lookup() if lookup is installed_declaration else lookup
     members = closure(subject.extensions, req_lookup)
     try:
@@ -1148,12 +1157,23 @@ def _subject_scope(subject: Package | Path, lookup: Lookup) -> frozenset[str]:
         from livery.workshop._extensions import extension_names
 
         return frozenset(extension_names(subject))
-    from livery.workshop._composition import closure
+    if not subject.extensions:
+        return frozenset()
+    from livery.workshop._composition import closure, extension_set
     from livery.workshop._extensions import (
+        _DECLARATION,  # pyright: ignore[reportPrivateUsage]
+        _INSTALLED_DECLARATION,  # pyright: ignore[reportPrivateUsage]
         _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        declaration,
         installed_declaration,
     )
 
+    if (
+        lookup is _INSTALLED_DECLARATION
+        and installed_declaration is _INSTALLED_DECLARATION
+        and declaration is _DECLARATION
+    ):
+        return frozenset(extension_set(subject))
     req_lookup = _requires_lookup() if lookup is installed_declaration else lookup
     return frozenset(closure(subject.extensions, req_lookup))
 
@@ -1186,16 +1206,18 @@ def answers(
     if lookup is None:
         lookup = installed_declaration
     use_lightweight = lookup is installed_declaration
-    scope = _subject_scope(subject, lookup)
-    if query.owner:
-        scope = (
-            (scope | {query.owner}) if scope is not None else frozenset({query.owner})
-        )
-    spec = (
-        base_queries()[query.name]
-        if query.name in base_queries()
-        else query_spec(query.name, within=scope)
-    )
+    base = base_queries()
+    if query.name in base:
+        spec = base[query.name]
+    else:
+        scope = _subject_scope(subject, lookup)
+        if query.owner:
+            scope = (
+                (scope | {query.owner})
+                if scope is not None
+                else frozenset({query.owner})
+            )
+        spec = query_spec(query.name, within=scope)
     found: dict[str, T] = {}
     for name in _walk(subject, spec, lookup):
         declared = (
@@ -1236,16 +1258,18 @@ def answer(
 
     if lookup is None:
         lookup = installed_declaration
-    scope = _subject_scope(subject, lookup)
-    if query.owner:
-        scope = (
-            (scope | {query.owner}) if scope is not None else frozenset({query.owner})
-        )
-    spec = (
-        base_queries()[query.name]
-        if query.name in base_queries()
-        else query_spec(query.name, within=scope)
-    )
+    base = base_queries()
+    if query.name in base:
+        spec = base[query.name]
+    else:
+        scope = _subject_scope(subject, lookup)
+        if query.owner:
+            scope = (
+                (scope | {query.owner})
+                if scope is not None
+                else frozenset({query.owner})
+            )
+        spec = query_spec(query.name, within=scope)
     found = answers(subject, query, lookup=lookup)
     if not found and spec.default is not None:
         return cast("T", spec.default)

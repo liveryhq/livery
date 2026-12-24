@@ -192,8 +192,18 @@ def _facts(root: Path, everything: tuple[Trigger, ...] | None = None) -> dict[st
     workshop_config_repo = (
         f"{forge_cfg.owner}/{CONFIG_REPO}" if forge_cfg is not None else ""
     )
+    from livery.footman import Failed
+    from livery.workshop._triggers import schedule
+
+    scheduled_entries: tuple[Any, ...] | None = None
+    if (root / "workshop.toml").is_file():
+        try:
+            scheduled_entries = schedule(root)
+        except (Failed, OSError, ValueError):
+            scheduled_entries = ()
     return {
         "root": root,
+        "_scheduled": scheduled_entries,
         "package_roots": pkg_roots,
         "deep_packages": deep_packages,
         "forge_kind": forge_kind,
@@ -919,6 +929,8 @@ def _job_tool_scope(
     trigger: Trigger,
     job: Job,
     joins: Sequence[tuple[Trigger, Job]],
+    *,
+    scheduled: tuple[Any, ...] | None = None,
 ) -> tuple[Literal["full", "subset", "none"], tuple[str, ...], str, bool | None]:
     """Derive ``(tool_cache, tool_subset, tool_subset_hash, skip_native_sync)``."""
     if job.host_only or job.isolated:
@@ -946,7 +958,13 @@ def _job_tool_scope(
 
     trigger_names = {trigger.name, *(other.name for other, _ in joins)}
     entries: tuple[Entry, ...] = ()
-    if root is not None and (root / "workshop.toml").is_file():
+    if scheduled is not None:
+        entries = tuple(
+            entry
+            for entry in scheduled
+            if entry.job == job.name and entry.trigger in trigger_names
+        )
+    elif root is not None and (root / "workshop.toml").is_file():
         try:
             entries = tuple(
                 entry
@@ -3462,7 +3480,7 @@ def _compile_destination_workflow(
     def _build_steps(job: Job) -> list[Step]:
         out_path = job.paths[0] if job.paths else (trigger.pages_path or "site")
         tool_mode, tool_subset, tool_hash, skip_native = _job_tool_scope(
-            root_path, trigger, job, ()
+            root_path, trigger, job, (), scheduled=facts.get("_scheduled")
         )
         steps: list[Step] = [
             _checkout_step(facts, fetch=job.fetch or "full"),
@@ -3889,7 +3907,7 @@ def _compile_single_job(
         if apt is not None:
             steps.append(apt)
         tool_mode, tool_subset, tool_hash, skip_native = _job_tool_scope(
-            root_path, trigger, job, joins
+            root_path, trigger, job, joins, scheduled=facts.get("_scheduled")
         )
         steps.extend(
             _standard_cache_steps(
@@ -4242,19 +4260,21 @@ def generate(root: Path) -> dict[str, str]:
     """Every generated CI file for *root*'s CI host, by path."""
     from livery.workshop._entry import entry_script
     from livery.workshop._isolated import isolated_pin_files
+    from livery.workshop._packages import discover_packages_cache
     from livery.workshop._provenance import generated_header
 
     prog = footman.prog()
-    everything = emitted_triggers(root)
-    facts = _facts(root, everything)
-    host_kind = cast("CIHostKind", facts["ci_host"])
-    header = generated_header("#")
-    spec = build_pipeline_spec(
-        facts, prog, everything, host_kind=host_kind, header=header
-    )
-    files = backend(host_kind).render(spec)
-    files["setup.sh"] = header + entry_script(root)
-    files.update(isolated_pin_files(root, everything, header=header))
+    with discover_packages_cache():
+        everything = emitted_triggers(root)
+        facts = _facts(root, everything)
+        host_kind = cast("CIHostKind", facts["ci_host"])
+        header = generated_header("#")
+        spec = build_pipeline_spec(
+            facts, prog, everything, host_kind=host_kind, header=header
+        )
+        files = backend(host_kind).render(spec)
+        files["setup.sh"] = header + entry_script(root)
+        files.update(isolated_pin_files(root, everything, header=header))
     return files
 
 

@@ -60,7 +60,7 @@ def _js_floor(spec: str) -> str:
 
 def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
     """Extract workspace sibling edges from *package*'s ``package.json``."""
-    from livery.workshop import ManifestEdge, raw_packages
+    from livery.workshop import ManifestEdge, is_sparse_checkout, raw_packages
 
     data = _read_package_json(package.root, package.directory)
     if not data:
@@ -70,6 +70,9 @@ def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
     except ValueError:
         return ()
 
+    sparse = (package.root / "workshop.toml").is_file() and is_sparse_checkout(
+        package.root
+    )
     by_name: dict[str, Package] = {}
     by_dir: dict[Path, Package] = {}
     for sib in siblings:
@@ -79,10 +82,11 @@ def manifest_edges(package: Package) -> tuple[ManifestEdge, ...]:
         by_dir[sib_dir] = sib
         if sib.name:
             by_name[sib.name] = sib
-        sib_data = _read_package_json(package.root, sib.directory)
-        pkg_name = sib_data.get("name")
-        if isinstance(pkg_name, str) and pkg_name.strip():
-            by_name[pkg_name.strip()] = sib
+        if (sib.directory / "package.json").is_file() or sparse:
+            sib_data = _read_package_json(package.root, sib.directory)
+            pkg_name = sib_data.get("name")
+            if isinstance(pkg_name, str) and pkg_name.strip():
+                by_name[pkg_name.strip()] = sib
 
     section_kinds = (
         ("dependencies", "runtime"),

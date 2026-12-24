@@ -306,16 +306,20 @@ def _cached_member_depth(
 @contextmanager
 def _workspace_scan_cache(root: Path) -> Generator[_WorkspaceScan]:
     """Reuse one workspace scan across every `classify` call in this block."""
+    from livery.workshop._packages import discover_packages_cache
+
     current = _SCAN_CACHE.get()
     if current is not None and current.root == root:
-        yield current
+        with discover_packages_cache():
+            yield current
         return
-    scan = _scan_workspace(root)
-    token = _SCAN_CACHE.set(scan)
-    try:
-        yield scan
-    finally:
-        _SCAN_CACHE.reset(token)
+    with discover_packages_cache():
+        scan = _scan_workspace(root)
+        token = _SCAN_CACHE.set(scan)
+        try:
+            yield scan
+        finally:
+            _SCAN_CACHE.reset(token)
 
 
 def _computed(root: Path, relative: Path) -> Provenance | None:
@@ -398,13 +402,15 @@ def emitted_paths(root: Path) -> frozenset[str]:
         codeowners_file,
         governance_manifest_file,
     )
+    from livery.workshop._packages import discover_packages_cache
 
-    generated = set(generate(root))
-    owners = codeowners_file(root)
-    if owners is not None:
-        generated.add(owners.path)
-    if governance_manifest_file(root) is not None:
-        generated.add(GOVERNANCE_MANIFEST)
+    with discover_packages_cache():
+        generated = set(generate(root))
+        owners = codeowners_file(root)
+        if owners is not None:
+            generated.add(owners.path)
+        if governance_manifest_file(root) is not None:
+            generated.add(GOVERNANCE_MANIFEST)
     result = frozenset(generated)
     if scan is not None and scan.root == root:
         scan.emitted = result
@@ -857,47 +863,51 @@ def describe(root: Path, relative: Path) -> list[str]:
     from livery.workshop._influence import sets_of
     from livery.workshop._packages import (
         discover_packages,
+        discover_packages_cache,
         is_sparse_checkout,
         package_roots,
     )
     from livery.workshop._triggers import jobs_reading
 
-    has_pkg_dirs = any((root / r).is_dir() for r in package_roots(root))
-    packages = (
-        discover_packages(root) if (has_pkg_dirs or is_sparse_checkout(root)) else ()
-    )
-    posix = relative.as_posix()
-    unit, inside = unit_of(root, packages, posix)
-    lines = [f"  {posix}"]
-    if unit is not None:
-        category = category_of(unit, inside)
-        lines.append(f"    category: {category.name} ({category.supplier})")
-    with _workspace_scan_cache(root):
-        found = channel_of(root, relative)
-        answer = found.provenance if found is not None else classify(root, relative)
-        supplier = found.supplier if found is not None else "livery.workshop"
-        lines.append(f"    channel: {answer.channel} ({supplier})")
-        named = sorted(sets_of(root, posix, packages=packages))
-        if named:
-            lines.append(f"    sets: {', '.join(named)}")
-        lines.append(f"    source: {answer.source}")
-        lines.append(f"    edit: {answer.edit}")
-        from livery.workshop._steps import claimants, readers_of
+    with discover_packages_cache():
+        has_pkg_dirs = any((root / r).is_dir() for r in package_roots(root))
+        packages = (
+            discover_packages(root)
+            if (has_pkg_dirs or is_sparse_checkout(root))
+            else ()
+        )
+        posix = relative.as_posix()
+        unit, inside = unit_of(root, packages, posix)
+        lines = [f"  {posix}"]
+        if unit is not None:
+            category = category_of(unit, inside)
+            lines.append(f"    category: {category.name} ({category.supplier})")
+        with _workspace_scan_cache(root):
+            found = channel_of(root, relative)
+            answer = found.provenance if found is not None else classify(root, relative)
+            supplier = found.supplier if found is not None else "livery.workshop"
+            lines.append(f"    channel: {answer.channel} ({supplier})")
+            named = sorted(sets_of(root, posix, packages=packages))
+            if named:
+                lines.append(f"    sets: {', '.join(named)}")
+            lines.append(f"    source: {answer.source}")
+            lines.append(f"    edit: {answer.edit}")
+            from livery.workshop._steps import claimants, readers_of
 
-        claims = list(claimants(unit, inside)) if unit is not None else []
-        for step_name in readers_of(root, posix):
-            if step_name not in claims:
-                claims.append(step_name)
-        claims.sort()
-        claims.extend(jobs_reading(root, posix))
-        if claims:
-            lines.append(f"    claimed by: {', '.join(claims)}")
-        from livery.workshop._schema import judged_by
+            claims = list(claimants(unit, inside)) if unit is not None else []
+            for step_name in readers_of(root, posix):
+                if step_name not in claims:
+                    claims.append(step_name)
+            claims.sort()
+            claims.extend(jobs_reading(root, posix))
+            if claims:
+                lines.append(f"    claimed by: {', '.join(claims)}")
+            from livery.workshop._schema import judged_by
 
-        schema = judged_by(root, relative)
-        if schema:
-            lines.append(f"    {schema}")
-        lines.extend(f"    {line}" for line in owned_lines(root, relative))
+            schema = judged_by(root, relative)
+            if schema:
+                lines.append(f"    {schema}")
+            lines.extend(f"    {line}" for line in owned_lines(root, relative))
     return lines
 
 

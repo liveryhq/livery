@@ -195,11 +195,10 @@ def package_directories(
         return ()
     if is_package is None and (root / "workshop.toml").is_file():
         from livery.workshop._packages import (
-            _make_is_package,  # pyright: ignore[reportPrivateUsage]
-            _root_package_detectors,  # pyright: ignore[reportPrivateUsage]
+            _root_is_package_predicate,  # pyright: ignore[reportPrivateUsage]
         )
 
-        is_package = _make_is_package(_root_package_detectors(root))
+        is_package = _root_is_package_predicate(root)
     found: list[Path] = []
 
     def _walk(directory: Path) -> None:

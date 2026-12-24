@@ -1203,11 +1203,15 @@ def _root_declared_manifests(root: Path) -> tuple[str, ...]:
     return tuple(found)
 
 
-def _root_package_detectors(root: Path) -> dict[str, Callable[[Path], bool]]:
-    """Map each active root extension to its ``package.detect`` predicate."""
+_DetectorEntry = tuple[str, frozenset[str], Callable[[Path], bool]]
+
+
+def _root_detector_entries(root: Path) -> tuple[_DetectorEntry, ...]:
+    """Active root extensions answering ``package.detect`` with manifest hints."""
     if not (root / CONTRACT).is_file():
-        return {}
+        return ()
     from livery.workshop._extensions import (
+        _installed_meta,  # pyright: ignore[reportPrivateUsage]
         _installed_query_answers,  # pyright: ignore[reportPrivateUsage]
         root_set,
     )
@@ -1220,8 +1224,8 @@ def _root_package_detectors(root: Path) -> dict[str, Callable[[Path], bool]]:
 
     spec = base_queries().get(PACKAGE_DETECT.name)
     if spec is None:
-        return {}
-    detectors: dict[str, Callable[[Path], bool]] = {}
+        return ()
+    entries: list[_DetectorEntry] = []
     for ext in root_set(root):
         declared = _installed_query_answers(ext, PACKAGE_DETECT.name, spec)
         if declared is None:
@@ -1231,8 +1235,68 @@ def _root_package_detectors(root: Path) -> dict[str, Callable[[Path], bool]]:
             continue
         pred = _one_answer(ext, held, root, spec)
         if callable(pred):
-            detectors[ext] = cast("Callable[[Path], bool]", pred)
-    return detectors
+            meta = _installed_meta(ext)
+            manifests = frozenset(getattr(meta, "manifests", ()) or ())
+            entries.append((ext, manifests, cast("Callable[[Path], bool]", pred)))
+    return tuple(entries)
+
+
+def _root_package_detectors(root: Path) -> dict[str, Callable[[Path], bool]]:
+    """Map each active root extension to its ``package.detect`` predicate."""
+    return {ext: pred for ext, _manifests, pred in _root_detector_entries(root)}
+
+
+def _has_manifest_candidate(
+    directory: Path, present: frozenset[str], manifests: frozenset[str]
+) -> bool:
+    """Whether *directory* or an immediate ``PACKAGE_TREES`` child holds a manifest."""
+    if not manifests or (manifests & present):
+        return True
+    for tree in present & PACKAGE_TREES:
+        try:
+            with os.scandir(directory / tree) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False) and any(
+                        os.path.isfile(os.path.join(entry.path, name))
+                        for name in manifests
+                    ):
+                        return True
+        except OSError:
+            continue
+    return False
+
+
+def _make_is_package_entries(
+    entries: Sequence[_DetectorEntry], *, sparse: bool = False
+) -> Callable[[Path], bool] | None:
+    """Build a directory predicate from *entries*, prefiltering on disk manifests."""
+    if not entries:
+        return None
+    det_entries = tuple(entries)
+
+    def _is_pkg(directory: Path) -> bool:
+        if sparse or _ACTIVE_SPARSE_BLOBS.get() is not None:
+            return any(pred(directory) for _ext, _manifests, pred in det_entries)
+        try:
+            present = frozenset(os.listdir(directory))
+        except OSError:
+            present = frozenset()
+        return any(
+            pred(directory)
+            for _ext, manifests, pred in det_entries
+            if _has_manifest_candidate(directory, present, manifests)
+        )
+
+    return _is_pkg
+
+
+def _root_is_package_predicate(root: Path) -> Callable[[Path], bool] | None:
+    """Return the manifest-prefiltered ``is_package`` predicate for *root*."""
+    entries = _root_detector_entries(root)
+    if not entries:
+        return None
+    sparse = (root / CONTRACT).is_file() and is_sparse_checkout(root)
+    return _make_is_package_entries(entries, sparse=sparse)
 
 
 def _make_is_package(
@@ -1250,8 +1314,8 @@ def is_group(directory: Path, *, root: Path | None = None) -> bool:
     from livery.workshop._extensions import workspace_root
 
     ws_root = root if root is not None else workspace_root(directory)
-    detectors = _root_package_detectors(ws_root) if ws_root is not None else {}
-    return _roots.is_group(directory, is_package=_make_is_package(detectors))
+    is_pkg = _root_is_package_predicate(ws_root) if ws_root is not None else None
+    return _roots.is_group(directory, is_package=is_pkg)
 
 
 def sparse_file_bytes(root: Path, rel_path: str) -> bytes | None:
@@ -1283,7 +1347,9 @@ def package_file_bytes(root: Path, directory: Path, filename: str) -> bytes | No
             return path.read_bytes()
         except OSError:
             return None
-    if (root / CONTRACT).is_file() and is_sparse_checkout(root):
+    if _ACTIVE_SPARSE_BLOBS.get() is not None or (
+        (root / CONTRACT).is_file() and is_sparse_checkout(root)
+    ):
         try:
             rel = f"{directory.relative_to(root).as_posix()}/{filename}"
         except ValueError:
@@ -1794,9 +1860,22 @@ def _runtime_manifest_fallback_edges(
     return found
 
 
-_ACTIVE_RAW_PACKAGES: ContextVar[dict[Path, tuple[Package, ...]] | None] = ContextVar(
-    "_ACTIVE_RAW_PACKAGES", default=None
+_PackageCacheKey = tuple[Path, object, object]
+
+
+def _package_cache_key(root: Path) -> _PackageCacheKey:
+    """Build a cache key sensitive to patched extension declaration hooks."""
+    from livery.workshop import _extensions
+
+    return (root.resolve(), _extensions.installed_declaration, _extensions.declaration)
+
+
+_ACTIVE_RAW_PACKAGES: ContextVar[dict[_PackageCacheKey, tuple[Package, ...]] | None] = (
+    ContextVar("_ACTIVE_RAW_PACKAGES", default=None)
 )
+_ACTIVE_DISCOVERED_PACKAGES: ContextVar[
+    dict[_PackageCacheKey, tuple[Package, ...]] | None
+] = ContextVar("_ACTIVE_DISCOVERED_PACKAGES", default=None)
 
 
 @contextlib.contextmanager
@@ -1812,10 +1891,28 @@ def raw_packages_cache() -> Generator[None]:
         _ACTIVE_RAW_PACKAGES.reset(token)
 
 
+@contextlib.contextmanager
+def discover_packages_cache() -> Generator[None]:
+    """Memoize `discover_packages` and `raw_packages` for the duration of this scope."""
+    if _ACTIVE_DISCOVERED_PACKAGES.get() is not None:
+        with raw_packages_cache():
+            yield
+        return
+    token = _ACTIVE_DISCOVERED_PACKAGES.set({})
+    try:
+        with raw_packages_cache():
+            yield
+    finally:
+        _ACTIVE_DISCOVERED_PACKAGES.reset(token)
+
+
 def _derive_package_extensions(
     member: str,
     directory: Path,
     detectors: Mapping[str, Callable[[Path], bool]],
+    *,
+    detector_entries: Sequence[_DetectorEntry] | None = None,
+    sparse: bool = False,
 ) -> tuple[tuple[str, ...], str]:
     """Derive canonical extensions from *detectors*, refusing ambiguous claims."""
     from livery.workshop._composition import OrderCycle, canonical, closure
@@ -1825,7 +1922,23 @@ def _derive_package_extensions(
     )
     from livery.workshop._phases import PACKAGE_LEVEL, base_phases
 
-    claimed = [ext for ext, pred in detectors.items() if pred(directory)]
+    if (
+        detector_entries is not None
+        and not sparse
+        and _ACTIVE_SPARSE_BLOBS.get() is None
+    ):
+        try:
+            present = frozenset(os.listdir(directory))
+        except OSError:
+            present = frozenset()
+        claimed = [
+            ext
+            for ext, manifests, pred in detector_entries
+            if _has_manifest_candidate(directory, present, manifests)
+            and pred(directory)
+        ]
+    else:
+        claimed = [ext for ext, pred in detectors.items() if pred(directory)]
     if not claimed:
         return (), ""
     lookup = _requires_lookup()
@@ -1923,20 +2036,23 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
 
     from livery.workshop._contract import load_contract_text
 
-    resolved_root = root.resolve()
+    cache_key = _package_cache_key(root)
     active = _ACTIVE_RAW_PACKAGES.get()
-    if active is not None and resolved_root in active:
-        return active[resolved_root]
+    if active is not None and cache_key in active:
+        return active[cache_key]
 
     roots = package_roots(root)
     root_tests = _root_tests_table(root)
     root_selection = _validate_test_selection(".", root_tests.get("selection"))
-    detectors = _root_package_detectors(root)
+    sparse = (root / CONTRACT).is_file() and is_sparse_checkout(root)
+    detector_entries = _root_detector_entries(root)
+    detectors = {ext: pred for ext, _manifests, pred in detector_entries}
+    is_pkg = _make_is_package_entries(detector_entries, sparse=sparse)
     problems: list[str] = []
     packages: list[Package] = []
     disk_paths: set[str] = set()
     for directory in _roots.package_directories(
-        root, roots=roots, is_package=_make_is_package(detectors) or (lambda _p: False)
+        root, roots=roots, is_package=is_pkg or (lambda _p: False)
     ):
         pkg_path = directory.relative_to(root).as_posix()
         member = (
@@ -1952,7 +2068,13 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
         if "extensions" in contract:
             derived_exts: tuple[str, ...] | None = None
         else:
-            derived_exts, err = _derive_package_extensions(member, directory, detectors)
+            derived_exts, err = _derive_package_extensions(
+                member,
+                directory,
+                detectors,
+                detector_entries=detector_entries,
+                sparse=sparse,
+            )
             if err:
                 problems.append(err)
                 continue
@@ -1979,7 +2101,7 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
             continue
         packages.append(package)
 
-    if is_sparse_checkout(root):
+    if sparse:
         sparse_accepted, sparse_contracts, sparse_manifests, _nested = (
             sparse_head_packages(root, roots, detectors=detectors)
         )
@@ -2052,7 +2174,7 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
     packages.sort(key=lambda pkg: pkg.path)
     result = tuple(packages)
     if active is not None:
-        active[resolved_root] = result
+        active[cache_key] = result
     return result
 
 
@@ -2117,9 +2239,16 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
     from livery.workshop._extensions import ships_declaration
     from livery.workshop._queries import GRAPH_MANIFEST_EDGES, answer
 
+    cache_key = _package_cache_key(root)
+    active = _ACTIVE_DISCOVERED_PACKAGES.get()
+    if active is not None and cache_key in active:
+        return active[cache_key]
+
     with raw_packages_cache():
         raw = raw_packages(root)
         if not raw:
+            if active is not None:
+                active[cache_key] = ()
             return ()
         runtime_ext_installed = ships_declaration(RUNTIME_LANGUAGE)
         by_norm_name = {
@@ -2157,7 +2286,10 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
                 if merged == package.depends
                 else replace(package, depends=merged)
             )
-        return tuple(enriched)
+        result = tuple(enriched)
+        if active is not None:
+            active[cache_key] = result
+        return result
 
 
 def verify_workspace(root: Path) -> tuple[Package, ...]:
