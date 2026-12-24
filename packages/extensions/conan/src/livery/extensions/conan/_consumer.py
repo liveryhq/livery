@@ -250,13 +250,17 @@ def _workspace_has_rust(root: Path) -> bool:
 
 def rust_build_env(root: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Merge pinned Rust ``PATH`` and host C/C++ environment into *base*."""
-    env = dict(os.environ if base is None else base)
     if not _workspace_has_rust(root):
-        return env
+        return dict(os.environ if base is None else base)
     import livery.extensions.cpp as cpp
 
-    for key, value in cpp.toolchain_env().items():
-        env.setdefault(key, value)
+    tc = cpp.toolchain_env()
+    if base is None:
+        env = dict(tc)
+    else:
+        env = dict(base)
+        for key, value in tc.items():
+            env.setdefault(key, value)
     rust_dir = _receipted_path(_tool_receipts(root), "rust")
     if rust_dir:
         resolved = str(Path(rust_dir).resolve())

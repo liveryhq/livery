@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
+import stat
 import subprocess
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -1034,6 +1037,21 @@ def test_rust_c_library_recipe_native_static_libs_and_package_info(
     assert fake_pkg.cpp_info.system_libs == []
 
 
+def _rmtree_force(path: Path) -> None:
+    """Remove *path* recursively, clearing Windows read-only bits and retrying."""
+    for attempt in range(5):
+        for entry in [path, *path.rglob("*")]:
+            with contextlib.suppress(OSError):
+                entry.chmod(entry.stat().st_mode | stat.S_IWRITE)
+        try:
+            shutil.rmtree(path)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.2)
+
+
 def _run_cmake_gate_and_test(
     root: Path, packages: tuple[Package, ...], target: Package
 ) -> None:
@@ -1162,7 +1180,7 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
         ),
         encoding="utf-8",
     )
-    shutil.rmtree(app_dir / "build" / "gate")
+    _rmtree_force(app_dir / "build" / "gate")
     _run_cmake_gate_and_test(root, (ffi_pkg, app_pkg), app_pkg)
 
     # 3. Packaged release parity: conan create + registry + consume without rustc.
@@ -1211,12 +1229,15 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
         encoding="utf-8",
     )
     # Remove rustc/cargo from PATH to prove C++-only consumer needs no Rust toolchain!
+    base_env = cpp.toolchain_env()
     clean_path = os.pathsep.join(
         part
-        for part in os.environ.get("PATH", "").split(os.pathsep)
-        if part and not (Path(part) / "rustc").exists()
+        for part in base_env.get("PATH", "").split(os.pathsep)
+        if part
+        and not (Path(part) / "rustc").exists()
+        and not (Path(part) / "rustc.exe").exists()
     )
-    ext_env = {**os.environ, "PATH": clean_path, "CONAN_HOME": str(consumer_home)}
+    ext_env = {**base_env, "PATH": clean_path, "CONAN_HOME": str(consumer_home)}
     try:
         conan.install_consumer(
             ext_consumer,
@@ -1267,8 +1288,11 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
         check=False,
     )
     assert bld.returncode == 0, bld.stdout + bld.stderr
+    ext_exe = (
+        ext_consumer / "build" / ("ext_test.exe" if os.name == "nt" else "ext_test")
+    )
     ran = subprocess.run(
-        [str(ext_consumer / "build" / "ext_test")],
+        [str(ext_exe)],
         cwd=ext_consumer,
         env=ext_env,
         capture_output=True,

@@ -678,6 +678,9 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
     no_receipt_env = _consumer.rust_build_env(root, {"PATH": "/usr/bin"})
     assert no_receipt_env["PATH"] == "/usr/bin"
     assert no_receipt_env["CC"] == "cc"
+    default_base_env = _consumer.rust_build_env(root)
+    assert default_base_env["PATH"] == "/usr/bin"
+    assert default_base_env["CC"] == "cc"
 
     rust_bin = tmp_path / "rust-bin"
     rust_bin.mkdir()
