@@ -236,12 +236,14 @@ class HttpTierBackend:
         if length == 0:
             return b""
         end = offset + length - 1
-        _, _, body = self._send(
+        status, _, body = self._send(
             "GET",
             key,
             grant=grant,
             extra_headers={"Range": f"bytes={offset}-{end}"},
         )
+        if status == 200:
+            body = body[offset : offset + length]
         if len(body) != length:
             raise IntegrityError(
                 f"short range response for {key!r} at {offset}: {len(body)} != {length}"

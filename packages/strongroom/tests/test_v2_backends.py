@@ -325,3 +325,26 @@ def test_coalesce_ranges_and_fake_backend() -> None:
         fake.get_range("a", -1, 1)
     fake.delete("a")
     assert fake.path("a") is None
+
+
+def test_http_backend_get_range_slices_200_full_body() -> None:
+    payload = b"0123456789abcdef"
+
+    class _FullBodyHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            del format, args
+
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv, port = _start_server(_FullBodyHandler)
+    try:
+        client = HttpTierBackend(f"http://127.0.0.1:{port}")
+        assert client.get_range("pack", 4, 6) == b"456789"
+        with pytest.raises(IntegrityError, match="short range response"):
+            client.get_range("pack", 12, 8)
+    finally:
+        srv.shutdown()

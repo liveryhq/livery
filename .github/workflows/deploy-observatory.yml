@@ -52,7 +52,6 @@ on:
       - "packages/workshop/LICENSE"
       - "packages/workshop/README.md"
       - "packages/workshop/cliff.toml"
-      - "packages/workshop/htmlcov/**"
       - "packages/workshop/pyproject.toml"
       - "packages/workshop/src/**"
       - "packages/workshop/workshop.toml"

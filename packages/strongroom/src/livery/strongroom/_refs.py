@@ -68,6 +68,7 @@ class _EngineBlockStore:
 
 
 _REF_META_HEADER: Final[str] = "ref_meta"
+_O_BINARY: Final[int] = getattr(os, "O_BINARY", 0)
 
 
 class _PendingCommit:
@@ -217,7 +218,7 @@ class RefEngine:
         acquired = False
         while True:
             tmp = self._refs_dir / f".{namespace}.{token}.lock.tmp"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o644)
             try:
                 os.write(fd, payload)
             finally:
@@ -267,7 +268,7 @@ class RefEngine:
         head = self._head_path(namespace)
         tmp = self._refs_dir / f".{namespace}.{secrets.token_hex(8)}.tmp"
         data = (version_digest.hex() + "\n").encode("ascii")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o644)
         try:
             os.write(fd, data)
             durable_sync_fd(fd, durability)

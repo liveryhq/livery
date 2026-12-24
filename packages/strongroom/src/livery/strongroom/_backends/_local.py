@@ -8,6 +8,7 @@ import sys
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Final
 
 from livery.strongroom._errors import IntegrityError, MissingObject
 from livery.strongroom._formats._policy import DurabilityMode
@@ -17,6 +18,9 @@ from livery.strongroom._tier import (
     TierCapabilities,
     validate_tier_key,
 )
+
+
+_O_BINARY: Final[int] = getattr(os, "O_BINARY", 0)
 
 
 def _default_fullfsync(fd: int) -> None:
@@ -89,7 +93,7 @@ class LocalTierBackend:
             raise ValueError("offset and length must be non-negative")
         target = self._target(key)
         try:
-            fd = os.open(target, os.O_RDONLY)
+            fd = os.open(target, os.O_RDONLY | _O_BINARY)
         except FileNotFoundError:
             raise MissingObject(f"object {key!r} is absent") from None
         try:
@@ -158,7 +162,7 @@ class LocalTierBackend:
         target = self._target(key)
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.part")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o644)
         try:
             view = memoryview(data)
             written = 0

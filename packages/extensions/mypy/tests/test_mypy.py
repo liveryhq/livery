@@ -367,12 +367,34 @@ def test_in_venv_option_controls_dev_group_and_toolroom_env_mode(
 
     # Tooling integration: in-venv = false keeps mypy out of env_tools;
     # in-venv = true automatically switches mypy into env_tools at uv.lock version.
+    from livery.toolroom.env import Record, RecordDelta, Surface
+
+    first_surface = Surface(
+        ("Linux",),
+        1,
+        "A type checker.",
+        {
+            "": {
+                "help": "",
+                "wraps": False,
+                "positional": "any",
+                "lead": "",
+                "options": {},
+            }
+        },
+    )
+    Record(
+        "mypy",
+        kind="pypi",
+        deltas=(RecordDelta(1, "2.4.1", "", surface=first_surface),),
+    ).save(root / "records")
     (root / "uv.lock").write_text(
         'version = 1\n\n[[package]]\nname = "mypy"\nversion = "2.4.1"\n',
         encoding="utf-8",
     )
     (root / "workshop.toml").write_text(
-        CONTRACT + 'extensions = ["mypy"]\n\n[toolroom]\nrequires = ["mypy"]\n'
+        CONTRACT
+        + 'extensions = ["mypy"]\n\n[toolroom]\nindex = "records"\nrequires = ["mypy"]\n'
     )
     monkeypatch.setattr("livery.workshop._tools.base_requirements", tuple)
     monkeypatch.setattr(
@@ -387,7 +409,7 @@ def test_in_venv_option_controls_dev_group_and_toolroom_env_mode(
     (root / "workshop.toml").write_text(
         CONTRACT
         + 'extensions = ["mypy"]\n\n'
-        + '[toolroom]\nrequires = ["mypy"]\n\n'
+        + '[toolroom]\nindex = "records"\nrequires = ["mypy"]\n\n'
         + "[phases.typecheck.mypy]\nin-venv = true\n"
     )
     assert _tools.env_tools(root, listing) == {"mypy": "2.4.1"}

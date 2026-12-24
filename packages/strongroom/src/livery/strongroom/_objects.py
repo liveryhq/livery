@@ -111,7 +111,9 @@ class _SealLock:
             deadline = time.monotonic() + self._timeout
             while True:
                 tmp = self._index_dir / f".seal.{token}.lock.tmp"
-                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                fd = os.open(
+                    tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o644
+                )
                 try:
                     os.write(fd, payload)
                 finally:
@@ -168,6 +170,7 @@ _STRUCTURED_MAGICS: Final[frozenset[bytes]] = frozenset(
     {b"SRT1", b"SRP1", b"SRV1", b"SRR1", b"SRA1"}
 )
 _DEFAULT_POLICY: Final = StoragePolicy()
+_O_BINARY: Final[int] = getattr(os, "O_BINARY", 0)
 
 
 def detect_kind_hint(data: bytes) -> int:
@@ -450,7 +453,7 @@ class ObjectEngine:
 
     def _load_midx_if_present(self) -> None:
         try:
-            fd = os.open(self._midx_path, os.O_RDONLY)
+            fd = os.open(self._midx_path, os.O_RDONLY | _O_BINARY)
         except FileNotFoundError:
             return
         try:
@@ -530,7 +533,7 @@ class ObjectEngine:
         with self._vlog_lock:
             fd = os.open(
                 self._vlog_path,
-                os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+                os.O_WRONLY | os.O_CREAT | os.O_APPEND | _O_BINARY,
                 0o644,
             )
             try:

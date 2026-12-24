@@ -381,7 +381,7 @@ def test_repo_ci_yml_satisfies_phase_p5_contracts_and_subset_hash_invariance() -
         )
         assert tool_step["with"]["path"].strip().splitlines() == expected_store_paths
         assert tool_step["with"]["key"].startswith(
-            "tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-"
+            "tools-v3-sub-node-${{ runner.os }}-${{ runner.arch }}-"
         )
 
     lock = Lock.load(ROOT / "toolroom.lock")
