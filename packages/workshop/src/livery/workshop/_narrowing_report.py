@@ -34,6 +34,7 @@ from typing import Any
 
 from livery import git
 from livery.workshop._ci_context import state_store
+from livery.workshop._footprint import digest_piece, workspace_piece_digesters
 from livery.workshop._graph import dependencies_closure
 from livery.workshop._packages import WORKSPACE_TESTS, Package, discover_packages
 from livery.workshop._proved import (
@@ -321,6 +322,89 @@ class DiffReport:
             "selected": [entry.to_dict() for entry in self.selected],
             "selected_items": self.selected_items,
             "selected_seconds": round(self.selected_seconds, 2),
+            "total_items": self.total_items,
+            "total_seconds": round(self.total_seconds, 2),
+        }
+
+
+@dataclass(frozen=True)
+class HotspotEntry:
+    """One file ranked by historical ``change_rate * blast_radius``."""
+
+    path: str
+    kind: str
+    commits_changed: int
+    change_rate: float
+    readers: int
+    pct_of_items: float
+    blast_seconds: float
+    hotspot_score: float
+    hotspot_seconds: float
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "blast_seconds": round(self.blast_seconds, 2),
+            "change_rate": round(self.change_rate, 4),
+            "commits_changed": self.commits_changed,
+            "hotspot_score": round(self.hotspot_score, 3),
+            "hotspot_seconds": round(self.hotspot_seconds, 2),
+            "kind": self.kind,
+            "path": self.path,
+            "pct_of_items": round(self.pct_of_items, 2),
+            "readers": self.readers,
+        }
+
+
+@dataclass(frozen=True)
+class SelectivityStats:
+    """Average and median selection ratios across replayed commits."""
+
+    mean_items: float
+    mean_item_pct: float
+    median_item_pct: float
+    mean_seconds: float
+    mean_second_pct: float
+    median_second_pct: float
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "mean_item_pct": round(self.mean_item_pct, 2),
+            "mean_items": round(self.mean_items, 2),
+            "mean_second_pct": round(self.mean_second_pct, 2),
+            "mean_seconds": round(self.mean_seconds, 2),
+            "median_item_pct": round(self.median_item_pct, 2),
+            "median_second_pct": round(self.median_second_pct, 2),
+        }
+
+
+@dataclass(frozen=True)
+class ReplayReport:
+    """Historical selectivity comparison and hotspot ranking over recent commits."""
+
+    leg: str
+    requested_commits: int
+    commits_analyzed: int
+    total_items: int
+    total_seconds: float
+    durations_available: bool
+    package_grain: SelectivityStats
+    footprint_grain: SelectivityStats
+    piece_grain: SelectivityStats
+    hotspots: tuple[HotspotEntry, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "commits_analyzed": self.commits_analyzed,
+            "durations_available": self.durations_available,
+            "footprint_grain": self.footprint_grain.to_dict(),
+            "hotspots": [entry.to_dict() for entry in self.hotspots],
+            "leg": self.leg,
+            "package_grain": self.package_grain.to_dict(),
+            "piece_grain": self.piece_grain.to_dict(),
+            "requested_commits": self.requested_commits,
             "total_items": self.total_items,
             "total_seconds": round(self.total_seconds, 2),
         }
@@ -681,8 +765,27 @@ def analyze_narrowing(
         item_undeclared = 0
         touched_out_pkgs: set[str] = set()
 
+        seen_files: set[str] = set()
         for raw_file in rec.read_set.files:
             path = _normalize(raw_file)
+            seen_files.add(path)
+            key = ("file", path)
+            all_items_by_key[key].append(rec)
+            total_reads += 1
+            if not _is_file_in_closure(path, rec.owner, packages, closures):
+                total_undeclared_reads += 1
+                item_undeclared += 1
+                undecl_items_by_key[key].append(rec)
+                undecl_pkgs_by_key[key].add(rec.owner)
+                f_owner = owner_of_path(path, packages)
+                if f_owner in pkg_paths or f_owner == WORKSPACE_TESTS:
+                    touched_out_pkgs.add(f_owner)
+
+        for raw_piece_path, _piece_key in rec.read_set.pieces:
+            path = _normalize(raw_piece_path)
+            if path in seen_files:
+                continue
+            seen_files.add(path)
             key = ("file", path)
             all_items_by_key[key].append(rec)
             total_reads += 1
@@ -1018,6 +1121,361 @@ def render_diff_report(report: DiffReport, *, top: int = 0) -> list[str]:
     return lines
 
 
+def _parse_replay_commits(
+    log_text: str,
+) -> list[tuple[str, str, list[tuple[str, tuple[str, ...]]]]]:
+    """Parse ``git log --first-parent --name-status --format=COMMIT:%H:%P`` output."""
+    commits: list[tuple[str, str, list[tuple[str, tuple[str, ...]]]]] = []
+    cur_sha = ""
+    cur_parent = ""
+    cur_entries: list[tuple[str, tuple[str, ...]]] = []
+
+    def _flush() -> None:
+        if cur_sha and cur_parent and cur_entries:
+            commits.append((cur_sha, cur_parent, list(cur_entries)))
+
+    for raw_line in log_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("COMMIT:"):
+            _flush()
+            _tag, _, rest = line.partition(":")
+            sha, _, parents = rest.partition(":")
+            cur_sha = sha.strip()
+            parent_tokens = parents.split()
+            cur_parent = parent_tokens[0] if parent_tokens else ""
+            cur_entries = []
+            continue
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        status = parts[0][:1].upper()
+        paths = tuple(_normalize(p) for p in parts[1:] if p.strip())
+        if paths:
+            cur_entries.append((status, paths))
+    _flush()
+    return commits
+
+
+def _selectivity_stats(
+    item_counts: Sequence[int],
+    second_counts: Sequence[float],
+    *,
+    total_items: int,
+    total_seconds: float,
+) -> SelectivityStats:
+    """Summarize mean/median item and duration selectivity across replayed commits."""
+    if not item_counts:
+        return SelectivityStats(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    mean_items = float(statistics.fmean(item_counts))
+    mean_secs = float(statistics.fmean(second_counts))
+    item_pcts = [
+        (count / total_items * 100.0) if total_items else 0.0 for count in item_counts
+    ]
+    sec_pcts = [
+        (secs / total_seconds * 100.0) if total_seconds > 0.0 else 0.0
+        for secs in second_counts
+    ]
+    return SelectivityStats(
+        mean_items=mean_items,
+        mean_item_pct=float(statistics.fmean(item_pcts)),
+        median_item_pct=float(statistics.median(item_pcts)),
+        mean_seconds=mean_secs,
+        mean_second_pct=float(statistics.fmean(sec_pcts)),
+        median_second_pct=float(statistics.median(sec_pcts)),
+    )
+
+
+def _read_blob_bytes(
+    root: Path, rev: str, rel_path: str, cache: dict[tuple[str, str], bytes | None]
+) -> bytes | None:
+    """Read raw file bytes at *rev*:*rel_path* via git, memoized per replay."""
+    key = (rev, rel_path)
+    if key in cache:
+        return cache[key]
+    res = git.call(root, "show", f"{rev}:{rel_path}")
+    data: bytes | None = res.stdout.encode("utf-8") if res.code == 0 else None
+    cache[key] = data
+    return data
+
+
+def replay_narrowing(
+    root: Path,
+    items: Sequence[RecordedItem],
+    packages: tuple[Package, ...],
+    *,
+    leg: str,
+    commits: int,
+    top: int = 20,
+    durations_available: bool = True,
+) -> ReplayReport:
+    """Replay the last *commits* first-parent commits against *items*."""
+    total_items = len(items)
+    total_seconds = sum(rec.duration for rec in items)
+    if commits <= 0:
+        empty = SelectivityStats(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        return ReplayReport(
+            leg=leg,
+            requested_commits=max(0, commits),
+            commits_analyzed=0,
+            total_items=total_items,
+            total_seconds=total_seconds,
+            durations_available=durations_available,
+            package_grain=empty,
+            footprint_grain=empty,
+            piece_grain=empty,
+            hotspots=(),
+        )
+
+    listed = git.call(
+        root,
+        "log",
+        "--first-parent",
+        f"-n{commits}",
+        "--name-status",
+        "--format=COMMIT:%H:%P",
+    )
+    parsed = _parse_replay_commits(listed.stdout) if listed.code == 0 else []
+
+    closures = package_closures(packages)
+    reverse_closures: dict[str, set[str]] = defaultdict(set)
+    for pkg in packages:
+        for dep in closures.get(pkg.path, frozenset({pkg.path})):
+            reverse_closures[dep].add(pkg.path)
+
+    items_by_owner: dict[str, set[int]] = defaultdict(set)
+    root_test_indices: set[int] = set()
+    file_readers: dict[str, set[int]] = defaultdict(set)
+    dir_readers: dict[str, set[int]] = defaultdict(set)
+    piece_only_file_readers: dict[str, set[int]] = defaultdict(set)
+    pieces_by_path: dict[str, list[tuple[int, str]]] = defaultdict(list)
+    all_readers: dict[str, set[int]] = defaultdict(set)
+    unrecorded_indices: set[int] = set()
+
+    for idx, rec in enumerate(items):
+        if rec.owner in (".", WORKSPACE_TESTS):
+            root_test_indices.add(idx)
+        else:
+            items_by_owner[rec.owner].add(idx)
+        if rec.read_set.unrecorded:
+            unrecorded_indices.add(idx)
+        for raw_file in rec.read_set.files:
+            path = _normalize(raw_file)
+            file_readers[path].add(idx)
+            all_readers[path].add(idx)
+        for raw_absent in rec.read_set.absent:
+            path = _normalize(raw_absent)
+            file_readers[path].add(idx)
+            all_readers[path].add(idx)
+        for raw_dir in rec.read_set.dirs:
+            dpath = _normalize(raw_dir)
+            dir_readers[dpath].add(idx)
+        for raw_piece_path, piece_key in rec.read_set.pieces:
+            path = _normalize(raw_piece_path)
+            if idx not in file_readers.get(path, ()):
+                piece_only_file_readers[path].add(idx)
+            pieces_by_path[path].append((idx, piece_key))
+            all_readers[path].add(idx)
+
+    digesters = workspace_piece_digesters(root) if pieces_by_path else {}
+    blob_cache: dict[tuple[str, str], bytes | None] = {}
+    change_counts: dict[str, int] = defaultdict(int)
+
+    pkg_counts: list[int] = []
+    pkg_secs: list[float] = []
+    fp_counts: list[int] = []
+    fp_secs: list[float] = []
+    piece_counts: list[int] = []
+    piece_secs: list[float] = []
+    all_item_indices = set(range(total_items))
+
+    for sha, parent_sha, status_entries in parsed:
+        changed_paths: set[str] = set()
+        statuses_by_path: dict[str, str] = {}
+        structural_dirs: set[str] = set()
+        for status, paths in status_entries:
+            for path in paths:
+                changed_paths.add(path)
+                statuses_by_path[path] = status
+                if status in ("A", "D", "R"):
+                    structural_dirs.add(path.rpartition("/")[0] or ".")
+        for path in changed_paths:
+            change_counts[path] += 1
+
+        # 1. Package grain.
+        owners_touched = {owner_of_path(path, packages) for path in changed_paths}
+        if not packages or "." in owners_touched or WORKSPACE_TESTS in owners_touched:
+            pkg_hit = set(all_item_indices)
+        else:
+            pkg_hit = set(root_test_indices)
+            affected_pkgs: set[str] = set()
+            for owner in owners_touched:
+                affected_pkgs.add(owner)
+                affected_pkgs.update(reverse_closures.get(owner, ()))
+            for pkg_path in affected_pkgs:
+                pkg_hit.update(items_by_owner.get(pkg_path, ()))
+
+        # 2. Whole-file footprint grain.
+        fp_hit = set(unrecorded_indices)
+        for path in changed_paths:
+            fp_hit.update(file_readers.get(path, ()))
+            fp_hit.update(piece_only_file_readers.get(path, ()))
+        for dpath in structural_dirs:
+            fp_hit.update(dir_readers.get(dpath, ()))
+
+        # 3. Piece + footprint grain.
+        piece_hit = set(unrecorded_indices)
+        for path in changed_paths:
+            piece_hit.update(file_readers.get(path, ()))
+            piece_entries = pieces_by_path.get(path)
+            if not piece_entries:
+                continue
+            status = statuses_by_path.get(path, "M")
+            if status in ("A", "D"):
+                for idx, _piece_key in piece_entries:
+                    piece_hit.add(idx)
+                continue
+            before_bytes = _read_blob_bytes(root, parent_sha, path, blob_cache)
+            after_bytes = _read_blob_bytes(root, sha, path, blob_cache)
+            if before_bytes is None or after_bytes is None:
+                for idx, _piece_key in piece_entries:
+                    piece_hit.add(idx)
+                continue
+            digest_cache: dict[str, bool] = {}
+            for idx, piece_key in piece_entries:
+                if piece_key not in digest_cache:
+                    before_dig = digest_piece(
+                        root,
+                        path,
+                        piece_key,
+                        content=before_bytes,
+                        digesters=digesters,
+                    )
+                    after_dig = digest_piece(
+                        root,
+                        path,
+                        piece_key,
+                        content=after_bytes,
+                        digesters=digesters,
+                    )
+                    digest_cache[piece_key] = before_dig != after_dig
+                if digest_cache[piece_key]:
+                    piece_hit.add(idx)
+        for dpath in structural_dirs:
+            piece_hit.update(dir_readers.get(dpath, ()))
+
+        pkg_counts.append(len(pkg_hit))
+        pkg_secs.append(sum(items[i].duration for i in pkg_hit))
+        fp_counts.append(len(fp_hit))
+        fp_secs.append(sum(items[i].duration for i in fp_hit))
+        piece_counts.append(len(piece_hit))
+        piece_secs.append(sum(items[i].duration for i in piece_hit))
+
+    analyzed = len(parsed)
+    hotspots: list[HotspotEntry] = []
+    for path in set(change_counts) | set(all_readers):
+        commits_changed = change_counts.get(path, 0)
+        if commits_changed <= 0:
+            continue
+        reader_set = all_readers.get(path, set())
+        readers = len(reader_set)
+        if readers <= 0:
+            continue
+        change_rate = commits_changed / analyzed if analyzed else 0.0
+        blast_seconds = sum(items[i].duration for i in reader_set)
+        pct = (readers / total_items * 100.0) if total_items else 0.0
+        hotspots.append(
+            HotspotEntry(
+                path=path,
+                kind="file",
+                commits_changed=commits_changed,
+                change_rate=change_rate,
+                readers=readers,
+                pct_of_items=pct,
+                blast_seconds=blast_seconds,
+                hotspot_score=change_rate * readers,
+                hotspot_seconds=change_rate * blast_seconds,
+            )
+        )
+    hotspots.sort(
+        key=lambda e: (-e.hotspot_score, -e.hotspot_seconds, -e.commits_changed, e.path)
+    )
+    cap = top if top > 0 else None
+    return ReplayReport(
+        leg=leg,
+        requested_commits=commits,
+        commits_analyzed=analyzed,
+        total_items=total_items,
+        total_seconds=total_seconds,
+        durations_available=durations_available,
+        package_grain=_selectivity_stats(
+            pkg_counts,
+            pkg_secs,
+            total_items=total_items,
+            total_seconds=total_seconds,
+        ),
+        footprint_grain=_selectivity_stats(
+            fp_counts,
+            fp_secs,
+            total_items=total_items,
+            total_seconds=total_seconds,
+        ),
+        piece_grain=_selectivity_stats(
+            piece_counts,
+            piece_secs,
+            total_items=total_items,
+            total_seconds=total_seconds,
+        ),
+        hotspots=tuple(hotspots[:cap]),
+    )
+
+
+def render_replay_report(report: ReplayReport) -> list[str]:
+    """Render a `ReplayReport` into crisp human-readable lines."""
+    secs_text = (
+        f"{report.total_seconds:.1f}s"
+        if report.durations_available
+        else f"{report.total_seconds:.1f}s (durations unavailable)"
+    )
+    lines = [
+        (
+            f"  narrowing replay ({report.leg}):"
+            f" {report.commits_analyzed}/{report.requested_commits} commit(s),"
+            f" {report.total_items} item(s), {secs_text}"
+        ),
+        "",
+        "  selectivity comparison (mean / median % of suite):",
+    ]
+    for label, stats in (
+        ("package grain      ", report.package_grain),
+        ("footprint grain    ", report.footprint_grain),
+        ("piece+footprint    ", report.piece_grain),
+    ):
+        sec_part = (
+            f"  secs {stats.mean_second_pct:5.1f}% / {stats.median_second_pct:5.1f}%"
+            if report.durations_available
+            else ""
+        )
+        lines.append(
+            f"    {label}  items {stats.mean_item_pct:5.1f}%"
+            f" / {stats.median_item_pct:5.1f}%{sec_part}"
+        )
+    lines.append("")
+    lines.append("  top hotspots (change_rate * blast_radius):")
+    if not report.hotspots:
+        lines.append("    (none)")
+        return lines
+    for entry in report.hotspots:
+        lines.append(
+            f"    {entry.hotspot_score:6.2f}"
+            f"  ({entry.commits_changed:3d} chg {entry.change_rate * 100:5.1f}%,"
+            f" {entry.readers:4d} readers {entry.pct_of_items:5.1f}%)"
+            f"  {entry.path}"
+        )
+    return lines
+
+
 def narrowing_data(
     root: Path,
     *,
@@ -1026,17 +1484,41 @@ def narrowing_data(
     undeclared: bool = False,
     diff: bool = False,
     base: str = "main",
+    replay: int = 0,
     store: git.StateStore | None = None,
 ) -> tuple[list[str], dict[str, Any] | None, str]:
     """Run the narrowing diagnostic and return ``(human_lines, payload, error)``."""
     if top < 0:
         return [], None, "top must be non-negative"
+    if replay < 0:
+        return [], None, "replay must be non-negative"
+    if replay > 0 and diff:
+        return [], None, "cannot combine --replay and --diff"
     chosen_leg, items, durations_available, why = load_leg_items(
         root, leg=leg, store=store
     )
     if why:
         return [], None, why
     if not items:
+        if replay > 0:
+            empty_stats = SelectivityStats(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            empty_replay = ReplayReport(
+                leg=chosen_leg,
+                requested_commits=replay,
+                commits_analyzed=0,
+                total_items=0,
+                total_seconds=0.0,
+                durations_available=False,
+                package_grain=empty_stats,
+                footprint_grain=empty_stats,
+                piece_grain=empty_stats,
+                hotspots=(),
+            )
+            return (
+                ["  narrowing: no proved item rows recorded"],
+                empty_replay.to_dict(),
+                "",
+            )
         empty_payload: dict[str, Any] = (
             {
                 "base": base,
@@ -1069,6 +1551,22 @@ def narrowing_data(
             }
         )
         return ["  narrowing: no proved item rows recorded"], empty_payload, ""
+
+    if replay > 0:
+        try:
+            packages = discover_packages(root)
+        except ValueError:
+            packages = ()
+        replay_report = replay_narrowing(
+            root,
+            items,
+            packages,
+            leg=chosen_leg,
+            commits=replay,
+            top=top,
+            durations_available=durations_available,
+        )
+        return render_replay_report(replay_report), replay_report.to_dict(), ""
 
     if diff:
         try:
@@ -1109,6 +1607,7 @@ def narrowing_flow(
     undeclared: bool = False,
     diff: bool = False,
     base: str = "main",
+    replay: int = 0,
     as_json: bool = False,
     store: git.StateStore | None = None,
 ) -> tuple[list[str], str]:
@@ -1120,6 +1619,7 @@ def narrowing_flow(
         undeclared=undeclared,
         diff=diff,
         base=base,
+        replay=replay,
         store=store,
     )
     if why:
