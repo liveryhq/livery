@@ -1181,6 +1181,7 @@ test = [
     { name = "livery-extensions-astro" },
     { name = "livery-extensions-cmake" },
     { name = "livery-extensions-docs" },
+    { name = "livery-extensions-nanobind" },
 ]
 
 [package.metadata]
@@ -1202,6 +1203,7 @@ test = [
     { name = "livery-extensions-astro", editable = "packages/extensions/astro" },
     { name = "livery-extensions-cmake", editable = "packages/extensions/cmake" },
     { name = "livery-extensions-docs", editable = "packages/extensions/docs" },
+    { name = "livery-extensions-nanobind", editable = "packages/extensions/nanobind" },
 ]
 
 [[package]]
@@ -2095,6 +2097,7 @@ test = [
     { name = "livery-extensions-changelog" },
     { name = "livery-extensions-clang-format" },
     { name = "livery-extensions-clang-tidy" },
+    { name = "livery-extensions-clippy" },
     { name = "livery-extensions-cloudflare" },
     { name = "livery-extensions-cmake" },
     { name = "livery-extensions-conan" },
@@ -2105,6 +2108,7 @@ test = [
     { name = "livery-extensions-mkdocstrings" },
     { name = "livery-extensions-mypy" },
     { name = "livery-extensions-nanobind" },
+    { name = "livery-extensions-nextest" },
     { name = "livery-extensions-pages" },
     { name = "livery-extensions-pyrefly" },
     { name = "livery-extensions-pytest" },
@@ -2113,6 +2117,7 @@ test = [
     { name = "livery-extensions-ruff" },
     { name = "livery-extensions-rumdl" },
     { name = "livery-extensions-rust" },
+    { name = "livery-extensions-rustfmt" },
     { name = "livery-extensions-scikit-build-core" },
     { name = "livery-extensions-ssh" },
     { name = "livery-extensions-ty" },
@@ -2144,6 +2149,7 @@ test = [
     { name = "livery-extensions-changelog", editable = "packages/extensions/changelog" },
     { name = "livery-extensions-clang-format", editable = "packages/extensions/clang-format" },
     { name = "livery-extensions-clang-tidy", editable = "packages/extensions/clang-tidy" },
+    { name = "livery-extensions-clippy", editable = "packages/extensions/clippy" },
     { name = "livery-extensions-cloudflare", editable = "packages/extensions/cloudflare" },
     { name = "livery-extensions-cmake", editable = "packages/extensions/cmake" },
     { name = "livery-extensions-conan", editable = "packages/extensions/conan" },
@@ -2154,6 +2160,7 @@ test = [
     { name = "livery-extensions-mkdocstrings", editable = "packages/extensions/mkdocstrings" },
     { name = "livery-extensions-mypy", editable = "packages/extensions/mypy" },
     { name = "livery-extensions-nanobind", editable = "packages/extensions/nanobind" },
+    { name = "livery-extensions-nextest", editable = "packages/extensions/nextest" },
     { name = "livery-extensions-pages", editable = "packages/extensions/pages" },
     { name = "livery-extensions-pyrefly", editable = "packages/extensions/pyrefly" },
     { name = "livery-extensions-pytest", editable = "packages/extensions/pytest" },
@@ -2162,6 +2169,7 @@ test = [
     { name = "livery-extensions-ruff", editable = "packages/extensions/ruff" },
     { name = "livery-extensions-rumdl", editable = "packages/extensions/rumdl" },
     { name = "livery-extensions-rust", editable = "packages/extensions/rust" },
+    { name = "livery-extensions-rustfmt", editable = "packages/extensions/rustfmt" },
     { name = "livery-extensions-scikit-build-core", editable = "packages/extensions/scikit-build-core" },
     { name = "livery-extensions-ssh", editable = "packages/extensions/ssh" },
     { name = "livery-extensions-ty", editable = "packages/extensions/ty" },
@@ -2197,9 +2205,15 @@ test = [
 
 [package.dev-dependencies]
 test = [
+    { name = "livery-extensions-basedpyright" },
+    { name = "livery-extensions-changelog" },
     { name = "livery-extensions-cmake" },
     { name = "livery-extensions-coverage" },
+    { name = "livery-extensions-issues" },
     { name = "livery-extensions-mkdocstrings" },
+    { name = "livery-extensions-pytest" },
+    { name = "livery-extensions-ruff" },
+    { name = "livery-extensions-workflow" },
 ]
 
 [package.metadata]
@@ -2224,9 +2238,15 @@ provides-extras = ["test"]
 
 [package.metadata.requires-dev]
 test = [
+    { name = "livery-extensions-basedpyright", editable = "packages/extensions/basedpyright" },
+    { name = "livery-extensions-changelog", editable = "packages/extensions/changelog" },
     { name = "livery-extensions-cmake", editable = "packages/extensions/cmake" },
     { name = "livery-extensions-coverage", editable = "packages/extensions/coverage" },
+    { name = "livery-extensions-issues", editable = "packages/extensions/issues" },
     { name = "livery-extensions-mkdocstrings", editable = "packages/extensions/mkdocstrings" },
+    { name = "livery-extensions-pytest", editable = "packages/extensions/pytest" },
+    { name = "livery-extensions-ruff", editable = "packages/extensions/ruff" },
+    { name = "livery-extensions-workflow", editable = "packages/extensions/workflow" },
 ]
 
 [[package]]

@@ -42,9 +42,15 @@ test = [
 
 [dependency-groups]
 test = [
+    "livery-extensions-basedpyright",
+    "livery-extensions-changelog",
     "livery-extensions-cmake",
     "livery-extensions-coverage",
+    "livery-extensions-issues",
     "livery-extensions-mkdocstrings",
+    "livery-extensions-pytest",
+    "livery-extensions-ruff",
+    "livery-extensions-workflow",
 ]
 
 [project.urls]

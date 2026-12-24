@@ -179,3 +179,214 @@ def test_this_repository_passes_offline_security_check() -> None:
     findings = security_findings(ROOT, offline=True)
     assert [f for f in findings if f.found] == []
     assert any("solo/unprotected mode" in f.what for f in findings)
+
+
+def test_every_contract_of_this_repository_loads() -> None:
+    from livery.workshop import _contract
+
+    for path in _contract.contract_paths(ROOT):
+        _contract.load_contract(path)
+
+
+def test_this_workspace_lists_its_extensions_and_never_the_base() -> None:
+    from livery.workshop import extension_names, workspace_root
+
+    assert workspace_root(ROOT / "packages") == ROOT
+    assert extension_names(ROOT) == (
+        "agents",
+        "astro",
+        "basedpyright",
+        "changelog",
+        "clang-format",
+        "clang-tidy",
+        "cloudflare",
+        "coverage",
+        "docs",
+        "mkdocstrings",
+        "mypy",
+        "observatory",
+        "pages",
+        "pyrefly",
+        "pytest",
+        "python",
+        "queue",
+        "ruff",
+        "toolroom-registry",
+        "ty",
+        "workflow",
+        "issues",
+    )
+
+
+def test_this_repository_takes_docker_from_the_forge_plugin() -> None:
+    from livery.workshop._tools import plugin_tools, requirements
+
+    assert plugin_tools(ROOT)["livery.forge"] == ("docker?",)
+    docker = [r for r in requirements(ROOT) if r.name == "docker"]
+    assert [(r.site, r.optional) for r in docker] == [("plugin livery.forge", True)]
+
+
+def test_explain_prints_category_channel_sets_and_steps_for_a_path() -> None:
+    from livery.workshop import _provenance
+
+    with _provenance._workspace_scan_cache(ROOT):
+        lines = _provenance.describe(ROOT, Path("tasks.py"))
+        joined = "\n".join(lines)
+        assert "category: configuration" in joined
+        assert "channel: composed" in joined
+        assert "sets: tasks" in joined
+        assert "drift.check" in joined
+        assert "layering.base-imports-no-extension" in joined
+
+        lock_lines = "\n".join(_provenance.describe(ROOT, Path("toolroom.lock")))
+        assert "channel: toolchain" in lock_lines
+
+        contract_lines = "\n".join(_provenance.describe(ROOT, Path("workshop.toml")))
+        assert "channel: contract" in contract_lines
+        assert "sets: graph" in contract_lines
+        assert "layering.graph" in contract_lines
+
+
+def test_set_based_inputs_select_expected_files_on_this_workspace() -> None:
+    from livery.workshop import _influence, _provenance, _steps
+    from livery.workshop._influence import Changes, InputEntry, Inputs, select
+    from livery.workshop._triggers import triggers
+
+    for name, record in _steps.steps_by_name().items():
+        if record.inputs is not None:
+            assert all(isinstance(e, InputEntry) for e in record.inputs.reads), name
+            assert all(isinstance(e, InputEntry) for e in record.inputs.widens), name
+    for point in triggers(ROOT):
+        for job in point.jobs:
+            if job.inputs is not None:
+                assert all(isinstance(e, InputEntry) for e in job.inputs.reads), (
+                    f"{point.name}/{job.name}"
+                )
+    if "lint.doclinks" in _steps.steps_by_name():
+        doclinks = _steps.step_for("lint.doclinks")
+        assert doclinks.inputs is not None
+        assert not select(
+            doclinks.inputs, Changes(ROOT, ("packages/extensions/docs/README.md",))
+        ).runs
+    base_rule = _steps.step_for("layering.base-imports-no-extension")
+    assert base_rule.inputs is not None
+    assert select(base_rule.inputs, Changes(ROOT, ("tasks.py",))).files == ("tasks.py",)
+    assert not select(
+        base_rule.inputs, Changes(ROOT, ("packages/footman/docs/examples/ci.py",))
+    ).runs
+    prov = _steps.step_for("provenance.check")
+    assert prov.inputs is not None
+    sample = "packages/workshop/src/livery/workshop/content/root/.taplo.toml"
+    assert _provenance.classify(ROOT, Path(sample)).channel == "extension-content"
+    assert select(prov.inputs, Changes(ROOT, (sample,))).files == (sample,)
+    assert isinstance(Inputs(reads=(InputEntry(set="graph"),)), Inputs)
+    assert "graph" in _influence.NAMED_SETS
+
+
+def test_repo_ci_yml_satisfies_phase_p5_contracts_and_subset_hash_invariance() -> None:
+    """Generated repository ci.yml meets every Phase P5 caching contract."""
+    from dataclasses import replace
+
+    import yaml
+
+    from livery.toolroom.env import CACHE_DIRS, Lock
+    from livery.workshop import _triggers
+    from livery.workshop._ci_generate import _subset_lock_hash, generate
+    from livery.workshop._extensions import declaration, register_jobs
+
+    state = _triggers.snapshot()
+    try:
+        for ext_name in ("docs", "workflow", "coverage"):
+            decl = declaration(ext_name)
+            if decl is not None and decl.additions.jobs:
+                register_jobs(ext_name, decl.additions.jobs)
+        rendered = generate(ROOT)
+    finally:
+        _triggers.restore(state)
+    ci_text = rendered[".github/workflows/ci.yml"]
+    doc = yaml.safe_load(ci_text)
+
+    assert doc["concurrency"] == {
+        "group": "ci-${{ (github.event.pull_request.number || github.ref) }}",
+        "cancel-in-progress": True,
+    }
+    assert "uses: actions/cache@" not in ci_text
+    assert "${{ runner.temp }}/footman/toolroom/tools" not in ci_text
+    for job_name, job in doc["jobs"].items():
+        for step in job["steps"]:
+            uses = str(step.get("uses", ""))
+            assert not uses.startswith("actions/cache/save@"), (
+                f"PR/queue job {job_name} must not save caches"
+            )
+
+    warm_doc = yaml.safe_load(rendered[".github/workflows/warm-cache.yml"])
+    warm = warm_doc["jobs"]["warm-cache"]
+    assert [entry["os"] for entry in warm["strategy"]["matrix"]["include"]] == [
+        "ubuntu-latest",
+        "macos-latest",
+        "windows-latest",
+    ]
+    assert any(s.get("run") == "fm ci.cache.prepare" for s in warm["steps"])
+
+    static_steps = doc["jobs"]["static"]["steps"]
+    zensical_restore = next(
+        s
+        for s in static_steps
+        if str(s.get("uses", "")).startswith("actions/cache/restore@")
+        and s.get("with", {}).get("path") == ".workshop/.cache/zensical"
+    )
+    assert zensical_restore["with"]["key"] == (
+        "docs-${{ runner.os }}-${{ runner.arch }}"
+        "-${{ hashFiles('uv.lock') }}-${{ github.sha }}"
+    )
+    assert zensical_restore["with"]["restore-keys"] == (
+        "docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}-"
+    )
+
+    for cp in ("plan", "gate"):
+        cp_steps = doc["jobs"][cp]["steps"]
+        assert not any(
+            "footman/toolroom" in str(s.get("with", {}).get("path", ""))
+            for s in cp_steps
+        )
+        enter = next(s for s in cp_steps if s.get("name") == "Enter the workspace")
+        assert str(enter["env"]["WORKSHOP_SKIP_TOOLS"]) == "1"
+    govern_doc = yaml.safe_load(rendered[".github/workflows/govern.yml"])
+    assert not any(
+        "actions/cache" in str(s.get("uses", ""))
+        for s in govern_doc["jobs"]["govern"]["steps"]
+    )
+
+    expected_store_paths = [
+        f"${{{{ runner.temp }}}}/footman/toolroom/{name}" for name in CACHE_DIRS
+    ]
+    for wf_name in (
+        ".github/workflows/deploy-extensions-site.yml",
+        ".github/workflows/deploy-tools-site.yml",
+        ".github/workflows/deploy-website.yml",
+    ):
+        wf_doc = yaml.safe_load(rendered[wf_name])
+        steps = wf_doc["jobs"]["build"]["steps"]
+        enter = next(s for s in steps if s.get("name") == "Enter the workspace")
+        assert enter["env"]["WORKSHOP_SYNC_TOOLS"] == "node"
+        assert str(enter["env"]["WORKSHOP_SKIP_NATIVE_SYNC"]) == "1"
+        tool_step = next(
+            s
+            for s in steps
+            if str(s.get("uses", "")).startswith("actions/cache/restore@")
+            and "footman/toolroom" in str(s.get("with", {}).get("path", ""))
+        )
+        assert tool_step["with"]["path"].strip().splitlines() == expected_store_paths
+        assert tool_step["with"]["key"].startswith(
+            "tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-"
+        )
+
+    lock = Lock.load(ROOT / "toolroom.lock")
+    base_node_hash = _subset_lock_hash(lock, ("node",))
+    mutated_tools = dict(lock.tools)
+    mutated_tools["ruff"] = replace(mutated_tools["ruff"], version="99.99.99")
+    mutated_lock = Lock(hosts=lock.hosts, tools=mutated_tools)
+    assert _subset_lock_hash(mutated_lock, ("node",)) == base_node_hash
+    mutated_tools["node"] = replace(mutated_tools["node"], version="99.99.99")
+    changed_lock = Lock(hosts=lock.hosts, tools=mutated_tools)
+    assert _subset_lock_hash(changed_lock, ("node",)) != base_node_hash

@@ -6,10 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from livery.workshop import _declaration, _influence, _provenance, _steps
-from livery.workshop._influence import Changes, InputEntry, Inputs, select
-from livery.workshop._triggers import triggers
-from workshop_installed import skip_unless_installed
+from livery.workshop import _declaration, _provenance, _steps
+from livery.workshop._influence import Changes, select
 
 
 def _read_extension(
@@ -111,65 +109,3 @@ def test_a_change_to_the_rendered_claude_md_selects_drift_check(
     selected = select(drift.inputs, Changes(tmp_path, ("CLAUDE.md",)))
     assert selected.runs
     assert selected.files == ("CLAUDE.md",)
-
-
-def test_explain_prints_category_channel_sets_and_steps_for_a_path() -> None:
-    skip_unless_installed("docs", "python")
-    root = Path(__file__).resolve().parents[3]
-    with _provenance._workspace_scan_cache(root):
-        lines = _provenance.describe(root, Path("tasks.py"))
-        joined = "\n".join(lines)
-        assert "category: configuration" in joined
-        assert "channel: composed" in joined
-        assert "sets: tasks" in joined
-        assert "drift.check" in joined
-        assert "layering.base-imports-no-extension" in joined
-
-        lock_lines = "\n".join(_provenance.describe(root, Path("toolroom.lock")))
-        assert "channel: toolchain" in lock_lines
-
-        contract_lines = "\n".join(_provenance.describe(root, Path("workshop.toml")))
-        assert "channel: contract" in contract_lines
-        assert "sets: graph" in contract_lines
-        assert "layering.graph" in contract_lines
-
-
-def test_set_based_inputs_select_expected_files_on_this_workspace() -> None:
-    skip_unless_installed("docs", "python")
-    root = Path(__file__).resolve().parents[3]
-    # Every declared step and job with inputs uses InputEntry sets (no patterns).
-    for name, record in _steps.steps_by_name().items():
-        if record.inputs is not None:
-            assert all(isinstance(e, InputEntry) for e in record.inputs.reads), name
-            assert all(isinstance(e, InputEntry) for e in record.inputs.widens), name
-    for point in triggers(root):
-        for job in point.jobs:
-            if job.inputs is not None:
-                assert all(isinstance(e, InputEntry) for e in job.inputs.reads), (
-                    f"{point.name}/{job.name}"
-                )
-    # Spot-check the four documented improvements over the old pattern declarations:
-    # 1. packages/extensions/docs/README.md is no longer misread as site prose.
-    if "lint.doclinks" in _steps.steps_by_name():
-        doclinks = _steps.step_for("lint.doclinks")
-        assert doclinks.inputs is not None
-        assert not select(
-            doclinks.inputs, Changes(root, ("packages/extensions/docs/README.md",))
-        ).runs
-    # 2. Root tasks.py is in the tasks set and triggers
-    # layering.base-imports-no-extension.
-    base_rule = _steps.step_for("layering.base-imports-no-extension")
-    assert base_rule.inputs is not None
-    assert select(base_rule.inputs, Changes(root, ("tasks.py",))).files == ("tasks.py",)
-    # 3. Documentation examples no longer trigger layering rules.
-    assert not select(
-        base_rule.inputs, Changes(root, ("packages/footman/docs/examples/ci.py",))
-    ).runs
-    # 4. Shipped extension content carries the hyphenated channel extension-content.
-    prov = _steps.step_for("provenance.check")
-    assert prov.inputs is not None
-    sample = "packages/workshop/src/livery/workshop/content/root/.taplo.toml"
-    assert _provenance.classify(root, Path(sample)).channel == "extension-content"
-    assert select(prov.inputs, Changes(root, (sample,))).files == (sample,)
-    assert isinstance(Inputs(reads=(InputEntry(set="graph"),)), Inputs)
-    assert "graph" in _influence.NAMED_SETS
