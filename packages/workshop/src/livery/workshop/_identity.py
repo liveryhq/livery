@@ -97,7 +97,8 @@ def roster(
             "extensions": list(extension_set(package)),
         }
         if holds_runtime_language(package):
-            contract = load_contract(package.directory / "workshop.toml")
+            pkg_contract = package.directory / "workshop.toml"
+            contract = load_contract(pkg_contract) if pkg_contract.is_file() else {}
             extras = cast("list[str]", contract.get("dev-extras") or [])
             entry["dev"] = (
                 f"{package.name}[{','.join(extras)}]" if extras else package.name
@@ -167,9 +168,12 @@ def package_facts(
     from livery.workshop._packages import PACKAGES_DIR
 
     proj = project if project is not None else identity(root)
-    pkg_contract = (
-        contract if contract is not None else load_contract(directory / "workshop.toml")
-    )
+    pkg_contract: Mapping[str, Any]
+    if contract is not None:
+        pkg_contract = contract
+    else:
+        contract_file = directory / "workshop.toml"
+        pkg_contract = load_contract(contract_file) if contract_file.is_file() else {}
     name = str(pkg_contract.get("name") or directory.name)
     pkg_path = directory.relative_to(root).as_posix()
     pkg_dir = (

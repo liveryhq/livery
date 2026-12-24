@@ -9,8 +9,9 @@ no Conan recipe, Conan cache, or ``nanobind`` dependency is required.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from livery.footman import fail
 from livery.workshop import (
@@ -20,6 +21,9 @@ from livery.workshop import (
     extension_set,
     read_contract,
 )
+
+if TYPE_CHECKING:
+    from livery.workshop import ManifestIdentity
 
 #: The extension name as listed in ``workshop.toml``.
 EXTENSION = "scikit-build-core"
@@ -40,6 +44,52 @@ WHEEL_BUILDERS: tuple[WheelBuilder, ...] = ("cibuildwheel", "host")
 
 #: Release job name declared under ``[ci.jobs.release]``.
 JOB = "scikit-build-wheels"
+
+
+def _is_scikit_build_project(root: Path, directory: Path) -> bool:
+    """Whether ``pyproject.toml`` builds with ``scikit-build-core`` alone."""
+    import re
+    import tomllib
+
+    from livery.workshop import package_file_bytes
+
+    raw = package_file_bytes(root, directory, "pyproject.toml")
+    if raw is None:
+        return False
+    try:
+        data = tomllib.loads(raw.decode("utf-8", errors="replace"))
+    except tomllib.TOMLDecodeError:
+        return False
+    build_sys = data.get("build-system")
+    if not isinstance(build_sys, dict):
+        return False
+    reqs = build_sys.get("requires")
+    names: set[str] = set()
+    if isinstance(reqs, list):
+        for req in reqs:
+            if not isinstance(req, str):
+                continue
+            head = re.split(r"[<>=!~;\[@\s]", req.strip(), maxsplit=1)[0]
+            if head:
+                names.add(re.sub(r"[-_.]+", "-", head).lower())
+    if "nanobind" in names:
+        return False
+    if EXTENSION in names:
+        return True
+    backend = build_sys.get("build-backend")
+    return isinstance(backend, str) and backend.startswith("scikit_build_core")
+
+
+def package_detect(root: Path) -> Callable[[Path], bool]:
+    """Answer ``package.detect`` for ``scikit-build-core`` ``pyproject.toml`` files."""
+    return lambda directory: _is_scikit_build_project(root, directory)
+
+
+def package_identity(package: Package) -> ManifestIdentity | None:
+    """Delegate ``package.identity`` to ``livery.extensions.python``."""
+    import livery.extensions.python as python
+
+    return python.pyproject_identity(package)
 
 
 def holds_scikit_build_core(package: Package) -> bool:

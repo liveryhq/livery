@@ -58,8 +58,9 @@ its Phase 3 native-manifest edges and Phase 5 self-contained test fixtures).
      `approvals`), `[ci]` (`runners`, `platform-neutral`), `[tests] selection`,
      `[coverage]` (`floor`, `epsilon`, `required`), `[release]` (`publish`, `prove`),
      `[docs]` (`prefix`, `api`), `[phases.<phase>.<step>]`, `[categories]`, `[wheels] abi`,
-     `[nanobind]` (`wheel-platforms`, `wheel-builder`), and `[scikit-build-core]`
-     (`wheel-platforms`, `wheel-builder`, `allow-pure-fallback`), alongside the
+     `[nanobind]` (`wheel-platforms`, `wheel-builder`), `[scikit-build-core]`
+     (`wheel-platforms`, `wheel-builder`, `allow-pure-fallback`), and `[maturin]`
+     (`wheel-platforms`, `wheel-builder`), alongside the
      subtree-only keys `forbid-imports-from` and `platform-runners`.
    - **Never inherited via `[subtrees."<prefix>"]` (per-package only):** `name`,
      `description`, `[[depends]]`, `[toolroom] requires`, `[release] baseline`,
@@ -71,7 +72,7 @@ its Phase 3 native-manifest edges and Phase 5 self-contained test fixtures).
 
 ### Phase 1: Extension-declared manifest markers, root-only extension detection, and native identity
 
-Status: pending
+Status: landed
 Depends on: `notes/20261223-repository-dependency-graph-plan.md` (Phase 7)
 
 Deliverables:
@@ -87,42 +88,72 @@ Deliverables:
     names `nanobind` (winning over `scikit-build-core` and standalone `cmake` via
     `requires = ["python", "cpp", "conan"]`).
   - `packages/extensions/scikit-build-core`: `pyproject.toml` whose
-    `[build-system] requires` names `scikit-build-core` without `nanobind`.
+    `[build-system] requires` names `scikit-build-core` (or `build-backend`
+    starting with `scikit_build_core`) without `nanobind`.
+  - `packages/extensions/maturin`: `pyproject.toml` whose `[build-system]`
+    names `maturin` (in `requires` or `build-backend`), reducing via
+    `requires = ["python", "rust"]`, with `package.identity` delegating to
+    `pyproject_identity`.
   - `packages/extensions/rust`: non-virtual `Cargo.toml` carrying `[package]`
     (`name`, `description`, `publish = false`).
   - `packages/extensions/conan`: `conanfile.py` (`name`, `description` when the recipe
-    publishes a Conan reference).
+    publishes a Conan reference; returns `None` for consumer-only recipes).
+    On dual-manifest `("conan", "rust")` packages, `combine_identity` accepts
+    both answers when linked by `[for.<other>]` (as `rust` declares `[for.conan]`),
+    names agree, and at most one manifest publishes (`publish = True` from the
+    publishing Conan recipe on `rust-c-library`), refusing name mismatches or
+    dual publishers.
   - `packages/extensions/cmake`: `CMakeLists.txt` when no `pyproject.toml` is present,
     or when `[scikit-build-core] kind = "library"` is declared.
+  - `packages/extensions/cpp`: `CMakeLists.txt` when neither `pyproject.toml`
+    nor `Cargo.toml` is present (so Conan-free `cmake-package` reduces to
+    `("cmake", "cpp")` while `cpp-package` reduces via `conan` `requires = ["cpp"]`
+    to `("cmake", "conan")`).
   - `packages/extensions/astro`: `package.json` naming `astro` in dependencies or
     paired with `astro.config.*` (`name`, `description`, `"private": true`).
 - Update `packages/workshop/src/livery/workshop/_roots.py`, `_packages.py`,
   `_sparse.py`, and `_extensions.py`:
-  - Retire `[contract.package.extensions]` from `contract.toml` and collapse
-    `installed_set()` to `root_set()`.
-  - Update `package_directories()`, `is_group()`, `materialized_packages()`, and
-    `sparse_head_snapshot()` to recognize both `workshop.toml` and the active root
-    extensions' declared `manifests`, stopping descent at the outermost package root
-    and skipping `PACKAGE_TREES` (`src`, `tests`, `docs`, `crates`, `benches`,
-    `examples`) and virtual `[workspace]`-only manifests.
+  - Implement `package_identity_problems(root, packages)` (refusing `extensions`
+    in `<package>/workshop.toml`, and refusing `name` or `description` when
+    `package.identity` answers non-`None`, while accepting `name` and
+    `description` for manifestless packages such as Conan-free `cmake`).
+    Legacy `<package>/workshop.toml` `extensions` fallback stays tolerated in
+    `contract.toml` / `installed_set()`, and global `graph_problems` activation
+    of `package_identity_problems` flips atomically in Phase 4 once Phase 2
+    updates `fm new.package.*`, Phase 3 lands `[subtrees]` inheritance, and
+    Phase 4 prunes all 50 `packages/**/workshop.toml` files.
+  - Update `package_directories()`, `is_group()`, `materialized_packages()`,
+    `sparse_head_snapshot()`, and `sparse_head_packages()` to recognize both
+    `workshop.toml` and the active root extensions' declared `manifests`,
+    stopping descent at the outermost package root and skipping
+    `PACKAGE_TREES` (`src`, `tests`, `docs`, `crates`, `benches`, `examples`)
+    and virtual `[workspace]`-only manifests.
   - Derive each package's canonical `extensions` tuple from `package.detect` claims
     reduced by `requires`; refuse ambiguous unreduced claims with an actionable error.
   - Populate `Package.name`, `description`, and `publish` from `package.identity` when
-    answered, and refuse duplicate `name` or `description` in `<package>/workshop.toml`
-    inside `verify_workspace`.
+    answered.
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/opt-contracts-p1 test packages/workshop packages/extensions/python packages/extensions/rust packages/extensions/conan packages/extensions/cmake packages/extensions/nanobind packages/extensions/scikit-build-core packages/extensions/astro`
-  exits 0 with tests proving: contractless discovery across all seven package shapes
-  (including `nanobind-module`, `scikit-build-module`, `python-cmake-library`, nested
-  `crates/*` sub-crates, and virtual Cargo workspaces); sparse-checkout discovery and
+- [x] `fm -C=.claude/worktrees/opt-contracts-p1 test packages/workshop packages/extensions/python packages/extensions/rust packages/extensions/conan packages/extensions/cmake packages/extensions/cpp packages/extensions/nanobind packages/extensions/scikit-build-core packages/extensions/maturin packages/extensions/astro`
+  exits 0 with tests proving: contractless discovery across all ten package shapes
+  (including `nanobind-module`, `scikit-build-module`, `python-cmake-library`,
+  `maturin-module`, `rust-c-library`, `cmake-package`, nested `crates/*`
+  sub-crates, and virtual Cargo workspaces); sparse-checkout discovery and
   materialization without `<package>/workshop.toml`; refusal of `extensions` in
   package `workshop.toml`; refusal of `name` or `description` in package
   `workshop.toml` when a native manifest exists; and acceptance of `name` and
   `description` in `workshop.toml` for a Conan-free `cmake` package.
-- [ ] `fm -C=.claude/worktrees/opt-contracts-p1 test packages/workshop/tests/test_workshop_vocabulary.py`
+- [x] `fm -C=.claude/worktrees/opt-contracts-p1 test packages/workshop/tests/test_workshop_vocabulary.py`
   and `fm -C=.claude/worktrees/opt-contracts-p1 check --role=static` exit 0.
+
+**Audit (2026-12-24):**
+
+- `fm -C=.claude/worktrees/opt-contracts-p1 test packages/workshop/tests/test_workshop_vocabulary.py` exited 0 (`17s`).
+- `fm -C=.claude/worktrees/opt-contracts-p1 check --role=static` exited 0 (`379/379` static units green in `1m47s`, including `drift.check`, `layering.graph`, `basedpyright`, `mypy`, `pyrefly`, `ty`, `ruff`, `doclinks`, `docrefs`, and all 3 Astro sites).
+- `fm -C=.claude/worktrees/opt-contracts-p1 test` across `packages/workshop` and all 9 touched extensions passed all `packages/workshop` suites (including `test_workshop_optional_contracts.py` covering all 10 contractless shapes, virtual Cargo workspaces, nested `crates/*`, dual-manifest `("conan", "rust")` reconciliation and refusals, ambiguous unreduced claims, `package_identity_problems`, sparse-checkout discovery/materialization, and malformed manifests) and `713/713` extension tests (`test_rust_conan.py` updated to keep co-located non-Rust build tools like `ninja` on `PATH` when isolating `rustc`/`cargo`).
+- `fm -C=.claude/worktrees/opt-contracts-p1 coverage.report` verified `100.0%` on `cmake` (`550/550`), `conan` (`1426/1426`), `cpp` (`240/240`), `maturin` (`1574/1574`), `nanobind` (`365/365`), and `scikit-build-core` (`505/505`), with follow-up unit tests in `test_rust_detect_identity.py` and `test_astro_detect_identity.py` passing (`15s`) to cover every added branch in `rust/_answers.py` and `astro/_answers.py`.
+- Legacy `<package>/workshop.toml` `extensions` tolerance and global `graph_problems` activation of `package_identity_problems` remain deferred atomically to Phase 4 per the decision record below.
 
 ### Phase 2: Contract-optional readers, mutating verbs, and `fm new.package.*` scaffolding
 
@@ -143,7 +174,7 @@ Deliverables:
   - `packages/extensions/`: `pytest` (`_layout.py`, `_runner.py`), `coverage`
     (`_parts.py`, `_floors.py`, `_tasks.py`), `docs` (`_contract.py`,
     `_packages_page.py`, `_site.py`), `nanobind` (`_ci.py`), `scikit-build-core`
-    (`_ci.py`), `python` (`_backend.py`, `_wheels.py`), `observatory`
+    (`_ci.py`), `maturin` (`_ci.py`), `python` (`_backend.py`, `_wheels.py`), `observatory`
     (`_snapshot.py`), and `workflow` (`_release_driver.py`, `_dev_release.py`,
     `_update.py`).
 - Default `dev-extras` in `livery.workshop._identity.roster()` from `test` / `dev`
@@ -156,7 +187,10 @@ Deliverables:
 - Update `fm new.package.*` (`_scaffolding.py`, `_new_project.py`) to ensure the
   chosen preset's required extensions are added to root `[workspace] extensions` and
   omit `<package>/workshop.toml` unless the preset renders non-empty `contract` keys
-  (such as `[nanobind] wheel-platforms` or `[scikit-build-core]`).
+  (such as `[nanobind] wheel-platforms`, `[maturin] wheel-platforms`, or
+  `[scikit-build-core]`). `fm new.package.{rust-library,rust-binary,rust-c-library}`
+  write zero member `workshop.toml` files; `fm new.package.maturin-module` writes only
+  `[maturin] wheel-platforms`.
 
 #### Acceptance
 
@@ -187,13 +221,15 @@ Deliverables:
     `platform-runners`).
   - Extension keys: `coverage.{floor,epsilon,required}`, `docs.api` plus subtree-only
     `docs.prefix` (prepending `<prefix>.<directory_name>` when per-package `docs.name`
-    is unset), `wheels.abi`, `nanobind.{wheel-platforms,wheel-builder}`, and
-    `scikit-build-core.{wheel-platforms,wheel-builder,allow-pure-fallback}`.
+    is unset), `wheels.abi`, `nanobind.{wheel-platforms,wheel-builder}`,
+    `scikit-build-core.{wheel-platforms,wheel-builder,allow-pure-fallback}`, and
+    `maturin.{wheel-platforms,wheel-builder}`.
 - Implement one canonical `effective_package_contract(root, package)` merge in
   `livery.workshop._contract` (`root defaults -> shallowest-to-deepest enclosing
   subtrees -> <package>/workshop.toml`) and route package policy readers (`_runners.py`,
   `_packages.py`, `coverage/_floors.py`, `docs/_packages_page.py`, `docs/_contract.py`,
-  `python/_wheels.py`, `nanobind/_ci.py`, `scikit-build-core/_ci.py`) through it.
+  `python/_wheels.py`, `nanobind/_ci.py`, `scikit-build-core/_ci.py`, `maturin/_ci.py`)
+  through it.
 - Verify non-inheritable per-package keys (`name`, `description`, `depends`,
   `toolroom.requires`, `release.baseline`, `release.exclude`, `ci.trigger`,
   `ci.test-routes`, `tests.reads`, `dev-extras`, `scikit-build-core.kind`, `docs.name`,
@@ -216,18 +252,23 @@ Depends on: Phase 1, Phase 2, Phase 3
 
 Deliverables:
 
-- Reconcile the two drifted package descriptions into their native `pyproject.toml`
-  files before removing `description` from `workshop.toml`:
+- Reconcile drifted package descriptions into their native manifests before
+  removing `description` from `workshop.toml`:
   - `packages/workshop/pyproject.toml` vs `packages/workshop/workshop.toml`
   - `packages/extensions/lfs/pyproject.toml` vs `packages/extensions/lfs/workshop.toml`
+  - `packages/{extensions-site,tools-site,website}/package.json` vs their `workshop.toml`
 - Add `[subtrees."packages/extensions".docs] prefix = "workshop.extensions"` to root
   `workshop.toml` (leaving `ci.platform-neutral` per-extension so the 20 multi-OS
   extensions under `packages/extensions/` continue running on all default platforms).
+- Atomically retire `[contract.package.extensions]` from `contract.toml`, collapse
+  `installed_set()` to `root_set()`, and wire `package_identity_problems` into
+  `graph_problems` / `verify_workspace`.
 - Remove `name`, `description`, `extensions`, redundant `[coverage] floor = 100`
   entries (already set at root `[coverage] floor = 100`), standard `test`/`dev`
-  `dev-extras`, and `[docs] name = "workshop.extensions.<slug>"` across all 49
-  `packages/**/workshop.toml` files, deleting the 14+ member `workshop.toml` files that
-  become empty.
+  `dev-extras`, and `[docs] name = "workshop.extensions.<slug>"` across all 50
+  `packages/**/workshop.toml` files (including
+  `packages/extensions/{rust,rustfmt,clippy,nextest,maturin}/workshop.toml`),
+  deleting the 15+ member `workshop.toml` files that become empty.
 - Run `fm sync` to update `.taplo.toml`, `.workshop-governance.toml`, `CODEOWNERS`,
   and delivered agent rules/docs (`packages/workshop/content/`,
   `packages/workshop/docs/`, `.claude/rules/04-rules.workshop.md`).
@@ -262,6 +303,16 @@ None.
 - **2026-12-24, Willem:** Execute this plan as a separate note after
   `notes/20261223-repository-dependency-graph-plan.md` lands, and inherit package
   settings from `[subtrees."<prefix>"]` wherever inheritance makes sense.
+- **2026-12-24, Plan adaptation (Stage 2):** Include the newly landed Rust stack
+  (`rust`, `rustfmt`, `clippy`, `nextest`, `maturin`), `cpp` (`CMakeLists.txt`
+  detection for Conan-free `cmake-package`), and dual-manifest `("conan", "rust")`
+  identity reconciliation (`[for.conan]` compatibility on `rust-c-library`).
+  Keep `[contract.package.extensions]` tolerated in `contract.toml` /
+  `installed_set()` and defer global `graph_problems` wiring of
+  `package_identity_problems` until Phase 4 (while unit-testing it directly in
+  Phase 1) so Phases 1–3 each stay `fm check` green against the unpruned
+  monorepo and existing fixtures until Phase 4 atomically removes the legacy
+  fallback and prunes all 50 `packages/**/workshop.toml` files.
 
 ## Open
 

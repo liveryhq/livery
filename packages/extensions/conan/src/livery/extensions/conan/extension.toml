@@ -5,6 +5,7 @@
 description = "A C or C++ package's conan recipe: its version stamped, its package built into the conan cache, and its release published to a conan remote or the forge's releases."
 tags = ["cpp", "packaging", "build"]
 api-version = 1
+manifests = ["conanfile.py"]
 # Conan packages C and C++, so a package that lists conan is a C or C++
 # package.
 requires = ["cpp"]
@@ -57,6 +58,8 @@ distributions = "livery.extensions.conan._answers:distributions"
 registry = "livery.extensions.conan._answers:registry"
 "graph.manifest-edges" = "livery.extensions.conan._answers:manifest_edges"
 "graph.piece-digesters" = "livery.extensions.conan._answers:piece_digesters"
+"package.detect" = "livery.extensions.conan._answers:package_detect"
+"package.identity" = "livery.extensions.conan._answers:package_identity"
 
 # The steps this extension adds to the phases, one per phase, each
 # named for the extension. The sync step runs before `uv sync` installs

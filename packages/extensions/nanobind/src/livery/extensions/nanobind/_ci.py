@@ -19,8 +19,9 @@ verb that runs it is in this extension's ``_tasks`` module.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from livery.footman import fail
 from livery.workshop import (
@@ -31,6 +32,9 @@ from livery.workshop import (
     extension_set,
     read_contract,
 )
+
+if TYPE_CHECKING:
+    from livery.workshop import ManifestIdentity
 
 #: The extension whose packages build platform wheels.
 EXTENSION = "nanobind"
@@ -51,6 +55,46 @@ JOB = "wheels"
 
 #: The ecosystem of a conan package, as the ``distributions`` query names it.
 CONAN = "conan"
+
+
+def _build_system_requires(root: Path, directory: Path) -> frozenset[str]:
+    """Normalized package names listed in ``[build-system] requires``."""
+    import re
+    import tomllib
+
+    from livery.workshop import package_file_bytes
+
+    raw = package_file_bytes(root, directory, "pyproject.toml")
+    if raw is None:
+        return frozenset()
+    try:
+        data = tomllib.loads(raw.decode("utf-8", errors="replace"))
+    except tomllib.TOMLDecodeError:
+        return frozenset()
+    build_sys = data.get("build-system")
+    reqs = build_sys.get("requires") if isinstance(build_sys, dict) else None
+    if not isinstance(reqs, list):
+        return frozenset()
+    names: set[str] = set()
+    for req in reqs:
+        if not isinstance(req, str):
+            continue
+        head = re.split(r"[<>=!~;\[@\s]", req.strip(), maxsplit=1)[0]
+        if head:
+            names.add(re.sub(r"[-_.]+", "-", head).lower())
+    return frozenset(names)
+
+
+def package_detect(root: Path) -> Callable[[Path], bool]:
+    """Answer ``package.detect`` for ``pyproject.toml`` requiring ``nanobind``."""
+    return lambda directory: EXTENSION in _build_system_requires(root, directory)
+
+
+def package_identity(package: Package) -> ManifestIdentity | None:
+    """Delegate ``package.identity`` to ``livery.extensions.python``."""
+    import livery.extensions.python as python
+
+    return python.pyproject_identity(package)
 
 
 def holds_nanobind(package: Package) -> bool:

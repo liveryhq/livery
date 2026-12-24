@@ -28,7 +28,7 @@ from livery.footman import fail
 
 if TYPE_CHECKING:
     from livery.toolroom.tools import Result
-    from livery.workshop import ManifestEdge, Package, RegistryTarget
+    from livery.workshop import ManifestEdge, ManifestIdentity, Package, RegistryTarget
 
 
 def conan_requirements(conanfile: Path) -> dict[str, str]:
@@ -293,6 +293,81 @@ def current_version(package: Package) -> str:
     return match.group(1) if match else "0.1.0"
 
 
+def recipe_identity_from_text(text: str) -> ManifestIdentity | None:
+    """Parse ``ManifestIdentity`` from a publishing Conan recipe's source text.
+
+    Returns ``None`` for consumer-only recipes that do not declare both
+    ``name`` and ``version`` string attributes on their ``ConanFile`` class
+    (or at module top level).
+    """
+    import ast
+
+    from livery.workshop import ManifestIdentity
+
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return None
+    attrs: dict[str, str] = {}
+
+    def _collect(stmts: list[ast.stmt]) -> None:
+        for stmt in stmts:
+            if (
+                isinstance(stmt, ast.Assign)
+                and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)
+            ):
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name) and target.id in (
+                        "name",
+                        "version",
+                        "description",
+                    ):
+                        attrs[target.id] = stmt.value.value.strip()
+
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        is_recipe = any(
+            (isinstance(base, ast.Name) and base.id == "ConanFile")
+            or (isinstance(base, ast.Attribute) and base.attr == "ConanFile")
+            for base in node.bases
+        )
+        if not is_recipe:
+            continue
+        _collect(node.body)
+        break
+    if not attrs.get("name") or not attrs.get("version"):
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                _collect(node.body)
+        _collect(tree.body)
+    if not attrs.get("name") or not attrs.get("version"):
+        return None
+    return ManifestIdentity(
+        name=attrs["name"],
+        description=attrs.get("description", ""),
+        publish=True,
+    )
+
+
+def recipe_identity(package: Package) -> ManifestIdentity | None:
+    """Read ``ManifestIdentity`` from *package*'s ``conanfile.py`` (or ``None``)."""
+    recipe = package.directory / RECIPE_FILE
+    if recipe.is_file():
+        return recipe_identity_from_text(recipe.read_text("utf-8"))
+    try:
+        ws_root = package.root
+    except ValueError:
+        return None
+    from livery.workshop import package_file_bytes
+
+    raw = package_file_bytes(ws_root, package.directory, RECIPE_FILE)
+    if raw is None:
+        return None
+    return recipe_identity_from_text(raw.decode("utf-8", errors="replace"))
+
+
 def names_a_reference(package: Package) -> bool:
     """Whether *package*'s recipe declares both ``name`` and ``version``.
 
@@ -301,14 +376,7 @@ def names_a_reference(package: Package) -> bool:
     with requirements alone, is what conan installs for, never a
     workspace package.
     """
-    recipe = package.directory / RECIPE_FILE
-    if not recipe.is_file():
-        return False
-    text = recipe.read_text("utf-8")
-    return all(
-        re.search(rf'^\s*{key} = "[^"]+"$', text, re.M) is not None
-        for key in ("name", "version")
-    )
+    return recipe_identity(package) is not None
 
 
 def is_conan_package(member: Package) -> bool:

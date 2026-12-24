@@ -14,6 +14,7 @@
 description = "A Python package with a C/C++ extension module built via scikit-build-core and CMake (no Conan required): deferred toolroom installs, dependency-aware editable rebuilds and test narrowing, host or cibuildwheel wheel releases, and optional pure fallbacks."
 tags = ["python", "cpp", "bindings", "build", "packaging"]
 api-version = 1
+manifests = ["pyproject.toml"]
 plugin = "livery.extensions.scikit.build.core"
 requires = ["python", "cpp"]
 
@@ -23,6 +24,8 @@ requires = ["cmake", "ninja", "abi3audit"]
 [queries]
 compile-commands = "livery.extensions.scikit.build.core._editable:compile_commands"
 job-built-members = "livery.extensions.scikit.build.core._ci:job_built_members"
+"package.detect" = "livery.extensions.scikit.build.core._ci:package_detect"
+"package.identity" = "livery.extensions.scikit.build.core._ci:package_identity"
 
 [for.pytest.queries]
 "python.test.extra-reads" = "livery.extensions.scikit.build.core._editable:extra_test_reads_provider"

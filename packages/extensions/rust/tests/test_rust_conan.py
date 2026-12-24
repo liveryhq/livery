@@ -1229,14 +1229,56 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
         encoding="utf-8",
     )
     # Remove rustc/cargo from PATH to prove C++-only consumer needs no Rust toolchain!
+    # On systems like Homebrew where rustc and ninja share one directory, keep
+    # non-Rust build tools via a clean shim directory without rustc or cargo.
     base_env = cpp.toolchain_env()
-    clean_path = os.pathsep.join(
-        part
-        for part in base_env.get("PATH", "").split(os.pathsep)
-        if part
-        and not (Path(part) / "rustc").exists()
-        and not (Path(part) / "rustc.exe").exists()
+    no_rust_bin = tmp_path / "no_rust_bin"
+    no_rust_bin.mkdir(exist_ok=True)
+    keep_tools = (
+        "cmake",
+        "ctest",
+        "ninja",
+        "conan",
+        "clang",
+        "clang++",
+        "gcc",
+        "g++",
+        "cc",
+        "c++",
+        "ar",
+        "ranlib",
+        "ld",
+        "strip",
+        "install_name_tool",
+        "codesign",
     )
+    clean_parts: list[str] = [str(no_rust_bin)]
+    for part in base_env.get("PATH", "").split(os.pathsep):
+        if not part:
+            continue
+        part_path = Path(part)
+        has_rust = any(
+            (part_path / exe).exists()
+            for exe in ("rustc", "rustc.exe", "cargo", "cargo.exe")
+        )
+        if not has_rust:
+            clean_parts.append(part)
+            continue
+        for tool in keep_tools:
+            candidate = shutil.which(tool, path=part)
+            if not candidate:
+                continue
+            cand_path = Path(candidate)
+            dest = no_rust_bin / cand_path.name
+            if dest.exists():
+                continue
+            try:
+                dest.symlink_to(cand_path.resolve())
+            except OSError:
+                shutil.copy2(cand_path.resolve(), dest)
+    clean_path = os.pathsep.join(clean_parts)
+    assert shutil.which("rustc", path=clean_path) is None
+    assert shutil.which("cargo", path=clean_path) is None
     ext_env = {**base_env, "PATH": clean_path, "CONAN_HOME": str(consumer_home)}
     try:
         conan.install_consumer(

@@ -24,6 +24,9 @@ from importlib.metadata import version as _distribution_version
 # this module loads none of the extension's modules.
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    from livery.extensions.python._answers import (
+        pyproject_identity as pyproject_identity,
+    )
     from livery.extensions.python._backend import module_docs as module_docs
     from livery.extensions.python._backend import (
         run_isolated_test as run_isolated_test,
@@ -65,6 +68,7 @@ __all__ = [
     "module_docs",
     "parse_cibw_pythons",
     "plan_wheel_passes",
+    "pyproject_identity",
     "run_isolated_test",
     "run_wheel_passes",
     "stamp",
@@ -82,6 +86,7 @@ _EXPORTS: dict[str, str] = {
     "module_docs": "livery.extensions.python._backend",
     "parse_cibw_pythons": "livery.extensions.python._wheels",
     "plan_wheel_passes": "livery.extensions.python._wheels",
+    "pyproject_identity": "livery.extensions.python._answers",
     "run_isolated_test": "livery.extensions.python._backend",
     "run_wheel_passes": "livery.extensions.python._wheels",
     "stamp": "livery.extensions.python._backend",

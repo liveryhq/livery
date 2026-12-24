@@ -70,6 +70,7 @@ def test_the_surface_is_declared() -> None:
         "module_docs",
         "parse_cibw_pythons",
         "plan_wheel_passes",
+        "pyproject_identity",
         "run_isolated_test",
         "run_wheel_passes",
         "stamp",

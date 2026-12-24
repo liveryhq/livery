@@ -27,6 +27,7 @@
 description = "A Python extension module written in Rust with PyO3 and maturin: dependency-aware editable rebuilds, pytest read-sets, mypy.stubtest verification, abi3/mixed/per-interpreter platform wheels, and combined LLVM coverage."
 tags = ["python", "rust", "bindings", "build", "packaging"]
 api-version = 1
+manifests = ["pyproject.toml"]
 plugin = "livery.extensions.maturin"
 requires = ["python", "rust"]
 
@@ -48,6 +49,8 @@ requires = ["llvm_tools"]
 [queries]
 job-built-members = "livery.extensions.maturin._ci:job_built_members"
 version-files = "livery.extensions.maturin._stamp:version_files"
+"package.detect" = "livery.extensions.maturin._ci:package_detect"
+"package.identity" = "livery.extensions.maturin._ci:package_identity"
 
 [queries."python.dev-group"]
 value = ["maturin>=1.8,<2", "mypy>=1.14"]

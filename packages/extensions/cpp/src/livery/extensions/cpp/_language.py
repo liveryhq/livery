@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from livery.workshop import PART_INTERFACE, PART_TESTS, PartRule, PieceDigester
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
     from livery.workshop import Package
@@ -130,6 +130,17 @@ def digest_cpp_header_piece(root: Path, path: str, piece: str, content: bytes) -
     if piece == "interface":
         return hashlib.sha256(strip_c_comments(content)).hexdigest()
     return hashlib.sha256(content).hexdigest()
+
+
+def package_detect(root: Path) -> Callable[[Path], bool]:
+    """Answer ``package.detect`` for standalone C/C++ CMake directories."""
+    from livery.workshop import package_file_bytes
+
+    return lambda directory: (
+        package_file_bytes(root, directory, "CMakeLists.txt") is not None
+        and package_file_bytes(root, directory, "pyproject.toml") is None
+        and package_file_bytes(root, directory, "Cargo.toml") is None
+    )
 
 
 def piece_digesters(root: Path) -> Mapping[str, PieceDigester]:

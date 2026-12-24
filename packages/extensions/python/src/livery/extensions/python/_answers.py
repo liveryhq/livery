@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from livery.workshop import (
         Changes,
         ManifestEdge,
+        ManifestIdentity,
         Package,
         PartRule,
         PieceDigester,
@@ -120,7 +121,7 @@ def _parse_pyproject_text(raw_text: str) -> dict[str, object]:
         return {}
 
 
-def _read_pyproject(directory: Path) -> dict[str, object]:
+def _read_pyproject(directory: Path, *, root: Path | None = None) -> dict[str, object]:
     """Read *directory*'s ``pyproject.toml`` as a dict, or empty when absent/invalid."""
     import os
 
@@ -134,6 +135,13 @@ def _read_pyproject(directory: Path) -> dict[str, object]:
         parsed = _parse_pyproject_text(manifest.read_text("utf-8"))
         _PYPROJECT_CACHE[stamp] = parsed
         return parsed
+    if root is not None:
+        from livery.workshop import package_file_bytes
+
+        raw = package_file_bytes(root, directory, "pyproject.toml")
+        if raw is not None:
+            return _parse_pyproject_text(raw.decode("utf-8", errors="replace"))
+        return {}
     if (sparse_loc := _sparse_workspace_root(directory)) is not None:
         from livery import workshop
 
@@ -145,6 +153,50 @@ def _read_pyproject(directory: Path) -> dict[str, object]:
         if blob is not None:
             return _parse_pyproject_text(blob.decode("utf-8", errors="replace"))
     return {}
+
+
+def package_detect(root: Path) -> Callable[[Path], bool]:
+    """Answer ``package.detect`` for directories carrying ``pyproject.toml``."""
+    from livery.workshop import package_file_bytes
+
+    return lambda directory: (
+        package_file_bytes(root, directory, "pyproject.toml") is not None
+    )
+
+
+def pyproject_identity(package: Package) -> ManifestIdentity | None:
+    """Read ``ManifestIdentity`` from *package*'s ``pyproject.toml``."""
+    from livery.workshop import ManifestIdentity
+
+    if (package.directory / "pyproject.toml").is_file():
+        ws_root: Path | None = None
+    else:
+        try:
+            ws_root = package.root
+        except ValueError:
+            ws_root = None
+    data = _read_pyproject(package.directory, root=ws_root)
+    project = data.get("project")
+    if not isinstance(project, dict):
+        return None
+    raw_name = project.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        return None
+    raw_desc = project.get("description")
+    description = raw_desc.strip() if isinstance(raw_desc, str) else ""
+    classifiers = project.get("classifiers")
+    private = isinstance(classifiers, list) and any(
+        isinstance(item, str) and item.strip().startswith("Private :: Do Not Upload")
+        for item in classifiers
+    )
+    return ManifestIdentity(
+        name=raw_name.strip(),
+        description=description,
+        publish=not private,
+    )
+
+
+package_identity = pyproject_identity
 
 
 def command_option(directory: Path) -> str:

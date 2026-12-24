@@ -7,10 +7,16 @@ from typing import TYPE_CHECKING
 from livery.extensions.conan import _package
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
-    from livery.workshop import ManifestEdge, Package, PieceDigester, RequirementWriter
+    from livery.workshop import (
+        ManifestEdge,
+        ManifestIdentity,
+        Package,
+        PieceDigester,
+        RequirementWriter,
+    )
 
 
 def current_version(package: Package) -> str:
@@ -246,6 +252,20 @@ def digest_conanfile_piece(root: Path, path: str, piece: str, content: bytes) ->
     cleaned = _StripVersions().visit(tree)
     dumped = ast.dump(cleaned, include_attributes=False)
     return hashlib.sha256(dumped.encode("utf-8")).hexdigest()
+
+
+def package_detect(root: Path) -> Callable[[Path], bool]:
+    """Answer ``package.detect`` for directories carrying ``conanfile.py``."""
+    from livery.workshop import package_file_bytes
+
+    return lambda directory: (
+        package_file_bytes(root, directory, _package.RECIPE_FILE) is not None
+    )
+
+
+def package_identity(package: Package) -> ManifestIdentity | None:
+    """Answer ``package.identity`` for publishing Conan recipes only."""
+    return _package.recipe_identity(package)
 
 
 def piece_digesters(root: Path) -> Mapping[str, PieceDigester]:

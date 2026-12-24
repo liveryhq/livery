@@ -290,8 +290,10 @@ def _cached_member_depth(
             candidate = root.joinpath(*key)
             if (candidate / CONTRACT).is_file():
                 kind = "package"
-            elif candidate.is_dir() and is_group(candidate):
+            elif candidate.is_dir() and is_group(candidate, root=root):
                 kind = "group"
+            elif candidate.is_dir():
+                kind = "package"
             else:
                 kind = "other"
             scan.group_cache[key] = kind

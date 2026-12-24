@@ -7,6 +7,7 @@
 description = "A CMake project's gate build, configured and compiled, and its tests run through ctest, in whatever language the project builds, with the compilers the host provides."
 tags = ["cpp", "build", "testing"]
 api-version = 1
+manifests = ["CMakeLists.txt"]
 
 # The tools the gate build runs: cmake configures and builds with the
 # Ninja generator, so the lock pins both while a package's set holds
@@ -18,6 +19,7 @@ requires = ["cmake", "ninja"]
 # build writes its compilation database, which clang-tidy reads.
 [queries]
 compile-commands = "livery.extensions.cmake._build:compile_commands"
+"package.detect" = "livery.extensions.cmake._build:package_detect"
 
 # The gate build, in two steps on the build phase's tree side: the
 # configure into build/gate with the Ninja generator and a compilation

@@ -431,6 +431,10 @@ def test_nanobind_declares_its_key_its_job_and_its_verb() -> None:
         "version-files": Reference(
             "livery.extensions.nanobind._stamp", "version_files"
         ),
+        "package.detect": Reference("livery.extensions.nanobind._ci", "package_detect"),
+        "package.identity": Reference(
+            "livery.extensions.nanobind._ci", "package_identity"
+        ),
         "python.dev-group": DeclaredValue(["nanobind>=2.7", "mypy>=1.14"]),
     }
     # The keys a package that holds nanobind names its runners/builder under.

@@ -32,6 +32,7 @@ from itertools import takewhile
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
+from livery.workshop import _roots
 from livery.workshop._contract import CONTRACT, load_contract
 from livery.workshop._roots import (
     PACKAGE_TREES as PACKAGE_TREES,
@@ -41,9 +42,6 @@ from livery.workshop._roots import (
 )
 from livery.workshop._roots import (
     SKIP_DIRS as SKIP_DIRS,
-)
-from livery.workshop._roots import (
-    is_group as is_group,
 )
 from livery.workshop._roots import (
     package_directories as package_directories,
@@ -138,6 +136,7 @@ class Package:
     path: str
     name: str
     depends: tuple[Edge, ...]
+    description: str = ""
     publish: bool = True
     categories: tuple[tuple[str, tuple[str, ...]], ...] = ()
     # Left out of the hash, so a package stays a set member and a key:
@@ -358,7 +357,7 @@ def member_depth(root: Path, relative: Path) -> int:
         candidate = root.joinpath(*parts[:depth])
         if (candidate / CONTRACT).is_file():
             return depth
-        if candidate.is_dir() and is_group(candidate):
+        if candidate.is_dir() and is_group(candidate, root=root):
             continue
         return depth
     return 0
@@ -1174,9 +1173,96 @@ def sparse_head_blobs(
     return out
 
 
+_ACTIVE_SPARSE_BLOBS: ContextVar[Mapping[str, bytes] | None] = ContextVar(
+    "_ACTIVE_SPARSE_BLOBS", default=None
+)
+_ACTIVE_SPARSE_INDEX: ContextVar[frozenset[str] | None] = ContextVar(
+    "_ACTIVE_SPARSE_INDEX", default=None
+)
+
+
+def _root_declared_manifests(root: Path) -> tuple[str, ...]:
+    """Deduplicated ``[extension] manifests`` declared by *root*'s active set."""
+    if not (root / CONTRACT).is_file():
+        return ()
+    from livery.workshop._extensions import (
+        _installed_meta,  # pyright: ignore[reportPrivateUsage]
+        root_set,
+    )
+
+    found: list[str] = []
+    seen: set[str] = set()
+    for ext in root_set(root):
+        meta = _installed_meta(ext)
+        if meta is None:
+            continue
+        for name in getattr(meta, "manifests", ()):
+            if name not in seen:
+                seen.add(name)
+                found.append(name)
+    return tuple(found)
+
+
+def _root_package_detectors(root: Path) -> dict[str, Callable[[Path], bool]]:
+    """Map each active root extension to its ``package.detect`` predicate."""
+    if not (root / CONTRACT).is_file():
+        return {}
+    from livery.workshop._extensions import (
+        _installed_query_answers,  # pyright: ignore[reportPrivateUsage]
+        root_set,
+    )
+    from livery.workshop._queries import (
+        PACKAGE_DETECT,
+        _one_answer,  # pyright: ignore[reportPrivateUsage]
+        answered_at,
+        base_queries,
+    )
+
+    spec = base_queries().get(PACKAGE_DETECT.name)
+    if spec is None:
+        return {}
+    detectors: dict[str, Callable[[Path], bool]] = {}
+    for ext in root_set(root):
+        declared = _installed_query_answers(ext, PACKAGE_DETECT.name, spec)
+        if declared is None:
+            continue
+        held = answered_at(root, ext, declared, PACKAGE_DETECT.name)
+        if not held:
+            continue
+        pred = _one_answer(ext, held, root, spec)
+        if callable(pred):
+            detectors[ext] = cast("Callable[[Path], bool]", pred)
+    return detectors
+
+
+def _make_is_package(
+    detectors: Mapping[str, Callable[[Path], bool]],
+) -> Callable[[Path], bool] | None:
+    """Build a directory predicate from *detectors*, or ``None`` when empty."""
+    if not detectors:
+        return None
+    preds = tuple(detectors.values())
+    return lambda directory: any(pred(directory) for pred in preds)
+
+
+def is_group(directory: Path, *, root: Path | None = None) -> bool:
+    """Whether *directory* groups packages under a package root."""
+    from livery.workshop._extensions import workspace_root
+
+    ws_root = root if root is not None else workspace_root(directory)
+    detectors = _root_package_detectors(ws_root) if ws_root is not None else {}
+    return _roots.is_group(directory, is_package=_make_is_package(detectors))
+
+
 def sparse_file_bytes(root: Path, rel_path: str) -> bytes | None:
     """Read one committed file's bytes from ``HEAD`` when tracked in the index."""
-    idx_paths = sparse_index_paths(root)
+    active_blobs = _ACTIVE_SPARSE_BLOBS.get()
+    active_index = _ACTIVE_SPARSE_INDEX.get()
+    if active_blobs is not None and rel_path in active_blobs:
+        if active_index is None or _path_in_index(rel_path, active_index):
+            return active_blobs[rel_path]
+        return None
+    idx_paths = active_index if active_index is not None else sparse_index_paths(root)
     if not _path_in_index(rel_path, idx_paths):
         return None
     filename = PurePosixPath(rel_path).name
@@ -1189,59 +1275,145 @@ def sparse_file_bytes(root: Path, rel_path: str) -> bytes | None:
     return blobs.get(rel_path)
 
 
+def package_file_bytes(root: Path, directory: Path, filename: str) -> bytes | None:
+    """Read *filename* inside *directory* from disk or sparse ``HEAD``."""
+    path = directory / filename
+    if path.is_file():
+        try:
+            return path.read_bytes()
+        except OSError:
+            return None
+    if (root / CONTRACT).is_file() and is_sparse_checkout(root):
+        try:
+            rel = f"{directory.relative_to(root).as_posix()}/{filename}"
+        except ValueError:
+            return None
+        return sparse_file_bytes(root, rel)
+    return None
+
+
+def _candidate_pkg_path(rel: str, roots: tuple[str, ...]) -> str:
+    """Map a matched blob path under *roots* to its outermost package candidate."""
+    parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+    if not parent:
+        return ""
+    matched_len = 0
+    for pkg_root in roots:
+        rparts = PurePosixPath(pkg_root).parts
+        parts = PurePosixPath(parent).parts
+        if (
+            rparts
+            and len(rparts) > matched_len
+            and len(parts) > len(rparts)
+            and parts[: len(rparts)] == rparts
+        ):
+            matched_len = len(rparts)
+    if not matched_len:
+        return ""
+    parts = PurePosixPath(parent).parts
+    if any(part.startswith(".") or part in SKIP_DIRS for part in parts):
+        return ""
+    # Do not propose directories inside PACKAGE_TREES (e.g. crates/* sub-crates)
+    # as standalone package roots when a manifest sits beneath one.
+    if not rel.endswith(f"/{CONTRACT}"):
+        for idx in range(matched_len + 1, len(parts)):
+            if parts[idx] in PACKAGE_TREES:
+                return "/".join(parts[:idx])
+    return parent
+
+
+def sparse_head_packages(
+    root: Path,
+    roots: tuple[str, ...],
+    *,
+    detectors: Mapping[str, Callable[[Path], bool]] | None = None,
+) -> tuple[
+    tuple[str, ...],
+    dict[str, bytes],
+    dict[str, bytes],
+    tuple[tuple[str, str], ...],
+]:
+    """Discover stop-at-outermost package paths and blobs from ``HEAD``.
+
+    Returns ``(accepted_paths, contracts_by_pkg_path, manifests_by_pkg_path,
+    nested_pairs)`` where ``contracts_by_pkg_path`` contains only packages
+    that actually carry a ``workshop.toml`` blob.
+    """
+    active_detectors = _root_package_detectors(root) if detectors is None else detectors
+    declared_manifests = _root_declared_manifests(root)
+    filenames = tuple(dict.fromkeys((CONTRACT, _RUNTIME_MANIFEST, *declared_manifests)))
+    raw_blobs = sparse_head_blobs(root, roots=roots, filenames=filenames)
+    if not raw_blobs:
+        return (), {}, {}, ()
+    idx_paths = sparse_index_paths(root)
+    contract_suffix = f"/{CONTRACT}"
+    candidate_set: set[str] = set()
+    for rel in raw_blobs:
+        if not _path_in_index(rel, idx_paths):
+            continue
+        pkg_path = _candidate_pkg_path(rel, roots)
+        if pkg_path:
+            candidate_set.add(pkg_path)
+    candidates = sorted(candidate_set, key=lambda path: (path.count("/"), path))
+    accepted: list[str] = []
+    accepted_set: set[str] = set()
+    contracts: dict[str, bytes] = {}
+    manifests: dict[str, bytes] = {}
+    nested: list[tuple[str, str]] = []
+    is_pkg = _make_is_package(active_detectors)
+    token_blobs = _ACTIVE_SPARSE_BLOBS.set(raw_blobs)
+    token_index = _ACTIVE_SPARSE_INDEX.set(idx_paths)
+    try:
+        for pkg_path in candidates:
+            enclosing = ""
+            probe = pkg_path
+            while "/" in probe:
+                probe = probe.rsplit("/", 1)[0]
+                if probe in accepted_set or (
+                    (root / probe).is_dir()
+                    and _roots._is_package_root(root / probe, is_pkg)
+                ):
+                    enclosing = probe
+                    break
+            contract_rel = f"{pkg_path}{contract_suffix}"
+            has_contract = contract_rel in raw_blobs and _path_in_index(
+                contract_rel, idx_paths
+            )
+            if enclosing:
+                if has_contract:
+                    tail = pkg_path[len(enclosing) + 1 :]
+                    first_seg = tail.split("/", 1)[0]
+                    if first_seg not in PACKAGE_TREES:
+                        nested.append((enclosing, pkg_path))
+                continue
+            claimed = has_contract or (is_pkg is not None and is_pkg(root / pkg_path))
+            if not claimed:
+                continue
+            accepted.append(pkg_path)
+            accepted_set.add(pkg_path)
+            if has_contract:
+                contracts[pkg_path] = raw_blobs[contract_rel]
+            manifest_rel = f"{pkg_path}/{_RUNTIME_MANIFEST}"
+            if manifest_rel in raw_blobs and _path_in_index(manifest_rel, idx_paths):
+                manifests[pkg_path] = raw_blobs[manifest_rel]
+    finally:
+        _ACTIVE_SPARSE_BLOBS.reset(token_blobs)
+        _ACTIVE_SPARSE_INDEX.reset(token_index)
+    return tuple(accepted), contracts, manifests, tuple(sorted(nested))
+
+
 def sparse_head_snapshot(
     root: Path,
     roots: tuple[str, ...],
 ) -> tuple[dict[str, bytes], dict[str, bytes], tuple[tuple[str, str], ...]]:
-    """Discover stop-at-contract package blobs from ``HEAD`` intersected with the index.
+    """Discover stop-at-outermost package blobs from ``HEAD`` and the index.
 
     Returns ``(contracts_by_pkg_path, manifests_by_pkg_path, nested_pairs)``
     where ``nested_pairs`` holds ``(enclosing_pkg_path, nested_pkg_path)``
-    for any nested ``workshop.toml`` outside ``src/``, ``tests/``, ``docs/``.
+    for any nested ``workshop.toml`` outside ``PACKAGE_TREES``.
     """
-    raw_blobs = sparse_head_blobs(
-        root, roots=roots, filenames=(CONTRACT, _RUNTIME_MANIFEST)
-    )
-    if not raw_blobs:
-        return {}, {}, ()
-    idx_paths = sparse_index_paths(root)
-    contract_suffix = f"/{CONTRACT}"
-    candidates: list[str] = []
-    for rel in raw_blobs:
-        if not rel.endswith(contract_suffix):
-            continue
-        if not _path_in_index(rel, idx_paths):
-            continue
-        pkg_path = rel[: -len(contract_suffix)]
-        parts = PurePosixPath(pkg_path).parts
-        if any(part.startswith(".") or part in SKIP_DIRS for part in parts):
-            continue
-        candidates.append(pkg_path)
-    candidates.sort(key=lambda path: (path.count("/"), path))
-    accepted: set[str] = set()
-    contracts: dict[str, bytes] = {}
-    manifests: dict[str, bytes] = {}
-    nested: list[tuple[str, str]] = []
-    for pkg_path in candidates:
-        enclosing = ""
-        probe = pkg_path
-        while "/" in probe:
-            probe = probe.rsplit("/", 1)[0]
-            if probe in accepted or (root / probe / CONTRACT).is_file():
-                enclosing = probe
-                break
-        if enclosing:
-            tail = pkg_path[len(enclosing) + 1 :]
-            first_seg = tail.split("/", 1)[0]
-            if first_seg not in PACKAGE_TREES:
-                nested.append((enclosing, pkg_path))
-            continue
-        accepted.add(pkg_path)
-        contracts[pkg_path] = raw_blobs[f"{pkg_path}{contract_suffix}"]
-        manifest_rel = f"{pkg_path}/{_RUNTIME_MANIFEST}"
-        if manifest_rel in raw_blobs and _path_in_index(manifest_rel, idx_paths):
-            manifests[pkg_path] = raw_blobs[manifest_rel]
-    return contracts, manifests, tuple(sorted(nested))
+    _accepted, contracts, manifests, nested = sparse_head_packages(root, roots)
+    return contracts, manifests, nested
 
 
 def sparse_head_py_dirs(root: Path, pkg_paths: Sequence[str]) -> frozenset[str]:
@@ -1489,6 +1661,7 @@ def _package_from_contract(
         path=pkg_path,
         name=str(contract.get("name", "")),
         depends=depends,
+        description=str(contract.get("description", "")),
         publish=publish,
         categories=tuple(reassigned),
         step_options=tuple(options),
@@ -1639,13 +1812,115 @@ def raw_packages_cache() -> Generator[None]:
         _ACTIVE_RAW_PACKAGES.reset(token)
 
 
+def _derive_package_extensions(
+    member: str,
+    directory: Path,
+    detectors: Mapping[str, Callable[[Path], bool]],
+) -> tuple[tuple[str, ...], str]:
+    """Derive canonical extensions from *detectors*, refusing ambiguous claims."""
+    from livery.workshop._composition import OrderCycle, canonical, closure
+    from livery.workshop._extensions import (
+        _readable,  # pyright: ignore[reportPrivateUsage]
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+    )
+    from livery.workshop._phases import PACKAGE_LEVEL, base_phases
+
+    claimed = [ext for ext, pred in detectors.items() if pred(directory)]
+    if not claimed:
+        return (), ""
+    lookup = _requires_lookup()
+    try:
+        reduced = canonical(claimed, lookup)
+    except OrderCycle as error:
+        return (), f"{member}: {error}"
+    if len(reduced) <= 1:
+        return reduced, ""
+    full_set = closure(reduced, lookup)
+    scope = frozenset(full_set)
+    phases = base_phases()
+    providers: dict[tuple[str, bool | None, str], list[str]] = {}
+    for ext in full_set:
+        decl = _readable(ext, within=scope)
+        if decl is None:
+            continue
+        for phase, records in decl.phases.items():
+            pspec = phases.get(phase) or decl.phase_specs.get(phase)
+            if (
+                pspec is not None
+                and pspec.level != PACKAGE_LEVEL
+                and not any(record.scope == "package" for record in records)
+            ):
+                continue
+            for record in records:
+                if (
+                    pspec is not None
+                    and pspec.level != PACKAGE_LEVEL
+                    and record.scope != "package"
+                ):
+                    continue
+                for key, _kind in record.provides:
+                    slot = (phase, record.isolated, key)
+                    providers.setdefault(slot, []).append(ext)
+    for (phase, _isolated, key), owners in sorted(providers.items()):
+        unique = list(dict.fromkeys(owners))
+        if len(unique) <= 1:
+            continue
+        from livery.workshop._composition import nearest_extensions
+
+        nearest = nearest_extensions(unique, lookup)
+        if len(nearest) > 1:
+            return (
+                (),
+                f"{member}: ambiguous manifests claimed by {' and '.join(reduced)}"
+                f" (both provide {key!r} in {phase}); list the binding extension"
+                " in [workspace] extensions or separate the packages",
+            )
+    return reduced, ""
+
+
+def _resolve_manifest_identity(package: Package) -> tuple[Package, str]:
+    """Populate ``name``, ``description``, and ``publish`` from ``package.identity``."""
+    from dataclasses import replace
+
+    from livery.workshop._queries import PACKAGE_IDENTITY, QueryError, answer
+
+    if not package.extensions:
+        return package, ""
+    try:
+        ident = answer(package, PACKAGE_IDENTITY)
+    except QueryError as error:
+        return package, str(error)
+    if ident is None:
+        return package, ""
+    resolved_name = package.name or ident.name
+    resolved_desc = package.description or ident.description
+    resolved_publish = package.publish and ident.publish
+    if (
+        resolved_name == package.name
+        and resolved_desc == package.description
+        and resolved_publish == package.publish
+    ):
+        return package, ""
+    return (
+        replace(
+            package,
+            name=resolved_name,
+            description=resolved_desc,
+            publish=resolved_publish,
+        ),
+        "",
+    )
+
+
 def raw_packages(root: Path) -> tuple[Package, ...]:
-    """Discover workspace packages from ``workshop.toml`` contracts alone.
+    """Discover workspace packages from contracts and native manifests alone.
 
     Unlike `discover_packages`, this never queries ``graph.manifest-edges``,
     so language extensions may call it inside their manifest-edge providers
     without recursion.
     """
+    from dataclasses import replace
+
     from livery.workshop._contract import load_contract_text
 
     resolved_root = root.resolve()
@@ -1656,10 +1931,13 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
     roots = package_roots(root)
     root_tests = _root_tests_table(root)
     root_selection = _validate_test_selection(".", root_tests.get("selection"))
+    detectors = _root_package_detectors(root)
     problems: list[str] = []
     packages: list[Package] = []
     disk_paths: set[str] = set()
-    for directory in package_directories(root, roots=roots):
+    for directory in _roots.package_directories(
+        root, roots=roots, is_package=_make_is_package(detectors) or (lambda _p: False)
+    ):
         pkg_path = directory.relative_to(root).as_posix()
         member = (
             pkg_path.removeprefix(f"{PACKAGES_DIR}/")
@@ -1667,14 +1945,26 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
             else pkg_path
         )
         contract_file = directory / CONTRACT
-        if not contract_file.is_file():
-            problems.append(_no_contract(root, directory))
-            continue
+        has_contract = contract_file.is_file()
+        contract: Mapping[str, Any] = (
+            load_contract(contract_file) if has_contract else {}
+        )
+        if "extensions" in contract:
+            derived_exts: tuple[str, ...] | None = None
+        else:
+            derived_exts, err = _derive_package_extensions(member, directory, detectors)
+            if err:
+                problems.append(err)
+                continue
+            if not derived_exts and not has_contract:
+                problems.append(_no_contract(root, directory))
+                continue
         disk_paths.add(pkg_path)
-        contract = load_contract(contract_file)
         package = _package_from_contract(
             directory, pkg_path, contract, root_selection=root_selection
         )
+        if derived_exts is not None:
+            package = replace(package, extensions=derived_exts)
         if (
             holds_runtime_language(package)
             and not (directory / _RUNTIME_MANIFEST).is_file()
@@ -1683,34 +1973,77 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
                 f"{member}: holds {RUNTIME_LANGUAGE} and has no {_RUNTIME_MANIFEST}"
             )
             continue
+        package, ident_err = _resolve_manifest_identity(package)
+        if ident_err:
+            problems.append(ident_err)
+            continue
         packages.append(package)
 
     if is_sparse_checkout(root):
-        sparse_contracts, sparse_manifests, _nested = sparse_head_snapshot(root, roots)
-        for pkg_path in sorted(sparse_contracts):
-            if pkg_path in disk_paths:
-                continue
-            directory = root / pkg_path
-            member = (
-                pkg_path.removeprefix(f"{PACKAGES_DIR}/")
-                if pkg_path.startswith(f"{PACKAGES_DIR}/")
-                else pkg_path
-            )
-            contract_file = directory / CONTRACT
-            contract = load_contract_text(
-                contract_file,
-                sparse_contracts[pkg_path].decode("utf-8"),
-                workspace=root,
-            )
-            package = _package_from_contract(
-                directory, pkg_path, contract, root_selection=root_selection
-            )
-            if holds_runtime_language(package) and pkg_path not in sparse_manifests:
-                problems.append(
-                    f"{member}: holds {RUNTIME_LANGUAGE} and has no {_RUNTIME_MANIFEST}"
+        sparse_accepted, sparse_contracts, sparse_manifests, _nested = (
+            sparse_head_packages(root, roots, detectors=detectors)
+        )
+        declared_manifests = _root_declared_manifests(root)
+        filenames = tuple(
+            dict.fromkeys((CONTRACT, _RUNTIME_MANIFEST, *declared_manifests))
+        )
+        sparse_blobs = (
+            sparse_head_blobs(root, roots=roots, filenames=filenames)
+            if sparse_accepted
+            else {}
+        )
+        sparse_idx = sparse_index_paths(root) if sparse_accepted else frozenset()
+        token_blobs = _ACTIVE_SPARSE_BLOBS.set(sparse_blobs)
+        token_index = _ACTIVE_SPARSE_INDEX.set(sparse_idx)
+        try:
+            for pkg_path in sorted(sparse_accepted):
+                if pkg_path in disk_paths:
+                    continue
+                directory = root / pkg_path
+                member = (
+                    pkg_path.removeprefix(f"{PACKAGES_DIR}/")
+                    if pkg_path.startswith(f"{PACKAGES_DIR}/")
+                    else pkg_path
                 )
-                continue
-            packages.append(package)
+                contract_file = directory / CONTRACT
+                has_contract = pkg_path in sparse_contracts
+                contract = (
+                    load_contract_text(
+                        contract_file,
+                        sparse_contracts[pkg_path].decode("utf-8"),
+                        workspace=root,
+                    )
+                    if has_contract
+                    else {}
+                )
+                if "extensions" in contract:
+                    derived_exts = None
+                else:
+                    derived_exts, err = _derive_package_extensions(
+                        member, directory, detectors
+                    )
+                    if err:
+                        problems.append(err)
+                        continue
+                package = _package_from_contract(
+                    directory, pkg_path, contract, root_selection=root_selection
+                )
+                if derived_exts is not None:
+                    package = replace(package, extensions=derived_exts)
+                if holds_runtime_language(package) and pkg_path not in sparse_manifests:
+                    problems.append(
+                        f"{member}: holds {RUNTIME_LANGUAGE} and has no"
+                        f" {_RUNTIME_MANIFEST}"
+                    )
+                    continue
+                package, ident_err = _resolve_manifest_identity(package)
+                if ident_err:
+                    problems.append(ident_err)
+                    continue
+                packages.append(package)
+        finally:
+            _ACTIVE_SPARSE_BLOBS.reset(token_blobs)
+            _ACTIVE_SPARSE_INDEX.reset(token_index)
 
     if problems:
         raise ValueError(
@@ -1721,6 +2054,47 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
     if active is not None:
         active[resolved_root] = result
     return result
+
+
+def package_identity_problems(
+    root: Path, packages: tuple[Package, ...] | None = None
+) -> list[str]:
+    """Refuse retired ``extensions`` and duplicate ``name``/``description`` keys.
+
+    A package's ``workshop.toml`` may not list ``extensions``, and may not
+    repeat ``name`` or ``description`` when an active extension answers
+    ``package.identity`` from a native manifest. Manifestless packages
+    (such as a standalone build-file package with no native identity) may
+    keep ``name`` and ``description`` in ``workshop.toml``.
+    """
+    import tomllib
+
+    from livery.workshop._queries import PACKAGE_IDENTITY, answer
+
+    discovered = discover_packages(root) if packages is None else packages
+    problems: list[str] = []
+    for package in discovered:
+        raw = package_file_bytes(root, package.directory, CONTRACT)
+        if raw is None:
+            continue
+        try:
+            data = tomllib.loads(raw.decode("utf-8"))
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+            continue
+        if "extensions" in data:
+            problems.append(
+                f"{package.path}/{CONTRACT}: per-package `extensions` is retired;"
+                " declare extensions in root `[workspace] extensions` alone"
+            )
+        ident = answer(package, PACKAGE_IDENTITY) if package.extensions else None
+        if ident is not None:
+            for field_name in ("name", "description"):
+                if field_name in data:
+                    problems.append(
+                        f"{package.path}/{CONTRACT}: `{field_name}` must not be set in"
+                        f" {CONTRACT} when a native manifest provides package identity"
+                    )
+    return problems
 
 
 def discover_packages(root: Path) -> tuple[Package, ...]:

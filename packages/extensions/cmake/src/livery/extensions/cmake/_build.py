@@ -29,6 +29,7 @@ import re
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 from xml.etree import ElementTree
@@ -90,6 +91,32 @@ FAMILIES = {
     "AppleClang": "llvm",
     "MSVC": "msvc",
 }
+
+
+def _is_cmake_package(root: Path, directory: Path) -> bool:
+    """Whether *directory* is a standalone or library-kind CMake package."""
+    import tomllib
+
+    from livery.workshop import package_file_bytes
+
+    if package_file_bytes(root, directory, "CMakeLists.txt") is None:
+        return False
+    if package_file_bytes(root, directory, "pyproject.toml") is None:
+        return True
+    raw_contract = package_file_bytes(root, directory, "workshop.toml")
+    if raw_contract is None:
+        return False
+    try:
+        data = tomllib.loads(raw_contract.decode("utf-8", errors="replace"))
+    except tomllib.TOMLDecodeError:
+        return False
+    sbc = data.get("scikit-build-core")
+    return isinstance(sbc, dict) and sbc.get("kind") == "library"
+
+
+def package_detect(root: Path) -> Callable[[Path], bool]:
+    """Answer ``package.detect`` for CMake package directories."""
+    return lambda directory: _is_cmake_package(root, directory)
 
 
 def measurer_for(compiler_id: str) -> str:

@@ -50,12 +50,18 @@ def toolchain_env() -> dict[str, str]:
     if not _on_windows() or env.get("CXX"):
         return env
     if not shutil.which("cl", path=env.get("PATH", "")):
-        env = {**env, **_cached_msvc_env(str(vswhere_path(env)))}
+        msvc_vars, msvc_paths = _cached_msvc_env(str(vswhere_path(env)))
+        env.update(msvc_vars)
+        if msvc_paths:
+            current = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+            seen = {p.lower() for p in current}
+            extra = [p for p in msvc_paths if p.lower() not in seen]
+            env["PATH"] = os.pathsep.join([*extra, *current])
     return {**env, "CC": env.get("CC") or "cl", "CXX": "cl"}
 
 
 @functools.cache
-def _cached_msvc_env(vswhere_str: str) -> dict[str, str]:
+def _cached_msvc_env(vswhere_str: str) -> tuple[dict[str, str], tuple[str, ...]]:
     return _msvc_environment(Path(vswhere_str))
 
 
@@ -115,7 +121,7 @@ def _asked(argv: list[str]) -> str:
     return (answer.stdout or "").strip() if answer.code == 0 else ""
 
 
-def _msvc_environment(vswhere: Path) -> dict[str, str]:
+def _msvc_environment(vswhere: Path) -> tuple[dict[str, str], tuple[str, ...]]:
     if not vswhere.is_file():
         fail(
             "no C++ compiler is on PATH and Visual Studio's installer is not at"
@@ -142,6 +148,7 @@ def _msvc_environment(vswhere: Path) -> dict[str, str]:
             " the compiler to build with"
         )
     script = Path(installation) / "VC" / "Auxiliary" / "Build" / batch
+    baseline = {k.upper(): v for k, v in os.environ.items()}
     entered = _from_set_output(_shell_set(f'@call "{script}" >nul\n@set\n'))
     if "VCTOOLSINSTALLDIR" not in entered:
         fail(
@@ -149,7 +156,18 @@ def _msvc_environment(vswhere: Path) -> dict[str, str]:
             f" build tools of {installation} cannot be entered; repair the"
             " installation, or set CXX to the compiler to build with"
         )
-    return entered
+    base_path_lower = {
+        p.lower() for p in baseline.get("PATH", "").split(os.pathsep) if p
+    }
+    msvc_paths = tuple(
+        p
+        for p in entered.get("PATH", "").split(os.pathsep)
+        if p and p.lower() not in base_path_lower
+    )
+    msvc_vars = {
+        k: v for k, v in entered.items() if k != "PATH" and baseline.get(k) != v
+    }
+    return msvc_vars, msvc_paths
 
 
 def _shell_set(script: str) -> str:

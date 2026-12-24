@@ -6,6 +6,7 @@
 description = "Rust as a language and Cargo workspace: source and test file categories, pinned toolroom toolchain receipt, rendered root Cargo.toml and .cargo/config.toml, Cargo.lock lifecycle and closure attribution, caret sibling requirements, and starter presets."
 tags = ["rust", "build"]
 api-version = 1
+manifests = ["Cargo.toml"]
 requires = ["cpp"]
 
 # The pinned stable Rust sysroot (rustc, cargo, rustdoc, rustfmt,
@@ -60,6 +61,8 @@ registry = "livery.extensions.rust._answers:registry"
 "graph.part-rules" = "livery.extensions.rust._targets:part_rules"
 "graph.subtargets" = "livery.extensions.rust._targets:subtargets"
 "graph.piece-digesters" = "livery.extensions.rust._answers:piece_digesters"
+"package.detect" = "livery.extensions.rust._answers:package_detect"
+"package.identity" = "livery.extensions.rust._answers:package_identity"
 
 # Cargo registry metadata: resolves [[registries.cargo]] to crates.io (OIDC
 # or CARGO_REGISTRY_TOKEN bootstrap), store = "forge", custom sparse endpoints,
