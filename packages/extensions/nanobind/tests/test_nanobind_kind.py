@@ -94,7 +94,8 @@ def build_rig(tmp_path: Path) -> None:
     if gap := _container.conan_tools(tmp_path)[2]:
         pytest.skip(gap)
     (tmp_path / "workshop.toml").write_text(
-        '[workspace]\nname = "acme"\nextensions = ["nanobind", "conan", "cmake"]\n',
+        '[workspace]\nname = "acme"\nextensions = ["nanobind", "conan", "cmake"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
         encoding="utf-8",
     )
 
@@ -642,7 +643,8 @@ def test_the_conan_workspace_names_each_conan_member_by_its_path_alone(
     # An extension consumes conan and its recipe names no reference: no
     # member, so the file lists no package.
     (tmp_path / "workshop.toml").write_text(
-        '[workspace]\nname = "acme"\nextensions = ["nanobind", "conan", "cmake"]\n',
+        '[workspace]\nname = "acme"\nextensions = ["nanobind", "conan", "cmake"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
         encoding="utf-8",
     )
     (tmp_path / "packages").mkdir()
@@ -667,7 +669,8 @@ def test_the_build_container_finds_a_workspace_file_at_its_root(
     from livery.extensions.conan import _package as _conan
 
     (tmp_path / "workshop.toml").write_text(
-        '[workspace]\nname = "acme"\nextensions = ["nanobind", "conan", "cmake"]\n',
+        '[workspace]\nname = "acme"\nextensions = ["nanobind", "conan", "cmake"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
         encoding="utf-8",
     )
     (tmp_path / "packages").mkdir()
@@ -1191,12 +1194,16 @@ def test_the_conan_version_comes_from_the_receipt_else_the_binary(
     assert _container.conan_version(tmp_path, str(bin_dir)) == "2.32.0"
     line = _container.container_conan_install("2.32.0")
     assert line.startswith("python -m venv /opt/workshop-conan && ")
-    assert "pip install --quiet conan==2.32.0" in line
+    assert "pip install --quiet conan==2.32.0 ninja" in line
+    assert "ln -sf /opt/workshop-conan/bin/ninja /usr/local/bin/ninja" in line
     # Every build runs the script in front of that install as its conan.
     assert line.endswith(
         _container.write_script(
             "/usr/local/bin/conan", _container.container_conan_wrapper()
         )
+    )
+    assert 'PATH=/opt/workshop-conan/bin:"$PATH"' in (
+        _container.container_conan_wrapper()
     )
     assert '/opt/workshop-conan/bin/conan "$@"' in (
         _container.container_conan_wrapper()
