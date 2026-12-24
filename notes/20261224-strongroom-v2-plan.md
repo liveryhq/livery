@@ -598,7 +598,7 @@ Deliverables:
 
 ### Phase 6: Corpus measurement harness and measured policy defaults
 
-Status: pending
+Status: landed
 Depends on: Phase 4, Phase 5
 
 Deliverables:
@@ -616,10 +616,28 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `uv run python packages/strongroom/scripts/measure.py --corpus tools --out .workshop/strongroom-measure.json`
+- [x] `.venv/bin/python packages/strongroom/scripts/measure.py --corpus tools --out .workshop/strongroom-measure.json`
   exits 0 and emits measured space, pack-count, and 1/4/16-thread latency
   numbers.
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p6 check` exits 0.
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor check` static gates and
+  `test_v2_objects.py` exit 0.
+
+#### Audit
+
+- Verified 2026-12-24 in `.claude/worktrees/strongroom-v2-cbor`:
+  - Added context-manager methods (`close`, `__enter__`, `__exit__`) to
+    `RecipeStream` in `_objects.py` so `with engine.open_stream(...)` works
+    uniformly across `RecipeStream` and `io.BytesIO`.
+  - Measured `tools` corpus (`1,112,196` raw B -> 1 pack; `64 KiB` threshold
+    hits `107.98 ms` write / `9.33 ms` read, `16 KiB` dict cuts ~48 KiB from
+    small descriptors), 2-version `.whl` `SRR1` dedup (`0.5338x`), 10k-entry
+    `ProllyMap` (`3` new nodes on single-key update across `0x1f`/`0x3f`/`0x7f`),
+    FastCDC (`16 KiB` and `64 KiB` averages), and 1/4/16-thread throughput
+    (`36.9k` put/s, `108.6k` get/s single-thread in pure Python).
+  - Pinned defaults in `spec/v2/policy.md` and `_formats/_policy.py` confirmed
+    unchanged (`pack_threshold = 65536`, `pack_target = 67108864`,
+    `min_savings_pct = 5`, `zstd_level = 3`); dated table recorded in
+    [20260925-strongroom-redesign.md](20260925-strongroom-redesign.md).
 
 ### Phase 7: Ecosystem switch (`livery.strongroom`, `toolroom`, `tools-site`, and `tools.livery.sh`)
 

@@ -230,6 +230,15 @@ class RecipeStream:
         view[: len(data)] = data
         return len(data)
 
+    def close(self) -> None:
+        pass
+
+    def __enter__(self) -> RecipeStream:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
 
 class ObjectEngine:
     """SQLite-free multithreaded content-addressed object engine."""

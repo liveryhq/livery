@@ -637,3 +637,41 @@ differently tunes through the policy.
 5. **Resolved 2026-09-25.** Rulings 5, 6, 9, 10 and 12 closed as the
    decision record says. The large-directory rule of ruling 4 is
    decided by the freeze. The plan note is next.
+
+## Measured policy defaults (2026-12-24)
+
+Measured with `packages/strongroom/scripts/measure.py --corpus tools` on macOS
+(Python 3.14.6, pure-Python engine, `strongroom` v2):
+
+- **Tool corpus packing (`1,112,196` raw bytes: 600 small descriptors, 80
+  medium scripts, 10x32 KiB + 4x96 KiB random binaries):**
+  - `pack_threshold = 16384`: 1 pack, `1,176,971` B (`1.0582x`), `170.67 ms`
+    write / `12.38 ms` read; `16 KiB` zstd dict shrinks to `1,126,155` B
+    (`1.0126x`).
+  - `pack_threshold = 65536` (pinned default): 1 pack, `1,177,771` B
+    (`1.0590x`), `107.98 ms` write / `9.33 ms` read; `16 KiB` zstd dict shrinks
+    to `1,130,027` B (`1.0160x`); `32 KiB` dict shrinks to `1,129,835` B
+    (`1.0159x`).
+  - `pack_threshold = 262144`: 1 pack, `1,178,091` B (`1.0592x`), `86.88 ms`
+    write / `7.78 ms` read; `16 KiB` zstd dict shrinks to `1,130,187` B
+    (`1.0162x`).
+- **Multi-version `.whl` / ZIP `SRR1` recipe dedup:** 2 versions
+  (`498,468` raw bytes) store in `266,107` bytes (`0.5338x`) with byte-exact
+  reconstruction and random-access `open_stream` seeking.
+- **`ProllyMap` (`10,000` entries):** `mask = 0x1f` (313 nodes, `0.744 ms`
+  mutation), `mask = 0x3f` (156 nodes, `0.950 ms` mutation), `mask = 0x7f`
+  (84 nodes, `1.117 ms` mutation). Every mask writes exactly `3` new nodes on
+  a single-key update.
+- **FastCDC (2 MiB random buffer):** `avg = 16384` yields `104` chunks (mean
+  `20,164.9` B, `157.63 ms`); `avg = 65536` yields `24` chunks (mean
+  `87,381.3` B, `156.87 ms`).
+- **Threaded `put_many` / `get_many` (`2,000` ~255 B objects):**
+  - 1 thread: `36,900.5` put/s (`54.20 ms`), `108,568.3` get/s (`18.42 ms`).
+  - 4 threads: `32,174.7` put/s (`62.16 ms`), `69,202.2` get/s (`28.90 ms`).
+  - 16 threads: `21,588.5` put/s (`92.64 ms`), `65,955.9` get/s (`30.32 ms`).
+
+Defaults pinned in `StoragePolicy` (`pack_threshold = 65536`,
+`pack_target = 67108864`, `min_savings_pct = 5`, `zstd_level = 3`) match the
+sweet spot: `64 KiB` keeps 32 KiB binaries packed in one `.pack` with 37% faster
+writes and 25% faster reads than `16 KiB` while limiting loose files to large
+blobs.
