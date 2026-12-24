@@ -8,12 +8,14 @@ one pytest call.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import sys
+import tempfile
 import tomllib
-from collections.abc import Callable, Generator, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -505,6 +507,77 @@ def _extra_test_env(
     return extra
 
 
+#: Environment variable pointing a pooled pytest session at a JSON file where
+#: the controller records failing node ids for per-package failure attribution.
+SESSION_FAILURES_VARIABLE = "LIVERY_SESSION_FAILURES"
+
+_SUMMARY_FAIL_RE = re.compile(
+    r"^(?:FAILED|ERROR)\s+(?:collecting\s+|at\s+\w+\s+of\s+)?([^\s:]+)",
+    re.MULTILINE,
+)
+_WORKER_CRASH_RE = re.compile(r"crashed while running ['\"]([^'\":]+)")
+
+
+def _nodeid_owner(raw: str, pkg_paths: Sequence[str]) -> str | None:
+    """Return the longest package path in *pkg_paths* owning pytest node *raw*."""
+    path_part = raw.partition("::")[0].replace("\\", "/").removeprefix("./")
+    best: str | None = None
+    for pkg in pkg_paths:
+        if (path_part == pkg or path_part.startswith(f"{pkg}/")) and (
+            best is None or len(pkg) > len(best)
+        ):
+            best = pkg
+    return best
+
+
+def _attribute_session_verdicts(
+    pkg_paths: Sequence[str],
+    *,
+    code: int,
+    failures_file: Path | None = None,
+    stdout: str = "",
+    stderr: str = "",
+) -> dict[str, str]:
+    """Attribute a pooled pytest session result to individual package paths."""
+    if not pkg_paths:
+        return {}
+    if code == 0:
+        return dict.fromkeys(pkg_paths, "green")
+    if code == EXIT_NO_TESTS:
+        return dict.fromkeys(pkg_paths, "skipped")
+    candidates: list[str] = []
+    if failures_file is not None:
+        try:
+            loaded = json.loads(failures_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            loaded = None
+        if isinstance(loaded, dict) and isinstance(loaded.get("failed"), list):
+            candidates.extend(
+                node for node in loaded["failed"] if isinstance(node, str)
+            )
+    combined = f"{stdout}\n{stderr}"
+    candidates.extend(_SUMMARY_FAIL_RE.findall(combined))
+    candidates.extend(_WORKER_CRASH_RE.findall(combined))
+    red_pkgs: set[str] = set()
+    for node in candidates:
+        owner = _nodeid_owner(node, pkg_paths)
+        if owner is not None:
+            red_pkgs.add(owner)
+    if red_pkgs:
+        return {pkg: ("red" if pkg in red_pkgs else "unfinished") for pkg in pkg_paths}
+    return dict.fromkeys(pkg_paths, "red")
+
+
+@contextmanager
+def _session_failures_file(
+    env: Mapping[str, str],
+) -> Generator[tuple[dict[str, str], Path]]:
+    """Run a pooled pytest session with ``LIVERY_SESSION_FAILURES`` pointing to temp."""
+    with tempfile.TemporaryDirectory(prefix="livery-pytest-session-") as tmp_dir:
+        failures_file = Path(tmp_dir) / "failures.json"
+        yield {**env, SESSION_FAILURES_VARIABLE: str(failures_file)}, failures_file
+
+
 def run_test(
     *pytest_args: str,
     packages: tuple[Package, ...],
@@ -552,6 +625,7 @@ def run_test(
     )
     chosen = selection or {}
     picked: list[str] = []
+    picked_pkgs: list[str] = []
     item_picked: list[str] = []
     session_picked: list[str] = []
     session_pkgs: list[str] = []
@@ -570,6 +644,7 @@ def run_test(
             else:
                 targets = (own,)
             picked.extend(targets)
+            picked_pkgs.append(package.path)
             if package.test_selection == "off":
                 session_picked.extend(targets)
                 session_pkgs.append(package.path)
@@ -631,15 +706,18 @@ def run_test(
                     armed,
                     pytest_args,
                 )
-                result = pytest.opts(in_process=False, env=sess_env, nofail=True)(
-                    *session_dirs, *sess_args
-                )
-                sess_verdict = (
-                    "green"
-                    if result.code == 0
-                    else ("skipped" if result.code == EXIT_NO_TESTS else "red")
-                )
-                record_target_verdicts(dict.fromkeys(session_pkgs, sess_verdict))
+                with _session_failures_file(sess_env) as (run_env, failures_file):
+                    result = pytest.opts(in_process=False, env=run_env, nofail=True)(
+                        *session_dirs, *sess_args
+                    )
+                    sess_verdicts = _attribute_session_verdicts(
+                        session_pkgs,
+                        code=result.code,
+                        failures_file=failures_file,
+                        stdout=result.stdout,
+                        stderr=result.stderr,
+                    )
+                record_target_verdicts(sess_verdicts)
                 if result.code != 0:
                     print(result.stdout, end="")
                     print(result.stderr, end="")
@@ -665,10 +743,26 @@ def run_test(
                 if (not explicit and session_dirs and not item_dirs)
                 else dirs
             )
-            sess_env, sess_args = _apply_session_config(root, armed, pytest_args)
-            result = pytest.opts(in_process=False, env=sess_env, nofail=True)(
-                *target_dirs, *sess_args
+            target_pkgs = (
+                session_pkgs
+                if (not explicit and session_dirs and not item_dirs)
+                else picked_pkgs
             )
+            sess_env, sess_args = _apply_session_config(root, armed, pytest_args)
+            with _session_failures_file(sess_env) as (run_env, failures_file):
+                result = pytest.opts(in_process=False, env=run_env, nofail=True)(
+                    *target_dirs, *sess_args
+                )
+                if not explicit and effective_trigger != "release":
+                    record_target_verdicts(
+                        _attribute_session_verdicts(
+                            target_pkgs,
+                            code=result.code,
+                            failures_file=failures_file,
+                            stdout=result.stdout,
+                            stderr=result.stderr,
+                        )
+                    )
             if result.code == EXIT_NO_TESTS and effective_trigger == "release":
                 print(
                     "no test declares the release trigger: nothing to run there, green"
@@ -710,13 +804,20 @@ def run_test(
                     desk_env,
                     pytest_args,
                 )
-                try:
-                    pytest.opts(in_process=False, env=sess_env)(
-                        *session_dirs, *metered, *sess_args
-                    )
-                except BaseException:
-                    record_target_verdicts(dict.fromkeys(session_pkgs, "red"))
-                    raise
+                with _session_failures_file(sess_env) as (run_env, failures_file):
+                    try:
+                        pytest.opts(in_process=False, env=run_env)(
+                            *session_dirs, *metered, *sess_args
+                        )
+                    except BaseException:
+                        record_target_verdicts(
+                            _attribute_session_verdicts(
+                                session_pkgs,
+                                code=1,
+                                failures_file=failures_file,
+                            )
+                        )
+                        raise
                 record_target_verdicts(dict.fromkeys(session_pkgs, "green"))
             else:
                 failures = desk_item_runner(

@@ -93,9 +93,16 @@ def build_rig(tmp_path: Path) -> None:
         pytest.skip(f"toolenv unavailable offline: {error}")
     if gap := _container.conan_tools(tmp_path)[2]:
         pytest.skip(gap)
+    import sysconfig
+
+    is_ft = sysconfig.get_config_var("Py_GIL_DISABLED") == 1
+    current_py = (
+        f"{sys.version_info.major}.{sys.version_info.minor}{'t' if is_ft else ''}"
+    )
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "acme"\nextensions = ["nanobind", "conan", "cmake"]\n\n'
-        '[forge]\nkind = "github"\nowner = "acme"\n',
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        f'[ci]\npython-versions = ["{current_py}"]\n',
         encoding="utf-8",
     )
 

@@ -18,7 +18,10 @@ and a meter that is not collecting is left alone.
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -34,9 +37,44 @@ ARMED = "COVERAGE_PROCESS_START"
 #: switching is disabled.
 DISABLED_IN_ITEM_MODE = "LIVERY_OBSERVER"
 
+#: Environment variable pointing a pooled pytest session at a JSON file where
+#: the controller records failing node ids for per-package failure attribution.
+SESSION_FAILURES_VARIABLE = "LIVERY_SESSION_FAILURES"
+
 _active_meter: Any = None
 _active_context: str = ""
 _stay_in_file: bool = False
+_failed_nodeids: set[str] = set()
+
+
+def _recording_failures() -> bool:
+    """Whether this pytest session records failing node ids for attribution."""
+    return bool(os.environ.get(SESSION_FAILURES_VARIABLE, "").strip()) and not bool(
+        os.environ.get(DISABLED_IN_ITEM_MODE)
+    )
+
+
+def _is_worker_config(config: Any) -> bool:
+    """Whether *config* belongs to an xdist worker rather than the controller."""
+    return config is not None and hasattr(config, "workerinput")
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Reset collected session failure node ids at controller configure time."""
+    if _recording_failures() and not _is_worker_config(config):
+        _failed_nodeids.clear()
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """Record failed test or crashed-worker node ids in pooled session mode."""
+    if _recording_failures() and report.failed and report.nodeid:
+        _failed_nodeids.add(report.nodeid)
+
+
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    """Record failed collection node ids in pooled session mode."""
+    if _recording_failures() and report.failed and report.nodeid:
+        _failed_nodeids.add(report.nodeid)
 
 
 def _file_context(nodeid: str) -> str:
@@ -107,8 +145,18 @@ def pytest_runtest_logfinish(nodeid: str, location: object) -> None:
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    """Reset the active context to empty at session end."""
+    """Reset the active context to empty and flush recorded session failures."""
     global _stay_in_file
-    del session, exitstatus
     _stay_in_file = False
     _switch("")
+    if _recording_failures() and not _is_worker_config(
+        getattr(session, "config", None)
+    ):
+        target = Path(os.environ[SESSION_FAILURES_VARIABLE].strip())
+        payload = {
+            "exitstatus": exitstatus,
+            "failed": sorted(_failed_nodeids),
+        }
+        with contextlib.suppress(OSError):
+            target.write_text(json.dumps(payload), encoding="utf-8")
+        _failed_nodeids.clear()

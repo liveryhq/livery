@@ -177,6 +177,8 @@ def container_conan_install(version: str) -> str:
     return (
         f"python -m venv {CONTAINER_CONAN}"
         f" && {CONTAINER_CONAN}/bin/pip install --quiet conan=={version} ninja"
+        ' && if [ -n "${PIP_CACHE_DIR:-}" ] && [ -d "$PIP_CACHE_DIR" ]; then'
+        ' chown -R "$(stat -c %u:%g "$PIP_CACHE_DIR")" "$PIP_CACHE_DIR"; fi'
         f" && ln -sf {CONTAINER_CONAN}/bin/ninja /usr/local/bin/ninja"
         f" && {write_script(CONTAINER_CONAN_COMMAND, container_conan_wrapper())}"
     )
@@ -225,13 +227,18 @@ def cmake_conan_environment(
             if rust_env.get(key):
                 env[key] = rust_env[key]
     if sys.platform.startswith("linux"):
-        mounts = container_mounts((root, home.root, conan_home, Path(provider).parent))
+        pip_cache = Path(os.environ.get("PIP_CACHE_DIR") or str(home.root / "pip"))
+        pip_cache.mkdir(parents=True, exist_ok=True)
+        mounts = container_mounts(
+            (root, home.root, conan_home, pip_cache, Path(provider).parent)
+        )
         workspace = container_workspace(root)
         if workspace is not None:
             mounts += f" -v {workspace}:{CONTAINER_WORKSPACE}:ro"
+        env["PIP_CACHE_DIR"] = str(pip_cache)
         env["CIBW_ENVIRONMENT_PASS_LINUX"] = (
             "CMAKE_CONAN_PROVIDER CONAN_HOME CONAN_INSTALL_ARGS"
-            " SKBUILD_WHEEL_PY_API CMAKE_ARGS"
+            " SKBUILD_WHEEL_PY_API CMAKE_ARGS PIP_CACHE_DIR"
         )
         env["CIBW_CONTAINER_ENGINE"] = f"docker; create_args: {mounts}"
         env["CIBW_BEFORE_ALL_LINUX"] = container_conan_install(

@@ -48,9 +48,11 @@ def test_conan_environment_linux_container_with_and_without_workspace(
     env_no_ws = _container.conan_environment(root)
     assert env_no_ws["CMAKE_CONAN_PROVIDER"] == str(provider)
     assert env_no_ws["CONAN_HOME"] == str(conan_home)
+    assert env_no_ws["PIP_CACHE_DIR"] == str(home.root / "pip")
+    assert (home.root / "pip").is_dir()
     assert env_no_ws["CIBW_ENVIRONMENT_PASS_LINUX"] == (
         "CMAKE_CONAN_PROVIDER CONAN_HOME CONAN_INSTALL_ARGS"
-        " SKBUILD_WHEEL_PY_API CMAKE_ARGS"
+        " SKBUILD_WHEEL_PY_API CMAKE_ARGS PIP_CACHE_DIR"
     )
     assert env_no_ws["CIBW_BEFORE_ALL_LINUX"] == _container.container_conan_install(
         "2.32.0"
