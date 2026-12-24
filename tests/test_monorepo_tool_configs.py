@@ -5,9 +5,12 @@ from __future__ import annotations
 import configparser
 import json
 import re
+import shutil
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
+
+import pytest
 
 import livery.toolroom.tools as tools
 
@@ -63,6 +66,8 @@ def test_this_repository_s_ruff_config() -> None:
     assert '"packages/**/tests/**" = ["D1"]' in written
     assert '"tests/**" = ["D1"]' in written
     assert "[lint.extend-per-file-ignores]" in written
+    if shutil.which("ruff") is None:
+        pytest.skip("no ruff on PATH to verify live --show-settings")
 
     def settings(path: str) -> str:
         shown = tools.ruff.opts(cwd=ROOT, nofail=True, recorded=False)(

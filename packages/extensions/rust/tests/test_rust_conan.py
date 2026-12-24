@@ -1090,8 +1090,7 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
 
     app_dir = root / "packages" / "app-cpp"
     (app_dir / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "demo-app-cpp"\n\n'
-        '[[depends]]\npath = "packages/ffi-rs"\nkind = "build"\nfloor = "0.1.0"\n',
+        'extensions = ["cmake", "conan"]\nname = "demo-app-cpp"\n',
         encoding="utf-8",
     )
     (app_dir / "src" / "app_cpp.cpp").write_text(

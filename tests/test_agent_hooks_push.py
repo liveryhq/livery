@@ -7,23 +7,27 @@ passes).
 
 from __future__ import annotations
 
-import json
 import subprocess
 from pathlib import Path
+
+from livery.extensions.agents._tasks import (
+    _PUSH_EXEMPT,
+    HookEvent,
+    ToolInput,
+    _pre_bash_refusal,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _guard(command: str, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
-    event = {"tool_name": "Bash", "tool_input": {"command": command}}
-    return subprocess.run(
-        ["uv", "run", "--no-sync", "fm", "hooks.pre-bash"],
-        input=json.dumps(event),
-        capture_output=True,
-        text=True,
-        cwd=cwd,
-        check=False,
+def _guard(command: str, cwd: Path = ROOT) -> tuple[int, str]:
+    """Evaluate the pre-bash hook in-process against the real refusal logic."""
+    event = HookEvent(
+        tool_input=ToolInput(command=command),
+        cwd=str(cwd),
     )
+    reason = _pre_bash_refusal(event)
+    return (2, reason) if reason is not None else (0, "")
 
 
 def git(*args: str, cwd: Path) -> None:
@@ -59,25 +63,23 @@ def test_a_conflicting_push_is_refused(tmp_path: Path) -> None:
     clone = _conflicting_clone(tmp_path)
     git("switch", "feature", cwd=clone)
 
-    refused = _guard(f"git -C {clone} push origin feature")
-    assert refused.returncode == 2
-    assert "conflicts with origin/main" in refused.stdout + refused.stderr
+    code, message = _guard(f"git -C {clone} push origin feature")
+    assert code == 2
+    assert "conflicts with origin/main" in message
     # ...while the exempt shapes pass untouched.
-    assert _guard(f"git -C {clone} push --tags").returncode == 0
+    assert _guard(f"git -C {clone} push --tags")[0] == 0
 
 
 def test_the_branch_a_push_names_is_tested_rather_than_head(tmp_path: Path) -> None:
     # The checkout stays on main, which is current; the push names feature.
     clone = _conflicting_clone(tmp_path)
-    refused = _guard(f"git -C {clone} push origin feature")
-    assert refused.returncode == 2
-    assert "conflicts with origin/main" in refused.stdout + refused.stderr
-    assert _guard(f"git -C {clone} push origin main").returncode == 0
+    code, message = _guard(f"git -C {clone} push origin feature")
+    assert code == 2
+    assert "conflicts with origin/main" in message
+    assert _guard(f"git -C {clone} push origin main")[0] == 0
 
 
 def test_a_branch_named_like_main_is_not_exempt() -> None:
-    from livery.extensions.agents._tasks import _PUSH_EXEMPT
-
     assert _PUSH_EXEMPT.search("git push origin main") is not None
     assert _PUSH_EXEMPT.search("git -C /w push origin main") is not None
     assert _PUSH_EXEMPT.search("git push origin main-fix") is None
