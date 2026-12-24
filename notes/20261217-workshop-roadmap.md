@@ -35,6 +35,13 @@ layer. Detailed execution plans live beside this roadmap:
   pre-implementation): `notes/20260925-strongroom-redesign.md`,
   `notes/20260925-strongroom-redesign-plan.md`,
   `notes/20260927-data-lineage-and-audit-evidence.md`
+- Repository dependency graph and `Footprint` v2 rework (in progress;
+  Phases 1 to 3 landed, Phases 4 to 7 remaining):
+  `notes/20261223-repository-dependency-graph.md`,
+  `notes/20261223-repository-dependency-graph-plan.md`
+- Local Rust `strongroom` proof/coverage store and `fm watch` daemon
+  (ruled design, 2026-12-24):
+  `notes/20261224-local-strongroom-and-watch-daemon.md`
 - Companion toolroom direction: `notes/20261217-toolroom-roadmap.md`
 
 ## Where workshop stands (2026-12-17)
@@ -297,10 +304,25 @@ suites and local desk gates feel instant at 500+ packages.
   v3 decoding/union/renumbering (`livery-extensions-coverage`) and
   proved read-set fingerprinting/hashing in Rust behind frozen specs and
   golden vectors, exposed to Python via `maturin`.
-- **Fast local proof store:** replace hot desk `proved-local` git-tree
-  rewrites with a mapped local indexed store shared safely across
-  worktrees and agent sessions (`notes/musings.md`), while keeping
-  git-ref sync for CI and zero-server portability.
+- **Local `strongroom` proof and coverage store:** replace desk
+  `proved-local` git-tree writes in `.git/objects/` with native Rust
+  `strongroom` under `.workshop/strongroom/` behind a narrow
+  `ProofStore` / `CoverageStore` seam (shared deduplicated CBOR/zstd
+  object pool across linked worktrees, per-worktree ref namespaces,
+  automatic seeding from `proved/main/*` baselines; see
+  `notes/20261224-local-strongroom-and-watch-daemon.md` and `#2381`).
+  Keep `refs/workshop/*` git refs as the zero-server remote CI default
+  and for `queue/*` and `workflows/*` coordination, with optional
+  HTTP/R2/S3 `strongroom` remote tiers.
+- **`fm watch` continuous workspace reflex daemon:** native file watcher
+  (`notify` over FSEvents, inotify, or `ReadDirectoryChangesW`) holding
+  `RepositoryGraph` (`locate(path)`), piece digesters, `dep:interface`
+  digests, and an in-memory inverted
+  `(path_id | (path_id, piece_id)) -> {units, items}` index over
+  `Footprint` v2. Debounces saves, cancels superseded runs under Phase
+  5's zero-checkout-write hermetic test rule, and lands proofs and
+  per-item coverage parts into local `strongroom` so warm `fm check`
+  returns near-instantly.
 - **Native `strongroom` core:** Rust `livery-cbor` deterministic codec,
   BLAKE3/SHA-256 hashing, zstd dictionary packs, and native
   APFS/FICLONE/ReFS cloning shared with the native `toolroom` binary.
@@ -412,7 +434,7 @@ monorepos without adding runtime complexity.
 | Single root `uv.lock` workspace assumption | Named multi-resolve `uv.lock` workspaces (single lock remains default) | Stage 2 |
 | Generic CI runner images installing OS/tool packages per job | Lock-built minimal CI runner images from `workshop.toml` and `toolroom.lock` | Stage 3 |
 | Host-allowance-only toolchain probes | `[toolchain.<language>]` engine backed by `toolroom` runtimes | Stage 4 |
-| Python coverage union and git-tree desk `proved-local` hot paths | Native Rust coverage/proved/strongroom modules and mapped local proof store | Stage 5 |
+| Python coverage union and git-tree desk `proved-local` hot paths | Native Rust coverage/proved modules, local `strongroom` proof & coverage store, and `fm watch` daemon (`notes/20261224-local-strongroom-and-watch-daemon.md`) | Stage 5 |
 | Ad-hoc per-tool caches (Conan, Zensical) and rebuild-on-release | `livery-fabric` derivation cache over `livery-strongroom` with optional S3/R2/HTTP remote tiers | Stage 6 |
 | `conventional-release` bundled inside `livery-extensions-workflow` | Swappable `livery-extensions-release` strategies | Stage 7 |
 | Pre-Alpha zero-compatibility stance on `workshop.toml` and `extension.toml` | Frozen `api-version = 1` stability promise and `fm migrate` | Stage 7 |
@@ -466,6 +488,18 @@ monorepos without adding runtime complexity.
   rewrites to broaden `ci.balance` per-item selection wins, polyglot
   language and codegen extensions, one-shot `fm adopt` brownfield
   onboarding, and intentional Pre-Alpha status until 1.0 freeze.
+- **2026-12-24, Willem:** replace `proved-local` git-tree writes
+  inside `.git/objects/` with native Rust `strongroom` under
+  `.workshop/strongroom/` behind a narrow `ProofStore` / `CoverageStore`
+  seam (shared object pool + per-worktree ref namespaces, seeded from
+  `proved/main/*`), separating derivation caches (proofs, `Footprint` v2,
+  coverage parts, Stage 6 `fabric` outputs) from forge coordination
+  state (`queue/*`, `workflows/*`) which stays on `refs/workshop/*`.
+  Keep `refs/workshop/*` as the zero-server remote CI default with
+  optional HTTP/R2/S3 `strongroom` tiers, and add the `fm watch`
+  continuous workspace watcher over `RepositoryGraph` + piece-scoped
+  `Footprint` v2 so warm `fm check` returns near-instantly
+  (`notes/20261224-local-strongroom-and-watch-daemon.md`, `#2381`).
 
 ## Open
 
