@@ -21,6 +21,7 @@ spawns its tool by name, so a machine that never deployed one raises
 from __future__ import annotations
 
 import functools
+import importlib
 import json
 import os
 import platform
@@ -257,6 +258,61 @@ def _from_set_output(text: str) -> dict[str, str]:
     return parsed
 
 
+def _conan_configure_args(
+    package: Package,
+    build_dir: Path,
+    env: dict[str, str],
+    arguments: tuple[str, ...],
+) -> list[str]:
+    """Prepare Conan deps for a CMake + Conan package and return extra CMake args."""
+    from livery.workshop import extension_set
+
+    recipe = package.directory / "conanfile.py"
+    if "conan" not in extension_set(package) or not recipe.is_file():
+        return []
+    conan = importlib.import_module("livery.extensions.conan")
+    conan.check_rust_staticlib_closure(package.directory, package.root)
+    if not conan.conan_requirements(recipe):
+        return []
+    recipe_text = recipe.read_text("utf-8")
+    gens = tuple(g for g in ("CMakeDeps", "CMakeToolchain") if g not in recipe_text)
+    conan_out = build_dir / "conan"
+    settings = conan.install_consumer(
+        package.directory,
+        package.root,
+        generators=gens,
+        output_dir=conan_out,
+        env=env,
+    )
+    extra: list[str] = []
+    if not any("CMAKE_TOOLCHAIN_FILE" in arg for arg in arguments):
+        toolchain = next(conan_out.rglob("conan_toolchain.cmake"), None)
+        if toolchain is not None:
+            extra.append(f"-DCMAKE_TOOLCHAIN_FILE={toolchain}")
+    if not any("CMAKE_BUILD_TYPE" in arg for arg in arguments):
+        build_type = settings.get("build_type", "")
+        if build_type:
+            extra.append(f"-DCMAKE_BUILD_TYPE={build_type}")
+    return extra
+
+
+def _conan_runtime_bin_dirs(build_dir: Path) -> list[str]:
+    """Return existing ``bin/`` directories listed in Conan ``*-data.cmake`` files."""
+    conan_dir = build_dir / "conan"
+    if not conan_dir.is_dir():
+        return []
+    found: list[str] = []
+    for data_file in sorted(
+        conan_dir.rglob("*-data.cmake"), key=lambda p: p.as_posix()
+    ):
+        text = data_file.read_text("utf-8", errors="replace")
+        for match in re.finditer(r"set\([^)\s]*_BIN_DIRS_[^)\s]*\s+([^)]+)\)", text):
+            for raw in re.findall(r'"([^"]+)"', match.group(1)):
+                if Path(raw).is_dir() and raw not in found:
+                    found.append(raw)
+    return found
+
+
 def configure(package: Package, arguments: tuple[str, ...] = ()) -> None:
     """Configure *package* into the gate's build directory; *arguments* go to cmake.
 
@@ -269,12 +325,14 @@ def configure(package: Package, arguments: tuple[str, ...] = ()) -> None:
     message.
     """
     build_dir = package.directory / GATE_BUILD_DIR
+    env = toolchain_env()
+    conan_args = _conan_configure_args(package, build_dir, env, arguments)
     include = (
         f"-D{PROJECT_INCLUDE}={COVERAGE_CMAKE}"
         if measures(package)
         else f"-U{PROJECT_INCLUDE}"
     )
-    tools.cmake.opts(cwd=package.directory, env=toolchain_env())(
+    tools.cmake.opts(cwd=package.directory, env=env)(
         "-S",
         ".",
         "-B",
@@ -283,6 +341,7 @@ def configure(package: Package, arguments: tuple[str, ...] = ()) -> None:
         "Ninja",
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
         include,
+        *conan_args,
         *arguments,
     )
 
@@ -340,6 +399,11 @@ def test(
         argv += ["-R", pattern]
     argv += arguments
     env = {**toolchain_env(), "CTEST_OUTPUT_ON_FAILURE": "1"}
+    bin_dirs = _conan_runtime_bin_dirs(build_dir)
+    if bin_dirs:
+        existing_path = env.get("PATH", "")
+        parts = [*bin_dirs, *(p for p in existing_path.split(os.pathsep) if p)]
+        env["PATH"] = os.pathsep.join(dict.fromkeys(parts))
     if not measures(package):
         _run_ctest(package, argv, env, names)
         return

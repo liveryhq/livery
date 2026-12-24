@@ -166,3 +166,70 @@ def test_declared_wheel_builder_and_stubtest_step(
     probe_code[0] = 0
     _stubtest.stubtest(ctx)
     assert verified == ["acme-ext"]
+
+
+def test_build_wheels_refuses_dual_rust_staticlib_closure_before_compile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``nanobind`` refuses dual Rust ``staticlib`` closure before wheel build."""
+    from livery.extensions.nanobind import _build
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["nanobind", "rust"]\n',
+        encoding="utf-8",
+    )
+    for folder, name in (("ffi-a", "acme-ffi-a"), ("ffi-b", "acme-ffi-b")):
+        d = root / "packages" / folder
+        d.mkdir(parents=True)
+        (d / "workshop.toml").write_text(
+            f'name = "{name}"\nextensions = ["rust", "conan"]\n', encoding="utf-8"
+        )
+        (d / "conanfile.py").write_text(
+            f'name = "{name}"\nversion = "0.1.0"\n'
+            'options = {"shared": [True, False]}\n'
+            'default_options = {"shared": False}\n',
+            encoding="utf-8",
+        )
+    nb_dir = root / "packages" / "ext"
+    nb_dir.mkdir(parents=True)
+    (nb_dir / "workshop.toml").write_text(
+        'name = "acme-ext"\nextensions = ["nanobind"]\n', encoding="utf-8"
+    )
+    (nb_dir / "pyproject.toml").write_text(
+        '[project]\nname = "acme-ext"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (nb_dir / "conanfile.py").write_text(
+        'requires = ("acme-ffi-a/[^0.1.0]", "acme-ffi-b/[^0.1.0]")\n',
+        encoding="utf-8",
+    )
+    pkg = Package(nb_dir, "packages/ext", "acme-ext", (), extensions=("nanobind",))
+
+    called: list[str] = []
+
+    def _fake_run_wheel_passes(*_a: object, **_k: object) -> dict[str, object]:
+        called.append("ran")
+        return {}
+
+    monkeypatch.setattr(python, "plan_wheel_passes", lambda *_a, **_k: ())
+    monkeypatch.setattr(python, "run_wheel_passes", _fake_run_wheel_passes)
+    monkeypatch.setattr(_container, "conan_environment", lambda _r: {})
+    monkeypatch.setattr(_build, "assert_platform_tagged", lambda *_a, **_k: None)
+    monkeypatch.setattr(python, "audit_stable_wheels", lambda *_a, **_k: None)
+
+    with pytest.raises(footman.Failed) as caught:
+        _build.build_wheels(pkg, root, tmp_path / "dist")
+    msg = str(caught.value)
+    assert "acme-ffi-a" in msg and "acme-ffi-b" in msg
+    assert "shared=True" in msg and "facade crate" in msg
+    assert called == []
+
+    # Setting one shared=True via conan_install_args allows build_wheels to proceed.
+    _build.build_wheels(
+        pkg,
+        root,
+        tmp_path / "dist",
+        conan_install_args="-o acme-ffi-a/*:shared=True",
+    )
+    assert called == ["ran"]

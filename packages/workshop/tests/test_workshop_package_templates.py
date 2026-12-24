@@ -1158,6 +1158,7 @@ AVAILABLE = {
     ),
     "python-library": ("python", ("python",), ""),
     "rust-binary": ("rust", ("rust",), ""),
+    "rust-c-library": ("rust", ("rust", "conan"), ""),
     "rust-library": ("rust", ("rust",), ""),
     "scikit-build-module": (
         "scikit-build-core",
@@ -1220,6 +1221,7 @@ OPTIONS = {
         {},
     ),
     "rust-binary": ({}, {}),
+    "rust-c-library": ({}, {}),
     "rust-library": ({}, {}),
     "scikit-build-module": (
         {"module": ((), "str", ""), "dist-name": ((), "str", "")},
@@ -1315,6 +1317,7 @@ def test_the_chain_runs_from_the_template_extended_to_the_one_born() -> None:
         "python-cmake-library": ("python-library", "python-cmake-library"),
         "python-library": ("python-library",),
         "rust-binary": ("rust-binary",),
+        "rust-c-library": ("rust-c-library",),
         "rust-library": ("rust-library",),
         "scikit-build-module": ("python-library", "scikit-build-module"),
         "workshop-extension": ("python-library", "workshop-extension"),

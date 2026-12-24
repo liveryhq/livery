@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from livery.extensions.rust._manifest import (
         has_lib_target as has_lib_target,
     )
+    from livery.extensions.rust._manifest import stamp as stamp
     from livery.extensions.rust._splitter import (
         digest_rust_source_piece as digest_rust_source_piece,
     )
@@ -171,6 +172,7 @@ __all__ = [
     "snapshot_cargo_inputs",
     "split_rust_pieces",
     "stale_cargo_lock",
+    "stamp",
     "update_cargo_lock",
     "verify_split_object_equivalence",
     "write_cargo_lock",
@@ -215,6 +217,7 @@ _EXPORTS: dict[str, str] = {
     "snapshot_cargo_inputs": "livery.extensions.rust._cache",
     "split_rust_pieces": "livery.extensions.rust._splitter",
     "stale_cargo_lock": "livery.extensions.rust._lock",
+    "stamp": "livery.extensions.rust._manifest",
     "update_cargo_lock": "livery.extensions.rust._lock",
     "verify_split_object_equivalence": "livery.extensions.rust._splitter",
     "write_cargo_lock": "livery.extensions.rust._lock",

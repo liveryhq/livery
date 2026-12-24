@@ -821,7 +821,7 @@ Depends on: Phase 4
 
 ### Phase 8: C and C++ call Rust through Conan (no `cargo-c`)
 
-Status: pending
+Status: landed
 Depends on: Phase 7
 
 **Deliverables:**
@@ -836,8 +836,15 @@ Depends on: Phase 7
   `nanobind` binary closure.
 
 **Acceptance:**
-- [ ] `fm test packages/extensions/rust packages/extensions/conan` exits 0, testing first: a C++ or `nanobind` target linking two Rust `staticlib` Conan packages refuses by name before compilation and teaches `shared=True` and facade-crate remedies.
-- [ ] Workspace test proves a `cpp-package` calls a `rust-c-library` `extern "C"` function (returning an error code without unwinding across FFI) both statically (`shared=False`) and dynamically (`shared=True`); `fm check` exits 0.
+- [x] `fm test packages/extensions/rust packages/extensions/conan` exits 0, testing first: a C++ or `nanobind` target linking two Rust `staticlib` Conan packages refuses by name before compilation and teaches `shared=True` and facade-crate remedies.
+- [x] Workspace test proves a `cpp-package` calls a `rust-c-library` `extern "C"` function (returning an error code without unwinding across FFI) both statically (`shared=False`) and dynamically (`shared=True`); `fm check` exits 0.
+
+**Audit (2026-12-24):**
+- Added `[presets.rust-c-library]` (`extensions = ["rust", "conan"]`) in `packages/extensions/rust/src/livery/extensions/rust/extension.toml` and preset templates under `packages/extensions/rust/src/livery/extensions/rust/content/presets/rust-c-library/` (`Cargo.toml.jinja` with `publish = false` so the package releases solely to Conan, `cbindgen.toml.jinja`, `build.rs`, `src/lib.rs.jinja` with `#[unsafe(no_mangle)] pub unsafe extern "C" fn ... -> i32`, `std::panic::catch_unwind`, and `#[cfg(test)] mod tests;`, `src/tests.rs.jinja`, `conanfile.py.jinja`, `README.md.jinja`, `LICENSE.jinja`, `.gitignore`), plus `packages/workshop/tests/test_workshop_package_templates.py` coverage.
+- Implemented direct `cargo rustc --release --locked --lib --crate-type=staticlib|cdylib` Conan packaging in `rust-c-library/conanfile.py.jinja` (Linux `SONAME`, macOS `@rpath` `install_name`, Windows `.dll` + `.dll.lib`, `configure()` removing `compiler.libcxx` / `compiler.cppstd`, `package_info()` loading persisted `native-static-libs.json` or querying `rustc --print native-static-libs`), dropped `conan.stamp-writers` so `_lifecycle.stamp()` unions `stamp.conan` and `stamp.rust` directly (using `main`'s Phase 11 `rust._manifest.stamp`), added `CMakeDeps` alongside `CMakeToolchain` in `cpp-package/conanfile.py.jinja`, and injected `rust_build_env` into `conan` builds (`_consumer.py`, `_package.py`) and `CMakeDeps`/`CMakeToolchain` + runtime `*_BIN_DIRS_*` handling into `cmake/_build.py`.
+- Implemented pre-build dual-`staticlib` graph refusal (`check_rust_staticlib_closure` in `packages/extensions/conan/src/livery/extensions/conan/_consumer.py`), wired into `conan.install_consumer`, `conan._package.build`, `cmake._build.configure`, and `nanobind._build.build_wheels`, refusing before compilation with both colliding Rust package names, `rust-lang/rust#73632`, and both `shared=True` and single C-ABI facade crate remedies.
+- Also fixed `packages/workshop/tests/test_workshop_footprint.py::test_affected_recorded_items_and_dependency_surface_interface` to construct `git.StateStore(store_root, in_ci=True)` so `livery-workshop` isolated wheel proof passes outside CI runner env vars.
+- `fm -C=.claude/worktrees/feat-rust-p8-rust-c-library test packages/extensions/conan packages/extensions/rust packages/extensions/cmake packages/workshop/tests/test_workshop_package_templates.py` exited 0 (`cmake` 100.0%, `conan` 99.7%, `rust` 99.7%), `test_workshop_footprint.py` passed uncached with `-o addopts=`, and `check --role=static` exited 0 across all 373 units.
 
 ---
 

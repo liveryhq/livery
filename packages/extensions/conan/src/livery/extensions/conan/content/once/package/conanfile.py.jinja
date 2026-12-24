@@ -6,7 +6,7 @@
 from typing import ClassVar
 {% endif %}
 from conan import ConanFile
-from conan.tools.cmake import CMake, CMakeToolchain, cmake_layout
+from conan.tools.cmake import CMake, CMakeDeps, CMakeToolchain, cmake_layout
 
 
 class {{ project_slug | capitalize }}Conan(ConanFile):
@@ -69,8 +69,9 @@ class {{ project_slug | capitalize }}Conan(ConanFile):
 {%- endif %}
 
     def generate(self):
-        """Write the CMake toolchain file for the active profile."""
+        """Write the CMake toolchain and dependency files for the active profile."""
         CMakeToolchain(self).generate()
+        CMakeDeps(self).generate()
 
     def build(self):
         """Configure and build with CMake."""

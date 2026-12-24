@@ -1,0 +1,40 @@
+//! `{{ package_name }}`: {{ package_description }}
+
+use std::panic::catch_unwind;
+{%- set crate_ident = package_name | replace('-', '_') %}
+
+/// Add two 32-bit integers into `out`, returning `0` on success or non-zero on error.
+///
+/// Returns `-1` if `out` is null, `-2` on arithmetic overflow, and `-101` if a
+/// panic is caught before unwinding across the FFI boundary.
+///
+/// # Safety
+///
+/// `out` must either be null or point to valid, aligned, writable memory for a
+/// single `i32`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn {{ crate_ident }}_checked_add(
+    a: i32,
+    b: i32,
+    out: *mut i32,
+) -> i32 {
+    let result = catch_unwind(|| {
+        if out.is_null() {
+            return -1;
+        }
+        match a.checked_add(b) {
+            Some(sum) => {
+                // SAFETY: Caller guarantees `out` is valid and aligned when non-null.
+                unsafe {
+                    *out = sum;
+                }
+                0
+            }
+            None => -2,
+        }
+    });
+    result.unwrap_or(-101)
+}
+
+#[cfg(test)]
+mod tests;

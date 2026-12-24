@@ -28,10 +28,16 @@ def current_version(package: Package) -> str:
 def version_files(package: Package) -> tuple[Path, ...]:
     """The recipe, ``conanfile.py``, the one file the version lives in.
 
-    Empty for a consumer's recipe, one that names no reference: no
-    version lives in it.
+    Empty for a consumer's recipe, one that names no reference, except
+    when ``rust`` is also in the extension set (where floors in
+    ``conanfile.py`` are stamped alongside ``Cargo.toml``).
     """
     if not _package.names_a_reference(package):
+        from livery.workshop import extension_set
+
+        recipe = package.directory / _package.RECIPE_FILE
+        if "rust" in extension_set(package) and recipe.is_file():
+            return (recipe,)
         return ()
     return tuple(_package.stamp_version(package).homes())
 
