@@ -28,7 +28,7 @@ _FAILURES = (SystemExit, Failed)
 SOURCE = "packages/core/src/acme/core/mod.py"
 
 
-def _workspace(tmp_path: Path, listed: str = '["docs"]') -> Path:
+def _workspace(tmp_path: Path, listed: str = '["docs", "python"]') -> Path:
     """A workspace listing *listed*, its member core declaring an htmlcov report.
 
     The member advertises a task provider and places the ``tasks`` block,
@@ -44,8 +44,7 @@ def _workspace(tmp_path: Path, listed: str = '["docs"]') -> Path:
     (root / "workshop.toml").write_text(f"[workspace]\nextensions = {listed}\n")
     (root / "pyproject.toml").write_text('[project]\nname = "acme-home"\n')
     (core / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-core"\n\n[docs]\n'
-        'coverage = [{ label = "Python", path = "htmlcov" }]\n'
+        '[docs]\ncoverage = [{ label = "Python", path = "htmlcov" }]\n'
     )
     (core / "pyproject.toml").write_text(
         '[project]\nname = "acme-core"\n\n[project.entry-points."footman.tasks"]\n'
@@ -157,7 +156,7 @@ def test_a_docs_step_for_an_unlisted_extension_is_never_asked(
     # Listed for docs, coverage is asked in each phase, and a package
     # step naming the member's extension runs over the member.
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs", "acme.meter", "coverage"]\n'
+        '[workspace]\nextensions = ["docs", "acme.meter", "coverage", "python"]\n'
     )
     _mount(root)
     register_step(
@@ -191,7 +190,7 @@ def test_a_step_no_longer_listed_leaves_no_pages_behind(
     }
     monkeypatch.setattr(_taskref, "provider_tree", lambda _root, _identity: tree)
     monkeypatch.setattr(shutil, "which", lambda name: "/stub/fm")
-    root = _workspace(tmp_path, '["docs", "mkdocstrings"]')
+    root = _workspace(tmp_path, '["docs", "mkdocstrings", "python"]')
     contract = root / "workshop.toml"
     contract.write_text(
         contract.read_text() + "\n[phases.docs.task-reference]\nenabled = true\n"
@@ -209,7 +208,7 @@ def test_a_step_no_longer_listed_leaves_no_pages_behind(
     # The reference unlisted and the task reference off, the next build,
     # a process of its own, writes neither, and what the earlier build
     # wrote is gone: no page, no block, no nav entry and no mounted page.
-    contract.write_text('[workspace]\nextensions = ["docs"]\n')
+    contract.write_text('[workspace]\nextensions = ["docs", "python"]\n')
     _steps.restore(_steps.snapshot(initial=True))
     _triggers.restore(_triggers.snapshot(initial=True))
     _extensions.restore(_extensions.snapshot(initial=True))
@@ -353,7 +352,9 @@ def test_coverage_unlisted_leaves_no_coverage_tree(
     tree = root / "packages" / "core" / "htmlcov"
     assert (tree / "index.html").is_file()
     # Coverage unlisted, its step no longer runs, and the tree it drew goes.
-    (root / "workshop.toml").write_text('[workspace]\nextensions = ["docs"]\n')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "python"]\n'
+    )
     _remount(root)
     assert "docs.coverage" not in _steps.steps_by_name()
     _docs.run_site_phase(root, _docs.DOCS_PHASE)
@@ -426,7 +427,8 @@ def test_the_docs_steps_write_apart(
 
     def workspace(name: str) -> Path:
         root = _workspace(
-            tmp_path / name, '["docs", "mkdocstrings", "acme.meter", "coverage"]'
+            tmp_path / name,
+            '["docs", "mkdocstrings", "acme.meter", "coverage", "python"]',
         )
         (root / "workshop.toml").write_text(
             (root / "workshop.toml").read_text()
@@ -484,7 +486,7 @@ def test_the_publish_runs_the_deploy_phase_first_and_a_failing_step_stops_it(
 ) -> None:
     root = _workspace(tmp_path)
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n\n'
+        '[workspace]\nextensions = ["docs", "python"]\n\n'
         '[[destinations.site]]\nname = "docs"\npath = "site"\n'
         'provider = "docs-container"\n'
     )

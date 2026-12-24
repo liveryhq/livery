@@ -33,7 +33,7 @@ def _workspace(tmp_path: Path, listed: str = '["docs"]') -> Path:
     member.mkdir(parents=True)
     (root / "workshop.toml").write_text(f"[workspace]\nextensions = {listed}\n")
     (root / "pyproject.toml").write_text('[project]\nname = "acme-home"\n')
-    (member / "workshop.toml").write_text('extensions = []\nname = "acme-core"\n')
+    (member / "workshop.toml").write_text('name = "acme-core"\n')
     return root
 
 

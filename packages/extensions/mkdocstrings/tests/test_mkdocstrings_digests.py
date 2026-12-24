@@ -464,7 +464,7 @@ def test_differential_cold_vs_incremental_docs_build(
         'namespace = "acme"\n'
         'authors = [{ name = "Acme", email = "dev@acme.test" }]\n'
         'copyright-year = "2026"\n'
-        'extensions = ["mkdocstrings"]\n',
+        'extensions = ["mkdocstrings", "python"]\n',
         encoding="utf-8",
     )
     (root / "pyproject.toml").write_text('[project]\nname = "acme-ws"\n')
@@ -474,9 +474,6 @@ def test_differential_cold_vs_incremental_docs_build(
     (base / "src" / "acme" / "base").mkdir(parents=True)
     (base / "docs").mkdir()
     (base / "docs" / "index.md").write_text("# Base\n", encoding="utf-8")
-    (base / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-base"\n', encoding="utf-8"
-    )
     (base / "pyproject.toml").write_text('[project]\nname = "acme-base"\n')
     (base / "src" / "acme" / "base" / "__init__.py").write_text(
         '"""Base API."""\n'
@@ -505,12 +502,7 @@ def test_differential_cold_vs_incremental_docs_build(
     (leaf / "docs").mkdir()
     (leaf / "docs" / "index.md").write_text("# Leaf\n", encoding="utf-8")
     (leaf / "workshop.toml").write_text(
-        'extensions = ["python"]\n'
-        'name = "acme-leaf"\n\n'
-        "[[depends]]\n"
-        'path = "packages/base"\n'
-        'kind = "runtime"\n'
-        'floor = "0.1.0"\n',
+        '[[depends]]\npath = "packages/base"\nkind = "runtime"\nfloor = "0.1.0"\n',
         encoding="utf-8",
     )
     (leaf / "pyproject.toml").write_text('[project]\nname = "acme-leaf"\n')

@@ -218,10 +218,10 @@ reads = [{ category = "source", suffixes = [".py", ".pyi"] }]
 ```
 
 `extensions` names the extensions whose packages the step judges: a
-package whose set, its list and what the list requires, holds one of
-them. A package that lists no extension holds
-none, so no such step judges it. A step that names none judges the
-workspace.
+package whose derived set (from its native manifests among
+`[workspace] extensions`, and what they require) holds one of them. A
+package that matches no extension holds none, so no such step judges it.
+A step that names none judges the workspace.
 
 `main` is the template: the tool's name, as `tools` names it, and the
 arguments that judge; `fix` and `safe-fix` are the templates that
@@ -312,44 +312,39 @@ targets it contributes to (`for:`), the targets its entry leaves out
 (`without:`), whether it is dormant and what would wake it, and each
 step it declares off with whether the root contract turns it on.
 
-A package's `extensions` names the extensions it is composed of. Its
-set is that list and every extension the list requires, transitively,
-whatever those extensions declare: requires alone composes a package.
-Two extensions that cannot share a package are refused by
-the rules of the phase they both add steps to, two providers of one
-context key or two owners of one executable, never by a rule over the
-pair. A package writes its set as its canonical list, the minimal
-one: no extension another listed one requires, in composition order.
-In that order an extension comes after what it requires; ties go
-alphabetically. `layering.graph` names a list in any other form,
-and its `--fix` rewrites it. A package's entry is the extension's name
-alone, with no options.
+Each package's extension set is derived from its native manifests among
+the workspace's `[workspace] extensions` and every extension those
+require, transitively, whatever those extensions declare: requires alone
+composes a package. Two extensions that cannot share a package are
+refused by the rules of the phase they both add steps to, two providers
+of one context key or two owners of one executable, never by a rule over
+the pair.
 
-The root's list is written the same way: its canonical list holds no
-extension another listed one requires, unless the entry carries a
-`without`, since an opt-out has no other place to be written, and comes
-in composition order. `layering.graph` names a root list in any other
-form, and its `--fix` rewrites it, keeping each entry's comment lines.
+`[workspace] extensions` is written as its canonical list, the minimal
+one: no extension another listed one requires, unless the entry carries
+a `without` (since an opt-out has no other place to be written), in
+composition order. In that order an extension comes after what it
+requires; ties go alphabetically. `layering.graph` names a root list in
+any other form, and its `--fix` rewrites it, keeping each entry's
+comment lines.
 
-The mount takes the installed set in composition order, and every
-order the workshop reads follows it: the order steps register in, and
-so the order the gate's rewriters run in under `--fix`, each also
-after the steps it names in `after`; the order a workspace-level query
-is answered in; the order shipped files compose in; and the order of
-the guidance. Neither list's order changes any of them. A step of an
-extension goes into a phase the base, the extension itself or an
-extension it requires declares, and a step of its `[for.<target>]`
-table also into one the target declares; any other refuses at mount,
-naming the declarer and both ways to write the step. An extension's
-single-owner shipped file overrides what the base or an extension it
-requires provides; two unrelated extensions providing the same file
-refuse at mount. Any extension mounts from
-either list. So an extension's content, tools and distribution belong
-to the workspace while any list holds it: one that only a package
-lists joins the dev group, and `fm sync` installs it. While no
-installed distribution declares it, the mount names it with the list
-that brings it. A set is named by its canonical list joined with `+`,
-such as `cmake+cpp`.
+The mount takes the root's set in composition order, and every order the
+workshop reads follows it: the order steps register in, and so the order
+the gate's rewriters run in under `--fix`, each also after the steps it
+names in `after`; the order a workspace-level query is answered in; the
+order shipped files compose in; and the order of the guidance. The
+list's order changes none of them. A step of an extension goes into a
+phase the base, the extension itself or an extension it requires
+declares, and a step of its `[for.<target>]` table also into one the
+target declares; any other refuses at mount, naming the declarer and
+both ways to write the step. An extension's single-owner shipped file
+overrides what the base or an extension it requires provides; two
+unrelated extensions providing the same file refuse at mount. Every
+extension's content, tools and distribution belong to the workspace
+while `[workspace] extensions` holds it, and `fm sync` installs it.
+While no installed distribution declares it, the mount names it as
+listed in `[workspace] extensions`. A set is named by its canonical
+list joined with `+`, such as `cmake+cpp`.
 
 `fm sync` installs a newly listed extension the way the workspace
 resolves it, before it renders anything else:

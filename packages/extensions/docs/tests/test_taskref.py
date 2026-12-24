@@ -27,7 +27,9 @@ from livery.workshop._packages import discover_packages
 def _workspace(tmp_path: Path) -> Path:
     root = tmp_path / "ws"
     root.mkdir()
-    (root / "workshop.toml").write_text('[workspace]\nextensions = ["docs"]\n')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "python"]\n'
+    )
     (root / "pyproject.toml").write_text('[project]\nname = "acme-home"\n')
     (root / "docs").mkdir()
     (root / "docs" / "index.md").write_text("# Home\n")
@@ -35,9 +37,6 @@ def _workspace(tmp_path: Path) -> Path:
         member = root / "packages" / name
         (member / "src" / "acme" / name).mkdir(parents=True)
         (member / "src" / "acme" / name / "__init__.py").write_text("")
-        (member / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{name}"\n'
-        )
         table = "".join(
             f'[project.entry-points."footman.tasks"]\n"{point}" = "x"\n'
             for point in points
@@ -69,9 +68,7 @@ def test_a_package_without_the_table_provides_nothing(tmp_path: Path) -> None:
 def test_a_package_without_a_project_file_provides_nothing(tmp_path: Path) -> None:
     root = _workspace(tmp_path)
     # A package that holds no python needs no project file.
-    (root / "packages" / "core" / "workshop.toml").write_text(
-        'extensions = []\nname = "acme-core"\n'
-    )
+    (root / "packages" / "core" / "workshop.toml").write_text('name = "acme-core"\n')
     (root / "packages" / "core" / "pyproject.toml").unlink()
     core = next(p for p in discover_packages(root) if p.directory.name == "core")
     assert advertised_providers(core) == []
@@ -314,7 +311,6 @@ def test_a_shared_verb_declared_twice_runs_once(
     root = _workspace(tmp_path)
     for name in ("core", "bare"):
         (root / "packages" / name / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{name}"\n'
             '[docs]\ngenerators = ["docsgen.shared"]\n'
         )
     monkeypatch.setattr(shutil_module, "which", lambda name: "/stub/fm")

@@ -42,7 +42,9 @@ def _workspace(tmp_path: Path) -> Path:
     """A workspace listing docs: core with an index and a guide, bare without docs."""
     root = tmp_path / "ws"
     root.mkdir()
-    (root / "workshop.toml").write_text('[workspace]\nextensions = ["docs"]\n')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "python"]\n'
+    )
     (root / "pyproject.toml").write_text('[project]\nname = "acme-home"\n')
     (root / "docs").mkdir()
     (root / "docs" / "index.md").write_text("# Home\n")
@@ -50,9 +52,6 @@ def _workspace(tmp_path: Path) -> Path:
         member = root / "packages" / name
         (member / "src" / "acme" / name).mkdir(parents=True)
         (member / "src" / "acme" / name / "__init__.py").write_text("")
-        (member / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{name}"\n'
-        )
         (member / "pyproject.toml").write_text(f'[project]\nname = "acme-{name}"\n')
         if pages:
             (member / "docs").mkdir()
@@ -63,9 +62,7 @@ def _workspace(tmp_path: Path) -> Path:
 
 def _declare(root: Path, member: str, table: str) -> None:
     """Rewrite *member*'s contract with *table* as its ``[docs]`` body."""
-    (root / "packages" / member / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "acme-{member}"\n\n[docs]\n{table}'
-    )
+    (root / "packages" / member / "workshop.toml").write_text(f"[docs]\n{table}")
 
 
 def _nav(root: Path, member: str, body: str) -> None:
@@ -338,7 +335,9 @@ def test_a_workspace_without_packages_has_no_packages_entry(tmp_path: Path) -> N
     root = tmp_path / "ws"
     (root / "docs").mkdir(parents=True)
     (root / "docs" / "index.md").write_text("# Home\n")
-    (root / "workshop.toml").write_text('[workspace]\nextensions = ["docs"]\n')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "python"]\n'
+    )
     nav = tomllib.loads(zensical_config(root))["project"]["nav"]
     assert {"Home": "index.md"} in nav
     assert not any("Packages" in entry for entry in nav)

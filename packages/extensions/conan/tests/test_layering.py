@@ -49,9 +49,7 @@ def _member(
     """The member ``acme-<name>`` at ``packages/<name>``, holding *files*."""
     directory = root / "packages" / name
     directory.mkdir(parents=True)
-    listed = ", ".join(f'"{extension}"' for extension in extensions)
-    held = f"extensions = [{listed}]\n" if extensions else ""
-    (directory / "workshop.toml").write_text(f'name = "acme-{name}"\n{held}')
+    (directory / "workshop.toml").write_text(f'name = "acme-{name}"\n')
     for relative, text in files.items():
         (directory / relative).write_text(text)
     return Package(

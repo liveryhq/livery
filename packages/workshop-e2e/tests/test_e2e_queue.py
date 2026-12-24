@@ -59,7 +59,7 @@ def _init_origin_and_clone(tmp_path: Path) -> tuple[Path, Path]:
     )
     (work / "packages" / "loop-echo" / "tests").mkdir(parents=True)
     (work / "packages" / "loop-echo" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "ci_e2e_loop-loop-echo"\n',
+        'name = "ci_e2e_loop-loop-echo"\n',
         encoding="utf-8",
     )
     (work / "packages" / "loop-echo" / "tests" / "test_seed.py").write_text(

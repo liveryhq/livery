@@ -89,13 +89,15 @@ def test_pyo3_python_env_current_version_yield_and_raise_floors(
         env = _toolchain.rust_env(tmp_path)
     assert env["PYO3_PYTHON"] == str(py_exe)
 
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["maturin", "rust"]\n', encoding="utf-8"
+    )
     pkg_dir = tmp_path / "packages" / "ext"
     (pkg_dir / "src").mkdir(parents=True)
-    (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["maturin"]\nname = "ext"\n', encoding="utf-8"
-    )
     (pkg_dir / "pyproject.toml").write_text(
-        '[project]\nname = "ext"\nversion = "0.1.0"\n', encoding="utf-8"
+        '[project]\nname = "ext"\nversion = "0.1.0"\n'
+        '[build-system]\nrequires = ["maturin"]\nbuild-backend = "maturin"\n',
+        encoding="utf-8",
     )
     (pkg_dir / "Cargo.toml").write_text(
         '[package]\nname = "ext_rs"\nversion = "0.1.0"\n'
@@ -104,9 +106,6 @@ def test_pyo3_python_env_current_version_yield_and_raise_floors(
     )
     core_dir = tmp_path / "packages" / "core"
     (core_dir / "src").mkdir(parents=True)
-    (core_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-core"\n', encoding="utf-8"
-    )
     (core_dir / "Cargo.toml").write_text(
         '[package]\nname = "acme_core"\nversion = "0.2.0"\n', encoding="utf-8"
     )

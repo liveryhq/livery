@@ -1,19 +1,2 @@
-# Seeded from the python-library template at
-# birth; this file is the workspace's own. Edit it directly:
-# nothing rewrites it.
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-# The extensions this package is composed of.
-extensions = ["python"]
-name = "livery-git"
-dev-extras = ["test"]
-description = "Git access for the livery ecosystem: every call a function of the repository's root, through the tool store's pinned git."
-
-[release]
-# The first release lands at the baseline, so a dev build before it
-# sorts above the floor the workshop names (0.0.0).
-baseline = "0.1.0"
-
 [tests]
 selection = "on"

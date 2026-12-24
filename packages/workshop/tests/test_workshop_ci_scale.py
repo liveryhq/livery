@@ -33,7 +33,7 @@ def _workspace(tmp_path: Path, *, kind: str = "github") -> Path:
     pkg = root / "packages" / "alpha"
     pkg.mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
+        'name = "demo-alpha"\n[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
     return root

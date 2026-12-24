@@ -54,7 +54,6 @@ def _make_pkg(root: Path, name: str, depends: tuple[str, ...] = ()) -> None:
         "def test_b() -> None:\n    assert True\n", encoding="utf-8"
     )
     (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "acme-{name}"\n\n'
         '[tests]\nselection = "on"\n\n'
         "[docs]\n"
         'coverage = [{ label = "Python", path = "htmlcov" }]\n',

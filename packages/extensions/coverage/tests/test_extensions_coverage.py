@@ -89,9 +89,6 @@ def _workspace(tmp_path: Path, listed: str) -> Path:
     member = root / "packages" / "core"
     (member / "src" / "acme" / "core").mkdir(parents=True)
     (member / "src" / "acme" / "core" / "__init__.py").write_text("")
-    (member / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-core"\n'
-    )
     (member / "pyproject.toml").write_text('[project]\nname = "acme-core"\n')
     (root / "workshop.toml").write_text(
         f'[workspace]\nname = "acme"\nextensions = {listed}\n'
@@ -115,7 +112,7 @@ def test_a_workspace_without_coverage_installs_none(tmp_path: Path) -> None:
     # names either, and the workshop wheel requires neither.
     from importlib.metadata import requires
 
-    root = _workspace(tmp_path, "[]")
+    root = _workspace(tmp_path, '["python"]')
     lines = [line for group in composed_groups(root).values() for line in group]
     assert [
         line
@@ -127,7 +124,7 @@ def test_a_workspace_without_coverage_installs_none(tmp_path: Path) -> None:
         line for line in required if "extensions-coverage" in line or "pygments" in line
     ] == []
     # Listed, the dev group installs the extension's distribution.
-    root = _workspace(tmp_path / "listed", '["coverage"]')
+    root = _workspace(tmp_path / "listed", '["coverage", "python"]')
     assert "livery-extensions-coverage" in composed_groups(root)["dev"]
 
 
@@ -145,8 +142,8 @@ def test_a_workspace_listing_pytest_without_coverage_installs_no_meter(
             if line.startswith(("coverage", "pytest-cov"))
         )
 
-    assert meters(_workspace(tmp_path / "alone", '["pytest"]')) == []
-    measured = _workspace(tmp_path / "measured", '["coverage", "pytest"]')
+    assert meters(_workspace(tmp_path / "alone", '["pytest", "python"]')) == []
+    measured = _workspace(tmp_path / "measured", '["coverage", "pytest", "python"]')
     assert meters(measured) == ["coverage>=7.13", "pytest-cov>=5"]
 
 

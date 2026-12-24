@@ -145,12 +145,12 @@ def test_a_skipped_step_writes_skipped_not_green(
 ) -> None:
     """Steps skipped by options, missing files, or failed deps write skipped."""
     _, (clone,) = _bare_and_clones(tmp_path, count=1)
+    (clone / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     pkg = clone / "packages" / "one"
     (pkg / "src" / "one").mkdir(parents=True)
     (pkg / "src" / "one" / "__init__.py").write_text("x = 1\n")
     (pkg / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-one"\n\n'
-        "[phases.lint.acme-off]\nenabled = false\n"
+        'name = "acme-one"\n\n[phases.lint.acme-off]\nenabled = false\n'
     )
     (pkg / "pyproject.toml").write_text('[project]\nname = "acme-one"\n')
     _git(clone, "add", "packages")
@@ -346,7 +346,7 @@ def test_step_fingerprint_moves_when_source_or_tool_version_moves(
     pkg = root / "packages" / "one"
     (pkg / "src" / "one").mkdir(parents=True)
     (pkg / "src" / "one" / "__init__.py").write_text("x = 1\n")
-    (pkg / "workshop.toml").write_text('extensions = []\nname = "acme-one"\n')
+    (pkg / "workshop.toml").write_text('name = "acme-one"\n')
     (root / "workshop.toml").write_text("[workspace]\n")
     (root / "toolroom.lock").write_text(
         'schema = 1\nhosts = []\n\n[tools.ruff]\nversion = "0.15.0"\n'
@@ -500,7 +500,7 @@ def test_fingerprint_covers_inputs_options_and_missing_lock(tmp_path: Path) -> N
     (pkg / "src" / "one").mkdir(parents=True)
     (pkg / "src" / "one" / "mod.py").write_text("x = 1\n")
     (pkg / "workshop.toml").write_text(
-        'extensions = []\nname = "acme-one"\n\n[phases.lint.acme]\nstrict = true\n'
+        'name = "acme-one"\n\n[phases.lint.acme]\nstrict = true\n'
     )
     (root / "workshop.toml").write_text("[workspace]\n")
     (root / "docs").mkdir()
@@ -532,7 +532,7 @@ def test_fingerprint_covers_inputs_options_and_missing_lock(tmp_path: Path) -> N
     assert "graph" in cache.sets_of_path("workshop.toml")
     fp_strict = _proved.step_fingerprint(record, ctx, "packages/one", cache=cache)
     (pkg / "workshop.toml").write_text(
-        'extensions = []\nname = "acme-one"\n\n[phases.lint.acme]\nstrict = false\n'
+        'name = "acme-one"\n\n[phases.lint.acme]\nstrict = false\n'
     )
     packages2 = discover_packages(root)
     ctx2 = PhaseContext(root=root, packages=packages2)

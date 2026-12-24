@@ -1,16 +1,4 @@
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-# The extensions this package is composed of.
-extensions = ["python"]
-name = "livery-extensions-coverage"
-# The pages' Pygments calls are typed by the stubs the dev extra installs.
 dev-extras = ["dev"]
-description = "Each package's coverage floor in the livery workshop, judged on the union of what every CI leg measured, the record that carries it across runs, and the site's coverage pages."
-
-[docs]
-# Inside the workshop's entry of the site's Packages tree.
-name = "workshop.extensions.coverage"
 
 [tests]
 selection = "on"

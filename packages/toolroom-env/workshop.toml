@@ -1,14 +1,3 @@
-# Seeded from the python-library template at
-# birth; this file is the workspace's own. Edit it directly:
-# nothing rewrites it.
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-# The extensions this package is composed of.
-extensions = ["python"]
-name = "livery-toolroom-env"
-description = "The pinned tool store over strongroom: specs, a machine-wide home, verified installs."
-
 [release]
 # Continues the line from livery-toolroom-store (v0.5.1) after its rename.
 baseline = "0.5.1"

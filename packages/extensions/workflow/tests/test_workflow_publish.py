@@ -50,9 +50,8 @@ def _member(root: Path, name: str, *, floors_on: tuple[str, ...] = ()) -> None:
         for dep in floors_on
     )
     requirements = ", ".join(f'"livery-{dep}>=0.3.0"' for dep in floors_on)
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-{name}"\n{depends}'
-    )
+    if depends:
+        (directory / "workshop.toml").write_text(depends)
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "livery-{name}"\nversion = "0.3.0"\n'
         f"dependencies = [{requirements}]\n"
@@ -125,7 +124,7 @@ def _seed(base: Path) -> None:
     _git(origin, "init", "--bare", "--initial-branch=main")
     root = base / "ws"
     _git(base, "clone", str(origin), "ws")
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     _member(root, "base")
     _member(root, "left", floors_on=("base",))
     _member(root, "right", floors_on=("base",))

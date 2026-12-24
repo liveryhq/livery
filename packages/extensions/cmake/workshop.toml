@@ -1,18 +1,3 @@
-# Seeded from the python-library template at
-# birth; this file is the workspace's own. Edit it directly:
-# nothing rewrites it.
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-# The extensions this package is composed of.
-extensions = ["python"]
-name = "livery-extensions-cmake"
-description = "CMake as an extension of the livery workshop: a package's gate build, configured and compiled with Ninja, its tests run through ctest, and its native suites measured for coverage."
-
-[docs]
-# Inside the workshop's entry of the site's Packages tree.
-name = "workshop.extensions.cmake"
-
 [toolroom]
 # The cmake extension's own tests build a native library and measure
 # MSVC coverage on the Windows leg.

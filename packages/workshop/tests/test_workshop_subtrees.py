@@ -90,9 +90,8 @@ def _write_package(
     directory.mkdir(parents=True, exist_ok=True)
     dist_name = name or "demo-" + rel_path.replace("/", "-")
     mod_name = module or dist_name.replace("-", "_")
-    ext_list = ", ".join(f'"{ext}"' for ext in extensions)
     (directory / "workshop.toml").write_text(
-        f'extensions = [{ext_list}]\nname = "{dist_name}"\n{contract_extra}',
+        f'name = "{dist_name}"\n{contract_extra}',
         encoding="utf-8",
     )
     if "python" in extensions:
@@ -477,8 +476,7 @@ def test_governance_helpers_handle_multi_root_without_packages_dir(
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-m", "chore: init")
     (tmp_path / "apps" / "ml" / "trainer" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-apps-ml-trainer"\n'
-        '\n[owners]\nusers = ["bob"]\n',
+        'name = "demo-apps-ml-trainer"\n\n[owners]\nusers = ["bob"]\n',
         encoding="utf-8",
     )
     _git(tmp_path, "commit", "-am", "feat: add owner")

@@ -122,9 +122,11 @@ def test_a_member_listing_astro_composes_distribution_into_dev_group(
         groups = tomllib.loads(composed.body.decode())["dependency-groups"]
         return list(groups["dev"])
 
-    (member / "workshop.toml").write_text('extensions = []\nname = "acme-web"\n')
+    (member / "workshop.toml").write_text('name = "acme-web"\n')
     assert "livery-extensions-astro" not in dev_group()
-    (member / "workshop.toml").write_text('extensions = ["astro"]\nname = "acme-web"\n')
+    (root / "workshop.toml").write_text(
+        CONTRACT.replace("extensions = []", 'extensions = ["astro"]')
+    )
     assert "livery-extensions-astro" in dev_group()
 
 
@@ -550,14 +552,15 @@ def test_manifest_edges_extracts_file_workspace_and_semver_deps(
     ):
         d = tmp_path / "packages" / name
         d.mkdir(parents=True)
-        (d / "workshop.toml").write_text(
-            f'name = "acme-{name}"\nextensions = ["astro"]\n',
+        raw_deps = pkg_json.get("dependencies")
+        deps = dict(raw_deps) if isinstance(raw_deps, dict) else {}
+        (d / "package.json").write_text(
+            json.dumps({**pkg_json, "dependencies": {**deps, "astro": "^5.0.0"}}),
             encoding="utf-8",
         )
-        (d / "package.json").write_text(json.dumps(pkg_json), encoding="utf-8")
 
     by_name = {pkg.name: pkg for pkg in discover_packages(tmp_path)}
-    assert manifest_edges(by_name["acme-site"]) == (
+    assert manifest_edges(by_name["@acme/site"]) == (
         ManifestEdge(target="packages/ui", kind="runtime", floor="1.2.0"),
         ManifestEdge(target="packages/tokens", kind="runtime", floor=""),
         ManifestEdge(target="packages/fixtures", kind="test", floor=""),
@@ -579,21 +582,24 @@ def test_astro_manifest_edges_edge_cases(
     )
     ui = tmp_path / "packages" / "ui"
     ui.mkdir(parents=True)
-    (ui / "workshop.toml").write_text('extensions = ["astro"]\n', encoding="utf-8")
     (ui / "package.json").write_text(
-        json.dumps({"name": "@acme/ui", "version": "1.0.0"}), encoding="utf-8"
+        json.dumps(
+            {
+                "name": "@acme/ui",
+                "version": "1.0.0",
+                "dependencies": {"astro": "^5.0.0"},
+            }
+        ),
+        encoding="utf-8",
     )
     site = tmp_path / "packages" / "site"
     site.mkdir(parents=True)
-    (site / "workshop.toml").write_text(
-        'name = "acme-site"\nextensions = ["astro"]\n', encoding="utf-8"
-    )
     # Duplicate runtime edge via both dependencies and peerDependencies, plus non-str.
     (site / "package.json").write_text(
         json.dumps(
             {
                 "name": "@acme/site",
-                "dependencies": {"@acme/ui": "^1.0.0", "bad": 123},
+                "dependencies": {"@acme/ui": "^1.0.0", "astro": "^5.0.0", "bad": 123},
                 "peerDependencies": {"@acme/ui": "^1.0.0"},
             }
         ),

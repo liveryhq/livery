@@ -1079,8 +1079,8 @@ def test_item_mode_core_selection_plugin_disabling_and_subprocesses(
         'extensions = ["python", "pytest", "coverage"]\n',
         encoding="utf-8",
     )
-    (repo / "packages" / "demo" / "workshop.toml").write_text(
-        'extensions = ["python"]\n', encoding="utf-8"
+    (repo / "packages" / "demo" / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n', encoding="utf-8"
     )
     (repo / "pytest.toml").write_text(
         "[pytest]\n"

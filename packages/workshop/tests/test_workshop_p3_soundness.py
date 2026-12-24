@@ -60,7 +60,7 @@ def test_unrecorded_fallback_keeps_tracked_dotfiles_and_build_dirs(
     scikit_build.mkdir(parents=True)
     (
         repo / "packages" / "extensions" / "scikit-build-core" / "workshop.toml"
-    ).write_text('name = "demo-scikit"\nextensions = []\n')
+    ).write_text('name = "demo-scikit"\n')
     (scikit_build / "mod.py").write_text("VALUE = 1\n")
     (repo / "tests").mkdir()
     (repo / "tests" / "test_root.py").write_text("def test_ok(): pass\n")
@@ -181,13 +181,13 @@ def test_unrecorded_fallback_fingerprint_is_invariant_to_workspace_suite(
     pkg_tests.mkdir(parents=True)
     root_tests.mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main")
-    (repo / "workshop.toml").write_text('extensions = ["python", "pytest"]\n')
+    (repo / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python", "pytest"]\n'
+    )
     (repo / "mypy.ini").write_text(
         "[mypy]\nstrict = True\n\n[mypy-tests.*]\ndisallow_untyped_defs = False\n"
     )
-    (repo / "packages" / "alpha" / "workshop.toml").write_text(
-        'name = "alpha"\nextensions = ["python"]\n'
-    )
+    (repo / "packages" / "alpha" / "workshop.toml").write_text('name = "alpha"\n')
     (repo / "packages" / "alpha" / "pyproject.toml").write_text(
         '[project]\nname = "alpha"\nversion = "0.1.0"\n'
     )

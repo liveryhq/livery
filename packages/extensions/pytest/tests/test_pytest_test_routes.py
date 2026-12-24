@@ -45,7 +45,7 @@ def _make_routed_workspace(
     (root / "workshop.toml").write_text(
         "[workspace]\n"
         'name = "acme"\n'
-        'extensions = ["pytest"]\n\n'
+        'extensions = ["pytest", "python"]\n\n'
         "[ci]\n"
         'runners = ["linux", "macos"]\n'
         'optional-runners = ["linux-gpu"]\n'
@@ -55,8 +55,10 @@ def _make_routed_workspace(
     pkg_dir = root / "packages" / "ml"
     (pkg_dir / "tests" / "gpu").mkdir(parents=True)
     (pkg_dir / "tests" / "coreml").mkdir(parents=True)
+    (pkg_dir / "pyproject.toml").write_text(
+        '[project]\nname = "acme-ml"\n', encoding="utf-8"
+    )
     (pkg_dir / "workshop.toml").write_text(
-        'name = "acme-ml"\nextensions = ["python"]\n'
         '[[ci.test-routes]]\npaths = ["tests/gpu/**"]\nrunners = ["linux-gpu"]\n'
         '[[ci.test-routes]]\npaths = ["tests/coreml/**"]\nrunners = ["macos"]\n',
         encoding="utf-8",

@@ -39,20 +39,25 @@ from livery.workshop.testing import CLAUSES, Clause
 def _member(root: Path, name: str, contract: str) -> None:
     directory = root / "packages" / name
     (directory / "src").mkdir(parents=True)
-    (directory / "workshop.toml").write_text(contract)
+    if contract:
+        (directory / "workshop.toml").write_text(contract)
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "{name}"\nversion = "0.1.0"\n'
     )
 
 
-#: The lines a member listing nanobind opens its contract with.
-NATIVE = 'extensions = ["nanobind"]\n'
+#: Retired member extension lines, kept empty as fixtures use native manifests.
+NATIVE = ""
 
 
 def _native(root: Path, name: str, labels: str = "") -> None:
-    """A member listing nanobind, with ``[nanobind]`` *labels*."""
-    table = f"\n[nanobind]\nwheel-platforms = {labels}\n" if labels else ""
-    _member(root, name, f'{NATIVE}name = "{name}"\n{table}')
+    """A member detected as nanobind, with ``[nanobind]`` *labels*."""
+    table = f"[nanobind]\nwheel-platforms = {labels}\n" if labels else ""
+    _member(root, name, table)
+    (root / "packages" / name / "pyproject.toml").write_text(
+        f'[project]\nname = "{name}"\nversion = "0.1.0"\n'
+        '[build-system]\nrequires = ["nanobind"]\n'
+    )
 
 
 def _context(**env: str) -> Context:
@@ -69,7 +74,8 @@ def _refusal(action: Callable[[], object]) -> str:
 def _release_root(root: Path) -> None:
     """*root* as the wheels verb reads it: a contract, and a commit for the epoch."""
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = []\n\n[forge]\nkind = "github"\n'
+        '[workspace]\nextensions = ["nanobind", "conan", "cmake"]\n\n'
+        '[forge]\nkind = "github"\n'
     )
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     subprocess.run(
@@ -134,22 +140,22 @@ def _leg(
 def test_the_key_in_a_package_that_holds_no_nanobind_refuses_naming_nanobind(
     tmp_path: Path,
 ) -> None:
-    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     _member(
         tmp_path,
         "lib",
-        'extensions = ["python"]\nname = "lib"\n\n'
         '[nanobind]\nwheel-platforms = ["x"]\n',
     )
-    # The contract's judge refuses it: the package holds python alone.
+    # The contract's judge refuses it: nanobind is not in [workspace] extensions.
     message = _refusal(lambda: _ci.wheel_runners(tmp_path))
     assert (
-        "nanobind is a key of nanobind, which neither [workspace] extensions nor"
-        " this package's `extensions`"
+        "nanobind is a key of nanobind, which [workspace] extensions does not list"
     ) in message
-    # A contract read with every installed extension taken as listed, as
-    # one with no root contract above it is, refuses at the labels' read.
-    (tmp_path / "workshop.toml").unlink()
+    # With nanobind listed at root, a pure-python member that holds no
+    # nanobind refuses at the labels' read.
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["nanobind", "python"]\n'
+    )
     assert _refusal(lambda: _ci.wheel_runners(tmp_path)) == (
         "packages/lib: [nanobind] wheel-platforms is declared on a package that"
         " holds no nanobind, and no wheels job builds its wheel; remove the key"
@@ -159,6 +165,7 @@ def test_the_key_in_a_package_that_holds_no_nanobind_refuses_naming_nanobind(
 def test_a_package_that_holds_nanobind_without_the_key_refuses_naming_it(
     tmp_path: Path,
 ) -> None:
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["nanobind"]\n')
     _native(tmp_path, "ext")
     assert _refusal(lambda: _ci.wheel_runners(tmp_path)) == (
         "packages/ext: [nanobind] wheel-platforms is missing: a package that holds"
@@ -168,23 +175,19 @@ def test_a_package_that_holds_nanobind_without_the_key_refuses_naming_it(
 
 
 def test_an_empty_list_or_a_blank_label_refuses(tmp_path: Path) -> None:
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["nanobind"]\n')
     _native(tmp_path, "ext", "[]")
     assert _refusal(lambda: _ci.wheel_runners(tmp_path)) == (
         "packages/ext: [nanobind] wheel-platforms must be a non-empty list of"
         ' runner labels, like ["ubuntu-latest"]'
     )
     contract = tmp_path / "packages" / "ext" / "workshop.toml"
-    contract.write_text(
-        f'{NATIVE}name = "ext"\n\n[nanobind]\n'
-        'wheel-platforms = ["ubuntu-latest", " "]\n'
-    )
+    contract.write_text('[nanobind]\nwheel-platforms = ["ubuntu-latest", " "]\n')
     assert _refusal(lambda: _ci.wheel_runners(tmp_path)) == (
         "packages/ext: [nanobind] wheel-platforms entry ' ' is not a runner label"
     )
     # The contract's judge holds the key to a list of strings.
-    contract.write_text(
-        f'{NATIVE}name = "ext"\n\n[nanobind]\nwheel-platforms = "ubuntu-latest"\n'
-    )
+    contract.write_text('[nanobind]\nwheel-platforms = "ubuntu-latest"\n')
     assert "nanobind.wheel-platforms is a string ('ubuntu-latest')" in _refusal(
         lambda: _ci.wheel_runners(tmp_path)
     )
@@ -207,13 +210,11 @@ def test_a_workspace_without_nanobind_names_no_job_built_member(
 ) -> None:
     from livery.workshop._queries import JOB_BUILT_MEMBERS, answer
 
-    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
-    _member(tmp_path, "lib", 'extensions = ["python"]\nname = "lib"\n')
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
+    _member(tmp_path, "lib", "")
     # A conan library is a member the wheels job builds where the job
     # exists; without a package that holds nanobind there is no job.
-    _member(
-        tmp_path, "geometry", 'extensions = ["cmake", "conan"]\nname = "geometry"\n'
-    )
+    _member(tmp_path, "geometry", "")
     assert answer(tmp_path, JOB_BUILT_MEMBERS) == {}
     # Asked directly, nanobind's answer names none either.
     assert _ci.job_built_members(tmp_path) == {}
@@ -234,14 +235,17 @@ def test_a_workspace_without_nanobind_installs_none(tmp_path: Path) -> None:
     # Unlisted, neither the extension's distribution nor nanobind itself
     # reaches the venv, and the workshop's wheel requires neither.
     (tmp_path / "workshop.toml").write_text(
-        '[workspace]\nname = "acme"\nextensions = []\n'
+        '[workspace]\nname = "acme"\nextensions = ["python"]\n'
     )
-    _member(tmp_path, "lib", 'extensions = ["python"]\nname = "lib"\n')
+    _member(tmp_path, "lib", "")
     assert [line for line in _composed_dev_group(tmp_path) if "nanobind" in line] == []
     required = importlib.metadata.requires("livery-workshop") or []
     assert [line for line in required if "nanobind" in line] == []
-    # A package that lists it brings its distribution, nanobind, and mypy
-    # (for stubtest) into the venv.
+    # Listing nanobind at the workspace root brings its distribution, nanobind,
+    # and mypy (for stubtest) into the venv.
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["nanobind"]\n'
+    )
     _native(tmp_path, "ext", '["ubuntu-latest"]')
     dev = _composed_dev_group(tmp_path)
     assert "livery-extensions-nanobind" in dev
@@ -367,7 +371,7 @@ def test_the_local_act_refuses_an_edit_to_the_recipe_the_stamp_writes(
     # to the restore after the act.
     root = tmp_path / "ws"
     root.mkdir()
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["nanobind"]\n')
     _native(root, "ext")
     recipe = root / "packages" / "ext" / "conanfile.py"
     recipe.write_text('requires = ("fmt/[>=10.0]",)\n')
@@ -499,7 +503,7 @@ def test_a_package_listing_nanobind_releases_through_its_set(
     from livery.workshop import _lifecycle
     from livery.workshop._registries import RegistryTarget
 
-    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["nanobind"]\n')
     _native(tmp_path, "ext", '["ubuntu-latest"]')
     directory = tmp_path / "packages" / "ext"
     (directory / "conanfile.py").write_text(
@@ -552,7 +556,8 @@ def test_a_package_listing_nanobind_releases_through_its_set(
 
 
 def test_a_pure_workspace_names_no_wheel_runners(tmp_path: Path) -> None:
-    _member(tmp_path, "lib", 'extensions = ["python"]\nname = "lib"\n')
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
+    _member(tmp_path, "lib", "")
     assert _ci.wheel_runners(tmp_path) == []
     (package,) = discover_packages(tmp_path)
     assert _ci.declared_wheel_platforms(package) == []
@@ -560,9 +565,10 @@ def test_a_pure_workspace_names_no_wheel_runners(tmp_path: Path) -> None:
 
 
 def test_the_labels_are_the_union_in_declaration_order(tmp_path: Path) -> None:
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["nanobind"]\n')
     _native(tmp_path, "alpha", '["ubuntu-latest", "macos-latest"]')
     _native(tmp_path, "beta", '["windows-latest", "ubuntu-latest"]')
-    _member(tmp_path, "lib", 'extensions = ["python"]\nname = "lib"\n')
+    _member(tmp_path, "lib", "")
     _native(tmp_path, "listed", '["linux-arm"]')
     assert _ci.wheel_runners(tmp_path) == [
         "ubuntu-latest",
@@ -582,22 +588,18 @@ def test_the_wheels_job_builds_each_nanobind_member_and_each_conan_package(
 ) -> None:
     from livery.workshop._queries import JOB_BUILT_MEMBERS, answer
 
-    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
-    _native(tmp_path, "ext", '["ubuntu-latest"]')
-    _member(tmp_path, "plain", 'extensions = ["python"]\nname = "plain"\n')
-    # A library listing conan releases the package its recipe names.
-    _member(
-        tmp_path,
-        "mesh",
-        'name = "mesh"\nextensions = ["cmake", "conan"]\n',
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["nanobind", "cmake", "conan"]\n'
     )
+    _native(tmp_path, "ext", '["ubuntu-latest"]')
+    _member(tmp_path, "plain", "")
+    # A library holding conan releases the package its recipe names.
+    _member(tmp_path, "mesh", "")
+    (tmp_path / "packages" / "mesh" / "pyproject.toml").unlink()
     _recipe(tmp_path, "mesh", 'class M:\n    name = "mesh"\n    version = "0.1.0"\n')
     # A recipe of requirements alone is a consumer's, and releases nothing.
-    _member(
-        tmp_path,
-        "app",
-        'name = "app"\nextensions = ["cmake", "conan"]\n',
-    )
+    _member(tmp_path, "app", "")
+    (tmp_path / "packages" / "app" / "pyproject.toml").unlink()
     _recipe(tmp_path, "app", 'class A:\n    requires = ("mesh/[>=0.1.0]",)\n')
     built = {"packages/ext": "wheels", "packages/mesh": "wheels"}
     assert _ci.job_built_members(tmp_path) == built
@@ -611,7 +613,7 @@ def test_the_emitted_wheels_job_runs_the_declared_labels(tmp_path: Path) -> None
     from livery.workshop._ci_generate import _actions_workflow, _facts
 
     (tmp_path / "workshop.toml").write_text(
-        '[workspace]\nextensions = []\n\n[forge]\nkind = "github"\n'
+        '[workspace]\nextensions = ["nanobind"]\n\n[forge]\nkind = "github"\n'
         'owner = "owner"\n\n[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
         'required-context = "gate"\n'
     )
@@ -638,11 +640,11 @@ def test_the_mount_adds_the_wheels_job_where_a_package_holds_nanobind(
 
     pure = tmp_path / "pure"
     pure.mkdir()
-    (pure / "workshop.toml").write_text("[workspace]\nextensions = []\n")
-    _member(pure, "lib", 'extensions = ["python"]\nname = "lib"\n')
+    (pure / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
+    _member(pure, "lib", "")
     native = tmp_path / "native"
     native.mkdir()
-    (native / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    (native / "workshop.toml").write_text('[workspace]\nextensions = ["nanobind"]\n')
     _native(native, "ext", '["ubuntu-latest"]')
     # The fallback first: a workspace whose packages hold no nanobind
     # mounts none, and its release is the publish job alone.
@@ -695,7 +697,7 @@ def _mount(root: Path) -> tuple[str, ...]:
 def test_a_package_listing_nanobind_mounts_it_with_what_it_requires(
     tmp_path: Path,
 ) -> None:
-    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["nanobind"]\n')
     _native(tmp_path, "ext", '["ubuntu-latest"]')
     assert _mount(tmp_path) == ("cmake", "cpp", "conan", "python", "nanobind")
 
@@ -705,7 +707,7 @@ def test_nanobind_conforms(clause: Clause, tmp_path: Path) -> None:
     from livery.workshop._steps import StepRecord, steps_by_name
     from livery.workshop.testing import Subject
 
-    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["nanobind"]\n')
     _native(tmp_path, "ext", '["ubuntu-latest"]')
     _mount(tmp_path)
     # nanobind registers typecheck.stubtest in the gate.
@@ -732,7 +734,7 @@ def test_a_release_with_no_native_member_builds_nothing_and_stays_green(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _release_root(tmp_path)
-    _member(tmp_path, "lib", 'extensions = ["python"]\nname = "lib"\n')
+    _member(tmp_path, "lib", "")
     (package,) = discover_packages(tmp_path)
     calls = _leg(monkeypatch, tmp_path, ((package, "0.1.0"),))
     ctx = _context()
@@ -755,7 +757,8 @@ def test_a_release_of_conan_members_alone_creates_and_saves_each_with_no_floor_l
 
     _release_root(tmp_path)
     for name in ("geometry", "mesh"):
-        _member(tmp_path, name, f'extensions = ["cmake", "conan"]\nname = "{name}"\n')
+        _member(tmp_path, name, "")
+        (tmp_path / "packages" / name / "pyproject.toml").unlink()
         _recipe(
             tmp_path, name, f'class R:\n    name = "{name}"\n    version = "0.1.0"\n'
         )
@@ -812,9 +815,8 @@ def test_the_leg_creates_the_conan_member_before_the_wheels_and_proves_the_floor
     from livery.extensions.conan import _package as _conan
 
     _release_root(tmp_path)
-    _member(
-        tmp_path, "geometry", 'extensions = ["cmake", "conan"]\nname = "geometry"\n'
-    )
+    _member(tmp_path, "geometry", "")
+    (tmp_path / "packages" / "geometry" / "pyproject.toml").unlink()
     _recipe(
         tmp_path, "geometry", 'class R:\n    name = "geometry"\n    version = "0.1.0"\n'
     )

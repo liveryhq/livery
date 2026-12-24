@@ -140,10 +140,6 @@ def test_no_kill_zero_step_refuses_src_and_tasks_and_passes_with_footman_alive(
         '[workspace]\nname = "demo"\nextensions = ["python"]\n',
         encoding="utf-8",
     )
-    (pkg / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-pkg"\n',
-        encoding="utf-8",
-    )
     (pkg / "pyproject.toml").write_text(
         '[project]\nname = "demo-pkg"\n',
         encoding="utf-8",

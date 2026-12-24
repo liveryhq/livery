@@ -46,9 +46,7 @@ def _package(root: Path, name: str, depends: tuple[str, ...] = ()) -> Package:
     (directory / "tests").mkdir(exist_ok=True)
     (directory / "src" / name / "mod.py").write_text("a = 1\n")
     (directory / "tests" / "test_mod.py").write_text("def test_it():\n    pass\n")
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-{name}"\n'
-    )
+    (directory / "workshop.toml").write_text(f'name = "livery-{name}"\n')
     return Package(
         directory=directory,
         path=f"packages/{name}",
@@ -1353,7 +1351,7 @@ def test_a_branch_s_first_write_numbers_the_tests_as_main_s_row(work: Path) -> N
 
 def _contract(work: Path, runners: str) -> None:
     (work / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["coverage"]\n\n'
+        '[workspace]\nextensions = ["coverage", "python"]\n\n'
         f'[ci]\nrunners = [{runners}]\npython-versions = ["3.14"]\n'
     )
     for name in ("base", "top"):

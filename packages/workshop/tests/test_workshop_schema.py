@@ -51,8 +51,8 @@ def test_an_unlisted_extensions_key_is_refused_naming_its_owner(
     alone = compose("root", frozenset({BASE}))
     # A table the extension owns whole refuses at the table.
     assert problems(alone, {"docs": {"title": "Site"}}) == [
-        "docs is a key of docs, which neither [workspace] extensions nor a"
-        " package's `extensions` lists; list the extension, or remove the key"
+        "docs is a key of docs, which [workspace] extensions does not list;"
+        " list the extension, or remove the key"
     ]
     # The editor refuses it too, and its hover names the extension.
     docs = alone["properties"]["docs"]
@@ -61,8 +61,8 @@ def test_an_unlisted_extensions_key_is_refused_naming_its_owner(
     # A package's [docs] is the extension's whole as well.
     package = compose("package", frozenset({BASE}))
     assert problems(package, {"docs": {"api": False}}) == [
-        "docs is a key of docs, which neither [workspace] extensions nor this"
-        " package's `extensions` lists; list the extension, or remove the key"
+        "docs is a key of docs, which [workspace] extensions does not list;"
+        " list the extension, or remove the key"
     ]
     assert package["properties"]["docs"][OWNER] == "docs"
     # An extension's key in a table the base owns refuses at the key.
@@ -75,9 +75,8 @@ def test_an_unlisted_extensions_key_is_refused_naming_its_owner(
     )
     package = compose("package", frozenset({BASE}))
     assert problems(package, {"owners": {"squads": []}}) == [
-        "owners.squads is a key of acme.review, which neither [workspace]"
-        " extensions nor this package's `extensions` lists; list the extension,"
-        " or remove the key"
+        "owners.squads is a key of acme.review, which [workspace] extensions"
+        " does not list; list the extension, or remove the key"
     ]
     squads = package["properties"]["owners"]["properties"]["squads"]
     assert squads["not"] == {} and squads[OWNER] == "acme.review"

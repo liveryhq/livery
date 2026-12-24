@@ -72,9 +72,8 @@ def _write_package(
     directory = root / rel_path
     directory.mkdir(parents=True, exist_ok=True)
     dist_name = name or "demo-" + rel_path.replace("/", "-")
-    ext_list = ", ".join(f'"{ext}"' for ext in extensions)
     (directory / "workshop.toml").write_text(
-        f'extensions = [{ext_list}]\nname = "{dist_name}"\n{contract_extra}',
+        f'name = "{dist_name}"\n{contract_extra}',
         encoding="utf-8",
     )
     if "python" in extensions:

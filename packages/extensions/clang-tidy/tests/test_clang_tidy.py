@@ -40,9 +40,8 @@ def _native(root: Path) -> Package:
     """A member listing cmake and conan in a git checkout, one source in it."""
     directory = root / "packages" / "native"
     (directory / "src").mkdir(parents=True)
-    (directory / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-native"\n'
-    )
+    (directory / "workshop.toml").write_text('name = "acme-native"\n')
+    (directory / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.20)\n")
     (directory / "src" / "native.cpp").write_text("int main() { return 0; }\n")
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     return Package(
@@ -68,21 +67,23 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
 
     root = tmp_path / "ws"
     _native(root)
-    (root / "workshop.toml").write_text(CONTRACT + "extensions = []\n")
+    (root / "workshop.toml").write_text(CONTRACT + 'extensions = ["cmake", "conan"]\n')
     monkeypatch.setattr(
         "livery.workshop._extensions.workspace_root", lambda start=None: root
     )
     state = registry.snapshot()
     try:
-        # The member lists cmake and conan, which requires cpp, so the three
-        # mount; clang-tidy, which no list names, does not.
+        # The workspace lists cmake and conan, which requires cpp, so the three
+        # mount; clang-tidy, which the list does not name, does not.
         with footman_registry.capture():
             assert mount_extensions(root) == ("cmake", "cpp", "conan")
         assert "lint.clang-tidy" not in steps_by_name()
         assert "clang_tidy" not in {t for t, _ in tools_for(("cpp",))}
         deliver(root)
         assert not (root / "packages" / "native" / ".clang-tidy").exists()
-        (root / "workshop.toml").write_text(CONTRACT + 'extensions = ["clang-tidy"]\n')
+        (root / "workshop.toml").write_text(
+            CONTRACT + 'extensions = ["clang-tidy", "cmake", "conan"]\n'
+        )
         with footman_registry.capture():
             # The extensions mount in composition order.
             assert mount_extensions(root) == ("clang-tidy", "cmake", "cpp", "conan")

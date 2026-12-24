@@ -31,16 +31,13 @@ def _workspace(tmp_path: Path, *, docs_table: str = "", packages: bool = True) -
     (root / "docs").mkdir(parents=True)
     (root / "docs" / "index.md").write_text("# Home\n\nThe home page's prose.\n")
     (root / "workshop.toml").write_text(
-        f'[workspace]\nextensions = ["docs"]\n{docs_table}'
+        f'[workspace]\nextensions = ["docs", "python"]\n{docs_table}'
     )
     (root / "pyproject.toml").write_text('[project]\nname = "acme-home"\n')
     if packages:
         core = root / "packages" / "core"
         (core / "src" / "acme" / "core").mkdir(parents=True)
         (core / "src" / "acme" / "core" / "__init__.py").write_text("")
-        (core / "workshop.toml").write_text(
-            'extensions = ["python"]\nname = "acme-core"\n'
-        )
         (core / "pyproject.toml").write_text('[project]\nname = "acme-core"\n')
         (core / "docs").mkdir()
         (core / "docs" / "index.md").write_text("# core\n\nThe core manual.\n")
@@ -352,7 +349,7 @@ def test_the_publish_goes_through_the_seam_the_contract_names(
         skip_unless_installed("pages")
     root = _workspace(tmp_path, docs_table="")
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs", "pages"]\n'
+        '[workspace]\nextensions = ["docs", "pages", "python"]\n'
         '[forge]\nkind = "github"\nowner = "acme"\n'
         f"{extra}",
         encoding="utf-8",

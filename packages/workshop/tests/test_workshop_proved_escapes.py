@@ -115,9 +115,7 @@ def test_tests_selection_parses_off_shadow_on_with_shadow_default(
     ):
         pkg = tmp_path / "packages" / name
         pkg.mkdir(parents=True)
-        (pkg / "workshop.toml").write_text(
-            f'extensions = []\nname = "acme-{name}"\n{sel}'
-        )
+        (pkg / "workshop.toml").write_text(f'name = "acme-{name}"\n{sel}')
     by_path = {p.path: p.test_selection for p in discover_packages(tmp_path)}
     assert by_path == {
         "packages/defaulted": "shadow",
@@ -134,9 +132,7 @@ def test_escape_record_blocks_package_until_contract_or_item_changes(
     pkg = clone / "packages" / "demo"
     (pkg / "tests").mkdir(parents=True)
     contract = pkg / "workshop.toml"
-    contract.write_text(
-        'extensions = []\nname = "acme-demo"\n[tests]\nselection = "on"\n'
-    )
+    contract.write_text('name = "acme-demo"\n[tests]\nselection = "on"\n')
     item = pkg / "tests" / "test_demo.py"
     item.write_text("def test_ok(): assert True\n")
     _git(clone, "add", ".")
@@ -195,7 +191,7 @@ def test_escape_record_blocks_package_until_contract_or_item_changes(
 
     # Declaring [tests] reads in packages/demo/workshop.toml clears the block!
     contract.write_text(
-        'extensions = []\nname = "acme-demo"\n'
+        'name = "acme-demo"\n'
         '[tests]\nselection = "on"\nreads = ["fixtures/banner.txt"]\n'
     )
     blocked_after, why_after = _proved.active_escaped_packages(clone, store=store)

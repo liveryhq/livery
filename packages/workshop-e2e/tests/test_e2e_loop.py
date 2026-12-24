@@ -439,21 +439,27 @@ def test_the_loop_probes_each_member_through_its_extensions(
     monkeypatch.setenv("PYTHON_REGISTRY_TOKEN", "lane-token")
     root = tmp_path / "loop"
     root.mkdir()
-    (root / "workshop.toml").write_text("[workspace]\n")
-    # The python members as their seeds write them: the echo lists
-    # python, and the native member lists nanobind and consumes conan.
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["nanobind"]\n')
     _loop_member(
         root,
         "loop-echo",
-        'extensions = ["python"]\n',
+        "",
         pyproject=True,
     )
     _loop_member(
         root,
         "loop-native",
-        'extensions = ["nanobind"]\n',
+        "",
         pyproject=True,
         recipe='class N:\n    requires = ("fmt/[>=11.0]",)\n',
+    )
+    native = root / "packages" / "loop-native"
+    (native / "CMakeLists.txt").write_text("project(loop_native)\n")
+    (native / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["scikit-build-core>=0.10", "nanobind>=2.5"]\n'
+        'build-backend = "scikit_build_core.build"\n\n'
+        '[project]\nname = "ci_e2e_loop-loop-native"\nversion = "0.1.0"\n'
     )
     served = _e2e._serving_probe(root)
     assert served("loop-echo") == ("0.1.0",)
@@ -493,15 +499,16 @@ _EDGES = "".join(
 
 
 def _member(root: Path, name: str, *edges: str) -> None:
+    ws = root / "workshop.toml"
+    if not ws.is_file():
+        ws.write_text('[workspace]\nextensions = ["python"]\n')
     home = root / "packages" / name
     home.mkdir(parents=True)
     declared = "".join(
         f'\n[[depends]]\npath = "packages/{edge}"\nkind = "runtime"\nfloor = "0"\n'
         for edge in edges
     )
-    (home / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-{name}"\n' + declared
-    )
+    (home / "workshop.toml").write_text(f'name = "livery-{name}"\n' + declared)
     (home / "pyproject.toml").write_text(
         f'[project]\nname = "livery-{name}"\nversion = "0.1.0"\n'
     )
@@ -541,7 +548,7 @@ def test_dev_members_take_the_extensions_a_birth_lists(tmp_path: Path) -> None:
     home = tmp_path / "packages" / "extensions" / "ruff"
     home.mkdir(parents=True)
     (home / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-extensions-ruff"\n'
+        'name = "livery-extensions-ruff"\n'
         '\n[[depends]]\npath = "packages/workshop"\nkind = "runtime"\nfloor = "0"\n'
     )
     (home / "pyproject.toml").write_text('[project]\nname = "livery-extensions-ruff"\n')
@@ -853,8 +860,7 @@ def test_the_dev_act_pins_a_released_member_and_drops_its_stale_wheels(
         home = tmp_path / "packages" / member
         home.mkdir(parents=True)
         (home / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "livery-{member}"\n'
-            + (_EDGES if member == "workshop" else "")
+            f'name = "livery-{member}"\n' + (_EDGES if member == "workshop" else "")
         )
         (home / "pyproject.toml").write_text(
             f'[project]\nname = "livery-{member}"\nversion = "0"\n'

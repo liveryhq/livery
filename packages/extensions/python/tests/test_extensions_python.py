@@ -19,7 +19,6 @@ from pathlib import Path
 import pytest
 
 from extensions_python_workspace import (
-    package_contract,
     root_contract,
     skip_unless_installed,
 )
@@ -205,18 +204,16 @@ def test_python_answers_its_runners_while_pytest_is_listed_and_a_package_holds_i
 
     suites: Query[object] = Query("python.test.runner")
     examples: Query[object] = Query("python.examples.runner")
-    # The fallbacks first: no package holds python, then a package holds
-    # it and pytest is not listed, and nothing answers either way.
+    # The fallbacks first: no python listed, then python listed without
+    # pytest, and nothing answers either way.
     root_contract(tmp_path, '["pytest"]')
-    package_contract(tmp_path, "lib", '["cmake"]')
     assert answer(tmp_path, suites) is None
     assert answer(tmp_path, examples) is None
-    package_contract(tmp_path, "core", '["python"]')
-    root_contract(tmp_path, "[]")
+    root_contract(tmp_path, '["python"]')
     assert answer(tmp_path, suites) is None
     assert answer(tmp_path, examples) is None
-    # Listed beside a package that holds python, pytest is answered.
-    root_contract(tmp_path, '["pytest"]')
+    # Listed together, pytest is answered.
+    root_contract(tmp_path, '["pytest", "python"]')
     assert answer(tmp_path, suites) is _backend.run_test
     assert answer(tmp_path, examples) is _backend.run_examples
 
@@ -322,9 +319,6 @@ def test_python_s_stamp_raises_a_co_member_s_floor_and_reports_the_file(
     for name, requirement in (("core", ""), ("app", '"acme-core>=0.1.0"')):
         directory = tmp_path / "packages" / name
         directory.mkdir(parents=True)
-        (directory / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{name}"\n'
-        )
         (directory / "pyproject.toml").write_text(
             f'[project]\nname = "acme-{name}"\nversion = "0.2.0"\n'
             f"dependencies = [{requirement}]\n"
@@ -909,15 +903,14 @@ def _docs_workspace(tmp_path: Path) -> Path:
         member = root / "packages" / name
         (member / "src" / "acme" / name).mkdir(parents=True)
         (member / "src" / "acme" / name / "__init__.py").write_text("")
-        (member / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{name}"\n'
-        )
         (member / "pyproject.toml").write_text(f'[project]\nname = "acme-{name}"\n')
         if pages:
             (member / "docs").mkdir()
             for page in pages:
                 (member / "docs" / page).write_text(f"# {page}\n")
-    (root / "workshop.toml").write_text('[workspace]\nname = "acme"\nextensions = []\n')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["python"]\n'
+    )
     return root
 
 
@@ -1548,7 +1541,6 @@ def test_routed_test_ignores_and_verify_skip_other_runner_tests(
         encoding="utf-8",
     )
     (pkg_dir / "workshop.toml").write_text(
-        'name = "acme-core"\nextensions = ["python"]\n'
         '[[ci.test-routes]]\npaths = ["tests/linux/**"]\nrunners = ["linux"]\n',
         encoding="utf-8",
     )

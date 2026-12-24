@@ -255,13 +255,12 @@ def test_the_file_names_the_root_tests_only_while_they_exist_and_skips_natives(
     assert _settings((bare / "pyrightconfig.json").read_text())["include"] == [
         "tasks.py"
     ]
-    tested = _workspace(tmp_path / "tested", '["basedpyright"]')
+    tested = _workspace(tmp_path / "tested", '["basedpyright", "cmake", "conan"]')
     (tested / "tests").mkdir()
     native = tested / "packages" / "native"
     native.mkdir(parents=True)
-    (native / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-native"\n'
-    )
+    (native / "workshop.toml").write_text('name = "acme-native"\n')
+    (native / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.20)\n")
     deliver(tested)
     written = _settings((tested / "pyrightconfig.json").read_text())
     assert written["include"] == ["packages", "tests", "tasks.py"]
@@ -274,7 +273,7 @@ def test_the_file_names_the_root_tests_only_while_they_exist_and_skips_natives(
     # and omits root tests.
     (tested / "workshop.toml").write_text(
         CONTRACT
-        + 'extensions = ["basedpyright"]\n\n'
+        + 'extensions = ["basedpyright", "cmake", "conan"]\n\n'
         + "[phases.typecheck.basedpyright]\ncheck-tests = false\n"
     )
     deliver(tested)

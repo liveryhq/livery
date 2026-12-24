@@ -30,10 +30,11 @@ def _workspace(tmp_path: Path) -> Path:
     root = tmp_path / "ws"
     (root / "packages" / "geometry").mkdir(parents=True)
     (root / "workshop.toml").write_text(
-        '[workspace]\n[forge]\nkind = "gitea"\nowner = "acme"\n'
+        '[workspace]\nextensions = ["cmake", "conan"]\n'
+        '[forge]\nkind = "gitea"\nowner = "acme"\n'
     )
     (root / "packages" / "geometry" / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-geometry"\n'
+        'name = "acme-geometry"\n'
     )
     (root / "packages" / "geometry" / "CHANGELOG.md").write_text(
         "# Changelog\n\n## [0.3.0]\n\n- the area function\n\n## [0.2.0]\n\n- older\n"

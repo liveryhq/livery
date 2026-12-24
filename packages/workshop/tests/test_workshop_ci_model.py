@@ -538,7 +538,7 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
     pkg = gh_dyn / "packages" / "alpha"
     pkg.mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
+        'name = "demo-alpha"\n[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
     gh_doc = yaml.safe_load(generate(gh_dyn)[".github/workflows/ci.yml"])
@@ -814,7 +814,7 @@ def test_ci_timeout_minutes_validates_and_renders_across_all_ci_hosts(
             pkg = root / "packages" / "alpha"
             pkg.mkdir(parents=True)
             (pkg / "workshop.toml").write_text(
-                'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
+                'name = "demo-alpha"\n[tests]\nselection = "on"\n',
                 encoding="utf-8",
             )
         files = generate(root)

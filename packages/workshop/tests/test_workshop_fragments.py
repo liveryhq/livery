@@ -108,9 +108,14 @@ def test_a_withdrawn_steps_file_is_kept_when_edited_and_removed_when_unedited(
     root = tmp_path / "ws"
     member = root / "packages" / "native"
     member.mkdir(parents=True)
-    (root / "workshop.toml").write_text("[workspace]\nextensions = []\n")
-    (member / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-native"\n'
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cmake", "conan"]\n'
+    )
+    (member / "workshop.toml").write_text('name = "acme-native"\n')
+    (member / "CMakeLists.txt").write_text("project(native)\n")
+    (member / "conanfile.py").write_text(
+        "from conan import ConanFile\n"
+        'class Native(ConanFile):\n    name = "acme-native"\n'
     )
     monkeypatch.setattr(
         "livery.workshop._extensions.workspace_root", lambda start=None: root
@@ -264,11 +269,16 @@ def test_unmounting_extension_from_one_package_cleans_up_its_rendered_files(
         'copyright-year = "2026"\n'
         'extensions = ["cmake", "conan"]\n'
     )
-    (root / "packages" / "alpha" / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-alpha"\n'
+    (root / "packages" / "alpha" / "workshop.toml").write_text('name = "acme-alpha"\n')
+    (root / "packages" / "alpha" / "CMakeLists.txt").write_text("project(alpha)\n")
+    (root / "packages" / "alpha" / "conanfile.py").write_text(
+        "from conan import ConanFile\n"
+        'class Alpha(ConanFile):\n    name = "acme-alpha"\n'
     )
-    (root / "packages" / "beta" / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-beta"\n'
+    (root / "packages" / "beta" / "workshop.toml").write_text('name = "acme-beta"\n')
+    (root / "packages" / "beta" / "CMakeLists.txt").write_text("project(beta)\n")
+    (root / "packages" / "beta" / "conanfile.py").write_text(
+        'from conan import ConanFile\nclass Beta(ConanFile):\n    name = "acme-beta"\n'
     )
     monkeypatch.setattr(
         "livery.workshop._extensions.workspace_root", lambda start=None: root
@@ -281,12 +291,10 @@ def test_unmounting_extension_from_one_package_cleans_up_its_rendered_files(
     assert "README.md" in read_once(root / "packages" / "alpha")
     assert shipped_drift(root) == []
 
-    # Remove cmake from alpha alone while beta still lists it: alpha's
+    # Remove CMakeLists.txt from alpha alone while beta still has it: alpha's
     # kept .gitignore is removed cleanly, beta's stays, and alpha's
     # written-once user files (README.md) are untouched.
-    (root / "packages" / "alpha" / "workshop.toml").write_text(
-        'extensions = ["conan"]\nname = "acme-alpha"\n'
-    )
+    (root / "packages" / "alpha" / "CMakeLists.txt").unlink()
     lines = deliver(root)
     assert (
         "  removed packages/alpha/.gitignore: no listed extension renders it" in lines

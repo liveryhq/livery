@@ -41,7 +41,7 @@ def test_an_unknown_key_refuses_naming_the_known_ones(tmp_path: Path) -> None:
     )
     assert "; did you mean 'runners'?" in message
     # A package's dead table refuses the same way, at its top level.
-    member = _workspace(tmp_path, "", 'extensions = ["python"]\nname = "m"\n[verbs]\n')
+    member = _workspace(tmp_path, "", 'name = "m"\n[verbs]\n')
     assert "the top level has no key 'verbs': it takes categories" in _refusal(
         lambda: _contract.load_contract(member)
     )
@@ -134,7 +134,7 @@ def test_the_old_tools_table_refuses_naming_toolroom(tmp_path: Path) -> None:
     member = _workspace(
         tmp_path,
         "",
-        'extensions = ["python"]\nname = "m"\n[tools]\nrequires = ["ruff"]\n',
+        'name = "m"\n[tools]\nrequires = ["ruff"]\n',
     )
     assert "; did you mean 'toolroom'?" in _refusal(
         lambda: _contract.load_contract(member)
@@ -154,9 +154,7 @@ def test_read_contract_judges_the_contract_in_a_directory(tmp_path: Path) -> Non
     message = _refusal(lambda: read_contract(path.parent))
     assert message.startswith(f"{path}:\n") and "no key 'runner'" in message
     # Then a root's keys, and a package's, by the directory each sits in.
-    member = _workspace(
-        tmp_path, "[ci]\nautomerge = true\n", 'extensions = ["python"]\nname = "m"\n'
-    )
+    member = _workspace(tmp_path, "[ci]\nautomerge = true\n", 'name = "m"\n')
     assert read_contract(tmp_path)["ci"] == {"automerge": True}
     assert read_contract(member.parent)["name"] == "m"
 
@@ -168,16 +166,13 @@ def test_a_table_of_an_unlisted_extension_refuses_naming_the_extension(
     # The root's [docs] is the extension's whole, so it refuses at the table.
     path = _workspace(tmp_path, '\n[docs]\ntitle = "Site"\n')
     assert (
-        "docs is a key of docs, which neither [workspace] extensions nor a"
-        " package's `extensions` lists; list the extension, or remove the key"
+        "docs is a key of docs, which [workspace] extensions does not list;"
+        " list the extension, or remove the key"
     ) in _refusal(lambda: _contract.load_contract(path))
     # A package's table of that extension refuses against its root's list.
-    member = _workspace(
-        tmp_path, "", 'extensions = ["python"]\nname = "m"\n[docs]\nextra-css = []\n'
-    )
+    member = _workspace(tmp_path, "", 'name = "m"\n[docs]\nextra-css = []\n')
     assert (
-        "docs is a key of docs, which neither [workspace] extensions nor this"
-        " package's `extensions` lists"
+        "docs is a key of docs, which [workspace] extensions does not list"
     ) in _refusal(lambda: _contract.load_contract(member))
     # Listed, the same keys load.
     (tmp_path / "workshop.toml").write_text(
@@ -198,9 +193,7 @@ def test_a_key_of_an_installed_extension_loads_while_a_listed_one_is_not_install
     # A listed extension no installed distribution declares may require
     # docs, which is unknown until it is installed: neither the root's
     # table nor a package's refuses meanwhile.
-    member = _workspace(
-        tmp_path, "", 'extensions = ["python"]\nname = "m"\n[docs]\nextra-css = []\n'
-    )
+    member = _workspace(tmp_path, "", 'name = "m"\n[docs]\nextra-css = []\n')
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nextensions = ["acme.absent"]\n\n[docs]\ntitle = "Site"\n'
     )
@@ -241,10 +234,8 @@ def test_the_release_resolutions_refuse_another_word_and_one_listed_twice(
         "  release.prove lists 'head' twice; it takes each of floor, latest, head once",
     ]
     # A package's list is judged the same way.
-    member = _workspace(tmp_path, "", 'extensions = ["python"]\nname = "m"\n')
-    member.write_text(
-        'extensions = ["python"]\nname = "m"\n\n[release]\nprove = ["late"]\n'
-    )
+    member = _workspace(tmp_path, "", 'name = "m"\n')
+    member.write_text('name = "m"\n\n[release]\nprove = ["late"]\n')
     assert "release.prove lists 'late'; it takes floor, latest, head" in _refusal(
         lambda: _contract.load_contract(member)
     )
@@ -257,27 +248,30 @@ def test_the_release_resolutions_refuse_another_word_and_one_listed_twice(
     assert _contract.load_contract(path)["release"] == {"prove": []}
 
 
-def test_a_package_listing_no_extensions_mounts_none_and_takes_no_extension_s_keys(
+def test_a_package_cannot_list_extensions_and_reads_keys_from_the_root_list(
     tmp_path: Path,
 ) -> None:
     skip_unless_installed("nanobind")
     from livery.workshop._extensions import installed_set
 
     member = _workspace(tmp_path, "", 'name = "m"\n')
-    # A package that lists nothing holds nothing: the mount takes no
-    # extension for it.
+    # Without the root listing it, the mount takes no extension for it.
     assert installed_set(tmp_path) == ()
-    # Its contract takes no keys of an extension no list holds:
+    # Its contract takes no keys of an extension the root list omits:
     # nanobind's table refuses, naming the extension.
     member.write_text('name = "m"\n\n[nanobind]\nwheel-platforms = ["ubuntu-latest"]\n')
     assert "nanobind is a key of nanobind" in _refusal(
         lambda: _contract.load_contract(member)
     )
-    # Listing it, the table loads, and the mount takes the set.
+    # Per-package `extensions` is retired and refused.
     member.write_text(
         'name = "m"\nextensions = ["nanobind"]\n\n'
         '[nanobind]\nwheel-platforms = ["ubuntu-latest"]\n'
     )
+    assert "no key 'extensions'" in _refusal(lambda: _contract.load_contract(member))
+    # Listing it at the root loads the table and mounts the set.
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["nanobind"]\n')
+    member.write_text('name = "m"\n\n[nanobind]\nwheel-platforms = ["ubuntu-latest"]\n')
     assert _contract.load_contract(member)["nanobind"] == {
         "wheel-platforms": ["ubuntu-latest"]
     }
@@ -306,19 +300,15 @@ def test_a_coverage_table_while_coverage_is_unlisted_refuses_naming_it(
     tmp_path: Path,
 ) -> None:
     skip_unless_installed("coverage")
-    member = _workspace(
-        tmp_path, "", 'extensions = ["python"]\nname = "m"\n\n[coverage]\nfloor = 90\n'
-    )
+    member = _workspace(tmp_path, "", 'name = "m"\n\n[coverage]\nfloor = 90\n')
     assert _refusal(lambda: _contract.load_contract(member)) == (
-        f"{member}:\n  coverage is a key of coverage, which neither [workspace]"
-        " extensions nor this package's `extensions` lists; list the extension,"
-        " or remove the key"
+        f"{member}:\n  coverage is a key of coverage, which [workspace]"
+        " extensions does not list; list the extension, or remove the key"
     )
     # Each of its keys is coverage's, judged by type once it is listed.
     (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["coverage"]\n')
     member.write_text(
-        'extensions = ["python"]\nname = "m"\n\n[coverage]\nepsilon = "wide"\n'
-        'required = "no"\nceiling = 90\n'
+        'name = "m"\n\n[coverage]\nepsilon = "wide"\nrequired = "no"\nceiling = 90\n'
     )
     assert _refusal(lambda: _contract.load_contract(member)).splitlines()[1:] == [
         "  coverage.epsilon is a string ('wide'); it takes a number",
@@ -333,18 +323,15 @@ def test_a_docs_table_while_docs_is_unlisted_refuses_naming_the_extension(
     skip_unless_installed("docs")
     # A package's [docs] api is the docs extension's key, as every key
     # of the table is, so the table refuses whole while docs is unlisted.
-    member = _workspace(
-        tmp_path, "", 'extensions = ["python"]\nname = "m"\n\n[docs]\napi = false\n'
-    )
+    member = _workspace(tmp_path, "", 'name = "m"\n\n[docs]\napi = false\n')
     assert _refusal(lambda: _contract.load_contract(member)) == (
-        f"{member}:\n  docs is a key of docs, which neither [workspace] extensions"
-        " nor this package's `extensions` lists; list the extension, or remove the"
-        " key"
+        f"{member}:\n  docs is a key of docs, which [workspace] extensions"
+        " does not list; list the extension, or remove the key"
     )
     # Listed, the key loads, and its value is judged by its type.
     (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["docs"]\n')
     assert _contract.load_contract(member)["docs"] == {"api": False}
-    member.write_text('extensions = ["python"]\nname = "m"\n\n[docs]\napi = "no"\n')
+    member.write_text('name = "m"\n\n[docs]\napi = "no"\n')
     assert _refusal(lambda: _contract.load_contract(member)).splitlines()[1:] == [
         "  docs.api is a string ('no'); it takes true or false"
     ]
@@ -447,7 +434,7 @@ def test_a_contract_is_parsed_once_until_it_or_a_sibling_changes(
     # process until a file the judgement read changes.
     import os
 
-    member = _workspace(tmp_path, "", 'extensions = ["python"]\nname = "m"\n')
+    member = _workspace(tmp_path, "", 'name = "m"\n')
     root = tmp_path / "workshop.toml"
     parsed: list[str] = []
     real = _contract.parse_contract
@@ -484,6 +471,6 @@ def test_a_contract_is_parsed_once_until_it_or_a_sibling_changes(
     assert len(parsed) == 6
     # A same-size rewrite within one filesystem mtime tick still re-parses.
     member_mtime = member.stat().st_mtime_ns
-    member.write_text('extensions = ["python"]\nname = "n"\n', encoding="utf-8")
+    member.write_text('name = "n"\n', encoding="utf-8")
     os.utime(member, ns=(member_mtime, member_mtime))
     assert _contract.load_contract(member)["name"] == "n"

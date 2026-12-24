@@ -45,7 +45,7 @@ def _make_package(root: Path, name: str, depends: tuple[str, ...] = ()) -> Packa
         "def test_ok():\n    assert True\n", encoding="utf-8"
     )
     (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "acme-{name}"\n', encoding="utf-8"
+        f'name = "acme-{name}"\n', encoding="utf-8"
     )
     return Package(
         directory=directory,

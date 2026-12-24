@@ -14,9 +14,7 @@ def _make_pkg(tmp_path: Path, extra_toml: str) -> Path:
     (tmp_path / "workshop.toml").write_text("[workspace]\n")
     pkg = tmp_path / "packages" / "demo"
     pkg.mkdir(parents=True)
-    (pkg / "workshop.toml").write_text(
-        f'extensions = []\nname = "acme-demo"\n{extra_toml}'
-    )
+    (pkg / "workshop.toml").write_text(f'name = "acme-demo"\n{extra_toml}')
     return tmp_path
 
 
@@ -89,7 +87,7 @@ def test_root_tests_selection_inherits_to_packages_and_allows_overrides(
     )
     pkg_a = tmp_path / "packages" / "alpha"
     pkg_a.mkdir(parents=True)
-    (pkg_a / "workshop.toml").write_text('extensions = []\nname = "acme-alpha"\n')
+    (pkg_a / "workshop.toml").write_text('name = "acme-alpha"\n')
     with pytest.raises(ValueError, match=r"\.: \[tests\] selection 'bad'"):
         discover_packages(tmp_path)
 
@@ -104,12 +102,12 @@ def test_root_tests_selection_inherits_to_packages_and_allows_overrides(
     pkg_b = tmp_path / "packages" / "beta"
     pkg_b.mkdir(parents=True)
     (pkg_b / "workshop.toml").write_text(
-        'extensions = []\nname = "acme-beta"\n\n[tests]\nselection = "shadow"\n'
+        'name = "acme-beta"\n\n[tests]\nselection = "shadow"\n'
     )
     pkg_c = tmp_path / "packages" / "gamma"
     pkg_c.mkdir(parents=True)
     (pkg_c / "workshop.toml").write_text(
-        'extensions = []\nname = "acme-gamma"\n\n[tests]\nselection = "off"\n'
+        'name = "acme-gamma"\n\n[tests]\nselection = "off"\n'
     )
     by_name = {pkg.name: pkg.test_selection for pkg in discover_packages(tmp_path)}
     assert by_name == {

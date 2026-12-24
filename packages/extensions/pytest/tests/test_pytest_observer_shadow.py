@@ -274,7 +274,7 @@ def test_run_items_skips_unrecorded_item_on_second_run_when_closure_unchanged(
     (pkg / "src").mkdir(parents=True)
     (pkg / "tests").mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'name = "demo-alpha"\nextensions = []\n\n[tests]\nselection = "on"\n',
+        'name = "demo-alpha"\n\n[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
     (pkg / "src" / "alpha.py").write_text("ALPHA = 1\n", encoding="utf-8")
@@ -290,9 +290,7 @@ def test_run_items_skips_unrecorded_item_on_second_run_when_closure_unchanged(
     )
     other = clone / "packages" / "beta"
     (other / "src").mkdir(parents=True)
-    (other / "workshop.toml").write_text(
-        'name = "demo-beta"\nextensions = []\n', encoding="utf-8"
-    )
+    (other / "workshop.toml").write_text('name = "demo-beta"\n', encoding="utf-8")
     (other / "src" / "beta.py").write_text("BETA = 1\n", encoding="utf-8")
     git.run(clone, "add", ".")
     git.run(clone, "commit", "-m", "chore: seed alpha and beta")

@@ -46,9 +46,7 @@ def _add_python_package(root: Path, name: str) -> None:
     (pkg / "tests").mkdir()
     (pkg / "src" / "acme" / name / "__init__.py").write_text("X = 1\n")
     (pkg / "tests" / f"test_{name}.py").write_text("def test_x(): pass\n")
-    (pkg / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "acme-{name}"\n'
-    )
+    (pkg / "workshop.toml").write_text(f'name = "acme-{name}"\n')
     (pkg / "pyproject.toml").write_text(f'[project]\nname = "acme-{name}"\n')
 
 
@@ -56,8 +54,9 @@ def _add_astro_package(root: Path, name: str) -> None:
     pkg = root / "packages" / name
     (pkg / "src").mkdir(parents=True)
     (pkg / "src" / "helper.py").write_text("bad: int = 'no'\n")
-    (pkg / "workshop.toml").write_text(
-        f'extensions = ["astro"]\nname = "acme-{name}"\n'
+    (pkg / "package.json").write_text(
+        f'{{"name": "acme-{name}", "version": "0.1.0",'
+        ' "dependencies": {"astro": "^5.0.0"}}\n'
     )
 
 

@@ -170,7 +170,6 @@ def host(**facts: Any) -> list[Finding]:
     from livery.workshop._env_tasks import missing_host_tools, served_by
     from livery.workshop._extensions import (
         available_extensions,
-        composes_per_package,
         dormancy,
         extension_names,
     )
@@ -212,28 +211,17 @@ def host(**facts: Any) -> list[Finding]:
     for module, dist in available_extensions(extension_names(root)):
         # Information, not a fault: an extension a wheel ships that this
         # workspace has no use for is the common case.
-        findings.append(
-            Finding(unlisted(module, dist, per_package=composes_per_package(module)))
-        )
+        findings.append(Finding(unlisted(module, dist)))
     return findings
 
 
-def unlisted(module: str, dist: str, *, per_package: bool) -> str:
-    """The doctor's line for an installed extension the workspace lists nowhere.
-
-    The root's list takes any extension, and a package's list one that
-    composes something in a package. The line names `[workspace]
-    extensions`, and a package's `extensions` too when *per_package*
-    says the extension composes something in a package that holds it
-    ([livery.workshop._extensions.composes_per_package][]).
-    """
+def unlisted(module: str, dist: str, *, per_package: bool = False) -> str:
+    """The doctor's line for an installed extension the workspace lists nowhere."""
+    del per_package
     named = f" ({dist})" if dist else ""
-    places = "[workspace] extensions"
-    if per_package:
-        places += " or a package's extensions"
     return (
         f"extensions: {module}{named} is installed and not listed; it does"
-        f" nothing until {places} names it"
+        " nothing until [workspace] extensions names it"
     )
 
 

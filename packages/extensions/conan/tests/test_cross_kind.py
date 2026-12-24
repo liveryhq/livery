@@ -23,11 +23,11 @@ from livery.workshop._packages import Package, verify_workspace
 _FAILURES = (BaseException,)
 
 
-#: The line a member listing nanobind writes.
-NANOBIND = 'extensions = ["nanobind"]\n'
+#: Retired member extension lines, kept empty as fixtures use native manifests.
+NANOBIND = ""
 
-#: The line the C++ library writes.
-LIBRARY = 'extensions = ["cmake", "conan"]\n'
+#: Retired member extension lines, kept empty as fixtures use native manifests.
+LIBRARY = ""
 
 
 def _member(
@@ -37,10 +37,16 @@ def _member(
     contract_tail: str = "",
     files: dict[str, str] | None = None,
 ) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    if not (root / "workshop.toml").exists():
+        (root / "workshop.toml").write_text('[workspace]\nextensions = ["nanobind"]\n')
     directory = root / "packages" / name
     directory.mkdir(parents=True)
-    (directory / "workshop.toml").write_text(f'name = "acme-{name}"\n{contract_tail}')
+    if contract_tail:
+        (directory / "workshop.toml").write_text(contract_tail)
     for filename, body in (files or {}).items():
+        if filename == "pyproject.toml" and "build-system" not in body:
+            body = body + '[build-system]\nrequires = ["nanobind"]\n'
         (directory / filename).write_text(body)
     return directory
 
@@ -50,7 +56,11 @@ def _library(root: Path, *, requires: str = "") -> Path:
         root,
         "geometry",
         contract_tail=LIBRARY,
-        files={"conanfile.py": f'requires = ({requires})\nname = "acme-geometry"\n'},
+        files={
+            "conanfile.py": (
+                f'requires = ({requires})\nname = "acme-geometry"\nversion = "0.1.0"\n'
+            )
+        },
     )
 
 
@@ -237,6 +247,7 @@ def test_the_set_s_floors_move_the_conan_range_in_a_consumer_s_recipe(
     ext_dir = _extension(tmp_path, conan_ref="acme-geometry/[^0.1.0]", floor="0.1.0")
     (ext_dir / "pyproject.toml").write_text(
         '[project]\nname = "acme-ext"\nversion = "0.4.0"\ndependencies = []\n'
+        '[build-system]\nrequires = ["nanobind"]\n'
     )
     packages = {p.name: p for p in verify_workspace(tmp_path)}
     plans = (
@@ -313,7 +324,7 @@ def test_conan_manifest_edges_covers_method_calls_dedupe_and_errors(
     app = _member(
         tmp_path,
         "app",
-        contract_tail=LIBRARY,
+        contract_tail='name = "acme-app"\n',
         files={
             "conanfile.py": (
                 "class App:\n"

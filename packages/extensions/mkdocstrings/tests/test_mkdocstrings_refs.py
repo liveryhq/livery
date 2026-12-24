@@ -91,7 +91,9 @@ def _helper() -> None:
 TASK_LINE = 12
 
 
-def _workspace(tmp_path: Path, *, extensions: str = '["docs", "mkdocstrings"]') -> Path:
+def _workspace(
+    tmp_path: Path, *, extensions: str = '["docs", "mkdocstrings", "python"]'
+) -> Path:
     """A workspace whose member ``thing`` ships ``acme.thing`` and an extension.
 
     ``acme.thing`` is a regular package, so the API reference has a page
@@ -106,9 +108,6 @@ def _workspace(tmp_path: Path, *, extensions: str = '["docs", "mkdocstrings"]') 
     tool.mkdir(parents=True)
     (root / "workshop.toml").write_text(f"[workspace]\nextensions = {extensions}\n")
     (root / "pyproject.toml").write_text('[project]\nname = "acme-home"\n')
-    (member / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-thing"\n'
-    )
     (member / "pyproject.toml").write_text('[project]\nname = "acme-thing"\n')
     (package / "__init__.py").write_text(INIT)
     (package / "_impl.py").write_text(IMPL)
@@ -462,7 +461,9 @@ def test_the_all_members_policy_renders_underscore_members(
         monkeypatch,
         base='[extension]\n[queries."docs.members"]\nvalue = "all"\n',
     )
-    root = _workspace(tmp_path, extensions='["docs", "mkdocstrings", "acme.base"]')
+    root = _workspace(
+        tmp_path, extensions='["docs", "mkdocstrings", "acme.base", "python"]'
+    )
     assert (
         _problems(
             root,
@@ -482,9 +483,7 @@ def test_a_reference_into_a_member_that_declines_its_reference_is_left_to_the_si
     (other / "src" / "acme" / "other" / "__init__.py").write_text(
         '"""Other."""\n\n\nclass Thing:\n    """A thing."""\n'
     )
-    (other / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-other"\n\n[docs]\napi = false\n'
-    )
+    (other / "workshop.toml").write_text("[docs]\napi = false\n")
     (other / "pyproject.toml").write_text('[project]\nname = "acme-other"\n')
     assert _problems(root, "See [acme.other.Thing][].") == []
     assert _problems(root, "See [acme.other.Anything][].") == []
@@ -495,20 +494,20 @@ def test_a_reference_into_a_member_that_declines_its_reference_is_left_to_the_si
 def test_a_member_whose_source_is_one_module_has_no_page_to_link(
     tmp_path: Path,
 ) -> None:
-    root = _workspace(tmp_path)
+    root = _workspace(
+        tmp_path, extensions='["docs", "mkdocstrings", "python", "cmake", "conan"]'
+    )
     tool = root / "packages" / "tool"
     (tool / "src").mkdir(parents=True)
     (tool / "src" / "tool.py").write_text(
         '"""A tool, unlike [tool.Gone][]."""\n\nX = 1\n'
     )
-    (tool / "workshop.toml").write_text('extensions = ["python"]\nname = "tool"\n')
     (tool / "pyproject.toml").write_text('[project]\nname = "tool"\n')
     # A member the reference does not document renders no page either.
     native = root / "packages" / "native"
     (native / "src").mkdir(parents=True)
-    (native / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "native"\n'
-    )
+    (native / "CMakeLists.txt").write_text("project(native)\n")
+    (native / "conanfile.py").write_text('name = "native"\n')
     assert _problems(root, "See [tool.X][].") == [
         _refusal(
             "packages/thing/src/acme/thing/user.py:1",

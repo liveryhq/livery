@@ -78,7 +78,8 @@ def _init_ml_repo(
             '\n[owners]\nusers = ["alice"]\n'
         )
     (work / "workshop.toml").write_text(
-        f'[workspace]\nname = "demo"\nextensions = []\n{owners_block}\n[ci]\n{root_ci}',
+        '[workspace]\nname = "demo"\nextensions = ["python"]\n'
+        f"{owners_block}\n[ci]\n{root_ci}",
         encoding="utf-8",
     )
     (work / "pyproject.toml").write_text(
@@ -91,7 +92,7 @@ def _init_ml_repo(
     (ml / "tests" / "gpu").mkdir(parents=True)
     (ml / "tests" / "coreml").mkdir(parents=True)
     (ml / "workshop.toml").write_text(
-        f'name = "demo-ml"\nextensions = ["python"]\n{ml_extra}',
+        f'name = "demo-ml"\n{ml_extra}',
         encoding="utf-8",
     )
     (ml / "pyproject.toml").write_text(
@@ -116,7 +117,7 @@ def _init_ml_repo(
         (pkg / "src").mkdir(parents=True)
         (pkg / "tests").mkdir(parents=True)
         (pkg / "workshop.toml").write_text(
-            f'name = "demo-{name}"\nextensions = ["python"]\n{extra_toml}',
+            f'name = "demo-{name}"\n{extra_toml}',
             encoding="utf-8",
         )
         (pkg / "pyproject.toml").write_text(
@@ -149,7 +150,7 @@ def test_test_routes_refuses_bad_contract_shapes_and_traversal(tmp_path: Path) -
         nonlocal tick
         tick += 1
         contract.write_text(
-            f'name = "demo-ml"\nextensions = ["python"]\n{body}',
+            f'name = "demo-ml"\n{body}',
             encoding="utf-8",
         )
         st = contract.stat()
@@ -248,7 +249,7 @@ def test_test_routes_refuses_undeclared_runner_and_conflicting_overlaps(
 
     # Conflicting overlap on discovered test file tests/gpu/test_cuda.py.
     (work / "packages" / "ml" / "workshop.toml").write_text(
-        'name = "demo-ml"\nextensions = ["python"]\n'
+        'name = "demo-ml"\n'
         '[[ci.test-routes]]\npaths = ["tests/gpu/**"]\nrunners = ["linux-gpu"]\n'
         '[[ci.test-routes]]\npaths = ["tests/**/test_cuda.py"]\nrunners = ["macos"]\n',
         encoding="utf-8",
@@ -268,7 +269,7 @@ def test_test_routes_refuses_undeclared_runner_and_conflicting_overlaps(
 
     # Identical pattern assigned to conflicting runner sets refuses even with no file.
     (work / "packages" / "ml" / "workshop.toml").write_text(
-        'name = "demo-ml"\nextensions = ["python"]\n'
+        'name = "demo-ml"\n'
         '[[ci.test-routes]]\npaths = ["tests/none/**"]\nrunners = ["linux-gpu"]\n'
         '[[ci.test-routes]]\npaths = ["tests/none/**"]\nrunners = ["macos"]\n',
         encoding="utf-8",
@@ -279,7 +280,7 @@ def test_test_routes_refuses_undeclared_runner_and_conflicting_overlaps(
 
     # Overlapping routes with the SAME runner set are allowed deterministically.
     (work / "packages" / "ml" / "workshop.toml").write_text(
-        'name = "demo-ml"\nextensions = ["python"]\n'
+        'name = "demo-ml"\n'
         '[[ci.test-routes]]\npaths = ["tests/gpu/**"]\nrunners = ["linux-gpu"]\n'
         '[[ci.test-routes]]\npaths = ["tests/**/test_cuda.py"]\n'
         'runners = ["linux-gpu"]\n',
@@ -556,8 +557,7 @@ def test_test_route_only_leg_runs_only_test_phase_steps(
         (cuda_dir / "src").mkdir(parents=True)
         (cuda_dir / "tests").mkdir(parents=True)
         (cuda_dir / "workshop.toml").write_text(
-            'name = "demo-cuda-only"\nextensions = ["python"]\n'
-            '[ci]\nrunners = ["linux-gpu"]\n',
+            'name = "demo-cuda-only"\n[ci]\nrunners = ["linux-gpu"]\n',
             encoding="utf-8",
         )
         (cuda_dir / "pyproject.toml").write_text(
@@ -805,7 +805,7 @@ def test_codeowners_protects_packages_declaring_test_routes(tmp_path: Path) -> N
     apply_generated(work)
     assert project_drift(work) == []
     (work / "packages/ml/workshop.toml").write_text(
-        'name = "demo-ml"\nextensions = []\n',
+        'name = "demo-ml"\n',
         encoding="utf-8",
     )
     assert any(_governance.GOVERNANCE_MANIFEST in line for line in project_drift(work))

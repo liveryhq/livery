@@ -87,7 +87,7 @@ def test_stale_or_missing_cargo_lock_refuses_at_sync_locked_and_submit(
         tmp_path / "ws",
         {
             "packages/core-rs": (
-                'name = "core-rs"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "core-rs"\nversion = "0.1.0"\nedition = "2024"\n',
             )
         },
@@ -169,11 +169,11 @@ def test_path_dependency_without_depends_and_upward_cargo_edge_refuse(
         tmp_path / "undeclared",
         {
             "packages/core-rs": (
-                'name = "core-rs"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "core-rs"\nversion = "0.1.0"\nedition = "2024"\n',
             ),
             "packages/cli-rs": (
-                'name = "cli-rs"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "cli-rs"\nversion = "0.1.0"\nedition = "2024"\n'
                 "[dependencies]\n"
                 'core-rs = { path = "../core-rs", version = "0.1.0" }\n',
@@ -210,7 +210,6 @@ def test_path_dependency_without_depends_and_upward_cargo_edge_refuse(
 
     # Redundant [[depends]] duplicating Rust Cargo.toml is refused.
     (root / "packages" / "cli-rs" / "workshop.toml").write_text(
-        'name = "cli-rs"\nextensions = ["rust"]\n'
         '[[depends]]\npath = "packages/core-rs"\nkind = "test"\nfloor = "0.1.0"\n',
         encoding="utf-8",
     )
@@ -226,7 +225,7 @@ def test_path_dependency_without_depends_and_upward_cargo_edge_refuse(
 
     # Removing redundant [[depends]] leaves the native [dev-dependencies] edge clean!
     (root / "packages" / "cli-rs" / "workshop.toml").write_text(
-        'name = "cli-rs"\nextensions = ["rust"]\n',
+        "",
         encoding="utf-8",
     )
     assert graph_problems(root, discover_packages(root)) == []
@@ -237,13 +236,13 @@ def test_path_dependency_without_depends_and_upward_cargo_edge_refuse(
         tmp_path / "layered",
         {
             "packages/core/base-rs": (
-                'name = "base-rs"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "base-rs"\nversion = "0.1.0"\nedition = "2024"\n'
                 "[dependencies]\n"
                 'top-rs = { path = "../../app/top-rs", version = "0.1.0" }\n',
             ),
             "packages/app/top-rs": (
-                'name = "top-rs"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "top-rs"\nversion = "0.1.0"\nedition = "2024"\n'
                 "[dependencies]\n"
                 'base-rs = { path = "../../core/base-rs", version = "0.1.0" }\n',
@@ -297,22 +296,22 @@ def test_a_cargo_lock_change_affects_only_members_whose_closure_moved(
         tmp_path / "ws",
         {
             "packages/a-rs": (
-                'name = "a-rs"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "a-rs"\nversion = "0.1.0"\nedition = "2024"\n',
             ),
             "packages/b-rs": (
-                'name = "b-rs"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "b-rs"\nversion = "0.1.0"\nedition = "2024"\n',
             ),
             "packages/c-rs": (
-                'name = "c-rs"\nextensions = ["rust"]\n'
+                ""
                 "[[depends]]\n"
                 'path = "packages/b-rs"\nkind = "runtime"\nfloor = "0.1.0"\n',
                 '[package]\nname = "c-rs"\nversion = "0.1.0"\nedition = "2024"\n'
                 '[dependencies]\nb-rs = { path = "../b-rs", version = "0.1.0" }\n',
             ),
             "packages/py-only": (
-                'name = "acme-py"\nextensions = ["python"]\n',
+                "",
                 "",
             ),
         },
@@ -343,11 +342,11 @@ def test_cargo_lock_affected_edge_cases_and_nested_crates(tmp_path: Path) -> Non
         tmp_path / "ws",
         {
             "packages/nested": (
-                'name = "acme-nested"\nextensions = ["rust"]\n',
+                'name = "acme-nested"\n',
                 "",
             ),
             "packages/bare": (
-                'name = "acme-bare"\nextensions = ["rust"]\n',
+                'name = "acme-bare"\n',
                 "",
             ),
         },
@@ -442,11 +441,11 @@ def test_rendered_cargo_files_preserve_regions_and_cargo_lock_auto_heals_on_reba
         tmp_path / "repo",
         {
             "packages/a-rs": (
-                'name = "a-rs"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "a-rs"\nversion = "0.1.0"\nedition = "2024"\n',
             ),
             "crates/b-rs": (
-                'name = "b-rs"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "b-rs"\nversion = "0.1.0"\nedition = "2024"\n',
             ),
         },
@@ -574,15 +573,15 @@ def test_sparse_cone_projection_and_sparse_manifest_reads(tmp_path: Path) -> Non
         tmp_path / "sparse-ws",
         {
             "packages/a-rs": (
-                'name = "a-rs"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "a-rs"\nversion = "0.1.0"\nedition = "2024"\n',
             ),
             "packages/b-rs": (
-                'name = "b-rs"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "b-rs"\nversion = "0.1.0"\nedition = "2024"\n',
             ),
             "packages/py": (
-                'name = "acme-py"\nextensions = ["python"]\n',
+                "",
                 "",
             ),
         },
@@ -630,10 +629,12 @@ def test_sparse_head_blob_corrupt_and_nested_crate_fallbacks(
     """Sparse-cone blob readers handle nested `crates/*` and corrupt TOML cleanly."""
     root = _init_rust_workspace(
         tmp_path / "ws",
-        {"packages/m": ('name = "m"\nextensions = ["rust"]\n', "")},
+        {"packages/m": ('name = "m"\n', "")},
     )
     (root / "packages" / "m" / "Cargo.toml").unlink(missing_ok=True)
-    pkg = discover_packages(root)[0]
+    from dataclasses import replace
+
+    pkg = replace(discover_packages(root)[0], extensions=("rust",))
 
     monkeypatch.setattr(_workspace, "is_sparse_checkout", lambda _r: True)
     monkeypatch.setattr(_manifest, "is_sparse_checkout", lambda _r: True)
@@ -675,12 +676,12 @@ def test_manifest_queries_sibling_requirement_writers_and_run_step(
         tmp_path / "ws",
         {
             "packages/core-rs": (
-                'name = "acme-core"\nextensions = ["rust"]\n',
+                "",
                 "[package]\n"
                 'name = "core-rs"\nversion.workspace = true\nedition = "2024"\n',
             ),
             "packages/app-rs": (
-                'name = "acme-app"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "app-rs"\nversion = "0.1.0"\nedition = "2024"\n'
                 '[[bin]]\nname = "custom-bin"\npath = "src/main.rs"\n'
                 "[[bin]]\nnot_a_name = 1\n"
@@ -698,11 +699,11 @@ def test_manifest_queries_sibling_requirement_writers_and_run_step(
                 'bad_scalar = "skip"\n',
             ),
             "packages/empty-rs": (
-                'name = "empty-rs"\nextensions = ["rust"]\n',
+                'name = "empty-rs"\n',
                 "",
             ),
             "packages/py-pkg": (
-                'name = "acme-py"\nextensions = ["python"]\n',
+                "",
                 "",
             ),
         },
@@ -813,7 +814,7 @@ def test_manifest_queries_sibling_requirement_writers_and_run_step(
         encoding="utf-8",
     )
     reqs = _manifest.requirements(app)
-    assert reqs == {"acme-core": "0.4.2", "serde": "1.0", "libc-r": "0.2"}
+    assert reqs == {"core-rs": "0.4.2", "serde": "1.0", "libc-r": "0.2"}
 
     # Requirement writers: non-Rust sibling -> None; empty Rust sibling -> None;
     # consumer without Cargo.toml -> fails!
@@ -921,7 +922,7 @@ def test_cargo_lock_lifecycle_and_exclude_newer_cascade(
         tmp_path / "ws",
         {
             "packages/core-rs": (
-                'name = "core-rs"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "core-rs"\nversion = "0.1.0"\nedition = "2024"\n',
             )
         },
@@ -1098,7 +1099,7 @@ def test_cargo_lock_lifecycle_and_exclude_newer_cascade(
         tmp_path / "plain-cd",
         {
             "packages/c": (
-                'name = "c"\nextensions = ["rust"]\n',
+                "",
                 '[package]\nname = "c"\nversion = "0.1.0"\n',
             )
         },

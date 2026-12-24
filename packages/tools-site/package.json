@@ -1,6 +1,7 @@
 {
   "name": "livery-tools-site",
   "version": "0.1.0",
+  "description": "The tools.livery.sh reproducible tool index UI: an Astro static site reading strongroom pointer.json and content-addressed objects dynamically.",
   "private": true,
   "type": "module",
   "scripts": {

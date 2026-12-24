@@ -1,16 +1,2 @@
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-# The extensions this package is composed of.
-extensions = ["python"]
-name = "livery-extensions-mkdocstrings"
-# The suite reads sources with griffe, which the test extra installs.
-dev-extras = ["test"]
-description = "The python API reference on the livery workshop's docs site, a page per module, and the lint steps that judge the docstrings it publishes and the cross-references in them."
-
-[docs]
-# Inside the workshop's entry of the site's Packages tree.
-name = "workshop.extensions.mkdocstrings"
-
 [ci]
 platform-neutral = true

@@ -144,10 +144,10 @@ def test_the_loop_probes_its_conan_member_through_conan_s_registry(
     root = tmp_path / "loop"
     member = root / "packages" / "loop-cpp"
     member.mkdir(parents=True)
-    (root / "workshop.toml").write_text("[workspace]\n")
-    (member / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "ci_e2e_loop-loop-cpp"\n'
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cmake", "conan"]\n'
     )
+    (member / "workshop.toml").write_text('name = "ci_e2e_loop-loop-cpp"\n')
     (member / "conanfile.py").write_text(
         'class L:\n    name = "ci_e2e_loop-loop-cpp"\n    version = "0.1.0"\n'
     )

@@ -1,18 +1,3 @@
-# Seeded from the python-library template at
-# birth; this file is the workspace's own. Edit it directly:
-# nothing rewrites it.
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-# The extensions this package is composed of.
-extensions = ["python"]
-name = "livery-extensions-rumdl"
-description = "rumdl as a check of the livery workshop: the fast Rust Markdown formatter and linter, configured by the root .rumdl.toml."
-
-[docs]
-# Inside the workshop's entry of the site's Packages tree.
-name = "workshop.extensions.rumdl"
-
 [ci]
 platform-neutral = true
 

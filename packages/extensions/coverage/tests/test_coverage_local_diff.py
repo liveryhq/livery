@@ -88,7 +88,6 @@ def _seed_workspace(tmp_path: Path, *, with_dependent: bool = False) -> Path:
         '[project]\nname = "demo-alpha"\n', encoding="utf-8"
     )
     (alpha / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-alpha"\n'
         '[categories]\nsource = ["src/**"]\ntest = ["tests/**"]\n',
         encoding="utf-8",
     )
@@ -105,7 +104,6 @@ def _seed_workspace(tmp_path: Path, *, with_dependent: bool = False) -> Path:
             '[project]\nname = "demo-beta"\n', encoding="utf-8"
         )
         (beta / "workshop.toml").write_text(
-            'extensions = ["python"]\nname = "demo-beta"\n'
             '[[depends]]\npath = "packages/alpha"\nkind = "runtime"\nfloor = "0.1.0"\n'
             '[categories]\nsource = ["src/**"]\ntest = ["tests/**"]\n',
             encoding="utf-8",
@@ -238,7 +236,6 @@ def test_within_epsilon_or_partial_or_incomplete_closure_prints_hint_without_fai
 
     # Tighten epsilon back to 0.5% so 1/11 exceeds budget:
     alpha_toml.write_text(
-        'extensions = ["python"]\nname = "demo-alpha"\n'
         '[categories]\nsource = ["src/**"]\ntest = ["tests/**"]\n',
         encoding="utf-8",
     )
@@ -465,7 +462,6 @@ def test_local_diff_parser_and_syntax_error_fallbacks(tmp_path: Path) -> None:
         '[project]\nname = "solo"\n', encoding="utf-8"
     )
     (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "solo"\n'
         '[categories]\nsource = ["src/**"]\ntest = ["tests/**"]\n',
         encoding="utf-8",
     )

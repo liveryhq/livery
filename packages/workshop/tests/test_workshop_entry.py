@@ -572,13 +572,18 @@ def test_a_native_member_is_left_to_the_workshop_sync(tmp_path: Path) -> None:
     from livery.workshop._entry import entry_script, native_members
 
     root, bin_dir, env = _script_home(tmp_path)
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["nanobind"]\n')
     assert native_members(root) == ()
     member = root / "packages" / "ext"
     member.mkdir(parents=True)
-    (member / "workshop.toml").write_text(
-        'name = "acme-ext"\nextensions = ["nanobind"]\n'
+    (member / "workshop.toml").write_text('name = "acme-ext"\n')
+    (member / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["scikit-build-core>=0.10", "nanobind>=2.5"]\n'
+        'build-backend = "scikit_build_core.build"\n\n'
+        '[project]\nname = "acme-ext"\n'
     )
-    (member / "pyproject.toml").write_text('[project]\nname = "acme-ext"\n')
+    (member / "CMakeLists.txt").write_text("project(ext)\n")
     assert native_members(root) == ("acme-ext",)
     (root / "setup.sh").write_text(entry_script(root), encoding="utf-8", newline="\n")
     calls = tmp_path / "uv-calls"

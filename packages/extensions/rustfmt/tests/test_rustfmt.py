@@ -96,9 +96,6 @@ def _try_provision_rust(root: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
 def _rust_member(root: Path, name: str = "core-rs") -> Package:
     pkg_dir = root / "packages" / name
     (pkg_dir / "src").mkdir(parents=True, exist_ok=True)
-    (pkg_dir / "workshop.toml").write_text(
-        f'extensions = ["rust"]\nname = "{name}"\n', encoding="utf-8"
-    )
     (pkg_dir / "Cargo.toml").write_text(
         f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2024"\n',
         encoding="utf-8",
@@ -144,7 +141,7 @@ def test_unlisted_does_nothing_and_listed_renders_with_preserved_region(
     root = tmp_path / "ws"
     _rust_member(root)
     (root / "workshop.toml").write_text(
-        CONTRACT + "extensions = []\n", encoding="utf-8"
+        CONTRACT + 'extensions = ["rust"]\n', encoding="utf-8"
     )
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     monkeypatch.setattr(
@@ -160,7 +157,7 @@ def test_unlisted_does_nothing_and_listed_renders_with_preserved_region(
         assert not (root / "rustfmt.toml").exists()
 
         (root / "workshop.toml").write_text(
-            CONTRACT + 'extensions = ["rustfmt"]\n', encoding="utf-8"
+            CONTRACT + 'extensions = ["rust", "rustfmt"]\n', encoding="utf-8"
         )
         with footman_registry.capture():
             assert mount_extensions(root) == ("cpp", "rust", "rustfmt")

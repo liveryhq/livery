@@ -25,11 +25,11 @@ MANIFEST = "packages/core/pyproject.toml"
 
 def _member(root: Path, name: str, files: dict[str, str], *, project: str = "") -> None:
     """A python member ``acme-<name>``: *project* joins its ``pyproject.toml``."""
+    ws_contract = root / "workshop.toml"
+    if not ws_contract.exists():
+        ws_contract.write_text('[workspace]\nextensions = ["python"]\n')
     directory = root / "packages" / name
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "acme-{name}"\n', encoding="utf-8"
-    )
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "acme-{name}"\n{project}', encoding="utf-8"
     )
@@ -269,11 +269,11 @@ def test_a_narrowed_run_judges_the_sources_it_reaches(tmp_path: Path) -> None:
     )
     # A cpp member holds no python extension, and a member that lists
     # nothing holds none: the rule passes both by.
-    for name, listed in (("native", '["cmake", "conan"]'), ("odd", "[]")):
+    for name in ("native", "odd"):
         member = tmp_path / "packages" / name
         (member / "src").mkdir(parents=True)
         (member / "workshop.toml").write_text(
-            f'extensions = {listed}\nname = "acme-{name}"\n', encoding="utf-8"
+            f'name = "acme-{name}"\n', encoding="utf-8"
         )
         (member / "src" / "stray.py").write_text(
             "import acme_absent\n", encoding="utf-8"

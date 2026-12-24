@@ -35,6 +35,9 @@ LAYERING_STEPS = (LAYERING_FIXER, *LAYERING_JUDGES)
 
 
 def _package(tmp_path: Path) -> Package:
+    ws = tmp_path / "workshop.toml"
+    if not ws.is_file():
+        ws.write_text('[workspace]\nextensions = ["python"]\n')
     member = tmp_path / "packages" / "one"
     (member / "tests").mkdir(parents=True)
     # A file to judge: a step never names a directory with none.
@@ -42,9 +45,7 @@ def _package(tmp_path: Path) -> Package:
     (member / "pyproject.toml").write_text(
         '[project]\nname = "livery-one"\nversion = "0.1.0"\n'
     )
-    (member / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-one"\n'
-    )
+    (member / "workshop.toml").write_text('name = "livery-one"\n')
     return Package(
         directory=member,
         path="packages/one",
@@ -250,9 +251,7 @@ def test_the_workspace_tests_are_a_unit_of_the_scoped_gate_with_no_kind(
     other = tmp_path / "packages" / "two"
     (other / "tests").mkdir(parents=True)
     (other / "pyproject.toml").write_text('[project]\nname = "livery-two"\n')
-    (other / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-two"\n'
-    )
+    (other / "workshop.toml").write_text('name = "livery-two"\n')
     _quality.walk(_quality._context(subset=(package, unit)))
     by_verb = {c["verb"]: c for c in calls}
     assert by_verb["format.fake"]["paths"] == ("packages/one/tests", "tests")
@@ -407,12 +406,13 @@ def _whole_gate(
     monkeypatch.setattr(fake_steps, "run_test", named("test.fake"))
     (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     if python:
+        (tmp_path / "workshop.toml").write_text(
+            '[workspace]\nextensions = ["python"]\n'
+        )
         member = tmp_path / "packages" / "one"
         (member / "src" / "one").mkdir(parents=True)
         (member / "src" / "one" / "__init__.py").write_text("x = 1\n")
-        (member / "workshop.toml").write_text(
-            'extensions = ["python"]\nname = "acme-one"\n'
-        )
+        (member / "workshop.toml").write_text('name = "acme-one"\n')
         (member / "pyproject.toml").write_text('[project]\nname = "acme-one"\n')
         (tmp_path / "tasks.py").write_text("x = 1\n")
         (tmp_path / "tests").mkdir()
@@ -627,9 +627,7 @@ def test_run_phase_over_skips_workspace_tests_unless_requested(
     )
     pkg_dir = tmp_path / "packages" / "alpha"
     (pkg_dir / "tests").mkdir(parents=True)
-    (pkg_dir / "workshop.toml").write_text(
-        'name = "demo-alpha"\nextensions = ["python"]\n', encoding="utf-8"
-    )
+    (pkg_dir / "workshop.toml").write_text('name = "demo-alpha"\n', encoding="utf-8")
     (pkg_dir / "pyproject.toml").write_text(
         '[project]\nname = "demo-alpha"\nversion = "0.1.0"\n', encoding="utf-8"
     )

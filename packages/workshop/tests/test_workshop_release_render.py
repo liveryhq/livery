@@ -35,15 +35,15 @@ FORGES = ("github", "gitea", "gitlab")
 #: wheels build on, beside a C++ library that lists cmake and conan.
 NATIVE = {
     "native": (
-        'name = "acme-native"\nextensions = ["nanobind"]\n\n'
+        'name = "acme-native"\n\n'
         "[nanobind]\n"
         'wheel-platforms = ["ubuntu-latest", "macos-latest"]\n'
     ),
-    "lib": 'name = "acme-lib"\nextensions = ["cmake", "conan"]\n',
+    "lib": 'name = "acme-lib"\n',
 }
 
 #: One python member, whose one wheel installs everywhere.
-PURE = {"pure": 'extensions = ["python"]\nname = "acme-pure"\n'}
+PURE = {"pure": 'name = "acme-pure"\n'}
 
 
 @pytest.fixture(autouse=True)
@@ -114,7 +114,23 @@ def test_a_pure_workspace_releases_through_the_publish_job_alone(
 def test_a_native_workspace_renders_every_workflow_as_its_golden(
     tmp_path: Path, forge: str
 ) -> None:
-    root = _workspace(tmp_path / "workspace", forge, NATIVE)
+    root = _workspace(
+        tmp_path / "workspace", forge, NATIVE, '"cmake", "conan", "nanobind"'
+    )
+    native = root / "packages" / "native"
+    (native / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["scikit-build-core>=0.10", "nanobind>=2.5"]\n'
+        'build-backend = "scikit_build_core.build"\n\n'
+        '[project]\nname = "acme-native"\n'
+    )
+    (native / "CMakeLists.txt").write_text("project(native)\n")
+    lib = root / "packages" / "lib"
+    (lib / "pyproject.toml").unlink()
+    (lib / "CMakeLists.txt").write_text("project(lib)\n")
+    (lib / "conanfile.py").write_text(
+        'from conan import ConanFile\nclass Lib(ConanFile):\n    name = "acme-lib"\n'
+    )
     match(_workflows(root), FIXTURES / "release-native" / forge, tmp_path / "render")
 
 

@@ -52,7 +52,7 @@ def _make_workspace(
     pkg = root / "packages" / "core"
     pkg.mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'name = "demo-core"\nextensions = []\n\n[owners]\nusers = ["bob"]\n'
+        'name = "demo-core"\n\n[owners]\nusers = ["bob"]\n'
     )
     (pkg / "pyproject.toml").write_text('[project]\nname = "demo-core"\n')
 

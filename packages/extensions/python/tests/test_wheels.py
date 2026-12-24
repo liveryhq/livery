@@ -40,6 +40,9 @@ def _pkg(
 
 
 def test_parse_helpers_and_declared_wheel_abi(tmp_path: Path) -> None:
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python"]\n', encoding="utf-8"
+    )
     with pytest.raises(Failed, match="invalid Python version string 'bad'"):
         _wheels._parse_python_version("bad")
 
@@ -53,21 +56,19 @@ def test_parse_helpers_and_declared_wheel_abi(tmp_path: Path) -> None:
     assert _wheels.declared_wheel_abi(bare) == "mixed"
 
     # No [wheels] table -> default "mixed".
-    no_table = _pkg(
-        tmp_path / "packages" / "no_table", contract_text='extensions = ["python"]\n'
-    )
+    no_table = _pkg(tmp_path / "packages" / "no_table", contract_text="")
     assert _wheels.declared_wheel_abi(no_table) == "mixed"
 
     # Explicit valid mode and invalid mode refusal.
     stable = _pkg(
         tmp_path / "packages" / "stable",
-        contract_text='extensions = ["python"]\n[wheels]\nabi = "stable"\n',
+        contract_text='[wheels]\nabi = "stable"\n',
     )
     assert _wheels.declared_wheel_abi(stable) == "stable"
 
     invalid = _pkg(
         tmp_path / "packages" / "invalid",
-        contract_text='extensions = ["python"]\n[wheels]\nabi = "bogus"\n',
+        contract_text='[wheels]\nabi = "bogus"\n',
     )
     with pytest.raises(Failed, match="takes one of per-interpreter, stable, mixed"):
         _wheels.declared_wheel_abi(invalid)
@@ -149,12 +150,14 @@ def test_requires_python_floor_and_target_resolution(
 def test_plan_wheel_passes_all_modes_and_stable_refusals(tmp_path: Path) -> None:
     root = tmp_path / "ws"
     root.mkdir()
-    (root / "workshop.toml").write_text('[workspace]\nname = "ws"\n', encoding="utf-8")
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "ws"\nextensions = ["python"]\n', encoding="utf-8"
+    )
 
     # per-interpreter mode emits one pass over all targets.
     per_interp = _pkg(
         root / "packages" / "per",
-        contract_text='extensions = ["python"]\n[wheels]\nabi = "per-interpreter"\n',
+        contract_text='[wheels]\nabi = "per-interpreter"\n',
         pyproject_text='[project]\nname = "per"\nrequires-python = ">=3.11"\n',
     )
     assert _wheels.plan_wheel_passes(
@@ -170,7 +173,7 @@ def test_plan_wheel_passes_all_modes_and_stable_refusals(tmp_path: Path) -> None
     # stable refusals: low/missing requires-python, 3.14t target, <abi3_min target.
     stable_low_floor = _pkg(
         root / "packages" / "low",
-        contract_text='extensions = ["python"]\n[wheels]\nabi = "stable"\n',
+        contract_text='[wheels]\nabi = "stable"\n',
         pyproject_text='[project]\nname = "low"\nrequires-python = ">=3.11"\n',
     )
     with pytest.raises(Failed, match=r'\[wheels\] abi = "mixed"'):
@@ -180,7 +183,7 @@ def test_plan_wheel_passes_all_modes_and_stable_refusals(tmp_path: Path) -> None
 
     stable_ok_floor = _pkg(
         root / "packages" / "ok",
-        contract_text='extensions = ["python"]\n[wheels]\nabi = "stable"\n',
+        contract_text='[wheels]\nabi = "stable"\n',
         pyproject_text='[project]\nname = "ok"\nrequires-python = ">=3.12"\n',
     )
     with pytest.raises(Failed, match=r'free-threaded Python 3\.14t.*abi = "mixed"'):
@@ -218,7 +221,7 @@ def test_plan_wheel_passes_all_modes_and_stable_refusals(tmp_path: Path) -> None
     # mixed mode: empty gil_stable -> per-interpreter; mixed full -> all 3 kinds.
     mixed = _pkg(
         root / "packages" / "mixed",
-        contract_text='extensions = ["python"]\n[wheels]\nabi = "mixed"\n',
+        contract_text='[wheels]\nabi = "mixed"\n',
         pyproject_text='[project]\nname = "mixed"\nrequires-python = ">=3.11"\n',
     )
     assert _wheels.plan_wheel_passes(
@@ -612,13 +615,14 @@ def test_python_backend_wheels_refusal_and_native_isolated_leg(
     root = tmp_path / "ws"
     root.mkdir()
     (root / "workshop.toml").write_text(
-        '[workspace]\nname = "ws"\n\n[ci]\npython-versions = ["3.14t"]\n',
+        '[workspace]\nname = "ws"\nextensions = ["python"]\n\n'
+        '[ci]\npython-versions = ["3.14t"]\n',
         encoding="utf-8",
     )
     pure_with_wheels = _pkg(
         root / "packages" / "pure",
         name="acme-pure",
-        contract_text='extensions = ["python"]\n[wheels]\nabi = "stable"\n',
+        contract_text='[wheels]\nabi = "stable"\n',
         pyproject_text='[project]\nname = "acme-pure"\nversion = "0.1.0"\n',
     )
     with pytest.raises(
@@ -630,7 +634,7 @@ def test_python_backend_wheels_refusal_and_native_isolated_leg(
     native = _pkg(
         root / "packages" / "ext",
         name="acme-ext",
-        contract_text='extensions = ["nanobind"]\n',
+        contract_text="",
         pyproject_text='[project]\nname = "acme-ext"\nversion = "0.1.0"\n',
     )
     src = native.directory / "src" / "acme" / "ext"
@@ -691,9 +695,6 @@ def test_cmake_pass_env_abi3_and_extra_test_env_hooks(
     (pkg_dir / "tests").mkdir(parents=True)
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "ws"\n', encoding="utf-8"
-    )
-    (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo"\n', encoding="utf-8"
     )
     (pkg_dir / "pyproject.toml").write_text(
         '[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"

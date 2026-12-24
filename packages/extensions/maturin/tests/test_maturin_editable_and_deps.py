@@ -32,11 +32,11 @@ def _write_two_crate_workspace(
     )
     core_dir = root / "packages" / "core"
     (core_dir / "src").mkdir(parents=True)
-    (core_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-core"\n'
-        + ("" if core_publish else "[release]\npublish = false\n"),
-        encoding="utf-8",
-    )
+    if not core_publish:
+        (core_dir / "workshop.toml").write_text(
+            "[release]\npublish = false\n",
+            encoding="utf-8",
+        )
     (core_dir / "Cargo.toml").write_text(
         '[package]\nname = "acme_core"\nversion = "0.2.0"\nedition = "2024"\n'
         + ("" if core_publish else "publish = false\n"),
@@ -49,7 +49,6 @@ def _write_two_crate_workspace(
     ext_dir = root / "packages" / "ext"
     (ext_dir / "src" / "acme" / "ext").mkdir(parents=True)
     (ext_dir / "workshop.toml").write_text(
-        'extensions = ["maturin"]\nname = "acme-ext"\n'
         f'[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "{floor}"\n'
         '\n[maturin]\nwheel-platforms = ["ubuntu-latest"]\n',
         encoding="utf-8",
@@ -81,7 +80,7 @@ def _write_two_crate_workspace(
         )
         (root / "Cargo.lock").write_text("# lock\n", encoding="utf-8")
     pkgs = {p.name: p for p in discover_packages(root)}
-    return pkgs["acme-core"], pkgs["acme-ext"]
+    return pkgs["acme_core"], pkgs["acme-ext"]
 
 
 def _make_tar_crate(dest: Path, crate_name: str, version: str) -> Path:
@@ -106,9 +105,6 @@ def test_uv_cache_keys_and_sync_render_from_cargo_closure(tmp_path: Path) -> Non
     _core, ext = _write_two_crate_workspace(tmp_path)
     plain_dir = tmp_path / "packages" / "plain"
     (plain_dir / "src").mkdir(parents=True)
-    (plain_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "plain"\n', encoding="utf-8"
-    )
     (plain_dir / "pyproject.toml").write_text(
         '[project]\nname = "plain"\nversion = "0.1.0"\n', encoding="utf-8"
     )
@@ -144,7 +140,6 @@ def test_editing_core_crate_invalidates_editable_and_pytest_extra_reads(
     app_dir = tmp_path / "packages" / "app"
     (app_dir / "src" / "app").mkdir(parents=True)
     (app_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "app"\n'
         '[[depends]]\npath = "packages/ext"\nkind = "runtime"\nfloor = "0.2.0"\n',
         encoding="utf-8",
     )

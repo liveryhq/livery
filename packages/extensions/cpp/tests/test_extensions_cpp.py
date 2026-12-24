@@ -116,14 +116,13 @@ def test_a_workspace_without_cpp_names_no_compiler(
         {
             # python answers no host tool, and a member listing nothing
             # holds no extension to answer one.
-            "echo": 'name = "acme-echo"\nextensions = ["python"]\n',
             "plain": 'name = "acme-plain"\n',
         },
     )
-    # The member holding python carries a pyproject.toml.
-    (root / "packages" / "echo" / "pyproject.toml").write_text(
-        '[project]\nname = "acme-echo"\n'
-    )
+    (root / "workshop.toml").write_text(ROOT_CONTRACT + 'extensions = ["python"]\n')
+    echo = root / "packages" / "echo"
+    echo.mkdir(parents=True)
+    (echo / "pyproject.toml").write_text('[project]\nname = "acme-echo"\n')
     assert missing_host_tools(root) == ()
     assert _compiler_findings(root, monkeypatch) == [
         ("host: every compiler the workspace's packages need is present", "", "")
@@ -139,8 +138,10 @@ def test_a_missing_compiler_is_named_for_a_package_holding_cpp(
     from livery.workshop._packages import discover_packages
     from livery.workshop._queries import HOST_TOOLS, answer
 
-    root = _workspace(
-        tmp_path / "acme", {"lib": 'name = "acme-lib"\nextensions = ["cpp"]\n'}
+    root = _workspace(tmp_path / "acme", {"lib": 'name = "acme-lib"\n'})
+    (root / "workshop.toml").write_text(ROOT_CONTRACT + 'extensions = ["cpp"]\n')
+    (root / "packages" / "lib" / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
     )
     assert {
         package.member: answer(package, HOST_TOOLS)
@@ -175,10 +176,11 @@ def test_a_package_listing_conan_holds_cpp_and_needs_its_compilers(
     from livery.workshop._queries import HOST_TOOLS, answer
 
     skip_unless_installed("conan")
-    root = _workspace(
-        tmp_path / "acme",
-        {"recipe": 'name = "acme-recipe"\nextensions = ["conan"]\n'},
-    )
+    root = _workspace(tmp_path / "acme", {})
+    (root / "workshop.toml").write_text(ROOT_CONTRACT + 'extensions = ["conan"]\n')
+    recipe = root / "packages" / "recipe"
+    recipe.mkdir(parents=True)
+    (recipe / "conanfile.py").write_text('name = "acme-recipe"\nversion = "0.1.0"\n')
     (package,) = discover_packages(root)
     assert answer(package, HOST_TOOLS) == ("cc", "c++")
 
@@ -537,10 +539,11 @@ def test_cpp_interface_part_rules_and_piece_digesters(tmp_path: Path) -> None:
     root = _workspace(
         tmp_path / "cpp-ws",
         {
-            "core": 'name = "acme-core"\nextensions = ["cpp"]\n',
-            "app": 'name = "acme-app"\nextensions = ["cpp"]\n',
+            "core": 'name = "acme-core"\n',
+            "app": 'name = "acme-app"\n',
         },
     )
+    (root / "workshop.toml").write_text(ROOT_CONTRACT + 'extensions = ["cpp"]\n')
     pkgs = (
         Package(
             root / "packages" / "core",

@@ -30,10 +30,11 @@ def _workspace(tmp_path: Path, *, owners: bool = True) -> Path:
         else ""
     )
     (root / "workshop.toml").write_text(
-        f'[workspace]\n\n[forge]\nkind = "github"\nowner = "acme"\n\n{owner_block}'
+        '[workspace]\nextensions = ["python"]\n\n'
+        f'[forge]\nkind = "github"\nowner = "acme"\n\n{owner_block}'
     )
     (root / "packages" / "core" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-core"\n\n[owners]\nusers = ["bob"]\n'
+        '[owners]\nusers = ["bob"]\n'
     )
     (root / "packages" / "core" / "pyproject.toml").write_text(
         '[project]\nname = "livery-core"\nversion = "0.1.0"\n'
@@ -148,9 +149,7 @@ def test_the_check_title_task_refuses_a_drifted_title(
     _git(root, "checkout", "-b", "workflow/release/core")
     member = root / "packages" / "core"
     member.mkdir(parents=True, exist_ok=True)
-    (member / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-core"\n'
-    )
+    (member / "pyproject.toml").write_text('[project]\nname = "livery-core"\n')
     from livery.workshop import release_manifest_path
 
     manifest_file = root / release_manifest_path(("core",))

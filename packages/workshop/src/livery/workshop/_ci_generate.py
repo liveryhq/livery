@@ -698,6 +698,26 @@ def static_tool_subset(
     return _finalize_subset(found, lock)
 
 
+def _target_applies_to_pkg(
+    target: str,
+    owner: str,
+    pkg_ext_set: set[str],
+    active_contributing: Mapping[str, tuple[str, ...]],
+    *,
+    is_ws_suite: bool = False,
+) -> bool:
+    """Whether *owner*'s ``[for.<target>]`` table applies to a package holding *pkg_ext_set*."""
+    from livery.workshop._extensions import composes_per_package
+
+    if is_ws_suite:
+        return target in pkg_ext_set
+    if target not in active_contributing.get(owner, ()):
+        return False
+    if composes_per_package(target):
+        return target in pkg_ext_set
+    return True
+
+
 def leg_tool_subset(
     root: Path | None,
     pkg_paths: Sequence[str],
@@ -716,8 +736,12 @@ def leg_tool_subset(
     from livery.workshop._composition import extension_set
     from livery.workshop._entry import native_member_paths
     from livery.workshop._extensions import (
+        contributing,
+        dormancy,
+        enabled_steps,
         installed_declaration,
         installed_extensions,
+        installed_set,
     )
     from livery.workshop._packages import (
         discover_packages,
@@ -725,6 +749,7 @@ def leg_tool_subset(
         package_roots,
         workspace_suite,
     )
+    from livery.workshop._phases import declared_phases
     from livery.workshop._tools import current_lock, tools_table
 
     lock: Any = None
@@ -753,6 +778,28 @@ def leg_tool_subset(
     native_paths = native_member_paths(root)
     skip_native = all(pkg.path not in native_paths for pkg in matched)
 
+    active_contributing = contributing(root)
+    asleep = set(dormancy(root))
+    root_active = tuple(name for name in installed_set(root) if name not in asleep)
+    enabled = enabled_steps(root)
+    phase_scope = frozenset(root_active) | {
+        ext for pkg in matched for ext in extension_set(pkg)
+    }
+    phases = declared_phases(phase_scope)
+
+    def _is_leg_phase(phase_name: str, decl: Any) -> bool:
+        if phase_name == "sync":
+            return True
+        spec = phases.get(phase_name) or decl.phase_specs.get(phase_name)
+        return spec is not None and bool(spec.gated)
+
+    def _is_active_step(step_rec: Any) -> bool:
+        return (
+            (step_rec.enabled or step_rec.name in enabled)
+            and step_rec.isolated is not True
+            and (include_static or not step_rec.platform_independent)
+        )
+
     found: list[str] = []
     for pkg in matched:
         is_ws_suite = ws_suite is not None and pkg.path == ws_suite.path
@@ -769,21 +816,77 @@ def leg_tool_subset(
             for req in decl.tools:
                 found.append(_req_tool_name(req))
             for target, reqs in decl.target_tools.items():
-                if target in ext_set:
+                if _target_applies_to_pkg(
+                    target,
+                    ext,
+                    ext_set,
+                    active_contributing,
+                    is_ws_suite=is_ws_suite,
+                ):
                     for req in reqs:
                         found.append(_req_tool_name(req))
             for phase_name, records in decl.phases.items():
-                spec = decl.phase_specs.get(phase_name)
-                if spec is not None and not spec.gated and phase_name != "sync":
+                if not _is_leg_phase(phase_name, decl):
                     continue
                 for step_rec in records:
-                    if include_static or not step_rec.platform_independent:
-                        found.extend(step_rec.tools)
+                    if _is_active_step(step_rec):
+                        found.extend(_req_tool_name(t) for t in step_rec.tools)
             for target, additions in decl.targets.items():
-                if target in ext_set:
+                if _target_applies_to_pkg(
+                    target,
+                    ext,
+                    ext_set,
+                    active_contributing,
+                    is_ws_suite=is_ws_suite,
+                ):
                     for step_rec in additions.steps:
-                        if include_static or not step_rec.platform_independent:
-                            found.extend(step_rec.tools)
+                        if _is_leg_phase(step_rec.phase, decl) and _is_active_step(
+                            step_rec
+                        ):
+                            found.extend(_req_tool_name(t) for t in step_rec.tools)
+        if not is_ws_suite:
+            for ext in root_active:
+                if ext in ext_set:
+                    continue
+                decl = installed_declaration(ext)
+                if decl is None:
+                    continue
+                judges_pkg = False
+                for phase_name, records in decl.phases.items():
+                    if not _is_leg_phase(phase_name, decl):
+                        continue
+                    for step_rec in records:
+                        if _is_active_step(step_rec) and (
+                            not step_rec.extensions
+                            or bool(set(step_rec.extensions) & ext_set)
+                        ):
+                            judges_pkg = True
+                            found.extend(_req_tool_name(t) for t in step_rec.tools)
+                for target, additions in decl.targets.items():
+                    if not _target_applies_to_pkg(
+                        target, ext, ext_set, active_contributing
+                    ):
+                        continue
+                    for step_rec in additions.steps:
+                        if (
+                            _is_leg_phase(step_rec.phase, decl)
+                            and _is_active_step(step_rec)
+                            and (
+                                not step_rec.extensions
+                                or bool(set(step_rec.extensions) & ext_set)
+                            )
+                        ):
+                            judges_pkg = True
+                            found.extend(_req_tool_name(t) for t in step_rec.tools)
+                if judges_pkg:
+                    for req in decl.tools:
+                        found.append(_req_tool_name(req))
+                    for target, reqs in decl.target_tools.items():
+                        if _target_applies_to_pkg(
+                            target, ext, ext_set, active_contributing
+                        ):
+                            for req in reqs:
+                                found.append(_req_tool_name(req))
         contract_file = (
             root / "workshop.toml" if is_ws_suite else pkg.directory / "workshop.toml"
         )
@@ -802,7 +905,13 @@ def _package_build_tools(
     """Tools required to sync/build *pkg_paths* and whether all are non-native."""
     from livery.workshop._composition import extension_set
     from livery.workshop._entry import native_member_paths
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import (
+        contributing,
+        dormancy,
+        enabled_steps,
+        installed_declaration,
+        installed_set,
+    )
     from livery.workshop._packages import (
         discover_packages,
         is_sparse_checkout,
@@ -822,6 +931,16 @@ def _package_build_tools(
     if len(matched) != len(pkg_paths):
         return None
 
+    active_contributing = contributing(root)
+    asleep = set(dormancy(root))
+    root_active = tuple(name for name in installed_set(root) if name not in asleep)
+    enabled = enabled_steps(root)
+
+    def _is_build_step(step_rec: Any) -> bool:
+        return (
+            step_rec.enabled or step_rec.name in enabled
+        ) and step_rec.isolated is not True
+
     found: list[str] = []
     for pkg in matched:
         exts = extension_set(pkg)
@@ -833,17 +952,54 @@ def _package_build_tools(
             for req in decl.tools:
                 found.append(_req_tool_name(req))
             for target, reqs in decl.target_tools.items():
-                if target in ext_set:
+                if _target_applies_to_pkg(target, ext, ext_set, active_contributing):
                     for req in reqs:
                         found.append(_req_tool_name(req))
             for phase_name in ("sync", "build"):
                 for step_rec in decl.phases.get(phase_name, ()):
-                    found.extend(step_rec.tools)
+                    if _is_build_step(step_rec):
+                        found.extend(_req_tool_name(t) for t in step_rec.tools)
             for target, additions in decl.targets.items():
-                if target in ext_set:
+                if _target_applies_to_pkg(target, ext, ext_set, active_contributing):
                     for step_rec in additions.steps:
-                        if step_rec.phase in ("sync", "build"):
-                            found.extend(step_rec.tools)
+                        if step_rec.phase in ("sync", "build") and _is_build_step(
+                            step_rec
+                        ):
+                            found.extend(_req_tool_name(t) for t in step_rec.tools)
+        for ext in root_active:
+            if ext in ext_set:
+                continue
+            decl = installed_declaration(ext)
+            if decl is None:
+                continue
+            judges_pkg = False
+            for phase_name in ("sync", "build"):
+                for step_rec in decl.phases.get(phase_name, ()):
+                    if _is_build_step(step_rec) and (
+                        not step_rec.extensions
+                        or bool(set(step_rec.extensions) & ext_set)
+                    ):
+                        judges_pkg = True
+                        found.extend(_req_tool_name(t) for t in step_rec.tools)
+            for target, additions in decl.targets.items():
+                if not _target_applies_to_pkg(
+                    target, ext, ext_set, active_contributing
+                ):
+                    continue
+                for step_rec in additions.steps:
+                    if (
+                        step_rec.phase in ("sync", "build")
+                        and _is_build_step(step_rec)
+                        and (
+                            not step_rec.extensions
+                            or bool(set(step_rec.extensions) & ext_set)
+                        )
+                    ):
+                        judges_pkg = True
+                        found.extend(_req_tool_name(t) for t in step_rec.tools)
+            if judges_pkg:
+                for req in decl.tools:
+                    found.append(_req_tool_name(req))
         pkg_table = tools_table(pkg.directory / "workshop.toml")
         for req in cast("Sequence[str]", pkg_table.get("requires", ())):
             found.append(_req_tool_name(req))

@@ -38,7 +38,7 @@ def _init_hermetic_workspace(root: Path) -> None:
         (pkg / "src" / name).mkdir(parents=True)
         (pkg / "tests").mkdir(parents=True)
         (pkg / "workshop.toml").write_text(
-            f'name = "{name}"\nextensions = []\n',
+            f'name = "{name}"\n',
             encoding="utf-8",
         )
         (pkg / "src" / name / "__init__.py").write_text("", encoding="utf-8")

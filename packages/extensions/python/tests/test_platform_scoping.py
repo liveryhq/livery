@@ -253,7 +253,7 @@ def test_step_refuses_neutral_package_violations_in_src_tests_and_manifest(
         encoding="utf-8",
     )
     (pkg / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-pkg"\n[ci]\nplatform-neutral = true\n',
+        "[ci]\nplatform-neutral = true\n",
         encoding="utf-8",
     )
     (pkg / "pyproject.toml").write_text(

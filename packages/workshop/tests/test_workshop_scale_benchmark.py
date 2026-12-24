@@ -325,7 +325,7 @@ def _build_synthetic_workspace(
             encoding="utf-8",
         )
         (pkg_dir / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "{dist}"\n{parent_dep_toml}',
+            f'name = "{dist}"\n{parent_dep_toml}',
             encoding="utf-8",
         )
 
@@ -1432,7 +1432,7 @@ def test_phase_s6_scale_benchmarks_and_storage_audit(
         encoding="utf-8",
     )
     (added_42 / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-scale-added"\n', encoding="utf-8"
+        'name = "livery-scale-added"\n', encoding="utf-8"
     )
     _contract.forget_contracts()
     _shipped_files.deliver(livery_copy)
@@ -1534,7 +1534,7 @@ def test_phase_s6_scale_benchmarks_and_storage_audit(
         encoding="utf-8",
     )
     (added_200 / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "scalebench-pkg-200"\n', encoding="utf-8"
+        'name = "scalebench-pkg-200"\n', encoding="utf-8"
     )
     _contract.forget_contracts()
     _prose._TREES[_prose._tree_key(synth_200)] = {}

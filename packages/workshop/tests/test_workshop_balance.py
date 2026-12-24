@@ -1302,15 +1302,15 @@ def _seed_pkg(
     """Create a synthetic member package under ``packages/<member>``."""
     pkg_dir = root / "packages" / member
     (pkg_dir / "tests").mkdir(parents=True, exist_ok=True)
-    exts = '["cmake"]' if native_only else '["python"]'
     deps_toml = "".join(
         f'\n[[depends]]\npath = "{dep}"\nkind = "runtime"\n' for dep in depends
     )
     (pkg_dir / "workshop.toml").write_text(
-        f'name = "demo-{member.replace("/", "-")}"\nextensions = {exts}\n'
-        f"{deps_toml}{extra_toml}",
+        f'name = "demo-{member.replace("/", "-")}"\n{deps_toml}{extra_toml}',
         encoding="utf-8",
     )
+    if native_only:
+        (pkg_dir / "CMakeLists.txt").write_text("project(native)\n", encoding="utf-8")
     if not native_only:
         (pkg_dir / "pyproject.toml").write_text(
             f'[project]\nname = "demo-{member.replace("/", "-")}"\nversion = "0.1.0"\n',
@@ -1382,7 +1382,7 @@ def test_affected_legs_and_selection_proposals_refusals_hysteresis_and_rewrites(
     #    `affected-legs` OFF and disables root `selection = "on"`.
     _contract_text(
         work,
-        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[workspace]\nname = "demo"\nextensions = ["cmake", "python"]\n\n'
         '[forge]\nkind = "gitea"\nowner = "owner"\n\n'
         '[ci]\nrunners = ["ubuntu-latest"]\naffected-legs = true  # keep comment\n\n'
         '[tests]\nselection = "on"\n',
@@ -1429,7 +1429,7 @@ def test_affected_legs_and_selection_proposals_refusals_hysteresis_and_rewrites(
     _seed_pkg(work, "native", files=6, native_only=True)
     _contract_text(
         work,
-        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[workspace]\nname = "demo"\nextensions = ["cmake", "python"]\n\n'
         '[forge]\nkind = "gitea"\nowner = "owner"\n\n'
         '[ci]\nrunners = ["ubuntu-latest"]\nauto-balance = true\n\n'
         '[tests]\nselection = "on"\n',
@@ -1633,7 +1633,7 @@ def test_dynamic_per_runner_selection_calibration_and_three_file_floor(
     _seed_pkg(work, "skewed", files=12)
     _contract_text(
         work,
-        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[workspace]\nname = "demo"\nextensions = ["python"]\n\n'
         '[forge]\nkind = "gitea"\nowner = "owner"\n\n'
         '[ci]\nrunners = ["ubuntu-latest", "windows-latest"]\n'
         "affected-legs = true\n",

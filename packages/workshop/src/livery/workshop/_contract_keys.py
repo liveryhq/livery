@@ -343,16 +343,12 @@ def _data_scope(contract: ContractKind, data: dict[str, Any]) -> frozenset[str]:
     from livery.workshop._composition import closure
     from livery.workshop._extensions import (
         _requires_lookup,  # pyright: ignore[reportPrivateUsage]
-        listing,
     )
 
     if contract == "root":
         seed = list(listed_extensions(data))
-    else:
-        own = data.get("extensions")
-        entries = [str(name) for name in own] if isinstance(own, list) else []
-        seed = [BASE, *(listing(entry).name for entry in entries)]
-    return frozenset(closure(seed, _requires_lookup()))
+        return frozenset(closure(seed, _requires_lookup()))
+    return frozenset({BASE})
 
 
 def _not_installed(listed: frozenset[str]) -> bool:

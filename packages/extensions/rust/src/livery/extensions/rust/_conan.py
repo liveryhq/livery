@@ -189,3 +189,21 @@ def prepare_conan_consumers(root: Path, env: dict[str, str]) -> dict[str, str]:
     out_env["PKG_CONFIG_PATH"] = os.pathsep.join(dict.fromkeys(combined))
     out_env["WORKSHOP_CXX_STDLIB"] = stdlib
     return out_env
+
+
+def conan_declare_requirement(
+    package: Package, dependency: Package, floor: str
+) -> list[str] | None:
+    """Delegate Conan sibling edges when *dependency* is non-Rust."""
+    if "rust" in extension_set(dependency):
+        return None
+    conan_package = importlib.import_module("livery.extensions.conan._package")
+    result: list[str] | None = conan_package.declare_requirement(
+        package, dependency, floor
+    )
+    return result
+
+
+def requirement_writers(_package: Package) -> tuple[Any, ...]:
+    """Expose Conan's consumer writer to Rust crates under ``[for.conan]``."""
+    return (conan_declare_requirement,)

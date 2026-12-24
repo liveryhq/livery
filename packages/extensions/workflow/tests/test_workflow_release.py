@@ -38,7 +38,7 @@ def _build(base: Path) -> None:
     # the real one would not have is a difference they would carry.
     root = base / "ws"
     root.mkdir()
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     _git(root, "init", "--initial-branch=main")
     for name, extra, deps in (
         ("core", "", ""),
@@ -50,9 +50,8 @@ def _build(base: Path) -> None:
     ):
         directory = root / "packages" / name
         (directory / "src" / "livery" / name).mkdir(parents=True)
-        (directory / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "livery-{name}"\n{extra}'
-        )
+        if extra:
+            (directory / "workshop.toml").write_text(extra)
         (directory / "pyproject.toml").write_text(
             f'[project]\nname = "livery-{name}"\nversion = "0.2.0"\n'
             f"dependencies = [{deps}]\n"

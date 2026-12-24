@@ -163,11 +163,12 @@ def _workspace(
     """A python workspace with one member and its records beside it."""
     root = tmp_path / "ws"
     (root / "packages" / "member").mkdir(parents=True)
+    ws_exts = "" if "extensions =" in workspace else 'extensions = ["python"]\n'
     (root / "workshop.toml").write_text(
-        f'[workspace]\n{workspace}\n[toolroom]\nindex = "records"\n{tools}'
+        f'[workspace]\n{ws_exts}{workspace}\n[toolroom]\nindex = "records"\n{tools}'
     )
     (root / "packages" / "member" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-member"\n'
+        'name = "acme-member"\n'
     )
     (root / "packages" / "member" / "pyproject.toml").write_text(
         '[project]\nname = "acme-member"\n'
@@ -187,8 +188,7 @@ def test_two_floors_that_cannot_both_be_met_refuse_naming_each_and_its_site(
 ) -> None:
     root = _workspace(tmp_path, monkeypatch, tools='requires = ["ruff>=1.1"]\n')
     (root / "packages" / "member" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-member"\n\n'
-        '[toolroom]\nrequires = ["ruff>=9.0"]\n'
+        'name = "acme-member"\n\n[toolroom]\nrequires = ["ruff>=9.0"]\n'
     )
     with pytest.raises(Failed) as refused:
         _tools.write_lock(root)
@@ -314,9 +314,7 @@ def test_a_workspace_without_a_native_member_requires_no_cmake_ninja_or_conan(
     root = _workspace(tmp_path, monkeypatch)
     listed = root / "packages" / "listed"
     listed.mkdir()
-    (listed / "workshop.toml").write_text(
-        'name = "acme-listed"\nextensions = ["python"]\n'
-    )
+    (listed / "workshop.toml").write_text('name = "acme-listed"\n')
     (listed / "pyproject.toml").write_text('[project]\nname = "acme-listed"\n')
     declared = _tools.requirements(root)
     assert not NATIVE_TOOLS & {r.name for r in declared}
@@ -368,25 +366,27 @@ def test_each_native_tool_names_the_extension_that_requires_it(
     skip_unless_installed("cmake", "nanobind")
     from livery.workshop._extensions import installed_declaration
 
-    root = _workspace(tmp_path, monkeypatch)
-    # A C++ library that lists cmake and conan, and a nanobind package
-    # that lists nanobind and holds python, cpp and conan through what
-    # nanobind requires: each tool is its extensions'.
+    root = _workspace(
+        tmp_path, monkeypatch, workspace='extensions = ["cmake", "nanobind"]\n'
+    )
+    # A C++ library and a nanobind package: each tool is its extensions'.
     for member, contract in (
-        (
-            "lib",
-            'name = "acme-lib"\nextensions = ["cmake", "conan"]\n',
-        ),
-        (
-            "native",
-            'name = "acme-native"\nextensions = ["nanobind"]\n',
-        ),
+        ("lib", 'name = "acme-lib"\n'),
+        ("native", 'name = "acme-native"\n'),
     ):
         (root / "packages" / member).mkdir()
         (root / "packages" / member / "workshop.toml").write_text(contract)
+    (root / "packages" / "lib" / "CMakeLists.txt").write_text("project(lib)\n")
+    (root / "packages" / "lib" / "conanfile.py").write_text(
+        'from conan import ConanFile\nclass Lib(ConanFile):\n    name = "acme-lib"\n'
+    )
     (root / "packages" / "native" / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["scikit-build-core>=0.10", "nanobind>=2.5"]\n'
+        'build-backend = "scikit_build_core.build"\n\n'
         '[project]\nname = "acme-native"\n'
     )
+    (root / "packages" / "native" / "CMakeLists.txt").write_text("project(native)\n")
     sites: dict[str, set[str]] = {}
     for found in _tools.requirements(root):
         if found.name in NATIVE_TOOLS:
@@ -441,8 +441,7 @@ def test_the_three_sites_union_and_each_names_itself(
         tmp_path, monkeypatch, tools='requires = ["git-cliff", "ruff>=1.1"]\n'
     )
     (root / "packages" / "member" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-member"\n\n'
-        '[toolroom]\nrequires = ["cspell>=1.0"]\n'
+        'name = "acme-member"\n\n[toolroom]\nrequires = ["cspell>=1.0"]\n'
     )
     _records(
         root,
@@ -471,17 +470,24 @@ def test_the_root_keeps_its_python_tools_beside_a_native_member_while_it_lists_p
     # The root's own files hold the root's set. Listing nothing, they
     # bring no python step's tool beside a native member alone.
     skip_unless_installed("conan")
-    (tmp_path / "workshop.toml").write_text("[workspace]\n")
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cmake", "conan"]\n'
+    )
     member = tmp_path / "packages" / "native"
     member.mkdir(parents=True)
-    (member / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-native"\n'
+    (member / "workshop.toml").write_text('name = "acme-native"\n')
+    (member / "CMakeLists.txt").write_text("project(native)\n")
+    (member / "conanfile.py").write_text(
+        "from conan import ConanFile\n"
+        'class Native(ConanFile):\n    name = "acme-native"\n'
     )
     names = _tools.tool_names(tmp_path)
     assert "pytest" not in names
     assert {"uv", "conan"} <= set(names)  # the native member's own still count
     # Listing python, the python steps judge them, and their tools stay.
-    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cmake", "conan", "python"]\n'
+    )
     names = _tools.tool_names(tmp_path)
     assert {"uv", "pytest", "conan"} <= set(names)
 
@@ -881,7 +887,8 @@ def test_a_scoped_requirement_locks_its_tool_on_the_named_hosts_alone(
     assert _tools.lock_is_current(root) == (True, "")
     # Widening the scope moves the lock: the check says so.
     (root / "workshop.toml").write_text(
-        '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["tea"]\n'
+        '[workspace]\nextensions = ["python"]\n\n'
+        '[toolroom]\nindex = "records"\nrequires = ["tea"]\n'
     )
     assert _tools.lock_is_current(root) == (False, "the lock would move: tea")
 
@@ -968,11 +975,16 @@ def test_a_native_member_requires_the_msvc_measurer_only_while_coverage_is_liste
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     skip_unless_installed("cmake")
-    root = _workspace(tmp_path, monkeypatch)
+    root = _workspace(
+        tmp_path, monkeypatch, workspace='extensions = ["cmake", "conan"]\n'
+    )
     native = root / "packages" / "native"
     native.mkdir()
-    (native / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-native"\n'
+    (native / "workshop.toml").write_text('name = "acme-native"\n')
+    (native / "CMakeLists.txt").write_text("project(native)\n")
+    (native / "conanfile.py").write_text(
+        "from conan import ConanFile\n"
+        'class Native(ConanFile):\n    name = "acme-native"\n'
     )
     _records(
         root,
@@ -1002,7 +1014,8 @@ def test_a_native_member_requires_the_msvc_measurer_only_while_coverage_is_liste
     # installed.
     skip_unless_installed("coverage")
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["coverage"]\n\n[toolroom]\nindex = "records"\n'
+        '[workspace]\nextensions = ["cmake", "conan", "coverage"]\n\n'
+        '[toolroom]\nindex = "records"\n'
     )
     for host in ("windows-x64", "windows-arm"):
         assert "dotnet_coverage" in _tools.tool_names(root, host)
@@ -1176,7 +1189,9 @@ def test_the_catalogue_reads_an_index_directory_through_the_machines_store(
     import shutil
 
     shutil.rmtree(root / "records", ignore_errors=True)
-    (root / "workshop.toml").write_text('[workspace]\n\n[toolroom]\nindex = "index"\n')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = "index"\n'
+    )
     monkeypatch.setattr("livery.footman._context.data_dir", lambda: tmp_path / "data")
     assert _tools.write_lock(root) == _tools.write_lock(root)
     assert _tools.write_lock(root).tools["pytest"].version == "1.1.0"
@@ -1428,7 +1443,8 @@ def test_the_lock_check_answers_without_writing(
 
 def _contract(root: Path, tools: str) -> None:
     (root / "workshop.toml").write_text(
-        f'[workspace]\n\n[toolroom]\nindex = "records"\n{tools}'
+        '[workspace]\nextensions = ["python"]\n\n'
+        f'[toolroom]\nindex = "records"\n{tools}'
     )
 
 

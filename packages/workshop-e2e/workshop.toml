@@ -1,10 +1,3 @@
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-extensions = ["python"]
-name = "livery-workshop-e2e"
-description = "Self-testing end-to-end loop and scale bench for the livery workshop."
-
 [coverage]
 # The e2e loop verb's orchestration is proven by the live loop against
 # the local forge, not by unit tests; this floor tracks the unit-tested

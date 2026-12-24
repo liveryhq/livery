@@ -15,7 +15,6 @@ from livery.workshop._phases import PhaseContext, PhaseError, phase_steps, walk_
 from workshop_extension_fakes import (
     fake_extensions,
     fake_steps,
-    package_contract,
     root_contract,
 )
 from workshop_installed import skip_unless_installed
@@ -59,14 +58,20 @@ def _package(root: Path, *extensions: str) -> Package:
 def _workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **declared: str
 ) -> Package:
-    """Fakes for *declared*, each saying when it runs, listed by one package."""
+    """Fakes for *declared*, each saying when it runs, listed in root."""
     names = [f"acme.{name}" for name in declared]
     fake_extensions(tmp_path, monkeypatch, **declared)
     for name in declared:
         fake_steps(tmp_path, name, SAYS.format(name=name))
-    root_contract(tmp_path, "[]")
     listed = "[" + ", ".join(f'"{name}"' for name in names) + "]"
-    package_contract(tmp_path, "core", listed)
+    root_contract(tmp_path, listed)
+    core = tmp_path / "packages" / "core"
+    core.mkdir(parents=True, exist_ok=True)
+    (core / "workshop.toml").write_text('name = "acme-core"\n')
+    monkeypatch.setattr(
+        "livery.workshop._packages.raw_packages",
+        lambda root: (_package(root, *names),),
+    )
     return _package(tmp_path, *names)
 
 
@@ -339,7 +344,7 @@ def test_requiring_extension_wins_competing_output_transitively(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """When c requires b and b requires a, c wins a shared output cleanly."""
-    from workshop_extension_fakes import package_contract, root_contract
+    from workshop_extension_fakes import root_contract
 
     fake_extensions(
         tmp_path,
@@ -364,10 +369,10 @@ def test_requiring_extension_wins_competing_output_transitively(
             f"    print('{name} ran')\n"
             f"    ctx.provide('typed-out', '{name}')\n",
         )
-    root_contract(tmp_path, "[]")
-    package_contract(tmp_path, "core", '["acme.c"]')
-    assert _extensions.closure_problems(tmp_path) == []
+    root_contract(tmp_path, '["acme.c"]')
     package = _package(tmp_path, "acme.c")
+    monkeypatch.setattr("livery.workshop._packages.raw_packages", lambda _r: (package,))
+    assert _extensions.closure_problems(tmp_path) == []
     ctx = _run(tmp_path, package)
     assert ctx.result("typed-out") == "c"
     out = capsys.readouterr().out
@@ -383,7 +388,7 @@ def test_step_missing_installed_provider_skips_cleanly_and_shows_in_explain(
 ) -> None:
     """A read an installed extension provides skips when absent and shows in explain."""
     from livery.workshop import _provenance
-    from workshop_extension_fakes import package_contract, root_contract
+    from workshop_extension_fakes import root_contract
 
     fake_extensions(
         tmp_path,
@@ -410,13 +415,12 @@ def test_step_missing_installed_provider_skips_cleanly_and_shows_in_explain(
         "downstream",
         'def main(ctx):\n    print("downstream ran " + ctx.read("summary"))\n',
     )
-    root_contract(tmp_path, "[]")
-    package_contract(tmp_path, "core", '["acme.consumer", "acme.downstream"]')
+    root_contract(tmp_path, '["acme.consumer", "acme.downstream"]')
+    (tmp_path / "packages" / "core").mkdir(parents=True, exist_ok=True)
+    core = _package(tmp_path, "acme.consumer", "acme.downstream")
+    monkeypatch.setattr("livery.workshop._packages.raw_packages", lambda _r: (core,))
     # Statically valid: acme.producer is installed, so widget is providable.
     assert _extensions.closure_problems(tmp_path) == []
-    # At runtime without acme.producer, both consumer and transitive downstream
-    # skip cleanly without raising.
-    core = _package(tmp_path, "acme.consumer", "acme.downstream")
     _run(tmp_path, core)
     out = capsys.readouterr().out
     assert "consumer ran" not in out
@@ -1067,7 +1071,9 @@ def _pages_workspace(
     root = tmp_path / "ws"
     root.mkdir(exist_ok=True)
     root_contract(root, '["acme.writer"]' if writer else '["acme.site"]')
-    package_contract(root, "core", "[]")
+    core = root / "packages" / "core"
+    core.mkdir(parents=True, exist_ok=True)
+    (core / "workshop.toml").write_text('name = "acme-core"\n')
     _steps.restore(_steps.snapshot(initial=True))
     with registry.capture():
         _extensions.mount_extensions(root)

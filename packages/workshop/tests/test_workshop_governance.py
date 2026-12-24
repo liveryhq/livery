@@ -43,7 +43,7 @@ def _workspace(tmp_path: Path, *, owners: bool = True) -> Path:
         f'[ci]\nrequired-context = "gate"\n\n{owner_block}'
     )
     (root / "packages" / "core" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-core"\n\n[owners]\nusers = ["bob"]\n'
+        'name = "livery-core"\n\n[owners]\nusers = ["bob"]\n'
     )
     (root / "packages" / "core" / "pyproject.toml").write_text(
         '[project]\nname = "livery-core"\nversion = "0.1.0"\n'
@@ -98,7 +98,7 @@ def test_identical_privileged_package_owner_is_deduplicated_while_distinct_stays
     )
     # Identical owners + approvals -> deduplicated to the # governance entry alone.
     (root / "packages" / "workshop" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-workshop"\n\n'
+        'name = "livery-workshop"\n\n'
         '[owners]\nusers = ["alice"]\napprovals = 2\n\n'
         '[[depends]]\npath = "packages/forge"\nkind = "runtime"\nfloor = "0.1.0"\n'
     )
@@ -108,8 +108,7 @@ def test_identical_privileged_package_owner_is_deduplicated_while_distinct_stays
     )
     # Distinct owners on a privileged dependency -> both package and governance stay.
     (root / "packages" / "forge" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-forge"\n\n'
-        '[owners]\nusers = ["bob"]\napprovals = 1\n'
+        'name = "livery-forge"\n\n[owners]\nusers = ["bob"]\napprovals = 1\n'
     )
     (root / "packages" / "forge" / "pyproject.toml").write_text(
         '[project]\nname = "livery-forge"\nversion = "0.1.0"\n'
@@ -185,20 +184,20 @@ def test_privileged_paths_guards_driver_closure_when_self_hosting(
         '[owners]\nusers = ["alice"]\napprovals = 2\n'
     )
     (root / "packages" / "strongroom" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-strongroom"\n'
+        'name = "livery-strongroom"\n'
     )
     (root / "packages" / "strongroom" / "pyproject.toml").write_text(
         '[project]\nname = "livery-strongroom"\nversion = "0.1.0"\n'
     )
     (root / "packages" / "forge" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-forge"\n\n'
+        'name = "livery-forge"\n\n'
         '[[depends]]\npath = "packages/strongroom"\nkind = "runtime"\nfloor = "0.1.0"\n'
     )
     (root / "packages" / "forge" / "pyproject.toml").write_text(
         '[project]\nname = "livery-forge"\nversion = "0.1.0"\n'
     )
     (root / "packages" / "workshop" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-workshop"\n\n'
+        'name = "livery-workshop"\n\n'
         '[[depends]]\npath = "packages/forge"\nkind = "runtime"\nfloor = "0.1.0"\n\n'
         '[owners]\nusers = ["bob"]\n'
     )
@@ -206,7 +205,7 @@ def test_privileged_paths_guards_driver_closure_when_self_hosting(
         '[project]\nname = "livery-workshop"\nversion = "0.1.0"\n'
     )
     (root / "packages" / "app" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-app"\n\n[owners]\nusers = ["bob"]\n'
+        'name = "livery-app"\n\n[owners]\nusers = ["bob"]\n'
     )
     (root / "packages" / "app" / "pyproject.toml").write_text(
         '[project]\nname = "livery-app"\nversion = "0.1.0"\n'
@@ -256,13 +255,11 @@ def test_lowering_package_approvals_changes_codeowners_on_all_forges(
             '[owners]\nusers = ["alice"]\napprovals = 0\n'
         )
         (root / "packages" / "core" / "workshop.toml").write_text(
-            'extensions = ["python"]\nname = "livery-core"\n\n'
-            '[owners]\nusers = ["bob"]\napprovals = 1\n'
+            'name = "livery-core"\n\n[owners]\nusers = ["bob"]\napprovals = 1\n'
         )
         with_one = codeowners_file(root)
         (root / "packages" / "core" / "workshop.toml").write_text(
-            'extensions = ["python"]\nname = "livery-core"\n\n'
-            '[owners]\nusers = ["bob"]\napprovals = 0\n'
+            'name = "livery-core"\n\n[owners]\nusers = ["bob"]\napprovals = 0\n'
         )
         with_zero = codeowners_file(root)
         assert with_one is not None and with_zero is not None
@@ -967,13 +964,13 @@ def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
         '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
     )
     (root / "packages" / "helper" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-helper"\n', encoding="utf-8"
+        'name = "demo-helper"\n', encoding="utf-8"
     )
     (root / "packages" / "helper" / "pyproject.toml").write_text(
         '[project]\nname = "demo-helper"\nversion = "0.1.0"\n', encoding="utf-8"
     )
     (root / "packages" / "queue" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-queue"\n\n'
+        'name = "demo-queue"\n\n'
         '[[depends]]\npath = "packages/helper"\nkind = "runtime"\nfloor = "0.1.0"\n\n'
         '[owners]\nusers = ["bob"]\n',
         encoding="utf-8",
@@ -982,8 +979,7 @@ def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
         '[project]\nname = "demo-queue"\nversion = "0.1.0"\n', encoding="utf-8"
     )
     (root / "packages" / "unrelated" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-unrelated"\n\n'
-        '[owners]\nusers = ["bob"]\n',
+        'name = "demo-unrelated"\n\n[owners]\nusers = ["bob"]\n',
         encoding="utf-8",
     )
     (root / "packages" / "unrelated" / "pyproject.toml").write_text(
@@ -1322,24 +1318,24 @@ def test_package_ci_scoping_projects_into_governance_manifest(
         encoding="utf-8",
     )
     for name, body in (
-        ("plain", 'name = "demo-plain"\nextensions = []\n'),
+        ("plain", 'name = "demo-plain"\n'),
         (
             "neutral",
-            'name = "demo-neutral"\nextensions = []\n[ci]\nplatform-neutral = true\n',
+            'name = "demo-neutral"\n[ci]\nplatform-neutral = true\n',
         ),
         (
             "cuda",
-            'name = "demo-cuda"\nextensions = []\n[ci]\nrunners = ["linux-gpu"]\n',
+            'name = "demo-cuda"\n[ci]\nrunners = ["linux-gpu"]\n',
         ),
         (
             "ml",
-            'name = "demo-ml"\nextensions = []\n'
+            'name = "demo-ml"\n'
             "[ci]\nplatform-neutral = true\n"
             '[[ci.test-routes]]\npaths = ["tests/gpu/**"]\nrunners = ["linux-gpu"]\n',
         ),
         (
             "routes-only",
-            'name = "demo-routes-only"\nextensions = []\n'
+            'name = "demo-routes-only"\n'
             '[[ci.test-routes]]\npaths = ["tests/win/**"]\n'
             'runners = ["windows-latest"]\n',
         ),
@@ -1404,7 +1400,7 @@ def test_package_ci_scoping_projects_into_governance_manifest(
 
     # Benign edits to a package contract cause zero governance drift.
     (root / "packages" / "neutral" / "workshop.toml").write_text(
-        'name = "demo-neutral"\ndescription = "harmless"\nextensions = []\n'
+        'name = "demo-neutral"\ndescription = "harmless"\n'
         "[ci]\nplatform-neutral = true\n",
         encoding="utf-8",
     )
@@ -1412,7 +1408,7 @@ def test_package_ci_scoping_projects_into_governance_manifest(
 
     # Changing platform-neutral forces a diff in guarded .workshop-governance.toml.
     (root / "packages" / "neutral" / "workshop.toml").write_text(
-        'name = "demo-neutral"\ndescription = "harmless"\nextensions = []\n'
+        'name = "demo-neutral"\ndescription = "harmless"\n'
         "[ci]\nplatform-neutral = false\n",
         encoding="utf-8",
     )

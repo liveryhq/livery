@@ -78,9 +78,10 @@ fm new.package.python-library core
 fm check
 ```
 
-`fm new.package.python-library core` creates `packages/core/` with its
-own `workshop.toml`, `pyproject.toml`, source tree, tests, and docs
-stub. Run `fm new.package --help` to see every template your listed
+`fm new.package.python-library core` creates `packages/core/` with
+`pyproject.toml`, source tree, tests, and docs stub (no member
+`workshop.toml` is needed until a package-specific override is set).
+Run `fm new.package --help` to see every template your listed
 extensions offer (for example `cpp-package` once you list `cmake` and
 `conan`, or `nanobind-module` once you list `nanobind`).
 

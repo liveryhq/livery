@@ -23,9 +23,6 @@ def _make_multi_lang_workspace(tmp_path: Path) -> Path:
     py_pkg = root / "packages" / "alpha"
     (py_pkg / "src" / "alpha").mkdir(parents=True)
     (py_pkg / "tests").mkdir(parents=True)
-    (py_pkg / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-alpha"\n', encoding="utf-8"
-    )
     (py_pkg / "pyproject.toml").write_text(
         '[project]\nname = "demo-alpha"\n', encoding="utf-8"
     )
@@ -41,7 +38,7 @@ def _make_multi_lang_workspace(tmp_path: Path) -> Path:
     cpp_pkg = root / "packages" / "native"
     (cpp_pkg / "src").mkdir(parents=True)
     (cpp_pkg / "tests").mkdir(parents=True)
-    (cpp_pkg / "workshop.toml").write_text('extensions = ["cpp"]\n', encoding="utf-8")
+    (cpp_pkg / "CMakeLists.txt").write_text("project(cpp)\n", encoding="utf-8")
     (cpp_pkg / "src" / "calc.cpp").write_text(
         "int calc(int x) { return x > 0 ? 1 : -1; }\n", encoding="utf-8"
     )
@@ -53,9 +50,6 @@ def _make_multi_lang_workspace(tmp_path: Path) -> Path:
     empty_pkg = root / "packages" / "quiet"
     (empty_pkg / "src" / "quiet").mkdir(parents=True)
     (empty_pkg / "tests").mkdir(parents=True)
-    (empty_pkg / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-quiet"\n', encoding="utf-8"
-    )
     (empty_pkg / "pyproject.toml").write_text(
         '[project]\nname = "demo-quiet"\n', encoding="utf-8"
     )
@@ -64,7 +58,7 @@ def _make_multi_lang_workspace(tmp_path: Path) -> Path:
     unmeasured_cpp = root / "packages" / "unmeasured"
     (unmeasured_cpp / "src").mkdir(parents=True)
     (unmeasured_cpp / "workshop.toml").write_text(
-        'extensions = ["cpp"]\n', encoding="utf-8"
+        'name = "unmeasured"\n', encoding="utf-8"
     )
     (root / "tests").mkdir()
     return root

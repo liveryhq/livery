@@ -91,12 +91,7 @@ def _init_trunk_workspace(tmp_path: Path) -> tuple[Path, Path]:
     pkg = root / "packages" / "core"
     (pkg / "src" / "trunkdemo" / "core").mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'extensions = ["python"]\n'
-        'name = "trunkdemo-core"\n'
-        'description = "Core package for direct-push conformance."\n'
-        "\n"
-        "[release]\n"
-        'baseline = "0.1.0"\n',
+        '[release]\nbaseline = "0.1.0"\n',
         encoding="utf-8",
     )
     (pkg / "pyproject.toml").write_text(

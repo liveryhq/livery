@@ -96,10 +96,8 @@ def _make_python_pkg(
     (directory / "src" / name).mkdir(parents=True, exist_ok=True)
     if with_tests:
         (directory / "tests").mkdir(exist_ok=True)
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "demo-{name}"\n{extra_toml}',
-        encoding="utf-8",
-    )
+    if extra_toml:
+        (directory / "workshop.toml").write_text(extra_toml, encoding="utf-8")
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "demo-{name}"\nversion = "0.1.0"\n',
         encoding="utf-8",
@@ -310,9 +308,7 @@ def test_testless_python_and_cpp_packages_inherit_floor_and_astro_is_omitted(
         "}\n",
         encoding="utf-8",
     )
-    (cpp_dir / "workshop.toml").write_text(
-        'extensions = ["cmake", "cpp"]\nname = "demo-cpp"\n', encoding="utf-8"
-    )
+    (cpp_dir / "workshop.toml").write_text('name = "demo-cpp"\n', encoding="utf-8")
     testless_cpp = Package(
         directory=cpp_dir,
         path="packages/untested_cpp",
@@ -327,9 +323,7 @@ def test_testless_python_and_cpp_packages_inherit_floor_and_astro_is_omitted(
     (astro_dir / "src" / "index.astro").write_text("<h1>hi</h1>\n", encoding="utf-8")
     (astro_dir / "tests").mkdir(parents=True)
     (astro_dir / "tests" / "site.test.mjs").write_text("", encoding="utf-8")
-    (astro_dir / "workshop.toml").write_text(
-        'extensions = ["astro"]\nname = "demo-site"\n', encoding="utf-8"
-    )
+    (astro_dir / "workshop.toml").write_text('name = "demo-site"\n', encoding="utf-8")
     astro = Package(
         directory=astro_dir,
         path="packages/site",
@@ -400,8 +394,7 @@ def test_testless_python_and_cpp_packages_inherit_floor_and_astro_is_omitted(
         encoding="utf-8",
     )
     (nb_dir / "workshop.toml").write_text(
-        'extensions = ["nanobind"]\nname = "demo-nb"\n'
-        '[nanobind]\nwheel-platforms = ["ubuntu-latest"]\n',
+        'name = "demo-nb"\n[nanobind]\nwheel-platforms = ["ubuntu-latest"]\n',
         encoding="utf-8",
     )
     forget_contracts()
@@ -648,6 +641,7 @@ def test_ratchet_marks_main_only_450_packages_single_put_and_epsilon_zero(
 ) -> None:
     """PR/batch runs never write marks; 450 packages write in 1 put; epsilon=0 exact."""
     work, store = _init_repo_with_origin(tmp_path)
+    _write_root_contract(work, extensions='["coverage", "python"]')
     monkeypatch.setattr(
         "livery.extensions.coverage._marks.state_store", lambda _r: store
     )
@@ -763,6 +757,7 @@ def test_put_record_accepts_queue_batch_push_and_refuses_writing_main(
     """livery-queue/batch-* push writes its own record, never main's."""
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     work, store = _init_repo_with_origin(tmp_path)
+    _write_root_contract(work, extensions='["coverage", "python"]')
     monkeypatch.setattr("livery.workshop.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr(
@@ -814,6 +809,7 @@ def test_promotion_prunes_deleted_test_unit_and_render_pages_succeeds(
     skip_unless_installed("pytest", "docs")
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     work, store = _init_repo_with_origin(tmp_path)
+    _write_root_contract(work, extensions='["coverage", "python"]')
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr(
         "livery.extensions.coverage._record.state_store", lambda _r: store
@@ -821,7 +817,7 @@ def test_promotion_prunes_deleted_test_unit_and_render_pages_succeeds(
 
     _write_root_contract(
         work,
-        extensions='["coverage", "pytest", "docs"]',
+        extensions='["coverage", "pytest", "docs", "python"]',
         ci_block='runners = ["ubuntu-latest"]\npython-versions = ["3.14"]\n',
     )
     monkeypatch.setenv("GITHUB_ACTIONS", "true")

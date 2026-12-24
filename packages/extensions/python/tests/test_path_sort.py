@@ -55,10 +55,6 @@ def test_path_sort_step_refuses_src_violations_and_ignores_tests(
         '[workspace]\nname = "demo"\nextensions = ["python"]\n',
         encoding="utf-8",
     )
-    (pkg / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-pkg"\n',
-        encoding="utf-8",
-    )
     (pkg / "pyproject.toml").write_text(
         '[project]\nname = "demo-pkg"\n',
         encoding="utf-8",

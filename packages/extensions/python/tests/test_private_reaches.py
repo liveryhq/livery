@@ -22,10 +22,6 @@ def _member(root: Path, name: str, modules: list[str], files: dict[str, str]) ->
     directory = root / "packages" / name
     directory.mkdir(parents=True)
     names = ", ".join(f'"{module}"' for module in modules)
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "acme-{name}"\n',
-        encoding="utf-8",
-    )
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "acme-{name}"\n\n'
         f"[tool.uv.build-backend]\nmodule-name = [{names}]\n",
@@ -68,7 +64,7 @@ def _reaching(root: Path, *allowed: str) -> RuleContext:
     *allowed* are the privates the root contract lets acme-beta reach.
     """
     (root / "workshop.toml").write_text(
-        "[workspace]\nextensions = []\n"
+        '[workspace]\nextensions = ["python"]\n'
         + "".join(ALLOWANCE.format(reaches=name) for name in allowed),
         encoding="utf-8",
     )
@@ -151,7 +147,7 @@ def test_a_private_read_through_a_value_or_an_unimported_name_is_not_seen(
     # The scan reads names, not types: what a call returns, and a name
     # no import binds, lead to no distribution.
     (tmp_path / "workshop.toml").write_text(
-        "[workspace]\nextensions = []\n", encoding="utf-8"
+        '[workspace]\nextensions = ["python"]\n', encoding="utf-8"
     )
     _member(tmp_path, "alpha", ["acme.alpha"], {"acme/alpha/__init__.py": ""})
     _member(

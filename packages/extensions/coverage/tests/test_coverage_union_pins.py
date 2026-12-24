@@ -56,9 +56,7 @@ def _package(root: Path, name: str, depends: tuple[str, ...] = ()) -> Package:
     (directory / "tests").mkdir(exist_ok=True)
     (directory / "src" / name / "mod.py").write_text("a = 1\n")
     (directory / "tests" / "test_mod.py").write_text("def test_it():\n    pass\n")
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-{name}"\n'
-    )
+    (directory / "workshop.toml").write_text(f'name = "livery-{name}"\n')
     return Package(
         directory=directory,
         path=f"packages/{name}",

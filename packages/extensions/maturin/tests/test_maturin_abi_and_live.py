@@ -144,12 +144,10 @@ def _write_two_crate_live_workspace(
             "package_description": "Pure-Rust core crate.",
         },
     )
-    core_ws_text = (
-        'extensions = ["rust", "rustfmt", "clippy", "nextest"]\nname = "acme-core"\n'
-    )
     if not core_publish:
-        core_ws_text += "\n[release]\npublish = false\n"
-    (core_dir / "workshop.toml").write_text(core_ws_text, encoding="utf-8")
+        (core_dir / "workshop.toml").write_text(
+            "[release]\npublish = false\n", encoding="utf-8"
+        )
     (core_dir / "Cargo.toml").write_text(
         '[package]\nname = "acme_core"\n'
         f'version = "{core_version}"\nedition = "2024"\n'
@@ -181,7 +179,6 @@ def _write_two_crate_live_workspace(
         },
     )
     ext_ws = (
-        'extensions = ["maturin"]\nname = "livery-demo-ext"\n'
         f'[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "{floor}"\n'
         '\n[maturin]\nwheel-platforms = ["macos-latest"]\nwheel-builder = "host"\n'
     )

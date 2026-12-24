@@ -62,10 +62,57 @@ def _extension(tmp_path: Path, name: str, **files: str) -> Path:
 def _member(root: Path, name: str, *extensions: str) -> None:
     member = root / "packages" / name
     member.mkdir(parents=True)
-    listed = ", ".join(f'"{extension}"' for extension in extensions)
-    held = f"extensions = [{listed}]\n" if extensions else ""
-    (member / "workshop.toml").write_text(f'name = "acme-{name}"\n{held}')
-    if "cmake" not in extensions:
+    (member / "workshop.toml").write_text(f'name = "acme-{name}"\n')
+    root_toml = root / "workshop.toml"
+    if root_toml.is_file() and extensions:
+        import tomllib
+
+        data = tomllib.loads(root_toml.read_text("utf-8"))
+        ws = data.get("workspace", {})
+        merged = list(dict.fromkeys([*ws.get("extensions", []), *extensions]))
+        listed = ", ".join(f'"{ext}"' for ext in merged)
+        lines = []
+        in_ws = False
+        replaced = False
+        for line in root_toml.read_text("utf-8").splitlines():
+            if line.strip() == "[workspace]":
+                in_ws = True
+                lines.append(line)
+                continue
+            if line.startswith("[") and in_ws:
+                if not replaced:
+                    lines.append(f"extensions = [{listed}]")
+                    replaced = True
+                in_ws = False
+            if in_ws and line.startswith("extensions ="):
+                lines.append(f"extensions = [{listed}]")
+                replaced = True
+                continue
+            lines.append(line)
+        if in_ws and not replaced:
+            lines.append(f"extensions = [{listed}]")
+        root_toml.write_text("\n".join(lines) + "\n")
+    if "cmake" in extensions:
+        (member / "CMakeLists.txt").write_text(f"project({name})\n")
+    if "conan" in extensions:
+        (member / "conanfile.py").write_text(
+            "from conan import ConanFile\n"
+            f'class P(ConanFile):\n    name = "acme-{name}"\n'
+        )
+    if "nanobind" in extensions:
+        (member / "CMakeLists.txt").write_text(f"project({name})\n")
+        (member / "conanfile.py").write_text(
+            "from conan import ConanFile\n"
+            "class Consumer(ConanFile):\n"
+            '    requires = ("fmt/[>=11.0]",)\n'
+        )
+        (member / "pyproject.toml").write_text(
+            "[build-system]\n"
+            'requires = ["scikit-build-core>=0.10", "nanobind>=2.5"]\n'
+            'build-backend = "scikit_build_core.build"\n\n'
+            f'[project]\nname = "acme-{name}"\nversion = "0.1.0"\n'
+        )
+    elif "cmake" not in extensions:
         (member / "pyproject.toml").write_text(
             f'[project]\nname = "acme-{name}"\nversion = "0.1.0"\n'
         )

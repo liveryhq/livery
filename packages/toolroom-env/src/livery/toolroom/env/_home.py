@@ -243,9 +243,9 @@ class Home:
         """
         import shutil
 
-        if (self.store / "strongroom.json").exists() and not (
-            self.store / "strongroom.cbor"
-        ).is_file():
+        if (self.store / "strongroom.json").exists() or any(
+            (self.store / "refs" / ns.name).is_dir() for ns in NAMESPACES
+        ):
             shutil.rmtree(self.store, ignore_errors=True)
             shutil.rmtree(self.tools, ignore_errors=True)
         if not (self.store / "strongroom.cbor").is_file():

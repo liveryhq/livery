@@ -1,11 +1,3 @@
-# The package contract. Discovery is by this file: a directory under
-# packages/ is a package exactly when it carries one.
-
-extensions = ["python"]
-name = "livery-workshop"
-description = "The livery workshop, a footman plugin serving the whole dev loop."
-dev-extras = ["dev"]
-
 [docs]
 extra-css = ["assets/workshop.css", "assets/how-changes-land.css"]
 extra-javascript = [

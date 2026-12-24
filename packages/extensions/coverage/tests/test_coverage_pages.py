@@ -44,7 +44,7 @@ OTHER = "packages/core/src/acme/core/other.py"
 def _workspace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    listed: str = '["docs", "acme.meter", "coverage"]',
+    listed: str = '["docs", "acme.meter", "coverage", "python"]',
 ) -> Path:
     """A workspace whose member ``core`` holds ``mod.py`` and an htmlcov report.
 
@@ -58,8 +58,7 @@ def _workspace(
     (core / "src" / "acme" / "core").mkdir(parents=True)
     (root / "workshop.toml").write_text(f"[workspace]\nextensions = {listed}\n")
     (core / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-core"\n\n[docs]\n'
-        'coverage = [{ label = "Python", path = "htmlcov" }]\n'
+        '[docs]\ncoverage = [{ label = "Python", path = "htmlcov" }]\n'
     )
     (core / "pyproject.toml").write_text('[project]\nname = "acme-core"\n')
     (root / MODULE).write_text(SOURCE)
@@ -303,10 +302,11 @@ def test_a_package_no_measurement_reaches_states_the_absence(
 def test_a_workspace_where_no_package_declares_a_report_draws_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["coverage"]\n')
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["coverage", "python"]\n'
+    )
     core = tmp_path / "packages" / "core"
     core.mkdir(parents=True)
-    (core / "workshop.toml").write_text('extensions = ["python"]\nname = "acme-core"\n')
     (core / "pyproject.toml").write_text('[project]\nname = "acme-core"\n')
 
     def _never(*_args: object, **_kwargs: object) -> list[str]:
@@ -375,8 +375,7 @@ def _core(root: Path, coverage: str = "") -> Path:
     core = root / "packages" / "core"
     table = f"\n[coverage]\n{coverage}" if coverage else ""
     (core / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "acme-core"\n{table}\n[docs]\n'
-        'coverage = [{ label = "Python", path = "htmlcov" }]\n'
+        f'{table}\n[docs]\ncoverage = [{{ label = "Python", path = "htmlcov" }}]\n'
     )
     forget_contracts()
     return core
@@ -830,9 +829,9 @@ def test_stored_skips_degraded_legs_under_livery_skip_runners(
 
     from livery.workshop._contract import forget_contracts
 
-    root = _workspace(tmp_path, monkeypatch, '["docs", "coverage"]')
+    root = _workspace(tmp_path, monkeypatch, '["docs", "coverage", "python"]')
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs", "coverage"]\n\n'
+        '[workspace]\nextensions = ["docs", "coverage", "python"]\n\n'
         '[ci]\nrunners = ["ubuntu", "ubuntu-latest",'
         ' "macos-latest", "windows-latest"]\n'
     )
@@ -1119,8 +1118,7 @@ def test_the_deploy_phase_draws_main_s_record_where_the_legs_left_no_data(
     bare = root / "packages" / "bare"
     bare.mkdir()
     (bare / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-bare"\n\n[docs]\n'
-        'coverage = [{ label = "Python", path = "htmlcov" }]\n'
+        '[docs]\ncoverage = [{ label = "Python", path = "htmlcov" }]\n'
     )
     (bare / "pyproject.toml").write_text('[project]\nname = "acme-bare"\n')
     assert _pages.draw(root, merged=True) == ["core"]

@@ -34,7 +34,11 @@ def _workspace(tmp_path: Path, *, docs_table: str = "") -> Path:
     root.mkdir()
     (root / "workshop.toml").write_text(
         "[workspace]\n"
-        + ("" if docs_table.startswith("extensions") else 'extensions = ["docs"]\n')
+        + (
+            ""
+            if docs_table.startswith("extensions")
+            else 'extensions = ["docs", "python"]\n'
+        )
         + docs_table
     )
     (root / "pyproject.toml").write_text('[project]\nname = "acme-home"\n')
@@ -44,9 +48,6 @@ def _workspace(tmp_path: Path, *, docs_table: str = "") -> Path:
         member = root / "packages" / name
         (member / "src" / "acme" / name).mkdir(parents=True)
         (member / "src" / "acme" / name / "__init__.py").write_text("")
-        (member / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{name}"\n'
-        )
         (member / "pyproject.toml").write_text(f'[project]\nname = "acme-{name}"\n')
         if pages:
             (member / "docs").mkdir()
@@ -130,9 +131,6 @@ def test_a_member_in_a_group_directory_mounts_and_stays_mounted(tmp_path: Path) 
     for name in ("demo", "kept"):
         member = root / "packages" / "extensions" / name
         (member / "src" / "acme" / "extensions" / name).mkdir(parents=True)
-        (member / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-extensions-{name}"\n'
-        )
         (member / "pyproject.toml").write_text(
             f'[project]\nname = "acme-extensions-{name}"\n'
         )
@@ -189,7 +187,8 @@ def test_the_config_is_the_builds_and_never_a_rendered_file(tmp_path: Path) -> N
     root = _workspace(tmp_path)
     for kind in ("github", "gitea", "gitlab"):
         (root / "workshop.toml").write_text(
-            f'[workspace]\n[forge]\nkind = "{kind}"\nowner = "acme"\n'
+            '[workspace]\nextensions = ["python"]\n'
+            f'[forge]\nkind = "{kind}"\nowner = "acme"\n'
         )
         assert "zensical.toml" not in generate(root)
     written = write_site_config(root)
@@ -254,7 +253,7 @@ def test_two_answers_writing_one_config_table_refuse_naming_both(
     table = '[project.plugins.carve]\nstyle = "chisel"\n'
     _writing(tmp_path, monkeypatch, one=table, two=table)
     root = _workspace(
-        tmp_path, docs_table='extensions = ["docs", "acme.one", "acme.two"]\n'
+        tmp_path, docs_table='extensions = ["docs", "acme.one", "acme.two", "python"]\n'
     )
     refusal = (
         r"acme\.one and acme\.two both write \[project\.plugins\.carve\] in the"
@@ -278,13 +277,15 @@ def test_an_answer_that_breaks_the_config_refuses_naming_it(
         theme='[project.theme]\nlanguage = "fr"\n',
         broken="[project.plugins.carve\n",
     )
-    root = _workspace(tmp_path, docs_table='extensions = ["docs", "acme.theme"]\n')
+    root = _workspace(
+        tmp_path, docs_table='extensions = ["docs", "acme.theme", "python"]\n'
+    )
     with pytest.raises(
         _FAILURES,
         match=r"the site's config does not parse once acme\.theme's tables join it",
     ):
         zensical_config(root)
-    _relist(root, '["docs", "acme.broken"]')
+    _relist(root, '["docs", "acme.broken", "python"]')
     with pytest.raises(
         _FAILURES,
         match=r"acme\.broken writes tables for the site's config that are not TOML",
@@ -292,7 +293,7 @@ def test_an_answer_that_breaks_the_config_refuses_naming_it(
         zensical_config(root)
     # An answer is the function that writes the tables, never a value.
     fake_extensions(tmp_path, monkeypatch, value=_answering("docs.config", '"tables"'))
-    _relist(root, '["docs", "acme.value"]')
+    _relist(root, '["docs", "acme.value", "python"]')
     with pytest.raises(
         QueryError,
         match=r"docs\.config: acme\.value answers 'tables', and an answer is the"
@@ -452,7 +453,7 @@ def test_removed_docs_publish_refuses_as_unknown_key(tmp_path: Path) -> None:
 
     root = _workspace(tmp_path)
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n[docs]\npublish = "ssh"\n'
+        '[workspace]\nextensions = ["docs", "python"]\n[docs]\npublish = "ssh"\n'
     )
     with pytest.raises(BaseException, match="publish"):
         read_contract(root)
@@ -512,7 +513,7 @@ def test_the_deploy_emitters_follow_the_seam(tmp_path: Path) -> None:
     skip_unless_installed("pages")
     root = _workspace(tmp_path)
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs", "pages"]\n'
+        '[workspace]\nextensions = ["docs", "pages", "python"]\n'
         '[forge]\nkind = "github"\nowner = "acme"\n'
         '[[destinations.site]]\nname = "docs"\npath = "site"\n'
         'provider = "pages"\n'
@@ -530,7 +531,7 @@ def test_the_deploy_emitters_follow_the_seam(tmp_path: Path) -> None:
     assert "upload-pages-artifact" in pages_wf
     assert "deploy-pages" in pages_wf and "github-pages" in pages_wf
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs", "pages"]\n'
+        '[workspace]\nextensions = ["docs", "pages", "python"]\n'
         '[forge]\nkind = "github"\nowner = "acme"\n'
         '[[destinations.site]]\nname = "docs"\npath = "site"\n'
         'provider = "pages"\nenabled = false\n'
@@ -542,7 +543,7 @@ def test_the_deploy_emitters_follow_the_seam(tmp_path: Path) -> None:
     assert "\n  pages:\n" not in text
     assert "deploy-pages" not in text and "github-pages" not in text
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs", "pages"]\n'
+        '[workspace]\nextensions = ["docs", "pages", "python"]\n'
         '[forge]\nkind = "gitea"\nowner = "acme"\n'
     )
     files = generate(root)
@@ -552,7 +553,7 @@ def test_the_deploy_emitters_follow_the_seam(tmp_path: Path) -> None:
     text = files[".gitea/workflows/ci.yml"]
     assert "\n  deploy:\n" not in text and "\n  pages:\n" not in text
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs", "pages"]\n'
+        '[workspace]\nextensions = ["docs", "pages", "python"]\n'
         '[forge]\nkind = "gitlab"\nowner = "acme"\n'
         '[[destinations.site]]\nname = "docs"\npath = "site"\n'
         'provider = "pages"\n'
@@ -783,9 +784,7 @@ def test_the_preview_tree_rebuilds_whole_and_stays_scoped(tmp_path: Path) -> Non
 
 def _declare_generators(root: Path, package: str, table: str) -> None:
     contract = root / "packages" / package / "workshop.toml"
-    contract.write_text(
-        f'extensions = ["python"]\nname = "acme-{package}"\n\n[docs]\n{table}'
-    )
+    contract.write_text(f"[docs]\n{table}")
 
 
 def _package(root: Path, name: str):
@@ -936,7 +935,8 @@ def test_the_docs_jobs_install_the_declared_requirements(tmp_path: Path) -> None
     # The fallback first: no declaration, no install step anywhere.
     for kind in ("github", "gitea", "gitlab"):
         (root / "workshop.toml").write_text(
-            f'[workspace]\n[forge]\nkind = "{kind}"\nowner = "acme"\n'
+            '[workspace]\nextensions = ["python"]\n'
+            f'[forge]\nkind = "{kind}"\nowner = "acme"\n'
         )
         for content in generate(root).values():
             assert "System packages" not in content
@@ -945,7 +945,8 @@ def test_the_docs_jobs_install_the_declared_requirements(tmp_path: Path) -> None
         root, "core", 'generators = [{ verb = "docsgen.casts", requires = ["zsh"] }]\n'
     )
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n[forge]\nkind = "github"\nowner = "acme"\n'
+        '[workspace]\nextensions = ["docs", "python"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
     )
     files = generate(root)
     gate = files[".github/workflows/ci.yml"]
@@ -955,7 +956,8 @@ def test_the_docs_jobs_install_the_declared_requirements(tmp_path: Path) -> None
     check_job = gate.split("  docs:")[0]
     assert "apt-get" not in check_job
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n[forge]\nkind = "gitlab"\nowner = "acme"\n'
+        '[workspace]\nextensions = ["docs", "python"]\n'
+        '[forge]\nkind = "gitlab"\nowner = "acme"\n'
     )
     pipeline = generate(root)[".gitlab-ci.yml"]
     # Root in the container image: no sudo.
@@ -1031,14 +1033,13 @@ def test_declared_extras_render_at_the_mounted_paths(tmp_path: Path) -> None:
 
 
 def test_the_workspace_sheet_is_listed_last_while_it_exists(tmp_path: Path) -> None:
-    root = _workspace(tmp_path, docs_table='extensions = ["docs"]\n')
+    root = _workspace(tmp_path, docs_table='extensions = ["docs", "python"]\n')
     # The fallback first: no sheet anywhere, so no extra css at all.
     assert "extra_css" not in tomllib.loads(zensical_config(root))["project"]
     assets = root / "docs" / "assets"
     assets.mkdir(parents=True)
     (assets / "site.css").write_text("/* mine */\n")
     (root / "packages" / "core" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-core"\n'
         '[docs]\nextra-css = ["extra.css"]\n'
     )
     config = tomllib.loads(zensical_config(root))
@@ -1053,13 +1054,12 @@ def test_the_workspace_sheet_is_listed_last_while_it_exists(tmp_path: Path) -> N
 
 
 def test_the_workspace_script_is_listed_last_while_it_exists(tmp_path: Path) -> None:
-    root = _workspace(tmp_path, docs_table='extensions = ["docs"]\n')
+    root = _workspace(tmp_path, docs_table='extensions = ["docs", "python"]\n')
     assert "extra_javascript" not in tomllib.loads(zensical_config(root))["project"]
     assets = root / "docs" / "assets"
     assets.mkdir(parents=True)
     (assets / "site.js").write_text("// mine\n")
     (root / "packages" / "core" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-core"\n'
         '[docs]\nextra-javascript = ["extra.js"]\n'
     )
     config = tomllib.loads(zensical_config(root))
@@ -1080,7 +1080,7 @@ def extensioned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     from livery.extensions.docs import _overrides
     from livery.workshop import shipped_content as real
 
-    root = _workspace(tmp_path, docs_table='extensions = ["acme.theme"]\n')
+    root = _workspace(tmp_path, docs_table='extensions = ["acme.theme", "python"]\n')
     content = tmp_path / "acme-theme-content"
     (content / "docs" / "assets").mkdir(parents=True)
     (content / "docs" / "assets" / "theme.css").write_text("body { color: red }\n")
@@ -1099,7 +1099,7 @@ def test_a_extension_without_site_assets_stages_nothing(
     from livery.extensions.docs._overrides import extension_assets
     from livery.extensions.docs._site import stage_extension_assets
 
-    root = _workspace(tmp_path, docs_table='extensions = ["acme.bare"]\n')
+    root = _workspace(tmp_path, docs_table='extensions = ["acme.bare", "python"]\n')
     monkeypatch.setattr(
         _overrides,
         "shipped_content",
@@ -1150,7 +1150,9 @@ def test_a_theme_answer_outside_the_vocabulary_refuses_naming_the_keys(
     fake_extensions(
         tmp_path, monkeypatch, site=_answering("docs.theme", '{ "font.body" = "Lato" }')
     )
-    root = _workspace(tmp_path, docs_table='extensions = ["docs", "acme.site"]\n')
+    root = _workspace(
+        tmp_path, docs_table='extensions = ["docs", "acme.site", "python"]\n'
+    )
     # The asker names the query, once; the theme says what is wrong.
     with pytest.raises(
         QueryError,
@@ -1215,7 +1217,7 @@ def test_a_theme_answer_changes_the_fonts_and_keeps_the_rest(
     root = _workspace(tmp_path)
     theme = tomllib.loads(zensical_config(root))["project"]["theme"]
     assert theme["font"] == {"text": "Inter", "code": "Fira Code"}
-    _relist(root, '["docs", "acme.site"]')
+    _relist(root, '["docs", "acme.site", "python"]')
     theme = tomllib.loads(zensical_config(root))["project"]["theme"]
     assert theme["font"] == {"text": "Lato", "code": "Fira Code"}
     assert theme["language"] == "en" and len(theme["palette"]) == 3
@@ -1226,7 +1228,7 @@ def test_a_theme_answer_changes_the_fonts_and_keeps_the_rest(
     # restores the base's.
     preview = tomllib.loads(scoped_config(root, named_package(root, "core")))
     assert preview["project"]["theme"]["font"]["text"] == "Lato"
-    _relist(root, '["docs"]')
+    _relist(root, '["docs", "python"]')
     restored = tomllib.loads(zensical_config(root))["project"]["theme"]
     assert restored["font"]["text"] == "Inter"
 
@@ -1260,11 +1262,13 @@ def test_a_workspace_without_docs_renders_no_override_template(tmp_path: Path) -
     # The docs plugin imported, as another test in the process may have
     # done, a workspace that does not list docs renders no override.
     importlib.import_module("livery.extensions.docs._tasks")
-    root = _workspace(tmp_path, docs_table="extensions = []\n")
+    root = _workspace(tmp_path, docs_table='extensions = ["python"]\n')
     assert "overrides/main.html" not in rendered(root)
     # Listed, docs renders it through its fragment, under the provenance
     # header in Jinja's comment form.
-    (root / "workshop.toml").write_text('[workspace]\nextensions = ["docs"]\n')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "python"]\n'
+    )
     template = rendered(root)["overrides/main.html"]
     assert template == overrides_template(root)
     assert template.startswith(
@@ -1418,7 +1422,7 @@ def test_on_a_push_the_page_frames_a_tree_the_gate_job_renders_later(
 #: A workspace listing the site and the extension that draws its
 #: coverage pages, and a measurer, so that extension is awake and adds
 #: its step to the docs phase.
-_DRAWN = 'extensions = ["docs", "acme.meter", "coverage"]\n'
+_DRAWN = 'extensions = ["docs", "acme.meter", "coverage", "python"]\n'
 
 
 def test_a_workspace_that_lists_no_page_drawer_states_the_absence(
@@ -1447,8 +1451,8 @@ def test_a_workspace_that_lists_no_page_drawer_states_the_absence(
     # nothing in the docs phase draws, and the declared report states the
     # absence.
     for listed in (
-        '["docs"]',
-        '["docs", "acme.meter", { name = "coverage", without = ["docs"] }]',
+        '["docs", "python"]',
+        '["docs", "acme.meter", { name = "coverage", without = ["docs"] }, "python"]',
     ):
         (root / "workshop.toml").write_text(f"[workspace]\nextensions = {listed}\n")
         _mount(root)
@@ -1616,7 +1620,8 @@ def test_the_emitted_plumbing_follows_the_declaration(tmp_path: Path) -> None:
     root = _workspace(tmp_path)
     (root / "docs" / "index.md").write_text("# Home\n")
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n[forge]\nkind = "github"\nowner = "acme"\n'
+        '[workspace]\nextensions = ["docs", "python"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
     )
     # Without custom apt installs, PR docs validation folds into check/static
     # with zero coverage artifact downloads and zero workflow_run coupling.
@@ -1630,7 +1635,8 @@ def test_the_emitted_plumbing_follows_the_declaration(tmp_path: Path) -> None:
         root, "core", 'coverage = [{ label = "Python", path = "htmlcov" }]\n'
     )
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n[forge]\nkind = "github"\nowner = "acme"\n'
+        '[workspace]\nextensions = ["docs", "python"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
     )
     files = generate(root)
     gate = files[".github/workflows/ci.yml"]
@@ -1941,7 +1947,7 @@ def test_without_human_fragments_the_development_section_is_absent(
     )
     from livery.workshop import _extensions, _prose
 
-    root = _workspace(tmp_path, docs_table='extensions = ["acme.bare"]\n')
+    root = _workspace(tmp_path, docs_table='extensions = ["acme.bare", "python"]\n')
     monkeypatch.setattr(_extensions, "extension_content", lambda extension: None)
     monkeypatch.setattr(_prose, "_RENDERED", {})
     assert generate_development_pages(root) == []
@@ -1959,7 +1965,7 @@ def test_the_development_section_renders_one_page_per_section(
     )
     from livery.workshop import _extensions, _prose
 
-    root = _workspace(tmp_path, docs_table='extensions = ["acme.prose"]\n')
+    root = _workspace(tmp_path, docs_table='extensions = ["acme.prose", "python"]\n')
     content = tmp_path / "acme-prose-content"
     fragments = content / "fragments"
     fragments.mkdir(parents=True)
@@ -2007,7 +2013,8 @@ def test_the_development_section_renders_one_page_per_section(
 
 def _name(root: Path, member: str, name: str) -> None:
     contract = root / "packages" / member / "workshop.toml"
-    contract.write_text(contract.read_text() + f'\n[docs]\nname = "{name}"\n')
+    existing = contract.read_text() if contract.is_file() else ""
+    contract.write_text(existing + f'\n[docs]\nname = "{name}"\n')
 
 
 def test_a_docs_name_that_is_no_dotted_path_refuses_naming_the_file(
@@ -2048,15 +2055,11 @@ def test_the_tree_places_packages_and_orders_them_by_their_dependencies(
     # A package with no import path sits at its folder under packages/.
     group = root / "packages" / "native" / "engine"
     group.mkdir(parents=True)
-    (group / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-engine"\n'
-    )
     (group / "pyproject.toml").write_text('[project]\nname = "acme-engine"\n')
     # bare depends on core, so core comes first though bare sorts first.
     contract = root / "packages" / "bare" / "workshop.toml"
     contract.write_text(
-        contract.read_text()
-        + '\n[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "0"\n'
+        '[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "0"\n'
     )
     tree = package_tree(discover_packages(root))
     # The namespace every import path shares, acme, is left out.
@@ -2117,8 +2120,8 @@ def test_the_landing_page_lists_the_tree_with_each_description(tmp_path: Path) -
     from livery.extensions.docs._packages_page import write_packages_page
 
     root = _workspace(tmp_path)
-    contract = root / "packages" / "core" / "workshop.toml"
-    contract.write_text(contract.read_text() + 'description = "The core."\n')
+    pyproject = root / "packages" / "core" / "pyproject.toml"
+    pyproject.write_text(pyproject.read_text() + 'description = "The core."\n')
     _name(root, "bare", "core.extras.bare")
     mount_package_docs(root)
     page = write_packages_page(root)

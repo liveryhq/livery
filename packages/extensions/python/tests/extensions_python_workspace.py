@@ -53,15 +53,7 @@ def member(root: Path, name: str, *, floor_on: str = "") -> None:
     """A python member *name* under *root* at 0.2.0, with a floor on *floor_on*."""
     directory = root / "packages" / name
     (directory / "src" / "livery" / name).mkdir(parents=True)
-    depends = (
-        f'[[depends]]\npath = "packages/{floor_on}"\nkind = "build"\nfloor = "0.2.0"\n'
-        if floor_on
-        else ""
-    )
     requirement = f'"livery-{floor_on}>=0.2.0,<0.3.0a0"' if floor_on else ""
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-{name}"\n{depends}'
-    )
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "livery-{name}"\nversion = "0.2.0"\n'
         f"dependencies = [{requirement}]\n"
@@ -76,7 +68,7 @@ def two_members(tmp_path: Path) -> Path:
     """A workspace of two python members, ``core`` and ``tool`` on it; its root."""
     root = tmp_path / "ws"
     root.mkdir()
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     member(root, "core")
     member(root, "tool", floor_on="core")
     return root

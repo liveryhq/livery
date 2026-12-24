@@ -297,6 +297,9 @@ mode = "batched"
 [coverage]
 floor = 100
 
+[subtrees."packages/extensions".docs]
+prefix = "workshop.extensions"
+
 [tests]
 selection = "off"
 

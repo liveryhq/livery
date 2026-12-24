@@ -100,17 +100,18 @@ def test_stable_abi_refuses_below_nanobind_floor_naming_mixed(tmp_path: Path) ->
     """``stable`` below Python 3.12 or with ``3.14t`` refuses naming ``mixed``."""
     root = tmp_path / "ws"
     root.mkdir()
-    (root / "workshop.toml").write_text('[workspace]\nname = "ws"\n', encoding="utf-8")
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "ws"\nextensions = ["nanobind"]\n', encoding="utf-8"
+    )
     pkg_dir = root / "packages" / "ext"
     pkg_dir.mkdir(parents=True)
     (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["nanobind"]\nname = "acme-ext"\n'
-        '[nanobind]\nwheel-platforms = ["macos-latest"]\n'
-        '[wheels]\nabi = "stable"\n',
+        '[nanobind]\nwheel-platforms = ["macos-latest"]\n[wheels]\nabi = "stable"\n',
         encoding="utf-8",
     )
     (pkg_dir / "pyproject.toml").write_text(
-        '[project]\nname = "acme-ext"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n',
+        '[project]\nname = "acme-ext"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+        '[build-system]\nrequires = ["nanobind"]\n',
         encoding="utf-8",
     )
     pkg = _make_package(pkg_dir)

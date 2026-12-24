@@ -171,7 +171,7 @@ def test_runner_config_reads_tracks_configs_and_ancestor_conftest(
     (tmp_path / "pytest.toml").write_text("[pytest]\n")
     pkg_dir = tmp_path / "packages" / "demo"
     (pkg_dir / "tests" / "sub").mkdir(parents=True)
-    (pkg_dir / "workshop.toml").write_text('extensions = []\nname = "demo"\n')
+    (pkg_dir / "workshop.toml").write_text('name = "demo"\n')
     (pkg_dir / "pyproject.toml").write_text('[project]\nname = "demo"\n')
     (pkg_dir / "tests" / "conftest.py").write_text("# fixture\n")
     pkg = Package(
@@ -349,7 +349,7 @@ def test_git_read_escapes_without_declaration_and_selects_with_tests_reads(
         '    assert out == "v1"\n'
     )
     # 1. Without [tests] reads: hook sees git in native_tools, NOT banner.txt.
-    (pkg / "workshop.toml").write_text('extensions = []\nname = "acme-demo"\n')
+    (pkg / "workshop.toml").write_text('name = "acme-demo"\n')
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "seed without declared reads")
     _git(repo, "push", "-q", "-u", "origin", "main")
@@ -379,8 +379,7 @@ def test_git_read_escapes_without_declaration_and_selects_with_tests_reads(
     # 2. Restore v1 and declare [tests] reads = ["fixtures/banner.txt"]!
     (pkg / "fixtures" / "banner.txt").write_text("v1\n")
     (pkg / "workshop.toml").write_text(
-        'extensions = []\nname = "acme-demo"\n\n'
-        '[tests]\nreads = ["fixtures/banner.txt"]\n'
+        'name = "acme-demo"\n\n[tests]\nreads = ["fixtures/banner.txt"]\n'
     )
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "declare [tests] reads")
@@ -507,7 +506,7 @@ def test_runner_config_pieces_and_run_items_edge_branches(
     )
     pkg_dir = tmp_path / "packages" / "a"
     (pkg_dir / "tests").mkdir(parents=True)
-    (pkg_dir / "workshop.toml").write_text('name = "a"\nextensions = []\n')
+    (pkg_dir / "workshop.toml").write_text('name = "a"\n')
     (pkg_dir / "tests" / "test_ok.py").write_text("def test_ok(): pass\n")
     bare_dir = tmp_path / "packages" / "bare"
     bare_dir.mkdir(parents=True)

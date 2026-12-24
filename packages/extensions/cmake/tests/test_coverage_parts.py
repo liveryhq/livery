@@ -60,9 +60,7 @@ def _native(tmp_path: Path, floor: str = "floor = 100") -> Package:
     (directory / "tests").mkdir(exist_ok=True)
     (directory / "src" / "x.cpp").write_text("int f() { return 1; }\n")
     (directory / "tests" / "test_x.cpp").write_text("int main() { return 0; }\n")
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["cmake", "conan"]\nname = "acme-n"\n[coverage]\n{floor}\n'
-    )
+    (directory / "workshop.toml").write_text(f'name = "acme-n"\n[coverage]\n{floor}\n')
     return Package(
         directory=directory,
         path="packages/n",
@@ -650,10 +648,8 @@ def test_a_native_package_s_part_lands_where_every_workspace_ignores_it(
     workspace = tmp_path / "native"
     member = workspace / "packages" / "lib"
     member.mkdir(parents=True)
-    (member / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-lib"\n'
-    )
-    for listed in ("[]", '["coverage"]'):
+    (member / "workshop.toml").write_text('name = "acme-lib"\n')
+    for listed in ('["cmake", "conan"]', '["cmake", "conan", "coverage"]'):
         (workspace / "workshop.toml").write_text(
             f"[workspace]\nextensions = {listed}\n"
         )

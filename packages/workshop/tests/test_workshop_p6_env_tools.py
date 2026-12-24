@@ -66,7 +66,7 @@ def _setup_env_workspace(
     root = tmp_path / "ws"
     (root / "packages" / "pkg").mkdir(parents=True)
     (root / "packages" / "pkg" / "workshop.toml").write_text(
-        'name = "acme-pkg"\nextensions = ["python"]\n', encoding="utf-8"
+        'name = "acme-pkg"\n', encoding="utf-8"
     )
     (root / "packages" / "pkg" / "pyproject.toml").write_text(
         '[project]\nname = "acme-pkg"\n', encoding="utf-8"
@@ -77,7 +77,7 @@ def _setup_env_workspace(
         'namespace = "acme"\n'
         'authors = [{ name = "Acme", email = "dev@acme.test" }]\n'
         'copyright-year = "2026"\n'
-        'extensions = ["pytest", "coverage", "docs", "mypy"]\n\n'
+        'extensions = ["pytest", "coverage", "docs", "mypy", "python"]\n\n'
         "[toolroom]\n"
         'index = "records"\n'
         'requires = ["pytest", "coverage", "zensical", "mypy"]\n',

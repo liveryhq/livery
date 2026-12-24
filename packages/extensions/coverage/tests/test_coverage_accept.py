@@ -47,10 +47,7 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Package, Packa
     for name, floor in (("x", '"auto-ratchet"'), ("y", "90")):
         directory = tmp_path / "packages" / name
         directory.mkdir(parents=True)
-        (directory / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "livery-{name}"\n\n'
-            f"[coverage]\nfloor = {floor}\n"
-        )
+        (directory / "workshop.toml").write_text(f"[coverage]\nfloor = {floor}\n")
         members.append(
             Package(
                 directory=directory,

@@ -984,20 +984,39 @@ def test_merge_synthesizes_package_build_jobs_vars_and_extra_collects(
         '[[destinations.site]]\nname = "bare-pkg"\npath = "packages/bare/out"\n'
         'provider = "cloud-site"\n',
     )
-    for rel, exts in (
-        ("packages/site", '["fake-site"]'),
-        ("packages/sub/site", '["fake-site"]'),
-        ("packages/lib", '["fake-wheel"]'),
-        ("packages/bare", "[]"),
+    for rel, _exts in (
+        ("packages/site", ("fake-site",)),
+        ("packages/sub/site", ("fake-site",)),
+        ("packages/lib", ("fake-wheel",)),
+        ("packages/bare", ()),
     ):
         pdir = root / rel
         pdir.mkdir(parents=True, exist_ok=True)
         (pdir / "workshop.toml").write_text(
-            f'name = "{rel.replace("/", "-")}"\nextensions = {exts}\n',
+            f'name = "{rel.replace("/", "-")}"\n',
             encoding="utf-8",
         )
-    # Bypass contract judging for fake extension names while rendering CI.
+    # Provide fake derived extension sets while rendering CI.
+    from dataclasses import replace as _replace
+
     from livery.workshop import _contract as contract_mod
+    from livery.workshop import _packages as packages_mod
+
+    fake_ext_map = {
+        "packages/site": ("fake-site",),
+        "packages/sub/site": ("fake-site",),
+        "packages/lib": ("fake-wheel",),
+        "packages/bare": (),
+    }
+    orig_discover = packages_mod.discover_packages
+    monkeypatch.setattr(
+        packages_mod,
+        "discover_packages",
+        lambda ws: tuple(
+            _replace(pkg, extensions=fake_ext_map.get(pkg.path, pkg.extensions))
+            for pkg in orig_discover(ws)
+        ),
+    )
 
     orig_load = contract_mod.load_contract
     monkeypatch.setattr(

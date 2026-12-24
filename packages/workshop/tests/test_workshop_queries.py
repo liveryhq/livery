@@ -34,7 +34,6 @@ from livery.workshop._release_notes import RELEASE_NOTES, release_notes
 from workshop_extension_fakes import (
     fake_extensions,
     fake_steps,
-    package_contract,
     root_contract,
 )
 from workshop_installed import skip_unless_installed
@@ -303,11 +302,10 @@ def test_an_answer_the_file_alone_shows_wrong_refuses(
     assert str(raised.value) == f"{path}: {expected}"
 
 
-def test_a_package_level_extension_answers_a_workspace_query_while_a_package_holds_it(
+def test_a_root_listed_extension_answers_a_workspace_query(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A workspace-level query is asked of every extension the workspace
-    # mounts, and a package-level one is mounted while a package holds it.
+    # A workspace-level query is asked of every extension [workspace] extensions lists.
     fake_extensions(
         tmp_path,
         monkeypatch,
@@ -315,7 +313,7 @@ def test_a_package_level_extension_answers_a_workspace_query_while_a_package_hol
     )
     root_contract(tmp_path, "[]")
     assert answer(tmp_path, EDITOR_EXTENSIONS) == ()
-    package_contract(tmp_path, "core", '["acme.held"]')
+    root_contract(tmp_path, '["acme.held"]')
     assert answer(tmp_path, EDITOR_EXTENSIONS) == ("acme.held",)
 
 

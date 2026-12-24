@@ -148,9 +148,7 @@ def _member(root: Path, member: str) -> None:
     directory = root / "packages" / member
     (directory / "src").mkdir(parents=True)
     name = "acme-" + member.replace("/", "-")
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "{name}"\n'
-    )
+    (directory / "workshop.toml").write_text(f'name = "{name}"\n')
     (directory / "pyproject.toml").write_text(f'[project]\nname = "{name}"\n')
     (directory / "src" / "x.py").write_text("X = 1\n")
 
@@ -283,8 +281,7 @@ def test_destination_build_task_and_extension_delta_narrow_to_platform_neutral(
     decl_dir = ext_dir / "src" / "acme" / "extensions" / "obs"
     decl_dir.mkdir(parents=True)
     (ext_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-extensions-obs"\n'
-        "[ci]\nplatform-neutral = true\n",
+        'name = "acme-extensions-obs"\n[ci]\nplatform-neutral = true\n',
         encoding="utf-8",
     )
     (ext_dir / "pyproject.toml").write_text(

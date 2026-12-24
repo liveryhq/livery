@@ -313,7 +313,7 @@ def test_a_rendered_fragment_lands_under_its_header_and_leaves_with_its_record(
     root = _workspace(tmp_path, extra='[agents]\nenabled = ["antigravity"]\n')
     member = root / "packages" / "acme"
     member.mkdir(parents=True)
-    (member / "workshop.toml").write_text('extensions = []\nname = "acme"\n')
+    (member / "workshop.toml").write_text('name = "acme"\n')
     sync_workspace(root)
     delivered = root / ".agents" / "rules" / "08-compositions.present.md"
     text = delivered.read_text()

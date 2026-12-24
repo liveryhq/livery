@@ -83,13 +83,13 @@ def test_filter_packages_for_leg_caches_and_invalidates_on_contract_change(
         encoding="utf-8",
     )
     for rel, body in (
-        ("packages/a", 'name = "demo-a"\nextensions = []\n'),
+        ("packages/a", 'name = "demo-a"\n'),
         (
             "packages/mac",
-            'name = "demo-mac"\nextensions = []\n[ci]\nrunners = ["macos"]\n',
+            'name = "demo-mac"\n[ci]\nrunners = ["macos"]\n',
         ),
-        ("domains/gpu/trainer", 'name = "demo-trainer"\nextensions = []\n'),
-        ("domains/gpu/eval", 'name = "demo-eval"\nextensions = []\n'),
+        ("domains/gpu/trainer", 'name = "demo-trainer"\n'),
+        ("domains/gpu/eval", 'name = "demo-eval"\n'),
     ):
         pkg_dir = root / rel
         pkg_dir.mkdir(parents=True)
@@ -235,7 +235,7 @@ def test_contract_eval_cache_reuses_root_key_inside_scope_and_invalidates_after(
     root_toml = root / "workshop.toml"
     pkg_toml = root / "packages" / "a" / "workshop.toml"
     root_toml.write_text('[workspace]\nname = "demo"\nextensions = []\n')
-    pkg_toml.write_text('name = "demo-a"\nextensions = []\n')
+    pkg_toml.write_text('name = "demo-a"\n')
 
     listing_calls = 0
     real_listing = _contract._contract_path_strings  # pyright: ignore[reportPrivateUsage]
@@ -257,7 +257,7 @@ def test_contract_eval_cache_reuses_root_key_inside_scope_and_invalidates_after(
     assert listing_calls == 1
 
     # Outside the scope, editing a member contract invalidates immediately.
-    pkg_toml.write_text('name = "demo-a"\nextensions = []\n# edited\n')
+    pkg_toml.write_text('name = "demo-a"\n# edited\n')
     _bump_mtime(pkg_toml)
     _contract.load_contract(root_toml)
     assert listing_calls == 2
@@ -451,30 +451,31 @@ def test_layering_graph_computes_installed_provides_once_and_invalidates_on_edit
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`composition_problems` calls `installed_provides` once and invalidates."""
-    skip_unless_installed("python", "ruff")
+    skip_unless_installed("python", "astro", "ruff")
     root = tmp_path / "ws"
     root.mkdir()
     (root / "workshop.toml").write_text(
         "[workspace]\n"
         'name = "demo"\n'
         'namespace = "demo"\n'
-        'extensions = ["python", "ruff"]\n',
+        'extensions = ["python", "astro", "ruff"]\n',
         encoding="utf-8",
     )
     for idx in range(6):
         pkg_dir = root / "packages" / f"p{idx}"
         pkg_dir.mkdir(parents=True)
-        # Half canonical, half deliberately non-canonical (duplicate entry) to verify
-        # cached per-extension-list verdicts still report every offending package.
-        exts = '["python", "python"]' if idx % 2 == 1 else '["python"]'
-        (pkg_dir / "workshop.toml").write_text(
-            f'name = "demo-p{idx}"\nextensions = {exts}\n', encoding="utf-8"
-        )
-        (pkg_dir / "pyproject.toml").write_text(
-            f'[project]\nname = "demo-p{idx}"\nversion = "0.1.0"\n'
-            'requires-python = ">=3.11"\n',
-            encoding="utf-8",
-        )
+        if idx < 3:
+            (pkg_dir / "pyproject.toml").write_text(
+                f'[project]\nname = "demo-p{idx}"\nversion = "0.1.0"\n'
+                'requires-python = ">=3.11"\n',
+                encoding="utf-8",
+            )
+        else:
+            (pkg_dir / "package.json").write_text(
+                f'{{"name": "demo-p{idx}", "version": "0.1.0",'
+                ' "dependencies": {"astro": "^5.0.0"}}\n',
+                encoding="utf-8",
+            )
 
     _declaration.clear_declaration_caches()
     provides_calls = 0
@@ -498,17 +499,13 @@ def test_layering_graph_computes_installed_provides_once_and_invalidates_on_edit
     monkeypatch.setattr(_phases, "phase_problems", counting_phase_problems)
 
     problems = _extensions.composition_problems(root)
-    # 6 packages with 2 distinct extension lists: installed_provides runs ONCE.
+    # 6 packages with 2 distinct derived extension sets: installed_provides runs ONCE.
     assert provides_calls == 1
     lifecycle_count = len(
         _phases.lifecycle_phases(within=frozenset(_extensions.installed_set(root)))
     )
     assert phase_problem_calls == 2 * lifecycle_count
-    # Every non-canonical package is individually reported with its own path prefix.
-    reported = [line for line in problems if "canonical list" in line]
-    assert len(reported) == 3
-    for idx in (1, 3, 5):
-        assert any(line.startswith(f"packages/p{idx}: ") for line in reported)
+    assert problems == []
 
     # Verify _declaration.installed_provides invalidates when extension.toml edits.
     monkeypatch.setattr(_declaration, "installed_provides", real_installed_provides)
@@ -607,10 +604,8 @@ def test_step_fingerprint_caches_providers_distributions_and_closure_digests(
             if dep
             else ""
         )
-        (pkg_dir / "workshop.toml").write_text(
-            f'name = "demo-{name}"\nextensions = ["python"]\n{dep_toml}',
-            encoding="utf-8",
-        )
+        if dep_toml:
+            (pkg_dir / "workshop.toml").write_text(dep_toml.lstrip(), encoding="utf-8")
         (pkg_dir / "pyproject.toml").write_text(
             f'[project]\nname = "demo-{name}"\nversion = "0.1.0"\n'
             'requires-python = ">=3.11"\n',

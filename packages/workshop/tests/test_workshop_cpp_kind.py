@@ -77,21 +77,24 @@ def test_a_pure_python_workspace_gate_is_unchanged(
 
 def test_the_project_render_wires_only_python_members(tmp_path: Path) -> None:
     destination = tmp_path / "scratch"
+    from workshop_composed import IDENTITY, compose_into
+
+    destination.mkdir(parents=True, exist_ok=True)
+    (destination / "workshop.toml").write_text(
+        "[workspace]\n" + IDENTITY + 'extensions = ["cmake", "conan", "python"]\n'
+    )
     # The members are what discovery finds: a python one and a cpp one.
     for member, contract, manifest in (
-        ("alpha", 'extensions = ["python"]\nname = "acme-alpha"\n', "pyproject.toml"),
-        (
-            "native",
-            'extensions = ["cmake", "conan"]\nname = "acme-native"\n',
-            "conanfile.py",
-        ),
+        ("alpha", 'name = "acme-alpha"\n', "pyproject.toml"),
+        ("native", 'name = "acme-native"\n', "conanfile.py"),
     ):
         (destination / "packages" / member).mkdir(parents=True)
         (destination / "packages" / member / "workshop.toml").write_text(contract)
         (destination / "packages" / member / manifest).write_text("")
+    (destination / "packages" / "native" / "CMakeLists.txt").write_text(
+        "project(native)\n"
+    )
     import tomllib
-
-    from workshop_composed import compose_into
 
     pyproject = (compose_into(destination) / "pyproject.toml").read_text()
     assert '"packages/alpha"' in pyproject

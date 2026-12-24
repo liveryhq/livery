@@ -87,9 +87,7 @@ owner = "{OWNER}"
     (pkg_dir / "src" / "demo_alpha" / "__init__.py").write_text(
         '__version__ = "0.2.0"\n', encoding="utf-8"
     )
-    (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-alpha"\n', encoding="utf-8"
-    )
+    (pkg_dir / "workshop.toml").write_text('name = "demo-alpha"\n', encoding="utf-8")
     (pkg_dir / "pyproject.toml").write_text(
         '[project]\nname = "demo-alpha"\nversion = "0.2.0"\n', encoding="utf-8"
     )

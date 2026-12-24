@@ -47,9 +47,7 @@ def _run(event: str, base: str, leg: str = "check-a") -> RunContext:
 def _member(root: Path, name: str, *, suite: bool = True) -> Package:
     directory = root / "packages" / name
     directory.mkdir(parents=True)
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-{name}"\n'
-    )
+    (directory / "workshop.toml").write_text(f'name = "livery-{name}"\n')
     if suite:
         (directory / "tests").mkdir()
     return Package(

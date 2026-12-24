@@ -471,9 +471,12 @@ def governance_entries(root: Path) -> tuple[CodeownersEntry, ...]:
     declarations anywhere answers empty, and no file is generated.
     """
     from livery.workshop._packages import (
-        discover_packages,
         enclosing_subtrees,
+        is_sparse_checkout,
         load_subtrees,
+        package_directories,
+        raw_package_roots,
+        sparse_head_snapshot,
     )
 
     contract = load_contract(root / "workshop.toml")
@@ -506,17 +509,27 @@ def governance_entries(root: Path) -> tuple[CodeownersEntry, ...]:
                 min_approvals=st_approvals,
             )
         )
-    for package in discover_packages(root):
-        contract_file = package.directory / "workshop.toml"
+    roots = raw_package_roots(root)
+    pkg_contracts: dict[str, Path] = {}
+    for directory in package_directories(root, roots=roots):
+        contract_file = directory / "workshop.toml"
+        if contract_file.is_file():
+            pkg_contracts[directory.relative_to(root).as_posix()] = contract_file
+    if is_sparse_checkout(root):
+        sparse_contracts, _manifests, _nested = sparse_head_snapshot(root, roots)
+        for rel_path in sparse_contracts:
+            pkg_contracts.setdefault(rel_path, root / rel_path / "workshop.toml")
+    for rel_path in sorted(pkg_contracts):
+        contract_file = pkg_contracts[rel_path]
         users, teams, approvals = owners_of(load_contract(contract_file))
         if not (users or teams):
             continue
-        pkg_path = f"/{package.path}/"
+        pkg_path = f"/{rel_path}/"
         pkg_owners = _qualified(users, teams)
         if pkg_path in priv_set and pkg_owners == guard and approvals == root_approvals:
             continue
         enclosing_owned = [
-            cfg for cfg in enclosing_subtrees(package.path, subtrees) if cfg.has_owners
+            cfg for cfg in enclosing_subtrees(rel_path, subtrees) if cfg.has_owners
         ]
         if enclosing_owned:
             st_users, st_teams, st_approvals = enclosing_owned[-1].owners
@@ -850,7 +863,7 @@ def merge_governance_contributions(
 
 
 def _raw_listed_extensions(root: Path) -> tuple[str, ...]:
-    """Raw extension names listed in root and package ``workshop.toml`` files.
+    """Raw extension names listed in root ``workshop.toml``.
 
     Parsed strictly with ``tomllib`` so no contract judging or extension
     importing runs.
@@ -870,37 +883,6 @@ def _raw_listed_extensions(root: Path) -> tuple[str, ...]:
                         entry_name = cast("Mapping[str, Any]", item).get("name")
                         if isinstance(entry_name, str) and entry_name.strip():
                             names.append(entry_name.strip())
-    from livery.workshop._packages import (
-        is_sparse_checkout,
-        package_directories,
-        raw_package_roots,
-        sparse_head_snapshot,
-    )
-
-    roots = raw_package_roots(root)
-    seen_pkgs: set[str] = set()
-    for directory in package_directories(root, roots=roots):
-        contract_path = directory / "workshop.toml"
-        if not contract_path.is_file():
-            continue
-        seen_pkgs.add(directory.relative_to(root).as_posix())
-        data = tomllib.loads(contract_path.read_text("utf-8"))
-        raw_ext = data.get("extensions")
-        if isinstance(raw_ext, list):
-            for item in cast("list[object]", raw_ext):
-                if isinstance(item, str) and item.strip():
-                    names.append(item.strip())
-    if is_sparse_checkout(root):
-        sparse_contracts, _manifests, _nested = sparse_head_snapshot(root, roots)
-        for pkg_path in sorted(sparse_contracts):
-            if pkg_path in seen_pkgs:
-                continue
-            data = tomllib.loads(sparse_contracts[pkg_path].decode("utf-8"))
-            raw_ext = data.get("extensions")
-            if isinstance(raw_ext, list):
-                for item in cast("list[object]", raw_ext):
-                    if isinstance(item, str) and item.strip():
-                        names.append(item.strip())
     return tuple(dict.fromkeys(names))
 
 

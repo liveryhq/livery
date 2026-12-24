@@ -31,10 +31,7 @@ def _make_pkg_with_rs(
     (pkg_dir / "src" / "acme" / "ext").mkdir(parents=True)
     (pkg_dir / "tests").mkdir(parents=True)
     (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["maturin"]\n'
-        f'name = "{name}"\n'
-        "[coverage]\nfloor = 50\n"
-        '[maturin]\nwheel-platforms = ["ubuntu-latest"]\n',
+        '[coverage]\nfloor = 50\n[maturin]\nwheel-platforms = ["ubuntu-latest"]\n',
         encoding="utf-8",
     )
     (pkg_dir / "pyproject.toml").write_text(
@@ -111,7 +108,7 @@ def test_test_env_arms_llvm_profile_file_only_when_measured(tmp_path: Path) -> N
         '[workspace]\nname = "p"\nextensions = ["python"]\n', encoding="utf-8"
     )
     (plain_root / "packages" / "p" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "p"\n', encoding="utf-8"
+        'name = "p"\n', encoding="utf-8"
     )
     (plain_root / "packages" / "p" / "pyproject.toml").write_text(
         '[project]\nname = "p"\nversion = "0.1.0"\n', encoding="utf-8"

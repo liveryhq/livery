@@ -1,15 +1,3 @@
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-# The extensions this package is composed of.
-extensions = ["python"]
-name = "livery-extensions-conan"
-description = "A C or C++ package's conan recipe, as an extension of the livery workshop: its version stamped, its package built into the conan cache, and its release published to a conan remote, a folder or the forge's releases."
-
-[docs]
-# Inside the workshop's entry of the site's Packages tree.
-name = "workshop.extensions.conan"
-
 [toolroom]
 # The conan extension's own tests build a native library against conan
 # and the cmake-conan provider.

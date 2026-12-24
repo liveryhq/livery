@@ -234,7 +234,7 @@ def test_ci_plan_writes_ephemeral_plan_meta_with_zero_git_refs_and_fork_parity(
         ),
         packages={
             "packages/pure": {
-                "workshop.toml": 'name = "pure"\nextensions = []\n',
+                "workshop.toml": 'name = "pure"\n',
                 "pyproject.toml": '[project]\nname = "pure"\nversion = "0.1.0"\n',
                 "src/pure.py": "VALUE = 1\n",
                 "tests/test_pure.py": "def test_ok(): assert True\n",
@@ -371,7 +371,7 @@ def test_gitlab_child_pipeline_rendering_and_parent_run_context(
         ),
         packages={
             "packages/demo": {
-                "workshop.toml": 'name = "demo"\nextensions = []\n',
+                "workshop.toml": 'name = "demo"\n',
                 "pyproject.toml": '[project]\nname = "demo"\nversion = "0.1.0"\n',
                 "tests/test_demo.py": "def test_ok(): pass\n",
             },

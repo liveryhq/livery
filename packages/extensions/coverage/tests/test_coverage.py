@@ -59,11 +59,14 @@ def _record(written: list[dict[str, object]]) -> Callable[..., str]:
 
 
 def _package(tmp_path: Path, name: str, extra: str = "") -> Package:
+    if "[coverage]" in extra and not (tmp_path / "workshop.toml").exists():
+        (tmp_path / "workshop.toml").write_text(
+            '[workspace]\nextensions = ["coverage", "python"]\n'
+        )
     directory = tmp_path / "packages" / name
     directory.mkdir(parents=True)
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-{name}"\n{extra}'
-    )
+    if extra:
+        (directory / "workshop.toml").write_text(extra)
     return Package(
         directory=directory,
         path=f"packages/{name}",
@@ -100,8 +103,7 @@ def test_a_package_with_coverage_not_required_is_never_judged(
     native_directory = tmp_path / "packages" / "native"
     (native_directory / "tests").mkdir(parents=True)
     (native_directory / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-native"\n'
-        "[coverage]\nrequired = false\n"
+        'name = "acme-native"\n[coverage]\nrequired = false\n'
     )
     native = Package(
         directory=native_directory,
@@ -460,7 +462,9 @@ def test_without_coverage_the_tests_run_unmetered_and_print_no_preview(
 
     # Coverage answers the preview while it is listed; a run nothing
     # measures for never asks.
-    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["coverage"]\n')
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["coverage", "python"]\n'
+    )
     monkeypatch.setattr(coverage_floors, "report_coverage", _never)
     for name in ("CI", "GITHUB_ACTIONS", "GITEA_ACTIONS", "GITLAB_CI"):
         monkeypatch.delenv(name, raising=False)
@@ -733,7 +737,9 @@ def test_without_a_parent_the_meter_and_the_preview_run(
 
     monkeypatch.setattr(_python, "pytest", FakeTool())
     # The preview is the answer a listed extension gives: coverage's.
-    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["coverage"]\n')
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["coverage", "python"]\n'
+    )
     monkeypatch.setattr(
         coverage_floors,
         "report_coverage",
@@ -1380,6 +1386,13 @@ def _union(
         by_base["main"] = held
     monkeypatch.setattr(coverage_record, "run_legs", lambda root, run: (legs, listing))
     monkeypatch.setattr(
+        coverage_union, "_workspace_uses_selective_parts", lambda *a, **kw: True
+    )
+    if getattr(coverage_union.expected_legs, "__module__", "") == (
+        coverage_union.__name__
+    ):
+        monkeypatch.setattr(coverage_union, "expected_legs", lambda root, run: ([], []))
+    monkeypatch.setattr(
         coverage_record,
         "recorded",
         lambda root, *, leg, base="main": by_base.get(base, coverage_record.Record({})),
@@ -1857,9 +1870,7 @@ def _carried_across(
     package's floor is 100.
     """
     x = _suite(tmp_path, "x")
-    (x.directory / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-x"\n[coverage]\nfloor = 100\n'
-    )
+    (x.directory / "workshop.toml").write_text("[coverage]\nfloor = 100\n")
     source = _name(tmp_path, "x")
     _committed(tmp_path, source, old)
     _in_ci(monkeypatch, "gate")
@@ -2559,7 +2570,7 @@ def test_the_union_of_two_legs_covers_what_each_left_uncovered(
 
     package = _suite(tmp_path, "x")
     (tmp_path / "packages" / "x" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-x"\n[coverage]\nfloor = 95\n'
+        "[coverage]\nfloor = 95\n"
     )
     source = _name(tmp_path, "x")
     _in_ci(monkeypatch, "gate")
@@ -2747,13 +2758,16 @@ _NATIVE = "packages/n/src/x.cpp"
 
 def _native_suite(tmp_path: Path, name: str) -> Package:
     """A cpp-conan package with a floor, whose suite its build's measurer measures."""
+    if not (tmp_path / "workshop.toml").exists():
+        (tmp_path / "workshop.toml").write_text(
+            '[workspace]\nextensions = ["coverage"]\n'
+        )
     directory = tmp_path / "packages" / name
     (directory / "src").mkdir(parents=True)
     (directory / "tests").mkdir()
     (directory / "src" / "x.cpp").write_text("int f() {\n  return 1;\n}\n")
     (directory / "workshop.toml").write_text(
-        f'extensions = ["cmake", "conan"]\nname = "acme-{name}"\n'
-        "[coverage]\nfloor = 95\n"
+        f'name = "acme-{name}"\n[coverage]\nfloor = 95\n'
     )
     return Package(
         directory=directory,
@@ -2867,9 +2881,7 @@ def test_the_enforcement_reads_real_coverage_data(tmp_path: Path) -> None:
     )
     package_dir = tmp_path / "packages" / "thing"
     (package_dir / "src").mkdir(parents=True)
-    (package_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-thing"\n[coverage]\nfloor = 50\n'
-    )
+    (package_dir / "workshop.toml").write_text("[coverage]\nfloor = 50\n")
     module = package_dir / "src" / "mod.py"
     module.write_text("def run():\n    return 1\n\nrun()\n")
     # Scrubbed of the outer gate's coverage variables: pytest-cov and
@@ -2905,9 +2917,7 @@ def test_the_enforcement_reads_real_coverage_data(tmp_path: Path) -> None:
     measured = coverage_floors.measured_coverage(tmp_path, (package,))
     assert measured["packages/thing"] > 0
     coverage_floors.enforce_coverage(tmp_path, (package,))  # above its floor
-    (package_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-thing"\n[coverage]\nfloor = 101\n'
-    )
+    (package_dir / "workshop.toml").write_text("[coverage]\nfloor = 101\n")
     with pytest.raises(_FAILURES):
         coverage_floors.enforce_coverage(tmp_path, (package,))
 

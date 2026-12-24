@@ -33,9 +33,7 @@ def _package(
     directory = root / "packages" / member
     directory.mkdir(parents=True)
     name = "livery-" + member.replace("/", "-")
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "{name}"\n{contract_extra}'
-    )
+    (directory / "workshop.toml").write_text(f'name = "{name}"\n{contract_extra}')
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "{name}"\ndependencies = []\n{project_extra}'
     )

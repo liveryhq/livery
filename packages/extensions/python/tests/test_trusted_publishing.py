@@ -217,9 +217,6 @@ def test_publish_wheels_oidc_flag_and_releases_store_upload(
         '[[registries.python]]\nstore = "releases"\n',
         encoding="utf-8",
     )
-    (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo"\n', encoding="utf-8"
-    )
     (pkg_dir / "pyproject.toml").write_text(
         '[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"
     )

@@ -210,14 +210,9 @@ def compose(
 
 
 def _unlisted_by(contract: ContractKind) -> str:
-    """Which lists leave an owner out, as a refusal of its key in *contract* says it.
-
-    A package's contract takes the keys of what the root's list or the
-    package's own list holds; the root's, those of what any list holds.
-    """
-    if contract == "package":
-        return "neither [workspace] extensions nor this package's `extensions` lists"
-    return "neither [workspace] extensions nor a package's `extensions` lists"
+    """Which list leaves an owner out, as a refusal of its key in *contract* says it."""
+    del contract
+    return "[workspace] extensions does not list"
 
 
 _COMPOSED: dict[

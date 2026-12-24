@@ -1495,3 +1495,47 @@ def test_verdict_accepts_folded_docs_inside_static_when_no_standalone_docs_job(
         )
         == []
     )
+
+
+def test_leg_tool_subset_includes_workspace_judges_and_scopes_targets(
+    tmp_path: Path,
+) -> None:
+    """``leg_tool_subset`` includes active judges and scopes per-package targets."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("conan", "coverage", "nextest", "pytest", "python")
+    (tmp_path / "workshop.toml").write_text(
+        "[workspace]\n"
+        'package-roots = ["packages"]\n'
+        'extensions = ["conan", "coverage", "nextest", "pytest", "python"]\n',
+        encoding="utf-8",
+    )
+    core_rs = tmp_path / "packages" / "core-rs"
+    (core_rs / "src").mkdir(parents=True)
+    (core_rs / "Cargo.toml").write_text(
+        '[package]\nname = "core-rs"\nversion = "0.1.0"\nedition = "2024"\n',
+        encoding="utf-8",
+    )
+    py_only = tmp_path / "packages" / "py-only"
+    (py_only / "src").mkdir(parents=True)
+    (py_only / "pyproject.toml").write_text(
+        '[project]\nname = "py-only"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+
+    rust_tools, _skip_rust = _ci_generate.leg_tool_subset(
+        tmp_path, ("packages/core-rs",)
+    )
+    assert {"rust", "cargo_nextest", "llvm_tools"} <= set(rust_tools)
+    assert "pkgconf" not in rust_tools
+
+    py_tools, _skip_py = _ci_generate.leg_tool_subset(tmp_path, ("packages/py-only",))
+    assert "rust" not in py_tools
+    assert "cargo_nextest" not in py_tools
+    assert "llvm_tools" not in py_tools
+    assert "pkgconf" not in py_tools
+
+    build_rust = _ci_generate._package_build_tools(tmp_path, ("packages/core-rs",))
+    assert build_rust is not None
+    assert "rust" in build_rust[0]
+    assert "pkgconf" not in build_rust[0]

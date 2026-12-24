@@ -223,7 +223,7 @@ def _make_scale_workspace(tmp_path: Path) -> tuple[Path, Path]:
             for dep in deps
         )
         (pkg / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{name}"\n'
+            f'name = "acme-{name}"\n'
             '[categories]\nsource = ["src/**"]\n'
             'test = ["tests/**/test_*.py"]\n'
             'test-support = ["tests/**"]\n'
@@ -236,7 +236,7 @@ def _make_scale_workspace(tmp_path: Path) -> tuple[Path, Path]:
     (site / "src").mkdir(parents=True)
     (site / "src" / "index.html").write_text("<h1>site</h1>\n", encoding="utf-8")
     (site / "workshop.toml").write_text(
-        'extensions = []\nname = "acme-site"\n'
+        'name = "acme-site"\n'
         '[categories]\nsource = ["src/**"]\n\n'
         '[[depends]]\npath = "packages/base"\nkind = "runtime"\nfloor = "0.1.0"\n',
         encoding="utf-8",
@@ -490,7 +490,7 @@ def test_closure_scoped_fingerprints_ignore_unrelated_siblings(tmp_path: Path) -
         '[project]\nname = "acme-newcomer"\n', encoding="utf-8"
     )
     (newcomer / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-newcomer"\n', encoding="utf-8"
+        'name = "acme-newcomer"\n', encoding="utf-8"
     )
     (clone / "pyproject.toml").write_text(
         _build_pyproject(

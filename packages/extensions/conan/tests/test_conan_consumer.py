@@ -499,8 +499,8 @@ def _write_rust_c_pkg(
 ) -> Path:
     pkg_dir = root / "packages" / folder
     pkg_dir.mkdir(parents=True, exist_ok=True)
-    (pkg_dir / "workshop.toml").write_text(
-        f'name = "{name}"\nextensions = ["rust", "conan"]\n',
+    (pkg_dir / "Cargo.toml").write_text(
+        f'[package]\nname = "{name}"\nversion = "0.1.0"\npublish = false\n',
         encoding="utf-8",
     )
     (pkg_dir / "conanfile.py").write_text(
@@ -535,7 +535,6 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
     mid_dir = root / "packages" / "mid"
     mid_dir.mkdir(parents=True)
     (mid_dir / "workshop.toml").write_text(
-        'name = "acme-mid"\nextensions = ["cmake", "conan"]\n'
         '[[depends]]\npath = "packages/ffi-a"\nkind = "build"\nfloor = "0.1.0"\n',
         encoding="utf-8",
     )
@@ -546,7 +545,7 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
     app_dir = root / "packages" / "app"
     app_dir.mkdir(parents=True)
     (app_dir / "workshop.toml").write_text(
-        'name = "acme-app"\nextensions = ["cmake", "conan"]\n'
+        'name = "acme-app"\n'
         '[[depends]]\npath = "packages/mid"\nkind = "build"\nfloor = "0.1.0"\n'
         '[[depends]]\npath = "packages/ffi-b"\nkind = "build"\nfloor = "0.1.0"\n',
         encoding="utf-8",
@@ -657,11 +656,8 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
     # Cover BFS edges: external dir (target is None), test depends, non-conan sib.
     plain_util = root / "packages" / "plain-util"
     plain_util.mkdir()
-    (plain_util / "workshop.toml").write_text(
-        'name = "plain-util"\nextensions = []\n', encoding="utf-8"
-    )
+    (plain_util / "workshop.toml").write_text('name = "plain-util"\n', encoding="utf-8")
     (mid_dir / "workshop.toml").write_text(
-        'name = "acme-mid"\nextensions = ["cmake", "conan"]\n'
         '[[depends]]\npath = "packages/ffi-a"\nkind = "build"\nfloor = "0.1.0"\n'
         '[[depends]]\npath = "packages/plain-util"\nkind = "runtime"\nfloor = "0.1.0"\n'
         '[[depends]]\npath = "packages/ffi-b"\nkind = "test"\nfloor = "0.1.0"\n',
@@ -790,9 +786,6 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
 
     consumer_rs = root / "packages" / "consumer-rs"
     (consumer_rs / "src").mkdir(parents=True)
-    (consumer_rs / "workshop.toml").write_text(
-        'name = "consumer-rs"\nextensions = ["rust", "conan"]\n', encoding="utf-8"
-    )
     (consumer_rs / "Cargo.toml").write_text(
         '[package]\nname = "consumer-rs"\nversion = "0.1.0"\nedition = "2024"\n',
         encoding="utf-8",

@@ -41,9 +41,7 @@ def _workspace(tmp_path: Path, kind: str = "github", *members: tuple[str, str]) 
     for directory, tail in members:
         member = root / "packages" / directory
         (member / "src").mkdir(parents=True)
-        (member / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{directory}"\n{tail}'
-        )
+        (member / "workshop.toml").write_text(f'name = "acme-{directory}"\n{tail}')
         (member / "pyproject.toml").write_text(
             f'[project]\nname = "acme-{directory}"\n'
         )
