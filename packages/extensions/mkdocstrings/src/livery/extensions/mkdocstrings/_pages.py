@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, cast
 
 from livery.workshop import (
     extension_set,
-    read_contract,
+    read_package_contract,
     step_extensions,
     step_option,
 )
@@ -93,7 +93,7 @@ def declines_api(package: Package) -> bool:
     The key is the docs extension's, read here from the package's
     contract as data.
     """
-    table = read_contract(package.directory).get("docs") or {}
+    table = read_package_contract(package).get("docs") or {}
     return isinstance(table, dict) and table.get("api") is False
 
 

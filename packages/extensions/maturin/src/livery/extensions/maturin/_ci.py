@@ -16,7 +16,7 @@ from livery.workshop import (
     answer,
     discover_packages,
     extension_set,
-    read_contract,
+    read_package_contract,
 )
 
 if TYPE_CHECKING:
@@ -86,9 +86,7 @@ def holds_maturin(package: Package) -> bool:
 
 
 def _contract_table(package: Package) -> dict[str, Any]:
-    if not (package.directory / "workshop.toml").is_file():
-        return {}
-    contract = read_contract(package.directory)
+    contract = read_package_contract(package)
     table = contract.get(EXTENSION)
     return dict(table) if isinstance(table, dict) else {}
 

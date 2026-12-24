@@ -24,7 +24,6 @@ from pathlib import Path
 
 from livery import git
 from livery.footman import Failed
-from livery.workshop._contract import load_contract
 from livery.workshop._packages import Package, discover_packages, release_tag
 
 
@@ -67,7 +66,9 @@ def _parse_semver(text: str) -> tuple[int, int, int] | None:
 
 def _declared_baseline(package: Package) -> str:
     """Explicit ``[release] baseline`` in *package*'s contract, or empty."""
-    contract = load_contract(package.directory / "workshop.toml")
+    from livery.workshop._contract import read_package_contract
+
+    contract = read_package_contract(package)
     release = contract.get("release") or {}
     declared = release.get("baseline", "") if isinstance(release, dict) else ""
     return str(declared).strip()
@@ -163,7 +164,9 @@ def baseline(package: Package, *, root: Path | None = None) -> str:
 
 def release_exclude(package: Package) -> tuple[str, ...]:
     """Package-relative paths *package*'s ``[release] exclude`` omits from releases."""
-    contract = load_contract(package.directory / "workshop.toml")
+    from livery.workshop._contract import read_package_contract
+
+    contract = read_package_contract(package)
     release = contract.get("release") or {}
     raw = release.get("exclude", []) if isinstance(release, dict) else []
     if not isinstance(raw, list):

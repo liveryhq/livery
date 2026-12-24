@@ -218,8 +218,11 @@ def env_tool_floors(root: Path, listing: Catalogue) -> dict[str, tuple[str, str]
 def tools_table(path: Path) -> dict[str, object]:
     """The `[toolroom]` table of the contract at *path*, judged; empty when absent."""
     from livery.toolroom.env import TABLE
+    from livery.workshop._contract import (
+        _package_workspace,  # pyright: ignore[reportPrivateUsage]
+    )
 
-    if not path.is_file():
+    if not path.is_file() and _package_workspace(path) is None:
         return {}
     return dict(load_contract(path).get(TABLE) or {})
 

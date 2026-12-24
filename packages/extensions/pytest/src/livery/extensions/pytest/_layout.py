@@ -151,7 +151,7 @@ def _offenders_in(
     seen_helpers: dict[str, Path] = {}
     for package in packages:
         tests = package / "tests"
-        if not (package / "workshop.toml").is_file() or not tests.is_dir():
+        if not package.is_dir() or not tests.is_dir():
             continue
         prefix = _helper_prefix(root, package, roots=pkg_roots)
         for module in sorted(tests.glob("*.py")):
@@ -214,6 +214,26 @@ def _enclosing_root(candidate: Path, root_dirs: Sequence[Path]) -> Path | None:
     return best
 
 
+_LAYOUT_MARKERS: tuple[str, ...] = (
+    "workshop.toml",
+    "pyproject.toml",
+    "conanfile.py",
+    "package.json",
+    "CMakeLists.txt",
+)
+
+
+def _is_layout_package_dir(directory: Path) -> bool:
+    """Pure-stdlib check for whether *directory* is a package root."""
+    for name in _LAYOUT_MARKERS:
+        if (directory / name).is_file():
+            return True
+    cargo = directory / "Cargo.toml"
+    if cargo.is_file():
+        return "package" in _read_toml_quiet(cargo)
+    return False
+
+
 def _scoped_packages(
     root: Path, args: Sequence[str], *, roots: tuple[str, ...] | None = None
 ) -> tuple[Path, ...] | None:
@@ -245,15 +265,18 @@ def _scoped_packages(
         pkg_root_dir = _enclosing_root(candidate, root_dirs)
         if pkg_root_dir is None:
             continue
-        # Walk up to find the nearest enclosing package directory (holding
-        # workshop.toml) without scanning sibling packages.
-        probe = candidate if candidate.is_dir() else candidate.parent
+        # Walk top-down from the package root to find the outermost package
+        # directory (contract or native manifest) without importing workshop
+        # or scanning sibling packages.
+        start = candidate if candidate.is_dir() else candidate.parent
+        rel_parts = start.relative_to(pkg_root_dir).parts
         found_pkg: Path | None = None
-        while probe != pkg_root_dir and probe != probe.parent:
-            if (probe / "workshop.toml").is_file():
+        probe = pkg_root_dir
+        for part in rel_parts:
+            probe = probe / part
+            if _is_layout_package_dir(probe):
                 found_pkg = probe
                 break
-            probe = probe.parent
         if found_pkg is None:
             # A group/subtree directory like ``packages/extensions`` or
             # ``apps/billing``: fall back to scanning the whole tree.
@@ -536,9 +559,7 @@ def _test_sys_paths(
     else:
         packages = test_reach_packages(root, resolved_scoped)
     return tuple(
-        package / "tests"
-        for package in packages
-        if (package / "workshop.toml").is_file() and (package / "tests").is_dir()
+        package / "tests" for package in packages if (package / "tests").is_dir()
     )
 
 

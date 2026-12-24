@@ -25,7 +25,7 @@ from livery.workshop import (
     Package,
     answer,
     discover_packages,
-    read_contract,
+    read_package_contract,
 )
 
 #: Where package docs mount inside the site's tree, per package
@@ -69,7 +69,7 @@ def declared_place(package: Package) -> tuple[str, ...] | None:
     Raises:
         Failed: when the name is not a dotted path, naming the file.
     """
-    table = read_contract(package.directory).get("docs") or {}
+    table = read_package_contract(package).get("docs") or {}
     name = table.get("name") if isinstance(table, dict) else None
     if name is None:
         return None
@@ -196,8 +196,8 @@ def write_packages_page(root: Path) -> Path | None:
             else:
                 link = _landing_link(base, package)
                 label = f"[{child.label}]({link})" if link else child.label
-                description = str(
-                    read_contract(package.directory).get("description", "")
+                description = package.description or str(
+                    read_package_contract(package).get("description", "")
                 )
                 lines.append(
                     f"{pad}- {label}" + (f": {description}" if description else "")

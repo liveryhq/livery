@@ -93,6 +93,11 @@ def build_rig(tmp_path: Path) -> None:
         pytest.skip(f"toolenv unavailable offline: {error}")
     if gap := _container.conan_tools(tmp_path)[2]:
         pytest.skip(gap)
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["nanobind", "conan", "cmake"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
 
 
 def _package(
@@ -133,7 +138,7 @@ def _render_named(tmp_path: Path, package_name: str) -> Path:
 
     contract = tmp_path / "workshop.toml"
     if not contract.is_file():
-        contract.write_text("[workspace]\nextensions = []\n")
+        contract.write_text('[workspace]\nextensions = ["nanobind"]\n')
     deliver(tmp_path)
     return destination
 
@@ -488,10 +493,12 @@ def test_the_chain_seeds_parent_files_under_the_leaf(tmp_path: Path) -> None:
     # The build is keyed on the commit, so a fresh checkout at the same
     # commit reuses it instead of rebuilding on new modification times.
     assert "cache-keys = [{ git = { commit = true } }]" in pyproject
-    # The contract lists nanobind and names no kind.
+    # The contract holds only [nanobind] wheel-platforms (no extensions/kind).
     contract = (directory / "workshop.toml").read_text()
     assert "kind = " not in contract
-    assert 'extensions = ["nanobind"]' in contract
+    assert "extensions = " not in contract
+    assert "[nanobind]" in contract
+    assert "wheel-platforms" in contract
     # The leaf's __init__ re-exports the compiled surface.
     init = (directory / "src" / "acme" / "ext" / "__init__.py").read_text()
     assert "native_hello" in init
@@ -635,6 +642,11 @@ def test_the_conan_workspace_names_each_conan_member_by_its_path_alone(
 
     # An extension consumes conan and its recipe names no reference: no
     # member, so the file lists no package.
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["nanobind", "conan", "cmake"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
     (tmp_path / "packages").mkdir()
     _render_chain(tmp_path)
     assert _conan.workspace_file(tmp_path).endswith("packages: []\n")
@@ -656,6 +668,11 @@ def test_the_build_container_finds_a_workspace_file_at_its_root(
     skip_unless_installed("cmake")
     from livery.extensions.conan import _package as _conan
 
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["nanobind", "conan", "cmake"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
     (tmp_path / "packages").mkdir()
     _render_chain(tmp_path)
     _render_library(tmp_path)
@@ -1089,9 +1106,16 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
         extensions=("nanobind",),
     )
 
+    from livery.forge import RegistryKind, Unsupported
     from livery.workshop import upload_release_assets
 
-    fake = FakeForge()
+    class _NoConanRegistry(FakeForge):
+        def registry_url(self, kind: RegistryKind, owner: str) -> str:
+            if kind == "conan":
+                raise Unsupported("this forge hosts no conan registry")
+            return super().registry_url(kind, owner)
+
+    fake: FakeForge = _NoConanRegistry()
     fake.create_repo("acme", "ws")
     repository = fake.repository("acme", "ws")
     tag = "packages/geometry/v0.1.0"
@@ -1104,6 +1128,10 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
         repository=repository,
     )
     monkeypatch.setattr("livery.workshop.this_repository", lambda _root: repository)
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.this_repository", lambda _root: repository
+    )
+    monkeypatch.setattr("livery.workshop._forge_lane.this_forge", lambda _root: fake)
 
     with pytest.raises(_FAILURES) as caught:
         _ci.floor_legs(package, tmp_path, {"packages/geometry": "0.2.0"})
@@ -1177,12 +1205,16 @@ def test_the_conan_version_comes_from_the_receipt_else_the_binary(
     assert _container.conan_version(tmp_path, str(bin_dir)) == "2.32.0"
     line = _container.container_conan_install("2.32.0")
     assert line.startswith("python -m venv /opt/workshop-conan && ")
-    assert "pip install --quiet conan==2.32.0" in line
+    assert "pip install --quiet conan==2.32.0 ninja" in line
+    assert "ln -sf /opt/workshop-conan/bin/ninja /usr/local/bin/ninja" in line
     # Every build runs the script in front of that install as its conan.
     assert line.endswith(
         _container.write_script(
             "/usr/local/bin/conan", _container.container_conan_wrapper()
         )
+    )
+    assert 'PATH=/opt/workshop-conan/bin:"$PATH"' in (
+        _container.container_conan_wrapper()
     )
     assert '/opt/workshop-conan/bin/conan "$@"' in (
         _container.container_conan_wrapper()

@@ -842,20 +842,96 @@ def _roots_at(root: Path, before: str) -> tuple[str, ...]:
     return tuple(roots) or (PACKAGES_DIR,)
 
 
+def _manifest_name_at(
+    root: Path, ref: str, pkg_path: str, manifests: Sequence[str]
+) -> str:
+    """Read a package name from its manifest at *ref* (TOML or JSON)."""
+    for filename in manifests:
+        text = git.file_at(root, ref, f"{pkg_path}/{filename}")
+        if not text:
+            continue
+        if filename.endswith(".toml"):
+            try:
+                data = tomllib.loads(text)
+            except tomllib.TOMLDecodeError:
+                continue
+            for section in ("project", "package"):
+                table = data.get(section)
+                if isinstance(table, Mapping) and isinstance(table.get("name"), str):
+                    name = table["name"].strip()
+                    if name:
+                        return str(name)
+        elif filename.endswith(".json"):
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, Mapping) and isinstance(data.get("name"), str):
+                name = data["name"].strip()
+                if name:
+                    return str(name)
+    return ""
+
+
+def _is_virtual_cargo_toml(text: str) -> bool:
+    """Whether TOML manifest *text* declares ``[workspace]`` without ``[package]``."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return False
+    return isinstance(data.get("workspace"), Mapping) and not isinstance(
+        data.get("package"), Mapping
+    )
+
+
 def package_delta(root: Path, before: str, packages: Iterable[Package]) -> Delta:
     """The packages added and removed between *before* and the working tree."""
+    from livery.workshop._packages import (
+        _RUNTIME_MANIFEST,  # pyright: ignore[reportPrivateUsage]
+        _candidate_pkg_path,  # pyright: ignore[reportPrivateUsage]
+        _root_declared_manifests,  # pyright: ignore[reportPrivateUsage]
+    )
+
     search_roots = _roots_at(root, before)
     listed = git.run(root, "ls-tree", "-r", "--name-only", before, "--", *search_roots)
-    candidates = sorted(
-        (
-            line.removesuffix("/workshop.toml")
-            for line in listed.splitlines()
-            if line.endswith("/workshop.toml")
-            and not any(
+    listed_lines = listed.splitlines()
+    declared_manifests = _root_declared_manifests(root)
+    marker_names = frozenset(("workshop.toml", _RUNTIME_MANIFEST, *declared_manifests))
+    manifest_order = tuple(dict.fromkeys((_RUNTIME_MANIFEST, *declared_manifests)))
+    candidate_set: set[str] = set()
+    contract_paths: set[str] = set()
+    for line in listed_lines:
+        if not line or "/" not in line:
+            continue
+        name = line.rsplit("/", 1)[1]
+        if name not in marker_names:
+            continue
+        if name == "workshop.toml":
+            pkg_path = line.removesuffix("/workshop.toml")
+            if any(
                 part.startswith(".") or part in SKIP_DIRS
-                for part in line.removesuffix("/workshop.toml").split("/")
-            )
-        ),
+                for part in pkg_path.split("/")
+            ):
+                continue
+            candidate_set.add(pkg_path)
+            contract_paths.add(pkg_path)
+            continue
+        pkg_path = _candidate_pkg_path(line, search_roots)
+        if not pkg_path:
+            continue
+        if any(
+            part.startswith(".") or part in SKIP_DIRS for part in pkg_path.split("/")
+        ):
+            continue
+        # Skip nested package trees inside another candidate; also skip virtual
+        # workspace-only TOML manifests with no [package] section.
+        if name.endswith(".toml") and name != _RUNTIME_MANIFEST:
+            raw = git.file_at(root, before, line)
+            if raw and _is_virtual_cargo_toml(raw):
+                continue
+        candidate_set.add(pkg_path)
+    candidates = sorted(
+        candidate_set,
         key=lambda path: (path.count("/"), path),
     )
     contracts: set[str] = set()
@@ -884,14 +960,20 @@ def package_delta(root: Path, before: str, packages: Iterable[Package]) -> Delta
                         decl.parent.name, decl.read_text(encoding="utf-8")
                     )
                 )
-    listed_lines = listed.splitlines()
     removed: list[tuple[str, str]] = []
     for path in sorted(contracts - present):
-        try:
-            contract = tomllib.loads(git.file_at(root, before, f"{path}/workshop.toml"))
-        except tomllib.TOMLDecodeError:
-            contract = {}
-        removed.append((path, str(contract.get("name") or "")))
+        pkg_name = ""
+        if path in contract_paths:
+            try:
+                contract = tomllib.loads(
+                    git.file_at(root, before, f"{path}/workshop.toml")
+                )
+            except tomllib.TOMLDecodeError:
+                contract = {}
+            pkg_name = str(contract.get("name") or "")
+        if not pkg_name:
+            pkg_name = _manifest_name_at(root, before, path, manifest_order)
+        removed.append((path, pkg_name))
         for line in listed_lines:
             if line.startswith(f"{path}/") and line.endswith("/extension.toml"):
                 parent_name = line.removesuffix("/extension.toml").rsplit("/", 1)[-1]

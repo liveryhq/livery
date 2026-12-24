@@ -102,12 +102,13 @@ def _sparse_cone_subset(
 ) -> tuple[Package, ...]:
     """Filter *base_subset* (or *all_packages*) to materialized sparse-cone packages."""
     from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
+    from livery.workshop._sparse import is_package_materialized
 
     candidates = all_packages if base_subset is None else base_subset
     materialized = tuple(
         pkg
         for pkg in candidates
-        if pkg.path != WORKSPACE_TESTS and (pkg.directory / "workshop.toml").is_file()
+        if pkg.path != WORKSPACE_TESTS and is_package_materialized(pkg)
     )
     total = sum(1 for pkg in all_packages if pkg.path != WORKSPACE_TESTS)
     if announce:
@@ -1028,9 +1029,9 @@ def _unmaterialized_sparse_targets(root: Path, unknown: Sequence[str]) -> list[s
         packages = discover_packages(root)
     except ValueError:
         return []
-    unmaterialized = [
-        pkg.path for pkg in packages if not (pkg.directory / "workshop.toml").is_file()
-    ]
+    from livery.workshop._sparse import is_package_materialized
+
+    unmaterialized = [pkg.path for pkg in packages if not is_package_materialized(pkg)]
     if not unmaterialized:
         return []
     root_resolved = root.resolve()

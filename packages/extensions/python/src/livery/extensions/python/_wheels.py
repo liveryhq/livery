@@ -99,11 +99,9 @@ def parse_cibw_pythons(cibw_build: str) -> list[str]:
 
 def declared_wheel_abi(package: Package) -> WheelAbi:
     """The ``[wheels] abi`` declared for *package*, defaulting to ``"mixed"``."""
-    from livery.workshop import read_contract
+    from livery.workshop import read_package_contract
 
-    if not (package.directory / "workshop.toml").is_file():
-        return DEFAULT_WHEEL_ABI
-    contract = read_contract(package.directory)
+    contract = read_package_contract(package)
     raw_table: Any = contract.get("wheels")
     if not isinstance(raw_table, dict):
         return DEFAULT_WHEEL_ABI

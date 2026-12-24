@@ -21,6 +21,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -242,7 +243,7 @@ def test_a_template_no_available_extension_declares_refuses_listing_the_installe
     assert not (root / "packages" / "thing").exists()
 
 
-def test_a_template_whose_declarer_is_not_installed_refuses_naming_it_its_distribution_and_the_root_list(  # noqa: E501
+def test_a_template_whose_declarer_is_installed_adds_it_to_the_root_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _workspace(tmp_path / "acme", "python")
@@ -251,25 +252,23 @@ def test_a_template_whose_declarer_is_not_installed_refuses_naming_it_its_distri
         monkeypatch,
         lua='[templates.lua-module]\ndoc = "a lua module"\nextensions = []\n',
     )
-    before = _files(root)
-    with pytest.raises(_FAILURES) as caught:
-        render_member(root, "thing", "lua-module")
-    assert str(caught.value) == (
-        "the template lua-module needs acme.lua (acme-lua), which the workspace's"
-        " lists do not hold: list it in [workspace] extensions and run `fm sync`,"
-        " then create the package again"
+    render_member(root, "thing", "lua-module")
+    assert (
+        "acme.lua"
+        in tomllib.loads((root / "workshop.toml").read_text("utf-8"))["workspace"][
+            "extensions"
+        ]
     )
-    # conan declares cpp-package, which lists cmake and conan.
-    skip_unless_installed("conan")
-    with pytest.raises(_FAILURES) as caught:
-        render_member(root, "geometry", "cpp-package")
-    assert str(caught.value) == (
-        f"the template cpp-package needs cmake ({distribution_of('cmake')}) and"
-        f" conan ({distribution_of('conan')}), which the workspace's lists do not"
-        " hold: list them in [workspace] extensions and run `fm sync`, then create"
-        " the package again"
-    )
-    assert _files(root) == before
+    # conan declares cpp-package, which lists cmake and conan: both are
+    # installed, so render_member adds them to root [workspace] extensions
+    # and omits member workshop.toml.
+    skip_unless_installed("cmake", "conan")
+    render_member(root, "geometry", "cpp-package")
+    ws_exts = tomllib.loads((root / "workshop.toml").read_text("utf-8"))["workspace"][
+        "extensions"
+    ]
+    assert "conan" in ws_exts
+    assert not (root / "packages" / "geometry" / "workshop.toml").exists()
 
 
 def test_a_template_whose_chain_lists_an_uninstalled_extension_refuses_naming_each_with_its_distribution(  # noqa: E501
@@ -345,18 +344,27 @@ def test_a_creation_runs_no_lock_or_sync_before_it_renders(
     )
     handed = wired_here(monkeypatch, root)
     create = template_verb(root, "cpp-package")
-    # The refusal first: nothing is locked, synced or handed on.
+    # Withheld (not installed): nothing is locked, synced or handed on.
+    restore_cmake = withheld(monkeypatch, "cmake")
     with pytest.raises(_FAILURES, match="list it in \\[workspace\\] extensions"):
         create("geometry", package_type="library")
     assert (calls, handed) == ([], [])
     assert not member.exists()
-    # Listed and installed: the template renders, and the one lock and
-    # sync are the wiring's, after the member exists.
-    _workspace_lists(root, "cmake", "conan")
+    # Installed (even before being pre-listed in root): the template renders,
+    # updates root [workspace] extensions, and the one lock and sync are the
+    # wiring's, after the member exists.
+    restore_cmake()
     create("geometry", package_type="library")
     assert [argv[1:] for argv in handed] == [["new.wire", "geometry"]]
     assert calls == [("uv lock", True), ("uv sync", True), ("tools", True)]
     assert (member / "CMakeLists.txt").is_file()
+    assert not (member / "workshop.toml").exists()
+    assert (
+        "cmake"
+        in tomllib.loads((root / "workshop.toml").read_text("utf-8"))["workspace"][
+            "extensions"
+        ]
+    )
 
 
 def _workspace_lists(root: Path, *listed: str) -> None:
@@ -970,15 +978,18 @@ def test_a_template_s_verb_refuses_while_its_chain_needs_an_extension_no_list_ho
         " run `fm sync`, then create the package again"
     ) in result.stderr
     assert _files(root) == before
-    # conan declares cpp-package, which lists cmake as well.
+    # conan declares cpp-package, which lists cmake as well. When cmake is not
+    # installed, the verb refuses naming cmake and its distribution.
     skip_unless_installed("conan")
     native = _workspace(tmp_path / "native", "conan")
+    restore_cmake = withheld(monkeypatch, "cmake")
     monkeypatch.setattr(
         "livery.workshop._templates.workspace_root", lambda start=None: native
     )
     result = Runner().invoke(
         "new.package.cpp-package geometry", tasks=_mounted(native), cwd=native
     )
+    restore_cmake()
     assert result.exit_code == 1, result.stderr
     assert (
         f"the template cpp-package needs cmake ({distribution_of('cmake')}),"

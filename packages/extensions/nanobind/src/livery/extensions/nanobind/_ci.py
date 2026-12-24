@@ -30,7 +30,7 @@ from livery.workshop import (
     answer,
     discover_packages,
     extension_set,
-    read_contract,
+    read_package_contract,
 )
 
 if TYPE_CHECKING:
@@ -145,7 +145,7 @@ def declared_wheel_platforms(package: Package) -> list[str]:
             the key, since no leg builds its wheel. The labels are the
             package's own fact, never guessed from the check runners.
     """
-    contract = read_contract(package.directory)
+    contract = read_package_contract(package)
     table = contract.get(EXTENSION) or {}
     declared: Any = table.get(WHEEL_PLATFORMS_KEY) if isinstance(table, dict) else None
     where = f"{package.path}: [{EXTENSION}] {WHEEL_PLATFORMS_KEY}"
@@ -175,9 +175,7 @@ def declared_wheel_platforms(package: Package) -> list[str]:
 
 def declared_wheel_builder(package: Package) -> WheelBuilder:
     """Wheel builder from ``[nanobind] wheel-builder`` (default ``"cibuildwheel"``)."""
-    if not (package.directory / "workshop.toml").is_file():
-        return "cibuildwheel"
-    contract = read_contract(package.directory)
+    contract = read_package_contract(package)
     table = contract.get(EXTENSION) or {}
     raw = (
         table.get(WHEEL_BUILDER_KEY, "cibuildwheel")

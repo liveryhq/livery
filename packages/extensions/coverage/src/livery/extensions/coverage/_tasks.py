@@ -232,3 +232,27 @@ def coverage_accept(
         f" accepted by {who}"
     )
     print(f"    reason: {reason.strip()}")
+
+
+@coverage_group.task(name="ratchet")
+def coverage_ratchet(
+    *paths: Annotated[
+        str,
+        doc("optional package paths to ratchet (all measured packages when omitted)"),
+    ],
+) -> None:
+    """Raise package ``[coverage] floor`` overrides to measured coverage.
+
+    Creates ``<package>/workshop.toml`` on demand when writing an override
+    above a lower inherited root floor, and deletes the file when clearing
+    an override that reaches the inherited default leaves it empty.
+    """
+    from livery.extensions.coverage._floors import ratchet_floors
+
+    root = _root()
+    lines = ratchet_floors(root, discover_packages(root), paths=paths)
+    if not lines:
+        print("  coverage: all floors current")
+        return
+    for line in lines:
+        print(line)

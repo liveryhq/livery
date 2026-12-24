@@ -1040,13 +1040,17 @@ def sweep_residue(root: Path) -> list[str]:
         SECRET,
         UNKNOWN,
         UNTRACKED,
+        _root_is_package_predicate,  # pyright: ignore[reportPrivateUsage]
         leftover,
         package_directories,
     )
 
+    is_pkg = _root_is_package_predicate(root)
     lines: list[str] = []
     for directory in package_directories(root):
-        if (directory / "workshop.toml").is_file():
+        if (directory / "workshop.toml").is_file() or (
+            is_pkg is not None and is_pkg(directory)
+        ):
             continue
         found = leftover(root, directory)
         name = directory.relative_to(root).as_posix()
@@ -1319,9 +1323,9 @@ def _prepare_installs(
 
     packages = discover_packages(root)
     if git.is_sparse_checkout(root):
-        packages = tuple(
-            pkg for pkg in packages if (pkg.directory / "workshop.toml").is_file()
-        )
+        from livery.workshop._sparse import is_package_materialized
+
+        packages = tuple(pkg for pkg in packages if is_package_materialized(pkg))
     if skip_native_sync():
         native_paths = native_member_paths(root)
         if native_paths:

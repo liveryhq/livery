@@ -28,7 +28,6 @@ under its temporary directory and names them (`goldens.match`).
 from __future__ import annotations
 
 import difflib
-import re
 from collections.abc import Callable
 from pathlib import Path, PurePath
 from types import ModuleType
@@ -222,39 +221,20 @@ def test_each_seed_s_member_holds_its_set(tmp_path: Path) -> None:
     assert installed_set(root) == ("cmake", "cpp", "conan", "python", "nanobind")
 
 
-#: The lines of each template's contract that say what its member is, by
-#: key. The golden holds ``<key> = ...`` in their place. A contract writes
-#: no kind and no template: its list says what the member holds.
-IDENTIFYING = {
-    "python-library": {"extensions": '["python"]'},
-    "nanobind-module": {"extensions": '["nanobind"]'},
-    "cpp-package": {"extensions": '["cmake", "conan"]'},
-    "workshop-extension": {"extensions": '["python"]'},
-    "python-library-command": {"extensions": '["python"]'},
-    "cpp-package-application": {"extensions": '["cmake", "conan"]'},
-    "cpp-package-header-library": {"extensions": '["cmake", "conan"]'},
-    "cpp-package-static-library": {"extensions": '["cmake", "conan"]'},
-    "cpp-package-shared-library": {"extensions": '["cmake", "conan"]'},
-    "workshop-extension-app": {"extensions": '["python"]'},
-}
-
-_IDENTIFYING_LINE = re.compile(r"^(kind|extensions|template) = (.*)$", re.MULTILINE)
-
-
 def test_each_template_births_what_its_tree_did(tmp_path: Path) -> None:
     # Each template births its own files over those of the template it
-    # extends, after the package-base seeds.
+    # extends, after the package-base seeds. Manifest-backed templates
+    # omit workshop.toml unless the preset carries contract overrides.
     root = _workspace(tmp_path / "acme")
     _born(root, *TREES)
     born: dict[str, str] = {}
-    identifying: dict[str, dict[str, str]] = {}
     for template, member in TREES.items():
         files = _files(root / "packages" / member)
-        contract = files["workshop.toml"]
-        identifying[template] = dict(_IDENTIFYING_LINE.findall(contract))
-        files["workshop.toml"] = _IDENTIFYING_LINE.sub(r"\1 = ...", contract)
+        if template == "nanobind-module":
+            assert "workshop.toml" in files
+        else:
+            assert "workshop.toml" not in files
         born.update({f"{template}/{path}": text for path, text in files.items()})
-    assert identifying == IDENTIFYING
     match(born, FIXTURES / "templates", tmp_path / "render", suffix=GOLDEN)
 
 

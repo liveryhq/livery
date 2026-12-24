@@ -155,9 +155,12 @@ def write_script(path: str, text: str) -> str:
 
 def container_conan_wrapper(conan: str = f"{CONTAINER_CONAN}/bin/conan") -> str:
     """The script a Linux build container runs as ``conan``: *conan*, then chown."""
+    bin_dir = shlex.quote(str(Path(conan).parent))
     return "\n".join(
         (
             "#!/bin/sh",
+            f'PATH={bin_dir}:"$PATH"',
+            "export PATH",
             f'{conan} "$@"',
             "code=$?",
             'if [ -d "$CONAN_HOME" ]; then',
@@ -173,7 +176,8 @@ def container_conan_install(version: str) -> str:
     """The shell line a Linux build container runs before any wheel builds."""
     return (
         f"python -m venv {CONTAINER_CONAN}"
-        f" && {CONTAINER_CONAN}/bin/pip install --quiet conan=={version}"
+        f" && {CONTAINER_CONAN}/bin/pip install --quiet conan=={version} ninja"
+        f" && ln -sf {CONTAINER_CONAN}/bin/ninja /usr/local/bin/ninja"
         f" && {write_script(CONTAINER_CONAN_COMMAND, container_conan_wrapper())}"
     )
 

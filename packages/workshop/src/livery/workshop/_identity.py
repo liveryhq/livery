@@ -16,10 +16,12 @@ member's.
 
 from __future__ import annotations
 
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from livery.footman import Failed
 from livery.workshop._contract import load_contract
 
 if TYPE_CHECKING:
@@ -75,6 +77,27 @@ def identity(root: Path) -> dict[str, Any]:
     }
 
 
+def _default_dev_extras(root: Path, package: Package) -> list[str]:
+    """Standard ``test`` / ``dev`` optional-dependency extras from the manifest."""
+    from livery.workshop._packages import package_file_bytes
+    from livery.workshop._shipped_files import PROJECT_FILE
+
+    raw = package_file_bytes(root, package.directory, PROJECT_FILE)
+    if raw is None:
+        return []
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return []
+    project = data.get("project")
+    if not isinstance(project, Mapping):
+        return []
+    opt_deps = project.get("optional-dependencies")
+    if not isinstance(opt_deps, Mapping):
+        return []
+    return [extra for extra in ("test", "dev") if extra in opt_deps]
+
+
 def roster(
     root: Path, *, packages: tuple[Package, ...] | None = None
 ) -> list[dict[str, Any]]:
@@ -82,8 +105,9 @@ def roster(
 
     Each carries `extensions`, the extensions its set holds, in
     composition order. A member holding the runtime's language carries
-    `dev`, the dev-group entry with its `dev-extras`; any other carries
-    none and stays out of the uv workspace.
+    `dev`, the dev-group entry with its `dev-extras` (defaulting to
+    standard ``test`` / ``dev`` optional-dependency extras when unset);
+    any other carries none and stays out of the uv workspace.
     """
     from livery.workshop._composition import extension_set
     from livery.workshop._packages import discover_packages, holds_runtime_language
@@ -97,9 +121,14 @@ def roster(
             "extensions": list(extension_set(package)),
         }
         if holds_runtime_language(package):
-            pkg_contract = package.directory / "workshop.toml"
-            contract = load_contract(pkg_contract) if pkg_contract.is_file() else {}
-            extras = cast("list[str]", contract.get("dev-extras") or [])
+            contract = load_contract(package.directory / "workshop.toml")
+            if "dev-extras" in contract:
+                extras = [
+                    str(extra)
+                    for extra in cast("list[Any]", contract.get("dev-extras") or [])
+                ]
+            else:
+                extras = _default_dev_extras(root, package)
             entry["dev"] = (
                 f"{package.name}[{','.join(extras)}]" if extras else package.name
             )
@@ -163,19 +192,32 @@ def package_facts(
     *,
     project: Mapping[str, Any] | None = None,
     contract: Mapping[str, Any] | None = None,
+    package: Package | None = None,
 ) -> dict[str, Any]:
     """One member's identity, under the names the package templates spell."""
-    from livery.workshop._packages import PACKAGES_DIR
+    from livery.workshop._packages import PACKAGES_DIR, discover_packages
 
     proj = project if project is not None else identity(root)
     pkg_contract: Mapping[str, Any]
     if contract is not None:
         pkg_contract = contract
     else:
-        contract_file = directory / "workshop.toml"
-        pkg_contract = load_contract(contract_file) if contract_file.is_file() else {}
-    name = str(pkg_contract.get("name") or directory.name)
+        pkg_contract = load_contract(directory / "workshop.toml")
     pkg_path = directory.relative_to(root).as_posix()
+    resolved = package
+    if resolved is None and (root / "workshop.toml").is_file():
+        try:
+            resolved = next(
+                (item for item in discover_packages(root) if item.path == pkg_path),
+                None,
+            )
+        except (Failed, ValueError, OSError):
+            resolved = None
+    name = str(
+        pkg_contract.get("name")
+        or (resolved.name if resolved is not None else "")
+        or directory.name
+    )
     pkg_dir = (
         pkg_path.removeprefix(f"{PACKAGES_DIR}/")
         if pkg_path.startswith(f"{PACKAGES_DIR}/")
@@ -185,6 +227,7 @@ def package_facts(
         "package_name": name,
         "package_description": str(
             pkg_contract.get("description")
+            or (resolved.description if resolved is not None else "")
             or default_description(name, str(proj["project_name"]))
         ),
         "package_dir": pkg_dir,

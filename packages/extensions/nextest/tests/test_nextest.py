@@ -18,8 +18,7 @@ import livery.extensions.rust as rust
 import livery.footman as footman
 from livery.extensions.nextest import _steps
 from livery.footman import Failed
-from livery.toolroom.env import Home, Record, Store, StoreError, resolve
-from livery.workshop import Package, PhaseContext, Shard, store_home
+from livery.workshop import Package, PhaseContext, Shard
 from livery.workshop import _steps as registry
 from livery.workshop._ci_context import RunContext
 from livery.workshop._ci_generate import leg_tool_subset, static_tool_subset
@@ -33,7 +32,12 @@ from livery.workshop._plan import plan_ci
 from livery.workshop._quality import walk
 from livery.workshop._shipped_files import deliver, shipped_drift
 from livery.workshop._steps import StepRecord, steps_by_name, tools_for
-from livery.workshop.testing import CLAUSES, Clause, Subject
+from livery.workshop.testing import (
+    CLAUSES,
+    Clause,
+    Subject,
+    materialise_test_toolenv,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -64,39 +68,12 @@ def registered() -> Iterator[tuple[StepRecord, ...]]:
         registry.restore(state)
 
 
-def _provision_tool(root: Path, tool_name: str, version: str) -> bool:
-    home: Home = store_home()
-    store = Store(home, offline=False)
-    record = Record.load(
-        REPO_ROOT / "packages" / "toolroom-registry" / "records" / f"{tool_name}.jsonl"
-    )
-    deployment = resolve(record, version, store.host)
-    assert deployment is not None
+def _provision_tool(root: Path, tool_name: str, _version: str) -> bool:
+    root.mkdir(parents=True, exist_ok=True)
     try:
-        ensured = store.supply(tool_name, record.kind, version, deployment)
-    except (StoreError, OSError):
+        materialise_test_toolenv(root, REPO_ROOT, (tool_name,), offline=True)
+    except Failed:
         return False
-    receipt_dir = root / ".toolenv" / "receipts"
-    receipt_dir.mkdir(parents=True, exist_ok=True)
-    receipt = {
-        "schema": 1,
-        "tool": tool_name,
-        "version": version,
-        "host": store.host,
-        "kind": "download",
-        "mode": "path",
-        "deployment": str(deployment.digest()),
-        "tool_dir": str(ensured.tool_dir),
-        "paths": [str(p) for p in ensured.paths],
-        "env": ensured.env,
-        "entry_points": list(deployment.entry_points),
-        "source": "store",
-        "answered": "",
-        "stamp": {},
-    }
-    (receipt_dir / f"{tool_name}.json").write_text(
-        json.dumps(receipt), encoding="utf-8"
-    )
     return True
 
 

@@ -854,11 +854,21 @@ AUDIT_VERDICT_REF = "refs/workshop/audit-verdict"
 
 
 def _contract_name(root: Path, member: str) -> str:
-    """The name the loop member *member*'s contract declares, as the verbs print it."""
+    """The name the loop member *member* declares, as the verbs print it."""
     import tomllib
 
     contract = root / "packages" / member / "workshop.toml"
-    return str(tomllib.loads(contract.read_text("utf-8"))["name"])
+    if contract.is_file():
+        loaded = tomllib.loads(contract.read_text("utf-8"))
+        name = loaded.get("name")
+        if isinstance(name, str) and name:
+            return name
+    from livery.workshop import discover_packages
+
+    for pkg in discover_packages(root):
+        if pkg.member == member:
+            return pkg.name
+    raise KeyError(member)
 
 
 def _serving_probe(root: Path) -> Callable[[str], tuple[str, ...]]:
@@ -2502,7 +2512,7 @@ def _ensure_members(
     _align_main(root)
     missing: list[tuple[str, str]] = []
     for wanted in members_for(members):
-        if (root / "packages" / wanted.name / "workshop.toml").is_file():
+        if (root / "packages" / wanted.name).is_dir():
             print(f"  member {wanted.name}: already landed")
         else:
             missing.append((wanted.name, wanted.template))
@@ -2512,7 +2522,7 @@ def _ensure_members(
     for name, template in missing:
         _loop_fm(root, f"new.package.{template}", name)
         member = root / "packages" / name / "workshop.toml"
-        body = member.read_text("utf-8")
+        body = member.read_text("utf-8") if member.is_file() else ""
         # The nanobind template names the hosted runners under
         # [nanobind] wheel-platforms; the loop's fleet is its one runner,
         # and the leg must be schedulable. Another template names none,
@@ -2542,7 +2552,7 @@ def _ensure_members(
                 # runner's own label in host mode.
                 + f'runners = ["{CURRENT.label}"]\n'
             )
-        member.write_text(body, "utf-8")
+        member.write_text(body.lstrip("\n"), "utf-8")
     # The baseline is a render input: cliff.toml was rendered before
     # the append, so it must settle again or the gate names it as
     # drift.
@@ -3040,7 +3050,7 @@ def _prepare_ratchet(root: Path, kind: str) -> None:
     reads the same lines either way.
     """
     contract = root / "packages" / RATCHET_MEMBER / "workshop.toml"
-    body = contract.read_text("utf-8")
+    body = contract.read_text("utf-8") if contract.is_file() else ""
     if 'floor = "auto-ratchet"' not in body:
         if "[coverage]" in body:
             fail(
@@ -3049,9 +3059,11 @@ def _prepare_ratchet(root: Path, kind: str) -> None:
             )
         _fresh_branch(root, "chore/ratchet-member")
         _main_settled(root, kind)
+        stripped = body.rstrip("\n")
+        prefix = f"{stripped}\n\n" if stripped.strip() else ""
         contract.write_text(
-            body.rstrip("\n")
-            + "\n\n[coverage]\n# The floor is the mark on the store.\n"
+            prefix
+            + "[coverage]\n# The floor is the mark on the store.\n"
             + 'floor = "auto-ratchet"\n',
             "utf-8",
         )

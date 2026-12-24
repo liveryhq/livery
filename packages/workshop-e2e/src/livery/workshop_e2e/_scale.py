@@ -190,12 +190,13 @@ def strip_own_suites(root: Path) -> list[str]:
                     encoding="utf-8",
                 )
         contract = package.directory / "workshop.toml"
-        text = contract.read_text("utf-8")
-        # A [coverage] floor is a number; a [[depends]] floor is a quoted version.
-        contract.write_text(
-            re.sub(r"(?m)^floor = [\d.]+$", "required = false", text),
-            encoding="utf-8",
-        )
+        if contract.is_file():
+            text = contract.read_text("utf-8")
+            # A [coverage] floor is a number; a [[depends]] floor is a quoted version.
+            contract.write_text(
+                re.sub(r"(?m)^floor = [\d.]+$", "required = false", text),
+                encoding="utf-8",
+            )
         stripped.append(package.path)
     _commit(root, "chore: the copy's own suites removed")
     return stripped

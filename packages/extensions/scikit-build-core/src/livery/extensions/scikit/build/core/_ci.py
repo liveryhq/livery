@@ -19,7 +19,7 @@ from livery.workshop import (
     answer,
     discover_packages,
     extension_set,
-    read_contract,
+    read_package_contract,
 )
 
 if TYPE_CHECKING:
@@ -47,7 +47,7 @@ JOB = "scikit-build-wheels"
 
 
 def _is_scikit_build_project(root: Path, directory: Path) -> bool:
-    """Whether ``pyproject.toml`` builds with ``scikit-build-core`` alone."""
+    """Whether *directory* is a ``scikit-build-core`` module or library package."""
     import re
     import tomllib
 
@@ -56,6 +56,15 @@ def _is_scikit_build_project(root: Path, directory: Path) -> bool:
     raw = package_file_bytes(root, directory, "pyproject.toml")
     if raw is None:
         return False
+    raw_contract = package_file_bytes(root, directory, "workshop.toml")
+    if raw_contract is not None:
+        try:
+            contract = tomllib.loads(raw_contract.decode("utf-8", errors="replace"))
+        except tomllib.TOMLDecodeError:
+            contract = {}
+        sbc = contract.get(EXTENSION)
+        if isinstance(sbc, dict) and sbc.get(KIND_KEY) == "library":
+            return True
     try:
         data = tomllib.loads(raw.decode("utf-8", errors="replace"))
     except tomllib.TOMLDecodeError:
@@ -99,9 +108,7 @@ def holds_scikit_build_core(package: Package) -> bool:
 
 def _contract_table(package: Package) -> dict[str, Any]:
     """The ``[scikit-build-core]`` table of *package*'s contract, or empty."""
-    if not (package.directory / "workshop.toml").is_file():
-        return {}
-    contract = read_contract(package.directory)
+    contract = read_package_contract(package)
     table = contract.get(EXTENSION)
     return dict(table) if isinstance(table, dict) else {}
 

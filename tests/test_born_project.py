@@ -227,7 +227,8 @@ def test_a_born_project_is_green(tmp_path: Path) -> None:
     # and so does the import path.
     _run([fm, "new.package.python-library", "extensions/demo"], project, env)
     grouped = project / "packages" / "extensions" / "demo"
-    assert 'name = "acme-extensions-demo"' in (grouped / "workshop.toml").read_text()
+    assert not (grouped / "workshop.toml").exists()
+    assert 'name = "acme-extensions-demo"' in (grouped / "pyproject.toml").read_text()
     assert (grouped / "src" / "acme" / "extensions" / "demo").is_dir()
     assert '"packages/extensions/demo"' in (project / "pyproject.toml").read_text()
     gate = _run([fm, "check"], project, env)
@@ -320,7 +321,8 @@ def test_a_nanobind_module_is_created_once_its_extension_is_listed_and_synced(
     assert _installed(project, "livery-extensions-nanobind")
     _run([fm, "new.package.nanobind-module", "native"], project, env)
     member = project / "packages" / "native"
-    assert 'extensions = ["nanobind"]' in (member / "workshop.toml").read_text()
+    assert "[nanobind]" in (member / "workshop.toml").read_text()
+    assert "extensions" not in (member / "workshop.toml").read_text()
     gate = _run([fm, "check"], project, env)
     for step in ("drift.check", "test.pytest"):
         assert f"ok   {step}" in gate, gate

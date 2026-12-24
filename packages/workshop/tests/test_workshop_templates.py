@@ -687,7 +687,8 @@ def test_a_seeded_package_without_a_runner_to_wire_it_names_the_wiring(
         template_verb(root, "python-library")("thing")
     assert "environment has no fm to wire packages/thing" in str(caught.value)
     assert "`fm new.wire thing`" in str(caught.value)
-    assert (root / "packages" / "thing" / "workshop.toml").is_file()
+    assert (root / "packages" / "thing" / "pyproject.toml").is_file()
+    assert not (root / "packages" / "thing" / "workshop.toml").exists()
 
 
 def test_new_package_writes_the_installed_seeds(

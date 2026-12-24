@@ -30,7 +30,13 @@ from livery.extensions.docs._config import (
 from livery.extensions.docs._contract import docs_table, project_name
 from livery.extensions.docs._navblocks import GENERATED_DIR
 from livery.extensions.docs._overrides import EXTENSION_ASSETS, extension_assets
-from livery.workshop import Package, answer, discover_packages, read_contract
+from livery.workshop import (
+    Package,
+    answer,
+    discover_packages,
+    read_contract,
+    read_package_contract,
+)
 
 #: Schema version tag folded into every computed docs input digest.
 _DIGEST_SCHEMA = "docs-input-digest:v1"
@@ -400,7 +406,7 @@ def docs_input_digest(root: Path) -> str:
     active_digesters = page_digesters(root, packages)
     active_pkg_digesters = package_digesters(root, packages)
     for package in packages:
-        pkg_contract = read_contract(package.directory)
+        pkg_contract = read_package_contract(package)
         raw_pkg_docs = pkg_contract.get("docs")
         pkg_docs = raw_pkg_docs if isinstance(raw_pkg_docs, Mapping) else {}
         raw_pkg_phases = pkg_contract.get("phases")
