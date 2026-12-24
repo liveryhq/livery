@@ -11,7 +11,7 @@ import pytest
 
 from livery.extensions.python import _stubs
 from livery.footman import Failed
-from livery.strongroom import Entry, MissingObject, Store, Tree, Value, canonical
+from livery.strongroom import Entry, MissingObject, Store, Tree, cbor
 from livery.toolroom.env import (
     LOCK_FILE,
     Artifact,
@@ -71,8 +71,8 @@ def _index(
     store = Store.create(index)
     pointer: dict[str, object] = {}
 
-    def blob(name: str, value: Value) -> Entry:
-        data = canonical(value)
+    def blob(name: str, value: cbor.Value) -> Entry:
+        data = cbor.encode(value)
         return Entry(name, "blob", store.put(data), len(data))
 
     for name, versions in tools.items():
@@ -82,7 +82,7 @@ def _index(
             "versions": [{"version": v, "date": ""} for v in versions],
         }
         entry: dict[str, str] = {
-            "core": str(store.put(canonical(core_doc))),
+            "core": str(store.put(cbor.encode(core_doc))),
             "record": "x",
         }
         surface_entries: list[Entry] = []
@@ -120,7 +120,7 @@ def _index(
             sdata = Tree.of(surface_entries).encode()
             entry["surface"] = str(store.put(sdata))
         pointer[name] = entry
-    (index / "pointer.json").write_text(json.dumps({"schema": 1, "tools": pointer}))
+    (index / "pointer.json").write_text(json.dumps({"schema": 2, "tools": pointer}))
     return index
 
 

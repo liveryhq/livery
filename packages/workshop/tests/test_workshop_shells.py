@@ -148,7 +148,7 @@ def test_check_affected_scopes_or_says_nothing(
     # parallel and step here once certified a gate whose steps were
     # built and never run (livery#291). Execution is the property.
     # A tree the proved record covers runs nothing.
-    from livery.workshop import _ci_context, _proved
+    from livery.workshop import _proved
 
     _quality.check()
     assert set(ran) == {"format", "lint", "types", "test"}
@@ -165,7 +165,8 @@ def test_check_affected_scopes_or_says_nothing(
     out = capsys.readouterr().out
     assert "proved:" in out and "running" in out
     assert set(ran) == {"format", "lint", "types", "test"}
-    assert _proved.LOCAL.rows(_ci_context.state_store(root)).rows
+    local_rows, local_why = _proved.read_unit_rows(root, local=True)
+    assert local_why == "" and local_rows
 
 
 def test_a_dispatched_run_sets_the_verified_record_aside(

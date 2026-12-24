@@ -21,10 +21,15 @@ classifiers = [
     "Typing :: Typed",
 ]
 
-# Stdlib-only at runtime, pinned by test: strongroom is the package
-# every other one may depend on, so it takes no dependency itself.
-# Extras add reach, never features, and none is declared yet.
-dependencies = []
+# Conditional stdlib backport for Python < 3.14; optional blake3 extra
+# enables BLAKE3 hashing and Bao outboards. Both load lazily via
+# importlib behind typed Protocols.
+dependencies = [
+    "backports.zstd; python_version < '3.14'",
+]
+
+[project.optional-dependencies]
+blake3 = ["blake3>=1.0"]
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"

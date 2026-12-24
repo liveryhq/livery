@@ -1154,7 +1154,7 @@ def test_the_catalogue_reads_an_index_directory_through_the_machines_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A consumer names an index, not records; the lock resolves the same."""
-    from livery.strongroom import Store, canonical
+    from livery.strongroom import Store, cbor
 
     root = _workspace(tmp_path, monkeypatch)
     index = root / "index"
@@ -1169,10 +1169,10 @@ def test_the_catalogue_reads_an_index_directory_through_the_machines_store(
             ],
         }
         pointer[record.name] = {
-            "core": str(store.put(canonical(core_doc))),
+            "core": str(store.put(cbor.encode(core_doc))),
             "record": "x",
         }
-    (index / "pointer.json").write_text(json.dumps({"schema": 1, "tools": pointer}))
+    (index / "pointer.json").write_text(json.dumps({"schema": 2, "tools": pointer}))
     import shutil
 
     shutil.rmtree(root / "records", ignore_errors=True)

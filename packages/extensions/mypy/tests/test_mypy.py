@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import json
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -367,12 +368,46 @@ def test_in_venv_option_controls_dev_group_and_toolroom_env_mode(
 
     # Tooling integration: in-venv = false keeps mypy out of env_tools;
     # in-venv = true automatically switches mypy into env_tools at uv.lock version.
+    records_dir = root / "records"
+    records_dir.mkdir(parents=True, exist_ok=True)
+    record_lines = [
+        {
+            "name": "mypy",
+            "description": "",
+            "kind": "pypi",
+            "min_version": "",
+            "hosts": [],
+        },
+        {
+            "version": "2.4.1",
+            "date": "",
+            "artifacts": {},
+            "read": {
+                "platforms": ["Linux"],
+                "extractor": 1,
+                "help": "A type checker.",
+            },
+        },
+        {
+            "verb": "",
+            "help": "",
+            "wraps": False,
+            "positional": "any",
+            "lead": "",
+        },
+    ]
+    (records_dir / "mypy.jsonl").write_text(
+        "".join(json.dumps(line) + "\n" for line in record_lines),
+        encoding="utf-8",
+    )
     (root / "uv.lock").write_text(
         'version = 1\n\n[[package]]\nname = "mypy"\nversion = "2.4.1"\n',
         encoding="utf-8",
     )
     (root / "workshop.toml").write_text(
-        CONTRACT + 'extensions = ["mypy"]\n\n[toolroom]\nrequires = ["mypy"]\n'
+        CONTRACT
+        + 'extensions = ["mypy"]\n\n'
+        + '[toolroom]\nindex = "records"\nrequires = ["mypy"]\n'
     )
     monkeypatch.setattr("livery.workshop._tools.base_requirements", tuple)
     monkeypatch.setattr(
@@ -387,7 +422,7 @@ def test_in_venv_option_controls_dev_group_and_toolroom_env_mode(
     (root / "workshop.toml").write_text(
         CONTRACT
         + 'extensions = ["mypy"]\n\n'
-        + '[toolroom]\nrequires = ["mypy"]\n\n'
+        + '[toolroom]\nindex = "records"\nrequires = ["mypy"]\n\n'
         + "[phases.typecheck.mypy]\nin-venv = true\n"
     )
     assert _tools.env_tools(root, listing) == {"mypy": "2.4.1"}

@@ -7,11 +7,35 @@ the order the codec's rules list them, before any success path.
 
 from __future__ import annotations
 
+import inspect
 import math
+import sys
+from collections import OrderedDict
+from enum import IntEnum, StrEnum
 
 import pytest
 
-from livery.strongroom.cbor import MAX_DEPTH, CodecError, decode, encode
+from livery.strongroom.cbor import MAX_DEPTH, CodecError, Value, decode, encode
+
+
+class _IntSub(IntEnum):
+    ONE = 1
+
+
+class _StrSub(StrEnum):
+    A = "a"
+
+
+class _FloatSub(float):
+    pass
+
+
+class _BytesSub(bytes):
+    pass
+
+
+class _ListSub(list[object]):
+    pass
 
 
 def test_refuses_a_type_outside_the_subset() -> None:
@@ -21,9 +45,44 @@ def test_refuses_a_type_outside_the_subset() -> None:
         encode({1})  # type: ignore[arg-type]
 
 
+def test_refuses_subclasses_and_mutable_buffers_on_encode() -> None:
+    for bad, name in (
+        (_IntSub.ONE, "_IntSub"),
+        (_StrSub.A, "_StrSub"),
+        (_FloatSub(1.0), "_FloatSub"),
+        (_BytesSub(b"x"), "_BytesSub"),
+        (_ListSub([1]), "_ListSub"),
+        (OrderedDict([("a", 1)]), "OrderedDict"),
+        (bytearray(b"x"), "bytearray"),
+        (memoryview(b"x"), "memoryview"),
+    ):
+        with pytest.raises(CodecError, match=f"no canonical form for {name}"):
+            encode(bad)  # type: ignore[arg-type]
+
+
 def test_refuses_a_map_key_that_is_not_text() -> None:
     with pytest.raises(CodecError, match="map key is not a text string"):
         encode({1: "a"})  # type: ignore[dict-item]
+    with pytest.raises(CodecError, match="map key is not a text string"):
+        encode({_StrSub.A: 1})
+
+
+def test_refuses_non_bytes_input_on_decode() -> None:
+    with pytest.raises(CodecError, match="cannot decode str: expected bytes"):
+        decode("80")  # type: ignore[arg-type]
+    with pytest.raises(CodecError, match="cannot decode _BytesSub: expected bytes"):
+        decode(_BytesSub(b"\x01"))
+
+
+def test_refuses_cyclic_containers_without_recursion_error() -> None:
+    cycle_list: list[object] = []
+    cycle_list.append(cycle_list)
+    with pytest.raises(CodecError, match=f"nesting deeper than {MAX_DEPTH}"):
+        encode(cycle_list)
+    cycle_dict: dict[str, object] = {}
+    cycle_dict["a"] = cycle_dict
+    with pytest.raises(CodecError, match=f"nesting deeper than {MAX_DEPTH}"):
+        encode(cycle_dict)
 
 
 def test_refuses_a_lone_surrogate_in_text() -> None:
@@ -58,6 +117,38 @@ def test_accepts_nesting_at_the_bound() -> None:
     for _ in range(MAX_DEPTH - 1):
         nested = [nested]
     assert decode(encode(nested)) == nested
+
+
+def test_encodes_and_decodes_at_max_depth_iteratively() -> None:
+    nested_list: Value = 1
+    nested_dict: Value = 1
+    for _ in range(MAX_DEPTH):
+        nested_list = [nested_list]
+        nested_dict = {"a": nested_dict}
+    frame_depth = len(inspect.stack())
+    old_limit = sys.getrecursionlimit()
+    assert frame_depth + 40 < MAX_DEPTH
+    sys.setrecursionlimit(frame_depth + 40)
+    try:
+        raw_list = encode(nested_list)
+        decoded_list = decode(raw_list)
+        raw_dict = encode(nested_dict)
+        decoded_dict = decode(raw_dict)
+    finally:
+        sys.setrecursionlimit(old_limit)
+    assert decoded_list == nested_list
+    assert decoded_dict == nested_dict
+
+
+def test_decodes_bytearray_and_sliced_memoryview() -> None:
+    raw = encode({"a": [1, b"\x00", "x", None, False, 1.5]})
+    assert decode(bytearray(raw)) == {"a": [1, b"\x00", "x", None, False, 1.5]}
+    padded = b"XX" + raw + b"YY"
+    view = memoryview(padded)[2:-2]
+    decoded = decode(view)
+    assert isinstance(decoded, dict)
+    assert type(decoded["a"][1]) is bytes
+    assert decoded == {"a": [1, b"\x00", "x", None, False, 1.5]}
 
 
 def test_the_error_names_the_offset_of_a_bad_argument() -> None:

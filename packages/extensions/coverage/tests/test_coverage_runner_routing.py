@@ -60,7 +60,11 @@ def _make_routed_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
         (pkg / "src").mkdir(parents=True)
         (pkg / "tests").mkdir(parents=True)
         (pkg / "workshop.toml").write_text(
-            f'name = "demo-{name}"\nextensions = []\n{extra}',
+            f'name = "demo-{name}"\nextensions = ["python"]\n{extra}',
+            encoding="utf-8",
+        )
+        (pkg / "pyproject.toml").write_text(
+            f'[project]\nname = "demo-{name}"\nversion = "0.1.0"\n',
             encoding="utf-8",
         )
         (pkg / "src" / f"{name}.py").write_text(f"VAL = {name!r}\n", encoding="utf-8")
@@ -600,7 +604,11 @@ def test_combine_union_platform_neutral_multi_os_pr_and_degraded_failover(
         (pkg / "src").mkdir(parents=True)
         (pkg / "tests").mkdir(parents=True)
         (pkg / "workshop.toml").write_text(
-            f'name = "demo-{name}"\nextensions = []\n{extra}',
+            f'name = "demo-{name}"\nextensions = ["python"]\n{extra}',
+            encoding="utf-8",
+        )
+        (pkg / "pyproject.toml").write_text(
+            f'[project]\nname = "demo-{name}"\nversion = "0.1.0"\n',
             encoding="utf-8",
         )
         (pkg / "src" / f"{name}.py").write_text(f"VAL = {name!r}\n", encoding="utf-8")

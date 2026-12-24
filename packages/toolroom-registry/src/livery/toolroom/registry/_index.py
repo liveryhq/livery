@@ -64,7 +64,7 @@ IMMUTABILITY_LEDGER = "immutability.jsonl"
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
-SCHEMA = 1
+SCHEMA = 2
 """The pointer document's shape. Bumped when a reader must know."""
 
 DEFAULT_POINTER_TTL_DAYS = 30
@@ -473,15 +473,34 @@ def record_digest(path: Path) -> Digest:
 def open_index(into: Path) -> Store:
     """The index store at *into*, created on first use.
 
+    Uses `min_savings_pct=100` so packed CBOR objects stay `ENCODING_PLAIN`
+    for zero-dependency browser HTTP `Range` reads in `tools-site`.
+
     Raises:
         ManifestError: when *into* holds a store of another layout.
     """
-    from livery.strongroom import Namespace, Store
+    from livery.strongroom import Namespace, StoragePolicy, Store
 
-    namespaces = (Namespace(INDEX, "volatile"), Namespace(SURFACES, "volatile"))
-    if (into / "strongroom.json").is_file():
-        return Store.open(into, namespaces=namespaces)
-    return Store.create(into, namespaces=namespaces)
+    namespaces = (
+        Namespace(INDEX, "volatile", merge="lww", history="none"),
+        Namespace(SURFACES, "volatile", merge="lww", history="none"),
+    )
+    policy = StoragePolicy(min_savings_pct=100)
+    if (into / "strongroom.cbor").is_file():
+        return Store.open(
+            into,
+            namespaces=namespaces,
+            policy=policy,
+            auto_seal=False,
+            clock=lambda: "",
+        )
+    return Store.create(
+        into,
+        namespaces=namespaces,
+        policy=policy,
+        auto_seal=False,
+        clock=lambda: "",
+    )
 
 
 def read_pointer(into: Path) -> dict[str, Any] | None:
@@ -539,9 +558,9 @@ def _published_digests(
     index_dir: Path, pointer: Mapping[str, Any] | None
 ) -> dict[str, dict[tuple[str, str], str]]:
     """Extract ``{tool: {(version, host): sha256}}`` from an earlier published index."""
-    from livery.strongroom import Digest, MissingObject
+    from livery.strongroom import Digest, FormatError, MissingObject, cbor
 
-    if not pointer or not (index_dir / "strongroom.json").is_file():
+    if not pointer or not (index_dir / "strongroom.cbor").is_file():
         return {}
     prev_store = open_index(index_dir)
     out: dict[str, dict[tuple[str, str], str]] = {}
@@ -550,8 +569,8 @@ def _published_digests(
             continue
         try:
             digest = Digest.parse(entry["core"])
-            data = json.loads(prev_store.fetch(digest).read_bytes())
-        except (ValueError, MissingObject, OSError):
+            data = cbor.decode(prev_store.get(digest))
+        except (ValueError, FormatError, MissingObject, OSError):
             continue
         per_tool = _extract_tool_digests(data)
         if per_tool:
@@ -585,7 +604,6 @@ def _published_state_from_url(
     bootstrap: bool = False,
 ) -> tuple[dict[str, dict[tuple[str, str], str]], int]:
     """Fetch changed tools' verified digests and pointer version over HTTP(S)."""
-    import hashlib
     import urllib.error
     import urllib.request
 
@@ -648,37 +666,40 @@ def _published_state_from_url(
 
     prior_version = _pointer_version_of(pointer)
     out: dict[str, dict[tuple[str, str], str]] = {}
-    for name, entry in pointer["tools"].items():
-        if not isinstance(entry, dict) or not isinstance(entry.get("core"), str):
-            continue
-        # Unchanged record digest guarantees identical versions and artifact hashes.
-        if entry.get("record") == current_digests.get(str(name)):
-            continue
+    import tempfile
+
+    from livery.strongroom import HttpSource, MissingObject, Store, cbor
+
+    with tempfile.TemporaryDirectory() as tmp:
+        remote_store = Store.create(Path(tmp) / "remote", sources=[HttpSource(base)])
         try:
-            digest = Digest.parse(entry["core"])
-        except ValueError:
-            continue
-        obj_url = (
-            f"{base}/objects/{digest.algorithm}"
-            f"/{digest.encoded[:2]}/{digest.encoded[2:]}"
-        )
-        try:
-            obj_req = urllib.request.Request(obj_url, headers=headers)
-            with urllib.request.urlopen(obj_req, timeout=30) as response:
-                raw = response.read()
-        except (urllib.error.URLError, OSError) as error:
-            raise ValueError(
-                f"{obj_url}: could not fetch core blob ({error})"
-            ) from error
-        if hashlib.sha256(raw).hexdigest() != digest.encoded:
-            raise ValueError(f"{obj_url}: object digest mismatch")
-        try:
-            data = json.loads(raw.decode("utf-8"))
-        except ValueError:
-            continue
-        per_tool = _extract_tool_digests(data)
-        if per_tool:
-            out[str(name)] = per_tool
+            for name, entry in pointer["tools"].items():
+                if not isinstance(entry, dict) or not isinstance(
+                    entry.get("core"), str
+                ):
+                    continue
+                # Unchanged record digest guarantees identical versions and hashes.
+                if entry.get("record") == current_digests.get(str(name)):
+                    continue
+                try:
+                    digest = Digest.parse(entry["core"])
+                except ValueError:
+                    continue
+                try:
+                    raw = remote_store.get(digest)
+                except (MissingObject, OSError, ValueError) as error:
+                    raise ValueError(
+                        f"{base}/{digest}: could not fetch core blob ({error})"
+                    ) from error
+                try:
+                    data = cbor.decode(raw)
+                except ValueError:
+                    continue
+                per_tool = _extract_tool_digests(data)
+                if per_tool:
+                    out[str(name)] = per_tool
+        finally:
+            remote_store.close()
     return out, prior_version
 
 
@@ -931,6 +952,8 @@ def build(
     (into / BUILD_FILE).write_text(
         json.dumps(built_from, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
+    store.seal()
+    store.write_listing()
     return Built(
         str(into), tools, tuple(rebuilt), tuple(reused), tuple(dropped), surfaces
     )
@@ -980,8 +1003,8 @@ def _standing(into: Path) -> Built | None:
 
 
 def materialise_core(store: Store, record: Record) -> Digest:
-    """Land *record*'s core tool and version deployment data as one blob in *store*."""
-    from livery.strongroom import canonical
+    """Land *record*'s core tool and version deployment data as one CBOR blob."""
+    from livery.strongroom import cbor
 
     versions: list[dict[str, Any]] = []
     for delta in record.deltas:
@@ -1004,7 +1027,7 @@ def materialise_core(store: Store, record: Record) -> Digest:
         "tool": record.to_json(),
         "versions": versions,
     }
-    return store.put(canonical(payload))
+    return store.put(cbor.encode(payload))
 
 
 def materialise_surface(store: Store, record: Record) -> Digest | None:
@@ -1049,9 +1072,9 @@ def _deployment(record: Record, version: str, host: str) -> dict[str, Any]:
 
 
 def _blob(store: Store, name: str, value: Any) -> Entry:
-    from livery.strongroom import Entry, canonical
+    from livery.strongroom import Entry, cbor
 
-    data = canonical(value)
+    data = cbor.encode(value)
     return Entry(name, "blob", store.put(data), len(data))
 
 

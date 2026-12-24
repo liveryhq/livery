@@ -13,6 +13,7 @@ from extensions_coverage_workspace import skip_unless_installed
 from livery import git
 from livery.extensions.coverage import _floors as coverage_floors
 from livery.extensions.coverage import _format as fmt
+from livery.extensions.coverage import _leg as coverage_leg
 from livery.extensions.coverage import _marks as coverage_marks
 from livery.extensions.coverage import _pages as coverage_pages
 from livery.extensions.coverage import _parts as coverage_parts
@@ -324,6 +325,8 @@ def test_testless_python_and_cpp_packages_inherit_floor_and_astro_is_omitted(
     astro_dir = tmp_path / "packages" / "site"
     (astro_dir / "src").mkdir(parents=True)
     (astro_dir / "src" / "index.astro").write_text("<h1>hi</h1>\n", encoding="utf-8")
+    (astro_dir / "tests").mkdir(parents=True)
+    (astro_dir / "tests" / "site.test.mjs").write_text("", encoding="utf-8")
     (astro_dir / "workshop.toml").write_text(
         'extensions = ["astro"]\nname = "demo-site"\n', encoding="utf-8"
     )
@@ -339,6 +342,7 @@ def test_testless_python_and_cpp_packages_inherit_floor_and_astro_is_omitted(
     assert coverage_parts.is_measurable_package(testless_py) is True
     assert coverage_parts.is_measurable_package(testless_cpp) is True
     assert coverage_parts.is_measurable_package(astro) is False
+    assert coverage_leg.suites_of((astro,)) == ()
     # Exercise composed-extension fallback in is_cpp_package and root-less guard.
     assert (
         coverage_parts.is_cpp_package(

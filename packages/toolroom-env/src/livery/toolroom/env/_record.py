@@ -42,8 +42,19 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from livery.strongroom import Digest, canonical, digest_of
+from livery.strongroom import Digest, digest_of
 from livery.toolroom.tools import version_tuple
+
+
+def _canonical_json(value: Any) -> bytes:
+    return json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+
 
 PLATFORMS = ("windows", "macos", "linux")
 """The operating systems a record may name."""
@@ -374,7 +385,7 @@ class Component:
 
 def _components_digest(components: tuple[Component, ...]) -> str:
     """Composite lowercase SHA-256 over canonical JSON of *components*."""
-    return digest_of(canonical([comp.to_json() for comp in components])).encoded
+    return digest_of(_canonical_json([comp.to_json() for comp in components])).encoded
 
 
 @dataclass(frozen=True)
@@ -570,7 +581,7 @@ class Deployment:
 
     def digest(self) -> Digest:
         """The deployment's name: the digest of its canonical JSON."""
-        return digest_of(canonical(self.to_json()))
+        return digest_of(_canonical_json(self.to_json()))
 
 
 _REQUIRED_DEPLOYMENT_KEYS = (

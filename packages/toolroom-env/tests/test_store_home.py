@@ -13,7 +13,7 @@ from livery.toolroom.env import TOOLS, URLS, Home
 def test_a_home_whose_store_is_another_layout_is_refused(tmp_path: Path) -> None:
     home = Home(tmp_path / "home")
     home.store.mkdir(parents=True)
-    (home.store / "strongroom.json").write_text('{"layout": 99}')
+    (home.store / "strongroom.cbor").write_bytes(b"\xa1flayout\x18\x63")
     with pytest.raises(ManifestError):
         home.open_store()
 
@@ -27,7 +27,7 @@ def test_the_home_lays_out_its_directories_and_opens_its_store_twice(
     assert home.uv == home.root / "uv" and home.npm == home.root / "npm"
     assert home.dotnet == home.root / "dotnet"
     first = home.open_store()
-    assert (home.store / "strongroom.json").is_file()
+    assert (home.store / "strongroom.cbor").is_file()
     assert set(first.namespaces) >= {TOOLS, URLS}
     assert first.namespaces[TOOLS].mutation == "volatile"
     assert first.namespaces[URLS].mutation == "volatile"

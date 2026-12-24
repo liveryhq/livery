@@ -23,12 +23,14 @@ except CodecError as error:
     print(error)  # not the shortest form: 1 in 1 bytes at offset 0
 ```
 
-`encode` takes an integer within 64 bits, a float, `bytes`, `str`, a
-`list`, a `dict` with `str` keys, a `bool` or `None`, nested at most
-`MAX_DEPTH` deep, and raises `CodecError` for anything else. `decode`
-returns the same Python types and raises `CodecError` for any input
-that is not a deterministic encoding, naming the rule and, where it
-helps, the offset.
+`encode` takes an exact `int` within 64 bits, `float`, `bytes`, `str`,
+`list`, `dict` with exact `str` keys, `bool`, or `None`, nested at most
+`MAX_DEPTH` deep. It uses an explicit stack and raises `CodecError` for
+anything else, including subclasses and mutable buffers (`bytearray`,
+`memoryview`). `decode` accepts `bytes`, `bytearray`, or `memoryview`,
+returns plain immutable Python values, and raises `CodecError` for any
+input that is not a deterministic encoding, naming the rule and, where
+it helps, the offset.
 
 ## The subset
 

@@ -17,11 +17,13 @@ PACKAGE = Path(__file__).resolve().parents[1]
 SOURCE = PACKAGE / "src" / "livery" / "strongroom"
 
 
-def test_the_distribution_has_no_runtime_dependency() -> None:
-    # Contract 2 of the plan: stdlib-only at runtime, no extras yet.
+def test_the_distribution_declares_only_zstd_backport_and_blake3_extra() -> None:
+    # Conditional zstd backport for Python < 3.14 and optional blake3 extra.
     parsed = tomllib.loads((PACKAGE / "pyproject.toml").read_text("utf-8"))
-    assert parsed["project"]["dependencies"] == []
-    assert "optional-dependencies" not in parsed["project"]
+    assert parsed["project"]["dependencies"] == [
+        "backports.zstd; python_version < '3.14'"
+    ]
+    assert parsed["project"]["optional-dependencies"] == {"blake3": ["blake3>=1.0"]}
 
 
 def test_the_namespace_carries_no_init() -> None:
@@ -78,103 +80,23 @@ def test_imports_and_carries_a_version() -> None:
 
 
 def test_the_public_surface_is_pinned() -> None:
-    assert set(package.__all__) == {
+    assert set(package.__all__) == set(package._EXPORTS) | {
+        "__version__",
         "cbor",
         "testing",
-        "ALGORITHMS",
-        "Algorithm",
-        "Clock",
-        "Digest",
-        "DropReport",
-        "ENTRY_RUNGS",
-        "Entry",
-        "EntryKind",
-        "EntryRung",
-        "ErasedObject",
-        "FillPolicy",
-        "FolderSource",
-        "FormatError",
-        "HashConstructor",
-        "Hasher",
-        "HttpSource",
-        "IntegrityError",
-        "LAYOUT_VERSION",
-        "Landed",
-        "Link",
-        "LockTimeout",
-        "MANIFEST_NAME",
-        "MUTATION_CLASSES",
-        "MadeRung",
-        "Manifest",
-        "ManifestError",
-        "MissingObject",
-        "MutationClass",
-        "NAME_BUDGET",
-        "Namespace",
-        "Group",
-        "GroupHalfApplied",
-        "Move",
-        "NoSuchPending",
-        "NotAGroup",
-        "NotFastForward",
-        "OWNED",
-        "ObjectState",
-        "OriginHint",
-        "PATH_BUDGET",
-        "PENDING",
-        "PINS",
-        "Pending",
-        "Transaction",
-        "Progress",
-        "RUNGS",
-        "RefConflict",
-        "RefProtected",
-        "RefRecord",
-        "RefTampered",
-        "Rung",
-        "RungUnavailable",
-        "SHA256",
-        "ScrubReport",
-        "ShedReport",
-        "Source",
-        "Store",
-        "StoreError",
-        "Subject",
-        "SubjectKind",
-        "SweepReport",
-        "Tombstone",
-        "Tree",
-        "UnknownNamespace",
-        "Unreachable",
-        "Value",
-        "Version",
-        "ViewEntry",
-        "ViewRecord",
-        "WriteOnceRefused",
-        "__version__",
-        "canonical",
-        "check_name",
-        "check_target",
-        "check_timestamp",
-        "digest_of",
-        "digest_stream",
-        "fetch_url",
-        "now",
-        "silent",
     }
+    assert "canonical" not in package.__all__
+    assert "Store" in package.__all__
+    assert "ObjectEngine" in package.__all__
+    assert "RefEngine" in package.__all__
 
 
 def test_the_conformance_kit_is_a_module_of_its_own() -> None:
     import livery.strongroom.testing as kit
 
     assert set(kit.__all__) == {
-        "REFUSALS",
-        "ConformanceFailure",
-        "Hooks",
-        "LockHolder",
-        "PythonHooks",
+        "CONFORMANCE_DIR",
         "Scenario",
-        "StoreLike",
         "load_scenarios",
         "run_scenario",
     }

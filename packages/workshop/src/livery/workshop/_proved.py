@@ -1141,13 +1141,23 @@ def put_proved_part(
     row_key: str,
     payload: Mapping[str, Any],
     message: str = "",
+    local: bool = False,
 ) -> str:
     """Store an opaque *payload* for *extension* under *unit* and *row_key*.
 
-    The proved record keeps the payload untouched and does not inspect its
-    schema or keys. Returns ``""`` on success or an error description.
+    When *local* is true and *extension* is ``"coverage"``, writes into the
+    local strongroom v2 `CoverageStore` under `.workshop/strongroom/` without
+    touching `.git/`. Returns ``""`` on success or an error description.
     """
     from livery.workshop._ci_context import run_context, state_store
+
+    if local and extension == "coverage":
+        if not unit or not row_key:
+            return "refusing: unit and row key are required"
+        from livery.workshop._local_strongroom import CoverageStore
+
+        CoverageStore.for_checkout(root).put_part(unit, row_key, payload)
+        return ""
 
     active_run = run_context()
     if active_run is not None and active_run.is_fork_pr:
@@ -1183,13 +1193,21 @@ def read_proved_part(
     leg: str,
     unit: str,
     row_key: str,
+    local: bool = False,
 ) -> dict[str, Any] | None:
     """Read an opaque payload stored by `put_proved_part` for *unit* at *row_key*.
 
-    Returns ``None`` when no part exists, the ref cannot be read, or the
-    stored key does not match *row_key*.
+    When *local* is true and *extension* is ``"coverage"``, reads from the
+    local strongroom v2 `CoverageStore` under `.workshop/strongroom/`.
     """
     from livery.workshop._ci_context import state_store
+
+    if local and extension == "coverage":
+        if not unit or not row_key:
+            return None
+        from livery.workshop._local_strongroom import CoverageStore
+
+        return CoverageStore.for_checkout(root).get_part(unit, row_key=row_key)
 
     if not extension or not base or not leg or not unit or not row_key:
         return None
@@ -1778,6 +1796,10 @@ def write_observations(
     """Write *observations* to the proved store preserving untouched blob OIDs."""
     if not observations:
         return ""
+    if local and store is None:
+        from livery.workshop._local_strongroom import ProofStore
+
+        return ProofStore.for_checkout(root).write_observations(observations, keep=keep)
     from livery.workshop._ci_context import state_store
 
     target_store = state_store(root) if store is None else store
@@ -2031,6 +2053,25 @@ def item_read_details(
             return (), why
     if not matched:
         _scan_series("local", "local", LOCAL)
+    if not matched and store is None:
+        from livery.workshop._local_strongroom import ProofStore
+
+        local_rows, local_blobs = ProofStore.for_checkout(root).read_rows_with_blobs()
+        for unit_row in local_rows:
+            if unit_row.target != normalized and unit_row.unit != normalized:
+                continue
+            for entry in unit_row.entries:
+                decoded = None
+                if entry.read_set:
+                    text = local_blobs.get(read_set_blob_name(entry.read_set))
+                    if text is not None:
+                        try:
+                            blob_data = json.loads(text)
+                        except ValueError:
+                            blob_data = None
+                        if isinstance(blob_data, Mapping):
+                            decoded = ItemReadSet.from_dict(blob_data)
+                matched.append(("local", "local", unit_row, entry, decoded))
     matched.sort(key=lambda rec: (rec[3].when, rec[0], rec[1]), reverse=True)
     return tuple(matched), ""
 
@@ -2046,6 +2087,11 @@ def read_unit_rows(
     """Read all proved unit rows from one series; ``(rows, reason)``."""
     from livery.workshop._ci_context import state_store
 
+    if local and store is None:
+        from livery.workshop._local_strongroom import ProofStore
+
+        return ProofStore.for_checkout(root).read_unit_rows(), ""
+
     target_store = state_store(root) if store is None else store
     series = LOCAL if local else FAMILY.series(base, leg)
     found = series.rows(
@@ -2053,7 +2099,18 @@ def read_unit_rows(
     )
     if found.failed:
         return (), found.reason
-    return tuple(UnitRow.from_dict(row.data) for row in found.rows), ""
+    out = [UnitRow.from_dict(row.data) for row in found.rows]
+    if local:
+        from livery.strongroom import MANIFEST_NAME
+        from livery.workshop._local_strongroom import (
+            ProofStore,
+            resolve_local_strongroom,
+        )
+
+        pool_dir, _slug = resolve_local_strongroom(root)
+        if (pool_dir / MANIFEST_NAME).is_file():
+            out.extend(ProofStore.for_checkout(root).read_unit_rows(warm_seed=False))
+    return tuple(out), ""
 
 
 @dataclass(frozen=True)
@@ -2787,25 +2844,43 @@ def lookup_proved_rows(
         return grouped, ""
 
     # Desk: local rows first, then mirrored proved/main/* refs matching platform.
-    local_rows, local_reason = read_unit_rows(root, local=True, store=target_store)
+    local_rows, local_reason = read_unit_rows(root, local=True, store=store)
     if not local_reason:
         _collect(local_rows)
-    main_keys = FAMILY.listed(target_store, MAIN)
+
+    def _read_main_rows() -> tuple[Sequence[tuple[str, ...]] | None, str]:
+        try:
+            main_keys: Sequence[tuple[str, ...]] | None = FAMILY.listed(
+                target_store, MAIN
+            )
+        except (OSError, git.GitError):
+            return (() if local_rows else None), ""
+        if main_keys is None:
+            return None, ""
+        for key in main_keys:
+            found = FAMILY.at(*key).rows(
+                target_store, only=lambda name: not name.startswith(READS_PREFIX)
+            )
+            if found.failed:
+                return main_keys, found.reason
+            for raw in found.rows:
+                row = UnitRow.from_dict(raw.data)
+                if any(
+                    _entry_platform(entry, row).matches(platform, exact_image=False)
+                    for entry in row.entries
+                ) or row.platform.matches(platform, exact_image=False):
+                    grouped.setdefault(row.unit, []).append(row)
+        return main_keys, ""
+
+    with git.remote_snapshot(target_store, quarantine=True):
+        main_keys, read_reason = _read_main_rows()
+    if main_keys is None and not read_reason:
+        with git.fetched_snapshot(target_store):
+            main_keys, read_reason = _read_main_rows()
+    if read_reason:
+        return grouped, read_reason
     if main_keys is None:
         return grouped, "proved mirror unavailable"
-    for key in main_keys:
-        found = FAMILY.at(*key).rows(
-            target_store, only=lambda name: not name.startswith(READS_PREFIX)
-        )
-        if found.failed:
-            return grouped, found.reason
-        for raw in found.rows:
-            row = UnitRow.from_dict(raw.data)
-            if any(
-                _entry_platform(entry, row).matches(platform, exact_image=False)
-                for entry in row.entries
-            ) or row.platform.matches(platform, exact_image=False):
-                grouped.setdefault(row.unit, []).append(row)
     return grouped, ""
 
 
@@ -2846,32 +2921,50 @@ def lookup_proved_rows_for_decision(
         target_store = state_store(root) if store is None else store
         primary: dict[str, list[UnitRow]] = {}
         branch_rows: dict[str, list[tuple[str, UnitRow]]] = {}
-        local_rows, local_reason = read_unit_rows(root, local=True, store=target_store)
+        local_rows, local_reason = read_unit_rows(root, local=True, store=store)
         if not local_reason:
             for row in local_rows:
                 branch_rows.setdefault(row.unit, []).append((LOCAL.name, row))
-        main_keys = FAMILY.listed(target_store, MAIN)
+        pi_steps = set(platform_independent_steps)
+
+        def _read_main_rows() -> tuple[Sequence[tuple[str, ...]] | None, str]:
+            try:
+                main_keys: Sequence[tuple[str, ...]] | None = FAMILY.listed(
+                    target_store, MAIN
+                )
+            except (OSError, git.GitError):
+                return (() if local_rows else None), ""
+            if main_keys is None:
+                return None, ""
+            for key in main_keys:
+                found = FAMILY.at(*key).rows(
+                    target_store, only=lambda name: not name.startswith(READS_PREFIX)
+                )
+                if found.failed:
+                    return main_keys, found.reason
+                for raw in found.rows:
+                    row = UnitRow.from_dict(raw.data)
+                    ignore_os = row.step in pi_steps
+                    if any(
+                        _entry_platform(entry, row).matches(
+                            platform, exact_image=False, ignore_os=ignore_os
+                        )
+                        for entry in row.entries
+                    ) or row.platform.matches(
+                        platform, exact_image=False, ignore_os=ignore_os
+                    ):
+                        primary.setdefault(row.unit, []).append(row)
+            return main_keys, ""
+
+        with git.remote_snapshot(target_store, quarantine=True):
+            main_keys, read_reason = _read_main_rows()
+        if main_keys is None and not read_reason:
+            with git.fetched_snapshot(target_store):
+                main_keys, read_reason = _read_main_rows()
+        if read_reason:
+            return primary, branch_rows, read_reason
         if main_keys is None:
             return primary, branch_rows, "proved mirror unavailable"
-        pi_steps = set(platform_independent_steps)
-        for key in main_keys:
-            found = FAMILY.at(*key).rows(
-                target_store, only=lambda name: not name.startswith(READS_PREFIX)
-            )
-            if found.failed:
-                return primary, branch_rows, found.reason
-            for raw in found.rows:
-                row = UnitRow.from_dict(raw.data)
-                ignore_os = row.step in pi_steps
-                if any(
-                    _entry_platform(entry, row).matches(
-                        platform, exact_image=False, ignore_os=ignore_os
-                    )
-                    for entry in row.entries
-                ) or row.platform.matches(
-                    platform, exact_image=False, ignore_os=ignore_os
-                ):
-                    primary.setdefault(row.unit, []).append(row)
         return primary, branch_rows, ""
 
     if run.is_fork_pr or leg_base(run) != MAIN:
@@ -6234,9 +6327,24 @@ def affected_recorded_items(
     def _scan() -> tuple[dict[str, tuple[str, ...]], str]:
         hits: dict[str, set[str]] = {}
         if local:
-            local_found = LOCAL.rows(target_store)
-            if not local_found.failed and local_found.rows:
-                _scan_rows(local_found, hits)
+            if store is None:
+                from livery.workshop._local_strongroom import ProofStore
+
+                sr_rows, sr_blobs = ProofStore.for_checkout(root).read_rows_with_blobs()
+                if sr_rows:
+                    _scan_rows(
+                        git.Rows(
+                            rows=tuple(
+                                git.Row(name=r.unit, data=r.to_dict()) for r in sr_rows
+                            ),
+                            blobs=sr_blobs,
+                        ),
+                        hits,
+                    )
+            else:
+                local_found = LOCAL.rows(target_store)
+                if not local_found.failed and local_found.rows:
+                    _scan_rows(local_found, hits)
         series_keys: list[tuple[str, str]] = []
         if legs:
             for base in bases:
@@ -6271,9 +6379,14 @@ def affected_recorded_items(
         )
         with (
             contextlib.suppress(git.GitError),
-            git.remote_snapshot(target_store, fetch=prefixes),
+            git.remote_snapshot(target_store, fetch=prefixes, quarantine=True),
         ):
             return _scan()
+    with (
+        contextlib.suppress(git.GitError),
+        git.remote_snapshot(target_store, quarantine=True),
+    ):
+        return _scan()
     return _scan()
 
 
@@ -7382,6 +7495,42 @@ def sweep_proved_store(
             merge=_make_rewrite(drop),
         )
 
+    if store is None:
+        from livery.strongroom import MANIFEST_NAME
+        from livery.workshop._local_strongroom import (
+            ProofStore,
+            resolve_local_strongroom,
+        )
+
+        pool_dir, _slug = resolve_local_strongroom(root)
+        if (pool_dir / MANIFEST_NAME).is_file():
+            proof_store = ProofStore.for_checkout(root)
+            drop_units: set[str] = set()
+            prune_missing = (root / "workshop.toml").is_file()
+            prune_off = bool(ws_suites)
+            for row in proof_store.read_unit_rows(warm_seed=False):
+                item_rel = row.unit.partition("@")[2] if row.unit else ""
+                if (
+                    prune_missing
+                    and item_rel
+                    and item_rel.endswith(".py")
+                    and not (root / item_rel).is_file()
+                ):
+                    drop_units.add(row.unit)
+                elif prune_off and item_rel and ws_suites:
+                    owner = _owning_package(item_rel, ws_suites)
+                    if owner is not None and owner.test_selection == "off":
+                        drop_units.add(row.unit)
+            n_units, n_reads = proof_store.prune(drop_units=drop_units, dry_run=dry_run)
+            if n_units:
+                lines.append(
+                    f"  {proof_store.namespace}: {verb} {n_units} stale row(s)"
+                )
+            if n_reads:
+                lines.append(
+                    f"  {proof_store.namespace}: {verb} {n_reads}"
+                    " unreferenced read-set(s)"
+                )
     local_op = _orphan_reads_op(
         LOCAL,
         prune_missing_items=(root / "workshop.toml").is_file(),

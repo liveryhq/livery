@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -34,7 +35,16 @@ from typing import Any
 from nacl import bindings as _nacl
 from nacl import exceptions as _nacl_exc
 
-from livery.strongroom import canonical
+
+def _canonical_json(value: Any) -> bytes:
+    return json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+
 
 KEY_PREFIX = "ed25519:"
 """Prefix identifying a raw Ed25519 public key string."""
@@ -551,7 +561,7 @@ def generate_keypair() -> tuple[bytes, str]:
 
 def _canonical_unsigned(document: Mapping[str, Any]) -> bytes:
     unsigned = {k: v for k, v in document.items() if k != "signatures"}
-    return canonical(unsigned)
+    return _canonical_json(unsigned)
 
 
 def sign_document(document: Mapping[str, Any], seed: bytes) -> dict[str, Any]:

@@ -1604,6 +1604,7 @@ def _deploy_package_watch_globs(root: Path, pkg_path: str) -> tuple[str, ...]:
             "build",
             "target",
             "node_modules",
+            "htmlcov",
             "__pycache__",
             "CHANGELOG.md",
         ):

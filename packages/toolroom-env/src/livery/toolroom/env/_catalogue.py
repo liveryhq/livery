@@ -29,6 +29,7 @@ from livery.strongroom import (
     Digest,
     Entry,
     FolderSource,
+    FormatError,
     HttpSource,
     LockTimeout,
     MissingObject,
@@ -36,7 +37,7 @@ from livery.strongroom import (
     StoreError,
     Tree,
     Unreachable,
-    canonical,
+    cbor,
     digest_of,
 )
 from livery.strongroom import Store as ObjectStore
@@ -67,7 +68,7 @@ from livery.toolroom.env._signing import (
 POINTER = "pointer.json"
 """The pointer document at an index's root, naming each tool's core and surface."""
 
-POINTER_SCHEMA = 1
+POINTER_SCHEMA = 2
 """The pointer document's shape this reader understands."""
 
 BUILD_FILE = "build.json"
@@ -570,13 +571,13 @@ class _LazyTools(Mapping[str, Listed]):
         where = f"{self._source} {name}"
         try:
             digest = Digest.parse(entry["core"])
-        except ValueError as error:
+        except (ValueError, FormatError) as error:
             raise CatalogueError(f"{where}: invalid core digest ({error})") from None
         try:
             raw = _read_object(
                 self._store, digest, retry_http=self.retry_http, skips=self.skips
             )
-            data = json.loads(raw)
+            data = cbor.decode(raw)
         except Exception as error:
             if isinstance(error, MissingObject) and self.refresh(name):
                 return self._load(name)
@@ -605,7 +606,7 @@ class _LazyTools(Mapping[str, Listed]):
             return {}
         try:
             digest = Digest.parse(surface_raw)
-        except ValueError as error:
+        except (ValueError, FormatError) as error:
             raise CatalogueError(f"{where}: invalid surface digest ({error})") from None
         tree = _tree(
             self._store,
@@ -664,7 +665,7 @@ class _LazyTools(Mapping[str, Listed]):
         if not isinstance(seen, Entry) or not isinstance(surface, Entry):
             raise CatalogueError(f"{where}: the version was never read")
         try:
-            about = json.loads(
+            about = cbor.decode(
                 _read_object(
                     self._store,
                     seen.digest,
@@ -672,7 +673,7 @@ class _LazyTools(Mapping[str, Listed]):
                     skips=self.skips,
                 )
             )
-            verbs = json.loads(
+            verbs = cbor.decode(
                 _read_object(
                     self._store,
                     surface.digest,
@@ -757,7 +758,16 @@ def source_mark(source: str) -> str:
     """One-digest fingerprint of *source* (records tree or index pointer)."""
     if is_records(source):
         return tree_fingerprint([source])
-    return str(digest_of(canonical(read_pointer(source))))
+    return str(
+        digest_of(
+            json.dumps(
+                read_pointer(source),
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")
+        )
+    )
 
 
 def index_source(table: Mapping[str, object], root: Path) -> str:

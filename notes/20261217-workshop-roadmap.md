@@ -31,9 +31,10 @@ layer. Detailed execution plans live beside this roadmap:
 - Rust support (designed and re-validated 2026-12-17, zero open items;
   Phases 1b and 9 unblocked now, Phases 2+ paired with toolchain engine):
   `notes/20261013-adding-rust-support.md`
-- Strongroom redesign and data lineage / fabric design (designed,
+- Strongroom redesign and data lineage / fabric design (active v2 plan,
   pre-implementation): `notes/20260925-strongroom-redesign.md`,
-  `notes/20260925-strongroom-redesign-plan.md`,
+  `notes/20261224-strongroom-v2-plan.md` (superseding Phases 2 to 11 of
+  `notes/20260925-strongroom-redesign-plan.md`),
   `notes/20260927-data-lineage-and-audit-evidence.md`
 - Repository dependency graph and `Footprint` v2 rework (in progress;
   Phases 1 to 3 landed, Phases 4 to 7 remaining):
@@ -351,9 +352,10 @@ release, and cryptographic audit/ML lineage under one layer
 
 **Deliverables:**
 - **Strongroom format freeze:** execute
-  `notes/20260925-strongroom-redesign-plan.md` (deterministic CBOR
-  codec, SHA-256 default and BLAKE3 sliceable address spaces, pack and
-  plain-file tiers, reachability pins, and optional HTTP/S3/R2 remote
+  `notes/20261224-strongroom-v2-plan.md` (deterministic CBOR codec, 4-byte
+  structured format tags, SHA-256 default and BLAKE3 sliceable address
+  spaces, SQLite-free packs and `midx`, first-class `ProllyMap`, unified
+  `Recipe`, retention/merge/durability policies, and optional HTTP/S3/R2 remote
   tiers).
 - **`livery-fabric` call evaluator and derivation store:**
   - `derivations/<call key>` mapping content-addressed input closures

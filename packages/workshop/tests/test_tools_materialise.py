@@ -1070,7 +1070,7 @@ def test_an_index_is_read_once_per_process_until_its_pointer_moves(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One read of the pointer serves the process until the pointer moves."""
-    from livery.strongroom import canonical
+    from livery.strongroom import cbor
     from livery.toolroom.env import POINTER, _catalogue
 
     root = tmp_path / "ws"
@@ -1093,7 +1093,7 @@ def test_an_index_is_read_once_per_process_until_its_pointer_moves(
     index = root / "index"
     store = ObjectStore.create(index)
     record = Record("ruff", kind="pypi", deltas=_read("1.0.0"))
-    core_bytes = canonical(
+    core_bytes = cbor.encode(
         {
             "tool": record.to_json(),
             "versions": [{"version": "1.0.0", "date": ""}],
@@ -1102,7 +1102,7 @@ def test_an_index_is_read_once_per_process_until_its_pointer_moves(
     (index / POINTER).write_text(
         json.dumps(
             {
-                "schema": 1,
+                "schema": 2,
                 "tools": {"ruff": {"core": str(store.put(core_bytes)), "record": "x"}},
             }
         )
@@ -1137,7 +1137,7 @@ def test_workshop_enforces_index_key_for_local_and_http_indexes(
 ) -> None:
     """`fm` honours `[toolroom] index-key` for local and self-hosted HTTP indexes."""
     from livery.footman import Failed
-    from livery.strongroom import canonical
+    from livery.strongroom import cbor
     from livery.toolroom.env import (
         POINTER,
         _engine,
@@ -1165,14 +1165,14 @@ def test_workshop_enforces_index_key_for_local_and_http_indexes(
     index = root / "index"
     store = ObjectStore.create(index)
     record = Record("ruff", kind="pypi", deltas=_read("1.0.0"))
-    core_bytes = canonical(
+    core_bytes = cbor.encode(
         {
             "tool": record.to_json(),
             "versions": [{"version": "1.0.0", "date": ""}],
         }
     )
     unsigned_pointer = {
-        "schema": 1,
+        "schema": 2,
         "tools": {"ruff": {"core": str(store.put(core_bytes)), "record": "x"}},
     }
     (index / POINTER).write_text(json.dumps(unsigned_pointer), encoding="utf-8")

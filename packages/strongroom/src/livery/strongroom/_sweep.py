@@ -1,0 +1,300 @@
+"""Zero-leaf-read mark-and-sweep garbage collector with writer-epoch protection."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+
+from livery.strongroom._backends._local import read_bytes_retry, unlink_atomic
+from livery.strongroom._errors import MissingObject
+from livery.strongroom._formats._annotation import Annotation
+from livery.strongroom._formats._midx import LOOSE_PACK_ID
+from livery.strongroom._formats._prolly import (
+    SCHEMA_DIRECTORY,
+    SCHEMA_REFS,
+    ProllyInternal,
+    ProllyLeaf,
+    decode_prolly_node,
+)
+from livery.strongroom._formats._recipe import (
+    ChunkSeg,
+    Recipe,
+    SliceSeg,
+    SpanSeg,
+)
+from livery.strongroom._formats._records import PrunedCut, WriterLease
+from livery.strongroom._formats._tree import (
+    KIND_BLOB,
+    KIND_CONFLICT,
+    KIND_EXECUTABLE,
+    KIND_LARGE_DIR,
+    KIND_TREE,
+    KIND_VERSION,
+    SIZED_KINDS,
+    Tree,
+    TreeEntry,
+)
+from livery.strongroom._formats._version import Version
+from livery.strongroom._objects import KIND_HINT_STRUCTURED, ObjectEngine
+from livery.strongroom._refs import RefEngine
+from livery.strongroom._store import _PID_ALIVE
+
+
+@dataclass(frozen=True)
+class SweepResult:
+    """Summary counters returned by `sweep`."""
+
+    reachable_objects: int
+    deleted_loose: int
+    deleted_packs: int
+    bytes_reclaimed: int
+
+
+def _active_epoch_cutoff(engine: ObjectEngine, *, grace_ns: int) -> int:
+    writers_dir = engine.root / "index" / "writers"
+    now_ns = time.time_ns()
+    oldest = now_ns
+    if writers_dir.exists():
+        for path in sorted(writers_dir.glob("*.cbor")):
+            try:
+                lease = WriterLease.decode(read_bytes_retry(path))
+            except Exception:
+                continue
+            if not _PID_ALIVE(lease.pid):
+                unlink_atomic(path, missing_ok=True)
+                continue
+            oldest = min(oldest, lease.epoch_ns)
+    return oldest - grace_ns
+
+
+def _load_pruned_cuts(engine: ObjectEngine) -> set[bytes]:
+    pruned_dir = engine.root / "index" / "pruned"
+    cuts: set[bytes] = set()
+    if pruned_dir.exists():
+        for path in sorted(pruned_dir.glob("*.cbor")):
+            cut = PrunedCut.decode(read_bytes_retry(path))
+            cuts.add(cut.version_digest)
+    return cuts
+
+
+def sweep(
+    engine: ObjectEngine,
+    refs: RefEngine,
+    *,
+    grace_ns: int = 0,
+) -> SweepResult:
+    """Mark live objects from namespace heads and reclaim dead unrooted files.
+
+    Structured nodes (`SRV1`, `SRT1`, `SRP1`, `SRR1`, `SRA1`) are traversed;
+    leaf blobs (`kind_hint == 0`) are marked directly in a dense `midx`-ordinal
+    bitset without ever reading their bytes. Missing reachable structured nodes
+    fail closed before any deletion occurs.
+    """
+    engine.seal()
+    midx = engine._midx
+    if midx is None:
+        midx = engine.rebuild_index()
+    cutoff_ns = _active_epoch_cutoff(engine, grace_ns=grace_ns)
+    pruned = _load_pruned_cuts(engine)
+
+    bitset = bytearray((len(midx.digests) + 7) // 8)
+    marked_extra: set[bytes] = set()
+    seen_structured: set[bytes] = set()
+
+    def _mark(digest: bytes) -> bool:
+        ordinal = midx.ordinal(digest)
+        if ordinal is not None:
+            byte_i = ordinal >> 3
+            bit = 1 << (ordinal & 7)
+            if bitset[byte_i] & bit:
+                return False
+            bitset[byte_i] |= bit
+            return True
+        if digest in marked_extra:
+            return False
+        marked_extra.add(digest)
+        return True
+
+    def _is_marked(digest: bytes) -> bool:
+        ordinal = midx.ordinal(digest)
+        if ordinal is not None:
+            return bool(bitset[ordinal >> 3] & (1 << (ordinal & 7)))
+        return digest in marked_extra
+
+    def _is_structured_hint(digest: bytes) -> bool:
+        rec = midx.lookup(digest)
+        if rec is None:
+            return False
+        return rec.kind_hint == KIND_HINT_STRUCTURED
+
+    work: list[tuple[bytes, str]] = []
+    seen_heads: set[bytes] = set()
+    for ns in sorted(refs.namespaces):
+        head = refs.head_version_digest(ns)
+        if head is not None and head not in seen_heads:
+            seen_heads.add(head)
+            work.append((head, "version"))
+    refs_dir = engine.root / "refs"
+    if refs_dir.is_dir():
+        for head_file in sorted(refs_dir.iterdir(), key=lambda p: p.name):
+            if (
+                not head_file.is_file()
+                or head_file.name.startswith(".")
+                or head_file.name.endswith(".lock")
+            ):
+                continue
+            try:
+                text = read_bytes_retry(head_file).decode("ascii").strip()
+                head = bytes.fromhex(text)
+            except (OSError, UnicodeDecodeError, ValueError):
+                continue
+            if len(head) == 32 and head not in seen_heads:
+                seen_heads.add(head)
+                work.append((head, "version"))
+
+    while work:
+        digest, kind = work.pop()
+        if kind == "version" and digest in pruned:
+            continue
+        _mark(digest)
+        if digest in seen_structured:
+            continue
+        if kind == "blob_maybe_structured" and not _is_structured_hint(digest):
+            continue
+        seen_structured.add(digest)
+        # Fail closed if any reachable structured object is missing locally.
+        data = engine.get(digest)
+        if kind == "version":
+            ver = Version.decode(data)
+            work.append((ver.tree, "any_node"))
+            for parent in ver.parents:
+                if parent not in pruned:
+                    work.append((parent, "version"))
+            for att_d in ver.attachments.values():
+                work.append((att_d, "blob_maybe_structured"))
+            if ver.receipt is not None:
+                work.append((ver.receipt, "blob_maybe_structured"))
+        elif kind == "any_node":
+            if data.startswith(b"\x84\x44SRT1"):
+                tree = Tree.decode(data)
+                for entry in tree.entries:
+                    _enqueue_entry(entry, work)
+            elif data.startswith(b"\x84\x44SRP1"):
+                node = decode_prolly_node(data)
+                if isinstance(node, ProllyInternal):
+                    for child in node.children:
+                        work.append((child.child, "any_node"))
+                else:
+                    assert isinstance(node, ProllyLeaf)
+                    if node.schema_id == SCHEMA_DIRECTORY:
+                        for k_bytes, v_raw in node.entries:
+                            entry = TreeEntry.from_prolly_entry(k_bytes, v_raw)
+                            _enqueue_entry(entry, work)
+                    elif node.schema_id == SCHEMA_REFS:
+                        for _k, v_raw in node.entries:
+                            if type(v_raw) is bytes:
+                                work.append((v_raw, "any_node"))
+                            elif type(v_raw) is list:
+                                for item in v_raw:
+                                    if type(item) is bytes:
+                                        work.append((item, "any_node"))
+            elif data.startswith(b"\x86\x44SRV1"):
+                ver = Version.decode(data)
+                work.append((ver.tree, "any_node"))
+                for parent in ver.parents:
+                    if parent not in pruned:
+                        work.append((parent, "version"))
+                for att_d in ver.attachments.values():
+                    work.append((att_d, "blob_maybe_structured"))
+                if ver.receipt is not None:
+                    work.append((ver.receipt, "blob_maybe_structured"))
+            elif data.startswith(b"\x84\x44SRR1"):
+                recipe = Recipe.decode(data)
+                for seg in recipe.segments:
+                    if isinstance(seg, (ChunkSeg, SliceSeg)):
+                        _mark(seg.digest)
+                    elif isinstance(seg, SpanSeg):
+                        work.append((seg.digest, "any_node"))
+            elif data.startswith(b"\x83\x44SRA1"):
+                ann = Annotation.decode(data)
+                work.append((ann.target, "any_node"))
+        else:
+            # kind == "blob_maybe_structured" with kind_hint == KIND_HINT_STRUCTURED
+            work.append((digest, "any_node"))
+            seen_structured.discard(digest)
+
+    # Reclaim unmarked loose files older than active writer epoch cutoff.
+    deleted_loose = 0
+    deleted_packs = 0
+    bytes_reclaimed = 0
+    for rec in list(midx.iter_entries()):
+        if rec.pack_id == LOOSE_PACK_ID and not _is_marked(rec.digest):
+            path = engine._loose_path(rec.digest)
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue
+            if info.st_mtime_ns < cutoff_ns:
+                unlink_atomic(path, missing_ok=True)
+                unlink_atomic(
+                    engine._outboards_dir / f"{rec.digest.hex()}.bao",
+                    missing_ok=True,
+                )
+                deleted_loose += 1
+                bytes_reclaimed += info.st_size
+
+    # Reclaim whole packs where zero entries are marked and older than cutoff.
+    pack_live: dict[int, bool] = dict.fromkeys(
+        range(1, len(midx.pack_names) + 1), False
+    )
+    for rec in midx.iter_entries():
+        if rec.pack_id != LOOSE_PACK_ID and _is_marked(rec.digest):
+            pack_live[rec.pack_id] = True
+    for pack_id, pack_name in enumerate(midx.pack_names, start=1):
+        if pack_live[pack_id]:
+            continue
+        pack_path = engine._pack_dir / pack_name
+        try:
+            info = pack_path.stat()
+        except FileNotFoundError:
+            continue
+        if info.st_mtime_ns < cutoff_ns:
+            idx_path = pack_path.with_suffix(".idx")
+            idx_size = idx_path.stat().st_size if idx_path.is_file() else 0
+            engine._close_pack_cache(pack_name)
+            unlink_atomic(pack_path, missing_ok=True)
+            unlink_atomic(idx_path, missing_ok=True)
+            deleted_packs += 1
+            bytes_reclaimed += info.st_size + idx_size
+
+    if deleted_loose or deleted_packs:
+        with engine._seal_lock:
+            engine._rebuild_midx_locked()
+
+    reachable = sum(bin(b).count("1") for b in bitset) + len(marked_extra)
+    return SweepResult(
+        reachable_objects=reachable,
+        deleted_loose=deleted_loose,
+        deleted_packs=deleted_packs,
+        bytes_reclaimed=bytes_reclaimed,
+    )
+
+
+def _enqueue_entry(entry: TreeEntry, work: list[tuple[bytes, str]]) -> None:
+    if entry.kind in (KIND_BLOB, KIND_EXECUTABLE):
+        assert entry.digest is not None
+        work.append((entry.digest, "blob_maybe_structured"))
+    elif entry.kind in (KIND_TREE, KIND_LARGE_DIR):
+        assert entry.digest is not None
+        work.append((entry.digest, "any_node"))
+    elif entry.kind == KIND_VERSION:
+        assert entry.digest is not None
+        work.append((entry.digest, "version"))
+    elif entry.kind == KIND_CONFLICT:
+        for cand in entry.candidates:
+            work.append((cand, "any_node"))
+    elif entry.kind in SIZED_KINDS and entry.digest is not None:  # pragma: no cover
+        work.append((entry.digest, "any_node"))
+
+
+__all__ = ["MissingObject", "SweepResult", "sweep"]

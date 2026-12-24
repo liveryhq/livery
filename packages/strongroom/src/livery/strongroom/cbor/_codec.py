@@ -63,9 +63,15 @@ _FLOORS = {24: 24, 25: 1 << 8, 26: 1 << 16, 27: 1 << 32}
 def encode(value: Value) -> bytes:
     """Encode *value* deterministically.
 
+    Encoding uses an explicit stack so containers up to
+    [livery.strongroom.cbor.MAX_DEPTH][] deep use constant Python call-stack
+    space. Exact Python types are required: subclasses (such as `IntEnum`,
+    `StrEnum`, or `OrderedDict`) and mutable buffers (`bytearray`,
+    `memoryview`) are refused so two types never share one encoding.
+
     Args:
-        value: an integer within 64 bits, a float, bytes, text, a list,
-            a dict with text keys, a boolean, or None, nested at most
+        value: an exact `int` within 64 bits, `float`, `bytes`, `str`, `list`,
+            `dict` with exact `str` keys, `bool`, or `None`, nested at most
             [livery.strongroom.cbor.MAX_DEPTH][] deep.
 
     Returns:
@@ -73,12 +79,99 @@ def encode(value: Value) -> bytes:
 
     Raises:
         CodecError: when *value* is outside the subset: an integer past
-            64 bits, a map key that is not text, text that is not valid
-            UTF-8, a type the subset lacks, or nesting past the bound.
+            64 bits, a map key that is not exact text, text that is not valid
+            UTF-8, a type or subclass the subset lacks, or nesting past the
+            bound.
     """
     out = bytearray()
-    _encode_into(value, out, 0)
-    return bytes(out)
+    stack: list[_EncodeFrame] = []
+    current: object = value
+    while True:
+        # Check singletons before int: bool is an int subclass in Python.
+        if current is True:
+            out.append(0xF5)
+        elif current is False:
+            out.append(0xF4)
+        elif current is None:
+            out.append(0xF6)
+        elif isinstance(current, int) and type(current) is int:
+            if current >= 0:
+                if current > _UNSIGNED_MAX:
+                    raise CodecError(f"integer past 64 bits: {current}")
+                out += _head(_MAJOR_UNSIGNED, current)
+            else:
+                if current < _NEGATIVE_MIN:
+                    raise CodecError(f"integer past 64 bits: {current}")
+                out += _head(_MAJOR_NEGATIVE, -1 - current)
+        elif isinstance(current, float) and type(current) is float:
+            out += _encode_float(current)
+        elif isinstance(current, bytes) and type(current) is bytes:
+            out += _head(_MAJOR_BYTES, len(current))
+            out += current
+        elif isinstance(current, str) and type(current) is str:
+            encoded = _utf8(current)
+            out += _head(_MAJOR_TEXT, len(encoded))
+            out += encoded
+        elif isinstance(current, list) and type(current) is list:
+            if len(stack) >= MAX_DEPTH:
+                raise CodecError(f"nesting deeper than {MAX_DEPTH}")
+            out += _head(_MAJOR_ARRAY, len(current))
+            if current:
+                frame = _EncodeFrame(current)
+                frame.index = 1
+                stack.append(frame)
+                current = current[0]
+                continue
+        elif isinstance(current, dict) and type(current) is dict:
+            if len(stack) >= MAX_DEPTH:
+                raise CodecError(f"nesting deeper than {MAX_DEPTH}")
+            entries: list[tuple[bytes, Any]] = []
+            for key, item in current.items():
+                if type(key) is not str:
+                    raise CodecError(f"map key is not a text string: {key!r}")
+                encoded_key = _utf8(key)
+                entries.append(
+                    (_head(_MAJOR_TEXT, len(encoded_key)) + encoded_key, item)
+                )
+            # Bytewise over the encoded key, RFC 8949 section 4.2.1; two
+            # distinct text keys never encode alike, so no duplicate exists.
+            entries.sort(key=lambda entry: entry[0])
+            out += _head(_MAJOR_MAP, len(entries))
+            if entries:
+                keys = [entry[0] for entry in entries]
+                values = [entry[1] for entry in entries]
+                out += keys[0]
+                frame = _EncodeFrame(values, keys)
+                frame.index = 1
+                stack.append(frame)
+                current = values[0]
+                continue
+        else:
+            raise CodecError(f"no canonical form for {type(current).__name__}")
+
+        while stack:
+            frame = stack[-1]
+            if frame.index < len(frame.items):
+                idx = frame.index
+                frame.index = idx + 1
+                if frame.keys is not None:
+                    out += frame.keys[idx]
+                current = frame.items[idx]
+                break
+            stack.pop()
+        else:
+            return bytes(out)
+
+
+class _EncodeFrame:
+    """An open container during iterative encoding: its items and sorted map keys."""
+
+    __slots__ = ("index", "items", "keys")
+
+    def __init__(self, items: list[Any], keys: list[bytes] | None = None) -> None:
+        self.items = items
+        self.keys = keys
+        self.index = 0
 
 
 def _head(major: int, argument: int) -> bytes:
@@ -88,58 +181,6 @@ def _head(major: int, argument: int) -> bytes:
         if argument < 1 << (8 * width):
             return bytes(((major << 5) | info,)) + argument.to_bytes(width, "big")
     raise CodecError(f"integer past 64 bits: {argument}")  # pragma: no cover
-
-
-def _encode_into(value: Value, out: bytearray, depth: int) -> None:
-    # bool before int: True is an int in Python and 0xf5 in CBOR.
-    if value is True:
-        out.append(0xF5)
-    elif value is False:
-        out.append(0xF4)
-    elif value is None:
-        out.append(0xF6)
-    elif isinstance(value, int):
-        if value >= 0:
-            if value > _UNSIGNED_MAX:
-                raise CodecError(f"integer past 64 bits: {value}")
-            out += _head(_MAJOR_UNSIGNED, value)
-        else:
-            if value < _NEGATIVE_MIN:
-                raise CodecError(f"integer past 64 bits: {value}")
-            out += _head(_MAJOR_NEGATIVE, -1 - value)
-    elif isinstance(value, float):
-        out += _encode_float(value)
-    elif isinstance(value, bytes):
-        out += _head(_MAJOR_BYTES, len(value))
-        out += value
-    elif isinstance(value, str):
-        encoded = _utf8(value)
-        out += _head(_MAJOR_TEXT, len(encoded))
-        out += encoded
-    elif isinstance(value, list):
-        if depth >= MAX_DEPTH:
-            raise CodecError(f"nesting deeper than {MAX_DEPTH}")
-        out += _head(_MAJOR_ARRAY, len(value))
-        for item in value:
-            _encode_into(item, out, depth + 1)
-    elif isinstance(value, dict):
-        if depth >= MAX_DEPTH:
-            raise CodecError(f"nesting deeper than {MAX_DEPTH}")
-        entries: list[tuple[bytes, Any]] = []
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise CodecError(f"map key is not a text string: {key!r}")
-            encoded = _utf8(key)
-            entries.append((_head(_MAJOR_TEXT, len(encoded)) + encoded, item))
-        # Bytewise over the encoded key, RFC 8949 section 4.2.1; two
-        # distinct text keys never encode alike, so no duplicate exists.
-        entries.sort(key=lambda entry: entry[0])
-        out += _head(_MAJOR_MAP, len(entries))
-        for encoded, item in entries:
-            out += encoded
-            _encode_into(item, out, depth + 1)
-    else:
-        raise CodecError(f"no canonical form for {type(value).__name__}")
 
 
 def _utf8(text: str) -> bytes:
@@ -164,27 +205,38 @@ def _encode_float(value: float) -> bytes:
     return bytes(((_MAJOR_SIMPLE << 5) | 27,)) + struct.pack(">d", value)
 
 
-def decode(data: bytes) -> Value:
+def decode(data: bytes | bytearray | memoryview[int]) -> Value:
     """Decode *data*, refusing anything that is not a deterministic encoding.
 
+    Accepts exact `bytes` without copying, and normalizes `bytearray` or
+    `memoryview` inputs (such as sliced memory-mapped views) to `bytes` before
+    decoding. Byte strings inside the returned value are always plain `bytes`.
+
     Args:
-        data: exactly one encoded item.
+        data: exactly one encoded item as `bytes`, `bytearray`, or
+            `memoryview`.
 
     Returns:
         The value.
 
     Raises:
-        CodecError: when the bytes are not the deterministic encoding of
-            a value in the subset: a non-shortest argument, an indefinite
-            length, a tag, a simple value the subset lacks, a float not in
-            its shortest form or a NaN other than the canonical one, a map
-            key that is not text, keys out of order or repeated, text that
-            is not valid UTF-8, nesting past the bound, truncated input,
-            or bytes after the item.
+        CodecError: when *data* is not `bytes`, `bytearray`, or `memoryview`,
+            or when the bytes are not the deterministic encoding of a value in
+            the subset: a non-shortest argument, an indefinite length, a tag,
+            a simple value the subset lacks, a float not in its shortest form
+            or a NaN other than the canonical one, a map key that is not text,
+            keys out of order or repeated, text that is not valid UTF-8,
+            nesting past the bound, truncated input, or bytes after the item.
     """
-    decoder = _Decoder(data)
+    if type(data) is bytes:
+        raw = data
+    elif isinstance(data, (bytearray, memoryview)):
+        raw = bytes(data)
+    else:
+        raise CodecError(f"cannot decode {type(data).__name__}: expected bytes")
+    decoder = _Decoder(raw)
     value = decoder.item()
-    if decoder.position != len(data):
+    if decoder.position != len(raw):
         raise CodecError(f"trailing bytes after the item at offset {decoder.position}")
     return value
 

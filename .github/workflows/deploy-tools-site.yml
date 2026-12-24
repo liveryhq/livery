@@ -54,7 +54,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-7703042bf5b6e04c
+          key: uv-${{ runner.os }}-${{ runner.arch }}-824215d3a0bb38f6
           restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-
       - name: "Cache toolroom"
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -66,8 +66,8 @@ jobs:
             ${{ runner.temp }}/footman/toolroom/dotnet
             ${{ runner.temp }}/footman/toolroom/graphs
             ${{ runner.temp }}/footman/toolroom/indexes
-          key: tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-19d35908ccc26547
-          restore-keys: tools-v2-sub-node-${{ runner.os }}-${{ runner.arch }}-
+          key: tools-v3-sub-node-${{ runner.os }}-${{ runner.arch }}-19d35908ccc26547
+          restore-keys: tools-v3-sub-node-${{ runner.os }}-${{ runner.arch }}-
       - name: "Enter the workspace"
         shell: bash
         env:
@@ -109,7 +109,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-7703042bf5b6e04c
+          key: uv-${{ runner.os }}-${{ runner.arch }}-824215d3a0bb38f6
           restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-
       - name: "Publish tools-site"
         shell: bash

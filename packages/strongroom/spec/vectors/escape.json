@@ -1,0 +1,72 @@
+{
+  "cases": [
+    {
+      "name": "percent",
+      "raw": "100%",
+      "escaped": "100%25"
+    },
+    {
+      "name": "colon-and-star",
+      "raw": "a:b*c",
+      "escaped": "a%3Ab%2Ac"
+    },
+    {
+      "name": "trailing-dot",
+      "raw": "file.",
+      "escaped": "file%2E"
+    },
+    {
+      "name": "trailing-space",
+      "raw": "file ",
+      "escaped": "file%20"
+    },
+    {
+      "name": "windows-reserved",
+      "raw": "CON.txt",
+      "escaped": "%43ON.txt"
+    },
+    {
+      "name": "control-char",
+      "raw": "a\tb",
+      "escaped": "a%09b"
+    }
+  ],
+  "sibling_cases": [
+    {
+      "names": [
+        "README.md",
+        "readme.md"
+      ],
+      "mapping": {
+        "README.md": "%52%45%41%44%4D%45.md",
+        "readme.md": "readme.md"
+      }
+    }
+  ],
+  "refusals": [
+    {
+      "name": "empty",
+      "escaped": ""
+    },
+    {
+      "name": "truncated-percent",
+      "escaped": "abc%2"
+    },
+    {
+      "name": "lowercase-hex",
+      "escaped": "abc%2f"
+    },
+    {
+      "name": "escaped-nul",
+      "escaped": "a%00b"
+    },
+    {
+      "name": "escaped-slash",
+      "escaped": "a%2Fb"
+    },
+    {
+      "name": "invalid-utf8",
+      "escaped": "%FF"
+    }
+  ]
+}
