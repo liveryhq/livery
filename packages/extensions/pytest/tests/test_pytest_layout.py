@@ -554,3 +554,128 @@ def test_layout_test_reach_pyproject_and_non_transitive_test_edges(
         '[build-system]\nrequires = ["builddep>=0.1"]\n', encoding="utf-8"
     )
     assert _layout._manifest_has_dependencies(with_build) is True
+
+
+def test_layout_observer_precomputed_and_fallback_edge_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover _observer_precomputed, _raw_discovered_package_dirs, and fallbacks."""
+    import json
+
+    from livery.extensions.pytest import _observer
+
+    # 1. Observer config missing, corrupt, non-dict, mismatched, or without root.
+    monkeypatch.delenv(_observer.OBSERVER_VARIABLE, raising=False)
+    assert _layout._observer_precomputed(tmp_path) == (None, None)
+
+    cfg = tmp_path / "obs.json"
+    monkeypatch.setenv(_observer.OBSERVER_VARIABLE, str(cfg))
+    cfg.write_text("{bad", encoding="utf-8")
+    assert _layout._observer_precomputed(tmp_path) == (None, None)
+    cfg.write_text("[]", encoding="utf-8")
+    assert _layout._observer_precomputed(tmp_path) == (None, None)
+    cfg.write_text(
+        json.dumps({"root": str(tmp_path / "other"), "package_roots": ["apps"]}),
+        encoding="utf-8",
+    )
+    assert _layout._observer_precomputed(tmp_path) == (None, None)
+    real_resolve = Path.resolve
+
+    def _oserror_resolve(self: Path, strict: bool = False) -> Path:
+        if self.name == "bad_obs_root":
+            raise OSError("unresolvable")
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", _oserror_resolve)
+    cfg.write_text(
+        json.dumps({"root": str(tmp_path / "bad_obs_root")}), encoding="utf-8"
+    )
+    assert _layout._observer_precomputed(tmp_path) == (None, None)
+    monkeypatch.setattr(Path, "resolve", real_resolve)
+    cfg.write_text(
+        json.dumps({"package_roots": ["apps"], "test_sys_paths": [str(tmp_path)]}),
+        encoding="utf-8",
+    )
+    assert _layout._observer_precomputed(tmp_path) == (("apps",), (tmp_path,))
+    monkeypatch.delenv(_observer.OBSERVER_VARIABLE, raising=False)
+
+    # 2. _manifest_has_dependencies with optional-dependencies.test.
+    with_test_extra = tmp_path / "packages" / "with_test"
+    with_test_extra.mkdir(parents=True)
+    (with_test_extra / "pyproject.toml").write_text(
+        '[project]\nname = "wt"\n[project.optional-dependencies]\ntest = ["x"]\n',
+        encoding="utf-8",
+    )
+    assert _layout._manifest_has_dependencies(with_test_extra) is True
+
+    # 3. _raw_discovered_package_dirs falls back to () on ValueError/OSError.
+    from livery import workshop
+
+    def _boom(_root: Path) -> tuple[Path, ...]:
+        raise ValueError("bad root")
+
+    monkeypatch.setattr(workshop, "package_directories", _boom)
+    assert _layout._raw_discovered_package_dirs(tmp_path) == ()
+
+    # 4. _synthetic_packages_and_edges skips outside-root dirs, unnamed build reqs,
+    #    and duplicates.
+    _workspace(tmp_path, "syn_a", "syn_b")
+    syn_a = (tmp_path / "packages" / "syn_a").resolve()
+    syn_b = (tmp_path / "packages" / "syn_b").resolve()
+    outside = (tmp_path.parent / f"{tmp_path.name}_ext_out").resolve()
+    outside.mkdir(exist_ok=True)
+    (syn_a / "workshop.toml").write_text('extensions = ["python"]\n', encoding="utf-8")
+    (syn_a / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["unknown>=1.0"]\n[project]\nname = "syn-a"\n',
+        encoding="utf-8",
+    )
+    (syn_b / "workshop.toml").write_text('extensions = ["python"]\n', encoding="utf-8")
+    (syn_b / "pyproject.toml").write_text('[project]\nname = ""\n', encoding="utf-8")
+    monkeypatch.setattr(
+        _layout, "_raw_discovered_package_dirs", lambda _r: (outside, syn_a, syn_b)
+    )
+    syn_pkgs, syn_edges = _layout._synthetic_packages_and_edges(
+        tmp_path, [syn_a, syn_a, outside, with_test_extra.resolve()]
+    )
+    assert {p.path for p in syn_pkgs} == {
+        "packages/syn_a",
+        "packages/syn_b",
+        "packages/with_test",
+    }
+    assert "packages/syn_a" not in syn_edges
+
+    # 5. test_reach_packages re-raises unexpected errors and handles subtarget owners.
+    def _unexpected(*_a: object, **_kw: object) -> object:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(workshop, "discover_packages", lambda _r: ())
+    monkeypatch.setattr(workshop, "build_repository_graph", _unexpected)
+    with pytest.raises(RuntimeError, match="boom"):
+        _layout.test_reach_packages(tmp_path, [with_test_extra])
+
+    class _FakeGraph:
+        packages = (
+            workshop.Package(
+                directory=syn_a, path="packages/syn_a", name="syn-a", depends=()
+            ),
+        )
+
+        def reach(self, _seeds: object, *, purpose: str = "test") -> frozenset[str]:
+            del purpose
+            return frozenset(
+                {
+                    "packages/syn_a/plugin:footman.tasks:source",
+                    "nonexistent/ghost/sub:source",
+                }
+            )
+
+    monkeypatch.setattr(workshop, "discover_packages", lambda _r: _FakeGraph.packages)
+    monkeypatch.setattr(
+        workshop, "build_repository_graph", lambda *_a, **_kw: _FakeGraph()
+    )
+    (syn_a / "workshop.toml").write_text(
+        'name = "syn-a"\n[[depends]]\npath = "packages/syn_b"\nkind = "runtime"\n',
+        encoding="utf-8",
+    )
+    reached = _layout.test_reach_packages(tmp_path, [syn_a])
+    assert syn_a in reached

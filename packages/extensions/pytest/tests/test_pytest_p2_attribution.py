@@ -184,5 +184,44 @@ def test_judge_test_marks_skipped_when_nothing_runs(
         _UNIT_TARGET_VERDICTS.reset(vtok3)
     assert flag3 == [True]
     assert verdicts3 == {"packages/a": "skipped"}
+
+    # 4. Empty ctx.tests entry skips both routed and unrouted suites.
+    ctx_empty_routed = PhaseContext(
+        root=tmp_path, packages=(routed_pkg,), tests={"packages/a": ()}
+    )
+    flag4 = [False]
+    verdicts4: dict[str, str] = {}
+    tok4 = _UNIT_SKIPPED.set(flag4)
+    vtok4 = _UNIT_TARGET_VERDICTS.set(verdicts4)
+    try:
+        _steps.judge_test(ctx_empty_routed)
+    finally:
+        _UNIT_SKIPPED.reset(tok4)
+        _UNIT_TARGET_VERDICTS.reset(vtok4)
+    assert flag4 == [True]
+    assert verdicts4 == {"packages/a": "skipped"}
+
+    plain_pkg = Package(
+        tmp_path / "packages" / "b",
+        "packages/b",
+        "demo-b",
+        (),
+        extensions=("python",),
+    )
+    monkeypatch.setattr(_steps, "scoped_packages", lambda _c, _s: (plain_pkg,))
+    ctx_empty_plain = PhaseContext(
+        root=tmp_path, packages=(plain_pkg,), tests={"packages/b": ()}
+    )
+    flag5 = [False]
+    verdicts5: dict[str, str] = {}
+    tok5 = _UNIT_SKIPPED.set(flag5)
+    vtok5 = _UNIT_TARGET_VERDICTS.set(verdicts5)
+    try:
+        _steps.judge_test(ctx_empty_plain)
+    finally:
+        _UNIT_SKIPPED.reset(tok5)
+        _UNIT_TARGET_VERDICTS.reset(vtok5)
+    assert flag5 == [True]
+    assert verdicts5 == {"packages/b": "skipped"}
     assert isinstance(ctx.root, Path)
     assert Any is not None

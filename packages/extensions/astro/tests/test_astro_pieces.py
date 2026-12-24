@@ -146,8 +146,13 @@ def test_package_json_and_lock_piece_digesters(tmp_path: Path) -> None:
         {
             "lockfileVersion": 1,
             "dependencies": {
-                "astro": {"version": "5.0.0", "requires": {"zod": "3.0.0"}},
-                "zod": {"version": "3.0.0"},
+                "astro": {
+                    "version": "5.0.0",
+                    "requires": {"zod": "3.0.0", "ghost": "1.0.0"},
+                },
+                "zod": {"version": "3.0.0", "requires": {"astro": "5.0.0"}},
+                "noreq": {"version": "1.0.0"},
+                "leaf": "1.0.0",
             },
         }
     ).encode()
@@ -155,4 +160,41 @@ def test_package_json_and_lock_piece_digesters(tmp_path: Path) -> None:
         tmp_path, "package-lock.json", "astro", content=lock_v1_legacy, digesters=dig
     ) != digest_piece(
         tmp_path, "package-lock.json", "missing", content=lock_v1_legacy, digesters=dig
+    )
+    assert digest_piece(
+        tmp_path, "package-lock.json", "leaf", content=lock_v1_legacy, digesters=dig
+    )
+    assert digest_piece(
+        tmp_path, "package-lock.json", "noreq", content=lock_v1_legacy, digesters=dig
+    )
+
+    # Edge cases: name-scan fallback, non-Mapping entry, cycles, nested/missing deps.
+    lock_edges = json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {
+                "custom/app": {
+                    "name": "my-app",
+                    "version": "1.0.0",
+                    "dependencies": {
+                        "nested-dep": "1.0.0",
+                        "absent-dep": "1.0.0",
+                    },
+                },
+                "custom/app/node_modules/nested-dep": {
+                    "version": "1.0.0",
+                    "link": True,
+                    "resolved": "missing-target",
+                },
+                "bad-entry": "not-a-mapping",
+            },
+        }
+    ).encode()
+    assert digest_piece(
+        tmp_path, "package-lock.json", "my-app", content=lock_edges, digesters=dig
+    ) != digest_piece(
+        tmp_path, "package-lock.json", "missing", content=lock_edges, digesters=dig
+    )
+    assert digest_piece(
+        tmp_path, "package-lock.json", "bad-entry", content=lock_edges, digesters=dig
     )

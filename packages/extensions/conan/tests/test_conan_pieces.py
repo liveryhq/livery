@@ -90,3 +90,33 @@ def test_conan_lock_piece_digester(tmp_path: Path) -> None:
     assert digest_piece(
         tmp_path, "conan.lock", "fmt", content=b"[]", digesters=dig
     ) == digest_piece(tmp_path, "conan.lock", "", content=b"[]", digesters=dig)
+
+    # Edge cases: non-Mapping node, cycle/missing dep, local refs without #rev or /.
+    graph_edges = json.dumps(
+        {
+            "graph_lock": {
+                "nodes": {
+                    "0": {
+                        "ref": "norev/1.0.0",
+                        "path": "packages/norev/conanfile.py",
+                        "requires": ["0", "1", "99", "bad"],
+                    },
+                    "1": {
+                        "ref": "barepkg",
+                        "path": "packages/barepkg/conanfile.py",
+                    },
+                    "bad": "not-a-mapping",
+                }
+            }
+        }
+    ).encode()
+    assert digest_piece(
+        tmp_path, "conan.lock", "norev", content=graph_edges, digesters=dig
+    ) != digest_piece(
+        tmp_path, "conan.lock", "missing", content=graph_edges, digesters=dig
+    )
+    assert digest_piece(
+        tmp_path, "conan.lock", "barepkg", content=graph_edges, digesters=dig
+    ) != digest_piece(
+        tmp_path, "conan.lock", "missing", content=graph_edges, digesters=dig
+    )
