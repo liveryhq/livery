@@ -1,0 +1,14 @@
+{
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/maturin/__init__.py",
+    "src/livery/extensions/maturin/py.typed",
+    "tests/test_maturin_package.py"
+  ],
+  "cliff.toml": "b6814496ad1114f37985daef63a5c7439a83a83c712fa8bbf97156f49fa29272"
+}

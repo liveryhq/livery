@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from livery.extensions.coverage._readings import SKIPPED_REGION as SKIPPED_REGION
     from livery.extensions.coverage._readings import THROW as THROW
     from livery.extensions.coverage._readings import Reading as Reading
+    from livery.extensions.coverage._readings import build_part as build_part
     from livery.extensions.coverage._readings import demangle as demangle
     from livery.extensions.coverage._readings import (
         demangle_rust_symbol as demangle_rust_symbol,
@@ -46,6 +47,7 @@ __all__ = [
     "THROW",
     "Reading",
     "__version__",
+    "build_part",
     "demangle",
     "demangle_rust_symbol",
     "from_cobertura",
@@ -67,6 +69,7 @@ _EXPORTS: dict[str, str] = {
     "SKIPPED_REGION": "livery.extensions.coverage._readings",
     "THROW": "livery.extensions.coverage._readings",
     "Reading": "livery.extensions.coverage._readings",
+    "build_part": "livery.extensions.coverage._readings",
     "demangle": "livery.extensions.coverage._readings",
     "demangle_rust_symbol": "livery.extensions.coverage._readings",
     "from_cobertura": "livery.extensions.coverage._readings",

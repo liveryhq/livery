@@ -5,7 +5,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import livery.extensions.rust as package
+from livery.extensions.rust import _manifest, _toolchain
+from livery.workshop import Package
 
 
 def test_imports_and_carries_a_version() -> None:
@@ -45,6 +49,8 @@ def test_the_public_surface_is_pinned() -> None:
         "has_lib_target",
         "narrow_cargo_targets",
         "parse_depinfo",
+        "primary_cargo_dir",
+        "raise_floors",
         "read_toolchain_receipt",
         "render_cargo_config",
         "render_workspace_cargo_toml",
@@ -60,3 +66,86 @@ def test_the_public_surface_is_pinned() -> None:
         "verify_split_object_equivalence",
         "write_cargo_lock",
     }
+
+
+def test_pyo3_python_env_current_version_yield_and_raise_floors(
+    tmp_path: Path,
+) -> None:
+    """``rust_env`` sets ``PYO3_PYTHON``, python yields, ``raise_floors`` updates."""
+    from unittest.mock import patch
+
+    py_exe = tmp_path / ".venv" / "bin" / "python"
+    py_exe.parent.mkdir(parents=True)
+    with (
+        patch.object(_toolchain, "rust_toolchain_env", return_value={}),
+        patch("livery.workshop.venv_python", return_value=py_exe),
+    ):
+        assert "PYO3_PYTHON" not in _toolchain.rust_env(tmp_path)
+    py_exe.write_text("", encoding="utf-8")
+    with (
+        patch.object(_toolchain, "rust_toolchain_env", return_value={}),
+        patch("livery.workshop.venv_python", return_value=py_exe),
+    ):
+        env = _toolchain.rust_env(tmp_path)
+    assert env["PYO3_PYTHON"] == str(py_exe)
+
+    pkg_dir = tmp_path / "packages" / "ext"
+    (pkg_dir / "src").mkdir(parents=True)
+    (pkg_dir / "workshop.toml").write_text(
+        'extensions = ["maturin"]\nname = "ext"\n', encoding="utf-8"
+    )
+    (pkg_dir / "pyproject.toml").write_text(
+        '[project]\nname = "ext"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (pkg_dir / "Cargo.toml").write_text(
+        '[package]\nname = "ext_rs"\nversion = "0.1.0"\n'
+        '[dependencies]\nacme_core = { path = "../core", version = "0.1.0" }\n',
+        encoding="utf-8",
+    )
+    core_dir = tmp_path / "packages" / "core"
+    (core_dir / "src").mkdir(parents=True)
+    (core_dir / "workshop.toml").write_text(
+        'extensions = ["rust"]\nname = "acme-core"\n', encoding="utf-8"
+    )
+    (core_dir / "Cargo.toml").write_text(
+        '[package]\nname = "acme_core"\nversion = "0.2.0"\n', encoding="utf-8"
+    )
+    ext = Package(
+        directory=pkg_dir,
+        path="packages/ext",
+        name="ext",
+        depends=(),
+        extensions=("maturin", "python", "rust"),
+    )
+    assert _manifest.current_version(ext) == ""
+    assert _manifest.raise_floors(ext, {}) == []
+    ghost = Package(
+        directory=tmp_path / "packages" / "ghost",
+        path="packages/ghost",
+        name="ghost",
+        depends=(),
+        extensions=("python",),
+    )
+    assert _manifest.raise_floors(ghost, {"packages/core": "0.2.0"}) == []
+    ghost_rs = Package(
+        directory=tmp_path / "other-ws" / "packages" / "ghost_rs",
+        path="packages/ghost_rs",
+        name="ghost-rs",
+        depends=(),
+        extensions=("rust",),
+    )
+    ghost_rs.directory.mkdir(parents=True)
+    with patch.object(_manifest, "primary_cargo_dir", return_value=ghost_rs.directory):
+        assert _manifest.raise_floors(ghost_rs, {"packages/core": "0.2.0"}) == []
+
+    # Same version / unknown dep / self skipped cleanly without modifying Cargo.toml.
+    assert (
+        _manifest.raise_floors(
+            ext,
+            {"packages/ext": "0.9.0", "packages/missing": "0.1.0"},
+        )
+        == []
+    )
+    changed = _manifest.raise_floors(ext, {"packages/core": "0.2.0"})
+    assert changed == ["Cargo.toml"]
+    assert 'version = "0.2.0"' in (pkg_dir / "Cargo.toml").read_text("utf-8")

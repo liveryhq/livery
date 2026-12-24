@@ -573,7 +573,7 @@ def test_what_composes_a_package_is_read_from_the_declarations(
 
 
 def test_the_proof_composes_exactly_astro_cmake_conan_cpp_nanobind_python() -> None:
-    skip_unless_installed("astro", "cmake", "nanobind", "scikit-build-core")
+    skip_unless_installed("astro", "cmake", "maturin", "nanobind", "scikit-build-core")
     composing = [
         name
         for name in _extensions.installed_extensions()
@@ -585,6 +585,7 @@ def test_the_proof_composes_exactly_astro_cmake_conan_cpp_nanobind_python() -> N
         "cmake",
         "conan",
         "cpp",
+        "maturin",
         "nanobind",
         "nextest",
         "python",

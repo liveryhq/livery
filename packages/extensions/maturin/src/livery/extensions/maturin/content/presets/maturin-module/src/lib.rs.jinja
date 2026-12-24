@@ -1,0 +1,16 @@
+//! PyO3 native extension module for `{{ package_name }}`.
+
+use pyo3::prelude::*;
+
+/// Return the placeholder native greeting; replace with the real API.
+#[pyfunction]
+fn native_hello() -> &'static str {
+    "native hello from {{ package_name }}"
+}
+
+/// Bind `{{ import_path }}._native` without re-enabling the GIL on free-threaded builds.
+#[pymodule(name = "_native", gil_used = false)]
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(native_hello, m)?)?;
+    Ok(())
+}

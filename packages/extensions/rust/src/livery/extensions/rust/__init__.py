@@ -53,6 +53,12 @@ if TYPE_CHECKING:
     from livery.extensions.rust._manifest import (
         has_lib_target as has_lib_target,
     )
+    from livery.extensions.rust._manifest import (
+        primary_cargo_dir as primary_cargo_dir,
+    )
+    from livery.extensions.rust._manifest import (
+        raise_floors as raise_floors,
+    )
     from livery.extensions.rust._manifest import stamp as stamp
     from livery.extensions.rust._splitter import (
         digest_rust_source_piece as digest_rust_source_piece,
@@ -162,6 +168,8 @@ __all__ = [
     "has_lib_target",
     "narrow_cargo_targets",
     "parse_depinfo",
+    "primary_cargo_dir",
+    "raise_floors",
     "read_toolchain_receipt",
     "render_cargo_config",
     "render_workspace_cargo_toml",
@@ -207,6 +215,8 @@ _EXPORTS: dict[str, str] = {
     "has_lib_target": "livery.extensions.rust._manifest",
     "narrow_cargo_targets": "livery.extensions.rust._targets",
     "parse_depinfo": "livery.extensions.rust._targets",
+    "primary_cargo_dir": "livery.extensions.rust._manifest",
+    "raise_floors": "livery.extensions.rust._manifest",
     "read_toolchain_receipt": "livery.extensions.rust._toolchain",
     "render_cargo_config": "livery.extensions.rust._workspace",
     "render_workspace_cargo_toml": "livery.extensions.rust._workspace",

@@ -68,6 +68,12 @@ combine = "nearest"
 level = "workspace"
 combine = "nearest"
 
+# Optional extra environment providers invoked before pytest suites run
+# (e.g. LLVM_PROFILE_FILE for maturin native Rust coverage).
+[queries."python.test.env"]
+level = "workspace"
+combine = "union"
+
 [queries."python.examples.runner"]
 level = "workspace"
 combine = "nearest"

@@ -239,15 +239,22 @@ def rust_toolchain_env(root: Path | None = None) -> dict[str, str]:
 def rust_env(root: Path | None = None) -> dict[str, str]:
     """Return the build environment for invoking ``rustc`` and ``cargo`` in *root*.
 
-    Combines [livery.extensions.rust.rust_toolchain_env][] with Conan
-    ``PkgConfigDeps`` preparation (``PKG_CONFIG``, ``PKG_CONFIG_PATH``,
+    Combines [livery.extensions.rust.rust_toolchain_env][] with workspace
+    ``PYO3_PYTHON`` (pointing at ``.venv``'s interpreter when present) and
+    Conan ``PkgConfigDeps`` preparation (``PKG_CONFIG``, ``PKG_CONFIG_PATH``,
     and ``WORKSHOP_CXX_STDLIB``) whenever *root* holds any ``rust`` +
     ``conan`` consumer crate.
     """
     env = rust_toolchain_env(root)
     if root is not None:
         from livery.extensions.rust._conan import prepare_conan_consumers
+        from livery.workshop import venv_python
 
+        venv_dir = root / ".venv"
+        if venv_dir.is_dir():
+            py_exe = venv_python(venv_dir)
+            if py_exe.exists():
+                env.setdefault("PYO3_PYTHON", str(py_exe))
         env = prepare_conan_consumers(root, env)
     return env
 

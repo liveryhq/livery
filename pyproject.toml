@@ -45,6 +45,7 @@ members = [
     "packages/extensions/issues",
     "packages/extensions/launchers",
     "packages/extensions/lfs",
+    "packages/extensions/maturin",
     "packages/extensions/mkdocstrings",
     "packages/extensions/mypy",
     "packages/extensions/nanobind",
@@ -94,6 +95,7 @@ livery-extensions-docs = { workspace = true }
 livery-extensions-issues = { workspace = true }
 livery-extensions-launchers = { workspace = true }
 livery-extensions-lfs = { workspace = true }
+livery-extensions-maturin = { workspace = true }
 livery-extensions-mkdocstrings = { workspace = true }
 livery-extensions-mypy = { workspace = true }
 livery-extensions-nanobind = { workspace = true }
@@ -156,6 +158,7 @@ dev = [
     "livery-extensions-issues",
     "livery-extensions-launchers",
     "livery-extensions-lfs",
+    "livery-extensions-maturin",
     "livery-extensions-mkdocstrings[test]",
     "livery-extensions-mypy",
     "livery-extensions-nanobind",

@@ -100,6 +100,7 @@ def test_this_workspaces_handler_reads_the_documented_members_and_toolrooms_stub
                 "packages/extensions/cpp/src",
                 "packages/extensions/docs/src",
                 "packages/extensions/issues/src",
+                "packages/extensions/maturin/src",
                 "packages/extensions/observatory/src",
                 "packages/extensions/pages/src",
                 "packages/extensions/python/src",

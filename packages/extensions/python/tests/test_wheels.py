@@ -644,3 +644,63 @@ def test_python_backend_wheels_refusal_and_native_isolated_leg(
     resolved = _backend.run_isolated_test(native, root)
     assert resolved == {"acme-ext": "0.1.0"}
     assert called == ["ft", "stubtest"]
+
+
+def test_cmake_pass_env_abi3_and_extra_test_env_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover default ``_cmake_pass_env`` ``abi3`` branch and ``TEST_ENV_HOOKS``."""
+    abi3_env = _wheels._cmake_pass_env(
+        _wheels.WheelPass("abi3", ("3.12",), "3.12", "cp312"), {}
+    )
+    assert abi3_env["SKBUILD_WHEEL_PY_API"] == "cp312"
+    assert "-DLIVERY_STABLE_ABI=ON" in abi3_env["CMAKE_ARGS"]
+
+    pkg_dir = tmp_path / "packages" / "demo"
+    (pkg_dir / "tests").mkdir(parents=True)
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "ws"\n', encoding="utf-8"
+    )
+    (pkg_dir / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "demo"\n', encoding="utf-8"
+    )
+    (pkg_dir / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (pkg_dir / "tests" / "test_demo.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    pkg = Package(
+        directory=pkg_dir,
+        path="packages/demo",
+        name="demo",
+        depends=(),
+        extensions=("python",),
+        test_selection="off",
+    )
+    from livery import workshop
+
+    orig_answer = workshop.answer
+    seen_env: dict[str, str] = {}
+    monkeypatch.setattr(
+        "livery.workshop.answer",
+        lambda target, query: (
+            (lambda _root, _pkgs, _m: {"MATURIN_TEST_HOOK": "armed"},)
+            if query == _backend.TEST_ENV_HOOKS
+            else orig_answer(target, query)
+        ),
+    )
+    monkeypatch.setattr(
+        _backend,
+        "pytest",
+        SimpleNamespace(
+            opts=lambda **kw: (
+                lambda *_a: (
+                    seen_env.update(kw.get("env") or {}),
+                    SimpleNamespace(code=0, stdout="", stderr=""),
+                )[1]
+            )
+        ),
+    )
+    _backend.run_test(packages=(pkg,), root=tmp_path, measured=True)
+    assert seen_env.get("MATURIN_TEST_HOOK") == "armed"

@@ -214,3 +214,42 @@ def test_is_rust_package_and_suites_of_rust_crate(
     )
     assert is_rust_package(rs3)
     assert suites_of((rs3,)) == (rs3,)
+
+
+def test_holds_maturin_and_build_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover ``_holds_maturin`` and ``build_part`` on mixed Python/Rust packages."""
+    import livery.extensions.coverage as cov
+
+    direct = Package(
+        tmp_path / "packages" / "m1",
+        "packages/m1",
+        "m1",
+        (),
+        extensions=("maturin",),
+    )
+    assert coverage_floors._holds_maturin(direct) is True
+
+    no_toml = Package(
+        tmp_path / "packages" / "m2", "packages/m2", "m2", (), extensions=("python",)
+    )
+    assert coverage_floors._holds_maturin(no_toml) is False
+
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\n', encoding="utf-8"
+    )
+    via_toml = tmp_path / "packages" / "m3"
+    via_toml.mkdir(parents=True)
+    (via_toml / "workshop.toml").write_text(
+        'extensions = ["maturin"]\nname = "m3"\n', encoding="utf-8"
+    )
+    (via_toml / "pyproject.toml").write_text(
+        '[project]\nname = "m3"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    m3 = Package(via_toml, "packages/m3", "m3", (), extensions=("python",))
+    monkeypatch.setattr(
+        "livery.workshop.extension_set", lambda _pkg: ("python", "rust", "maturin")
+    )
+    assert coverage_floors._holds_maturin(m3) is True
+    assert cov.build_part(tmp_path, "packages/m3", {}, "llvm")["unit"] == "packages/m3"

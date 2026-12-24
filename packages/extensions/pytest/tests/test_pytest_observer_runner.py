@@ -1126,6 +1126,7 @@ def test_item_mode_core_selection_plugin_disabling_and_subprocesses(
         if not key.startswith(("COVERAGE_", "COV_CORE_"))
     }
     meter_env["COVERAGE_PROCESS_START"] = str(repo / ".coveragerc")
+    meter_env["LLVM_PROFILE_FILE"] = str(repo / ".workshop" / "raw" / "%p.profraw")
     outcomes = _runner.run_items(
         repo,
         [item_rel],

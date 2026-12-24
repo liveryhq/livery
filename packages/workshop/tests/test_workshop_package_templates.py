@@ -372,7 +372,7 @@ def _workspace_lists(root: Path, *listed: str) -> None:
 def test_the_listed_templates_are_the_bases_and_the_installed_sets(
     tmp_path: Path,
 ) -> None:
-    skip_unless_installed("nanobind")
+    skip_unless_installed("maturin", "nanobind")
     from livery.workshop._scaffolding import installed_templates
 
     root = _workspace(tmp_path / "acme")
@@ -387,7 +387,9 @@ def test_the_listed_templates_are_the_bases_and_the_installed_sets(
     # are offered with it: nanobind requires python and conan, astro adds
     # astro-site, cmake adds cmake-package, and scikit-build-core adds its
     # module and library presets.
-    _workspace_lists(root, "astro", "cmake", "python", "rust", "scikit-build-core")
+    _workspace_lists(
+        root, "astro", "cmake", "maturin", "python", "rust", "scikit-build-core"
+    )
     member = root / "packages" / "ext"
     member.mkdir(parents=True)
     (member / "workshop.toml").write_text('extensions = ["nanobind"]\n', "utf-8")
@@ -586,7 +588,7 @@ def test_the_base_s_templates_take_the_grammar_an_extension_declares_one_in() ->
 def test_fm_new_package_alone_is_a_group_naming_each_template_s_verb(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    skip_unless_installed("nanobind")
+    skip_unless_installed("maturin", "nanobind")
     from livery.footman.testing import Runner
     from livery.workshop._scaffolding import installed_templates
 
@@ -595,6 +597,7 @@ def test_fm_new_package_alone_is_a_group_naming_each_template_s_verb(
         tmp_path / "acme",
         "astro",
         "cmake",
+        "maturin",
         "nanobind",
         "rust",
         "scikit-build-core",
@@ -1150,6 +1153,7 @@ AVAILABLE = {
     "astro-site": ("astro", ("astro",), ""),
     "cmake-package": ("cmake", ("cmake", "cpp"), ""),
     "cpp-package": ("conan", ("cmake", "conan"), ""),
+    "maturin-module": ("maturin", ("maturin",), "python-library"),
     "nanobind-module": ("nanobind", ("nanobind",), "python-library"),
     "python-cmake-library": (
         "scikit-build-core",
@@ -1204,6 +1208,10 @@ OPTIONS = {
         },
         {},
     ),
+    "maturin-module": (
+        {"module": ((), "str", ""), "dist-name": ((), "str", "")},
+        {"command": ""},
+    ),
     "nanobind-module": (
         {"module": ((), "str", ""), "dist-name": ((), "str", "")},
         {"command": ""},
@@ -1239,7 +1247,7 @@ OPTIONS = {
 
 
 def test_the_available_templates_are_these() -> None:
-    skip_unless_installed("nanobind", "scikit-build-core")
+    skip_unless_installed("maturin", "nanobind", "scikit-build-core")
     from livery.workshop._scaffolding import available_templates
 
     found = {
@@ -1252,7 +1260,7 @@ def test_the_available_templates_are_these() -> None:
 
 
 def test_the_available_templates_take_these_options() -> None:
-    skip_unless_installed("nanobind", "scikit-build-core")
+    skip_unless_installed("maturin", "nanobind", "scikit-build-core")
     from livery.workshop._scaffolding import (
         available_templates,
         chain_options,
@@ -1302,7 +1310,7 @@ def test_every_template_directory_the_workshop_ships_is_a_declared_template() ->
 
 
 def test_the_chain_runs_from_the_template_extended_to_the_one_born() -> None:
-    skip_unless_installed("nanobind")
+    skip_unless_installed("maturin", "nanobind")
     from livery.workshop._scaffolding import template_chain
 
     chains = {
@@ -1313,6 +1321,7 @@ def test_the_chain_runs_from_the_template_extended_to_the_one_born() -> None:
         "astro-site": ("astro-site",),
         "cmake-package": ("cmake-package",),
         "cpp-package": ("cpp-package",),
+        "maturin-module": ("python-library", "maturin-module"),
         "nanobind-module": ("python-library", "nanobind-module"),
         "python-cmake-library": ("python-library", "python-cmake-library"),
         "python-library": ("python-library",),

@@ -1514,3 +1514,80 @@ def test_rehearse_flow_handles_unreleased_released_failures_and_cli(
     assert "nothing to rehearse: no package has unreleased commits" in (
         capsys.readouterr().out
     )
+
+
+def test_publish_false_sibling_cotagged_when_dependent_releases(
+    workspace: tuple[FakeForge, Path],
+) -> None:
+    """Bundled ``publish = false`` siblings with unreleased commits co-tag."""
+    from livery.extensions.workflow import _release_driver
+
+    _fake, root = workspace
+    sib = root / "packages" / "core"
+    (sib / "workshop.toml").write_text(
+        (sib / "workshop.toml").read_text() + "\n[release]\npublish = false\n"
+    )
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", "chore: make core publish = false")
+    _grow(root, "core", "feat: core bundled change (#1)")
+
+    # Releasing `tool` (which depends on `core`) automatically co-tags `core`!
+    plans = derive_plans(root, resolve_set(root, ("tool",)))
+    assert sorted(p.package.member for p in plans) == ["core", "tool"]
+    assert sorted(p.member for p in _release_driver.unreleased_members(root)) == [
+        "core",
+        "tool",
+    ]
+
+
+def test_stamp_and_build_if_served_skip_unserved_publish_false_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`stamp_if_served` and `build_if_served` skip only unserved `publish=false`."""
+    from livery.extensions.workflow._release import build_if_served, stamp_if_served
+    from livery.footman import Failed
+    from livery.workshop import Package
+
+    priv = Package(
+        directory=tmp_path / "priv",
+        path="packages/priv",
+        name="priv",
+        depends=(),
+        extensions=("rust",),
+        publish=False,
+    )
+    pub = Package(
+        directory=tmp_path / "pub",
+        path="packages/pub",
+        name="pub",
+        depends=(),
+        extensions=("rust",),
+        publish=True,
+    )
+
+    def _no_stamp(*_a: object, **_kw: object) -> list[str]:
+        raise Failed("packages/x: add no step to the stamp phase")
+
+    def _no_build(*_a: object, **_kw: object) -> Path:
+        raise Failed("packages/x: provide no build output")
+
+    def _other_fail(*_a: object, **_kw: object) -> list[str]:
+        raise Failed("boom")
+
+    monkeypatch.setattr("livery.workshop.stamp_package", _no_stamp)
+    assert stamp_if_served(priv, tmp_path, "0.1.0") == []
+    with pytest.raises(Failed, match="add no step to the stamp phase"):
+        stamp_if_served(pub, tmp_path, "0.1.0")
+
+    monkeypatch.setattr("livery.workshop.build_release", _no_build)
+    build_if_served(priv, tmp_path)
+    with pytest.raises(Failed, match="provide no build output"):
+        build_if_served(pub, tmp_path)
+
+    monkeypatch.setattr("livery.workshop.stamp_package", _other_fail)
+    with pytest.raises(Failed, match="boom"):
+        stamp_if_served(priv, tmp_path, "0.1.0")
+
+    monkeypatch.setattr("livery.workshop.build_release", _other_fail)
+    with pytest.raises(Failed, match="boom"):
+        build_if_served(priv, tmp_path)

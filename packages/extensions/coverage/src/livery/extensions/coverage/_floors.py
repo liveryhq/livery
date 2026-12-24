@@ -278,6 +278,17 @@ class PackageFigure:
     coverable: int
 
 
+def _holds_maturin(package: Package) -> bool:
+    """Whether *package*'s extension set holds ``maturin``."""
+    if "maturin" in package.extensions:
+        return True
+    if not (package.directory / "workshop.toml").is_file():
+        return False
+    from livery.workshop import extension_set
+
+    return "maturin" in extension_set(package)
+
+
 def _package_source_files(root: Path, package: Package) -> tuple[list[str], list[str]]:
     """On-disk ``source`` Python and native files in *package*, sorted by POSIX path."""
     from livery.workshop import category_of
@@ -285,7 +296,7 @@ def _package_source_files(root: Path, package: Package) -> tuple[list[str], list
     del root
     want_py = is_python_package(package)
     want_cpp = is_cpp_package(package)
-    want_rust = is_rust_package(package) and not want_py
+    want_rust = is_rust_package(package) and (not want_py or _holds_maturin(package))
     if not (want_py or want_cpp or want_rust) or not package.directory.is_dir():
         return [], []
     py_files: list[str] = []

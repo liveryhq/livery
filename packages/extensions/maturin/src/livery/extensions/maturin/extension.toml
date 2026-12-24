@@ -1,0 +1,148 @@
+# maturin: a Python extension module written in Rust with PyO3 and
+# maturin, built into platform wheels. A package lists maturin alongside
+# python (or maturin alone, since maturin requires python and rust).
+#
+# What maturin provides:
+# - job-built-members answer so setup.sh defers building maturin members
+#   until after toolroom supplies rust, and skips them when
+#   WORKSHOP_SKIP_NATIVE_SYNC=1;
+# - tool.uv.cache-keys rendered from the binding crate's transitive
+#   workspace Cargo closure (synced before uv runs);
+# - tree-side phases.build.maturin-editable (auto-rebuild = true) before
+#   test.pytest so editing .rs files in either the binding crate or a
+#   sibling crate rebuilds automatically on fm test / fm check;
+# - [for.pytest.queries] "python.test.extra-reads" feeding //-prefixed
+#   .rs, Cargo.toml, build.rs, and Cargo.lock closure inputs into pytest's
+#   per-item read-sets;
+# - phases.typecheck.maturin-stubtest verifying _native.pyi via python -m mypy.stubtest;
+# - isolated release builds (phases.build.maturin) across [wheels] abi
+#   modes (mixed default, stable with abi3 >= 3.8 / abi3t >= 3.15, or
+#   per-interpreter), refusing wheels with none-any or livery/__init__.py,
+#   auditing stable wheels with abi3audit, and handling publish = true
+#   vs publish = false sibling Cargo dependencies cleanly;
+# - [for.coverage] LLVM .profraw reduction under pytest so Python and
+#   Rust coverage combine onto one package page.
+
+[extension]
+description = "A Python extension module written in Rust with PyO3 and maturin: dependency-aware editable rebuilds, pytest read-sets, mypy.stubtest verification, abi3/mixed/per-interpreter platform wheels, and combined LLVM coverage."
+tags = ["python", "rust", "bindings", "build", "packaging"]
+api-version = 1
+plugin = "livery.extensions.maturin"
+requires = ["python", "rust"]
+
+[toolroom]
+requires = ["abi3audit"]
+
+[for.coverage]
+
+[for.coverage.toolroom]
+requires = ["llvm_tools"]
+
+[for.coverage.queries]
+"coverage.measurers" = "livery.extensions.maturin._coverage:measurers"
+"python.test.env" = "livery.extensions.maturin._coverage:test_env_provider"
+
+[for.pytest.queries]
+"python.test.extra-reads" = "livery.extensions.maturin._editable:extra_test_reads_provider"
+
+[queries]
+job-built-members = "livery.extensions.maturin._ci:job_built_members"
+version-files = "livery.extensions.maturin._stamp:version_files"
+
+[queries."python.dev-group"]
+value = ["maturin>=1.8,<2", "mypy>=1.14"]
+
+[phases.sync.maturin]
+main = "livery.extensions.maturin._editable:sync_cache_keys"
+extensions = ["maturin"]
+before-venv = true
+
+[phases.stamp.maturin]
+main = "livery.extensions.maturin._stamp:stamp"
+reads = ["version", "floors"]
+provides = { changed = "strs" }
+
+[phases.build.maturin-editable]
+main = "livery.extensions.maturin._editable:ensure_fresh"
+isolated = false
+tests-only = true
+tools = ["rust"]
+after = ["build.cargo"]
+
+[phases.build.maturin-editable.inputs]
+reads = [
+    { category = "configuration", suffixes = [".toml", ".lock"] },
+    { category = "source" },
+]
+per-file = false
+
+[phases.build.maturin-editable.options.auto-rebuild]
+type = "bool"
+default = true
+doc = "rebuild stale editable maturin extensions automatically before tests; false refuses loudly"
+
+[phases.build.maturin]
+main = "livery.extensions.maturin._build:build"
+isolated = true
+reads = ["epoch"]
+provides = { "python-distributions" = "path" }
+
+[phases.test.maturin]
+main = "livery.extensions.maturin._build:isolated_test"
+isolated = true
+scope = "package"
+extensions = ["maturin"]
+reads = ["resolution", "release-dirs"]
+provides = { resolved = "table" }
+
+[phases.typecheck.maturin-stubtest]
+main = "livery.extensions.maturin._stubtest:stubtest"
+scope = "package"
+extensions = ["maturin"]
+
+[phases.typecheck.maturin-stubtest.inputs]
+reads = [
+    { category = "configuration" },
+    { category = "source" },
+]
+per-file = false
+
+[contract.package.maturin]
+types = ["table"]
+doc = "how a maturin package builds its platform wheels"
+
+[contract.package.maturin.wheel-platforms]
+types = ["strs"]
+doc = "the runner labels that build the package's platform wheels, one leg of the release's maturin-wheels job each; required in a package that holds maturin"
+
+[contract.package.maturin.wheel-builder]
+types = ["str"]
+values = ["cibuildwheel", "host"]
+doc = "how platform wheels are built: cibuildwheel (default) or host (uv build --wheel)"
+
+[ci.jobs.release.maturin-wheels]
+entries = ["maturin.wheels"]
+labels = "livery.extensions.maturin._ci:wheel_runners"
+fetch = "full"
+publishes = "maturin-wheels"
+paths = ["packages/*/dist/*", "packages/*/*/dist/*"]
+note = """\
+Platform wheels for maturin packages, built before the wave: the \
+matrix feeds the publish job through artifacts."""
+
+[ci.jobs.release.publish]
+when = "livery.extensions.maturin._ci:has_wheel_runners"
+collects = "maturin-wheels"
+needs = ["maturin-wheels"]
+
+[presets.maturin-module]
+doc = "a Python extension module written in Rust with PyO3 and maturin, built into platform wheels"
+extensions = ["maturin"]
+extends = "python-library"
+fixes = { command = "" }
+contract = """
+[maturin]
+# The runner labels that build this package's platform wheels, one leg
+# of the release's maturin-wheels job each.
+wheel-platforms = ["ubuntu-latest", "macos-latest", "windows-latest"]
+"""

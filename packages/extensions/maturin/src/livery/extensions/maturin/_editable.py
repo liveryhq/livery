@@ -1,0 +1,307 @@
+"""Editable freshness checking, auto-rebuild, ``cache-keys``, and ``extra-reads``."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.metadata
+import json
+import os
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import livery.extensions.rust as rust
+import livery.toolroom.tools as tools
+from livery import git
+from livery.extensions.maturin._cargo_deps import (
+    closure_input_files,
+    render_uv_cache_keys,
+)
+from livery.extensions.maturin._ci import holds_maturin
+from livery.footman import fail
+from livery.workshop import (
+    Package,
+    PhaseContext,
+    contributions_for,
+    dependencies_closure,
+    discover_packages,
+    step_option,
+    venv_python,
+)
+
+if TYPE_CHECKING:
+    pass
+
+#: Step name registered in ``extension.toml``.
+STEP = "build.maturin-editable"
+
+#: Relative directory under the workspace root storing editable build stamps.
+STAMP_DIR = ".workshop/maturin"
+
+#: Compiled Python extension suffixes.
+COMPILED_SUFFIXES = frozenset({".so", ".pyd"})
+
+#: Directory names skipped while walking a package's source tree.
+_IGNORED_DIRS = frozenset(
+    {
+        ".git",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".venv",
+        ".workshop",
+        "__pycache__",
+        "build",
+        "dist",
+        "target",
+    }
+)
+
+
+def _coverage_active(root: Path) -> bool:
+    """Whether ``maturin`` contributes LLVM coverage instrumentation in *root*."""
+    if not (root / "workshop.toml").is_file():
+        return False
+    return "maturin" in contributions_for("coverage", root)
+
+
+def sync_cache_keys(ctx: PhaseContext) -> None:
+    """Render ``[tool.uv] cache-keys`` across every ``maturin`` member during sync."""
+    for package in ctx.packages:
+        if holds_maturin(package):
+            render_uv_cache_keys(ctx.root, package)
+
+
+def dependency_closure(root: Path, package: Package) -> tuple[Package, ...]:
+    """*package* followed by all transitive workspace dependencies in path order."""
+    closure = dependencies_closure(discover_packages(root), {package.path})
+    others = sorted(
+        (member for member in closure if member.path != package.path),
+        key=lambda member: member.path,
+    )
+    return (package, *others)
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def native_fingerprint(root: Path, package: Package) -> dict[str, str]:
+    """Map root-relative POSIX path to SHA-256 digest for *package*'s Rust inputs."""
+    root_resolved = root.resolve()
+    return {
+        path.resolve().relative_to(root_resolved).as_posix(): _sha256_file(path)
+        for path in closure_input_files(root, package)
+    }
+
+
+def _stamp_path(root: Path, package: Package) -> Path:
+    return root / STAMP_DIR / f"{git.slug(package.path)}.json"
+
+
+def _read_stamp(path: Path) -> tuple[str, bool, dict[str, str]] | None:
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    py = raw.get("python")
+    cov = bool(raw.get("instrument_coverage", False))
+    inputs = raw.get("inputs")
+    if not isinstance(py, str) or not isinstance(inputs, dict):
+        return None
+    return py, cov, {str(k): str(v) for k, v in inputs.items()}
+
+
+def write_stamp(
+    root: Path,
+    package: Package,
+    inputs: dict[str, str],
+    *,
+    instrument_coverage: bool = False,
+) -> Path:
+    """Persist *package*'s editable Cargo input fingerprint."""
+    path = _stamp_path(root, package)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "instrument_coverage": instrument_coverage,
+        "python": sys.executable,
+        "inputs": dict(sorted(inputs.items())),
+    }
+    path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return path
+
+
+def compiled_extensions(package: Package) -> tuple[Path, ...]:
+    """Existing compiled ``.so`` / ``.pyd`` binaries installed for *package*."""
+    found: dict[str, Path] = {}
+    try:
+        dist = importlib.metadata.distribution(package.name)
+    except importlib.metadata.PackageNotFoundError:
+        dist = None
+    if dist is not None:
+        for entry in dist.files or ():
+            if entry.suffix.lower() in COMPILED_SUFFIXES:
+                located = Path(str(dist.locate_file(entry)))
+                if located.is_file():
+                    found[located.as_posix()] = located
+    if package.directory.is_dir():
+        for candidate in sorted(
+            package.directory.rglob("*"), key=lambda item: item.as_posix()
+        ):
+            if not candidate.is_file():
+                continue
+            rel_parts = candidate.relative_to(package.directory).parts
+            if any(part in _IGNORED_DIRS for part in rel_parts[:-1]):
+                continue
+            if candidate.suffix.lower() in COMPILED_SUFFIXES:
+                found[candidate.as_posix()] = candidate
+    return tuple(found[key] for key in sorted(found))
+
+
+def stale_reasons(
+    root: Path,
+    package: Package,
+    *,
+    instrument_coverage: bool | None = None,
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Return ``(reasons, current_fingerprint)`` explaining why *package* is stale."""
+    want_cov = (
+        _coverage_active(root) if instrument_coverage is None else instrument_coverage
+    )
+    inputs = native_fingerprint(root, package)
+    extensions = compiled_extensions(package)
+    stamp_file = _stamp_path(root, package)
+    recorded = _read_stamp(stamp_file)
+    if recorded is None:
+        if not extensions:
+            return ("no compiled extension binary found",), inputs
+        if want_cov:
+            return ("coverage instrumentation requested",), inputs
+        newest_input = max(
+            ((root / rel).stat().st_mtime for rel in inputs),
+            default=0.0,
+        )
+        oldest_binary = min(path.stat().st_mtime for path in extensions)
+        if oldest_binary >= newest_input:
+            write_stamp(root, package, inputs, instrument_coverage=False)
+            return (), inputs
+        newer = sorted(
+            rel for rel in inputs if (root / rel).stat().st_mtime > oldest_binary
+        )
+        return tuple(f"{rel} is newer than compiled binary" for rel in newer), inputs
+
+    recorded_python, recorded_cov, recorded_inputs = recorded
+    reasons: list[str] = []
+    if recorded_python != sys.executable:
+        reasons.append("active Python interpreter changed")
+    if recorded_cov != want_cov:
+        reasons.append(
+            "coverage instrumentation enabled"
+            if want_cov
+            else "coverage instrumentation disabled"
+        )
+    if not extensions:
+        reasons.append("no compiled extension binary found")
+    for rel, digest in inputs.items():
+        if recorded_inputs.get(rel) != digest:
+            reasons.append(f"{rel} changed")
+    for rel in sorted(set(recorded_inputs) - set(inputs)):
+        reasons.append(f"{rel} removed")
+    return tuple(reasons), inputs
+
+
+def rebuild_editable(
+    root: Path, package: Package, *, instrument_coverage: bool = False
+) -> None:
+    """Reinstall *package* in editable mode against the workspace's ``.venv``.
+
+    Raises:
+        Failed: When ``uv sync --reinstall-package`` exits non-zero.
+    """
+    env = rust.rust_env(root)
+    venv_dir = root / ".venv"
+    if venv_dir.is_dir():
+        py_exe = venv_python(venv_dir)
+        if py_exe.exists():
+            env["PYO3_PYTHON"] = str(py_exe)
+    else:
+        env.setdefault("PYO3_PYTHON", sys.executable)
+    if instrument_coverage:
+        existing = env.get("RUSTFLAGS", "").strip()
+        if "-C instrument-coverage" not in existing:
+            env["RUSTFLAGS"] = f"{existing} -C instrument-coverage".strip()
+    render_uv_cache_keys(root, package)
+    args = ["sync", "--project", str(root)]
+    if (root / "uv.lock").is_file():
+        args.append("--locked")
+    args.extend(["--inexact", "--reinstall-package", package.name])
+    result = tools.uv.opts(cwd=root, env=env, nofail=True, recorded=False)(*args)
+    if result.code != 0:
+        fail(
+            f"rebuilding editable {package.name} exited {result.code}:\n"
+            f"{result.stdout[-20000:]}{result.stderr[-4000:]}"
+        )
+
+
+def ensure_fresh(ctx: PhaseContext) -> None:
+    """Verify *ctx.member*'s editable binary is fresh, rebuilding if configured."""
+    package = ctx.member
+    if not holds_maturin(package):
+        return
+    if os.environ.get("WORKSHOP_SKIP_NATIVE_SYNC") == "1":
+        return
+    want_cov = _coverage_active(ctx.root)
+    reasons, _inputs = stale_reasons(ctx.root, package, instrument_coverage=want_cov)
+    if not reasons:
+        return
+    summary = ", ".join(reasons[:3]) + (
+        f" (+{len(reasons) - 3} more)" if len(reasons) > 3 else ""
+    )
+    auto_rebuild = bool(step_option(STEP, package, "auto-rebuild"))
+    if not auto_rebuild:
+        fail(
+            f"{package.name}: editable maturin extension is stale ({summary});"
+            " rebuild it before running tests or enable auto-rebuild"
+        )
+    print(f"  maturin: rebuilding {package.name} ({summary})")
+    rebuild_editable(ctx.root, package, instrument_coverage=want_cov)
+    write_stamp(
+        ctx.root,
+        package,
+        native_fingerprint(ctx.root, package),
+        instrument_coverage=want_cov,
+    )
+
+
+def extra_test_reads(root: Path, package: Package) -> tuple[str, ...]:
+    """Root-relative Cargo/Rust paths for *package*'s per-item pytest read-sets.
+
+    Returns ``//``-prefixed paths across ``maturin`` packages in *package*'s
+    transitive dependency closure so editing a ``.rs``, ``Cargo.toml``, or
+    ``Cargo.lock`` file invalidates affected proved Python tests.
+    """
+    closure = dependency_closure(root, package)
+    native_members = [member for member in closure if holds_maturin(member)]
+    if not native_members:
+        return ()
+    root_resolved = root.resolve()
+    seen: set[str] = set()
+    for member in native_members:
+        for path in closure_input_files(root, member):
+            seen.add(f"//{path.resolve().relative_to(root_resolved).as_posix()}")
+    return tuple(sorted(seen))
+
+
+def extra_test_reads_provider(
+    root: Path,
+) -> tuple[Callable[[Path, Package], tuple[str, ...]], ...]:
+    """Answer ``python.test.extra-reads`` with `extra_test_reads`."""
+    del root
+    return (extra_test_reads,)
