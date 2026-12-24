@@ -161,7 +161,7 @@ def test_docs_pr_and_recorded_item_read_set_wakes_test_and_full_matrix(
     """Editing docs/ethos.md runs 1 leg unless a recorded test item read it."""
     from workshop_installed import skip_unless_installed
 
-    skip_unless_installed("docs", "rumdl", "mkdocstrings")
+    skip_unless_installed("queue", "docs", "rumdl", "mkdocstrings")
     work, store = _init_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
@@ -283,6 +283,9 @@ def test_binary_root_file_fails_open_without_unicode_crash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A non-UTF-8 file outside packages never crashes _classify_changes/plan_legs."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("queue", "docs", "rumdl", "mkdocstrings")
     work, store = _init_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)

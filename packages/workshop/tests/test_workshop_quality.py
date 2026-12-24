@@ -190,6 +190,9 @@ def test_a_fixing_gate_refuses_inside_ci(
 def test_the_scoped_gate_runs_every_verb(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, python_steps: object
 ) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
     from livery.workshop._influence import Changes
 
     ran, _ = _record(monkeypatch, tmp_path)
@@ -223,6 +226,9 @@ def test_the_scoped_gate_runs_every_verb(
 def test_the_workspace_tests_are_a_unit_of_the_scoped_gate_with_no_kind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, python_steps: object
 ) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
     from livery.workshop._packages import workspace_suite
 
     ran, calls = _record(monkeypatch, tmp_path)
@@ -261,6 +267,9 @@ def test_the_workspace_tests_are_a_unit_of_the_scoped_gate_with_no_kind(
 def test_the_scoped_fix_mode_rewrites_first_and_still_checks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, python_steps: object
 ) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
     # The serial rewrites were the silent half of the drift: built
     # outside the block, dropped without even a refusal.
     from livery.workshop._influence import Changes
@@ -618,6 +627,9 @@ def test_run_phase_over_skips_workspace_tests_unless_requested(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, python_steps: object
 ) -> None:
     """run_phase_over omits root tests/ from scoped_suite unless explicitly passed."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
     from livery.workshop import _packages, _steps
 
     del python_steps

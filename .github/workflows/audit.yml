@@ -76,7 +76,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-824215d3a0bb38f6
+          key: uv-${{ runner.os }}-${{ runner.arch }}-d8a5c7aa4ced38bd
           restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-
       - name: "Cache toolroom"
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -141,7 +141,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ runner.arch }}-824215d3a0bb38f6
+          key: uv-${{ runner.os }}-${{ runner.arch }}-d8a5c7aa4ced38bd
           restore-keys: uv-${{ runner.os }}-${{ runner.arch }}-
       - name: "Enter the workspace"
         shell: bash

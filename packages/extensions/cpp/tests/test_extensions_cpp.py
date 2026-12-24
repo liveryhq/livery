@@ -111,6 +111,7 @@ def test_a_workspace_without_cpp_names_no_compiler(
     # A host on which no compiler resolves.
     monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: None)
     assert missing_host_tools(_workspace(tmp_path / "bare", {})) == ()
+    skip_unless_installed("python")
     root = _workspace(
         tmp_path / "acme",
         {

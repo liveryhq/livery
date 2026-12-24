@@ -531,6 +531,7 @@ def test_100_package_sparse_cone_uv_mypy_pytest_benchmark(
 def test_200_package_end_to_end_sparse_cone_lifecycle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    skip_unless_installed("python")
     root = tmp_path / "mono200"
     root.mkdir()
     (root / "workshop.toml").write_text(_WORKSPACE_TOML, encoding="utf-8")

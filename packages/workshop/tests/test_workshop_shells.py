@@ -114,6 +114,7 @@ def test_ci_logs_prints_the_failing_tail(
 def test_graph_affected_prints_the_reach(
     rig: tuple[FakeForge, Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
+    skip_unless_installed("python")
     _, root = rig
     (root / "packages" / "thing" / "src" / "livery" / "thing" / "mod.py").write_text(
         "x = 2\n"

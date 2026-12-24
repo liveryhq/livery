@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from extensions_mkdocstrings_workspace import fake_extensions
+from extensions_mkdocstrings_workspace import fake_extensions, skip_unless_installed
 from livery.extensions.mkdocstrings._refs import (
     Reference,
     _declined,
@@ -494,6 +494,7 @@ def test_a_reference_into_a_member_that_declines_its_reference_is_left_to_the_si
 def test_a_member_whose_source_is_one_module_has_no_page_to_link(
     tmp_path: Path,
 ) -> None:
+    skip_unless_installed("cmake", "conan")
     root = _workspace(
         tmp_path, extensions='["docs", "mkdocstrings", "python", "cmake", "conan"]'
     )

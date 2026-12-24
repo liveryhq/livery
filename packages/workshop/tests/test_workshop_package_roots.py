@@ -146,6 +146,7 @@ def test_refuses_malformed_or_traversing_package_roots(
 def test_graph_problems_refuses_nested_workshop_toml_inside_package(
     tmp_path: Path,
 ) -> None:
+    skip_unless_installed("python", "pytest", "coverage", "ruff", "mypy")
     _write_root(tmp_path, package_roots_toml='["apps"]')
     _write_package(tmp_path, "apps/billing", name="demo-billing")
     _write_package(tmp_path, "apps/billing/sub", name="demo-billing-sub")
@@ -166,6 +167,7 @@ def test_graph_problems_refuses_nested_workshop_toml_inside_package(
 
 
 def test_nested_fixture_workshop_toml_under_tests_is_allowed(tmp_path: Path) -> None:
+    skip_unless_installed("python", "pytest", "coverage", "ruff", "mypy")
     _write_root(tmp_path, package_roots_toml='["apps"]')
     pkg = _write_package(tmp_path, "apps/billing", name="demo-billing", with_tests=True)
     fixture = pkg / "tests" / "fixtures" / "sample"

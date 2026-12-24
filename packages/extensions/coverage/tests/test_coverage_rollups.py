@@ -137,8 +137,11 @@ def _item_unit(
 
 
 def _answer_items(monkeypatch: pytest.MonkeyPatch) -> None:
+    import livery.workshop as _ws
     from livery.workshop import TEST_ITEMS, answer
 
+    _ = _ws.answer
+    _ = _ws.ci_run
     real_answer = answer
 
     def _lister(pkg: Package) -> tuple[str, ...]:
@@ -619,6 +622,7 @@ def test_rollup_edge_cases_invalidation_revert_and_absent_paths(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cover lazy record helpers, revert invalidation, absent paths, and errors."""
+    skip_unless_installed("docs")
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     _answer_items(monkeypatch)
     base, top = _packages(work)

@@ -7,7 +7,12 @@ from typing import Any
 
 import pytest
 
-from livery.strongroom.testing import Scenario, load_scenarios, run_scenario
+from livery.strongroom.testing import (
+    CONFORMANCE_DIR,
+    Scenario,
+    load_scenarios,
+    run_scenario,
+)
 
 SCENARIOS = load_scenarios()
 
@@ -47,3 +52,15 @@ def test_run_scenario_refusal_branches(tmp_path: Path) -> None:
 
     with pytest.raises(AssertionError, match="unknown conformance op"):
         run_scenario(_make("bad_op", [{"op": "bogus"}]), tmp_path / "s_bad")
+
+
+def test_bundled_conformance_matches_spec() -> None:
+    spec_dir = Path(__file__).resolve().parents[1] / "spec" / "conformance"
+    spec_files = {
+        p.name: p.read_text(encoding="utf-8") for p in spec_dir.glob("*.json")
+    }
+    wheel_files = {
+        p.name: p.read_text(encoding="utf-8") for p in CONFORMANCE_DIR.glob("*.json")
+    }
+    assert SCENARIOS
+    assert wheel_files == spec_files

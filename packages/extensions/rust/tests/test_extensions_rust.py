@@ -199,8 +199,10 @@ def test_distribution_exports_and_extension_declaration() -> None:
     assert shipped is not None and shipped.name == "livery-extensions-rust"
     required = importlib.metadata.requires("livery-extensions-rust") or []
     assert sorted(_floor_cut(line) for line in required) == [
+        "livery-extensions-cmake>=<floor> ; extra == 'test'",
         "livery-extensions-conan>=<floor>",
         "livery-extensions-cpp>=<floor>",
+        "livery-extensions-docs>=<floor> ; extra == 'test'",
         "livery-extensions-workflow>=<floor> ; extra == 'test'",
         "livery-footman>=<floor>",
         "livery-forge>=<floor> ; extra == 'test'",

@@ -433,6 +433,7 @@ def test_python_interface_and_pieces_compound_and_error_branches(
 
     import livery.workshop as ws
 
+    _ = ws.parse_lock_closures
     monkeypatch.setattr(
         ws,
         "parse_lock_closures",
@@ -461,6 +462,17 @@ def test_python_interface_and_pieces_compound_and_error_branches(
         "def test_one() -> None:\n    assert True\n", encoding="utf-8"
     )
     empty_pkg = Package(empty_pkg_dir, "packages/empty_sel", "empty-sel", ())
+    pytest_calls: list[tuple[str, ...]] = []
+
+    class _StubPytest:
+        def opts(self, **_kw: object) -> object:
+            def _call(*args: object) -> object:
+                pytest_calls.append(tuple(str(a) for a in args))
+                return SimpleNamespace(code=0, stdout="", stderr="")
+
+            return _call
+
+    monkeypatch.setattr(_backend, "pytest", _StubPytest())
     _backend.run_test(
         "--as-livery",
         "-n",
@@ -469,6 +481,7 @@ def test_python_interface_and_pieces_compound_and_error_branches(
         root=tmp_path,
         selection={"packages/empty_sel": ()},
     )
+    assert pytest_calls == []
     # Unlisted selection package defaults to its own tests/ directory.
     _backend.run_test(
         "--as-livery",
@@ -478,3 +491,4 @@ def test_python_interface_and_pieces_compound_and_error_branches(
         root=tmp_path,
         selection={"packages/empty_sel": ("packages/empty_sel/tests/test_one.py",)},
     )
+    assert any("test_one.py" in arg for arg in pytest_calls[-1])

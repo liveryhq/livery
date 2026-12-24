@@ -112,6 +112,10 @@ def test_cmake_conan_configure_and_runtime_bin_dirs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``cmake`` wires Conan toolchain/deps, refuses dual staticlibs, adds PATH."""
+    from livery.workshop import _extensions
+
+    if not _extensions.ships_declaration("rust"):
+        pytest.skip("not installed here: rust")
     from types import SimpleNamespace
 
     import livery.extensions.conan as conan

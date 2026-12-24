@@ -95,6 +95,11 @@ def test_declaration_rejects_invalid_inheritable_metadata(tmp_path: Path) -> Non
 
 
 def test_base_and_extension_inheritable_keys_mirror_under_subtrees() -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed(
+        "coverage", "docs", "python", "nanobind", "scikit-build-core", "maturin"
+    )
     mirrored = {item.path for item in _subtree_mirrored(base_keys())}
     for expected in (
         "subtrees.*.categories",
@@ -210,6 +215,9 @@ def test_schema_rejects_every_non_inheritable_key_under_subtrees(
 def test_x_owner_refuses_unlisted_extension_key_under_subtrees(
     ext_key: str, payload: dict[str, Any]
 ) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python", "python" if ext_key == "wheels" else ext_key)
     data = {
         "workspace": {"name": "demo", "extensions": []},
         "subtrees": {"packages": {ext_key: payload}},
@@ -230,6 +238,9 @@ def test_x_owner_refuses_unlisted_extension_key_under_subtrees(
 def test_effective_package_contract_cascade_and_merge_invariants(
     tmp_path: Path,
 ) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("coverage", "docs", "python")
     root = tmp_path / "ws"
     _write_root(
         root,
@@ -356,6 +367,9 @@ def test_effective_package_contract_cascade_and_merge_invariants(
 
 
 def test_subtree_option_problems_and_disabled_in(tmp_path: Path) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
     root = tmp_path / "ws"
     record = StepRecord(
         phase="lint",

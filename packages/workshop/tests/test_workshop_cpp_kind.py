@@ -76,6 +76,9 @@ def test_a_pure_python_workspace_gate_is_unchanged(
 
 
 def test_the_project_render_wires_only_python_members(tmp_path: Path) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("cmake", "conan", "python")
     destination = tmp_path / "scratch"
     from workshop_composed import IDENTITY, compose_into
 

@@ -1,0 +1,16 @@
+{
+  "scenarios": [
+    {
+      "name": "conflict-keeps-candidates-until-resolved",
+      "policy": {"mutation": "volatile", "merge": "conflict", "history": "full", "durability": "os"},
+      "steps": [
+        {"op": "set", "key": "k", "blob": "base", "save_base": true},
+        {"op": "set", "key": "k", "blob": "left"},
+        {"op": "set_from_base", "key": "k", "blob": "right"},
+        {"op": "get", "key": "k", "expect_error": "RefConflict"},
+        {"op": "resolve", "key": "k", "blob": "right"},
+        {"op": "get", "key": "k", "expect_blob": "right"}
+      ]
+    }
+  ]
+}
