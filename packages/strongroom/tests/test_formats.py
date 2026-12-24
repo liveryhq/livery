@@ -185,6 +185,28 @@ def test_subject_refuses_a_bad_shape() -> None:
         Subject.from_json({"kind": 1, "value": "x"}, where="by")
 
 
+def test_digest_refuses_invalid_values_at_construction() -> None:
+    with pytest.raises(FormatError, match="not in the registry"):
+        Digest("../sha256", "0" * 64)
+    with pytest.raises(FormatError, match="full lowercase sha256 digest"):
+        Digest("sha256", "../etc/passwd")
+    with pytest.raises(FormatError, match="full lowercase sha256 digest"):
+        Digest("sha256", "A" * 64)
+
+
+def test_subject_refuses_invalid_values_at_construction() -> None:
+    from typing import Any, cast
+
+    with pytest.raises(FormatError, match=r"subject\.kind"):
+        Subject(cast(Any, "bad"), "x")
+    with pytest.raises(FormatError, match=r"subject\.value is empty"):
+        Subject("person", "")
+    with pytest.raises(FormatError, match="not '<algorithm>:<encoded>'"):
+        Subject("receipt", "bad")
+    with pytest.raises(FormatError, match="full lowercase sha256 digest"):
+        Subject("code", "sha256:bad")
+
+
 # Then the behaviour that holds.
 
 

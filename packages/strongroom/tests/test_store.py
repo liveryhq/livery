@@ -142,8 +142,11 @@ def test_open_refuses_redeclaring_an_owned_namespace_differently(
 
 
 def test_object_path_refuses_another_algorithms_name(store: Store) -> None:
+    foreign = object.__new__(Digest)
+    object.__setattr__(foreign, "algorithm", "blake3")
+    object.__setattr__(foreign, "encoded", "ab" * 32)
     with pytest.raises(IntegrityError, match="address space is sha256"):
-        store.object_path(Digest("blake3", "ab" * 32))
+        store.object_path(foreign)
 
 
 def test_landing_refuses_bytes_that_miss_the_expected_digest(store: Store) -> None:

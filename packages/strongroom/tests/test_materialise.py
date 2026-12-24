@@ -753,6 +753,37 @@ def test_clone_darwin_clones_and_refuses(tmp_path: Path) -> None:
         _rungs.clone_darwin(tmp_path / "missing", tmp_path / "c")
 
 
+def test_darwin_libc_caches_and_refuses_missing_libc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    sentinel = object()
+
+    def fake_find(name: str) -> str | None:
+        calls.append(name)
+        return "libc.so.6"
+
+    def fake_cdll(name: str, *, use_errno: bool = False) -> object:
+        assert name == "libc.so.6"
+        assert use_errno is True
+        return sentinel
+
+    import ctypes
+    import ctypes.util
+
+    monkeypatch.setattr(_rungs, "_DARWIN_LIBC", None)
+    monkeypatch.setattr(ctypes.util, "find_library", fake_find)
+    monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
+    assert _rungs._darwin_libc() is sentinel
+    assert _rungs._darwin_libc() is sentinel
+    assert calls == ["c"]
+
+    monkeypatch.setattr(_rungs, "_DARWIN_LIBC", None)
+    monkeypatch.setattr(ctypes.util, "find_library", lambda _name: None)
+    with pytest.raises(RungUnavailable, match="libc not found"):
+        _rungs._darwin_libc()
+
+
 def test_clone_linux_wires_the_ioctl_and_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

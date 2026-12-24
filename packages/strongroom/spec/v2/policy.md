@@ -1,0 +1,17 @@
+# Policies
+
+Each ref namespace carries an orthogonal `NamespaceConfig` CBOR map:
+
+- `mutation`: `"write-once" | "monotone" | "volatile"`.
+- `merge`: `"lww" | "conflict" | "map-union"`.
+- `history`: `"full" | "window" | "none"` (`history_window >= 1` required if
+  and only if `history = "window"`).
+- `durability`: `"full"` (`F_FULLFSYNC` on macOS, `fsync` elsewhere), `"os"`
+  (seal-before-ref and atomic replace without hardware barrier), or `"none"`.
+- `profile`: `"portable" | "permissive"`.
+- `required_annotations`: optional sorted unique list of claim keys required
+  across every entry before committing to the namespace.
+
+`StoragePolicy` pairs store defaults (`pack_threshold = 65536`,
+`pack_target = 67108864`, `min_savings_pct = 5`, `zstd_level = 3`) with a
+default `NamespaceConfig`.

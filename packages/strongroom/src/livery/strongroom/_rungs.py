@@ -43,9 +43,22 @@ class RungUnavailable(OSError):
     """The rung cannot produce this path here; try the next one."""
 
 
+_DARWIN_LIBC: ctypes.CDLL | None = None
+
+
+def _darwin_libc() -> ctypes.CDLL:
+    global _DARWIN_LIBC
+    if _DARWIN_LIBC is None:
+        lib_name = ctypes.util.find_library("c")
+        if lib_name is None:
+            raise RungUnavailable(0, "clonefile: libc not found")
+        _DARWIN_LIBC = ctypes.CDLL(lib_name, use_errno=True)
+    return _DARWIN_LIBC
+
+
 def clone_darwin(source: Path, destination: Path) -> None:
     """APFS copy-on-write through libc's clonefile."""
-    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    libc = _darwin_libc()
     result = libc.clonefile(
         os.fsencode(source), os.fsencode(destination), ctypes.c_int(0)
     )

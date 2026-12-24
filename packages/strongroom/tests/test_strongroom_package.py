@@ -17,11 +17,13 @@ PACKAGE = Path(__file__).resolve().parents[1]
 SOURCE = PACKAGE / "src" / "livery" / "strongroom"
 
 
-def test_the_distribution_has_no_runtime_dependency() -> None:
-    # Contract 2 of the plan: stdlib-only at runtime, no extras yet.
+def test_the_distribution_declares_only_zstd_backport_and_blake3_extra() -> None:
+    # Conditional zstd backport for Python < 3.14 and optional blake3 extra.
     parsed = tomllib.loads((PACKAGE / "pyproject.toml").read_text("utf-8"))
-    assert parsed["project"]["dependencies"] == []
-    assert "optional-dependencies" not in parsed["project"]
+    assert parsed["project"]["dependencies"] == [
+        "backports.zstd; python_version < '3.14'"
+    ]
+    assert parsed["project"]["optional-dependencies"] == {"blake3": ["blake3>=1.0"]}
 
 
 def test_the_namespace_carries_no_init() -> None:

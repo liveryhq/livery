@@ -1,0 +1,31 @@
+{
+  "cases": [
+    {
+      "name": "root-and-vendor-override",
+      "hex": "8344535241315820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb828260a2666f726967696e647265706f676c6963656e7365634d4954826a7372632f76656e646f72a1676c6963656e73656a4170616368652d322e30",
+      "query": "src/vendor/lib.py",
+      "expected": {
+        "license": "Apache-2.0",
+        "origin": "repo"
+      }
+    }
+  ],
+  "refusals": [
+    {
+      "name": "bad-magic",
+      "hex": "8344585858585820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb80"
+    },
+    {
+      "name": "unsorted-rules",
+      "hex": "8344535241315820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb82826162a1616b01826161a1616b02"
+    },
+    {
+      "name": "empty-claims",
+      "hex": "8344535241315820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb818260a0"
+    },
+    {
+      "name": "leading-slash",
+      "hex": "8344535241315820ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb8182622f61a1616b01"
+    }
+  ]
+}

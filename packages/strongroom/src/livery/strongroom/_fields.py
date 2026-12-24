@@ -46,6 +46,15 @@ class Subject:
     kind: SubjectKind
     value: str
 
+    def __post_init__(self) -> None:
+        if self.kind not in SUBJECT_KINDS:
+            known = ", ".join(SUBJECT_KINDS)
+            raise FormatError(f"subject.kind {self.kind!r} is not one of {known}")
+        if not isinstance(self.value, str) or not self.value:
+            raise FormatError("subject.value is empty")
+        if self.kind in ("receipt", "code"):
+            Digest.parse(self.value)
+
     def to_json(self) -> dict[str, Value]:
         """The subject as a JSON object."""
         return {"kind": self.kind, "value": self.value}

@@ -1,0 +1,76 @@
+{
+  "gear_table_sha256": "ff1fe04e24f18af6c21337cd8da2b2afb9f45ca4b36b02d0eaf818b097ee2f1a",
+  "cases": [
+    {
+      "name": "fixed-16384",
+      "chunker": "fixed",
+      "chunk_size": 16384,
+      "data_len": 100000,
+      "ranges": [
+        [
+          0,
+          16384
+        ],
+        [
+          16384,
+          16384
+        ],
+        [
+          32768,
+          16384
+        ],
+        [
+          49152,
+          16384
+        ],
+        [
+          65536,
+          16384
+        ],
+        [
+          81920,
+          16384
+        ],
+        [
+          98304,
+          1696
+        ]
+      ]
+    },
+    {
+      "name": "fastcdc-default",
+      "chunker": "fastcdc",
+      "min_size": 16384,
+      "avg_size": 65536,
+      "max_size": 262144,
+      "data_len": 100000,
+      "ranges": [
+        [
+          0,
+          100000
+        ]
+      ]
+    }
+  ],
+  "refusals": [
+    {
+      "name": "fixed-too-small",
+      "chunker": "fixed",
+      "chunk_size": 1024
+    },
+    {
+      "name": "fastcdc-non-pow2",
+      "chunker": "fastcdc",
+      "min_size": 4096,
+      "avg_size": 12000,
+      "max_size": 32768
+    },
+    {
+      "name": "fastcdc-bad-order",
+      "chunker": "fastcdc",
+      "min_size": 16384,
+      "avg_size": 16384,
+      "max_size": 32768
+    }
+  ]
+}

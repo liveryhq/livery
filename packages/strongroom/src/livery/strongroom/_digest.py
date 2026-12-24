@@ -76,6 +76,21 @@ class Digest:
     algorithm: str
     encoded: str
 
+    def __post_init__(self) -> None:
+        entry = ALGORITHMS.get(self.algorithm)
+        if entry is None:
+            known = ", ".join(sorted(ALGORITHMS))
+            raise FormatError(
+                f"digest algorithm {self.algorithm!r} is not in the registry"
+                f" (registered: {known})"
+            )
+        if entry.encoded.match(self.encoded) is None:
+            raise FormatError(
+                f"digest {self.algorithm}:{self.encoded} is not a full lowercase"
+                f" {self.algorithm} digest; a truncated or re-cased digest is a"
+                " second name for the same bytes"
+            )
+
     def __str__(self) -> str:
         return f"{self.algorithm}:{self.encoded}"
 

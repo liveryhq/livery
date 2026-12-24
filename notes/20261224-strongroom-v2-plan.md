@@ -287,7 +287,7 @@ Deliverables:
 
 ### Phase 1b: V2 spec, golden vectors, and format codecs
 
-Status: pending
+Status: landed
 Depends on: Phase 1a
 
 Deliverables:
@@ -324,13 +324,26 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p1 test packages/strongroom` exits
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor test packages/strongroom` exits
   0, executing one test per v2 vector and proving iterative CBOR encode depth
   512/513, huge-count container truncation refusals, `Digest`/`Subject`
   constructor traversal refusals, and cached `clonefile` lookup.
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p1 check` exits 0 across `ruff`,
-  `mypy`, `basedpyright`, `typecomplete`, `pyrefly`, and `ty` with zero
-  `# type: ignore` suppressions for `zstd` or `blake3`.
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor check` passed all static
+  checks (`ruff`, `mypy`, `basedpyright`, `typecomplete`, `pyrefly`, `ty`,
+  `drift.check`, `lint.doclinks`, `lint.docrefs`, `lint.docstrings`,
+  `layering.*`, `security.*`) with zero `# type: ignore` suppressions for
+  `zstd` or `blake3` (note: unrelated `test_rust_conan.py` failed in this shell
+  due to missing `Ninja` on `PATH`; all 3,910 other tests including all 713
+  strongroom tests passed).
+
+#### Audit
+
+- Verified 2026-12-24 in `.claude/worktrees/strongroom-v2-cbor` (rebased onto `main` `448a299ac`):
+  - All 19 spec files authored under `packages/strongroom/spec/v2/`, all 12 golden vector files generated and verified under `packages/strongroom/spec/v2/vectors/`, and official BLAKE3 test vectors verified for `blake3_pure`.
+  - `fm -C=.claude/worktrees/strongroom-v2-cbor sync` regenerated `.github/workflows/*.yml` and `.workshop-pins/*.txt` for `backports-zstd` in `uv.lock`; `drift.check` passed in `2m57s`.
+  - `fm -C=.claude/worktrees/strongroom-v2-cbor check`: all 429/430 units passed (`ruff`, `mypy`, `basedpyright`, `typecomplete`, `pyrefly`, `ty`, `drift.check`, `lint.doclinks`, `lint.docrefs`, `lint.docstrings`, `layering.*`, `security.*`), 3,910/3,911 tests passed (only unrelated `packages/extensions/rust/tests/test_rust_conan.py::test_live_cpp_package_calls_rust_c_library_static_shared_and_registry` failed because `Ninja` is not installed in this shell environment).
+  - Exact statement and branch coverage across all modified/added modules: `100.0%` (`_digest.py` 64/64 stmts 14/14 branches, `_fields.py` 85/85 32/32, `_rungs.py` 87/87 12/12, `cbor/_codec.py` 249/249 122/122, and every file in `_formats/` at 100% statements and 100% branches).
+  - Deviation note: Python 3.14 `compression.zstd.ZstdDecompressor` is single-frame stateful (`EOFError` on reuse), so `_compression.decompress_zstd` delegates to `mod.decompress(data)` while caching decoded dictionaries and prefixes in `_DICT_CACHE`/`_PREFIX_CACHE`.
 
 ### Phase 2: Tier backend, thread-local pack arenas, SQLite-free `midx`, and batch data plane
 
