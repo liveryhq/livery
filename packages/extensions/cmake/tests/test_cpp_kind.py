@@ -126,7 +126,9 @@ def _undeployed(tool: str) -> str:
 
 def _listing_coverage(root: Path) -> None:
     """Write *root*'s contract listing coverage, which cmake measures for."""
-    (root / "workshop.toml").write_text('[workspace]\nextensions = ["coverage"]\n')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cmake", "conan", "coverage"]\n'
+    )
 
 
 #: The workspace a birth's seeds are written from: its identity, and the
@@ -172,6 +174,10 @@ def _render_cpp(tmp_path: Path) -> Package:
         "package_description": "acme-native: a native library.",
     }
     data.update(derived(data))
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["cmake", "conan"]\n',
+        encoding="utf-8",
+    )
     with tempfile.TemporaryDirectory() as scratch:
         (Path(scratch) / "workshop.toml").write_text(_IDENTITY, encoding="utf-8")
         create_package(Path(scratch), destination, "cpp-package", data)

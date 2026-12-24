@@ -3014,17 +3014,85 @@ def declare_edge(
     manifest writer applies, appends ``[[depends]]`` to ``workshop.toml``.
     """
     from livery.workshop import _lifecycle
+    from livery.workshop._contract import write_or_unlink_package_contract
 
     if kind != "tool":
         required = _lifecycle.declare_requirement(package, dependency, floor, kind=kind)
         return list(required)
     contract = package.directory / "workshop.toml"
+    text = contract.read_text("utf-8") if contract.is_file() else ""
+    floor_line = f'floor = "{floor}"\n' if floor else ""
+    edge = f'[[depends]]\npath = "{dependency.path}"\nkind = "{kind}"\n{floor_line}'
+    updated = f"{text.rstrip()}\n\n{edge}" if text.strip() else edge
+    write_or_unlink_package_contract(contract, updated)
+    return ["workshop.toml"]
+
+
+def _split_depends_blocks(text: str) -> list[tuple[bool, str]]:
+    """Split TOML *text* into ``(is_depends_block, chunk)`` segments."""
+    lines = text.splitlines(keepends=True)
+    segments: list[tuple[bool, str]] = []
+    cur: list[str] = []
+    in_depends = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            if cur:
+                segments.append((in_depends, "".join(cur)))
+                cur = []
+            in_depends = stripped == "[[depends]]"
+        cur.append(line)
+    if cur:
+        segments.append((in_depends, "".join(cur)))
+    return segments
+
+
+def _block_matches_edge(block: str, dependency_path: str, kind: str | None) -> bool:
+    """Whether a ``[[depends]]`` TOML block matches *dependency_path* and *kind*."""
+    import tomllib
+
+    try:
+        parsed = tomllib.loads(block)
+    except tomllib.TOMLDecodeError:
+        return False
+    entries = parsed.get("depends")
+    if not isinstance(entries, list) or len(entries) != 1:
+        return False
+    entry = entries[0]
+    if not isinstance(entry, Mapping):
+        return False
+    if str(entry.get("path", "")) != dependency_path:
+        return False
+    return kind is None or str(entry.get("kind", "build")) == kind
+
+
+def remove_edge(
+    package: Package, dependency_path: str, *, kind: str | None = None
+) -> list[str]:
+    """Remove matching ``[[depends]]`` block(s) from *package*'s ``workshop.toml``.
+
+    Unlinks ``<package>/workshop.toml`` when removing the last edge leaves the
+    file empty. Returns ``["workshop.toml"]`` when modified, else ``[]``.
+    """
+    from livery.workshop._contract import write_or_unlink_package_contract
+
+    contract = package.directory / "workshop.toml"
+    if not contract.is_file():
+        return []
     text = contract.read_text("utf-8")
-    edge = (
-        f'\n[[depends]]\npath = "{dependency.path}"\nkind = "{kind}"\n'
-        f'floor = "{floor}"\n'
-    )
-    contract.write_text(text.rstrip("\n") + "\n" + edge, encoding="utf-8")
+    kept: list[str] = []
+    removed = False
+    for is_dep, chunk in _split_depends_blocks(text):
+        if is_dep and _block_matches_edge(chunk, dependency_path, kind):
+            removed = True
+            continue
+        kept.append(chunk)
+    if not removed:
+        return []
+    updated = "".join(kept).strip()
+    if updated:
+        updated += "\n"
+    write_or_unlink_package_contract(contract, updated)
     return ["workshop.toml"]
 
 

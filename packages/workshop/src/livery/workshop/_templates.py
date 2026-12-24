@@ -396,19 +396,13 @@ def _release_baseline(directory: Path) -> str:
     template reads it as ``release_baseline`` to anchor the first
     release on it.
     """
-    contract = directory / "workshop.toml"
-    if not contract.is_file():
-        return ""
-    data = load_contract(contract)
+    data = load_contract(directory / "workshop.toml")
     return str((data.get("release") or {}).get("baseline", ""))
 
 
 def _release_exclude(directory: Path) -> tuple[str, ...]:
     """The [release] exclude paths a package's contract declares, or empty."""
-    contract = directory / "workshop.toml"
-    if not contract.is_file():
-        return ()
-    data = load_contract(contract)
+    data = load_contract(directory / "workshop.toml")
     raw = (data.get("release") or {}).get("exclude", [])
     if not isinstance(raw, list):
         return ()
@@ -761,16 +755,22 @@ def render_member(
     birth cannot take, and an answer the template's options refuse,
     before anything is written.
     """
-    from livery.workshop._packages import PACKAGES_DIR
+    from livery.workshop._packages import (
+        PACKAGES_DIR,
+        _root_is_package_predicate,  # pyright: ignore[reportPrivateUsage]
+    )
 
     pkg_root, _member_rel, pkg_path = resolve_member_target(root, name)
     destination = root / pkg_path
     if destination.exists():
         fail(f"{destination} already exists")
     root_dir = root / pkg_root
+    is_pkg = _root_is_package_predicate(root)
     ancestor = destination.parent
     while ancestor != root_dir and ancestor != root:
-        if (ancestor / "workshop.toml").is_file():
+        if (ancestor / "workshop.toml").is_file() or (
+            is_pkg is not None and is_pkg(ancestor)
+        ):
             fail(f"{ancestor} is a package: a group directory has no workshop.toml")
         ancestor = ancestor.parent
     facts = identity(root)

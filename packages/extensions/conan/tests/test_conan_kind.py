@@ -550,8 +550,9 @@ def test_cpp_package_builds_and_tests_each_package_type(
     }
     render_member(root, "tool", "cpp-package", {"package_type": package_type})
     tool = root / "packages" / "tool"
-    contract = (tool / "workshop.toml").read_text("utf-8")
-    assert 'extensions = ["cmake", "conan"]' in contract
+    assert not (tool / "workshop.toml").exists()
+    root_text = (root / "workshop.toml").read_text("utf-8")
+    assert "conan" in root_text
     recipe = (tool / "conanfile.py").read_text()
     assert f'package_type = "{package_type}"' in recipe
     for argv in (

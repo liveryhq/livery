@@ -1,5 +1,0 @@
-# Seeded from the python-library preset at birth; this file is the
-# workspace's own. Edit it directly: nothing rewrites it.
-extensions = ...
-name = "acme-echo"
-description = "acme-echo: a package of the acme workspace."

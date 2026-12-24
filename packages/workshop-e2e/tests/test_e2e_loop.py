@@ -735,6 +735,7 @@ def test_each_loop_member_holds_the_set_its_born_contract_lists(tmp_path: Path) 
     skip_unless_installed("cmake", "nanobind")
     import tomllib
 
+    from livery.workshop import discover_packages
     from livery.workshop._templates import render_member
 
     # The root lists what the members' templates need before they are
@@ -748,8 +749,11 @@ def test_each_loop_member_holds_the_set_its_born_contract_lists(tmp_path: Path) 
     for member in _e2e.LOOP_MEMBERS:
         render_member(tmp_path, member.name, member.template)
         contract = tmp_path / "packages" / member.name / "workshop.toml"
-        born = tomllib.loads(contract.read_text("utf-8"))["extensions"]
-        assert member.listed() == tuple(born)
+        if contract.is_file():
+            assert "extensions" not in tomllib.loads(contract.read_text("utf-8"))
+    discovered = {pkg.member: pkg.extensions for pkg in discover_packages(tmp_path)}
+    for member in _e2e.LOOP_MEMBERS:
+        assert member.listed() == discovered[member.name]
     # Each member's set, as a pass reads it.
     assert {member.name: member.holds() for member in _e2e.LOOP_MEMBERS} == {
         "loop-echo": ("python",),
@@ -1956,10 +1960,11 @@ def test_the_members_land_through_one_pull_request_or_none_when_all_landed(
         if args[0].startswith("new.package."):
             member = root / "packages" / args[1]
             member.mkdir(parents=True)
-            hosted = '["ubuntu-latest", "macos-latest", "windows-latest"]'
-            (member / "workshop.toml").write_text(
-                f"[nanobind]\nwheel-platforms = {hosted}\n", "utf-8"
-            )
+            if args[0] == "new.package.nanobind-module":
+                hosted = '["ubuntu-latest", "macos-latest", "windows-latest"]'
+                (member / "workshop.toml").write_text(
+                    f"[nanobind]\nwheel-platforms = {hosted}\n", "utf-8"
+                )
         return 0
 
     monkeypatch.setattr(_e2e, "_loop_fm", loop_fm)
@@ -1994,6 +1999,9 @@ def test_the_members_land_through_one_pull_request_or_none_when_all_landed(
     )
     assert f'[nanobind]\nwheel-platforms = ["{_e2e.CURRENT.label}"]' in native
     assert 'baseline = "0.1.0"' in native
+    cpp = (tmp_path / "packages" / "loop-cpp" / "workshop.toml").read_text("utf-8")
+    assert cpp.startswith("[release]")
+    assert 'baseline = "0.1.0"' in cpp
     out = capsys.readouterr().out
     assert "members loop-native, loop-cpp: landed through the loop's own gate" in out
 

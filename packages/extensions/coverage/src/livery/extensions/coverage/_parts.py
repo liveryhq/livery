@@ -133,7 +133,7 @@ def is_cpp_package(package: Package) -> bool:
     is_py = is_python_package(package)
     if "cmake" in package.extensions or ("cpp" in package.extensions and not is_py):
         return True
-    if is_py or not (package.directory / "workshop.toml").is_file():
+    if is_py:
         return False
     from livery.workshop import extension_set
 
@@ -145,8 +145,6 @@ def is_rust_package(package: Package) -> bool:
     """Whether *package* holds the Rust build extension."""
     if "rust" in package.extensions:
         return True
-    if not (package.directory / "workshop.toml").is_file():
-        return False
     from livery.workshop import extension_set
 
     return "rust" in extension_set(package)

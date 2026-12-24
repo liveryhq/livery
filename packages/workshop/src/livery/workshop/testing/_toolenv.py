@@ -55,7 +55,7 @@ def materialise_test_toolenv(
         The names of tools whose receipts were written into *dummy_root*.
     """
     from livery.footman import fail
-    from livery.toolroom.env import LOCK_FILE, Home
+    from livery.toolroom.env import LOCK_FILE, Home, ToolenvError
     from livery.workshop._tools import (
         bin_dir,
         catalogue,
@@ -121,19 +121,22 @@ def materialise_test_toolenv(
     listing = catalogue(source_root, offline=offline)
     home = _real_store_home(dict(src_receipts))
     assert isinstance(home, Home)
-    created = dst_env.create(
-        src_lock,
-        listing,
-        home=home,
-        sources=sources(source_root),
-        offline=offline,
-        strict=True,
-        modes=modes,
-        modes_where="workshop.toml: [toolroom] modes",
-        floors={},
-        names=tuple(remaining),
-        lock_path=dst_lock_file,
-        config_path=dummy_root / "workshop.toml",
-    )
+    try:
+        created = dst_env.create(
+            src_lock,
+            listing,
+            home=home,
+            sources=sources(source_root),
+            offline=offline,
+            strict=True,
+            modes=modes,
+            modes_where="workshop.toml: [toolroom] modes",
+            floors={},
+            names=tuple(remaining),
+            lock_path=dst_lock_file,
+            config_path=dummy_root / "workshop.toml",
+        )
+    except ToolenvError as exc:
+        fail(str(exc))
     satisfied.extend(item.receipt.tool for item in created if item.receipt is not None)
     return tuple(satisfied)

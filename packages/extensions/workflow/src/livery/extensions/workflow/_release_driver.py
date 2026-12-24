@@ -485,29 +485,61 @@ def _write_manifest(
 def member_pairs_at(root: Path, ref: str) -> list[tuple[str, str]] | None:
     """(distribution, version) for each member in the member list at *ref*.
 
-    Each name is read from the member's contract as committed at
-    *ref*, so the answer describes that commit alone. None when *ref*
-    carries no readable list.
+    Each name is read from the member's contract (or native manifest when
+    contractless) as committed at *ref*, so the answer describes that commit
+    alone. None when *ref* carries no readable list.
     """
+    import json
     import tomllib
 
-    from livery.workshop import read_manifest
+    from livery.workshop import discover_packages, read_manifest
 
     text, _source = _manifest_at(root, ref, include_history=True)
     recorded = read_manifest(text) if text else None
     if recorded is None:
         return None
+    by_path: dict[str, str] = {}
+    with contextlib.suppress(ValueError, OSError):
+        by_path = {pkg.path: pkg.name for pkg in discover_packages(root) if pkg.name}
     pairs: list[tuple[str, str]] = []
     for directory, version in recorded:
         pkg_path = member_path(root, directory)
+        name = ""
         try:
             raw_contract = git.file_at(root, ref, f"{pkg_path}/workshop.toml")
             if not raw_contract and pkg_path != directory:
                 raw_contract = git.file_at(root, ref, f"{directory}/workshop.toml")
-            contract = tomllib.loads(raw_contract)
-            name = str(contract.get("name") or directory)
+            if raw_contract:
+                contract = tomllib.loads(raw_contract)
+                name = str(contract.get("name") or "")
         except tomllib.TOMLDecodeError:
-            name = directory
+            name = ""
+        if not name:
+            for manifest_name in ("pyproject.toml", "Cargo.toml", "package.json"):
+                raw_manifest = git.file_at(root, ref, f"{pkg_path}/{manifest_name}")
+                if not raw_manifest and pkg_path != directory:
+                    raw_manifest = git.file_at(
+                        root, ref, f"{directory}/{manifest_name}"
+                    )
+                if not raw_manifest:
+                    continue
+                if manifest_name.endswith(".toml"):
+                    with contextlib.suppress(tomllib.TOMLDecodeError):
+                        data = tomllib.loads(raw_manifest)
+                        for section in ("project", "package"):
+                            tbl = data.get(section)
+                            if isinstance(tbl, dict) and tbl.get("name"):
+                                name = str(tbl["name"])
+                                break
+                else:
+                    with contextlib.suppress(json.JSONDecodeError):
+                        data = json.loads(raw_manifest)
+                        if isinstance(data, dict) and data.get("name"):
+                            name = str(data["name"])
+                if name:
+                    break
+        if not name:
+            name = by_path.get(pkg_path) or directory
         pairs.append((name, version))
     return pairs
 
@@ -756,16 +788,21 @@ def proved_resolutions(root: Path, package: Package) -> tuple[tuple[str, ...], s
     three and a word listed twice, so the list holds each at most
     once, in the order the legs run.
     """
-    from livery.workshop import load_contract
+    from livery.workshop import load_contract, read_package_contract
 
-    for contract in (package.directory / "workshop.toml", root / "workshop.toml"):
-        if not contract.is_file():
-            continue
-        release = load_contract(contract).get("release") or {}
+    pkg_release = read_package_contract(package).get("release") or {}
+    if PROVE in pkg_release:
+        listed = {str(word) for word in pkg_release[PROVE]}
+        where = (package.directory / "workshop.toml").relative_to(root).as_posix()
+        return tuple(word for word in RESOLUTIONS if word in listed), where
+    root_contract = root / "workshop.toml"
+    if root_contract.is_file():
+        release = load_contract(root_contract).get("release") or {}
         if PROVE in release:
             listed = {str(word) for word in release[PROVE]}
-            where = contract.relative_to(root).as_posix()
-            return tuple(word for word in RESOLUTIONS if word in listed), where
+            return tuple(
+                word for word in RESOLUTIONS if word in listed
+            ), "workshop.toml"
     return DEFAULT_RESOLUTIONS, ""
 
 

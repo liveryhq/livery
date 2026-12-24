@@ -202,7 +202,8 @@ def test_bare_name_defaults_to_first_configured_package_root(tmp_path: Path) -> 
     skip_unless_installed("python")
     root = _multi_root(tmp_path)
     import_path = render_member(root, "portal", "python-library")
-    assert (root / "apps" / "portal" / "workshop.toml").is_file()
+    assert (root / "apps" / "portal" / "pyproject.toml").is_file()
+    assert not (root / "apps" / "portal" / "workshop.toml").exists()
     assert import_path == "acme.apps.portal"
     assert [p.path for p in discover_packages(root)] == ["apps/portal"]
 
@@ -252,9 +253,8 @@ def test_multi_root_deep_package_with_module_and_dist_name(tmp_path: Path) -> No
     assert worker_import == "checkout_worker"
     assert (worker_dir / "src" / "checkout_worker" / "__init__.py").is_file()
     assert (worker_dir / "tests" / "test_checkout_worker_package.py").is_file()
-    worker_contract = tomllib.loads((worker_dir / "workshop.toml").read_text("utf-8"))
+    assert not (worker_dir / "workshop.toml").exists()
     worker_pyproject = tomllib.loads((worker_dir / "pyproject.toml").read_text("utf-8"))
-    assert worker_contract["name"] == "acme-checkout-worker"
     assert worker_pyproject["project"]["name"] == "acme-checkout-worker"
     assert (
         worker_pyproject["tool"]["uv"]["build-backend"]["module-name"]
@@ -382,11 +382,15 @@ def test_default_single_root_preserves_legacy_group_and_explicit_packages_prefix
     assert render_member(root, "extensions/widgets", "python-library") == (
         "acme.extensions.widgets"
     )
-    assert (root / "packages" / "extensions" / "widgets" / "workshop.toml").is_file()
+    assert (root / "packages" / "extensions" / "widgets" / "pyproject.toml").is_file()
+    assert not (root / "packages" / "extensions" / "widgets" / "workshop.toml").exists()
     assert render_member(root, "packages/deep/nested/pkg", "python-library") == (
         "acme.deep.nested.pkg"
     )
-    assert (root / "packages" / "deep" / "nested" / "pkg" / "workshop.toml").is_file()
+    assert (root / "packages" / "deep" / "nested" / "pkg" / "pyproject.toml").is_file()
+    assert not (
+        root / "packages" / "deep" / "nested" / "pkg" / "workshop.toml"
+    ).exists()
 
 
 def test_wire_member_works_on_multi_root_package(

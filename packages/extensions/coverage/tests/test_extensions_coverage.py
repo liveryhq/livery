@@ -79,7 +79,7 @@ def test_the_plugin_loaded_alone_registers_the_coverage_group_alone() -> None:
     assert json.loads(run.stdout) == [
         ["coverage"],
         [],
-        ["accept", "enforce", "leg", "report", "union"],
+        ["accept", "enforce", "leg", "ratchet", "report", "union"],
     ]
 
 

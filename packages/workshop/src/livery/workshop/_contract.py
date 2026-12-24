@@ -18,9 +18,12 @@ import tomllib
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from livery.footman import fail
+
+if TYPE_CHECKING:
+    from livery.workshop._packages import Package
 
 
 def toml_string(value: str) -> str:
@@ -486,6 +489,7 @@ def load_contract_unjudged(
             sparse_text = _sparse_contract_text(path, workspace)
             if sparse_text is not None:
                 return parse_contract(sparse_text, where=str(path))
+            return {}
     data = _load_parsed_toml(path)
     if _package_workspace(path) is None:
         from livery.workshop._forge_config import (
@@ -548,6 +552,7 @@ def load_contract(
                 return load_contract_text(
                     path, sparse_text, workspace=workspace, raw=raw
                 )
+            return {}
     if raw:
         return _load_parsed_toml(path)
     if _UNJUDGED[0]:
@@ -608,6 +613,94 @@ def read_contract(directory: Path) -> dict[str, Any]:
         FileNotFoundError: when *directory* holds no contract.
     """
     return load_contract(directory / CONTRACT)
+
+
+def read_package_contract(package: Package) -> dict[str, Any]:
+    """Read *package*'s optional ``workshop.toml``, returning ``{}`` when absent.
+
+    Handles sparse checkouts transparently when the contract is unmaterialized
+    on disk and returns ``{}`` for synthetic out-of-root `Package` instances
+    that carry no ``workshop.toml``.
+    """
+    path = package.directory / CONTRACT
+    if path.is_file() or _package_workspace(path) is not None:
+        return load_contract(path)
+    return {}
+
+
+def _has_toml_entries(value: object) -> bool:
+    """Whether parsed TOML *value* contains at least one non-empty leaf or list."""
+    if isinstance(value, dict):
+        return any(_has_toml_entries(entry) for entry in value.values())
+    if isinstance(value, list):
+        return bool(value)
+    return True
+
+
+def is_empty_contract_toml(text: str) -> bool:
+    """Whether TOML *text* holds no keys or non-empty tables/lists."""
+    stripped = text.strip()
+    if not stripped:
+        return True
+    try:
+        parsed = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return False
+    return not _has_toml_entries(parsed)
+
+
+def write_or_unlink_package_contract(path: Path, text: str) -> bool:
+    """Write *text* to package contract *path*, or unlink it when empty.
+
+    Returns ``True`` when the file exists after the operation and ``False``
+    when it was unlinked (or left absent) because no keys remain.
+    """
+    if is_empty_contract_toml(text):
+        if path.is_file():
+            path.unlink()
+            forget_contracts()
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    normalized = text if text.endswith("\n") else text + "\n"
+    path.write_text(normalized, encoding="utf-8", newline="\n")
+    forget_contracts()
+    return True
+
+
+def rewrite_package_scalar(
+    path: Path,
+    section: str,
+    key: str,
+    value: str | None,
+    *,
+    comment: str = "",
+) -> bool:
+    """Set or remove ``[<section>] <key>`` in package contract *path*.
+
+    Creates *path* on demand when setting a value on a contractless package
+    and unlinks *path* when removing its last key leaves it empty. Returns
+    ``True`` when *path* exists after the write, ``False`` otherwise.
+    """
+    from livery.workshop._balance import holds_section_key, rewrite_scalar
+
+    if not path.is_file():
+        if value is None:
+            return False
+        updated = rewrite_scalar("", section, key, value, comment=comment)
+        return write_or_unlink_package_contract(path, updated)
+    text = path.read_text(encoding="utf-8")
+    current = load_contract(path).get(section)
+    if (
+        isinstance(current, dict)
+        and current.get(key) is not None
+        and not holds_section_key(text, section, key)
+    ):
+        fail(
+            f"[{section}] {key} is not a key of the [{section}] table in {path.name}"
+            f" (a dotted key): spell it `{key} = ...` under [{section}] to rewrite it"
+        )
+    updated = rewrite_scalar(text, section, key, value, comment=comment)
+    return write_or_unlink_package_contract(path, updated)
 
 
 def _has_intermediate_contract(base: Path, pkg_dir: Path) -> bool:

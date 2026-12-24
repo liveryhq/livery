@@ -27,6 +27,7 @@ from livery.workshop import (
     discover_packages,
     forge_repository,
     main_check_policy,
+    package_file_bytes,
     read_contract,
     resolve_destinations,
     state_store,
@@ -219,6 +220,14 @@ def _fetch_pr_titles(
     return titles
 
 
+def _raw_package_contract(root: Path, pkg: Any) -> dict[str, Any]:
+    """Read *pkg*'s optional ``workshop.toml`` unjudged (sparse-safe)."""
+    raw = package_file_bytes(root, pkg.directory, "workshop.toml")
+    if raw is None:
+        return {}
+    return tomllib.loads(raw.decode("utf-8"))
+
+
 def _package_health(
     root: Path, latest_cov: Mapping[str, float]
 ) -> tuple[list[dict[str, Any]], int, int]:
@@ -236,12 +245,7 @@ def _package_health(
     for pkg in discover_packages(root):
         if not (pkg.directory / "tests").is_dir():
             continue
-        pkg_toml = pkg.directory / "workshop.toml"
-        p_raw: dict[str, Any] = (
-            tomllib.loads(pkg_toml.read_text(encoding="utf-8"))
-            if pkg_toml.is_file()
-            else {}
-        )
+        p_raw = _raw_package_contract(root, pkg)
         cov_tbl = p_raw.get("coverage")
         floor = (
             cov_tbl.get("floor", default_floor)
@@ -406,10 +410,7 @@ def _discover_schedules(root: Path) -> list[dict[str, Any]]:
             )
 
     for pkg in discover_packages(root):
-        pkg_toml = pkg.directory / "workshop.toml"
-        if not pkg_toml.is_file():
-            continue
-        p_raw = tomllib.loads(pkg_toml.read_text(encoding="utf-8"))
+        p_raw = _raw_package_contract(root, pkg)
         p_ci = p_raw.get("ci")
         if not isinstance(p_ci, Mapping):
             continue

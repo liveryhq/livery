@@ -502,12 +502,7 @@ def _packaged(
     data: dict[str, dict[str, Any]] = {}
     for package in discovered:
         member_exts = pkg_exts[package.path]
-        pkg_contract_path = package.directory / "workshop.toml"
-        pkg_contract = (
-            load_contract(pkg_contract_path)
-            if pkg_contract_path.is_file() or sparse
-            else {}
-        )
+        pkg_contract = load_contract(package.directory / "workshop.toml")
         release_table = pkg_contract.get("release") or {}
         raw_exclude = (
             release_table.get("exclude", []) if isinstance(release_table, dict) else []
@@ -528,6 +523,7 @@ def _packaged(
                 package.directory,
                 project=project_identity,
                 contract=pkg_contract,
+                package=package,
             ),
             **injected,
             "member_extensions": member_exts,

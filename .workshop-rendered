@@ -13,7 +13,7 @@
   ".vscode/settings.json": "e1fd4a19abf4a4ab5f1d763baf230b2856b7e8bfb4ff620106fed7e1c86d2e1f",
   "mypy.ini": "0690d88d46b0fd9c0e1d192f69d739df900a36685a1a7dff4e4456e6600a035e",
   "overrides/main.html": "8d0726fe06aff2e449e8474faf5c7e5213e493d1cd8694ce12edbfbf3b2cbca9",
-  "pyproject.toml": "2045d553adbed6c576e96f488f23c564939a3200c88d953ceb123cd8833bf2eb",
+  "pyproject.toml": "9bbf50d3e735bb491962548204f1889242b56de581c0ea1401fbdbfd986c4e67",
   "pyrefly.toml": "03b085e74dc52f17ced49ec8042cf9d39b789aff9ccd3e337a443c02799abb87",
   "pyrightconfig.json": "7665fa3f9fc3e88435f5994465f4ee79934c3a7cec91c84714386ff9e1b828b1",
   "pytest.toml": "b8698039939a9640e70631e517e0263e451993a6a5fafce3eed37af020f98ca9",

@@ -157,7 +157,7 @@ Deliverables:
 
 ### Phase 2: Contract-optional readers, mutating verbs, and `fm new.package.*` scaffolding
 
-Status: pending
+Status: landed
 Depends on: Phase 1
 
 Deliverables:
@@ -194,14 +194,24 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/opt-contracts-p2 test packages/workshop packages/extensions/pytest packages/extensions/coverage packages/extensions/docs packages/extensions/observatory packages/extensions/workflow`
+- [x] `fm -C=.claude/worktrees/opt-contracts-p2 test packages/workshop packages/extensions/pytest packages/extensions/coverage packages/extensions/docs packages/extensions/observatory packages/extensions/workflow`
   exits 0 with tests proving: `fm sync`, `fm check`, `fm docs.build`,
   `fm ci.balance`, `fm coverage.ratchet`, and `fm workflow.release` succeed in a
   workspace whose member packages have no `workshop.toml`; `fm new.package.python-library`
   and `fm new.package.rust-library` write no member `workshop.toml` while updating root
   `[workspace] extensions`; and clearing an override deletes an empty member
   `workshop.toml`.
-- [ ] `fm -C=.claude/worktrees/opt-contracts-p2 check` exits 0.
+- [x] `fm -C=.claude/worktrees/opt-contracts-p2 check` exits 0.
+
+**Audit (2026-12-24):**
+
+- `fm -C=.claude/worktrees/opt-contracts-p2 check --role=static` exited 0 (`1m03s`, `407` proved static units green, including `drift.check`, `ruff`, `mypy`, `basedpyright`, `pyrefly`, `ty`, `layering.*`, `doclinks`, `docrefs`, and all 3 Astro sites).
+- `fm -C=.claude/worktrees/opt-contracts-p2 test packages/workshop packages/extensions/pytest packages/extensions/coverage packages/extensions/docs packages/extensions/observatory packages/extensions/workflow` exited 0 (`3m22s`, `213` items recorded), with added contractless tests in `test_workshop_optional_contracts_p2.py`, `test_coverage_ratchet_verb.py`, `test_docs_contractless.py`, `test_pytest_contractless.py`, `test_observatory_contractless.py`, and `test_workflow_contractless.py`.
+- `fm -C=.claude/worktrees/opt-contracts-p2 check packages/extensions/nanobind` exited 0 (`1m50s`, `100.0%` coverage).
+- `fm -C=.claude/worktrees/opt-contracts-p2 check` exited 0 (`3m48s`, `test.pytest` `3m34s`, `139` units proved green; `100.0%` on `cmake`, `conan`, `cpp`, `docs`, `maturin`, `nanobind`, `observatory`, `scikit-build-core`, `rustfmt`, `nextest`, and zero changed-line coverage hints).
+- `fm -C=.claude/worktrees/opt-contracts-p2 sync` populated root `pyproject.toml` and `uv.lock` with `[test]` extras for workspace members that declare `[project.optional-dependencies] test` and leave `dev-extras` unset (Contract 4), and updated `.workshop-rendered`.
+- Updated `tests/test_seed_pins.py` (removed 9 obsolete `workshop.toml.golden` fixtures and trimmed `tests/fixtures/templates/nanobind-module/workshop.toml.golden` to `[nanobind]` only), `tests/test_born_project.py`, and `packages/workshop-e2e` (`_e2e.py`, `_scale.py`, `test_e2e_loop.py`) for contractless member births.
+- Translated `ToolenvError` to `livery.footman.Failed` inside `livery.workshop.testing.materialise_test_toolenv` (covered by unit test) and switched `maturin` and `nextest` live test provisioning helpers to offline `.toolenv` materialisation so tests skip cleanly instead of downloading multi-GB toolchains when offline.
 
 ### Phase 3: Schema-mirrored `[subtrees."<prefix>"]` policy inheritance
 

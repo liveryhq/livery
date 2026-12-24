@@ -58,7 +58,12 @@ from livery.extensions.coverage._parts import (
     reduced,
 )
 from livery.footman import fail
-from livery.workshop import WORKSPACE_TESTS, read_contract
+from livery.workshop import (
+    WORKSPACE_TESTS,
+    read_contract,
+    read_package_contract,
+    rewrite_package_scalar,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -141,7 +146,7 @@ def coverage_policy(package: Package) -> FloorPolicy | None:
     inheriting root ``[coverage] epsilon`` (0.5 when absent); a negative
     one refuses.
     """
-    table = read_contract(package.directory).get("coverage") or {}
+    table = read_package_contract(package).get("coverage") or {}
     root_table = _root_coverage(package)
     raw = table.get("floor")
     raw_epsilon = table.get("epsilon")
@@ -282,8 +287,6 @@ def _holds_maturin(package: Package) -> bool:
     """Whether *package*'s extension set holds ``maturin``."""
     if "maturin" in package.extensions:
         return True
-    if not (package.directory / "workshop.toml").is_file():
-        return False
     from livery.workshop import extension_set
 
     return "maturin" in extension_set(package)
@@ -966,3 +969,94 @@ def enforce_coverage(root: Path, packages: tuple[Package, ...]) -> dict[str, flo
         why = _marks.write_marks(root, pending_marks)
         print(f"    {'recorded' if not why else 'not recorded: ' + why}")
     return measured
+
+
+def ratchet_floors(
+    root: Path,
+    packages: tuple[Package, ...],
+    *,
+    paths: Sequence[str] = (),
+) -> list[str]:
+    """Raise package ``[coverage] floor`` overrides to measured coverage.
+
+    Creates ``<package>/workshop.toml`` on demand when writing an override
+    above a lower inherited root floor, and removes the override (unlinking
+    ``<package>/workshop.toml`` when it was the file's last key) when measured
+    coverage reaches the inherited root floor. Never lowers a floor.
+    """
+    import math
+
+    if paths:
+        normalized = [p.strip().replace("\\", "/").strip("/") for p in paths]
+        selected: list[Package] = []
+        for raw in normalized:
+            matches = [
+                pkg
+                for pkg in packages
+                if pkg.path == raw or pkg.path.startswith(f"{raw}/")
+            ]
+            if not matches:
+                fail(
+                    f"no package matches {raw!r}; the packages are "
+                    + ", ".join(pkg.path for pkg in packages)
+                )
+            for pkg in matches:
+                if pkg not in selected:
+                    selected.append(pkg)
+        targets = tuple(selected)
+    else:
+        targets = packages
+
+    measured = measured_coverage(root, packages, none_ok=True)
+    root_table: dict[str, Any] = {}
+    if (root / "workshop.toml").is_file():
+        raw_root = read_contract(root).get("coverage")
+        if isinstance(raw_root, dict):
+            root_table = raw_root
+    raw_root_floor = root_table.get("floor")
+    if raw_root_floor == AUTO_RATCHET:
+        inherited_floor: float | None = None
+    elif isinstance(raw_root_floor, int | float) and not isinstance(
+        raw_root_floor, bool
+    ):
+        inherited_floor = float(raw_root_floor)
+    else:
+        inherited_floor = DEFAULT_FLOOR
+
+    lines: list[str] = []
+    for package in targets:
+        policy = coverage_policy(package)
+        if (
+            policy is None
+            or not policy.required
+            or policy.ratchet
+            or package.path not in measured
+        ):
+            continue
+        pkg_cov = read_package_contract(package).get("coverage") or {}
+        has_override = isinstance(pkg_cov, dict) and "floor" in pkg_cov
+        candidate = math.floor(round(measured[package.path], 6) * 10.0) / 10.0
+        current = policy.floor
+        contract_path = package.directory / "workshop.toml"
+        if (
+            inherited_floor is not None
+            and candidate == inherited_floor
+            and has_override
+        ):
+            rewrite_package_scalar(contract_path, "coverage", "floor", None)
+            lines.append(
+                f"  coverage {package.path}: [coverage] floor cleared"
+                f" (now inherits {inherited_floor:.1f}%)"
+            )
+            continue
+        if current is not None and candidate <= current:
+            continue
+        spelled = (
+            str(int(candidate)) if float(candidate).is_integer() else f"{candidate:.1f}"
+        )
+        rewrite_package_scalar(contract_path, "coverage", "floor", spelled)
+        prev = f"{current:.1f}%" if current is not None else "unset"
+        lines.append(
+            f"  coverage {package.path}: [coverage] floor {prev} -> {candidate:.1f}%"
+        )
+    return lines

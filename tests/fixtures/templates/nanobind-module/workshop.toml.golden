@@ -1,9 +1,3 @@
-# Seeded from the nanobind-module preset at birth; this file is the
-# workspace's own. Edit it directly: nothing rewrites it.
-extensions = ...
-name = "acme-native"
-description = "acme-native: a package of the acme workspace."
-
 [nanobind]
 # The runner labels that build this package's platform wheels, one leg
 # of the release's wheels job each; the publish job collects and ships

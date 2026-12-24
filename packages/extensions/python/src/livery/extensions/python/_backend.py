@@ -1471,11 +1471,9 @@ def build(package: Package, root: Path, *, epoch: int = 0) -> Path:
             alone, and a package with compiled code lists the extension
             that builds a wheel for each platform.
     """
-    from livery.workshop import read_contract
+    from livery.workshop import read_package_contract
 
-    if (package.directory / "workshop.toml").is_file() and "wheels" in read_contract(
-        package.directory
-    ):
+    if "wheels" in read_package_contract(package):
         fail(
             f"{package.name}: [wheels] abi applies only to native extension"
             " wheel builders (such as nanobind or scikit-build-core), not"

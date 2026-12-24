@@ -133,7 +133,7 @@ def _render_named(tmp_path: Path, package_name: str) -> Path:
 
     contract = tmp_path / "workshop.toml"
     if not contract.is_file():
-        contract.write_text("[workspace]\nextensions = []\n")
+        contract.write_text('[workspace]\nextensions = ["nanobind"]\n')
     deliver(tmp_path)
     return destination
 
@@ -488,10 +488,12 @@ def test_the_chain_seeds_parent_files_under_the_leaf(tmp_path: Path) -> None:
     # The build is keyed on the commit, so a fresh checkout at the same
     # commit reuses it instead of rebuilding on new modification times.
     assert "cache-keys = [{ git = { commit = true } }]" in pyproject
-    # The contract lists nanobind and names no kind.
+    # The contract holds only [nanobind] wheel-platforms (no extensions/kind).
     contract = (directory / "workshop.toml").read_text()
     assert "kind = " not in contract
-    assert 'extensions = ["nanobind"]' in contract
+    assert "extensions = " not in contract
+    assert "[nanobind]" in contract
+    assert "wheel-platforms" in contract
     # The leaf's __init__ re-exports the compiled surface.
     init = (directory / "src" / "acme" / "ext" / "__init__.py").read_text()
     assert "native_hello" in init
@@ -635,6 +637,10 @@ def test_the_conan_workspace_names_each_conan_member_by_its_path_alone(
 
     # An extension consumes conan and its recipe names no reference: no
     # member, so the file lists no package.
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["nanobind", "conan", "cmake"]\n',
+        encoding="utf-8",
+    )
     (tmp_path / "packages").mkdir()
     _render_chain(tmp_path)
     assert _conan.workspace_file(tmp_path).endswith("packages: []\n")
@@ -656,6 +662,10 @@ def test_the_build_container_finds_a_workspace_file_at_its_root(
     skip_unless_installed("cmake")
     from livery.extensions.conan import _package as _conan
 
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["nanobind", "conan", "cmake"]\n',
+        encoding="utf-8",
+    )
     (tmp_path / "packages").mkdir()
     _render_chain(tmp_path)
     _render_library(tmp_path)

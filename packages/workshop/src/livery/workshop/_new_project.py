@@ -869,12 +869,19 @@ def wire_member(root: Path, name: str) -> None:
         Failed: when *name* breaks the package naming rule, or
             the target holds no package.
     """
+    from livery.workshop._packages import (
+        _root_is_package_predicate,  # pyright: ignore[reportPrivateUsage]
+    )
     from livery.workshop._templates import apply_project, resolve_member_target
     from livery.workshop._tool_tasks import sync_tools
     from livery.workshop._uv import run_uv
 
     _pkg_root, _member_rel, pkg_path = resolve_member_target(root, name)
-    if not (root / pkg_path / "workshop.toml").is_file():
+    target_dir = root / pkg_path
+    is_pkg = _root_is_package_predicate(root)
+    if not (target_dir / "workshop.toml").is_file() and not (
+        is_pkg is not None and is_pkg(target_dir)
+    ):
         fail(
             f"{pkg_path} holds no package to wire:"
             f" `{footman.prog()} new.package.<template> {name}` creates one"
@@ -945,10 +952,17 @@ def set_answer(
     if not variable.isidentifier():
         fail(f"answer name {key!r}: use letters, digits, hyphens or underscores")
     if package:
+        from livery.workshop._packages import (
+            _root_is_package_predicate,  # pyright: ignore[reportPrivateUsage]
+        )
+
         _pkg_root, _member_rel, pkg_path = resolve_member_target(root, package)
         directory = root / pkg_path
-        if not (directory / "workshop.toml").is_file():
-            fail(f"{pkg_path} holds no package (missing workshop.toml)")
+        is_pkg = _root_is_package_predicate(root)
+        if not (directory / "workshop.toml").is_file() and not (
+            is_pkg is not None and is_pkg(directory)
+        ):
+            fail(f"{pkg_path} holds no package")
     else:
         directory = root
 

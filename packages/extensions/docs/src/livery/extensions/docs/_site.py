@@ -83,7 +83,7 @@ from livery.workshop import (
     answer,
     discover_packages,
     guidance,
-    read_contract,
+    read_package_contract,
     release_tag,
     run_phase,
 )
@@ -108,7 +108,7 @@ def package_coverage_reports(package: Package) -> list[tuple[str, str]]:
     thing to it. A path reaching outside the package refuses.
     """
     contract_path = package.directory / "workshop.toml"
-    contract = read_contract(package.directory)
+    contract = read_package_contract(package)
     table = contract.get("docs") or {}
     declared = table.get("coverage") if isinstance(table, dict) else None
     if declared is None:
@@ -552,7 +552,7 @@ def package_docs_extras(package: Package) -> tuple[list[str], list[object]]:
     Anything else refuses naming the file and the entry.
     """
     contract_path = package.directory / "workshop.toml"
-    contract = read_contract(package.directory)
+    contract = read_package_contract(package)
     table = contract.get("docs") or {}
     if not isinstance(table, dict):
         return ([], [])

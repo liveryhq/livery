@@ -41,9 +41,10 @@ def bump_floors(root: Path, *, only: tuple[str, ...] = ()) -> list[str]:
                 continue
             if edge.path in contract_paths:
                 contract = package.directory / "workshop.toml"
-                text = contract.read_text("utf-8")
-                scoped = _bump_edge_floor(text, edge.path, edge.floor, newest)
-                contract.write_text(scoped, encoding="utf-8")
+                if contract.is_file():
+                    text = contract.read_text("utf-8")
+                    scoped = _bump_edge_floor(text, edge.path, edge.floor, newest)
+                    contract.write_text(scoped, encoding="utf-8")
             pyproject = package.directory / "pyproject.toml"
             if pyproject.is_file():
                 text = pyproject.read_text("utf-8")

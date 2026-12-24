@@ -1335,7 +1335,7 @@ def run_items(
         all_sys_paths = tuple(
             str((pkg_dir / "tests").resolve())
             for pkg_dir in package_directories(root)
-            if (pkg_dir / "workshop.toml").is_file() and (pkg_dir / "tests").is_dir()
+            if (pkg_dir / "tests").is_dir()
         )
     except (ValueError, OSError):
         all_sys_paths = None
@@ -1376,8 +1376,7 @@ def run_items(
             sys_paths_by_owner[pkg.path] = tuple(
                 str((p.directory / "tests").resolve())
                 for p in ordered_reached
-                if (p.directory / "workshop.toml").is_file()
-                and (p.directory / "tests").is_dir()
+                if (p.directory / "tests").is_dir()
             )
             allowed_prefixes_by_owner[pkg.path] = tuple(
                 dict.fromkeys(

@@ -567,23 +567,23 @@ def birth_chain(root: Path, name: str) -> tuple[DeclaredTemplate, ...]:
     )
 
     chain = resolved_chain(root, name)
-    held = installed_set(root)
+    held = set(installed_set(root))
     present = set(installed_extensions())
     needs = chain_needs(chain)
-    outside = [extension for extension in needs if extension not in held]
-    if outside:
-        them = "it" if len(outside) == 1 else "them"
-        fail(
-            f"the template {name} needs {_with_distributions(outside)}, which the"
-            f" workspace's lists do not hold: list {them} in [workspace] extensions"
-            f" and run `{prog()} sync`, then create the package again"
-        )
     missing = [
         extension
         for extension in closure(needs, _requires_lookup())
         if extension not in present
     ]
     if missing:
+        outside = [extension for extension in needs if extension not in held]
+        if outside:
+            them = "it" if len(outside) == 1 else "them"
+            fail(
+                f"the template {name} needs {_with_distributions(outside)}, which the"
+                f" workspace's lists do not hold: list {them} in [workspace] extensions"
+                f" and run `{prog()} sync`, then create the package again"
+            )
         fail(
             f"the template {name} needs {_with_distributions(missing)}, which no"
             f" installed distribution declares yet: {_sync(missing)}"
@@ -892,22 +892,101 @@ def create(
     ]
 
 
+def _ensure_root_extensions(root: Path, required: Sequence[str]) -> bool:
+    """Add any missing *required* extensions to root ``[workspace] extensions``.
+
+    Preserves existing inline table entries (e.g. ``{ name = ..., without = [...] }``)
+    and reduces plain string entries via ``canonical`` so redundant transitive
+    dependencies are not duplicated. Returns ``True`` if root ``workshop.toml``
+    was updated.
+    """
+    from livery.workshop._balance import rewrite_scalar
+    from livery.workshop._composition import canonical
+    from livery.workshop._contract import (
+        _root_tables,  # pyright: ignore[reportPrivateUsage]
+        forget_contracts,
+        toml_string,
+    )
+    from livery.workshop._extensions import (
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        root_set,
+    )
+
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file() or not required:
+        return False
+    current_set = set(root_set(root))
+    missing = [ext for ext in required if ext not in current_set]
+    if not missing:
+        return False
+    raw_ws = _root_tables(contract_path).get("workspace")
+    raw_entries = raw_ws.get("extensions", []) if isinstance(raw_ws, Mapping) else []
+    kept_tables: list[dict[str, Any]] = []
+    plain_names: list[str] = []
+    for entry in raw_entries if isinstance(raw_entries, list) else ():
+        if isinstance(entry, str) and entry.strip():
+            plain_names.append(entry.strip())
+        elif isinstance(entry, Mapping):
+            kept_tables.append(dict(entry))
+    table_names = {
+        str(entry.get("name", "")).strip() for entry in kept_tables if entry.get("name")
+    }
+    lookup = _requires_lookup()
+    combined_plain = list(
+        canonical([*plain_names, *missing, *sorted(table_names)], lookup)
+    )
+    # Keep table entries verbatim; emit plain names that aren't already in a table.
+    rendered_items: list[str] = []
+    for entry in kept_tables:
+        name = str(entry.get("name", ""))
+        parts = [f"name = {toml_string(name)}"]
+        without = entry.get("without")
+        if isinstance(without, list):
+            w_spelled = ", ".join(toml_string(str(w)) for w in without)
+            parts.append(f"without = [{w_spelled}]")
+        rendered_items.append("{ " + ", ".join(parts) + " }")
+    for name in combined_plain:
+        if name not in table_names:
+            rendered_items.append(toml_string(name))
+    spelled = "[" + ", ".join(rendered_items) + "]"
+    text = contract_path.read_text(encoding="utf-8")
+    updated = rewrite_scalar(text, "workspace", "extensions", spelled)
+    contract_path.write_text(updated, encoding="utf-8", newline="\n")
+    forget_contracts()
+    return True
+
+
 def _write_package_contract(
+    root: Path,
     destination: Path,
     chain: Sequence[DeclaredTemplate],
     full: Mapping[str, Any],
+    *,
+    listed: tuple[str, ...] = (),
 ) -> bool:
-    """Write ``workshop.toml`` into *destination* if absent; whether written.
+    """Write ``workshop.toml`` into *destination* only when needed; whether written.
 
-    If a template in *chain* ships its own ``workshop.toml`` or
-    ``workshop.toml.jinja``, that file renders the contract; otherwise
-    the birth writes the standard contract plus any ``contract`` extras
-    declared by presets in *chain*.
+    - If a template in *chain* ships its own ``workshop.toml`` or
+      ``workshop.toml.jinja``, that file renders the contract.
+    - If an active extension answers ``package.identity`` from the member's
+      native manifest: write NO file when the chain has no ``contract`` extras,
+      or ONLY those ``contract`` extras (zero ``extensions``, ``name``, or
+      ``description``).
+    - If no extension answers ``package.identity`` (manifestless package):
+      write ``name`` and ``description`` (plus ``contract`` extras if any),
+      including ``extensions`` only when ``package.detect`` does not already
+      derive the package's extensions from disk (such as synthetic test fixtures).
     """
     from livery.workshop._contract import toml_string
     from livery.workshop._fragment_engine import (
         _render,  # pyright: ignore[reportPrivateUsage]
     )
+    from livery.workshop._packages import (
+        Package,
+        _derive_package_extensions,  # pyright: ignore[reportPrivateUsage]
+        _root_detector_entries,  # pyright: ignore[reportPrivateUsage]
+    )
+    from livery.workshop._queries import PACKAGE_IDENTITY, QueryError, answer
 
     target = destination / "workshop.toml"
     if target.exists():
@@ -934,18 +1013,49 @@ def _write_package_contract(
             body = _render(custom, full).encode("utf-8")
         target.write_bytes(body)
         return True
+    extras = [t.contract.strip() for t in chain if t.contract.strip()]
+    rel_path = str(full.get("package_path", f"packages/{destination.name}"))
+    probe = Package(
+        directory=destination,
+        path=rel_path,
+        name="",
+        depends=(),
+        extensions=listed,
+    )
+    ident = None
+    if listed:
+        try:
+            ident = answer(probe, PACKAGE_IDENTITY)
+        except QueryError:
+            ident = None
+    if ident is not None:
+        if not extras:
+            return False
+        text = "\n\n".join(extras) + "\n"
+        target.write_text(text, encoding="utf-8", newline="\n")
+        return True
     born = chain[-1].name
     name = str(full.get("package_name", destination.name))
     description = str(full.get("package_description", ""))
-    extensions_spelled = str(full.get("package_extensions", "[]"))
     lines = [
         f"# Seeded from the {born} preset at birth; this file is the",
         "# workspace's own. Edit it directly: nothing rewrites it.",
-        f"extensions = {extensions_spelled}",
-        f"name = {toml_string(name)}",
-        f"description = {toml_string(description)}",
     ]
-    extras = [t.contract.strip() for t in chain if t.contract.strip()]
+    detected: tuple[str, ...] = ()
+    if listed and (root / "workshop.toml").is_file():
+        entries = _root_detector_entries(root)
+        detectors = {ext: pred for ext, _manifests, pred in entries}
+        detected, _err = _derive_package_extensions(
+            destination.name,
+            destination,
+            detectors,
+            detector_entries=entries,
+        )
+    if listed and not detected:
+        extensions_spelled = str(full.get("package_extensions", "[]"))
+        lines.append(f"extensions = {extensions_spelled}")
+    lines.append(f"name = {toml_string(name)}")
+    lines.append(f"description = {toml_string(description)}")
     text = "\n".join(lines) + "\n"
     if extras:
         text += "\n" + "\n\n".join(extras) + "\n"
@@ -981,6 +1091,7 @@ def create_package(
     from livery.workshop._contract import spelled_list
     from livery.workshop._extensions import (
         SELF,
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
         composes_per_package,
         installed_set,
         root_set,
@@ -1003,8 +1114,10 @@ def create_package(
     )
 
     chain = birth_chain(root, template)
+    pkg_lookup = _requires_lookup()
     scope = installed_set(root)
-    listed = _judged(chain, within=scope)
+    judge_scope = frozenset(scope) | frozenset(closure(chain_needs(chain), pkg_lookup))
+    listed = _judged(chain, within=judge_scope)
     variables = answered(chain, answers or {})
     raw_module = variables.get("module")
     if isinstance(raw_module, str) and raw_module:
@@ -1060,31 +1173,15 @@ def create_package(
         for key, val in derived(full).items():
             full.setdefault(key, val)
     full.setdefault("prog", str(full.get("runner_prog", prog())))
+    _ensure_root_extensions(root, (*chain_needs(chain), *listed))
+    scope = installed_set(root)
     written: list[str] = []
-    if _write_package_contract(destination, chain, full):
-        written.append("workshop.toml")
-
-    # Record birth answers that leave no file trace (options without `read`)
-    # in the package's committed receipt.
-    options, _fixed = chain_options(chain)
-    traceless = {
-        option.variable: variables[option.variable]
-        for option in options.values()
-        if option.read is None and option.variable in variables
-    }
-    if traceless:
-        write_answers(destination, traceless)
 
     # Active owners for this package: base, workspace-level extensions,
-    # and the extensions this package's contract lists (plus requirements).
-    from livery.workshop._extensions import (
-        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
-    )
-
+    # and the extensions this package's template lists (plus requirements).
     workspace_wide = [
         ext for ext in root_set(root) if not composes_per_package(ext, within=scope)
     ]
-    pkg_lookup = _requires_lookup()
     pkg_exts = list(order_or_sorted(closure(listed, pkg_lookup), pkg_lookup))
     full["member_extensions"] = tuple(pkg_exts)
     owners = list(dict.fromkeys([SELF, *workspace_wide, *pkg_exts]))
@@ -1157,7 +1254,7 @@ def create_package(
             when_map=dict(item.when),
         ):
             if frag.target == "workshop.toml":
-                continue  # written above as the package contract
+                continue  # written below only when needed
             fragments.append(frag)
 
     outputs = engine_plan(destination, fragments, full_order, full, overrides=overrides)
@@ -1166,4 +1263,18 @@ def create_package(
         stripped = line.strip()
         if stripped.startswith("wrote "):
             written.append(stripped.split(" ", 1)[1])
+
+    # Record birth answers that leave no file trace (options without `read`)
+    # in the package's committed receipt.
+    options, _fixed = chain_options(chain)
+    traceless = {
+        option.variable: variables[option.variable]
+        for option in options.values()
+        if option.read is None and option.variable in variables
+    }
+    if traceless:
+        write_answers(destination, traceless)
+
+    if _write_package_contract(root, destination, chain, full, listed=listed):
+        written.append("workshop.toml")
     return sorted(written)

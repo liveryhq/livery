@@ -142,7 +142,7 @@ def test_declarations_of_the_wrong_shape_refuse_without_the_judge(
 ) -> None:
     root = _workspace(tmp_path)
     core = _package(root, "core")
-    monkeypatch.setattr(_site, "read_contract", lambda directory: {"docs": table})
+    monkeypatch.setattr(_site, "read_package_contract", lambda package: {"docs": table})
     with pytest.raises(_FAILURES, match=rf"workshop\.toml: {refusal}"):
         _READERS[reader](core)
 
@@ -152,7 +152,9 @@ def test_a_docs_value_that_is_no_table_declares_no_extras(
 ) -> None:
     root = _workspace(tmp_path)
     core = _package(root, "core")
-    monkeypatch.setattr(_site, "read_contract", lambda directory: {"docs": "site"})
+    monkeypatch.setattr(
+        _site, "read_package_contract", lambda package: {"docs": "site"}
+    )
     assert package_docs_extras(core) == ([], [])
 
 

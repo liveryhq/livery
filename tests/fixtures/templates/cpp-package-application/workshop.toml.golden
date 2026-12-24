@@ -1,5 +1,0 @@
-# Seeded from the cpp-package preset at birth; this file is the
-# workspace's own. Edit it directly: nothing rewrites it.
-extensions = ...
-name = "acme-tool"
-description = "acme-tool: a package of the acme workspace."

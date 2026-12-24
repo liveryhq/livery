@@ -78,7 +78,9 @@ def test_generators_of_the_wrong_shape_refuse_without_the_judge(
 ) -> None:
     root = _workspace(tmp_path)
     (core,) = discover_packages(root)
-    monkeypatch.setattr(_contract, "read_contract", lambda directory: {"docs": table})
+    monkeypatch.setattr(
+        _contract, "read_package_contract", lambda package: {"docs": table}
+    )
     with pytest.raises(_FAILURES, match=rf"workshop\.toml: {refusal}"):
         package_generators(core)
 

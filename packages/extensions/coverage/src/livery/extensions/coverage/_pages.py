@@ -95,11 +95,11 @@ def declaring(root: Path) -> tuple[Package, ...]:
     Read from each package's contract, the table the docs extension
     owns and frames each declared report from.
     """
-    from livery.workshop import discover_packages, read_contract
+    from livery.workshop import discover_packages, read_package_contract
 
     found: list[Package] = []
     for package in discover_packages(root):
-        table = read_contract(package.directory).get("docs") or {}
+        table = read_package_contract(package).get("docs") or {}
         reports = table.get("coverage") if isinstance(table, dict) else None
         if isinstance(reports, list) and any(
             isinstance(entry, dict) and entry.get("path") == TREE for entry in reports

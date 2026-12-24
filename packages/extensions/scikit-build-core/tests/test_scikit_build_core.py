@@ -790,7 +790,7 @@ def test_presets_create_scikit_build_module_and_python_cmake_library(
     assert (lib_dir / "tests" / "test_native.cpp").is_file()
     assert (lib_dir / "tests" / "test_native_package.py").is_file()
     lib_contract = (lib_dir / "workshop.toml").read_text("utf-8")
-    assert 'extensions = ["scikit-build-core"]' in lib_contract
+    assert "extensions" not in lib_contract
     assert 'kind = "library"' in lib_contract
 
     # Editable checkout resolves include_dir() and cmake_dir() at the package root.

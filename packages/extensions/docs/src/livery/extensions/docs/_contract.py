@@ -20,6 +20,7 @@ from livery.workshop import (
     discover_packages,
     load_contract_unjudged,
     read_contract,
+    read_package_contract,
 )
 
 
@@ -74,7 +75,7 @@ def package_generators(package: Package) -> list[Generator]:
     declaration.
     """
     contract_path = package.directory / "workshop.toml"
-    contract = read_contract(package.directory)
+    contract = read_package_contract(package)
     table = contract.get("docs") or {}
     declared = table.get("generators") if isinstance(table, dict) else None
     if declared is None:

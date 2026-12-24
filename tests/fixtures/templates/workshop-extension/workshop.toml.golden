@@ -1,5 +1,0 @@
-# Seeded from the workshop-extension preset at birth; this file is the
-# workspace's own. Edit it directly: nothing rewrites it.
-extensions = ...
-name = "acme-plugin"
-description = "acme-plugin: a package of the acme workspace."

@@ -1666,8 +1666,16 @@ def affected_legs_proposal(
     )
 
 
-def _rewrite_tests_selection(path: Path, value: str | None) -> None:
+def _rewrite_tests_selection(
+    path: Path, value: str | None, *, is_package: bool = False
+) -> None:
     """Set or remove ``[tests] selection`` in *path*, refusing dotted spellings."""
+    if is_package:
+        from livery.workshop._contract import rewrite_package_scalar
+
+        spelled = f'"{value}"' if value is not None else None
+        rewrite_package_scalar(path, "tests", "selection", spelled)
+        return
     text = path.read_text(encoding="utf-8")
     tests_tbl = load_contract(path).get("tests") or {}
     if (
@@ -1697,10 +1705,14 @@ def _apply_selection_plan(
         _rewrite_tests_selection(root / "workshop.toml", root_value)
         print(f'  root [tests] selection becomes "{root_value}"')
     for pkg_path in enable_paths:
-        _rewrite_tests_selection(root / pkg_path / "workshop.toml", "on")
+        _rewrite_tests_selection(
+            root / pkg_path / "workshop.toml", "on", is_package=True
+        )
         print(f'  {pkg_path}: [tests] selection becomes "on"')
     for pkg_path in clear_paths:
-        _rewrite_tests_selection(root / pkg_path / "workshop.toml", None)
+        _rewrite_tests_selection(
+            root / pkg_path / "workshop.toml", None, is_package=True
+        )
         print(f"  {pkg_path}: [tests] selection override removed")
 
 

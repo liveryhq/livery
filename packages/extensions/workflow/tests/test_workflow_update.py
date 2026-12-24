@@ -735,7 +735,8 @@ def test_new_package_renders_and_wires(
     with pytest.raises(_FAILURES):
         create("Bad Name")
     create("scratch")
-    assert (root / "packages" / "scratch" / "workshop.toml").is_file()
+    assert (root / "packages" / "scratch" / "pyproject.toml").is_file()
+    assert not (root / "packages" / "scratch" / "workshop.toml").exists()
     assert "livery-scratch" in (root / "pyproject.toml").read_text()
     assert '"packages/scratch"' in (root / "pyproject.toml").read_text()
     with pytest.raises(_FAILURES):

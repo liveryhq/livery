@@ -204,12 +204,24 @@ if TYPE_CHECKING:
     from livery.workshop._composition import extension_set as extension_set
     from livery.workshop._composition import nearest_extensions as nearest_extensions
     from livery.workshop._contract import CONTRACT as CONTRACT
+    from livery.workshop._contract import (
+        is_empty_contract_toml as is_empty_contract_toml,
+    )
     from livery.workshop._contract import load_contract as load_contract
     from livery.workshop._contract import (
         load_contract_unjudged as load_contract_unjudged,
     )
     from livery.workshop._contract import read_contract as read_contract
+    from livery.workshop._contract import (
+        read_package_contract as read_package_contract,
+    )
+    from livery.workshop._contract import (
+        rewrite_package_scalar as rewrite_package_scalar,
+    )
     from livery.workshop._contract import unjudged as unjudged
+    from livery.workshop._contract import (
+        write_or_unlink_package_contract as write_or_unlink_package_contract,
+    )
     from livery.workshop._conventional import (
         CONVENTIONAL_TITLE_RE as CONVENTIONAL_TITLE_RE,
     )
@@ -450,6 +462,7 @@ if TYPE_CHECKING:
     from livery.workshop._packages import raw_packages as raw_packages
     from livery.workshop._packages import receipt_member as receipt_member
     from livery.workshop._packages import release_tag as release_tag
+    from livery.workshop._packages import remove_edge as remove_edge
     from livery.workshop._packages import sparse_file_bytes as sparse_file_bytes
     from livery.workshop._packages import sparse_head_blobs as sparse_head_blobs
     from livery.workshop._packages import verify_workspace as verify_workspace
@@ -1121,6 +1134,7 @@ __all__ = [
     "installed_declaration",
     "installed_extensions",
     "is_degradable_run",
+    "is_empty_contract_toml",
     "is_example",
     "is_main_push",
     "is_package_materialized",
@@ -1208,6 +1222,7 @@ __all__ = [
     "read_leg_json",
     "read_manifest",
     "read_narrowed_plan",
+    "read_package_contract",
     "read_proved_part",
     "read_proved_tree",
     "read_ran_items",
@@ -1237,6 +1252,7 @@ __all__ = [
     "release_pathspecs",
     "release_sign_mode",
     "release_tag",
+    "remove_edge",
     "remove_secret",
     "render_member",
     "render_security_warning_banner",
@@ -1247,6 +1263,7 @@ __all__ = [
     "resolve_runner_labels",
     "restack",
     "restore_release_assets",
+    "rewrite_package_scalar",
     "root_runners",
     "root_set",
     "rows_for_run",
@@ -1328,6 +1345,7 @@ __all__ = [
     "workspace_suite",
     "workspace_variables",
     "write_batch_provenance",
+    "write_or_unlink_package_contract",
     "write_plan_meta",
 ]
 
@@ -1544,6 +1562,7 @@ _EXPORTS: dict[str, str] = {
     "dependencies_exclude_newer_allow": "livery.workshop._dependencies",
     "declaration": "livery.workshop._extensions",
     "declare_edge": "livery.workshop._packages",
+    "remove_edge": "livery.workshop._packages",
     "declared_variables": "livery.workshop._variables",
     "deploy_destinations": "livery.workshop._destinations",
     "deployed_tool": "livery.workshop._tools",
@@ -1688,8 +1707,12 @@ _EXPORTS: dict[str, str] = {
     "put_proved_part": "livery.workshop._proved",
     "python_matrix": "livery.workshop._pythons",
     "raw_packages": "livery.workshop._packages",
+    "is_empty_contract_toml": "livery.workshop._contract",
     "read_batch_provenance": "livery.workshop._proved",
     "read_contract": "livery.workshop._contract",
+    "read_package_contract": "livery.workshop._contract",
+    "rewrite_package_scalar": "livery.workshop._contract",
+    "write_or_unlink_package_contract": "livery.workshop._contract",
     "read_degraded_runners": "livery.workshop._shard",
     "read_deploy_policy": "livery.workshop._destinations",
     "read_run_plan": "livery.workshop._plan",
