@@ -43,6 +43,13 @@ test = [
     "livery-extensions-python>=0.7.0,<0.8.0a0",
 ]
 
+[dependency-groups]
+test = [
+    "livery-extensions-astro",
+    "livery-extensions-cmake",
+    "livery-extensions-docs",
+]
+
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 

@@ -40,6 +40,13 @@ test = [
     "livery-toolroom-registry>=0.7.0,<0.8.0a0",
 ]
 
+[dependency-groups]
+test = [
+    "livery-extensions-cmake",
+    "livery-extensions-coverage",
+    "livery-extensions-mkdocstrings",
+]
+
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 

@@ -99,12 +99,22 @@ def workspace_root(start: Path | None = None) -> Path | None:
 #: Environment variable hiding unreached workspace distributions' extension entries.
 HIDDEN_DISTS_VARIABLE = "LIVERY_HIDDEN_WORKSPACE_DISTS"
 
+_DECLARED_CACHE: tuple[tuple[EntryPoint, ...], str, dict[str, EntryPoint]] | None = None
+
 
 def _declared() -> dict[str, EntryPoint]:
     """Every installed extension's entry point, by name."""
+    global _DECLARED_CACHE
     from livery.footman import installed_entry_points
 
+    raw_points = tuple(installed_entry_points(GROUP))
     raw_hidden = os.environ.get(HIDDEN_DISTS_VARIABLE, "").strip()
+    if (
+        _DECLARED_CACHE is not None
+        and _DECLARED_CACHE[0] == raw_points
+        and _DECLARED_CACHE[1] == raw_hidden
+    ):
+        return dict(_DECLARED_CACHE[2])
     hidden = (
         frozenset(
             normal_name(token.strip())
@@ -115,13 +125,14 @@ def _declared() -> dict[str, EntryPoint]:
         else frozenset()
     )
     entries: dict[str, EntryPoint] = {}
-    for entry in installed_entry_points(GROUP):
+    for entry in raw_points:
         if hidden and entry.dist is not None:
             dist_name = entry.dist.name
             if dist_name and normal_name(dist_name) in hidden:
                 continue
         entries[entry.name] = entry
-    return entries
+    _DECLARED_CACHE = (raw_points, raw_hidden, entries)
+    return dict(entries)
 
 
 def installed_extensions() -> tuple[str, ...]:

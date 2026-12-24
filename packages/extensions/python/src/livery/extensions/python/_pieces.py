@@ -52,8 +52,9 @@ def digest_pyproject_piece(root: Path, path: str, piece: str, content: bytes) ->
     - ``"interface"``: project name and ``[tool.uv.build-backend]`` (ignoring
       ``version`` stamps and dependency floors).
     - ``"dependency-names"``: sorted normalized requirement names + markers
-      across ``build-system.requires``, ``project.dependencies``, and
-      ``project.optional-dependencies`` (ignoring version floors).
+      across ``build-system.requires``, ``project.dependencies``,
+      ``project.optional-dependencies``, and ``dependency-groups`` (ignoring
+      version floors).
     - Any other dotted section: delegates to `toml_section_digest`.
     """
     del root, path
@@ -100,8 +101,21 @@ def digest_pyproject_piece(root: Path, path: str, piece: str, content: bytes) ->
                 extras[str(group)] = sorted(
                     _requirement_name_and_marker(r) for r in items if isinstance(r, str)
                 )
+    raw_dep_groups = data.get("dependency-groups")
+    dep_groups: dict[str, list[tuple[str, str]]] = {}
+    if isinstance(raw_dep_groups, Mapping):
+        for group, items in sorted(raw_dep_groups.items()):
+            if isinstance(items, list):
+                dep_groups[str(group)] = sorted(
+                    _requirement_name_and_marker(r) for r in items if isinstance(r, str)
+                )
     return _canonical_digest(
-        {"build-system": build_reqs, "dependencies": deps, "extras": extras}
+        {
+            "build-system": build_reqs,
+            "dependencies": deps,
+            "extras": extras,
+            "dependency-groups": dep_groups,
+        }
     )
 
 
