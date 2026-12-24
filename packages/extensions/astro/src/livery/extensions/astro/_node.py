@@ -17,7 +17,12 @@ from typing import TYPE_CHECKING
 import livery.footman as footman
 from livery.footman import fail
 from livery.toolroom.env import StoreError, npm_cli, parse_exclude_newer
-from livery.workshop import dependencies_cooldown, tool_receipts, undeployed
+from livery.workshop import (
+    dependencies_cooldown,
+    deployed_tool,
+    undeployed,
+    workspace_root,
+)
 
 if TYPE_CHECKING:
     from livery.workshop import Package
@@ -35,41 +40,16 @@ CACHE_DIR = ".astro"
 VALID_EXECUTABLES = ("dev", "preview")
 
 
-def _receipt_node(root: Path) -> Path | None:
-    """Return the ``node`` binary named by *root*'s toolroom receipt, if present."""
-    try:
-        receipt = tool_receipts(root).get("node")
-    except ValueError:
-        return None
-    if receipt is None:
-        return None
-    for entry in receipt.paths:
-        directory = Path(entry)
-        for name in ("node", "node.exe"):
-            candidate = directory / name
-            if candidate.is_file():
-                return candidate.resolve()
-    return None
-
-
 def resolve_node(root: Path | None = None) -> Path:
-    """Return the path to the pinned ``node`` executable.
-
-    When *root* is supplied, checks ``.toolenv/receipts/node.json`` first
-    so the first ``fm sync`` in a fresh worktree finds the just-deployed
-    pinned Node even before ``PATH`` includes its tool directory.
+    """Return the path to the pinned ``node`` executable strictly from receipts.
 
     Raises:
-        Failed: when ``node`` is absent, naming ``fm sync``.
+        Failed: when ``node`` is absent from ``.toolenv``, naming ``fm sync``.
     """
-    if root is not None:
-        deployed = _receipt_node(root)
-        if deployed is not None:
-            return deployed
-    found = shutil.which("node")
-    if found is None:
+    ws_root = root if root is not None else workspace_root()
+    if ws_root is None:
         undeployed("node")
-    return Path(found).resolve()
+    return deployed_tool(ws_root, "node").resolve()
 
 
 def astro_script(package: Package) -> Path:

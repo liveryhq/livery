@@ -791,10 +791,15 @@ if TYPE_CHECKING:
     from livery.workshop._tokens import forge_token as forge_token
     from livery.workshop._tools import ToolReceipt as ToolReceipt
     from livery.workshop._tools import catalogue as catalogue
+    from livery.workshop._tools import deployed_tool as deployed_tool
+    from livery.workshop._tools import (
+        redundant_extension_tool_warnings as redundant_extension_tool_warnings,
+    )
     from livery.workshop._tools import sources as sources
     from livery.workshop._tools import store_home as store_home
     from livery.workshop._tools import this_host as this_host
     from livery.workshop._tools import tool_receipts as tool_receipts
+    from livery.workshop._tools import try_deployed_tool as try_deployed_tool
     from livery.workshop._tools import undeployed as undeployed
     from livery.workshop._traces import Caused as Caused
     from livery.workshop._traces import drop_chain as drop_chain
@@ -1067,6 +1072,7 @@ __all__ = [
     "dependencies_cooldown",
     "dependencies_exclude_newer_allow",
     "deploy_destinations",
+    "deployed_tool",
     "derive_version",
     "detect_item_escapes",
     "digest_piece",
@@ -1221,6 +1227,7 @@ __all__ = [
     "record_ran_items",
     "record_selection_measure",
     "record_stack",
+    "redundant_extension_tool_warnings",
     "refresh_forge_config",
     "register_destination_kind",
     "register_destination_provider",
@@ -1296,6 +1303,7 @@ __all__ = [
     "tool_receipts",
     "tracked_repo_paths",
     "trigger_runs",
+    "try_deployed_tool",
     "undeployed",
     "unit_test_reach",
     "unjudged",
@@ -1538,6 +1546,7 @@ _EXPORTS: dict[str, str] = {
     "declare_edge": "livery.workshop._packages",
     "declared_variables": "livery.workshop._variables",
     "deploy_destinations": "livery.workshop._destinations",
+    "deployed_tool": "livery.workshop._tools",
     "derive_version": "livery.workshop._versions",
     "detect_item_escapes": "livery.workshop._proved",
     "BUILTIN_PIECE_DIGESTERS": "livery.workshop._footprint",
@@ -1707,6 +1716,7 @@ _EXPORTS: dict[str, str] = {
     "record_selection_measure": "livery.workshop._proved",
     "record_stack": "livery.workshop._stack",
     "record_target_verdicts": "livery.workshop._phases",
+    "redundant_extension_tool_warnings": "livery.workshop._tools",
     "refresh_forge_config": "livery.workshop._forge_config",
     "register_destination_kind": "livery.workshop._destinations",
     "register_destination_provider": "livery.workshop._destinations",
@@ -1779,6 +1789,7 @@ _EXPORTS: dict[str, str] = {
     "this_repository": "livery.workshop._forge_lane",
     "tool_receipts": "livery.workshop._tools",
     "trigger_runs": "livery.workshop._ci_tasks",
+    "try_deployed_tool": "livery.workshop._tools",
     "undeployed": "livery.workshop._tools",
     "unit_test_reach": "livery.workshop._graph",
     "unjudged": "livery.workshop._contract",

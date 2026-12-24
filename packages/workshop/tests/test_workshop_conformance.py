@@ -1011,4 +1011,5 @@ def test_the_kits_surface_is_declared() -> None:
         "Violation",
         "builtin_subject",
         "judge",
+        "materialise_test_toolenv",
     ]

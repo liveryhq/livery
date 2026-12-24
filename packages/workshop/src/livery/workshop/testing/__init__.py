@@ -39,6 +39,7 @@ from livery.workshop.testing._conformance import (
     builtin_subject,
     judge,
 )
+from livery.workshop.testing._toolenv import materialise_test_toolenv
 
 __all__ = [
     "CLAUSES",
@@ -47,4 +48,5 @@ __all__ = [
     "Violation",
     "builtin_subject",
     "judge",
+    "materialise_test_toolenv",
 ]

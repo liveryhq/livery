@@ -486,12 +486,33 @@ def _conan(package_dir: Path, *args: str, env: dict[str, str] | None = None) -> 
         Failed: when conan is not deployed on this machine, naming
             the sync that supplies it.
     """
+    child_env = {**os.environ, **(env or {})}
+    if tools.Tool.is_live(tools.conan):
+        from livery.workshop import deployed_tool, undeployed, workspace_root
+
+        ws_root = next(
+            (
+                p
+                for p in (package_dir, *package_dir.parents)
+                if (p / ".toolenv").is_dir()
+            ),
+            None,
+        ) or workspace_root(package_dir)
+        if ws_root is None:
+            undeployed("conan")
+        conan_bin = deployed_tool(ws_root, "conan")
+        existing = child_env.get("PATH", "")
+        child_env["PATH"] = (
+            f"{conan_bin.parent}{os.pathsep}{existing}"
+            if existing
+            else str(conan_bin.parent)
+        )
     with tempfile.TemporaryDirectory(prefix="conan-") as temp:
         own = dict.fromkeys(TEMP_VARIABLES, temp)
         try:
             return tools.conan.opts(
                 cwd=package_dir,
-                env={**os.environ, **(env or {}), **own},
+                env={**child_env, **own},
                 nofail=True,
                 recorded=False,
             )(*args)

@@ -470,18 +470,12 @@ def test_editable_and_coverage_edge_branches(
     so_m.write_bytes(b"ELF")
     assert _coverage.MaturinLlvm().left(empty_ws) == []
 
-    # _resolve_llvm_tool ValueError, PATH fallback, missing optional/required.
+    # _resolve_llvm_tool ValueError never falls back to PATH.
     monkeypatch.setattr(
-        _coverage,
-        "tool_receipts",
+        "livery.workshop._tools.tool_receipts",
         lambda _r: (_ for _ in ()).throw(ValueError("bad")),
     )
     monkeypatch.setattr(shutil, "which", lambda _b: sys.executable)
-    assert (
-        _coverage._resolve_llvm_tool(empty_ws, "llvm-cov")
-        == Path(sys.executable).resolve()
-    )
-    monkeypatch.setattr(shutil, "which", lambda _b: None)
     assert (
         _coverage._resolve_llvm_tool(empty_ws, "llvm-cxxfilt", required=False) is None
     )
@@ -743,10 +737,8 @@ def test_remaining_branch_coverage(
         encoding="utf-8",
     )
     monkeypatch.setattr(shutil, "which", lambda _b: sys.executable)
-    assert (
+    with pytest.raises(Failed, match="llvm_tools is not on PATH"):
         _coverage._resolve_llvm_tool(ws, "llvm-profdata")
-        == Path(sys.executable).resolve()
-    )
     (ws / _coverage.ITEM_COVERAGE_ROOT).mkdir(parents=True)
     parts = _coverage.MaturinLlvm().leg(ws, [{"unit": "packages/top"}])
     assert len(parts) == 1

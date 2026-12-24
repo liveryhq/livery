@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import sys
 import sysconfig
 import tomllib
@@ -435,30 +434,12 @@ def _is_stable_wheel(wheel: Path) -> bool:
 
 
 def _resolve_abi3audit(root: Path) -> str:
-    """Resolve the ``abi3audit`` executable from tool receipts or ``PATH``."""
-    from livery.workshop import scripts_dir, tool_receipts
+    """Resolve the ``abi3audit`` executable strictly from tool receipts."""
+    from livery.workshop import try_deployed_tool
 
-    exe = "abi3audit.exe" if sys.platform == "win32" else "abi3audit"
-    receipt = tool_receipts(root).get("abi3audit")
-    if receipt is not None:
-        for directory in receipt.paths:
-            candidate = Path(directory) / exe
-            if candidate.is_file():
-                return str(candidate)
-        if receipt.tool_dir:
-            for candidate in (
-                scripts_dir(Path(receipt.tool_dir)) / exe,
-                Path(receipt.tool_dir) / exe,
-            ):
-                if candidate.is_file():
-                    return str(candidate)
-        if receipt.mode == "link":
-            candidate = root / ".toolenv" / "bin" / exe
-            if candidate.is_file():
-                return str(candidate)
-    found = shutil.which("abi3audit")
-    if found:
-        return found
+    found = try_deployed_tool(root, "abi3audit")
+    if found is not None:
+        return str(found)
     fail(
         f"abi3audit is not available: `{footman.prog()} sync` materialises"
         " abi3audit from toolroom.lock before auditing stable-ABI wheels"

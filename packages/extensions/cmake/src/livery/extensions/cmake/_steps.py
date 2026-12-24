@@ -18,14 +18,29 @@ if TYPE_CHECKING:
 
 def configure(ctx: PhaseContext) -> None:
     """Configure the package's gate build into ``build/gate``."""
+    if not _build.is_standalone_cmake_package(ctx.member):
+        from livery.workshop import mark_unit_skipped
+
+        mark_unit_skipped()
+        return
     _build.configure(ctx.member, ctx.arguments)
 
 
 def compile(ctx: PhaseContext) -> None:
     """Build the configured gate build, incrementally."""
+    if not _build.is_standalone_cmake_package(ctx.member):
+        from livery.workshop import mark_unit_skipped
+
+        mark_unit_skipped()
+        return
     _build.compile(ctx.member, ctx.arguments)
 
 
 def ctest(ctx: PhaseContext) -> None:
     """Run ctest over the gate build: every test, or the selection's alone."""
+    if not _build.is_standalone_cmake_package(ctx.member):
+        from livery.workshop import mark_unit_skipped
+
+        mark_unit_skipped()
+        return
     _build.test(ctx.member, ctx.root, selection=ctx.selection, arguments=ctx.arguments)

@@ -860,7 +860,75 @@ def write_lock(
         print(f"  host-allowed: {name} is allowed and no site requires it yet")
     for note in unreached_scopes(root, lock):
         print(f"  {note}")
+    for line in redundant_extension_tool_warnings(root):
+        print(f"  warning: {line}")
     return lock
+
+
+def redundant_extension_tool_warnings(root: Path | None = None) -> tuple[str, ...]:
+    """Warn when an extension re-declares a tool already required by base or ancestors.
+
+    Checks each active extension's top-level ``[toolroom] requires`` against
+    unconditional base requirements and strict transitive ``[extension]
+    requires`` ancestors. A declaration that raises a version floor or applies
+    to a different host scope is not reported.
+    """
+    from livery.toolroom.env import LockError, Requirement, version_key
+    from livery.workshop._composition import closure
+    from livery.workshop._extensions import (
+        _installed_meta,  # pyright: ignore[reportPrivateUsage]
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        installed_extensions,
+        resolved_targets,
+    )
+
+    active = sorted(
+        resolved_targets(root) if root is not None else installed_extensions()
+    )
+    lookup = _requires_lookup()
+    base_reqs = [req for req in base_requirements() if not req.optional]
+    warnings: list[str] = []
+    for ext in active:
+        decl = _installed_meta(ext)
+        if decl is None or not decl.tools:
+            continue
+        ancestors = set(closure(decl.requires, lookup)) - {ext}
+        anc_reqs: list[Requirement] = list(base_reqs)
+        for anc in sorted(ancestors):
+            anc_decl = _installed_meta(anc)
+            if anc_decl is None:
+                continue
+            for raw in anc_decl.tools:
+                try:
+                    parsed = Requirement.parse(raw, site=f"extension {anc}")
+                except LockError:
+                    continue
+                if not parsed.optional:
+                    anc_reqs.append(parsed)
+        for raw in decl.tools:
+            try:
+                req = Requirement.parse(raw, site=f"extension {ext}")
+            except LockError:
+                continue
+            for anc_req in anc_reqs:
+                if anc_req.name != req.name:
+                    continue
+                covers_hosts = (not anc_req.hosts and not anc_req.exclude) or (
+                    anc_req.hosts == req.hosts and anc_req.exclude == req.exclude
+                )
+                if not covers_hosts:
+                    continue
+                if req.floor and (
+                    not anc_req.floor
+                    or version_key(anc_req.floor) < version_key(req.floor)
+                ):
+                    continue
+                warnings.append(
+                    f"extension {ext}: [toolroom] requires {raw!r} is redundant"
+                    f" ({anc_req.site} already requires {anc_req})"
+                )
+                break
+    return tuple(warnings)
 
 
 def unreached_scopes(root: Path, lock: Lock) -> list[str]:
@@ -1347,6 +1415,75 @@ def drift(root: Path) -> dict[str, str]:
             continue
         found[name] = ""
     return found
+
+
+def _exe_candidates(target: str) -> tuple[str, ...]:
+    if sys.platform == "win32":
+        return (f"{target}.exe", f"{target}.cmd", f"{target}.bat", target)
+    return (target,)
+
+
+def try_deployed_tool(root: Path, tool: str, binary: str = "") -> Path | None:
+    """Resolve *tool* (or *binary* inside it) strictly from *root*'s ``.toolenv``.
+
+    Checks, in order: the stamped path for ``host``/``env`` receipts (when its
+    filename matches *binary*/*tool*), ``receipt.paths``, ``.toolenv/bin`` for
+    ``link`` mode, and ``receipt.tool_dir`` (``scripts_dir``, ``bin``, root).
+    Only a ``system-check`` receipt may fall back to ``shutil.which``. Never
+    falls back to ambient ``PATH`` for store tools.
+    """
+    import shutil
+
+    from livery.workshop._pythons import scripts_dir
+
+    try:
+        receipt = tool_receipts(root).get(tool)
+    except ValueError:
+        return None
+    if receipt is None:
+        return None
+    targets = (
+        (binary,)
+        if binary
+        else tuple(
+            dict.fromkeys((*(Path(ep).name for ep in receipt.entry_points if ep), tool))
+        )
+    )
+    names = tuple(dict.fromkeys(cand for t in targets for cand in _exe_candidates(t)))
+    lower_names = {name.lower() for name in names}
+    if receipt.source in ("host", "env"):
+        stamped = receipt.stamp.get("path", "")
+        if stamped:
+            candidate = Path(stamped)
+            if candidate.name.lower() in lower_names and candidate.is_file():
+                return candidate
+    search_dirs: list[Path] = [Path(entry) for entry in receipt.paths]
+    if receipt.mode == "link":
+        search_dirs.append(bin_dir(root))
+    if receipt.tool_dir:
+        tdir = Path(receipt.tool_dir)
+        search_dirs.extend((scripts_dir(tdir), tdir / "bin", tdir))
+    for directory in search_dirs:
+        for name in names:
+            candidate = directory / name
+            if candidate.is_file():
+                return candidate
+    if receipt.kind == "system-check":
+        for target in targets:
+            found = shutil.which(target)
+            if found is not None:
+                return Path(found)
+    return None
+
+
+def deployed_tool(
+    root: Path, tool: str, binary: str = "", *, undeployed_name: str = ""
+) -> Path:
+    """Resolve *tool* strictly from *root*'s ``.toolenv``, or fail via `undeployed`."""
+    found = try_deployed_tool(root, tool, binary)
+    if found is not None:
+        return found
+    undeployed(undeployed_name or tool)
 
 
 def undeployed(name: str) -> NoReturn:

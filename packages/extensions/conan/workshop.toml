@@ -13,4 +13,4 @@ name = "workshop.extensions.conan"
 [toolroom]
 # The conan extension's own tests build a native library against conan
 # and the cmake-conan provider.
-requires = ["cmake", "conan", "cmake_conan"]
+requires = ["cmake", "ninja", "conan", "cmake_conan"]

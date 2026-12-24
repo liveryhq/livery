@@ -281,7 +281,7 @@ def test_a_package_listing_no_extensions_mounts_none_and_takes_no_extension_s_ke
     assert _contract.load_contract(member)["nanobind"] == {
         "wheel-platforms": ["ubuntu-latest"]
     }
-    assert installed_set(tmp_path) == ("cpp", "conan", "python", "nanobind")
+    assert installed_set(tmp_path) == ("cmake", "cpp", "conan", "python", "nanobind")
 
 
 def test_a_depends_edge_and_the_forge_keep_their_kind(tmp_path: Path) -> None:

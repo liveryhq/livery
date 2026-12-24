@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import re
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -116,19 +117,25 @@ def test_missing_host_linker_or_missing_rust_binary_or_broken_probe_refuses(
     with pytest.raises(Failed, match=r"rust"):
         rust.ensure_toolchain_receipt(root)
 
-    # Fake rustc & cargo binaries on PATH; test probe failure modes.
+    # Fake rustc & cargo binaries in a receipted .toolenv; test probe failure modes.
+    from livery.workshop import ToolReceipt
+
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    rustc_bin = bin_dir / "rustc"
-    cargo_bin = bin_dir / "cargo"
+    rustc_bin = bin_dir / ("rustc.exe" if sys.platform == "win32" else "rustc")
+    cargo_bin = bin_dir / ("cargo.exe" if sys.platform == "win32" else "cargo")
     rustc_bin.write_text("", encoding="utf-8")
     cargo_bin.write_text("", encoding="utf-8")
-    monkeypatch.setattr(
-        "shutil.which",
-        lambda name, path=None: (
-            str(bin_dir / name) if name in ("rustc", "cargo") else None
-        ),
-    )
+    receipts_dir = root / ".toolenv" / "receipts"
+    receipts_dir.mkdir(parents=True, exist_ok=True)
+    ToolReceipt(
+        tool="rust",
+        version="1.100.1",
+        host="linux-x64",
+        kind="download",
+        mode="path",
+        paths=(str(bin_dir),),
+    ).save(receipts_dir / "rust.json")
 
     # 2. Non-zero rustc -vV exit.
     monkeypatch.setattr(
@@ -300,9 +307,9 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     )
     fallback_rustc = tmp_path / "fallback-rustc"
     fallback_rustc.write_text("", encoding="utf-8")
-    monkeypatch.setattr(_toolchain, "_on_windows", lambda: True)
     monkeypatch.setattr("shutil.which", lambda _name: str(fallback_rustc))
-    assert _toolchain._resolve_rust_tool(root, "rustc") == fallback_rustc.resolve()
+    with pytest.raises(Failed, match="rust is not on PATH"):
+        _toolchain._resolve_rust_tool(root, "rustc")
     monkeypatch.undo()
 
     # Valid toolenv receipt with deployed rustc & cargo binaries.

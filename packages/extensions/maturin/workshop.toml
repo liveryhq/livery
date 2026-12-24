@@ -10,3 +10,7 @@ floor = 100
 
 [docs]
 name = "workshop.extensions.maturin"
+
+[toolroom]
+# Pre-warm the tools used by maturin's tests in the shared store.
+requires = ["rust", "abi3audit", "llvm_tools"]

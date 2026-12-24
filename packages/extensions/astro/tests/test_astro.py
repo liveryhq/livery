@@ -150,11 +150,13 @@ def test_astro_conforms(clause: Clause, registered: tuple[StepRecord, ...]) -> N
 
 
 def test_resolve_node_refuses_when_node_is_missing(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(_node, "workspace_root", lambda: None)
     with pytest.raises(Failed, match="node"):
         _node.resolve_node()
+    with pytest.raises(Failed, match="node"):
+        _node.resolve_node(tmp_path)
 
 
 def test_sync_refuses_missing_package_lock(tmp_path: Path) -> None:
@@ -288,19 +290,23 @@ def test_resolve_node_and_node_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     node = _install_fake_node(tmp_path)
+    monkeypatch.setattr(_node, "workspace_root", lambda: tmp_path)
     monkeypatch.setattr(shutil, "which", lambda _name: str(node))
-    assert _node.resolve_node() == node
 
-    # A root with no node receipt falls back to PATH.
-    assert _node.resolve_node(tmp_path) == node
+    # A root with no node receipt refuses (no ambient PATH fallback).
+    with pytest.raises(Failed, match="node"):
+        _node.resolve_node(tmp_path)
+    with pytest.raises(Failed, match="node"):
+        _node.resolve_node()
 
-    # A corrupt receipt falls back to PATH.
+    # A corrupt receipt refuses (no ambient PATH fallback).
     receipt = tmp_path / ".toolenv" / "receipts" / "node.json"
     receipt.parent.mkdir(parents=True)
     receipt.write_text("{not json\n", encoding="utf-8")
-    assert _node.resolve_node(tmp_path) == node
+    with pytest.raises(Failed, match="node"):
+        _node.resolve_node(tmp_path)
 
-    # A receipt whose paths contain no node binary also falls back to PATH.
+    # A receipt whose paths contain no node binary also refuses.
     empty_dir = tmp_path / "empty-dir"
     empty_dir.mkdir()
     receipt.write_text(
@@ -308,7 +314,8 @@ def test_resolve_node_and_node_env(
         f' "kind": "download", "mode": "path", "paths": ["{empty_dir.as_posix()}"]}}\n',
         encoding="utf-8",
     )
-    assert _node.resolve_node(tmp_path) == node
+    with pytest.raises(Failed, match="node"):
+        _node.resolve_node(tmp_path)
 
     # A deployed receipt naming a directory with node takes precedence over PATH.
     deployed_dir = tmp_path / "deployed-node" / "bin"
@@ -322,6 +329,7 @@ def test_resolve_node_and_node_env(
         encoding="utf-8",
     )
     assert _node.resolve_node(tmp_path) == deployed_node.resolve()
+    assert _node.resolve_node() == deployed_node.resolve()
 
     monkeypatch.setenv("PATH", "")
     assert _node._node_env(node)["PATH"] == str(node.parent)

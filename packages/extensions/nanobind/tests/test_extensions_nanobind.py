@@ -336,6 +336,7 @@ def test_its_own_distribution_ships_nanobind_and_the_workshop_wheel_none() -> No
         if line.startswith(("livery-workshop", "livery-extensions-"))
         and "; extra ==" not in line
     ] == [
+        "livery-extensions-cmake>=<floor>",
         "livery-extensions-conan>=<floor>",
         "livery-extensions-cpp>=<floor>",
         "livery-extensions-python>=<floor>",
@@ -347,6 +348,7 @@ def test_its_own_distribution_ships_nanobind_and_the_workshop_wheel_none() -> No
         name: getattr(shipping_distribution(f"livery.extensions.{name}"), "name", "")
         for name in declared.requires
     } == {
+        "cmake": "livery-extensions-cmake",
         "python": "livery-extensions-python",
         "cpp": "livery-extensions-cpp",
         "conan": "livery-extensions-conan",
@@ -394,10 +396,10 @@ def test_nanobind_declares_its_key_its_job_and_its_verb() -> None:
 
     declared = declaration("nanobind")
     assert declared is not None
-    # The distribution, the extension module's language and its provider.
-    assert declared.requires == ("python", "cpp", "conan")
+    # The distribution, the extension module's language, cmake, and its provider.
+    assert declared.requires == ("python", "cpp", "cmake", "conan")
     assert declared.plugin == "livery.extensions.nanobind"
-    assert declared.tools == ("cmake", "ninja", "conan", "cmake_conan", "abi3audit")
+    assert declared.tools == ("cmake_conan", "abi3audit")
     # Its stubtest step runs in the gate; stamp and build serve releases.
     assert [s.name for s in declared.additions.steps] == ["typecheck.stubtest"]
     (stamp,) = declared.phases["stamp"]
@@ -695,7 +697,7 @@ def test_a_package_listing_nanobind_mounts_it_with_what_it_requires(
 ) -> None:
     (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     _native(tmp_path, "ext", '["ubuntu-latest"]')
-    assert _mount(tmp_path) == ("cpp", "conan", "python", "nanobind")
+    assert _mount(tmp_path) == ("cmake", "cpp", "conan", "python", "nanobind")
 
 
 @pytest.mark.parametrize("clause", CLAUSES, ids=lambda clause: clause.name)

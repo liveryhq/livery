@@ -409,10 +409,7 @@ def test_contractless_discovery_all_ten_shapes(tmp_path: Path) -> None:
     assert discovered["packages/nb-mod"].extensions == ("nanobind",)
     assert discovered["packages/nb-mod"].name == "acme-nb-mod"
     assert discovered["packages/sk-mod"].extensions == ("scikit-build-core",)
-    assert discovered["packages/py-cmake-lib"].extensions == (
-        "cmake",
-        "scikit-build-core",
-    )
+    assert discovered["packages/py-cmake-lib"].extensions == ("scikit-build-core",)
     assert discovered["packages/mat-mod"].extensions == ("maturin",)
     assert discovered["packages/mat-mod"].name == "acme-mat-mod"
     assert discovered["packages/mat-mod"].description == "Maturin mod"

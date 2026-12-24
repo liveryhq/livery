@@ -10,3 +10,7 @@ floor = 100
 
 [docs]
 name = "workshop.extensions.scikit-build-core"
+
+[toolroom]
+# Pre-warm the tools used by scikit-build-core's tests in the shared store.
+requires = ["cmake", "ninja", "abi3audit"]

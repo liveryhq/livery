@@ -355,9 +355,9 @@ def test_a_workspace_with_no_package_requires_uv_from_the_base(
 
 #: Each native tool, to the extensions that require it.
 NATIVE_SITES = {
-    "cmake": {"extension cmake", "extension nanobind"},
-    "ninja": {"extension cmake", "extension nanobind"},
-    "conan": {"extension conan", "extension nanobind"},
+    "cmake": {"extension cmake"},
+    "ninja": {"extension cmake"},
+    "conan": {"extension conan"},
     "cmake_conan": {"extension nanobind"},
 }
 
@@ -401,7 +401,7 @@ def test_each_native_tool_names_the_extension_that_requires_it(
     assert declared == {
         "cmake": ("cmake", "ninja"),
         "conan": ("conan",),
-        "nanobind": ("cmake", "ninja", "conan", "cmake_conan", "abi3audit"),
+        "nanobind": ("cmake_conan", "abi3audit"),
     }
 
 
@@ -1806,3 +1806,140 @@ def test_exclude_newer_config_and_override(
     _contract(root, 'requires = ["tea"]\nexclude-newer = "0d"\n')
     with pytest.raises(Failed, match="exclude-newer"):
         _tools.write_lock(root, upgrade=("tea",))
+
+
+def test_strict_deployed_tool_never_falls_back_to_ambient_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Store tools must come from .toolenv receipts; only system-check uses PATH."""
+    import os
+    import stat
+
+    from livery.toolroom.env import ToolReceipt
+
+    fake_bin = tmp_path / "ambient-bin"
+    fake_bin.mkdir()
+    for name in ("cmake", "ninja", "conan", "rustc", "pkgconf", "node", "git"):
+        exe = fake_bin / (f"{name}.exe" if os.name == "nt" else name)
+        exe.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", str(fake_bin))
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    # Empty receipts: every store tool refuses / returns None.
+    for tool in ("cmake", "ninja", "conan", "rust", "pkgconf", "node"):
+        assert _tools.try_deployed_tool(ws, tool) is None
+        with pytest.raises(Failed, match="is not on PATH"):
+            _tools.deployed_tool(ws, tool)
+    # system-check receipt allows PATH lookup.
+    receipts = ws / ".toolenv" / "receipts"
+    receipts.mkdir(parents=True)
+    ToolReceipt(
+        tool="git",
+        version="2.56.1",
+        host=HERE,
+        kind="system-check",
+        mode="none",
+    ).save(receipts / "git.json")
+    found_git = _tools.try_deployed_tool(ws, "git")
+    assert found_git is not None and found_git.parent == fake_bin
+
+    # source="host" / source="env" honour stamp["path"] when name matches.
+    host_tool = tmp_path / "host-node" / "node"
+    host_tool.parent.mkdir()
+    host_tool.write_text("", encoding="utf-8")
+    ToolReceipt(
+        tool="node",
+        version="24.0.0",
+        host=HERE,
+        kind="download",
+        mode="none",
+        source="host",
+        stamp={"path": str(host_tool)},
+    ).save(receipts / "node.json")
+    assert _tools.deployed_tool(ws, "node") == host_tool
+    # Mismatched binary name skips stamp["path"] cleanly.
+    assert _tools.try_deployed_tool(ws, "node", "npm") is None
+
+    # mode="link" resolves from .toolenv/bin.
+    link_bin = ws / ".toolenv" / "bin" / ("cmake.exe" if os.name == "nt" else "cmake")
+    link_bin.parent.mkdir(parents=True)
+    link_bin.write_text("", encoding="utf-8")
+    ToolReceipt(
+        tool="cmake",
+        version="4.5.1",
+        host=HERE,
+        kind="download",
+        mode="link",
+    ).save(receipts / "cmake.json")
+    assert _tools.deployed_tool(ws, "cmake") == link_bin
+
+    # mode="path" resolves from receipt.paths (and ignores ambient PATH).
+    store_dir = tmp_path / "store-ninja"
+    store_dir.mkdir()
+    ninja_bin = store_dir / ("ninja.exe" if os.name == "nt" else "ninja")
+    ninja_bin.write_text("", encoding="utf-8")
+    ToolReceipt(
+        tool="ninja",
+        version="1.13.2",
+        host=HERE,
+        kind="download",
+        mode="path",
+        paths=(str(store_dir),),
+    ).save(receipts / "ninja.json")
+    assert _tools.deployed_tool(ws, "ninja") == ninja_bin
+
+    # Corrupt receipt returns None without falling back to ambient PATH.
+    (receipts / "ninja.json").write_text("{corrupt", encoding="utf-8")
+    assert _tools.try_deployed_tool(ws, "ninja") is None
+    (receipts / "ninja.json").unlink()
+
+    # Empty binary resolves via receipt.entry_points (e.g. underscore tool keys).
+    cov_dir = tmp_path / "store-dotnet-cov"
+    cov_dir.mkdir()
+    cov_exe = "dotnet-coverage.exe" if os.name == "nt" else "dotnet-coverage"
+    cov_bin = cov_dir / cov_exe
+    cov_bin.write_text("", encoding="utf-8")
+    ToolReceipt(
+        tool="dotnet_coverage",
+        version="18.11.2",
+        host=HERE,
+        kind="download",
+        mode="path",
+        paths=(str(cov_dir),),
+        entry_points=("dotnet-coverage",),
+    ).save(receipts / "dotnet_coverage.json")
+    assert _tools.try_deployed_tool(ws, "dotnet_coverage") == cov_bin
+
+
+def test_redundant_extension_tool_warnings_builtin_clean_and_synthetic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Built-in extensions emit no redundant warnings; synthetic dupes warn only."""
+    from types import SimpleNamespace
+
+    from livery.workshop import _extensions
+
+    assert _tools.redundant_extension_tool_warnings() == ()
+
+    fake_meta = {
+        "base-ext": SimpleNamespace(
+            requires=(), tools=("cmake>=4.0", "ninja"), target_tools={}
+        ),
+        "child-dup": SimpleNamespace(
+            requires=("base-ext",), tools=("ninja",), target_tools={}
+        ),
+        "child-raise": SimpleNamespace(
+            requires=("base-ext",), tools=("cmake>=4.5",), target_tools={}
+        ),
+    }
+    monkeypatch.setattr(_extensions, "installed_extensions", lambda: tuple(fake_meta))
+    monkeypatch.setattr(_extensions, "_installed_meta", fake_meta.get)
+    monkeypatch.setattr(_extensions, "_requires_lookup", lambda: fake_meta.get)
+    warnings = _tools.redundant_extension_tool_warnings()
+    assert len(warnings) == 1
+    assert "child-dup" in warnings[0]
+    assert "ninja" in warnings[0]
+    assert "base-ext" in warnings[0]
+    assert tmp_path.is_dir()

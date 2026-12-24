@@ -6,7 +6,6 @@ import functools
 import json
 import os
 import shutil
-import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,11 +29,12 @@ from livery.workshop import (
     PhaseContext,
     ci_run,
     contributions_for,
+    deployed_tool,
     leave_leg_file,
     mark_unit_skipped,
     scoped_packages,
     tool_receipts,
-    undeployed,
+    try_deployed_tool,
 )
 
 if TYPE_CHECKING:
@@ -80,58 +80,21 @@ def render_nextest_toml(root: Path) -> str:
 
 
 def _resolve_cargo_nextest(root: Path) -> Path:
-    exe_names = (
-        ("cargo-nextest.exe", "cargo-nextest")
-        if sys.platform == "win32"
-        else ("cargo-nextest",)
-    )
-    try:
-        receipt = tool_receipts(root).get("cargo_nextest")
-    except ValueError:
-        receipt = None
-    if receipt is not None:
-        search_dirs = [
-            *(Path(entry) for entry in receipt.paths),
-            Path(receipt.tool_dir),
-            Path(receipt.tool_dir) / "bin",
-        ]
-        for directory in search_dirs:
-            for name in exe_names:
-                candidate = directory / name
-                if candidate.is_file():
-                    return candidate.resolve()
-    found = shutil.which("cargo-nextest")
-    if found is None:
-        undeployed("cargo_nextest")
-    return Path(found).resolve()
+    return deployed_tool(
+        root, "cargo_nextest", "cargo-nextest", undeployed_name="cargo_nextest"
+    ).resolve()
 
 
 def _resolve_llvm_tool(
     root: Path, binary: str, *, required: bool = True
 ) -> Path | None:
-    """Resolve *binary* from the ``llvm_tools`` receipt or ``PATH``."""
-    exe_names = (f"{binary}.exe", binary) if sys.platform == "win32" else (binary,)
-    try:
-        receipt = tool_receipts(root).get("llvm_tools")
-    except ValueError:
-        receipt = None
-    if receipt is not None:
-        search_dirs = [
-            *(Path(entry) for entry in receipt.paths),
-            Path(receipt.tool_dir),
-            Path(receipt.tool_dir) / "bin",
-        ]
-        for directory in search_dirs:
-            for name in exe_names:
-                candidate = directory / name
-                if candidate.is_file():
-                    return candidate.resolve()
-    found = shutil.which(binary)
-    if found is not None:
-        return Path(found).resolve()
+    """Resolve *binary* strictly from the ``llvm_tools`` receipt."""
     if required:
-        undeployed("llvm_tools")
-    return None
+        return deployed_tool(
+            root, "llvm_tools", binary, undeployed_name="llvm_tools"
+        ).resolve()
+    found = try_deployed_tool(root, "llvm_tools", binary)
+    return found.resolve() if found is not None else None
 
 
 def _coverage_active(root: Path) -> bool:

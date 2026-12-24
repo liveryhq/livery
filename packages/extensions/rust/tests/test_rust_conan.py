@@ -8,6 +8,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -22,7 +23,7 @@ import livery.footman as footman
 from livery.extensions.conan import _package as conan_pkg
 from livery.extensions.rust import _conan, _steps, _toolchain
 from livery.footman import Failed
-from livery.toolroom.env import Home, Record, Store, StoreError, resolve
+from livery.toolroom.env import Record, Store, StoreError, resolve
 from livery.workshop import Package, PhaseContext, discover_packages, render_member
 from livery.workshop import _steps as registry
 from livery.workshop._packages import graph_problems
@@ -279,7 +280,7 @@ def test_resolve_pkgconf_receipt_modes_and_undeployed_refusal(
     assert Path(_conan.resolve_pkgconf(root)) == tool_bin.resolve()
 
     # Receipt paths resolves Windows pkgconf.exe.
-    monkeypatch.setattr(_conan, "_on_windows", lambda: True)
+    monkeypatch.setattr(sys, "platform", "win32")
     win_dir = tmp_path / "win-pkgconf"
     win_dir.mkdir()
     win_exe = win_dir / "pkgconf.exe"
@@ -296,7 +297,7 @@ def test_resolve_pkgconf_receipt_modes_and_undeployed_refusal(
     )
     assert Path(_conan.resolve_pkgconf(root)) == win_exe.resolve()
 
-    # Receipt with non-empty paths lacking pkgconf falls through to shutil.which.
+    # Receipt with non-empty paths lacking pkgconf refuses (no PATH fallback).
     empty_dir = tmp_path / "empty-pkgconf"
     empty_dir.mkdir()
     _write_receipt(
@@ -310,11 +311,13 @@ def test_resolve_pkgconf_receipt_modes_and_undeployed_refusal(
         paths=[str(empty_dir)],
     )
     monkeypatch.setattr("shutil.which", lambda _name: str(win_exe))
-    assert Path(_conan.resolve_pkgconf(root)) == win_exe.resolve()
+    with pytest.raises(Failed, match="pkgconf is not on PATH"):
+        _conan.resolve_pkgconf(root)
 
-    # Missing receipt also falls back to shutil.which.
+    # Missing receipt also refuses (no PATH fallback).
     (receipts / "pkgconf.json").unlink()
-    assert Path(_conan.resolve_pkgconf(root)) == win_exe.resolve()
+    with pytest.raises(Failed, match="pkgconf is not on PATH"):
+        _conan.resolve_pkgconf(root)
 
 
 def test_target_triple_rustflags_and_pc_stdlib_augmentation(
@@ -579,14 +582,7 @@ def test_live_rust_library_calls_cpp_package_stdlib_function_via_conan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
 ) -> None:
     """Live proof: ``rust-library`` links and calls ``cpp-package`` via Conan."""
-    missing = [t for t in ("cmake", "ninja", "conan") if shutil.which(t) is None]
-    if missing:
-        pytest.skip(f"native tools missing on PATH: {', '.join(missing)}")
-
-    from livery.workshop import store_home
-
-    home: Home = store_home()
-    store = Store(home, offline=False)
+    from livery.workshop.testing import materialise_test_toolenv
 
     root = tmp_path / "demo"
     root.mkdir()
@@ -597,13 +593,15 @@ def test_live_rust_library_calls_cpp_package_stdlib_function_via_conan(
         'extensions = ["cmake", "conan", "rust"]\n',
         encoding="utf-8",
     )
-
-    if not _try_provision_tool(root, "rust", "1.100.1", store=store):
-        pytest.skip("rust 1.100.1 is not cached in the toolroom store")
-    if not _try_provision_tool(root, "pkgconf", "3.0.7.post0", store=store):
-        pytest.skip(
-            "pkgconf 3.0.7.post0 could not be provisioned in the toolroom store"
+    try:
+        materialise_test_toolenv(
+            root,
+            REPO_ROOT,
+            ("cmake", "ninja", "conan", "rust", "pkgconf"),
+            offline=True,
         )
+    except Failed as exc:
+        pytest.skip(f"toolroom store unavailable offline: {exc}")
 
     monkeypatch.setenv("CARGO_HOME", str(tmp_path / "cargo-home"))
     monkeypatch.setenv("CONAN_HOME", str(tmp_path / "conan-home"))
@@ -1074,16 +1072,7 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
 ) -> None:
     """Live proof: ``cpp-package`` calls ``rust-c-library`` static, shared, pkg."""
-    missing = [
-        t for t in ("cmake", "ninja", "ctest", "conan") if shutil.which(t) is None
-    ]
-    if missing:
-        pytest.skip(f"native tools missing on PATH: {', '.join(missing)}")
-
-    from livery.workshop import store_home
-
-    home: Home = store_home()
-    store = Store(home, offline=False)
+    from livery.workshop.testing import materialise_test_toolenv
 
     root = tmp_path / "demo"
     root.mkdir()
@@ -1094,8 +1083,12 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
         'extensions = ["cmake", "conan", "rust"]\n',
         encoding="utf-8",
     )
-    if not _try_provision_tool(root, "rust", "1.100.1", store=store):
-        pytest.skip("rust 1.100.1 is not cached in the toolroom store")
+    try:
+        materialise_test_toolenv(
+            root, REPO_ROOT, ("cmake", "ninja", "conan", "rust"), offline=True
+        )
+    except Failed as exc:
+        pytest.skip(f"toolroom store unavailable offline: {exc}")
 
     cargo_home = tmp_path / "cargo-home"
     conan_home = tmp_path / "conan-home"
@@ -1193,12 +1186,31 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
     saved_tgz = registry_dir / "demo-ffi-rs-0.1.0.tgz"
     assert saved_tgz.is_file()
 
-    # Restore saved archive in fresh CONAN_HOME and consume with no rustc on PATH.
+    # Restore saved archive in fresh CONAN_HOME inside a C++-only dummy workspace
+    # with zero rust receipt in its .toolenv.
+    from livery.workshop import deployed_tool, try_deployed_tool
+    from livery.workshop.testing import materialise_test_toolenv
+
+    ext_root = tmp_path / "ext-ws"
+    ext_root.mkdir()
+    (ext_root / "workshop.toml").write_text(
+        '[workspace]\nname = "ext-ws"\nnamespace = "ext"\n'
+        'authors = [{ name = "Acme", email = "dev@acme.invalid" }]\n'
+        'extensions = ["cmake", "conan"]\n',
+        encoding="utf-8",
+    )
+    materialise_test_toolenv(
+        ext_root, REPO_ROOT, ("cmake", "ninja", "conan"), offline=True
+    )
+    assert try_deployed_tool(ext_root, "rust") is None
+    ext_cmake = deployed_tool(ext_root, "cmake")
+    ext_ninja = deployed_tool(ext_root, "ninja")
+
     consumer_home = tmp_path / "consumer-conan-home"
     monkeypatch.setenv("CONAN_HOME", str(consumer_home))
-    conan_pkg.restore_cache(saved_tgz, cwd=tmp_path)
+    conan_pkg.restore_cache(saved_tgz, cwd=ext_root)
 
-    ext_consumer = tmp_path / "external-cpp"
+    ext_consumer = ext_root / "packages" / "external-cpp"
     (ext_consumer / "src").mkdir(parents=True)
     (ext_consumer / "tests").mkdir(parents=True)
     (ext_consumer / "conanfile.py").write_text(
@@ -1228,69 +1240,18 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
         "}\n",
         encoding="utf-8",
     )
-    # Remove rustc/cargo from PATH to prove C++-only consumer needs no Rust toolchain!
-    # On systems like Homebrew where rustc and ninja share one directory, keep
-    # non-Rust build tools via a clean shim directory without rustc or cargo.
-    base_env = cpp.toolchain_env()
-    no_rust_bin = tmp_path / "no_rust_bin"
-    no_rust_bin.mkdir(exist_ok=True)
-    keep_tools = (
-        "cmake",
-        "ctest",
-        "ninja",
-        "conan",
-        "clang",
-        "clang++",
-        "gcc",
-        "g++",
-        "cc",
-        "c++",
-        "ar",
-        "ranlib",
-        "ld",
-        "strip",
-        "install_name_tool",
-        "codesign",
-    )
-    clean_parts: list[str] = [str(no_rust_bin)]
-    for part in base_env.get("PATH", "").split(os.pathsep):
-        if not part:
-            continue
-        part_path = Path(part)
-        has_rust = any(
-            (part_path / exe).exists()
-            for exe in ("rustc", "rustc.exe", "cargo", "cargo.exe")
-        )
-        if not has_rust:
-            clean_parts.append(part)
-            continue
-        for tool in keep_tools:
-            candidate = shutil.which(tool, path=part)
-            if not candidate:
-                continue
-            cand_path = Path(candidate)
-            dest = no_rust_bin / cand_path.name
-            if dest.exists():
-                continue
-            try:
-                dest.symlink_to(cand_path.resolve())
-            except OSError:
-                shutil.copy2(cand_path.resolve(), dest)
-    clean_path = os.pathsep.join(clean_parts)
-    assert shutil.which("rustc", path=clean_path) is None
-    assert shutil.which("cargo", path=clean_path) is None
-    ext_env = {**base_env, "PATH": clean_path, "CONAN_HOME": str(consumer_home)}
+    ext_env = {**cpp.toolchain_env(), "CONAN_HOME": str(consumer_home)}
     try:
         conan.install_consumer(
             ext_consumer,
-            tmp_path,
+            ext_root,
             generators=("CMakeDeps", "CMakeToolchain"),
             output_dir=ext_consumer / "build",
             build_modes=(),
             env=ext_env,
         )
     except Failed as exc:
-        listed = conan_pkg._conan(tmp_path, "list", "demo-ffi-rs/0.1.0:*", env=ext_env)
+        listed = conan_pkg._conan(ext_root, "list", "demo-ffi-rs/0.1.0:*", env=ext_env)
         src_prof = (conan_home / "profiles" / "default").read_text(
             "utf-8", errors="replace"
         )
@@ -1304,13 +1265,14 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
     toolchain_file = ext_consumer / "build" / "conan_toolchain.cmake"
     conf = subprocess.run(
         [
-            "cmake",
+            str(ext_cmake),
             "-S",
             ".",
             "-B",
             "build",
             "-G",
             "Ninja",
+            f"-DCMAKE_MAKE_PROGRAM={ext_ninja}",
             f"-DCMAKE_TOOLCHAIN_FILE={toolchain_file}",
             "-DCMAKE_BUILD_TYPE=Release",
         ],
@@ -1322,7 +1284,7 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
     )
     assert conf.returncode == 0, conf.stdout + conf.stderr
     bld = subprocess.run(
-        ["cmake", "--build", "build"],
+        [str(ext_cmake), "--build", "build"],
         cwd=ext_consumer,
         env=ext_env,
         capture_output=True,

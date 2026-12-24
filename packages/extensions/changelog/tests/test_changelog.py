@@ -327,6 +327,11 @@ def test_a_missing_git_cliff_names_the_dependency(
     def _absent(*args: Any, **kwargs: Any) -> Any:
         raise FileNotFoundError("git-cliff")
 
+    # Without a receipt, live git_cliff refuses before spawning.
+    with pytest.raises(_FAILURES) as unreceipted:
+        _cliff._run(tmp_path / "unprovisioned", package, "--version", offline=True)
+    assert "git-cliff is not installed" in str(unreceipted.value)
+
     # The seam every handle call leaves through, standalone or hosted.
     monkeypatch.setattr("livery.toolroom.tools._host.run", _absent)
     with pytest.raises(_FAILURES) as caught:
@@ -411,6 +416,11 @@ def test_an_entry_groups_the_package_s_commits_and_links_the_pull_request(
     from livery.workshop._shipped_files import deliver
 
     root = _workspace(tmp_path / "ws", '["changelog"]')
+    from livery.workshop.testing import materialise_test_toolenv
+
+    materialise_test_toolenv(
+        root, Path(__file__).resolve().parents[4], ("git_cliff",), offline=True
+    )
     package = _member(root, "thing")
     _member(root, "other")
     deliver(root)
@@ -441,6 +451,11 @@ def test_the_first_record_creates_the_history_and_a_stranded_entry_regenerates(
     from livery.extensions.changelog import _cliff
 
     root = _workspace(tmp_path / "ws", '["changelog"]')
+    from livery.workshop.testing import materialise_test_toolenv
+
+    materialise_test_toolenv(
+        root, Path(__file__).resolve().parents[4], ("git_cliff",), offline=True
+    )
     package = _member(root, "thing")
     changelog = package.directory / "CHANGELOG.md"
     # Nothing recorded yet: the version's notes are missing, and the
@@ -525,6 +540,11 @@ def test_git_cliff_bumps_as_the_workshop_derives(
     from livery.workshop._versions import derive_version
 
     root = _workspace(tmp_path / "ws", '["changelog"]')
+    from livery.workshop.testing import materialise_test_toolenv
+
+    materialise_test_toolenv(
+        root, Path(__file__).resolve().parents[4], ("git_cliff",), offline=True
+    )
     package = _member(root, "thing")
     _member(root, "other")
     if baseline:

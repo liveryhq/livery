@@ -329,3 +329,42 @@ def test_lfs_conforms(
     with _mounted(root):
         subject = Subject(PACKAGE, steps=(registry.step_for("sync.lfs"),))
         assert clause.judge(subject) == []
+
+
+def test_sync_lfs_prepends_receipted_git_lfs_dir_for_live_handle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live git_lfs handle resolves strictly via deployed_tool and keeps PATH."""
+    import livery.toolroom.tools as tools
+    from livery.extensions.lfs._hooks import install
+
+    (tmp_path / ".git").mkdir()
+    lfs_dir = tmp_path / "store-lfs"
+    lfs_dir.mkdir()
+    lfs_bin = lfs_dir / "git-lfs"
+    lfs_bin.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(tools.Tool, "is_live", staticmethod(lambda _h: True))
+    monkeypatch.setattr(
+        "livery.workshop.deployed_tool",
+        lambda root, tool, binary="": lfs_bin,
+    )
+    monkeypatch.setenv("PATH", "")
+
+    pointers = Result(0, stdout="ee3e93d567 - assets/sample.bin\n")
+    ctx = PhaseContext(root=tmp_path, packages=())
+
+    # Without CI: pull_env is None, so merged takes base_env directly.
+    monkeypatch.delenv("CI", raising=False)
+    with answers({("git-lfs", "ls-files"): pointers}) as calls:
+        install(ctx)
+    assert calls[0].env is not None and calls[0].env["PATH"] == str(lfs_dir)
+    assert calls[2].env is not None and calls[2].env["PATH"] == str(lfs_dir)
+
+    # With CI: pull_env is built and retains the receipted git-lfs PATH.
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    with answers({("git-lfs", "ls-files"): pointers}) as calls:
+        install(ctx)
+    assert calls[0].env is not None and calls[0].env["PATH"].startswith(str(lfs_dir))
+    assert calls[2].env is not None and calls[2].env["PATH"].startswith(str(lfs_dir))

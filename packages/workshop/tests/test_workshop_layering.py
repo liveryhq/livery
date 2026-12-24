@@ -665,7 +665,7 @@ def test_a_sibling_no_writer_of_the_set_takes_refuses_naming_the_sibling_s_set(
         Failed,
         match=re.escape(
             "packages/bare holds no extension, and no writer of its set takes a"
-            " requirement on packages/native, which holds cpp, conan, python,"
+            " requirement on packages/native, which holds cmake, cpp, conan, python,"
             " nanobind:"
         ),
     ):

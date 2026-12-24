@@ -579,7 +579,19 @@ def test_the_msvc_measurer_refuses_when_no_ctest_is_on_path_for_the_collector(
 def test_the_msvc_measurer_refuses_a_ctest_report_that_is_not_xml(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from livery.workshop import ToolReceipt
+
     store = _programs(tmp_path / "store", "ctest")
+    receipts = tmp_path / ".toolenv" / "receipts"
+    receipts.mkdir(parents=True, exist_ok=True)
+    ToolReceipt(
+        tool="cmake",
+        version="4.5.1",
+        host="windows-x64",
+        kind="download",
+        mode="path",
+        paths=(str(store),),
+    ).save(receipts / "cmake.json")
     monkeypatch.setenv("PATH", str(store))
     package, native = _msvc(tmp_path)
     monkeypatch.setattr(tools, "ctest", _Ctest(listing=_listing(native)))

@@ -10,3 +10,7 @@ floor = 100
 
 [docs]
 name = "workshop.extensions.nextest"
+
+[toolroom]
+# Pre-warm the tools used by nextest's tests in the shared store.
+requires = ["rust", "cargo_nextest", "llvm_tools"]

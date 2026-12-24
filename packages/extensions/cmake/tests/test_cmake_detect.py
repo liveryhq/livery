@@ -33,4 +33,4 @@ def test_cmake_package_detect(tmp_path: Path) -> None:
     (pkg_dir / "workshop.toml").write_text(
         '[scikit-build-core]\nkind = "library"\n', encoding="utf-8"
     )
-    assert detect(pkg_dir) is True
+    assert detect(pkg_dir) is False

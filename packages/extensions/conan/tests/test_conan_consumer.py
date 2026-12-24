@@ -208,10 +208,11 @@ def test_conan_tools_without_provider_and_install_consumer_flow(
     conan_home = tmp_path / "conan-home"
     out_dir = tmp_path / "out"
 
-    # Corrupt .toolenv/receipts causes _ninja_available to fall back cleanly to PATH.
+    # Corrupt .toolenv/receipts makes _ninja_available return False (no PATH fallback).
     bad_receipts = root / ".toolenv" / "receipts"
     bad_receipts.mkdir(parents=True)
     (bad_receipts / "ninja.json").write_text("{corrupt", encoding="utf-8")
+    assert _consumer._ninja_available(root, {"PATH": str(conan_bin)}) is False
 
     monkeypatch.setattr(
         _package, "ensure_profile", lambda cwd, env=None: ["  detected"]
@@ -262,15 +263,31 @@ def test_conan_tools_without_provider_and_install_consumer_flow(
         "tools.cmake.cmaketoolchain:generator=Ninja",
     )
 
-    # Without conanws.yml, --build=editable is omitted and ninja auto-adds when found.
+    # Without conanws.yml, --build=editable is omitted and ninja auto-adds if receipted.
+    from livery.workshop import ToolReceipt
+
     (root / "conanws.yml").unlink()
+    ninja_bin = conan_bin / ("ninja.exe" if sys.platform == "win32" else "ninja")
+    ninja_bin.write_text("", encoding="utf-8")
     monkeypatch.setattr(
-        "livery.workshop.tool_receipts",
+        "livery.workshop._tools.tool_receipts",
         lambda _r: {
-            "ninja": object(),
-            "conan": type(
-                "R", (), {"paths": [str(conan_bin)], "env": {}, "version": "2.35.0"}
-            )(),
+            "ninja": ToolReceipt(
+                tool="ninja",
+                version="1.13.2",
+                host="linux-x64",
+                kind="download",
+                mode="path",
+                paths=(str(conan_bin),),
+            ),
+            "conan": ToolReceipt(
+                tool="conan",
+                version="2.35.0",
+                host="linux-x64",
+                kind="pypi",
+                mode="path",
+                paths=(str(conan_bin),),
+            ),
         },
     )
     settings_2 = _consumer.install_consumer(
@@ -278,7 +295,7 @@ def test_conan_tools_without_provider_and_install_consumer_flow(
         root,
         generators=("CMakeDeps",),
         output_dir=None,
-        env={"CONAN_HOME": str(conan_home), "PATH": str(conan_bin)},
+        env={"CONAN_HOME": str(conan_home), "PATH": ""},
     )
     assert settings_2["os"] == "Linux"
     assert "--build=editable" not in seen_args[-1]
@@ -354,6 +371,9 @@ def test_cmake_conan_environment_and_container_helpers_cover_both_modes(
     # conan_version: FileNotFoundError -> error/no match -> --version -> receipt.
     bin_dir = tmp_path / "conan-bin"
     bin_dir.mkdir()
+    (bin_dir / "conan").write_text("", encoding="utf-8")
+    if sys.platform == "win32":
+        (bin_dir / "conan.exe").write_text("", encoding="utf-8")
     monkeypatch.setattr(
         footman,
         "run",
@@ -732,6 +752,9 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
         ),
         encoding="utf-8",
     )
+    (tmp_path / "conan").write_text("", encoding="utf-8")
+    if sys.platform == "win32":
+        (tmp_path / "conan.exe").write_text("", encoding="utf-8")
     (receipts_dir / "conan.json").write_text(
         json.dumps(
             {

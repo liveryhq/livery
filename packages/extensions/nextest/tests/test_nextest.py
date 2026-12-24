@@ -220,6 +220,8 @@ def test_unlisted_does_nothing_and_listed_renders_with_preserved_region(
 def test_resolve_cargo_nextest_receipt_which_and_undeployed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from livery.workshop import ToolReceipt
+
     tool_dir = tmp_path / "nextest-dir"
     tool_dir.mkdir()
     exe = tool_dir / "cargo-nextest"
@@ -227,11 +229,16 @@ def test_resolve_cargo_nextest_receipt_which_and_undeployed(
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
-        _steps,
-        "tool_receipts",
+        "livery.workshop._tools.tool_receipts",
         lambda root: {
-            "cargo_nextest": SimpleNamespace(
-                paths=(str(tool_dir),), tool_dir=str(tool_dir)
+            "cargo_nextest": ToolReceipt(
+                tool="cargo_nextest",
+                version="0.9.154",
+                host="linux-x64",
+                kind="download",
+                mode="path",
+                paths=(str(tool_dir),),
+                tool_dir=str(tool_dir),
             )
         },
     )
@@ -242,31 +249,33 @@ def test_resolve_cargo_nextest_receipt_which_and_undeployed(
     monkeypatch.setattr(sys, "platform", "win32")
     assert _steps._resolve_cargo_nextest(tmp_path) == exe_win.resolve()  # pyright: ignore[reportPrivateUsage]
 
-    # Receipt present without binary -> falls through to PATH
+    # Receipt present without binary refuses strictly (never falls back to PATH).
     empty_dir = tmp_path / "empty-tool-dir"
     empty_dir.mkdir()
     monkeypatch.setattr(
-        _steps,
-        "tool_receipts",
+        "livery.workshop._tools.tool_receipts",
         lambda root: {
-            "cargo_nextest": SimpleNamespace(
-                paths=(str(empty_dir),), tool_dir=str(empty_dir)
+            "cargo_nextest": ToolReceipt(
+                tool="cargo_nextest",
+                version="0.9.154",
+                host="linux-x64",
+                kind="download",
+                mode="path",
+                paths=(str(empty_dir),),
+                tool_dir=str(empty_dir),
             )
         },
     )
     monkeypatch.setattr(shutil, "which", lambda name: str(exe))
-    assert _steps._resolve_cargo_nextest(tmp_path) == exe.resolve()  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(Failed, match="cargo_nextest is not on PATH"):
+        _steps._resolve_cargo_nextest(tmp_path)  # pyright: ignore[reportPrivateUsage]
 
-    # Corrupted receipt raises ValueError -> falls back to PATH -> undeployed if missing
+    # Corrupted receipt raises ValueError -> undeployed (never falls back to PATH).
     def broken_receipts(root: Path) -> dict[str, object]:
         del root
         raise ValueError("bad receipt")
 
-    monkeypatch.setattr(_steps, "tool_receipts", broken_receipts)
-    monkeypatch.setattr(shutil, "which", lambda name: str(exe))
-    assert _steps._resolve_cargo_nextest(tmp_path) == exe.resolve()  # pyright: ignore[reportPrivateUsage]
-
-    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr("livery.workshop._tools.tool_receipts", broken_receipts)
     with pytest.raises(Failed, match="cargo_nextest is not on PATH"):
         _steps._resolve_cargo_nextest(tmp_path)  # pyright: ignore[reportPrivateUsage]
 
@@ -884,7 +893,9 @@ def test_coverage_llvm_tool_resolution_and_mismatch_refusals(
     # Missing workshop.toml -> coverage inactive
     assert not _steps._coverage_active(tmp_path / "absent")  # pyright: ignore[reportPrivateUsage]
 
-    # _resolve_llvm_tool across receipt, ValueError fallback, PATH, undeployed
+    # _resolve_llvm_tool across receipt, missing binary, ValueError, undeployed.
+    from livery.workshop import ToolReceipt
+
     tool_dir = tmp_path / "llvm-bin"
     tool_dir.mkdir()
     profdata = tool_dir / "llvm-profdata"
@@ -894,11 +905,16 @@ def test_coverage_llvm_tool_resolution_and_mismatch_refusals(
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
-        _steps,
-        "tool_receipts",
+        "livery.workshop._tools.tool_receipts",
         lambda root: {
-            "llvm_tools": SimpleNamespace(
-                paths=(str(tool_dir),), tool_dir=str(tool_dir), version="1.100.1"
+            "llvm_tools": ToolReceipt(
+                tool="llvm_tools",
+                version="1.100.1",
+                host="linux-x64",
+                kind="download",
+                mode="path",
+                paths=(str(tool_dir),),
+                tool_dir=str(tool_dir),
             )
         },
     )
@@ -912,23 +928,29 @@ def test_coverage_llvm_tool_resolution_and_mismatch_refusals(
     empty_dir = tmp_path / "llvm-empty"
     empty_dir.mkdir()
     monkeypatch.setattr(
-        _steps,
-        "tool_receipts",
+        "livery.workshop._tools.tool_receipts",
         lambda root: {
-            "llvm_tools": SimpleNamespace(
-                paths=(str(empty_dir),), tool_dir=str(empty_dir), version="1.100.1"
+            "llvm_tools": ToolReceipt(
+                tool="llvm_tools",
+                version="1.100.1",
+                host="linux-x64",
+                kind="download",
+                mode="path",
+                paths=(str(empty_dir),),
+                tool_dir=str(empty_dir),
             )
         },
     )
     monkeypatch.setattr(shutil, "which", lambda name: str(profdata))
-    assert _steps._resolve_llvm_tool(tmp_path, "llvm-profdata") == profdata.resolve()  # pyright: ignore[reportPrivateUsage]
+    assert _steps._resolve_llvm_tool(tmp_path, "llvm-profdata", required=False) is None  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(Failed, match="llvm_tools is not on PATH"):
+        _steps._resolve_llvm_tool(tmp_path, "llvm-profdata", required=True)  # pyright: ignore[reportPrivateUsage]
 
     def bad_receipts(root: Path) -> dict[str, object]:
         del root
         raise ValueError("corrupt")
 
-    monkeypatch.setattr(_steps, "tool_receipts", bad_receipts)
-    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr("livery.workshop.tool_receipts", bad_receipts)
     assert _steps._resolve_llvm_tool(tmp_path, "llvm-cxxfilt", required=False) is None  # pyright: ignore[reportPrivateUsage]
     with pytest.raises(Failed, match="llvm_tools is not on PATH"):
         _steps._resolve_llvm_tool(tmp_path, "llvm-profdata", required=True)  # pyright: ignore[reportPrivateUsage]

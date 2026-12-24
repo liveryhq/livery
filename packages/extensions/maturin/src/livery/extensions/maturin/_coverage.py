@@ -5,7 +5,6 @@ from __future__ import annotations
 import functools
 import re
 import shutil
-import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -18,9 +17,9 @@ from livery.extensions.maturin._editable import compiled_extensions
 from livery.footman import fail
 from livery.workshop import (
     Package,
+    deployed_tool,
     discover_packages,
-    tool_receipts,
-    undeployed,
+    try_deployed_tool,
 )
 
 #: Workspace-relative dir where ``maturin`` ``.profraw`` files land under ``pytest``.
@@ -37,29 +36,13 @@ def _item_slug(item: str) -> str:
 def _resolve_llvm_tool(
     root: Path, binary: str, *, required: bool = True
 ) -> Path | None:
-    """Resolve *binary* from the ``llvm_tools`` receipt or ``PATH``."""
-    exe_names = (f"{binary}.exe", binary) if sys.platform == "win32" else (binary,)
-    try:
-        receipt = tool_receipts(root).get("llvm_tools")
-    except ValueError:
-        receipt = None
-    if receipt is not None:
-        search_dirs = [
-            *(Path(entry) for entry in receipt.paths),
-            Path(receipt.tool_dir),
-            Path(receipt.tool_dir) / "bin",
-        ]
-        for directory in search_dirs:
-            for name in exe_names:
-                candidate = directory / name
-                if candidate.is_file():
-                    return candidate.resolve()
-    found = shutil.which(binary)
-    if found is not None:
-        return Path(found).resolve()
+    """Resolve *binary* strictly from the ``llvm_tools`` receipt."""
     if required:
-        undeployed("llvm_tools")
-    return None
+        return deployed_tool(
+            root, "llvm_tools", binary, undeployed_name="llvm_tools"
+        ).resolve()
+    found = try_deployed_tool(root, "llvm_tools", binary)
+    return found.resolve() if found is not None else None
 
 
 def test_env(

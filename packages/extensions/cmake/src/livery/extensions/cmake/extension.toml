@@ -106,23 +106,23 @@ when = '"python" not in member_extensions'
 
 [fragments."package/CMakeLists.txt"]
 once = true
-when = '"scikit-build-core" not in member_extensions'
+when = '"scikit-build-core" not in member_extensions and "nanobind" not in member_extensions'
 
 [fragments."package/src/main.cpp"]
 once = true
-when = 'package_type == "application" and "scikit-build-core" not in member_extensions'
+when = 'package_type == "application" and "scikit-build-core" not in member_extensions and "nanobind" not in member_extensions'
 
 [fragments."package/src/{{ project_slug }}.cpp"]
 once = true
-when = 'package_type != "header-library" and "scikit-build-core" not in member_extensions'
+when = 'package_type != "header-library" and "scikit-build-core" not in member_extensions and "nanobind" not in member_extensions'
 
 [fragments."package/src/{{ project_slug }}.hpp"]
 once = true
-when = '"scikit-build-core" not in member_extensions'
+when = '"scikit-build-core" not in member_extensions and "nanobind" not in member_extensions'
 
 [fragments."package/tests/test_{{ project_slug }}.cpp"]
 once = true
-when = '"scikit-build-core" not in member_extensions'
+when = '"scikit-build-core" not in member_extensions and "nanobind" not in member_extensions'
 
 # Pure Conan-free C++ preset built with CMake and tested with ctest.
 [presets.cmake-package]

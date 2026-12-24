@@ -19,15 +19,12 @@ manifests = ["pyproject.toml"]
 plugin = "livery.extensions.nanobind"
 # The distribution, the extension module's language, and the provider
 # that resolves the module's C++ dependencies.
-requires = ["python", "cpp", "conan"]
+requires = ["python", "cpp", "cmake", "conan"]
 
-# The tools the extension module builds with: cmake, the Ninja
-# generator, and the cmake-conan provider, which installs its C++
-# dependencies through conan. The lock pins them while a package's set
-# holds nanobind; nanobind and scikit-build-core arrive through the
-# package's own build-system requires, never the machine.
+# The tools the extension module builds with beyond what cmake and conan
+# already require: the cmake-conan provider and abi3audit.
 [toolroom]
-requires = ["cmake", "ninja", "conan", "cmake_conan", "abi3audit"]
+requires = ["cmake_conan", "abi3audit"]
 
 # The members the wheels job builds before the wave: every package that
 # holds nanobind, and every package that releases a conan package. The
@@ -122,7 +119,7 @@ needs = ["wheels"]
 # The preset fm new.package.nanobind-module creates a package from: python's
 # library with the extension module, its build and the conan recipe
 # that names its C++ requirements. Starter files live under
-# content/once/package/ beside this file, and .gitignore is a kept fragment.
+# content/once/package/ beside this file; .gitignore is inherited from cmake.
 [presets.nanobind-module]
 doc = "a python package whose extension module is C++, bound through nanobind and built into platform wheels"
 extensions = ["nanobind"]

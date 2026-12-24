@@ -1343,3 +1343,12 @@ def test_a_stringified_secret_passes_in_the_clear():
 
     cmd = _one(lambda: tools.git.commit(message=f"by {Secret('alice')}"))
     assert "alice" in cmd
+
+
+def test_tool_is_live_detects_live_handles_and_answers_fakes() -> None:
+    from livery.toolroom.tools.testing import answers
+
+    assert tools.Tool.is_live(tools.git) is True
+    assert tools.Tool.is_live(object()) is False
+    with answers({}):
+        assert tools.Tool.is_live(tools.git) is False

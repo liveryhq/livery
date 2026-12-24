@@ -559,11 +559,19 @@ def test_a_prebuilt_member_s_caches_are_restored_and_then_uploaded(
 # The armed proofs: a real conan against the folder target and the
 # rig's gitea registry.
 
-_CONAN_GAP = (
-    ""
-    if all(shutil.which(t) for t in ("conan", "cmake", "ninja", "cc"))
-    else "conan, cmake, ninja, and cc must resolve"
-)
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def _conan_rig_gap() -> str:
+    missing = [t for t in ("cc",) if shutil.which(t) is None]
+    if missing:
+        return f"host compiler missing: {', '.join(missing)}"
+    if not (REPO_ROOT / "toolroom.lock").is_file():
+        return "toolroom.lock missing at repo root"
+    return ""
+
+
+_CONAN_GAP = _conan_rig_gap()
 needs_conan = pytest.mark.skipif(bool(_CONAN_GAP), reason=_CONAN_GAP)
 
 
@@ -593,6 +601,13 @@ def _render_library(
 ) -> Package:
     """A rendered cpp-conan package, built into an isolated CONAN_HOME."""
     monkeypatch.setenv("CONAN_HOME", str(home))
+    if not (tmp_path / "workshop.toml").is_file():
+        (tmp_path / "workshop.toml").write_text(
+            '[workspace]\nname = "acme"\nnamespace = "acme"\n'
+            'authors = [{ name = "Acme", email = "author@acme.example" }]\n'
+            'extensions = ["cmake", "conan"]\n',
+            encoding="utf-8",
+        )
     destination = tmp_path / "packages" / "geometry"
     seed_into(
         destination,
@@ -606,6 +621,11 @@ def _render_library(
             "copyright_year": "2026",
             "project_name": "acme",
         },
+    )
+    from livery.workshop.testing import materialise_test_toolenv
+
+    materialise_test_toolenv(
+        tmp_path, REPO_ROOT, ("cmake", "ninja", "conan"), offline=True
     )
     package = _package(destination, "acme-geometry", "cmake", "conan")
 
@@ -628,10 +648,13 @@ def test_the_folder_target_round_trips(
     )
     assert registry.versions("acme-geometry") == ("0.1.0",)
     # A clean home restores the package from the saved archive alone.
+    from livery.workshop import deployed_tool
+
+    conan_bin = str(deployed_tool(tmp_path, "conan"))
     monkeypatch.setenv("CONAN_HOME", str(conan_homes()))
     restored = subprocess.run(
         [
-            "conan",
+            conan_bin,
             "cache",
             "restore",
             str(share / "acme-geometry-0.1.0.tgz"),
@@ -641,7 +664,7 @@ def test_the_folder_target_round_trips(
     )
     assert restored.returncode == 0, restored.stderr
     listed = subprocess.run(
-        ["conan", "list", "acme-geometry/*"], capture_output=True, text=True
+        [conan_bin, "list", "acme-geometry/*"], capture_output=True, text=True
     )
     assert "0.1.0" in listed.stdout
 
@@ -750,15 +773,18 @@ def test_two_saved_caches_holding_one_package_restore_and_upload(
         package, tmp_path, version="0.1.0", target=target, prebuilt=True
     )
     # A clean home restores the one package from the folder target alone.
+    from livery.workshop import deployed_tool
+
+    conan_bin = str(deployed_tool(tmp_path, "conan"))
     monkeypatch.setenv("CONAN_HOME", str(conan_homes()))
     restored = subprocess.run(
-        ["conan", "cache", "restore", str(share / "acme-geometry-0.1.0.tgz")],
+        [conan_bin, "cache", "restore", str(share / "acme-geometry-0.1.0.tgz")],
         capture_output=True,
         text=True,
     )
     assert restored.returncode == 0, restored.stderr
     listed = subprocess.run(
-        ["conan", "list", "acme-geometry/0.1.0:*", "--format=json"],
+        [conan_bin, "list", "acme-geometry/0.1.0:*", "--format=json"],
         capture_output=True,
         text=True,
     )
