@@ -23,15 +23,26 @@ script = "observatory-livery-sh"
 ```
 
 When mounted, the `gate` job also updates a rolling `index.json` on
-`refs/workshop/observatory/index` (failing open cleanly on read-only runs) so
-deployed static dashboards can refresh directly from `raw.githubusercontent.com`
-without consuming anonymous REST API rate limits.
+`refs/workshop/observatory/index` (failing open cleanly on read-only runs).
+`fm observatory.build` compiles a stateless static viewer with zero baked
+repository telemetry — any public or private repository can be inspected live
+via `?repo=owner/name` (and optional `?forge=` / `?url=` for GitLab or Gitea):
+
+- **Public repositories** load anonymously from `raw.githubusercontent.com`
+  (zero API rate-limit cost) or the forge's raw file endpoint.
+- **Private repositories** prompt the viewer to sign in, then read
+  `refs/workshop/observatory/index` directly from the forge API using the
+  signed-in user's permissions (clearing in-memory data immediately on sign
+  out).
+- **Local preview** via `fm observatory.serve` embeds a local snapshot on
+  `127.0.0.1` for offline inspection.
 
 ## Browser sign-in
 
-Maintainers can sign in from the dashboard to dispatch workflows and manage
-degraded CI runners (`LIVERY_SKIP_RUNNERS`). Configure
-`[observatory] oauth-client-id` in `workshop.toml`:
+Maintainers and private-repository viewers can sign in from the dashboard to
+load private indexes, dispatch workflows, and manage degraded CI runners
+(`LIVERY_SKIP_RUNNERS`). Configure `[observatory] oauth-client-id` in
+`workshop.toml`:
 
 - **GitLab & Gitea (static PKCE, no backend):** register a public
   (non-confidential) OAuth application on your forge with your Observatory URL
@@ -43,6 +54,8 @@ degraded CI runners (`LIVERY_SKIP_RUNNERS`). Configure
 - **GitHub & GitHub Enterprise Server (Cloudflare Worker):** GitHub does not
   allow browser CORS or secretless PKCE on `/login/oauth/access_token`, so
   `fm observatory.build` emits `_worker.js` to exchange the callback `code` at
-  `/api/oauth/token` using `GITHUB_OAUTH_CLIENT_SECRET`.
+  `/api/oauth/token` using `GITHUB_OAUTH_CLIENT_SECRET`. Grant **Contents:
+  Read-only** on the GitHub App to view private repositories, plus **Variables:
+  Read and write** to manage degraded CI runners.
 - **Fallback without OAuth:** leaving `oauth-client-id` unset opens a manual
   access token drawer in the browser.
