@@ -646,21 +646,21 @@ def test_live_rust_library_calls_cpp_package_stdlib_function_via_conan(
         encoding="utf-8",
     )
 
-    # Wire packages/bridge-rs with ["conan", "rust"]; conanfile.py owns the edge.
+    # Wire packages/bridge-rs through _lifecycle.declare_requirement so Conan creates
+    # a valid consumer conanfile.py and discovery derives ("conan", "rust").
+    from livery.workshop import _lifecycle
+
     bridge_dir = root / "packages" / "bridge-rs"
-    (bridge_dir / "conanfile.py").write_text("requires = ()\n", encoding="utf-8")
-    (bridge_dir / "workshop.toml").write_text(
-        "",
-        encoding="utf-8",
+    pkgs = {p.path: p for p in discover_packages(root)}
+    assert _lifecycle.declare_requirement(
+        pkgs["packages/bridge-rs"], pkgs["packages/geometry"], "0.1.0"
+    ) == ["conanfile.py"]
+    assert "class ConsumerConan(ConanFile):" in (bridge_dir / "conanfile.py").read_text(
+        encoding="utf-8"
     )
     pkgs = {p.path: p for p in discover_packages(root)}
-    geom_pkg = pkgs["packages/geometry"]
     bridge_pkg = pkgs["packages/bridge-rs"]
-
-    # Create consumer conanfile.py through Conan's RequirementWriter!
-    assert conan_pkg.declare_requirement(bridge_pkg, geom_pkg, "0.1.0") == [
-        "conanfile.py"
-    ]
+    assert bridge_pkg.extensions == ("conan", "rust")
     assert graph_problems(root, discover_packages(root)) == []
 
     (bridge_dir / "build.rs").write_text(BUILD_RS_PKGCONF, encoding="utf-8")
@@ -881,18 +881,35 @@ def test_rust_c_library_scaffolds_and_stamps_harmoniously(
         encoding="utf-8",
     )
     bridge_dir = root / "packages" / "bridge-rs"
-    (bridge_dir / "conanfile.py").write_text("requires = ()\n", encoding="utf-8")
     (bridge_dir / "workshop.toml").write_text(
         '\n[[depends]]\npath = "packages/ffi-rs"\nkind = "build"\nfloor = "0.1.0"\n',
         encoding="utf-8",
     )
+    # Cover [for.conan] requirement-writers bridge for both Rust and non-Rust siblings.
+    render_member(root, "geom-cpp", "cpp-package")
+    render_member(root, "pure-consumer-rs", "rust-library")
     pkgs = {p.path: p for p in discover_packages(root)}
     ffi_pkg = pkgs["packages/ffi-rs"]
     core_pkg = pkgs["packages/core-rs"]
     bridge_pkg = pkgs["packages/bridge-rs"]
 
-    rust.declare_requirement(ffi_pkg, core_pkg, "0.1.0")
+    assert _lifecycle.declare_requirement(ffi_pkg, core_pkg, "0.1.0") == ["Cargo.toml"]
+    assert _lifecycle.declare_requirement(
+        pkgs["packages/pure-consumer-rs"], pkgs["packages/geom-cpp"], "0.1.0"
+    ) == ["conanfile.py"]
+    assert "class ConsumerConan(ConanFile):" in (
+        root / "packages" / "pure-consumer-rs" / "conanfile.py"
+    ).read_text("utf-8")
+
     conan_pkg.declare_requirement(bridge_pkg, ffi_pkg, "0.1.0")
+    assert "class ConsumerConan(ConanFile):" in (bridge_dir / "conanfile.py").read_text(
+        "utf-8"
+    )
+    pkgs = {p.path: p for p in discover_packages(root)}
+    ffi_pkg = pkgs["packages/ffi-rs"]
+    core_pkg = pkgs["packages/core-rs"]
+    bridge_pkg = pkgs["packages/bridge-rs"]
+    assert bridge_pkg.extensions == ("conan", "rust")
 
     # current-version, version-files, distributions, and stamp stay in harmony.
     assert answer(ffi_pkg, CURRENT_VERSION) == "0.1.0"
