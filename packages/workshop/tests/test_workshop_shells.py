@@ -35,12 +35,10 @@ def _git(cwd: Path, *args: str) -> None:
 
 def _workspace(root: Path) -> None:
     """One python package in a workspace, the shape the ci verbs read."""
-    (root / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     package = root / "packages" / "thing"
     (package / "src" / "livery" / "thing").mkdir(parents=True)
-    (package / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-thing"\n'
-    )
+    (package / "workshop.toml").write_text("")
     (package / "pyproject.toml").write_text(
         '[project]\nname = "livery-thing"\ndependencies = []\n'
     )
@@ -545,7 +543,7 @@ def test_contract_changed_classifies_its_own_commit(
     assert contract_changed(root) == ()
     (root / "workshop.toml").write_text("[workspace]\n# governed\n")
     (root / "packages" / "thing" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-thing"\n# governed\n'
+        'name = "livery-thing"\n# governed\n'
     )
     _git(root, "commit", "-am", "chore: contracts")
     assert contract_changed(root) == ("workshop.toml",)

@@ -148,8 +148,7 @@ def _make_workspace(
             encoding="utf-8",
         )
         (pkg_a / "workshop.toml").write_text(
-            'extensions = ["python"]\nname = "demo-alpha"\n'
-            'description = "Alpha"\n[coverage]\nfloor = 100\n'
+            "[coverage]\nfloor = 100\n"
             "[ci]\nplatform-neutral = true\n"
             '[[ci.trigger]]\nname = "tool-hosts"\ntask = "check"\nevery = "1w"\n'
             '[[ci.trigger]]\nname = "custom-trig"\ntask = "check"\n'
@@ -163,19 +162,13 @@ def _make_workspace(
             encoding="utf-8",
         )
         (pkg_b / "workshop.toml").write_text(
-            'extensions = ["python"]\nname = "demo-beta"\n'
-            'description = "Beta"\n[coverage]\nfloor = 90\n',
+            "[coverage]\nfloor = 90\n",
             encoding="utf-8",
         )
         pkg_notests = root / "packages" / "notests"
         pkg_notests.mkdir(parents=True)
         (pkg_notests / "pyproject.toml").write_text(
             '[project]\nname = "demo-notests"\nversion = "0.1.0"\n',
-            encoding="utf-8",
-        )
-        (pkg_notests / "workshop.toml").write_text(
-            'extensions = ["python"]\nname = "demo-notests"\n'
-            'description = "No tests"\n',
             encoding="utf-8",
         )
     return root
@@ -514,8 +507,7 @@ def test_collect_snapshot_transforms_metrics_batches_and_topology(
     bad_trig_dir = tmp_path / "bad-trig-pkg"
     bad_trig_dir.mkdir()
     (bad_trig_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "bad"\n'
-        'description = "x"\n[ci]\nplatform-neutral = true\n',
+        "[ci]\nplatform-neutral = true\n",
         encoding="utf-8",
     )
     nonmap_trig_dir = tmp_path / "nonmap-trig-pkg"

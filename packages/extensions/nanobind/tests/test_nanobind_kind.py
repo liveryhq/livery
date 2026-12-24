@@ -881,9 +881,8 @@ def _floor_workspace(tmp_path: Path) -> tuple[Path, Package]:
     """A workspace whose extension floors the library beside it at 0.1.0."""
     root = tmp_path / "ws"
     (root / "packages" / "geometry").mkdir(parents=True)
-    (root / "workshop.toml").write_text("[workspace]\n")
-    (root / "packages" / "geometry" / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-geometry"\n'
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cmake", "conan", "nanobind"]\n'
     )
     # The library's recipe names its reference, so it releases a conan
     # package whose floor a leg proves.
@@ -893,12 +892,11 @@ def _floor_workspace(tmp_path: Path) -> tuple[Path, Package]:
     extension = root / "packages" / "ext"
     extension.mkdir(parents=True)
     (extension / "workshop.toml").write_text(
-        'name = "acme-ext"\nextensions = ["nanobind"]\n'
-        "[[depends]]\n"
-        'path = "packages/geometry"\nkind = "build"\nfloor = "0.1.0"\n'
+        '[[depends]]\npath = "packages/geometry"\nkind = "build"\nfloor = "0.1.0"\n'
     )
     (extension / "pyproject.toml").write_text(
-        '[project]\nname = "acme-ext"\nversion = "0.2.0"\n\n'
+        '[project]\nname = "acme-ext"\nversion = "0.2.0"\n'
+        '[build-system]\nrequires = ["nanobind"]\n\n'
         "[tool.scikit-build.cmake.define]\n"
         'CONAN_INSTALL_ARGS = { env = "CONAN_INSTALL_ARGS",'
         ' default = "--build=missing;--build=editable" }\n'
@@ -949,9 +947,6 @@ def test_a_floor_leg_passes_over_an_edge_no_conan_package_floors(
     root, extension = _floor_workspace(tmp_path)
     library = root / "packages" / "lib"
     library.mkdir()
-    (library / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-lib"\n'
-    )
     (library / "pyproject.toml").write_text(
         '[project]\nname = "acme-lib"\nversion = "0.1.0"\n'
     )
@@ -1280,18 +1275,18 @@ def test_the_workspace_file_lists_the_members_with_a_recipe_alone(
     from livery.extensions.conan import _package as _conan
     from livery.workshop._packages import discover_packages
 
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cmake", "conan", "nanobind"]\n'
+    )
+
     def member(name: str, *, recipe: bool) -> Package:
-        """A member whose set holds conan: a library, or a package listing nanobind."""
+        """A member whose set holds conan: a library, or a package holding nanobind."""
         directory = tmp_path / "packages" / name
         directory.mkdir(parents=True)
-        held = (
-            'extensions = ["cmake", "conan"]\n'
-            if recipe
-            else 'extensions = ["nanobind"]\n'
-        )
-        (directory / "workshop.toml").write_text(f'{held}name = "{name}"\n')
         if not recipe:
-            (directory / "pyproject.toml").write_text(f'[project]\nname = "{name}"\n')
+            (directory / "pyproject.toml").write_text(
+                f'[project]\nname = "{name}"\n[build-system]\nrequires = ["nanobind"]\n'
+            )
         text = (
             f'name = "{name}"\nversion = "0.1.0"\n'
             if recipe

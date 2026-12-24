@@ -71,7 +71,7 @@ def _write_python_member(
         for dep in depends
     )
     (pkg / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "acme-{name}"\n{dep_lines}\n{extra_contract}',
+        f'name = "acme-{name}"\n{dep_lines}\n{extra_contract}',
         encoding="utf-8",
     )
     (pkg / "pyproject.toml").write_text(
@@ -182,8 +182,11 @@ def test_toolroom_lock_moves_astro_and_wakes_only_matching_pytest_items(
         site = tmp_path / "packages" / "site"
         (site / "src" / "pages").mkdir(parents=True)
         (site / "src" / "pages" / "index.astro").write_text("<html/>\n")
-        (site / "workshop.toml").write_text(
-            'extensions = ["astro"]\nname = "acme-site"\n', encoding="utf-8"
+        (site / "workshop.toml").write_text('name = "acme-site"\n', encoding="utf-8")
+        (site / "package.json").write_text(
+            '{"name": "acme-site", "version": "0.1.0",'
+            ' "dependencies": {"astro": "^5.0.0"}}\n',
+            encoding="utf-8",
         )
         (tmp_path / "toolroom.lock").write_text(
             "schema = 1\nhosts = []\n\n"

@@ -1215,14 +1215,38 @@ def _root_declared_manifests(root: Path) -> tuple[str, ...]:
 _DetectorEntry = tuple[str, frozenset[str], Callable[[Path], bool]]
 
 
+def _runtime_manifest_identity(root: Path, directory: Path) -> tuple[str, str] | None:
+    """Read ``(name, description)`` from ``_RUNTIME_MANIFEST``, or ``None``."""
+    import tomllib
+
+    raw = package_file_bytes(root, directory, _RUNTIME_MANIFEST)
+    if raw is None:
+        return None
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return None
+    project = data.get("project")
+    if not isinstance(project, dict):
+        return None
+    name = project.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    raw_desc = project.get("description")
+    desc = raw_desc.strip() if isinstance(raw_desc, str) else ""
+    return name.strip(), desc
+
+
 def _root_detector_entries(root: Path) -> tuple[_DetectorEntry, ...]:
     """Active root extensions answering ``package.detect`` with manifest hints."""
     if not (root / CONTRACT).is_file():
         return ()
+    from livery.workshop._contract import _UNJUDGED  # pyright: ignore[reportPrivateUsage]
     from livery.workshop._extensions import (
         _installed_meta,  # pyright: ignore[reportPrivateUsage]
         _installed_query_answers,  # pyright: ignore[reportPrivateUsage]
         root_set,
+        ships_declaration,
     )
     from livery.workshop._queries import (
         PACKAGE_DETECT,
@@ -1247,6 +1271,18 @@ def _root_detector_entries(root: Path) -> tuple[_DetectorEntry, ...]:
             meta = _installed_meta(ext)
             manifests = frozenset(getattr(meta, "manifests", ()) or ())
             entries.append((ext, manifests, cast("Callable[[Path], bool]", pred)))
+    if (
+        _UNJUDGED[0]
+        and not ships_declaration(RUNTIME_LANGUAGE)
+        and not any(ext == RUNTIME_LANGUAGE for ext, _m, _p in entries)
+    ):
+        entries.append(
+            (
+                RUNTIME_LANGUAGE,
+                frozenset({_RUNTIME_MANIFEST}),
+                lambda d: _runtime_manifest_identity(root, d) is not None,
+            )
+        )
     return tuple(entries)
 
 
@@ -2017,6 +2053,29 @@ def _resolve_manifest_identity(package: Package) -> tuple[Package, str]:
     except QueryError as error:
         return package, str(error)
     if ident is None:
+        from livery.workshop._extensions import ships_declaration
+
+        if not ships_declaration(RUNTIME_LANGUAGE) and holds_runtime_language(package):
+            try:
+                ws_root = package.root
+            except ValueError:
+                ws_root = package.directory.parent.parent
+            fallback = _runtime_manifest_identity(ws_root, package.directory)
+            if fallback is not None:
+                resolved_name = package.name or fallback[0]
+                resolved_desc = package.description or fallback[1]
+                if (
+                    resolved_name != package.name
+                    or resolved_desc != package.description
+                ):
+                    return (
+                        replace(
+                            package,
+                            name=resolved_name,
+                            description=resolved_desc,
+                        ),
+                        "",
+                    )
         return package, ""
     resolved_name = package.name or ident.name
     resolved_desc = package.description or ident.description
@@ -2048,10 +2107,12 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
     from dataclasses import replace
 
     from livery.workshop._contract import (
+        _UNJUDGED,  # pyright: ignore[reportPrivateUsage]
         _root_tables,  # pyright: ignore[reportPrivateUsage]
         effective_package_contract,
         load_contract_text,
     )
+    from livery.workshop._extensions import root_set, ships_declaration
 
     cache_key = _package_cache_key(root)
     active = _ACTIVE_RAW_PACKAGES.get()
@@ -2071,6 +2132,9 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
     detector_entries = _root_detector_entries(root)
     detectors = {ext: pred for ext, _manifests, pred in detector_entries}
     is_pkg = _make_is_package_entries(detector_entries, sparse=sparse)
+    has_unmounted_unjudged = bool(_UNJUDGED[0]) and any(
+        not ships_declaration(ext) for ext in root_set(root)
+    )
     problems: list[str] = []
     packages: list[Package] = []
     disk_paths: set[str] = set()
@@ -2088,22 +2152,21 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
         contract: Mapping[str, Any] = (
             load_contract(contract_file) if has_contract else {}
         )
-        if "extensions" in contract:
-            derived_exts: tuple[str, ...] | None = None
-        else:
-            derived_exts, err = _derive_package_extensions(
-                member,
-                directory,
-                detectors,
-                detector_entries=detector_entries,
-                sparse=sparse,
-            )
-            if err:
-                problems.append(err)
+        derived_exts, err = _derive_package_extensions(
+            member,
+            directory,
+            detectors,
+            detector_entries=detector_entries,
+            sparse=sparse,
+        )
+        if err:
+            problems.append(err)
+            continue
+        if not derived_exts and not has_contract:
+            if has_unmounted_unjudged:
                 continue
-            if not derived_exts and not has_contract:
-                problems.append(_no_contract(root, directory))
-                continue
+            problems.append(_no_contract(root, directory))
+            continue
         disk_paths.add(pkg_path)
         effective = (
             effective_package_contract(
@@ -2122,7 +2185,7 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
             root_selection=root_selection,
             effective=effective,
         )
-        if derived_exts is not None:
+        if derived_exts:
             package = replace(package, extensions=derived_exts)
         if (
             holds_runtime_language(package)
@@ -2175,15 +2238,12 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
                     if has_contract
                     else {}
                 )
-                if "extensions" in contract:
-                    derived_exts = None
-                else:
-                    derived_exts, err = _derive_package_extensions(
-                        member, directory, detectors
-                    )
-                    if err:
-                        problems.append(err)
-                        continue
+                derived_exts, err = _derive_package_extensions(
+                    member, directory, detectors
+                )
+                if err:
+                    problems.append(err)
+                    continue
                 effective = (
                     effective_package_contract(
                         root,
@@ -2617,6 +2677,7 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
             )
 
         problems.extend(_nested_contract_problems(root, packages, sparse_nested))
+        problems.extend(package_identity_problems(root, packages))
 
         from livery.workshop._queries import (
             GRAPH_MANIFEST_EDGES,

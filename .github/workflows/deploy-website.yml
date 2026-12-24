@@ -21,7 +21,6 @@ on:
       - "packages/website/public/**"
       - "packages/website/src/**"
       - "packages/website/tsconfig.json"
-      - "packages/website/workshop.toml"
   workflow_dispatch:
 
 concurrency:

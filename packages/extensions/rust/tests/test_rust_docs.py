@@ -192,7 +192,7 @@ def test_api_false_omits_rustdoc_and_nav_api_toml(
     _make_crate(pkg_dir, crate_name="hidden-rs", lib_rs="pub fn secret() {}\n")
     (tmp_path / "workshop.toml").write_text(WS_RUST_DOCS, encoding="utf-8")
     (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "hidden-rs"\n\n[docs]\napi = false\n',
+        "\n[docs]\napi = false\n",
         encoding="utf-8",
     )
     stale_gen = pkg_dir / "docs" / "_generated"
@@ -219,7 +219,7 @@ def test_failed_cargo_doc_refuses_cleanly(
     _make_crate(pkg_dir, crate_name="core-rs", lib_rs="pub fn ok() {}\n")
     (tmp_path / "workshop.toml").write_text(WS_RUST_DOCS, encoding="utf-8")
     (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "core-rs"\n',
+        "",
         encoding="utf-8",
     )
     pkg = Package(pkg_dir, "packages/core-rs", "core-rs", (), extensions=("rust",))
@@ -266,9 +266,7 @@ def test_documented_crates_variants_and_multi_package_isolation(
     # Non-rust package, empty crate, invalid [package], and custom lib/bin variants.
     py_dir = tmp_path / "packages" / "py-pkg"
     py_dir.mkdir(parents=True)
-    (py_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "py-pkg"\n', encoding="utf-8"
-    )
+    (py_dir / "workshop.toml").write_text("", encoding="utf-8")
     (py_dir / "pyproject.toml").write_text(
         '[project]\nname = "py-pkg"\n', encoding="utf-8"
     )
@@ -277,9 +275,7 @@ def test_documented_crates_variants_and_multi_package_isolation(
 
     empty_dir = tmp_path / "packages" / "empty-rs"
     empty_dir.mkdir(parents=True)
-    (empty_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "empty-rs"\n', encoding="utf-8"
-    )
+    (empty_dir / "workshop.toml").write_text("", encoding="utf-8")
     (empty_dir / "Cargo.toml").write_text('package = "bad"\n', encoding="utf-8")
     empty_pkg = Package(
         empty_dir, "packages/empty-rs", "empty-rs", (), extensions=("rust",)
@@ -288,9 +284,7 @@ def test_documented_crates_variants_and_multi_package_isolation(
 
     nameless_dir = tmp_path / "packages" / "nameless-rs"
     nameless_dir.mkdir(parents=True)
-    (nameless_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "nameless-rs"\n', encoding="utf-8"
-    )
+    (nameless_dir / "workshop.toml").write_text("", encoding="utf-8")
     (nameless_dir / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
     nameless_pkg = Package(
         nameless_dir, "packages/nameless-rs", "nameless-rs", (), extensions=("rust",)
@@ -299,9 +293,7 @@ def test_documented_crates_variants_and_multi_package_isolation(
 
     notarget_dir = tmp_path / "packages" / "notarget-rs"
     _make_crate(notarget_dir, crate_name="notarget-rs")
-    (notarget_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "notarget-rs"\n', encoding="utf-8"
-    )
+    (notarget_dir / "workshop.toml").write_text("", encoding="utf-8")
     notarget_pkg = Package(
         notarget_dir, "packages/notarget-rs", "notarget-rs", (), extensions=("rust",)
     )
@@ -313,9 +305,7 @@ def test_documented_crates_variants_and_multi_package_isolation(
         crate_name="custom-lib",
         extra_toml='\n[lib]\nname = "my_custom"\n',
     )
-    (custom_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "custom-lib"\n', encoding="utf-8"
-    )
+    (custom_dir / "workshop.toml").write_text("", encoding="utf-8")
     custom_pkg = Package(
         custom_dir, "packages/custom-lib", "custom-lib", (), extensions=("rust",)
     )
@@ -323,18 +313,14 @@ def test_documented_crates_variants_and_multi_package_isolation(
 
     bin_dir = tmp_path / "packages" / "cli-rs"
     _make_crate(bin_dir, crate_name="cli-rs", main_rs="fn main() {}\n")
-    (bin_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "cli-rs"\n', encoding="utf-8"
-    )
+    (bin_dir / "workshop.toml").write_text("", encoding="utf-8")
     bin_pkg = Package(bin_dir, "packages/cli-rs", "cli-rs", (), extensions=("rust",))
     assert _docs.documented_crates(bin_pkg) == (("cli-rs", ("cli_rs",)),)
 
     # Multi-crate package under crates/* with both lib and sub-bin crate
     multi_dir = tmp_path / "packages" / "multi-rs"
     multi_dir.mkdir(parents=True, exist_ok=True)
-    (multi_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "multi-rs"\n', encoding="utf-8"
-    )
+    (multi_dir / "workshop.toml").write_text("", encoding="utf-8")
     _make_crate(
         multi_dir / "crates" / "sub-lib",
         crate_name="sub-lib",
@@ -417,9 +403,7 @@ def test_documented_crates_variants_and_multi_package_isolation(
     assert digester(py_pkg) == ""
     bare_rs_dir = tmp_path / "packages" / "no-cargo"
     bare_rs_dir.mkdir(parents=True)
-    (bare_rs_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "no-cargo"\n', encoding="utf-8"
-    )
+    (bare_rs_dir / "workshop.toml").write_text('name = "no-cargo"\n', encoding="utf-8")
     bare_rs_pkg = Package(
         bare_rs_dir, "packages/no-cargo", "no-cargo", (), extensions=("rust",)
     )
@@ -438,9 +422,7 @@ def test_documented_crates_variants_and_multi_package_isolation(
     # Crate without src/ hashes Cargo.toml cleanly.
     no_src_dir = tmp_path / "packages" / "nosrc-rs"
     no_src_dir.mkdir(parents=True)
-    (no_src_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "nosrc-rs"\n', encoding="utf-8"
-    )
+    (no_src_dir / "workshop.toml").write_text("", encoding="utf-8")
     (no_src_dir / "Cargo.toml").write_text(
         '[package]\nname = "nosrc-rs"\nversion = "0.1.0"\n', encoding="utf-8"
     )
@@ -501,7 +483,7 @@ def test_live_rustdoc_and_zensical_docs_build_end_to_end(
         ),
     )
     (core_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-core"\n',
+        "",
         encoding="utf-8",
     )
     (core_dir / "docs").mkdir()
@@ -517,7 +499,7 @@ def test_live_rustdoc_and_zensical_docs_build_end_to_end(
         lib_rs="/// Internal helper.\npub fn internal() -> i32 { 42 }\n",
     )
     (hidden_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-hidden"\n\n[docs]\napi = false\n',
+        "\n[docs]\napi = false\n",
         encoding="utf-8",
     )
     (hidden_dir / "docs").mkdir()

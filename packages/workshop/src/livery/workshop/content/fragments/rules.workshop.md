@@ -116,7 +116,7 @@ This is the final form; there are no typing clean-up passes later.
 
 ## Workspace shape
 
-- `packages/<name>/`: one package, discovered by its `workshop.toml`.
+- `packages/<name>/`: one package, discovered from its native manifest (with an optional `workshop.toml` for workshop-specific overrides).
 - `packages/<name>/docs/`: plain markdown, the seed of the rendered
   per-package site. Write it as that site, never as scratch.
 - `tasks.py`: `plugin("livery.workshop")`, the whole dev loop.

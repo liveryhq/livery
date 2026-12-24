@@ -159,21 +159,28 @@ def _build_synthetic_publish_repo(tmp_path: Path) -> tuple[Path, Path, str]:
     _git(ws, "config", "user.email", "smoke@example.invalid")
     _git(ws, "checkout", "-b", "main")
     (ws / "workshop.toml").write_text(
-        '[workspace]\nname = "smoke"\nextensions = ["pages", "ruff", "python"]\n\n'
+        '[workspace]\nname = "smoke"\n'
+        'extensions = ["pages", "ruff", "scikit-build-core"]\n\n'
         '[forge]\nkind = "github"\nowner = "acme"\n\n'
         '[[destinations.site]]\nname = "docs"\npath = "site"\nprovider = "pages"\n\n'
         '[[registries.python]]\nstore = "releases"\n\n'
         "[ruff]\nline-length = 88\n",
         encoding="utf-8",
     )
+    core = ws / "packages" / "core"
+    (core / "src" / "smoke_core").mkdir(parents=True)
+    (core / "pyproject.toml").write_text(
+        '[project]\nname = "smoke-core"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    (core / "src" / "smoke_core" / "__init__.py").write_text(
+        '__version__ = "0.1.0"\n',
+        encoding="utf-8",
+    )
     pkg = ws / "packages" / "demo"
     (pkg / "src" / "smoke_demo").mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'extensions = ["scikit-build-core"]\n'
-        'name = "smoke-demo"\n\n'
-        "[scikit-build-core]\n"
-        'wheel-platforms = ["ubuntu-latest"]\n\n'
-        "[coverage]\nfloor = 100\n",
+        '[scikit-build-core]\nwheel-platforms = ["ubuntu-latest"]\n',
         encoding="utf-8",
     )
     (pkg / "pyproject.toml").write_text(
@@ -276,7 +283,7 @@ def test_tier1_isolated_govern_publish_and_metrics_smoke(tmp_path: Path) -> None
     uv = shutil.which("uv") or "uv"
     closure = isolated_editable_paths(ROOT, DRIVER_DIST)
     assert closure, "expected self-hosting editable closure for livery-workshop"
-    with_args = [item for rel in closure for item in ("--with", f"./{rel}")]
+    with_args = [item for rel in closure for item in ("--with-editable", f"./{rel}")]
 
     bare, ws, release_sha = _build_synthetic_publish_repo(tmp_path)
     empty_gitconfig = tmp_path / "empty-gitconfig"

@@ -1,18 +1,3 @@
-# Seeded from the python-library template at
-# birth; this file is the workspace's own. Edit it directly:
-# nothing rewrites it.
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-# The extensions this package is composed of.
-extensions = ["python"]
-name = "livery-extensions-changelog"
-description = "Changelogs for the livery workshop: git-cliff writes each package's CHANGELOG.md entry as the release train releases it."
-
-[docs]
-# Inside the workshop's entry of the site's Packages tree.
-name = "workshop.extensions.changelog"
-
 [ci]
 platform-neutral = true
 

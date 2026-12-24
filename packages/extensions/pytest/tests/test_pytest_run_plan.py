@@ -45,7 +45,7 @@ def test_pytest_shard_consumes_run_plan_without_refetching_refs(
         encoding="utf-8",
     )
     (pkg / "workshop.toml").write_text(
-        'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
+        'name = "demo-alpha"\n[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
     (pkg / "src" / "alpha.py").write_text("VALUE = 'alpha'\n", encoding="utf-8")

@@ -234,7 +234,7 @@ def test_push_paths_retention_days_and_dynamic_trigger_autocomplete(
         encoding="utf-8",
     )
     (pkg / "workshop.toml").write_text(
-        'extensions = []\nname = "demo-reg"\n\n'
+        'name = "demo-reg"\n\n'
         "[[ci.trigger]]\n"
         'name = "tool-hosts"\n'
         'task = "extensions"\n',

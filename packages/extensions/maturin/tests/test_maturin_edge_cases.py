@@ -112,19 +112,14 @@ def test_ci_edge_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     # floor_legs skips non-rust, tool edge, blank floor, and maturin dep.
     py_dep_dir = tmp_path / "packages" / "pydep"
     (py_dep_dir / "src").mkdir(parents=True)
-    (py_dep_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "pydep"\n', encoding="utf-8"
-    )
     (py_dep_dir / "pyproject.toml").write_text(
         '[project]\nname = "pydep"\nversion = "0.1.0"\n', encoding="utf-8"
     )
-    (core.directory / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-core"\n', encoding="utf-8"
-    )
+    if (core.directory / "workshop.toml").exists():
+        (core.directory / "workshop.toml").unlink()
     ext_dir = tmp_path / "packages" / "ext"
     (ext_dir / "src").mkdir(parents=True)
     (ext_dir / "workshop.toml").write_text(
-        'extensions = ["maturin"]\nname = "acme-ext"\n'
         '[[depends]]\npath = "packages/pydep"\nkind = "runtime"\nfloor = "0.1.0"\n'
         '[[depends]]\npath = "packages/core"\nkind = "tool"\nfloor = "0.1.0"\n'
         '[maturin]\nwheel-platforms = ["ubuntu-latest"]\n',
@@ -138,7 +133,7 @@ def test_ci_edge_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
     # host_build with non-publishable rust member does not pack wave crate.
     (core.directory / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-core"\n[release]\npublish = false\n',
+        "[release]\npublish = false\n",
         encoding="utf-8",
     )
     monkeypatch.setattr("livery.git.head_sha", lambda _r: "0" * 40)
@@ -190,9 +185,6 @@ def test_cargo_deps_edge_branches(
     )
     helper_dir = tmp_path / "packages" / "helper"
     (helper_dir / "src").mkdir(parents=True)
-    (helper_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "helper"\n', encoding="utf-8"
-    )
     (helper_dir / "Cargo.toml").write_text(
         '[package]\nname = "helper"\nversion = "0.1.0"\nedition = "2024"\n',
         encoding="utf-8",
@@ -205,7 +197,6 @@ def test_cargo_deps_edge_branches(
     sub_dir = tmp_path / "packages" / "sub"
     (sub_dir / "src").mkdir(parents=True)
     (sub_dir / "workshop.toml").write_text(
-        'extensions = ["maturin"]\nname = "sub"\n'
         '[[depends]]\npath = "packages/missing"\nkind = "runtime"\nfloor = "0.1.0"\n'
         '[maturin]\nwheel-platforms = ["ubuntu-latest"]\n',
         encoding="utf-8",
@@ -221,13 +212,16 @@ def test_cargo_deps_edge_branches(
     )
     # Pyproject without [tool.uv] appends table, then updates [tool.uv] without key.
     (sub_dir / "pyproject.toml").write_text(
-        '[project]\nname = "sub"\nversion = "0.1.0"\n', encoding="utf-8"
+        '[project]\nname = "sub"\nversion = "0.1.0"\n'
+        '[build-system]\nrequires = ["maturin"]\nbuild-backend = "maturin"\n',
+        encoding="utf-8",
     )
     pkgs = {p.name: p for p in discover_packages(tmp_path)}
     sub = pkgs["sub"]
     assert _cargo_deps.render_uv_cache_keys(tmp_path, sub) is True
     (sub_dir / "pyproject.toml").write_text(
-        '[project]\nname = "sub"\nversion = "0.1.0"\n[tool.uv]\nmanaged = true\n',
+        '[project]\nname = "sub"\nversion = "0.1.0"\n[tool.uv]\nmanaged = true\n'
+        '[build-system]\nrequires = ["maturin"]\nbuild-backend = "maturin"\n',
         encoding="utf-8",
     )
     assert _cargo_deps.render_uv_cache_keys(tmp_path, sub) is True
@@ -342,12 +336,12 @@ def test_editable_and_coverage_edge_branches(
     )
     pkg = _pkg(tmp_path, rel="ext", name="acme-ext")
     (pkg.directory / "workshop.toml").write_text(
-        'extensions = ["maturin"]\nname = "acme-ext"\n'
         '[maturin]\nwheel-platforms = ["ubuntu-latest"]\n',
         encoding="utf-8",
     )
     (pkg.directory / "pyproject.toml").write_text(
-        '[project]\nname = "acme-ext"\nversion = "0.1.0"\n',
+        '[project]\nname = "acme-ext"\nversion = "0.1.0"\n'
+        '[build-system]\nrequires = ["maturin"]\nbuild-backend = "maturin"\n',
         encoding="utf-8",
     )
     (pkg.directory / "Cargo.toml").write_text(
@@ -447,20 +441,18 @@ def test_editable_and_coverage_edge_branches(
         '[workspace]\nname = "e"\nextensions = ["maturin"]\n', encoding="utf-8"
     )
     (empty_ws / "packages" / "p" / "src").mkdir(parents=True)
-    (empty_ws / "packages" / "p" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "p"\n', encoding="utf-8"
-    )
     (empty_ws / "packages" / "p" / "pyproject.toml").write_text(
         '[project]\nname = "p"\nversion = "0.1.0"\n', encoding="utf-8"
     )
     (empty_ws / "packages" / "m" / "src").mkdir(parents=True)
     (empty_ws / "packages" / "m" / "workshop.toml").write_text(
-        'extensions = ["maturin"]\nname = "m"\n'
         '[maturin]\nwheel-platforms = ["ubuntu-latest"]\n',
         encoding="utf-8",
     )
     (empty_ws / "packages" / "m" / "pyproject.toml").write_text(
-        '[project]\nname = "m"\nversion = "0.1.0"\n', encoding="utf-8"
+        '[project]\nname = "m"\nversion = "0.1.0"\n'
+        '[build-system]\nrequires = ["maturin>=1.0"]\nbuild-backend = "maturin"\n',
+        encoding="utf-8",
     )
     # Maturin package without binaries yet -> _maturin_binaries skips it.
     assert _coverage._maturin_binaries(empty_ws) == {}
@@ -569,9 +561,6 @@ def test_remaining_branch_coverage(
     for name, pub in (("shared", True), ("a", False), ("b", False), ("side", True)):
         p = ws / "packages" / name
         (p / "src").mkdir(parents=True)
-        (p / "workshop.toml").write_text(
-            f'extensions = ["rust"]\nname = "{name}"\n', encoding="utf-8"
-        )
         deps_txt = ""
         if name in ("a", "b"):
             deps_txt = '[dependencies]\nshared = { path = "../shared" }\n'
@@ -584,13 +573,14 @@ def test_remaining_branch_coverage(
     top_dir = ws / "packages" / "top"
     (top_dir / "src").mkdir(parents=True)
     (top_dir / "workshop.toml").write_text(
-        'extensions = ["maturin"]\nname = "top"\n'
         '[[depends]]\npath = "packages/side"\nkind = "runtime"\nfloor = "0.1.0"\n'
         '[maturin]\nwheel-platforms = ["ubuntu-latest"]\n',
         encoding="utf-8",
     )
     (top_dir / "pyproject.toml").write_text(
-        '[project]\nname = "top"\nversion = "0.1.0"\n', encoding="utf-8"
+        '[project]\nname = "top"\nversion = "0.1.0"\n'
+        '[build-system]\nrequires = ["maturin"]\nbuild-backend = "maturin"\n',
+        encoding="utf-8",
     )
     (top_dir / "Cargo.toml").write_text(
         '[package]\nname = "top"\nversion = "0.1.0"\n'
@@ -756,17 +746,11 @@ def test_final_branch_permutations(tmp_path: Path) -> None:
     )
     py_only = ws / "packages" / "pyonly"
     (py_only / "src").mkdir(parents=True)
-    (py_only / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "pyonly"\n', encoding="utf-8"
-    )
     (py_only / "pyproject.toml").write_text(
         '[project]\nname = "pyonly"\nversion = "0.1.0"\n', encoding="utf-8"
     )
     nosrc_rs = ws / "packages" / "nosrc"
     nosrc_rs.mkdir(parents=True)
-    (nosrc_rs / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "nosrc"\n', encoding="utf-8"
-    )
     (nosrc_rs / "Cargo.toml").write_text(
         '[package]\nname = "nosrc"\nversion = "0.1.0"\n', encoding="utf-8"
     )
@@ -775,14 +759,15 @@ def test_final_branch_permutations(tmp_path: Path) -> None:
     ext_dir = ws / "packages" / "ext"
     (ext_dir / "src").mkdir(parents=True)
     (ext_dir / "workshop.toml").write_text(
-        'extensions = ["maturin"]\nname = "ext"\n'
         '[[depends]]\npath = "packages/pyonly"\nkind = "runtime"\nfloor = "0.1.0"\n'
         '[[depends]]\npath = "packages/missing"\nkind = "runtime"\nfloor = "0.1.0"\n'
         '[maturin]\nwheel-platforms = ["ubuntu-latest"]\n',
         encoding="utf-8",
     )
     (ext_dir / "pyproject.toml").write_text(
-        '[project]\nname = "ext"\nversion = "0.1.0"\n', encoding="utf-8"
+        '[project]\nname = "ext"\nversion = "0.1.0"\n'
+        '[build-system]\nrequires = ["maturin"]\nbuild-backend = "maturin"\n',
+        encoding="utf-8",
     )
     (ext_dir / "Cargo.toml").write_text(
         '[package]\nname = "ext"\nversion = "0.1.0"\n'
@@ -844,9 +829,6 @@ def test_final_branch_permutations(tmp_path: Path) -> None:
     # cargo_paths_aside with root Cargo.toml lacking any changes keeps it untouched.
     pub_core = ws / "packages" / "pubcore"
     (pub_core / "src").mkdir(parents=True)
-    (pub_core / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "pubcore"\n', encoding="utf-8"
-    )
     (pub_core / "Cargo.toml").write_text(
         '[package]\nname = "pubcore"\nversion = "0.1.0"\n', encoding="utf-8"
     )

@@ -37,13 +37,12 @@ def _member(root: Path, name: str, *, extensions: str, project: str = "") -> Pat
     """The member ``packages/<name>`` listing *extensions*; its directory."""
     directory = root / "packages" / name
     directory.mkdir(parents=True)
-    (directory / "workshop.toml").write_text(
-        f'extensions = {extensions}\nname = "acme-{name}"\n'
-    )
     if extensions != "[]":
         (directory / "pyproject.toml").write_text(
             f'[project]\nname = "acme-{name}"\ndependencies = []\n\n{project}'
         )
+    else:
+        (directory / "workshop.toml").write_text(f'name = "acme-{name}"\n')
     return directory
 
 
@@ -65,7 +64,7 @@ def work(tmp_path: Path) -> Path:
     skip_unless_installed("pytest")
     root = tmp_path / "ws"
     root.mkdir()
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     host = _member(root, "host", extensions='["python"]', project=HOST_PLUGINS)
     _write(
         host,
@@ -256,9 +255,7 @@ def test_python_manifest_edges_entry_points_and_test_dirs_branches(
     )
     bare = tmp_path / "packages" / "bare"
     bare.mkdir(parents=True)
-    (bare / "workshop.toml").write_text(
-        'name = "acme-bare"\nextensions = ["python"]\n', encoding="utf-8"
-    )
+    (bare / "workshop.toml").write_text("", encoding="utf-8")
     bare_pkg = Package(bare, "packages/bare", "acme-bare", (), extensions=("python",))
     assert _backend._python_entry_point_groups(bare_pkg) == {}
     assert _backend.manifest_edges(bare_pkg) == ()
@@ -281,9 +278,7 @@ def test_python_manifest_edges_entry_points_and_test_dirs_branches(
     # Runner package itself returns () from subtargets.
     runner = tmp_path / "packages" / "footman"
     runner.mkdir(parents=True)
-    (runner / "workshop.toml").write_text(
-        'name = "livery-footman"\nextensions = ["python"]\n', encoding="utf-8"
-    )
+    (runner / "workshop.toml").write_text("", encoding="utf-8")
     (runner / "pyproject.toml").write_text(
         '[project]\nname = "livery-footman"\n'
         '[project.optional-dependencies]\ntest = ["acme-lib>=0.1.0"]\n',
@@ -300,9 +295,7 @@ def test_python_manifest_edges_entry_points_and_test_dirs_branches(
     # and plugin subtarget edge when runner sibling exists.
     lib = tmp_path / "packages" / "lib"
     lib.mkdir(parents=True)
-    (lib / "workshop.toml").write_text(
-        'name = "acme-lib"\nextensions = ["python"]\n', encoding="utf-8"
-    )
+    (lib / "workshop.toml").write_text("", encoding="utf-8")
     (lib / "pyproject.toml").write_text(
         '[project]\nname = "acme-lib"\n', encoding="utf-8"
     )
@@ -311,7 +304,7 @@ def test_python_manifest_edges_entry_points_and_test_dirs_branches(
     # to pyproject.toml [project].name.
     fb = tmp_path / "packages" / "fb"
     fb.mkdir(parents=True)
-    (fb / "workshop.toml").write_text('extensions = ["python"]\n', encoding="utf-8")
+    (fb / "workshop.toml").write_text("", encoding="utf-8")
     (fb / "pyproject.toml").write_text(
         '[project]\nname = "acme-fb"\n', encoding="utf-8"
     )
@@ -344,19 +337,15 @@ def test_python_manifest_edges_entry_points_and_test_dirs_branches(
     # non-dict project, empty name, and non-str requirement in test extra.
     bad_fb = tmp_path / "packages" / "badfb"
     bad_fb.mkdir(parents=True)
-    (bad_fb / "workshop.toml").write_text('extensions = ["python"]\n', encoding="utf-8")
+    (bad_fb / "workshop.toml").write_text("", encoding="utf-8")
     (bad_fb / "pyproject.toml").write_text("[bad toml", encoding="utf-8")
     nondict_fb = tmp_path / "packages" / "nondictfb"
     nondict_fb.mkdir(parents=True)
-    (nondict_fb / "workshop.toml").write_text(
-        'extensions = ["python"]\n', encoding="utf-8"
-    )
+    (nondict_fb / "workshop.toml").write_text("", encoding="utf-8")
     (nondict_fb / "pyproject.toml").write_text('project = "nope"\n', encoding="utf-8")
     empty_fb = tmp_path / "packages" / "emptyfb"
     empty_fb.mkdir(parents=True)
-    (empty_fb / "workshop.toml").write_text(
-        'extensions = ["python"]\n', encoding="utf-8"
-    )
+    (empty_fb / "workshop.toml").write_text("", encoding="utf-8")
     (empty_fb / "pyproject.toml").write_text('[project]\nname = ""\n', encoding="utf-8")
     (runner / "pyproject.toml").write_text(
         '[project]\nname = "livery-footman"\n'
@@ -371,9 +360,7 @@ def test_python_manifest_edges_entry_points_and_test_dirs_branches(
     # manifest_edges without a [project] table and without root workshop.toml.
     no_proj = tmp_path / "packages" / "noproj"
     no_proj.mkdir(parents=True)
-    (no_proj / "workshop.toml").write_text(
-        'name = "acme-noproj"\nextensions = ["python"]\n', encoding="utf-8"
-    )
+    (no_proj / "workshop.toml").write_text("", encoding="utf-8")
     (no_proj / "pyproject.toml").write_text(
         '[build-system]\nrequires = ["acme-lib>=0.1.0"]\n', encoding="utf-8"
     )
@@ -388,9 +375,7 @@ def test_python_manifest_edges_entry_points_and_test_dirs_branches(
     ws_no_root = tmp_path / "noroot"
     nr_pkg_dir = ws_no_root / "packages" / "nr"
     nr_pkg_dir.mkdir(parents=True)
-    (nr_pkg_dir / "workshop.toml").write_text(
-        'name = "acme-nr"\nextensions = ["python"]\n', encoding="utf-8"
-    )
+    (nr_pkg_dir / "workshop.toml").write_text("", encoding="utf-8")
     (nr_pkg_dir / "pyproject.toml").write_text(
         '[project]\nname = "acme-nr"\n'
         '[project.entry-points."footman.tasks"]\nt = "acme.nr._t"\n',

@@ -1,6 +1,7 @@
 {
   "name": "livery-extensions-site",
   "version": "0.1.0",
+  "description": "The extensions.livery.sh extension directory: an Astro static site listing official and reviewed third-party livery workshop extensions.",
   "private": true,
   "type": "module",
   "scripts": {

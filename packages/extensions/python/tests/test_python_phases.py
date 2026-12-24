@@ -96,7 +96,7 @@ def _scripted(tmp_path: Path) -> Path:
     """A workspace whose member ``tool`` declares the script ``tool``; its root."""
     root = tmp_path / "ws"
     root.mkdir()
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     member(root, "tool")
     pyproject = root / "packages" / "tool" / "pyproject.toml"
     pyproject.write_text(

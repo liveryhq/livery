@@ -199,12 +199,10 @@ def _render_cpp(tmp_path: Path) -> Package:
 
 
 def _contract(root: Path, member: str, listed: str) -> None:
-    """Give *root* a member *member* listing *listed*, with a project file."""
+    """Give *root* a member *member* with a project file."""
+    del listed
     directory = root / "packages" / member
     directory.mkdir(parents=True)
-    (directory / "workshop.toml").write_text(
-        f'name = "acme-{member}"\nextensions = {listed}\n'
-    )
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "acme-{member}"\nversion = "0.1.0"\n'
     )
@@ -218,7 +216,9 @@ def test_a_workspace_without_cmake_registers_no_build_step(tmp_path: Path) -> No
 
     root = tmp_path / "ws"
     root.mkdir()
-    (root / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python", "nanobind"]\n'
+    )
     _contract(root, "py", '["python"]')
     _contract(root, "native", '["nanobind"]')
 
@@ -283,10 +283,10 @@ def test_a_native_build_without_coverage_is_not_instrumented(
 
     member = tmp_path / "packages" / "native"
     member.mkdir(parents=True)
-    (member / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-native"\n'
+    (member / "workshop.toml").write_text('name = "acme-native"\n')
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cmake", "conan"]\n'
     )
-    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     package = _package(member, "acme-native", "cmake", "conan")
     configured: list[tuple[str, ...]] = []
     ran: list[dict[str, str]] = []

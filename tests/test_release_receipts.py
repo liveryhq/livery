@@ -30,15 +30,14 @@ def _git(*args: str) -> str:
 
 
 def _working_tree_dist_name(package: str, cache: dict[str, str]) -> str:
-    """Distribution name from the current working tree's contract, cached."""
-    if package not in cache:
-        contract = ROOT / "packages" / package / "workshop.toml"
-        cache[package] = (
-            str(tomllib.loads(contract.read_text("utf-8")).get("name", ""))
-            if contract.is_file()
-            else ""
-        )
-    return cache[package]
+    """Distribution name from the current working tree's packages, cached."""
+    if not cache:
+        from livery.workshop import discover_packages
+
+        for pkg in discover_packages(ROOT):
+            if pkg.path.startswith("packages/"):
+                cache[pkg.path.removeprefix("packages/")] = pkg.name
+    return cache.get(package, "")
 
 
 def _dist_name_at_tag(tag: str, package: str) -> str:

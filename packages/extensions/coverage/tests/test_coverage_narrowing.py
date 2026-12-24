@@ -47,13 +47,13 @@ def _make_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
     pkg = work / "packages" / "site"
     pkg.mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'name = "demo-site"\nextensions = []\n[ci]\nplatform-neutral = true\n',
+        'name = "demo-site"\n[ci]\nplatform-neutral = true\n',
         encoding="utf-8",
     )
     core = work / "packages" / "core"
     core.mkdir(parents=True)
     (core / "workshop.toml").write_text(
-        'name = "demo-core"\nextensions = []\n',
+        'name = "demo-core"\n',
         encoding="utf-8",
     )
     git.run(work, "add", ".")
@@ -877,14 +877,10 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
     (pkg_dir / "pyproject.toml").write_text(
         '[project]\nname = "site"\nversion = "0.1.0"\n'
     )
-    (pkg_dir / "workshop.toml").write_text('name = "site"\nextensions = ["python"]\n')
-
-    # 1. Stateless PR configuration: `affected-legs = false`, `selection = "off"`,
-    #    all PR runners active, either `main-check = "always"` OR default
-    #    `main-check = "if-unproved"` (where no dynamic `legs` job is rendered).
+    (pkg_dir / "workshop.toml").write_text('name = "site"\n')
     for stateless_policy in ("always", "if-unproved"):
         (work / "workshop.toml").write_text(
-            '[workspace]\nname = "demo"\nextensions = []\n\n'
+            '[workspace]\nname = "demo"\nextensions = ["python"]\n\n'
             f'[ci]\nrunners = ["ubuntu-latest"]\nmain-check = "{stateless_policy}"\n'
             "affected-legs = false\n\n"
             '[tests]\nselection = "off"\n',
@@ -897,14 +893,17 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
 
     # Contrast checks on `_workspace_uses_selective_parts`:
     for variant in (
-        '[workspace]\nname = "d"\n[ci]\nrunners = ["ubuntu-latest"]\n'
+        '[workspace]\nname = "d"\nextensions = ["python"]\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\n'
         'main-check = "always"\naffected-legs = true\n[tests]\nselection = "off"\n',
-        '[workspace]\nname = "d"\n[ci]\nrunners = ["ubuntu-latest"]\n'
+        '[workspace]\nname = "d"\nextensions = ["python"]\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\n'
         'main-check = "always"\n[tests]\nselection = "on"\n',
-        '[workspace]\nname = "d"\nextensions = ["queue"]\n'
+        '[workspace]\nname = "d"\nextensions = ["python", "queue"]\n'
         '[ci]\nrunners = ["ubuntu-latest"]\n'
         'main-check = "never"\n[tests]\nselection = "off"\n',
-        '[workspace]\nname = "d"\n[ci]\nrunners = ["ubuntu-latest"]\n'
+        '[workspace]\nname = "d"\nextensions = ["python"]\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\n'
         'optional-runners = ["gpu"]\nmain-check = "if-unproved"\n'
         '[tests]\nselection = "off"\n',
     ):
@@ -917,12 +916,10 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         )
 
     # Optional runner check too (targeted -> True, untargeted -> False):
-    (pkg_dir / "workshop.toml").write_text(
-        'name = "site"\nextensions = ["python"]\n'
-        '[ci]\nrunners = ["ubuntu-latest", "gpu"]\n'
-    )
+    (pkg_dir / "workshop.toml").write_text('[ci]\nrunners = ["ubuntu-latest", "gpu"]\n')
     (work / "workshop.toml").write_text(
-        '[workspace]\nname = "demo"\n[ci]\nrunners = ["ubuntu-latest"]\n'
+        '[workspace]\nname = "demo"\nextensions = ["python"]\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\n'
         'optional-runners = ["gpu"]\nmain-check = "always"\n'
         '[tests]\nselection = "off"\n'
     )
@@ -930,16 +927,15 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         coverage_union._workspace_uses_selective_parts(work, discover_packages(work))
         is True
     )
-    (pkg_dir / "workshop.toml").write_text('name = "site"\nextensions = ["python"]\n')
+    (pkg_dir / "workshop.toml").unlink()
     assert (
         coverage_union._workspace_uses_selective_parts(work, discover_packages(work))
         is False
     )
 
     # Restore clean stateless PR workspace and prove 0 store fetches/pushes:
-    (pkg_dir / "workshop.toml").write_text('name = "site"\nextensions = ["python"]\n')
     (work / "workshop.toml").write_text(
-        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[workspace]\nname = "demo"\nextensions = ["python"]\n\n'
         '[ci]\nrunners = ["ubuntu-latest"]\nmain-check = "always"\n'
         "affected-legs = false\n\n"
         '[tests]\nselection = "off"\n',
@@ -1062,7 +1058,7 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
     )
 
     (work / "workshop.toml").write_text(
-        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[workspace]\nname = "demo"\nextensions = ["python"]\n\n'
         '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n\n'
         '[tests]\nselection = "off"\n',
         encoding="utf-8",
@@ -1118,7 +1114,7 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         == ""
     )
     (work / "workshop.toml").write_text(
-        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[workspace]\nname = "demo"\nextensions = ["python"]\n\n'
         '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n\n'
         '[tests]\nselection = "on"\n',
         encoding="utf-8",

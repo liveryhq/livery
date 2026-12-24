@@ -143,9 +143,6 @@ def _workspace(tmp_path: Path, listed: str) -> Path:
     member = root / "packages" / "core"
     (member / "src" / "acme" / "core").mkdir(parents=True)
     (member / "src" / "acme" / "core" / "__init__.py").write_text("")
-    (member / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-core"\n'
-    )
     (member / "pyproject.toml").write_text('[project]\nname = "acme-core"\n')
     (root / "workshop.toml").write_text(
         f'[workspace]\nname = "acme"\nextensions = {listed}\n'
@@ -171,7 +168,7 @@ def test_a_workspace_without_the_docs_extension_installs_none(tmp_path: Path) ->
 
     from extensions_docs_workspace import composed_groups
 
-    root = _workspace(tmp_path, "[]")
+    root = _workspace(tmp_path, '["python"]')
     groups = composed_groups(root)
     lines = [line for group in groups.values() for line in group]
     assert groups["docs"] == []
@@ -184,7 +181,7 @@ def test_a_workspace_without_the_docs_extension_installs_none(tmp_path: Path) ->
     ] == []
     # Listed, the dev group installs the extension's distribution, and
     # the docs group the builder.
-    root = _workspace(tmp_path / "listed", '["docs"]')
+    root = _workspace(tmp_path / "listed", '["docs", "python"]')
     groups = composed_groups(root)
     assert "livery-extensions-docs" in groups["dev"]
     assert groups["docs"] == ["zensical>=0.0.50"]

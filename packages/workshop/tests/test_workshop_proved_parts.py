@@ -53,7 +53,7 @@ def _repo(tmp_path: Path) -> Path:
     (pkg / "tests").mkdir()
     (pkg / "src" / "alpha" / "mod.py").write_text("x = 1\n")
     (pkg / "tests" / "test_mod.py").write_text("def test_x():\n    assert True\n")
-    (pkg / "workshop.toml").write_text('extensions = ["python"]\nname = "alpha"\n')
+    (pkg / "workshop.toml").write_text('name = "alpha"\n')
     (pkg / "pyproject.toml").write_text('[project]\nname = "alpha"\nversion = "0"\n')
     _git(work, "add", ".")
     _git(work, "commit", "-q", "-m", "init")

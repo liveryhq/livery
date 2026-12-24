@@ -87,8 +87,7 @@ def _build_bounds_seed(base: Path) -> None:
     (pkg / "tests" / "test_alpha.py").write_text("def test_ok(): assert True\n")
     (pkg / "pyproject.toml").write_text('[project]\nname = "demo-alpha"\n')
     (pkg / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-alpha"\n'
-        '[categories]\nsource = ["src/**"]\ntest = ["tests/**"]\n'
+        'name = "demo-alpha"\n[categories]\nsource = ["src/**"]\ntest = ["tests/**"]\n'
     )
     _git(work, "add", ".")
     _git(work, "commit", "-qm", "seed")
@@ -926,7 +925,7 @@ def test_sweep_proved_store_preserves_counterparts_on_degraded_main_leg(
     )
     alpha_dir = work / "packages" / "alpha"
     (alpha_dir / "tests").mkdir(parents=True, exist_ok=True)
-    (alpha_dir / "workshop.toml").write_text('name = "alpha"\nextensions = []\n')
+    (alpha_dir / "workshop.toml").write_text('name = "alpha"\n')
     live_item = "packages/alpha/tests/test_live.py"
     (work / live_item).write_text("def test_live(): pass\n", encoding="utf-8")
 

@@ -112,10 +112,10 @@ def test_declared_wheel_builder_and_stubtest_step(
     )
     assert _ci.declared_wheel_builder(ghost) == "cibuildwheel"
 
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["nanobind"]\n')
     ext_dir = tmp_path / "packages" / "ext"
     (ext_dir / "src" / "acme" / "ext").mkdir(parents=True)
     (ext_dir / "workshop.toml").write_text(
-        'extensions = ["nanobind"]\nname = "acme-ext"\n\n'
         '[nanobind]\nwheel-platforms = ["macos-latest"]\nwheel-builder = "host"\n',
         encoding="utf-8",
     )
@@ -183,8 +183,9 @@ def test_build_wheels_refuses_dual_rust_staticlib_closure_before_compile(
     for folder, name in (("ffi-a", "acme-ffi-a"), ("ffi-b", "acme-ffi-b")):
         d = root / "packages" / folder
         d.mkdir(parents=True)
-        (d / "workshop.toml").write_text(
-            f'name = "{name}"\nextensions = ["rust", "conan"]\n', encoding="utf-8"
+        (d / "Cargo.toml").write_text(
+            f'[package]\nname = "{name}"\nversion = "0.1.0"\npublish = false\n',
+            encoding="utf-8",
         )
         (d / "conanfile.py").write_text(
             f'name = "{name}"\nversion = "0.1.0"\n'
@@ -194,11 +195,10 @@ def test_build_wheels_refuses_dual_rust_staticlib_closure_before_compile(
         )
     nb_dir = root / "packages" / "ext"
     nb_dir.mkdir(parents=True)
-    (nb_dir / "workshop.toml").write_text(
-        'name = "acme-ext"\nextensions = ["nanobind"]\n', encoding="utf-8"
-    )
     (nb_dir / "pyproject.toml").write_text(
-        '[project]\nname = "acme-ext"\nversion = "0.1.0"\n', encoding="utf-8"
+        '[project]\nname = "acme-ext"\nversion = "0.1.0"\n'
+        '[build-system]\nrequires = ["nanobind"]\n',
+        encoding="utf-8",
     )
     (nb_dir / "conanfile.py").write_text(
         'requires = ("acme-ffi-a/[^0.1.0]", "acme-ffi-b/[^0.1.0]")\n',

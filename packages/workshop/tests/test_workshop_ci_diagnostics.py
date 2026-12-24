@@ -1378,12 +1378,8 @@ def test_ci_narrowing_replay_selectivity_and_hotspots(
     (core_dir / "src").mkdir(parents=True)
     (core_dir / "data").mkdir(parents=True)
     (app_dir / "src").mkdir(parents=True)
-    (core_dir / "workshop.toml").write_text(
-        'name = "acme-core"\nextensions = ["python"]\n', encoding="utf-8"
-    )
-    (app_dir / "workshop.toml").write_text(
-        'name = "acme-app"\nextensions = ["python"]\n', encoding="utf-8"
-    )
+    (core_dir / "workshop.toml").write_text('name = "acme-core"\n', encoding="utf-8")
+    (app_dir / "workshop.toml").write_text('name = "acme-app"\n', encoding="utf-8")
     core_pyproj = core_dir / "pyproject.toml"
     core_pyproj.write_text(
         '[project]\nname = "acme-core"\nversion = "0.1.0"\n', encoding="utf-8"

@@ -62,18 +62,23 @@ def test_the_roster_is_discovery_with_each_members_set_and_python_extras(
     tmp_path: Path,
 ) -> None:
     skip_unless_installed("cmake", "conan")
-    (tmp_path / "workshop.toml").write_text('[workspace]\nname = "acme"\n')
-    _member(tmp_path, "zeta", 'extensions = ["python"]\nname = "acme-zeta"\n')
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["cmake", "conan", "python"]\n'
+    )
+    _member(tmp_path, "zeta", 'name = "acme-zeta"\n')
     _member(
         tmp_path,
         "alpha",
-        'extensions = ["python"]\nname = "acme-alpha"\ndev-extras = ["test", "docs"]\n',
+        'name = "acme-alpha"\ndev-extras = ["test", "docs"]\n',
     )
     _member(
         tmp_path,
         "native",
-        'name = "acme-native"\nextensions = ["cmake", "conan"]\n',
+        'name = "acme-native"\n',
         "conanfile.py",
+    )
+    (tmp_path / "packages" / "native" / "CMakeLists.txt").write_text(
+        "project(native)\n"
     )
     # Each member names the extensions it holds, in
     # composition order: what it lists and what they require.
@@ -102,10 +107,10 @@ def test_a_members_facts_come_from_its_contract_and_the_projects(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "workshop.toml").write_text(
-        '[workspace]\nname = "acme"\nnamespace = "acme"\n'
+        '[workspace]\nname = "acme"\nnamespace = "acme"\nextensions = ["python"]\n'
         'authors = [{ name = "A", email = "a@e" }]\ncopyright-year = "2026"\n'
     )
-    plain = _member(tmp_path, "plain", 'extensions = ["python"]\nname = "acme-plain"\n')
+    plain = _member(tmp_path, "plain", 'name = "acme-plain"\n')
     facts = package_facts(tmp_path, plain)
     assert facts["package_name"] == "acme-plain"
     assert (
@@ -119,6 +124,6 @@ def test_a_members_facts_come_from_its_contract_and_the_projects(
     variant = _member(
         tmp_path,
         "brand",
-        'extensions = ["python"]\nname = "acme-brand"\ndescription = "The brand."\n',
+        'name = "acme-brand"\ndescription = "The brand."\n',
     )
     assert package_facts(tmp_path, variant)["package_description"] == "The brand."

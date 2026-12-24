@@ -61,10 +61,8 @@ def _write_multi_root_workspace(root: Path) -> None:
     ):
         pkg_dir = root / rel
         pkg_dir.mkdir(parents=True, exist_ok=True)
-        (pkg_dir / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "{name}"\n{dep_toml}',
-            encoding="utf-8",
-        )
+        if dep_toml:
+            (pkg_dir / "workshop.toml").write_text(dep_toml, encoding="utf-8")
         (pkg_dir / "pyproject.toml").write_text(
             f'[project]\nname = "{name}"\nversion = "0.1.0"\ndependencies = []\n',
             encoding="utf-8",
@@ -103,9 +101,6 @@ def test_resolve_set_refuses_unknown_package_or_subtree_and_ambiguous_bare_name(
     for rel, name in (("apps/auth", "demo-apps-auth"), ("libs/auth", "demo-libs-auth")):
         pkg_dir = tmp_path / rel
         pkg_dir.mkdir(parents=True, exist_ok=True)
-        (pkg_dir / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "{name}"\n', encoding="utf-8"
-        )
         (pkg_dir / "pyproject.toml").write_text(
             f'[project]\nname = "{name}"\nversion = "0.1.0"\n', encoding="utf-8"
         )
@@ -255,7 +250,6 @@ def test_reconcile_configuration_detects_multi_root_package_contract_edits(
     # Package contract edit under apps/ triggers reconcile.
     _git(clone, "checkout", "-b", "feat/pkg-contract")
     (clone / "apps" / "billing" / "api" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-billing-api"\n\n'
         '[owners]\nusers = ["alice"]\n',
         encoding="utf-8",
     )

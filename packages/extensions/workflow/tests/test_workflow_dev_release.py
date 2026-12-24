@@ -36,7 +36,7 @@ def _workspace(tmp_path: Path) -> Path:
     _git(origin, "init", "--bare", "--initial-branch=main")
     root = tmp_path / "ws"
     _git(tmp_path, "clone", str(origin), "ws")
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     member(root, "core")
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "chore: seed")
@@ -235,7 +235,7 @@ def test_a_member_whose_set_holds_no_python_builds_and_is_not_published(
     _git(root, "checkout", "-b", "feat/9-widget")
     native = root / "packages" / "native"
     native.mkdir()
-    (native / "workshop.toml").write_text('extensions = []\nname = "acme-native"\n')
+    (native / "workshop.toml").write_text('name = "acme-native"\n')
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "feat: a member that releases nothing")
     asked: list[str] = []
@@ -316,9 +316,7 @@ def test_the_version_grammar_and_its_pep440_form(tmp_path: Path) -> None:
     assert version == f"0.2.1-dev.feat.9-widget.1+g{sha}.20260901"
     assert semver_to_pep440(version) == f"0.2.1.dev1+feat.9-widget.g{sha}.20260901"
     # A dirty tree marks the wheel no commit describes.
-    (root / "packages" / "core" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-core"\n# dirt\n'
-    )
+    (root / "packages" / "core" / "workshop.toml").write_text("# dirt\n")
     assert dev_version(root, packages[0], stamp="20260901").endswith(".dirty")
 
 
@@ -419,7 +417,7 @@ def _set_of_two(tmp_path: Path) -> Path:
     root = tmp_path / "ws"
     root.mkdir()
     _git(root, "init", "-q", "--initial-branch=main")
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     member(root, "core")
     member(root, "app", floor_on="core")
     _git(root, "add", "-A")
@@ -458,7 +456,6 @@ def test_a_build_failing_mid_set_restores_every_file_the_set_touched(
         if package.member == "core":
             raise Failed("uv build exploded")
         seen.append((app / "pyproject.toml").read_text())
-        seen.append((app / "workshop.toml").read_text())
         dist = package.directory / "dist"
         dist.mkdir()
         return dist
@@ -466,9 +463,8 @@ def test_a_build_failing_mid_set_restores_every_file_the_set_touched(
     monkeypatch.setattr("livery.workshop._lifecycle.build_release", _build)
     with pytest.raises(_FAILURES, match="uv build exploded"):
         dev_release(root, discover_packages(root), local=True)
-    requirement, contract = seen
+    (requirement,) = seen
     assert '"livery-core>=0.2.1.dev1,<0.3.0a0"' in requirement
-    assert 'floor = "0.2.1.dev1"' in contract
     # Every file the raise and the stamps touched is back, byte for
     # byte, with its timestamp.
     assert _files_under(root / "packages") == before
@@ -523,7 +519,7 @@ def test_a_set_s_requirer_wheel_admits_its_co_member_s_dev_wheel(
     root = tmp_path / "ws"
     root.mkdir()
     _git(root, "init", "-q", "--initial-branch=main")
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     member(root, "core")
     member(root, "app")
     core, app = root / "packages" / "core", root / "packages" / "app"
@@ -542,7 +538,6 @@ def test_a_set_s_requirer_wheel_admits_its_co_member_s_dev_wheel(
         '__version__ = "0.1.0"\n'
     )
     (app / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-app"\n'
         '[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "0.1.0"\n'
     )
     _git(root, "add", "-A")

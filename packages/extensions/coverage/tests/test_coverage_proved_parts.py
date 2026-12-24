@@ -58,9 +58,6 @@ def _package(root: Path, name: str, depends: tuple[str, ...] = ()) -> Package:
         "    return 3\n"
     )
     (directory / "tests" / "test_mod.py").write_text("def test_it():\n    pass\n")
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-{name}"\n'
-    )
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "livery-{name}"\nversion = "0"\n'
     )

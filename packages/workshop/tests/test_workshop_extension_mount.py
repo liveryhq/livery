@@ -14,7 +14,7 @@ from livery.workshop._steps import (
     register_step,
     unregister_step,
 )
-from workshop_extension_fakes import fake_extensions, package_contract, root_contract
+from workshop_extension_fakes import fake_extensions, root_contract
 from workshop_installed import skip_unless_installed
 
 _FAILURES = (BaseException,)
@@ -363,9 +363,7 @@ def test_a_listed_extension_no_distribution_declares_is_named_with_its_list(
     fake_extensions(
         tmp_path, monkeypatch, native='[extension]\nrequires = ["acme.gone"]\n'
     )
-    root_contract(tmp_path, '["acme.later"]')
-    package_contract(tmp_path, "core", '["acme.ghost"]')
-    package_contract(tmp_path, "app", '["acme.ghost", "acme.native"]')
+    root_contract(tmp_path, '["acme.later", "acme.native"]')
     from livery.footman import _registry as registry
 
     with registry.capture():
@@ -375,24 +373,21 @@ def test_a_listed_extension_no_distribution_declares_is_named_with_its_list(
         for line in capsys.readouterr().err.splitlines()
         if "no installed distribution declares it" in line
     ]
-    # Each is named with the list that brings it: a package's, the root's,
-    # or the listed extension that requires it.
+    # Each is named with [workspace] extensions or the extension that requires it.
     assert [note.partition(", and no installed")[0] for note in notes] == [
-        "extension 'acme.ghost' is listed in the `extensions` of packages/app and"
-        " packages/core",
         "extension 'acme.gone' is required by acme.native",
         "extension 'acme.later' is listed in [workspace] extensions",
     ]
-    assert notes[0].endswith(
-        "install the distribution that ships it (acme-ghost by its name), or"
+    assert notes[1].endswith(
+        "install the distribution that ships it (acme-later by its name), or"
         " remove the entry; `fm sync` installs it the way this workspace"
         " resolves it"
     )
-    # The sync installs each of them, a package's own among them.
-    assert _extensions.unmounted(tmp_path) == ("acme.ghost", "acme.gone", "acme.later")
+    # The sync installs each of them.
+    assert _extensions.unmounted(tmp_path) == ("acme.gone", "acme.later")
 
 
-def test_any_extension_mounts_from_either_list(
+def test_any_extension_mounts_from_the_root_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restored_steps: None
 ) -> None:
     fake_extensions(
@@ -407,12 +402,9 @@ def test_any_extension_mounts_from_either_list(
             "inputs = { always = true }\n"
         ),
     )
-    # One that composes a package in the root's list, and one that
-    # composes nothing in a package in a package's list.
     assert _extensions.composes_per_package("acme.native")
     assert not _extensions.composes_per_package("acme.site")
-    root_contract(tmp_path, '["acme.native"]')
-    package_contract(tmp_path, "core", '["acme.site"]')
+    root_contract(tmp_path, '["acme.native", "acme.site"]')
     from livery.footman import _registry as registry
 
     with registry.capture():
@@ -420,12 +412,7 @@ def test_any_extension_mounts_from_either_list(
     steps = _steps.steps_by_name()
     assert steps["lint.site"].extension == "acme.site"
     assert steps["build.native"].extension == "acme.native"
-    # The gate names the package's entry: it mounts, and adds nothing there.
-    assert _extensions.closure_problems(tmp_path) == [
-        "packages/core: `extensions` lists acme.site, which composes nothing in a"
-        " package: its steps judge the workspace as a whole; list it in"
-        " [workspace] extensions, where the gate's --fix moves it"
-    ]
+    assert _extensions.closure_problems(tmp_path) == []
 
 
 # The entries of the list: the refusals first, then what a step declared

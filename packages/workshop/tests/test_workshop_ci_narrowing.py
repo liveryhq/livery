@@ -43,7 +43,7 @@ def _init_narrowing_workspace(
     git.run(work, "config", "commit.gpgsign", "false")
     git.run(work, "remote", "add", "origin", str(bare))
 
-    ext_list = [*(["queue"] if with_queue else []), *extra_extensions]
+    ext_list = ["astro", *(["queue"] if with_queue else []), *extra_extensions]
     extensions = "[" + ", ".join(f'"{name}"' for name in ext_list) + "]"
     (work / "workshop.toml").write_text(
         "[workspace]\n"
@@ -70,7 +70,7 @@ def _init_narrowing_workspace(
     (alpha / "docs" / "examples").mkdir(parents=True)
     (alpha / "tests").mkdir(parents=True)
     (alpha / "workshop.toml").write_text(
-        'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
+        'name = "demo-alpha"\n[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
     (alpha / "src" / "alpha" / "mod.py").write_text("X = 1\n", encoding="utf-8")
@@ -86,7 +86,7 @@ def _init_narrowing_workspace(
     site = work / "packages" / "site"
     (site / "src").mkdir(parents=True)
     (site / "workshop.toml").write_text(
-        'name = "demo-site"\nextensions = []\n[ci]\nplatform-neutral = true\n',
+        'name = "demo-site"\n[ci]\nplatform-neutral = true\n',
         encoding="utf-8",
     )
     (site / "src" / "index.astro").write_text("<h1>Hello</h1>\n", encoding="utf-8")
@@ -95,7 +95,12 @@ def _init_narrowing_workspace(
     astro_site = work / "packages" / "astro-site"
     (astro_site / "src").mkdir(parents=True)
     (astro_site / "workshop.toml").write_text(
-        'name = "demo-astro-site"\nextensions = ["astro"]\n',
+        'name = "demo-astro-site"\n',
+        encoding="utf-8",
+    )
+    (astro_site / "package.json").write_text(
+        '{"name": "demo-astro-site", "version": "0.1.0",'
+        ' "dependencies": {"astro": "^5.0.0"}}\n',
         encoding="utf-8",
     )
     (astro_site / "src" / "page.astro").write_text("<p>Hi</p>\n", encoding="utf-8")
@@ -104,8 +109,12 @@ def _init_narrowing_workspace(
     astro_opt_out = work / "packages" / "astro-native"
     (astro_opt_out / "src").mkdir(parents=True)
     (astro_opt_out / "workshop.toml").write_text(
-        'name = "demo-astro-native"\nextensions = ["astro"]\n'
-        "[ci]\nplatform-neutral = false\n",
+        'name = "demo-astro-native"\n[ci]\nplatform-neutral = false\n',
+        encoding="utf-8",
+    )
+    (astro_opt_out / "package.json").write_text(
+        '{"name": "demo-astro-native", "version": "0.1.0",'
+        ' "dependencies": {"astro": "^5.0.0"}}\n',
         encoding="utf-8",
     )
     (astro_opt_out / "src" / "page.astro").write_text("<p>N</p>\n", encoding="utf-8")
@@ -567,7 +576,7 @@ def test_rendered_ci_yml_wires_skip_docs_and_preserves_main_push(
     pkg = root / "packages" / "alpha"
     pkg.mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
+        'name = "demo-alpha"\n[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
     from livery.workshop._triggers import Job as TriggerJob

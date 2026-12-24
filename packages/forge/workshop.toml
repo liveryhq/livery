@@ -1,17 +1,4 @@
-# The package contract. Discovery is by this file: a directory under
-# packages/ is a package exactly when it carries one.
-
-# The extensions this package is composed of.
-extensions = ["python"]
-name = "livery-forge"
-description = "One interface to GitHub, Gitea, and GitLab — the livery ecosystem's forge."
 dev-extras = ["github-app", "github-secrets"]
 
 # No [[depends]]: livery.forge is stdlib-only at runtime, and the root
 # contracts test enforces it.
-
-[coverage]
-# The coverage high-water mark the gate enforces, statements and
-# branches together; raise it as the suite grows, lower it only
-# deliberately.
-floor = 100

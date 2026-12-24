@@ -98,7 +98,7 @@ def _git_workspace(
     )
     app = root / "packages" / "app"
     (app / "tests").mkdir(parents=True, exist_ok=True)
-    (app / "workshop.toml").write_text('name = "demo-app"\nextensions = []\n')
+    (app / "workshop.toml").write_text('name = "demo-app"\n')
     (app / "tests" / "test_app.py").write_text("def test_ok() -> None:\n    pass\n")
     subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
     subprocess.run(

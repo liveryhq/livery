@@ -40,7 +40,6 @@ on:
       - "packages/strongroom/scripts/**"
       - "packages/strongroom/spec/**"
       - "packages/strongroom/src/**"
-      - "packages/strongroom/workshop.toml"
       - "packages/toolroom/LICENSE"
       - "packages/toolroom/README.md"
       - "packages/toolroom/cliff.toml"

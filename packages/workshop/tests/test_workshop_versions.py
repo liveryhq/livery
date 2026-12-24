@@ -139,18 +139,18 @@ def _repository(tmp_path: Path, baseline: str, steps: list[Step]) -> Path:
     member.mkdir(parents=True)
     other = root / "packages" / "other"
     other.mkdir(parents=True)
-    (other / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-other"\n', encoding="utf-8"
-    )
+    (other / "workshop.toml").write_text('name = "livery-other"\n', encoding="utf-8")
     for name, directory in (("member", member), ("other", other)):
         (directory / "pyproject.toml").write_text(
             f'[project]\nname = "livery-{name}"\nversion = "0.0.0"\n',
             encoding="utf-8",
         )
-    (root / "workshop.toml").write_text("[workspace]\n", encoding="utf-8")
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python"]\n', encoding="utf-8"
+    )
     release = f'\n[release]\nbaseline = "{baseline}"\n' if baseline else ""
     (member / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-member"\n{release}', encoding="utf-8"
+        f'name = "livery-member"\n{release}', encoding="utf-8"
     )
     _git(root, "init", "-q", "-b", "main")
     _git(root, "config", "commit.gpgsign", "false")
@@ -257,7 +257,7 @@ def test_untagged_package_respects_workspace_depends_floors(
 
     # A workspace [[depends]] floor raises the initial version automatically.
     (other_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-other"\n\n'
+        'name = "livery-other"\n\n'
         '[[depends]]\npath = "packages/member"\nfloor = "0.6.0"\n',
         encoding="utf-8",
     )
@@ -265,8 +265,7 @@ def test_untagged_package_respects_workspace_depends_floors(
 
     # Explicit [release] baseline takes precedence over the floor.
     (member_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-member"\n\n'
-        '[release]\nbaseline = "0.4.0"\n',
+        'name = "livery-member"\n\n[release]\nbaseline = "0.4.0"\n',
         encoding="utf-8",
     )
     assert derive_version(root, package) == "0.4.0"

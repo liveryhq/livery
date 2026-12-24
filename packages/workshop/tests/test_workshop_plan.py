@@ -64,7 +64,7 @@ def _init_multi_package_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
         (pkg / "src").mkdir(parents=True)
         (pkg / "tests").mkdir(parents=True)
         (pkg / "workshop.toml").write_text(
-            f'name = "demo-{name}"\nextensions = []\n[tests]\nselection = "on"\n',
+            f'name = "demo-{name}"\n[tests]\nselection = "on"\n',
             encoding="utf-8",
         )
         (pkg / "src" / f"{name}.py").write_text(f"VALUE = {name!r}\n", encoding="utf-8")
@@ -925,8 +925,7 @@ def test_platform_pinned_package_honored_without_affected_legs(tmp_path: Path) -
     )
     for name in ("alpha", "beta", "gamma"):
         (work / "packages" / name / "workshop.toml").write_text(
-            f'name = "demo-{name}"\nextensions = []\n'
-            '[ci]\nrunners = ["ubuntu-latest"]\n',
+            f'name = "demo-{name}"\n[ci]\nrunners = ["ubuntu-latest"]\n',
             encoding="utf-8",
         )
     # Remove root workspace tests so only the pinned packages target runners.
@@ -1002,7 +1001,7 @@ def test_platform_neutral_package_primary_vs_audit_all_without_affected_legs(
     )
     for name in ("alpha", "beta", "gamma"):
         (work / "packages" / name / "workshop.toml").write_text(
-            f'name = "demo-{name}"\nextensions = []\n[ci]\nplatform-neutral = true\n',
+            f'name = "demo-{name}"\n[ci]\nplatform-neutral = true\n',
             encoding="utf-8",
         )
     (work / "tests" / "test_cross.py").unlink()
@@ -1269,7 +1268,7 @@ def test_unified_plan_run_proved_main_push_and_audit(tmp_path: Path) -> None:
     )
     for name in ("alpha", "beta", "gamma"):
         (work / "packages" / name / "workshop.toml").write_text(
-            f'name = "demo-{name}"\nextensions = []\n[ci]\nplatform-neutral = true\n',
+            f'name = "demo-{name}"\n[ci]\nplatform-neutral = true\n',
             encoding="utf-8",
         )
     (work / "tests" / "test_cross.py").unlink()
@@ -1407,7 +1406,7 @@ def test_deploy_watch_paths_exclude_test_only_dependencies(
         pkg = work / "packages" / name
         (pkg / "src").mkdir(parents=True)
         (pkg / "workshop.toml").write_text(
-            f'name = "demo-{name}"\nextensions = []\n{extra}',
+            f'name = "demo-{name}"\n{extra}',
             encoding="utf-8",
         )
         (pkg / "src" / f"{name}.py").write_text("X = 1\n", encoding="utf-8")

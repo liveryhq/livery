@@ -25,13 +25,11 @@ def _git(cwd: Path, *args: str) -> str:
 def _workspace(root: Path) -> None:
     """A workspace with one python package, the shape commit's scope reads."""
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = []\n\n[forge]\nkind = "gitea"\nowner = "owner"\n'
+        '[workspace]\nextensions = ["python"]\n\n'
+        '[forge]\nkind = "gitea"\nowner = "owner"\n'
     )
     package = root / "packages" / "x"
     package.mkdir(parents=True)
-    (package / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-x"\n'
-    )
     (package / "pyproject.toml").write_text(
         '[project]\nname = "livery-x"\nversion = "0.1.0"\n'
     )
@@ -108,9 +106,6 @@ def test_the_scope_is_the_packages_the_staged_change_touches(
 ) -> None:
     root = _rig(seeds, monkeypatch)
     (root / "packages" / "y").mkdir()
-    (root / "packages" / "y" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-y"\n'
-    )
     (root / "packages" / "y" / "pyproject.toml").write_text(
         '[project]\nname = "livery-y"\nversion = "0.1.0"\n'
     )
@@ -133,9 +128,6 @@ def test_a_package_touched_only_by_its_composed_files_leaves_the_scope(
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "chore: render")
     (root / "packages" / "y").mkdir()
-    (root / "packages" / "y" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-y"\n'
-    )
     (root / "packages" / "y" / "pyproject.toml").write_text(
         '[project]\nname = "livery-y"\nversion = "0.1.0"\n'
     )

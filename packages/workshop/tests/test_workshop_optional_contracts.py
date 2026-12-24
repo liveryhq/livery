@@ -447,14 +447,30 @@ def test_contractless_discovery_all_ten_shapes(tmp_path: Path) -> None:
     assert package_identity_problems(tmp_path, tuple(discovered.values())) == []
 
     # Add retired `extensions` and duplicate `name`/`description` to verify refusals.
-    (tmp_path / "packages" / "py-lib" / "workshop.toml").write_text(
+    from livery.footman import Failed
+    from livery.workshop import load_contract
+    from livery.workshop._packages import graph_problems
+
+    py_contract = tmp_path / "packages" / "py-lib" / "workshop.toml"
+    py_contract.write_text(
         'extensions = ["python"]\nname = "dup"\ndescription = "dup"\n',
         encoding="utf-8",
     )
-    problems = package_identity_problems(tmp_path)
+    with pytest.raises(Failed, match="no key 'extensions'"):
+        load_contract(py_contract)
+    problems = package_identity_problems(tmp_path, tuple(discovered.values()))
     assert any("per-package `extensions` is retired" in p for p in problems)
     assert any("`name` must not be set" in p for p in problems)
     assert any("`description` must not be set" in p for p in problems)
+
+    # graph_problems refuses duplicate name/description even when contract loads.
+    py_contract.write_text(
+        'name = "dup"\ndescription = "dup"\n',
+        encoding="utf-8",
+    )
+    graph = graph_problems(tmp_path, discover_packages(tmp_path))
+    assert any("`name` must not be set" in p for p in graph)
+    assert any("`description` must not be set" in p for p in graph)
 
 
 def test_dual_manifest_rust_conan_refusals(tmp_path: Path) -> None:

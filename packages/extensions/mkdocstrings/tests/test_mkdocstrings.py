@@ -50,7 +50,7 @@ _FAILURES = (SystemExit, Failed)
 
 
 def _workspace(
-    tmp_path: Path, *, listed: str = '["mkdocstrings"]', docs_table: str = ""
+    tmp_path: Path, *, listed: str = '["mkdocstrings", "python"]', docs_table: str = ""
 ) -> Path:
     """A workspace listing *listed*, with the python members core and bare.
 
@@ -69,9 +69,6 @@ def _workspace(
         member = root / "packages" / name
         (member / "src" / "acme" / name).mkdir(parents=True)
         (member / "src" / "acme" / name / "__init__.py").write_text("")
-        (member / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{name}"\n'
-        )
         (member / "pyproject.toml").write_text(f'[project]\nname = "acme-{name}"\n')
         if pages_:
             (member / "docs").mkdir()
@@ -168,10 +165,7 @@ def test_the_paths_option_refuses_another_type_and_reaches_the_handler(
     root = _workspace(tmp_path)
     contract = root / "packages" / "core" / "workshop.toml"
     # A value of another type refuses naming the option.
-    contract.write_text(
-        'extensions = ["python"]\nname = "acme-core"\n\n'
-        '[phases.docs.mkdocstrings]\npaths = "docs/_generated/stubs"\n'
-    )
+    contract.write_text('[phases.docs.mkdocstrings]\npaths = "docs/_generated/stubs"\n')
     with pytest.raises(
         _FAILURES,
         match=r"packages/core/workshop\.toml: \[phases\.docs\.mkdocstrings\] paths is"
@@ -180,7 +174,6 @@ def test_the_paths_option_refuses_another_type_and_reaches_the_handler(
         declared_paths(_member(root, "core"))
     # The step option reaches the handler, after the package's sources.
     contract.write_text(
-        'extensions = ["python"]\nname = "acme-core"\n\n'
         '[phases.docs.mkdocstrings]\npaths = ["docs/_generated/stubs"]\n'
     )
     core = _member(root, "core")
@@ -198,9 +191,7 @@ def test_a_package_that_declines_gets_no_pages_and_no_handler_path(
     assert _referenced(root) == ["bare", "core"]
     generated = root / "packages" / "core" / "docs" / GENERATED_DIR
     assert (generated / API_DIR / "index.md").is_file()
-    (root / "packages" / "core" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-core"\n\n[docs]\napi = false\n'
-    )
+    (root / "packages" / "core" / "workshop.toml").write_text("[docs]\napi = false\n")
     core = _member(root, "core")
     assert pages(core) == []
     assert sources(core) == []
@@ -216,15 +207,14 @@ def test_a_package_that_declines_gets_no_pages_and_no_handler_path(
 def test_a_cpp_package_is_never_asked_by_the_python_reference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root = _workspace(tmp_path)
+    root = _workspace(tmp_path, listed='["mkdocstrings", "python", "cmake", "conan"]')
     native = root / "packages" / "native"
     (native / "src").mkdir(parents=True)
     (native / "src" / "geometry.cpp").write_text("int x;\n")
     (native / "docs").mkdir()
     (native / "docs" / "index.md").write_text("# native\n")
-    (native / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "native"\n'
-    )
+    (native / "CMakeLists.txt").write_text("project(native)\n")
+    (native / "conanfile.py").write_text('name = "native"\n')
     asked: list[str] = []
     writer = _pages.write_reference
 
@@ -249,7 +239,7 @@ def test_a_cpp_package_is_never_asked_by_the_python_reference(
 def test_a_workspace_without_mkdocstrings_renders_no_reference_and_no_handler_block(
     tmp_path: Path,
 ) -> None:
-    root = _workspace(tmp_path, listed='["docs"]')
+    root = _workspace(tmp_path, listed='["docs", "python"]')
     _mount(root)
     assert not {"docs.mkdocstrings", "lint.docrefs", "lint.docstrings"} & set(
         steps_by_name()
@@ -265,7 +255,7 @@ def test_a_workspace_without_mkdocstrings_renders_no_reference_and_no_handler_bl
     assert "mkdocstrings" not in preview
     # Listed, the same workspace gets both.
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs", "mkdocstrings"]\n'
+        '[workspace]\nextensions = ["docs", "mkdocstrings", "python"]\n'
     )
     _mount(root)
     run_site_phase(root, DOCS_PHASE)
@@ -281,9 +271,9 @@ def test_a_workspace_without_mkdocstrings_installs_none(tmp_path: Path) -> None:
     # extension's, which the dev group installs, requires any of it.
     from importlib.metadata import requires
 
-    root = _workspace(tmp_path, listed='["docs"]')
+    root = _workspace(tmp_path, listed='["docs", "python"]')
     contract = root / "workshop.toml"
-    contract.write_text('[workspace]\nname = "acme"\nextensions = ["docs"]\n')
+    contract.write_text('[workspace]\nname = "acme"\nextensions = ["docs", "python"]\n')
     groups = composed_groups(root)
     assert groups["docs"] == ["zensical>=0.0.50"]
     lines = [line for group in groups.values() for line in group]
@@ -293,7 +283,9 @@ def test_a_workspace_without_mkdocstrings_installs_none(tmp_path: Path) -> None:
         assert [line for line in required if "mkdocstrings" in line] == []
     # Listed, the dev group installs the extension's distribution, and
     # its handler's line follows the builder's in the docs group.
-    contract.write_text('[workspace]\nname = "acme"\nextensions = ["mkdocstrings"]\n')
+    contract.write_text(
+        '[workspace]\nname = "acme"\nextensions = ["mkdocstrings", "python"]\n'
+    )
     groups = composed_groups(root)
     assert "livery-extensions-mkdocstrings" in groups["dev"]
     assert groups["docs"] == ["zensical>=0.0.50", "mkdocstrings-python>=1.11"]
@@ -538,15 +530,17 @@ def test_all_members_writes_an_empty_filter_and_the_nearest_extension_wins(
         base=_answering("docs.members", '"all"'),
         site=_answering("docs.members", '"public"', requires="acme.base"),
     )
-    root = _workspace(tmp_path, listed='["docs", "mkdocstrings", "acme.base"]')
+    root = _workspace(
+        tmp_path, listed='["docs", "mkdocstrings", "acme.base", "python"]'
+    )
     assert _python_options(zensical_config(root))["filters"] == []
     preview = scoped_config(root, named_package(root, "core"))
     assert _python_options(preview)["filters"] == []
     # The nearest extension decides: the one that requires the other
     # wins over it, and taking it off the list restores the other's.
-    _relist(root, '["docs", "mkdocstrings", "acme.base", "acme.site"]')
+    _relist(root, '["docs", "mkdocstrings", "acme.base", "acme.site", "python"]')
     assert "filters" not in _python_options(zensical_config(root))
-    _relist(root, '["docs", "mkdocstrings", "acme.base"]')
+    _relist(root, '["docs", "mkdocstrings", "acme.base", "python"]')
     assert _python_options(zensical_config(root))["filters"] == []
 
 
@@ -615,7 +609,7 @@ def test_a_second_generator_s_tables_reach_the_config(
         "[project.plugins.mkdocstrings.handlers.carve.options]\n"
         'depth = 2\nstyle = "chisel"\nstrict = true\n',
     )
-    root = _workspace(tmp_path, listed='["acme.carve", "mkdocstrings"]')
+    root = _workspace(tmp_path, listed='["acme.carve", "mkdocstrings", "python"]')
     _referenced(root)
     config = zensical_config(root)
     handlers = _handlers(config)
@@ -639,11 +633,10 @@ def test_a_second_generator_s_tables_reach_the_config(
 
 
 def test_a_package_no_generator_documents_has_no_api_entry(tmp_path: Path) -> None:
-    root = _workspace(tmp_path)
+    root = _workspace(tmp_path, listed='["mkdocstrings", "python", "cmake", "conan"]')
     bare = root / "packages" / "bare"
-    (bare / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-bare"\n'
-    )
+    (bare / "CMakeLists.txt").write_text("project(bare)\n")
+    (bare / "conanfile.py").write_text('name = "acme-bare"\n')
     (bare / "pyproject.toml").unlink()
     (bare / "docs").mkdir()
     (bare / "docs" / "index.md").write_text("# bare\n")
@@ -721,7 +714,7 @@ def test_multi_root_package_sources_and_digests_use_package_path(
         "[workspace]\n"
         'name = "acme"\n'
         'package-roots = ["apps", "libs"]\n'
-        'extensions = ["mkdocstrings"]\n',
+        'extensions = ["mkdocstrings", "python"]\n',
         encoding="utf-8",
     )
     (root / "pyproject.toml").write_text('[project]\nname = "acme"\n', encoding="utf-8")
@@ -731,9 +724,6 @@ def test_multi_root_package_sources_and_digests_use_package_path(
     (billing / "src" / "acme" / "billing").mkdir(parents=True)
     (billing / "src" / "acme" / "billing" / "__init__.py").write_text(
         '"""Billing."""\n', encoding="utf-8"
-    )
-    (billing / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-billing"\n', encoding="utf-8"
     )
     (billing / "pyproject.toml").write_text(
         '[project]\nname = "acme-billing"\n', encoding="utf-8"

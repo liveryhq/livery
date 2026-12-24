@@ -49,9 +49,6 @@ def _init_cargo_ws(root: Path) -> tuple[Package, Package]:
     (core / "src").mkdir(parents=True)
     (core / "tests").mkdir(parents=True)
     (core / "benches").mkdir(parents=True)
-    (core / "workshop.toml").write_text(
-        'name = "acme-core"\nextensions = ["rust"]\n', encoding="utf-8"
-    )
     (core / "Cargo.toml").write_text(
         '[package]\nname = "acme-core"\nversion = "0.1.0"\nedition = "2021"\n',
         encoding="utf-8",
@@ -69,9 +66,6 @@ def _init_cargo_ws(root: Path) -> tuple[Package, Package]:
 
     app = root / "packages" / "app"
     (app / "src" / "bin").mkdir(parents=True)
-    (app / "workshop.toml").write_text(
-        'name = "acme-app"\nextensions = ["rust"]\n', encoding="utf-8"
-    )
     (app / "Cargo.toml").write_text(
         '[package]\nname = "acme-app"\nversion = "0.1.0"\nedition = "2021"\n'
         '[dependencies]\nacme-core = { path = "../core", version = "0.1.0" }\n',

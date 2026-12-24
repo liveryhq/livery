@@ -1,14 +1,2 @@
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-# The extensions this package is composed of.
-extensions = ["python"]
-name = "livery-extensions-docs"
-description = "The livery workshop's documentation site: its verbs build, serve and publish it from the workspace's docs/ and each package's docs/, and a lint step judges the links in the authored pages."
-
-[docs]
-# Inside the workshop's entry of the site's Packages tree.
-name = "workshop.extensions.docs"
-
 [ci]
 platform-neutral = true

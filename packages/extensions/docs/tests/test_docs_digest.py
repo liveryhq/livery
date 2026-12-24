@@ -41,7 +41,7 @@ def _workspace(tmp_path: Path, *, with_coverage: bool = True) -> Path:
         "{% extends 'base.html' %}\n", encoding="utf-8"
     )
     (root / "workshop.toml").write_text(
-        '[workspace]\nname = "acme"\nextensions = ["docs"]\n\n'
+        '[workspace]\nname = "acme"\nextensions = ["docs", "python"]\n\n'
         '[docs]\ntitle = "Acme Docs"\n',
         encoding="utf-8",
     )
@@ -75,7 +75,7 @@ def _workspace(tmp_path: Path, *, with_coverage: bool = True) -> Path:
         else "\n[docs]\n"
     )
     (core / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "acme-core"\n{cov_line}',
+        cov_line.lstrip("\n"),
         encoding="utf-8",
     )
     (core / "pyproject.toml").write_text(
@@ -383,13 +383,11 @@ def test_docs_input_digest_invariance_and_invalidation(
     (root / "README.md").unlink()
     bare = root / "packages" / "bare"
     bare.mkdir()
-    (bare / "workshop.toml").write_text(
-        'extensions = []\nname = "acme-bare"\n', encoding="utf-8"
-    )
+    (bare / "workshop.toml").write_text('name = "acme-bare"\n', encoding="utf-8")
     no_api = root / "packages" / "no-api"
     no_api.mkdir()
     (no_api / "workshop.toml").write_text(
-        'extensions = []\nname = "acme-no-api"\n[docs]\napi = false\n',
+        'name = "acme-no-api"\n[docs]\napi = false\n',
         encoding="utf-8",
     )
     assert len(docs_input_digest(root)) == 64

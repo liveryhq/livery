@@ -297,21 +297,18 @@ def test_the_root_tests_directory_is_named_only_while_it_exists(tmp_path: Path) 
     bare = _workspace(tmp_path / "bare", '["ruff"]')
     deliver(bare)
     assert "tests" not in tomllib.loads((bare / "ruff.toml").read_text())["src"]
-    tested = _workspace(tmp_path / "tested", '["ruff"]')
+    tested = _workspace(tmp_path / "tested", '["ruff", "python", "astro"]')
     (tested / "tests").mkdir()
     deliver(tested)
     assert "tests" in tomllib.loads((tested / "ruff.toml").read_text())["src"]
     # Packages use recursive globs and non-Python non-conan packages are excluded.
     (tested / "packages" / "alpha").mkdir(parents=True)
-    (tested / "packages" / "alpha" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-alpha"\n'
-    )
     (tested / "packages" / "alpha" / "pyproject.toml").write_text(
         '[project]\nname = "acme-alpha"\n'
     )
     (tested / "packages" / "site").mkdir(parents=True)
-    (tested / "packages" / "site" / "workshop.toml").write_text(
-        'extensions = ["astro"]\nname = "acme-site"\n'
+    (tested / "packages" / "site" / "package.json").write_text(
+        '{"name": "acme-site", "dependencies": {"astro": "^5.0.0"}}\n'
     )
     deliver(tested)
     parsed = tomllib.loads((tested / "ruff.toml").read_text())

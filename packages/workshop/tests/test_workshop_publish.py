@@ -62,9 +62,7 @@ def _member(root: Path, name: str, *, floors_on: tuple[str, ...] = ()) -> None:
         for dep in floors_on
     )
     requirements = ", ".join(f'"livery-{dep}>=0.3.0"' for dep in floors_on)
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-{name}"\n{depends}'
-    )
+    (directory / "workshop.toml").write_text(f'name = "livery-{name}"\n{depends}')
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "livery-{name}"\nversion = "0.3.0"\n'
         f"dependencies = [{requirements}]\n"
@@ -135,7 +133,7 @@ def _seed(base: Path) -> None:
     _git(origin, "init", "--bare", "--initial-branch=main")
     root = base / "ws"
     _git(base, "clone", str(origin), "ws")
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     _member(root, "base")
     _member(root, "left", floors_on=("base",))
     _member(root, "right", floors_on=("base",))
@@ -592,8 +590,7 @@ def test_a_publish_key_that_is_not_a_boolean_refuses(tmp_path: Path) -> None:
     directory = tmp_path / "packages" / "tool"
     directory.mkdir(parents=True)
     (directory / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-tool"\n\n'
-        '[release]\npublish = "never"\n'
+        'name = "livery-tool"\n\n[release]\npublish = "never"\n'
     )
     (directory / "pyproject.toml").write_text('[project]\nname = "livery-tool"\n')
     with pytest.raises(
@@ -644,10 +641,13 @@ def test_an_opted_out_conan_member_is_built_and_tagged_and_asks_for_no_target(
     root, registry, _spans = train
     native = root / "packages" / "native"
     native.mkdir()
-    (native / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "livery-native"\n\n'
-        "[release]\npublish = false\n"
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cmake", "conan", "python"]\n'
     )
+    (native / "workshop.toml").write_text(
+        'name = "livery-native"\n\n[release]\npublish = false\n'
+    )
+    (native / "CMakeLists.txt").write_text("project(native)\n")
     (native / "conanfile.py").write_text(
         'class Native:\n    name = "livery-native"\n    version = "0.3.0"\n'
     )
@@ -917,9 +917,8 @@ def test_isolated_publish_handles_non_runtime_manifest_package(
         '[forge]\nkind = "github"\nowner = "acme"\n',
         encoding="utf-8",
     )
-    (pkg_dir / "workshop.toml").write_text(
-        'name = "acme-mathlib"\nextensions = ["cmake", "conan"]\n', encoding="utf-8"
-    )
+    (pkg_dir / "workshop.toml").write_text('name = "acme-mathlib"\n', encoding="utf-8")
+    (pkg_dir / "CMakeLists.txt").write_text("project(mathlib)\n", encoding="utf-8")
     (pkg_dir / "conanfile.py").write_text(
         'class MathlibConan:\n    name = "acme-mathlib"\n    version = "0.1.0"\n',
         encoding="utf-8",
@@ -1091,9 +1090,7 @@ def test_isolated_publish_strips_ambient_uv_publish_token_and_isolates_registrie
         )
         member = repo / "packages" / "demo"
         (member / "src" / "demo").mkdir(parents=True)
-        (member / "workshop.toml").write_text(
-            'name = "acme-demo"\nextensions = ["python"]\n', encoding="utf-8"
-        )
+        (member / "workshop.toml").write_text('name = "acme-demo"\n', encoding="utf-8")
         (member / "pyproject.toml").write_text(
             '[project]\nname = "acme-demo"\nversion = "0.1.0"\n', encoding="utf-8"
         )
@@ -1239,9 +1236,7 @@ def test_isolated_publish_defers_workflow_tag_refusal_and_receipts_only_verifies
     )
     member = repo / "packages" / "demo"
     (member / "src" / "demo").mkdir(parents=True)
-    (member / "workshop.toml").write_text(
-        'name = "acme-demo"\nextensions = ["python"]\n', encoding="utf-8"
-    )
+    (member / "workshop.toml").write_text('name = "acme-demo"\n', encoding="utf-8")
     (member / "pyproject.toml").write_text(
         '[project]\nname = "acme-demo"\nversion = "0.1.0"\n', encoding="utf-8"
     )
@@ -1435,11 +1430,22 @@ def test_isolated_publish_wave_supports_ecosystem_open_isolated_publisher(
     priv_pkg = repo / "packages" / "priv_mod"
     pub_pkg.mkdir(parents=True)
     priv_pkg.mkdir(parents=True)
-    (pub_pkg / "workshop.toml").write_text(
-        'name = "acme-pub"\nextensions = ["hex"]\n', encoding="utf-8"
-    )
-    (priv_pkg / "workshop.toml").write_text(
-        'name = "acme-priv"\nextensions = ["hex"]\n', encoding="utf-8"
+    (pub_pkg / "workshop.toml").write_text('name = "acme-pub"\n', encoding="utf-8")
+    (priv_pkg / "workshop.toml").write_text('name = "acme-priv"\n', encoding="utf-8")
+    from dataclasses import replace as _replace
+
+    from livery.workshop import _packages as packages_mod
+
+    orig_discover = packages_mod.discover_packages
+    monkeypatch.setattr(
+        packages_mod,
+        "discover_packages",
+        lambda ws: tuple(
+            _replace(pkg, extensions=("hex",))
+            if pkg.path in {"packages/pub_mod", "packages/priv_mod"}
+            else pkg
+            for pkg in orig_discover(ws)
+        ),
     )
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "feat: seed hex")

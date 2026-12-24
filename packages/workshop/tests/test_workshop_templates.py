@@ -92,9 +92,7 @@ def test_a_members_seeds_are_never_judged(tmp_path: Path) -> None:
     apply_project(root)
     package = root / "packages" / "thing"
     package.mkdir(parents=True)
-    (package / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-thing"\n'
-    )
+    (package / "workshop.toml").write_text('name = "livery-thing"\n')
     (package / "pyproject.toml").write_text('[project]\nname = "livery-thing"\n')
     from livery.workshop._shipped_files import deliver, shipped_drift
 
@@ -768,10 +766,10 @@ def test_the_release_baseline_reads_the_contract_or_stays_empty(tmp_path):
     package = tmp_path / "packages" / "thing"
     package.mkdir(parents=True)
     assert _release_baseline(package) == ""
-    (package / "workshop.toml").write_text('extensions = ["python"]\nname = "thing"\n')
+    (package / "workshop.toml").write_text('name = "thing"\n')
     assert _release_baseline(package) == ""
     (package / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "thing"\n[release]\nbaseline = "0.6.1"\n'
+        'name = "thing"\n[release]\nbaseline = "0.6.1"\n'
     )
     assert _release_baseline(package) == "0.6.1"
 
@@ -1000,12 +998,16 @@ def test_removing_a_member_needs_only_sync(tmp_path: Path) -> None:
     import tomllib
 
     root = tmp_path / "ws"
+    root.mkdir(parents=True)
+    from workshop_composed import IDENTITY
+
+    (root / "workshop.toml").write_text(
+        "[workspace]\n" + IDENTITY + 'extensions = ["python"]\n'
+    )
     for name in ("alpha", "beta"):
         member = root / "packages" / name
         member.mkdir(parents=True)
-        (member / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "livery-{name}"\n'
-        )
+        (member / "workshop.toml").write_text(f'name = "livery-{name}"\n')
         (member / "pyproject.toml").write_text(f'[project]\nname = "livery-{name}"\n')
     compose_into(root)
     composed = (root / "pyproject.toml").read_text()

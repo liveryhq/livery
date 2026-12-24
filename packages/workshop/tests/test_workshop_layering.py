@@ -22,11 +22,12 @@ def _package(
     contract_extra: str = "",
     dependencies: tuple[str, ...] = (),
 ) -> None:
+    ws = root / "workshop.toml"
+    if not ws.is_file():
+        ws.write_text('[workspace]\nextensions = ["python"]\n')
     directory = root / "packages" / name
     directory.mkdir(parents=True)
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-{name}"\n{contract_extra}'
-    )
+    (directory / "workshop.toml").write_text(contract_extra)
     deps = ", ".join(f'"{d}"' for d in dependencies)
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "livery-{name}"\ndependencies = [{deps}]\n'
@@ -34,13 +35,14 @@ def _package(
 
 
 def _forge_stub(root: Path) -> None:
+    ws = root / "workshop.toml"
+    if not ws.is_file():
+        ws.write_text('[workspace]\nextensions = ["python"]\n')
     # A member the graph's edges point at, with one clean source.
     src = root / "packages" / "forge" / "src"
     src.mkdir(parents=True)
     (src / "ok.py").write_text("import json\n")
-    (root / "packages" / "forge" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-forge"\n'
-    )
+    (root / "packages" / "forge" / "workshop.toml").write_text("")
     (root / "packages" / "forge" / "pyproject.toml").write_text(
         '[project]\nname = "livery-forge"\ndependencies = []\n'
     )
@@ -586,11 +588,12 @@ def _member(
     extensions: tuple[str, ...] = (),
 ) -> Package:
     """The member ``acme-<name>`` at ``packages/<name>``, holding *files*."""
+    ws = root / "workshop.toml"
+    if not ws.is_file():
+        ws.write_text('[workspace]\nextensions = ["python"]\n')
     directory = root / "packages" / name
     directory.mkdir(parents=True)
-    listed = ", ".join(f'"{extension}"' for extension in extensions)
-    held = f"extensions = [{listed}]\n" if extensions else ""
-    (directory / "workshop.toml").write_text(f'name = "acme-{name}"\n{held}')
+    (directory / "workshop.toml").write_text(f'name = "acme-{name}"\n')
     for relative, text in files.items():
         (directory / relative).write_text(text)
     return Package(
@@ -608,6 +611,9 @@ def _three_ecosystems(root: Path) -> tuple[Package, Package, Package]:
     Each lists its extensions; the nanobind module's set holds python
     and conan beside nanobind, conan through a consumer's recipe.
     """
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cmake", "conan", "nanobind"]\n'
+    )
     echo = _member(
         root,
         "echo",
@@ -815,8 +821,7 @@ def test_a_test_edge_with_no_home_and_a_tool_edge_are_not_judged(
     bare = tmp_path / "packages" / "bare"
     bare.mkdir(parents=True)
     (bare / "workshop.toml").write_text(
-        'extensions = []\nname = "livery-bare"\n'
-        + _edge("packages/forge", "test", "0.1.0")
+        'name = "livery-bare"\n' + _edge("packages/forge", "test", "0.1.0")
     )
     _package(tmp_path, "tool", contract_extra=_edge("packages/forge", "tool", "0.1.0"))
     verify_workspace(tmp_path)
@@ -1031,10 +1036,10 @@ def test_models_test_edges_without_cycles_and_accepts_manifestless(
 
     # Manifestless package with [[depends]] test/tool edges is accepted cleanly.
     for name, body in (
-        ("base", 'extensions = []\nname = "acme-base"\n'),
+        ("base", 'name = "acme-base"\n'),
         (
             "leaf",
-            'extensions = []\nname = "acme-leaf"\n'
+            'name = "acme-leaf"\n'
             '[[depends]]\npath = "packages/base"\nkind = "tool"\nfloor = "0.1.0"\n'
             '[[depends]]\npath = "packages/base"\nkind = "test"\nfloor = "0.1.0"\n',
         ),

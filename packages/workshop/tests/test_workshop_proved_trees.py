@@ -60,7 +60,7 @@ def _build_remote_repo_seed(base: Path) -> None:
     pkg = work / "packages" / "alpha"
     (pkg / "tests").mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
+        'name = "demo-alpha"\n[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
     (pkg / "tests" / "test_one.py").write_text(

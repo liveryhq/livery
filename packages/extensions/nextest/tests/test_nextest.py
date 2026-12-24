@@ -99,11 +99,6 @@ def _write_rust_pkg(
 ) -> Package:
     pkg_dir = root / "packages" / name
     (pkg_dir / "src").mkdir(parents=True, exist_ok=True)
-    exts_toml = ", ".join(f'"{e}"' for e in extensions)
-    (pkg_dir / "workshop.toml").write_text(
-        f'extensions = [{exts_toml}]\nname = "{name}"\n',
-        encoding="utf-8",
-    )
     (pkg_dir / "Cargo.toml").write_text(
         f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2024"\n{deps_toml}',
         encoding="utf-8",
@@ -151,7 +146,7 @@ def test_unlisted_does_nothing_and_listed_renders_with_preserved_region(
     root = tmp_path / "ws"
     _write_rust_pkg(root, "core-rs", extensions=("rust",), lib_rs="pub fn ok() {}\n")
     (root / "workshop.toml").write_text(
-        CONTRACT + "extensions = []\n", encoding="utf-8"
+        CONTRACT + 'extensions = ["rust"]\n', encoding="utf-8"
     )
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     monkeypatch.setattr(
@@ -168,7 +163,7 @@ def test_unlisted_does_nothing_and_listed_renders_with_preserved_region(
         assert not (root / ".config" / "nextest.toml").exists()
 
         (root / "workshop.toml").write_text(
-            CONTRACT + 'extensions = ["nextest"]\n', encoding="utf-8"
+            CONTRACT + 'extensions = ["rust", "nextest"]\n', encoding="utf-8"
         )
         with footman_registry.capture():
             assert mount_extensions(root) == ("cpp", "rust", "nextest")
@@ -487,9 +482,6 @@ def test_live_multi_crate_gate_steps_and_ci_plan_tool_subsetting(
     )
     py_dir = root / "packages" / "py-only"
     (py_dir / "src" / "py_only").mkdir(parents=True)
-    (py_dir / "workshop.toml").write_text(
-        'extensions = ["python", "pytest"]\nname = "py-only"\n', encoding="utf-8"
-    )
     (py_dir / "pyproject.toml").write_text(
         '[project]\nname = "py-only"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n',
         encoding="utf-8",
@@ -686,8 +678,6 @@ def test_live_rust_coverage_off_generics_contexts_floors_and_html_ranges(
     )
     # Write workshop.toml with docs coverage + floor
     (core_pkg.directory / "workshop.toml").write_text(
-        'extensions = ["rust", "rustfmt", "clippy", "nextest"]\n'
-        'name = "core-rs"\n\n'
         "[coverage]\nfloor = 50\n\n"
         '[docs]\ncoverage = [{ label = "Rust", path = "htmlcov" }]\n',
         encoding="utf-8",
@@ -762,8 +752,6 @@ def test_live_rust_coverage_off_generics_contexts_floors_and_html_ranges(
         # Floor check passes at floor=50, fails when raised to floor=101
         coverage_floors.enforce_coverage(root, (core_pkg,))
         (core_pkg.directory / "workshop.toml").write_text(
-            'extensions = ["rust", "rustfmt", "clippy", "nextest"]\n'
-            'name = "core-rs"\n\n'
             "[coverage]\nfloor = 101\n\n"
             '[docs]\ncoverage = [{ label = "Rust", path = "htmlcov" }]\n',
             encoding="utf-8",

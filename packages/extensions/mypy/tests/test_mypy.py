@@ -238,14 +238,11 @@ def test_the_file_names_a_member_s_directory_only_while_it_holds_python(
     # extension's src may hold data alone.
     from livery.workshop._shipped_files import deliver
 
-    root = _workspace(tmp_path / "ws", '["mypy"]')
+    root = _workspace(tmp_path / "ws", '["mypy", "python"]')
     for name, source in (("data", ""), ("thing", "thing.py")):
         directory = root / "packages" / name
         (directory / "src" / "acme" / name).mkdir(parents=True)
         (directory / "tests").mkdir()
-        (directory / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{name}"\n'
-        )
         (directory / "pyproject.toml").write_text(f'[project]\nname = "acme-{name}"\n')
         (directory / "src" / "acme" / name / (source or "extension.toml")).write_text(
             ""
@@ -270,7 +267,7 @@ def test_the_file_names_a_member_s_directory_only_while_it_holds_python(
     # Turning check-tests off at root drops all */tests from files and mypy_path.
     (root / "workshop.toml").write_text(
         CONTRACT
-        + 'extensions = ["mypy"]\n\n'
+        + 'extensions = ["mypy", "python"]\n\n'
         + "[phases.typecheck.mypy]\ncheck-tests = false\n"
     )
     deliver(root)

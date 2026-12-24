@@ -1,16 +1,3 @@
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-extensions = ["python"]
-name = "livery-extensions-nextest"
-description = "cargo-nextest as a check of the livery workshop: partitioned Rust test execution, JUnit timings, library doctests, and .config/nextest.toml."
-
-[coverage]
-floor = 100
-
-[docs]
-name = "workshop.extensions.nextest"
-
 [toolroom]
 # Pre-warm the tools used by nextest's tests in the shared store.
 requires = ["rust", "cargo_nextest", "llvm_tools"]

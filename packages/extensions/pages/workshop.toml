@@ -1,18 +1,2 @@
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-extensions = ["python"]
-name = "livery-extensions-pages"
-description = "Pages site-hosting destination extension for the livery workshop: deploys built sites to GitHub Pages and GitLab Pages, refusing on Gitea."
-
-[coverage]
-# The coverage high-water mark the gate enforces; raise it as the
-# suite grows, lower it only deliberately.
-floor = 100
-
-[docs]
-# Inside the workshop's entry of the site's Packages tree.
-name = "workshop.extensions.pages"
-
 [ci]
 platform-neutral = true

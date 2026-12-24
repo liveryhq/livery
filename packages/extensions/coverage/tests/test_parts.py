@@ -22,14 +22,16 @@ _FAILURES = (SystemExit, Failed)
 
 
 def _native(tmp_path: Path, floor: str = "floor = 100") -> Package:
+    if not (tmp_path / "workshop.toml").exists():
+        (tmp_path / "workshop.toml").write_text(
+            '[workspace]\nextensions = ["coverage"]\n'
+        )
     directory = tmp_path / "packages" / "n"
     (directory / "src").mkdir(parents=True, exist_ok=True)
     (directory / "tests").mkdir(exist_ok=True)
     (directory / "src" / "x.cpp").write_text("int f() { return 1; }\n")
     (directory / "tests" / "test_x.cpp").write_text("int main() { return 0; }\n")
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["cmake", "conan"]\nname = "acme-n"\n[coverage]\n{floor}\n'
-    )
+    (directory / "workshop.toml").write_text(f'name = "acme-n"\n[coverage]\n{floor}\n')
     return Package(
         directory=directory,
         path="packages/n",
@@ -206,7 +208,7 @@ def test_is_rust_package_and_suites_of_rust_crate(
     )
     via_toml = tmp_path / "packages" / "rs3"
     via_toml.mkdir(parents=True)
-    (via_toml / "workshop.toml").write_text('extensions = ["nextest"]\nname = "rs3"\n')
+    (via_toml / "workshop.toml").write_text('name = "rs3"\n')
     (via_toml / "Cargo.toml").write_text('[package]\nname = "rs3"\nversion = "0.1.0"\n')
     rs3 = Package(via_toml, "packages/rs3", "rs3", (), extensions=("nextest",))
     monkeypatch.setattr(
@@ -241,9 +243,7 @@ def test_holds_maturin_and_build_part(
     )
     via_toml = tmp_path / "packages" / "m3"
     via_toml.mkdir(parents=True)
-    (via_toml / "workshop.toml").write_text(
-        'extensions = ["maturin"]\nname = "m3"\n', encoding="utf-8"
-    )
+    (via_toml / "workshop.toml").write_text('name = "m3"\n', encoding="utf-8")
     (via_toml / "pyproject.toml").write_text(
         '[project]\nname = "m3"\nversion = "0.1.0"\n', encoding="utf-8"
     )

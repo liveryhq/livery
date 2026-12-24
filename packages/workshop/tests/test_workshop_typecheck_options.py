@@ -49,9 +49,7 @@ def _write_member(
     (directory / "tests").mkdir(exist_ok=True)
     (directory / "src" / "acme" / name / "__init__.py").write_text("VALUE = 1\n")
     (directory / "tests" / f"test_{name}.py").write_text("def test_ok(): pass\n")
-    (directory / "workshop.toml").write_text(
-        f'extensions = {extensions}\nname = "acme-{name}"\n{extra_contract}'
-    )
+    (directory / "workshop.toml").write_text(f'name = "acme-{name}"\n{extra_contract}')
     if '"python"' in extensions:
         (directory / "pyproject.toml").write_text(f'[project]\nname = "acme-{name}"\n')
     return directory
@@ -297,7 +295,8 @@ def test_all_four_typecheck_configs_reflect_check_tests_option(
         "[phases.typecheck.mypy]\ncheck-tests = true\n",
     )
     (tmp_path / "workshop.toml").write_text(
-        CONTRACT + 'extensions = ["basedpyright", "mypy", "ty", "pyrefly"]\n\n'
+        CONTRACT
+        + 'extensions = ["basedpyright", "mypy", "pyrefly", "python", "ty"]\n\n'
         "[phases.typecheck]\ncheck-tests = false\n"
     )
     monkeypatch.setattr(
@@ -345,6 +344,9 @@ def test_step_with_no_test_category_never_includes_tests(tmp_path: Path) -> None
                     reads=(InputEntry(category="source", suffixes=(".py",)),)
                 ),
             )
+        )
+        (tmp_path / "workshop.toml").write_text(
+            '[workspace]\nextensions = ["python"]\n'
         )
         _write_member(tmp_path, "alpha")
         _write_member(tmp_path, "beta")

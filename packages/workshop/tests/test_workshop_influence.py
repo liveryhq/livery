@@ -64,9 +64,7 @@ def test_a_steps_own_code_is_found_through_the_name_it_is_listed_by(
     member = tmp_path / "packages" / "site"
     (member / "src" / "acme_site").mkdir(parents=True)
     (member / "src" / "acme_site" / "__init__.py").write_text("")
-    (member / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-site"\n'
-    )
+    (member / "workshop.toml").write_text('name = "acme-site"\n')
     (member / "pyproject.toml").write_text('[project]\nname = "acme-site"\n')
     (tmp_path / "workshop.toml").write_text("[workspace]\n")
     monkeypatch.syspath_prepend(str(member / "src"))
@@ -99,7 +97,7 @@ def test_graph_changed_skips_prose_and_sources_and_names_a_manifest_or_a_root_sr
     (tmp_path / "workshop.toml").write_text("[workspace]\n")
     member = tmp_path / "packages" / "core"
     member.mkdir(parents=True)
-    (member / "workshop.toml").write_text('extensions = []\nname = "acme-core"\n')
+    (member / "workshop.toml").write_text('name = "acme-core"\n')
 
     def changed(*paths: str) -> bool:
         return graph_changed(Changes(tmp_path, paths))
@@ -141,7 +139,7 @@ def test_the_graph_set_skips_prose_and_licence_without_ignores(tmp_path: Path) -
     (tmp_path / "workshop.toml").write_text("[workspace]\n")
     member = tmp_path / "packages" / "core"
     member.mkdir(parents=True)
-    (member / "workshop.toml").write_text('extensions = []\nname = "acme-core"\n')
+    (member / "workshop.toml").write_text('name = "acme-core"\n')
     inputs = Inputs(reads=(InputEntry(set="graph"),), per_file=False)
     assert not select(inputs, _changes(tmp_path, "packages/core/README.md")).runs
     assert not select(inputs, _changes(tmp_path, "packages/core/LICENSE")).runs
@@ -248,11 +246,10 @@ def test_the_rule_steps_judge_the_files_they_were_handed(
     from livery.workshop._packages import RuleContext
 
     skip_unless_installed("python")
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     member = tmp_path / "packages" / "tool"
     (member / "src").mkdir(parents=True)
-    (member / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-tool"\n'
-    )
+    (member / "workshop.toml").write_text('name = "acme-tool"\n')
     (member / "pyproject.toml").write_text('[project]\nname = "acme-tool"\n')
     (member / "src" / "a.py").write_text("x = 1\n")
     (member / "src" / "b.py").write_text("y = 1\n")

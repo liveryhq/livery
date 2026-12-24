@@ -245,7 +245,7 @@ def test_shadow_evaluation_recording_and_store_show_differences(
     pkg = clone / "packages" / "one"
     (pkg / "src" / "one").mkdir(parents=True)
     (pkg / "src" / "one" / "mod.py").write_text("x = 1\n")
-    (pkg / "workshop.toml").write_text('extensions = []\nname = "acme-one"\n')
+    (pkg / "workshop.toml").write_text('name = "acme-one"\n')
     _git(clone, "add", ".")
     _git(clone, "commit", "-q", "-m", "add pkg")
 
@@ -1445,7 +1445,7 @@ def _make_closure_workspace(tmp_path: Path) -> Path:
     (root / "packages" / "core" / "tests").mkdir(parents=True)
     (root / "packages" / "core" / "docs").mkdir(parents=True)
     (root / "packages" / "core" / "workshop.toml").write_text(
-        'name = "demo-core"\nextensions = []\n', encoding="utf-8"
+        'name = "demo-core"\n', encoding="utf-8"
     )
     (root / "packages" / "core" / "src" / "core.py").write_text(
         "CORE = 1\n", encoding="utf-8"
@@ -1461,8 +1461,7 @@ def _make_closure_workspace(tmp_path: Path) -> Path:
     (root / "packages" / "app" / "src").mkdir(parents=True)
     (root / "packages" / "app" / "tests").mkdir(parents=True)
     (root / "packages" / "app" / "workshop.toml").write_text(
-        'name = "demo-app"\nextensions = []\n\n'
-        '[[depends]]\npath = "packages/core"\nkind = "runtime"\n',
+        'name = "demo-app"\n\n[[depends]]\npath = "packages/core"\nkind = "runtime"\n',
         encoding="utf-8",
     )
     (root / "packages" / "app" / "src" / "app.py").write_text(
@@ -1475,7 +1474,7 @@ def _make_closure_workspace(tmp_path: Path) -> Path:
     # packages/unrelated (outside app's dependency closure)
     (root / "packages" / "unrelated" / "src").mkdir(parents=True)
     (root / "packages" / "unrelated" / "workshop.toml").write_text(
-        'name = "demo-unrelated"\nextensions = []\n', encoding="utf-8"
+        'name = "demo-unrelated"\n', encoding="utf-8"
     )
     (root / "packages" / "unrelated" / "src" / "other.py").write_text(
         "OTHER = 1\n", encoding="utf-8"

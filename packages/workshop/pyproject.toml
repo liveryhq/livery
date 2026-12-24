@@ -5,7 +5,7 @@ build-backend = "uv_build"
 [project]
 name = "livery-workshop"
 version = "0.22.2"
-description = "The livery ecosystem's devkit: the task surface, extensions, templates, and content."
+description = "The livery workshop, a footman plugin serving the whole dev loop."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

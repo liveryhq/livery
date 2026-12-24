@@ -1,17 +1,2 @@
-# The package contract. Discovery is by this file: a directory under
-# packages/ is a package exactly when it carries one.
-
-extensions = ["python"]
-name = "livery-ci"
-description = "Host-neutral CI workflow compiler for GitHub Actions, Gitea Actions, and GitLab CI."
-
-# No [[depends]]: livery.ci is stdlib-only at runtime.
-
 [ci]
 platform-neutral = true
-
-[release]
-baseline = "0.1.0"
-
-[coverage]
-floor = 100

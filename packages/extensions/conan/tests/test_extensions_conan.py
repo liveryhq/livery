@@ -522,21 +522,18 @@ def test_the_conan_workspace_comes_with_the_first_conan_member_and_goes_with_the
     assert not (root / "conanws.yml").exists()
     member = root / "packages" / "geometry"
     member.mkdir(parents=True)
-    (member / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-geometry"\n'
-    )
     # The recipe's reference is what the workspace lists a member by.
     (member / "conanfile.py").write_text('name = "acme-geometry"\nversion = "0.0.0"\n')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cmake", "conan"]\n'
+    )
     assert "  wrote conanws.yml" in deliver(root)
     text = (root / "conanws.yml").read_text()
     assert text.endswith("packages:\n  - path: packages/geometry\n")
     assert shipped_drift(root) == []
-    # A second member listing conan joins the same file.
+    # A second member holding conan joins the same file.
     listing = root / "packages" / "mesh"
     listing.mkdir(parents=True)
-    (listing / "workshop.toml").write_text(
-        'name = "acme-mesh"\nextensions = ["cmake", "conan"]\n'
-    )
     (listing / "conanfile.py").write_text('name = "acme-mesh"\nversion = "0.0.0"\n')
     deliver(root)
     text = (root / "conanws.yml").read_text()
@@ -544,8 +541,9 @@ def test_the_conan_workspace_comes_with_the_first_conan_member_and_goes_with_the
         "packages:\n  - path: packages/geometry\n  - path: packages/mesh\n"
     )
     assert shipped_drift(root) == []
-    # The last members leave, and the file goes with them.
+    # The last members leave and conan leaves the workspace list, so the file goes.
     shutil.rmtree(listing)
     shutil.rmtree(member)
+    (root / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     assert any(line.startswith("  removed conanws.yml") for line in deliver(root))
     assert not (root / "conanws.yml").exists()

@@ -33,13 +33,10 @@ def _examples(tmp_path: Path) -> Path:
 def _package(tmp_path: Path) -> Package:
     directory = tmp_path / "packages" / "x"
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-x"\n'
-    )
     (directory / "pyproject.toml").write_text('[project]\nname = "acme-x"\n')
     from livery.workshop._packages import discover_packages
 
-    (tmp_path / "workshop.toml").write_text("[workspace]\n")
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     return next(p for p in discover_packages(tmp_path) if p.path == "packages/x")
 
 

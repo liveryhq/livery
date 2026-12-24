@@ -108,7 +108,7 @@ def _init_repo(
     (alpha / "src" / "alpha").mkdir(parents=True)
     (alpha / "tests").mkdir(parents=True)
     (alpha / "workshop.toml").write_text(
-        'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
+        'name = "demo-alpha"\n[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
     (alpha / "src" / "alpha" / "mod.py").write_text("X = 1\n", encoding="utf-8")
@@ -118,7 +118,7 @@ def _init_repo(
     site = work / "packages" / "site"
     (site / "src").mkdir(parents=True)
     (site / "workshop.toml").write_text(
-        'name = "demo-site"\nextensions = []\n[ci]\nplatform-neutral = true\n',
+        'name = "demo-site"\n[ci]\nplatform-neutral = true\n',
         encoding="utf-8",
     )
     (site / "src" / "index.html").write_text("<h1>Hi</h1>\n", encoding="utf-8")

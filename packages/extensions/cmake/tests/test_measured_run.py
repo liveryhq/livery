@@ -142,13 +142,13 @@ def _measured(root: Path, compiler_id: str = "", compiler: str = "") -> Package:
     Its gate build reads as configured with *compiler_id* at *compiler*,
     as CMake's compiler file names them; with neither, no configure ran.
     """
-    (root / "workshop.toml").write_text('[workspace]\nextensions = ["coverage"]\n')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cmake", "conan", "coverage"]\n'
+    )
     directory = root / "packages" / "native"
     (directory / "src").mkdir(parents=True)
     (directory / "src" / "native.cpp").write_text("int native() {\n  return 1;\n}\n")
-    (directory / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-native"\n'
-    )
+    (directory / "workshop.toml").write_text('name = "acme-native"\n')
     build_dir = directory / _cmake.GATE_BUILD_DIR
     build_dir.mkdir(parents=True)
     named = [f'set(CMAKE_CXX_COMPILER "{compiler}")'] if compiler else []

@@ -288,7 +288,7 @@ Deliverables:
 
 ### Phase 4: Monorepo contract pruning, documentation update, release, and `livery-examples` cleanup
 
-Status: pending
+Status: in-progress
 Depends on: Phase 1, Phase 2, Phase 3
 
 Deliverables:
@@ -306,22 +306,55 @@ Deliverables:
   `graph_problems` / `verify_workspace`.
 - Remove `name`, `description`, `extensions`, redundant `[coverage] floor = 100`
   entries (already set at root `[coverage] floor = 100`), standard `test`/`dev`
-  `dev-extras`, and `[docs] name = "workshop.extensions.<slug>"` across all 50
-  `packages/**/workshop.toml` files (including
-  `packages/extensions/{rust,rustfmt,clippy,nextest,maturin}/workshop.toml`),
-  deleting the 15+ member `workshop.toml` files that become empty.
+  `dev-extras`, redundant `[docs] name = "workshop.extensions.<slug>"` /
+  `[docs] name = "lodge"`, Astro no-op `[docs] api = false`, and default
+  `[release] baseline = "0.1.0"` across all 50 `packages/**/workshop.toml` files
+  (including `packages/extensions/{rust,rustfmt,clippy,nextest,maturin}/workshop.toml`),
+  deleting the 13 member `workshop.toml` files that become empty (`37` remain;
+  7 native extension test suites retain `[toolroom] requires` added in PR #2392).
 - Run `fm sync` to update `.taplo.toml`, `.workshop-governance.toml`, `CODEOWNERS`,
   and delivered agent rules/docs (`packages/workshop/content/`,
   `packages/workshop/docs/`, `.claude/rules/04-rules.workshop.md`).
 - Release the updated `livery-*` packages and prune empty member `workshop.toml` files
   across `example-python`, `example-native`, `example-web`, and `example-extension`.
 
+#### Milestone 4A Audit (monorepo migration)
+
+- Reconciled `packages/workshop/pyproject.toml` and
+  `packages/{extensions-site,tools-site,website}/package.json` descriptions (`lfs`
+  and `maturin` already carried authoritative descriptions in `pyproject.toml`).
+- Added `[subtrees."packages/extensions".docs] prefix = "workshop.extensions"` to
+  root `workshop.toml`.
+- Retired `[contract.package.extensions]` from `contract.toml`, collapsed
+  `installed_set()` to `root_set()`, removed `_package_lists` / `_LISTS` /
+  `_composable` / `_why` from `_extensions.py`, wired `package_identity_problems`
+  into `graph_problems`, updated `_contract.py`, `_contract_keys.py`, `_schema.py`,
+  `_doctor.py`, `_governance.py` (`_raw_listed_extensions` and `governance_entries`
+  scanning existing member `workshop.toml` files directly), and added Tier-1
+  isolated `_RUNTIME_MANIFEST` detection/identity fallback in `_packages.py` (with
+  `tests/test_tier1_isolation_smoke.py` exercising both a contractless `core` member
+  and an uninstalled-extension `demo` member).
+- Updated `rules.workshop.md`, `packages/workshop/docs/getting-started.md`, and
+  `packages/workshop/docs/reference.md`; pruned all 50 `packages/**/workshop.toml`
+  files (`13` deleted: `agents`, `astro`, `clang-tidy`, `clippy`, `cpp`, `launchers`,
+  `mypy`, `python`, `rustfmt`, `ssh`, `lodge`, `strongroom`, `website`; `37` kept with
+  zero `extensions`, `name`, or `description` keys).
+- Migrated `tests/test_package_extensions.py`, `tests/test_release_receipts.py`,
+  `workshop_seeds.py`, `extensions_python_workspace.py`, and all workspace/extension
+  test fixtures across the monorepo.
+- Rebased onto `origin/main` (`fb25c971c`, `strongroom` v2), fixed hybrid v1+v2
+  `Home.open_store()` reset detection in `packages/toolroom-env` (issue #2396) so
+  parallel pre-cutover worktrees cannot leave `refs/<namespace>/` directories beside
+  `strongroom.cbor`, verified `fm -C=.claude/worktrees/opt-contracts-p4 drift.check`
+  exited 0 (`4.3s`), and verified `fm -C=.claude/worktrees/opt-contracts-p4 check`
+  exited 0 (`6m36s`, zero changed-line coverage hints).
+
 #### Acceptance
 
-- [ ] `git status --short` shows at least 14 `packages/**/workshop.toml` files deleted
-  in this repository, and zero remaining `packages/**/workshop.toml` files contain
-  `extensions`, `name`, or `description`.
-- [ ] `fm -C=.claude/worktrees/opt-contracts-p4 drift.check` and
+- [x] `git status --short` shows `13` `packages/**/workshop.toml` files deleted
+  in this repository (`37` remaining), and zero remaining `packages/**/workshop.toml`
+  files contain `extensions`, `name`, or `description`.
+- [x] `fm -C=.claude/worktrees/opt-contracts-p4 drift.check` and
   `fm -C=.claude/worktrees/opt-contracts-p4 check --full` exit 0.
 - [ ] All four `livery-examples` repositories pass CI green after removing their
   redundant member `workshop.toml` files and moving member extensions into root
@@ -354,6 +387,11 @@ None.
   Phase 1) so Phases 1–3 each stay `fm check` green against the unpruned
   monorepo and existing fixtures until Phase 4 atomically removes the legacy
   fallback and prunes all 50 `packages/**/workshop.toml` files.
+- **2026-12-24, Phase 4A count update:** PR #2392 (`32471af26`, strict `.toolenv`
+  receipts) added `[toolroom] requires` to 7 native extension `workshop.toml` files
+  (`cmake`, `conan`, `maturin`, `nanobind`, `nextest`, `rust`, `scikit-build-core`)
+  after this plan was written, so pruning deletes `13` member `workshop.toml` files
+  (`37` remaining) rather than the pre-PR-#2392 estimate of `14+`.
 
 ## Open
 

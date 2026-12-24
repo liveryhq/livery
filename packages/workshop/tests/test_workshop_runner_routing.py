@@ -73,7 +73,8 @@ def _init_repo(
             '\n[owners]\nusers = ["alice"]\n'
         )
     (work / "workshop.toml").write_text(
-        f'[workspace]\nname = "demo"\nextensions = []\n{owners_block}\n[ci]\n{root_ci}',
+        '[workspace]\nname = "demo"\nextensions = ["python"]\n'
+        f"{owners_block}\n[ci]\n{root_ci}",
         encoding="utf-8",
     )
     (work / "pyproject.toml").write_text(
@@ -95,7 +96,7 @@ def _init_repo(
         (pkg / "src").mkdir(parents=True)
         (pkg / "tests").mkdir(parents=True)
         (pkg / "workshop.toml").write_text(
-            f'name = "demo-{name}"\nextensions = ["python"]\n{extra_toml}',
+            f'name = "demo-{name}"\n{extra_toml}',
             encoding="utf-8",
         )
         (pkg / "pyproject.toml").write_text(
@@ -180,21 +181,21 @@ def test_package_runners_refuses_empty_invalid_and_undeclared(tmp_path: Path) ->
 
     # Empty list and duplicate entries refuse at package discovery time.
     (work / "packages/rogue/workshop.toml").write_text(
-        'name = "demo-rogue"\nextensions = []\n[ci]\nrunners = []\n',
+        'name = "demo-rogue"\n[ci]\nrunners = []\n',
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="must be a non-empty list"):
         discover_packages(work)
 
     (work / "packages/rogue/workshop.toml").write_text(
-        'name = "demo-rogue"\nextensions = []\n[ci]\nrunners = ["linux", "linux"]\n',
+        'name = "demo-rogue"\n[ci]\nrunners = ["linux", "linux"]\n',
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="more than once"):
         discover_packages(work)
 
     (work / "packages/rogue/workshop.toml").write_text(
-        'name = "demo-rogue"\nextensions = []\n[ci]\nrunners = ["bad name"]\n',
+        'name = "demo-rogue"\n[ci]\nrunners = ["bad name"]\n',
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="invalid runner name"):
@@ -680,7 +681,7 @@ def test_codeowners_protects_packages_declaring_ci_runners(tmp_path: Path) -> No
     apply_generated(work)
     assert project_drift(work) == []
     (work / "packages/cuda/workshop.toml").write_text(
-        'name = "demo-cuda"\nextensions = []\n[ci]\nrunners = ["linux"]\n',
+        'name = "demo-cuda"\n[ci]\nrunners = ["linux"]\n',
         encoding="utf-8",
     )
     assert any(_governance.GOVERNANCE_MANIFEST in line for line in project_drift(work))

@@ -890,11 +890,8 @@ def test_stamp_rust_updates_versions_sibling_floors_and_lock(
     (ws / "packages" / "core").mkdir(parents=True)
     (ws / "packages" / "app").mkdir(parents=True)
     (ws / "workshop.toml").write_text(BASE_WS, encoding="utf-8")
-    (ws / "packages" / "core" / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-core"\n', encoding="utf-8"
-    )
+    (ws / "packages" / "core" / "workshop.toml").write_text("", encoding="utf-8")
     (ws / "packages" / "app" / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-app"\n'
         '[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "0.2.0"\n',
         encoding="utf-8",
     )
@@ -915,12 +912,10 @@ def test_stamp_rust_updates_versions_sibling_floors_and_lock(
     assert _manifest._raise_dep_floors_in_text("x = 1\n", {}) == "x = 1\n"
     # Include bare-core check coverage via alias mapping or second sibling
     (ws / "packages" / "bare").mkdir(parents=True)
-    (ws / "packages" / "bare" / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-bare"\n', encoding="utf-8"
-    )
+    (ws / "packages" / "bare" / "workshop.toml").write_text("", encoding="utf-8")
     _make_crate(ws / "packages" / "bare", crate_name="bare-core", version="0.1.0")
     (ws / "packages" / "app" / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-app"\n'
+        ""
         '[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "0.2.0"\n'
         '[[depends]]\npath = "packages/bare"\nkind = "runtime"\nfloor = "0.3.0"\n',
         encoding="utf-8",
@@ -1057,20 +1052,14 @@ def test_build_release_isolated_test_and_publish_steps(
             "[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n"
         ),
     )
-    (ws / "packages" / "core" / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-core"\n', encoding="utf-8"
-    )
-    (ws / "packages" / "app" / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-app"\n', encoding="utf-8"
-    )
+    (ws / "packages" / "core" / "workshop.toml").write_text("", encoding="utf-8")
+    (ws / "packages" / "app" / "workshop.toml").write_text("", encoding="utf-8")
 
     core_pkg = Package(core_dir, "packages/core", "acme-core", (), extensions=("rust",))
     app_pkg = Package(app_dir, "packages/app", "acme-app", (), extensions=("rust",))
     priv_dir = ws / "packages" / "priv"
     _make_crate(priv_dir, crate_name="priv-rs", extra_toml="publish = false\n")
-    (priv_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-priv"\n', encoding="utf-8"
-    )
+    (priv_dir / "workshop.toml").write_text("", encoding="utf-8")
     priv_pkg = Package(priv_dir, "packages/priv", "acme-priv", (), extensions=("rust",))
     assert _release.build_release(priv_pkg, ws) == priv_dir / "dist"
     assert not (priv_dir / "dist").exists()
@@ -1441,9 +1430,7 @@ def test_build_release_isolated_test_and_publish_steps(
         )
         nover_sib = ws / "packages" / "nover-sib"
         nover_sib.mkdir(parents=True)
-        (nover_sib / "workshop.toml").write_text(
-            'extensions = ["rust"]\nname = "acme-nover-sib"\n', encoding="utf-8"
-        )
+        (nover_sib / "workshop.toml").write_text("", encoding="utf-8")
         (nover_sib / "Cargo.toml").write_text(
             '[package]\nname = "serde"\n', encoding="utf-8"
         )
@@ -1812,9 +1799,7 @@ def test_live_cargo_build_release_combined_floor_and_local_registry(
         lib_rs="/// Return two.\npub fn two() -> i32 { 2 }\n",
         test_rs="use core_rs::two;\n#[test]\nfn ok() { assert_eq!(two(), 2); }\n",
     )
-    (core_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-core"\n', encoding="utf-8"
-    )
+    (core_dir / "workshop.toml").write_text("", encoding="utf-8")
     (ws / "Cargo.toml").write_text(
         '[workspace]\nresolver = "2"\nmembers = ["packages/core"]\n', encoding="utf-8"
     )
@@ -1936,11 +1921,8 @@ def test_acceptance_phase11_isolated_wave_oidc_dual_fanout_and_tier1_subprocess(
     )
     (ws / "packages" / "core").mkdir(parents=True)
     (ws / "packages" / "app").mkdir(parents=True)
-    (ws / "packages" / "core" / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-core"\n', encoding="utf-8"
-    )
+    (ws / "packages" / "core" / "workshop.toml").write_text("", encoding="utf-8")
     (ws / "packages" / "app" / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-app"\n'
         '[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "0.1.0"\n',
         encoding="utf-8",
     )
@@ -2150,7 +2132,7 @@ def test_acceptance_phase11_isolated_wave_oidc_dual_fanout_and_tier1_subprocess(
 
     restored_dir = tmp_path / "restored-local-registry"
     restored_crate = _cargo_registry.restore_from_releases(
-        ws, "acme-core", "0.1.0", dest=restored_dir, crate_name="core-rs"
+        ws, "core-rs", "0.1.0", dest=restored_dir, crate_name="core-rs"
     )
     assert restored_crate == restored_dir / "core-rs-0.1.0.crate"
     assert (restored_dir / "index" / "co" / "re" / "core-rs").is_file()
@@ -2274,11 +2256,8 @@ def test_live_gitea_lodge_cargo_wave_and_consumer_rehearsal(
     )
     (ws / "packages" / "core").mkdir(parents=True)
     (ws / "packages" / "app").mkdir(parents=True)
-    (ws / "packages" / "core" / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-core"\n', encoding="utf-8"
-    )
+    (ws / "packages" / "core" / "workshop.toml").write_text("", encoding="utf-8")
     (ws / "packages" / "app" / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-app"\n'
         '[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "0.1.0"\n',
         encoding="utf-8",
     )
@@ -2401,9 +2380,7 @@ def test_live_gitea_lodge_cargo_wave_and_consumer_rehearsal(
         encoding="utf-8",
     )
     (rel_ws / "packages" / "core").mkdir(parents=True)
-    (rel_ws / "packages" / "core" / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-core"\n', encoding="utf-8"
-    )
+    (rel_ws / "packages" / "core" / "workshop.toml").write_text("", encoding="utf-8")
     _make_crate(rel_ws / "packages" / "core", crate_name=core_crate, version="0.1.0")
     shutil.copytree(
         ws / "packages" / "core" / "dist", rel_ws / "packages" / "core" / "dist"

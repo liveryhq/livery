@@ -432,10 +432,9 @@ def load_contract_text(
 ) -> dict[str, Any]:
     """Parse and judge an in-memory package contract *text* located at *path*."""
     from livery.workshop._composition import closure
-    from livery.workshop._contract_keys import judge, listed_extensions
+    from livery.workshop._contract_keys import BASE, judge, listed_extensions
     from livery.workshop._extensions import (
         _requires_lookup,  # pyright: ignore[reportPrivateUsage]
-        listing,
     )
 
     if raw or _UNJUDGED[0]:
@@ -457,13 +456,10 @@ def load_contract_text(
     if resolved_workspace is not None:
         root = resolved_workspace / CONTRACT
         if root.is_file():
-            own = data.get("extensions")
-            entries = [str(name) for name in own] if isinstance(own, list) else []
-            names = [
-                *listed_extensions(_root_tables(root)),
-                *(listing(entry).name for entry in entries),
-            ]
+            names = list(listed_extensions(_root_tables(root)))
             listed = frozenset(closure(names, _requires_lookup()))
+        else:
+            listed = frozenset({BASE})
     problems = judge(data, contract="package", where=str(path), listed=listed)
     if problems:
         fail(f"{path}:\n" + "\n".join(f"  {line}" for line in problems))
@@ -537,11 +533,10 @@ def load_contract(
     is read and judged instead.
     """
     from livery.workshop._composition import closure
-    from livery.workshop._contract_keys import judge, listed_extensions
+    from livery.workshop._contract_keys import BASE, judge, listed_extensions
     from livery.workshop._extensions import (
         _requires_lookup,  # pyright: ignore[reportPrivateUsage]
         installed_set,
-        listing,
     )
 
     if not path.is_file():
@@ -567,15 +562,11 @@ def load_contract(
     _PARSED_TOML[stamp_key] = _clone_dict(data)
     if workspace is not None:
         root = workspace / CONTRACT
-        listed = None
         if root.is_file():
-            own = data.get("extensions")
-            entries = [str(name) for name in own] if isinstance(own, list) else []
-            names = [
-                *listed_extensions(_root_tables(root)),
-                *(listing(entry).name for entry in entries),
-            ]
+            names = list(listed_extensions(_root_tables(root)))
             listed = frozenset(closure(names, _requires_lookup()))
+        else:
+            listed = frozenset({BASE})
         problems = judge(data, contract="package", where=str(path), listed=listed)
     else:
         listed = listed_extensions(data) | set(installed_set(path.parent))

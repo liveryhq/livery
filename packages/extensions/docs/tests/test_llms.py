@@ -26,7 +26,7 @@ def _workspace(tmp_path: Path, *, docs_table: str = "") -> Path:
     root = tmp_path / "ws"
     root.mkdir()
     (root / "workshop.toml").write_text(
-        f'[workspace]\nextensions = ["docs"]\n{docs_table}'
+        f'[workspace]\nextensions = ["docs", "python"]\n{docs_table}'
     )
     (root / "pyproject.toml").write_text('[project]\nname = "acme-home"\n')
     (root / "docs").mkdir()
@@ -34,9 +34,6 @@ def _workspace(tmp_path: Path, *, docs_table: str = "") -> Path:
     member = root / "packages" / "core"
     (member / "src" / "acme" / "core").mkdir(parents=True)
     (member / "src" / "acme" / "core" / "__init__.py").write_text("")
-    (member / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-core"\n'
-    )
     (member / "pyproject.toml").write_text('[project]\nname = "acme-core"\n')
     (member / "docs").mkdir()
     (member / "docs" / "index.md").write_text("# core\n\nThe core manual.\n")

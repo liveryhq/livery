@@ -133,16 +133,17 @@ def _workspace(
 ) -> Path:
     root = tmp_path / "ws"
     (root / "packages" / "member").mkdir(parents=True)
-    member_contract = (
-        'extensions = ["python"]\nname = "acme-member"\n'
-        if python_member
-        else 'name = "acme-member"\n'
-    )
-    (root / "packages" / "member" / "workshop.toml").write_text(member_contract)
+    member_contract = "" if python_member else 'name = "acme-member"\n'
+    if member_contract:
+        (root / "packages" / "member" / "workshop.toml").write_text(member_contract)
     (root / "packages" / "member" / "pyproject.toml").write_text(
         '[project]\nname = "acme-member"\n'
     )
-    (root / "workshop.toml").write_text(contract)
+    (root / "workshop.toml").write_text(
+        contract.replace("[workspace]\n", '[workspace]\nextensions = ["python"]\n', 1)
+        if python_member and "extensions =" not in contract
+        else contract
+    )
     monkeypatch.setattr("livery.workshop._tools.base_requirements", tuple)
     monkeypatch.setattr(
         "livery.workshop._extensions.workspace_root", lambda start=None: root
@@ -388,8 +389,8 @@ def test_local_records_layer_over_index_for_lock_stubs_and_refuse_collisions(
 
     # Listing the tool in [toolroom] overrides lets the local record win.
     (root / "workshop.toml").write_text(
-        '[workspace]\n\n[toolroom]\nindex = "index"\nrecords = "tools/recs"\n'
-        'overrides = ["ruff"]\nrequires = ["ruff", "acme"]\n'
+        '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = "index"\n'
+        'records = "tools/recs"\noverrides = ["ruff"]\nrequires = ["ruff", "acme"]\n'
     )
     _tools.forget_catalogues()
     overridden = _tools.catalogue(root)
@@ -419,7 +420,9 @@ def test_stubs_helper_edge_cases_and_error_branches(
     assert _stubs.check_stubs(root) == ([], [])
 
     # Empty index -> check_stubs returns ([], []), write_stubs fails.
-    (root / "workshop.toml").write_text('[workspace]\n\n[toolroom]\nindex = ""\n')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = ""\n'
+    )
     assert _stubs.check_stubs(root) == ([], [])
     with pytest.raises(Failed):
         _stubs.write_stubs(root)
@@ -429,7 +432,8 @@ def test_stubs_helper_edge_cases_and_error_branches(
 
     # Restore valid config with a data-only download tool (no entry_points) and ruff.
     (root / "workshop.toml").write_text(
-        '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["ruff", "data"]\n'
+        '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = "records"\n'
+        'requires = ["ruff", "data"]\n'
     )
     Record("ruff", kind="pypi", deltas=_read("1.0.0")).save(root / "records")
     Record(
@@ -500,7 +504,8 @@ def test_stubs_helper_edge_cases_and_error_branches(
 
     # Non-strict stub_lines catches Failed; strict stub_lines reports removals.
     (root / "workshop.toml").write_text(
-        '[workspace]\n\n[toolroom]\nindex = "missing-index"\nrequires = ["ruff"]\n'
+        '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = "missing-index"\n'
+        'requires = ["ruff"]\n'
     )
     assert _stubs.stub_lines(root, strict=False)[0].startswith("  stubs: not written:")
     with pytest.raises(Failed):
@@ -508,7 +513,8 @@ def test_stubs_helper_edge_cases_and_error_branches(
 
     # source_mark failure and Catalogue.from_table failure branches.
     (root / "workshop.toml").write_text(
-        '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["ruff"]\n'
+        '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = "records"\n'
+        'requires = ["ruff"]\n'
     )
     monkeypatch.setattr(
         _stubs,
@@ -546,7 +552,9 @@ def test_env_tool_stub_falls_back_to_nearest_recorded_version(
         tools={"pytest": ("9.1.0", "9.1.1"), "unread_only": ("1.0.0",)},
         read={"pytest": ("9.1.0",), "unread_only": ()},
     )
-    (root / "workshop.toml").write_text('[workspace]\n\n[toolroom]\nindex = "index"\n')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = "index"\n'
+    )
     monkeypatch.setattr("livery.footman._context.data_dir", lambda: tmp_path / "data")
 
     # Lock pytest at 9.9.0 (ahead of catalogue, skipping unread 9.1.1 -> 9.1.0)

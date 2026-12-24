@@ -842,14 +842,22 @@ def test_a_nanobind_roots_release_builds_its_wheels_then_publishes(
     tmp_path: Path,
 ) -> None:
     root = _root(tmp_path)
+    root_toml = root / "workshop.toml"
+    root_toml.write_text(
+        root_toml.read_text().replace("extensions = []", 'extensions = ["nanobind"]')
+    )
     member = root / "packages" / "native"
     (member / "src").mkdir(parents=True)
     (member / "workshop.toml").write_text(
-        'name = "acme-native"\nextensions = ["nanobind"]\n\n'
-        "[nanobind]\n"
-        'wheel-platforms = ["ubuntu-latest"]\n'
+        'name = "acme-native"\n\n[nanobind]\nwheel-platforms = ["ubuntu-latest"]\n'
     )
-    (member / "pyproject.toml").write_text('[project]\nname = "acme-native"\n')
+    (member / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["scikit-build-core>=0.10", "nanobind>=2.5"]\n'
+        'build-backend = "scikit_build_core.build"\n\n'
+        '[project]\nname = "acme-native"\n'
+    )
+    (member / "CMakeLists.txt").write_text("project(native)\n")
     assert _triggers.jobs_of(root, "release") == (
         "build",
         "wheels",

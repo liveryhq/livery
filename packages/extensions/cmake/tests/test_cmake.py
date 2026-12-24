@@ -78,14 +78,17 @@ def test_a_member_listing_cmake_composes_livery_extensions_cmake_into_the_dev_gr
         groups = tomllib.loads(composed.body.decode())["dependency-groups"]
         return list(groups["dev"])
 
-    # A member that lists conan alone holds no cmake, and nothing of
-    # cmake's distribution reaches the dev group.
-    (member / "workshop.toml").write_text('extensions = ["conan"]\nname = "acme-lib"\n')
+    # With conan alone at the root, nothing of cmake's distribution reaches
+    # the dev group.
+    (member / "workshop.toml").write_text('name = "acme-lib"\n')
+    (root / "workshop.toml").write_text(
+        CONTRACT.replace("extensions = []", 'extensions = ["conan"]')
+    )
     assert "livery-extensions-cmake" not in dev_group()
     # Listed, cmake's distribution joins the dev group, so a sync
     # installs what the member's steps run.
-    (member / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-lib"\n'
+    (root / "workshop.toml").write_text(
+        CONTRACT.replace("extensions = []", 'extensions = ["cmake", "conan"]')
     )
     assert "livery-extensions-cmake" in dev_group()
 
@@ -126,8 +129,9 @@ def test_cmake_conan_configure_and_runtime_bin_dirs(
     for folder, name in (("ffi-a", "acme-ffi-a"), ("ffi-b", "acme-ffi-b")):
         d = root / "packages" / folder
         d.mkdir(parents=True)
-        (d / "workshop.toml").write_text(
-            f'name = "{name}"\nextensions = ["rust", "conan"]\n', encoding="utf-8"
+        (d / "Cargo.toml").write_text(
+            f'[package]\nname = "{name}"\nversion = "0.1.0"\npublish = false\n',
+            encoding="utf-8",
         )
         (d / "conanfile.py").write_text(
             f'name = "{name}"\nversion = "0.1.0"\n'
@@ -137,9 +141,6 @@ def test_cmake_conan_configure_and_runtime_bin_dirs(
         )
     app_dir = root / "packages" / "app"
     app_dir.mkdir(parents=True)
-    (app_dir / "workshop.toml").write_text(
-        'name = "acme-app"\nextensions = ["cmake", "conan"]\n', encoding="utf-8"
-    )
     (app_dir / "conanfile.py").write_text(
         'requires = ("acme-ffi-a/[^0.1.0]", "acme-ffi-b/[^0.1.0]")\n',
         encoding="utf-8",

@@ -76,8 +76,7 @@ def _make_workspace_with_remote(
     (pkg / "src" / "alpha").mkdir(parents=True)
     (pkg / "tests").mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-alpha"\n'
-        f'[tests]\nselection = "{selection}"\n'
+        f'name = "demo-alpha"\n[tests]\nselection = "{selection}"\n'
     )
     (pkg / "pyproject.toml").write_text(
         '[project]\nname = "demo-alpha"\nversion = "0.1.0"\n'
@@ -236,7 +235,7 @@ def test_sharded_workspace_with_selection_on_renders_dynamic_legs_job(
     pkg = root / "packages" / "alpha"
     pkg.mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'extensions = []\nname = "demo-alpha"\n[tests]\nselection = "on"\n'
+        'name = "demo-alpha"\n[tests]\nselection = "on"\n'
     )
     rendered = generate(root)[f".{kind}/workflows/ci.yml"]
     doc = yaml.safe_load(rendered)

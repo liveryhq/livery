@@ -705,50 +705,28 @@ def root_set(start: Path | None = None) -> tuple[str, ...]:
 def installed_set(start: Path | None = None) -> tuple[str, ...]:
     """The extensions the workspace installs and mounts, in composition order.
 
-    The root's set and every package's set, each a list and every
-    extension it requires, whatever that extension declares, in
-    composition order ([livery.workshop._composition.order][]): each
-    extension after the ones it requires, ties alphabetical. Neither
-    list's order changes it. A name no installed distribution declares
-    stays in the set: the mount names it, and ``fm sync`` installs it.
-    A declared order with no start falls back to alphabetical here, so
-    a sync still runs, and ``layering.graph`` names the cycle. Empty
-    outside a workspace.
+    Collapses to the root's set (`root_set`): ``[workspace] extensions``
+    and every extension it requires, in composition order. Empty outside
+    a workspace.
     """
     root = workspace_root(start)
     if root is None:
         return ()
-    listed = list(workspace_names(root))
-    for _contract, names in _package_lists(root):
-        listed += [listing(name).name for name in names]
-    lookup = _requires_lookup()
-    found = closure(listed, lookup)
-    return order_or_sorted(found, lookup)
+    return root_set(root)
 
 
 def where_listed(start: Path | None = None) -> dict[str, str]:
     """Each extension of the installed set to the list that brings it, as notes say it.
 
-    ``listed in [workspace] extensions``, ``listed in the `extensions`
-    of packages/<name>`` naming each package that lists it, or, for an
-    extension no list names, ``required by <name>`` naming the first
-    listed extension whose set holds it. Empty outside a workspace.
+    ``listed in [workspace] extensions`` or, for an extension no list
+    names, ``required by <name>`` naming the first listed extension whose
+    set holds it. Empty outside a workspace.
     """
     root = workspace_root(start)
     if root is None:
         return {}
     listed = list(workspace_names(root))
     found = dict.fromkeys(listed, "listed in [workspace] extensions")
-    packages: dict[str, dict[str, None]] = {}
-    for contract, names in _package_lists(root):
-        where = contract.parent.relative_to(root).as_posix()
-        for entry in names:
-            name = listing(entry).name
-            packages.setdefault(name, {})[where] = None
-            listed.append(name)
-    for name, places in packages.items():
-        spoken = _spoken(list(places))
-        found.setdefault(name, f"listed in the `extensions` of {spoken}")
     lookup = _requires_lookup()
     for name in listed:
         for needed in closure((name,), lookup):
@@ -2093,12 +2071,16 @@ def _holders(start: Path | None) -> dict[str, tuple[str, ...]]:
     root = workspace_root(start)
     if root is None:
         return {}
+    from livery.workshop._packages import raw_packages
+
+    try:
+        packages = raw_packages(root)
+    except Exception:
+        return {}
     found: dict[str, list[str]] = {}
-    for contract, listed in _package_lists(root):
-        where = contract.parent.relative_to(root).as_posix()
-        names = [listing(entry).name for entry in listed]
-        for name in closure(names, installed_declaration):
-            found.setdefault(name, []).append(where)
+    for package in packages:
+        for name in closure(package.extensions, installed_declaration):
+            found.setdefault(name, []).append(package.path)
     return {name: tuple(where) for name, where in found.items()}
 
 
@@ -2304,50 +2286,32 @@ def root_list_problems(root: Path) -> list[str]:
     ]
 
 
-def _composable(listed: tuple[str, ...]) -> bool:
-    """Whether every entry of a package's list is a name something installed declares.
-
-    A package whose list holds anything else is
-    [livery.workshop._extensions.entry_problems][]'s to name, and its
-    composition is judged once that is fixed.
-    """
-    req_lookup = _requires_lookup()
-    return all(
-        listing(entry).name == entry and req_lookup(entry) is not None
-        for entry in listed
-    )
-
-
-def _spelled(names: tuple[str, ...] | list[str]) -> str:
-    """*names* as a contract spells the list."""
-    return "[" + ", ".join(f'"{name}"' for name in names) + "]"
-
-
 def composition_problems(root: Path) -> list[str]:
-    """Why each package's list is not a valid composition in its canonical form.
+    """Why the root's set or derived package compositions are invalid.
 
-    Judged for each package whose entries are names installed
-    distributions declare: every extension its set requires is
-    installed, each lifecycle phase can run as the set's extensions
-    declare it ([livery.workshop._phases.phase_problems][]), each entry
-    no other entry requires composes something in a package, itself or
-    through what it requires (`why_inert`), the set's declared order
-    has a start, and the list is the canonical one
-    ([livery.workshop._composition.canonical][]). The gate's ``--fix``
-    writes the canonical list and moves an entry that composes nothing
-    to ``[workspace] extensions`` (`write_extensions`). A requirement
-    joins the set whatever it declares, so no other list needs to name
-    it. A cycle of requirements shows in every package whose set holds
-    one of its members, since a set is closed under requires.
+    Checks that every transitive requirement of ``installed_set(root)`` is
+    installed, and that each discovered package's derived extension set has
+    no lifecycle phase conflicts ([livery.workshop._phases.phase_problems][]).
     """
-    from livery.workshop._composition import canonical, implied
     from livery.workshop._declaration import installed_provides
+    from livery.workshop._packages import raw_packages
     from livery.workshop._phases import lifecycle_phases, phase_problems, phase_steps
 
     problems: list[str] = []
-    inert: dict[str, str] = {}
     scope = frozenset(installed_set(root))
     req_lookup = _requires_lookup()
+    for name in installed_set(root):
+        found = req_lookup(name)
+        for needed in found.requires if found is not None else ():
+            if req_lookup(needed) is None:
+                problems.append(
+                    f"[workspace] extensions: {name} requires {needed}, which no"
+                    f" installed distribution declares in {GROUP}; install it"
+                )
+    try:
+        packages = raw_packages(root)
+    except Exception:
+        packages = ()
     phases_to_check = lifecycle_phases(within=scope)
     scoped_provides: dict[str, frozenset[str]] | None = None
     unscoped_cache: dict[str, frozenset[str]] | None = None
@@ -2359,26 +2323,16 @@ def composition_problems(root: Path) -> list[str]:
         return unscoped_cache
 
     verdicts: dict[tuple[str, ...], list[str]] = {}
-    for contract, listed in _package_lists(root):
-        if not _composable(listed):
+    for package in packages:
+        if not package.extensions:
             continue
-        where = contract.parent.relative_to(root).as_posix()
-        list_key = tuple(listed)
+        list_key = tuple(package.extensions)
         suffixes = verdicts.get(list_key)
         if suffixes is None:
             if scoped_provides is None:
                 scoped_provides = installed_provides(within=scope)
             suffixes = []
-            names = list(list_key)
-            members = closure(names, req_lookup)
-            for name in members:
-                found = req_lookup(name)
-                for needed in found.requires if found is not None else ():
-                    if req_lookup(needed) is None:
-                        suffixes.append(
-                            f"{name} requires {needed}, which no installed"
-                            f" distribution declares in {GROUP}; install it"
-                        )
+            members = closure(list(list_key), req_lookup)
             for phase in phases_to_check:
                 steps = phase_steps(phase, members, installed_declaration)
                 suffixes.extend(
@@ -2390,46 +2344,9 @@ def composition_problems(root: Path) -> list[str]:
                         unscoped_provides=_get_unscoped_provides,
                     )
                 )
-            required = implied(members, installed_declaration)
-            for name in dict.fromkeys(names):
-                if name in required:
-                    continue
-                if name not in inert:
-                    inert[name] = why_inert(name, within=scope)
-                if inert[name]:
-                    suffixes.append(
-                        f"`extensions` lists {name}, which composes nothing in a"
-                        f" package: {inert[name]}; list it in [workspace] extensions,"
-                        " where the gate's --fix moves it"
-                    )
-            try:
-                wanted = canonical(names, installed_declaration)
-            except OrderCycle as error:
-                suffixes.append(str(error))
-            else:
-                if list_key != wanted:
-                    suffixes.append(
-                        f"`extensions` is {_spelled(names)}, and its canonical list"
-                        f" is {_spelled(wanted)}{_why(names, wanted)}; the gate's --fix"
-                        " rewrites it"
-                    )
             verdicts[list_key] = suffixes
-        problems.extend(f"{where}: {line}" for line in suffixes)
+        problems.extend(f"{package.path}: {line}" for line in suffixes)
     return problems
-
-
-def _why(names: list[str], wanted: tuple[str, ...]) -> str:
-    """Why a package's list differs from its canonical one, after a semicolon."""
-    implied = [name for name in dict.fromkeys(names) if name not in wanted]
-    if implied:
-        verb = "is" if len(implied) == 1 else "are"
-        return f"; {', '.join(implied)} {verb} required by another listed extension"
-    if len(set(names)) != len(names):
-        return "; it lists an extension twice"
-    return (
-        "; its order is composition order: each extension after what it requires,"
-        " ties alphabetical"
-    )
 
 
 def listing_problems(root: Path) -> list[str]:
@@ -2458,74 +2375,8 @@ def listing_problems(root: Path) -> list[str]:
     return problems
 
 
-_LISTS: dict[tuple[Path, str], tuple[str, ...]] = {}
-
-
-def _package_lists(root: Path) -> list[tuple[Path, tuple[str, ...]]]:
-    """Each package contract under *root* with the extensions it lists.
-
-    Read raw, as the root's list is, since the mount reads it before any
-    verb judges a contract. A contract that is not TOML, or whose
-    ``extensions`` is no list, lists nothing here: the judge names it
-    when the package is read, and every command, ``fm sync`` among
-    them, still mounts. Each contract is parsed once per content: every
-    command's mount asks, and a package's list changes only when its
-    text does. Inside an active sparse checkout, unmaterialized siblings
-    tracked in ``HEAD`` and the index are included so the installed set
-    matches a full checkout.
-    """
-    from livery.workshop._packages import (
-        is_sparse_checkout,
-        raw_package_roots,
-        sparse_head_snapshot,
-    )
-    from livery.workshop._roots import (
-        package_directories as _contract_package_directories,
-    )
-
-    def _parse_listed(contract: Path, text: str) -> tuple[str, ...]:
-        listed = _LISTS.get((contract, text))
-        if listed is None:
-            try:
-                table = tomllib.loads(text)
-            except tomllib.TOMLDecodeError:
-                table = {}
-            entries = table.get("extensions", [])
-            listed = (
-                tuple(str(name) for name in entries)
-                if isinstance(entries, list)
-                else ()
-            )
-            _LISTS[(contract, text)] = listed
-        return listed
-
-    found: dict[Path, tuple[str, ...]] = {}
-    for directory in _contract_package_directories(root, is_package=lambda _p: False):
-        contract = directory / "workshop.toml"
-        if not contract.is_file():
-            continue
-        found[contract] = _parse_listed(contract, contract.read_text("utf-8"))
-
-    if is_sparse_checkout(root):
-        roots = raw_package_roots(root)
-        sparse_contracts, _manifests, _nested = sparse_head_snapshot(root, roots)
-        for pkg_path, raw_bytes in sparse_contracts.items():
-            contract = root / pkg_path / "workshop.toml"
-            if contract in found:
-                continue
-            found[contract] = _parse_listed(
-                contract, raw_bytes.decode("utf-8", "replace")
-            )
-
-    return sorted(found.items(), key=lambda item: item[0].as_posix())
-
-
 def entry_problems(root: Path) -> list[str]:
-    """Each listed name nothing installed declares, and each package entry with options.
-
-    Every extension is one kind, which either list names. A package's
-    entry is the extension's name alone, with no options.
-    """
+    """Each listed ``[workspace] extensions`` name nothing installed declares."""
     problems: list[str] = []
 
     def _missing(name: str) -> bool:
@@ -2549,20 +2400,6 @@ def entry_problems(root: Path) -> list[str]:
                 f"[workspace] extensions lists {name}, which no installed"
                 f" distribution declares in {GROUP}"
             )
-    for contract, listed in _package_lists(root):
-        where = contract.parent.relative_to(root).as_posix()
-        for name in listed:
-            if listing(name).name != name:
-                problems.append(
-                    f"{where}: `extensions` lists {name!r}; a package's entry is the"
-                    " extension's name alone, and takes no options"
-                )
-                continue
-            if _missing(name):
-                problems.append(
-                    f"{where}: `extensions` lists {name}, which no installed"
-                    f" distribution declares in {GROUP}"
-                )
     return problems
 
 
@@ -2576,103 +2413,21 @@ def requirers(start: Path | None = None) -> dict[str, tuple[str, ...]]:
 
 
 def write_extensions(root: Path) -> list[str]:
-    """Write each package's list and the root's in its canonical form.
+    """Write ``[workspace] extensions`` in its canonical form.
 
-    Returns the lines written, one per list changed.
-
-    Each package's list becomes its canonical one
-    ([livery.workshop._composition.canonical][]) without the entries
-    that compose nothing in a package (`why_inert`), which move to the
-    root's list, and the root's list then becomes its canonical one
-    (``root_list_problems``). Each entry keeps the comment lines above
-    it and the comment after it on its line. A moved entry takes them
-    to the root's list when that list does not hold it yet, and an
-    entry left out takes its comments with it. A list the judge refuses
-    for another reason, one whose order has no start, and one whose
-    array this does not read are left for a person, and the judge names
-    each; no entry moves while the root's array is not read.
-    Idempotent. A root without a contract lists no extensions, so
-    nothing is written.
+    Returns the line written when changed. Idempotent. A root without a
+    contract lists no extensions, so nothing is written.
     """
-    from livery.workshop._composition import canonical
-
     contract = root / "workshop.toml"
     if not contract.is_file():
         return []
-    movable = _read_array(contract.read_text(encoding="utf-8"), "workspace") is not None
-    moved: dict[str, _Entry] = {}
-    inert: dict[str, str] = {}
-    written: list[str] = []
-    scope = frozenset(installed_set(root))
-    for package_contract, listed in _package_lists(root):
-        if not _composable(listed):
-            continue
-        where = package_contract.parent.relative_to(root).as_posix()
-        try:
-            wanted = canonical(listed, installed_declaration)
-        except OrderCycle:
-            continue
-        leaving: list[str] = []
-        for name in wanted if movable else ():
-            if name not in inert:
-                inert[name] = why_inert(name, within=scope)
-            if inert[name]:
-                leaving.append(name)
-        kept = tuple(name for name in wanted if name not in leaving)
-        if kept == listed:
-            continue
-        if not package_contract.is_file():
-            continue
-        package_text = package_contract.read_text(encoding="utf-8")
-        array = _read_array(package_text, None)
-        if array is None or not _reads_as(array, listed):
-            continue
-        # The canonical list holds each extension once, each one listed.
-        entries = [array.entries[listed.index(name)] for name in kept]
-        package_contract.write_text(
-            package_text[: array.start]
-            + _array_text(array, entries)
-            + package_text[array.end :],
-            encoding="utf-8",
-        )
-        for name in leaving:
-            moved.setdefault(name, array.entries[listed.index(name)])
-        if leaving:
-            verb = "composes" if len(leaving) == 1 else "compose"
-            written.append(
-                f"  layering: {where} `extensions` is {_spelled(kept)}, and"
-                f" [workspace] extensions lists {_spoken(leaving)}, which {verb}"
-                " nothing in a package"
-            )
-        else:
-            written.append(
-                f"  layering: {where} `extensions` is {_spelled(kept)},"
-                " its canonical list"
-            )
-    return _write_root(root, moved) + written
+    return _write_root(root)
 
 
-def _write_root(root: Path, moved: dict[str, _Entry]) -> list[str]:
-    """Add *moved* to the root's list, then write it in its canonical form.
-
-    *moved* maps each extension a package's list gave up to its entry
-    there, with its comments; an extension the root's list holds
-    already is not added again. Returns the line written for the
-    canonical rewrite, if any: the line of each package's list names
-    what moved.
-    """
+def _write_root(root: Path) -> list[str]:
+    """Write the root's ``[workspace] extensions`` in its canonical form."""
     contract = root / "workshop.toml"
     text = contract.read_text(encoding="utf-8")
-    held = set(workspace_names(root))
-    added = [entry for name, entry in moved.items() if name not in held]
-    array = _read_array(text, "workspace")
-    if added and array is not None:
-        text = (
-            text[: array.start]
-            + _array_text(array, [*array.entries, *added])
-            + text[array.end :]
-        )
-        contract.write_text(text, encoding="utf-8")
     found = _root_list(root)
     if not isinstance(found, _RootList) or not found.why:
         return []

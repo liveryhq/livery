@@ -45,9 +45,7 @@ def _member(root: Path, contract: str) -> Path:
     """A python member with *contract*'s lines after its list and name."""
     member = root / "packages" / "x"
     member.mkdir(parents=True, exist_ok=True)
-    member.joinpath("workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-x"\n{contract}'
-    )
+    member.joinpath("workshop.toml").write_text(f'name = "livery-x"\n{contract}')
     member.joinpath("pyproject.toml").write_text('[project]\nname = "livery-x"\n')
     return member
 
@@ -399,7 +397,9 @@ def test_explain_prints_category_channel_supplier_and_claims(
     skip_unless_installed("docs")
 
     member = _member(tmp_path, "")
-    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["docs"]\n')
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "python"]\n'
+    )
     (member / "docs" / "examples").mkdir(parents=True)
     (member / "docs" / "examples" / "first.py").write_text("x = 1\n")
     monkeypatch.setattr(_provenance, "emitted_paths", lambda root: frozenset())
@@ -419,7 +419,9 @@ def test_explain_names_the_schema_a_contract_is_judged_by(
     from livery.workshop import _provenance
 
     _member(tmp_path, "")
-    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["docs"]\n')
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "python"]\n'
+    )
     monkeypatch.setattr(_provenance, "emitted_paths", lambda root: frozenset())
 
     def schema(path: str) -> list[str]:
@@ -448,7 +450,7 @@ def test_explain_names_the_schema_a_contract_is_judged_by(
     (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     assert schema("workshop.toml") == [
         "    schema: .workshop/schema/workshop.json"
-        " (livery.workshop, livery.toolroom.env, python)"
+        " (livery.workshop, livery.toolroom.env)"
     ]
 
 
@@ -463,7 +465,7 @@ def test_the_docs_job_reads_the_docs_and_the_readme_and_not_the_notes(
     for member, name in (("packages/x", "acme-x"), ("packages/group/y", "acme-y")):
         directory = tmp_path / member
         directory.mkdir(parents=True)
-        (directory / "workshop.toml").write_text(f'extensions = []\nname = "{name}"\n')
+        (directory / "workshop.toml").write_text(f'name = "{name}"\n')
     read = [
         "packages/x/docs/index.md",
         "packages/x/docs/nav.toml",

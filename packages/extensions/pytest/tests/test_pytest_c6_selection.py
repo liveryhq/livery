@@ -145,7 +145,7 @@ def test_run_items_all_skipped_in_ci_records_measure_and_handles_errors(
     pkg = repo / "packages" / "demo"
     (pkg / "tests").mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'extensions = []\nname = "acme-demo"\n[tests]\nselection = "on"\n'
+        'name = "acme-demo"\n[tests]\nselection = "on"\n'
     )
     item = "packages/demo/tests/test_a.py"
     (repo / item).write_text("def test_a(): assert True\n")
@@ -190,7 +190,7 @@ def test_selection_on_prints_selected_items_and_changed_file_on_one_line_edit(
     (pkg / "src" / "mini_forge").mkdir(parents=True)
     (pkg / "tests").mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'extensions = []\nname = "mini-forge"\n[tests]\nselection = "on"\n'
+        'name = "mini-forge"\n[tests]\nselection = "on"\n'
     )
     (pkg / "src" / "mini_forge" / "__init__.py").write_text("")
     types_mod = pkg / "src" / "mini_forge" / "_types.py"
@@ -264,7 +264,7 @@ def test_scheduled_audit_catches_escape_names_unit_and_file_and_puts_pkg_whole(
     (pkg / "fixtures").mkdir(parents=True)
     (pkg / "tests").mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'extensions = []\nname = "acme-demo"\n[tests]\nselection = "on"\n'
+        'name = "acme-demo"\n[tests]\nselection = "on"\n'
     )
     (pkg / "fixtures" / "banner.txt").write_text("v1\n")
     item_git = "packages/demo/tests/test_git_escape.py"
@@ -422,7 +422,7 @@ def test_metered_run_writes_per_item_coverage_and_ran_items_and_respects_no_sele
     repo = _clone_workspace(tmp_path)
     (repo / "packages" / "demo" / "tests").mkdir(parents=True)
     (repo / "packages" / "demo" / "workshop.toml").write_text(
-        'name = "demo"\nextensions = ["python"]\n\n[tests]\nselection = "on"\n',
+        'name = "demo"\n\n[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
     item_a = "packages/demo/tests/test_a.py"

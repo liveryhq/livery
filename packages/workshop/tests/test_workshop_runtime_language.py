@@ -36,22 +36,30 @@ def _member(root: Path, name: str, contract: str, *files: str) -> None:
 def test_a_member_holding_the_runtime_s_language_without_a_pyproject_refuses_naming_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # An extension that cannot work without python.
+    # An extension that cannot work without python and detects a marker file.
     fake_extensions(
         tmp_path,
         monkeypatch,
-        binding='[extension]\nrequires = ["python"]\n',
+        binding=(
+            '[extension]\nrequires = ["python"]\nmanifests = ["binding.toml"]\n'
+            '\n[queries]\n"package.detect" = "{package}._steps:detect"\n'
+        ),
+    )
+    (tmp_path / "site" / "acme" / "binding" / "_steps.py").write_text(
+        "def detect(root):\n    return lambda d: (d / 'binding.toml').is_file()\n"
     )
     root = tmp_path / "acme"
-    # No member here has a pyproject.toml. Two hold the runtime's
-    # language: one by its list, and one through what its list requires.
-    _member(root, "by-list", 'extensions = ["python"]\n')
-    _member(root, "by-requirement", 'extensions = ["acme.binding"]\n')
-    # Two hold something else: a list without it, and a member that
-    # lists nothing and holds nothing.
-    _member(root, "listed-native", 'extensions = ["cmake", "conan"]\n')
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["acme.binding", "cmake", "conan"]\n'
+    )
+    # No member here has a pyproject.toml. One holds python through what its
+    # derived extension requires.
+    _member(root, "by-requirement", "", "binding.toml")
+    # Two hold something else: a cmake+conan member, and a contract-only member.
+    _member(root, "listed-native", "", "CMakeLists.txt", "conanfile.py")
     _member(root, "plain", "")
-    holding = ("by-list", "by-requirement")
+    holding = ("by-requirement",)
     with pytest.raises(ValueError) as refused:
         discover_packages(root)
     assert str(refused.value).splitlines() == [
@@ -72,24 +80,20 @@ def test_a_member_not_holding_it_joins_no_uv_workspace(tmp_path: Path) -> None:
 
     root = tmp_path / "acme"
     root.mkdir()
-    (root / "workshop.toml").write_text('[workspace]\nname = "acme"\nextensions = []\n')
-    # Two members hold the runtime's language, each by its list.
-    _member(root, "echo", 'extensions = ["python"]\n', "pyproject.toml", "src/echo.py")
-    _member(
-        root,
-        "plain",
-        'extensions = ["python"]\n',
-        "pyproject.toml",
-        "tests/test_plain.py",
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["cmake", "conan", "python"]\n'
     )
-    # Three do not, each with python files of its own: a list without it;
-    # a member that lists nothing; and the C++ library's list.
-    _member(root, "listed-native", 'extensions = ["cpp"]\n', "src/a.py")
+    # Two members hold the runtime's language, detected from pyproject.toml.
+    _member(root, "echo", "", "pyproject.toml", "src/echo.py")
+    _member(root, "plain", "", "pyproject.toml", "tests/test_plain.py")
+    # Two do not, each with python files of its own: a cmake+conan member
+    # and a contract-only member with conanfile.py.
     _member(root, "native", "", "conanfile.py", "tests/test_n.py")
     _member(
         root,
         "lib",
-        'extensions = ["cmake", "conan"]\n',
+        "",
+        "CMakeLists.txt",
         "conanfile.py",
         "src/b.py",
     )

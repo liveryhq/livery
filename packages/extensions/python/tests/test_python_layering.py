@@ -24,9 +24,6 @@ _FAILURES = (BaseException,)
 def _package(root: Path, name: str) -> None:
     directory = root / "packages" / name
     directory.mkdir(parents=True)
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-{name}"\n'
-    )
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "livery-{name}"\ndependencies = []\n'
     )
@@ -34,12 +31,12 @@ def _package(root: Path, name: str) -> None:
 
 def _forge_stub(root: Path) -> None:
     # A member the graph's edges point at, with one clean source.
+    ws_contract = root / "workshop.toml"
+    if not ws_contract.exists():
+        ws_contract.write_text('[workspace]\nextensions = ["python"]\n')
     src = root / "packages" / "forge" / "src"
     src.mkdir(parents=True)
     (src / "ok.py").write_text("import json\n")
-    (root / "packages" / "forge" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-forge"\n'
-    )
     (root / "packages" / "forge" / "pyproject.toml").write_text(
         '[project]\nname = "livery-forge"\ndependencies = []\n'
     )
@@ -84,9 +81,7 @@ def _member(
     """The member ``acme-<name>`` at ``packages/<name>``, holding *files*."""
     directory = root / "packages" / name
     directory.mkdir(parents=True)
-    listed = ", ".join(f'"{extension}"' for extension in extensions)
-    held = f"extensions = [{listed}]\n" if extensions else ""
-    (directory / "workshop.toml").write_text(f'name = "acme-{name}"\n{held}')
+    (directory / "workshop.toml").write_text(f'name = "acme-{name}"\n')
     for relative, text in files.items():
         (directory / relative).write_text(text)
     return Package(
@@ -443,7 +438,7 @@ def test_a_source_that_does_not_parse_or_is_gone_is_left_out(tmp_path: Path) -> 
     _package(tmp_path, "tool")
     _module(tmp_path, "tool", "ok.py", "import json\n")
     broken = _module(tmp_path, "tool", "broken.py", "def broken(:\n")
-    (tmp_path / "workshop.toml").write_text("[workspace]\n")
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     modules = _parse.parsed_modules(tmp_path, discover_packages(tmp_path))
     assert [module.relative for module in modules] == ["packages/tool/src/ok.py"]
     assert _parse.parsed_source(broken) is None

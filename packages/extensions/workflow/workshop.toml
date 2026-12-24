@@ -1,19 +1,7 @@
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-# The extensions this package is composed of.
-extensions = ["python"]
-name = "livery-extensions-workflow"
-description = "Trunk-based + pull-request + release-train workflow extension for the livery workshop."
-
 [coverage]
 # The coverage high-water mark the gate enforces; raise it as the
 # suite grows, lower it only deliberately.
 floor = 85
-
-[docs]
-# Inside the workshop's entry of the site's Packages tree.
-name = "workshop.extensions.workflow"
 
 [tests]
 selection = "on"
@@ -24,6 +12,7 @@ platform-neutral = true
 # Four test files exercise Windows-specific process/symlink/shell/worktree
 # behavior and stay on all configured runners; the rest of the suite is
 # platform-neutral.
+
 [[ci.test-routes]]
 paths = [
     "tests/test_workflow_commit.py",

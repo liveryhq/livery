@@ -61,7 +61,7 @@ def _make_workspace(tmp_path: Path) -> tuple[Path, Path]:
             for dep in deps
         )
         (pkg / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{name}"\n'
+            f'name = "acme-{name}"\n'
             '[categories]\nsource = ["src/**"]\ntest = ["tests/**"]\n'
             f"{dep_lines}"
         )

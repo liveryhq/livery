@@ -57,12 +57,11 @@ def cross_train(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _git(origin, "init", "--bare", "--initial-branch=main")
     root = tmp_path / "ws"
     _git(tmp_path, "clone", str(origin), "ws")
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["cmake", "conan", "nanobind"]\n'
+    )
     lib = root / "packages" / "geometry"
     lib.mkdir(parents=True)
-    (lib / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "acme-geometry"\n'
-    )
     (lib / "conanfile.py").write_text(
         'class G:\n    name = "acme-geometry"\n    version = "0.3.0"\n'
     )
@@ -70,12 +69,11 @@ def cross_train(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ext = root / "packages" / "ext"
     (ext / "src" / "acme" / "ext").mkdir(parents=True)
     (ext / "workshop.toml").write_text(
-        'name = "acme-ext"\nextensions = ["nanobind"]\n'
-        "[[depends]]\n"
-        'path = "packages/geometry"\nkind = "build"\nfloor = "0.3.0"\n'
+        '[[depends]]\npath = "packages/geometry"\nkind = "build"\nfloor = "0.3.0"\n'
     )
     (ext / "pyproject.toml").write_text(
         '[project]\nname = "acme-ext"\nversion = "0.3.0"\ndependencies = []\n'
+        '[build-system]\nrequires = ["nanobind"]\n'
     )
     (ext / "conanfile.py").write_text('requires = "acme-geometry/[>=0.3.0]"\n')
     (ext / "CHANGELOG.md").write_text("# Changelog\n")
@@ -114,14 +112,9 @@ def cross_train(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def _lists(root: Path, member: str, extensions: str) -> None:
-    """Make ``packages/<member>``'s contract list *extensions*, a TOML list."""
-    contract = root / "packages" / member / "workshop.toml"
-    kept = [
-        line
-        for line in contract.read_text().splitlines()
-        if not line.startswith("extensions = ")
-    ]
-    contract.write_text("\n".join([f"extensions = {extensions}", *kept]) + "\n")
+    """Update root workspace extensions to *extensions* (member-level key retired)."""
+    del member
+    (root / "workshop.toml").write_text(f"[workspace]\nextensions = {extensions}\n")
 
 
 def _handed(
@@ -166,7 +159,14 @@ def test_a_member_whose_extensions_answer_no_registry_refuses_the_wave_naming_it
     """
     skip_unless_installed("cmake")
     root = cross_train
-    _lists(root, "geometry", '["cmake"]')
+    _lists(root, "geometry", '["cmake", "python"]')
+    (root / "packages" / "geometry" / "conanfile.py").unlink()
+    (root / "packages" / "geometry" / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+    )
+    (root / "packages" / "geometry" / "workshop.toml").write_text(
+        'name = "acme-geometry"\n'
+    )
     ledger = _Ledger()
     handed = _handed(monkeypatch, ledger)
     with pytest.raises(Failed) as refused:
@@ -196,7 +196,7 @@ def test_the_wave_resolves_each_member_s_target_from_its_distributions(
     consumer's recipe releases nothing.
     """
     root = cross_train
-    _lists(root, "geometry", '["cmake", "conan"]')
+    _lists(root, "geometry", '["cmake", "conan", "nanobind"]')
     ledger = _Ledger()
     handed = _handed(monkeypatch, ledger)
     receipts = publish_release(

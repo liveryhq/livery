@@ -410,11 +410,12 @@ def test_a_step_of_an_ungated_phase_stays_out_of_the_gate(
 def _member_with(tmp_path: Path, tables: str) -> Package:
     from livery.workshop._packages import discover_packages
 
+    ws = tmp_path / "workshop.toml"
+    if not ws.is_file():
+        ws.write_text('[workspace]\nextensions = ["python"]\n')
     member = tmp_path / "packages" / "x"
     member.mkdir(parents=True, exist_ok=True)
-    member.joinpath("workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-x"\n{tables}'
-    )
+    member.joinpath("workshop.toml").write_text(f'name = "livery-x"\n{tables}')
     member.joinpath("pyproject.toml").write_text('[project]\nname = "livery-x"\n')
     (package,) = discover_packages(tmp_path)
     return package
@@ -582,16 +583,14 @@ def test_a_phases_table_off_the_shape_refuses(tmp_path: Path) -> None:
 
     member = tmp_path / "packages" / "x"
     member.mkdir(parents=True)
-    member.joinpath("workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-x"\nphases = 3\n'
-    )
+    member.joinpath("workshop.toml").write_text('name = "livery-x"\nphases = 3\n')
     member.joinpath("pyproject.toml").write_text('[project]\nname = "livery-x"\n')
     with pytest.raises(
         _FAILURES, match=r"phases is an integer \(3\); it takes a table"
     ):
         discover_packages(tmp_path)
     member.joinpath("workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-x"\n[phases]\ntest = 3\n'
+        'name = "livery-x"\n[phases]\ntest = 3\n'
     )
     with pytest.raises(
         _FAILURES, match=r"phases.test is an integer \(3\); it takes a table"

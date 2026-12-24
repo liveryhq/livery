@@ -1,19 +1,2 @@
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-# The extensions this package is composed of.
-extensions = ["python"]
-name = "livery-extensions-issues"
-description = "Optional work-tracking extension for the livery workshop: mounts `fm issue.*`, links `fm start` and `fm submit` to issues, and declares repository issues governance."
-
-[coverage]
-# The coverage high-water mark the gate enforces; raise it as the
-# suite grows, lower it only deliberately.
-floor = 100
-
-[docs]
-# Inside the workshop's entry of the site's Packages tree.
-name = "workshop.extensions.issues"
-
 [ci]
 platform-neutral = true

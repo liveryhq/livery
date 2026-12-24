@@ -38,17 +38,21 @@ def _workspace(tmp_path: Path) -> Path:
     root = tmp_path / "ws"
     (root / "packages").mkdir(parents=True)
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = []\n\n[forge]\nkind = "gitea"\nowner = "acme"\n'
+        '[workspace]\nextensions = ["python", "nanobind", "cmake", "conan"]\n\n'
+        '[forge]\nkind = "gitea"\nowner = "acme"\n'
     )
-    for name, held in (
-        ("pure", 'extensions = ["python"]\n'),
-        ("native", 'extensions = ["nanobind"]\n'),
-        ("lib", 'extensions = ["cmake", "conan"]\n'),
-    ):
+    for name in ("pure", "native", "lib"):
         member = root / "packages" / name
         (member / "src").mkdir(parents=True)
-        (member / "workshop.toml").write_text(f'{held}name = "acme-{name}"\n')
-        (member / "pyproject.toml").write_text(f'[project]\nname = "acme-{name}"\n')
+        if name != "lib":
+            (member / "pyproject.toml").write_text(
+                f'[project]\nname = "acme-{name}"\n'
+                + (
+                    '[build-system]\nrequires = ["nanobind"]\n'
+                    if name == "native"
+                    else ""
+                )
+            )
         (member / "CHANGELOG.md").write_text("## 1.0.0\n")
     # The library's recipe names its reference: it releases a conan package.
     (root / "packages" / "lib" / "conanfile.py").write_text(

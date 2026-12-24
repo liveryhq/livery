@@ -19,7 +19,9 @@ from livery.workshop import PhaseContext
 from livery.workshop._packages import Package
 from livery.workshop.testing import CLAUSES, Clause
 
-ROOT_CONTRACT = '[workspace]\nname = "acme"\nnamespace = "acme"\n'
+ROOT_CONTRACT = (
+    '[workspace]\nname = "acme"\nnamespace = "acme"\nextensions = ["rust"]\n'
+)
 
 SAMPLE_RUSTC_VV = (
     "rustc 1.100.1 (20ddd0171 2026-11-25)\n"
@@ -76,7 +78,7 @@ def test_rust_toolchain_override_files_are_refused_by_name(
     """Any `rust-toolchain.toml` or `rust-toolchain` at root or member refuses."""
     root = _workspace(
         tmp_path / "ws",
-        {"core": 'name = "acme-core"\nextensions = ["rust"]\n'},
+        {"core": 'name = "acme-core"\n'},
     )
     target_dir = (root / "packages" / "core") if in_member else root
     (target_dir / filename).write_text('[toolchain]\nchannel = "nightly"\n')
@@ -92,7 +94,7 @@ def test_missing_host_linker_or_missing_rust_binary_or_broken_probe_refuses(
     """Missing `cc` linker, undeployed `rustc`, or failing `rustc -vV` refuses."""
     root = _workspace(
         tmp_path / "ws",
-        {"core": 'name = "acme-core"\nextensions = ["rust"]\n'},
+        {"core": 'name = "acme-core"\n'},
     )
 
     # 1. Missing host linker refuses naming the linker and fm doctor.
@@ -252,7 +254,7 @@ def test_rust_categories_queries_and_toolchain_receipt_round_trip(
     # Receipt resolution from .toolenv/receipts/rust.json + [toolchain.rust] targets.
     root = _workspace(
         tmp_path / "ws",
-        {"core": 'name = "acme-core"\nextensions = ["rust"]\n'},
+        {"core": 'name = "acme-core"\n'},
         extra_root='\n[toolchain.rust]\ntargets = ["wasm32-wasip2"]\n',
     )
     assert rust.read_toolchain_receipt(root) is None

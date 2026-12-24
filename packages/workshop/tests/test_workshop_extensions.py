@@ -52,28 +52,27 @@ def test_an_uninstalled_extension_is_named_and_skipped(
     ]
 
 
-def test_a_package_listing_an_uninstalled_extension_brings_its_distribution_into_the_dev_group(  # noqa: E501
+def test_a_root_listing_an_uninstalled_extension_brings_its_distribution_into_the_dev_group(  # noqa: E501
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from livery.footman import _registry as registry
     from livery.workshop._extensions import distribution_of, unmounted
     from workshop_composed import IDENTITY, composed_groups
-    from workshop_extension_fakes import package_contract, withheld
+    from workshop_extension_fakes import withheld
     from workshop_installed import skip_unless_installed
 
     skip_unless_installed("cmake")
     install = withheld(monkeypatch, "cmake")
     (tmp_path / "workshop.toml").write_text(
-        "[workspace]\n" + IDENTITY + "extensions = []\n"
+        "[workspace]\n" + IDENTITY + 'extensions = ["cmake"]\n'
     )
-    package_contract(tmp_path, "geometry", '["cmake"]')
-    # Not installed: the mount names it with the package's list, the sync
+    # Not installed: the mount names it with the root's list, the sync
     # is told to install it, and its distribution, by its name, joins the
     # dev group the lock reads.
     with registry.capture():
         mount_extensions(tmp_path)
     assert (
-        "extension 'cmake' is listed in the `extensions` of packages/geometry,"
+        "extension 'cmake' is listed in [workspace] extensions,"
         " and no installed distribution declares it"
     ) in capsys.readouterr().err
     assert unmounted(tmp_path) == ("cmake",)
@@ -699,7 +698,7 @@ def test_runtime_declaration_reads_skip_symbol_ast_scans_and_judge_scopes_top_ke
         opened_tomls.clear()
         assert (
             _contract_keys.judge(
-                {"name": "demo", "extensions": ["python"], "coverage": {"floor": 90}},
+                {"name": "demo", "coverage": {"floor": 90}},
                 contract="package",
                 where="packages/demo/workshop.toml",
                 listed=None,

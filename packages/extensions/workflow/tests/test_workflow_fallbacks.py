@@ -302,7 +302,7 @@ def test_self_heal_reports_unresolved_conflicts_when_merge_branch_stops(
 
 def test_release_verify_refuses_each_malformed_shape(tmp_path: Path) -> None:
     root = tmp_path
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     (root / "packages").mkdir()
     subprocess.run(["git", "init"], cwd=root, capture_output=True, check=True)
     with pytest.raises(_FAILURES) as caught:
@@ -316,9 +316,6 @@ def test_release_verify_refuses_each_malformed_shape(tmp_path: Path) -> None:
     assert "not a workspace package" in str(caught.value)
     thing = root / "packages" / "thing"
     thing.mkdir()
-    (thing / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-thing"\n'
-    )
     (thing / "pyproject.toml").write_text(
         '[project]\nname = "livery-thing"\nversion = "0.1.0"\ndependencies = []\n'
     )

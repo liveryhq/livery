@@ -167,9 +167,6 @@ def test_cargo_toml_and_lock_piece_digesters(tmp_path: Path) -> None:
     pkg_dir = tmp_path / "packages" / "demo"
     pkg_dir.mkdir(parents=True)
     (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["rust"]\n')
-    (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "demo_crate"\n'
-    )
     (pkg_dir / "Cargo.toml").write_text(
         '[package]\nname = "demo_crate"\nversion = "0.1.0"\n'
     )

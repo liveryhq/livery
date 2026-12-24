@@ -30,7 +30,7 @@ _WORKSPACE_TOML = (
     'namespace = "acme"\n'
     'authors = [{ name = "Acme", email = "dev@acme.test" }]\n'
     'copyright-year = "2026"\n'
-    "extensions = []\n"
+    'extensions = ["python"]\n'
 )
 
 
@@ -75,9 +75,8 @@ def _write_simple_pkg(
         f'\n[[depends]]\npath = "{dep}"\nkind = "{edge_kind}"\nfloor = "0.1.0"\n'
         for dep in depends
     )
-    exts = '["python"]' if with_pyproject else "[]"
     (directory / "workshop.toml").write_text(
-        f'extensions = {exts}\nname = "{dist_name}"\n{dep_blocks}',
+        f'name = "{dist_name}"\n{dep_blocks}',
         encoding="utf-8",
     )
     if with_pyproject:
@@ -305,7 +304,7 @@ def test_sparse_targets_support_subtrees_dependents_and_root_tests(
         'authors = [{ name = "Acme", email = "dev@acme.test" }]\n'
         'copyright-year = "2026"\n'
         'package-roots = ["apps", "libs"]\n'
-        "extensions = []\n",
+        'extensions = ["python"]\n',
         encoding="utf-8",
     )
     (root / ".gitignore").write_text(

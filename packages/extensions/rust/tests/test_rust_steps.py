@@ -132,9 +132,6 @@ def test_build_cargo_and_lint_rustdoc_refuse_on_non_zero_exit(
     pkg_dir = tmp_path / "packages" / "core-rs"
     _make_crate(pkg_dir, crate_name="core-rs", lib_rs="pub fn ok() {}\n")
     (tmp_path / "workshop.toml").write_text(WS_CONTRACT, encoding="utf-8")
-    (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "core-rs"\n', encoding="utf-8"
-    )
     pkg = Package(pkg_dir, "packages/core-rs", "core-rs", (), extensions=("rust",))
 
     fake_cargo = tmp_path / "bin" / "cargo"
@@ -191,9 +188,6 @@ def test_lint_rustdoc_preserves_existing_rustdocflags(
     pkg_dir = tmp_path / "packages" / "core-rs"
     _make_crate(pkg_dir, crate_name="core-rs", lib_rs="pub fn ok() {}\n")
     (tmp_path / "workshop.toml").write_text(WS_CONTRACT, encoding="utf-8")
-    (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "core-rs"\n', encoding="utf-8"
-    )
     pkg = Package(pkg_dir, "packages/core-rs", "core-rs", (), extensions=("rust",))
 
     fake_cargo = tmp_path / "bin" / "cargo"
@@ -242,9 +236,6 @@ def test_build_cargo_accepts_workspace_context_without_package(
     pkg_dir = tmp_path / "packages" / "core-rs"
     _make_crate(pkg_dir, crate_name="core-rs", lib_rs="pub fn ok() {}\n")
     (tmp_path / "workshop.toml").write_text(WS_CONTRACT, encoding="utf-8")
-    (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "core-rs"\n', encoding="utf-8"
-    )
     pkg = Package(pkg_dir, "packages/core-rs", "core-rs", (), extensions=("rust",))
 
     fake_cargo = tmp_path / "bin" / "cargo"
@@ -443,10 +434,6 @@ def test_live_build_cargo_and_lint_rustdoc_catches_broken_link_and_missing_docs(
 
     (tmp_path / "workshop.toml").write_text(WS_CONTRACT, encoding="utf-8")
     core_dir = tmp_path / "packages" / "core-rs"
-    (core_dir / "workshop.toml").parent.mkdir(parents=True, exist_ok=True)
-    (core_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "core-rs"\n', encoding="utf-8"
-    )
     _make_crate(
         core_dir,
         crate_name="core-rs",

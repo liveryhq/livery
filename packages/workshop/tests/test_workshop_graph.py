@@ -38,7 +38,7 @@ def _git(cwd: Path, *args: str) -> None:
 
 def _packages(root: Path) -> None:
     """Four packages: a chain of three, and one beside it."""
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     for name, extra in (
         ("core", ""),
         ("mid", '[[depends]]\npath = "packages/core"\nkind = "build"\n'),
@@ -47,9 +47,7 @@ def _packages(root: Path) -> None:
     ):
         directory = root / "packages" / name
         directory.mkdir(parents=True)
-        (directory / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "livery-{name}"\n{extra}'
-        )
+        (directory / "workshop.toml").write_text(f'name = "livery-{name}"\n{extra}')
         (directory / "pyproject.toml").write_text(
             f'[project]\nname = "livery-{name}"\ndependencies = []\n'
         )

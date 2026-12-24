@@ -44,8 +44,7 @@ def work(seeds: Seeds) -> Path:
         pkg = repo / "packages" / name
         (pkg / "src" / name).mkdir(parents=True, exist_ok=True)
         (pkg / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "demo-{name}"\n'
-            '[categories]\nsource = ["src/**"]\n'
+            f'name = "demo-{name}"\n[categories]\nsource = ["src/**"]\n'
         )
         (pkg / "pyproject.toml").write_text(f'[project]\nname = "demo-{name}"\n')
         (pkg / "src" / name / "mod.py").write_text(f"{name} = 0\n")

@@ -83,7 +83,6 @@ def test_astro_manifest_edges_skips_empty_sibling_name(tmp_path: Path) -> None:
     )
     unnamed = root / "packages" / "unnamed"
     unnamed.mkdir(parents=True)
-    (unnamed / "workshop.toml").write_text("extensions = []\n", encoding="utf-8")
     (unnamed / "package.json").write_text(
         json.dumps({"name": "@acme/unnamed"}), encoding="utf-8"
     )

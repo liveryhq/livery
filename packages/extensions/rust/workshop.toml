@@ -1,16 +1,3 @@
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-extensions = ["python"]
-name = "livery-extensions-rust"
-description = "Rust as a language and Cargo toolchain, as an extension of the livery workshop."
-
-[coverage]
-floor = 100
-
-[docs]
-name = "workshop.extensions.rust"
-
 [toolroom]
 # Pre-warm the tools used by rust's tests in the shared store.
 requires = ["rust", "pkgconf", "cmake", "ninja", "conan"]

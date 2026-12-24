@@ -38,10 +38,6 @@ def _member(
 ) -> Package:
     directory = root / "packages" / name
     directory.mkdir(parents=True, exist_ok=True)
-    listed = ", ".join(f'"{extension}"' for extension in extensions)
-    (directory / "workshop.toml").write_text(
-        f'extensions = [{listed}]\nname = "acme-{name}"\n'
-    )
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "acme-{name}"\nversion = "0.2.0"\n'
     )
@@ -97,14 +93,14 @@ def test_unlisted_it_writes_no_cliff_toml_and_answers_no_notes(
     from livery.workshop._extensions import mount_extensions
     from livery.workshop._shipped_files import deliver, shipped_drift
 
-    root = _workspace(tmp_path / "ws", "[]")
+    root = _workspace(tmp_path / "ws", '["python"]')
     _member(root, "thing")
     monkeypatch.setattr(
         "livery.workshop._extensions.workspace_root", lambda start=None: root
     )
     state = registry.snapshot()
     try:
-        # The member lists python, so python mounts; changelog, which no
+        # python is listed, so python mounts; changelog, which no
         # list names, does not.
         with footman_registry.capture():
             assert mount_extensions(root) == ("python",)
@@ -114,7 +110,7 @@ def test_unlisted_it_writes_no_cliff_toml_and_answers_no_notes(
         # Listed, the extension answers the release-notes query with its
         # provider, and the sync writes each member's cliff.toml, which
         # the gate then keeps.
-        _workspace(root, '["changelog"]')
+        _workspace(root, '["changelog", "python"]')
         with footman_registry.capture():
             assert mount_extensions(root) == ("changelog", "python")
         assert release_notes(root) is _cliff.NOTES
@@ -374,7 +370,7 @@ def test_every_member_takes_a_cliff_toml_of_its_own_whatever_its_extensions(
 ) -> None:
     from livery.workshop._shipped_files import deliver
 
-    root = _workspace(tmp_path / "ws", '["changelog"]')
+    root = _workspace(tmp_path / "ws", '["changelog", "python"]')
     _member(root, "thing")
     _member(root, "ext", ("cmake", "conan"))
     written = deliver(root)
@@ -401,7 +397,7 @@ def test_the_remote_carries_the_api_prefix_gitlab_alone_needs(
     from livery.workshop._shipped_files import deliver
 
     forge = f'[forge]\nkind = "{kind}"\nowner = "acme-org"\nurl = "{url}"\n'
-    root = _workspace(tmp_path / "ws", '["changelog"]', forge)
+    root = _workspace(tmp_path / "ws", '["changelog", "python"]', forge)
     _member(root, "thing")
     assert "  wrote packages/thing/cliff.toml" in deliver(root)
     body = (root / "packages" / "thing" / "cliff.toml").read_text()
@@ -415,7 +411,7 @@ def test_an_entry_groups_the_package_s_commits_and_links_the_pull_request(
     from livery.extensions.changelog import _cliff
     from livery.workshop._shipped_files import deliver
 
-    root = _workspace(tmp_path / "ws", '["changelog"]')
+    root = _workspace(tmp_path / "ws", '["changelog", "python"]')
     from livery.workshop.testing import materialise_test_toolenv
 
     materialise_test_toolenv(
@@ -450,7 +446,7 @@ def test_the_first_record_creates_the_history_and_a_stranded_entry_regenerates(
 ) -> None:
     from livery.extensions.changelog import _cliff
 
-    root = _workspace(tmp_path / "ws", '["changelog"]')
+    root = _workspace(tmp_path / "ws", '["changelog", "python"]')
     from livery.workshop.testing import materialise_test_toolenv
 
     materialise_test_toolenv(
@@ -539,7 +535,7 @@ def test_git_cliff_bumps_as_the_workshop_derives(
     from livery.workshop._shipped_files import deliver
     from livery.workshop._versions import derive_version
 
-    root = _workspace(tmp_path / "ws", '["changelog"]')
+    root = _workspace(tmp_path / "ws", '["changelog", "python"]')
     from livery.workshop.testing import materialise_test_toolenv
 
     materialise_test_toolenv(
@@ -549,9 +545,8 @@ def test_git_cliff_bumps_as_the_workshop_derives(
     _member(root, "other")
     if baseline:
         contract = package.directory / "workshop.toml"
-        contract.write_text(
-            contract.read_text() + f'\n[release]\nbaseline = "{baseline}"\n'
-        )
+        existing = contract.read_text() if contract.exists() else ""
+        contract.write_text(existing + f'\n[release]\nbaseline = "{baseline}"\n')
     deliver(root)
     _repository(root)
     for tag, subject, body, where in steps:
@@ -691,7 +686,7 @@ def test_multi_root_package_uses_package_path_in_cliff_config_and_tag(
     billing_dir = root / "apps" / "billing"
     billing_dir.mkdir(parents=True)
     (billing_dir / "workshop.toml").write_text(
-        'extensions = []\nname = "acme-billing"\n', encoding="utf-8"
+        'name = "acme-billing"\n', encoding="utf-8"
     )
     written = deliver(root)
     assert "  wrote apps/billing/cliff.toml" in written

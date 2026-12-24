@@ -18,9 +18,11 @@ from workshop_extension_fakes import fake_extensions, fake_steps
 #: that starts the chosen one, read as the run phase's engine key.
 NATIVE = """\
 [extension]
+manifests = ["native.marker"]
 
 [queries]
 executables = "{package}._steps:executables"
+"package.detect" = "{package}._steps:detect"
 
 [phases.run.native]
 main = "{package}._steps:main"
@@ -32,6 +34,10 @@ def executables(package):
     return ("serve", "tool")
 
 
+def detect(root):
+    return lambda d: (d / "native.marker").is_file()
+
+
 def main(ctx):
     print("started", ctx.read("executable"), list(ctx.arguments))
     ctx.exit(3)
@@ -39,9 +45,13 @@ def main(ctx):
 
 
 #: The fixture's build extension: one step, which serves the build phase's
-#: tree side as it names no side. Both members list it.
+#: tree side as it names no side. Both members hold it.
 BUILDER = """\
 [extension]
+manifests = ["builder.marker"]
+
+[queries]
+"package.detect" = "{package}._steps:detect"
 
 [phases.build.builder]
 main = "{package}._steps:build"
@@ -54,6 +64,10 @@ BUILDER_STEPS = """\
 from pathlib import Path
 
 
+def detect(root):
+    return lambda d: (d / "builder.marker").is_file()
+
+
 def build(ctx):
     print("built", ctx.member.path)
     with (Path(ctx.root).parent / "built.txt").open("a") as record:
@@ -64,7 +78,7 @@ def build(ctx):
 def _member(root: Path, name: str, extensions: str, depends: str = "") -> Path:
     directory = root / "packages" / name
     directory.mkdir(parents=True)
-    contract = f'name = "acme-{name}"\nextensions = {extensions}\n'
+    contract = f'name = "acme-{name}"\n'
     if depends:
         contract += f'\n[[depends]]\npath = "packages/{depends}"\n'
     (directory / "workshop.toml").write_text(contract)
@@ -72,18 +86,24 @@ def _member(root: Path, name: str, extensions: str, depends: str = "") -> Path:
         f'[project]\nname = "acme-{name}"\nversion = "0.1.0"\n'
     )
     (directory / "source.txt").write_text("one\n")
+    if "acme.builder" in extensions:
+        (directory / "builder.marker").write_text("")
+    if "acme.native" in extensions:
+        (directory / "native.marker").write_text("")
     return directory
 
 
 def _workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, git: bool = True
 ) -> Path:
-    """An app listing the fixture extension, on a library it depends on."""
+    """An app holding the fixture extension, on a library it depends on."""
     root = tmp_path / "ws"
     root.mkdir()
     if git:
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    (root / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["acme.builder", "acme.native"]\n'
+    )
     _member(root, "lib", '["acme.builder"]')
     _member(root, "app", '["acme.builder", "acme.native"]', depends="lib")
     fake_extensions(tmp_path, monkeypatch, builder=BUILDER, native=NATIVE)
@@ -251,7 +271,7 @@ def test_inside_a_package_the_workspace_is_the_root_that_holds_it(
     # Without a workspace above it, a package's contract is the nearest.
     alone = tmp_path / "alone" / "packages" / "x"
     alone.mkdir(parents=True)
-    (alone / "workshop.toml").write_text('extensions = ["python"]\n')
+    (alone / "workshop.toml").write_text("")
     assert _extensions.workspace_root(alone) == alone
 
 
@@ -386,6 +406,10 @@ def test_outside_a_workspace_the_verb_refuses_and_completion_offers_nothing(
 #: steps say when they run, the second after the owner's.
 EXTRA = """\
 [extension]
+manifests = ["extra.marker"]
+
+[queries]
+"package.detect" = "{package}._steps:detect"
 
 [phases.run.setup]
 main = "{package}._steps:setup"
@@ -396,6 +420,10 @@ after = ["run.native"]
 """
 
 EXTRA_STEPS = """\
+def detect(root):
+    return lambda d: (d / "extra.marker").is_file()
+
+
 def setup(ctx):
     print("extra.setup")
 
@@ -413,10 +441,11 @@ def _with_extra(
     fake_steps(tmp_path, "builder", BUILDER_STEPS)
     fake_steps(tmp_path, "native", STEPS)
     fake_steps(tmp_path, "extra", steps)
-    app = root / "packages" / "app" / "workshop.toml"
-    app.write_text(
-        app.read_text().replace('"acme.native"]', '"acme.extra", "acme.native"]')
+    ws = root / "workshop.toml"
+    ws.write_text(
+        ws.read_text().replace('"acme.native"]', '"acme.extra", "acme.native"]')
     )
+    (root / "packages" / "app" / "extra.marker").write_text("")
     return root
 
 
@@ -491,8 +520,8 @@ def test_answers_or_a_run_phase_that_cannot_run_refuse_through_fm_run(
 ) -> None:
     # Two extensions of the app's set answer one executable.
     twice = EXTRA.replace(
-        "[phases.run.setup]",
-        '[queries]\nexecutables = "{package}._steps:executables"\n\n[phases.run.setup]',
+        "[queries]\n",
+        '[queries]\nexecutables = "{package}._steps:executables"\n',
     )
     root = _with_extra(
         tmp_path,

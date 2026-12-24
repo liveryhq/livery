@@ -1,18 +1,2 @@
-# The package contract: everything the workshop knows about this
-# package it learns here. Declare dependencies on other workspace
-# members as [[depends]] edges with a kind and a floor.
-extensions = ["python"]
-name = "livery-extensions-observatory"
-description = "Live project CI, merge queue, runner cost, and schedule health observatory extension for the livery workshop."
-
-[release]
-baseline = "0.1.0"
-
-[coverage]
-floor = 100
-
-[docs]
-name = "workshop.extensions.observatory"
-
 [ci]
 platform-neutral = true

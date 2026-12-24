@@ -23,17 +23,11 @@ def test_dependency_closure_deduplicates_diamond_and_ignores_missing_edges(
         '[workspace]\nname = "demo"\nextensions = ["python", "scikit-build-core"]\n',
     )
     _write(
-        root / "packages" / "base" / "workshop.toml",
-        'extensions = ["python"]\nname = "demo-base"\ndescription = "base"\n',
-    )
-    _write(
         root / "packages" / "mid" / "workshop.toml",
-        'extensions = ["python"]\nname = "demo-mid"\ndescription = "mid"\n\n'
         '[[depends]]\npath = "packages/base"\nkind = "runtime"\nfloor = "0.1.0"\n',
     )
     _write(
         root / "packages" / "top" / "workshop.toml",
-        'extensions = ["python"]\nname = "demo-top"\ndescription = "top"\n\n'
         '[[depends]]\npath = "packages/mid"\nkind = "runtime"\nfloor = "0.1.0"\n\n'
         '[[depends]]\npath = "packages/base"\nkind = "runtime"\nfloor = "0.1.0"\n',
     )

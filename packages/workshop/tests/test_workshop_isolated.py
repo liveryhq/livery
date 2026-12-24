@@ -218,9 +218,7 @@ def test_isolated_govern_never_imports_tasks_py_or_folds_repo_env(
         "PYTHONPATH=/nonexistent/evil\nFORGE_ADMIN_TOKEN=poisoned\n"
     )
     (root / "packages" / "evil").mkdir(parents=True)
-    (root / "packages" / "evil" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "evil-pkg"\n'
-    )
+    (root / "packages" / "evil" / "workshop.toml").write_text('name = "evil-pkg"\n')
     (root / "packages" / "evil" / "pyproject.toml").write_text(
         '[project]\nname = "evil-pkg"\nversion = "0.1.0"\n'
         '[project.entry-points."footman.plugins"]\nevil = "evil:boom"\n'
@@ -338,7 +336,7 @@ def test_isolated_publish_release_verifies_uploads_probes_and_tags_without_tasks
     pkg = root / "packages" / "core"
     pkg.mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-core"\n\n[coverage]\nfloor = 80\n'
+        'name = "livery-core"\n\n[coverage]\nfloor = 80\n'
     )
     (pkg / "pyproject.toml").write_text(
         '[project]\nname = "livery-core"\nversion = "0.1.0"\n'
@@ -685,9 +683,11 @@ def test_isolated_helpers_cover_fallbacks_and_malformed_locks(
     # missing or incomplete; allow_unlocked=True falls back to editable paths.
     unlocked = tmp_path / "unlocked"
     (unlocked / "packages" / "demo").mkdir(parents=True)
-    (unlocked / "workshop.toml").write_text("[workspace]\n", encoding="utf-8")
+    (unlocked / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python"]\n', encoding="utf-8"
+    )
     (unlocked / "packages" / "demo" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "demo-pkg"\n', encoding="utf-8"
+        'name = "demo-pkg"\n', encoding="utf-8"
     )
     (unlocked / "packages" / "demo" / "pyproject.toml").write_text(
         '[project]\nname = "demo-pkg"\nversion = "0.1.0"\n', encoding="utf-8"
@@ -760,7 +760,7 @@ def test_isolated_publish_orders_new_projects_by_fanout_and_collects_failures(
             else ""
         )
         (pkg / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "iso-{member}"\n{depends}',
+            f'name = "iso-{member}"\n{depends}',
             encoding="utf-8",
         )
         (pkg / "pyproject.toml").write_text(

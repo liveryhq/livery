@@ -169,7 +169,7 @@ def _setup_consumer_workspace(tmp_path: Path) -> tuple[Path, Package]:
     geom_dir = root / "packages" / "geometry"
     geom_dir.mkdir(parents=True)
     (geom_dir / "workshop.toml").write_text(
-        'name = "acme-geometry"\nextensions = ["cmake", "conan"]\n',
+        "",
         encoding="utf-8",
     )
     (geom_dir / "conanfile.py").write_text(
@@ -179,7 +179,6 @@ def _setup_consumer_workspace(tmp_path: Path) -> tuple[Path, Package]:
     crate_dir = root / "packages" / "bridge-rs"
     (crate_dir / "src").mkdir(parents=True)
     (crate_dir / "workshop.toml").write_text(
-        'name = "bridge-rs"\nextensions = ["rust", "conan"]\n'
         '[[depends]]\npath = "packages/geometry"\nkind = "build"\nfloor = "0.1.0"\n',
         encoding="utf-8",
     )
@@ -194,19 +193,13 @@ def _setup_consumer_workspace(tmp_path: Path) -> tuple[Path, Package]:
     # Empty Rust+Conan package (no conanfile.py) and Rust+Conan package with reference
     plain_dir = root / "packages" / "plain-rs"
     plain_dir.mkdir(parents=True)
-    (plain_dir / "workshop.toml").write_text(
-        'name = "plain-rs"\nextensions = ["rust"]\n', encoding="utf-8"
-    )
+    (plain_dir / "workshop.toml").write_text("", encoding="utf-8")
     no_recipe_dir = root / "packages" / "no-recipe-rs"
     no_recipe_dir.mkdir(parents=True)
-    (no_recipe_dir / "workshop.toml").write_text(
-        'name = "no-recipe-rs"\nextensions = ["rust", "conan"]\n', encoding="utf-8"
-    )
+    (no_recipe_dir / "workshop.toml").write_text("", encoding="utf-8")
     c_lib_dir = root / "packages" / "c-lib-rs"
     c_lib_dir.mkdir(parents=True)
-    (c_lib_dir / "workshop.toml").write_text(
-        'name = "c-lib-rs"\nextensions = ["rust", "conan"]\n', encoding="utf-8"
-    )
+    (c_lib_dir / "workshop.toml").write_text("", encoding="utf-8")
     (c_lib_dir / "conanfile.py").write_text(
         'name = "c-lib-rs"\nversion = "0.1.0"\n'
         'requires = ("acme-geometry/[^0.1.0]",)\n',
@@ -214,9 +207,7 @@ def _setup_consumer_workspace(tmp_path: Path) -> tuple[Path, Package]:
     )
     empty_req_dir = root / "packages" / "empty-req-rs"
     empty_req_dir.mkdir(parents=True)
-    (empty_req_dir / "workshop.toml").write_text(
-        'name = "empty-req-rs"\nextensions = ["rust", "conan"]\n', encoding="utf-8"
-    )
+    (empty_req_dir / "workshop.toml").write_text("", encoding="utf-8")
     (empty_req_dir / "conanfile.py").write_text("requires = ()\n", encoding="utf-8")
 
     (pkg,) = [p for p in discover_packages(root) if p.name == "bridge-rs"]
@@ -657,8 +648,9 @@ def test_live_rust_library_calls_cpp_package_stdlib_function_via_conan(
 
     # Wire packages/bridge-rs with ["conan", "rust"]; conanfile.py owns the edge.
     bridge_dir = root / "packages" / "bridge-rs"
+    (bridge_dir / "conanfile.py").write_text("requires = ()\n", encoding="utf-8")
     (bridge_dir / "workshop.toml").write_text(
-        'extensions = ["conan", "rust"]\nname = "demo-bridge-rs"\n',
+        "",
         encoding="utf-8",
     )
     pkgs = {p.path: p for p in discover_packages(root)}
@@ -885,14 +877,13 @@ def test_rust_c_library_scaffolds_and_stamps_harmoniously(
 
     # Wire ffi-rs -> core-rs and bridge-rs (rust+conan consumer) -> ffi-rs.
     (ffi_dir / "workshop.toml").write_text(
-        'extensions = ["rust", "conan"]\nname = "demo-ffi-rs"\n\n'
-        '[[depends]]\npath = "packages/core-rs"\nkind = "runtime"\nfloor = "0.1.0"\n',
+        '\n[[depends]]\npath = "packages/core-rs"\nkind = "runtime"\nfloor = "0.1.0"\n',
         encoding="utf-8",
     )
     bridge_dir = root / "packages" / "bridge-rs"
+    (bridge_dir / "conanfile.py").write_text("requires = ()\n", encoding="utf-8")
     (bridge_dir / "workshop.toml").write_text(
-        'extensions = ["rust", "conan"]\nname = "demo-bridge-rs"\n\n'
-        '[[depends]]\npath = "packages/ffi-rs"\nkind = "build"\nfloor = "0.1.0"\n',
+        '\n[[depends]]\npath = "packages/ffi-rs"\nkind = "build"\nfloor = "0.1.0"\n',
         encoding="utf-8",
     )
     pkgs = {p.path: p for p in discover_packages(root)}
@@ -1101,7 +1092,7 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
 
     app_dir = root / "packages" / "app-cpp"
     (app_dir / "workshop.toml").write_text(
-        'extensions = ["cmake", "conan"]\nname = "demo-app-cpp"\n',
+        "",
         encoding="utf-8",
     )
     (app_dir / "src" / "app_cpp.cpp").write_text(

@@ -65,7 +65,7 @@ def registered() -> Iterator[None]:
         registry.restore(state)
 
 
-def _workspace(root: Path, extensions: str = '["pytest"]') -> None:
+def _workspace(root: Path, extensions: str = '["pytest", "python"]') -> None:
     """Write *root*'s contract listing *extensions*, a TOML list as written."""
     (root / "workshop.toml").write_text(CONTRACT + f"extensions = {extensions}\n")
 
@@ -84,8 +84,8 @@ def _member(
     directory = root / "packages" / name
     (directory / "tests").mkdir(parents=True)
     (directory / "docs" / "examples").mkdir(parents=True)
-    listed = ", ".join(f'"{extension}"' for extension in extensions)
-    (directory / "workshop.toml").write_text(f"extensions = [{listed}]\n")
+    if "python" in extensions:
+        (directory / "pyproject.toml").write_text(f'[project]\nname = "acme-{name}"\n')
     options: tuple[tuple[str, tuple[tuple[str, object], ...]], ...] = ()
     if serial:
         options = (("phases.test.pytest", (("parallel", False),)),)
@@ -535,17 +535,18 @@ def test_a_root_listing_no_python_runs_no_suite_of_its_own_tests_and_says_why(
     registered: None,
 ) -> None:
     calls = _watch(monkeypatch)
-    # The root lists pytest alone, and its own tests hold the root's set.
-    _workspace(tmp_path)
+    # The root lists pytest alone: without python in [workspace] extensions,
+    # nothing answers python.test.runner so no suite runs.
+    _workspace(tmp_path, '["pytest"]')
     one = _member(tmp_path, "one")
     (tmp_path / "tests").mkdir()
     step = registry.step_for("test.pytest")
     step.run(PhaseContext(root=tmp_path, packages=(one,)))
-    assert [_paths(call) for call in calls] == [("packages/one",)]
+    assert calls == []
     assert (
-        "  test.pytest: tests skips (the root's set holds no python; list it in"
-        " [workspace] extensions to run them)\n"
-    ) in capsys.readouterr().out
+        "  test.pytest: runs nothing; nothing answers python.test.runner"
+        in capsys.readouterr().out
+    )
     # Once the root lists python, its own tests run beside the member's.
     _workspace(tmp_path, '["pytest", "python"]')
     step.run(PhaseContext(root=tmp_path, packages=(one,)))
@@ -655,9 +656,12 @@ def test_the_suites_run_measured_while_pytest_measures_for_coverage(
     # The fallbacks first: coverage unlisted, and listed with pytest's
     # contribution taken off its entry; then pytest measures for it.
     for extensions, measured in (
-        ('["pytest"]', False),
-        ('[{ name = "pytest", without = ["coverage"] }, "coverage"]', False),
-        ('["pytest", "coverage"]', True),
+        ('["pytest", "python"]', False),
+        (
+            '[{ name = "pytest", without = ["coverage"] }, "coverage", "python"]',
+            False,
+        ),
+        ('["pytest", "coverage", "python"]', True),
     ):
         (tmp_path / "workshop.toml").write_text(
             CONTRACT + f"extensions = {extensions}\n"
@@ -1429,9 +1433,8 @@ def _plugin_workspace(root: Path, listed: str) -> None:
     ):
         directory = root / "packages" / name
         (directory / "src" / "acme" / name).mkdir(parents=True)
-        (directory / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{name}"\n{extra}'
-        )
+        if extra:
+            (directory / "workshop.toml").write_text(extra)
         plugins = (
             '\n[project.entry-points.pytest11]\nhost = "acme.host._plugin"\n'
             if name == "host"
@@ -1465,7 +1468,7 @@ def test_listed_a_change_to_a_plugin_module_reaches_every_python_member(
     from livery.workshop import discover_packages
     from livery.workshop._graph import affected_from_paths
 
-    _plugin_workspace(tmp_path, '["pytest"]')
+    _plugin_workspace(tmp_path, '["pytest", "python"]')
     packages = discover_packages(tmp_path)
     # A module pytest does not load reaches its package's dependents.
     scope = affected_from_paths(
@@ -1500,9 +1503,6 @@ def _targeting_workspace(root: Path) -> Path:
         directory = root / "packages" / name
         (directory / "src" / "acme" / name).mkdir(parents=True)
         (directory / "tests" / "sub").mkdir(parents=True)
-        (directory / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{name}"\n'
-        )
         (directory / "pyproject.toml").write_text(
             f'[project]\nname = "acme-{name}"\ndependencies = []\n'
         )

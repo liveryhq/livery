@@ -60,7 +60,7 @@ def _seed(base: Path) -> None:
     _git(origin, "init", "--bare", "--initial-branch=main")
     root = base / "ws"
     _git(base, "clone", str(origin), "ws")
-    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     member(root, "core")
     member(root, "tool", floor_on="core")
     _git(root, "add", "-A")
@@ -145,11 +145,7 @@ def test_floors_rise_within_the_set_through_the_stamp_phase(
     # python's stamp step raises the requirement, the base the edge.
     pyproject = (tool / "pyproject.toml").read_text()
     assert '"livery-core>=0.3.0,<0.4.0a0"' in pyproject
-    assert 'floor = "0.3.0"' in (tool / "workshop.toml").read_text()
-    assert sorted(changed) == [
-        "packages/tool/pyproject.toml",
-        "packages/tool/workshop.toml",
-    ]
+    assert sorted(changed) == ["packages/tool/pyproject.toml"]
     # The phase ran at the version each member declares: the release's
     # own stamp writes the new one.
     assert 'version = "0.2.0"' in pyproject
@@ -391,7 +387,11 @@ def test_rollback_restores_exactly_what_prepare_writes(
         for path in [
             member.directory / "CHANGELOG.md",
             member.directory / "pyproject.toml",
-            member.directory / "workshop.toml",
+            *(
+                [member.directory / "workshop.toml"]
+                if (member.directory / "workshop.toml").is_file()
+                else []
+            ),
         ]
     }
     from livery.extensions.workflow._release import prepare_release
@@ -475,9 +475,11 @@ def test_the_legs_follow_release_prove_package_over_workspace(
     assert ran == ["floor", "latest"]
     assert "[release] prove in" not in capsys.readouterr().out
     contract = core.directory / "workshop.toml"
-    package_text = contract.read_text()
+    package_text = contract.read_text() if contract.is_file() else ""
     # The workspace lists the lock's resolution for every member.
-    (root / "workshop.toml").write_text('[workspace]\n\n[release]\nprove = ["head"]\n')
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python"]\n\n[release]\nprove = ["head"]\n'
+    )
     assert proved_resolutions(root, core) == (("head",), "workshop.toml")
     ran.clear()
     validate_member(root, MemberPlan(core, "0.3.0"), ())
@@ -1333,12 +1335,10 @@ def test_all_unreleased_and_keep_going_cli_validation(
     # neither should be picked up by --all-unreleased or releasable_members.
     member(root, "internal")
     internal_contract = root / "packages" / "internal" / "workshop.toml"
-    internal_contract.write_text(
-        internal_contract.read_text() + "\n[release]\npublish = false\n"
-    )
+    internal_contract.write_text("[release]\npublish = false\n")
     site_dir = root / "packages" / "site"
     site_dir.mkdir(parents=True)
-    (site_dir / "workshop.toml").write_text('extensions = []\nname = "livery-site"\n')
+    (site_dir / "workshop.toml").write_text('name = "livery-site"\n')
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "chore: add internal and site")
 
@@ -1524,9 +1524,7 @@ def test_publish_false_sibling_cotagged_when_dependent_releases(
 
     _fake, root = workspace
     sib = root / "packages" / "core"
-    (sib / "workshop.toml").write_text(
-        (sib / "workshop.toml").read_text() + "\n[release]\npublish = false\n"
-    )
+    (sib / "workshop.toml").write_text("[release]\npublish = false\n")
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "chore: make core publish = false")
     _grow(root, "core", "feat: core bundled change (#1)")

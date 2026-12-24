@@ -396,11 +396,15 @@ def test_the_listed_templates_are_the_bases_and_the_installed_sets(
     # astro-site, cmake adds cmake-package, and scikit-build-core adds its
     # module and library presets.
     _workspace_lists(
-        root, "astro", "cmake", "maturin", "python", "rust", "scikit-build-core"
+        root,
+        "astro",
+        "cmake",
+        "maturin",
+        "nanobind",
+        "python",
+        "rust",
+        "scikit-build-core",
     )
-    member = root / "packages" / "ext"
-    member.mkdir(parents=True)
-    (member / "workshop.toml").write_text('extensions = ["nanobind"]\n', "utf-8")
     assert list(installed_templates(root)) == list(AVAILABLE)
     # Outside a workspace, the base's alone.
     assert list(installed_templates(tmp_path)) == ["workshop-extension"]

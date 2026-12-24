@@ -22,15 +22,16 @@ SHAPES_PY = f"{SOURCES}/shapes.py"
 CATEGORIES = ("exc", "mis", "par", "run", "exc2", "mis2", "par2", "run2")
 
 
-def _workspace(root: Path, listed: str = '["docs", "pytest", "coverage"]') -> Path:
+def _workspace(
+    root: Path, listed: str = '["docs", "pytest", "coverage", "python"]'
+) -> Path:
     """A workspace listing *listed*; its member ``core`` declares an htmlcov report."""
     root.mkdir(parents=True, exist_ok=True)
     (root / "workshop.toml").write_text(f"[workspace]\nextensions = {listed}\n")
     core = root / "packages" / "core"
     core.mkdir(parents=True, exist_ok=True)
     (core / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-core"\n\n[docs]\n'
-        'coverage = [{ label = "Python", path = "htmlcov" }]\n'
+        '[docs]\ncoverage = [{ label = "Python", path = "htmlcov" }]\n'
     )
     (core / "pyproject.toml").write_text('[project]\nname = "acme-core"\n')
     return root

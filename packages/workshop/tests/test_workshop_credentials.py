@@ -658,7 +658,7 @@ def test_non_python_registry_routes_token_into_publish_env_and_omits_pypi_token(
     ensure_example_registries("conan")
     root = _workspace(
         tmp_path / "cpp-only",
-        "[workspace]\nextensions = []\n\n"
+        '[workspace]\nextensions = ["conan"]\n\n'
         '[forge]\nkind = "github"\nowner = "acme"\n\n'
         '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n\n'
         '[[registries.conan]]\nurl = "https://conan.example"\n'
@@ -666,8 +666,11 @@ def test_non_python_registry_routes_token_into_publish_env_and_omits_pypi_token(
     )
     pkg = root / "packages" / "native-lib"
     pkg.mkdir(parents=True)
-    (pkg / "workshop.toml").write_text(
-        'name = "acme-native-lib"\nextensions = ["conan"]\n', encoding="utf-8"
+    (pkg / "workshop.toml").write_text('name = "acme-native-lib"\n', encoding="utf-8")
+    (pkg / "conanfile.py").write_text(
+        "from conan import ConanFile\n"
+        'class NativeLib(ConanFile):\n    name = "acme-native-lib"\n',
+        encoding="utf-8",
     )
 
     creds = {c.name: c for c in all_credentials(root)}

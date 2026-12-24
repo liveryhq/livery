@@ -23,9 +23,7 @@ def _workspace(root: Path, *packages: str) -> None:
     for name in packages:
         package = root / "packages" / name
         (package / "tests").mkdir(parents=True)
-        (package / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "{name}"\n'
-        )
+        (package / "workshop.toml").write_text(f'name = "{name}"\n')
 
 
 def test_the_plugin_rides_the_entry_point() -> None:
@@ -118,7 +116,7 @@ def test_grouped_and_multi_root_helper_prefixes_and_collisions(tmp_path: Path) -
     tests = grouped / "packages" / "extensions" / "ruff" / "tests"
     tests.mkdir(parents=True)
     (grouped / "packages" / "extensions" / "ruff" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-extensions-ruff"\n'
+        'name = "livery-extensions-ruff"\n'
     )
     (tests / "ruff_seeds.py").write_text("")
     (tests / "extensions_ruff_ok.py").write_text("")
@@ -135,7 +133,7 @@ def test_grouped_and_multi_root_helper_prefixes_and_collisions(tmp_path: Path) -
     for rel in ("apps/auth", "libs/auth"):
         pkg = multi / rel
         (pkg / "tests").mkdir(parents=True)
-        (pkg / "workshop.toml").write_text(f'extensions = ["python"]\nname = "{rel}"\n')
+        (pkg / "workshop.toml").write_text(f'name = "{rel}"\n')
         (pkg / "tests" / "auth_helper.py").write_text("VALUE = 1\n")
     assert offenders(multi) == [
         (multi / "apps/auth/tests/auth_helper.py", "apps_auth_auth_helper.py"),
@@ -156,9 +154,7 @@ def test_grouped_and_multi_root_helper_prefixes_and_collisions(tmp_path: Path) -
         pkg = collide / "packages" / rel
         pkg.mkdir(parents=True)
         if rel != "nocontract":
-            (pkg / "workshop.toml").write_text(
-                f'extensions = ["python"]\nname = "{rel}"\n'
-            )
+            (pkg / "workshop.toml").write_text(f'name = "{rel}"\n')
         if rel != "notests":
             (pkg / "tests").mkdir()
     (collide / "packages" / "a-b" / "tests" / "a_b_shared.py").write_text("")
@@ -329,7 +325,7 @@ def test_dynamic_sys_path_resolves_package_and_dependency_helpers(
         "VALUE = 42\n"
     )
     (pytester.path / "packages" / "consumer" / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "consumer"\n\n'
+        'name = "consumer"\n\n'
         '[[depends]]\npath = "packages/base"\nkind = "runtime"\nfloor = "0.1.0"\n'
     )
     (
@@ -427,7 +423,7 @@ def test_layout_scoping_and_dependency_closure_edge_cases(tmp_path: Path) -> Non
     # malformed TOML, non-list depends, non-dict edge, invalid path, valid edge,
     # and missing dep directory.
     (pkg_a / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "a"\n'
+        'name = "a"\n'
         'depends = ["not-a-dict", {path = 123}, {path = "packages/missing"}, '
         '{path = "packages/b"}]\n',
         encoding="utf-8",
@@ -630,12 +626,12 @@ def test_layout_observer_precomputed_and_fallback_edge_cases(
     syn_b = (tmp_path / "packages" / "syn_b").resolve()
     outside = (tmp_path.parent / f"{tmp_path.name}_ext_out").resolve()
     outside.mkdir(exist_ok=True)
-    (syn_a / "workshop.toml").write_text('extensions = ["python"]\n', encoding="utf-8")
+    (syn_a / "workshop.toml").write_text("", encoding="utf-8")
     (syn_a / "pyproject.toml").write_text(
         '[build-system]\nrequires = ["unknown>=1.0"]\n[project]\nname = "syn-a"\n',
         encoding="utf-8",
     )
-    (syn_b / "workshop.toml").write_text('extensions = ["python"]\n', encoding="utf-8")
+    (syn_b / "workshop.toml").write_text("", encoding="utf-8")
     (syn_b / "pyproject.toml").write_text('[project]\nname = ""\n', encoding="utf-8")
     monkeypatch.setattr(
         _layout, "_raw_discovered_package_dirs", lambda _r: (outside, syn_a, syn_b)

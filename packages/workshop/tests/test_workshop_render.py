@@ -558,14 +558,24 @@ def test_wheel_platforms_render_the_wheels_job_before_the_wave(
     tmp_path: Path,
 ) -> None:
     root = _root(tmp_path, "github")
+    root_toml = root / "workshop.toml"
+    root_toml.write_text(
+        root_toml.read_text().replace("extensions = []", 'extensions = ["nanobind"]')
+    )
     member = root / "packages" / "native"
     (member / "src").mkdir(parents=True)
     (member / "workshop.toml").write_text(
-        'name = "acme-native"\nextensions = ["nanobind"]\n\n'
+        'name = "acme-native"\n\n'
         "[nanobind]\n"
         'wheel-platforms = ["ubuntu-latest", "macos-latest"]\n'
     )
-    (member / "pyproject.toml").write_text('[project]\nname = "acme-native"\n')
+    (member / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["scikit-build-core>=0.10", "nanobind>=2.5"]\n'
+        'build-backend = "scikit_build_core.build"\n\n'
+        '[project]\nname = "acme-native"\n'
+    )
+    (member / "CMakeLists.txt").write_text("project(native)\n")
     text = generate(root)[".github/workflows/release.yml"]
     jobs = _doc(text)["jobs"]
     assert list(jobs) == ["build", "wheels", "publish", "receipts"]
@@ -947,7 +957,7 @@ def test_sharded_workspace_with_affected_legs_and_selection_off_renders_dynamic_
         "def test_ok(): pass\n", encoding="utf-8"
     )
     (pkg / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.1.0"\n')
-    (pkg / "workshop.toml").write_text('name = "demo"\nextensions = []\n')
+    (pkg / "workshop.toml").write_text('name = "demo"\n')
 
     jobs = _doc(generate(root)[".github/workflows/ci.yml"])["jobs"]
     assert "plan" in jobs

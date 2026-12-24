@@ -39,7 +39,7 @@ def _make_routed_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
     (work / "workshop.toml").write_text(
         "[workspace]\n"
         'name = "demo"\n'
-        "extensions = []\n\n"
+        'extensions = ["python"]\n\n'
         "[ci]\n"
         'runners = ["linux"]\n'
         'optional-runners = ["linux-gpu"]\n'
@@ -59,10 +59,8 @@ def _make_routed_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
         pkg = work / "packages" / name
         (pkg / "src").mkdir(parents=True)
         (pkg / "tests").mkdir(parents=True)
-        (pkg / "workshop.toml").write_text(
-            f'name = "demo-{name}"\nextensions = ["python"]\n{extra}',
-            encoding="utf-8",
-        )
+        if extra:
+            (pkg / "workshop.toml").write_text(extra, encoding="utf-8")
         (pkg / "pyproject.toml").write_text(
             f'[project]\nname = "demo-{name}"\nversion = "0.1.0"\n',
             encoding="utf-8",
@@ -309,7 +307,7 @@ def _make_test_routes_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
     (work / "workshop.toml").write_text(
         "[workspace]\n"
         'name = "demo"\n'
-        'extensions = ["pytest"]\n\n'
+        'extensions = ["pytest", "python"]\n\n'
         "[ci]\n"
         'runners = ["linux", "macos"]\n'
         'optional-runners = ["linux-gpu"]\n'
@@ -324,9 +322,10 @@ def _make_test_routes_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
     (ml / "src").mkdir(parents=True)
     (ml / "tests" / "gpu").mkdir(parents=True)
     (ml / "tests" / "coreml").mkdir(parents=True)
+    (ml / "pyproject.toml").write_text(
+        '[project]\nname = "demo-ml"\n', encoding="utf-8"
+    )
     (ml / "workshop.toml").write_text(
-        'name = "demo-ml"\n'
-        'extensions = ["python"]\n'
         "[tests]\n"
         'selection = "on"\n\n'
         "[[ci.test-routes]]\n"
@@ -586,7 +585,7 @@ def test_combine_union_platform_neutral_multi_os_pr_and_degraded_failover(
     (work / "workshop.toml").write_text(
         "[workspace]\n"
         'name = "demo"\n'
-        "extensions = []\n\n"
+        'extensions = ["python"]\n\n'
         "[ci]\n"
         'runners = ["ubuntu-latest", "macos-latest", "windows-latest"]\n'
         'python-versions = ["3.14"]\n',
@@ -603,10 +602,8 @@ def test_combine_union_platform_neutral_multi_os_pr_and_degraded_failover(
         pkg = work / "packages" / name
         (pkg / "src").mkdir(parents=True)
         (pkg / "tests").mkdir(parents=True)
-        (pkg / "workshop.toml").write_text(
-            f'name = "demo-{name}"\nextensions = ["python"]\n{extra}',
-            encoding="utf-8",
-        )
+        if extra:
+            (pkg / "workshop.toml").write_text(extra, encoding="utf-8")
         (pkg / "pyproject.toml").write_text(
             f'[project]\nname = "demo-{name}"\nversion = "0.1.0"\n',
             encoding="utf-8",

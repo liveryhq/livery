@@ -1,16 +1,3 @@
-# The package contract: everything the workshop knows about this
-# package it learns here. Dependencies on other workspace members live
-# in pyproject.toml.
-extensions = ["python"]
-name = "livery-extensions-maturin"
-description = "Python extension modules written in Rust with PyO3 and maturin, as an extension of the livery workshop."
-
-[coverage]
-floor = 100
-
-[docs]
-name = "workshop.extensions.maturin"
-
 [toolroom]
 # Pre-warm the tools used by maturin's tests in the shared store.
 requires = ["rust", "abi3audit", "llvm_tools"]

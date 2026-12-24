@@ -23,7 +23,7 @@ def test_record_package_verdicts_attributes_red_green_and_skipped(
         pkg_dir = tmp_path / "packages" / name
         (pkg_dir / "tests").mkdir(parents=True)
         (pkg_dir / "workshop.toml").write_text(
-            f'name = "demo-{name}"\nextensions = []\n', encoding="utf-8"
+            f'name = "demo-{name}"\n', encoding="utf-8"
         )
     (tmp_path / "tests").mkdir()
 

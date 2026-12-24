@@ -90,15 +90,13 @@ def _make_workspace(tmp_path: Path, *, with_native: bool = True) -> Path:
     # Shared C++ headers + CMake library (python-cmake-library pattern)
     _write(
         root / "packages" / "native-lib" / "workshop.toml",
-        'extensions = ["scikit-build-core"]\n'
-        'name = "demo-native-lib"\n'
-        'description = "Shared native headers"\n\n'
-        "[scikit-build-core]\n"
-        'kind = "library"\n',
+        '[scikit-build-core]\nkind = "library"\n',
     )
     _write(
         root / "packages" / "native-lib" / "pyproject.toml",
-        '[project]\nname = "demo-native-lib"\nversion = "0.1.0"\n',
+        '[project]\nname = "demo-native-lib"\nversion = "0.1.0"\n'
+        '[build-system]\nrequires = ["scikit-build-core"]\n'
+        'build-backend = "scikit_build_core.build"\n',
     )
     _write(
         root
@@ -132,9 +130,6 @@ def _make_workspace(tmp_path: Path, *, with_native: bool = True) -> Path:
     if with_native:
         _write(
             root / "packages" / "my-ext" / "workshop.toml",
-            'extensions = ["scikit-build-core"]\n'
-            'name = "demo-my-ext"\n'
-            'description = "Compiled extension"\n\n'
             "[[depends]]\n"
             'path = "packages/native-lib"\n'
             'kind = "runtime"\n'
@@ -144,7 +139,9 @@ def _make_workspace(tmp_path: Path, *, with_native: bool = True) -> Path:
         )
         _write(
             root / "packages" / "my-ext" / "pyproject.toml",
-            '[project]\nname = "demo-my-ext"\nversion = "0.1.0"\n',
+            '[project]\nname = "demo-my-ext"\nversion = "0.1.0"\n'
+            '[build-system]\nrequires = ["scikit-build-core"]\n'
+            'build-backend = "scikit_build_core.build"\n',
         )
         _write(
             root / "packages" / "my-ext" / "CMakeLists.txt",
@@ -166,9 +163,6 @@ def _make_workspace(tmp_path: Path, *, with_native: bool = True) -> Path:
         # Downstream pure-Python package depending on my-ext
         _write(
             root / "packages" / "app" / "workshop.toml",
-            'extensions = ["python"]\n'
-            'name = "demo-app"\n'
-            'description = "App using native ext"\n\n'
             "[[depends]]\n"
             'path = "packages/my-ext"\n'
             'kind = "runtime"\n'
@@ -179,12 +173,6 @@ def _make_workspace(tmp_path: Path, *, with_native: bool = True) -> Path:
             '[project]\nname = "demo-app"\nversion = "0.1.0"\n',
         )
 
-    _write(
-        root / "packages" / "unrelated" / "workshop.toml",
-        'extensions = ["python"]\n'
-        'name = "demo-unrelated"\n'
-        'description = "Pure python"\n',
-    )
     _write(
         root / "packages" / "unrelated" / "pyproject.toml",
         '[project]\nname = "demo-unrelated"\nversion = "0.1.0"\n',
@@ -291,8 +279,7 @@ def test_contract_validation_refusals_and_host_builder(
             # Non-module declaring wheel-platforms refuses.
             unrelated_toml = root / "packages" / "unrelated" / "workshop.toml"
             unrelated_toml.write_text(
-                unrelated_toml.read_text("utf-8")
-                + '\n[scikit-build-core]\nwheel-platforms = ["ubuntu-latest"]\n',
+                '[scikit-build-core]\nwheel-platforms = ["ubuntu-latest"]\n',
                 encoding="utf-8",
             )
             with pytest.raises(Failed, match="builds no scikit-build-core module"):
@@ -302,29 +289,24 @@ def test_contract_validation_refusals_and_host_builder(
             bad = root / "packages" / "bad-ext" / "workshop.toml"
             _write(
                 root / "packages" / "bad-ext" / "pyproject.toml",
-                '[project]\nname = "bad-ext"\nversion = "0.1.0"\n',
+                '[project]\nname = "bad-ext"\nversion = "0.1.0"\n'
+                '[build-system]\nrequires = ["scikit-build-core"]\n'
+                'build-backend = "scikit_build_core.build"\n',
             )
             _write(
                 bad,
-                'extensions = ["scikit-build-core"]\nname = "bad-ext"\n'
-                'description = "x"\n[scikit-build-core]\nkind = "bogus"\n',
+                '[scikit-build-core]\nkind = "bogus"\n',
             )
             with pytest.raises(Failed, match="takes one of module, library"):
                 _ci.declared_kind(_by_path(root)["packages/bad-ext"])
             # Missing wheel-platforms on a scikit-build-core member refuses.
-            _write(
-                bad,
-                'extensions = ["scikit-build-core"]\nname = "bad-ext"\n'
-                'description = "x"\n',
-            )
+            bad.unlink()
             with pytest.raises(Failed, match="wheel-platforms is missing"):
                 _ci.declared_wheel_platforms(_by_path(root)["packages/bad-ext"])
 
             # Empty wheel-platforms refuses.
             _write(
                 bad,
-                'extensions = ["scikit-build-core"]\nname = "bad-ext"\n'
-                'description = "x"\n'
                 "[scikit-build-core]\nwheel-platforms = []\n",
             )
             with pytest.raises(Failed, match="non-empty list"):
@@ -333,8 +315,6 @@ def test_contract_validation_refusals_and_host_builder(
             # Blank runner label refuses.
             _write(
                 bad,
-                'extensions = ["scikit-build-core"]\nname = "bad-ext"\n'
-                'description = "x"\n'
                 '[scikit-build-core]\nwheel-platforms = ["  "]\n',
             )
             with pytest.raises(Failed, match="is not a runner label"):
@@ -343,8 +323,6 @@ def test_contract_validation_refusals_and_host_builder(
             # Valid host builder + allow-pure-fallback, plus invalid builder refusal.
             _write(
                 bad,
-                'extensions = ["scikit-build-core"]\nname = "bad-ext"\n'
-                'description = "x"\n'
                 '[scikit-build-core]\nwheel-platforms = ["ubuntu-latest"]\n'
                 'wheel-builder = "host"\nallow-pure-fallback = true\n',
             )
@@ -354,8 +332,6 @@ def test_contract_validation_refusals_and_host_builder(
 
             _write(
                 bad,
-                'extensions = ["scikit-build-core"]\nname = "bad-ext"\n'
-                'description = "x"\n'
                 '[scikit-build-core]\nwheel-platforms = ["ubuntu-latest"]\n'
                 'wheel-builder = "bogus"\n',
             )

@@ -64,14 +64,10 @@ def _build_workspace(
         src_dir.mkdir(parents=True, exist_ok=True)
         tests_dir.mkdir(parents=True, exist_ok=True)
         if broken_index == idx:
-            contract_text = 'name = "broken\nextensions = ["python"]\n'
+            contract_text = 'name = "broken\n'
         else:
             extra_owner = '\n[owners]\nusers = ["bob"]\n' if idx % 10 == 0 else ""
-            contract_text = (
-                f'name = "sparse-demo-{idx:02d}"\n'
-                'extensions = ["python"]\n'
-                f"{extra_owner}"
-            )
+            contract_text = extra_owner.lstrip("\n")
         (pkg_dir / "workshop.toml").write_text(contract_text, encoding="utf-8")
         dep_line = '"sparse-demo-00>=0.1.0,<0.2.0a0"' if idx == 1 else ""
         (pkg_dir / "pyproject.toml").write_text(

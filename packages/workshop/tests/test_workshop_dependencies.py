@@ -144,9 +144,7 @@ def test_uv_exclude_newer_allow_discovers_member_requirements_via_python_extensi
     )
     pkg = tmp_path / "packages" / "app"
     pkg.mkdir(parents=True)
-    (pkg / "workshop.toml").write_text(
-        'name = "demo-app"\nextensions = ["python"]\n', encoding="utf-8"
-    )
+    (pkg / "workshop.toml").write_text('name = "demo-app"\n', encoding="utf-8")
     (pkg / "pyproject.toml").write_text(
         '[project]\nname = "demo-app"\nversion = "0.0.1"\n'
         'requires-python = ">=3.11"\n'

@@ -58,7 +58,7 @@ def restored_steps():
 # The refusals first.
 
 
-def test_a_requirement_joins_the_package_set_whatever_it_declares(
+def test_a_requirement_joins_the_root_set_whatever_it_declares(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     site = (
@@ -75,16 +75,14 @@ def test_a_requirement_joins_the_package_set_whatever_it_declares(
         runner='[extension]\nrequires = ["acme.python"]\n',
         python=_composing("python"),
     )
-    root_contract(tmp_path, '["acme.runner"]')
-    package_contract(tmp_path, "core", '["acme.native"]')
+    root_contract(tmp_path, '["acme.runner", "acme.native"]')
     # The refusal first: a requirement nothing installed declares.
     assert _extensions.closure_problems(tmp_path) == [
-        "packages/core: acme.native requires acme.absent, which no installed"
+        "[workspace] extensions: acme.native requires acme.absent, which no installed"
         " distribution declares in workshop.extensions; install it",
     ]
-    # A package's set holds acme.site, which composes nothing in a package,
-    # whatever it declares, and the root's set holds acme.python, which
-    # acme.runner requires: no list names either, and no fix adds one.
+    # The root's set holds acme.site and acme.python through requires; no
+    # fix adds either to [workspace] extensions.
     assert _extensions.write_extensions(tmp_path) == []
     assert _extensions.installed_set(tmp_path) == (
         "acme.absent",
@@ -93,14 +91,6 @@ def test_a_requirement_joins_the_package_set_whatever_it_declares(
         "acme.site",
         "acme.native",
     )
-    # A root entry's requirement a package's set holds needs no entry.
-    root_contract(tmp_path, '["acme.runner"]')
-    package_contract(tmp_path, "app", '["acme.python"]')
-    assert _extensions.closure_problems(tmp_path) == [
-        "packages/core: acme.native requires acme.absent, which no installed"
-        " distribution declares in workshop.extensions; install it",
-    ]
-    assert _extensions.write_extensions(tmp_path) == []
     # The set is the list and what it requires, whatever each declares.
     lookup = _lookup(
         _declared("nanobind", requires=("python", "site")),
@@ -130,18 +120,16 @@ def test_an_order_with_no_start_refuses_naming_its_cycle(
         "the extensions' declared order has no start: a before b before a;"
         " remove one requires among them"
     )
-    # `layering.graph` names it per package, and never twice: a set is
-    # closed under requires, so a package listing one member holds both.
+    # `layering.graph` names it for [workspace] extensions.
     fake_extensions(
         tmp_path,
         monkeypatch,
         a=PACKAGE + 'requires = ["acme.b"]\n',
         b=PACKAGE + 'requires = ["acme.a"]\n',
     )
-    root_contract(tmp_path, "[]")
-    package_contract(tmp_path, "core", '["acme.a"]')
+    root_contract(tmp_path, '["acme.a"]')
     assert _extensions.closure_problems(tmp_path) == [
-        "packages/core: the extensions' declared order has no start: acme.a"
+        "[workspace] extensions: the extensions' declared order has no start: acme.a"
         " before acme.b before acme.a; remove one requires among them"
     ]
     # The mount still finds an order, so the sync that repairs it runs, and
@@ -150,20 +138,22 @@ def test_an_order_with_no_start_refuses_naming_its_cycle(
     assert _extensions.write_extensions(tmp_path) == []
 
 
-def test_a_package_entry_with_options_or_nothing_installed_refuses_naming_it(
+def test_a_root_entry_not_installed_refuses_and_package_extensions_key_is_retired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_extensions(tmp_path, monkeypatch, python=PACKAGE)
-    root_contract(tmp_path, "[]")
-    package_contract(tmp_path, "core", '["acme.python[typed]", "acme.ghost"]')
+    root_contract(tmp_path, '["acme.ghost"]')
     assert _extensions.closure_problems(tmp_path) == [
-        "packages/core: `extensions` lists 'acme.python[typed]'; a package's entry"
-        " is the extension's name alone, and takes no options",
-        "packages/core: `extensions` lists acme.ghost, which no installed"
+        "[workspace] extensions lists acme.ghost, which no installed"
         " distribution declares in workshop.extensions",
     ]
     # A list the judge refuses for its entries is a person's to fix first.
     assert _extensions.write_extensions(tmp_path) == []
+    # Per-package `extensions` is retired and refused by load_contract.
+    pkg = package_contract(tmp_path, "core", '["acme.python"]')
+    with pytest.raises(Failed) as raised:
+        load_contract(pkg)
+    assert "no key 'extensions'" in str(raised.value)
 
 
 @pytest.mark.parametrize(
@@ -172,17 +162,16 @@ def test_a_package_entry_with_options_or_nothing_installed_refuses_naming_it(
         ('name = "acme-core\nextensions = [', " not valid TOML: "),
         (
             'extensions = "acme.cpp"\n',
-            "\n  extensions is a string ('acme.cpp'); it takes a list of strings",
+            "\n  the top level has no key 'extensions'",
         ),
     ],
-    ids=["not-toml", "not-a-list"],
+    ids=["not-toml", "retired-key"],
 )
-def test_a_package_contract_the_mount_cannot_read_lists_nothing_and_the_mount_runs(
+def test_a_package_contract_the_mount_cannot_read_is_ignored_by_the_mount(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contract: str, refusal: str
 ) -> None:
     fake_extensions(tmp_path, monkeypatch, cpp=PACKAGE)
-    root_contract(tmp_path, "[]")
-    package_contract(tmp_path, "app", '["acme.cpp"]')
+    root_contract(tmp_path, '["acme.cpp"]')
     broken = package_contract(tmp_path, "core", "[]")
     broken.write_text(contract)
     assert _extensions.installed_set(tmp_path) == ("acme.cpp",)
@@ -322,7 +311,7 @@ def test_the_canonical_list_drops_what_another_requires_and_names_the_set() -> N
     assert combination(("cmake", "nanobind"), lookup) == "cmake+nanobind"
 
 
-def test_a_list_out_of_its_canonical_form_is_named_and_the_fix_writes_it(
+def test_a_root_list_out_of_its_canonical_form_is_named_and_the_fix_writes_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_extensions(
@@ -333,42 +322,38 @@ def test_a_list_out_of_its_canonical_form_is_named_and_the_fix_writes_it(
         cpp=_composing("cpp"),
         zig=_composing("zig"),
     )
-    root_contract(tmp_path, "[]")
-    core = package_contract(tmp_path, "core", '["acme.python", "acme.nanobind"]')
-    tool = package_contract(tmp_path, "tool", '["acme.zig", "acme.cpp"]')
+    root = tmp_path / "workshop.toml"
+    root_contract(tmp_path, '["acme.zig", "acme.python", "acme.nanobind", "acme.cpp"]')
     assert _extensions.closure_problems(tmp_path) == [
-        'packages/core: `extensions` is ["acme.python", "acme.nanobind"], and its'
-        ' canonical list is ["acme.nanobind"]; acme.python is required by another'
-        " listed extension; the gate's --fix rewrites it",
-        'packages/tool: `extensions` is ["acme.zig", "acme.cpp"], and its canonical'
-        ' list is ["acme.cpp", "acme.zig"]; its order is composition order: each'
-        " extension after what it requires, ties alphabetical; the gate's --fix"
-        " rewrites it",
+        "[workspace] extensions is"
+        ' ["acme.zig", "acme.python", "acme.nanobind", "acme.cpp"], and its'
+        ' canonical list is ["acme.cpp", "acme.nanobind", "acme.zig"]; acme.python'
+        " is required by another listed extension; the gate's --fix rewrites it",
     ]
     assert _extensions.write_extensions(tmp_path) == [
-        '  layering: packages/core `extensions` is ["acme.nanobind"], its canonical'
-        " list",
-        '  layering: packages/tool `extensions` is ["acme.cpp", "acme.zig"], its'
-        " canonical list",
+        '  layering: [workspace] extensions is ["acme.cpp", "acme.nanobind",'
+        ' "acme.zig"], its canonical list',
     ]
-    assert core.read_text() == 'extensions = ["acme.nanobind"]\n'
-    assert tool.read_text() == 'extensions = ["acme.cpp", "acme.zig"]\n'
+    assert (
+        root.read_text()
+        == '[workspace]\nextensions = ["acme.cpp", "acme.nanobind", "acme.zig"]\n'
+    )
     assert _extensions.closure_problems(tmp_path) == []
     assert _extensions.write_extensions(tmp_path) == []
     # A list twice over says so, and the fix writes each extension once;
     # an array the fix does not read stays named until a person writes it.
     twice = [
-        'packages/tool: `extensions` is ["acme.cpp", "acme.cpp"], and its canonical'
+        '[workspace] extensions is ["acme.cpp", "acme.cpp"], and its canonical'
         ' list is ["acme.cpp"]; it lists an extension twice; the gate\'s --fix'
         " rewrites it",
     ]
-    tool.write_text('extensions=["acme.cpp", "acme.cpp"]\n')
+    root.write_text('[workspace]\nextensions=["acme.cpp", "acme.cpp"]\n')
     assert _extensions.closure_problems(tmp_path) == twice
     assert _extensions.write_extensions(tmp_path) == [
-        '  layering: packages/tool `extensions` is ["acme.cpp"], its canonical list'
+        '  layering: [workspace] extensions is ["acme.cpp"], its canonical list'
     ]
-    assert tool.read_text() == 'extensions=["acme.cpp"]\n'
-    tool.write_text('extensions = ["""acme.cpp""", "acme.cpp"]\n')
+    assert root.read_text() == '[workspace]\nextensions=["acme.cpp"]\n'
+    root.write_text('[workspace]\nextensions = ["""acme.cpp""", "acme.cpp"]\n')
     assert _extensions.closure_problems(tmp_path) == twice
     assert _extensions.write_extensions(tmp_path) == []
 
@@ -397,12 +382,10 @@ def test_the_mount_and_answers_follow_composition_order_whatever_the_list_order(
         alpha=styled("alpha"),
         zulu=styled("zulu"),
     )
-    package_contract(tmp_path, "core", '["acme.native"]')
-    package_contract(tmp_path, "app", '["acme.base"]')
     every = ("acme.alpha", "acme.base", "acme.native", "acme.site", "acme.zulu")
     for listed in (
-        '["acme.zulu", "acme.site", "acme.alpha"]',
-        '["acme.alpha", "acme.site", "acme.zulu"]',
+        '["acme.zulu", "acme.site", "acme.native", "acme.alpha"]',
+        '["acme.alpha", "acme.native", "acme.site", "acme.zulu"]',
     ):
         root_contract(tmp_path, listed)
         assert _extensions.extension_names(tmp_path) == every
@@ -424,31 +407,33 @@ def test_the_mount_and_answers_follow_composition_order_whatever_the_list_order(
     assert _extensions.describe_extensions(tmp_path)[1:6] == [
         "  acme.alpha",
         "  acme.base (required by acme.native)",
-        "    packages: packages/app, packages/core",
         "  acme.native",
-        "    packages: packages/core",
+        "  acme.site",
+        "  acme.zulu",
     ]
 
 
-def test_a_package_s_set_is_in_composition_order_whatever_its_list_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_package_s_derived_set_is_in_composition_order(
+    tmp_path: Path,
 ) -> None:
     from livery.workshop import discover_packages, extension_set
 
-    fake_extensions(
-        tmp_path,
-        monkeypatch,
-        native=_composing("native", PACKAGE + 'requires = ["acme.zulu"]\n'),
-        zulu=_composing("zulu"),
-        alpha=_composing("alpha"),
+    skip_unless_installed("python", "nanobind", "cmake", "conan", "cpp")
+    root_contract(tmp_path, '["nanobind"]')
+    core_dir = tmp_path / "packages" / "core"
+    core_dir.mkdir(parents=True)
+    (core_dir / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["scikit-build-core>=0.10", "nanobind>=2.5"]\n'
+        'build-backend = "scikit_build_core.build"\n\n'
+        '[project]\nname = "acme-core"\nversion = "0.1.0"\n'
     )
-    root_contract(tmp_path, "[]")
-    for listed in ('["acme.native", "acme.alpha"]', '["acme.alpha", "acme.native"]'):
-        package_contract(tmp_path, "core", listed)
-        (core,) = discover_packages(tmp_path)
-        # Each after what it requires, ties alphabetical: alpha first, and
-        # zulu before native, which requires it.
-        assert extension_set(core) == ("acme.alpha", "acme.zulu", "acme.native")
+    (core_dir / "CMakeLists.txt").write_text("project(core)\n")
+    (core_dir / "conanfile.py").write_text(
+        "from conan import ConanFile\nclass Core(ConanFile):\n    pass\n"
+    )
+    (core,) = discover_packages(tmp_path)
+    assert extension_set(core) == ("cmake", "cpp", "conan", "python", "nanobind")
 
 
 def test_outside_a_workspace_the_stack_is_the_base_alone(
@@ -460,7 +445,7 @@ def test_outside_a_workspace_the_stack_is_the_base_alone(
     ]
 
 
-def test_a_package_contract_key_belongs_where_the_root_or_the_package_lists_its_owner(
+def test_a_package_contract_key_belongs_where_the_root_lists_its_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     keys = "".join(
@@ -475,37 +460,31 @@ def test_a_package_contract_key_belongs_where_the_root_or_the_package_lists_its_
     )
     root_contract(tmp_path, "[]")
     table = '\n[native]\ndepth = "deep"\n'
-    # The refusals first: a package whose set does not hold the owner,
-    # while the root's does not either, and the root while no list does.
-    other = package_contract(tmp_path, "app", "[]")
-    other.write_text(other.read_text() + table)
+    # The refusals first: neither a package nor the root accepts the key
+    # while [workspace] extensions omits its owner.
+    other = tmp_path / "packages" / "app" / "workshop.toml"
+    other.parent.mkdir(parents=True)
+    other.write_text(table)
     with pytest.raises(Failed) as raised:
         load_contract(other)
     assert str(raised.value) == (
-        f"{other}:\n  native.depth is a key of acme.native, which neither"
-        " [workspace] extensions nor this package's `extensions` lists; list the"
-        " extension, or remove the key"
+        f"{other}:\n  native.depth is a key of acme.native, which"
+        " [workspace] extensions does not list; list the extension, or remove the key"
     )
     root = tmp_path / "workshop.toml"
     root.write_text(root.read_text() + table)
     with pytest.raises(Failed) as raised:
         load_contract(root)
     assert str(raised.value) == (
-        f"{root}:\n  native.depth is a key of acme.native, which neither"
-        " [workspace] extensions nor a package's `extensions` lists; list the"
-        " extension, or remove the key"
+        f"{root}:\n  native.depth is a key of acme.native, which"
+        " [workspace] extensions does not list; list the extension, or remove the key"
     )
-    # A package whose set holds it, through what its list requires: its
-    # table loads, and so does the root's.
-    listing = package_contract(tmp_path, "core", '["acme.wrapper"]')
-    listing.write_text(listing.read_text() + table)
-    assert load_contract(listing)["native"] == {"depth": "deep"}
-    assert load_contract(root)["native"] == {"depth": "deep"}
-    # The root's list holds it: every package's contract takes the key.
+    # The root's list holds it through what it requires: both contracts take the key.
     root.write_text(
-        root.read_text().replace("extensions = []", 'extensions = ["acme.native"]')
+        root.read_text().replace("extensions = []", 'extensions = ["acme.wrapper"]')
     )
     assert load_contract(other)["native"] == {"depth": "deep"}
+    assert load_contract(root)["native"] == {"depth": "deep"}
 
 
 # What composes something in a package: the proof the declarations give.
@@ -595,24 +574,18 @@ def test_the_proof_composes_exactly_astro_cmake_conan_cpp_nanobind_python() -> N
     ]
 
 
-# A package's list composes: an entry that composes nothing refuses, and
-# the fix moves it to the root's list.
+# What composes nothing in a package, and canonical root-list rewrites.
 
 #: A step the fakes below run.
 NOOP = '"{package}._steps:noop"'
 
-#: The end of the refusal of an entry that composes nothing in a package.
-MOVE_IT = "; list it in [workspace] extensions, where the gate's --fix moves it"
 
-
-def test_a_package_listing_an_extension_that_composes_nothing_refuses_saying_so(
+def test_why_inert_names_what_an_extension_that_composes_nothing_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_package_extensions(
         tmp_path,
         monkeypatch,
-        # The checker's step names python and conan, so each of those
-        # composes something in a package, and the checker does not.
         checker=(
             f"[phases.lint.checker]\nmain = {NOOP}\n"
             'extensions = ["acme.python", "acme.conan"]\n'
@@ -623,30 +596,18 @@ def test_a_package_listing_an_extension_that_composes_nothing_refuses_saying_so(
         site=f"[phases.lint.site]\nmain = {NOOP}\ninputs = {{ always = true }}\n",
         quiet=PACKAGE,
     )
-    root_contract(tmp_path, "[]")
-    package_contract(
-        tmp_path, "core", '["acme.checker", "acme.python", "acme.quiet", "acme.site"]'
+    assert _extensions.why_inert("acme.checker") == (
+        "its steps judge every package that holds acme.python or acme.conan"
     )
-    # Each names what the extension does instead: what its steps judge,
-    # or that it declares no step.
-    assert _extensions.closure_problems(tmp_path) == [
-        "packages/core: `extensions` lists acme.checker, which composes nothing in"
-        " a package: its steps judge every package that holds acme.python or"
-        " acme.conan" + MOVE_IT,
-        "packages/core: `extensions` lists acme.quiet, which composes nothing in a"
-        " package: it declares no step" + MOVE_IT,
-        "packages/core: `extensions` lists acme.site, which composes nothing in a"
-        " package: its steps judge the workspace as a whole" + MOVE_IT,
-    ]
-    # A name nothing installed declares has no step to name.
+    assert _extensions.why_inert("acme.quiet") == "it declares no step"
+    assert _extensions.why_inert("acme.site") == (
+        "its steps judge the workspace as a whole"
+    )
+    assert _extensions.why_inert("acme.python") == ""
     assert _extensions.why_inert("acme.ghost") == "it declares no step"
-    # The root's list takes any of them.
-    root_contract(tmp_path, '["acme.checker", "acme.quiet", "acme.site"]')
-    package_contract(tmp_path, "core", '["acme.python"]')
-    assert _extensions.closure_problems(tmp_path) == []
 
 
-def test_the_fix_moves_an_entry_that_composes_nothing_to_the_root_list_with_its_comments(  # noqa: E501
+def test_the_fix_canonicalizes_the_root_list_keeping_its_comments(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_package_extensions(
@@ -657,50 +618,28 @@ def test_the_fix_moves_an_entry_that_composes_nothing_to_the_root_list_with_its_
         zulu=PACKAGE,
     )
     root = tmp_path / "workshop.toml"
-    core = package_contract(tmp_path, "core", "[]")
     listed = (
-        'extensions = [\n    "acme.native",\n    # the site\'s lint\n'
-        '    "acme.site",  # moves\n]\n'
+        '[workspace]\nextensions = [\n    # the last\n    "acme.zulu",\n'
+        '    # the site\'s lint\n    "acme.site",  # kept\n]\n'
     )
-    core.write_text(listed)
-    app = package_contract(tmp_path, "app", '["acme.zulu"]')
-    refusals = [
-        "packages/app: `extensions` lists acme.zulu, which composes nothing in a"
-        " package: it declares no step" + MOVE_IT,
-        "packages/core: `extensions` lists acme.site, which composes nothing in a"
-        " package: its steps judge the workspace as a whole" + MOVE_IT,
-    ]
-    # The fallback first: a root array the writer does not read takes no
-    # entry, so nothing moves and the judge still names each.
+    # The fallback first: a root array the writer does not read stays untouched.
     root.write_text('[workspace]\nextensions = ["""acme.zulu"""]\n')
-    assert _extensions.closure_problems(tmp_path) == refusals
     assert _extensions.write_extensions(tmp_path) == []
-    assert core.read_text() == listed
-    assert app.read_text() == 'extensions = ["acme.zulu"]\n'
-    # A root array it reads takes each entry it does not hold yet, with
-    # the entry's comments, and is written as its canonical list.
-    root.write_text(
-        '[workspace]\nextensions = [\n    # the last\n    "acme.zulu",\n]\n'
-    )
+    # A root array it reads is written in composition order with comments kept.
+    root.write_text(listed)
     assert _extensions.write_extensions(tmp_path) == [
         '  layering: [workspace] extensions is ["acme.site", "acme.zulu"], its'
         " canonical list",
-        "  layering: packages/app `extensions` is [], and [workspace] extensions"
-        " lists acme.zulu, which composes nothing in a package",
-        '  layering: packages/core `extensions` is ["acme.native"], and [workspace]'
-        " extensions lists acme.site, which composes nothing in a package",
     ]
     assert root.read_text() == (
         "[workspace]\nextensions = [\n    # the site's lint\n"
-        '    "acme.site",  # moves\n    # the last\n    "acme.zulu",\n]\n'
+        '    "acme.site",  # kept\n    # the last\n    "acme.zulu",\n]\n'
     )
-    assert core.read_text() == 'extensions = [\n    "acme.native",\n]\n'
-    assert app.read_text() == "extensions = []\n"
     assert _extensions.closure_problems(tmp_path) == []
     assert _extensions.write_extensions(tmp_path) == []
 
 
-def test_an_entry_whose_requirements_compose_is_kept(
+def test_a_root_entry_required_by_another_is_dropped_by_the_fix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_package_extensions(
@@ -708,28 +647,19 @@ def test_an_entry_whose_requirements_compose_is_kept(
         monkeypatch,
         native=f"[phases.build.native]\nmain = {NOOP}\ninputs = {{ always = true }}\n",
         site=f"[phases.lint.site]\nmain = {NOOP}\ninputs = {{ always = true }}\n",
-        # A binding's own step judges the workspace, and it requires an
-        # extension that composes something in a package.
         binding=(
             PACKAGE + 'requires = ["acme.native", "acme.site"]\n'
             f"\n[phases.lint.binding]\nmain = {NOOP}\ninputs = {{ always = true }}\n"
         ),
     )
-    root_contract(tmp_path, "[]")
-    core = package_contract(tmp_path, "core", '["acme.binding"]')
-    assert _extensions.closure_problems(tmp_path) == []
-    assert _extensions.write_extensions(tmp_path) == []
-    assert core.read_text() == 'extensions = ["acme.binding"]\n'
-    # An entry another entry requires leaves the canonical list instead of
-    # moving: the package's set holds it through the requirement.
-    app = package_contract(tmp_path, "app", '["acme.binding", "acme.site"]')
+    root = tmp_path / "workshop.toml"
+    root_contract(tmp_path, '["acme.binding", "acme.site"]')
     assert _extensions.closure_problems(tmp_path) == [
-        'packages/app: `extensions` is ["acme.binding", "acme.site"], and its'
+        '[workspace] extensions is ["acme.binding", "acme.site"], and its'
         ' canonical list is ["acme.binding"]; acme.site is required by another'
         " listed extension; the gate's --fix rewrites it"
     ]
     assert _extensions.write_extensions(tmp_path) == [
-        '  layering: packages/app `extensions` is ["acme.binding"], its canonical list'
+        '  layering: [workspace] extensions is ["acme.binding"], its canonical list'
     ]
-    assert app.read_text() == 'extensions = ["acme.binding"]\n'
-    assert (tmp_path / "workshop.toml").read_text() == "[workspace]\nextensions = []\n"
+    assert root.read_text() == '[workspace]\nextensions = ["acme.binding"]\n'

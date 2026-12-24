@@ -20,7 +20,6 @@ from livery.workshop._registries import RegistryTarget
 from workshop_extension_fakes import (
     fake_package_extensions,
     fake_steps,
-    package_contract,
     root_contract,
 )
 from workshop_installed import skip_unless_installed
@@ -182,16 +181,15 @@ def test_a_for_table_s_answer_waits_for_its_target(
         other=PACKAGE,
     )
     fake_steps(tmp_path, "answering", "def version(package):\n    return '9.9.9'\n")
-    root_contract(tmp_path, "[]")
-    package_contract(tmp_path, "core", '["acme.answering"]')
+    root_contract(tmp_path, '["acme.answering"]')
     package = _listing(tmp_path, "acme.answering")
     # The target unlisted: the [for] table's answer is never asked, and
     # nothing answers.
     assert answer(package, CURRENT_VERSION) == ""
     with pytest.raises(Failed, match="answer no current-version"):
         _lifecycle.current_version(package)
-    # Listed, by another package: the [for] table's answer is taken.
-    package_contract(tmp_path, "other", '["acme.other"]')
+    # Listed in [workspace] extensions: the [for] table's answer is taken.
+    root_contract(tmp_path, '["acme.answering", "acme.other"]')
     assert _lifecycle.current_version(package) == "9.9.9"
 
 

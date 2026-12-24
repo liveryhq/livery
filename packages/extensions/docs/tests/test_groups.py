@@ -15,9 +15,6 @@ def _package(root: Path, member: str) -> Path:
     directory = root / "packages" / member
     directory.mkdir(parents=True)
     name = "livery-" + member.replace("/", "-")
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "{name}"\n'
-    )
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "{name}"\ndependencies = []\n'
     )
@@ -29,6 +26,7 @@ def test_the_release_history_lists_a_grouped_package_newest_first(
 ) -> None:
     from livery.extensions.docs._site import _receipt_tags
 
+    (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     _package(tmp_path, "forge")
     _package(tmp_path, "extensions/ruff")
 
@@ -81,7 +79,7 @@ def test_multi_root_docs_release_tags_links_requirements_and_sparse_refusal(
         "[workspace]\n"
         'name = "acme"\n'
         'package-roots = ["apps", "libs"]\n'
-        'extensions = ["docs"]\n',
+        'extensions = ["docs", "python"]\n',
         encoding="utf-8",
     )
     monkeypatch.setattr("livery.extensions.docs._site._root", lambda: root)
@@ -98,9 +96,7 @@ def test_multi_root_docs_release_tags_links_requirements_and_sparse_refusal(
     billing = root / "apps" / "billing"
     (billing / "docs").mkdir(parents=True)
     (billing / "workshop.toml").write_text(
-        'extensions = ["python"]\n'
-        'name = "acme-billing"\n'
-        '\n[docs]\ngenerators = [{ verb = "gen", requires = ["graphviz"] }]\n',
+        '[docs]\ngenerators = [{ verb = "gen", requires = ["graphviz"] }]\n',
         encoding="utf-8",
     )
     (billing / "pyproject.toml").write_text(

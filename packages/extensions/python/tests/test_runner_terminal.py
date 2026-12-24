@@ -12,11 +12,11 @@ from livery.workshop._packages import discover_packages
 
 
 def _package(root: Path, name: str) -> None:
+    ws_contract = root / "workshop.toml"
+    if not ws_contract.exists():
+        ws_contract.write_text('[workspace]\nextensions = ["python"]\n')
     directory = root / "packages" / name
     directory.mkdir(parents=True)
-    (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "livery-{name}"\n'
-    )
     (directory / "pyproject.toml").write_text(
         f'[project]\nname = "livery-{name}"\ndependencies = []\n'
     )

@@ -222,7 +222,7 @@ def test_x_owner_refuses_unlisted_extension_key_under_subtrees(
     )
     assert problems
     assert any(
-        ext_key in line and "neither [workspace] extensions" in line
+        ext_key in line and "[workspace] extensions does not list" in line
         for line in problems
     ), problems
 

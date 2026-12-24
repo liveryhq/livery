@@ -69,8 +69,6 @@ def _make_maturin_member(
         for p, k, f in (depends or ())
     )
     (pkg_dir / "workshop.toml").write_text(
-        'extensions = ["maturin"]\n'
-        f'name = "{name}"\n'
         f"{dep_blocks}"
         f"\n[maturin]\n"
         f"wheel-platforms = {wheel_platforms}\n"
@@ -235,7 +233,7 @@ def test_wheel_platforms_validation_runners_and_job_built_members(
     plain = tmp_path / "packages" / "plain"
     (plain / "src").mkdir(parents=True)
     (plain / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "plain"\n[maturin]\nwheel-platforms = ["x"]\n',
+        '[maturin]\nwheel-platforms = ["x"]\n',
         encoding="utf-8",
     )
     (plain / "pyproject.toml").write_text(
@@ -243,9 +241,7 @@ def test_wheel_platforms_validation_runners_and_job_built_members(
     )
     assert "holds no maturin" in _refusal(lambda: _ci.wheel_runners(tmp_path))
 
-    (plain / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "plain"\n', encoding="utf-8"
-    )
+    (plain / "workshop.toml").unlink()
     (plain / "pyproject.toml").write_text(
         '[project]\nname = "plain"\nversion = "0.1.0"\n', encoding="utf-8"
     )
@@ -253,28 +249,30 @@ def test_wheel_platforms_validation_runners_and_job_built_members(
 
     ext = tmp_path / "packages" / "ext"
     (ext / "src").mkdir(parents=True)
-    (ext / "pyproject.toml").write_text(
-        '[project]\nname = "ext"\nversion = "0.1.0"\n', encoding="utf-8"
+    (ext / "Cargo.toml").write_text(
+        '[package]\nname = "ext"\nversion = "0.1.0"\n[lib]\ncrate-type = ["cdylib"]\n',
+        encoding="utf-8",
     )
-    (ext / "workshop.toml").write_text(
-        'extensions = ["maturin"]\nname = "ext"\n', encoding="utf-8"
+    (ext / "pyproject.toml").write_text(
+        '[project]\nname = "ext"\nversion = "0.1.0"\n'
+        '[build-system]\nrequires = ["maturin>=1.0"]\nbuild-backend = "maturin"\n',
+        encoding="utf-8",
     )
     assert "is missing" in _refusal(lambda: _ci.wheel_runners(tmp_path))
 
     (ext / "workshop.toml").write_text(
-        'extensions = ["maturin"]\nname = "ext"\n[maturin]\nwheel-platforms = []\n',
+        "[maturin]\nwheel-platforms = []\n",
         encoding="utf-8",
     )
     assert "non-empty list" in _refusal(lambda: _ci.wheel_runners(tmp_path))
 
     (ext / "workshop.toml").write_text(
-        'extensions = ["maturin"]\nname = "ext"\n[maturin]\nwheel-platforms = ["  "]\n',
+        '[maturin]\nwheel-platforms = ["  "]\n',
         encoding="utf-8",
     )
     assert "not a runner label" in _refusal(lambda: _ci.wheel_runners(tmp_path))
 
     (ext / "workshop.toml").write_text(
-        'extensions = ["maturin"]\nname = "ext"\n'
         "[maturin]\n"
         'wheel-platforms = ["ubuntu-latest", "macos-latest", "ubuntu-latest"]\n'
         'wheel-builder = "host"\n',
@@ -341,9 +339,6 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
     )
     core_dir = tmp_path / "packages" / "core"
     (core_dir / "src").mkdir(parents=True)
-    (core_dir / "workshop.toml").write_text(
-        'extensions = ["rust"]\nname = "acme-core"\n', encoding="utf-8"
-    )
     (core_dir / "Cargo.toml").write_text(
         '[package]\nname = "acme_core"\nversion = "0.2.0"\nedition = "2024"\n',
         encoding="utf-8",
@@ -355,9 +350,6 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
     )
     plain_dir = tmp_path / "packages" / "plain"
     (plain_dir / "src").mkdir(parents=True)
-    (plain_dir / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "acme-plain"\n', encoding="utf-8"
-    )
     (plain_dir / "pyproject.toml").write_text(
         '[project]\nname = "acme-plain"\nversion = "0.1.0"\n', encoding="utf-8"
     )
@@ -388,7 +380,7 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
 
     monkeypatch.setattr(
         "livery.workshop.discover_release",
-        lambda _r, _ref: ((pkgs["acme-core"], "0.2.0"), (pkgs["acme-ext"], "0.2.0")),
+        lambda _r, _ref: ((pkgs["acme_core"], "0.2.0"), (pkgs["acme-ext"], "0.2.0")),
     )
     dist_calls: list[dict[str, Any]] = []
     wheel_calls: list[dict[str, Any]] = []
@@ -462,7 +454,7 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
         lambda _argv, **_kw: SimpleNamespace(code=1, stdout="err", stderr="boom"),
     )
     assert "cargo package -p acme_core exited 1" in _refusal(
-        lambda: _ci._package_wave_crate(tmp_path, pkgs["acme-core"], tmp_path / "st")
+        lambda: _ci._package_wave_crate(tmp_path, pkgs["acme_core"], tmp_path / "st")
     )
 
     def _ok_package(argv: list[str], **_kw: Any) -> SimpleNamespace:
@@ -473,7 +465,7 @@ def test_tasks_maturin_wheels_and_host_build_with_floor_legs(
         return SimpleNamespace(code=0, stdout="", stderr="")
 
     monkeypatch.setattr(footman, "run", _ok_package)
-    built_crate = _ci._package_wave_crate(tmp_path, pkgs["acme-core"], tmp_path / "st2")
+    built_crate = _ci._package_wave_crate(tmp_path, pkgs["acme_core"], tmp_path / "st2")
     assert built_crate is not None and built_crate.name == "acme_core-0.2.0.crate"
 
     wheel_calls.clear()

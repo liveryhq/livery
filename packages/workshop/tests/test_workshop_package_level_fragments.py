@@ -60,13 +60,23 @@ def _workspace(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _member(root: Path, name: str, extensions: str) -> None:
-    """A python member ``packages/<name>`` listing *extensions*, a TOML list."""
+    """A python member ``packages/<name>`` holding *extensions* via marker files."""
     directory = root / "packages" / name
     directory.mkdir(parents=True)
-    (directory / "workshop.toml").write_text(
-        f'name = "acme-{name}"\nextensions = {extensions}\n'
-    )
+    (directory / "workshop.toml").write_text(f'name = "acme-{name}"\n')
     (directory / "pyproject.toml").write_text(f'[project]\nname = "acme-{name}"\n')
+    root_toml = root / "workshop.toml"
+    import tomllib
+
+    added = tomllib.loads(f"e = {extensions}")["e"]
+    for item in added:
+        (directory / f"{item.rpartition('.')[2]}.marker").write_text("")
+    if root_toml.is_file():
+        current = tomllib.loads(root_toml.read_text("utf-8"))
+        existing = list(current.get("workspace", {}).get("extensions", []))
+        merged = list(dict.fromkeys([*existing, *added]))
+        listed = ", ".join(f'"{item}"' for item in merged)
+        root_toml.write_text(f"[workspace]\nextensions = [{listed}]\n")
 
 
 # The refusals first.
@@ -105,14 +115,26 @@ def test_a_fragment_the_declaration_alone_shows_wrong_refuses(
 def test_two_extensions_writing_one_fragment_refuse_naming_both(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    def _decl(marker: str) -> str:
+        return (
+            f'[extension]\nmanifests = ["{marker}.marker"]\n'
+            '\n[queries]\n"package.detect" = "{package}._steps:detect"\n' + FRAGMENT
+        )
+
+    def _steps_src(base: str, marker: str) -> str:
+        return (
+            "def detect(root):\n"
+            f"    return lambda d: (d / '{marker}.marker').is_file()\n\n" + base
+        )
+
     fake_extensions(
         tmp_path,
         monkeypatch,
-        one=PACKAGE + FRAGMENT,
-        two=PACKAGE + FRAGMENT,
+        one=_decl("one"),
+        two=_decl("two"),
     )
-    fake_steps(tmp_path, "one", RENDER)
-    fake_steps(tmp_path, "two", RENDER)
+    fake_steps(tmp_path, "one", _steps_src(RENDER, "one"))
+    fake_steps(tmp_path, "two", _steps_src(RENDER, "two"))
     root = _workspace(tmp_path / "ws", monkeypatch)
     _member(root, "core", '["acme.one", "acme.two"]')
     with pytest.raises(Failed) as raised:
@@ -131,8 +153,20 @@ def test_a_fragment_comes_with_the_first_package_listing_it_and_goes_with_the_la
 ) -> None:
     import shutil
 
-    fake_extensions(tmp_path, monkeypatch, lists=PACKAGE + FRAGMENT)
-    fake_steps(tmp_path, "lists", RENDER)
+    fake_extensions(
+        tmp_path,
+        monkeypatch,
+        lists=(
+            '[extension]\nmanifests = ["lists.marker"]\n'
+            '\n[queries]\n"package.detect" = "{package}._steps:detect"\n' + FRAGMENT
+        ),
+    )
+    fake_steps(
+        tmp_path,
+        "lists",
+        "def detect(root):\n    return lambda d: (d / 'lists.marker').is_file()\n\n"
+        + RENDER,
+    )
     root = _workspace(tmp_path / "ws", monkeypatch)
     _member(root, "plain", "[]")
     deliver(root)
@@ -154,16 +188,28 @@ def test_a_package_level_fragment_renders_once_while_any_package_lists_its_exten
 ) -> None:
     import shutil
 
+    def _decl(marker: str) -> str:
+        return (
+            f'[extension]\nmanifests = ["{marker}.marker"]\n'
+            '\n[queries]\n"package.detect" = "{package}._steps:detect"\n' + FRAGMENT
+        )
+
+    def _steps_src(base: str, marker: str) -> str:
+        return (
+            "def detect(root):\n"
+            f"    return lambda d: (d / '{marker}.marker').is_file()\n\n" + base
+        )
+
     fake_extensions(
         tmp_path,
         monkeypatch,
-        left=PACKAGE + FRAGMENT,
-        right=PACKAGE + FRAGMENT,
-        once=PACKAGE + FRAGMENT,
+        left=_decl("left"),
+        right=_decl("right"),
+        once=_decl("once"),
     )
-    fake_steps(tmp_path, "left", RENDER)
-    fake_steps(tmp_path, "right", RENDER)
-    fake_steps(tmp_path, "once", LOGGED_RENDER)
+    fake_steps(tmp_path, "left", _steps_src(RENDER, "left"))
+    fake_steps(tmp_path, "right", _steps_src(RENDER, "right"))
+    fake_steps(tmp_path, "once", _steps_src(LOGGED_RENDER, "once"))
     root = _workspace(tmp_path / "ws", monkeypatch)
     # The refusal first: two extensions writing one path refuse when
     # different packages list them, since the root has one file there.
