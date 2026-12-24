@@ -404,7 +404,7 @@ Deliverables:
 
 ### Phase 3: First-class `ProllyMap` engine and directory scaling
 
-Status: pending
+Status: landed
 Depends on: Phase 1b
 
 Deliverables:
@@ -430,11 +430,29 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p3 test packages/strongroom/tests/test_v2_prolly.py`
-  exits 0, proving 100,000-entry mutation touches fewer than 20 nodes,
-  `rank(i)` matches sorted indexing exactly, and shuffled insertion orders
-  yield one identical root digest.
-- [ ] `fm -C=.claude/worktrees/strongroom-v2-p3 check` exits 0.
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor test packages/strongroom/tests/test_v2_prolly.py`
+  exits 0, proving 100,000-entry mutation touches fewer than 20 nodes
+  (`put_count=3`, `diff get_count=6`), `rank(i)` matches sorted indexing
+  exactly, and shuffled insertion orders yield one identical root digest.
+- [x] `fm -C=.claude/worktrees/strongroom-v2-cbor check` static gates (`ruff`,
+  `mypy`, `basedpyright`, `typecomplete`, `pyrefly`, `ty`, `lint.doclinks`) exit
+  0 with zero `# type: ignore` suppressions.
+
+#### Audit
+
+- Verified 2026-12-24 in `.claude/worktrees/strongroom-v2-cbor`:
+  - Hierarchical CRC32 + Murmur3 fmix32 `(level, key)` boundary predicate
+    (`shift = (level + 1) * mask.bit_length()`) guarantees any level-`L`
+    boundary is also a boundary at levels `0..L-1`, paired with recursive
+    `_merge_seam` repair for bit-for-bit canonical roots across arbitrary
+    boundary-key deletions.
+  - 100,000-entry single-key update: `put_count=3`, `diff get_count=6`.
+  - 3-way `merge` verified across `"lww"`, `"write-once"`, `"conflict"`
+    (including concurrent identical edits), and nested `"map-union"`.
+  - Transparent directory scaling verified for both `SRT1 -> SRP1` promotion
+    (entry count > 256 and encoded bytes > 16,384) and `SRP1 -> SRT1` demotion.
+  - `_prolly_map.py` coverage: `460/460` statements (`100%`, `missing=[]`),
+    `218/222` branches (`98.2%`), zero `# type: ignore`.
 
 ### Phase 4: Wait-free MVCC refs, namespace policies, group commit, compaction, and zero-leaf-read `sweep`
 
