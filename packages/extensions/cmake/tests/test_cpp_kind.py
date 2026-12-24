@@ -180,7 +180,12 @@ def _render_cpp(tmp_path: Path) -> Package:
     settle_package(destination, closure(("cmake", "conan"), installed_declaration))
     from livery.workshop.testing import materialise_test_toolenv
 
-    materialise_test_toolenv(tmp_path, REPO_ROOT, ("cmake", "ninja"), offline=True)
+    wanted = (
+        ("cmake", "ninja", "dotnet", "dotnet_coverage")
+        if sys.platform == "win32"
+        else ("cmake", "ninja")
+    )
+    materialise_test_toolenv(tmp_path, REPO_ROOT, wanted, offline=True)
     return _package(destination, "acme-native", "cmake", "conan")
 
 
@@ -314,6 +319,8 @@ def test_a_native_build_without_coverage_is_not_instrumented(
     _cmake.configure(package)
     assert f"-DCMAKE_PROJECT_INCLUDE={_cmake.COVERAGE_CMAKE}" in configured[-1]
     assert "-UCMAKE_PROJECT_INCLUDE" not in configured[-1]
+    _cmake.compile(package)
+    assert "--build" in configured[-1]
 
 
 @needs_toolchain
@@ -1050,9 +1057,109 @@ def test_cmake_package_preset_builds_and_tests_without_conan(tmp_path: Path) -> 
     )
     from livery.workshop.testing import materialise_test_toolenv
 
-    materialise_test_toolenv(tmp_path, REPO_ROOT, ("cmake", "ninja"), offline=True)
+    wanted = (
+        ("cmake", "ninja", "dotnet", "dotnet_coverage")
+        if sys.platform == "win32"
+        else ("cmake", "ninja")
+    )
+    materialise_test_toolenv(tmp_path, REPO_ROOT, wanted, offline=True)
     package = _package(destination, "acme-pure", "cmake", "cpp")
-    _cmake.gate_build(package, tmp_path)
+    from livery.workshop import deployed_tool
+
+    ninja_bin = deployed_tool(tmp_path, "ninja")
+    _cmake.configure(package, (f"-DCMAKE_MAKE_PROGRAM={ninja_bin}",))
+    _cmake.compile(package)
     _cmake.test(package, tmp_path)
     compile_db = _cmake.compile_commands(package)
     assert compile_db is not None and compile_db.is_file()
+
+
+def test_non_standalone_cmake_packages_skip_steps_and_helpers(tmp_path: Path) -> None:
+    """Transitive cmake packages (nanobind, module sbc) skip gate build helpers."""
+    from livery.extensions.cmake import _steps
+
+    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    nb_dir = tmp_path / "packages" / "nb"
+    nb_dir.mkdir(parents=True)
+    nb_pkg = _package(nb_dir, "acme-nb", "nanobind")
+    ctx = PhaseContext(root=tmp_path, packages=(nb_pkg,), package=nb_pkg)
+    _steps.configure(ctx)
+    _steps.compile(ctx)
+    _steps.ctest(ctx)
+    assert not _cmake.measures(nb_pkg)
+    _cmake.configure(nb_pkg)
+    _cmake.compile(nb_pkg)
+    _cmake.test(nb_pkg, tmp_path)
+    assert _cmake.compile_commands(nb_pkg) is None
+
+    sbc_dir = tmp_path / "packages" / "sbc"
+    sbc_dir.mkdir(parents=True)
+    sbc_pkg = _package(sbc_dir, "acme-sbc", "scikit-build-core")
+    assert not _cmake.is_standalone_cmake_package(sbc_pkg)
+    (sbc_dir / "workshop.toml").write_text("[invalid toml", encoding="utf-8")
+    assert not _cmake.is_standalone_cmake_package(sbc_pkg)
+    (sbc_dir / "workshop.toml").write_text(
+        '[scikit-build-core]\nkind = "library"\n', encoding="utf-8"
+    )
+    assert _cmake.is_standalone_cmake_package(sbc_pkg)
+
+
+def test_run_ctest_oserror_and_live_dotnet_coverage_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover _run_ctest OSError refusal and live dotnet_coverage receipt paths."""
+    import livery.toolroom.tools as tools
+    from livery.workshop import ToolReceipt
+    from livery.workshop._tools import this_host
+
+    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    pkg_dir = tmp_path / "packages" / "native"
+    pkg_dir.mkdir(parents=True)
+    package = _package(pkg_dir, "acme-native", "cmake", "conan")
+
+    def _boom_opts(**_kwargs: object) -> object:
+        def _run(*_args: str) -> object:
+            raise OSError(2, "No such file", "ctest")
+
+        return _run
+
+    monkeypatch.setattr(tools, "ctest", SimpleNamespace(opts=_boom_opts))
+    with pytest.raises(_FAILURES, match="ctest is not on PATH"):
+        _cmake._run_ctest(package, [], {}, [])
+
+    with pytest.raises(_FAILURES, match="dotnet-coverage is not on PATH"):
+        _cmake._dotnet_coverage(package, {"PATH": ""}, "--version")
+
+    tool_dir = tmp_path / "cov-bin"
+    tool_dir.mkdir()
+    exe_name = "dotnet-coverage.exe" if sys.platform == "win32" else "dotnet-coverage"
+    (tool_dir / exe_name).write_text("", encoding="utf-8")
+    receipts = tmp_path / ".toolenv" / "receipts"
+    receipts.mkdir(parents=True)
+    ToolReceipt(
+        tool="dotnet_coverage",
+        version="18.11.2",
+        host=this_host(),
+        kind="download",
+        mode="path",
+        paths=(str(tool_dir),),
+        entry_points=("dotnet-coverage",),
+    ).save(receipts / "dotnet_coverage.json")
+    seen_env: dict[str, str] = {}
+
+    def _fake_run(
+        argv: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        **_kwargs: object,
+    ) -> object:
+        del argv
+        if env is not None:
+            seen_env.update(env)
+        return SimpleNamespace(code=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(_cmake, "_real_tool_handle", lambda _h: True)
+    monkeypatch.setattr("livery.toolroom.tools._host.run", _fake_run)
+    result = _cmake._dotnet_coverage(package, {"PATH": ""}, "--version")
+    assert result.code == 0
+    assert str(tool_dir) in seen_env.get("PATH", "")

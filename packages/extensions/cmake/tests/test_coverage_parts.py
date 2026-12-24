@@ -277,10 +277,28 @@ def test_llvm_line_counts_from_json_equal_its_lcov_export() -> None:
 _LLVM_TOOLS = ("clang++", "llvm-profdata", "llvm-cov")
 
 
+def _beside_or_non_rust_path(clang: str, name: str) -> str | None:
+    """Find *name* beside *clang* (or on PATH outside Rust's ``rustlib``)."""
+    suffixes = (".exe", "") if sys.platform == "win32" else ("",)
+    for directory in dict.fromkeys((Path(clang).parent, Path(clang).resolve().parent)):
+        for suffix in suffixes:
+            candidate = directory / f"{name}{suffix}"
+            if candidate.is_file():
+                return str(candidate)
+    non_rust = os.pathsep.join(
+        entry
+        for entry in os.environ.get("PATH", "").split(os.pathsep)
+        if entry and "rustlib" not in Path(entry).parts
+    )
+    return shutil.which(name, path=non_rust) if non_rust else None
+
+
 def _clang_tools() -> list[list[str]]:
     """How this host runs clang++, llvm-profdata and llvm-cov; empty when it lacks one.
 
-    On macOS through xcrun, which hands clang the SDK's headers.
+    On macOS through xcrun, which hands clang the SDK's headers. Elsewhere,
+    resolve llvm-profdata and llvm-cov beside clang++ first (avoiding Rust's
+    ``llvm_tools`` on PATH, which may carry an incompatible LLVM version).
     """
     if sys.platform == "darwin" and shutil.which("xcrun"):
         found = [
@@ -290,7 +308,10 @@ def _clang_tools() -> list[list[str]]:
             for name in _LLVM_TOOLS
         ]
         return [["xcrun", name] for name in _LLVM_TOOLS] if all(found) else []
-    paths = [shutil.which(name) for name in _LLVM_TOOLS]
+    clang = shutil.which("clang++")
+    if not clang:
+        return []
+    paths = [clang, *(_beside_or_non_rust_path(clang, n) for n in _LLVM_TOOLS[1:])]
     return [[path] for path in paths if path] if all(paths) else []
 
 

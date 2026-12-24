@@ -295,7 +295,7 @@ def test_conan_tools_without_provider_and_install_consumer_flow(
         root,
         generators=("CMakeDeps",),
         output_dir=None,
-        env={"CONAN_HOME": str(conan_home), "PATH": str(conan_bin)},
+        env={"CONAN_HOME": str(conan_home), "PATH": ""},
     )
     assert settings_2["os"] == "Linux"
     assert "--build=editable" not in seen_args[-1]
@@ -371,9 +371,9 @@ def test_cmake_conan_environment_and_container_helpers_cover_both_modes(
     # conan_version: FileNotFoundError -> error/no match -> --version -> receipt.
     bin_dir = tmp_path / "conan-bin"
     bin_dir.mkdir()
-    (bin_dir / ("conan.exe" if sys.platform == "win32" else "conan")).write_text(
-        "", encoding="utf-8"
-    )
+    (bin_dir / "conan").write_text("", encoding="utf-8")
+    if sys.platform == "win32":
+        (bin_dir / "conan.exe").write_text("", encoding="utf-8")
     monkeypatch.setattr(
         footman,
         "run",
@@ -752,9 +752,9 @@ def test_dual_rust_staticlib_closure_refuses_before_compilation_and_allows_share
         ),
         encoding="utf-8",
     )
-    (tmp_path / ("conan.exe" if sys.platform == "win32" else "conan")).write_text(
-        "", encoding="utf-8"
-    )
+    (tmp_path / "conan").write_text("", encoding="utf-8")
+    if sys.platform == "win32":
+        (tmp_path / "conan.exe").write_text("", encoding="utf-8")
     (receipts_dir / "conan.json").write_text(
         json.dumps(
             {

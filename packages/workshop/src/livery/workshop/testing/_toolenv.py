@@ -95,7 +95,13 @@ def materialise_test_toolenv(
         receipt = src_receipts.get(name)
         if receipt is not None and (
             try_deployed_tool(source_root, name) is not None
-            or (receipt.mode == "none" and bool(receipt.env))
+            or (
+                receipt.mode == "none"
+                and (
+                    bool(receipt.env)
+                    or (bool(receipt.tool_dir) and Path(receipt.tool_dir).is_dir())
+                )
+            )
         ):
             receipt.save(dst_env.receipts_dir / f"{name}.json")
             if receipt.mode == "link":

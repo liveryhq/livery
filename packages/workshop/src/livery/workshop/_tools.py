@@ -1442,8 +1442,14 @@ def try_deployed_tool(root: Path, tool: str, binary: str = "") -> Path | None:
         return None
     if receipt is None:
         return None
-    target = binary or tool
-    names = _exe_candidates(target)
+    targets = (
+        (binary,)
+        if binary
+        else tuple(
+            dict.fromkeys((*(Path(ep).name for ep in receipt.entry_points if ep), tool))
+        )
+    )
+    names = tuple(dict.fromkeys(cand for t in targets for cand in _exe_candidates(t)))
     lower_names = {name.lower() for name in names}
     if receipt.source in ("host", "env"):
         stamped = receipt.stamp.get("path", "")
@@ -1463,9 +1469,10 @@ def try_deployed_tool(root: Path, tool: str, binary: str = "") -> Path | None:
             if candidate.is_file():
                 return candidate
     if receipt.kind == "system-check":
-        found = shutil.which(target)
-        if found is not None:
-            return Path(found)
+        for target in targets:
+            found = shutil.which(target)
+            if found is not None:
+                return Path(found)
     return None
 
 

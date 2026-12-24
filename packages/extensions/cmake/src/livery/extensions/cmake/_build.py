@@ -600,9 +600,12 @@ def compiler_of(package: Package) -> tuple[str, str]:
 
 def _beside(compiler: str, *names: str, use_path: bool = True) -> str:
     """The first of *names* beside *compiler*, then on PATH if *use_path*."""
-    home = Path(compiler).parent if compiler else None
+    homes: tuple[Path, ...] = ()
+    if compiler:
+        path = Path(compiler)
+        homes = tuple(dict.fromkeys((path.parent, path.resolve().parent)))
     for name in names:
-        if home is not None:
+        for home in homes:
             for candidate in (home / name, (home / name).with_suffix(".exe")):
                 if candidate.is_file():
                     return str(candidate)

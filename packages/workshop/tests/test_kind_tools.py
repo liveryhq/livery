@@ -1893,6 +1893,24 @@ def test_strict_deployed_tool_never_falls_back_to_ambient_path(
     # Corrupt receipt returns None without falling back to ambient PATH.
     (receipts / "ninja.json").write_text("{corrupt", encoding="utf-8")
     assert _tools.try_deployed_tool(ws, "ninja") is None
+    (receipts / "ninja.json").unlink()
+
+    # Empty binary resolves via receipt.entry_points (e.g. underscore tool keys).
+    cov_dir = tmp_path / "store-dotnet-cov"
+    cov_dir.mkdir()
+    cov_exe = "dotnet-coverage.exe" if os.name == "nt" else "dotnet-coverage"
+    cov_bin = cov_dir / cov_exe
+    cov_bin.write_text("", encoding="utf-8")
+    ToolReceipt(
+        tool="dotnet_coverage",
+        version="18.11.2",
+        host=HERE,
+        kind="download",
+        mode="path",
+        paths=(str(cov_dir),),
+        entry_points=("dotnet-coverage",),
+    ).save(receipts / "dotnet_coverage.json")
+    assert _tools.try_deployed_tool(ws, "dotnet_coverage") == cov_bin
 
 
 def test_redundant_extension_tool_warnings_builtin_clean_and_synthetic(

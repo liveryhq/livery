@@ -86,7 +86,7 @@ def build_rig(tmp_path: Path) -> None:
         materialise_test_toolenv(
             tmp_path,
             REPO_ROOT,
-            ("cmake", "ninja", "conan", "cmake_conan"),
+            ("cmake", "ninja", "conan", "cmake_conan", "abi3audit"),
             offline=True,
         )
     except Exception as error:
@@ -609,7 +609,21 @@ def test_the_wheel_is_platform_tagged_and_imports(
     assert "acme-ext" in resolved
     # The workspace file alone resolved the library: the home holds no
     # registration, asked from outside the workspace.
-    listed = _conan._conan(tmp_path.parent, "editable", "list")  # pyright: ignore[reportPrivateUsage]
+    from livery.workshop import deployed_tool
+
+    conan_bin = deployed_tool(tmp_path, "conan")
+    existing_path = os.environ.get("PATH", "")
+    outside_env = {
+        **os.environ,
+        "PATH": (
+            f"{conan_bin.parent}{os.pathsep}{existing_path}"
+            if existing_path
+            else str(conan_bin.parent)
+        ),
+    }
+    listed = tools.conan.opts(
+        cwd=tmp_path.parent, env=outside_env, nofail=True, recorded=False
+    )("editable", "list")
     assert "acme-geometry" not in listed.stdout + listed.stderr
 
 
@@ -1031,6 +1045,7 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
     from livery.workshop._packages import Edge
 
     monkeypatch.setenv("CONAN_HOME", str(tmp_path / "conan-home"))
+    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     library = _render_library(tmp_path)
     _conan.stamp_version(library).stamp("0.1.0")
     _conan.build(library, tmp_path)

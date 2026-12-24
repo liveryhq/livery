@@ -327,6 +327,11 @@ def test_a_missing_git_cliff_names_the_dependency(
     def _absent(*args: Any, **kwargs: Any) -> Any:
         raise FileNotFoundError("git-cliff")
 
+    # Without a receipt, live git_cliff refuses before spawning.
+    with pytest.raises(_FAILURES) as unreceipted:
+        _cliff._run(tmp_path / "unprovisioned", package, "--version", offline=True)
+    assert "git-cliff is not installed" in str(unreceipted.value)
+
     # The seam every handle call leaves through, standalone or hosted.
     monkeypatch.setattr("livery.toolroom.tools._host.run", _absent)
     with pytest.raises(_FAILURES) as caught:
