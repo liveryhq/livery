@@ -33,6 +33,7 @@ test = [
     "livery-extensions-workflow>=0.7.0,<0.8.0a0",
     "livery-forge>=0.16.0,<0.17.0a0",
     "livery-git>=0.7.1,<0.8.0a0",
+    "livery-toolroom-registry>=0.7.0,<0.8.0a0",
 ]
 
 [project.urls]

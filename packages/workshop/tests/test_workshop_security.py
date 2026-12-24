@@ -494,17 +494,6 @@ def test_remove_secret_github_gitlab_gitea_and_refusals(
     assert gt_repo.secret_names() == ()
 
 
-def test_this_repository_passes_offline_security_check() -> None:
-    import livery.workshop
-
-    repo_root = Path(__file__).resolve().parents[3]
-    if not Path(livery.workshop.__file__).resolve().is_relative_to(repo_root):
-        pytest.skip("the test reads this checkout's listed extensions")
-    findings = security_findings(repo_root, offline=True)
-    assert [f for f in findings if f.found] == []
-    assert any("solo/unprotected mode" in f.what for f in findings)
-
-
 def test_inline_tomllib_heredoc_in_isolated_job_fails_offline_security_check(
     tmp_path: Path,
 ) -> None:

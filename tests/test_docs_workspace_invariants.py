@@ -1,9 +1,4 @@
-"""Checkout-wide docs invariants for this repository.
-
-Kept separate from the fast ``tmp_path`` unit tests in ``test_docs.py``
-and ``test_doc_steps.py`` so scanning this workspace's packages and docs
-does not drag the whole unit suite into every package's narrowed run.
-"""
+"""Checkout-wide docs invariants for this repository."""
 
 from __future__ import annotations
 
@@ -13,15 +8,28 @@ from typing import Any
 
 import pytest
 
-from extensions_docs_workspace import skip_unless_installed
 from livery.extensions.docs._packages_page import Node, package_tree
 from livery.extensions.docs._site import zensical_config
 from livery.extensions.docs._steps import link_problems
+from livery.workshop import _extensions
 from livery.workshop._extensions import installed_set
 from livery.workshop._packages import discover_packages
 
 #: This repository's root, which the workspace-wide invariants read.
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _skip_unless_installed(*extensions: str) -> None:
+    missing = [
+        name
+        for name in dict.fromkeys(extensions)
+        if not _extensions.ships_declaration(name)
+    ]
+    if missing:
+        named = ", ".join(
+            f"{name} ({_extensions.distribution_of(name)})" for name in missing
+        )
+        pytest.skip(f"not installed here: {named}")
 
 
 def _package_entries(nav: Any) -> list[Any]:
@@ -80,7 +88,7 @@ def test_this_workspaces_sidebars_read_changelog_then_tasks_then_api(
     """
     # The site is read from this checkout's packages, whose contracts
     # read right only beside every extension the workspace mounts.
-    skip_unless_installed(*installed_set(ROOT))
+    _skip_unless_installed(*installed_set(ROOT))
     config = zensical_config(ROOT)
     for name in ("footman", "workshop", "forge"):
         labels = _nav_labels(config, name)

@@ -54,10 +54,7 @@ def _make_pkg(root: Path, name: str, depends: tuple[str, ...] = ()) -> None:
         "def test_b() -> None:\n    assert True\n", encoding="utf-8"
     )
     (directory / "workshop.toml").write_text(
-        f'extensions = ["python"]\nname = "acme-{name}"\n\n'
-        '[tests]\nselection = "on"\n\n'
-        "[docs]\n"
-        'coverage = [{ label = "Python", path = "htmlcov" }]\n',
+        f'extensions = ["python"]\nname = "acme-{name}"\n\n[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
     (directory / "pyproject.toml").write_text(
@@ -73,7 +70,7 @@ def _fill_workspace(repo: Path) -> None:
     (repo / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     (repo / "workshop.toml").write_text(
         '[workspace]\nname = "acme"\nnamespace = "acme"\n'
-        'extensions = ["docs", "python", "coverage"]\n\n'
+        'extensions = ["python", "coverage"]\n\n'
         '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
         'python-versions = ["3.14"]\n',
         encoding="utf-8",

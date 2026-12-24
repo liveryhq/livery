@@ -1,9 +1,4 @@
-"""Checkout-wide invariants for python packages in this repository.
-
-Kept separate from the tmp_path unit suites so scanning every package in
-the checkout does not drag unrelated unit tests into every PR's narrowed
-test run.
-"""
+"""Checkout-wide invariants for python packages in this repository."""
 
 from __future__ import annotations
 
@@ -15,7 +10,7 @@ from livery.extensions.python._declared import manifest, problems
 from livery.extensions.python._parse import RuleContext
 from livery.workshop import discover_packages
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _in_this_checkout() -> None:

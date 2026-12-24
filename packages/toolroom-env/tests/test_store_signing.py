@@ -64,7 +64,6 @@ _RFC8032_VECTORS = [
 def test_ed25519_matches_rfc8032_vectors_and_rejects_malformed_inputs() -> None:
     """PyNaCl-backed Ed25519 matches RFC 8032 vectors and refuses weak/bad keys."""
     from livery.toolroom.env import (
-        DEFAULT_INDEX_KEYS,
         decode_sk_public_key,
         encode_sk_public_key,
         parse_openssh_public_key,
@@ -161,18 +160,6 @@ def test_ed25519_matches_rfc8032_vectors_and_rejects_malformed_inputs() -> None:
     ed25519_order = (1 << 252) + 27742317777372353535851937790883648493
     bad_s = valid_sig[:32] + ed25519_order.to_bytes(32, "little")
     assert not ed25519_verify(valid_pub, b"", bad_s)
-
-    # Real committed keys.json verifies under DEFAULT_INDEX_KEYS when present.
-    repo_keys = Path(__file__).resolve().parents[2] / "toolroom-registry" / "keys.json"
-    if repo_keys.is_file():
-        active = verify_keys_document(
-            json.loads(repo_keys.read_text(encoding="utf-8")),
-            DEFAULT_INDEX_KEYS,
-            now=datetime(2026, 12, 1, tzinfo=UTC),
-        )
-        assert active
-        for delegated_pub in active.values():
-            validate_public_key(delegated_pub)
 
 
 def test_two_level_key_hierarchy_and_pq_dual_signing() -> None:

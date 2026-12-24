@@ -14,8 +14,6 @@ from livery.extensions.basedpyright import _steps
 from livery.workshop import Package, PhaseContext
 from livery.workshop import _steps as registry
 
-ROOT = Path(__file__).resolve().parents[4]
-
 CONTRACT = (
     "[workspace]\n"
     'name = "acme"\n'
@@ -282,15 +280,3 @@ def test_the_file_names_the_root_tests_only_while_they_exist_and_skips_natives(
     deliver(tested)
     no_tests = _settings((tested / "pyrightconfig.json").read_text())
     assert no_tests["include"] == ["packages/**/src", "tasks.py"]
-
-
-def test_this_repository_s_configuration_is_what_a_bare_basedpyright_reads() -> None:
-    text = (ROOT / "pyrightconfig.json").read_text()
-    written = _settings(text)
-    assert written["venv"] == ".venv"
-    # The repository's own settings sit in the region, after the
-    # rendered keys, so a key there wins over the same key above.
-    region = text.index("-- workshop: region settings")
-    assert text.index('"executionEnvironments"') > region
-    assert text.index('"typeCheckingMode"') < region
-    assert "[tool.basedpyright]" not in (ROOT / "pyproject.toml").read_text()

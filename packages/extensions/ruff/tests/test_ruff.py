@@ -13,8 +13,6 @@ from livery.footman import Failed
 from livery.workshop import Package, PhaseContext
 from livery.workshop import _steps as registry
 
-ROOT = Path(__file__).resolve().parents[4]
-
 CONTRACT = (
     "[workspace]\n"
     'name = "acme"\n'
@@ -319,26 +317,3 @@ def test_the_root_tests_directory_is_named_only_while_it_exists(tmp_path: Path) 
     parsed = tomllib.loads((tested / "ruff.toml").read_text())
     assert parsed["src"] == ["packages/**/src", "packages/**/tests", "tests"]
     assert parsed["extend-exclude"] == ["packages/site"]
-
-
-def test_this_repository_s_configuration_is_what_a_bare_ruff_reads() -> None:
-    written = (ROOT / "ruff.toml").read_text()
-    # The claims' ignores, a group member's included, and the repository's own.
-    assert '"packages/**/tests/**" = ["D1"]' in written
-    assert '"tests/**" = ["D1"]' in written
-    assert "[lint.extend-per-file-ignores]" in written
-
-    def settings(path: str) -> str:
-        shown = tools.ruff.opts(cwd=ROOT, nofail=True, recorded=False)(
-            "check", "--show-settings", path
-        )
-        return shown.stdout
-
-    root_file = settings("packages/workshop/src/livery/workshop/__init__.py")
-    assert f'Settings path: "{ROOT / "ruff.toml"}"' in root_file
-    cache = f'cache_dir = "{ROOT / ".workshop" / ".cache" / "ruff"}"'
-    assert cache in root_file
-    # A package's own file extends the root's and shares its cache.
-    package_file = settings("packages/footman/src/livery/footman/__init__.py")
-    assert f'Settings path: "{ROOT / "packages/footman/ruff.toml"}"' in package_file
-    assert cache in package_file

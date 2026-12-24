@@ -197,17 +197,23 @@ def test_pytest_session_loads_no_workshop_footman_or_git_modules(
     result.assert_outcomes(passed=1)
 
 
-def test_unrelated_item_read_set_excludes_footman_workshop_and_git_init() -> None:
+def test_unrelated_item_read_set_excludes_footman_workshop_and_git_init(
+    tmp_path: Path,
+) -> None:
     """Observed ItemReadSet of a pure package test excludes footman/workshop/git."""
     from livery.extensions.pytest import _runner
 
-    repo_root = Path(__file__).resolve().parents[4]
-    # Run an actual pure unit test from packages/git under the observer runner
-    # and verify neither footman/__init__.py nor workshop/__init__.py enters its
-    # ItemReadSet (nor any livery/footman/* or livery/workshop/* source file).
+    repo_root = tmp_path / "ws"
+    _workspace(repo_root, "pure")
+    (repo_root / "workshop.toml").write_text(
+        '[workspace]\nname = "ws"\nextensions = []\n',
+        encoding="utf-8",
+    )
+    item = "packages/pure/tests/test_pure.py"
+    (repo_root / item).write_text("def test_pure() -> None:\n    assert 1 + 1 == 2\n")
     outcomes = _runner.run_items(
         repo_root,
-        ["packages/git/tests/test_git_marks.py"],
+        [item],
         max_workers=1,
         record=False,
     )

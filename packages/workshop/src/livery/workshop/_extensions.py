@@ -18,6 +18,7 @@ lists and nothing else.
 from __future__ import annotations
 
 import json
+import os
 import re
 import tomllib
 from dataclasses import dataclass, replace
@@ -95,11 +96,32 @@ def workspace_root(start: Path | None = None) -> Path | None:
     return None
 
 
+#: Environment variable hiding unreached workspace distributions' extension entries.
+HIDDEN_DISTS_VARIABLE = "LIVERY_HIDDEN_WORKSPACE_DISTS"
+
+
 def _declared() -> dict[str, EntryPoint]:
     """Every installed extension's entry point, by name."""
     from livery.footman import installed_entry_points
 
-    return {entry.name: entry for entry in installed_entry_points(GROUP)}
+    raw_hidden = os.environ.get(HIDDEN_DISTS_VARIABLE, "").strip()
+    hidden = (
+        frozenset(
+            normal_name(token.strip())
+            for token in raw_hidden.split(",")
+            if token.strip()
+        )
+        if raw_hidden
+        else frozenset()
+    )
+    entries: dict[str, EntryPoint] = {}
+    for entry in installed_entry_points(GROUP):
+        if hidden and entry.dist is not None:
+            dist_name = entry.dist.name
+            if dist_name and normal_name(dist_name) in hidden:
+                continue
+        entries[entry.name] = entry
+    return entries
 
 
 def installed_extensions() -> tuple[str, ...]:

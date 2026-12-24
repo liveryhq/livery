@@ -26,6 +26,7 @@ dependencies = [
 [project.optional-dependencies]
 test = [
     "livery-toolroom-env>=0.5.3,<0.6.0a0",
+    "livery-toolroom-registry>=0.7.0,<0.8.0a0",
 ]
 
 [project.urls]

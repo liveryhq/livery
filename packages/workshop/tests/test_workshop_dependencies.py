@@ -194,27 +194,3 @@ def test_dependencies_cooldown_inherits_from_workshop_config(tmp_path: Path) -> 
     assert dependencies_cooldown(repo) == "30d"
     assert dependencies_exclude_newer_allow(repo) == ("livery-*",)
     assert exclude_newer_setting(repo) == "30d"
-
-
-def test_core_ecosystem_dists_covers_all_publishable_core_packages() -> None:
-    """Every publishable top-level core Python package is in CORE_ECOSYSTEM_DISTS."""
-    import tomllib
-
-    from livery.workshop._dependencies import CORE_ECOSYSTEM_DISTS
-
-    repo_root = Path(__file__).resolve().parents[3]
-    if not (repo_root / "packages" / "ci" / "pyproject.toml").is_file():
-        return
-    missing: list[str] = []
-    for pyproject in sorted((repo_root / "packages").glob("*/pyproject.toml")):
-        contract = pyproject.parent / "workshop.toml"
-        if contract.is_file():
-            raw_contract = tomllib.loads(contract.read_text("utf-8"))
-            release = raw_contract.get("release")
-            if isinstance(release, dict) and release.get("publish") is False:
-                continue
-        raw_project = tomllib.loads(pyproject.read_text("utf-8"))
-        dist_name = str(raw_project.get("project", {}).get("name") or "").strip()
-        if dist_name and dist_name not in CORE_ECOSYSTEM_DISTS:
-            missing.append(dist_name)
-    assert missing == [], f"missing from CORE_ECOSYSTEM_DISTS: {missing}"

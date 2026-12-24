@@ -197,6 +197,7 @@ def test_distribution_exports_and_extension_declaration() -> None:
         "livery-forge>=<floor> ; extra == 'test'",
         "livery-git>=<floor> ; extra == 'test'",
         "livery-toolroom-env>=<floor>",
+        "livery-toolroom-registry>=<floor> ; extra == 'test'",
         "livery-workshop>=<floor>",
     ]
     declared = declaration("rust")

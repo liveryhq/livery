@@ -34,7 +34,10 @@ test = [
     "pyyaml>=6.0.3",
     "types-pyyaml",
     "livery-extensions-conan>=0.3.0,<0.4.0a0",
+    "livery-extensions-nanobind>=0.5.0,<0.6.0a0",
+    "livery-extensions-python>=0.7.0,<0.8.0a0",
     "livery-extensions-queue>=0.4.0,<0.5.0a0",
+    "livery-toolroom-registry>=0.7.0,<0.8.0a0",
 ]
 
 [project.urls]

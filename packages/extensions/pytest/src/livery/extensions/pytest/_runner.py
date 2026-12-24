@@ -47,8 +47,10 @@ from livery.extensions.pytest._observer import (
 )
 from livery.footman import fail
 from livery.workshop import (
+    HIDDEN_DISTS_VARIABLE,
     PART_CONFIG,
     PART_SOURCE,
+    PART_TEST_HARNESS,
     PART_TESTS,
     TRIGGER_VARIABLE,
     WORKSPACE_TESTS,
@@ -57,6 +59,7 @@ from livery.workshop import (
     Package,
     PieceDigester,
     Query,
+    RepositoryGraph,
     RunContext,
     active_escaped_packages,
     answer,
@@ -68,6 +71,7 @@ from livery.workshop import (
     dir_listing_digest,
     discover_packages,
     head_tree_id,
+    inside,
     item_selection_disabled,
     native_tool_versions_for,
     node_id,
@@ -83,6 +87,7 @@ from livery.workshop import (
     record_target_verdicts,
     shadow_select_items,
     tracked_repo_paths,
+    unit_test_reach,
     unrecorded_fallback_fingerprint,
     unrecorded_fallback_mode,
     workspace_piece_digesters,
@@ -896,6 +901,7 @@ def _merge_extra_reads(
         unrecorded=raw.unrecorded,
         fallback_fingerprint=fallback_fp,
         pieces=cfg_pieces,
+        writes=raw.writes,
     )
 
 
@@ -927,6 +933,10 @@ def _run_one_item(
     digesters: Mapping[str, PieceDigester] | None = None,
     precomputed_roots: tuple[str, ...] | None = None,
     precomputed_sys_paths: tuple[str, ...] | None = None,
+    allowed_repo_prefixes: tuple[str, ...] | None = None,
+    hidden_dists: str = "",
+    reach_graph: RepositoryGraph | None = None,
+    unit_reach: frozenset[str] | None = None,
     fallback_mode: str = "closure",
     fallback_cache: dict[str, str] | None = None,
     hash_seed: str | None = None,
@@ -947,6 +957,8 @@ def _run_one_item(
         obs_payload["package_roots"] = list(precomputed_roots)
     if precomputed_sys_paths is not None:
         obs_payload["test_sys_paths"] = list(precomputed_sys_paths)
+    if allowed_repo_prefixes is not None:
+        obs_payload["allowed_repo_prefixes"] = list(allowed_repo_prefixes)
     config_file.write_text(
         json.dumps(obs_payload),
         encoding="utf-8",
@@ -955,6 +967,8 @@ def _run_one_item(
     env = dict(base_env)
     env[OBSERVER_VARIABLE] = str(config_file)
     env[GUARD_VARIABLE] = "1"
+    if hidden_dists:
+        env[HIDDEN_DISTS_VARIABLE] = hidden_dists
     if hash_seed is not None:
         env["PYTHONHASHSEED"] = hash_seed
     if profile_dir is not None:
@@ -1011,14 +1025,55 @@ def _run_one_item(
         fallback_cache=fallback_cache,
     )
     verdict = "green" if completed.returncode == 0 else "red"
+    code = completed.returncode
+    stderr = completed.stderr
+    diagnostics: list[str] = []
+    if read_set.writes:
+        listed = "\n".join(f"  - {path}" for path in read_set.writes)
+        diagnostics.append(
+            f"hermeticity violation in {item}: test wrote to the checkout root:\n"
+            f"{listed}\n"
+            "Tests must never create, modify, or delete tracked, ignored, or "
+            "untracked paths in the checkout; write under pytest's `tmp_path` "
+            "fixture instead."
+        )
+    if reach_graph is not None and unit_reach is not None:
+        ok, violations = inside(read_set, unit_reach, reach_graph.locate)
+        if not ok:
+            listed = "\n".join(
+                f"  - {path} (owner:"
+                f" {reach_graph.locate(path) or '<outside package graph>'})"
+                for path in violations
+            )
+            owner_label = (
+                package.path
+                if package is not None and package.path != WORKSPACE_TESTS
+                else WORKSPACE_TESTS
+            )
+            fix_hint = (
+                f"Declare the missing dependency in `{owner_label}/pyproject.toml` "
+                f"(or `workshop.toml` `[[depends]]` for cross-ecosystem/tool edges), "
+                f"or commit self-contained fixture data under `{owner_label}/tests/`."
+                if owner_label != WORKSPACE_TESTS
+                else "Remove reads of forbidden paths (such as `.vscode/**`)."
+            )
+            diagnostics.append(
+                f"hermeticity violation in {item}: out-of-reach read(s) for "
+                f"`{owner_label}`:\n{listed}\n{fix_hint}"
+            )
+    if diagnostics:
+        verdict = "red"
+        code = code or 1
+        prefix = "\n" if stderr and not stderr.endswith("\n") else ""
+        stderr = f"{stderr}{prefix}" + "\n".join(diagnostics) + "\n"
     deselected = bool(_DESELECTED_RE.search(completed.stdout))
     return ItemOutcome(
         item=item,
-        code=completed.returncode,
+        code=code,
         collected=True,
         verdict=verdict,
         stdout=completed.stdout,
-        stderr=completed.stderr,
+        stderr=stderr,
         read_set=read_set,
         duration=elapsed,
         deselected=deselected,
@@ -1264,6 +1319,11 @@ def run_items(
     all_sys_paths: tuple[str, ...] | None = None
     reached_by_owner: dict[str, tuple[Package, ...]] = {}
     sys_paths_by_owner: dict[str, tuple[str, ...]] = {}
+    allowed_prefixes_by_owner: dict[str, tuple[str, ...]] = {}
+    hidden_dists_by_owner: dict[str, str] = {}
+    unit_reach_by_owner: dict[str, frozenset[str]] = {}
+    full_graph: RepositoryGraph | None = None
+    workspace_reach: frozenset[str] | None = None
     if (root / "workshop.toml").is_file():
         try:
             pkg_roots = package_roots(root)
@@ -1279,6 +1339,19 @@ def run_items(
         all_sys_paths = None
     if (root / "workshop.toml").is_file() and member_pkgs:
         by_path = {pkg.path: pkg for pkg in member_pkgs}
+        full_graph = build_repository_graph(root, member_pkgs)
+        workspace_reach = full_graph.nodes
+        harness_suffix = f":{PART_TEST_HARNESS}"
+        harness_owner_paths = {
+            edge.target[: -len(harness_suffix)]
+            for edge in full_graph.edges
+            if edge.target.endswith(harness_suffix)
+        }
+        harness_dirs = tuple(
+            str(p.directory.resolve())
+            for p in member_pkgs
+            if p.path in harness_owner_paths
+        )
         graph = build_repository_graph(root, member_pkgs, harness_map={})
         allowed_parts = (PART_TESTS, PART_SOURCE, PART_CONFIG)
         for pkg in member_pkgs:
@@ -1304,6 +1377,23 @@ def run_items(
                 if (p.directory / "workshop.toml").is_file()
                 and (p.directory / "tests").is_dir()
             )
+            allowed_prefixes_by_owner[pkg.path] = tuple(
+                dict.fromkeys(
+                    (
+                        *(str(p.directory.resolve()) for p in ordered_reached),
+                        *harness_dirs,
+                    )
+                )
+            )
+            hidden_names = sorted(
+                {
+                    p.name.lower().replace("_", "-").replace(".", "-")
+                    for p in member_pkgs
+                    if p.path not in reached_owners and p.name
+                }
+            )
+            hidden_dists_by_owner[pkg.path] = ",".join(hidden_names)
+            unit_reach_by_owner[pkg.path] = unit_test_reach(full_graph, pkg)
     runs_by_index: dict[int, list[tuple[int, ItemOutcome]]] = {}
     outer_profile = base_env.get(PROFILE_DIR_VARIABLE, "").strip()
     profile_fragments: list[tuple[int, Path]] = []
@@ -1332,6 +1422,10 @@ def run_items(
                     precomputed_sys_paths=sys_paths_by_owner.get(
                         owner_path, all_sys_paths
                     ),
+                    allowed_repo_prefixes=allowed_prefixes_by_owner.get(owner_path),
+                    hidden_dists=hidden_dists_by_owner.get(owner_path, ""),
+                    reach_graph=full_graph,
+                    unit_reach=unit_reach_by_owner.get(owner_path, workspace_reach),
                     fallback_mode=fallback_mode,
                     fallback_cache=fallback_cache,
                     hash_seed=seed,
@@ -1372,6 +1466,10 @@ def run_items(
                         precomputed_sys_paths=sys_paths_by_owner.get(
                             owner_path, all_sys_paths
                         ),
+                        allowed_repo_prefixes=allowed_prefixes_by_owner.get(owner_path),
+                        hidden_dists=hidden_dists_by_owner.get(owner_path, ""),
+                        reach_graph=full_graph,
+                        unit_reach=unit_reach_by_owner.get(owner_path, workspace_reach),
                         fallback_mode=fallback_mode,
                         fallback_cache=fallback_cache,
                         hash_seed=seed,
