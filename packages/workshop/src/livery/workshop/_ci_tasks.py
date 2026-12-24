@@ -3035,6 +3035,13 @@ def ci_narrowing(
         bool, doc("explain which tests the current branch diff would select")
     ] = False,
     base: Annotated[str, doc("base branch for --diff")] = "main",
+    replay: Annotated[
+        int,
+        doc(
+            "replay the last N first-parent commits to rank change_rate * blast_radius"
+            " hotspots and compare package-grain vs piece/footprint-grain selectivity"
+        ),
+    ] = 0,
 ) -> dict[str, object]:
     """Inspect test-narrowing blast radius, undeclared coupling, and diff selection.
 
@@ -3045,8 +3052,10 @@ def ci_narrowing(
     by out-of-closure reads. ``--undeclared`` focuses purely on accidental
     reads outside declared ``[[depends]]`` closures; ``--diff`` explains
     which recorded test items the current branch's changes against ``--base``
-    would trigger. Pass global ``fm --json ci.narrowing`` to read the
-    structured payload in ``returned``.
+    would trigger; ``--replay=<commits>`` replays the last N first-parent
+    commits to rank ``change_rate * blast_radius`` hotspots and compare
+    package-grain vs footprint-grain vs piece-grain selectivity. Pass global
+    ``fm --json ci.narrowing`` to read the structured payload in ``returned``.
     """
     from livery.workshop._narrowing_report import narrowing_data
 
@@ -3060,6 +3069,7 @@ def ci_narrowing(
         undeclared=undeclared,
         diff=diff,
         base=base,
+        replay=replay,
     )
     if why:
         fail(why)

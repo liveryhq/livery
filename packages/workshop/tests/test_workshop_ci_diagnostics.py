@@ -1362,3 +1362,205 @@ def test_narrowing_reports_split_candidates_for_ubuntu_and_windows_thresholds(
     )[1]
     assert "packages/alpha/tests/test_slow_multi.py  (22.4s > 15s" in advisory_section
     assert "test_slow_solo.py" not in advisory_section
+
+
+def test_ci_narrowing_replay_selectivity_and_hotspots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--replay`` ranks hotspots by change_rate * blast_radius and compares grains."""
+    _, clone = _bare_and_clone(tmp_path)
+    (clone / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["python"]\n',
+        encoding="utf-8",
+    )
+    core_dir = clone / "packages" / "core"
+    app_dir = clone / "packages" / "app"
+    (core_dir / "src").mkdir(parents=True)
+    (core_dir / "data").mkdir(parents=True)
+    (app_dir / "src").mkdir(parents=True)
+    (core_dir / "workshop.toml").write_text(
+        'name = "acme-core"\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    (app_dir / "workshop.toml").write_text(
+        'name = "acme-app"\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    core_pyproj = core_dir / "pyproject.toml"
+    core_pyproj.write_text(
+        '[project]\nname = "acme-core"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    core_src = core_dir / "src" / "core.py"
+    core_src.write_text("VALUE = 1\n", encoding="utf-8")
+    app_pyproj = app_dir / "pyproject.toml"
+    app_pyproj.write_text(
+        '[project]\nname = "acme-app"\nversion = "0.1.0"\n'
+        'dependencies = ["acme-core>=0.1.0"]\n',
+        encoding="utf-8",
+    )
+    app_src = app_dir / "src" / "app.py"
+    app_src.write_text("X = 1\n", encoding="utf-8")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-q", "-m", "initial")
+
+    # Commit 1: version-only bump in core/pyproject.toml.
+    core_pyproj.write_text(
+        '[project]\nname = "acme-core"\nversion = "0.2.0"\n', encoding="utf-8"
+    )
+    _git(clone, "add", "packages/core/pyproject.toml")
+    _git(clone, "commit", "-q", "-m", "chore: bump core version")
+
+    # Commit 2: core/src/core.py edit (shared hotspot).
+    core_src.write_text("VALUE = 2\n", encoding="utf-8")
+    _git(clone, "add", "packages/core/src/core.py")
+    _git(clone, "commit", "-q", "-m", "feat: core v2")
+
+    # Commit 3: core/src/core.py edit again (raises change_rate).
+    core_src.write_text("VALUE = 3\n", encoding="utf-8")
+    _git(clone, "add", "packages/core/src/core.py")
+    _git(clone, "commit", "-q", "-m", "feat: core v3")
+
+    # Commit 4: add file in core/data (structural dir change).
+    (core_dir / "data" / "new.txt").write_text("hi\n", encoding="utf-8")
+    _git(clone, "add", "packages/core/data/new.txt")
+    _git(clone, "commit", "-q", "-m", "chore: add data")
+
+    # Commit 5: delete & re-add app/pyproject.toml (A/D status on piece path).
+    app_pyproj.unlink()
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-q", "-m", "chore: drop app pyproj")
+    app_pyproj.write_text(
+        '[project]\nname = "acme-app"\nversion = "0.1.0"\n'
+        'dependencies = ["acme-core>=0.1.0"]\n',
+        encoding="utf-8",
+    )
+    _git(clone, "add", "packages/app/pyproject.toml")
+    _git(clone, "commit", "-q", "-m", "chore: restore app pyproj")
+
+    # Commit 6: root-level file edit.
+    (clone / "README.md").write_text("# Acme\n", encoding="utf-8")
+    _git(clone, "add", "README.md")
+    _git(clone, "commit", "-q", "-m", "docs: readme")
+
+    pkgs = (
+        Package(core_dir, "packages/core", "acme-core", ()),
+        Package(
+            app_dir,
+            "packages/app",
+            "acme-app",
+            (Edge("packages/core", "runtime", "0.1.0"),),
+        ),
+    )
+    items = (
+        _narrowing_report.RecordedItem(
+            item="packages/core/tests/test_core.py",
+            unit="packages/core",
+            step="test.pytest",
+            owner="packages/core",
+            duration=2.0,
+            read_set=_proved.ItemReadSet(
+                files={"packages/core/src/core.py": "h"},
+                absent=("packages/core/missing.toml",),
+                dirs={"packages/core/data": "d"},
+                pieces={("packages/core/pyproject.toml", "dependency-names"): "p"},
+            ),
+        ),
+        _narrowing_report.RecordedItem(
+            item="packages/app/tests/test_app.py",
+            unit="packages/app",
+            step="test.pytest",
+            owner="packages/app",
+            duration=3.0,
+            read_set=_proved.ItemReadSet(
+                files={"packages/core/src/core.py": "h"},
+                pieces={
+                    ("packages/core/pyproject.toml", "dependency-names"): "p",
+                    ("packages/app/pyproject.toml", "dependency-names"): "p2",
+                },
+            ),
+        ),
+        _narrowing_report.RecordedItem(
+            item="packages/app/tests/test_isolated.py",
+            unit="packages/app",
+            step="test.pytest",
+            owner="packages/app",
+            duration=5.0,
+            read_set=_proved.ItemReadSet(
+                files={"packages/app/src/app.py": "h2"},
+            ),
+        ),
+    )
+
+    # Analyze includes piece-only reads without double-counting overlapping files.
+    an = _narrowing_report.analyze_narrowing(
+        items, pkgs, leg="test-ubuntu-latest-3.14", durations_available=True
+    )
+    blast_paths = {entry.path for entry in an.blast_radius}
+    assert "packages/core/pyproject.toml" in blast_paths
+
+    # Zero-commit replay returns empty stats.
+    zero = _narrowing_report.replay_narrowing(
+        clone, items, pkgs, leg="test-ubuntu-latest-3.14", commits=0
+    )
+    assert zero.commits_analyzed == 0
+    assert "    (none)" in "\n".join(_narrowing_report.render_replay_report(zero))
+
+    # 7-commit replay covers version-only, shared hotspot, dir add, piece A/D, root.
+    rep = _narrowing_report.replay_narrowing(
+        clone,
+        items,
+        pkgs,
+        leg="test-ubuntu-latest-3.14",
+        commits=7,
+        top=10,
+        durations_available=True,
+    )
+    assert rep.commits_analyzed == 7
+    assert rep.piece_grain.mean_items <= rep.footprint_grain.mean_items
+    assert rep.footprint_grain.mean_items <= rep.package_grain.mean_items
+    assert rep.hotspots[0].path == "packages/core/src/core.py"
+    assert rep.hotspots[0].commits_changed == 2
+    assert rep.hotspots[0].readers == 2
+    assert rep.hotspots[0].hotspot_score == pytest.approx((2 / 7) * 2)
+    payload = rep.to_dict()
+    assert payload["commits_analyzed"] == 7
+    rendered = "\n".join(_narrowing_report.render_replay_report(rep))
+    assert "selectivity comparison" in rendered
+    assert "packages/core/src/core.py" in rendered
+
+    # Narrowing validation, empty store, and JSON replay flow.
+    assert _narrowing_report.narrowing_data(clone, replay=-1)[2] == (
+        "replay must be non-negative"
+    )
+    assert _narrowing_report.narrowing_data(clone, replay=5, diff=True)[2] == (
+        "cannot combine --replay and --diff"
+    )
+    monkeypatch.setattr(
+        _narrowing_report,
+        "load_leg_items",
+        lambda *_a, **_k: ("test-ubuntu-latest-3.14", (), False, ""),
+    )
+    empty_lines, empty_payload, empty_why = _narrowing_report.narrowing_data(
+        clone, replay=10
+    )
+    assert empty_why == ""
+    assert empty_lines == ["  narrowing: no proved item rows recorded"]
+    assert empty_payload is not None and empty_payload["commits_analyzed"] == 0
+
+    monkeypatch.setattr(
+        _narrowing_report,
+        "load_leg_items",
+        lambda *_a, **_k: ("test-ubuntu-latest-3.14", items, True, ""),
+    )
+    json_lines, json_why = _narrowing_report.narrowing_flow(
+        clone, replay=7, as_json=True
+    )
+    assert json_why == ""
+    assert json.loads("\n".join(json_lines))["commits_analyzed"] == 7
+
+    # CLI task wrapper validates cleanly and forwards replay=.
+    monkeypatch.setattr(_ci_tasks, "workspace_root", lambda: clone)
+    monkeypatch.setattr(
+        _narrowing_report,
+        "narrowing_data",
+        lambda *_a, **kw: (["ok"], {"replay": kw["replay"]}, ""),
+    )
+    assert _ci_tasks.ci_narrowing(replay=10) == {"replay": 10}
