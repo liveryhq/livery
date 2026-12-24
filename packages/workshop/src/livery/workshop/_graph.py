@@ -379,7 +379,8 @@ class RepositoryGraph:
                     if purpose == "static"
                     else edge.target
                 )
-                # Static traversal stops at a dependency's :interface node.
+                # Static traversal redirects dependencies onto :interface and
+                # continues only along :interface's outgoing runtime/build edges.
                 follow_seed = (
                     False
                     if (purpose == "static" and target != edge.target)
@@ -389,8 +390,7 @@ class RepositoryGraph:
                     follow_seed = False
                 if target not in visited:
                     visited.add(target)
-                    if not (purpose == "static" and target != edge.target):
-                        frontier.append((target, follow_seed))
+                    frontier.append((target, follow_seed))
         return frozenset(visited)
 
     def readers(
@@ -526,6 +526,10 @@ def build_repository_graph(
             src_node = node_id(source_owner, PART_SOURCE)
         dst_node = node_id(target_owner, PART_SOURCE)
         graph_edges.append(GraphEdge(src_node, dst_node, kind))
+        if source_owner in iface_set and kind in ("runtime", "build"):
+            graph_edges.append(
+                GraphEdge(node_id(source_owner, PART_INTERFACE), dst_node, kind)
+            )
 
     from livery.workshop._packages import raw_packages_cache
 
@@ -538,6 +542,8 @@ def build_repository_graph(
             else:
                 extra_rules = _safe_query(pkg, GRAPH_PART_RULES)
                 rules = (*DEFAULT_PART_RULES, *extra_rules)
+            if any(rule.part == PART_INTERFACE for rule in rules):
+                iface_set.add(pkg.path)
             owners.append(
                 _OwnerSpec(
                     owner_id=pkg.path,
@@ -581,13 +587,16 @@ def build_repository_graph(
             for sub in combined_subs:
                 sub_dir = normalize_relpath(sub.directory).strip("/")
                 sub_owner_id = f"{pkg.path}/{sub.name}"
+                sub_rules = tuple(sub.part_rules or rules)
+                if any(rule.part == PART_INTERFACE for rule in sub_rules):
+                    iface_set.add(sub_owner_id)
                 if sub_dir:
                     sub_owner_dir = f"{pkg.path}/{sub_dir}"
                     owners.append(
                         _OwnerSpec(
                             owner_id=sub_owner_id,
                             owner_dir=sub_owner_dir,
-                            rules=tuple(sub.part_rules or rules),
+                            rules=sub_rules,
                             has_interface=(sub_owner_id in iface_set),
                         )
                     )

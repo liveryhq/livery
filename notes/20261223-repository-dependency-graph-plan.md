@@ -478,7 +478,7 @@ Deliverables:
 
 ### Phase 6: Rust & C/C++ polyglot targets, inline-test piece splitter, and stable-Cargo content-mtime cache
 
-Status: pending
+Status: landed
 Depends on: Phase 1, Phase 4
 
 Deliverables:
@@ -521,13 +521,21 @@ Deliverables:
 
 #### Acceptance
 
-- [ ] `fm -C=.claude/worktrees/depgraph-p6 test packages/extensions/rust packages/extensions/nextest packages/extensions/clippy packages/extensions/cpp packages/extensions/cmake packages/extensions/conan packages/extensions/nanobind packages/extensions/scikit-build-core`
+- [x] `fm -C=.claude/worktrees/depgraph-p6 test packages/extensions/rust packages/extensions/nextest packages/extensions/clippy packages/extensions/cpp packages/extensions/cmake packages/extensions/conan packages/extensions/nanobind packages/extensions/scikit-build-core`
   exits 0 with tests covering multi-crate target narrowing, inline-test and
   comment-position splitting, `CARGO_PKG_VERSION` reader detection,
   stable-Cargo content-mtime cache reuse (including `build.rs` crates and
   added-file `E0761` invalidation), `-Zallow-features=` auto-pairing, and C++
   header vs `.cpp` downstream narrowing.
-- [ ] `fm -C=.claude/worktrees/depgraph-p6 check` exits 0.
+- [x] `fm -C=.claude/worktrees/depgraph-p6 check` exits 0.
+
+#### Audit (2026-12-24)
+
+- Verified all 373 static units green (`fm -C=.claude/worktrees/depgraph-p6 check --role=static`, exit 0 in `1m23s`).
+- Verified Phase 6 test suites green across `clippy` (100.0%), `cmake` (100.0%), `cpp` (100.0%), `nextest` (100.0%), `scikit-build-core` (100.0%), `conan` (99.3%, 0 uncovered changed items), `rust` (99.7%, 8 tiny branches left), and `packages/workshop/tests/test_workshop_graph.py` (including transitive `:interface` static reach).
+- Confirmed language-neutral `livery.workshop._graph` auto-enables transitive `:interface` static reach whenever any `PartRule.part == PART_INTERFACE` is declared, with zero language specifics in `packages/workshop`.
+- Confirmed `rust-library` and `rust-binary` presets emit `#[cfg(test)] mod tests;` with `src/tests.rs`; stable-Cargo mtime cache uses zero `-Z` flags by default and auto-pairs `RUSTC_BOOTSTRAP=1` + `-Zallow-features=` only on explicit `[toolchain.rust]` opt-in.
+- Build & CI Optimisation docs added under `packages/extensions/{python,rust,cmake}/docs/build-and-ci.md` and wired into `nav.toml` (`lint.doclinks`, `lint.docrefs`, and `drift.check` green).
 
 ### Phase 7: `fm ci.narrowing` history-replay diagnostics, release wave, and `livery-examples` migration
 

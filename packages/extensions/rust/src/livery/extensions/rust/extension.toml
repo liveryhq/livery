@@ -57,6 +57,8 @@ registry = "livery.extensions.rust._answers:registry"
 "publish.isolated" = "livery.extensions.rust._publish:isolated_publisher"
 "workspace.locks" = "livery.extensions.rust._lock:cargo_workspace_locks"
 "graph.manifest-edges" = "livery.extensions.rust._manifest:manifest_edges"
+"graph.part-rules" = "livery.extensions.rust._targets:part_rules"
+"graph.subtargets" = "livery.extensions.rust._targets:subtargets"
 "graph.piece-digesters" = "livery.extensions.rust._answers:piece_digesters"
 
 # Cargo registry metadata: resolves [[registries.cargo]] to crates.io (OIDC
@@ -92,6 +94,10 @@ doc = "pinned stable Rust toolchain settings for the workspace"
 [contract.root.toolchain.rust.targets]
 types = ["strs"]
 doc = "additional compilation targets beyond the host triple (for example wasm32-wasip2)"
+
+[contract.root.toolchain.rust.unstable-cargo-flags]
+types = ["strs"]
+doc = "optional unstable Cargo -Z flags opted into for CI; when non-empty, RUSTC_BOOTSTRAP=1 and RUSTFLAGS=-Zallow-features= are paired automatically"
 
 # Verify no rustup override files exist, check the host linker via cpp,
 # probe rustc -vV / cargo -V, and write .workshop/receipts/toolchain/rust.json.

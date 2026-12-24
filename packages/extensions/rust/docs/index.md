@@ -20,3 +20,8 @@ machine and CI runner.
 During `fm sync`, `sync.rust` verifies the host C linker via `cpp`,
 probes `rustc -vV` and `cargo -V`, and records the active toolchain
 metadata at `.workshop/receipts/toolchain/rust.json`.
+
+See [Build & CI Optimisation](build-and-ci.md) for defaults covering target
+narrowing, inline-test piece splitting, `.d` dep-info footprints, the
+stable-Cargo content-mtime cache, and opt-in
+`[toolchain.rust] unstable-cargo-flags`.

@@ -135,6 +135,87 @@ def _cpp_toolchain_env() -> dict[str, str]:
     return dict(os.environ)
 
 
+def declared_unstable_cargo_flags(root: Path | None) -> tuple[str, ...]:
+    """Read optional ``[toolchain.rust] unstable-cargo-flags`` from *root*."""
+    if root is None:
+        return ()
+    contract_file = root / "workshop.toml"
+    if not contract_file.is_file():
+        return ()
+    contract = load_contract(contract_file)
+    toolchain_tbl = contract.get("toolchain")
+    if not isinstance(toolchain_tbl, dict):
+        return ()
+    rust_tbl = toolchain_tbl.get("rust")
+    if not isinstance(rust_tbl, dict):
+        return ()
+    raw = rust_tbl.get("unstable-cargo-flags", [])
+    if not isinstance(raw, list):
+        return ()
+    return tuple(str(item).strip() for item in raw if str(item).strip())
+
+
+def cargo_unstable_cli_args(root: Path | None) -> tuple[str, ...]:
+    """Expand declared unstable Cargo flags into ``('-Z', '<flag>', ...)`` args."""
+    return tuple(
+        arg
+        for flag in declared_unstable_cargo_flags(root)
+        for arg in ("-Z", flag.removeprefix("-Z").strip())
+        if arg
+    )
+
+
+def _read_config_rustflags(root: Path | None) -> list[str]:
+    """Read ``[build] rustflags`` from ``.cargo/config.toml`` if present."""
+    import tomllib
+
+    if root is None:
+        return []
+    cfg_path = root / ".cargo" / "config.toml"
+    if not cfg_path.is_file():
+        return []
+    try:
+        data = tomllib.loads(cfg_path.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return []
+    build = data.get("build")
+    if not isinstance(build, dict):
+        return []
+    raw = build.get("rustflags")
+    if isinstance(raw, str):
+        return raw.split()
+    if isinstance(raw, list):
+        return [str(item) for item in raw if str(item).strip()]
+    return []
+
+
+def apply_allow_features_guard(
+    root: Path | None, env: dict[str, str]
+) -> dict[str, str]:
+    """Auto-pair ``RUSTC_BOOTSTRAP=1`` with ``-Zallow-features=`` when opted in."""
+    flags = declared_unstable_cargo_flags(root)
+    if not flags and not env.get("RUSTC_BOOTSTRAP", "").strip():
+        return env
+    if flags:
+        env["RUSTC_BOOTSTRAP"] = "1"
+    if "CARGO_ENCODED_RUSTFLAGS" in env:
+        existing = env["CARGO_ENCODED_RUSTFLAGS"]
+        if "-Zallow-features" not in existing:
+            env["CARGO_ENCODED_RUSTFLAGS"] = (
+                f"{existing}\x1f-Zallow-features=" if existing else "-Zallow-features="
+            )
+    elif "RUSTFLAGS" in env:
+        existing = env["RUSTFLAGS"].strip()
+        if "-Zallow-features" not in existing:
+            env["RUSTFLAGS"] = f"{existing} -Zallow-features=".strip()
+    else:
+        cfg_flags = _read_config_rustflags(root)
+        if any("-Zallow-features" in item for item in cfg_flags):
+            return env
+        env["RUSTFLAGS"] = " ".join([*cfg_flags, "-Zallow-features="])
+    return env
+
+
 def rust_toolchain_env(root: Path | None = None) -> dict[str, str]:
     """Return the toolchain environment for ``rustc`` and ``cargo`` in *root*.
 
@@ -152,7 +233,7 @@ def rust_toolchain_env(root: Path | None = None) -> dict[str, str]:
             if current_path:
                 parts.append(current_path)
             env["PATH"] = os.pathsep.join(parts)
-    return env
+    return apply_allow_features_guard(root, env)
 
 
 def rust_env(root: Path | None = None) -> dict[str, str]:

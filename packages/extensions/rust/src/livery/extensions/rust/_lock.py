@@ -485,7 +485,7 @@ def digest_cargo_toml_piece(root: Path, path: str, piece: str, content: bytes) -
     from livery.workshop import toml_section_digest
 
     del root, path
-    if piece not in ("interface", "dependency-names"):
+    if piece not in ("interface", "build-inputs", "dependency-names"):
         return toml_section_digest(content, piece)
     try:
         data = tomllib.loads(content.decode("utf-8"))
@@ -498,6 +498,37 @@ def digest_cargo_toml_piece(root: Path, path: str, piece: str, content: bytes) -
         return hashlib.sha256(
             json.dumps(
                 payload, sort_keys=True, separators=(",", ":"), default=str
+            ).encode("utf-8")
+        ).hexdigest()
+    if piece == "build-inputs":
+        pkg = data.get("package")
+        pkg_meta = (
+            {k: v for k, v in pkg.items() if k != "version"}
+            if isinstance(pkg, dict)
+            else {}
+        )
+        dep_names: dict[str, object] = {}
+        for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+            tbl = data.get(key)
+            if isinstance(tbl, dict):
+                dep_names[key] = {
+                    str(k): (
+                        {fk: fv for fk, fv in v.items() if fk != "version"}
+                        if isinstance(v, dict)
+                        else ""
+                    )
+                    for k, v in sorted(tbl.items())
+                }
+        payload_bi = {
+            "package": pkg_meta,
+            "lib": data.get("lib"),
+            "bin": data.get("bin"),
+            "features": data.get("features"),
+            "deps": dep_names,
+        }
+        return hashlib.sha256(
+            json.dumps(
+                payload_bi, sort_keys=True, separators=(",", ":"), default=str
             ).encode("utf-8")
         ).hexdigest()
     sections: dict[str, object] = {}

@@ -377,6 +377,7 @@ if TYPE_CHECKING:
     from livery.workshop._governance import (
         strip_security_warning_banner as strip_security_warning_banner,
     )
+    from livery.workshop._graph import PART_BENCHES as PART_BENCHES
     from livery.workshop._graph import PART_CONFIG as PART_CONFIG
     from livery.workshop._graph import PART_INTERFACE as PART_INTERFACE
     from livery.workshop._graph import PART_SOURCE as PART_SOURCE
@@ -879,6 +880,7 @@ __all__ = [
     "ONE",
     "PACKAGE",
     "PACKAGES",
+    "PART_BENCHES",
     "PART_CONFIG",
     "PART_INTERFACE",
     "PART_SOURCE",
@@ -1529,6 +1531,7 @@ _EXPORTS: dict[str, str] = {
     "normalize_relpath": "livery.workshop._footprint",
     "toml_section_digest": "livery.workshop._footprint",
     "workspace_piece_digesters": "livery.workshop._footprint",
+    "PART_BENCHES": "livery.workshop._graph",
     "PART_CONFIG": "livery.workshop._graph",
     "PART_INTERFACE": "livery.workshop._graph",
     "PART_SOURCE": "livery.workshop._graph",

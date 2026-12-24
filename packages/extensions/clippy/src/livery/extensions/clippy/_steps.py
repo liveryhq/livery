@@ -49,10 +49,12 @@ def _run_clippy(ctx: PhaseContext, *, fix: bool) -> None:
         return
     crates = _crates_for(scoped)
     cargo = rust.resolve_rust_tool(ctx.root, "cargo")
+    unstable = rust.cargo_unstable_cli_args(ctx.root)
     pkg_flags = [arg for crate in crates for arg in ("-p", crate)]
     fix_flags = ("--fix", "--allow-dirty", "--allow-staged") if fix else ()
     cmd = [
         str(cargo),
+        *unstable,
         "clippy",
         *fix_flags,
         "--locked",

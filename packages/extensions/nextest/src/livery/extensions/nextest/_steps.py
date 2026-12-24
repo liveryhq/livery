@@ -588,6 +588,7 @@ def run_nextest(ctx: PhaseContext) -> None:
         env["LLVM_PROFILE_FILE"] = str(profraw_dir / "%p-%m.profraw")
 
     pkg_flags = [arg for crate in crates for arg in ("-p", crate)]
+    unstable = rust.cargo_unstable_cli_args(ctx.root)
     partition = (
         ("--partition", f"hash:{ctx.shard.index}/{ctx.shard.count}")
         if ctx.shard.count > 1
@@ -595,6 +596,7 @@ def run_nextest(ctx: PhaseContext) -> None:
     )
     cmd = [
         str(cargo),
+        *unstable,
         "nextest",
         "run",
         "--locked",
@@ -631,7 +633,7 @@ def run_nextest(ctx: PhaseContext) -> None:
         lib_crates = _lib_crates_for(scoped)
         if lib_crates:
             doc_flags = [arg for crate in lib_crates for arg in ("-p", crate)]
-            doc_cmd = [str(cargo), "test", "--doc", "--locked", *doc_flags]
+            doc_cmd = [str(cargo), *unstable, "test", "--doc", "--locked", *doc_flags]
             doc_env = dict(env)
             if measured:
                 doc_profraw_dir.mkdir(parents=True, exist_ok=True)

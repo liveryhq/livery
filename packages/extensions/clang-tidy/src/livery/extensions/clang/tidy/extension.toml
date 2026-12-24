@@ -16,6 +16,7 @@ scope = "package"
 extensions = ["cpp"]
 after = ["build.configure"]
 tools = ["clang_tidy"]
+dependency-surface = "interface"
 
 [phases.lint.clang-tidy.inputs]
 reads = [

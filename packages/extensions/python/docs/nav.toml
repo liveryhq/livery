@@ -9,6 +9,7 @@
 # api last.
 nav = [
     { "Index" = "index.md" },
+    { "Build & CI Optimisation" = "build-and-ci.md" },
     # nav:begin tasks
     # nav:end tasks
 ]
