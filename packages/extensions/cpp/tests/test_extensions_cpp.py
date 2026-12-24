@@ -485,3 +485,101 @@ def test_cpp_public_exports_and_windows_msvc_toolchain_env(
     assert entered_vs["VCTOOLSINSTALLDIR"] == "C:\\VS\\VC"
     assert entered_vs["CC"] == "cl" and entered_vs["CXX"] == "cl"
     _toolchain._cached_msvc_env.cache_clear()
+
+
+def test_cpp_interface_part_rules_and_piece_digesters(tmp_path: Path) -> None:
+    from livery.extensions.cpp import _language
+    from livery.workshop import (
+        PART_INTERFACE,
+        PART_SOURCE,
+        PART_TESTS,
+        Edge,
+        build_repository_graph,
+        digest_piece,
+        discover_packages,
+        node_id,
+    )
+
+    root = _workspace(
+        tmp_path / "cpp-ws",
+        {
+            "core": 'name = "acme-core"\nextensions = ["cpp"]\n',
+            "app": 'name = "acme-app"\nextensions = ["cpp"]\n',
+        },
+    )
+    pkgs = (
+        Package(
+            root / "packages" / "core",
+            "packages/core",
+            "acme-core",
+            (),
+            extensions=("cpp",),
+        ),
+        Package(
+            root / "packages" / "app",
+            "packages/app",
+            "acme-app",
+            (Edge("packages/core", "runtime", ""),),
+            extensions=("cpp",),
+        ),
+    )
+    graph = build_repository_graph(root, pkgs)
+    assert graph.locate("packages/core/include/core.hpp") == node_id(
+        "packages/core", PART_INTERFACE
+    )
+    assert graph.locate("packages/core/src/helper.h") == node_id(
+        "packages/core", PART_INTERFACE
+    )
+    assert graph.locate("packages/core/src/core.cpp") == node_id(
+        "packages/core", PART_SOURCE
+    )
+    assert graph.locate("packages/core/tests/test_core.cpp") == node_id(
+        "packages/core", PART_TESTS
+    )
+    static_reach = graph.reach(node_id("packages/app", PART_SOURCE), purpose="static")
+    assert node_id("packages/core", PART_INTERFACE) in static_reach
+    assert node_id("packages/core", PART_SOURCE) not in static_reach
+
+    digesters = _language.piece_digesters(root)
+    assert ".cpp" in digesters and ".hpp" in digesters
+
+    # Editing a .cpp body keeps its "interface" piece identical while moving "source".
+    cpp_v1 = b"int f() { return 1; }\n"
+    cpp_v2 = b"int f() { return 2; }\n"
+    assert digest_piece(
+        root, "src/core.cpp", "interface", content=cpp_v1, digesters=digesters
+    ) == digest_piece(
+        root, "src/core.cpp", "interface", content=cpp_v2, digesters=digesters
+    )
+    assert digest_piece(
+        root, "src/core.cpp", "source", content=cpp_v1, digesters=digesters
+    ) != digest_piece(
+        root, "src/core.cpp", "source", content=cpp_v2, digesters=digesters
+    )
+
+    # Header comment-only edits keep "interface" identical; declaration edits move it.
+    hdr_v1 = b'int f(); // old\nconst char* s = "// keep \\"x\\"";\n/* a */\n'
+    hdr_v2 = b'int f(); // new   \nconst char* s = "// keep \\"x\\"";\n/* c */\n'
+    hdr_v3 = b"double f();\n"
+    assert digest_piece(
+        root, "include/core.hpp", "interface", content=hdr_v1, digesters=digesters
+    ) == digest_piece(
+        root, "include/core.hpp", "interface", content=hdr_v2, digesters=digesters
+    )
+    assert digest_piece(
+        root, "include/core.hpp", "interface", content=hdr_v1, digesters=digesters
+    ) != digest_piece(
+        root, "include/core.hpp", "interface", content=hdr_v3, digesters=digesters
+    )
+    assert digest_piece(
+        root, "include/core.hpp", "source", content=hdr_v1, digesters=digesters
+    ) != digest_piece(
+        root, "include/core.hpp", "source", content=hdr_v2, digesters=digesters
+    )
+    assert _language.strip_c_comments(b"char c = '\\''; /* unterminated") == (
+        b"char c = '\\'';"
+    )
+    assert _language.strip_c_comments(b'/* line1\nline2 */int x;\n"unterm') == (
+        b'\nint x;\n"unterm'
+    )
+    assert discover_packages(root)

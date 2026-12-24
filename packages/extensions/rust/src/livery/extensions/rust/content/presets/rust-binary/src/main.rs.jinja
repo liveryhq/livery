@@ -7,11 +7,4 @@ fn main() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn banner_names_the_binary() {
-        assert_eq!(banner(), "{{ package_name }}");
-    }
-}
+mod tests;

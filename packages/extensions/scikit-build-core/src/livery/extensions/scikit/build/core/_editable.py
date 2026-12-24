@@ -28,7 +28,12 @@ from livery.extensions.scikit.build.core._ci import (
     is_native_module,
 )
 from livery.footman import fail
-from livery.workshop import Package, discover_packages, step_option
+from livery.workshop import (
+    Package,
+    dependencies_closure,
+    discover_packages,
+    step_option,
+)
 
 if TYPE_CHECKING:
     from livery.workshop import PhaseContext
@@ -82,18 +87,9 @@ _IGNORED_DIRS = frozenset(
 
 def dependency_closure(root: Path, package: Package) -> tuple[Package, ...]:
     """*package* followed by all transitive workspace dependencies in path order."""
-    by_path = {member.path: member for member in discover_packages(root)}
-    seen: dict[str, Package] = {package.path: package}
-    stack = [package]
-    while stack:
-        current = stack.pop()
-        for edge in current.depends:
-            dep = by_path.get(edge.path)
-            if dep is not None and dep.path not in seen:
-                seen[dep.path] = dep
-                stack.append(dep)
+    found = dependencies_closure(discover_packages(root), {package.path})
     others = sorted(
-        (member for path, member in seen.items() if path != package.path),
+        (member for member in found if member.path != package.path),
         key=lambda member: member.path,
     )
     return (package, *others)

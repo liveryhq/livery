@@ -72,11 +72,12 @@ def registry(package: Package) -> Registry | None:
 
 
 def piece_digesters(root: Path) -> Mapping[str, PieceDigester]:
-    """Answer ``graph.piece-digesters`` for ``Cargo.toml`` and ``Cargo.lock``."""
-    from livery.extensions.rust import _lock
+    """Answer ``graph.piece-digesters`` for Cargo manifests, locks, and ``.rs``."""
+    from livery.extensions.rust import _lock, _splitter
 
     del root
     return {
         "Cargo.toml": _lock.digest_cargo_toml_piece,
         "Cargo.lock": _lock.digest_cargo_lock_piece,
+        ".rs": _splitter.digest_rust_source_piece,
     }

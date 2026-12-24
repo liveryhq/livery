@@ -2,16 +2,30 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import livery.footman as footman
-from livery.extensions.rust import _answers, _manifest, _publish, _release
+from livery.extensions.rust import (
+    _answers,
+    _cache,
+    _manifest,
+    _publish,
+    _release,
+    _splitter,
+    _targets,
+)
 from livery.extensions.rust._manifest import crate_names_of
-from livery.extensions.rust._toolchain import resolve_rust_tool, rust_env
+from livery.extensions.rust._toolchain import (
+    cargo_unstable_cli_args,
+    resolve_rust_tool,
+    rust_env,
+)
 from livery.footman import fail
 from livery.workshop import (
+    TRIGGER_VARIABLE,
     Package,
     PhaseContext,
     contributions_for,
@@ -49,10 +63,13 @@ def build_cargo(ctx: PhaseContext) -> None:
     if not crates:
         mark_unit_skipped()
         return
+    _cache.restore_cargo_inputs(ctx.root, targets)
     cargo = resolve_rust_tool(ctx.root, "cargo")
     pkg_flags = [arg for crate in crates for arg in ("-p", crate)]
+    unstable = cargo_unstable_cli_args(ctx.root)
     cmd = [
         str(cargo),
+        *unstable,
         "build",
         "--locked",
         "--all-targets",
@@ -74,6 +91,10 @@ def build_cargo(ctx: PhaseContext) -> None:
     if res.code != 0:
         detail = f"{res.stdout or ''}{res.stderr or ''}".strip()
         fail(f"cargo build exited {res.code}:\n{detail}")
+    _cache.snapshot_cargo_inputs(ctx.root, targets)
+    _targets.collect_target_dep_footprints(ctx.root)
+    if os.environ.get(TRIGGER_VARIABLE, "") in ("audit", "scheduled"):
+        _splitter.verify_split_object_equivalence(ctx.root)
 
 
 def lint_rustdoc(ctx: PhaseContext) -> None:
@@ -89,8 +110,10 @@ def lint_rustdoc(ctx: PhaseContext) -> None:
     if "-D warnings" not in existing:
         env["RUSTDOCFLAGS"] = f"{existing} -D warnings".strip()
     pkg_flags = [arg for crate in crates for arg in ("-p", crate)]
+    unstable = cargo_unstable_cli_args(ctx.root)
     cmd = [
         str(cargo),
+        *unstable,
         "doc",
         "--no-deps",
         "--locked",

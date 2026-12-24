@@ -10,7 +10,7 @@ from livery.workshop import digest_piece
 
 def test_cargo_toml_and_lock_piece_digesters(tmp_path: Path) -> None:
     dig = _answers.piece_digesters(tmp_path)
-    assert set(dig) == {"Cargo.toml", "Cargo.lock"}
+    assert set(dig) == {"Cargo.toml", "Cargo.lock", ".rs"}
 
     cargo_v1 = (
         b'[package]\nname = "demo"\nversion = "0.1.0"\n'
@@ -82,6 +82,32 @@ def test_cargo_toml_and_lock_piece_digesters(tmp_path: Path) -> None:
         "packages/demo/Cargo.toml",
         "package.name",
         content=cargo_v2,
+        digesters=dig,
+    )
+    assert digest_piece(
+        tmp_path,
+        "packages/demo/Cargo.toml",
+        "build-inputs",
+        content=cargo_v1,
+        digesters=dig,
+    ) == digest_piece(
+        tmp_path,
+        "packages/demo/Cargo.toml",
+        "build-inputs",
+        content=cargo_v2,
+        digesters=dig,
+    )
+    assert digest_piece(
+        tmp_path,
+        "packages/demo/Cargo.toml",
+        "build-inputs",
+        content=cargo_v2,
+        digesters=dig,
+    ) != digest_piece(
+        tmp_path,
+        "packages/demo/Cargo.toml",
+        "build-inputs",
+        content=cargo_v3,
         digesters=dig,
     )
     assert _lock.digest_cargo_toml_piece(

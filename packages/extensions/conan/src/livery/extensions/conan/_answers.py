@@ -183,7 +183,69 @@ def digest_conan_lock_piece(root: Path, path: str, piece: str, content: bytes) -
     return hashlib.sha256(f"ABSENT:conan.lock:{piece}".encode()).hexdigest()
 
 
+def _strip_conan_ref_version(raw: str) -> str:
+    """Reduce ``pkg/1.2.3@user/channel`` or ``pkg/[>=1]`` to its bare name."""
+    head = raw.strip()
+    if "/" in head:
+        return head.split("/", 1)[0].strip()
+    return head
+
+
+def digest_conanfile_piece(root: Path, path: str, piece: str, content: bytes) -> str:
+    """Digest ``conanfile.py``, stripping version stamps for ``"interface"``."""
+    import ast
+    import hashlib
+
+    del root, path
+    if piece != "interface":
+        return hashlib.sha256(content).hexdigest()
+    try:
+        tree = ast.parse(content.decode("utf-8"))
+    except (UnicodeDecodeError, SyntaxError):
+        return hashlib.sha256(content).hexdigest()
+
+    def _normalize_req_node(node: ast.expr) -> ast.expr:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return ast.Constant(value=_strip_conan_ref_version(node.value))
+        if isinstance(node, (ast.List, ast.Tuple)):
+            node.elts = [_normalize_req_node(elt) for elt in node.elts]
+        return node
+
+    class _StripVersions(ast.NodeTransformer):
+        def visit_Assign(self, node: ast.Assign) -> ast.AST:
+            self.generic_visit(node)
+            names = {
+                target.id for target in node.targets if isinstance(target, ast.Name)
+            }
+            if (
+                "version" in names
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+            ):
+                node.value = ast.Constant(value="")
+            if "requires" in names:
+                node.value = _normalize_req_node(node.value)
+            return node
+
+        def visit_Call(self, node: ast.Call) -> ast.AST:
+            self.generic_visit(node)
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("requires", "tool_requires", "test_requires")
+                and node.args
+            ):
+                node.args[0] = _normalize_req_node(node.args[0])
+            return node
+
+    cleaned = _StripVersions().visit(tree)
+    dumped = ast.dump(cleaned, include_attributes=False)
+    return hashlib.sha256(dumped.encode("utf-8")).hexdigest()
+
+
 def piece_digesters(root: Path) -> Mapping[str, PieceDigester]:
-    """Answer ``graph.piece-digesters`` for ``conan.lock``."""
+    """Answer ``graph.piece-digesters`` for ``conan.lock`` and ``conanfile.py``."""
     del root
-    return {"conan.lock": digest_conan_lock_piece}
+    return {
+        "conan.lock": digest_conan_lock_piece,
+        "conanfile.py": digest_conanfile_piece,
+    }

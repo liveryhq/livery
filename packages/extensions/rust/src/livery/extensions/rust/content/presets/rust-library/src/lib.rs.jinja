@@ -6,11 +6,4 @@ pub fn greeting() -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn greeting_names_the_crate() {
-        assert_eq!(greeting(), "{{ package_name }}");
-    }
-}
+mod tests;

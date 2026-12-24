@@ -921,3 +921,49 @@ def test_affected_from_paths_interface_packages_narrowing(
     )
     assert scope_pub is not None
     assert scope_pub.interface_packages is None
+
+
+def test_part_interface_rule_auto_enables_transitive_static_interface_reach(
+    tmp_path: Path,
+) -> None:
+    pkgs = (
+        Package(tmp_path / "packages" / "core", "packages/core", "core", ()),
+        Package(
+            tmp_path / "packages" / "mid",
+            "packages/mid",
+            "mid",
+            (Edge("packages/core", "runtime", ""),),
+        ),
+        Package(
+            tmp_path / "packages" / "top",
+            "packages/top",
+            "top",
+            (Edge("packages/mid", "runtime", ""),),
+        ),
+    )
+    iface_rule = (
+        PartRule(part=PART_INTERFACE, directories=("include",), precedence=15),
+    )
+    sub_iface = (
+        SubTarget(
+            name="sub",
+            directory="crates/sub",
+            part_rules=iface_rule,
+        ),
+    )
+    graph = build_repository_graph(
+        tmp_path,
+        pkgs,
+        part_rules={
+            "packages/core": iface_rule,
+            "packages/mid": iface_rule,
+            "packages/top": iface_rule,
+        },
+        subtargets={"packages/top": sub_iface},
+    )
+    static_reach = graph.reach(node_id("packages/top", PART_SOURCE), purpose="static")
+    assert node_id("packages/mid", PART_INTERFACE) in static_reach
+    assert node_id("packages/core", PART_INTERFACE) in static_reach
+    assert node_id("packages/mid", PART_SOURCE) not in static_reach
+    assert node_id("packages/core", PART_SOURCE) not in static_reach
+    assert node_id("packages/top/sub", PART_INTERFACE) in graph.nodes

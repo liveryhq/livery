@@ -843,6 +843,7 @@ def test_live_rust_coverage_off_attribute_unmapped(
     )
     # rustc 1.100.1 still gates #[coverage(off)] behind #![feature(coverage_attribute)]
     monkeypatch.setenv("RUSTC_BOOTSTRAP", "1")
+    monkeypatch.setenv("RUSTFLAGS", "-Zallow-features=coverage_attribute")
     monkeypatch.setattr(
         "livery.workshop._extensions.workspace_root", lambda start=None: root
     )

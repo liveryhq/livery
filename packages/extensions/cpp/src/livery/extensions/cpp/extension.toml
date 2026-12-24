@@ -21,6 +21,8 @@ source = ["src/**", "include/**"]
 [queries]
 module-roots = "livery.extensions.cpp._language:module_roots"
 public-modules = "livery.extensions.cpp._language:public_modules"
+"graph.part-rules" = "livery.extensions.cpp._language:part_rules"
+"graph.piece-digesters" = "livery.extensions.cpp._language:piece_digesters"
 
 # The C and C++ compilers a build runs, which the host provides and no
 # store installs: fm doctor and fm env.check name either one that does
