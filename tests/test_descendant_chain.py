@@ -667,16 +667,6 @@ def _chain(
                 child,
                 _hermetic(env, tool),
             )
-        ext_contract = child / "packages" / "ext" / "workshop.toml"
-        with ext_contract.open("a") as handle:
-            handle.write(
-                "\n[[depends]]\n"
-                'path = "packages/geometry"\n'
-                'kind = "build"\n'
-                # A newborn's first version, which is what the library
-                # beside it carries until its own first release.
-                'floor = "0.0.0"\n'
-            )
         _link_the_library(child / "packages" / "ext", child / "packages" / "geometry")
         # The native members' format and lint checks are extensions the
         # child lists, as a person adding native packages would.

@@ -525,74 +525,77 @@ def build_repository_graph(
         dst_node = node_id(target_owner, PART_SOURCE)
         graph_edges.append(GraphEdge(src_node, dst_node, kind))
 
-    for pkg in packages:
-        if pkg.path in custom_rules:
-            rules = tuple(custom_rules[pkg.path])
-        else:
-            extra_rules = _safe_query(pkg, GRAPH_PART_RULES)
-            rules = (*DEFAULT_PART_RULES, *extra_rules)
-        owners.append(
-            _OwnerSpec(
-                owner_id=pkg.path,
-                owner_dir=normalize_relpath(pkg.path).strip("/"),
-                rules=rules,
-                has_interface=(pkg.path in iface_set),
-            )
-        )
-        _add_owner_internal_edges(pkg.path)
-        for edge in pkg.depends:
-            _add_edge(pkg.path, _resolve_target_owner(edge.path), edge.kind)
-        pkg_manifest_edges = (
-            tuple(ext_edges.get(pkg.path, ()))
-            if ext_edges is not None
-            else _safe_query(pkg, GRAPH_MANIFEST_EDGES)
-        )
-        for m_edge in pkg_manifest_edges:
-            src_owner = (
-                f"{pkg.path}/{normalize_relpath(m_edge.source_subtarget).strip('/')}"
-                if m_edge.source_subtarget
-                else pkg.path
-            )
-            _add_edge(src_owner, _resolve_target_owner(m_edge.target), m_edge.kind)
-        combined_subs: list[SubTarget] = []
-        seen_sub_names: set[str] = set()
-        for sub in (
-            *_safe_query(pkg, GRAPH_SUBTARGETS),
-            *subtarget_map.get(pkg.path, ()),
-        ):
-            if sub.name not in seen_sub_names:
-                seen_sub_names.add(sub.name)
-                combined_subs.append(sub)
-        for sub in combined_subs:
-            sub_dir = normalize_relpath(sub.directory).strip("/")
-            sub_owner_id = f"{pkg.path}/{sub.name}"
-            if sub_dir:
-                sub_owner_dir = f"{pkg.path}/{sub_dir}"
-                owners.append(
-                    _OwnerSpec(
-                        owner_id=sub_owner_id,
-                        owner_dir=sub_owner_dir,
-                        rules=tuple(sub.part_rules or rules),
-                        has_interface=(sub_owner_id in iface_set),
-                    )
-                )
+    from livery.workshop._packages import raw_packages_cache
+
+    with raw_packages_cache():
+        for pkg in packages:
+            if pkg.path in custom_rules:
+                rules = tuple(custom_rules[pkg.path])
             else:
-                for rule in sub.part_rules:
-                    for pat in rule.patterns:
-                        subtarget_pat_entries.setdefault(pkg.path, []).append(
-                            (-rule.precedence, pat, sub_owner_id, rule.part)
-                        )
-                    for d in rule.directories:
-                        clean_d = normalize_relpath(d).strip("/")
-                        if clean_d:
-                            subtarget_dir_entries.setdefault(pkg.path, []).append(
-                                (-len(clean_d), clean_d, sub_owner_id, rule.part)
-                            )
-            _add_owner_internal_edges(sub_owner_id)
-            for s_edge in sub.edges:
-                _add_edge(
-                    sub_owner_id, _resolve_target_owner(s_edge.target), s_edge.kind
+                extra_rules = _safe_query(pkg, GRAPH_PART_RULES)
+                rules = (*DEFAULT_PART_RULES, *extra_rules)
+            owners.append(
+                _OwnerSpec(
+                    owner_id=pkg.path,
+                    owner_dir=normalize_relpath(pkg.path).strip("/"),
+                    rules=rules,
+                    has_interface=(pkg.path in iface_set),
                 )
+            )
+            _add_owner_internal_edges(pkg.path)
+            for edge in pkg.depends:
+                _add_edge(pkg.path, _resolve_target_owner(edge.path), edge.kind)
+            pkg_manifest_edges = (
+                tuple(ext_edges.get(pkg.path, ()))
+                if ext_edges is not None
+                else _safe_query(pkg, GRAPH_MANIFEST_EDGES)
+            )
+            for m_edge in pkg_manifest_edges:
+                src_owner = (
+                    f"{pkg.path}/{normalize_relpath(m_edge.source_subtarget).strip('/')}"
+                    if m_edge.source_subtarget
+                    else pkg.path
+                )
+                _add_edge(src_owner, _resolve_target_owner(m_edge.target), m_edge.kind)
+            combined_subs: list[SubTarget] = []
+            seen_sub_names: set[str] = set()
+            for sub in (
+                *_safe_query(pkg, GRAPH_SUBTARGETS),
+                *subtarget_map.get(pkg.path, ()),
+            ):
+                if sub.name not in seen_sub_names:
+                    seen_sub_names.add(sub.name)
+                    combined_subs.append(sub)
+            for sub in combined_subs:
+                sub_dir = normalize_relpath(sub.directory).strip("/")
+                sub_owner_id = f"{pkg.path}/{sub.name}"
+                if sub_dir:
+                    sub_owner_dir = f"{pkg.path}/{sub_dir}"
+                    owners.append(
+                        _OwnerSpec(
+                            owner_id=sub_owner_id,
+                            owner_dir=sub_owner_dir,
+                            rules=tuple(sub.part_rules or rules),
+                            has_interface=(sub_owner_id in iface_set),
+                        )
+                    )
+                else:
+                    for rule in sub.part_rules:
+                        for pat in rule.patterns:
+                            subtarget_pat_entries.setdefault(pkg.path, []).append(
+                                (-rule.precedence, pat, sub_owner_id, rule.part)
+                            )
+                        for d in rule.directories:
+                            clean_d = normalize_relpath(d).strip("/")
+                            if clean_d:
+                                subtarget_dir_entries.setdefault(pkg.path, []).append(
+                                    (-len(clean_d), clean_d, sub_owner_id, rule.part)
+                                )
+                _add_owner_internal_edges(sub_owner_id)
+                for s_edge in sub.edges:
+                    _add_edge(
+                        sub_owner_id, _resolve_target_owner(s_edge.target), s_edge.kind
+                    )
 
     compiled_sub_pats: dict[str, tuple[tuple[str, str, str], ...]] = {
         owner_key: tuple(

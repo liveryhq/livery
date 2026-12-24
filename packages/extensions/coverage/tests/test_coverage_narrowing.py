@@ -568,10 +568,17 @@ def test_planned_top_up_items_reports_uncached_items_for_shard_sizing(
         head_ref="feat/topup",
         pull_request=2,
     )
+    from livery.workshop import _queries
+
+    real_answer = _queries.answer
     monkeypatch.setattr("livery.extensions.coverage._parts.native", lambda _p: False)
     monkeypatch.setattr(
         "livery.workshop._queries.answer",
-        lambda _r, _q: {"test.pytest": lambda _u: (item_a, item_b)},
+        lambda target, query: (
+            {"test.pytest": lambda _u: (item_a, item_b)}
+            if query.name == "ci.test-items"
+            else real_answer(target, query)
+        ),
     )
     # When all items are already selected, planned_top_up_items returns ().
     assert (
@@ -1116,10 +1123,17 @@ def test_stateless_pr_skips_store_io_and_absent_leg_bridges_selection_flips(
         '[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
+    from livery.workshop import _queries
+
+    real_answer = _queries.answer
     monkeypatch.setattr("livery.extensions.coverage._parts.native", lambda _p: False)
     monkeypatch.setattr(
         "livery.workshop._queries.answer",
-        lambda _r, _q: {"test.pytest": lambda _u: (item_a, item_b)},
+        lambda target, query: (
+            {"test.pytest": lambda _u: (item_a, item_b)}
+            if query.name == "ci.test-items"
+            else real_answer(target, query)
+        ),
     )
     ubu_ia = coverage_leg._stored_unit(
         [

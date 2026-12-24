@@ -870,7 +870,6 @@ NANOBIND_ANSWERS = {
     "current_version": "0.1.0",
     "version_files": (
         "pyproject.toml",
-        "src/acme/native/__init__.py",
         "conanfile.py",
     ),
     # The pyproject declares no requirement; the recipe declares fmt.
@@ -883,7 +882,7 @@ NANOBIND_ANSWERS = {
         "packages/native/tests/test_native_package.py",
     ),
     "has_isolated_test": True,
-    "stamp": ["pyproject.toml", "src/acme/native/__init__.py"],
+    "stamp": ["pyproject.toml"],
     "declare_requirement": ["pyproject.toml"],
 }
 

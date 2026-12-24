@@ -18,7 +18,14 @@ from __future__ import annotations
 import contextlib
 import os
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from itertools import takewhile
@@ -1619,6 +1626,19 @@ _ACTIVE_RAW_PACKAGES: ContextVar[dict[Path, tuple[Package, ...]] | None] = Conte
 )
 
 
+@contextlib.contextmanager
+def raw_packages_cache() -> Generator[None]:
+    """Memoize `raw_packages` per workspace root for the duration of this scope."""
+    if _ACTIVE_RAW_PACKAGES.get() is not None:
+        yield
+        return
+    token = _ACTIVE_RAW_PACKAGES.set({})
+    try:
+        yield
+    finally:
+        _ACTIVE_RAW_PACKAGES.reset(token)
+
+
 def raw_packages(root: Path) -> tuple[Package, ...]:
     """Discover workspace packages from ``workshop.toml`` contracts alone.
 
@@ -1697,7 +1717,10 @@ def raw_packages(root: Path) -> tuple[Package, ...]:
             "packages missing a file they need:\n  " + "\n  ".join(problems)
         )
     packages.sort(key=lambda pkg: pkg.path)
-    return tuple(packages)
+    result = tuple(packages)
+    if active is not None:
+        active[resolved_root] = result
+    return result
 
 
 def discover_packages(root: Path) -> tuple[Package, ...]:
@@ -1720,19 +1743,17 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
     from livery.workshop._extensions import ships_declaration
     from livery.workshop._queries import GRAPH_MANIFEST_EDGES, answer
 
-    raw = raw_packages(root)
-    if not raw:
-        return ()
-    runtime_ext_installed = ships_declaration(RUNTIME_LANGUAGE)
-    by_norm_name = {
-        re.sub(r"[-_.]+", "-", pkg.name).lower(): pkg.path
-        for pkg in raw
-        if pkg.name and holds_runtime_language(pkg)
-    }
-    enriched: list[Package] = []
-    existing_active = _ACTIVE_RAW_PACKAGES.get() or {}
-    token = _ACTIVE_RAW_PACKAGES.set({**existing_active, root.resolve(): raw})
-    try:
+    with raw_packages_cache():
+        raw = raw_packages(root)
+        if not raw:
+            return ()
+        runtime_ext_installed = ships_declaration(RUNTIME_LANGUAGE)
+        by_norm_name = {
+            re.sub(r"[-_.]+", "-", pkg.name).lower(): pkg.path
+            for pkg in raw
+            if pkg.name and holds_runtime_language(pkg)
+        }
+        enriched: list[Package] = []
         for package in raw:
             m_edges: list[Edge] = []
             if package.extensions:
@@ -1762,9 +1783,7 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
                 if merged == package.depends
                 else replace(package, depends=merged)
             )
-    finally:
-        _ACTIVE_RAW_PACKAGES.reset(token)
-    return tuple(enriched)
+        return tuple(enriched)
 
 
 def verify_workspace(root: Path) -> tuple[Package, ...]:
@@ -2011,7 +2030,7 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
     from livery.workshop._composition import extension_set
     from livery.workshop._contract import contract_eval_cache
 
-    with contract_eval_cache():
+    with contract_eval_cache(), raw_packages_cache():
         by_path = {package.path: package for package in packages}
         names_by_path = {package.path: package.name for package in packages}
         problems: list[str] = []
