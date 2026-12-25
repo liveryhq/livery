@@ -1,0 +1,16 @@
+{
+ "schema": 1,
+ "mined-at": "e192791d5ddb9ff8de72f5038627a1a24d5d0c79",
+ "members": [
+  {
+   "dir": "extensions/conan",
+   "name": "livery-extensions-conan",
+   "version": "0.3.3"
+  },
+  {
+   "dir": "extensions/rust",
+   "name": "livery-extensions-rust",
+   "version": "0.1.3"
+  }
+ ]
+}

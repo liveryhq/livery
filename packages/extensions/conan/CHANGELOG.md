@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.3] - 2026-12-25
+
+### Fixed
+
+- Serialize consumer installs and order Cargo cooldown downgrades by @willemkokke
+
 ## [0.3.2] - 2026-12-25
 
 ### Fixed
