@@ -9,6 +9,19 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.2.1] - 2026-12-25
+
+### Added
+
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Sub-file piece digesters, interface narrowing, and test-harness isolation by @willemkokke
+- Add manifest markers, package.detect, and package.identity by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
+### Fixed
+
+- Enforce strict toolenv receipts and minimal toolroom requires by @willemkokke
+
 ## [0.2.0] - 2026-12-21
 
 ### Added
