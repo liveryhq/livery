@@ -1,0 +1,16 @@
+{
+ "schema": 1,
+ "mined-at": "93ff7cb19fe54c7cc28d85cff0a21ab78930852b",
+ "members": [
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.22.7"
+  },
+  {
+   "dir": "extensions/mkdocstrings",
+   "name": "livery-extensions-mkdocstrings",
+   "version": "0.4.2"
+  }
+ ]
+}

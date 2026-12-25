@@ -23,7 +23,7 @@ dependencies = [
     # the docs extension's site's.
     "livery-extensions-docs>=0.6.1,<0.7.0a0",
     "livery-footman>=0.67.1,<0.68.0a0",
-    "livery-workshop>=0.22.3,<0.23.0a0",
+    "livery-workshop>=0.22.7,<0.23.0a0",
 ]
 
 [project.optional-dependencies]
