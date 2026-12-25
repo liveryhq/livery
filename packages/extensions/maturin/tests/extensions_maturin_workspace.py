@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -10,9 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-from livery.toolroom.env import Home, Record, Store, StoreError, resolve
-from livery.workshop import store_home
 
 #: Root of this livery checkout, for locating toolroom records in guarded live tests.
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -95,46 +91,3 @@ def maturin_jobs() -> Iterator[None]:
     with jobs_restored():
         register_jobs("maturin", found.additions.jobs)
         yield
-
-
-def provision_tool(
-    root: Path, tool_name: str, version: str, *, offline: bool = True
-) -> bool:
-    """Materialize a toolroom receipt into *root* if *tool_name* is in the store."""
-    home: Home = store_home()
-    store = Store(home, offline=offline)
-    record_file = (
-        REPO_ROOT / "packages" / "toolroom-registry" / "records" / f"{tool_name}.jsonl"
-    )
-    if not record_file.is_file():
-        return False
-    record = Record.load(record_file)
-    deployment = resolve(record, version, store.host)
-    if deployment is None:
-        return False
-    try:
-        ensured = store.supply(tool_name, record.kind, version, deployment)
-    except (StoreError, OSError):
-        return False
-    receipt_dir = root / ".toolenv" / "receipts"
-    receipt_dir.mkdir(parents=True, exist_ok=True)
-    receipt = {
-        "schema": 1,
-        "tool": tool_name,
-        "version": version,
-        "host": store.host,
-        "kind": record.kind,
-        "mode": "path",
-        "deployment": str(deployment.digest()),
-        "tool_dir": str(ensured.tool_dir),
-        "paths": [str(p) for p in ensured.paths],
-        "env": dict(ensured.env),
-        "entry_points": list(deployment.entry_points),
-        "source": "store",
-        "answered": "",
-        "stamp": {},
-    }
-    (receipt_dir / f"{tool_name}.json").write_text(
-        json.dumps(receipt, indent=2), encoding="utf-8"
-    )
-    return True
