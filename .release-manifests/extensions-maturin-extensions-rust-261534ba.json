@@ -1,0 +1,21 @@
+{
+ "schema": 1,
+ "mined-at": "e5d2f19c99d9b0f781cc0fb651d3ef688abf8b69",
+ "members": [
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.22.4"
+  },
+  {
+   "dir": "extensions/rust",
+   "name": "livery-extensions-rust",
+   "version": "0.1.2"
+  },
+  {
+   "dir": "extensions/maturin",
+   "name": "livery-extensions-maturin",
+   "version": "0.1.1"
+  }
+ ]
+}

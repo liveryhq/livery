@@ -4,6 +4,12 @@ All notable changes to livery-extensions-rust are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-25
+
+### Fixed
+
+- Support contractless Tier-1 publish and forge sparse prove by @willemkokke
+
 ## [0.1.1] - 2026-12-25
 
 ### Added

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.22.4] - 2026-12-25
+
+### Fixed
+
+- Support contractless Tier-1 publish and forge sparse prove by @willemkokke
+
 ## [0.22.3] - 2026-12-25
 
 ### Added

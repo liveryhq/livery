@@ -1545,7 +1545,7 @@ requires-dist = [
 
 [[package]]
 name = "livery-extensions-maturin"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/extensions/maturin" }
 dependencies = [
     { name = "livery-extensions-coverage" },
@@ -1974,7 +1974,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-rust"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "packages/extensions/rust" }
 dependencies = [
     { name = "livery-extensions-conan" },
@@ -2383,7 +2383,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-workshop"
-version = "0.22.3"
+version = "0.22.4"
 source = { editable = "packages/workshop" }
 dependencies = [
     { name = "livery-ci" },
