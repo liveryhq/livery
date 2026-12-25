@@ -2038,7 +2038,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-scikit-build-core"
-version = "0.1.2"
+version = "0.1.3"
 source = { editable = "packages/extensions/scikit-build-core" }
 dependencies = [
     { name = "livery-extensions-cmake" },
