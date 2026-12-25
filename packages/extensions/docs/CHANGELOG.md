@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.1] - 2026-12-25
+
+### Added
+
+- Add rustfmt, clippy, nextest, build.cargo, and lint.rustdoc gate steps by @willemkokke
+- Mount themed rustdoc API pages in docs by @willemkokke
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Enforce hermetic read-reach and zero checkout writes by @willemkokke
+- Support optional package contracts, mutating verbs, and root-extension births by @willemkokke
+- Mirror inheritable package policy keys into subtrees by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
 ## [0.6.0] - 2026-12-21
 
 ### Added

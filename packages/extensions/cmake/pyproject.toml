@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-cmake"
-version = "0.4.0"
+version = "0.4.1"
 description = "CMake as an extension of the livery workshop: a package's gate build, configured and compiled with Ninja, its tests run through ctest, and its native suites measured for coverage."
 readme = "README.md"
 license = "MIT"
@@ -21,22 +21,22 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-extensions-coverage>=0.7.0,<0.8.0a0",
-    "livery-footman>=0.67.0,<0.68.0a0",
+    "livery-extensions-coverage>=0.7.1,<0.8.0a0",
+    "livery-footman>=0.67.1,<0.68.0a0",
     # Every git call goes through livery.git: the blob id of a measured
     # file and the name of a package's part.
-    "livery-git>=0.7.1,<0.8.0a0",
+    "livery-git>=0.7.2,<0.8.0a0",
     # The store's cmake, ctest and measurers, each through its toolroom
     # handle, so the version is the one the checkout's lock pins.
-    "livery-toolroom>=0.16.0,<0.17.0a0",
-    "livery-workshop>=0.22.0,<0.23.0a0",
+    "livery-toolroom>=0.16.1,<0.17.0a0",
+    "livery-workshop>=0.22.3,<0.23.0a0",
 ]
 
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
 test = [
-    "livery-extensions-conan>=0.3.0,<0.4.0a0",
+    "livery-extensions-conan>=0.3.1,<0.4.0a0",
 ]
 
 [dependency-groups]

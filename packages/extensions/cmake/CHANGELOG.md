@@ -9,6 +9,23 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.4.1] - 2026-12-25
+
+### Added
+
+- Share LLVM coverage reducer and add Rust coverage by @willemkokke
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Polyglot sub-targets, piece splitter, and mtime cache by @willemkokke
+- Add rust-c-library preset, Conan cargo rustc packaging, and dual-staticlib refusal by @willemkokke
+- Add manifest markers, package.detect, and package.identity by @willemkokke
+- Support optional package contracts, mutating verbs, and root-extension births by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
+### Fixed
+
+- Enforce strict toolenv receipts and minimal toolroom requires by @willemkokke
+- Bundle conformance specs, clear sealed tool views, and harden isolated wheel tests by @willemkokke
+
 ## [0.4.0] - 2026-12-21
 
 ### Added

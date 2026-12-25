@@ -5,6 +5,13 @@ All notable changes to footman are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). While footman is pre-1.0, minor
 versions may include breaking changes.
 
+## [0.67.1] - 2026-12-25
+
+### Added
+
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
 ## [0.67.0] - 2026-12-21
 
 ### Added

@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-typos"
-version = "0.1.0"
+version = "0.1.1"
 description = "typos as a check of the livery workshop: the fast Rust source-code spell checker, configured by the root typos.toml."
 readme = "README.md"
 license = "MIT"
@@ -22,14 +22,14 @@ classifiers = [
 ]
 
 dependencies = [
-    "livery-toolroom>=0.16.0,<0.17.0a0",
-    "livery-workshop>=0.22.0,<0.23.0a0",
+    "livery-toolroom>=0.16.1,<0.17.0a0",
+    "livery-workshop>=0.22.3,<0.23.0a0",
 ]
 
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
-test = ["livery-footman>=0.67.0,<0.68.0a0"]
+test = ["livery-footman>=0.67.1,<0.68.0a0"]
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"

@@ -4,6 +4,31 @@ All notable changes to livery-extensions-rust are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-25
+
+### Added
+
+- Add rustfmt, clippy, nextest, build.cargo, and lint.rustdoc gate steps by @willemkokke
+- Mount themed rustdoc API pages in docs by @willemkokke
+- Share Conan consumer helper and support Rust calling C/C++ via Conan by @willemkokke
+- Share LLVM coverage reducer and add Rust coverage by @willemkokke
+- Add multi-registry Cargo publishing in Tier-1 isolation by @willemkokke
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Sub-file piece digesters, interface narrowing, and test-harness isolation by @willemkokke
+- Enforce hermetic read-reach and zero checkout writes by @willemkokke
+- Polyglot sub-targets, piece splitter, and mtime cache by @willemkokke
+- Add rust-c-library preset, Conan cargo rustc packaging, and dual-staticlib refusal by @willemkokke
+- Add maturin extension for Rust Python modules by @willemkokke
+- Add manifest markers, package.detect, and package.identity by @willemkokke
+- Support optional package contracts, mutating verbs, and root-extension births by @willemkokke
+- Mirror inheritable package policy keys into subtrees by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
+### Fixed
+
+- Enforce strict toolenv receipts and minimal toolroom requires by @willemkokke
+- Bundle conformance specs, clear sealed tool views, and harden isolated wheel tests by @willemkokke
+
 ## [0.1.0] - 2026-12-21
 
 ### Added

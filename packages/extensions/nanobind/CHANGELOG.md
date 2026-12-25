@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.5.1] - 2026-12-25
+
+### Added
+
+- Add wheel ABI modes, abi3audit, free-threaded check, and stubtest by @willemkokke
+- Share Conan consumer helper and support Rust calling C/C++ via Conan by @willemkokke
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Enforce hermetic read-reach and zero checkout writes by @willemkokke
+- Add rust-c-library preset, Conan cargo rustc packaging, and dual-staticlib refusal by @willemkokke
+- Add manifest markers, package.detect, and package.identity by @willemkokke
+- Support optional package contracts, mutating verbs, and root-extension births by @willemkokke
+- Mirror inheritable package policy keys into subtrees by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
+### Fixed
+
+- Enforce strict toolenv receipts and minimal toolroom requires by @willemkokke
+- Speed up container wheel test and isolate session flake attribution by @willemkokke
+- Bundle conformance specs, clear sealed tool views, and harden isolated wheel tests by @willemkokke
+
 ## [0.5.0] - 2026-12-21
 
 ### Added

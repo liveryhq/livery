@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.1] - 2026-12-25
+
+### Added
+
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
+### Fixed
+
+- Enforce strict toolenv receipts and minimal toolroom requires by @willemkokke
+
 ## [0.3.0] - 2026-12-21
 
 ### Added

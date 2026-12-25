@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.1] - 2026-12-25
+
+### Added
+
+- Share Conan consumer helper and support Rust calling C/C++ via Conan by @willemkokke
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Enforce hermetic read-reach and zero checkout writes by @willemkokke
+- Polyglot sub-targets, piece splitter, and mtime cache by @willemkokke
+- Add manifest markers, package.detect, and package.identity by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
+### Fixed
+
+- Bundle conformance specs, clear sealed tool views, and harden isolated wheel tests by @willemkokke
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

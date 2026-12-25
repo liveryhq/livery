@@ -2,6 +2,24 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.7.1] - 2026-12-25
+
+### Added
+
+- Add multi-registry Cargo publishing in Tier-1 isolation by @willemkokke
+- Add event-agnostic _plan, retire PR runner model, and fix skipped-check dedupe by @willemkokke
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Enforce hermetic read-reach and zero checkout writes by @willemkokke
+- Add maturin extension for Rust Python modules by @willemkokke
+- Support optional package contracts, mutating verbs, and root-extension births by @willemkokke
+- Mirror inheritable package policy keys into subtrees by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
+### Fixed
+
+- Skip never-released packages in widen_breaking_members by @willemkokke
+- Bundle conformance specs, clear sealed tool views, and harden isolated wheel tests by @willemkokke
+
 ## [0.7.0] - 2026-12-21
 
 ### Added
