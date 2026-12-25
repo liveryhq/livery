@@ -418,16 +418,54 @@ def test_editable_and_coverage_edge_branches(
     assert "no compiled extension binary found" in reasons_s
     assert "packages/ext/removed.rs removed" in reasons_s
 
-    # rebuild_editable without .venv or uv.lock.
-    monkeypatch.setattr(rust, "rust_env", lambda _r: {})
-    monkeypatch.setattr(
-        tools,
-        "uv",
-        SimpleNamespace(
-            opts=lambda **_kw: lambda *_a: SimpleNamespace(code=0, stdout="", stderr="")
+    # Binary digest invalidation when uv sync replaces an instrumented .so.
+    local_so.write_bytes(b"INSTRUMENTED")
+    cur_inputs = _editable.native_fingerprint(tmp_path, pkg)
+    _editable.write_stamp(tmp_path, pkg, cur_inputs, instrument_coverage=True)
+    assert _editable.stale_reasons(tmp_path, pkg, instrument_coverage=True)[0] == ()
+    local_so.write_bytes(b"UNINSTRUMENTED")
+    reasons_bin, _ = _editable.stale_reasons(tmp_path, pkg, instrument_coverage=True)
+    assert "compiled extension binary changed" in reasons_bin
+
+    # Legacy stamp lacking "binaries" invalidates when coverage is wanted.
+    stamp.write_text(
+        json.dumps(
+            {
+                "python": sys.executable,
+                "instrument_coverage": True,
+                "inputs": cur_inputs,
+            }
         ),
+        encoding="utf-8",
     )
-    _editable.rebuild_editable(tmp_path, pkg)
+    reasons_legacy, _ = _editable.stale_reasons(tmp_path, pkg, instrument_coverage=True)
+    assert "compiled extension binary changed" in reasons_legacy
+
+    # Malformed "binaries" field invalidates stamp parsing cleanly.
+    stamp.write_text(
+        json.dumps(
+            {
+                "python": sys.executable,
+                "instrument_coverage": True,
+                "inputs": cur_inputs,
+                "binaries": "bad",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert _editable._read_stamp(stamp) is None
+
+    # rebuild_editable without .venv or uv.lock, and silences profraw when instrumented.
+    seen_envs: list[dict[str, str]] = []
+    monkeypatch.setattr(rust, "rust_env", lambda _r: {})
+
+    def _capture_uv(**kw: Any) -> Any:
+        seen_envs.append(dict(kw.get("env") or {}))
+        return lambda *_a: SimpleNamespace(code=0, stdout="", stderr="")
+
+    monkeypatch.setattr(tools, "uv", SimpleNamespace(opts=_capture_uv))
+    _editable.rebuild_editable(tmp_path, pkg, instrument_coverage=True)
+    assert seen_envs[-1]["LLVM_PROFILE_FILE"] == os.devnull
 
     # ensure_fresh skips non-maturin package cleanly.
     plain_ctx = PhaseContext(

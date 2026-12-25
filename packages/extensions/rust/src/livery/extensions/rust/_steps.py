@@ -81,6 +81,7 @@ def build_cargo(ctx: PhaseContext) -> None:
         existing_flags = env.get("RUSTFLAGS", "").strip()
         if "-C instrument-coverage" not in existing_flags:
             env["RUSTFLAGS"] = f"{existing_flags} -C instrument-coverage".strip()
+        env.setdefault("LLVM_PROFILE_FILE", os.devnull)
     res = footman.run(
         cmd,
         cwd=ctx.root,

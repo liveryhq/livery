@@ -100,7 +100,16 @@ def _stamp_path(root: Path, package: Package) -> Path:
     return root / STAMP_DIR / f"{git.slug(package.path)}.json"
 
 
-def _read_stamp(path: Path) -> tuple[str, bool, dict[str, str]] | None:
+def _binaries_fingerprint(
+    package: Package, extensions: tuple[Path, ...] | None = None
+) -> dict[str, str]:
+    bins = compiled_extensions(package) if extensions is None else extensions
+    return {path.resolve().as_posix(): _sha256_file(path) for path in bins}
+
+
+def _read_stamp(
+    path: Path,
+) -> tuple[str, bool, dict[str, str], dict[str, str] | None] | None:
     if not path.is_file():
         return None
     try:
@@ -112,9 +121,17 @@ def _read_stamp(path: Path) -> tuple[str, bool, dict[str, str]] | None:
     py = raw.get("python")
     cov = bool(raw.get("instrument_coverage", False))
     inputs = raw.get("inputs")
+    raw_bins = raw.get("binaries")
     if not isinstance(py, str) or not isinstance(inputs, dict):
         return None
-    return py, cov, {str(k): str(v) for k, v in inputs.items()}
+    if raw_bins is not None and not isinstance(raw_bins, dict):
+        return None
+    binaries = (
+        {str(k): str(v) for k, v in raw_bins.items()}
+        if isinstance(raw_bins, dict)
+        else None
+    )
+    return py, cov, {str(k): str(v) for k, v in inputs.items()}, binaries
 
 
 def write_stamp(
@@ -124,10 +141,11 @@ def write_stamp(
     *,
     instrument_coverage: bool = False,
 ) -> Path:
-    """Persist *package*'s editable Cargo input fingerprint."""
+    """Persist *package*'s editable Cargo input and compiled-binary fingerprint."""
     path = _stamp_path(root, package)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
+        "binaries": dict(sorted(_binaries_fingerprint(package).items())),
         "instrument_coverage": instrument_coverage,
         "python": sys.executable,
         "inputs": dict(sorted(inputs.items())),
@@ -197,7 +215,7 @@ def stale_reasons(
         )
         return tuple(f"{rel} is newer than compiled binary" for rel in newer), inputs
 
-    recorded_python, recorded_cov, recorded_inputs = recorded
+    recorded_python, recorded_cov, recorded_inputs, recorded_bins = recorded
     reasons: list[str] = []
     if recorded_python != sys.executable:
         reasons.append("active Python interpreter changed")
@@ -209,6 +227,12 @@ def stale_reasons(
         )
     if not extensions:
         reasons.append("no compiled extension binary found")
+    else:
+        current_bins = _binaries_fingerprint(package, extensions)
+        if (recorded_bins is None and want_cov) or (
+            recorded_bins is not None and current_bins != recorded_bins
+        ):
+            reasons.append("compiled extension binary changed")
     for rel, digest in inputs.items():
         if recorded_inputs.get(rel) != digest:
             reasons.append(f"{rel} changed")
@@ -237,6 +261,7 @@ def rebuild_editable(
         existing = env.get("RUSTFLAGS", "").strip()
         if "-C instrument-coverage" not in existing:
             env["RUSTFLAGS"] = f"{existing} -C instrument-coverage".strip()
+        env.setdefault("LLVM_PROFILE_FILE", os.devnull)
     render_uv_cache_keys(root, package)
     args = ["sync", "--project", str(root)]
     if (root / "uv.lock").is_file():
