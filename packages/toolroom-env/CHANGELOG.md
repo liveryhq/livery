@@ -9,6 +9,20 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.5.4] - 2026-12-25
+
+### Added
+
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Enforce hermetic read-reach and zero checkout writes by @willemkokke
+- Strongroom v2 CBOR engine, ProllyMap, local ProofStore/CoverageStore, and layout 1 freeze by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+- Add Store.drop, toolroom drop, and fm toolroom.drop by @willemkokke
+
+### Fixed
+
+- Bundle conformance specs, clear sealed tool views, and harden isolated wheel tests by @willemkokke
+
 ## [0.5.3] - 2026-12-21
 
 ### Added
