@@ -44,6 +44,8 @@ def test_open_store_resets_legacy_json_or_hybrid_v1_v2_refs_directory(
     (hybrid.store / "strongroom.json").write_text("{}\n", encoding="utf-8")
     stale_tool = hybrid.tools / "x"
     stale_tool.mkdir(parents=True)
+    (stale_tool / "bin").write_text("ok", encoding="utf-8")
+    stale_tool.chmod(0o555)
     reopened = hybrid.open_store()
     assert (reopened.root / "strongroom.cbor").is_file()
     assert not (reopened.root / "strongroom.json").exists()

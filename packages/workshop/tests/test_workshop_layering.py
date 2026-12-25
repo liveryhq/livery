@@ -417,6 +417,7 @@ def test_a_reference_from_the_tests_alone_asks_for_a_test_edge(
 def test_a_reference_inside_a_declared_plugin_module_is_accounted_for(
     tmp_path: Path,
 ) -> None:
+    skip_unless_installed("python")
     _forge_stub(tmp_path)
     _package(tmp_path, "low")
     _sourced(tmp_path, "low", "livery/low/__init__.py", "")
@@ -434,6 +435,7 @@ def test_a_reference_inside_a_declared_plugin_module_is_accounted_for(
 def test_a_sibling_named_in_an_optional_extra_is_accounted_for(
     tmp_path: Path,
 ) -> None:
+    skip_unless_installed("python")
     _forge_stub(tmp_path)
     _package(tmp_path, "low")
     _sourced(tmp_path, "low", "livery/low/__init__.py", "")
@@ -450,6 +452,7 @@ def test_a_sibling_named_in_an_optional_extra_is_accounted_for(
 def test_a_reference_guarded_by_try_except_is_accounted_for(
     tmp_path: Path,
 ) -> None:
+    skip_unless_installed("python")
     _forge_stub(tmp_path)
     _package(tmp_path, "low")
     _sourced(tmp_path, "low", "livery/low/__init__.py", "")
@@ -813,6 +816,7 @@ def test_a_test_requirement_at_another_floor_is_named_and_the_fix_writes_the_flo
 def test_a_test_edge_with_no_home_and_a_tool_edge_are_not_judged(
     tmp_path: Path,
 ) -> None:
+    skip_unless_installed("python")
     from livery.workshop._packages import write_test_requirements
 
     _forge_stub(tmp_path)

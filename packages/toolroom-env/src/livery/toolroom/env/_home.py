@@ -13,8 +13,10 @@ Reach for [livery.toolroom.env.Home][] and its `open_store`.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
+import shutil
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -85,6 +87,19 @@ def short_digest(value: Digest | str) -> str:
     if ":" in raw:
         _, _, raw = raw.partition(":")
     return raw[:12]
+
+
+def _rmtree_writable(path: Path) -> None:
+    """Remove *path*, relaxing read-only directory modes (such as ``0o555`` views)."""
+    if not path.exists():
+        return
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o700)
+    for dirpath, dirnames, _filenames in os.walk(path, topdown=True):
+        for name in dirnames:
+            with contextlib.suppress(OSError):
+                os.chmod(os.path.join(dirpath, name), 0o700)
+    shutil.rmtree(path, ignore_errors=True)
 
 
 @dataclass(frozen=True)
@@ -241,13 +256,11 @@ class Home:
         object it lacks, *offline* keeps it from every origin, and
         *progress* receives any source skips strongroom reports.
         """
-        import shutil
-
         if (self.store / "strongroom.json").exists() or any(
             (self.store / "refs" / ns.name).is_dir() for ns in NAMESPACES
         ):
-            shutil.rmtree(self.store, ignore_errors=True)
-            shutil.rmtree(self.tools, ignore_errors=True)
+            _rmtree_writable(self.store)
+            _rmtree_writable(self.tools)
         if not (self.store / "strongroom.cbor").is_file():
             self.root.mkdir(parents=True, exist_ok=True)
             try:

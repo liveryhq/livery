@@ -348,6 +348,9 @@ def test_plan_ci_omits_idle_optional_runner_and_spawns_when_affected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """ci.legs omits linux-gpu on CPU-only PRs and spawns it when cuda pkg changes."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
     work, store = _init_repo(
         tmp_path,
         root_ci=(
@@ -464,6 +467,9 @@ def test_plan_ci_omits_untargeted_optional_runner_and_respects_degrade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Unused optional runner is omitted; degraded optional runner skips on PR."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
     work, store = _init_repo(
         tmp_path,
         root_ci=(

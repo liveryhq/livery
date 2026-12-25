@@ -941,6 +941,9 @@ def test_plan_legs_queue_push_proved_tree_early_out_and_degraded_refusal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Queue push early-outs skip_check+skip_docs on proved tree; refuses degraded."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("astro", "queue")
     work, store = _init_narrowing_workspace(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)

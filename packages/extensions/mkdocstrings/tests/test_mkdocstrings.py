@@ -20,6 +20,7 @@ from extensions_mkdocstrings_workspace import (
     composed_groups,
     fake_extensions,
     fake_steps,
+    skip_unless_installed,
 )
 from livery.extensions.docs._site import (
     DOCS_PHASE,
@@ -207,6 +208,7 @@ def test_a_package_that_declines_gets_no_pages_and_no_handler_path(
 def test_a_cpp_package_is_never_asked_by_the_python_reference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    skip_unless_installed("cmake", "conan")
     root = _workspace(tmp_path, listed='["mkdocstrings", "python", "cmake", "conan"]')
     native = root / "packages" / "native"
     (native / "src").mkdir(parents=True)
@@ -633,6 +635,7 @@ def test_a_second_generator_s_tables_reach_the_config(
 
 
 def test_a_package_no_generator_documents_has_no_api_entry(tmp_path: Path) -> None:
+    skip_unless_installed("cmake", "conan")
     root = _workspace(tmp_path, listed='["mkdocstrings", "python", "cmake", "conan"]')
     bare = root / "packages" / "bare"
     (bare / "CMakeLists.txt").write_text("project(bare)\n")

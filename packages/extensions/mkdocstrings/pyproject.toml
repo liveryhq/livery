@@ -37,6 +37,12 @@ dependencies = [
 # floor of its test edge.
 test = ["griffelib>=2.2.0", "livery-extensions-python>=0.7.0,<0.8.0a0"]
 
+[dependency-groups]
+test = [
+    "livery-extensions-cmake",
+    "livery-extensions-conan",
+]
+
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 

@@ -42,6 +42,9 @@ test = [
 [dependency-groups]
 test = [
     "livery-extensions-nanobind",
+    "livery-extensions-python",
+    "livery-extensions-rust",
+    "livery-extensions-scikit-build-core",
 ]
 
 [project.urls]

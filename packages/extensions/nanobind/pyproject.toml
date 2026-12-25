@@ -57,6 +57,7 @@ test = [
 [dependency-groups]
 test = [
     "livery-extensions-docs",
+    "livery-extensions-rust",
 ]
 
 [project.urls]

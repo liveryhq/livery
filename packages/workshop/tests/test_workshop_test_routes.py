@@ -468,6 +468,9 @@ def test_test_route_only_leg_runs_only_test_phase_steps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On linux-gpu, a test-route-only package runs ONLY phase=='test' steps."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
     work, _store = _init_ml_repo(tmp_path)
     monkeypatch.setattr("livery.workshop._quality.workspace_root", lambda: work)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")

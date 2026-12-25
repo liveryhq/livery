@@ -1503,7 +1503,7 @@ def test_leg_tool_subset_includes_workspace_judges_and_scopes_targets(
     """``leg_tool_subset`` includes active judges and scopes per-package targets."""
     from workshop_installed import skip_unless_installed
 
-    skip_unless_installed("conan", "coverage", "nextest", "pytest", "python")
+    skip_unless_installed("conan", "coverage", "nextest", "pytest", "python", "rust")
     (tmp_path / "workshop.toml").write_text(
         "[workspace]\n"
         'package-roots = ["packages"]\n'

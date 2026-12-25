@@ -105,6 +105,18 @@ def cmake_steps() -> Iterator[tuple[StepRecord, ...]]:
         _steps.restore(state)
 
 
+def _skip_unless_installed(*extensions: str) -> None:
+    from livery.workshop import _extensions
+
+    missing = [
+        name
+        for name in dict.fromkeys(extensions)
+        if not _extensions.ships_declaration(name)
+    ]
+    if missing:
+        pytest.skip(f"not installed here: {', '.join(missing)}")
+
+
 def _package(directory: Path, name: str, *extensions: str) -> Package:
     return Package(
         directory=directory,
@@ -209,6 +221,7 @@ def _contract(root: Path, member: str, listed: str) -> None:
 
 
 def test_a_workspace_without_cmake_registers_no_build_step(tmp_path: Path) -> None:
+    _skip_unless_installed("python", "nanobind")
     from livery.footman import _registry as footman_registry
     from livery.workshop import _triggers
     from livery.workshop._extensions import mount_extensions
@@ -1098,6 +1111,7 @@ def test_non_standalone_cmake_packages_skip_steps_and_helpers(tmp_path: Path) ->
     _cmake.test(nb_pkg, tmp_path)
     assert _cmake.compile_commands(nb_pkg) is None
 
+    _skip_unless_installed("scikit-build-core")
     sbc_dir = tmp_path / "packages" / "sbc"
     sbc_dir.mkdir(parents=True)
     sbc_pkg = _package(sbc_dir, "acme-sbc", "scikit-build-core")

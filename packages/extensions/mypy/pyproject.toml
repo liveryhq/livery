@@ -27,6 +27,9 @@ dependencies = [
     "livery-workshop>=0.22.0,<0.23.0a0",
 ]
 
+[project.optional-dependencies]
+test = ["livery-extensions-python>=0.7.0,<0.8.0a0"]
+
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 

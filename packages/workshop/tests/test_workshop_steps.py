@@ -617,6 +617,7 @@ def test_a_package_turns_a_step_off_and_is_skipped_by_name(
 def test_a_code_step_and_a_words_step_share_one_option_table(
     restored_registries, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    skip_unless_installed("python")
     from livery.workshop._steps import Option, enabled, option_addresses, option_value
     from livery.workshop._words import Command, Words
 

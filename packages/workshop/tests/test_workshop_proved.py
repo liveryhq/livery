@@ -144,6 +144,9 @@ def test_a_skipped_step_writes_skipped_not_green(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Steps skipped by options, missing files, or failed deps write skipped."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
     _, (clone,) = _bare_and_clones(tmp_path, count=1)
     (clone / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     pkg = clone / "packages" / "one"

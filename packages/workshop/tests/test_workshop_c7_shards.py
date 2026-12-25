@@ -270,6 +270,9 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """C7 acceptance: 5 selected items start 1 shard per platform in ci.timings."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("pytest", "python")
     work, store, sha1 = _make_workspace_with_remote(
         tmp_path, num_items=20, shared_count=5, selection="on"
     )
@@ -617,6 +620,9 @@ def test_plan_ci_fails_open_on_dispatch_cold_store_and_escaped_package(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """workflow_dispatch, cold proved store, and escaped packages keep max_shards."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("pytest", "python")
     work, store, sha1 = _make_workspace_with_remote(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._plan.state_store", lambda _r: store)
@@ -685,6 +691,9 @@ def test_plan_ci_pins_shard_scopes_and_shards_align_against_mid_run_proved_drift
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`plan/<run_id>` pins each split leg's scope so shards never diverge mid-run."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("pytest", "python")
     from livery.workshop import _quality, _scope
     from livery.workshop._phases import PhaseContext
     from livery.workshop._steps import StepRecord

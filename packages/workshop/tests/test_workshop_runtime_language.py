@@ -76,6 +76,9 @@ def test_a_member_holding_the_runtime_s_language_without_a_pyproject_refuses_nam
 
 
 def test_a_member_not_holding_it_joins_no_uv_workspace(tmp_path: Path) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("cmake", "conan", "python")
     from livery.workshop._shipped_files import outputs
 
     root = tmp_path / "acme"

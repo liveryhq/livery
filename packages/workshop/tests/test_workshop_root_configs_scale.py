@@ -130,6 +130,9 @@ def test_adding_python_package_leaves_glob_configs_byte_identical(
 def test_pyproject_members_and_exclude_newer_are_multiline_and_merge_cleanly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
     base_contract = (
         "[workspace]\n"
         'name = "acme"\n'

@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 import livery.footman as footman
+from extensions_nanobind_workspace import skip_unless_installed
 from livery.extensions import python
 from livery.extensions.nanobind import _ci, _container, _stubtest
 from livery.toolroom.env import Home
@@ -174,6 +175,7 @@ def test_build_wheels_refuses_dual_rust_staticlib_closure_before_compile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``nanobind`` refuses dual Rust ``staticlib`` closure before wheel build."""
+    skip_unless_installed("rust")
     from livery.extensions.nanobind import _build
 
     root = tmp_path / "ws"

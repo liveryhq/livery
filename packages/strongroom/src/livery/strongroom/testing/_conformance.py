@@ -19,7 +19,7 @@ from livery.strongroom._objects import ObjectEngine
 from livery.strongroom._refs import RefEngine
 from livery.strongroom._sweep import sweep
 
-CONFORMANCE_DIR = Path(__file__).resolve().parents[4] / "spec" / "conformance"
+CONFORMANCE_DIR = Path(__file__).resolve().parent / "conformance"
 
 _ERRORS: dict[str, type[Exception]] = {
     "WriteOnceRefused": WriteOnceRefused,

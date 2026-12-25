@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import tomllib
 from collections.abc import Iterator, Mapping
@@ -453,6 +454,8 @@ def test_live_rustdoc_and_zensical_docs_build_end_to_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     docs_site = pytest.importorskip("livery.extensions.docs._site")
+    if shutil.which("zensical") is None:
+        pytest.skip("zensical is not on PATH")
     root = tmp_path / "ws"
     root.mkdir()
     if not _try_provision_rust(root, monkeypatch):

@@ -991,6 +991,7 @@ def test_the_other_lanes_emit_no_cache_action(tmp_path: Path) -> None:
 
 
 def test_removing_a_member_needs_only_sync(tmp_path: Path) -> None:
+    skip_unless_installed("python")
     # The composed project file follows discovery: a deleted member's
     # directory takes its every line with it on the next compose. And
     # the runner's handoff enters the environment without syncing, so

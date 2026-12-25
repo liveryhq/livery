@@ -328,6 +328,9 @@ def test_all_four_typecheck_configs_reflect_check_tests_option(
 
 
 def test_step_with_no_test_category_never_includes_tests(tmp_path: Path) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
     from livery.workshop._influence import InputEntry, Inputs
 
     state = registry.snapshot()

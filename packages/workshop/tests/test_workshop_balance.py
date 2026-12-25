@@ -1328,6 +1328,9 @@ def test_affected_legs_and_selection_proposals_refusals_hysteresis_and_rewrites(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Balancer tunes `[ci] affected-legs` and per-package `[tests] selection`."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("cmake", "python")
     _fake, repo, _synced = forge
 
     # 1. Refusals first: dotted `ci.affected-legs` and dotted `tests.selection` refuse.
@@ -1628,6 +1631,9 @@ def test_dynamic_per_runner_selection_calibration_and_three_file_floor(
     work: Path,
 ) -> None:
     """Selection calibrates per runner from metrics+measures and enforces k >= 3."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python")
     _seed_pkg(work, "twofile", files=2)
     _seed_pkg(work, "good", files=6)
     _seed_pkg(work, "skewed", files=12)
