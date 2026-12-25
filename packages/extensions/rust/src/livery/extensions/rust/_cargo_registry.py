@@ -635,3 +635,117 @@ def restore_from_releases(
             crate_path=by_name[crate_filename],
             publish_json_path=by_name[meta_filename],
         )
+
+
+def download_from_sparse_registry(
+    base: str,
+    crate_name: str,
+    version: str,
+    *,
+    dest: Path,
+    token: str = "",
+    opener: Any = None,
+) -> Path | None:
+    """Download and SHA-256 verify ``<crate>-<ver>.crate`` from a sparse index.
+
+    Queries ``<base>/<prefix>/<lower_crate>`` for *version*, resolves the
+    download endpoint from ``<base>/config.json`` (falling back to
+    ``<base>/api/v1/crates`` when ``config.json`` returns HTTP 404), and
+    returns ``None`` when the crate version or archive is absent (404).
+    """
+    base_clean = base.rstrip("/")
+    reg = CargoSparseRegistry(base_clean, token=token, opener=opener)
+    matched = next(
+        (
+            entry
+            for entry in reg.entries(crate_name)
+            if str(entry.get("vers") or "") == version
+        ),
+        None,
+    )
+    if matched is None:
+        return None
+    expected_cksum = str(matched.get("cksum") or "").strip().lower()
+
+    active_opener = opener if opener is not None else _default_opener()
+    cfg_url = f"{base_clean}/config.json"
+    cfg_req = urllib.request.Request(
+        cfg_url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": _USER_AGENT,
+            **_auth_header(cfg_url, token),
+        },
+    )
+    dl_template = f"{base_clean}/api/v1/crates"
+    try:
+        with active_opener.open(cfg_req, timeout=30) as resp:
+            cfg_data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(cfg_data, dict):
+                raw_dl = str(cfg_data.get("dl") or "").strip()
+                if raw_dl:
+                    dl_template = raw_dl
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise ForgeError(
+                f"cargo sparse config refused {base_clean}: HTTP {exc.code}",
+                status=exc.code,
+            ) from exc
+    except (
+        urllib.error.URLError,
+        OSError,
+        http.client.HTTPException,
+        ValueError,
+    ) as exc:
+        raise ForgeError(
+            f"cargo sparse config at {base_clean} is unreadable: {exc}"
+        ) from exc
+
+    rel = sparse_index_relpath(crate_name)
+    prefix = rel.rsplit("/", 1)[0]
+    markers = ("{crate}", "{version}", "{prefix}", "{lowerprefix}", "{sha256-checksum}")
+    if not any(marker in dl_template for marker in markers):
+        dl_url = f"{dl_template.rstrip('/')}/{crate_name}/{version}/download"
+    else:
+        dl_url = (
+            dl_template.replace("{crate}", crate_name)
+            .replace("{version}", version)
+            .replace("{prefix}", prefix)
+            .replace("{lowerprefix}", prefix.lower())
+            .replace("{sha256-checksum}", expected_cksum)
+        )
+
+    dl_req = urllib.request.Request(
+        dl_url,
+        headers={
+            "Accept": "application/octet-stream, */*",
+            "User-Agent": _USER_AGENT,
+            **_auth_header(dl_url, token),
+        },
+    )
+    try:
+        with active_opener.open(dl_req, timeout=60) as resp:
+            data = bytes(resp.read())
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise ForgeError(
+            f"cargo sparse download refused {crate_name} {version}: HTTP {exc.code}",
+            status=exc.code,
+        ) from exc
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        raise ForgeError(
+            f"cargo sparse download at {dl_url} is unreachable: {exc}"
+        ) from exc
+
+    if expected_cksum:
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != expected_cksum:
+            fail(
+                f"cargo sparse download checksum mismatch for {crate_name} {version}:"
+                f" expected {expected_cksum}, got {actual}"
+            )
+    dest.mkdir(parents=True, exist_ok=True)
+    out_path = dest / f"{crate_name}-{version}.crate"
+    out_path.write_bytes(data)
+    return out_path

@@ -187,13 +187,12 @@ def build_wheels(
         wave_crates=wave_crates,
     ) as overlay:
         env = dict(os.environ)
-        if chosen_builder == "host":
-            for k, v in rust.rust_toolchain_env(root).items():
-                if k == "PATH":
-                    env["PATH"] = v
-                else:
-                    env.setdefault(k, v)
-        else:
+        for k, v in rust.rust_toolchain_env(root).items():
+            if k == "PATH":
+                env["PATH"] = v
+            else:
+                env.setdefault(k, v)
+        if chosen_builder != "host":
             env.update(
                 _container.rust_environment(
                     root,

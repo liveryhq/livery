@@ -1452,7 +1452,8 @@ def test_build_release_isolated_test_and_publish_steps(
             encoding="utf-8",
         )
         _named_p, def_p = _release._sparse_probes_for_prove(ws, {})
-        assert len(def_p) == 2
+        assert len(def_p) == 3
+        assert def_p[-1]._base == "https://index.crates.io"
         with monkeypatch.context() as mp_p:
             calls_p: list[str] = []
 
@@ -1581,6 +1582,9 @@ def test_build_release_isolated_test_and_publish_steps(
 
     # Cargo test exit != 0 & cargo metadata exit != 0
     monkeypatch.setattr(
+        _release, "download_from_sparse_registry", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(
         footman,
         "run",
         lambda argv, **_k: SimpleNamespace(code=2, stdout="", stderr="test boom"),
@@ -1596,6 +1600,73 @@ def test_build_release_isolated_test_and_publish_steps(
     )
     with pytest.raises(Failed, match="cargo metadata in"):
         _release.isolated_test(app_pkg, ws, resolution="latest")
+
+    # Restore from non-crates.io sparse HTTP registry when store="releases" absent
+    with monkeypatch.context() as mp_sparse:
+        fetched_calls: list[tuple[str, str, str]] = []
+
+        def _fake_sparse_dl(url: str, crate: str, ver: str, **_kw: Any) -> Path | None:
+            fetched_calls.append((url, crate, ver))
+            if "miss" in url:
+                return None
+            return core_dir / "dist" / "core-rs-0.1.0.crate"
+
+        mp_sparse.setattr(
+            _release,
+            "download_from_sparse_registry",
+            _fake_sparse_dl,
+        )
+        mp_sparse.setattr(
+            footman,
+            "run",
+            lambda argv, **_k: (
+                SimpleNamespace(
+                    code=0,
+                    stdout=json.dumps(
+                        {"packages": [{"name": "app-rs", "version": "0.1.0"}]}
+                    ),
+                    stderr="",
+                )
+                if "metadata" in argv
+                else SimpleNamespace(code=0, stdout="", stderr="")
+            ),
+        )
+        (ws / "workshop.toml").write_text(
+            BASE_WS
+            + '[[registries.cargo]]\nurl = "https://miss.acme.test/cargo/"\n'
+            + '[[registries.cargo]]\nurl = "https://art.acme.test/cargo/"\n',
+            encoding="utf-8",
+        )
+        assert _release.isolated_test(app_pkg, ws, resolution="latest") == {
+            "app-rs": "0.1.0"
+        }
+        assert fetched_calls == [
+            ("https://miss.acme.test/cargo/", "core-rs", "0.1.0"),
+            ("https://art.acme.test/cargo/", "core-rs", "0.1.0"),
+        ]
+        # Verify _sparse_probes_for_prove keeps crates.io fallback after forge URL
+        _n_forge, defs_forge = _release._sparse_probes_for_prove(ws, {})
+        assert defs_forge[-1]._base == "https://index.crates.io"
+        # Verify no duplicate crates.io when already configured
+        (ws / "workshop.toml").write_text(
+            BASE_WS + '[[registries.cargo]]\nurl = "https://index.crates.io/"\n',
+            encoding="utf-8",
+        )
+        _n_cio, defs_cio = _release._sparse_probes_for_prove(ws, {})
+        assert [p._base for p in defs_cio] == ["https://index.crates.io"]
+
+    # _only_stamp_files_dirty allows conanfile.py alongside Cargo.toml
+    with monkeypatch.context() as mp_dirty:
+        mp_dirty.setattr(
+            git,
+            "call",
+            lambda *_a, **_k: SimpleNamespace(
+                code=0,
+                stdout=" M packages/core-rs/conanfile.py\0",
+                stderr="",
+            ),
+        )
+        assert _release._only_stamp_files_dirty(ws, core_pkg) is True
 
     # Head leg with Cargo.lock succeeds
     (ws / "Cargo.lock").write_text("# lock\n", encoding="utf-8")
@@ -2452,3 +2523,192 @@ def test_live_gitea_lodge_cargo_wave_and_consumer_rehearsal(
     assert cons_res.returncode == 0, (
         f"consumer resolve/test failed:\n{cons_res.stdout}\n{cons_res.stderr}"
     )
+
+
+def test_download_from_sparse_registry_variants(tmp_path: Path) -> None:
+    """Exercise ``download_from_sparse_registry`` config, templates, and errors."""
+    crate_bytes = b"fake-crate-archive-bytes"
+    cksum = hashlib.sha256(crate_bytes).hexdigest()
+
+    class _Opener:
+        def __init__(self, handler: Any) -> None:
+            self.handler = handler
+            self.urls: list[str] = []
+
+        def open(self, req: urllib.request.Request, timeout: int = 30) -> Any:
+            del timeout
+            self.urls.append(req.full_url)
+            return self.handler(req)
+
+    def _http_err(url: str, code: int) -> urllib.error.HTTPError:
+        return urllib.error.HTTPError(
+            url, code, f"HTTP {code}", HTTPMessage(), io.BytesIO(b"")
+        )
+
+    def _index_body(vers: str, digest: str) -> bytes:
+        return (
+            json.dumps({"name": "core-rs", "vers": vers, "cksum": digest}).encode(
+                "utf-8"
+            )
+            + b"\n"
+        )
+
+    # 1. Marker template expansion + SHA-256 verification
+    def _marker_handler(req: urllib.request.Request) -> Any:
+        if req.full_url.endswith("/co/re/core-rs"):
+            return _fake_http_response(200, _index_body("0.2.0", cksum), req.full_url)
+        if req.full_url.endswith("/config.json"):
+            cfg = {
+                "dl": "https://dl.acme.test/{lowerprefix}/{crate}/{version}/{sha256-checksum}.crate"
+            }
+            return _fake_http_response(
+                200, json.dumps(cfg).encode("utf-8"), req.full_url
+            )
+        if req.full_url == f"https://dl.acme.test/co/re/core-rs/0.2.0/{cksum}.crate":
+            return _fake_http_response(200, crate_bytes, req.full_url)
+        raise _http_err(req.full_url, 404)
+
+    op1 = _Opener(_marker_handler)
+    got1 = _cargo_registry.download_from_sparse_registry(
+        "https://idx.acme.test/",
+        "core-rs",
+        "0.2.0",
+        dest=tmp_path / "d1",
+        token="tok",
+        opener=op1,
+    )
+    assert got1 == tmp_path / "d1" / "core-rs-0.2.0.crate"
+    assert got1 is not None
+    assert got1.read_bytes() == crate_bytes
+
+    # 2. Missing version in index -> None
+    assert (
+        _cargo_registry.download_from_sparse_registry(
+            "https://idx.acme.test/",
+            "core-rs",
+            "9.9.9",
+            dest=tmp_path / "d2",
+            opener=op1,
+        )
+        is None
+    )
+
+    # 3. config.json without markers appends /{crate}/{version}/download
+    def _nomarker_handler(req: urllib.request.Request) -> Any:
+        if req.full_url.endswith("/co/re/core-rs"):
+            return _fake_http_response(200, _index_body("0.1.0", ""), req.full_url)
+        if req.full_url.endswith("/config.json"):
+            return _fake_http_response(
+                200,
+                json.dumps({"dl": "https://dl.acme.test/crates"}).encode("utf-8"),
+                req.full_url,
+            )
+        if req.full_url == "https://dl.acme.test/crates/core-rs/0.1.0/download":
+            return _fake_http_response(200, crate_bytes, req.full_url)
+        raise _http_err(req.full_url, 404)
+
+    got3 = _cargo_registry.download_from_sparse_registry(
+        "https://idx.acme.test/",
+        "core-rs",
+        "0.1.0",
+        dest=tmp_path / "d3",
+        opener=_Opener(_nomarker_handler),
+    )
+    assert got3 == tmp_path / "d3" / "core-rs-0.1.0.crate"
+
+    # 4. config.json 404 falls back to <base>/api/v1/crates; dl 404 -> None
+    def _cfg404_dl404(req: urllib.request.Request) -> Any:
+        if req.full_url.endswith("/co/re/core-rs"):
+            return _fake_http_response(200, _index_body("0.1.0", cksum), req.full_url)
+        raise _http_err(req.full_url, 404)
+
+    assert (
+        _cargo_registry.download_from_sparse_registry(
+            "https://idx.acme.test/",
+            "core-rs",
+            "0.1.0",
+            dest=tmp_path / "d4",
+            opener=_Opener(_cfg404_dl404),
+        )
+        is None
+    )
+
+    # 5. config.json 500 -> ForgeError; bad JSON -> ForgeError; empty dl uses default
+    def _cfg500(req: urllib.request.Request) -> Any:
+        if req.full_url.endswith("/co/re/core-rs"):
+            return _fake_http_response(200, _index_body("0.1.0", cksum), req.full_url)
+        raise _http_err(req.full_url, 500)
+
+    with pytest.raises(ForgeError, match="config refused"):
+        _cargo_registry.download_from_sparse_registry(
+            "https://idx.acme.test/",
+            "core-rs",
+            "0.1.0",
+            dest=tmp_path / "d5",
+            opener=_Opener(_cfg500),
+        )
+
+    def _cfg_bad_json(req: urllib.request.Request) -> Any:
+        if req.full_url.endswith("/co/re/core-rs"):
+            return _fake_http_response(200, _index_body("0.1.0", cksum), req.full_url)
+        return _fake_http_response(200, b"{not-json", req.full_url)
+
+    with pytest.raises(ForgeError, match=r"config at .* is unreadable"):
+        _cargo_registry.download_from_sparse_registry(
+            "https://idx.acme.test/",
+            "core-rs",
+            "0.1.0",
+            dest=tmp_path / "d5b",
+            opener=_Opener(_cfg_bad_json),
+        )
+
+    # 6. download 500 -> ForgeError; URLError -> ForgeError; checksum mismatch -> Failed
+    def _dl500(req: urllib.request.Request) -> Any:
+        if req.full_url.endswith("/co/re/core-rs"):
+            return _fake_http_response(200, _index_body("0.1.0", cksum), req.full_url)
+        if req.full_url.endswith("/config.json"):
+            return _fake_http_response(200, b"{}", req.full_url)
+        raise _http_err(req.full_url, 500)
+
+    with pytest.raises(ForgeError, match="download refused"):
+        _cargo_registry.download_from_sparse_registry(
+            "https://idx.acme.test/",
+            "core-rs",
+            "0.1.0",
+            dest=tmp_path / "d6",
+            opener=_Opener(_dl500),
+        )
+
+    def _dl_urlerr(req: urllib.request.Request) -> Any:
+        if req.full_url.endswith("/co/re/core-rs"):
+            return _fake_http_response(200, _index_body("0.1.0", cksum), req.full_url)
+        if req.full_url.endswith("/config.json"):
+            raise _http_err(req.full_url, 404)
+        raise urllib.error.URLError("offline")
+
+    with pytest.raises(ForgeError, match=r"download at .* is unreachable"):
+        _cargo_registry.download_from_sparse_registry(
+            "https://idx.acme.test/",
+            "core-rs",
+            "0.1.0",
+            dest=tmp_path / "d7",
+            opener=_Opener(_dl_urlerr),
+        )
+
+    def _dl_bad_cksum(req: urllib.request.Request) -> Any:
+        if req.full_url.endswith("/co/re/core-rs"):
+            return _fake_http_response(
+                200, _index_body("0.1.0", "0" * 64), req.full_url
+            )
+        if req.full_url.endswith("/config.json"):
+            raise _http_err(req.full_url, 404)
+        return _fake_http_response(200, crate_bytes, req.full_url)
+
+    with pytest.raises(Failed, match="checksum mismatch"):
+        _cargo_registry.download_from_sparse_registry(
+            "https://idx.acme.test/",
+            "core-rs",
+            "0.1.0",
+            dest=tmp_path / "d8",
+            opener=_Opener(_dl_bad_cksum),
+        )

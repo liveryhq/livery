@@ -69,11 +69,16 @@ const OFFICIAL_EXAMPLE_MAP: Record<string, string> = {
   typos: "example-web",
   "clang-format": "example-native",
   "clang-tidy": "example-native",
+  clippy: "example-rust",
   cmake: "example-native",
   conan: "example-native",
   cpp: "example-native",
   lfs: "example-native",
+  maturin: "example-rust",
   nanobind: "example-native",
+  nextest: "example-rust",
+  rust: "example-rust",
+  rustfmt: "example-rust",
   "scikit-build-core": "example-native",
 };
 

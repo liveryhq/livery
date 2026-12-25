@@ -141,8 +141,8 @@ def manifest_at(root: Path, ref: str) -> tuple[str, str]:
     return "", ""
 
 
-def read_manifest(text: str) -> tuple[tuple[str, str], ...] | None:
-    """(package dir, version) pairs from manifest *text*, or None.
+def _read_manifest_entries(text: str) -> tuple[tuple[str, str, str], ...] | None:
+    """(package dir, name, version) triples from manifest *text*, or None.
 
     None for unreadable content, which the caller refuses: without
     the list there is no record of what the release contains.
@@ -152,10 +152,46 @@ def read_manifest(text: str) -> tuple[tuple[str, str], ...] | None:
     try:
         data = json.loads(text)
         members = data["members"]
-        pairs = tuple((str(m["dir"]), str(m["version"])) for m in members)
+        entries = tuple(
+            (str(m["dir"]), str(m.get("name") or ""), str(m["version"]))
+            for m in members
+        )
     except (ValueError, KeyError, TypeError):
         return None
-    return pairs or None
+    return entries or None
+
+
+def read_manifest(text: str) -> tuple[tuple[str, str], ...] | None:
+    """(package dir, version) pairs from manifest *text*, or None.
+
+    None for unreadable content, which the caller refuses: without
+    the list there is no record of what the release contains.
+    """
+    entries = _read_manifest_entries(text)
+    if entries is None:
+        return None
+    return tuple((member_dir, version) for member_dir, _name, version in entries)
+
+
+def _resolve_unjudged_member_dir(root: Path, raw_dir: str) -> tuple[Path, str] | None:
+    """Locate an unmounted member directory for *raw_dir* under workspace roots."""
+    from livery.workshop._packages import PACKAGES_DIR, package_roots
+
+    cleaned = raw_dir.strip("/")
+    if not cleaned:
+        return None
+    roots = package_roots(root)
+    candidates: list[tuple[Path, str]] = []
+    if not cleaned.startswith(f"{PACKAGES_DIR}/") and PACKAGES_DIR in roots:
+        candidates.append((root / PACKAGES_DIR / cleaned, f"{PACKAGES_DIR}/{cleaned}"))
+    for base in roots:
+        if base == "." or cleaned == base or cleaned.startswith(f"{base}/"):
+            candidates.append((root / cleaned, cleaned))
+            break
+    for cand_dir, cand_path in candidates:
+        if cand_dir != root and cand_dir.is_dir():
+            return cand_dir, cand_path
+    return None
 
 
 #: How long a member waits for the index to serve its version.
@@ -206,11 +242,14 @@ def discover_release(root: Path, ref: str) -> tuple[tuple[Package, str], ...]:
             the publish at the squash; and when the list names a member
             the workspace does not hold.
     """
+    from dataclasses import replace
+
+    from livery.workshop._contract import _UNJUDGED  # pyright: ignore[reportPrivateUsage]
     from livery.workshop._graph import order_topologically
 
     text, _source = manifest_at(root, ref)
-    pairs = read_manifest(text) if text else None
-    if pairs is None:
+    entries = _read_manifest_entries(text) if text else None
+    if entries is None:
         fail(
             f"this commit is not a release squash: it carries no readable"
             f" {MANIFESTS_DIR}/<wave>.json manifest or"
@@ -223,10 +262,24 @@ def discover_release(root: Path, ref: str) -> tuple[tuple[Package, str], ...]:
     by_path = {p.path: p for p in discovered}
     chosen: list[Package] = []
     stated: dict[str, str] = {}
-    for name, version in pairs:
-        member = listed.get(name) or by_path.get(name)
+    for raw_dir, stated_name, version in entries:
+        member = listed.get(raw_dir) or by_path.get(raw_dir)
+        if member is not None:
+            if not member.name and stated_name:
+                member = replace(member, name=stated_name)
+        elif _UNJUDGED[0]:
+            resolved_dir = _resolve_unjudged_member_dir(root, raw_dir)
+            if resolved_dir is not None:
+                cand_dir, cand_path = resolved_dir
+                fallback_name = stated_name or cand_path.rsplit("/", 1)[-1]
+                member = Package(
+                    directory=cand_dir,
+                    path=cand_path,
+                    name=fallback_name,
+                    depends=(),
+                )
         if member is None:
-            display = name if "/" in name else f"packages/{name}"
+            display = raw_dir if "/" in raw_dir else f"packages/{raw_dir}"
             fail(
                 f"the release manifest at {ref[:10]} names"
                 f" {display}, which is not a workspace package"
@@ -1175,10 +1228,15 @@ def isolated_publish_wave(
             if publisher is not None:
                 eco = publisher.ecosystem
                 shared = eco_publishers.setdefault(eco, publisher)
-                publishers_by_path[package.path] = shared
                 if not package.publish or not shared.is_publishable(package):
-                    is_publishing[package.path] = False
+                    if collected(package):
+                        is_publishing[package.path] = True
+                        generic_release_paths.add(package.path)
+                    else:
+                        publishers_by_path[package.path] = shared
+                        is_publishing[package.path] = False
                     continue
+                publishers_by_path[package.path] = shared
                 is_publishing[package.path] = True
                 eco_packages.setdefault(eco, []).append(package)
             elif _has_runtime_manifest(package):
@@ -1615,6 +1673,16 @@ def verify_release(
     path, version = found
     packages = {package.path: package for package in discover_packages(root)}
     package = packages.get(path)
+    if package is None and isolated:
+        resolved_dir = _resolve_unjudged_member_dir(root, path)
+        if resolved_dir is not None:
+            cand_dir, cand_path = resolved_dir
+            package = Package(
+                directory=cand_dir,
+                path=cand_path,
+                name=cand_path.rsplit("/", 1)[-1],
+                depends=(),
+            )
     if package is None:
         fail(f"tag names {path}, which is not a workspace package")
     problems = []

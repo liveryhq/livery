@@ -1589,3 +1589,192 @@ def test_isolated_publish_wave_supports_ecosystem_open_isolated_publisher(
     by_name = {r.package.name: r for r in outcome.receipts}
     assert by_name["acme-pub"].published is True
     assert by_name["acme-priv"].published is False
+
+
+def test_tier1_unjudged_contractless_and_dual_manifest_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tier-1 publish handles unmounted contractless members and dist-bearing skips."""
+    import hashlib
+    import json
+    from types import SimpleNamespace
+    from typing import Any
+
+    from livery.forge.testing import FakeForge
+    from livery.workshop import _forge_lane, _publish
+    from livery.workshop._contract import unjudged
+    from livery.workshop._publish import (
+        _read_manifest_entries,
+        _resolve_unjudged_member_dir,
+        dist_manifest_path,
+        isolated_publish_wave,
+        verify_release,
+    )
+
+    assert _read_manifest_entries("{bad") is None
+    assert _resolve_unjudged_member_dir(tmp_path, "/") is None
+    assert _resolve_unjudged_member_dir(tmp_path, "missing") is None
+
+    bare = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    git.run(tmp_path, "init", "--bare", "-q", str(bare))
+    git.run(tmp_path, "clone", "-q", str(bare), str(repo))
+    git.run(repo, "checkout", "-q", "-b", "main")
+    git.run(repo, "config", "user.name", "Test")
+    git.run(repo, "config", "user.email", "test@example.invalid")
+    git.run(repo, "config", "commit.gpgsign", "false")
+    git.run(repo, "config", "tag.gpgsign", "false")
+
+    (repo / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["unmounted-ext"]\n'
+        'package-roots = ["packages", "libs"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+    # 1. Contractless member under packages/ (no workshop.toml, no pyproject.toml)
+    native = repo / "packages" / "native-lib"
+    native.mkdir(parents=True)
+    (native / "recipe.txt").write_text("name = acme-native\n", encoding="utf-8")
+    # 2. Contractless member under custom package root libs/
+    custom = repo / "libs" / "custom-lib"
+    custom.mkdir(parents=True)
+    (custom / "recipe.txt").write_text("name = acme-custom\n", encoding="utf-8")
+    # 3. Contracted member with empty name (manifest supplies stated_name)
+    nameless = repo / "packages" / "nameless"
+    nameless.mkdir(parents=True)
+    (nameless / "workshop.toml").write_text(
+        "[release]\npublish = true\n", encoding="utf-8"
+    )
+    # 4. Dual-manifest member: Tier-1 publisher skips, yet dist/ holds artifacts
+    dual = repo / "packages" / "dual"
+    dual.mkdir(parents=True)
+    (dual / "workshop.toml").write_text('name = "acme-dual"\n', encoding="utf-8")
+
+    git.run(repo, "add", "-A")
+    git.run(repo, "commit", "-q", "-m", "chore: base")
+    base_sha = git.head_sha(repo)
+
+    manifest_path = repo / ".release-manifests" / "wave.json"
+    manifest_path.parent.mkdir(parents=True)
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "members": [
+                    {
+                        "dir": "native-lib",
+                        "name": "acme-native",
+                        "version": "0.1.0",
+                    },
+                    {
+                        "dir": "libs/custom-lib",
+                        "name": "acme-custom",
+                        "version": "0.1.0",
+                    },
+                    {
+                        "dir": "nameless",
+                        "name": "acme-nameless",
+                        "version": "0.1.0",
+                    },
+                    {
+                        "dir": "dual",
+                        "name": "acme-dual",
+                        "version": "0.1.0",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    git.run(repo, "add", "-A")
+    git.run(
+        repo, "commit", "-q", "-m", f"chore(release): wave\n\nChangelog-At: {base_sha}"
+    )
+    sha = git.head_sha(repo)
+    git.run(repo, "push", "-q", "-u", "origin", "main")
+
+    # Prebuilt artifacts for native-lib and dual
+    dists_members: dict[str, Any] = {}
+    for rel, pkg_name, fname in (
+        ("packages/native-lib", "acme-native", "acme_native-0.1.0.tgz"),
+        ("packages/dual", "acme-dual", "acme_dual-0.1.0.tgz"),
+    ):
+        dist = repo / rel / "dist"
+        dist.mkdir(parents=True)
+        blob = f"{pkg_name}-bytes".encode()
+        (dist / fname).write_bytes(blob)
+        dists_members[rel] = {
+            "name": pkg_name,
+            "version": "0.1.0",
+            "files": {fname: hashlib.sha256(blob).hexdigest()},
+        }
+    manifest_out = repo / dist_manifest_path(repo)
+    manifest_out.parent.mkdir(parents=True, exist_ok=True)
+    manifest_out.write_text(
+        json.dumps({"ref": sha, "members": dists_members}),
+        encoding="utf-8",
+    )
+
+    class _DualSkipPublisher:
+        ecosystem = "hex"
+
+        def is_publishable(self, package: Any) -> bool:
+            return bool(package.name != "acme-dual")
+
+        def validate_wave(self, *_a: Any, **_k: Any) -> None:
+            return None
+
+        def registry_for(self, *_a: Any, **_k: Any) -> Any:
+            return SimpleNamespace(versions=lambda _n: ())
+
+        def upload(self, *_a: Any, **_k: Any) -> bool:
+            return False
+
+    fake = FakeForge()
+    fake.create_repo("acme", "ws", private=True, description="ws")
+    fake_repo = fake.repository("acme", "ws")
+    monkeypatch.setattr(_forge_lane, "this_repository", lambda _r: fake_repo)
+    monkeypatch.setattr(_forge_lane, "this_forge", lambda _r: fake)
+    monkeypatch.setattr(
+        _publish,
+        "_isolated_publisher",
+        lambda pkg: _DualSkipPublisher() if pkg.name == "acme-dual" else None,
+    )
+    monkeypatch.setattr(
+        _publish,
+        "cut_tag",
+        lambda _r, tag, _ref: fake.create_tag("acme", "ws", tag),
+    )
+
+    with unjudged(live=True):
+        assert _resolve_unjudged_member_dir(repo, "native-lib") == (
+            native,
+            "packages/native-lib",
+        )
+        assert _resolve_unjudged_member_dir(repo, "libs/custom-lib") == (
+            custom,
+            "libs/custom-lib",
+        )
+        found = discover_release(repo, sha)
+        assert {p.name for p, _v in found} == {
+            "acme-native",
+            "acme-custom",
+            "acme-nameless",
+            "acme-dual",
+        }
+        plan = verify_release(repo, "packages/native-lib/v0.1.0", isolated=True)
+        assert plan.package.path == "packages/native-lib"
+        with pytest.raises(Failed, match="not a workspace package"):
+            verify_release(repo, "packages/absent-lib/v0.1.0", isolated=True)
+
+    outcome = isolated_publish_wave(repo, ref=sha, probe_poll=0.01)
+    by_name = {r.package.name: r for r in outcome.receipts}
+    assert by_name["acme-native"].published is True
+    assert by_name["acme-dual"].published is True
+    assert by_name["acme-custom"].published is False
+    assert by_name["acme-nameless"].published is False
+    assert "acme_native-0.1.0.tgz" in {
+        a.name for a in fake_repo.release.assets("packages/native-lib/v0.1.0")
+    }
+    assert "acme_dual-0.1.0.tgz" in {
+        a.name for a in fake_repo.release.assets("packages/dual/v0.1.0")
+    }
