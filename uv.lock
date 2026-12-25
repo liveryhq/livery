@@ -2091,7 +2091,7 @@ requires-dist = [
 
 [[package]]
 name = "livery-extensions-ty"
-version = "0.6.0"
+version = "0.6.1"
 source = { editable = "packages/extensions/ty" }
 dependencies = [
     { name = "livery-toolroom" },
