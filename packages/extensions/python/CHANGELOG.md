@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.7.1] - 2026-12-25
+
+### Added
+
+- Add wheel ABI modes, abi3audit, free-threaded check, and stubtest by @willemkokke
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Sub-file piece digesters, interface narrowing, and test-harness isolation by @willemkokke
+- Enforce hermetic read-reach and zero checkout writes by @willemkokke
+- Polyglot sub-targets, piece splitter, and mtime cache by @willemkokke
+- Add maturin extension for Rust Python modules by @willemkokke
+- Add manifest markers, package.detect, and package.identity by @willemkokke
+- Support optional package contracts, mutating verbs, and root-extension births by @willemkokke
+- Mirror inheritable package policy keys into subtrees by @willemkokke
+- Strongroom v2 CBOR engine, ProllyMap, local ProofStore/CoverageStore, and layout 1 freeze by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
+### Fixed
+
+- Enforce strict toolenv receipts and minimal toolroom requires by @willemkokke
+- Speed up container wheel test and isolate session flake attribution by @willemkokke
+- Bundle conformance specs, clear sealed tool views, and harden isolated wheel tests by @willemkokke
+
 ## [0.7.0] - 2026-12-21
 
 ### Added
