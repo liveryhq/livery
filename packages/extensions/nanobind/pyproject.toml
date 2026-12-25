@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-nanobind"
-version = "0.5.1"
+version = "0.5.2"
 description = "A python package whose extension module is C++, bound through nanobind, as an extension of the livery workshop: its platform wheels and sdist built for a release, on the runners the package names."
 readme = "README.md"
 license = "MIT"
@@ -25,7 +25,7 @@ dependencies = [
     # resolves the extension module's C++ dependencies, and whose entry
     # module serves the conan workspace and the saved caches a wheels
     # leg reads.
-    "livery-extensions-conan>=0.3.1,<0.4.0a0",
+    "livery-extensions-conan>=0.3.2,<0.4.0a0",
     # The cpp extension nanobind requires, for the extension module's
     # C++ sources and the compilers the host provides.
     "livery-extensions-cpp>=0.2.1,<0.3.0a0",

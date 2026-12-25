@@ -1313,7 +1313,7 @@ test = [
 
 [[package]]
 name = "livery-extensions-conan"
-version = "0.3.1"
+version = "0.3.2"
 source = { editable = "packages/extensions/conan" }
 dependencies = [
     { name = "livery-extensions-cpp" },
@@ -1661,7 +1661,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-nanobind"
-version = "0.5.1"
+version = "0.5.2"
 source = { editable = "packages/extensions/nanobind" }
 dependencies = [
     { name = "livery-extensions-cmake" },
@@ -2297,7 +2297,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-strongroom"
-version = "0.6.2"
+version = "0.6.3"
 source = { editable = "packages/strongroom" }
 dependencies = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },
