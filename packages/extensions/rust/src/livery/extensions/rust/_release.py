@@ -16,6 +16,8 @@ from livery import git
 from livery.extensions.rust import _answers, _manifest
 from livery.extensions.rust._cargo_registry import (
     CargoSparseRegistry,
+    download_from_sparse_registry,
+    is_crates_io_url,
     lowest_matching_version,
     restore_from_releases,
 )
@@ -78,7 +80,13 @@ def _only_stamp_files_dirty(root: Path, package: Package) -> bool:
     res = git.call(root, "status", "--porcelain", "-z", "--", package.path)
     if res.code != 0 or not res.stdout:
         return False
-    allowed_names = {"Cargo.toml", "CHANGELOG.md", "workshop.toml", "Cargo.lock"}
+    allowed_names = {
+        "Cargo.toml",
+        "CHANGELOG.md",
+        "workshop.toml",
+        "Cargo.lock",
+        "conanfile.py",
+    }
     entries = [rec for rec in res.stdout.split("\0") if len(rec) >= 4]
     if not entries:
         return False
@@ -349,10 +357,13 @@ def _sparse_probes_for_prove(
         targets = resolve_registries(root, "cargo")
     except (footman.Failed, SystemExit):
         targets = ()
+    has_crates_io = False
     for target in targets:
         if not target.releases and target.url:
             defaults.append(CargoSparseRegistry(target.url, token=target.token))
-    if not defaults:
+            if is_crates_io_url(target.url):
+                has_crates_io = True
+    if not has_crates_io:
         defaults.append(CargoSparseRegistry("https://index.crates.io/"))
     return named, defaults
 
@@ -509,38 +520,60 @@ def isolated_test(
             reg_targets = resolve_registries(root, "cargo")
         except (footman.Failed, SystemExit):
             reg_targets = ()
-        if any(t.releases for t in reg_targets) and (root / "workshop.toml").is_file():
+        if reg_targets and (root / "workshop.toml").is_file():
             by_crate = {
                 _manifest.crate_name_of(sib): sib
                 for sib in discover_packages(root)
                 if _manifest.EXTENSION in extension_set(sib)
                 and sib.path != package.path
             }
-            for dep_crate, _dep_req, _reg in _direct_external_deps(
-                packaged_toml, set(patched_paths)
-            ):
-                if dep_crate in by_crate:
-                    sib_pkg = by_crate[dep_crate]
-                    sib_ver = _manifest.current_version(sib_pkg)
-                    if sib_ver:
-                        restored_crate = restore_from_releases(
-                            root,
-                            sib_pkg.name,
-                            sib_ver,
-                            dest=scratch / "local-registry",
-                            crate_name=dep_crate,
-                        )
-                        patched_paths[dep_crate] = _unpack_crate(
-                            restored_crate, sib_root
-                        )
+            missing_deps = _direct_external_deps(packaged_toml, set(patched_paths))
+            if any(t.releases for t in reg_targets):
+                for dep_crate, _dep_req, _reg in missing_deps:
+                    if dep_crate in by_crate:
+                        sib_pkg = by_crate[dep_crate]
+                        sib_ver = _manifest.current_version(sib_pkg)
+                        if sib_ver:
+                            restored_crate = restore_from_releases(
+                                root,
+                                sib_pkg.name,
+                                sib_ver,
+                                dest=scratch / "local-registry",
+                                crate_name=dep_crate,
+                            )
+                            patched_paths[dep_crate] = _unpack_crate(
+                                restored_crate, sib_root
+                            )
+            else:
+                sparse_targets = [
+                    t
+                    for t in reg_targets
+                    if not t.releases and t.url and not is_crates_io_url(t.url)
+                ]
+                if sparse_targets:
+                    for dep_crate, _dep_req, _reg in missing_deps:
+                        if dep_crate in by_crate:
+                            sib_ver = _manifest.current_version(by_crate[dep_crate])
+                            if sib_ver:
+                                for target in sparse_targets:
+                                    fetched = download_from_sparse_registry(
+                                        target.url,
+                                        dep_crate,
+                                        sib_ver,
+                                        dest=scratch / "sparse-siblings",
+                                        token=target.token,
+                                    )
+                                    if fetched is not None:
+                                        patched_paths[dep_crate] = _unpack_crate(
+                                            fetched, sib_root
+                                        )
+                                        break
 
         committed_regs = dict(_committed_cargo_registries(root))
         if not committed_regs:
             http_idx = 0
             for t in reg_targets:
                 if not t.releases and t.url:
-                    from livery.extensions.rust._cargo_registry import is_crates_io_url
-
                     if is_crates_io_url(t.url):
                         continue
                     http_idx += 1

@@ -728,6 +728,7 @@ def test_build_wheels_build_dist_and_phase_entry(
     )
     _build.build_wheels(pkg, tmp_path, pkg.directory / "dist2", builder="cibuildwheel")
     assert captured_calls[-1]["cibw_skip"] == "*-manylinux_*"
+    assert captured_calls[-1]["path"] == "/custom/bin"
 
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nname = "acme"\nextensions = ["maturin"]\n'

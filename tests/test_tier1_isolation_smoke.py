@@ -107,13 +107,16 @@ receipts = isolated_publish_release(
 _forge_lane.this_repository = _orig_this_repo
 _forge_lane.this_forge = _orig_this_forge
 _publish.cut_tag = _real_cut_tag
-assert len(receipts) == 1
-assert receipts[0].tag == "packages/demo/v0.2.0"
-assert receipts[0].published is True
+assert len(receipts) == 2
+by_tag = {r.tag: r for r in receipts}
+assert by_tag["packages/demo/v0.2.0"].published is True
+assert by_tag["packages/native-lib/v0.2.0"].published is True
 asset_names = {a.name for a in rel_repo.release.assets("packages/demo/v0.2.0")}
 assert "smoke_demo-0.2.0-py3-none-any.whl" in asset_names
 assert "livery-release-manifest.json" in asset_names
 assert ".gitignore" not in asset_names
+native_assets = {a.name for a in rel_repo.release.assets("packages/native-lib/v0.2.0")}
+assert "smoke_native_lib-0.2.0.tgz" in native_assets
 
 # 3. Tokenless metrics record/collect/drop fail open loudly and exit 0.
 for key in list(os.environ):
@@ -160,7 +163,7 @@ def _build_synthetic_publish_repo(tmp_path: Path) -> tuple[Path, Path, str]:
     _git(ws, "checkout", "-b", "main")
     (ws / "workshop.toml").write_text(
         '[workspace]\nname = "smoke"\n'
-        'extensions = ["pages", "ruff", "scikit-build-core"]\n\n'
+        'extensions = ["pages", "ruff", "scikit-build-core", "unmounted-native"]\n\n'
         '[forge]\nkind = "github"\nowner = "acme"\n\n'
         '[[destinations.site]]\nname = "docs"\npath = "site"\nprovider = "pages"\n\n'
         '[[registries.python]]\nstore = "releases"\n\n'
@@ -191,6 +194,9 @@ def _build_synthetic_publish_repo(tmp_path: Path) -> tuple[Path, Path, str]:
         '__version__ = "0.1.0"\n',
         encoding="utf-8",
     )
+    native = ws / "packages" / "native-lib"
+    native.mkdir(parents=True)
+    (native / "recipe.txt").write_text("name = smoke-native-lib\n", encoding="utf-8")
     _git(ws, "add", "-A")
     _git(ws, "commit", "-m", "chore: base")
     base_sha = _git(ws, "rev-parse", "HEAD").strip()
@@ -207,7 +213,16 @@ def _build_synthetic_publish_repo(tmp_path: Path) -> tuple[Path, Path, str]:
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(
         json.dumps(
-            {"members": [{"dir": "demo", "name": "smoke-demo", "version": "0.2.0"}]}
+            {
+                "members": [
+                    {"dir": "demo", "name": "smoke-demo", "version": "0.2.0"},
+                    {
+                        "dir": "native-lib",
+                        "name": "smoke-native-lib",
+                        "version": "0.2.0",
+                    },
+                ]
+            }
         ),
         encoding="utf-8",
     )
@@ -226,6 +241,11 @@ def _build_synthetic_publish_repo(tmp_path: Path) -> tuple[Path, Path, str]:
     whl = dist_dir / "smoke_demo-0.2.0-py3-none-any.whl"
     whl_bytes = b"smoke-wheel-bytes"
     whl.write_bytes(whl_bytes)
+    native_dist = native / "dist"
+    native_dist.mkdir()
+    native_tgz = native_dist / "smoke_native_lib-0.2.0.tgz"
+    native_bytes = b"smoke-native-bytes"
+    native_tgz.write_bytes(native_bytes)
     (ws / "packages" / ".release-dists.json").write_text(
         json.dumps(
             {
@@ -235,7 +255,14 @@ def _build_synthetic_publish_repo(tmp_path: Path) -> tuple[Path, Path, str]:
                         "name": "smoke-demo",
                         "version": "0.2.0",
                         "files": {whl.name: hashlib.sha256(whl_bytes).hexdigest()},
-                    }
+                    },
+                    "packages/native-lib": {
+                        "name": "smoke-native-lib",
+                        "version": "0.2.0",
+                        "files": {
+                            native_tgz.name: hashlib.sha256(native_bytes).hexdigest()
+                        },
+                    },
                 },
             }
         ),
@@ -319,3 +346,4 @@ def test_tier1_isolated_govern_publish_and_metrics_smoke(tmp_path: Path) -> None
 
     origin_tags = _git(bare, "tag", "-l").splitlines()
     assert "packages/demo/v0.2.0" in origin_tags
+    assert "packages/native-lib/v0.2.0" in origin_tags
