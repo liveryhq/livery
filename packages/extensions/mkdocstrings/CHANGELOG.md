@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.2] - 2026-12-25
+
+### Fixed
+
+- Defer tool-backed locked checks, include rustdoc closure tools on static, and skip unbuilt native submodules in docstrings by @willemkokke
+
 ## [0.4.1] - 2026-12-25
 
 ### Added
