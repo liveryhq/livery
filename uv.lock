@@ -2221,7 +2221,7 @@ provides-extras = ["uv", "test"]
 
 [[package]]
 name = "livery-forge"
-version = "0.16.0"
+version = "0.16.1"
 source = { editable = "packages/forge" }
 
 [package.optional-dependencies]
