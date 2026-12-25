@@ -838,21 +838,26 @@ def test_cmake_conan_environment_linux_sets_and_mounts_pip_cache(
     conan_home = tmp_path / "conan-home"
     monkeypatch.setattr("livery.workshop.store_home", lambda: home)
     monkeypatch.setenv("CONAN_HOME", str(conan_home))
+    monkeypatch.setenv("FOOTMAN_CACHE_DIR", str(tmp_path / "footman-cache"))
     monkeypatch.setattr(sys, "platform", "linux")
 
-    # Default PIP_CACHE_DIR under home.root/pip is deduplicated under home.root mount.
+    # Default PIP_CACHE_DIR lives under footman.cache_dir()/conan/pip (outside Home)
+    # and gets its own container mount.
     monkeypatch.delenv("PIP_CACHE_DIR", raising=False)
     env_default = _consumer.cmake_conan_environment(
         root,
         tools_fn=lambda _r: (str(provider), str(tmp_path / "bin"), ""),
         version_fn=lambda _r, _c: "2.35.0",
     )
-    default_pip = home.root / "pip"
+    default_pip = footman.cache_dir() / "conan" / "pip"
+    assert default_pip == tmp_path / "footman-cache" / "conan" / "pip"
     assert default_pip.is_dir()
+    assert not default_pip.is_relative_to(home.root)
+    assert not (home.root / "pip").exists()
     assert env_default["PIP_CACHE_DIR"] == str(default_pip)
     assert "PIP_CACHE_DIR" in env_default["CIBW_ENVIRONMENT_PASS_LINUX"].split()
     assert f"-v {home.root}:{home.root}" in env_default["CIBW_CONTAINER_ENGINE"]
-    assert f"-v {default_pip}:" not in env_default["CIBW_CONTAINER_ENGINE"]
+    assert f"-v {default_pip}:{default_pip}" in env_default["CIBW_CONTAINER_ENGINE"]
 
     # Explicit external PIP_CACHE_DIR is created and mounted into Docker.
     ext_pip = tmp_path / "external-pip-cache"

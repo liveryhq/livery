@@ -227,7 +227,11 @@ def cmake_conan_environment(
             if rust_env.get(key):
                 env[key] = rust_env[key]
     if sys.platform.startswith("linux"):
-        pip_cache = Path(os.environ.get("PIP_CACHE_DIR") or str(home.root / "pip"))
+        pip_cache = (
+            Path(raw_pip)
+            if (raw_pip := os.environ.get("PIP_CACHE_DIR"))
+            else footman.cache_dir() / "conan" / "pip"
+        )
         pip_cache.mkdir(parents=True, exist_ok=True)
         mounts = container_mounts(
             (root, home.root, conan_home, pip_cache, Path(provider).parent)
