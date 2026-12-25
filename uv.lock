@@ -1661,7 +1661,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-nanobind"
-version = "0.5.0"
+version = "0.5.1"
 source = { editable = "packages/extensions/nanobind" }
 dependencies = [
     { name = "livery-extensions-cmake" },
