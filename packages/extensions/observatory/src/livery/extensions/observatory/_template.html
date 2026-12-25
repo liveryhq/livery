@@ -315,6 +315,7 @@
             <button type="button" data-tab="queue" class="seg-btn obs-tab">Merge Queue</button>
             <button type="button" data-tab="cost" class="seg-btn obs-tab">Runner Time &amp; Cost</button>
             <button type="button" data-tab="health" class="seg-btn obs-tab">Health &amp; Schedules</button>
+            <button type="button" data-tab="traces" class="seg-btn obs-tab">Traces</button>
           </nav>
           <button id="btnAuth" type="button" class="btn">
             <span id="authDot" style="width:7px; height:7px; border-radius:999px; background:var(--muted);"></span>
@@ -444,6 +445,15 @@
 
     <!-- TAB 4: HEALTH & SCHEDULES -->
     <main id="tab-health" class="hidden" style="display:flex; flex-direction:column; gap:0.75rem;"></main>
+
+    <!-- TAB 5: PERFETTO CI TRACES -->
+    <main id="tab-traces" class="hidden" style="display:flex; flex-direction:column; gap:0.75rem;">
+      <section id="tracesControls" class="card" style="display:flex; flex-direction:column; gap:0.65rem;"></section>
+      <section id="tracesViewerCard" class="card-flush hidden">
+        <div id="tracesViewerBar" class="toolbar" style="padding:0.55rem 0.85rem; border-bottom:1px solid var(--border); font-size:12px;"></div>
+        <iframe id="perfettoFrame" title="Perfetto CI Trace Viewer" style="width:100%; height:72vh; min-height:560px; border:0; display:block; background:var(--surface);"></iframe>
+      </section>
+    </main>
   </div>
 
   <footer class="site-footer">
@@ -549,6 +559,16 @@
     let loadState = { status: "loading", repo: SHELL_DEFAULTS.repo, httpStatus: 0, reason: "" };
     let refreshWarning = "";
     let lastSyncedAt = "";
+    let liveTraceEntries = null;
+    let traceDiscovering = false;
+    let traceDiscoverError = "";
+    let selectedTraceRunId = "";
+    let selectedTraceLeg = "__all__";
+    let traceLoading = false;
+    let traceError = "";
+    let traceStatusText = "";
+    let lastTracePayload = null;
+    let traceLoadSeq = 0;
     let vb = { x: 0, y: 0, w: 1760, h: 950 };
     const VB_DEFAULT = { x: 0, y: 0, w: 1760, h: 950 };
 
@@ -657,32 +677,37 @@
       if (k === "gitlab") return `${b}/${repo}/-/pipelines/${runId}`;
       return `${b}/${repo}/actions/runs/${runId}`;
     }
-    function forgeIndexRequest(repo, authenticated) {
+    function forgeRefFileRequest(repo, ref, filePath, authenticated) {
       const k = forgeKind(), b = forgeBaseUrl();
       const tok = authenticated ? ghToken : "";
+      const cleanPath = String(filePath || "").replace(/^\/+/, "");
       if (k === "gitlab") {
         return {
-          url: `${b}/api/v4/projects/${encodeURIComponent(repo)}/repository/files/index.json/raw?ref=refs%2Fworkshop%2Fobservatory%2Findex&t=${Date.now()}`,
+          url: `${b}/api/v4/projects/${encodeURIComponent(repo)}/repository/files/${encodeURIComponent(cleanPath)}/raw?ref=${encodeURIComponent(ref)}&t=${Date.now()}`,
           headers: tok ? forgeAuthHeaders(tok, ghAuthKind) : {},
         };
       }
       if (k === "gitea") {
         return {
-          url: `${b}/api/v1/repos/${repo}/raw/refs%2Fworkshop%2Fobservatory%2Findex/index.json?t=${Date.now()}`,
+          url: `${b}/api/v1/repos/${repo}/raw/${encodeURIComponent(ref)}/${cleanPath}?t=${Date.now()}`,
           headers: tok ? forgeAuthHeaders(tok, ghAuthKind) : {},
         };
       }
       if (b === "https://github.com" && !tok) {
         return {
-          url: `https://raw.githubusercontent.com/${repo}/refs/workshop/observatory/index/index.json?t=${Date.now()}`,
+          url: `https://raw.githubusercontent.com/${repo}/${ref}/${cleanPath}?t=${Date.now()}`,
           headers: {},
         };
       }
       const apiBase = b === "https://github.com" ? "https://api.github.com" : `${b}/api/v3`;
       return {
-        url: `${apiBase}/repos/${repo}/contents/index.json?ref=refs/workshop/observatory/index`,
+        url: `${apiBase}/repos/${repo}/contents/${cleanPath}?ref=${encodeURIComponent(ref)}`,
         headers: forgeAuthHeaders(tok, ghAuthKind, { Accept: "application/vnd.github.raw+json" }),
       };
+    }
+
+    function forgeIndexRequest(repo, authenticated) {
+      return forgeRefFileRequest(repo, "refs/workshop/observatory/index", "index.json", authenticated);
     }
 
     async function fetchWithTimeout(url, opts = {}, timeoutMs = 12000) {
@@ -1893,7 +1918,7 @@
         panel.innerHTML = "";
         return;
       }
-      ["runs", "queue", "cost", "health"].forEach((t) => document.getElementById(`tab-${t}`).classList.add("hidden"));
+      ["runs", "queue", "cost", "health", "traces"].forEach((t) => document.getElementById(`tab-${t}`).classList.add("hidden"));
       panel.classList.remove("hidden");
       const fn = forgeName();
       const repo = esc(loadState.repo || (document.getElementById("inpRepo").value || OBS.repo || "").trim());
@@ -1972,6 +1997,474 @@
       if (signOutBtn) signOutBtn.addEventListener("click", () => document.getElementById("btnAuth").click());
     }
 
+    const PERFETTO_ORIGIN = "https://ui.perfetto.dev";
+    const PERFETTO_EMBED_URL = "https://ui.perfetto.dev/#!/?mode=embedded";
+    const TRACE_ORIGIN_KEY = "originEpochUs";
+
+    function traceLegSortKey(leg) {
+      const low = String(leg || "").toLowerCase();
+      if (low === "plan") return `0_${low}`;
+      if (low === "static") return `1_${low}`;
+      if (low.startsWith("test")) return `2_${low}`;
+      if (low === "gate") return `4_${low}`;
+      return `3_${low}`;
+    }
+
+    function groupLiveTraceRefs(refNames) {
+      const prefix = "refs/workshop-trace/run/";
+      const byRun = {};
+      for (const raw of refNames || []) {
+        const ref = String(raw || "");
+        if (!ref.startsWith(prefix)) continue;
+        const rest = ref.slice(prefix.length);
+        const slash = rest.indexOf("/");
+        if (slash <= 0) continue;
+        const runId = rest.slice(0, slash).trim();
+        const leg = rest.slice(slash + 1).trim();
+        if (!runId || !leg) continue;
+        if (!byRun[runId]) byRun[runId] = {};
+        byRun[runId][leg] = ref;
+      }
+      const runMeta = {};
+      for (const r of (OBS.runs || [])) {
+        if (r && r.id) runMeta[String(r.id)] = r;
+      }
+      return Object.keys(byRun)
+        .sort((a, b) => {
+          const an = /^\d+$/.test(a), bn = /^\d+$/.test(b);
+          if (an && bn) {
+            const diff = Number(b) - Number(a);
+            if (diff !== 0) return diff;
+          } else if (an !== bn) {
+            return bn ? 1 : -1;
+          }
+          return b.localeCompare(a);
+        })
+        .slice(0, 30)
+        .map((runId) => {
+          const legMap = byRun[runId];
+          const legs = Object.keys(legMap)
+            .sort((a, b) => traceLegSortKey(a).localeCompare(traceLegSortKey(b)))
+            .map((leg) => ({ leg, ref: legMap[leg] }));
+          const meta = runMeta[runId];
+          return {
+            run_id: runId,
+            legs,
+            label: (meta && meta.label) || `Run #${runId}`,
+            when: (meta && meta.when) || "",
+            sha: (meta && meta.sha) || "",
+            event: (meta && meta.event) || "",
+            is_red: Boolean(meta && meta.is_red),
+          };
+        });
+    }
+
+    function mergedTraceEntries() {
+      const byRun = {};
+      const ingest = (list) => {
+        for (const item of list || []) {
+          if (!item || !item.run_id || !Array.isArray(item.legs) || !item.legs.length) continue;
+          const rid = String(item.run_id);
+          if (!byRun[rid]) {
+            byRun[rid] = Object.assign({}, item, { legs: [...item.legs] });
+          } else {
+            const seen = new Set(byRun[rid].legs.map((l) => l.leg));
+            for (const l of item.legs) {
+              if (!seen.has(l.leg)) {
+                byRun[rid].legs.push(l);
+                seen.add(l.leg);
+              }
+            }
+            byRun[rid].legs.sort((a, b) => traceLegSortKey(a.leg).localeCompare(traceLegSortKey(b.leg)));
+          }
+        }
+      };
+      ingest(OBS.traces || []);
+      ingest(liveTraceEntries || []);
+      return Object.values(byRun).sort((a, b) => {
+        const an = /^\d+$/.test(a.run_id), bn = /^\d+$/.test(b.run_id);
+        if (an && bn) {
+          const diff = Number(b.run_id) - Number(a.run_id);
+          if (diff !== 0) return diff;
+        } else if (an !== bn) {
+          return bn ? 1 : -1;
+        }
+        return String(b.run_id).localeCompare(String(a.run_id));
+      });
+    }
+
+    function assembleLegTraces(runId, legPayloads, runLabel) {
+      if (legPayloads.length === 1 && legPayloads[0].singleLeg) {
+        const one = legPayloads[0];
+        const text = typeof one.text === "string" ? one.text : JSON.stringify(one.parsed);
+        const bytes = new TextEncoder().encode(text);
+        const evs = one.parsed && Array.isArray(one.parsed.traceEvents) ? one.parsed.traceEvents : [];
+        return {
+          buffer: bytes.buffer,
+          eventCount: evs.length,
+          byteLength: bytes.byteLength,
+          fileName: `run-${runId}-${one.leg}.json`,
+          title: `${runLabel || `Run #${runId}`} — ${one.leg}`,
+        };
+      }
+      const origins = [];
+      for (const lp of legPayloads) {
+        const o = lp.parsed && lp.parsed[TRACE_ORIGIN_KEY];
+        if (typeof o === "number" && Number.isFinite(o)) origins.push(o);
+      }
+      const zero = origins.length ? Math.min(...origins) : 0;
+      let nextPid = 1000;
+      const merged = [];
+      for (const lp of legPayloads) {
+        const p = lp.parsed;
+        if (!p || !Array.isArray(p.traceEvents)) continue;
+        const legOrigin = (typeof p[TRACE_ORIGIN_KEY] === "number" && Number.isFinite(p[TRACE_ORIGIN_KEY]))
+          ? p[TRACE_ORIGIN_KEY]
+          : zero;
+        const shift = legOrigin - zero;
+        const pidMap = new Map();
+        for (const ev of p.traceEvents) {
+          if (!ev || typeof ev !== "object") continue;
+          const ownPid = ev.pid;
+          if (!pidMap.has(ownPid)) pidMap.set(ownPid, nextPid++);
+          const moved = Object.assign({}, ev, { pid: pidMap.get(ownPid) });
+          if (typeof ev.ts === "number" && Number.isFinite(ev.ts)) {
+            moved.ts = Math.round((ev.ts + shift) * 10) / 10;
+          }
+          if (lp.leg && moved.ph === "M" && moved.name === "process_name") {
+            const was = (moved.args && typeof moved.args === "object" && moved.args.name) ? moved.args.name : "fm";
+            moved.args = { name: `${lp.leg}: ${was}` };
+          }
+          merged.push(moved);
+        }
+      }
+      const outJson = JSON.stringify({
+        traceEvents: merged,
+        displayTimeUnit: "ms",
+        [TRACE_ORIGIN_KEY]: Math.round(zero * 10) / 10,
+      });
+      const bytes = new TextEncoder().encode(outJson);
+      return {
+        buffer: bytes.buffer,
+        eventCount: merged.length,
+        byteLength: bytes.byteLength,
+        fileName: `run-${runId}.json`,
+        title: `${runLabel || `Run #${runId}`} (all ${legPayloads.length} legs)`,
+      };
+    }
+
+    function sendTraceToPerfettoWindow(targetWin, payload, timeoutMs = 15000) {
+      return new Promise((resolve, reject) => {
+        if (!targetWin) {
+          reject(new Error("Perfetto viewer window unavailable"));
+          return;
+        }
+        let done = false;
+        const finish = (err) => {
+          if (done) return;
+          done = true;
+          clearInterval(pingTimer);
+          clearTimeout(giveUp);
+          window.removeEventListener("message", onMsg);
+          if (err) reject(err);
+          else resolve();
+        };
+        const onMsg = (ev) => {
+          if (ev.source !== targetWin || ev.origin !== PERFETTO_ORIGIN) return;
+          if (ev.data !== "PONG") return;
+          try {
+            targetWin.postMessage({
+              perfetto: {
+                buffer: payload.buffer,
+                title: payload.title,
+                fileName: payload.fileName,
+              },
+            }, PERFETTO_ORIGIN);
+            finish(null);
+          } catch (e) {
+            finish(e);
+          }
+        };
+        window.addEventListener("message", onMsg);
+        const pingTimer = setInterval(() => {
+          try { targetWin.postMessage("PING", PERFETTO_ORIGIN); } catch (_) {}
+        }, 120);
+        const giveUp = setTimeout(() => finish(new Error("Perfetto UI did not respond to PING handshake")), timeoutMs);
+      });
+    }
+
+    async function fetchRefText(repo, ref, filePath) {
+      const req = forgeRefFileRequest(repo, ref, filePath, Boolean(ghToken));
+      let res = await fetchWithTimeout(req.url, { headers: req.headers, cache: "no-store" }, 30000);
+      if (ghToken && forgeKind() === "github" && forgeBaseUrl() === "https://github.com" && (res.status === 403 || res.status === 404)) {
+        const pubReq = forgeRefFileRequest(repo, ref, filePath, false);
+        try {
+          const pubRes = await fetchWithTimeout(pubReq.url, { headers: pubReq.headers, cache: "no-store" }, 30000);
+          if (pubRes.ok) res = pubRes;
+        } catch (_) {}
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status} on ${ref}`);
+      return await res.text();
+    }
+
+    async function discoverLiveTraceRefs() {
+      const repo = (document.getElementById("inpRepo").value || OBS.repo || "").trim();
+      const k = forgeKind(), b = forgeBaseUrl();
+      if (!repo || !repo.includes("/") || k === "gitlab") return;
+      traceDiscovering = true;
+      traceDiscoverError = "";
+      if (activeTab === "traces") renderTracesControls();
+      try {
+        let url = "", headers = {};
+        if (k === "gitea") {
+          url = `${b}/api/v1/repos/${repo}/git/refs/workshop-trace/run`;
+          headers = forgeAuthHeaders(ghToken, ghAuthKind);
+        } else {
+          const apiBase = b === "https://github.com" ? "https://api.github.com" : `${b}/api/v3`;
+          url = `${apiBase}/repos/${repo}/git/matching-refs/workshop-trace/run/`;
+          headers = forgeAuthHeaders(ghToken, ghAuthKind, { Accept: "application/vnd.github+json" });
+        }
+        const res = await fetchWithTimeout(url, { headers, cache: "no-store" }, 12000);
+        if (res.status === 404) {
+          liveTraceEntries = [];
+        } else if (res.ok) {
+          const rows = await res.json();
+          const refs = Array.isArray(rows) ? rows.map((r) => r && r.ref).filter(Boolean) : [];
+          liveTraceEntries = groupLiveTraceRefs(refs);
+        } else if (res.status === 403) {
+          traceDiscoverError = `Could not list live trace refs on ${forgeName()} (HTTP 403 — API rate limit or permission).`;
+        } else {
+          traceDiscoverError = `Could not list live trace refs (HTTP ${res.status}).`;
+        }
+      } catch (e) {
+        traceDiscoverError = `Live trace discovery failed (${e.message}).`;
+      } finally {
+        traceDiscovering = false;
+        if (activeTab === "traces") renderTracesTab();
+      }
+    }
+
+    async function fetchTracePayloadForSelection(entry, legKey) {
+      const repo = (document.getElementById("inpRepo").value || OBS.repo || "").trim();
+      const chosenLegs = legKey === "__all__"
+        ? entry.legs
+        : entry.legs.filter((l) => l.leg === legKey);
+      if (!chosenLegs.length) throw new Error("No trace legs selected");
+      const results = await Promise.all(chosenLegs.map(async (l) => {
+        const text = await fetchRefText(repo, l.ref, "trace.json");
+        const parsed = JSON.parse(text);
+        return { leg: l.leg, ref: l.ref, text, parsed, singleLeg: legKey !== "__all__" };
+      }));
+      return assembleLegTraces(entry.run_id, results, entry.label);
+    }
+
+    function fmtBytes(n) {
+      if (!n || n < 1024) return `${n || 0} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+      return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
+    }
+
+    async function loadSelectedTraceIntoViewer() {
+      const entries = mergedTraceEntries();
+      const entry = entries.find((e) => e.run_id === selectedTraceRunId) || entries[0];
+      if (!entry) return;
+      selectedTraceRunId = entry.run_id;
+      const mySeq = ++traceLoadSeq;
+      traceLoading = true;
+      traceError = "";
+      traceStatusText = selectedTraceLeg === "__all__"
+        ? `Fetching & assembling ${entry.legs.length} leg trace(s) for run ${entry.run_id}...`
+        : `Fetching ${selectedTraceLeg}/trace.json for run ${entry.run_id}...`;
+      renderTracesControls();
+      const card = document.getElementById("tracesViewerCard");
+      const frame = document.getElementById("perfettoFrame");
+      if (card) card.classList.remove("hidden");
+      if (frame && (!frame.src || !frame.src.startsWith(PERFETTO_ORIGIN))) {
+        frame.src = PERFETTO_EMBED_URL;
+      }
+      try {
+        const payload = await fetchTracePayloadForSelection(entry, selectedTraceLeg);
+        if (mySeq !== traceLoadSeq) return;
+        lastTracePayload = payload;
+        traceStatusText = `Sending ${payload.eventCount.toLocaleString()} events (${fmtBytes(payload.byteLength)}) to Perfetto UI...`;
+        renderTracesControls();
+        await sendTraceToPerfettoWindow(frame && frame.contentWindow, payload, 20000);
+        if (mySeq !== traceLoadSeq) return;
+        traceStatusText = `Loaded ${payload.title} · ${payload.eventCount.toLocaleString()} events (${fmtBytes(payload.byteLength)})`;
+      } catch (e) {
+        if (mySeq !== traceLoadSeq) return;
+        traceError = `Could not load trace: ${e.message}`;
+        traceStatusText = "";
+      } finally {
+        if (mySeq === traceLoadSeq) {
+          traceLoading = false;
+          renderTracesControls();
+        }
+      }
+    }
+
+    async function openTraceInPerfettoTab() {
+      const entries = mergedTraceEntries();
+      const entry = entries.find((e) => e.run_id === selectedTraceRunId) || entries[0];
+      if (!entry) return;
+      const popup = window.open(PERFETTO_ORIGIN, "_blank");
+      if (!popup) {
+        traceError = "Popup blocked by browser — allow popups for this site or use the embedded viewer below.";
+        renderTracesControls();
+        return;
+      }
+      try {
+        const payload = (lastTracePayload && lastTracePayload.fileName === (selectedTraceLeg === "__all__" ? `run-${entry.run_id}.json` : `run-${entry.run_id}-${selectedTraceLeg}.json`))
+          ? lastTracePayload
+          : await fetchTracePayloadForSelection(entry, selectedTraceLeg);
+        lastTracePayload = payload;
+        await sendTraceToPerfettoWindow(popup, payload, 20000);
+      } catch (e) {
+        traceError = `Could not hand trace to ui.perfetto.dev tab: ${e.message}`;
+        renderTracesControls();
+      }
+    }
+
+    function downloadLoadedTrace() {
+      if (!lastTracePayload) return;
+      const blob = new Blob([lastTracePayload.buffer], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = lastTracePayload.fileName || "trace.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function renderTracesControls() {
+      const el = document.getElementById("tracesControls");
+      const card = document.getElementById("tracesViewerCard");
+      const bar = document.getElementById("tracesViewerBar");
+      if (!el) return;
+      const entries = mergedTraceEntries();
+      if (!entries.length) {
+        if (card) card.classList.add("hidden");
+        const profHint = OBS.profile_enabled
+          ? `<code>[ci] profile = true</code> is enabled, so traces will appear here after the next profiled CI run pushes to <span class="mono">refs/workshop-trace/run/&lt;run&gt;/&lt;leg&gt;</span>.`
+          : `Enable <code>[ci] profile = true</code> in <span class="mono">workshop.toml</span> to push per-leg Chrome Trace JSON files to <span class="mono">refs/workshop-trace/run/&lt;run&gt;/&lt;leg&gt;</span>.`;
+        el.innerHTML = `
+          <div class="toolbar">
+            <div>
+              <strong>Perfetto CI Traces</strong>
+              <span class="muted" style="margin-left:0.5rem;">No pushed trace refs listed yet</span>
+            </div>
+            ${forgeKind() !== "gitlab" ? `<button type="button" id="btnDiscoverTraces" class="btn" ${traceDiscovering ? "disabled" : ""}>${traceDiscovering ? "Scanning refs..." : "Discover Live Refs"}</button>` : ""}
+          </div>
+          ${traceDiscoverError ? `<div class="pill pill-warn" style="align-self:flex-start;">${esc(traceDiscoverError)}</div>` : ""}
+          <p class="muted" style="margin:0;">${profHint}</p>
+        `;
+        const db = document.getElementById("btnDiscoverTraces");
+        if (db) db.addEventListener("click", () => discoverLiveTraceRefs());
+        return;
+      }
+
+      const entry = entries.find((e) => e.run_id === selectedTraceRunId) || entries[0];
+      selectedTraceRunId = entry.run_id;
+      if (selectedTraceLeg !== "__all__" && !entry.legs.some((l) => l.leg === selectedTraceLeg)) {
+        selectedTraceLeg = "__all__";
+      }
+
+      const runOpts = entries.map((e) => {
+        const meta = [e.when, `${e.legs.length} leg${e.legs.length === 1 ? "" : "s"}`].filter(Boolean).join(" · ");
+        return `<option value="${esc(e.run_id)}" ${e.run_id === entry.run_id ? "selected" : ""}>${esc(e.label)} — #${esc(e.run_id)} (${esc(meta)})</option>`;
+      }).join("");
+
+      const legButtons = [
+        `<button type="button" class="btn ${selectedTraceLeg === "__all__" ? "btn-pri" : ""}" data-trace-leg="__all__" ${traceLoading ? "disabled" : ""}>All Legs (${entry.legs.length})</button>`,
+        ...entry.legs.map((l) =>
+          `<button type="button" class="btn mono ${selectedTraceLeg === l.leg ? "btn-pri" : ""}" data-trace-leg="${esc(l.leg)}" ${traceLoading ? "disabled" : ""}>${esc(l.leg)}</button>`
+        ),
+      ].join("");
+
+      el.innerHTML = `
+        <div class="toolbar">
+          <label style="display:flex; align-items:center; gap:0.5rem; flex:1; min-width:260px;">
+            <span class="muted" style="white-space:nowrap; font-weight:500;">Traced Run:</span>
+            <select id="selTraceRun" class="inp" style="width:100%; font-weight:500;" ${traceLoading ? "disabled" : ""}>${runOpts}</select>
+          </label>
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.4rem;">
+            <button type="button" id="btnLoadTrace" class="btn btn-pri" ${traceLoading ? "disabled" : ""}>${traceLoading ? "Loading..." : "Load in Perfetto"}</button>
+            <button type="button" id="btnOpenPerfettoTab" class="btn" ${traceLoading ? "disabled" : ""}>Open in ui.perfetto.dev &#8599;</button>
+            <button type="button" id="btnDownloadTrace" class="btn" ${!lastTracePayload || traceLoading ? "disabled" : ""}>Download .json</button>
+            ${forgeKind() !== "gitlab" ? `<button type="button" id="btnDiscoverTraces" class="btn" ${traceDiscovering ? "disabled" : ""}>${traceDiscovering ? "Scanning..." : "Refresh Refs"}</button>` : ""}
+          </div>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.35rem; padding-top:0.45rem; border-top:1px solid var(--border);">
+          <span class="muted" style="font-size:12px; margin-right:0.25rem;">Timeline:</span>
+          ${legButtons}
+        </div>
+        ${traceDiscoverError ? `<div class="pill pill-warn" style="align-self:flex-start;">${esc(traceDiscoverError)}</div>` : ""}
+        ${traceError ? `<div class="pill pill-err" style="align-self:flex-start;">${esc(traceError)}</div>` : ""}
+      `;
+
+      if (bar) {
+        const repo = (document.getElementById("inpRepo").value || OBS.repo || "").trim();
+        bar.innerHTML = `
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem;">
+            <strong>Embedded Perfetto UI</strong>
+            <span class="muted">${esc(traceStatusText || "Select a run or leg to inspect task, step, and test spans.")}</span>
+          </div>
+          <a href="${esc(forgeRunUrl(repo, entry.run_id))}" target="_blank" rel="noopener" class="muted">View Run #${esc(entry.run_id)} on ${esc(forgeName())} &#8599;</a>
+        `;
+      }
+
+      const sel = document.getElementById("selTraceRun");
+      if (sel) sel.addEventListener("change", (e) => {
+        selectedTraceRunId = e.target.value;
+        selectedTraceLeg = "__all__";
+        loadSelectedTraceIntoViewer();
+      });
+      const lb = document.getElementById("btnLoadTrace");
+      if (lb) lb.addEventListener("click", () => loadSelectedTraceIntoViewer());
+      const ob = document.getElementById("btnOpenPerfettoTab");
+      if (ob) ob.addEventListener("click", () => openTraceInPerfettoTab());
+      const dl = document.getElementById("btnDownloadTrace");
+      if (dl) dl.addEventListener("click", () => downloadLoadedTrace());
+      const db = document.getElementById("btnDiscoverTraces");
+      if (db) db.addEventListener("click", () => discoverLiveTraceRefs());
+      document.querySelectorAll("[data-trace-leg]").forEach((b) => b.addEventListener("click", () => {
+        selectedTraceLeg = b.getAttribute("data-trace-leg") || "__all__";
+        loadSelectedTraceIntoViewer();
+      }));
+    }
+
+    function renderTracesTab() {
+      const entries = mergedTraceEntries();
+      if (!entries.length && liveTraceEntries === null && !traceDiscovering && forgeKind() !== "gitlab") {
+        renderTracesControls();
+        discoverLiveTraceRefs();
+        return;
+      }
+      renderTracesControls();
+      if (entries.length && !lastTracePayload && !traceLoading && !traceError) {
+        loadSelectedTraceIntoViewer();
+      }
+    }
+
+    function resetTraceViewerState() {
+      liveTraceEntries = null;
+      traceDiscovering = false;
+      traceDiscoverError = "";
+      selectedTraceRunId = "";
+      selectedTraceLeg = "__all__";
+      traceLoading = false;
+      traceError = "";
+      traceStatusText = "";
+      lastTracePayload = null;
+      traceLoadSeq++;
+      const frame = document.getElementById("perfettoFrame");
+      if (frame) frame.src = "about:blank";
+      const card = document.getElementById("tracesViewerCard");
+      if (card) card.classList.add("hidden");
+    }
+
     function switchTab(tab) {
       activeTab = tab;
       document.querySelectorAll(".obs-tab").forEach((b) => b.classList.toggle("active", b.getAttribute("data-tab") === tab));
@@ -1981,12 +2474,13 @@
         return;
       }
       renderStatePanel();
-      ["runs", "queue", "cost", "health"].forEach((t) => document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tab));
+      ["runs", "queue", "cost", "health", "traces"].forEach((t) => document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tab));
       renderDegradedBanner();
       if (tab === "runs") renderRunsTab();
       if (tab === "queue") renderQueueTab();
       if (tab === "cost") renderCostTab();
       if (tab === "health") renderHealthTab();
+      if (tab === "traces") renderTracesTab();
     }
 
     async function hydratePrTitles() {
@@ -2078,6 +2572,7 @@
         degradedSource = "snapshot";
         degradedError = "";
         refreshWarning = "";
+        resetTraceViewerState();
       }
       const hadData = hasLoadedData(OBS) && OBS.repo === repo;
       if (!hadData) {
@@ -2406,6 +2901,7 @@
         OBS = makeEmptyShell();
         selectedRunId = "";
         selectedNodeId = "";
+        resetTraceViewerState();
         syncAuthUi();
         await refreshFromRawRef(true);
       } else if (!(await startOAuthRedirect())) {

@@ -1262,3 +1262,115 @@ def test_stateless_shell_and_private_or_unreachable_ui_hooks(tmp_path: Path) -> 
         "livery_obs_oauth_return_search",
     ):
         assert needle in html
+
+
+def test_snapshot_indexes_trace_refs_and_perfetto_tab_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Snapshot groups refs/workshop-trace/run/* and HTML wires embedded Perfetto UI."""
+    from livery.extensions.observatory._snapshot import (
+        _group_trace_refs,
+        _list_trace_refs,
+        _trace_leg_sort_key,
+    )
+
+    # Sort priority: plan < static < test-* < other < gate
+    assert sorted(
+        ["gate", "custom", "test-macos-1of2", "static", "plan"],
+        key=_trace_leg_sort_key,
+    ) == ["plan", "static", "test-macos-1of2", "custom", "gate"]
+
+    # Grouping filters malformed refs, sorts runs newest-first, enriches run metadata.
+    grouped = _group_trace_refs(
+        {
+            "refs/heads/main": "aaa",
+            "refs/workshop-trace/run/bad-no-leg": "bbb",
+            "refs/workshop-trace/run/100/": "ccc",
+            "refs/workshop-trace/run/900/gate": "d1",
+            "refs/workshop-trace/run/900/plan": "d2",
+            "refs/workshop-trace/run/900/test-ubuntu": "d3",
+            "refs/workshop-trace/run/1000/static": "e1",
+            "refs/workshop-trace/run/custom-abc/plan": "f1",
+        },
+        runs=[
+            {
+                "id": "900",
+                "label": "PR #42: fast",
+                "when": "2026-12-25 10:00",
+                "sha": "abc1234",
+                "event": "pull_request",
+                "is_red": True,
+            }
+        ],
+        limit=10,
+    )
+    assert [g["run_id"] for g in grouped] == ["1000", "900", "custom-abc"]
+    assert [leg["leg"] for leg in grouped[1]["legs"]] == [
+        "plan",
+        "test-ubuntu",
+        "gate",
+    ]
+    assert grouped[1]["label"] == "PR #42: fast"
+    assert grouped[1]["is_red"] is True
+    assert grouped[0]["label"] == "Run #1000"
+
+    # _list_trace_refs: offline, no remote, happy path, empty, and fail-open error.
+    root = _make_workspace(
+        tmp_path,
+        root_extra="\n[ci]\nprofile = true\n",
+        with_packages=False,
+    )
+    assert _list_trace_refs(root, offline=True) == {}
+    assert _list_trace_refs(root, offline=False) == {}
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.git.has_remote",
+        lambda _r, _name: True,
+    )
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.git.list_refs",
+        lambda _s, _p: {"refs/workshop-trace/run/42/plan": "deadbeef"},
+    )
+    assert _list_trace_refs(root, offline=False) == {
+        "refs/workshop-trace/run/42/plan": "deadbeef"
+    }
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.git.list_refs",
+        lambda _s, _p: None,
+    )
+    assert _list_trace_refs(root, offline=False) == {}
+
+    def _boom(_s: object, _p: str) -> dict[str, str]:
+        raise RuntimeError("ls-remote failed")
+
+    monkeypatch.setattr(
+        "livery.extensions.observatory._snapshot.git.list_refs",
+        _boom,
+    )
+    assert _list_trace_refs(root, offline=False) == {}
+
+    # End-to-end snapshot + HTML assertions for Perfetto UI tab.
+    snap = collect_observatory_snapshot(
+        root,
+        offline=True,
+        metrics_rows=[],
+        batches_rows=[],
+        queue_state={},
+        trace_refs={"refs/workshop-trace/run/777/plan": "abc"},
+    )
+    assert snap["profile_enabled"] is True
+    assert snap["traces"][0]["run_id"] == "777"
+
+    html = render_observatory_html(snap)
+    for needle in (
+        'data-tab="traces"',
+        'id="tab-traces"',
+        'id="perfettoFrame"',
+        "https://ui.perfetto.dev/#!/?mode=embedded",
+        "function forgeRefFileRequest(",
+        "function assembleLegTraces(",
+        "function sendTraceToPerfettoWindow(",
+        "async function discoverLiveTraceRefs(",
+        "originEpochUs",
+        "Open in ui.perfetto.dev",
+    ):
+        assert needle in html
