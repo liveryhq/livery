@@ -49,7 +49,7 @@ stages: [plan, check, govern, warm, audit, verdict, build, release]
 # Compute narrowed matrix, per-leg tool subsets, and .workshop/child.yml.
 plan:
   stage: plan
-  image: "ghcr.io/astral-sh/uv:python3.14-bookworm-slim"
+  image: "ghcr.io/astral-sh/uv:python3.14-trixie"
   interruptible: true
   resource_group: "ci-$CI_MERGE_REQUEST_IID"
   variables:
@@ -105,7 +105,7 @@ ci-child:
 # or owners. Compiled into standalone govern.yml with narrow path filters.
 govern:
   stage: govern
-  image: "ghcr.io/astral-sh/uv:python3.14-bookworm-slim"
+  image: "ghcr.io/astral-sh/uv:python3.14-trixie"
   resource_group: govern
   variables:
     GIT_DEPTH: 2
@@ -126,7 +126,7 @@ govern:
 # Refresh shared uv and toolroom caches when lockfiles move.
 warm-cache:
   stage: warm
-  image: "ghcr.io/astral-sh/uv:python3.14-bookworm-slim"
+  image: "ghcr.io/astral-sh/uv:python3.14-trixie"
   interruptible: true
   resource_group: warm-cache
   cache:
@@ -217,7 +217,7 @@ suite:
 # Push spooled suite traces and stamp refs/workshop/audit-verdict.
 audit-verdict:
   stage: verdict
-  image: "ghcr.io/astral-sh/uv:python3.14-bookworm-slim"
+  image: "ghcr.io/astral-sh/uv:python3.14-trixie"
   interruptible: true
   resource_group: audit
   needs: [suite]
@@ -242,7 +242,7 @@ audit-verdict:
 # clock.
 maintenance:
   stage: release
-  image: "ghcr.io/astral-sh/uv:python3.14-bookworm-slim"
+  image: "ghcr.io/astral-sh/uv:python3.14-trixie"
   resource_group: maintenance
   variables:
     GIT_DEPTH: 0
@@ -273,7 +273,7 @@ maintenance:
 # build trace inside dists.
 build:
   stage: build
-  image: "ghcr.io/astral-sh/uv:python3.14-bookworm-slim"
+  image: "ghcr.io/astral-sh/uv:python3.14-trixie"
   interruptible: true
   resource_group: release
   variables:
@@ -325,7 +325,7 @@ build:
 # confirms each member.
 publish:
   stage: release
-  image: "ghcr.io/astral-sh/uv:python3.14-bookworm-slim"
+  image: "ghcr.io/astral-sh/uv:python3.14-trixie"
   resource_group: release
   needs: [build]
   variables:

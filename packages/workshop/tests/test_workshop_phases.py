@@ -1491,3 +1491,157 @@ def test_step_before_orders_walk_with_earlier_and_conformance(
         for v in cyc_violations
     )
     capsys.readouterr()
+
+
+def test_sync_steps_respect_skip_tools_and_sync_tools_subset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both before-venv and deferred sync steps skip when CI omits their tools."""
+    from types import SimpleNamespace
+
+    from livery.workshop import _extensions
+    from livery.workshop._packages import Package
+    from livery.workshop._phases import (
+        PhaseContext,
+        _registered,
+        reset_deferred_sync,
+        walk_steps,
+    )
+    from livery.workshop._steps import (
+        StepRecord,
+        register_step,
+        restore,
+        snapshot,
+    )
+
+    pkg_dir = tmp_path / "packages" / "crate"
+    pkg_dir.mkdir(parents=True)
+    pkg = Package(
+        name="demo-crate",
+        path="packages/crate",
+        directory=pkg_dir,
+        depends=(),
+        extensions=("rust", "nodeext"),
+    )
+
+    ran: list[str] = []
+
+    def recorder(label: str):
+        def _run(ctx: PhaseContext) -> None:
+            del ctx
+            ran.append(label)
+
+        return _run
+
+    early_rust = StepRecord(
+        step="rust",
+        phase="sync",
+        run=recorder("sync.rust"),
+        extension="rust",
+        before_venv=True,
+    )
+    early_plain = StepRecord(
+        step="plain",
+        phase="sync",
+        run=recorder("sync.plain"),
+        extension="plainext",
+        before_venv=True,
+    )
+    late_node = StepRecord(
+        step="node",
+        phase="sync",
+        run=recorder("sync.node"),
+        scope="package",
+        extensions=("nodeext",),
+        extension="nodeext",
+        tools=("node",),
+        before_venv=False,
+    )
+    late_rust_ws = StepRecord(
+        step="rust-ws",
+        phase="sync",
+        run=recorder("sync.rust-ws"),
+        extension="rust",
+        before_venv=False,
+    )
+    build_rust = StepRecord(
+        step="cargo",
+        phase="build",
+        run=recorder("build.cargo"),
+        scope="package",
+        extensions=("rust",),
+        extension="rust",
+    )
+    build_node = StepRecord(
+        step="astro",
+        phase="build",
+        run=recorder("build.astro"),
+        scope="package",
+        extensions=("nodeext",),
+        extension="nodeext",
+    )
+
+    decls = {
+        "rust": SimpleNamespace(tools=("rust",), requires=(), phases={}),
+        "nodeext": SimpleNamespace(tools=(), requires=(), phases={}),
+        "plainext": SimpleNamespace(tools=(), requires=(), phases={}),
+    }
+    monkeypatch.setattr(_extensions, "installed_declaration", decls.get)
+
+    saved = snapshot()
+    reset_deferred_sync()
+    try:
+        register_step(early_rust)
+        register_step(early_plain)
+        register_step(late_node)
+        register_step(late_rust_ws)
+
+        sync_ctx = PhaseContext(root=tmp_path, packages=(pkg,), phase="sync")
+
+        # Local fm sync (no tool filter): all before-venv sync steps run.
+        monkeypatch.delenv("WORKSHOP_SKIP_TOOLS", raising=False)
+        monkeypatch.delenv("WORKSHOP_SYNC_TOOLS", raising=False)
+        running, idle = _registered(sync_ctx, before_venv=True)
+        assert [s.name for s in running] >= ["sync.rust", "sync.plain"]
+        assert "sync.rust" not in [s.name for s in idle]
+
+        # WORKSHOP_SKIP_TOOLS=1 skips tool-backed sync steps, keeps tool-free ones.
+        monkeypatch.setenv("WORKSHOP_SKIP_TOOLS", "1")
+        running, idle = _registered(sync_ctx, before_venv=True)
+        assert "sync.rust" in [s.name for s in idle]
+        assert "sync.plain" in [s.name for s in running]
+
+        # Narrowed WORKSHOP_SYNC_TOOLS omitting rust skips sync.rust.
+        monkeypatch.delenv("WORKSHOP_SKIP_TOOLS", raising=False)
+        monkeypatch.setenv("WORKSHOP_SYNC_TOOLS", "ruff,ty")
+        running, idle = _registered(sync_ctx, before_venv=True)
+        assert "sync.rust" in [s.name for s in idle]
+        assert "sync.plain" in [s.name for s in running]
+
+        # Narrowed WORKSHOP_SYNC_TOOLS including rust runs sync.rust.
+        monkeypatch.setenv("WORKSHOP_SYNC_TOOLS", "ruff,rust")
+        running, idle = _registered(sync_ctx, before_venv=True)
+        assert "sync.rust" in [s.name for s in running]
+        assert "sync.rust" not in [s.name for s in idle]
+
+        # Deferred sync honours WORKSHOP_SYNC_TOOLS for package and workspace steps.
+        monkeypatch.setenv("WORKSHOP_DEFERRED_SYNC", "1")
+        monkeypatch.setenv("WORKSHOP_SYNC_TOOLS", "ruff,ty")
+        walk_steps(
+            PhaseContext(root=tmp_path, packages=(pkg,), phase="build"),
+            (build_rust, build_node),
+        )
+        assert sorted(ran) == ["build.astro", "build.cargo"]
+
+        ran.clear()
+        reset_deferred_sync()
+        monkeypatch.setenv("WORKSHOP_SYNC_TOOLS", "rust,node")
+        walk_steps(
+            PhaseContext(root=tmp_path, packages=(pkg,), phase="build"),
+            (build_rust, build_node),
+        )
+        assert sorted(ran[:2]) == ["sync.node", "sync.rust-ws"]
+        assert sorted(ran[2:]) == ["build.astro", "build.cargo"]
+    finally:
+        reset_deferred_sync()
+        restore(saved)

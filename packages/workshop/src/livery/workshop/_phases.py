@@ -1260,6 +1260,32 @@ def _extension_closure(name: str) -> frozenset[str]:
     return frozenset(seen)
 
 
+def _sync_step_tools(record: StepRecord) -> tuple[str, ...]:
+    """Return toolroom tools required by a sync step or its owning extension."""
+    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._steps import BASE_EXTENSION
+
+    if record.tools:
+        return record.tools
+    if record.extension and record.extension != BASE_EXTENSION:
+        decl = installed_declaration(record.extension)
+        if decl is not None and decl.tools:
+            return decl.tools
+    return ()
+
+
+def _sync_tools_omitted(step_tools: tuple[str, ...]) -> bool:
+    """Whether the active CI tool filter omits any tool in *step_tools*."""
+    if not step_tools:
+        return False
+    from livery.workshop._entry import skip_tools, sync_tools_subset
+
+    if skip_tools():
+        return True
+    subset = sync_tools_subset()
+    return bool(subset) and any(tool not in subset for tool in step_tools)
+
+
 def _run_deferred_sync(ctx: PhaseContext, units: Sequence[_Unit]) -> None:
     """Run deferred ``[phases.sync.*]`` steps on demand for active *units*.
 
@@ -1271,8 +1297,7 @@ def _run_deferred_sync(ctx: PhaseContext, units: Sequence[_Unit]) -> None:
     """
     if ctx.phase == "sync" or not units:
         return
-    from livery.workshop._entry import deferred_sync, skip_tools
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._entry import deferred_sync
     from livery.workshop._steps import BASE_EXTENSION, judges_unit, steps_by_name
 
     if not deferred_sync():
@@ -1299,6 +1324,8 @@ def _run_deferred_sync(ctx: PhaseContext, units: Sequence[_Unit]) -> None:
         return found
 
     for sync_record in deferred:
+        if _sync_tools_omitted(_sync_step_tools(sync_record)):
+            continue
         if sync_record.extensions:
             sync_exts = set(sync_record.extensions)
             if sync_record.extension and sync_record.extension != BASE_EXTENSION:
@@ -1351,15 +1378,14 @@ def _run_deferred_sync(ctx: PhaseContext, units: Sequence[_Unit]) -> None:
         else:
             if (root_key, sync_record.name, "") in _DEFERRED_SYNC_DONE:
                 continue
-            if sync_record.extension and sync_record.extension != BASE_EXTENSION:
-                if not any(
+            if (
+                sync_record.extension
+                and sync_record.extension != BASE_EXTENSION
+                and not any(
                     sync_record.extension in _exts_of(unit.record) for unit in units
-                ):
-                    continue
-                if skip_tools():
-                    decl = installed_declaration(sync_record.extension)
-                    if decl is not None and decl.tools:
-                        continue
+                )
+            ):
+                continue
             sync_ctx = PhaseContext(
                 root=ctx.root,
                 packages=ctx.packages,
@@ -1427,6 +1453,9 @@ def _registered(
         if record.phase != ctx.phase:
             continue
         if before_venv is not None and record.before_venv is not before_venv:
+            continue
+        if ctx.phase == "sync" and _sync_tools_omitted(_sync_step_tools(record)):
+            idle.append(record)
             continue
         named = record.scope != PACKAGE and bool(record.extensions)
         if named and not any(judges_unit(record, unit) for unit in ctx.judged):
