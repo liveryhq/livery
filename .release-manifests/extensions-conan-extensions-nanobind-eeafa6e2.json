@@ -1,0 +1,21 @@
+{
+ "schema": 1,
+ "mined-at": "134891b1395d136d934674d8c415271a8dfc98b2",
+ "members": [
+  {
+   "dir": "strongroom",
+   "name": "livery-strongroom",
+   "version": "0.6.3"
+  },
+  {
+   "dir": "extensions/conan",
+   "name": "livery-extensions-conan",
+   "version": "0.3.2"
+  },
+  {
+   "dir": "extensions/nanobind",
+   "name": "livery-extensions-nanobind",
+   "version": "0.5.2"
+  }
+ ]
+}
