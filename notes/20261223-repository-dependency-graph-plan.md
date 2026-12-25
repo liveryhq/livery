@@ -1,8 +1,8 @@
 # Repository Dependency Graph, Polyglot Narrowing & Single-Pass CI Plan
 
-Status: active
+Status: landed
 
-Companion empirical research and measurement record: [20261223-repository-dependency-graph.md](file:///Users/willem/Documents/Repositories/livery/notes/20261223-repository-dependency-graph.md).
+Companion empirical research and measurement record: [20261223-repository-dependency-graph.md](20261223-repository-dependency-graph.md).
 
 ## Ground-truth contracts (do not violate)
 
@@ -539,7 +539,7 @@ Deliverables:
 
 ### Phase 7: `fm ci.narrowing` history-replay diagnostics, release wave, and `livery-examples` migration
 
-Status: pending
+Status: landed
 Depends on: Phase 2, Phase 3, Phase 4, Phase 5, Phase 6
 
 Deliverables:
@@ -559,16 +559,42 @@ Deliverables:
 - Verify `https://examples.livery.sh/` and `https://observatory.livery.sh/`
   live.
 
+#### Audit (2026-12-25)
+
+- `fm ci.narrowing --replay=100` exited 0 (`21s`): `package grain`
+  `88.6% / 100.0%`, `footprint grain` `62.2% / 75.2%`, `piece+footprint`
+  `53.0% / 64.7%`; top hotspot
+  `packages/workshop/src/livery/workshop/__init__.py` (`62.16`, 28 changes,
+  222/307 readers).
+- Released 46 packages in PR `#2401` (`6dfd6db498`; `release.yml` runs
+  `51698790411` + transient-502 re-dispatch `51699879443`), followed by the
+  `#2403` remote pack index cache fix PR `#2404` (`134891b13`) and the
+  3-package patch release PR `#2406` (`6b9071f1a`; `release.yml` run
+  `51780749035`: `livery-strongroom v0.6.3`, `livery-extensions-conan v0.3.2`,
+  `livery-extensions-nanobind v0.5.2`).
+- Merged all four `livery-examples` repositories green on the released packages
+  and unified runner model:
+  - `example-web` PR `#13` (`0d2325a`, run `51714308171`)
+  - `example-extension` PR `#7` (`b43ae08`, run `51765118549`)
+  - `example-python` PR `#7` (`92c22a3`, run `51781953403`, `<3m` end-to-end on
+    `livery-strongroom v0.6.3`, down from `53–60m+` on `v0.6.2`)
+  - `example-native` PR `#6` (`0b57ce4`, run `51782046383`, with `macos`
+    degraded for GitHub hosted arm64 capacity outage)
+- `git worktree list` confirmed neither `fix-labeled-run-gate-skip` nor
+  `_release-clone` exists.
+- `curl -fsSI https://examples.livery.sh/` and
+  `curl -fsSI https://observatory.livery.sh/` both returned `HTTP/2 200`.
+
 #### Acceptance
 
-- [ ] `fm ci.narrowing --replay=100` prints hotspot rankings and package-grain
+- [x] `fm ci.narrowing --replay=100` prints hotspot rankings and package-grain
   vs piece/read-set-grain selectivity comparison and exits 0.
-- [ ] All four `livery-examples` repositories merge green on the released
+- [x] All four `livery-examples` repositories merge green on the released
   packages (`example-python`, `example-native`, `example-web`,
   `example-extension`).
-- [ ] `git worktree list` shows neither `fix-labeled-run-gate-skip` nor
+- [x] `git worktree list` shows neither `fix-labeled-run-gate-skip` nor
   `_release-clone`.
-- [ ] `curl -fsSI https://examples.livery.sh/` and
+- [x] `curl -fsSI https://examples.livery.sh/` and
   `curl -fsSI https://observatory.livery.sh/` return HTTP 200.
 
 ## Temporary, replaced by
