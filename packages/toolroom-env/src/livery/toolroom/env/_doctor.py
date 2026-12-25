@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from livery.toolroom.env import Home, Store
+from livery.strongroom import StoreError as StrongroomError
+from livery.toolroom.env import Home, Store, StoreError
 
 
 @dataclass(frozen=True)
@@ -31,19 +32,47 @@ class Finding:
     repair: Callable[[], None] | None = None
 
 
+def _reset_home(home: Home) -> None:
+    home.drop()
+
+
 def doctor(**facts: Any) -> list[Finding]:
     """Audit every view under the store's home; the findings.
 
     Without a store under the runner's data directory there is nothing
-    to audit and the one finding says so. A damaged view is a finding
-    with the mend as its repair; whole views are one healthy line.
+    to audit and the one finding says so. A legacy or unreadable store
+    is reported with `home.drop()` as its repair; a damaged view is a
+    finding with the mend as its repair; whole views are one healthy
+    line.
     """
     home = Home.under(Path(facts["data_dir"]))
     if not home.root.is_dir():
         return [Finding("views: no tool store here")]
-    store = Store(home, offline=True)
+    if (home.store / "refs" / "tools").is_dir():
+        return [
+            Finding(
+                "store",
+                "legacy directory refs under store/refs/tools",
+                "fm doctor --fix (or fm toolroom.drop) drops the store"
+                " so sync rebuilds",
+                lambda: _reset_home(home),
+            )
+        ]
+    try:
+        store = Store(home, offline=True)
+        damaged_list = store.audit_views()
+    except (StoreError, StrongroomError, OSError) as error:
+        return [
+            Finding(
+                "store",
+                f"unreadable store ({error})",
+                "fm doctor --fix (or fm toolroom.drop) drops the store"
+                " so sync rebuilds",
+                lambda: _reset_home(home),
+            )
+        ]
     findings: list[Finding] = []
-    for damaged in store.audit_views():
+    for damaged in damaged_list:
         shown = ", ".join(damaged.missing[:3])
         if len(damaged.missing) > 3:
             shown += f" and {len(damaged.missing) - 3} more"

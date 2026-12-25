@@ -278,7 +278,7 @@ def _say(message: str) -> None:
 def apply(root: Path, task: str, env: MutableMapping[str, str]) -> bool:
     """Sync *root* before *task*, the command's first; whether the sync did work.
 
-    Nothing happens when *task* is ``sync``, the verb itself, or inside
+    Nothing happens when *task* is ``sync`` or ``toolroom.drop``, or inside
     a process the hook's own sync started, which *env*, the task's own
     environment, marks for the processes the sync starts. Otherwise the
     verb's work runs on *root*, frozen and offline, as a plain call
@@ -300,7 +300,11 @@ def apply(root: Path, task: str, env: MutableMapping[str, str]) -> bool:
 
     import livery.footman as footman
 
-    if os.environ.get(_SYNCING) or env.get(_SYNCING) or task == "sync":
+    if (
+        os.environ.get(_SYNCING)
+        or env.get(_SYNCING)
+        or task in ("sync", "toolroom.drop")
+    ):
         return False
     prog = footman.prog()
     # Set in the task's own environment, which the sync's children see

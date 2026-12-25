@@ -35,6 +35,80 @@ def test_the_home_lays_out_its_directories_and_opens_its_store_twice(
     assert second.root == first.root
 
 
+def test_home_drop_unseals_views_and_respects_all_and_dry_run(tmp_path: Path) -> None:
+    import os
+
+    home = Home(tmp_path / "home")
+    assert home.drop() == ()
+
+    # Populate store, sealed 0o555 view, indexes, locks, delegated caches, and envs.
+    home.open_store().close()
+    sealed_dir = home.tools / "tea@1.0.0" / "bin"
+    sealed_dir.mkdir(parents=True)
+    exe = sealed_dir / "tea"
+    exe.write_bytes(b"#!/bin/sh\n")
+    if os.name == "posix":
+        exe.chmod(0o555)
+        sealed_dir.chmod(0o555)
+        (home.tools / "tea@1.0.0").chmod(0o555)
+    for d in (
+        home.indexes,
+        home.locks,
+        home.graphs,
+        home.uv,
+        home.npm,
+        home.dotnet,
+        home.envs,
+    ):
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "marker").write_bytes(b"1")
+
+    assert home.drop(dry_run=True) == ("store", "tools", "indexes", "locks")
+    assert home.store.is_dir() and home.tools.is_dir()
+
+    assert home.drop() == ("store", "tools", "indexes", "locks")
+    assert not home.store.exists()
+    assert not home.tools.exists()
+    assert not home.indexes.exists()
+    assert not home.locks.exists()
+    assert home.uv.is_dir() and home.envs.is_dir()
+
+    assert home.drop(all=True) == ("graphs", "uv", "npm", "dotnet")
+    assert not home.graphs.exists()
+    assert not home.uv.exists()
+    assert not home.npm.exists()
+    assert not home.dotnet.exists()
+    assert home.envs.is_dir()
+
+
+def test_open_store_drops_legacy_json_and_hybrid_dir_refs(tmp_path: Path) -> None:
+    import os
+
+    # Legacy strongroom.json + sealed tools directory.
+    h1 = Home(tmp_path / "h1")
+    h1.store.mkdir(parents=True)
+    (h1.store / "strongroom.json").write_text("{}", encoding="utf-8")
+    sealed = h1.tools / "old@0.1"
+    sealed.mkdir(parents=True)
+    (sealed / "bin").write_bytes(b"x")
+    if os.name == "posix":
+        (sealed / "bin").chmod(0o444)
+        sealed.chmod(0o555)
+    s1 = h1.open_store()
+    assert (h1.store / "strongroom.cbor").is_file()
+    assert not h1.tools.exists()
+    s1.close()
+
+    # Hybrid store/refs/tools directory from v1 checkout.
+    h2 = Home(tmp_path / "h2")
+    (h2.store / "refs" / TOOLS).mkdir(parents=True)
+    (h2.store / "strongroom.cbor").write_bytes(b"broken")
+    s2 = h2.open_store()
+    assert (h2.store / "strongroom.cbor").is_file()
+    assert not (h2.store / "refs" / TOOLS).is_dir()
+    s2.close()
+
+
 def test_open_store_resets_legacy_json_or_hybrid_v1_v2_refs_directory(
     tmp_path: Path,
 ) -> None:
@@ -51,7 +125,7 @@ def test_open_store_resets_legacy_json_or_hybrid_v1_v2_refs_directory(
     assert not (reopened.root / "strongroom.json").exists()
     assert not stale_tool.exists()
 
-    # Store with strongroom.cbor and a legacy refs/<namespace>/ directory resets cleanly.
+    # Store with strongroom.cbor and a legacy refs/<namespace>/ dir resets cleanly.
     dir_refs = Home(tmp_path / "dir-refs")
     dir_refs.open_store()
     legacy_tools_dir = dir_refs.store / "refs" / TOOLS

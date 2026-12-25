@@ -1,7 +1,7 @@
 """Standalone `toolroom` command-line interface (zero footman/workshop dependency).
 
 Provides `lock`, `create`, `env`, `list`, `check`, `audit`, `remove`,
-and `run` over [livery.toolroom.env.Toolenv][],
+`drop`, and `run` over [livery.toolroom.env.Toolenv][],
 [livery.toolroom.env.Catalogue][], and [livery.toolroom.env.Home][].
 """
 
@@ -399,6 +399,16 @@ def _cmd_audit(args: argparse.Namespace, home: Home) -> int:
     return 0
 
 
+def _cmd_drop(args: argparse.Namespace, home: Home) -> int:
+    removed = home.drop(all=bool(args.all), dry_run=bool(args.dry_run))
+    if removed:
+        verb = "would drop" if args.dry_run else "dropped"
+        print(f"{verb} {', '.join(removed)} under {home.root}")
+    else:
+        print(f"nothing to drop under {home.root}")
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="toolroom",
@@ -538,6 +548,22 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Toolenv path or name (default: .toolenv).",
     )
     p_remove.set_defaults(handler=_cmd_remove)
+
+    p_drop = sub.add_parser(
+        "drop",
+        help="Unseal and remove cached store, tool views, indexes, and locks.",
+    )
+    p_drop.add_argument(
+        "--all",
+        action="store_true",
+        help="Also drop delegated graphs, uv, npm, and dotnet caches.",
+    )
+    p_drop.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report what would be dropped without modifying disk.",
+    )
+    p_drop.set_defaults(handler=_cmd_drop)
 
     p_run = sub.add_parser(
         "run",

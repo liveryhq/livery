@@ -915,7 +915,7 @@ def test_coverage_llvm_tool_resolution_and_mismatch_refusals(
         del root
         raise ValueError("corrupt")
 
-    monkeypatch.setattr("livery.workshop.tool_receipts", bad_receipts)
+    monkeypatch.setattr("livery.workshop._tools.tool_receipts", bad_receipts)
     assert _steps._resolve_llvm_tool(tmp_path, "llvm-cxxfilt", required=False) is None  # pyright: ignore[reportPrivateUsage]
     with pytest.raises(Failed, match="llvm_tools is not on PATH"):
         _steps._resolve_llvm_tool(tmp_path, "llvm-profdata", required=True)  # pyright: ignore[reportPrivateUsage]

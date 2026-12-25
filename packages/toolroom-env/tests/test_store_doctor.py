@@ -114,3 +114,61 @@ def test_a_url_is_an_index_wherever_it_is_named(tmp_path: Path) -> None:
     assert index_source({}, tmp_path) == DEFAULT_INDEX
     with pytest.raises(CatalogueError, match="names no source"):
         index_source({"index": ""}, tmp_path)
+
+
+def test_doctor_reports_and_repairs_legacy_and_unreadable_store(
+    tmp_path: Path,
+) -> None:
+    # Legacy directory refs under store/refs/tools.
+    data1 = tmp_path / "d1"
+    h1 = Home.under(data1)
+    (h1.store / "refs" / "tools").mkdir(parents=True)
+    findings1 = _doctor.doctor(data_dir=data1)
+    assert len(findings1) == 1
+    assert findings1[0].what == "store"
+    assert "store/refs/tools" in findings1[0].found
+    assert findings1[0].repair is not None
+    findings1[0].repair()
+    assert not h1.store.exists()
+    assert [f.what for f in _doctor.doctor(data_dir=data1)] == [
+        "views: every tool's view is whole"
+    ]
+
+    # Corrupt strongroom.cbor manifest.
+    data2 = tmp_path / "d2"
+    h2 = Home.under(data2)
+    h2.store.mkdir(parents=True)
+    (h2.store / "strongroom.cbor").write_bytes(b"\xa1flayout\x18\x63")
+    findings2 = _doctor.doctor(data_dir=data2)
+    assert len(findings2) == 1
+    assert findings2[0].what == "store"
+    assert "unreadable store" in findings2[0].found
+    assert findings2[0].repair is not None
+    findings2[0].repair()
+    assert not h2.store.exists()
+    assert [f.what for f in _doctor.doctor(data_dir=data2)] == [
+        "views: every tool's view is whole"
+    ]
+
+
+def test_sweeper_covers_absent_dry_run_error_and_normal_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.toolroom.env import _sweep
+
+    data = tmp_path / "sweep_data"
+    assert _sweep.sweep(data_dir=data) == ["store: no tool store here; nothing swept"]
+
+    home = Home.under(data)
+    home.open_store().close()
+
+    dry = _sweep.sweep(data_dir=data, dry_run=True)
+    assert dry == [f"store: {home.store} sweep skipped under --dry-run"]
+
+    monkeypatch.setattr(Home, "sweep", lambda self: (0, "lock busy"))
+    assert _sweep.sweep(data_dir=data) == ["store: sweep skipped (lock busy)"]
+
+    monkeypatch.setattr(Home, "sweep", lambda self: (3, ""))
+    assert _sweep.sweep(data_dir=data) == [
+        f"store: 3 unreached object(s) swept from {home.store}"
+    ]
