@@ -2271,7 +2271,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-lodge"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/lodge" }
 dependencies = [
     { name = "livery-footman" },

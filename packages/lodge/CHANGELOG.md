@@ -2,6 +2,14 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.2.1] - 2026-12-25
+
+### Added
+
+- Add event-agnostic _plan, retire PR runner model, and fix skipped-check dedupe by @willemkokke
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
 ## [0.2.0] - 2026-12-21
 
 ### Added
