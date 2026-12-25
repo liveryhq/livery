@@ -825,3 +825,12 @@ def test_compile_commands_query_for_modules_and_libraries(mounted_ws: Path) -> N
         extensions=("cmake", *my_ext.extensions),
     )
     assert _editable.compile_commands(with_cmake) is None
+
+
+def test_editable_build_runs_before_pytest() -> None:
+    from livery.workshop._extensions import declaration
+
+    decl = declaration("scikit-build-core")
+    assert decl is not None
+    assert decl.phases["build"][0].name == "build.scikit-build-core-editable"
+    assert decl.phases["build"][0].before == ("test.pytest",)

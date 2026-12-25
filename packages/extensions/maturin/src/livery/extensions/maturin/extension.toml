@@ -71,6 +71,7 @@ isolated = false
 tests-only = true
 tools = ["rust"]
 after = ["build.cargo"]
+before = ["test.pytest"]
 
 [phases.build.maturin-editable.inputs]
 reads = [
@@ -102,6 +103,7 @@ provides = { resolved = "table" }
 main = "livery.extensions.maturin._stubtest:stubtest"
 scope = "package"
 extensions = ["maturin"]
+after = ["build.maturin-editable"]
 
 [phases.typecheck.maturin-stubtest.inputs]
 reads = [

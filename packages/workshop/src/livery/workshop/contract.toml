@@ -1614,6 +1614,10 @@ doc = "a step of the phase, by the one-word name its verb gives it; it answers t
 types = ["strs"]
 doc = "the steps this one runs after in a gate, by name; an installed extension's step the workspace does not mount orders nothing; none when absent"
 
+[contract.extension.phases."*"."*".before]
+types = ["strs"]
+doc = "the steps this one runs before in a gate, by name; an installed extension's step the workspace does not mount orders nothing; none when absent"
+
 [contract.extension.phases."*"."*".before-venv]
 types = ["bool"]
 doc = "whether a sync-phase step must run before uv finishes installing the workspace virtual environment; false when absent, so CI defers it until a job actually executes packages holding its extension"

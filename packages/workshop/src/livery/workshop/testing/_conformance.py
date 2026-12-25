@@ -281,14 +281,18 @@ def _category_table(subject: Subject) -> list[Violation]:
 
 
 def _loop(start: str) -> list[str]:
-    """The steps from *start* back to itself through ``after``; empty without one."""
+    """The steps from *start* back to itself through ``after``/``before``."""
     records = steps_by_name()
 
     def visit(name: str, path: list[str], seen: set[str]) -> list[str]:
         record = records.get(name)
         if record is None:
             return []
-        for earlier in record.after:
+        earlier_names = [
+            *record.after,
+            *(other.name for other in records.values() if record.name in other.before),
+        ]
+        for earlier in earlier_names:
             target = answering(earlier)
             if target is None:
                 continue
@@ -318,6 +322,17 @@ def _step_order(subject: Subject) -> list[Violation]:
                         STEP_ORDER,
                         where,
                         f"runs after {earlier}, which no registered step"
+                        " answers to and no installed extension declares;"
+                        " the gate stops there",
+                    )
+                )
+        for later in record.before:
+            if answering(later) is None and not installed_step(later):
+                violations.append(
+                    Violation(
+                        STEP_ORDER,
+                        where,
+                        f"runs before {later}, which no registered step"
                         " answers to and no installed extension declares;"
                         " the gate stops there",
                     )

@@ -738,6 +738,11 @@ def _earlier(
     }
     if after:
         found.update(other for other in record.after if other in by_name)
+        found.update(
+            other_name
+            for other_name, other_rec in by_name.items()
+            if record.name in other_rec.before
+        )
     found.discard(record.name)
     return found
 
