@@ -25,18 +25,25 @@ import livery.extensions.coverage as coverage
 import livery.extensions.python as python
 import livery.extensions.rust as rust
 import livery.toolroom.tools as tools
-from extensions_maturin_workspace import IDENTITY, provision_tool, seed_into
+from extensions_maturin_workspace import IDENTITY, REPO_ROOT, seed_into
 from livery.extensions.coverage import _format as cov_format
 from livery.extensions.coverage import _pages as cov_pages
 from livery.extensions.maturin import _build, _ci, _coverage, _editable
 from livery.footman import Failed
 from livery.workshop import Package, PhaseContext, discover_packages
 from livery.workshop._shipped_files import deliver
+from livery.workshop.testing import materialise_test_toolenv
 
 
 def _has_python(version: str) -> bool:
     result = tools.uv.opts(nofail=True, recorded=False)("python", "find", version)
     return result.code == 0
+
+
+def _require_pythons(*versions: str) -> None:
+    for interp in versions:
+        if not _has_python(interp):
+            pytest.skip(f"uv Python {interp} unavailable")
 
 
 def _has_cached_pyo3() -> bool:
@@ -70,19 +77,13 @@ def _crates_io_reachable() -> bool:
 
 
 def _provision_live_tools(root: Path, *, need_llvm: bool = False) -> str:
-    from livery.workshop.testing import materialise_test_toolenv
-
-    repo_root = Path(__file__).resolve().parents[4]
     wanted = ("rust", "abi3audit", "llvm_tools") if need_llvm else ("rust", "abi3audit")
     try:
-        materialise_test_toolenv(root, repo_root, wanted, offline=True)
+        materialise_test_toolenv(root, REPO_ROOT, wanted, offline=True)
     except Failed as exc:
         return f"toolroom store unavailable offline: {exc}"
     if not _has_cached_pyo3() and not _crates_io_reachable():
         return "pyo3 0.27 crate not cached and crates.io unreachable"
-    for interp in ("3.11", "3.12", "3.13", "3.14", "3.14t"):
-        if not _has_python(interp):
-            return f"uv Python {interp} unavailable"
     return ""
 
 
@@ -96,6 +97,7 @@ def live_maturin_rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     gap = _provision_live_tools(ws, need_llvm=True)
     if gap:
         pytest.skip(gap)
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "cargo-target"))
     if _has_cached_pyo3():
         monkeypatch.setenv("CARGO_NET_OFFLINE", "true")
     return ws
@@ -180,7 +182,8 @@ def _write_two_crate_live_workspace(
     )
     ext_ws = (
         f'[[depends]]\npath = "packages/core"\nkind = "runtime"\nfloor = "{floor}"\n'
-        '\n[maturin]\nwheel-platforms = ["macos-latest"]\nwheel-builder = "host"\n'
+        '\n[maturin]\nwheel-platforms = ["ubuntu-latest", "macos-latest"]\n'
+        'wheel-builder = "host"\n'
     )
     if abi is not None:
         ext_ws += f'\n[wheels]\nabi = "{abi}"\n'
@@ -256,13 +259,14 @@ def _write_two_crate_live_workspace(
     )
     _cargo_generate_lockfile(root)
     pkgs = {p.name: p for p in discover_packages(root)}
-    return pkgs["acme-core"], pkgs["livery-demo-ext"]
+    return pkgs["acme_core"], pkgs["livery-demo-ext"]
 
 
 def test_live_free_threaded_import_without_gil_used_false_fails_real_pyo3(
     live_maturin_rig: Path,
 ) -> None:
     """Real PyO3 ``3.14t`` build with ``gil_used = true`` fails the GIL check."""
+    _require_pythons("3.14t")
     root = live_maturin_rig
     _core, ext = _write_two_crate_live_workspace(
         root,
@@ -294,6 +298,7 @@ def test_live_editable_rebuild_stubtest_drift_and_combined_coverage(
     live_maturin_rig: Path,
 ) -> None:
     """Live proof: editable rebuild, stubtest drift, & combined LLVM coverage."""
+    _require_pythons("3.14")
     root = live_maturin_rig
     core, ext = _write_two_crate_live_workspace(
         root, python_floor="3.14", python_versions=["3.14"]
@@ -531,9 +536,10 @@ def test_live_publish_true_wave_and_floor_vs_publish_false_sdist(
     live_maturin_rig: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``publish = true`` uses ``.crate``/registry; ``publish = false`` bundles."""
+    _require_pythons("3.14")
     root_pub = live_maturin_rig / "pub-ws"
     root_pub.mkdir()
-    provision_tool(root_pub, "rust", "1.100.1", offline=True)
+    materialise_test_toolenv(root_pub, REPO_ROOT, ("rust", "abi3audit"), offline=True)
     core, ext = _write_two_crate_live_workspace(
         root_pub,
         core_publish=True,
@@ -580,12 +586,13 @@ def test_live_publish_true_wave_and_floor_vs_publish_false_sdist(
         monkeypatch.setenv("CARGO_REGISTRY_INDEX", reg_url)
         _ci.floor_legs(ext, root_pub, {core.path: "0.1.1"})
     monkeypatch.delenv("CARGO_REGISTRY_INDEX", raising=False)
-    monkeypatch.setenv("CARGO_NET_OFFLINE", "true")
+    if _has_cached_pyo3():
+        monkeypatch.setenv("CARGO_NET_OFFLINE", "true")
 
     # publish = false core bundles into .tar.gz sdist and builds from HEAD.
     root_priv = live_maturin_rig / "priv-ws"
     root_priv.mkdir()
-    provision_tool(root_priv, "rust", "1.100.1", offline=True)
+    materialise_test_toolenv(root_priv, REPO_ROOT, ("rust", "abi3audit"), offline=True)
     _core_priv, ext_priv = _write_two_crate_live_workspace(
         root_priv,
         core_publish=False,
@@ -618,6 +625,12 @@ def test_live_publish_true_wave_and_floor_vs_publish_false_sdist(
             {"cp311-abi3"},
         ),
         (
+            "stable",
+            "3.11",
+            ["3.14"],
+            {"cp311-abi3"},
+        ),
+        (
             None,  # defaults to "mixed"
             "3.11",
             ["3.11", "3.14", "3.14t"],
@@ -636,13 +649,12 @@ def test_live_local_release_builds_and_validates_all_abi_modes(
     """``local_release`` builds, audits, and tests ``maturin-module`` across ABIs."""
     from livery.extensions.workflow._release_driver import local_release
 
+    _require_pythons(*python_versions)
     root = live_maturin_rig / f"rel-{abi or 'mixed'}"
     root.mkdir()
-    from livery.workshop.testing import materialise_test_toolenv
-
     materialise_test_toolenv(
         root,
-        Path(__file__).resolve().parents[4],
+        REPO_ROOT,
         ("rust", "abi3audit", "llvm_tools"),
         offline=True,
     )

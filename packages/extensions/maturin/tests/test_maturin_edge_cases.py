@@ -369,17 +369,23 @@ def test_editable_and_coverage_edge_branches(
     fake_so.parent.mkdir()
     fake_so.write_bytes(b"SO")
     fake_entry = SimpleNamespace(suffix=".so")
-    monkeypatch.setattr(
-        importlib.metadata,
-        "distribution",
-        lambda _n: SimpleNamespace(files=[fake_entry], locate_file=lambda _e: fake_so),
-    )
-    assert fake_so in _editable.compiled_extensions(pkg)
-    monkeypatch.setattr(
-        importlib.metadata,
-        "distribution",
-        lambda _n: (_ for _ in ()).throw(importlib.metadata.PackageNotFoundError()),
-    )
+    real_distribution = importlib.metadata.distribution
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            importlib.metadata,
+            "distribution",
+            lambda _n: SimpleNamespace(
+                files=[fake_entry], locate_file=lambda _e: fake_so
+            ),
+        )
+        assert fake_so in _editable.compiled_extensions(pkg)
+
+    def _missing_test_pkg(name: str) -> importlib.metadata.Distribution:
+        if name in {pkg.name, "m", "p"}:
+            raise importlib.metadata.PackageNotFoundError(name)
+        return real_distribution(name)
+
+    monkeypatch.setattr(importlib.metadata, "distribution", _missing_test_pkg)
 
     # stale_reasons without stamp: no binary -> cov requested -> .rs newer than .so.
     reasons, _ = _editable.stale_reasons(tmp_path, pkg, instrument_coverage=False)
