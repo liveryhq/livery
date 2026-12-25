@@ -9,6 +9,23 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.8.1] - 2026-12-25
+
+### Added
+
+- Share LLVM coverage reducer and add Rust coverage by @willemkokke
+- Add event-agnostic _plan, retire PR runner model, and fix skipped-check dedupe by @willemkokke
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Sub-file piece digesters, interface narrowing, and test-harness isolation by @willemkokke
+- Enforce hermetic read-reach and zero checkout writes by @willemkokke
+- Add maturin extension for Rust Python modules by @willemkokke
+- Support optional package contracts, mutating verbs, and root-extension births by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
+### Fixed
+
+- Speed up container wheel test and isolate session flake attribution by @willemkokke
+
 ## [0.8.0] - 2026-12-21
 
 ### Added
