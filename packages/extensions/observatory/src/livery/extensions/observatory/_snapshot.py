@@ -887,6 +887,83 @@ def _read_series_rows(
     return m_rows, b_rows, (q_rows[0] if q_rows else {})
 
 
+def _list_trace_refs(root: Path, *, offline: bool) -> dict[str, str]:
+    """List pushed ``refs/workshop-trace/run/*`` refs without fetching blobs."""
+    if offline or not git.has_remote(root, "origin"):
+        return {}
+    try:
+        listed = git.list_refs(state_store(root), f"{git.TRACE_NAMESPACE}run/")
+        return dict(listed) if listed else {}
+    except (Failed, Exception):
+        return {}
+
+
+def _trace_leg_sort_key(leg: str) -> tuple[int, str]:
+    low = leg.lower()
+    if low == "plan":
+        return (0, low)
+    if low == "static":
+        return (1, low)
+    if low.startswith("test"):
+        return (2, low)
+    if low == "gate":
+        return (4, low)
+    return (3, low)
+
+
+def _group_trace_refs(
+    trace_refs: Mapping[str, str],
+    runs: Sequence[Mapping[str, Any]],
+    *,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Group ``refs/workshop-trace/run/<run_id>/<leg>`` refs into per-run entries."""
+    prefix = f"{git.TRACE_NAMESPACE}run/"
+    by_run: dict[str, dict[str, str]] = {}
+    for ref in trace_refs:
+        if not ref.startswith(prefix):
+            continue
+        rest = ref[len(prefix) :]
+        if "/" not in rest:
+            continue
+        run_id, leg = rest.split("/", 1)
+        run_id = run_id.strip()
+        leg = leg.strip()
+        if not run_id or not leg:
+            continue
+        by_run.setdefault(run_id, {})[leg] = ref
+
+    run_meta = {str(r.get("id") or ""): r for r in runs if r.get("id")}
+
+    def _run_sort_key(rid: str) -> tuple[int, int, str]:
+        return (1, int(rid), rid) if rid.isdigit() else (0, 0, rid)
+
+    out: list[dict[str, Any]] = []
+    for run_id in sorted(by_run, key=_run_sort_key, reverse=True)[: max(1, limit)]:
+        leg_map = by_run[run_id]
+        legs = [
+            {"leg": leg, "ref": leg_map[leg]}
+            for leg in sorted(leg_map, key=_trace_leg_sort_key)
+        ]
+        meta = run_meta.get(run_id)
+        out.append(
+            {
+                "run_id": run_id,
+                "legs": legs,
+                "label": str(meta.get("label") or f"Run #{run_id}")
+                if meta is not None
+                else f"Run #{run_id}",
+                "when": str(meta.get("when") or "") if meta is not None else "",
+                "sha": str(meta.get("sha") or "") if meta is not None else "",
+                "event": str(meta.get("event") or "") if meta is not None else "",
+                "is_red": bool(meta.get("is_red", False))
+                if meta is not None
+                else False,
+            }
+        )
+    return out
+
+
 def _read_queue_settings(
     q_tbl: object, *, has_queue: bool
 ) -> tuple[str, int, int, int]:
@@ -1013,6 +1090,7 @@ def collect_observatory_snapshot(
     pr_titles: Mapping[int, str] | None = None,
     skip_runners: str | None = None,
     now: datetime | None = None,
+    trace_refs: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Compile a plain-language Observatory telemetry & topology snapshot for *root*."""
     cfg = config if config is not None else read_observatory_config(root)
@@ -1158,6 +1236,14 @@ def collect_observatory_snapshot(
         optional=optional_runners,
         now=now,
     )
+    eff_trace_refs = (
+        trace_refs
+        if trace_refs is not None
+        else _list_trace_refs(root, offline=offline)
+    )
+    traces = _group_trace_refs(eff_trace_refs, runs, limit=max(cfg.window, 25))
+    ci_tbl = contract.get("ci")
+    profile_enabled = bool(isinstance(ci_tbl, Mapping) and ci_tbl.get("profile", False))
 
     return {
         "schema": 1,
@@ -1168,8 +1254,10 @@ def collect_observatory_snapshot(
         "self_hosted": self_hosted,
         "title": cfg.title or slug,
         "oauth_client_id": cfg.oauth_client_id,
+        "profile_enabled": profile_enabled,
         "main_workflows": main_wfs,
         "runs": runs,
+        "traces": traces,
         "cost_summary": {
             "rates": {
                 "linux": eff_rates.linux,

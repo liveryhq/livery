@@ -37,6 +37,18 @@ via `?repo=owner/name` (and optional `?forge=` / `?url=` for GitLab or Gitea):
 - **Local preview** via `fm observatory.serve` embeds a local snapshot on
   `127.0.0.1` for offline inspection.
 
+## Perfetto CI traces
+
+When `[ci] profile = true` is set in `workshop.toml`, each CI job pushes its
+Chrome Trace Event JSON (`trace.json`) to
+`refs/workshop-trace/run/<run_id>/<leg>`. `fm observatory.index` records the
+available trace ref names in `index.json`, and Observatory's **Traces** tab
+lists recent runs and opens either an individual leg or a full-run assembled
+timeline inside the embedded **Perfetto UI**
+(`https://ui.perfetto.dev/#!/?mode=embedded`) over `postMessage` — working for
+public, private, and self-hosted repositories alike without sending credentials
+to Perfetto.
+
 ## Browser sign-in
 
 Maintainers and private-repository viewers can sign in from the dashboard to
