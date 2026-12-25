@@ -1,0 +1,16 @@
+{
+ "schema": 1,
+ "mined-at": "9d211049e02291edd64517533c99114928a96f36",
+ "members": [
+  {
+   "dir": "extensions/rust",
+   "name": "livery-extensions-rust",
+   "version": "0.1.4"
+  },
+  {
+   "dir": "extensions/maturin",
+   "name": "livery-extensions-maturin",
+   "version": "0.1.3"
+  }
+ ]
+}
