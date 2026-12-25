@@ -516,7 +516,6 @@ def test_objects_remote_pack_errors_and_encodings(tmp_path: Path) -> None:
         source: Any,
         pack_key: str,
         idx: Any,
-        pack_size: int,
         sorted_offsets: tuple[int, ...],
         digest: bytes,
         *,
@@ -525,7 +524,7 @@ def test_objects_remote_pack_errors_and_encodings(tmp_path: Path) -> None:
         if digest == base_d:
             return None
         return orig_read_remote(
-            source, pack_key, idx, pack_size, sorted_offsets, digest, grant=grant
+            source, pack_key, idx, sorted_offsets, digest, grant=grant
         )
 
     e_orphan._read_remote_pack_entry = _no_base  # type: ignore[method-assign]

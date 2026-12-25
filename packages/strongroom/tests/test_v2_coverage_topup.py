@@ -548,3 +548,147 @@ def test_store_facade_extra_methods(tmp_path: Path) -> None:
     with pytest.raises(ErasedObject):
         store.fetch(d2)
     store.close()
+
+
+def test_remote_pack_cache_avoids_thrashing_and_lazy_heads(tmp_path: Path) -> None:
+    """Issue #2403: cache remote pack indices, load concurrently, and HEAD lazily."""
+    from livery.strongroom import FolderSource
+    from livery.strongroom._formats._compression import ENCODING_PLAIN
+    from livery.strongroom._formats._pack import PackInputEntry
+
+    def _make_pack(payloads: list[bytes]) -> tuple[list[bytes], str, str, bytes, bytes]:
+        digests = [hashlib.sha256(p).digest() for p in payloads]
+        entries = [
+            PackInputEntry(
+                digest=d,
+                kind_hint=0,
+                encoding=ENCODING_PLAIN,
+                plain_size=len(p),
+                payload=p,
+            )
+            for d, p in zip(digests, payloads, strict=True)
+        ]
+        pack_bytes, idx_bytes, pack_digest = build_pack_and_idx(entries)
+        return (
+            digests,
+            f"{pack_digest.hex()}.pack",
+            f"{pack_digest.hex()}.idx",
+            pack_bytes,
+            idx_bytes,
+        )
+
+    d_a, pn_a, in_a, pb_a, ib_a = _make_pack([b"pack-a-first", b"pack-a-last"])
+    d_b, pn_b, in_b, pb_b, ib_b = _make_pack([b"pack-b-first", b"pack-b-last"])
+    d_c, pn_c, in_c, pb_c, ib_c = _make_pack([b"pack-c-only"])
+
+    class _CountingBackend(FakeTierBackend):
+        def __init__(self) -> None:
+            super().__init__(
+                capabilities=TierCapabilities(random_read=True, list_prefix=False)
+            )
+            self.get_keys: list[str] = []
+            self.head_keys: list[str] = []
+
+        def get(self, key: str, *, grant: Any = None) -> bytes:
+            self.get_keys.append(key)
+            return super().get(key, grant=grant)
+
+        def head(self, key: str, *, grant: Any = None) -> Any:
+            self.head_keys.append(key)
+            return super().head(key, grant=grant)
+
+    missing_pack = f"{'f' * 64}.pack"
+    remote = _CountingBackend()
+    remote.put(
+        "listing.cbor",
+        TierListing(
+            store_id=b"\x42" * 16,
+            packs=tuple(sorted((pn_a, pn_b, pn_c, missing_pack))),
+            loose=(),
+        ).encode(),
+    )
+    for pn, iname, pb, ib in (
+        (pn_a, in_a, pb_a, ib_a),
+        (pn_b, in_b, pb_b, ib_b),
+        (pn_c, in_c, pb_c, ib_c),
+    ):
+        remote.put(f"objects/pack/{pn}", pb)
+        remote.put(f"objects/pack/{iname}", ib)
+
+    dst = ObjectEngine.create(tmp_path / "dst_http", sources=[remote])
+    # First pack A entry loads listing + 3 .idx concurrently; 0 HEADs, 0 loose GETs.
+    assert dst.get(d_a[0]) == b"pack-a-first"
+    assert dst.get(d_a[1]) == b"pack-a-last"
+    assert dst.get(d_b[0]) == b"pack-b-first"
+    assert dst.get(d_b[1]) == b"pack-b-last"
+    assert dst.get(d_c[0]) == b"pack-c-only"
+    # Second lookup against pack C hits cached _source_pack_sizes without another HEAD.
+    assert dst._remote_pack_size(remote, f"objects/pack/{pn_c}") == len(pb_c)
+    # Two missing objects hit cache with 0 listing/idx reloads and 1 loose GET each.
+    missing_1 = hashlib.sha256(b"missing-1").digest()
+    missing_2 = hashlib.sha256(b"missing-2").digest()
+    with pytest.raises(MissingObject):
+        dst.get(missing_1)
+    with pytest.raises(MissingObject):
+        dst.get(missing_2)
+    assert remote.get_keys.count("listing.cbor") == 1
+    assert remote.get_keys.count(f"objects/pack/{in_a}") == 1
+    assert remote.get_keys.count(f"objects/pack/{in_b}") == 1
+    assert remote.get_keys.count(f"objects/pack/{in_c}") == 1
+    assert (
+        remote.get_keys.count(
+            f"objects/sha256/{missing_1.hex()[:2]}/{missing_1.hex()[2:]}"
+        )
+        == 1
+    )
+    assert (
+        remote.get_keys.count(
+            f"objects/sha256/{missing_2.hex()[:2]}/{missing_2.hex()[2:]}"
+        )
+        == 1
+    )
+    assert len([k for k in remote.get_keys if k.startswith("objects/sha256/")]) == 2
+    assert len(remote.head_keys) <= 3
+    assert remote.head_keys.count(f"objects/pack/{pn_c}") <= 1
+    dst.close()
+
+    # Live local FolderSource (list_prefix=True) refreshes on a new sealed pack.
+    src_store = Store.create(tmp_path / "src_local")
+    first_d = src_store.put(b"first-pack-object")
+    src_store.seal()
+    local_dst = Store.create(
+        tmp_path / "dst_local", sources=[FolderSource(tmp_path / "src_local")]
+    )
+    assert local_dst.get(first_d) == b"first-pack-object"
+    absent_d = Digest("sha256", hashlib.sha256(b"not-yet-sealed").hexdigest())
+    with pytest.raises(MissingObject):
+        local_dst.get(absent_d)
+    second_d = src_store.put(b"second-pack-object")
+    src_store.seal()
+    assert local_dst.get(second_d) == b"second-pack-object"
+    local_dst.close()
+    src_store.close()
+
+    # Unreachable during remote pack range read falls back to MissingObject.
+    from livery.strongroom._errors import Unreachable
+
+    class _UnreachableRangeBackend(FakeTierBackend):
+        def get_range(
+            self, key: str, offset: int, length: int, *, grant: Any = None
+        ) -> bytes:
+            del key, offset, length, grant
+            raise Unreachable("range failed")
+
+    unr_remote = _UnreachableRangeBackend(
+        capabilities=TierCapabilities(random_read=True, list_prefix=False)
+    )
+    unr_remote.put(
+        "listing.cbor",
+        TierListing(store_id=b"\x43" * 16, packs=(pn_a,), loose=()).encode(),
+    )
+    unr_remote.put(f"objects/pack/{pn_a}", pb_a)
+    unr_remote.put(f"objects/pack/{in_a}", ib_a)
+    unr_dst = ObjectEngine.create(tmp_path / "dst_unr", sources=[unr_remote])
+    with pytest.raises(MissingObject):
+        unr_dst.get(d_a[0])
+    unr_dst.close()
