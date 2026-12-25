@@ -319,6 +319,98 @@ def test_ci_plan_writes_ephemeral_plan_meta_with_zero_git_refs_and_fork_parity(
         assert entry["skip_native_sync"] == "1"
 
 
+def test_unproved_full_leg_keeps_unskipped_sibling_tools_and_native_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unproved full legs keep sibling tools & native sync when affected-legs is off."""
+    monkeypatch.setattr(
+        _entry,
+        "native_member_paths",
+        lambda _root: frozenset({"packages/native_ext"}),
+    )
+    for affected in (False, True):
+        root = _make_git_ws(
+            tmp_path / f"affected_{affected}",
+            forge="github",
+            extensions=[],
+            ci_extra=(
+                'runners = ["ubuntu-latest", "macos-latest"]\n'
+                'python-versions = ["3.14"]\n'
+                f"affected-legs = {'true' if affected else 'false'}\n"
+            ),
+            packages={
+                "packages/pure": {
+                    "workshop.toml": 'name = "pure"\n',
+                    "pyproject.toml": '[project]\nname = "pure"\nversion = "0.1.0"\n',
+                    "src/pure.py": "VALUE = 1\n",
+                    "tests/test_pure.py": "def test_ok(): assert True\n",
+                },
+                "packages/native_ext": {
+                    "workshop.toml": (
+                        'name = "native-ext"\n[toolroom]\nrequires = ["cmake"]\n'
+                    ),
+                    "pyproject.toml": (
+                        '[project]\nname = "native-ext"\nversion = "0.1.0"\n'
+                    ),
+                    "src/native_ext.py": "VALUE = 1\n",
+                    "tests/test_native_ext.py": "def test_ok(): assert True\n",
+                },
+            },
+        )
+        _init_git_repo(root)
+        subprocess.run(
+            ["git", "-C", str(root), "checkout", "-q", "-b", "feat"],
+            check=True,
+            capture_output=True,
+        )
+        (root / "packages/pure/src/pure.py").write_text("VALUE = 2\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(root), "commit", "-aq", "-m", "edit pure"],
+            check=True,
+            capture_output=True,
+        )
+        main_sha = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "main"], text=True
+        ).strip()
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "update-ref",
+                "refs/remotes/origin/main",
+                main_sha,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        out = root / "plan.out"
+        ctx = _ci_context.RunContext(
+            forge="github",
+            run_id="201",
+            event="pull_request",
+            ref="refs/pull/1/merge",
+            base_ref="main",
+            is_fork_pr=False,
+        )
+        monkeypatch.setattr(_plan, "run_context", lambda c=ctx: c)
+        _plan.plan_ci(root, trigger="pull-request", output=out)
+        kv = dict(
+            line.split("=", 1)
+            for line in out.read_text("utf-8").splitlines()
+            if "=" in line
+        )
+        entries = json.loads(kv["matrix"]).get("include", [])
+        assert entries
+        for entry in entries:
+            if affected:
+                assert entry["skip_native_sync"] == "1"
+                assert "cmake" not in entry["sync_tools"]
+            else:
+                assert entry["skip_native_sync"] == ""
+                assert "cmake" in entry["sync_tools"]
+
+
 def test_empty_sync_tools_means_skip_tools_and_typings_still_generated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
