@@ -5,6 +5,17 @@ All notable changes to toolroom are documented here. The format follows
 [SemVer](https://semver.org/) — pre-1.0, minor versions may include
 breaking changes.
 
+## [0.16.1] - 2026-12-25
+
+### Added
+
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
+### Fixed
+
+- Enforce strict toolenv receipts and minimal toolroom requires by @willemkokke
+
 ## [0.16.0] - 2026-12-21
 
 ### Added
