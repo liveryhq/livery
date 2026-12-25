@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-maturin"
-version = "0.1.0"
+version = "0.1.1"
 description = "Python extension modules written in Rust with PyO3 and maturin, as an extension of the livery workshop: dependency-aware editable rebuilds, pytest read-sets, stubtest verification, abi3/mixed/per-interpreter platform wheels, and combined LLVM coverage."
 readme = "README.md"
 license = "MIT"
