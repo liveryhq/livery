@@ -1359,7 +1359,7 @@ test = [
 
 [[package]]
 name = "livery-extensions-coverage"
-version = "0.7.0"
+version = "0.7.1"
 source = { editable = "packages/extensions/coverage" }
 dependencies = [
     { name = "livery-footman" },
