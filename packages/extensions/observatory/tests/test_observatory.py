@@ -1369,6 +1369,7 @@ def test_snapshot_indexes_trace_refs_and_perfetto_tab_hooks(
         "function forgeRefFileRequest(",
         "function assembleLegTraces(",
         "function sendTraceToPerfettoWindow(",
+        "function mountFreshPerfettoFrame(",
         "async function discoverLiveTraceRefs(",
         "originEpochUs",
         "Open in ui.perfetto.dev",
