@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import os
 import sys
+import threading
 import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -22,6 +24,10 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from livery.workshop import Package
+
+
+_PREPARE_LOCK = threading.Lock()
+_PREPARED_CACHE: dict[tuple[Any, ...], tuple[tuple[str, ...], str]] = {}
 
 
 def _conan_ext() -> Any:
@@ -160,26 +166,63 @@ def prepare_conan_consumers(root: Path, env: dict[str, str]) -> dict[str, str]:
     target_triple = _target_triple(root, out_env)
     rustflags = _effective_rustflags(root, out_env, target_triple)
 
-    pc_dirs: list[str] = []
     stdlib = cpp.cxx_stdlib(target_triple)
-    for pkg in consumers:
-        out_dir = root / ".workshop" / ".cache" / "conan" / "pkgconf" / pkg.path
-        settings = conan.install_consumer(
-            pkg.directory,
-            root,
-            generators=("PkgConfigDeps",),
-            output_dir=out_dir,
-            env=out_env,
-            target_triple=target_triple,
-            rustflags=rustflags,
+    recipe_digests = tuple(
+        (
+            pkg.path,
+            hashlib.sha256((pkg.directory / "conanfile.py").read_bytes()).hexdigest(),
         )
-        pkg_stdlib = cpp.cxx_stdlib(
-            target_triple, libcxx=settings.get("compiler.libcxx", "")
-        )
-        _augment_pc_stdlib(out_dir, pkg_stdlib)
-        if pkg_stdlib:
-            stdlib = pkg_stdlib
-        pc_dirs.append(str(out_dir))
+        for pkg in consumers
+    )
+    cache_key = (
+        str(root.resolve()),
+        out_env.get("CONAN_HOME", ""),
+        target_triple,
+        rustflags,
+        id(conan.install_consumer),
+        recipe_digests,
+    )
+    with _PREPARE_LOCK:
+        cached = _PREPARED_CACHE.get(cache_key)
+        cache_valid = False
+        if cached is not None and len(cached[0]) == len(consumers):
+            cache_valid = True
+            for pkg, out_dir_str in zip(consumers, cached[0], strict=True):
+                out_path = Path(out_dir_str)
+                if not out_path.is_dir():
+                    cache_valid = False
+                    break
+                try:
+                    conan.verify_pkgconfig_outputs(
+                        pkg.directory / "conanfile.py", out_path
+                    )
+                except (footman.Failed, SystemExit):
+                    cache_valid = False
+                    break
+        if cache_valid and cached is not None:
+            pc_dirs = list(cached[0])
+            stdlib = cached[1]
+        else:
+            pc_dirs = []
+            for pkg in consumers:
+                out_dir = root / ".workshop" / ".cache" / "conan" / "pkgconf" / pkg.path
+                settings = conan.install_consumer(
+                    pkg.directory,
+                    root,
+                    generators=("PkgConfigDeps",),
+                    output_dir=out_dir,
+                    env=out_env,
+                    target_triple=target_triple,
+                    rustflags=rustflags,
+                )
+                pkg_stdlib = cpp.cxx_stdlib(
+                    target_triple, libcxx=settings.get("compiler.libcxx", "")
+                )
+                _augment_pc_stdlib(out_dir, pkg_stdlib)
+                if pkg_stdlib:
+                    stdlib = pkg_stdlib
+                pc_dirs.append(str(out_dir))
+            _PREPARED_CACHE[cache_key] = (tuple(pc_dirs), stdlib)
 
     existing_pc_path = out_env.get("PKG_CONFIG_PATH", "")
     combined = [

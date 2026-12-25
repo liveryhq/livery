@@ -565,6 +565,24 @@ def test_conan_profile_crt_mismatch_and_missing_pc_refuse_by_name(
     assert win_env["WORKSHOP_CXX_STDLIB"] == ""
     assert "-lc++" not in (expected_out / "acme-geometry.pc").read_text("utf-8")
 
+    # 6. Cache hit skips conan install; removing .pc invalidates and reinstalls.
+    conan_calls = 0
+
+    def counting_emit_pc(
+        cwd: Path, *args: str, env: dict[str, str] | None = None
+    ) -> SimpleNamespace:
+        nonlocal conan_calls
+        conan_calls += 1
+        return emit_pc(cwd, *args, env=env)
+
+    monkeypatch.setattr(conan_pkg, "_conan", counting_emit_pc)
+    _ = rust.rust_env(root)
+    assert conan_calls == 0
+    (expected_out / "acme-geometry.pc").unlink()
+    _ = rust.rust_env(root)
+    assert conan_calls == 1
+    assert (expected_out / "acme-geometry.pc").is_file()
+
 
 # --- Live end-to-end Rust <-> C++ through Conan (Acceptance Item 2) -----------
 

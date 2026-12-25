@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import sys
+import threading
 from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -632,6 +633,11 @@ def _ninja_available(root: Path, env: Mapping[str, str]) -> bool:
     return try_deployed_tool(root, "ninja") is not None
 
 
+#: Serializes concurrent ``conan install`` runs sharing ``CONAN_HOME`` and
+#: editable sibling build directories across parallel build threads.
+_INSTALL_LOCK = threading.Lock()
+
+
 def install_consumer(
     package_dir: Path,
     root: Path,
@@ -655,45 +661,48 @@ def install_consumer(
     Returns:
         The host Conan profile settings mapping from ``conan profile show``.
     """
-    check_rust_staticlib_closure(package_dir, root, extra_args=extra_args)
-    child_env = rust_build_env(root, env)
-    child_env["CONAN_HOME"] = str(conan_home_dir(child_env))
-    _, conan_dir, _ = conan_tools(root, require_provider=False, caller="conan consumer")
-    if conan_dir:
-        current_path = child_env.get("PATH", "")
-        parts = [part for part in current_path.split(os.pathsep) if part]
-        if conan_dir not in parts:
-            child_env["PATH"] = os.pathsep.join([conan_dir, *parts])
-
-    for line in _package.ensure_profile(package_dir, env=child_env):
-        print(line)
-    settings = _package._host_settings(package_dir, env=child_env)
-    if target_triple:
-        validate_rust_profile(settings, target_triple, rustflags=rustflags)
-
-    args = ["install", str(package_dir)]
-    for gen in generators:
-        args.extend(["-g", gen])
-    if output_dir is not None:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        args.extend(["--output-folder", str(output_dir)])
-    has_workspace = (root / _package.WORKSPACE_FILE).is_file()
-    for mode in build_modes:
-        if mode == "editable" and not has_workspace:
-            continue
-        args.append(f"--build={mode}")
-    if _ninja_available(root, child_env) and not any(
-        "tools.cmake.cmaketoolchain:generator=" in arg for arg in extra_args
-    ):
-        args.extend(["-c", "tools.cmake.cmaketoolchain:generator=Ninja"])
-    args.extend(extra_args)
-
-    result = _package._conan(package_dir, *args, env=child_env)
-    if result.code != 0:
-        fail(
-            f"conan install ({package_dir.name}) exited {result.code}:\n"
-            f"{result.stdout[-4000:]}{result.stderr[-2000:]}"
+    with _INSTALL_LOCK:
+        check_rust_staticlib_closure(package_dir, root, extra_args=extra_args)
+        child_env = rust_build_env(root, env)
+        child_env["CONAN_HOME"] = str(conan_home_dir(child_env))
+        _, conan_dir, _ = conan_tools(
+            root, require_provider=False, caller="conan consumer"
         )
-    if "PkgConfigDeps" in generators and output_dir is not None:
-        verify_pkgconfig_outputs(package_dir / _package.RECIPE_FILE, output_dir)
-    return settings
+        if conan_dir:
+            current_path = child_env.get("PATH", "")
+            parts = [part for part in current_path.split(os.pathsep) if part]
+            if conan_dir not in parts:
+                child_env["PATH"] = os.pathsep.join([conan_dir, *parts])
+
+        for line in _package.ensure_profile(package_dir, env=child_env):
+            print(line)
+        settings = _package._host_settings(package_dir, env=child_env)
+        if target_triple:
+            validate_rust_profile(settings, target_triple, rustflags=rustflags)
+
+        args = ["install", str(package_dir)]
+        for gen in generators:
+            args.extend(["-g", gen])
+        if output_dir is not None:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            args.extend(["--output-folder", str(output_dir)])
+        has_workspace = (root / _package.WORKSPACE_FILE).is_file()
+        for mode in build_modes:
+            if mode == "editable" and not has_workspace:
+                continue
+            args.append(f"--build={mode}")
+        if _ninja_available(root, child_env) and not any(
+            "tools.cmake.cmaketoolchain:generator=" in arg for arg in extra_args
+        ):
+            args.extend(["-c", "tools.cmake.cmaketoolchain:generator=Ninja"])
+        args.extend(extra_args)
+
+        result = _package._conan(package_dir, *args, env=child_env)
+        if result.code != 0:
+            fail(
+                f"conan install ({package_dir.name}) exited {result.code}:\n"
+                f"{result.stdout[-4000:]}{result.stderr[-2000:]}"
+            )
+        if "PkgConfigDeps" in generators and output_dir is not None:
+            verify_pkgconfig_outputs(package_dir / _package.RECIPE_FILE, output_dir)
+        return settings
