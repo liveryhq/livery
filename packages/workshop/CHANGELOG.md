@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.22.6] - 2026-12-25
+
+### Fixed
+
+- Skip omitted-tool sync steps, filter enforced release matrices, and restore GitLab trixie image by @willemkokke
+
 ## [0.22.5] - 2026-12-25
 
 ### Fixed
