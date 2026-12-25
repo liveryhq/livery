@@ -599,13 +599,38 @@ def test_live_multi_crate_gate_steps_and_ci_plan_tool_subsetting(
             "livery.workshop._plan._pr_affected_package_paths",
             lambda r, pkgs, active_run: frozenset({"packages/py-only"}),
         )
-        py_matrix, _ = plan_ci(
+        # Without affected-legs or proved rows, check --role=test walks all
+        # crates on the leg, so rust and cargo_nextest remain required.
+        unproved_matrix, _ = plan_ci(
             root,
             run=RunContext(
                 forge="github",
                 run_id="43",
                 event="pull_request",
                 ref="refs/pull/43/merge",
+                head_sha="",
+            ),
+            record=False,
+        )
+        unproved_tools = {
+            t for t in unproved_matrix["include"][0]["sync_tools"].split(",") if t
+        }
+        assert {"rust", "cargo_nextest"} <= unproved_tools
+
+        # With affected-legs enabled, the PR narrows to py-only and omits Rust tools.
+        (root / "workshop.toml").write_text(
+            CONTRACT
+            + 'extensions = ["rustfmt", "clippy", "nextest", "python", "pytest"]\n'
+            + '[ci]\nrunners = ["ubuntu-latest"]\naffected-legs = true\n',
+            encoding="utf-8",
+        )
+        py_matrix, _ = plan_ci(
+            root,
+            run=RunContext(
+                forge="github",
+                run_id="44",
+                event="pull_request",
+                ref="refs/pull/44/merge",
                 head_sha="",
             ),
             record=False,

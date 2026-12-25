@@ -536,3 +536,183 @@ def test_static_tool_subset_includes_docs_tool_dependency_closure(
     mode, tools, _digest = _ci_generate.static_tool_subset(root)
     assert mode == "subset"
     assert {"cmake", "conan", "ninja", "pkgconf", "rust"} <= set(tools)
+
+
+def test_leg_tool_subset_expands_dependency_closure_for_build_tools_and_native_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """leg_tool_subset pulls upstream build/sync tools and native sync."""
+    from types import SimpleNamespace
+
+    from livery.workshop import (
+        _ci_generate,
+        _composition,
+        _entry,
+        _extensions,
+        _packages,
+        _phases,
+        _tools,
+    )
+    from livery.workshop._packages import Edge, Package
+
+    root = tmp_path / "ws"
+    for name in ("core_rs", "cpp_codec", "py_app", "py_rs"):
+        (root / "packages" / name).mkdir(parents=True)
+    (root / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        'extensions = ["rust", "conan", "clang-tidy", "python", "maturin"]\n',
+        encoding="utf-8",
+    )
+    (root / "packages" / "cpp_codec" / "workshop.toml").write_text(
+        '[toolroom]\nrequires = ["dep_only_extra"]\n', encoding="utf-8"
+    )
+
+    cpp_codec = Package(
+        name="cpp-codec",
+        path="packages/cpp_codec",
+        directory=root / "packages" / "cpp_codec",
+        depends=(),
+        extensions=("cmake", "conan"),
+    )
+    core_rs = Package(
+        name="core-rs",
+        path="packages/core_rs",
+        directory=root / "packages" / "core_rs",
+        depends=(Edge(path="packages/cpp_codec", kind="runtime", floor="0.1.0"),),
+        extensions=("conan", "rust"),
+    )
+    py_rs = Package(
+        name="py-rs",
+        path="packages/py_rs",
+        directory=root / "packages" / "py_rs",
+        depends=(),
+        extensions=("maturin",),
+    )
+    py_app = Package(
+        name="py-app",
+        path="packages/py_app",
+        directory=root / "packages" / "py_app",
+        depends=(Edge(path="packages/py_rs", kind="runtime", floor="0.1.0"),),
+        extensions=("python",),
+    )
+
+    def _step(phase: str, tool: str, *, exts: tuple[str, ...] = ()) -> Any:
+        return SimpleNamespace(
+            name=f"{phase}.{tool}",
+            phase=phase,
+            enabled=True,
+            isolated=False,
+            platform_independent=False,
+            extensions=exts,
+            tools=(tool,),
+        )
+
+    def _decl(ext: str) -> Any:
+        if ext == "rust":
+            return SimpleNamespace(
+                tools=("rust",),
+                target_tools={"conan": ("pkgconf",)},
+                phases={},
+                phase_specs={},
+                targets={},
+            )
+        if ext == "cmake":
+            return SimpleNamespace(
+                tools=("cmake", "ninja"),
+                target_tools={},
+                phases={
+                    "build": (_step("build", "cmake_build_helper"),),
+                    "test": (_step("test", "ctest_only_helper"),),
+                },
+                phase_specs={},
+                targets={},
+            )
+        if ext == "conan":
+            return SimpleNamespace(
+                tools=("conan",),
+                target_tools={},
+                phases={},
+                phase_specs={},
+                targets={},
+            )
+        if ext == "clang-tidy":
+            return SimpleNamespace(
+                tools=("clang_tidy",),
+                target_tools={},
+                phases={"lint": (_step("lint", "clang_tidy", exts=("cmake",)),)},
+                phase_specs={},
+                targets={},
+            )
+        if ext == "maturin":
+            return SimpleNamespace(
+                tools=("rust",),
+                target_tools={},
+                phases={},
+                phase_specs={},
+                targets={},
+            )
+        return SimpleNamespace(
+            tools=(),
+            target_tools={},
+            phases={},
+            phase_specs={},
+            targets={},
+        )
+
+    monkeypatch.setattr(_extensions, "installed_declaration", _decl)
+    monkeypatch.setattr(
+        _extensions,
+        "installed_set",
+        lambda _r: ("rust", "conan", "clang-tidy", "python", "maturin"),
+    )
+    monkeypatch.setattr(_extensions, "dormancy", lambda _r: ())
+    monkeypatch.setattr(_extensions, "enabled_steps", lambda _r: frozenset())
+    monkeypatch.setattr(
+        _extensions,
+        "contributing",
+        lambda _r: {"rust": ("conan",)},
+    )
+    monkeypatch.setattr(
+        _extensions, "composes_per_package", lambda name: name == "conan"
+    )
+    monkeypatch.setattr(
+        _packages,
+        "discover_packages",
+        lambda _r: (cpp_codec, core_rs, py_rs, py_app),
+    )
+    monkeypatch.setattr(_packages, "workspace_suite", lambda _r: None)
+    monkeypatch.setattr(_composition, "extension_set", lambda pkg: pkg.extensions)
+    monkeypatch.setattr(
+        _entry, "native_member_paths", lambda _r: frozenset({"packages/py_rs"})
+    )
+    monkeypatch.setattr(
+        _phases,
+        "declared_phases",
+        lambda _scope: {
+            "build": SimpleNamespace(gated=True),
+            "test": SimpleNamespace(gated=True),
+            "lint": SimpleNamespace(gated=True),
+        },
+    )
+    monkeypatch.setattr(_tools, "current_lock", lambda _r: None)
+
+    rs_tools, rs_skip_native = _ci_generate.leg_tool_subset(root, ("packages/core_rs",))
+    assert rs_skip_native is True
+    assert {
+        "cmake",
+        "cmake_build_helper",
+        "conan",
+        "ninja",
+        "pkgconf",
+        "rust",
+    } <= set(rs_tools)
+    assert "clang_tidy" not in rs_tools
+    assert "ctest_only_helper" not in rs_tools
+    assert "dep_only_extra" not in rs_tools
+
+    app_tools, app_skip_native = _ci_generate.leg_tool_subset(
+        root, ("packages/py_app",)
+    )
+    assert app_skip_native is False
+    assert "rust" in app_tools

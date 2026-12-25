@@ -2773,16 +2773,22 @@ def _evaluate_leg_plan(
     else:
         count = max(1, max_shards)
 
+    del tool_affected_paths
     full_leg_paths = tuple(sorted(leg_pkg_paths))
-    if scope_name == "affected":
-        active_pkg_paths = tool_pkgs
-    elif scope_name == "nothing":
-        active_pkg_paths = ()
-    elif tool_affected_paths is not None:
-        narrowed_tools = tuple(
-            sorted((leg_pkg_paths & tool_affected_paths) | woke_by_readset)
+    unskipped_pkgs = {
+        tgt
+        for rec, tgt in candidates
+        if not getattr(rec, "platform_independent", False)
+        and unit_id(rec.name, tgt) not in skipped_units
+    }
+    if scope_name == "nothing":
+        active_pkg_paths: tuple[str, ...] = ()
+    elif scope_name == "affected":
+        active_pkg_paths = tuple(sorted(set(tool_pkgs) | unskipped_pkgs))
+    elif pr_affected_paths is not None or has_proved_rows:
+        active_pkg_paths = tuple(
+            sorted(set(running_test_pkgs) | set(tool_pkgs) | unskipped_pkgs)
         )
-        active_pkg_paths = narrowed_tools if narrowed_tools else full_leg_paths
     else:
         active_pkg_paths = full_leg_paths
     leg_tools, skip_native = leg_tool_subset(root, active_pkg_paths)

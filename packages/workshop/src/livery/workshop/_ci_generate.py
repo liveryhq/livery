@@ -802,9 +802,14 @@ def leg_tool_subset(
     ws_suite = workspace_suite(root)
     all_suites = (*packages, ws_suite) if ws_suite is not None else packages
     by_path = {pkg.path: pkg for pkg in all_suites}
-    matched = [by_path[p] for p in pkg_paths if p in by_path]
-    if not matched:
+    direct = [by_path[p] for p in pkg_paths if p in by_path]
+    if not direct:
         return (), True
+
+    from livery.workshop._graph import dependencies_closure
+
+    direct_paths = {pkg.path for pkg in direct}
+    matched = list(dependencies_closure(all_suites, direct_paths))
 
     native_paths = native_member_paths(root)
     skip_native = all(pkg.path not in native_paths for pkg in matched)
@@ -818,9 +823,11 @@ def leg_tool_subset(
     }
     phases = declared_phases(phase_scope)
 
-    def _is_leg_phase(phase_name: str, decl: Any) -> bool:
+    def _is_leg_phase(phase_name: str, decl: Any, *, dep_only: bool = False) -> bool:
         if phase_name == "sync":
             return True
+        if dep_only:
+            return phase_name == "build"
         spec = phases.get(phase_name) or decl.phase_specs.get(phase_name)
         return spec is not None and bool(spec.gated)
 
@@ -833,6 +840,7 @@ def leg_tool_subset(
 
     found: list[str] = []
     for pkg in matched:
+        is_dep_only = pkg.path not in direct_paths
         is_ws_suite = ws_suite is not None and pkg.path == ws_suite.path
         exts = (
             tuple(sorted(set(extension_set(pkg)) | set(installed_extensions())))
@@ -857,7 +865,7 @@ def leg_tool_subset(
                     for req in reqs:
                         found.append(_req_tool_name(req))
             for phase_name, records in decl.phases.items():
-                if not _is_leg_phase(phase_name, decl):
+                if not _is_leg_phase(phase_name, decl, dep_only=is_dep_only):
                     continue
                 for step_rec in records:
                     if _is_active_step(step_rec):
@@ -871,11 +879,11 @@ def leg_tool_subset(
                     is_ws_suite=is_ws_suite,
                 ):
                     for step_rec in additions.steps:
-                        if _is_leg_phase(step_rec.phase, decl) and _is_active_step(
-                            step_rec
-                        ):
+                        if _is_leg_phase(
+                            step_rec.phase, decl, dep_only=is_dep_only
+                        ) and _is_active_step(step_rec):
                             found.extend(_req_tool_name(t) for t in step_rec.tools)
-        if not is_ws_suite:
+        if not is_ws_suite and not is_dep_only:
             for ext in root_active:
                 if ext in ext_set:
                     continue
@@ -918,12 +926,15 @@ def leg_tool_subset(
                         ):
                             for req in reqs:
                                 found.append(_req_tool_name(req))
-        contract_file = (
-            root / "workshop.toml" if is_ws_suite else pkg.directory / "workshop.toml"
-        )
-        pkg_table = tools_table(contract_file)
-        for req in cast("Sequence[str]", pkg_table.get("requires", ())):
-            found.append(_req_tool_name(req))
+        if not is_dep_only:
+            contract_file = (
+                root / "workshop.toml"
+                if is_ws_suite
+                else pkg.directory / "workshop.toml"
+            )
+            pkg_table = tools_table(contract_file)
+            for req in cast("Sequence[str]", pkg_table.get("requires", ())):
+                found.append(_req_tool_name(req))
 
     if lock is not None:
         return _expand_lock_runtimes(found, lock), skip_native
