@@ -2076,7 +2076,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-ssh"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "packages/extensions/ssh" }
 dependencies = [
     { name = "livery-footman" },
