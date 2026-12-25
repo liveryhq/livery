@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.22.3] - 2026-12-25
+
+### Added
+
+- Add multi-registry Cargo publishing in Tier-1 isolation by @willemkokke
+- Add single-home dependency graph, unit footprint, and ci.usage by @willemkokke
+- Show degraded CI status and degrade/restore runners from Observatory UI by @willemkokke
+- Add event-agnostic _plan, retire PR runner model, and fix skipped-check dedupe by @willemkokke
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Sub-file piece digesters, interface narrowing, and test-harness isolation by @willemkokke
+- Enforce hermetic read-reach and zero checkout writes by @willemkokke
+- Polyglot sub-targets, piece splitter, and mtime cache by @willemkokke
+- Add fm ci.narrowing --replay hotspots and grain comparison by @willemkokke
+- Add rust-c-library preset, Conan cargo rustc packaging, and dual-staticlib refusal by @willemkokke
+- Add maturin extension for Rust Python modules by @willemkokke
+- Add manifest markers, package.detect, and package.identity by @willemkokke
+- Support optional package contracts, mutating verbs, and root-extension births by @willemkokke
+- Mirror inheritable package policy keys into subtrees by @willemkokke
+- Strongroom v2 CBOR engine, ProllyMap, local ProofStore/CoverageStore, and layout 1 freeze by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+- Add Store.drop, toolroom drop, and fm toolroom.drop by @willemkokke
+
+### Fixed
+
+- Enforce strict toolenv receipts and minimal toolroom requires by @willemkokke
+- Bundle conformance specs, clear sealed tool views, and harden isolated wheel tests by @willemkokke
+
 ## [0.22.2] - 2026-12-21
 
 ### Fixed
