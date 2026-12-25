@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.22.8] - 2026-12-25
+
+### Fixed
+
+- Include unskipped leg packages and dependency closure build tools in leg_tool_subset by @willemkokke
+
 ## [0.22.7] - 2026-12-25
 
 ### Fixed
