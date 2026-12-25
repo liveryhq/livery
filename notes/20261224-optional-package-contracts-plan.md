@@ -1,6 +1,6 @@
 # Optional package contracts, root-only extensions, and subtree inheritance plan
 
-Status: active
+Status: landed
 
 Executes after `notes/20261223-repository-dependency-graph-plan.md` completes (requires
 its Phase 3 native-manifest edges and Phase 5 self-contained test fixtures).
@@ -288,7 +288,7 @@ Deliverables:
 
 ### Phase 4: Monorepo contract pruning, documentation update, release, and `livery-examples` cleanup
 
-Status: in-progress
+Status: landed
 Depends on: Phase 1, Phase 2, Phase 3
 
 Deliverables:
@@ -349,6 +349,29 @@ Deliverables:
   exited 0 (`4.3s`), and verified `fm -C=.claude/worktrees/opt-contracts-p4 check`
   exited 0 (`6m36s`, zero changed-line coverage hints).
 
+#### Milestone 4B Audit (release wave & `livery-examples` migration)
+
+- Released 46 packages in PR `#2401` (`6dfd6db498`; `release.yml` runs
+  `51698790411` + `51699879443`), including `livery-workshop v0.22.3`,
+  `livery-strongroom v0.6.2`, `livery-extensions-rust v0.1.1`, and
+  `livery-extensions-{rustfmt,clippy,nextest,maturin} v0.1.0`.
+- Fixed `#2403` (remote pack index cache thrash and eager `.pack` `HEAD`
+  requests slowing cold `tools.livery.sh` fetches to `53–60m+` on CI) in PR
+  `#2404` (`134891b13`) and released PR `#2406` (`6b9071f1a`; `release.yml` run
+  `51780749035`: `livery-strongroom v0.6.3`, `livery-extensions-conan v0.3.2`,
+  `livery-extensions-nanobind v0.5.2`).
+- Pruned member `workshop.toml` files across all four `livery-examples`
+  repositories (`5` deleted: `example-web/packages/site`,
+  `example-extension/packages/spdx-headers`,
+  `example-python/packages/{core,cli}`, `example-native/packages/mathlib`;
+  `4` non-default override files retained in `example-native` with zero
+  `extensions` keys and `name` only on Conan-free `geomlib`).
+- All four `livery-examples` repositories merged green onto `main`:
+  - `example-web` PR `#13` (`0d2325a`, run `51714308171`)
+  - `example-extension` PR `#7` (`b43ae08`, run `51765118549`)
+  - `example-python` PR `#7` (`92c22a3`, run `51781953403`)
+  - `example-native` PR `#6` (`0b57ce4`, run `51782046383`)
+
 #### Acceptance
 
 - [x] `git status --short` shows `13` `packages/**/workshop.toml` files deleted
@@ -356,7 +379,7 @@ Deliverables:
   files contain `extensions`, `name`, or `description`.
 - [x] `fm -C=.claude/worktrees/opt-contracts-p4 drift.check` and
   `fm -C=.claude/worktrees/opt-contracts-p4 check --full` exit 0.
-- [ ] All four `livery-examples` repositories pass CI green after removing their
+- [x] All four `livery-examples` repositories pass CI green after removing their
   redundant member `workshop.toml` files and moving member extensions into root
   `[workspace] extensions`.
 
