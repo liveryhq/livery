@@ -13,6 +13,7 @@ Idempotent: a second run changes nothing and says nothing.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 from pathlib import Path
@@ -25,7 +26,10 @@ from livery.workshop import _stack
 from livery.workshop._ci_context import state_store
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from livery.git import Fetched
+    from livery.workshop._queries import WorkspaceLock
 
 from livery.workshop._extensions import (
     workspace_root,
@@ -627,7 +631,7 @@ def lock(
     tools alone, because a tool is not a package in ``uv.lock``: for one
     package there, ``uv lock --upgrade-package`` is the verb.
     """
-    from livery.workshop._queries import WORKSPACE_LOCKS, WorkspaceLock, answer
+    from livery.workshop._queries import WORKSPACE_LOCKS, answer
     from livery.workshop._tool_tasks import tools_lock
     from livery.workshop._uv import run_uv
 
@@ -838,12 +842,16 @@ def sync_checkout(
     tool_subset = tools or sync_tools_subset()
     omit_tools = not tools and skip_tools()
     only_before_venv = before_venv or deferred_sync()
+    deferred_locks: list[WorkspaceLock] = []
     if locked:
         # Refused before anything runs, naming the lock and the sync that
         # writes it: uv's own refusal would name uv's command instead.
-        problems = (
-            stale_locks(root, skip_tool_lock=True) if omit_tools else stale_locks(root)
-        )
+        with _defer_undeployed_tool_locks() as deferred_locks:
+            problems = (
+                stale_locks(root, skip_tool_lock=True)
+                if omit_tools
+                else stale_locks(root)
+            )
         if problems:
             fail(
                 "--locked: "
@@ -929,6 +937,16 @@ def sync_checkout(
 
     ctx = footman.current()
     apply_entry(root, ctx.env if ctx.in_task else os.environ)
+    if locked and deferred_locks:
+        post_problems: list[str] = []
+        for handler in deferred_locks:
+            post_problems.extend(handler.stale(root))
+        if post_problems:
+            fail(
+                "--locked: "
+                + "; ".join(post_problems)
+                + f". `{footman.prog()} sync` writes the locks; commit them"
+            )
     prepare_installs(root, offline=offline, before_venv=only_before_venv)()
     shifted = uv_sync(root, _uv_flags(frozen=frozen, locked=locked, offline=offline))()
     # Before anything reads an extension again: one the install moved is
@@ -961,6 +979,42 @@ def sync_checkout(
     # compares instead of syncing again.
     record_receipt(root)
     return True
+
+
+_DEFERRED_TOOL_LOCKS: list[WorkspaceLock] | None = None
+
+
+@contextlib.contextmanager
+def _defer_undeployed_tool_locks() -> Generator[list[WorkspaceLock]]:
+    """Capture tool-backed lock handlers whose tools are not yet deployed."""
+    global _DEFERRED_TOOL_LOCKS
+    previous = _DEFERRED_TOOL_LOCKS
+    deferred: list[WorkspaceLock] = []
+    _DEFERRED_TOOL_LOCKS = deferred
+    try:
+        yield deferred
+    finally:
+        _DEFERRED_TOOL_LOCKS = previous
+
+
+def _workspace_locks_with_tools(
+    root: Path,
+) -> tuple[tuple[WorkspaceLock, tuple[str, ...]], ...]:
+    """Return workspace lock handlers paired with their owning extension's tools."""
+    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._queries import WORKSPACE_LOCKS, QueryError, answers
+
+    try:
+        by_ext = answers(root, WORKSPACE_LOCKS)
+    except QueryError:
+        return ()
+    found: list[tuple[WorkspaceLock, tuple[str, ...]]] = []
+    for ext, handlers in by_ext.items():
+        decl = installed_declaration(ext)
+        ext_tools = tuple(decl.tools) if decl is not None and decl.tools else ()
+        for handler in handlers:
+            found.append((handler, ext_tools))
+    return tuple(found)
 
 
 def stale_locks(root: Path, *, skip_tool_lock: bool = False) -> list[str]:
@@ -1010,13 +1064,25 @@ def stale_locks(root: Path, *, skip_tool_lock: bool = False) -> list[str]:
         if not current:
             problems.append(f"{LOCK_FILE} is not current ({why})")
     if not git.is_sparse_checkout(root) and (root / "workshop.toml").is_file():
-        from livery.workshop._queries import WORKSPACE_LOCKS, QueryError, answer
+        from livery.workshop._phases import _sync_tools_omitted
+        from livery.workshop._tools import try_deployed_tool
 
-        try:
-            ext_locks = answer(root, WORKSPACE_LOCKS)
-        except QueryError:
-            ext_locks = ()
-        for handler in ext_locks:
+        for handler, ext_tools in _workspace_locks_with_tools(root):
+            if ext_tools and _sync_tools_omitted(ext_tools):
+                continue
+            if (
+                _DEFERRED_TOOL_LOCKS is not None
+                and ext_tools
+                and any(try_deployed_tool(root, t) is None for t in ext_tools)
+            ):
+                try:
+                    problems.extend(handler.stale(root))
+                except Failed as exc:
+                    if "is not on PATH: it is a tool of the store" in str(exc):
+                        _DEFERRED_TOOL_LOCKS.append(handler)
+                        continue
+                    raise
+                continue
             problems.extend(handler.stale(root))
     return problems
 

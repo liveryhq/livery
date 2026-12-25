@@ -178,3 +178,35 @@ def test_the_steps_are_the_reference_s() -> None:
     assert registered["lint.docstrings"].extensions == ("python",)
     assert registered["lint.docrefs"].platform_independent is True
     assert registered["lint.docstrings"].platform_independent is True
+
+
+def test_unbuilt_native_submodule_with_stub_or_skip_native_is_passed_over(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Missing compiled submodules skip with a sibling .pyi or skip-native flag."""
+    member = _member(
+        tmp_path,
+        "from acme.thing._native import add\n\n__all__ = ['add']\n",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(member / "src"))
+
+    # Without .pyi or WORKSHOP_SKIP_NATIVE_SYNC=1, a broken import still fails loudly.
+    monkeypatch.delenv("WORKSHOP_SKIP_NATIVE_SYNC", raising=False)
+    with pytest.raises(Failed, match=r"acme\.thing\._native"):
+        undocumented_exports(tmp_path, [member])
+
+    # With WORKSHOP_SKIP_NATIVE_SYNC=1, the missing native submodule skips cleanly.
+    monkeypatch.setenv("WORKSHOP_SKIP_NATIVE_SYNC", "1")
+    assert undocumented_exports(tmp_path, [member]) == []
+    assert "acme.thing skips (not installed;" in capsys.readouterr().out
+
+    # With a committed _native.pyi stub, clean check skips before editable rebuild.
+    monkeypatch.delenv("WORKSHOP_SKIP_NATIVE_SYNC", raising=False)
+    (member / "src" / "acme" / "thing" / "_native.pyi").write_text(
+        "def add(a: int, b: int) -> int: ...\n",
+        encoding="utf-8",
+    )
+    assert undocumented_exports(tmp_path, [member]) == []
+    assert "acme.thing skips (not installed;" in capsys.readouterr().out

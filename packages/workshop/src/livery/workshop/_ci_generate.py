@@ -675,6 +675,7 @@ def static_tool_subset(
         active_exts.update(extension_set(pkg))
 
     has_docs = "docs" in active_exts
+    docs_tool_exts: set[str] = set()
     found: list[str] = []
     for ext in sorted(active_exts):
         decl = installed_declaration(ext)
@@ -684,6 +685,8 @@ def static_tool_subset(
             for req in decl.tools:
                 found.append(_req_tool_name(req))
         for phase_name, records in decl.phases.items():
+            if has_docs and phase_name == "docs" and any(r.tools for r in records):
+                docs_tool_exts.add(ext)
             spec = decl.phase_specs.get(phase_name)
             if spec is not None and not spec.gated:
                 continue
@@ -692,9 +695,37 @@ def static_tool_subset(
                     found.extend(_req_tool_name(t) for t in step_rec.tools)
         for target, additions in decl.targets.items():
             if target in active_exts:
+                if (
+                    has_docs
+                    and target == "docs"
+                    and any(r.tools for r in additions.steps)
+                ):
+                    docs_tool_exts.add(ext)
                 for step_rec in additions.steps:
                     if step_rec.platform_independent:
                         found.extend(_req_tool_name(t) for t in step_rec.tools)
+    if docs_tool_exts and packages:
+        from livery.workshop._extensions import contributing
+        from livery.workshop._graph import dependencies_closure
+
+        seed_paths = {
+            pkg.path for pkg in packages if set(extension_set(pkg)) & docs_tool_exts
+        }
+        if seed_paths:
+            active_contributing = contributing(root)
+            for dep in dependencies_closure(packages, seed_paths):
+                dep_exts = extension_set(dep)
+                dep_ext_set = set(dep_exts)
+                for dep_ext in dep_exts:
+                    dep_decl = installed_declaration(dep_ext)
+                    if dep_decl is None:
+                        continue
+                    found.extend(_req_tool_name(req) for req in dep_decl.tools)
+                    for target, reqs in dep_decl.target_tools.items():
+                        if _target_applies_to_pkg(
+                            target, dep_ext, dep_ext_set, active_contributing
+                        ):
+                            found.extend(_req_tool_name(req) for req in reqs)
     return _finalize_subset(found, lock)
 
 

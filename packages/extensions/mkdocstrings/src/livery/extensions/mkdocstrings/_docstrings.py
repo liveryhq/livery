@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import itertools
 import json
+import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -57,14 +58,29 @@ def assignment_docstrings(src: Path) -> set[str]:
 #: prints, as JSON, the exports with neither a docstring nor a
 #: documented assignment, and the packages that are not installed.
 _PROBE = """
-import importlib, json, sys
+import importlib, json, os, pathlib, sys
 missing = []
 absent = []
-for dotted, documented in json.loads(sys.stdin.read()):
+skip_native = os.environ.get("WORKSHOP_SKIP_NATIVE_SYNC") == "1"
+for dotted, src_str, documented in json.loads(sys.stdin.read()):
     try:
         module = importlib.import_module(dotted)
     except ModuleNotFoundError as error:
-        if error.name is None or not dotted.startswith(error.name):
+        err_name = error.name
+        is_self = err_name is not None and (
+            dotted == err_name or dotted.startswith(f"{err_name}.")
+        )
+        is_native_sub = (
+            err_name is not None
+            and err_name.startswith(f"{dotted}.")
+            and (
+                skip_native
+                or pathlib.Path(src_str, *err_name.split("."))
+                .with_suffix(".pyi")
+                .is_file()
+            )
+        )
+        if not (is_self or is_native_sub):
             raise
         absent.append(dotted)
         continue
@@ -86,14 +102,14 @@ def undocumented_exports(root: Path, members: list[Path]) -> list[str]:
     """
     import livery.footman as footman
 
-    targets: list[tuple[str, list[str]]] = []
+    targets: list[tuple[str, str, list[str]]] = []
     for member in members:
         src = member / "src"
         if not src.is_dir():
             continue
         documented = sorted(assignment_docstrings(src))
         targets += [
-            (".".join(root.relative_to(src).parts), documented)
+            (".".join(root.relative_to(src).parts), str(src), documented)
             for root in roots(src)
             if root != src
         ]
@@ -102,6 +118,7 @@ def undocumented_exports(root: Path, members: list[Path]) -> list[str]:
     result = footman.run(
         [sys.executable, "-c", _PROBE],
         cwd=root,
+        env={**os.environ, "LLVM_PROFILE_FILE": os.devnull},
         input=json.dumps(targets),
         nofail=True,
     )
