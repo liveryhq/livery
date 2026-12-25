@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import concurrent.futures
 import io
 import os
 import secrets
@@ -379,8 +380,12 @@ class ObjectEngine:
         self._pack_data_cache: dict[str, bytes] = {}
         self._source_idx_lock = threading.Lock()
         self._source_idx_cache: dict[
-            int, list[tuple[str, PackIndex, int, tuple[int, ...]]]
+            int, list[tuple[str, PackIndex, tuple[int, ...]]]
         ] = {}
+        self._source_pack_map: dict[
+            tuple[int, str], tuple[str, PackIndex, tuple[int, ...]]
+        ] = {}
+        self._source_pack_sizes: dict[tuple[int, str], int] = {}
         self._check_self_sources()
         self._load_midx_if_present()
 
@@ -872,14 +877,32 @@ class ObjectEngine:
         self._local.put(key, data)
         return self.root / key
 
-    def _source_packs(
-        self, source: TierBackend, *, grant: Grant | None = None
-    ) -> list[tuple[str, PackIndex, int, tuple[int, ...]]]:
-        sid = id(source)
+    def _remote_pack_size(
+        self, source: TierBackend, pack_key: str, *, grant: Grant | None = None
+    ) -> int:
+        cache_key = (id(source), pack_key)
         with self._source_idx_lock:
-            cached = self._source_idx_cache.get(sid)
+            cached = self._source_pack_sizes.get(cache_key)
         if cached is not None:
             return cached
+        size = source.head(pack_key, grant=grant).size
+        with self._source_idx_lock:
+            self._source_pack_sizes[cache_key] = size
+        return size
+
+    def _source_packs(
+        self,
+        source: TierBackend,
+        *,
+        grant: Grant | None = None,
+        refresh: bool = False,
+    ) -> list[tuple[str, PackIndex, tuple[int, ...]]]:
+        sid = id(source)
+        if not refresh:
+            with self._source_idx_lock:
+                cached = self._source_idx_cache.get(sid)
+            if cached is not None:
+                return cached
         pack_names: list[str] = []
         if source.capabilities.list_prefix:
             try:
@@ -902,21 +925,44 @@ class ObjectEngine:
                 raw_listing = b""
             if raw_listing:
                 pack_names = list(TierListing.decode(raw_listing).packs)
-        entries: list[tuple[str, PackIndex, int, tuple[int, ...]]] = []
-        for name in pack_names:
+        with self._source_idx_lock:
+            missing_names = [
+                name for name in pack_names if (sid, name) not in self._source_pack_map
+            ]
+
+        def _load_idx(
+            name: str,
+        ) -> tuple[str, tuple[str, PackIndex, tuple[int, ...]]] | None:
             pack_key = f"objects/pack/{name}"
             idx_key = f"objects/pack/{name.removesuffix('.pack')}.idx"
             try:
                 idx_raw = source.get(idx_key, grant=grant)
-                meta = source.head(pack_key, grant=grant)
             except PolicyDenied:
                 raise
             except (MissingObject, Unreachable):
-                continue
+                return None
             idx = decode_idx(idx_raw, algorithm=self.manifest.algorithm)
             offsets = tuple(sorted(row[0] for row in idx.rows))
-            entries.append((pack_key, idx, meta.size, offsets))
+            return (name, (pack_key, idx, offsets))
+
+        if not source.capabilities.list_prefix and len(missing_names) > 1:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(8, len(missing_names))
+            ) as pool:
+                loaded = list(pool.map(_load_idx, missing_names))
+        else:
+            loaded = [_load_idx(name) for name in missing_names]
+
         with self._source_idx_lock:
+            for item in loaded:
+                if item is not None:
+                    name, entry = item
+                    self._source_pack_map[(sid, name)] = entry
+            entries = [
+                self._source_pack_map[(sid, name)]
+                for name in pack_names
+                if (sid, name) in self._source_pack_map
+            ]
             self._source_idx_cache[sid] = entries
         return entries
 
@@ -925,7 +971,6 @@ class ObjectEngine:
         source: TierBackend,
         pack_key: str,
         idx: PackIndex,
-        pack_size: int,
         sorted_offsets: tuple[int, ...],
         digest: bytes,
         *,
@@ -938,7 +983,7 @@ class ObjectEngine:
         end = (
             sorted_offsets[pos + 1]
             if pos + 1 < len(sorted_offsets)
-            else pack_size - DIGEST_SIZE
+            else self._remote_pack_size(source, pack_key, grant=grant) - DIGEST_SIZE
         )
         length = end - row.offset
         if length < 20:
@@ -972,7 +1017,6 @@ class ObjectEngine:
                 source,
                 pack_key,
                 idx,
-                pack_size,
                 sorted_offsets,
                 ref_digest,
                 grant=grant,
@@ -996,7 +1040,37 @@ class ObjectEngine:
     ) -> bytes:
         key = self._loose_key(digest)
         last_corruption: IntegrityError | None = None
+
+        def _search_packs(source: TierBackend, *, refresh: bool) -> bytes | None:
+            nonlocal last_corruption
+            try:
+                for pack_key, idx, offsets in self._source_packs(
+                    source, grant=grant, refresh=refresh
+                ):
+                    packed = self._read_remote_pack_entry(
+                        source,
+                        pack_key,
+                        idx,
+                        offsets,
+                        digest,
+                        grant=grant,
+                    )
+                    if packed is not None:
+                        return packed
+            except PolicyDenied:
+                raise
+            except IntegrityError as exc:
+                last_corruption = exc
+            except (MissingObject, Unreachable):
+                return None
+            return None
+
         for source in self.sources:
+            if source.capabilities.random_read:
+                packed = _search_packs(source, refresh=False)
+                if packed is not None:
+                    self.put(packed, expected=digest)
+                    return packed
             try:
                 data = source.get(key, grant=grant)
             except PolicyDenied:
@@ -1011,32 +1085,11 @@ class ObjectEngine:
                     continue
                 self.put(data, expected=digest)
                 return data
-            if source.capabilities.random_read:
-                try:
-                    with self._source_idx_lock:
-                        self._source_idx_cache.pop(id(source), None)
-                    packed = None
-                    for pack_key, idx, pack_size, offsets in self._source_packs(
-                        source, grant=grant
-                    ):
-                        packed = self._read_remote_pack_entry(
-                            source,
-                            pack_key,
-                            idx,
-                            pack_size,
-                            offsets,
-                            digest,
-                            grant=grant,
-                        )
-                        if packed is not None:
-                            self.put(packed, expected=digest)
-                            return packed
-                except PolicyDenied:
-                    raise
-                except IntegrityError as exc:
-                    last_corruption = exc
-                except (MissingObject, Unreachable):
-                    pass
+            if source.capabilities.random_read and source.capabilities.list_prefix:
+                packed = _search_packs(source, refresh=True)
+                if packed is not None:
+                    self.put(packed, expected=digest)
+                    return packed
         if last_corruption is not None:
             raise last_corruption
         raise MissingObject(f"object {digest.hex()} is absent")
