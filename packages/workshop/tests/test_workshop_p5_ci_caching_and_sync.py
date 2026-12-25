@@ -427,3 +427,112 @@ def test_setup_sh_forwards_before_venv_and_tools_in_github_mode(
     assert "--before-venv" in sync_lines[0]
     assert "--tools=node" in sync_lines[0]
     assert "DEFERRED=1" in sync_lines[0]
+
+
+def test_static_tool_subset_includes_docs_tool_dependency_closure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """static_tool_subset adds dependency-closure tools for tool-backed docs steps."""
+    from types import SimpleNamespace
+
+    from livery.workshop import (
+        _ci_generate,
+        _composition,
+        _extensions,
+        _graph,
+        _packages,
+        _tools,
+    )
+    from livery.workshop._packages import Package
+
+    root = tmp_path / "ws"
+    (root / "packages" / "core_rs").mkdir(parents=True)
+    (root / "packages" / "cpp_codec").mkdir(parents=True)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["docs", "rust", "conan"]\n',
+        encoding="utf-8",
+    )
+
+    core_rs = Package(
+        name="core-rs",
+        path="packages/core_rs",
+        directory=root / "packages" / "core_rs",
+        depends=(),
+        extensions=("rust", "conan"),
+    )
+    cpp_codec = Package(
+        name="cpp-codec",
+        path="packages/cpp_codec",
+        directory=root / "packages" / "cpp_codec",
+        depends=(),
+        extensions=("cpp", "cmake", "conan"),
+    )
+
+    def _decl(ext: str) -> Any:
+        if ext == "rust":
+            return SimpleNamespace(
+                tags=("rust",),
+                tools=("rust",),
+                phases={},
+                phase_specs={},
+                targets={
+                    "docs": SimpleNamespace(
+                        steps=(
+                            SimpleNamespace(tools=("rust",), platform_independent=True),
+                        )
+                    ),
+                    "conan": SimpleNamespace(steps=()),
+                },
+                target_tools={"conan": ("pkgconf",)},
+            )
+        if ext == "cmake":
+            return SimpleNamespace(
+                tags=("cmake",),
+                tools=("cmake", "ninja"),
+                phases={},
+                phase_specs={},
+                targets={},
+                target_tools={},
+            )
+        if ext == "conan":
+            return SimpleNamespace(
+                tags=("conan",),
+                tools=("conan",),
+                phases={},
+                phase_specs={},
+                targets={},
+                target_tools={},
+            )
+        return SimpleNamespace(
+            tags=(),
+            tools=(),
+            phases={},
+            phase_specs={},
+            targets={},
+            target_tools={},
+        )
+
+    monkeypatch.setattr(_extensions, "installed_declaration", _decl)
+    monkeypatch.setattr(
+        _extensions, "installed_set", lambda _r: ("docs", "rust", "conan")
+    )
+    monkeypatch.setattr(
+        _extensions,
+        "contributing",
+        lambda _r: {"rust": ("conan", "docs")},
+    )
+    monkeypatch.setattr(
+        _extensions, "composes_per_package", lambda name: name == "conan"
+    )
+    monkeypatch.setattr(_packages, "discover_packages", lambda _r: (core_rs, cpp_codec))
+    monkeypatch.setattr(_composition, "extension_set", lambda pkg: pkg.extensions)
+    monkeypatch.setattr(
+        _graph,
+        "dependencies_closure",
+        lambda pkgs, _seeds: tuple(pkgs),
+    )
+    monkeypatch.setattr(_tools, "current_lock", lambda _r: None)
+
+    mode, tools, _digest = _ci_generate.static_tool_subset(root)
+    assert mode == "subset"
+    assert {"cmake", "conan", "ninja", "pkgconf", "rust"} <= set(tools)

@@ -177,3 +177,106 @@ def test_a_locked_or_frozen_sync_moves_no_branch_and_writes_no_tracked_file(
 def _args(value: object) -> tuple[str, ...]:
     assert isinstance(value, tuple)
     return tuple(str(item) for item in value)
+
+
+def test_stale_locks_skips_omitted_and_defers_undeployed_tool_locks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tool-backed lock checks skip when omitted and defer until tools deploy."""
+    from types import SimpleNamespace
+
+    from livery.workshop import (
+        _extensions,
+        _queries,
+        _reconcile,
+        _shipped_files,
+        _sync,
+        _templates,
+        _tools,
+        _uv,
+    )
+
+    root = _repository(tmp_path)
+    (root / "workshop.toml").write_text("[workspace]\n", encoding="utf-8")
+
+    calls: list[str] = []
+    deployed = False
+    mode = "undeployed"
+
+    def fake_stale(at: Path) -> list[str]:
+        del at
+        calls.append(mode)
+        if mode == "undeployed":
+            _tools.undeployed("rust")
+        if mode == "boom":
+            raise Failed("unrelated lock error")
+        if mode == "stale":
+            return ["Cargo.lock is not current"]
+        return []
+
+    handler = _queries.WorkspaceLock(
+        lock_file="Cargo.lock",
+        manifest_name="Cargo.toml",
+        write=lambda *_a, **_kw: None,
+        stale=fake_stale,
+        affected=lambda *_a: None,
+    )
+    real_answers = _queries.answers
+    monkeypatch.setattr(
+        _queries,
+        "answers",
+        lambda r, q, **kw: (
+            {"rust": (handler,)}
+            if q == _queries.WORKSPACE_LOCKS
+            else real_answers(r, q, **kw)
+        ),
+    )
+    monkeypatch.setattr(
+        _extensions,
+        "installed_declaration",
+        lambda name: SimpleNamespace(tools=("rust",)) if name == "rust" else None,
+    )
+    monkeypatch.setattr(
+        _tools,
+        "try_deployed_tool",
+        lambda _r, _t: Path("/bin/cargo") if deployed else None,
+    )
+
+    # 1. Skipped cleanly when WORKSHOP_SKIP_TOOLS=1 or WORKSHOP_SYNC_TOOLS omits rust.
+    monkeypatch.setenv("WORKSHOP_SKIP_TOOLS", "1")
+    assert stale_locks(root) == []
+    assert calls == []
+
+    monkeypatch.delenv("WORKSHOP_SKIP_TOOLS", raising=False)
+    monkeypatch.setenv("WORKSHOP_SYNC_TOOLS", "ruff,ty")
+    assert stale_locks(root) == []
+    assert calls == []
+
+    # 2. Inside sync_checkout(..., locked=True), undeployed tool lock defers
+    #    until after sync_locked_tools, then runs and fails when stale.
+    def fake_sync_tools(_r: Path, **_kw: object) -> None:
+        nonlocal deployed, mode
+        deployed = True
+        mode = "stale"
+
+    monkeypatch.delenv("WORKSHOP_SYNC_TOOLS", raising=False)
+    monkeypatch.setattr(_sync, "sync_workspace", lambda _r, local_only=False: [])
+    monkeypatch.setattr("livery.workshop._tool_tasks.sync_tools", fake_sync_tools)
+    monkeypatch.setattr(_uv, "run_uv", lambda *_a, root: None)
+    monkeypatch.setattr(_shipped_files, "deliver", lambda _r, local_only=False: [])
+    monkeypatch.setattr(_templates, "apply_generated", lambda _r: [])
+    monkeypatch.setattr(_reconcile, "record_receipt", lambda _r: None)
+    with pytest.raises(_FAILURES, match=r"Cargo\.lock is not current"):
+        _sync.sync_checkout(root, locked=True)
+    assert calls == ["undeployed", "stale"]
+
+    # 3. Non-undeployed Failed errors during pre-check re-raise immediately.
+    calls.clear()
+    deployed = False
+    mode = "boom"
+    with (
+        pytest.raises(_FAILURES, match="unrelated lock error"),
+        _sync._defer_undeployed_tool_locks(),  # pyright: ignore[reportPrivateUsage]
+    ):
+        stale_locks(root)
+    assert calls == ["boom"]
