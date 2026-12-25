@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.2] - 2026-12-25
+
+### Fixed
+
+- Move Linux container pip cache out of toolroom Home by @willemkokke
+
 ## [0.3.1] - 2026-12-25
 
 ### Added
