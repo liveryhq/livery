@@ -19,18 +19,18 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-ci>=0.1.0,<0.2.0a0",
-    "livery-footman>=0.67.0,<0.68.0a0",
-    "livery-git>=0.7.1,<0.8.0a0",
-    "livery-workshop>=0.22.0,<0.23.0a0",
+    "livery-ci>=0.1.1,<0.2.0a0",
+    "livery-footman>=0.67.1,<0.68.0a0",
+    "livery-git>=0.7.2,<0.8.0a0",
+    "livery-workshop>=0.22.3,<0.23.0a0",
 ]
 
 [project.optional-dependencies]
 test = [
-    "livery-extensions-coverage>=0.7.0,<0.8.0a0",
-    "livery-extensions-python>=0.7.0,<0.8.0a0",
-    "livery-extensions-queue>=0.4.0,<0.5.0a0",
-    "livery-toolroom-registry>=0.7.0,<0.8.0a0",
+    "livery-extensions-coverage>=0.7.1,<0.8.0a0",
+    "livery-extensions-python>=0.7.1,<0.8.0a0",
+    "livery-extensions-queue>=0.4.1,<0.5.0a0",
+    "livery-toolroom-registry>=0.7.1,<0.8.0a0",
 ]
 
 [project.urls]

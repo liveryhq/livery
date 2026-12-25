@@ -19,22 +19,22 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-footman>=0.67.0,<0.68.0a0",
-    "livery-forge>=0.16.0,<0.17.0a0",
-    "livery-git>=0.7.1,<0.8.0a0",
-    "livery-toolroom>=0.16.0,<0.17.0a0",
-    "livery-workshop>=0.22.0,<0.23.0a0",
+    "livery-footman>=0.67.1,<0.68.0a0",
+    "livery-forge>=0.16.1,<0.17.0a0",
+    "livery-git>=0.7.2,<0.8.0a0",
+    "livery-toolroom>=0.16.1,<0.17.0a0",
+    "livery-workshop>=0.22.3,<0.23.0a0",
 ]
 
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
 test = [
-    "livery-extensions-python>=0.7.0,<0.8.0a0",
-    "livery-extensions-queue>=0.4.0,<0.5.0a0",
-    "livery-extensions-ruff>=0.6.0,<0.7.0a0",
-    "livery-strongroom>=0.6.1,<0.7.0a0",
-    "livery-toolroom-env>=0.5.3,<0.6.0a0",
+    "livery-extensions-python>=0.7.1,<0.8.0a0",
+    "livery-extensions-queue>=0.4.1,<0.5.0a0",
+    "livery-extensions-ruff>=0.6.1,<0.7.0a0",
+    "livery-strongroom>=0.6.2,<0.7.0a0",
+    "livery-toolroom-env>=0.5.4,<0.6.0a0",
     "pyyaml>=6.0.3",
     "types-pyyaml",
 ]

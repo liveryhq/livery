@@ -22,13 +22,13 @@ classifiers = [
 ]
 
 dependencies = [
-    "livery-footman>=0.67.0,<0.68.0a0",
-    "livery-toolroom>=0.16.0,<0.17.0a0",
-    "livery-workshop>=0.22.0,<0.23.0a0",
+    "livery-footman>=0.67.1,<0.68.0a0",
+    "livery-toolroom>=0.16.1,<0.17.0a0",
+    "livery-workshop>=0.22.3,<0.23.0a0",
 ]
 
 [project.optional-dependencies]
-test = ["livery-extensions-python>=0.7.0,<0.8.0a0"]
+test = ["livery-extensions-python>=0.7.1,<0.8.0a0"]
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"

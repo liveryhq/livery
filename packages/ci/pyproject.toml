@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-ci"
-version = "0.1.0"
+version = "0.1.1"
 description = "Host-neutral CI workflow compiler for GitHub Actions, Gitea Actions, and GitLab CI."
 readme = "README.md"
 license = "MIT"
