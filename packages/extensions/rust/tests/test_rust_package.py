@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import livery.extensions.rust as package
@@ -88,6 +89,16 @@ def test_pyo3_python_env_current_version_yield_and_raise_floors(
     ):
         env = _toolchain.rust_env(tmp_path)
     assert env["PYO3_PYTHON"] == str(py_exe)
+    assert env["LLVM_PROFILE_FILE"] == os.devnull
+    with (
+        patch.object(
+            _toolchain,
+            "rust_toolchain_env",
+            return_value={"LLVM_PROFILE_FILE": "/custom/prof"},
+        ),
+        patch("livery.workshop.venv_python", return_value=py_exe),
+    ):
+        assert _toolchain.rust_env(tmp_path)["LLVM_PROFILE_FILE"] == "/custom/prof"
 
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nextensions = ["maturin", "rust"]\n', encoding="utf-8"

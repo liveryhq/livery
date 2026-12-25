@@ -246,6 +246,7 @@ def rust_env(root: Path | None = None) -> dict[str, str]:
     ``conan`` consumer crate.
     """
     env = rust_toolchain_env(root)
+    env.setdefault("LLVM_PROFILE_FILE", os.devnull)
     if root is not None:
         from livery.extensions.rust._conan import prepare_conan_consumers
         from livery.workshop import venv_python
