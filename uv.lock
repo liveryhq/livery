@@ -2355,7 +2355,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-toolroom-registry"
-version = "0.7.0"
+version = "0.7.1"
 source = { editable = "packages/toolroom-registry" }
 dependencies = [
     { name = "livery-footman" },
