@@ -197,3 +197,53 @@ def test_enforced_lodge_runners_accept_and_match_portable_packages_and_routes(
     )
     with pytest.raises(Failed, match="bogus-os"):
         effective_package_runners(typo_pkg, enforced_ci)
+
+
+def test_release_workflow_filters_wheel_matrix_under_enforced_ci(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Release wheel matrices narrow to enforced lodge runners on Actions hosts."""
+    from livery.workshop._ci_generate import _compile_release_workflow
+    from livery.workshop._triggers import Job, Trigger
+
+    ws = _seed_enforced_workspace(
+        tmp_path,
+        monkeypatch,
+        enforced_toml=(
+            "[enforced.ci]\n"
+            'runners = ["lodge-macos-arm-01"]\n'
+            "[enforced.ci.platform-runners]\n"
+            'macos = "lodge-macos-arm-01"\n'
+        ),
+    )
+    wheel_job = Job(
+        name="maturin-wheels",
+        matrix="runners",
+        publishes="wheels",
+        paths=("packages/*/dist/*",),
+        labels=lambda _root: ("linux", "macos", "windows"),
+    )
+    release_trig = Trigger(
+        name="release",
+        workflow="release.yml",
+        events=("dispatch",),
+        jobs=(wheel_job,),
+    )
+    facts = {
+        "root": ws,
+        "default_branch": "main",
+        "runners": ["lodge-macos-arm-01"],
+        "runner_labels": {"macos": ("lodge-macos-arm-01",)},
+        "gate_pythons": ["3.14"],
+        "job_runners": {("release", "maturin-wheels"): ("linux", "macos", "windows")},
+    }
+    wf = _compile_release_workflow(
+        facts, "fm", release_trig, (release_trig,), host_kind="gitea-actions"
+    )
+    assert len(wf.jobs) == 1
+    matrix = wf.jobs[0].matrix
+    assert matrix is not None
+    rendered_labels = [dict(row)["runs_on"] for row in matrix.include]
+    assert rendered_labels == ["lodge-macos-arm-01"]
+    assert "ubuntu-latest" not in rendered_labels
+    assert "windows-latest" not in rendered_labels

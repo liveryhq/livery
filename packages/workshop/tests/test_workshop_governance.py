@@ -609,7 +609,7 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
     section = gitlab[".gitlab-ci.yml"].split("\ngovern:")[1].split("\nwarm-cache:")[0]
     assert (
         f'image: "ghcr.io/astral-sh/uv:python{gate_pythons(gitlab_root)[0]}'
-        '-bookworm-slim"' in section
+        '-trixie"' in section
     )
     assert "setup.sh" not in section
     assert "python -I" in section

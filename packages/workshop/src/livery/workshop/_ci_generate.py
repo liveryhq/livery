@@ -1570,8 +1570,8 @@ def _gitlab_image(facts: Mapping[str, Any], python_version: str) -> str:
     """Return the GitLab container image pinning uv (when locked) and *python_version*."""
     uv_pin = str(facts.get("uv_pin", "") or "")
     if uv_pin:
-        return f"ghcr.io/astral-sh/uv:{uv_pin}-{_PYTHON_AXIS}{python_version}-bookworm-slim"
-    return f"ghcr.io/astral-sh/uv:{_PYTHON_AXIS}{python_version}-bookworm-slim"
+        return f"ghcr.io/astral-sh/uv:{uv_pin}-{_PYTHON_AXIS}{python_version}-trixie"
+    return f"ghcr.io/astral-sh/uv:{_PYTHON_AXIS}{python_version}-trixie"
 
 
 def _gitlab_push_steps(host_kind: CIHostKind, *, writes: bool) -> list[Step]:
@@ -3142,10 +3142,7 @@ def _compile_release_workflow(
         job_needs = tuple(n for n in job.needs if n in rendered_names)
 
         if not job.isolated:
-            job_runners_list: list[str] = list(
-                (facts.get("job_runners") or {}).get((trigger.name, job.name))
-                or runners
-            )
+            job_runners_list: list[str] = list(_labels(facts, trigger, job) or runners)
             use_matrix = (
                 job.matrix == "runners"
                 and host_kind != "gitlab-ci"
