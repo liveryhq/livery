@@ -1114,7 +1114,7 @@ requires-dist = [
 
 [[package]]
 name = "livery-extensions-basedpyright"
-version = "0.7.0"
+version = "0.7.1"
 source = { editable = "packages/extensions/basedpyright" }
 dependencies = [
     { name = "livery-footman" },
