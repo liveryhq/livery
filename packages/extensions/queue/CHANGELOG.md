@@ -2,6 +2,18 @@
 
 All notable changes to livery-extensions-queue are documented here.
 
+## [0.4.1] - 2026-12-25
+
+### Added
+
+- Add event-agnostic _plan, retire PR runner model, and fix skipped-check dedupe by @willemkokke
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
+### Fixed
+
+- Strip security banner on squash and ignore non-runtime Tier-1 files by @willemkokke
+
 ## [0.4.0] - 2026-12-21
 
 ### Added
