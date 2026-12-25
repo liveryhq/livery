@@ -1187,6 +1187,100 @@ def test_cargo_lock_lifecycle_and_exclude_newer_cascade(
     named_driver = UpdateDriver(root, "too-new", armed=False, names=("too-new",))
     assert "cargo: upgraded too-new" in named_driver._work()
 
+    # Dependent-before-dependency ordering: libc listed before rustix, yet rustix
+    # (which requires libc ^0.2.192) downgrades first and unblocks libc downgrade.
+    dep_lock = (
+        "version = 4\n\n"
+        "[[package]]\n"
+        'name = "libc"\n'
+        'version = "0.2.192"\n'
+        f'source = "{_lock.CRATES_IO_SOURCE}"\n\n'
+        "[[package]]\n"
+        'name = "rustix"\n'
+        'version = "1.1.7"\n'
+        f'source = "{_lock.CRATES_IO_SOURCE}"\n'
+        'dependencies = ["libc"]\n'
+    )
+    (root / "Cargo.lock").write_text(dep_lock, encoding="utf-8")
+    downgrade_order: list[str] = []
+
+    def _ordered_downgrade(cmd: list[str], **_k: object) -> SimpleNamespace:
+        spec = cmd[cmd.index("-p") + 1]
+        downgrade_order.append(spec)
+        text = (root / "Cargo.lock").read_text("utf-8")
+        if spec == "libc@0.2.192" and 'version = "1.1.7"' in text:
+            return SimpleNamespace(code=101, stdout="", stderr="requires ^0.2.192")
+        if spec == "rustix@1.1.7":
+            (root / "Cargo.lock").write_text(
+                text.replace('version = "1.1.7"', 'version = "1.1.6"'),
+                encoding="utf-8",
+            )
+            return SimpleNamespace(code=0, stdout="", stderr="")
+        if spec == "libc@0.2.192":
+            (root / "Cargo.lock").write_text(
+                text.replace('version = "0.2.192"', 'version = "0.2.191"'),
+                encoding="utf-8",
+            )
+            return SimpleNamespace(code=0, stdout="", stderr="")
+        return SimpleNamespace(code=101, stdout="", stderr="unexpected")
+
+    monkeypatch.setattr(footman, "run", _ordered_downgrade)
+    ordered_notes = _lock._enforce_cooldown(
+        root,
+        fetch_versions=lambda name: (
+            [
+                ("0.2.191", datetime(2026, 9, 1, tzinfo=UTC), False),
+                ("0.2.192", datetime(2026, 11, 15, tzinfo=UTC), False),
+            ]
+            if name == "libc"
+            else [
+                ("1.1.6", datetime(2026, 9, 1, tzinfo=UTC), False),
+                ("1.1.7", datetime(2026, 11, 15, tzinfo=UTC), False),
+            ]
+        ),
+    )
+    assert downgrade_order == ["rustix@1.1.7", "libc@0.2.192"]
+    assert ordered_notes == [
+        "cargo: pinned rustix 1.1.7 -> 1.1.6 (exclude-newer)",
+        "cargo: pinned libc 0.2.192 -> 0.2.191 (exclude-newer)",
+    ]
+
+    # Cycle fallback emits all keys and fails when no pass makes progress.
+    cycle_lock = (
+        "version = 4\n\n"
+        "[[package]]\n"
+        'name = "alpha"\n'
+        'version = "1.0.1"\n'
+        f'source = "{_lock.CRATES_IO_SOURCE}"\n'
+        'dependencies = ["beta"]\n\n'
+        "[[package]]\n"
+        'name = "beta"\n'
+        'version = "2.0.1"\n'
+        f'source = "{_lock.CRATES_IO_SOURCE}"\n'
+        'dependencies = ["alpha"]\n'
+    )
+    (root / "Cargo.lock").write_text(cycle_lock, encoding="utf-8")
+    monkeypatch.setattr(
+        footman,
+        "run",
+        lambda *_a, **_k: SimpleNamespace(code=101, stdout="", stderr="cycle lock"),
+    )
+    with pytest.raises(Failed, match="cycle lock"):
+        _lock._enforce_cooldown(
+            root,
+            fetch_versions=lambda name: (
+                [
+                    ("1.0.0", datetime(2026, 9, 1, tzinfo=UTC), False),
+                    ("1.0.1", datetime(2026, 11, 15, tzinfo=UTC), False),
+                ]
+                if name == "alpha"
+                else [
+                    ("2.0.0", datetime(2026, 9, 1, tzinfo=UTC), False),
+                    ("2.0.1", datetime(2026, 11, 15, tzinfo=UTC), False),
+                ]
+            ),
+        )
+
 
 def test_presets_scaffold_0_1_0_crates_and_compile_with_pinned_rust_when_available(
     tmp_path: Path,

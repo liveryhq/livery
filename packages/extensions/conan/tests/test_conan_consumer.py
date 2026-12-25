@@ -914,3 +914,70 @@ def test_container_conan_install_chowns_pip_cache_when_set(tmp_path: Path) -> No
     assert said.read_text(encoding="utf-8").splitlines() == [
         f"chown -R 1001:118 {pip_cache}"
     ]
+
+
+def test_install_consumer_serializes_concurrent_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Concurrent ``install_consumer`` calls never overlap inside Conan."""
+    import threading
+    import time
+
+    ws = tmp_path / "ws"
+    pkg_dir = ws / "packages" / "app"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "conanfile.py").write_text(
+        "from conan import ConanFile\nclass App(ConanFile):\n"
+        '    settings = "os", "compiler", "build_type", "arch"\n',
+        encoding="utf-8",
+    )
+    conan_home = tmp_path / "conan-home"
+    monkeypatch.setenv("CONAN_HOME", str(conan_home))
+    monkeypatch.setattr(_package, "ensure_profile", lambda *_a, **_k: [])
+    monkeypatch.setattr(_package, "_host_settings", lambda *_a, **_k: {})
+    monkeypatch.setattr(
+        _consumer, "check_rust_staticlib_closure", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(_consumer, "_ninja_available", lambda *_a, **_k: False)
+    monkeypatch.setattr(_consumer, "conan_tools", lambda *_a, **_k: ("", "", ""))
+
+    state_lock = threading.Lock()
+    active = 0
+    max_active = 0
+    calls = 0
+
+    def _fake_conan(*_a: object, **_k: object) -> SimpleNamespace:
+        nonlocal active, max_active, calls
+        with state_lock:
+            active += 1
+            calls += 1
+            max_active = max(max_active, active)
+        time.sleep(0.05)
+        with state_lock:
+            active -= 1
+        return SimpleNamespace(code=0, stdout="", stderr="")
+
+    monkeypatch.setattr(_package, "_conan", _fake_conan)
+
+    errors: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            _consumer.install_consumer(
+                pkg_dir,
+                ws,
+                generators=(),
+                env={"CONAN_HOME": str(conan_home)},
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert calls == 3
+    assert max_active == 1

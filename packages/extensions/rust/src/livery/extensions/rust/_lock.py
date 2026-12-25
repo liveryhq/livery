@@ -176,6 +176,47 @@ def _is_allowed(crate: str, patterns: Sequence[str]) -> bool:
     return False
 
 
+def _order_over_cutoff(
+    entries: Sequence[dict[str, Any]],
+    targets: Mapping[tuple[str, str], str],
+) -> list[tuple[str, str, str]]:
+    """Order over-cutoff ``(name, version, target)`` dependents before deps."""
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        by_name.setdefault(str(entry.get("name", "")), []).append(entry)
+    keys = set(targets)
+    indegree: dict[tuple[str, str], int] = dict.fromkeys(keys, 0)
+    deps_of: dict[tuple[str, str], set[tuple[str, str]]] = {k: set() for k in keys}
+    for entry in entries:
+        parent = (str(entry.get("name") or ""), str(entry.get("version") or ""))
+        if parent not in keys:
+            continue
+        for raw_dep in cast("list[str]", entry.get("dependencies") or []):
+            for dep_entry in _resolve_dep_spec(raw_dep, by_name):
+                child = (
+                    str(dep_entry.get("name") or ""),
+                    str(dep_entry.get("version") or ""),
+                )
+                if child in keys and child != parent and child not in deps_of[parent]:
+                    deps_of[parent].add(child)
+                    indegree[child] += 1
+    ready = sorted(k for k, deg in indegree.items() if deg == 0)
+    ordered: list[tuple[str, str, str]] = []
+    emitted: set[tuple[str, str]] = set()
+    while ready:
+        cur = ready.pop(0)
+        ordered.append((cur[0], cur[1], targets[cur]))
+        emitted.add(cur)
+        for child in sorted(deps_of[cur]):
+            indegree[child] -= 1
+            if indegree[child] == 0:
+                ready.append(child)
+        ready.sort()
+    for key in sorted(keys - emitted):
+        ordered.append((key[0], key[1], targets[key]))
+    return ordered
+
+
 def _enforce_cooldown(
     root: Path,
     *,
@@ -190,54 +231,74 @@ def _enforce_cooldown(
     lock_path = root / "Cargo.lock"
     if not lock_path.is_file():
         return []
-    parsed = _parse_lock(lock_path.read_text("utf-8"))
-    if parsed is None:
-        return []
     cutoff = parse_exclude_newer(cooldown, now=now)
     allowed = dependencies_exclude_newer_allow(root)
     fetcher = _fetch_crates_io_versions if fetch_versions is None else fetch_versions
+    versions_cache: dict[str, list[VersionInfo]] = {}
     pinned_notes: list[str] = []
 
-    entries = cast("list[dict[str, Any]]", parsed.get("package") or [])
-    for entry in entries:
-        source = str(entry.get("source") or "")
-        if source != CRATES_IO_SOURCE:
-            continue
-        name = str(entry.get("name") or "")
-        version = str(entry.get("version") or "")
-        if not name or not version:
-            continue
-        if only_crates is not None and _norm_crate(name) not in only_crates:
-            continue
-        if _is_allowed(name, allowed):
-            continue
-        versions = list(fetcher(name))
-        by_num = {num: (ts, yanked) for num, ts, yanked in versions}
-        current_info = by_num.get(version)
-        if current_info is None or current_info[0] <= cutoff:
-            continue
-        eligible = [num for num, ts, yanked in versions if not yanked and ts <= cutoff]
-        if not eligible:
-            fail(
-                f"Cargo.lock resolved {name} {version}, published after"
-                f" [dependencies] exclude-newer ({cooldown}), and no non-yanked"
-                " release predates the cutoff; add it to"
-                " [dependencies] exclude-newer-allow if intentional"
+    while True:
+        parsed = _parse_lock(lock_path.read_text("utf-8"))
+        if parsed is None:
+            return pinned_notes
+        entries = cast("list[dict[str, Any]]", parsed.get("package") or [])
+        targets: dict[tuple[str, str], str] = {}
+        for entry in entries:
+            source = str(entry.get("source") or "")
+            if source != CRATES_IO_SOURCE:
+                continue
+            name = str(entry.get("name") or "")
+            version = str(entry.get("version") or "")
+            if not name or not version:
+                continue
+            if only_crates is not None and _norm_crate(name) not in only_crates:
+                continue
+            if _is_allowed(name, allowed):
+                continue
+            if name not in versions_cache:
+                versions_cache[name] = list(fetcher(name))
+            versions = versions_cache[name]
+            by_num = {num: (ts, yanked) for num, ts, yanked in versions}
+            current_info = by_num.get(version)
+            if current_info is None or current_info[0] <= cutoff:
+                continue
+            eligible = [
+                num
+                for num, ts, yanked in sorted(
+                    versions, key=lambda item: item[1], reverse=True
+                )
+                if not yanked and ts <= cutoff
+            ]
+            if not eligible:
+                fail(
+                    f"Cargo.lock resolved {name} {version}, published after"
+                    f" [dependencies] exclude-newer ({cooldown}), and no non-yanked"
+                    " release predates the cutoff; add it to"
+                    " [dependencies] exclude-newer-allow if intentional"
+                )
+            targets[(name, version)] = eligible[0]
+        if not targets:
+            return pinned_notes
+        progressed = False
+        deferred: list[tuple[str, str, str, footman.Result]] = []
+        for name, version, target_ver in _order_over_cutoff(entries, targets):
+            res = _run_cargo(
+                root, "update", "-p", f"{name}@{version}", "--precise", target_ver
             )
-        target_ver = eligible[0]
-        res = _run_cargo(
-            root, "update", "-p", f"{name}@{version}", "--precise", target_ver
-        )
-        if res.code != 0:
+            if res.code == 0:
+                pinned_notes.append(
+                    f"cargo: pinned {name} {version} -> {target_ver} (exclude-newer)"
+                )
+                progressed = True
+                break
+            deferred.append((name, version, target_ver, res))
+        if not progressed:
+            name, version, target_ver, res = deferred[0]
             detail = (res.stderr or res.stdout or "").strip()
             fail(
                 f"cargo update -p {name}@{version} --precise {target_ver}"
                 f" exited {res.code}:\n{detail}"
             )
-        pinned_notes.append(
-            f"cargo: pinned {name} {version} -> {target_ver} (exclude-newer)"
-        )
-    return pinned_notes
 
 
 def update_cargo_lock(
