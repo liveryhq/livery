@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-observatory"
-version = "0.1.0"
+version = "0.1.1"
 description = "Live project CI, merge queue, runner cost, and schedule health observatory extension for the livery workshop."
 readme = "README.md"
 license = "MIT"

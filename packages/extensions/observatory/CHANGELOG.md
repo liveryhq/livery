@@ -9,6 +9,22 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.1.1] - 2026-12-25
+
+### Added
+
+- Show degraded CI status and degrade/restore runners from Observatory UI by @willemkokke
+- Support browser-native PKCE OAuth for GitLab and Gitea in Observatory by @willemkokke
+- Extract native manifest edges and stamp manifests only by @willemkokke
+- Make Observatory build stateless with authenticated live fetch and error states by @willemkokke
+- Support optional package contracts, mutating verbs, and root-extension births by @willemkokke
+- Mirror inheritable package policy keys into subtrees by @willemkokke
+- Retire per-package extensions and prune member contracts by @willemkokke
+
+### Fixed
+
+- Bundle conformance specs, clear sealed tool views, and harden isolated wheel tests by @willemkokke
+
 ## [0.1.0] - 2026-12-21
 
 ### Added

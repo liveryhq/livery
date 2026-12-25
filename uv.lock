@@ -1747,7 +1747,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-observatory"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/extensions/observatory" }
 dependencies = [
     { name = "livery-ci" },
