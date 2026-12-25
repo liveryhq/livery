@@ -1599,7 +1599,7 @@ test = [{ name = "livery-extensions-docs", editable = "packages/extensions/docs"
 
 [[package]]
 name = "livery-extensions-mkdocstrings"
-version = "0.4.1"
+version = "0.4.2"
 source = { editable = "packages/extensions/mkdocstrings" }
 dependencies = [
     { name = "livery-extensions-docs" },
@@ -2383,7 +2383,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-workshop"
-version = "0.22.6"
+version = "0.22.7"
 source = { editable = "packages/workshop" }
 dependencies = [
     { name = "livery-ci" },
