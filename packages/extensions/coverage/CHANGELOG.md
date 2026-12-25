@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.2] - 2026-12-25
+
+### Fixed
+
+- Order editable builds before pytest and exclude build.rs from coverage by @willemkokke
+
 ## [0.7.1] - 2026-12-25
 
 ### Added

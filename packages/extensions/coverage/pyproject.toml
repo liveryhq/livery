@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-coverage"
-version = "0.7.1"
+version = "0.7.2"
 description = "Each package's coverage floor in the livery workshop, judged on the union of what every CI leg measured, the record that carries it across runs, and the site's coverage pages."
 readme = "README.md"
 license = "MIT"
@@ -23,7 +23,7 @@ dependencies = [
     # Every git call goes through livery.git: the blob id of a measured
     # file, the closure of a suite, and the user who accepts a mark.
     "livery-git>=0.7.2,<0.8.0a0",
-    "livery-workshop>=0.22.3,<0.23.0a0",
+    "livery-workshop>=0.22.5,<0.23.0a0",
     # The coverage pages highlight each file's source with Pygments,
     # imported when the pages are drawn. The floor is the lock's.
     "pygments>=2.21.0",

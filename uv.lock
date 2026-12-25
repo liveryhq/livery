@@ -1359,7 +1359,7 @@ test = [
 
 [[package]]
 name = "livery-extensions-coverage"
-version = "0.7.1"
+version = "0.7.2"
 source = { editable = "packages/extensions/coverage" }
 dependencies = [
     { name = "livery-footman" },
@@ -1545,7 +1545,7 @@ requires-dist = [
 
 [[package]]
 name = "livery-extensions-maturin"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "packages/extensions/maturin" }
 dependencies = [
     { name = "livery-extensions-coverage" },
@@ -2038,7 +2038,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-scikit-build-core"
-version = "0.1.2"
+version = "0.1.3"
 source = { editable = "packages/extensions/scikit-build-core" }
 dependencies = [
     { name = "livery-extensions-cmake" },
@@ -2383,7 +2383,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-workshop"
-version = "0.22.4"
+version = "0.22.5"
 source = { editable = "packages/workshop" }
 dependencies = [
     { name = "livery-ci" },

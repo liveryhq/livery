@@ -1,0 +1,26 @@
+{
+ "schema": 1,
+ "mined-at": "fb78056a46b8b49e8cb9353857d1d6380cbf5cf2",
+ "members": [
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.22.5"
+  },
+  {
+   "dir": "extensions/coverage",
+   "name": "livery-extensions-coverage",
+   "version": "0.7.2"
+  },
+  {
+   "dir": "extensions/maturin",
+   "name": "livery-extensions-maturin",
+   "version": "0.1.2"
+  },
+  {
+   "dir": "extensions/scikit-build-core",
+   "name": "livery-extensions-scikit-build-core",
+   "version": "0.1.3"
+  }
+ ]
+}
