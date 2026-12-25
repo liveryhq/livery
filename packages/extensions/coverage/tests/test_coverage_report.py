@@ -266,3 +266,111 @@ def test_coverage_report_across_languages_filters_and_refusals(
     out = capsys.readouterr().out
     assert "packages/native/src/calc.cpp" in out
     assert "packages/native/src/count.cpp" in out
+
+
+def test_rust_build_rs_excluded_from_coverage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cargo build scripts (``build.rs``) never dilute runtime Rust coverage."""
+    from types import SimpleNamespace
+
+    from livery.workshop import Package
+
+    monkeypatch.setattr(
+        "livery.workshop.category_of",
+        lambda _pkg, rel: SimpleNamespace(
+            name="source" if str(rel).endswith(".rs") else "other"
+        ),
+    )
+
+    root = tmp_path / "ws"
+    (root / "workshop.toml").parent.mkdir(parents=True)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["coverage"]\n',
+        encoding="utf-8",
+    )
+    crate = root / "packages" / "crate"
+    (crate / "src").mkdir(parents=True)
+    (crate / "crates" / "sub" / "src").mkdir(parents=True)
+    (crate / "workshop.toml").write_text(
+        'name = "demo-crate"\n'
+        "[categories]\n"
+        'source = ["src/**", "build.rs", "crates/*/src/**", "crates/*/build.rs"]\n',
+        "utf-8",
+    )
+    (crate / "Cargo.toml").write_text('[package]\nname = "demo-crate"\n', "utf-8")
+    lib_rs = crate / "src" / "lib.rs"
+    lib_rs.write_text("pub fn add(a: i32, b: i32) -> i32 { a + b }\n", "utf-8")
+    (crate / "build.rs").write_text('fn main() { println!("hi"); }\n', "utf-8")
+    (crate / "crates" / "sub" / "build.rs").write_text(
+        'fn main() { println!("sub"); }\n', "utf-8"
+    )
+    (crate / "crates" / "sub" / "src" / "lib.rs").write_text(
+        "pub fn one() -> i32 { 1 }\n", "utf-8"
+    )
+    measurer = _format.Measurer(
+        name="llvm-cov",
+        version="",
+        runtime="",
+        counts=_format.COUNTS,
+        branches=_format.INDEXES,
+        judges=(_format.LINES,),
+    )
+    files = {
+        "packages/crate/src/lib.rs": _format.Merged(
+            measurer,
+            _format.Entry(
+                digest=_format.digest(lib_rs.read_bytes()),
+                statements=frozenset({1}),
+                counts={1: 1},
+            ),
+            (),
+        ),
+        "packages/crate/crates/sub/src/lib.rs": _format.Merged(
+            measurer,
+            _format.Entry(
+                digest=_format.digest(
+                    (crate / "crates" / "sub" / "src" / "lib.rs").read_bytes()
+                ),
+                statements=frozenset({1}),
+                counts={1: 1},
+            ),
+            (),
+        ),
+        "packages/crate/build.rs": _format.Merged(
+            measurer,
+            _format.Entry(
+                digest=_format.digest((crate / "build.rs").read_bytes()),
+                statements=frozenset({1}),
+                counts={1: 0},
+            ),
+            (),
+        ),
+    }
+    packages = (
+        Package(
+            directory=crate,
+            path="packages/crate",
+            name="demo-crate",
+            depends=(),
+            extensions=("rust",),
+        ),
+    )
+    figs = _floors.package_figures(root, files, ("packages/crate",), packages)
+    assert figs == {"packages/crate": _floors.PackageFigure(100.0, 2, 2)}
+    assert not _floors._is_measured_source(packages[0], "build.rs")
+    assert not _floors._is_measured_source(packages[0], "crates/sub/build.rs")
+    assert _floors._is_measured_source(packages[0], "src/lib.rs")
+    _parts.write_union(
+        root,
+        _format.Combined(
+            files=files,
+            contexts=(),
+            left_out=(),
+        ),
+        units=("packages/crate",),
+    )
+    report = "\n".join(_floors.format_report(root, packages))
+    assert "packages/crate: 100.0%" in report
+    assert "build.rs" not in report
+    assert _floors.enforce_coverage(root, packages) == {"packages/crate": 100.0}

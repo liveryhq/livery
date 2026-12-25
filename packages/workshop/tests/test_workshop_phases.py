@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
 import pytest
@@ -1381,3 +1381,113 @@ def test_an_extension_declares_a_phase_with_its_engine_keys_level_placement_and_
         r" extension declares a phase$",
     ):
         declared_phases()
+
+
+def test_step_before_orders_walk_with_earlier_and_conformance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    restored_steps: None,
+) -> None:
+    from livery.workshop import _steps
+    from livery.workshop._phases import _unskip_needed_prerequisites, phase_order
+    from livery.workshop.testing._conformance import STEP_ORDER, Subject, _step_order
+
+    fake_extensions(
+        tmp_path,
+        monkeypatch,
+        site=DECLARES_BOOK,
+        before=(
+            '[extension]\nrequires = ["acme.site"]\n'
+            "[phases.book.prep]\n"
+            'main = "{package}._steps:main"\n'
+            'before = ["book.pages"]\n'
+            "inputs = { always = true }\n"
+        ),
+    )
+    fake_steps(tmp_path, "before", SAYS.format(name="before"))
+    decl = _extensions.declaration("acme.before")
+    assert decl is not None
+    assert decl.phases["book"][0].before == ("book.pages",)
+
+    order: list[str] = []
+
+    def make(label: str) -> Callable[[PhaseContext], None]:
+        def run(ctx: PhaseContext) -> None:
+            del ctx
+            order.append(label)
+
+        return run
+
+    package = _package(tmp_path, "acme.ext")
+    build_step = _steps.StepRecord(
+        "editable",
+        "build",
+        make("build"),
+        scope=_steps.PACKAGE,
+        extensions=("acme.ext",),
+        before=("test.runner",),
+        extension="acme.ext",
+    )
+    test_step = _steps.StepRecord(
+        "runner",
+        "test",
+        make("test"),
+        scope=_steps.WORKSPACE,
+        extensions=("acme.ext",),
+        extension="acme.runner",
+    )
+    assert [r.name for r in phase_order((test_step, build_step))] == [
+        "build.editable",
+        "test.runner",
+    ]
+    _steps.register_step(build_step)
+    _steps.register_step(test_step)
+    assert {r.name for r in _steps.with_earlier(("test.runner",))} == {
+        "build.editable",
+        "test.runner",
+    }
+    unskipped = _unskip_needed_prerequisites(
+        PhaseContext(root=tmp_path, packages=(package,), phase="test"),
+        (test_step, build_step),
+        frozenset({f"build.editable@{package.path}"}),
+        given={},
+    )
+    assert f"build.editable@{package.path}" not in unskipped
+    walk_steps(
+        PhaseContext(root=tmp_path, packages=(package,), phase="test"),
+        (test_step, build_step),
+    )
+    assert order == ["build", "test"]
+
+    # Unknown `before` target triggers STEP_ORDER violation.
+    unknown = _steps.StepRecord(
+        "bad",
+        "build",
+        make("bad"),
+        before=("test.nonexistent",),
+        extension="acme.bad",
+    )
+    subject = Subject(extension="acme.bad", steps=(unknown,))
+    violations = _step_order(subject)
+    assert any(
+        v.clause == STEP_ORDER and "runs before test.nonexistent" in v.reason
+        for v in violations
+    )
+
+    # Cycle combining `before` triggers STEP_ORDER cycle violation.
+    a = _steps.StepRecord(
+        "a", "build", make("a"), before=("test.b",), extension="acme.cyc"
+    )
+    b = _steps.StepRecord(
+        "b", "test", make("b"), before=("build.a",), extension="acme.cyc"
+    )
+    _steps.register_step(a)
+    _steps.register_step(b)
+    cyc_subject = Subject(extension="acme.cyc", steps=(a, b))
+    cyc_violations = _step_order(cyc_subject)
+    assert any(
+        v.clause == STEP_ORDER and "runs after itself" in v.reason
+        for v in cyc_violations
+    )
+    capsys.readouterr()

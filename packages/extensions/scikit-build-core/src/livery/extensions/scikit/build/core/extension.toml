@@ -37,6 +37,7 @@ job-built-members = "livery.extensions.scikit.build.core._ci:job_built_members"
 main = "livery.extensions.scikit.build.core._editable:ensure_fresh"
 isolated = false
 tests-only = true
+before = ["test.pytest"]
 
 [phases.build.scikit-build-core-editable.inputs]
 reads = [

@@ -161,6 +161,10 @@ class StepRecord:
             starts this one once each of them ran for the same
             package, and the gate's walk brings them in
             ([livery.workshop._steps.with_earlier][]).
+        before: The steps this one runs before, by name: an editable
+            extension build before the test runner that imports it.
+            Symmetric with ``after`` without coupling the later step's
+            extension to this one.
         extension: The extension that registered the step, named when a
             narrowing is printed.
         tools: The tools the step runs, as the tool profile names
@@ -231,6 +235,7 @@ class StepRecord:
     tests_only: bool = False
     inputs: Inputs | None = None
     after: tuple[str, ...] = ()
+    before: tuple[str, ...] = ()
     extension: str = BASE_EXTENSION
     tools: tuple[str, ...] = ()
     options: tuple[Option, ...] = ()
@@ -1572,7 +1577,8 @@ def with_earlier(names: tuple[str, ...]) -> tuple[StepRecord, ...]:
     wanted = set(names)
     queue = list(names)
     while queue:
-        for earlier in step_for(queue.pop()).after:
+        current = queue.pop()
+        for earlier in step_for(current).after:
             if earlier in wanted:
                 continue
             if earlier not in _STEPS and installed_step(earlier):
@@ -1581,6 +1587,10 @@ def with_earlier(names: tuple[str, ...]) -> tuple[StepRecord, ...]:
             # refuses naming the registry.
             wanted.add(earlier)
             queue.append(earlier)
+        for rec in _STEPS.values():
+            if current in rec.before and rec.name not in wanted:
+                wanted.add(rec.name)
+                queue.append(rec.name)
     return tuple(record for record in _STEPS.values() if record.name in wanted)
 
 

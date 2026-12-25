@@ -1969,6 +1969,7 @@ class _Reader:
             platform_independent=bool(entry.get("platform-independent", False)),
             before_venv=bool(entry.get("before-venv", False)),
             after=tuple(entry.get("after", ())),
+            before=tuple(entry.get("before", ())),
             extension=self.extension,
             tools=tuple(entry.get("tools", ())),
             options=tuple(

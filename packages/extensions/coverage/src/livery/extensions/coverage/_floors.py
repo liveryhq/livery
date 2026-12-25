@@ -306,10 +306,20 @@ def _holds_maturin(package: Package) -> bool:
     return "maturin" in extension_set(package)
 
 
-def _package_source_files(root: Path, package: Package) -> tuple[list[str], list[str]]:
-    """On-disk ``source`` Python and native files in *package*, sorted by POSIX path."""
+def _is_measured_source(package: Package, rel_pkg: str) -> bool:
+    """Whether *rel_pkg* inside *package* is runtime source judged by coverage."""
     from livery.workshop import category_of
 
+    if category_of(package, rel_pkg).name != SOURCE:
+        return False
+    return not (
+        (rel_pkg == "build.rs" or rel_pkg.endswith("/build.rs"))
+        and is_rust_package(package)
+    )
+
+
+def _package_source_files(root: Path, package: Package) -> tuple[list[str], list[str]]:
+    """On-disk ``source`` Python and native files in *package*, sorted by POSIX path."""
     del root
     want_py = is_python_package(package)
     want_cpp = is_cpp_package(package)
@@ -331,7 +341,7 @@ def _package_source_files(root: Path, package: Package) -> tuple[list[str], list
             if not (is_py or is_native):
                 continue
             rel_pkg = path.relative_to(package.directory).as_posix()
-            if category_of(package, rel_pkg).name != SOURCE:
+            if not _is_measured_source(package, rel_pkg):
                 continue
             rel = f"{package.path}/{rel_pkg}"
             if is_py:
@@ -445,8 +455,6 @@ def package_figures(
     packages: tuple[Package, ...],
 ) -> dict[str, PackageFigure]:
     """Each measured package's figure and totals over all non-omitted source files."""
-    from livery.workshop import category_of
-
     held = set(units)
     natives = {package.path for package in packages if native(package)}
     others = any(unit not in natives for unit in held)
@@ -467,7 +475,7 @@ def package_figures(
         for name, reading in combined_files.items():
             if not name.startswith(prefix) or not (root / name).is_file():
                 continue
-            if category_of(package, name[len(prefix) :]).name != SOURCE:
+            if not _is_measured_source(package, name[len(prefix) :]):
                 continue
             counted = numbers(reading.entry, reading.measurer)
             covered += counted.covered
@@ -607,8 +615,6 @@ def format_report(
     matches no measured package or source file, or when no measured data
     exists at *root*.
     """
-    from livery.workshop import category_of
-
     files, units = _measured_files(root, packages, none_ok=False)
     filters = tuple(item for item in (_normalize_filter(raw) for raw in paths) if item)
     held = set(units)
@@ -643,7 +649,7 @@ def format_report(
         for name, reading in sorted(combined_files.items()):
             if not name.startswith(prefix) or not (root / name).is_file():
                 continue
-            if category_of(package, name[len(prefix) :]).name != SOURCE:
+            if not _is_measured_source(package, name[len(prefix) :]):
                 continue
             if filters:
                 hits = [
@@ -855,7 +861,7 @@ def enforce_coverage(root: Path, packages: tuple[Package, ...]) -> dict[str, flo
     Every verdict prints with its numbers, so the numbers on screen are
     the numbers enforced.
     """
-    from livery.workshop import category_of, ci_run, is_main_push
+    from livery.workshop import ci_run, is_main_push
 
     stale_only: tuple[str, ...] = ()
     zero_stmts: set[str] = set()
@@ -878,7 +884,7 @@ def enforce_coverage(root: Path, packages: tuple[Package, ...]) -> dict[str, flo
                 for name in stale_only
                 if name.startswith(prefix)
                 and (root / name).is_file()
-                and category_of(package, name[len(prefix) :]).name == SOURCE
+                and _is_measured_source(package, name[len(prefix) :])
             ]
             if hits:
                 stale_by_pkg[package.path] = hits

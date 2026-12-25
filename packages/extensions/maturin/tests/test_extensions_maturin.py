@@ -150,7 +150,10 @@ def test_maturin_distribution_and_declaration_surface() -> None:
     assert str(decl.queries["version-files"]).endswith(":version_files")
     assert decl.phases["sync"][0].before_venv is True
     assert decl.phases["build"][0].name == "build.maturin-editable"
+    assert decl.phases["build"][0].before == ("test.pytest",)
     assert decl.phases["build"][1].name == "build.maturin"
+    assert decl.phases["typecheck"][0].name == "typecheck.maturin-stubtest"
+    assert decl.phases["typecheck"][0].after == ("build.maturin-editable",)
     assert {s.name for s in decl.additions.steps} == {
         "sync.maturin",
         "build.maturin-editable",
