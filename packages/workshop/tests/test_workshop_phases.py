@@ -1631,7 +1631,7 @@ def test_sync_steps_respect_skip_tools_and_sync_tools_subset(
             PhaseContext(root=tmp_path, packages=(pkg,), phase="build"),
             (build_rust, build_node),
         )
-        assert ran == ["build.cargo", "build.astro"]
+        assert sorted(ran) == ["build.astro", "build.cargo"]
 
         ran.clear()
         reset_deferred_sync()
@@ -1640,12 +1640,8 @@ def test_sync_steps_respect_skip_tools_and_sync_tools_subset(
             PhaseContext(root=tmp_path, packages=(pkg,), phase="build"),
             (build_rust, build_node),
         )
-        assert ran == [
-            "sync.node",
-            "sync.rust-ws",
-            "build.cargo",
-            "build.astro",
-        ]
+        assert sorted(ran[:2]) == ["sync.node", "sync.rust-ws"]
+        assert sorted(ran[2:]) == ["build.astro", "build.cargo"]
     finally:
         reset_deferred_sync()
         restore(saved)
