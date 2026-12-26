@@ -641,6 +641,61 @@ def test_git_cliff_retries_transient_errors_and_fails_fast_on_deterministic(
     assert sleeps == []
 
 
+def test_git_cliff_falls_back_to_offline_after_429_rate_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """HTTP 429 exhausting retries falls back to --offline; offline failure fails."""
+    from livery.extensions.changelog import _cliff
+    from livery.toolroom.tools import Result
+
+    root, package = _cliff_workspace(tmp_path, "gitlab")
+    monkeypatch.setenv("GITLAB_TOKEN", "tok")
+
+    def _scripted(results: list[Result]) -> list[tuple[str, ...]]:
+        seen: list[tuple[str, ...]] = []
+        queue = iter(results)
+
+        def _fake_run(args: tuple[str, ...], **_kwargs: Any) -> Result:
+            seen.append(args)
+            return next(queue)
+
+        monkeypatch.setattr("livery.toolroom.tools._host.run", _fake_run)
+        return seen
+
+    rate_limited = Result(101, stderr="HTTP 429 Too Many Requests")
+    ok = Result(0, stdout="## [0.1.0]\n\n- Added\n")
+    sleeps: list[float] = []
+    seen = _scripted([rate_limited, rate_limited, ok])
+    out = _cliff._run(
+        root,
+        package,
+        "--unreleased",
+        _retries=2,
+        _backoff=(0.1,),
+        _sleep=sleeps.append,
+    )
+    assert out == "## [0.1.0]\n\n- Added\n"
+    assert len(seen) == 3
+    assert "--offline" in seen[-1]
+    assert sleeps == [0.1]
+    assert "forge rate-limited author lookup on thing" in capsys.readouterr().out
+
+    # Offline fallback failure surfaces git-cliff's error.
+    offline_fail = Result(1, stderr="offline config error")
+    _scripted([rate_limited, offline_fail])
+    with pytest.raises(_FAILURES, match="offline config error"):
+        _cliff._run(
+            root,
+            package,
+            "--unreleased",
+            _retries=1,
+            _backoff=(),
+            _sleep=sleeps.append,
+        )
+
+
 def test_notes_entry_explicit_offline_flag_forces_offline_even_with_version_and_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

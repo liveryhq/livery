@@ -7,6 +7,7 @@ Zero imports outside Python's standard library, ``livery.footman``,
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import http.client
 import json
@@ -107,11 +108,63 @@ def _auth_header(url: str, token: str) -> dict[str, str]:
     cleaned = token.strip()
     if not cleaned:
         return {}
-    if cleaned.startswith(("Bearer ", "Basic ")):
+    if cleaned.startswith(("Bearer ", "Basic ", "token ")):
         return {"Authorization": cleaned}
     if is_crates_io_url(url):
         return {"Authorization": cleaned}
     return {"Authorization": f"Bearer {cleaned}"}
+
+
+def _auth_header_candidates(url: str, token: str) -> tuple[dict[str, str], ...]:
+    """Return ordered Authorization header schemes for *url* and *token*."""
+    cleaned = token.strip()
+    if (
+        not cleaned
+        or is_crates_io_url(url)
+        or cleaned.startswith(("Bearer ", "Basic ", "token "))
+    ):
+        return (_auth_header(url, token),)
+    basic = base64.b64encode(f"__token__:{cleaned}".encode()).decode()
+    return (
+        {"Authorization": f"Bearer {cleaned}"},
+        {"Authorization": f"token {cleaned}"},
+        {"Authorization": f"Basic {basic}"},
+    )
+
+
+def _open_authed(
+    opener: Any,
+    url: str,
+    *,
+    token: str,
+    base_headers: Mapping[str, str],
+    timeout: int = 30,
+    data: bytes | None = None,
+    method: str | None = None,
+) -> bytes:
+    """Open *url* trying auth header candidates when a private forge returns 401."""
+    candidates = _auth_header_candidates(url, token)
+    for auth in candidates[:-1]:
+        req = urllib.request.Request(
+            url,
+            data=data,
+            method=method,
+            headers={**base_headers, **auth},
+        )
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                return bytes(resp.read())
+        except urllib.error.HTTPError as exc:
+            if exc.code != 401:
+                raise
+    final_req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={**base_headers, **candidates[-1]},
+    )
+    with opener.open(final_req, timeout=timeout) as resp:
+        return bytes(resp.read())
 
 
 class CargoSparseRegistry:
@@ -140,16 +193,19 @@ class CargoSparseRegistry:
         crate = self._aliases.get(name, name)
         rel = sparse_index_relpath(crate)
         url = f"{self._base}/{rel}"
-        headers = {
+        base_headers = {
             "Accept": "text/plain, application/json",
             "User-Agent": _USER_AGENT,
-            **_auth_header(url, self._token),
         }
-        req = urllib.request.Request(url, headers=headers)
         opener = self._opener if self._opener is not None else _default_opener()
         try:
-            with opener.open(req, timeout=30) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
+            raw = _open_authed(
+                opener,
+                url,
+                token=self._token,
+                base_headers=base_headers,
+                timeout=30,
+            ).decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return ()
@@ -471,18 +527,27 @@ def put_crate_new(
         + struct.pack("<I", len(crate_bytes))
         + crate_bytes
     )
-    headers = {
+    base_headers = {
         "Content-Type": "application/octet-stream",
         "Content-Length": str(len(body)),
         "Accept": "application/json",
         "User-Agent": _USER_AGENT,
-        **_auth_header(endpoint, token),
     }
-    req = urllib.request.Request(endpoint, data=body, method="PUT", headers=headers)
     active_opener = opener if opener is not None else _default_opener()
     try:
-        with active_opener.open(req, timeout=60) as resp:
-            raw = resp.read().decode("utf-8", errors="replace").strip()
+        raw = (
+            _open_authed(
+                active_opener,
+                endpoint,
+                token=token,
+                base_headers=base_headers,
+                timeout=60,
+                data=body,
+                method="PUT",
+            )
+            .decode("utf-8", errors="replace")
+            .strip()
+        )
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace").strip()
         if exc.code in (400, 409) and _is_duplicate_response(detail):
@@ -669,22 +734,24 @@ def download_from_sparse_registry(
 
     active_opener = opener if opener is not None else _default_opener()
     cfg_url = f"{base_clean}/config.json"
-    cfg_req = urllib.request.Request(
-        cfg_url,
-        headers={
-            "Accept": "application/json",
-            "User-Agent": _USER_AGENT,
-            **_auth_header(cfg_url, token),
-        },
-    )
+    cfg_headers = {
+        "Accept": "application/json",
+        "User-Agent": _USER_AGENT,
+    }
     dl_template = f"{base_clean}/api/v1/crates"
     try:
-        with active_opener.open(cfg_req, timeout=30) as resp:
-            cfg_data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            if isinstance(cfg_data, dict):
-                raw_dl = str(cfg_data.get("dl") or "").strip()
-                if raw_dl:
-                    dl_template = raw_dl
+        cfg_bytes = _open_authed(
+            active_opener,
+            cfg_url,
+            token=token,
+            base_headers=cfg_headers,
+            timeout=30,
+        )
+        cfg_data = json.loads(cfg_bytes.decode("utf-8", errors="replace"))
+        if isinstance(cfg_data, dict):
+            raw_dl = str(cfg_data.get("dl") or "").strip()
+            if raw_dl:
+                dl_template = raw_dl
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             raise ForgeError(
@@ -715,17 +782,18 @@ def download_from_sparse_registry(
             .replace("{sha256-checksum}", expected_cksum)
         )
 
-    dl_req = urllib.request.Request(
-        dl_url,
-        headers={
-            "Accept": "application/octet-stream, */*",
-            "User-Agent": _USER_AGENT,
-            **_auth_header(dl_url, token),
-        },
-    )
+    dl_headers = {
+        "Accept": "application/octet-stream, */*",
+        "User-Agent": _USER_AGENT,
+    }
     try:
-        with active_opener.open(dl_req, timeout=60) as resp:
-            data = bytes(resp.read())
+        data = _open_authed(
+            active_opener,
+            dl_url,
+            token=token,
+            base_headers=dl_headers,
+            timeout=60,
+        )
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
