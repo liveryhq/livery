@@ -32,7 +32,7 @@ dependencies = [
     # The store's host keys, which name each host's saved cache.
     "livery-toolroom-env>=0.5.4,<0.6.0a0",
     # The base.
-    "livery-workshop>=0.22.3,<0.23.0a0",
+    "livery-workshop>=0.22.9,<0.23.0a0",
 ]
 
 [project.optional-dependencies]

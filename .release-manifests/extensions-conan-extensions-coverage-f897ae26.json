@@ -1,0 +1,21 @@
+{
+ "schema": 1,
+ "mined-at": "b8f6a301fd5630968542d50f54fccc8652a6884b",
+ "members": [
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.22.9"
+  },
+  {
+   "dir": "extensions/coverage",
+   "name": "livery-extensions-coverage",
+   "version": "0.7.3"
+  },
+  {
+   "dir": "extensions/conan",
+   "name": "livery-extensions-conan",
+   "version": "0.3.4"
+  }
+ ]
+}
