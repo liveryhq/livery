@@ -1993,3 +1993,62 @@ def test_untrusted_triggers_refuse_dispatches_secrets_oidc_and_write_permissions
             )
     finally:
         _triggers.restore(snap)
+
+
+def test_release_build_runs_on_merge_commit_push_and_skips_deletion_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2-parent merge commits (GitLab default) still trigger release/build."""
+    import subprocess
+
+    from livery.workshop._ci_context import RunContext
+
+    root = _root(tmp_path)
+    subprocess.run(["git", "-C", str(root), "init", "-b", "main"], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "config", "user.email", "t@example.com"], check=True
+    )
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "config", "commit.gpgsign", "false"], check=True
+    )
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-m", "base"], check=True)
+
+    subprocess.run(["git", "-C", str(root), "checkout", "-b", "rel"], check=True)
+    manifests = root / ".release-manifests"
+    manifests.mkdir()
+    (manifests / "wave.json").write_text('{"members": []}\n', encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-m", "release"], check=True)
+    subprocess.run(["git", "-C", str(root), "checkout", "main"], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "merge", "--no-ff", "rel", "-m", "merge release"],
+        check=True,
+    )
+
+    monkeypatch.setattr(
+        _triggers,
+        "run_context",
+        lambda: RunContext("gitlab", "1", "push", "refs/heads/main"),
+    )
+    called: list[list[str]] = []
+
+    def _spawn(argv: list[str], _env: dict[str, str]) -> int:
+        called.append(argv)
+        return 0
+
+    _triggers.run_trigger(root, "release", "build", python="3.14", spawn=_spawn)
+    assert called
+
+    # A deletion-only manifest commit still skips release/build.
+    subprocess.run(
+        ["git", "-C", str(root), "rm", ".release-manifests/wave.json"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(root), "commit", "-m", "delete manifest"], check=True
+    )
+    called.clear()
+    _triggers.run_trigger(root, "release", "build", python="3.14", spawn=_spawn)
+    assert called == []
+    assert "deletions only" in capsys.readouterr().out

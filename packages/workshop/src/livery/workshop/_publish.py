@@ -92,6 +92,8 @@ def manifest_paths_in_commit(root: Path, ref: str) -> tuple[str, ...]:
         out = git.run(
             root,
             "diff-tree",
+            "-m",
+            "--first-parent",
             "--no-commit-id",
             "--name-only",
             "-r",

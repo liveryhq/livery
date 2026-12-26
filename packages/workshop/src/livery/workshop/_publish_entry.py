@@ -68,6 +68,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         outcome = isolated_publish_wave(
             root_path,
             ref=parsed.ref
+            or os.environ.get("WORKSHOP_INPUT_REF", "")
             or os.environ.get("TARGET_REF", "")
             or os.environ.get("ref", ""),  # noqa: SIM112
             token=""

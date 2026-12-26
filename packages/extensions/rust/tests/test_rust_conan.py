@@ -1117,7 +1117,7 @@ def test_live_cpp_package_calls_rust_c_library_static_shared_and_registry(
         pytest.skip(f"toolroom store unavailable offline: {exc}")
 
     cargo_home = tmp_path / "cargo-home"
-    conan_home = tmp_path / "conan-home"
+    conan_home = root / ".workshop" / "conan"
     _setup_offline_cbindgen_vendor(cargo_home, tmp_path)
     monkeypatch.setenv("CARGO_HOME", str(cargo_home))
     monkeypatch.setenv("CONAN_HOME", str(conan_home))

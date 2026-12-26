@@ -77,7 +77,10 @@ def render_workspace_cargo_toml(root: Path) -> str:
     else:
         items = "".join(f'    "{member}",\n' for member in members)
         members_block = f"members = [\n{items}]\n"
-    return f'{header}[workspace]\nresolver = "2"\n{members_block}\n{TABLES_REGION}'
+    return (
+        f'{header}[workspace]\nresolver = "2"\n'
+        f'{members_block}exclude = [".workshop"]\n\n{TABLES_REGION}'
+    )
 
 
 def _committed_cargo_registries(root: Path) -> tuple[tuple[str, str], ...]:
