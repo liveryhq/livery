@@ -1974,7 +1974,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-rust"
-version = "0.1.6"
+version = "0.1.7"
 source = { editable = "packages/extensions/rust" }
 dependencies = [
     { name = "livery-extensions-conan" },

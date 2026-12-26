@@ -4,6 +4,16 @@ All notable changes to livery-extensions-rust are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.7] - 2026-12-26
+
+### Added
+
+- Add blob-map prolly schema and auto-delta compaction by @willemkokke
+
+### Fixed
+
+- Support quoted GitLab jobs, 429 cliff fallback, and Cargo sparse auth fallback by @willemkokke
+
 ## [0.1.6] - 2026-12-26
 
 ### Added
