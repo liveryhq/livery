@@ -1,0 +1,1 @@
+{"branches":[[156,157,0,"line 156 didn't jump to line 157 because the condition on line 156 was never true"],[156,158,1,"line 156 didn't jump to line 158 because the condition on line 156 was always true"]],"excluded":"14-45,48-57","regions":[["function","__getattr__",151,"152-158"]],"spans":[[1,7],[45,47],[61,104],[106,148]],"statements":"9,11,13,59,61,106,151,153,155-158"}
