@@ -1,0 +1,21 @@
+{
+ "schema": 1,
+ "mined-at": "629bfce6cce6fe8dec717f15bcd894f062b35c3d",
+ "members": [
+  {
+   "dir": "ci",
+   "name": "livery-ci",
+   "version": "0.1.3"
+  },
+  {
+   "dir": "strongroom",
+   "name": "livery-strongroom",
+   "version": "0.6.4"
+  },
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.22.11"
+  }
+ ]
+}

@@ -18,7 +18,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-ci>=0.1.2,<0.2.0a0",
+    "livery-ci>=0.1.3,<0.2.0a0",
     "livery-forge>=0.16.1,<0.17.0a0",
     # The floors on deps the dev toolchain also carries align with
     # the lock: the release train's floor leg shares one venv with
@@ -37,7 +37,7 @@ dependencies = [
     # resolves against.
     "livery-toolroom-env>=0.5.4,<0.6.0a0",
     # Content-addressed digest grammar and allowlist for release manifests.
-    "livery-strongroom>=0.6.2,<0.7.0a0",
+    "livery-strongroom>=0.6.4,<0.7.0a0",
     # The fragment engine's renderer: one compiled template per
     # fragment content, over the subset the engine declares.
     "minijinja>=2.24",
