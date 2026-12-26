@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from livery.lodge._lifecycle import restart as restart
     from livery.lodge._lifecycle import up as up
     from livery.lodge._paths import ADMIN_USER as ADMIN_USER
+    from livery.lodge._paths import CACHE_MODES as CACHE_MODES
     from livery.lodge._paths import CACHES as CACHES
     from livery.lodge._paths import DEFAULT_LODGE as DEFAULT_LODGE
     from livery.lodge._paths import DEFAULT_ORG as DEFAULT_ORG
@@ -61,6 +62,7 @@ __version__: str = _distribution_version("livery-lodge")
 __all__ = [
     "ADMIN_USER",
     "CACHES",
+    "CACHE_MODES",
     "DEFAULT_LODGE",
     "DEFAULT_ORG",
     "FORGES",
@@ -105,6 +107,7 @@ __all__ = [
 
 _EXPORTS: dict[str, str] = {
     "ADMIN_USER": "livery.lodge._paths",
+    "CACHE_MODES": "livery.lodge._paths",
     "CACHES": "livery.lodge._paths",
     "DEFAULT_LODGE": "livery.lodge._paths",
     "DEFAULT_ORG": "livery.lodge._paths",
