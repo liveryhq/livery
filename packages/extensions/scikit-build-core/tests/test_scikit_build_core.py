@@ -422,8 +422,14 @@ def test_build_wheels_cibuildwheel_host_and_pure_fallback(
     assert calls[-1][0][:2] == ("tool", "run")
 
     # host builder builds planned pass interpreter (3.11 from python-versions)
+    expected_311 = (
+        sys.executable
+        if sys.version_info[:2] == (3, 11)
+        and sysconfig.get_config_var("Py_GIL_DISABLED") != 1
+        else "3.11"
+    )
     _build.build_wheels(pkg, mounted_ws, dist, builder="host")
-    assert calls[-1][0][:4] == ("build", "--wheel", "--python", "3.11")
+    assert calls[-1][0][:4] == ("build", "--wheel", "--python", expected_311)
 
     # one_host_wheel pins the active interpreter so sys.executable is used directly
     _build.build_wheels(pkg, mounted_ws, dist, builder="host", one_host_wheel=True)

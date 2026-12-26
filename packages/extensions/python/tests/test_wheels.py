@@ -293,6 +293,66 @@ def test_run_wheel_passes_per_interpreter_cibw(
     )
     assert wildcard_env["CIBW_BUILD"] == "cp3*-*"
 
+    # one_host_wheel targets wheel_pass.build_python (not the running interpreter).
+    monkeypatch.delenv("CIBW_BUILD", raising=False)
+    one_pass = (
+        _wheels.WheelPass(
+            kind="per-interpreter", pythons=("3.14",), build_python="3.14"
+        ),
+    )
+    one_env = _wheels.run_wheel_passes(
+        pkg,
+        one_pass,
+        tmp_path / "dist3",
+        env={},
+        builder="cibuildwheel",
+        one_host_wheel=True,
+    )
+    assert one_env["CIBW_BUILD"] == "cp314-*"
+
+
+def test_one_host_wheel_respects_requires_python_floor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "ws"\nextensions = ["python"]\n', encoding="utf-8"
+    )
+    pkg_314 = _pkg(
+        root / "packages" / "ext314",
+        pyproject_text='[project]\nname = "ext314"\nrequires-python = ">=3.14"\n',
+    )
+    monkeypatch.setattr(_wheels, "running_interpreter", lambda: "3.11")
+    assert _wheels.plan_wheel_passes(
+        pkg_314,
+        root,
+        abi3_min=(3, 12),
+        pythons=["3.11", "3.14"],
+        one_host_wheel=True,
+    ) == (
+        _wheels.WheelPass(
+            kind="per-interpreter", pythons=("3.14",), build_python="3.14"
+        ),
+    )
+    assert _wheels.plan_wheel_passes(
+        pkg_314,
+        root,
+        abi3_min=(3, 12),
+        pythons=["3.11"],
+        one_host_wheel=True,
+    ) == (
+        _wheels.WheelPass(
+            kind="per-interpreter", pythons=("3.14",), build_python="3.14"
+        ),
+    )
+
+    per_314 = tmp_path / "ext314-0.1.0-cp314-cp314-linux_x86_64.whl"
+    per_314.write_bytes(b"")
+    assert _wheels.match_wheel_interpreters(
+        pkg_314, root, [per_314], wheels_dir=tmp_path
+    ) == (("3.14", per_314),)
+
 
 def test_audit_stable_wheels_and_abi3audit_resolution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
