@@ -813,6 +813,7 @@ if TYPE_CHECKING:
     from livery.workshop._tools import ToolReceipt as ToolReceipt
     from livery.workshop._tools import catalogue as catalogue
     from livery.workshop._tools import deployed_tool as deployed_tool
+    from livery.workshop._tools import materialise as materialise
     from livery.workshop._tools import (
         redundant_extension_tool_warnings as redundant_extension_tool_warnings,
     )
@@ -1174,6 +1175,7 @@ __all__ = [
     "manifest_paths_in_commit",
     "mark_unit_skipped",
     "match_route_path",
+    "materialise",
     "merge_branch",
     "merge_in_progress",
     "mined_at",
@@ -1671,6 +1673,7 @@ _EXPORTS: dict[str, str] = {
     "manifest_paths_in_commit": "livery.workshop._publish",
     "mark_unit_skipped": "livery.workshop._phases",
     "match_route_path": "livery.workshop._runners",
+    "materialise": "livery.workshop._tools",
     "merge_branch": "livery.workshop._rebase",
     "merge_in_progress": "livery.workshop._rebase",
     "mined_at": "livery.workshop._publish",

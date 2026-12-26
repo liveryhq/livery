@@ -852,6 +852,7 @@ def unrecorded(
     units: tuple[Package, ...],
     *,
     bases: tuple[str, ...],
+    quiet: bool = False,
 ) -> tuple[Package, ...]:
     """Of *units*, those no record in *bases* can supply on this leg; each says why.
 
@@ -868,11 +869,12 @@ def unrecorded(
     if not units:
         return ()
     if not run.leg:
-        for unit in units:
-            print(
-                f"  coverage store: {unit.path} runs, nothing to reuse (this leg"
-                " has no label)"
-            )
+        if not quiet:
+            for unit in units:
+                print(
+                    f"  coverage store: {unit.path} runs, nothing to reuse (this leg"
+                    " has no label)"
+                )
         return units
     held = _load_records(root, run, bases)
     proved_keys = proved_unit_keys(root, packages, [unit.path for unit in units])
@@ -881,18 +883,20 @@ def unrecorded(
         try:
             key = proved_keys[unit.path] or closure_id(root, packages, unit)
         except git.GitError as error:
-            print(
-                f"  coverage store: {unit.path} runs, nothing to reuse (its closure"
-                f" has no identity: {error})"
-            )
+            if not quiet:
+                print(
+                    f"  coverage store: {unit.path} runs, nothing to reuse (its closure"
+                    f" has no identity: {error})"
+                )
             out.append(unit)
             continue
         states = _missing_states(held, bases, unit.path, key)
         if states is not None:
-            print(
-                f"  coverage store: {unit.path} runs, nothing to reuse (on this leg"
-                f" {', '.join(states)})"
-            )
+            if not quiet:
+                print(
+                    f"  coverage store: {unit.path} runs, nothing to reuse (on this leg"
+                    f" {', '.join(states)})"
+                )
             out.append(unit)
     return tuple(out)
 
@@ -1156,10 +1160,10 @@ def planned_top_up_items(
     run: RunContext | None,
     extra_bases: tuple[str, ...],
 ) -> tuple[str, ...]:
-    """Return per-item units `top_up` will measure on *leg* beyond *selected*.
+    """Return suites/items `top_up` will measure on *leg* beyond *selected*.
 
-    Used by ``ci.plan`` via ``ci.leg.extra-items`` so a leg with substantial
-    uncached coverage work does not shrink down to one shard.
+    Used by ``ci.plan`` via ``ci.leg.extra-items`` so a leg with uncached
+    coverage work keeps both its shard count and its required tool subset.
     """
     from livery.extensions.coverage._record import record_bases
     from livery.workshop import is_queue_branch
@@ -1168,10 +1172,22 @@ def planned_top_up_items(
         return ()
     packages = tuple(suite for suite in suites if suite.path != WORKSPACE_TESTS)
     expanded = expand_units(root, leg_units_of(root, packages, leg=leg), leg=leg)
-    candidates = tuple(
+    named = set(scope_packages)
+    pkg_candidates = (
+        ()
+        if scope == "full"
+        else tuple(
+            unit.owner
+            for unit in expanded
+            if not unit.item
+            and unit.owner.path not in named
+            and unit.owner.path != WORKSPACE_TESTS
+        )
+    )
+    item_candidates = tuple(
         unit for unit in expanded if unit.item and unit.path not in selected
     )
-    if not candidates:
+    if not pkg_candidates and not item_candidates:
         return ()
     leg_run = replace(run, leg=leg)
     branch = (
@@ -1187,19 +1203,30 @@ def planned_top_up_items(
         )
     )
     bases = record_bases(branch, extra_bases=extra_bases)
-    held = _load_records(root, leg_run, bases)
-    del scope, scope_packages
-    missing, _carried = _unrecorded_items(
-        root,
-        leg_run,
-        candidates,
-        bases=bases,
-        known_keys=skipped_fingerprints,
-        held=held,
-        planning=True,
-        quiet=True,
+    missing_pkgs = (
+        unrecorded(root, leg_run, packages, pkg_candidates, bases=bases, quiet=True)
+        if pkg_candidates
+        else ()
     )
-    return tuple(unit.path for unit in missing)
+    if item_candidates:
+        held = _load_records(root, leg_run, bases)
+        missing_items, _carried = _unrecorded_items(
+            root,
+            leg_run,
+            item_candidates,
+            bases=bases,
+            known_keys=skipped_fingerprints,
+            held=held,
+            packages=packages,
+            planning=True,
+            quiet=True,
+        )
+    else:
+        missing_items = []
+    return (
+        *(pkg.path for pkg in missing_pkgs),
+        *(unit.path for unit in missing_items),
+    )
 
 
 def extra_items_providers(root: Path) -> dict[str, Callable[..., tuple[str, ...]]]:

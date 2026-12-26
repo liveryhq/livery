@@ -574,3 +574,62 @@ def test_cpp_package_builds_and_tests_each_package_type(
         check=False,
     )
     assert (ran.returncode, ran.stdout) == (0, "acme-tool 0.1.0\n")
+
+
+def test_workspace_aside_is_reentrant_and_build_passes_ninja_when_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nested workspace_aside restores conanws.yml once; build uses Ninja for cmake."""
+    from livery.extensions.conan import _consumer
+
+    ws_file = tmp_path / _conan.WORKSPACE_FILE
+    ws_file.write_text("packages: []\n", encoding="utf-8")
+    aside_file = tmp_path / f"{_conan.WORKSPACE_FILE}.aside"
+    home = tmp_path / "conan-home"
+    monkeypatch.setenv("CONAN_HOME", str(home))
+    (home / "profiles").mkdir(parents=True)
+    (home / "profiles" / "default").write_text("[settings]\ncompiler=clang\n")
+
+    package = _package(tmp_path / "packages" / "lib", "acme-lib", "cmake", "conan")
+    package.directory.mkdir(parents=True)
+    seen_args: list[tuple[str, ...]] = []
+    seen_ws_present: list[bool] = []
+
+    def _fake(cwd: Path, *args: str, env: object = None) -> Said:
+        del cwd, env
+        seen_args.append(args)
+        seen_ws_present.append(ws_file.is_file())
+        return Said()
+
+    monkeypatch.setattr(_conan, "_conan", _fake)
+    monkeypatch.setattr(_consumer, "_ninja_available", lambda _root, _env: True)
+
+    with _conan.workspace_aside(tmp_path):
+        assert not ws_file.is_file()
+        assert aside_file.is_file()
+        _conan.build(package, tmp_path)
+        # Still hidden until the outermost block exits.
+        assert not ws_file.is_file()
+        assert aside_file.is_file()
+
+    assert ws_file.is_file()
+    assert not aside_file.exists()
+    assert seen_ws_present == [False]
+    assert seen_args == [
+        ("create", ".", "-c", "tools.cmake.cmaketoolchain:generator=Ninja")
+    ]
+
+    # Exercise rust build_env branch and ensure_profile line printing.
+    monkeypatch.setattr(_consumer, "_workspace_has_rust", lambda _root: True)
+    monkeypatch.setattr(
+        _consumer, "rust_build_env", lambda _root: {"CARGO_HOME": str(tmp_path)}
+    )
+    monkeypatch.setattr(
+        _conan, "ensure_profile", lambda _dir, env=None: ["profile detected"]
+    )
+    _conan.build(package, tmp_path)
+    assert len(seen_args) == 2
+
+    # Missing aside file on exit is tolerated cleanly.
+    with _conan.workspace_aside(tmp_path):
+        aside_file.unlink()

@@ -2044,38 +2044,38 @@ def _resolve_manifest_identity(package: Package) -> tuple[Package, str]:
     """Populate ``name``, ``description``, and ``publish`` from ``package.identity``."""
     from dataclasses import replace
 
+    from livery.workshop._extensions import ships_declaration
     from livery.workshop._queries import PACKAGE_IDENTITY, QueryError, answer
 
     if not package.extensions:
         return package, ""
+    if not ships_declaration(RUNTIME_LANGUAGE) and (
+        holds_runtime_language(package)
+        or (package.directory / _RUNTIME_MANIFEST).is_file()
+    ):
+        try:
+            ws_root = package.root
+        except ValueError:
+            ws_root = package.directory.parent.parent
+        fallback = _runtime_manifest_identity(ws_root, package.directory)
+        if fallback is not None:
+            resolved_name = package.name or fallback[0]
+            resolved_desc = package.description or fallback[1]
+            if resolved_name == package.name and resolved_desc == package.description:
+                return package, ""
+            return (
+                replace(
+                    package,
+                    name=resolved_name,
+                    description=resolved_desc,
+                ),
+                "",
+            )
     try:
         ident = answer(package, PACKAGE_IDENTITY)
     except QueryError as error:
         return package, str(error)
     if ident is None:
-        from livery.workshop._extensions import ships_declaration
-
-        if not ships_declaration(RUNTIME_LANGUAGE) and holds_runtime_language(package):
-            try:
-                ws_root = package.root
-            except ValueError:
-                ws_root = package.directory.parent.parent
-            fallback = _runtime_manifest_identity(ws_root, package.directory)
-            if fallback is not None:
-                resolved_name = package.name or fallback[0]
-                resolved_desc = package.description or fallback[1]
-                if (
-                    resolved_name != package.name
-                    or resolved_desc != package.description
-                ):
-                    return (
-                        replace(
-                            package,
-                            name=resolved_name,
-                            description=resolved_desc,
-                        ),
-                        "",
-                    )
         return package, ""
     resolved_name = package.name or ident.name
     resolved_desc = package.description or ident.description

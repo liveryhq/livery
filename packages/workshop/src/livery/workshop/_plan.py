@@ -2716,7 +2716,7 @@ def _evaluate_leg_plan(
 
     selected_tuple = tuple(sorted(selected_all))
     extra_items: set[str] = set()
-    if max_shards > 1 and leg_items_by_step:
+    if extra_item_providers and leg_suites and (max_shards > 1 or scope_name != "full"):
         for provider_name, provider in sorted(extra_item_providers.items()):
             try:
                 found_extra = provider(
@@ -2738,13 +2738,19 @@ def _evaluate_leg_plan(
                 continue
             extra_items.update(item for item in found_extra if item not in selected_all)
 
+    leg_suite_paths = {s.path for s in leg_suites}
+    extra_pkg_paths = extra_items & leg_suite_paths
+    extra_item_paths = extra_items - extra_pkg_paths
     sizing_items = (
-        tuple(sorted(selected_all | extra_items)) if extra_items else selected_tuple
+        tuple(sorted(selected_all | extra_item_paths))
+        if extra_item_paths
+        else selected_tuple
     )
     sizing_suites = {
         s.path
         for s in leg_suites
-        if any(item.startswith(f"{s.path}/") for item in sizing_items)
+        if s.path in extra_pkg_paths
+        or any(item.startswith(f"{s.path}/") for item in sizing_items)
     }
     tool_pkgs = tuple(sorted(set(scope_pkgs) | sizing_suites))
 
@@ -2782,7 +2788,7 @@ def _evaluate_leg_plan(
         and unit_id(rec.name, tgt) not in skipped_units
     }
     if scope_name == "nothing":
-        active_pkg_paths: tuple[str, ...] = ()
+        active_pkg_paths: tuple[str, ...] = tuple(sorted(set(tool_pkgs)))
     elif scope_name == "affected":
         active_pkg_paths = tuple(sorted(set(tool_pkgs) | unskipped_pkgs))
     elif pr_affected_paths is not None or has_proved_rows:
@@ -3101,7 +3107,9 @@ def plan_run(
         bool(opt_runners) or policy.use_proved or (has_split and bool(items_by_step))
     )
     extra_item_providers = (
-        answer(ws_root, LEG_EXTRA_ITEMS) if has_split and items_by_step else {}
+        answer(ws_root, LEG_EXTRA_ITEMS)
+        if (has_split and items_by_step) or policy.use_proved
+        else {}
     )
     snapshot_ctx = (
         git.remote_snapshot(

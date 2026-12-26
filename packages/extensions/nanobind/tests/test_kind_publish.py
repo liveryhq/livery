@@ -249,6 +249,11 @@ def test_the_cross_kind_wave_orders_and_dispatches(
     from livery.extensions.nanobind import _build as nb
 
     monkeypatch.setattr(_conan, "build", _fake_build)
+    monkeypatch.setattr(
+        _conan,
+        "save_cache",
+        lambda _p, _v, dest: dest / _conan.cache_name(_p.name, _v),
+    )
     monkeypatch.setattr(nb, "build_dist", _fake_build)
     monkeypatch.setattr(_conan, "publish", _fake_conan_publish)
     monkeypatch.setattr(
@@ -323,6 +328,11 @@ def test_a_releases_target_tags_before_it_uploads_and_a_rerun_finishes_it(
     from livery.extensions.nanobind import _build as nb
 
     monkeypatch.setattr(_conan, "build", _fake_build)
+    monkeypatch.setattr(
+        _conan,
+        "save_cache",
+        lambda p, v, dest: dest / _conan.cache_name(p.name, v),
+    )
     monkeypatch.setattr(nb, "build_dist", _fake_build)
     monkeypatch.setattr(
         "livery.extensions.python._backend.publish_wheels", _fake_wheels
@@ -360,6 +370,11 @@ def test_a_releases_target_tags_before_it_uploads_and_a_rerun_finishes_it(
     )
     monkeypatch.setattr(_publish, "cut_tag", _cut_and_push_to_the_forge)
     monkeypatch.setattr(_conan, "build", _fake_build)
+    monkeypatch.setattr(
+        _conan,
+        "save_cache",
+        lambda p, v, dest: dest / _conan.cache_name(p.name, v),
+    )
     monkeypatch.setattr(nb, "build_dist", _fake_build)
     monkeypatch.setattr(
         "livery.extensions.python._backend.publish_wheels", _fake_wheels

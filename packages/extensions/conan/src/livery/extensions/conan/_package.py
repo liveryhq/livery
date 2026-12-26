@@ -616,6 +616,11 @@ def workspace_file(root: Path, *, absolute: bool = False) -> str:
     return "\n".join(lines) + "\n"
 
 
+#: Serializes and refcounts nested ``workspace_aside`` blocks per resolved root.
+_WORKSPACE_ASIDE_LOCK = threading.RLock()
+_WORKSPACE_ASIDE_COUNTS: dict[Path, int] = {}
+
+
 @contextmanager
 def workspace_aside(root: Path) -> Generator[None]:
     """Hide *root*'s conan workspace for the block, so members resolve from the cache.
@@ -628,16 +633,31 @@ def workspace_aside(root: Path) -> Generator[None]:
     after it, a failure included. A leg killed inside the block leaves
     the file aside, and the next ``sync`` writes it again.
     """
-    path = root / WORKSPACE_FILE
-    if not path.is_file():
+    resolved = root.resolve()
+    path = resolved / WORKSPACE_FILE
+    aside = path.with_name(f"{WORKSPACE_FILE}.aside")
+    entered = False
+    with _WORKSPACE_ASIDE_LOCK:
+        depth = _WORKSPACE_ASIDE_COUNTS.get(resolved, 0)
+        if depth > 0 or path.is_file():
+            if depth == 0:
+                os.replace(path, aside)
+            _WORKSPACE_ASIDE_COUNTS[resolved] = depth + 1
+            entered = True
+    if not entered:
         yield
         return
-    aside = path.with_name(f"{WORKSPACE_FILE}.aside")
-    os.replace(path, aside)
     try:
         yield
     finally:
-        os.replace(aside, path)
+        with _WORKSPACE_ASIDE_LOCK:
+            remaining = _WORKSPACE_ASIDE_COUNTS[resolved] - 1
+            if remaining == 0:
+                del _WORKSPACE_ASIDE_COUNTS[resolved]
+                if aside.is_file():
+                    os.replace(aside, path)
+            else:
+                _WORKSPACE_ASIDE_COUNTS[resolved] = remaining
 
 
 def save_cache(package: Package, version: str, into: Path) -> Path:
@@ -929,8 +949,10 @@ def _login_env(token: str) -> dict[str, str]:
     )
     if not token or any(os.environ.get(name) for name in own):
         return {}
+    ci_job_token = os.environ.get("CI_JOB_TOKEN", "")
+    user = "ci_job_token" if ci_job_token and token == ci_job_token else TOKEN_USER
     return {
-        f"CONAN_LOGIN_USERNAME_{scope}": TOKEN_USER,
+        f"CONAN_LOGIN_USERNAME_{scope}": user,
         f"CONAN_PASSWORD_{scope}": token,
     }
 
@@ -968,6 +990,7 @@ class ConanRegistry:
         import json
 
         _conan(self._cwd, "remote", "add", CONAN_REMOTE, self._url, "--force")
+        login = _login_env(self._target.token)
         result = _conan(
             self._cwd,
             "list",
@@ -975,6 +998,7 @@ class ConanRegistry:
             "-r",
             CONAN_REMOTE,
             "--format=json",
+            **({"env": login} if login else {}),
         )
         if result.code != 0:
             return ()
@@ -1177,19 +1201,26 @@ def build(package: Package, root: Path, *, epoch: int = 0) -> Path:
     """
     del epoch
     from livery.extensions.conan import _consumer
+    from livery.workshop import extension_set
 
     _consumer.check_rust_staticlib_closure(package.directory, root)
     build_env = (
         _consumer.rust_build_env(root) if _consumer._workspace_has_rust(root) else None
     )
-    if build_env is not None:
-        for line in ensure_profile(package.directory, env=build_env):
-            print(line)
-        result = _conan(package.directory, "create", ".", env=build_env)
-    else:
-        for line in ensure_profile(package.directory):
-            print(line)
-        result = _conan(package.directory, "create", ".")
+    create_args: list[str] = ["create", "."]
+    if "cmake" in extension_set(package) and _consumer._ninja_available(
+        root, build_env if build_env is not None else os.environ
+    ):
+        create_args.extend(["-c", "tools.cmake.cmaketoolchain:generator=Ninja"])
+    with workspace_aside(root):
+        if build_env is not None:
+            for line in ensure_profile(package.directory, env=build_env):
+                print(line)
+            result = _conan(package.directory, *create_args, env=build_env)
+        else:
+            for line in ensure_profile(package.directory):
+                print(line)
+            result = _conan(package.directory, *create_args)
     if result.code != 0:
         fail(
             f"conan create ({package.name}) exited {result.code}:\n"
