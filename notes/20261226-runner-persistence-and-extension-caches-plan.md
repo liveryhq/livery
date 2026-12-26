@@ -51,7 +51,7 @@ Status: active
 
 ### Phase 1: Unify Linux container bootstrap on `UV_CACHE_DIR` and eliminate `nanobind` 120s timeout flakes
 
-Status: pending
+Status: landed
 Depends on: none
 
 Deliverables:
@@ -84,9 +84,15 @@ Deliverables:
 
 Acceptance:
 
-- [ ] `grep -rn "PIP_CACHE_DIR" packages/extensions/conan packages/extensions/nanobind` returns no matches.
-- [ ] `fm check` exits 0 with `100.0%` coverage on `livery-extensions-conan` and `livery-extensions-nanobind`.
-- [ ] `test_local_release_builds_and_validates_all_abi_modes` and `test_the_wheel_is_platform_tagged_and_imports` complete well inside the 120s `faulthandler_timeout`.
+- [x] `grep -rn "PIP_CACHE_DIR" packages/extensions/conan/src packages/extensions/nanobind/src` returns no matches (`test_conan_consumer.py` retains negative `not in` regression guards).
+- [x] `fm check` exits 0 with `100.0%` coverage on `livery-extensions-conan` and `livery-extensions-nanobind`.
+- [x] `test_local_release_builds_and_validates_all_abi_modes` and `test_the_wheel_is_platform_tagged_and_imports` complete well inside the 120s `faulthandler_timeout`.
+
+**Audit** (2026-12-26):
+
+- `grep -rn "PIP_CACHE_DIR" packages/extensions/conan/src packages/extensions/nanobind/src`: exited 1 (0 matches). Only `test_conan_consumer.py` retains `assert "PIP_CACHE_DIR" not in ...` guards.
+- `fm test.pytest packages/extensions/conan/tests packages/extensions/nanobind/tests`: all 222 other tests passed in 63.7s (all 3 `test_local_release_builds_and_validates_all_abi_modes` variants and `test_the_wheel_is_platform_tagged_and_imports` passed well inside the 120s timeout); updated stale `python -m venv /opt/workshop-conan &&` assertion in `test_nanobind_kind.py:1214`.
+- `fm check`: exited 0 in `8m06s` (`coverage packages/extensions/conan: 100.0%`, `coverage packages/extensions/nanobind: 100.0%`, `255` units written to `proved-local`).
 
 ### Phase 2: Extension cache and prune seam and runtime mixed-fleet persistence
 

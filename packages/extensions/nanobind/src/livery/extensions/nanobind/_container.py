@@ -39,9 +39,9 @@ def conan_version(root: Path, conan_dir: str) -> str:
     return conan.conan_version(root, conan_dir)
 
 
-def container_conan_install(version: str) -> str:
+def container_conan_install(version: str, *, uv: str = "uv") -> str:
     """The shell line a Linux build container runs before any wheel builds."""
-    return conan.container_conan_install(version)
+    return conan.container_conan_install(version, uv=uv)
 
 
 def container_conan_wrapper(
